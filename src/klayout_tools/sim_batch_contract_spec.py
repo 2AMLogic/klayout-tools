@@ -115,6 +115,7 @@ class BatchJobSpec:
     timeout_seconds: int | None = None
     inputs: tuple[BatchJobInput, ...] = ()
     image_profile: str | None = None
+    max_launch_attempts: int | None = None
 
     # Client-side provenance for kept netlists. Never serialized into job.json.
     include_sources: dict[str, str] = field(
@@ -130,7 +131,13 @@ class BatchJobSpec:
         if self.tool is not None:
             document["tool"] = self.tool
         document["cmd"] = self.cmd
-        for key in ("pdk_variant", "pdk_root", "cores_per_job", "timeout_seconds"):
+        for key in (
+            "pdk_variant",
+            "pdk_root",
+            "cores_per_job",
+            "timeout_seconds",
+            "max_launch_attempts",
+        ):
             value = getattr(self, key)
             if value is not None:
                 document[key] = value
