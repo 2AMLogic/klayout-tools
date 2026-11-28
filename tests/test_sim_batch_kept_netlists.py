@@ -64,7 +64,7 @@ def kept_deck(tmp_path, monkeypatch, attach, scaled):
         27,
         supply_waveforms=("vdd",) if scaled else (),
     )
-    generated, _ = sim._scale_supply_waveforms(
+    generated, _ = sim.scale_supply_waveforms(
         generated, staged, str(corner_dir), point
     )
     deck = corner_dir / "corner.cir"
