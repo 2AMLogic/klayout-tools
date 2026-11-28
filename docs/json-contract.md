@@ -809,7 +809,12 @@ additively as `environment.remote.worker_environment` (and in each
 `environment.remote.fleet[]` member), never merged into `provenance`. Missing
 observations are `null` (never the client's values) and `capture` is `ok`,
 `absent` or `malformed`. See [`docs/cli/sim.md`](cli/sim.md) "Worker-observed
-environment" for the field names and limits.
+environment" for the field names and limits. The worker's own PDK install
+evidence is reported there too (issue #8007): `worker_environment.pdk.install`
+and `.store_layout` are that worker's marker record and layout, read by the
+worker — never the submitter's `provenance.pdk` values — so two hosts at one
+revision show their respective recorded bundles. An older worker's capture
+carries neither, and both read as `null`.
 
 For sharded batch simulation, `environment.remote.run` records whole-run
 completion, the original host count, observed rounds, distinct jobs with launch
@@ -822,7 +827,13 @@ the fields and their null semantics.
 Under `options.stage_model_inputs` the worker's `pdk.stamp_*` still describes
 the image tree; `pdk.stamp_scope` (`image` / `executed`) says so, and
 `pdk_stamp_comparison` gains `basis: "staged_model_inputs"` (plus optional
-`client_stamp`, `differing`) comparing the staged file digests. A caller that
+`client_stamp`, `differing`) comparing the staged file digests. `image` also
+arises without that option (issue #7981): on a deck-list batch job whose
+`decks[]` holds a unit whose `.include`/`.lib` closure stages one of that
+unit's declared `inputs[]`, the engine ran client-supplied bytes, so the image
+stamp is not evidence about them. That condition alone leaves `models_staged`
+at its worker-observed `false` and does not move `pdk_stamp_comparison` to the
+digest basis -- only the option does, on corner-mode runs. A caller that
 can name the revision behind those staged models sets `options.pdk_revision`
 and gets it back as `environment.pdk_revision_asserted` (`{value, scope:
 "caller-asserted"}`, issue #5325) -- a *claim*, kept out of the
@@ -1406,6 +1417,20 @@ stability statement, concrete precedents, and drift-detection guidance, and
     stays `fetched:<tag>`. Like `version`, excluded from `--rerun` drift
     comparison. Additive; no `schema_version` bump. The fleet-bundle
     `.pdk-store.json` is read, never written, here (issue #5318).
+  - `install` (issue #8007) — what the nearest `.pdk-store.json` records about
+    the install: `{sha256, version, via, synced}`, each the marker's own string
+    or `null`, and `null` when there is no usable marker evidence — so an
+    install without a marker reports its placing tool as unknown rather than
+    implying one. Carried from `klt pdk find` as reported (present whenever
+    that report is; absent only for a hand-built `pdk` dict without it).
+    Path-free: only the four named fields travel, never the marker's store
+    `key`, and nothing is inferred from directory names or tools on `PATH`.
+    Excluded from `--rerun` drift comparison like `source`: it records how
+    this host came by the tree.
+  - `store_layout` (issue #8007) — the layout the tree was found in:
+    `manager_family`, `legacy_manager` or `flat`, or `null` when it cannot be
+    established (see [`cli/pdk.md`](cli/pdk.md) → "Install provenance").
+    Same carriage and `--rerun` exclusion as `install`.
   - `version` (issue #3070) is a self-describing stamp, or `null` when no
     revision can be read mechanically (never guessed): an open_pdks `SOURCES`
     file (the lines joined with `"; "`, unchanged), else `fetched:<marker>`
@@ -2181,6 +2206,8 @@ a test keeps this table equal to it). Dotted paths:
 | `provenance.pdk.linked_trees` | host PDK install layout |
 | `provenance.pdk.ambiguous_sources` | other PDK roots on this machine (issue #2564) |
 | `provenance.pdk.source` | how the PDK was resolved — search roots vs `$PDK_ROOT` vs `--pdk-root` (issue #5863) |
+| `provenance.pdk.install` | store marker's record of what placed the PDK tree on this host (issue #8007) |
+| `provenance.pdk.store_layout` | layout the PDK tree was found in on this host (issue #8007) |
 <!-- run-specific-fields:end -->
 
 No field is added or removed by this list; `schema_version` is unchanged.
@@ -2785,13 +2812,13 @@ therefore still see that one hint line ahead of the envelope.
   | `sim` | `engine_version_unmet` | The request's `engine_version` pin (`"MAJOR"` or `"MAJOR.MINOR"`) is not satisfied by the engine that would run it, or the version could not be determined (fail closed). Raised before any corner simulates on the `local`/`local-parallel` backends. On `remote`/`batch` the pin travels with the job: the runner's own `local-parallel` `klt sim` raises it there before any corner simulates (0.8.0+ runners), surfacing per unit as `batch_job_failed` with `runner_code: "engine_version_unmet"` and then as this top-level code when the submitter's post-run check finds no report version; the submitter's post-run check against the report's `environment.engine_version` remains the fail-closed backstop for a runner too old to enforce the field. The *tool* is unavailable. See [docs/cli/sim.md](cli/sim.md) "Pinning the simulator version". |
   | `sim` | `pdk_version_unmet` | The request's `models.pdk_version` pin is not satisfied by the installed PDK (`mismatch` or `unknown` identity), the PDK could not be resolved, or the pin was given with neither `models.pdk` nor `models.pdk_root`. Raised before any corner simulates on `local`/`local-parallel`; `remote`/`batch` reject the field with an uncoded request error (worker-side check tracked in #3462). See [docs/cli/sim.md](cli/sim.md) "Pinning the PDK revision". |
   | `sim` | `unsupported_analysis` | The request names a periodic analysis (`pss`, `pnoise`, `pac`) that `klt sim` does not implement. The *capability* is absent regardless of simulator build. Raised before any corner runs. See [docs/cli/sim.md](cli/sim.md) "Supported analyses". |
-  | `sim` | `batch_no_capacity` | `--backend batch`: 2am's fleet launcher refused the job for lack of Spot capacity in every pool, or because the shared vCPU/Spot-quota budget (`BATCH_MAX_VCPU`) is exhausted (after any `batch.capacity_wait_s` budget was spent). A fleet-wide, usually transient condition — retrying later is reasonable. See [docs/cli/sim.md](cli/sim.md) "Batch backend". |
+  | `sim` | `batch_no_capacity` | `--backend batch`: 2am's fleet launcher refused the job for a Spot pool shortage or a temporary capacity limit. Exit `75` covers the shared vCPU budget (`BATCH_MAX_VCPU`) and profile-specific vCPU slices. The fleet instance cap has its own code below. Returned after any configured `batch.capacity_wait_s` budget is spent. See [docs/cli/sim.md](cli/sim.md) "Batch backend". |
   | `sim` | `batch_concurrency_cap` | `--backend batch`: 2am's fleet launcher refused the job because the shared fleet is at `BATCH_MAX_CONCURRENT_INSTANCES` (after any `batch.capacity_wait_s` budget was spent). Transient slot contention, distinct from a Spot shortage; retrying later is reasonable. See [docs/cli/sim.md](cli/sim.md) "Batch backend". |
   | `sim` | `batch_fleet_status_unreadable` | `klt sim --list-jobs` could not obtain a valid inventory from the fleet provisioner. A successful empty inventory returns `jobs: []` and the fleet capacity figures. |
   | `sim` | `batch_cancel_nothing_to_cancel` | `klt sim --cancel JOB_ID`: the fleet's cancel verb found no pending or running instance for that job (already finished or cancelled, or unknown to the fleet tag) and wrote nothing (issue #4351). Not an infrastructure failure. See [docs/cli/sim.md](cli/sim.md) "Asynchronous submit, status and cancel". |
   | `sim` | `batch_job_cancelled` | `--backend batch`: polling (a blocking run or `--attach`) observed `status.json` state `cancelled` — the job was cancelled through the fleet; nothing is re-launched and no results are coming (issue #4351). See [docs/cli/sim.md](cli/sim.md) "Asynchronous submit, status and cancel". |
   | `sim` | `batch_runner_version_mismatch` | `--backend batch` under `batch.runner_version_check: "enforce"` (the default): the AMI manifest publishes a runner `klt` whose major.minor differs from this client's, for every image the request could boot. Refused once, before any upload or launch, so no report and no per-corner diagnostics exist (issue #2851). Not retryable without a matching runner image or client. A mismatch found only on the runner (refused with exit `87`) keeps reporting through per-corner `batch_job_failed` diagnostics with `runner_code` and, additively, one top-level `diagnostics[]` entry with this code (severity `error`, `accepted_client_release`, remedy in `message`; issue #5061). See [docs/cli/sim.md](cli/sim.md) "Pre-launch check from the AMI manifest". |
-  | `netlist` | `batch_no_capacity` | `--backend batch`: the fleet launcher refused the job for lack of Spot capacity or shared vCPU/Spot-quota budget. Usually transient; retrying later is reasonable. Nothing ran locally. See [docs/cli/netlist.md](cli/netlist.md#batch-backend). |
+  | `netlist` | `batch_no_capacity` | `--backend batch`: the fleet launcher refused the job for a temporary capacity limit, including Spot availability, the shared vCPU budget, or a profile’s vCPU slice. Usually transient; retrying later is reasonable. Nothing ran locally. See [docs/cli/netlist.md](cli/netlist.md#batch-backend). |
   | `sim` | `batch_runner_feature_unsupported` | `--backend batch` under `batch.runner_version_check: "enforce"`: the request uses a feature (currently `analysis_steps`) that every runner image the AMI manifest publishes predates. Refused once, before any upload or launch (issue #3249). The same code appears as `runner_code` on per-corner `batch_job_failed` diagnostics when the runner-side preflight finds it. Those diagnostics also carry additive `missing_features[]` (the request-feature keys the runner predates; issue #4863). See [docs/cli/sim.md](cli/sim.md) "Request-feature capability check". |
   | `sim` | `batch_runner_request_feature_predated` | A **warning** (top-level `diagnostics[]` entry, not an error code): `--backend batch` under `batch.runner_version_check: "warn"` and the request uses fields (`options.osdi_preload`, `measurements[].expr`, ...) the fleet runner `klt` predates. Lists `features[]`, `runner_klt_version`, `source` (`manifest` before launch, `runner` post-run). See [docs/cli/sim.md](cli/sim.md) "Request-feature capability check" (issue #2901). |
   | `netlist` | `batch_concurrency_cap` | `--backend batch`: the fleet launcher refused the job because the shared fleet is at `BATCH_MAX_CONCURRENT_INSTANCES`. Usually transient; retrying later is reasonable. Nothing ran locally. See [docs/cli/netlist.md](cli/netlist.md#batch-backend). |
@@ -3077,14 +3104,17 @@ report field is added and `provenance.input.content_hash` keeps meaning the top
 deck only. A stale include sets `citation.input_verified` to `false` without
 changing the item's status. See [`cli/signoff.md`](cli/signoff.md).
 
-### `klt pex --dry-run` (issue #5464)
+### `klt pex --dry-run` (issues #5464, #5511)
 
 `klt pex --dry-run` emits a **different payload** from a graded run, not a
 superset of one: `dry_run: true`, `status: "valid"`, `layout`, `deck`,
-`top`, `deck_options`, `declared_pins`, `legs`, `reference_netlist`,
-`testbenches[]` (each `{request, schematic_netlist, sim}`, where `sim` is
-the nested `klt sim --dry-run` report verbatim) and `not_checked[]`. It
-rides the same envelope at the same `SCHEMA_VERSION` (`2`) — **no bump**.
+`top`, `tops` (`null` on a zero- or one-`--top` dry run, or
+`[{"top": "<resolved cell name>"}, ...]` in `--top` order when two or more
+`--top` values are given; issue #5511), `deck_options`, `declared_pins`,
+`legs`, `reference_netlist`, `testbenches[]` (each `{request,
+schematic_netlist, sim}`, where `sim` is the nested `klt sim --dry-run`
+report verbatim) and `not_checked[]`. It rides the same envelope at the same
+`SCHEMA_VERSION` (`2`) — **no bump**.
 
 This is additive under the opt-in-flag rule above: the payload exists only
 when `--dry-run` is given, no field of the graded report changes name, type

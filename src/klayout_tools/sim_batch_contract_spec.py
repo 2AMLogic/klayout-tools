@@ -28,13 +28,9 @@ from . import (
     sim_transfer_meas,
     sim_twoport,
 )
-from .sim_batch_contract import (
-    REQUEST_FEATURE_MIN_RUNNER_VERSION,
-)
+from .sim_batch_contract import REQUEST_FEATURE_MIN_RUNNER_VERSION
 
-# --------------------------------------------------------------------------- #
 # job.json (2am's shell-command contract)
-# --------------------------------------------------------------------------- #
 
 
 @dataclass(frozen=True)
