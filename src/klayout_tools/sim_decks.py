@@ -1290,7 +1290,7 @@ def _build_deck_report(
             "engine": "ngspice",
             "engine_version": engine_version,
             "ngspice_binary": ngspice_binary,
-            "klt_version": _provenance._klt_version(),
+            "klt_version": _provenance.klt_version(),
             "max_workers": max_workers,
         },
     }
@@ -1627,7 +1627,7 @@ def _deck_batch_command(
     return (
         sim_batch._job_stderr_capture_prefix()
         + sim_batch._runner_preflight_script(
-            _provenance._klt_version(),
+            _provenance.klt_version(),
             enforce=version_check == "enforce",
             capture=sim_batch._worker_capture_command(worker_request, model_names),
         )
@@ -1712,7 +1712,7 @@ def _synthesized_deck_report(
         "environment": {
             "engine": "ngspice",
             "engine_version": None,
-            "klt_version": _provenance._klt_version(),
+            "klt_version": _provenance.klt_version(),
             "max_workers": None,
             "remote": environment,
         },
@@ -1812,9 +1812,8 @@ def _prepare_decks_batch(
     worker_request: dict[str, Any],
 ) -> tuple[sim_batch.BatchConfig, sim_batch.BatchJobSpec]:
     """Resolve the batch config and build the one job spec for a deck list,
-    before any S3 write. Job timeout is the fully-serial worst case (every
-    unit's own timeout, one after another) plus slack; the fleet's own
-    ``$EDA_JOB_CONCURRENCY`` sizing still makes a real run far faster."""
+    before any S3 write. The timeout allows for every unit to run in series,
+    plus startup slack."""
     serial_worst_s = sim_batch_plan.deck_serial_worst_s(worker_request[DECKS_FIELD])
     config = sim_batch._resolve_batch_config(
         request, corner_count=1, timeout_s=serial_worst_s
@@ -1831,6 +1830,7 @@ def _prepare_decks_batch(
         pdk_root=(request.get("models") or {}).get("pdk_root"),
         cores_per_job=ASSUMED_THREADS_PER_CORNER,
         timeout_seconds=int(math.ceil(serial_worst_s)) + 120,
+        max_launch_attempts=config.max_launch_attempts,
         inputs=(
             *(
                 sim_batch.BatchJobInput(
@@ -1978,22 +1978,19 @@ def _deck_dry_run_report(
     request_dir: str,
     backend: str,
 ) -> dict[str, Any]:
-    """``--dry-run`` for a deck list (issue #4543): the staging and batch
-    config checks a real off-host run makes before anything billable, then
-    a report of the planned units. Nothing is spawned, submitted or
-    written. ``plan_deck_units`` (already run by the caller) covers deck,
-    input and include existence on every backend."""
+    """Report planned deck units after the off-host staging and batch preflight."""
     from .sim import SCHEMA_VERSION
 
     staged: list[sim_staging.StagedFile] = []
+    spec = None
     if backend in ("remote", "batch"):
         staged, worker_request = stage_deck_job(request, request_dir=request_dir)
         if backend == "batch":
             try:
-                _prepare_decks_batch(request, staged, worker_request)
+                _, spec = _prepare_decks_batch(request, staged, worker_request)
             except sim_batch.BatchError as exc:
                 raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-    return {
+    report: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "mode": DECK_MODE,
         "dry_run": True,
@@ -2014,6 +2011,9 @@ def _deck_dry_run_report(
         ],
         "warnings": [],
     }
+    if spec is not None and spec.max_launch_attempts is not None:
+        report["batch"] = {"max_launch_attempts": spec.max_launch_attempts}
+    return report
 
 
 def _run_decks_batch_pending(

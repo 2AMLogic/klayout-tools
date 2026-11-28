@@ -165,8 +165,7 @@ class DerivedLayer:
     but omitting ``.join(X)`` shrinks the enclosing region itself, so
     geometry the official rule passes is reported as under-enclosed (an
     unsound false positive in the PDK's own PCells, which the caller cannot
-    edit). Transcribe ``join`` terms with this mode rather than dropping
-    them.
+    edit). Transcribe ``join`` terms with this mode rather than dropping them.
 
     Because the two inputs are alternatives rather than a scope, a
     ``"union"`` rule is skipped only when **both** ``base`` and
@@ -765,20 +764,21 @@ class DrcRule:
     conservative value every pre-existing rule keeps, so the gate's
     behaviour is unchanged for them.
 
-    ``other_layer_selection`` (issue #2688) narrows the ``other_layer``
-    side of a two-layer rule to a whole-polygon sub-population of that
-    drawn layer, the same way a ``.not(...)``-free official selector does.
-    The only supported value is ``"squares"``: ``other_layer``'s *merged*
-    polygons filtered by ``klayout.db.Region.squares()`` -- the complement
-    of the DRC-DSL ``non_squares`` selector sg13g2's runset uses to split
-    square contacts from contact bars (``contbar = cont_nseal.non_squares;
-    cont_sq = cont_nseal.not(contbar)``, ``ihp-sg13g2.drc``). A contact bar
-    (or any non-square merged contact shape) is therefore neither measured
-    for margin nor reported by the #318 zero-overlap escape term of a rule
-    using this selection -- matching ``Cnt.c``, which never applied to
-    bars (those are ``CntB.*``'s job). ``None`` (the default, every
-    pre-existing rule) reads ``other_layer``'s full drawn shapes exactly as
-    before this field existed. Any other value is a deck-authoring mistake
+    ``other_layer_selection`` (issue #2688) narrows the ``other_layer`` side of a
+    two-layer rule to a whole-polygon sub-population of that drawn layer, the same way a
+    ``.not(...)``-free official selector does. ``"squares"``: ``other_layer``'s *merged*
+    polygons filtered by ``klayout.db.Region.squares()`` -- the complement of the
+    DRC-DSL ``non_squares`` selector sg13g2's runset uses to split square contacts from
+    contact bars (``contbar = cont_nseal.non_squares; cont_sq =
+    cont_nseal.not(contbar)``, ``ihp-sg13g2.drc``). A contact bar (or any non-square
+    merged contact shape) is therefore neither measured for margin nor reported by the
+    #318 zero-overlap escape term of a rule using this selection -- matching ``Cnt.c``,
+    which never applied to bars (those are ``CntB.*``'s job). ``"not_butted"`` (issue
+    #7970) drops, on a ``derived_layer`` rule, every ``other_layer`` polygon touching a
+    butted diffusion pair, gf180mcu's NP.3/PP.3 operand; see
+    :mod:`klayout_tools.drc_butted_diffusion`. ``None`` (the default, every pre-existing
+    rule) reads ``other_layer``'s full drawn shapes exactly as before this field
+    existed. Any other value is a deck-authoring mistake
     :func:`~klayout_tools.drc.run_drc` rejects loudly with the rule id.
 
     ``layer_selection`` (issues #2943, #3139) is the same ``"squares"``
@@ -786,8 +786,8 @@ class DrcRule:
     sg13g2's ``Cnt.a``/``Cnt.b``): contact bars, and rows of abutting
     contacts that merge into a strip, are left to the ``CntB.*`` family
     rather than measured as one oversized contact. ``None`` (the default)
-    checks the full drawn layer as before; it cannot be combined with
-    ``derived_layer``.
+    checks the full drawn layer. Sky130 ordinary-cut selectors apply the licon.1
+    and ct.1_a/b exemptions (#2835). All selectors exclude ``derived_layer``.
 
     ``report_escapes`` (issue #3001) controls the #318 zero-overlap escape
     term of an ``"enclosing"``/``"enclosed"`` rule. ``True`` (the default,
@@ -845,6 +845,8 @@ class DrcRule:
     text_exempt: Any = None  # `drc_text_exempt.TextMarkerDeviceSpec` (#5442)
     approximations: list[dict[str, str]] | None = None
     other_layer_subtract: tuple[tuple[int, int], ...] = ()
+    band_spec: Any = None  # `drc_edge_band.EdgeBandSpec` -- thresholds by depth (#7955)
+    butted_spec: Any = None  # `drc_butted_diffusion.ButtedEdgeSpec` -- butted edges
     extension_spec: Any = None  # `drc_implant_extension.ImplantExtensionSpec` (#7969)
 
 

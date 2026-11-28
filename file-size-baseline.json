@@ -81,7 +81,7 @@
     },
     {
       "path": "native/wave/src/fst.rs",
-      "lines": 683
+      "lines": 607
     },
     {
       "path": "native/wave/src/parser.rs",
@@ -229,7 +229,7 @@
     },
     {
       "path": "src/klayout_tools/decks/sg13g2.py",
-      "lines": 2941
+      "lines": 2663
     },
     {
       "path": "src/klayout_tools/decks/sky130.py",
@@ -281,15 +281,11 @@
     },
     {
       "path": "src/klayout_tools/extract.py",
-      "lines": 9157
+      "lines": 8794
     },
     {
       "path": "src/klayout_tools/extract_abstract.py",
       "lines": 1938
-    },
-    {
-      "path": "src/klayout_tools/extract_batch.py",
-      "lines": 525
     },
     {
       "path": "src/klayout_tools/extract_finfet.py",
@@ -337,15 +333,15 @@
     },
     {
       "path": "src/klayout_tools/gen.py",
-      "lines": 3931
+      "lines": 3733
     },
     {
       "path": "src/klayout_tools/gen_compose.py",
-      "lines": 4700
+      "lines": 4661
     },
     {
       "path": "src/klayout_tools/gen_compose_routing.py",
-      "lines": 4803
+      "lines": 4771
     },
     {
       "path": "src/klayout_tools/gen_describe.py",
@@ -389,7 +385,7 @@
     },
     {
       "path": "src/klayout_tools/lvs.py",
-      "lines": 5887
+      "lines": 5850
     },
     {
       "path": "src/klayout_tools/lvs_combine.py",
@@ -405,7 +401,7 @@
     },
     {
       "path": "src/klayout_tools/lvs_mismatch.py",
-      "lines": 2194
+      "lines": 2193
     },
     {
       "path": "src/klayout_tools/lvs_netgen.py",
@@ -417,7 +413,7 @@
     },
     {
       "path": "src/klayout_tools/lvs_runset.py",
-      "lines": 759
+      "lines": 613
     },
     {
       "path": "src/klayout_tools/macros.py",
@@ -437,7 +433,7 @@
     },
     {
       "path": "src/klayout_tools/netlist_batch.py",
-      "lines": 753
+      "lines": 652
     },
     {
       "path": "src/klayout_tools/netlist_capacitor_recovery.py",
@@ -481,7 +477,7 @@
     },
     {
       "path": "src/klayout_tools/place_and_route.py",
-      "lines": 2554
+      "lines": 2443
     },
     {
       "path": "src/klayout_tools/place_and_route_batch.py",
@@ -509,7 +505,7 @@
     },
     {
       "path": "src/klayout_tools/post_route_sta.py",
-      "lines": 4108
+      "lines": 4034
     },
     {
       "path": "src/klayout_tools/power.py",
@@ -517,7 +513,7 @@
     },
     {
       "path": "src/klayout_tools/power_intent.py",
-      "lines": 595
+      "lines": 568
     },
     {
       "path": "src/klayout_tools/precheck.py",
@@ -545,7 +541,7 @@
     },
     {
       "path": "src/klayout_tools/signoff.py",
-      "lines": 6554
+      "lines": 6337
     },
     {
       "path": "src/klayout_tools/signoff_attest.py",
@@ -553,7 +549,7 @@
     },
     {
       "path": "src/klayout_tools/signoff_generator_batch.py",
-      "lines": 649
+      "lines": 630
     },
     {
       "path": "src/klayout_tools/signoff_power_delivery.py",
@@ -561,7 +557,7 @@
     },
     {
       "path": "src/klayout_tools/sim.py",
-      "lines": 10705
+      "lines": 9054
     },
     {
       "path": "src/klayout_tools/sim_batch.py",
@@ -629,7 +625,7 @@
     },
     {
       "path": "src/klayout_tools/synthesize.py",
-      "lines": 4370
+      "lines": 4255
     },
     {
       "path": "src/klayout_tools/synthesize_arithmetic.py",

@@ -147,26 +147,44 @@ def test_flagged_portions_match_the_pinned_foundry_expressions(shapes):
     assert _portions(far) == _portions(pp5di)
 
 
-def test_far_rule_keeps_the_two_gaps_owned_by_issue_7970(tmp_path):
-    """Deliberately unchanged here.  The far rule still keeps ``PCOMP`` edges
-    that coincide with an ``Nplus`` edge (``PP.5di`` drops them) and still
-    measures with the engine's default ``euclidian`` metric (``PP.5di`` is
-    ``projection``): a flush butted edge is reported, and a corner distance
-    stretches a 10nm finding 17nm into the 20nm portion beside it."""
+def test_far_rule_excludes_butted_edges_and_uses_projection(tmp_path):
     flush = _pcomp_tap((200, 200, 0, 200), _BUTTED_NCOMP)
     stepped = [
         (COMP, kdb.Box(0, 0, 2000, 1000)),
         (PPLUS, kdb.Box(-200, -200, 2020, 600)),
         (PPLUS, kdb.Box(-200, 600, 2010, 1200)),
     ]
-    for shapes, curated, foundry in (
-        (flush, [((2000, 0), (2000, 1000))], []),
-        (stepped, [((2000, 583), (2000, 1000))], [((2000, 600), (2000, 1000))]),
+    for shapes, expected in (
+        (flush, []),
+        (stepped, [((2000, 600), (2000, 1000))]),
     ):
-        assert _counts(tmp_path, shapes)[:2] == (0, 1)
+        assert _counts(tmp_path, shapes)[:2] == (0, len(expected))
         cell, layout = _loaded(shapes)
-        assert _portions(_curated_pp5(cell, layout)[1]) == curated
-        assert _portions(_foundry_pp5(cell, layout)[1]) == foundry
+        assert _portions(_curated_pp5(cell, layout)[1]) == expected
+        assert _portions(_foundry_pp5(cell, layout)[1]) == expected
+
+
+@pytest.mark.parametrize(
+    ("mask", "expected"),
+    [
+        ((0, 0, 1000, 1000), [((1000, 1000), (2000, 1000))]),
+        (
+            (0, 300, 1000, 700),
+            [((1000, 700), (1000, 1000)), ((1000, 1000), (2000, 1000))],
+        ),
+    ],
+)
+def test_far_rule_cuts_both_the_well_band_and_the_butted_mask(mask, expected):
+    cell, layout = _loaded(
+        [
+            (COMP, kdb.Box(0, 0, 2000, 1000)),
+            (PPLUS, kdb.Box(1000, -10, 2160, 1010)),
+            (NPLUS, kdb.Box(*mask)),
+            (NWELL, kdb.Box(-2000, -1000, 3000, 100)),
+        ]
+    )
+    assert _portions(_curated_pp5(cell, layout)[1]) == expected
+    assert _portions(_foundry_pp5(cell, layout)[1]) == expected
 
 
 def _canon(edge):

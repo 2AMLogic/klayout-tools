@@ -149,6 +149,18 @@ def run_implant_extension(
     distance = round(rule.threshold_dbu * setup.dbu_scale)
     escaped = _escaped(rule, checked, implant)
 
+    if spec.selection == "far" and rule.butted_spec is not None:
+        distance = math.floor(0.5 + rule.threshold_dbu * setup.dbu_scale)
+        return _far_pairs(
+            cell,
+            layout,
+            rule,
+            checked.outside(deep_well),
+            implant.outside(deep_well),
+            band,
+            distance,
+        ), escaped
+
     if spec.selection == "far":
         return far_edges.enclosed_check(implant_edges, distance), escaped
 
@@ -189,6 +201,37 @@ def _escaped(rule: Any, checked: Any, implant: Any) -> Any | None:
     if not rule.report_escapes:
         return None
     return checked.interacting(implant) - implant
+
+
+def _far_pairs(
+    cell: Any,
+    layout: Any,
+    rule: Any,
+    checked: Any,
+    implant: Any,
+    band: Any,
+    distance: int,
+) -> Any:
+    """Measure visible far PCOMP edges outside the band and the butted mask."""
+    import klayout.db as kdb
+
+    from .drc_butted_diffusion import (
+        butted_edge_selection,
+        rest_pairs,
+        visible_enclosure_sources,
+    )
+
+    selection = butted_edge_selection(rule, cell, layout)
+    assert selection is not None  # The far rule declares a butted_spec.
+    if band.is_empty():
+        return rest_pairs(checked, implant, distance, selection)
+    result = kdb.EdgePairs()
+    for source in visible_enclosure_sources(
+        checked, implant, distance, selection.options
+    ):
+        for edge in (kdb.Edges(source.first) - band).each():
+            result.insert(selection.measure(edge, source, distance))
+    return result
 
 
 def _one_per_portion(edge_pair_sets: list[Any]) -> Any:
