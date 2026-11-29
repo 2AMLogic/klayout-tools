@@ -49,8 +49,8 @@ from .drc_klayout_abort import (
     deck_aborted_error,
 )
 from .drc_klayout_app import (
+    _klayout_environment,
     _preflight_klayout_version,
-    _recorded_klayout_binary,
     _resolve_klayout_executable,
     _warn_binary_mismatch,
 )
@@ -1130,6 +1130,7 @@ def run_drc_klayout_engine(
     klayout_binary: str | None = None,
     native_deck: dict | None = None,
     keep_deck_artifacts: str | None = None,
+    _publish_artifacts_on_success: bool = True,
     expect_deck_hash: str | None = None,
 ) -> dict[str, Any]:
     """Run a PDK-native KLayout DRC-DSL rule-deck script (``deck_file``,
@@ -1144,18 +1145,10 @@ def run_drc_klayout_engine(
     ahead of the main script. The ``.lyrdb`` suffix requests the structured
     RDB XML consumed by :func:`_parse_klayout_rdb_report`.
 
-    ``deck_vars`` (issue #1302, CLI: repeatable ``--deck-var name=value``)
-    appends additional ``-rd name=value`` pairs to the invocation, after the
-    ``input``/``report`` pair, in insertion order. Some PDK-native decks are
-    assembled from feature-toggle globals a PDK's own run wrapper would
-    normally set (FEOL/BEOL enable flags, a metal-stack selector, etc.) and
-    gate every rule behind them -- without a way to set those extra globals,
-    every rule's enable condition evaluates false and the deck silently
-    checks nothing while still producing a well-formed, empty report (a
-    false "clean" verdict indistinguishable from a real one). ``deck_vars``
-    is empty/``None`` by default, so the existing zero-config contract for a
-    self-contained deck (e.g. sky130A's ``sky130A.lydrc``, which needs only
-    ``input``/``report``) is unchanged.
+    ``deck_vars`` (--deck-var, #1302) appends ordered ``-rd name=value`` pairs
+    after ``input`` and ``report``. Set the PDK wrapper's FEOL, BEOL or metal-stack
+    globals when its deck gates rules on them. Missing toggles can leave a
+    valid empty report. Self-contained decks such as sky130A need no extras.
 
     ``negative_control`` (issue #3076, CLI ``--negative-control``) names a
     known-bad fixture layout that the same deck must flag: it is run first
@@ -1360,7 +1353,7 @@ def run_drc_klayout_engine(
 
     klayout_exe, klayout_override = _resolve_klayout_executable(klayout_binary)
     klayout_app_version = _preflight_klayout_version(klayout_exe, min_klayout_version)
-    recorded_binary = _recorded_klayout_binary(klayout_exe, klayout_override)
+    environment = _klayout_environment(klayout_exe, klayout_override)
 
     negative_control_result = None
     if negative_control is not None:
@@ -1411,7 +1404,10 @@ def run_drc_klayout_engine(
             input_path = os.path.join(work_dir, "input-top.gds")
             top_cells[0].write(input_path)
         with retained_deck_artifacts(
-            keep_deck_artifacts, report_path, expect_deck_hash
+            keep_deck_artifacts,
+            report_path,
+            expect_deck_hash,
+            publish_on_success=_publish_artifacts_on_success,
         ) as (raw_log_dir, fields):
             completed = launch_klayout_deck(
                 klayout_exe,
@@ -1503,8 +1499,11 @@ def run_drc_klayout_engine(
         "deck": deck_file,
         "engine": "klayout",
         **({} if top is None else {"top": top}),  # issue #7000: replayed on --rerun
-        "environment": {"klayout_binary": recorded_binary},
-        # Record a tolerated partial verdict (#1941).
+        "environment": environment,
+        # Additive, and present *only* when --allow-deck-errors actually
+        # tolerated a failed deck run (issue #1941) -- an ordinary run's
+        # payload is unchanged, and a tolerated one is self-describing
+        # rather than silently "clean".
         **(
             {
                 "engine_deck_errors": {

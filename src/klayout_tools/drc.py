@@ -2601,9 +2601,9 @@ def rerun_drc_report(
     Diffs the fresh report against the committed one via
     :func:`klayout_tools.drc_report_check.drc_rerun_result`. Its
     ``DRC_RERUN_EXCLUDE_PATHS`` covers volatile provenance versions, including
-    ``provenance.klayout_module_version``, and the host-local
-    ``environment.klayout_binary``. Native-run evidence in ``deck_artifacts`` and
-    ``deck_output`` is excluded because logs contain run-specific paths and timings.
+    ``provenance.klayout_module_version``, the host-local binary path and SHA-256,
+    and ``repeat``. Native output and retained files (``deck_output`` and
+    ``deck_artifacts``) are excluded because paths and timings vary between runs.
     ``status: "drifted"`` reports other differences, including violations
     and the input content hash, which ``--check`` also verifies.
 

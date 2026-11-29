@@ -2600,6 +2600,31 @@ status upgrade: a zero-finding, zero-category run stays `coverage_unknown`
 (exit 4), `--expect-rule-categories 0` remains rejected, and klt parses
 nothing from the log. `--rerun` excludes it from the drift diff.
 
+**The klayout binary's build identity** (issue #8141): every `klt drc --engine
+klayout` report's `environment` block carries `klayout_binary_sha256` beside
+`klayout_binary` — the lowercase bare-hex SHA-256 of the file that path names,
+or `null` when it is not a readable existing file (recorded, never a failure;
+the field name carries the algorithm, like `klt sim`'s `binary_sha256`). It is
+the build axis `provenance.klayout_version` cannot see: two KLayout 0.30.12
+builds that print the same `-v` returned different marker counts on identical
+input, so `klayout_version` alone does not identify the engine. A wrapper
+script on `PATH` is hashed as the wrapper. `--list-rule-categories` records
+`klayout_binary` only.
+
+**Repeated native runs** (issue #8141): `klt drc --engine klayout --repeat N`
+adds one top-level `repeat` object — `{"requested": N, "stable": <bool>,
+"distinct_marker_sets": <int>, "runs": [{"violation_count": <int>,
+"marker_set_sha256": <hex>}, …]}` — after running the deck `N` times in fresh
+KLayout processes. `marker_set_sha256` is the SHA-256 of the canonical JSON
+(sorted keys, compact separators) of that run's serialized `rule_counts` and
+`violations`; `stable` is `distinct_marker_sets == 1`. Every other field is
+run 1's, byte-for-byte as a single run writes it, so `status` and the exit
+code never follow `repeat` — `repeat.stable` is the machine-readable signal,
+and an unstable set also emits one `klt: warning:` stderr line (deferred
+under `--format json`, like every warning). Absent without the flag; additive,
+no `schema_version` bump. `--rerun` excludes it (a replay is a single run)
+and the digest (a report committed before it never carried one).
+
 `nothing_checked` and `nothing_checked_reasons` remain available. In a v1
 coverage block, zero means **known** zero actual checked work. It is not a
 synonym for partial, unknown, attempted, or inapplicable work. Real errored

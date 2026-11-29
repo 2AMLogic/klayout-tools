@@ -35,7 +35,7 @@
         "deck": {"type": "string", "description": "Curated engine: the deck name (e.g. `sky130`). `--engine klayout`: the deck script's own path."},
         "top": {"type": "string", "description": "Present only when `--top` named the cell to check (issue #7000): the exact requested top-cell name, recorded verbatim — including on a single-top stream — so `klt drc --check --rerun` replays the recorded scope. Absent on an unscoped run; a report without it reruns with the engine's default scope."},
         "engine": {"type": "string", "enum": ["curated", "klayout"], "description": "`klayout` on a `--engine klayout` report; the curated engine omits it."},
-        "environment": {"type": "object", "description": "`--engine klayout` reports only (the curated engine omits it); always present for that engine (issues #4950/#5844), including a run that tolerated a failed deck via `--allow-deck-errors`: `klayout_binary` is the resolved override path when `--klayout-binary`/`$KLT_KLAYOUT_BINARY` was in force, else the PATH-resolved absolute path of the `klayout` that ran (the bare name when nothing on PATH resolves).", "properties": {"klayout_binary": {"type": "string"}}, "additionalProperties": true},
+        "environment": {"type": "object", "description": "`--engine klayout` reports only (the curated engine omits it); always present for that engine (issues #4950/#5844), including a run that tolerated a failed deck via `--allow-deck-errors`: `klayout_binary` is the resolved override path when `--klayout-binary`/`$KLT_KLAYOUT_BINARY` was in force, else the PATH-resolved absolute path of the `klayout` that ran (the bare name when nothing on PATH resolves). `klayout_binary_sha256` (issue #8141) is the lowercase bare-hex SHA-256 of that file -- two builds of one version print the same `-v`, so only the digest tells them apart -- or `null` when the recorded path is not a readable existing file (the bare-name fallback); it hashes whatever the recorded path names, so a wrapper script on `PATH` hashes the wrapper. A `--list-rule-categories` listing records `klayout_binary` only.", "properties": {"klayout_binary": {"type": "string"}, "klayout_binary_sha256": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"}}, "additionalProperties": true},
         "dbu_um": {"type": "number", "description": "Database unit in micrometres; violation coordinates are integers in this unit."},
         "status": {"$ref": "#/$defs/status"},
         "violation_count": {"type": "integer", "minimum": 0},
@@ -66,6 +66,7 @@
         "engine_deck_errors": {"$ref": "#/$defs/engine_deck_errors"},
         "coverage_assertion": {"$ref": "#/$defs/coverage_assertion"},
         "deck_output": {"$ref": "#/$defs/deck_output"},
+        "repeat": {"$ref": "#/$defs/repeat"},
         "deck_artifacts": {"$ref": "#/$defs/deck_artifacts"},
         "native_deck": {
           "type": "object",
@@ -98,6 +99,7 @@
           "engine_deck_errors": false,
           "coverage_assertion": false,
           "deck_output": false,
+          "repeat": false,
           "deck_artifacts": false,
           "violations_truncated": false,
           "violations_serialized": false
@@ -450,6 +452,30 @@
         "stdout": {"type": "string"},
         "truncated": {"type": "boolean"},
         "line_count": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": true
+    },
+    "repeat": {
+      "description": "`--engine klayout --repeat N` only (issue #8141): the deck was run `N` times, each in a fresh KLayout process. `stable` is `true` when every run serialized the same `rule_counts`/`violations` (`distinct_marker_sets: 1`); `runs[i]` carries run `i+1`'s `violation_count` and `marker_set_sha256` (the bare-hex SHA-256 of the canonical JSON of those two fields). The rest of the report is run 1's, unchanged, so `status` and the exit code never follow this block; an unstable set also warns on stderr. Compared fields are the serialized ones: under `--max-violations` a difference past the cap shows only through `violation_count`/`rule_counts`. Absent without the flag, and on every `--check --rerun` replay (a single run); excluded from the `--rerun` diff.",
+      "type": "object",
+      "required": ["requested", "stable", "distinct_marker_sets", "runs"],
+      "properties": {
+        "requested": {"type": "integer", "minimum": 1, "maximum": 50},
+        "stable": {"type": "boolean"},
+        "distinct_marker_sets": {"type": "integer", "minimum": 1},
+        "runs": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["violation_count", "marker_set_sha256"],
+            "properties": {
+              "violation_count": {"type": "integer", "minimum": 0},
+              "marker_set_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+            },
+            "additionalProperties": true
+          }
+        }
       },
       "additionalProperties": true
     },

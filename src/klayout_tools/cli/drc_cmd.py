@@ -65,10 +65,10 @@ from ..drc import (
     load_rule_category_manifest,
     parse_rule_selectors,
     run_drc,
-    run_drc_klayout_engine,
 )
 from ..drc_crosscheck import crosscheck_exit_code, run_drc_crosscheck
 from ..drc_klayout_artifacts import check_deck_artifact_paths, hold_deck_artifacts_dir
+from ..drc_klayout_repeat import check_repeat_engine, run_drc_klayout_engine_repeated
 from . import _drc_list_categories
 from . import _drc_native as native_deck
 from . import _request_document as reqdoc
@@ -221,13 +221,9 @@ def _non_default_flags(
     ]
 
 
-#: Every top-level field a ``klt drc`` request document may carry (issue
-#: #1867), mapped to the argparse ``dest`` it stands in for -- one entry per
-#: flag this command accepts, plus the positional ``file``. Only ``deck_vars``
-#: differs from its ``dest`` (the flag itself, ``--deck-var``, is singular
-#: because it is repeatable). ``tests/test_drc.py`` asserts this covers the
-#: subparser's whole flag surface, so a flag added later cannot silently
-#: become unreachable from the request form.
+#: Map request fields to argparse destinations, including the positional file.
+#: The repeatable --deck-var uses the singular dest. tests/test_drc.py checks
+#: that every flag remains reachable through a request document (#1867).
 _REQUEST_FIELD_DESTS = {
     "file": "file",
     "deck": "deck",
@@ -253,6 +249,7 @@ _REQUEST_FIELD_DESTS = {
     "output": "output",
     "tile": "tile",
     "max_violations": "max_violations",
+    "repeat": "repeat",
 }
 
 
@@ -334,6 +331,7 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
             "max_violations": reqdoc.get_int(
                 request, "max_violations", verb="drc", error_cls=DrcError
             ),
+            "repeat": reqdoc.get_int(request, "repeat", verb="drc", error_cls=DrcError),
         }
     )
 
@@ -405,7 +403,7 @@ def _run_klayout_engine(args: argparse.Namespace) -> dict:
     if deck_file is None:
         raise DrcError(native_deck.no_deck_message(args))
     check_deck_artifact_paths(args.keep_deck_artifacts, args.output)
-    return run_drc_klayout_engine(
+    return run_drc_klayout_engine_repeated(
         args.file,
         deck_file,
         top=args.top,
@@ -424,12 +422,15 @@ def _run_klayout_engine(args: argparse.Namespace) -> dict:
         negative_control=args.negative_control,
         negative_control_categories=_negative_control_categories(args),
         max_violations=args.max_violations,
+        repeat=args.repeat,
         keep_deck_artifacts=args.keep_deck_artifacts,
         expect_deck_hash=args.expect_deck_hash,
     )
 
 
 def _run(args: argparse.Namespace) -> dict:
+    if args.repeat is not None:
+        check_repeat_engine(args.engine)
     if args.engine == "both":
         return _run_crosscheck(args)
     if args.max_violations is not None and args.max_violations < 0:

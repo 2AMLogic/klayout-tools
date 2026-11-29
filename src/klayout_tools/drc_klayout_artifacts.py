@@ -80,7 +80,11 @@ def hold_deck_artifacts_dir(directory: str | None) -> Iterator[None]:
 
 @contextmanager
 def retained_deck_artifacts(
-    directory: str | None, report_path: str, expected_hash: str | None
+    directory: str | None,
+    report_path: str,
+    expected_hash: str | None,
+    *,
+    publish_on_success: bool = True,
 ) -> Iterator[tuple[Path | None, dict[str, Any]]]:
     """Stage raw files while the caller runs the deck and records its provenance.
 
@@ -108,8 +112,9 @@ def retained_deck_artifacts(
                     _publish(stage, target, Path(report_path))
                     raise
                 assert_deck_hash(fields, expected_hash, DrcError)
-                files = _publish(stage, target, Path(report_path))
-                fields["deck_artifacts"] = {"dir": directory, "files": files}
+                if publish_on_success:
+                    files = _publish(stage, target, Path(report_path))
+                    fields["deck_artifacts"] = {"dir": directory, "files": files}
     except OSError as exc:
         raise DrcError(
             f"could not retain deck artifacts in '{directory}': {exc}"

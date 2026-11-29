@@ -1,0 +1,143 @@
+"""Shared opening rules and well-island geometry on GF180MCU (#8049)."""
+
+import pytest
+
+from klayout_tools.drc import run_drc
+from klayout_tools.gen import GenError, generate
+from test_gen_guard_ring_gap import _gap_port, _write_tech_lef
+from test_gen_guard_ring_gap import _isolate as _isolate
+from test_gen_guard_ring_gap import both_pdk_root as both_pdk_root
+
+
+@pytest.mark.parametrize("generator", ["guard_ring", "well_island"])
+@pytest.mark.parametrize("width_um", [0.39, 0.4, 0.719])
+def test_gf180_tap_ring_rejects_gap_below_implant_minimum(
+    tmp_path, both_pdk_root, width_um, generator
+):
+    output = tmp_path / "narrow_guard_ring.gds"
+    with pytest.raises(
+        GenError, match=rf"{generator}.*ring_gap_um.*GF180MCU.*0\.72.*implant spacing"
+    ):
+        generate(
+            {
+                "generator": generator,
+                "pdk": {"variant": "gf180mcuD", "root": str(both_pdk_root)},
+                "params": {"ring_gap_side": "S", "ring_gap_um": width_um},
+                "options": {"output": str(output)},
+            }
+        )
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("generator", ["guard_ring", "well_island"])
+def test_gf180_tap_ring_rejects_gap_that_rounds_below_minimum(
+    tmp_path, both_pdk_root, generator
+):
+    # At 128 DBU/µm the 0.72 µm request would draw a 92-DBU (0.71875 µm) cut.
+    _write_tech_lef(both_pdk_root, 128)
+    output = tmp_path / "rounded_gap.gds"
+    with pytest.raises(GenError, match=r"0\.72.*after grid snapping"):
+        generate(
+            {
+                "generator": generator,
+                "pdk": {"variant": "gf180mcuD", "root": str(both_pdk_root)},
+                "params": {"ring_gap_side": "S", "ring_gap_um": 0.72},
+                "options": {"output": str(output)},
+            }
+        )
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("generator", ["guard_ring", "well_island"])
+def test_sky130_tap_ring_accepts_0_40_um_gap(tmp_path, both_pdk_root, generator):
+    output = tmp_path / "sky130_guard_ring.gds"
+    report = generate(
+        {
+            "generator": generator,
+            "pdk": {"variant": "sky130A", "root": str(both_pdk_root)},
+            "params": {
+                "contacts_per_side": 2,
+                "ring_gap_side": "S",
+                "ring_gap_um": 0.4,
+            },
+            "options": {"output": str(output)},
+        }
+    )
+    assert _gap_port(report)["width_um"] == 0.4
+    assert run_drc(str(output), "sky130")["violations"] == []
+
+
+@pytest.mark.parametrize(
+    ("side", "width", "offset", "height", "cuts"),
+    [
+        ("", 0, 0, 3.0, 8),
+        ("S", 0.72, 0, 3.0, 6),
+        ("S", 0.75, 0, 3.0, 6),
+        ("S", 0.80, 0, 3.0, 6),
+        ("E", 0.72, 0.0395, 3.008, 6),
+        ("W", 0.72, 0.041, 3.0, 7),
+    ],
+)
+def test_gf180_well_island_draws_and_reports_drc_clean_opening(
+    tmp_path, both_pdk_root, side, width, offset, height, cuts
+):
+    import klayout.db as kdb
+
+    _write_tech_lef(both_pdk_root, 2000)
+    output = tmp_path / "island.gds"
+    report = generate(
+        {
+            "generator": "well_island",
+            "pdk": {"variant": "gf180mcuD", "root": str(both_pdk_root)},
+            "params": {
+                "contacts_per_side": 2,
+                "net": "VDD",
+                "inner_height_um": height,
+                "ring_gap_side": side,
+                "ring_gap_um": width,
+                "ring_gap_offset_um": offset,
+            },
+            "options": {"output": str(output)},
+        }
+    )
+    layout = kdb.Layout()
+    layout.read(str(output))
+    cell = layout.top_cell()
+    contacts = kdb.Region(cell.begin_shapes_rec(layout.layer(33, 0)))
+    assert contacts.count() == report["device_count"] == cuts
+    assert run_drc(str(output), "gf180mcu")["violations"] == []
+    assert {p["net"] for p in report["ports"] if p["name"].startswith("TAP_")} == {
+        "VDD"
+    }
+    labels = list(kdb.Texts(cell.begin_shapes_rec(layout.layer(34, 10))).each())
+    assert [label.string for label in labels] == ["VDD"]
+    anchor = kdb.Point(labels[0].x, labels[0].y)
+    metal = kdb.Region(cell.begin_shapes_rec(layout.layer(34, 0)))
+    assert any(polygon.inside(anchor) for polygon in metal.each())
+    well = kdb.Region(cell.begin_shapes_rec(layout.layer(21, 0))).bbox()
+    assert [well.left, well.bottom, well.right, well.top] == [
+        round(report["drc_hints"]["well_box_um"][edge] / layout.dbu)
+        for edge in ("x0", "y0", "x1", "y1")
+    ]
+
+
+def test_gf180_well_island_checks_clearance_after_well_snapping(
+    tmp_path, both_pdk_root
+):
+    # The unsnapped well ends at 4.358 µm. Its drawn edge at 4.360 µm
+    # leaves just 1.398 µm to the other well, below the 1.400 µm floor.
+    output = tmp_path / "island.gds"
+    with pytest.raises(GenError, match=r"only 1\.398um, but 1\.4um is required"):
+        generate(
+            {
+                "generator": "well_island",
+                "pdk": {"variant": "gf180mcuD", "root": str(both_pdk_root)},
+                "params": {
+                    "inner_height_um": 3.008,
+                    "ring_width_um": 0.6,
+                    "isolate_from": [[0.0, 5.758, 3.0, 8.0, "OTHER"]],
+                },
+                "options": {"output": str(output)},
+            }
+        )
+    assert not output.exists()

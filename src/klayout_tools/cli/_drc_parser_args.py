@@ -41,6 +41,24 @@ def add_klayout_app_args(drc_parser: argparse.ArgumentParser) -> None:
             "distro one. See docs/cli/drc.md, 'Engine' -> 'klayout'."
         ),
     )
+    drc_parser.add_argument(
+        "--repeat",
+        dest="repeat",
+        metavar="N",
+        default=None,
+        help=(
+            "run the native deck N times, each in a fresh klayout "
+            "subprocess (--engine klayout only; 1-50), and add a `repeat` "
+            "block to the report: whether the marker set was stable "
+            "(`stable`, `distinct_marker_sets`) and each run's "
+            "`violation_count` and `marker_set_sha256`. The rest of the "
+            "report -- status, violations, exit code -- is run 1's. A deck "
+            "whose markers vary between runs is thereby visible instead of "
+            "recorded as whichever count came out; an unstable set also "
+            "warns on stderr. Request field: `repeat`. See docs/cli/drc.md, "
+            "'Engine' -> 'klayout' -> 'Pinning the KLayout application'."
+        ),
+    )
 
 
 def add_rule_listing_args(drc_input_group: argparse._MutuallyExclusiveGroup) -> None:

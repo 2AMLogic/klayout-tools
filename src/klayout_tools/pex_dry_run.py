@@ -22,6 +22,11 @@ from typing import Any
 from . import env_provenance, pex_async
 from ._paths import _resolve_relative
 from .decks import UnknownExtractionDeckError, get_parasitics_deck
+from .decks.parasitics import (
+    InvalidDeckOptionError,
+    device_deck_options,
+    resolve_parasitic_corner,
+)
 from .extract import ExtractError
 from .extract_pdk_resolve import resolve_pdk_and_model_bindings
 from .extract_preflight import preflight_layout, require_declared_set_for_rename
@@ -102,17 +107,20 @@ def _extraction_preflight(
     :func:`~klayout_tools.pex.run_pex` wraps its own ``run_extract`` call in,
     so a dry run's message is the real run's message.
     """
+    device_options = device_deck_options(options.deck_options)
     try:
         pdk_info, _model_bindings = resolve_pdk_and_model_bindings(
             deck_name=deck_name,
-            deck_options=options.deck_options,
+            deck_options=device_options,
             pdk_variant=options.pdk_variant,
             pdk_root=options.pdk_root,
             device_models=options.device_models,
         )
         try:
-            get_parasitics_deck(deck_name)
-        except UnknownExtractionDeckError as exc:
+            resolve_parasitic_corner(
+                deck_name, get_parasitics_deck(deck_name), options.deck_options
+            )
+        except (InvalidDeckOptionError, UnknownExtractionDeckError) as exc:
             raise ExtractError(str(exc)) from exc
 
         _tie, critical_nets_set, parasitics_nets_set, _variants, net_selectors = (
@@ -153,7 +161,7 @@ def _extraction_preflight(
             layout_path,
             deck_name,
             top=options.top,
-            deck_options=options.deck_options,
+            deck_options=device_options,
             label_layers=options.label_layers,
             refuse_options={
                 "--top-cell-pins": False,
@@ -252,7 +260,9 @@ def _resolved_deck_options(
     from .decks import resolve_deck_option_values
 
     try:
-        return dict(resolve_deck_option_values(deck_name, deck_options))
+        return dict(
+            resolve_deck_option_values(deck_name, deck_options, parasitics=True)
+        )
     except Exception:  # pragma: no cover -- the deck resolved moments ago
         return dict(deck_options or {})
 
