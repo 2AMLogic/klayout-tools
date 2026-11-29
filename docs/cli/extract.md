@@ -5859,6 +5859,27 @@ implementation is issue #217). When the flag is omitted the parasitics path is
 skipped entirely and the written SPICE and JSON are byte-identical to a
 schematic-equivalent extraction.
 
+### Selecting a GF180MCU interconnect corner
+
+`klt extract layout.gds --deck gf180mcu --parasitics --deck-option parasitic_corner=hrlc`
+selects the high-resistance, low-capacitance model for that extraction.
+Omitting the option or setting it to `nominal` uses the existing nominal
+coefficients. The four named corners come from the GF180MCU D Magic deck.
+
+| Corner | Interconnect resistance | Interconnect capacitance |
+| --- | --- | --- |
+| `hrhc` | High | High |
+| `hrlc` | High | Low |
+| `lrhc` | Low | High |
+| `lrlc` | Low | Low |
+
+The selection covers poly and metal sheet resistance, modeled cuts, ground
+area and fringe capacitance, adjacent-metal overlap and metal sidewall
+coupling. Explicit cut resistance and per-net MoM values retain precedence.
+Other decks accept `nominal`. The resolved value is recorded in
+`provenance.deck.options.parasitic_corner`, and its `options_explicit` entry
+records whether it was requested. Simulation PVT settings are independent.
+
 ### Engine: a first-order lumped reduction (not a wrapped PEX engine)
 
 The addendum deferred the engine choice to this implementation. KLayout's pip
@@ -8418,8 +8439,8 @@ without the flag — output is byte-identical to a run that never had it):
 - Each landing's per-cut resistance resolves from the deck (issue #6917):
   `poly`->`metals[0]` from `ParasiticsDeck.poly_contact` (sky130 curates the
   licon at 152 ohm nominal), `metals[i]`->`metals[i+1]` from
-  `ParasiticsDeck.cuts` (issue #3053), nominal corner only --
-  `--parasitics` has no corner axis. `--resistance-graph-r-cut OHM` overrides
+  `ParasiticsDeck.cuts` (issue #3053) at the selected parasitic corner, nominal
+  by default. `--resistance-graph-r-cut OHM` overrides
   every landing uniformly (`0` = ideal via). A landing type the deck does not
   curate (gf180mcu's poly contact, every sg13g2 cut) reports
   `via_resistance_unknown` rather than an assumed ideal via. Diffusion has no
