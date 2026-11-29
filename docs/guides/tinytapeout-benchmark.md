@@ -37,8 +37,8 @@ These apply to the harness, its data and anything written about them.
 | --- | --- | --- |
 | `tests/corpus/tt06_sky130_sample.json` | Phase 2 sample: shuttle, repository and pinned commit of the four `tt06` designs | `29153b9409dfaae30bc83fab2e626c6285bf3f60313c6cb72816d29286a2ee19` |
 | `tests/corpus/tt06_sky130_attribution.json` | Title and author of each Phase 2 design, read from the pinned shuttle index | `28b3842360ac95327c515a636fe96831945697c39f14b90ab47c64dda3153483` |
-| `tests/corpus/tt_sky130_baseline.json` | Phase 2 baseline: per-design instance count, source digest and license, and the tool pins | `c8b1e1410fbe0cdbd4fab4ce4770c7afe152983945efc3fc4cfd2a414559854f` |
-| `tests/corpus/tt_sky130_optimized.json` | Phase 2 results: per-design baseline, optimized count, signed delta and formal verdict, or the exclusion reason | `f7f0e1429a96a7a8cd2e6753733f8b420a854ae2cd3df79aa3185178e550ef28` |
+| `tests/corpus/tt_sky130_baseline.json` | Phase 2 baseline: per-design instance count, source digest and license, and the tool pins | `5dac965589e901665b755f0d5eced23e9a1c3a7d29ef91eae32642bfd30a97e2` |
+| `tests/corpus/tt_sky130_optimized.json` | Phase 2 results: per-design baseline, optimized count, signed delta and formal verdict, or the exclusion reason | `361ea8dcc105381529b6b5713167624c876f4c615959df33f2a602b69d2e1f55` |
 | `tests/corpus/tt_gf180_slots.tsv` | Phase 1 catalogue: repository, commit, SPDX license and license blob of each of the 108 GF180 slots | `0ce96c2b0c925db05db25203ff95eb5f2722cdc22d5d1412562f7b87179f06e1` |
 | `tests/corpus/tt_gf0p2_drc_sample.json` | Phase 1 CI sample: the two pinned GF180 designs with title and author | `f2dbaf4bc66f5797c373d75fd0cacd77806da142e18cbbabde43970a232ec5e2` |
 
@@ -146,7 +146,7 @@ runners refuse to mix a row measured under any other identity into a report.
 | --- | --- |
 | klt | `0.9.3.dev5792+g66333db112d3`, git commit `66333db112d3d24abbf4cbb4db5886f661e80709` |
 | Yosys | `Yosys 0.67+post (git sha1 b8e7da6f40ae8f552c116bf6c359b07c6533e159, Release, GNU /usr/bin/c++ 13.3.0)` |
-| ABC | `UC Berkeley, ABC 1.01 (compiled Nov 19 2026 03:14:20)`, `yosys-abc` binary SHA-256 `7a05c2739dc522da9ee08bdb2e4c269478ef63d6b36f9a6c1bb62e373320e408` |
+| ABC | `UC Berkeley, ABC 1.01`, the version `yosys-abc -c version` reports for the `yosys-abc` beside Yosys; its compile stamp and binary hash are not pinned |
 | PDK | `sky130A`, `open_pdks f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7` |
 | Liberty | `sky130_fd_sc_hd__tt_025C_1v80`, SHA-256 `8e78e14442062dba34d414fca6490b2f6b96038d4510d1438ca44fee31487135` |
 | ABC script | `area.abc`, SHA-256 `f7ab4fd5aaa2fca7ecbd4809d8f92a17cfcf543e063b26214e359e5c5bdad191` |
@@ -158,11 +158,13 @@ the pins above are the identities the runners check.
 ### Toolchain
 
 Yosys must be on `PATH` as the `0.67+post` build at git sha1 `b8e7da6f`, with
-its `yosys-abc` beside it, which is how the runners locate ABC. For a
-byte-exact run that binary must be the one hashed above. It is not
-published, and a rebuild of the same source carries a new compile stamp and
-a new hash, so the pins cannot reconstruct it. "Off the pinned build" below
-says what reproduces without it.
+its `yosys-abc` beside it, which is how the runners locate ABC. Any build of
+that source reproduces both files byte for byte. `yosys-abc` compiles its
+build time into its version banner, so every rebuild carries a new
+`(compiled ...)` stamp and a new binary hash; the runners pin the version
+alone, and two independently built binaries have produced the same mapped
+netlists and byte-identical files on this sample. "Off the pinned build"
+below says what does not reproduce.
 
 Install `sky130A` at the pinned `open_pdks` revision, for example with
 [volare](https://github.com/precisioninnovations/volare), and confirm it with
@@ -241,22 +243,25 @@ EOF
 
 ### Off the pinned build
 
-A host without that exact `yosys-abc` binary reproduces the counts and the
-mapped netlists, but not the files. The runners compare the whole pin set and
-exclude any row measured under a different one, so
-`tt_corpus_optimize.py prepare` reports `baseline synthesis pins differ from
+A rebuilt `yosys-abc` is on the pinned build: the runners pin the ABC
+version, not the binary, so the commands above reproduce both files on any
+build of the pinned Yosys source. On 2026-11-28 a host with the pinned Yosys,
+PDK and Liberty, a rebuilt `yosys-abc` (`UC Berkeley, ABC 1.01 (compiled
+Nov 22 2026 07:08:28)`, SHA-256
+`339f646104bb8238308cdffbb472aec78088851c2bf593e0f6cd8aef12519eae`)
+and KLayout 0.30.13 produced the four mapped baseline netlists with the
+`baseline_sha256` digests published in `tt_sky130_optimized.json`, and with
+klt `0.9.3.dev6021+gbfcb6cee90ee` it reproduced the four counts. On
+2026-11-29 both `cmp` calls above were silent on a host with that binary and
+the pinned klt.
+
+Any other difference is off the pinned build. The runners compare the whole
+pin set and exclude any row measured under a different one, so a different
+Yosys build, ABC version, klt, PDK or Liberty makes
+`tt_corpus_optimize.py prepare` report `baseline synthesis pins differ from
 pinned baseline` for every design instead of emitting a results file. On
 such a host, run the fetch and `tt_corpus_baseline.py` and compare the four
 `instance_count` values with `tests/corpus/tt_sky130_baseline.json`.
-
-That was measured on 2026-11-28 on a host with the pinned Yosys, PDK and
-Liberty, a rebuilt `yosys-abc` (`UC Berkeley, ABC 1.01 (compiled Nov 22 2026
-07:08:28)`, SHA-256 `339f646104bb8238308cdffbb472aec78088851c2bf593e0f6cd8aef12519eae`)
-and KLayout 0.30.13. With the pinned klt on `PATH`, `tt_corpus_baseline.py`
-reproduced the whole `designs` array and differed from the published file
-only in `abc` and `abc_sha256`. With klt `0.9.3.dev6021+gbfcb6cee90ee` it
-reproduced the four counts, and the four mapped baseline netlists had the
-`baseline_sha256` digests published in `tt_sky130_optimized.json`.
 
 ## Reproducing a Phase 1 number
 
@@ -292,8 +297,9 @@ license.
   one optimization configuration. Three of the four carry a proven result.
 - The counts are klayout-tools' own baseline on that library. No external
   tool, no other library and no author's own flow was measured.
-- Byte-exact regeneration of the Phase 2 files is limited to hosts holding
-  the measuring host's `yosys-abc` binary.
+- Byte-exact regeneration of the Phase 2 files is confirmed for the pinned
+  Yosys source only, on two independently built `yosys-abc` binaries; no
+  other Yosys or ABC version has been measured against it.
 - The Phase 1 campaign ran `klt 0.9.0` on KLayout 0.30.13 with a
   300-second limit per stage. 19 DRC and 43 extraction timeouts are limits
   of that run, not verdicts on the designs. All eight designs with DRC
