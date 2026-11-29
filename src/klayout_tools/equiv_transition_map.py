@@ -135,8 +135,8 @@ def _map_registers(
     pairs: list[tuple[Register, Register, str]] = []
     for members in _grouped(gold, gate).values():
         left, right = members["gold"], members["gate"]
-        if not left and not right:
-            continue
+        if not left or not right:
+            continue  # unmatched on one side: the completeness check below reports it
         if len(left) != 1 or len(right) != 1:
             return (
                 f"ambiguous register map: {len(left)} gold and {len(right)} "
@@ -145,9 +145,11 @@ def _map_registers(
         shared = sorted(gold[left[0]].keys & gate[right[0]].keys)
         pairs.append((gold[left[0]], gate[right[0]], f"{shared[0][0]}[{shared[0][1]}]"))
     if len(pairs) != len(gold) or len(pairs) != len(gate):
+        nameless = sum(1 for register in gold + gate if not register.keys)
         return (
             f"incomplete register map: {len(pairs)} of {len(gold)} gold and "
-            f"{len(gate)} gate registers share a stable RTL name"
+            f"{len(gate)} gate registers are paired by a shared stable RTL "
+            f"name ({nameless} carry no stable name at all)"
         )
     pairs.sort(key=lambda pair: pair[2])
     return pairs

@@ -93,6 +93,7 @@ class _Miter:
         self._alias: dict[int, int] = {}
         self.ports: dict[str, Any] = {}
         self.cells: dict[str, Any] = {}
+        self.netnames: dict[str, Any] = {}
         self.comparisons: list[Comparison] = []
 
     def _canon(self, bit: int) -> int:
@@ -151,7 +152,7 @@ class _Miter:
     def _compare(self, label: str, gold_bit: Any, gate_bit: Any) -> None:
         output = self._next
         self._next += 1
-        self.cells[_CMP_PREFIX + label] = {
+        self.cells[f"klt_eqx.{label}"] = {
             "hide_name": 0,
             "type": "$eqx",
             "parameters": _EQX_PARAMETERS,
@@ -169,6 +170,9 @@ class _Miter:
             "port_directions": {"A": "input", "EN": "input"},
             "connections": {"A": [output], "EN": ["1"]},
         }
+        # The comparison's output is the one public internal wire: a found
+        # model's `-show-public` table then names exactly the bits that differ.
+        self.netnames[_CMP_PREFIX + label] = {"hide_name": 0, "bits": [output]}
         self.comparisons.append(
             Comparison(label, _CMP_PREFIX + label, gold_bit, gate_bit)
         )
@@ -200,10 +204,13 @@ class _Miter:
             for bit in bits
             if isinstance(bit, int)
         }
-        names = {
-            f"$klt_n{bit}": {"hide_name": 1, "bits": [bit]} for bit in sorted(used)
+        for bit in sorted(used):
+            self.netnames.setdefault(f"$klt_n{bit}", {"hide_name": 1, "bits": [bit]})
+        module = {
+            "ports": self.ports,
+            "cells": self.cells,
+            "netnames": self.netnames,
         }
-        module = {"ports": self.ports, "cells": self.cells, "netnames": names}
         return {MODULE: module}, self.comparisons
 
 
