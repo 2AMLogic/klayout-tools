@@ -96,9 +96,12 @@ Both Quick Install call sites now run `wire_quick_install_guard_hooks`, which ca
   (`provision_loom_dispatcher` is Full-Install-only), so on a quick-only machine these
   entries stay a silent no-op until a Full Install / `loom update` creates
   `~/.local/share/loom` — or `LOOM_HOME` points at a checkout.
-- **`ensure_project_hook_wiring`** — re-asserts the project-level
-  `${CLAUDE_PROJECT_DIR}/.loom/hooks/<name>` entries for every hook copy actually
-  present on disk. This is the layer that is guaranteed live on the quick path. It is a
+- **`ensure_project_hook_wiring`** — re-asserts a project-level entry for every hook
+  copy actually present on disk. Since #15741 the entry is the launcher command: it
+  routes through `.loom/hooks/hook-wiring.sh`, with an inline fallback that reports a
+  broken install and denies a missing PreToolUse guard. A bare
+  `${CLAUDE_PROJECT_DIR}/.loom/hooks/<name>` entry from an earlier install is upgraded
+  to it in place. This is the layer that is guaranteed live on the quick path. It is a
   **no-op** on a post-Phase-6 (migrated, copy-free) repo, where the machine-level path
   is the one true path.
 
@@ -106,7 +109,7 @@ The two compose to **exactly one** firing path in either configuration — copie
 ⇒ project entry runs, wrapper defers; copies absent ⇒ no project entry written, wrapper
 execs the machine hook. It is re-asserted on every install rather than made
 strip-proof: the uninstaller matches on the `.loom/hooks/` command prefix, not on
-provenance, so no project-level entry can survive an uninstall by design.
+provenance. That prefix match does not yet catch the quoted or launcher forms (#15764).
 
 If you want the machine-level end state (no per-repo copies at all), run
 `loom migrate` (Phase 6 / #4254) — it untracks the legacy copies, after which
@@ -1858,6 +1861,10 @@ The config read is best-effort: a missing, empty, or malformed `.loom/config.jso
 - Anything under the **worktree root** — resolved with the same precedence as `loom_worktree_root()`: `LOOM_WORKTREE_ROOT` env → `.loom/config.json → worktree.root` → the default `<repo>/.loom/worktrees`. This admits an external scratch volume (e.g. `worktree.root: "/Volumes/scratch/wt"`).
 - The **ephemeral allowlist**: system temp roots and the Claude scratchpad.
 
+**Relative targets and `cd` (#15112):** a relative `rm` target is resolved against the directory in effect at that point of the command — a preceding `cd <literal path>` (unquoted `~/…` / `$HOME/…` also resolve) wins over the session cwd, but only while every operator between the `cd` and the `rm` is `&&`; after a `;`, newline, `|`, `||` or `&` the `cd` is not trusted and the target keeps the session-cwd verdict (this also holds when a later literal `cd` follows the break, e.g. `cd build ; cd src && rm -rf x`; this never denies by itself).
+
+When the guard denies a relative target because it cannot establish the working directory, it uses the rule `rm-scope-unresolved-var` (#15218). The message identifies a non-literal `cd` argument (a variable, command substitution, glob, `cd -`, bare `cd`, or a path with whitespace), unsupported `cd` syntax such as a redirection with a separate operand, or a relative `cd` that needs a plain absolute session working directory. For an `rm` inside an unquoted heredoc’s `$( … )`, the guard cannot establish the substitution’s working directory when the command text contains the word `cd` anywhere. If the scanner has no more specific reason, the message advises using an absolute `rm` target.
+
 **Ephemeral allowlist prefixes**. `normalize_abs_path()` is **lexical only** — it does **not** resolve symlinks — so on macOS each temp root is listed in **both** its symlink form and its `/private` target:
 
 | Symlink form | `/private` target |
@@ -2153,13 +2160,40 @@ Builder and Doctor work in `.loom/worktrees/issue-<N>`.
   `git commit`, `git switch <x>`/`-c`, `git checkout -b|-B <x>`, `--detach`,
   and `git checkout <branch|sha>`. The message names
   `./.loom/scripts/worktree.sh <issue-number>` and this toggle.
+- **Denied, #14973** (review sessions parking primary checkouts on PR heads):
+  `git fetch origin pull/N/head:prN && git checkout prN` and the
+  `refs/review/prN` variant — a `git checkout <target>` whose target is no ref
+  git can name and no path at hook time (the ref is created by the same
+  compound command, or does not exist at all, as with a `FETCH_HEAD` chained
+  after a fetch) — and `gh [global flags] pr checkout <N>` (including
+  `gh --repo owner/repo pr checkout 7` and the `-R owner/repo` / `-Rowner/repo`
+  / `--repo=owner/repo` forms, #15003), which fetches the PR head and
+  moves the checkout onto it. git errors on a pathspec matching no tracked
+  file, so denying these costs no working invocation.
+- **Denied, #15003**: `git checkout -` — a bare `-` is the `@{-1}`
+  previous-branch switch even when a file literally named `-` exists in the
+  working tree (restoring that file takes `git checkout -- -`, which stays
+  allowed).
 - **Allowed**: everything inside a linked worktree; checkout/switch whose target
   is `main`/`master` (the Auditor's `git checkout -B main origin/main`);
-  `git checkout -- <path>` and `git checkout <path>` file restores; `-h/--help`;
-  read-only git. `worktree.sh`, `check-main-clean.sh --quarantine`,
+  `git checkout -- <path>` and `git checkout <path>` file restores (a path
+  present in the working tree, or tracked — including one deleted from the
+  worktree), quoted or unquoted. Quote removal preserves literal characters in
+  filenames, including the dollar sign in `prices$.md`. An unconditional
+  literal assignment (including `export`) can establish the target of the next
+  command, even after an earlier command such as `pwd`. For example,
+  `pwd; BR=main; git checkout "$BR"` is allowed, including when the commands
+  appear on consecutive lines. An intervening command discards earlier
+  bindings. Assignments whose execution or value the guard cannot establish
+  leave the target unknown. Checkout also accepts a path list on stdin through
+  either spelling of `--pathspec-from-file`. The help exception requires a
+  help flag in every possible interpretation of the arguments. For GitHub CLI,
+  the final help value must be known and true. Also allowed are
+  read-only git commands. `worktree.sh`, `check-main-clean.sh --quarantine`,
   `resync-installed.sh`, `merge-pr.sh` and `scripts/version.sh` are unaffected:
   the hook only sees the top-level command text, not their internal git calls.
-- **Decision-log tag**: `primary-checkout-mutation:<commit|switch|checkout>`.
+- **Decision-log tag**:
+  `primary-checkout-mutation:<commit|switch|checkout|gh-pr-checkout>`.
 - **Toggle**: `LOOM_GUARD_PRIMARY_CHECKOUT_MUTATION=0` (env, agent's own
   environment) or `"guards": {"primaryCheckoutMutation": false}` in
   `.loom/config.json`. Default on.
@@ -2647,14 +2681,16 @@ A headless sweep runs under `--dangerously-skip-permissions`, where the guard `P
 If you are a dispatched agent and you are about to trust a test suite's output — especially one that exercises guard-hook / force-push / reset-hard behavior — check first:
 
 ```bash
-env | grep -E '^LOOM_(FORCE_SCOPE|GUARD_DECISION_LOG)='
+env | grep -E '^LOOM_(FORCE_SCOPE|GUARD_DECISION_LOG|SWEEP_ID|WORKTREE_PATH|WORKSPACE)='
 ```
 
-If either is set and the suite under test asserts guard defaults, re-run it with the ambient overrides stripped before drawing any conclusion from the result:
+If any is set and the suite under test asserts guard defaults, re-run it with them all stripped before drawing any conclusion from the result:
 
 ```bash
-env -u LOOM_FORCE_SCOPE -u LOOM_GUARD_DECISION_LOG <test-suite-command>
+env -u LOOM_FORCE_SCOPE -u LOOM_GUARD_DECISION_LOG -u LOOM_SWEEP_ID -u LOOM_WORKTREE_PATH -u LOOM_WORKSPACE <test-suite-command>
 ```
+
+The last three are read by the primary-checkout mutation guard, not as behaviour overrides: `LOOM_SWEEP_ID` and `LOOM_WORKTREE_PATH` mark an agent step, `LOOM_WORKSPACE` names the workspace (#15483). With a marker ambient the guard denies `git commit` in a primary checkout — which is what a guard suite's fixture repository typically is — so a suite's `git commit -m <prose>` allow-assertions there are denied instead (#15496).
 
 This is also called out directly in the dispatched agent's own brief — see `defaults/roles/builder.md` → "Build Verification During Implementation" — rather than left as a fact an agent has to already know to look up here.
 

@@ -287,6 +287,14 @@ if [[ "$1" == "forge" && "$2" == "disable-auto-merge" ]]; then
   fi
   exit 0
 fi
+if [[ "$1" == "forge" && "$2" == "doctor-handback" ]]; then
+  if [[ -f "$STUB_DIR_FROM_ENV/held-recovery-$3" && " $* " == *" --recover-held "* ]]; then
+    echo "LOOM-DOCTOR-HANDBACK HELD-REVIEW loom:review-requested on; stale approval off; Champion hold retained"
+    exit 0
+  fi
+  echo "LOOM-DOCTOR-HANDBACK NO-HELD-REVIEW no eligible held repair"
+  exit 10
+fi
 echo "stub loom-daemon: unexpected invocation: $*" >&2
 exit 64
 STUB
@@ -1129,6 +1137,20 @@ assert_eq "" "$COMMENTS_POSTED" "(q8) No comment on a held PR with nothing armed
 assert_eq "0" "$(get_field "$OUT" AUTO_MERGE_DISARMED)" "(q8) AUTO_MERGE_DISARMED=0"
 assert_contains "$DAEMON" "--hold loom:blocked" "(q8) The hold label is still passed through"
 
+# (q8a) The installed guard delegates the already-recorded held repair. It
+# does not attempt a raw label edit or treat ordinary blocked as eligible.
+reset_state
+pr_json_unarmed 247 "$SHA_B" "loom:pr" "loom:blocked"
+{ echo "["; verdict_comment "2026-09-22T22:00:00Z" "$SHA_A" "approved"; echo "]"; } > "$STUB_DIR/comments-247.json"
+touch "$STUB_DIR/held-recovery-247"
+run_guard 247 --clear
+assert_eq "12" "$RC" "(q8a) A requeued stale approval still returns the stale exit"
+assert_eq "1" "$(get_field "$OUT" CLEARED)" "(q8a) Native held-review success was observed"
+assert_contains "$DAEMON" "--expected-head-sha $SHA_B --recover-held" "(q8a) Recovery is bound to the guard's exact head"
+assert_eq "" "$WRITES" "(q8a) Only the native recovery owns the held label writes"
+assert_eq "" "$COMMENTS_POSTED" "(q8a) The guard does not duplicate the native audit"
+rm "$STUB_DIR/held-recovery-247"
+
 # (q9) Idempotent re-run: the transition was already announced, so no duplicate
 #      comment — but the disarm is NOT skipped by that shortcut. An arm still
 #      standing on a retry is exactly the state that must not survive, which is
@@ -1601,6 +1623,23 @@ printf '[%s]' "${V_LABEL_OP/changes-requested/pr}" > "$STUB_DIR/timeline-287.jso
 run_guard 287
 assert_eq "12" "$RC" "(v7) loom:pr keeps the strict marker rule"
 assert_eq "" "$(cat "$STUB_DIR/timeline-calls.log" 2>/dev/null)" "(v7) timeline not even read for an approval"
+
+# (v8) the #14470 incident, verbatim — the fixture that pins this script's
+# step 4b to the daemon pass's twin (`loom-daemon/src/claim_reconciliation/
+# verdict_send_back.rs` and its `verdict_send_back_tests.rs`, #15068): a bot
+# verdict marker names 3efb454a, the head is bcf2c895 and has not moved since
+# 2026-11-19, and an operator's hand-applied changes-requested label (no
+# marker — a human does not go through post-verdict.sh) lands a day later.
+# Both implementations must answer FRESH with nothing written; a change to
+# either side's conditions must be mirrored in the other's suite.
+reset_state
+pr_json 295 "bcf2c895d92b25e1a286ae31b98542f5835a0bba" "loom:changes-requested"
+{ echo "["; verdict_comment "2026-11-20T09:00:00Z" "3efb454aff553b10483684e2bf4ffdf5a8628a02" "changes-requested"; echo "]"; } > "$STUB_DIR/comments-295.json"
+printf '[%s]' '{"event":"committed","sha":"bcf2c895d92b25e1a286ae31b98542f5835a0bba","committed_date":"2026-11-19T01:07:00Z"},{"event":"labeled","label":{"name":"loom:changes-requested"},"actor":{"login":"rjwalters"},"created_at":"2026-11-21T00:43:32Z"}' > "$STUB_DIR/timeline-295.json"
+echo write > "$STUB_DIR/perm-rjwalters"
+run_guard 295 --clear
+assert_eq "0/FRESH/0" "$RC/$(get_field "$OUT" DECISION)/$(get_field "$OUT" CLEARED)" "(v8) the #14470 shape: an operator's hand-applied rejection at an unmoved head is FRESH"
+assert_eq "" "$WRITES$COMMENTS_POSTED$DAEMON" "(v8) nothing cleared or written"
 
 # --- (w) a prepared commit pushed after the verdict (#14516) ----------------
 # The Doctor commits the correction locally BEFORE Judge's verdict, then
