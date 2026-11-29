@@ -68,6 +68,7 @@ from ..drc import (
     run_drc_klayout_engine,
 )
 from ..drc_crosscheck import crosscheck_exit_code, run_drc_crosscheck
+from ..drc_klayout_artifacts import check_deck_artifact_paths
 from . import _drc_list_categories
 from . import _drc_native as native_deck
 from . import _request_document as reqdoc
@@ -234,6 +235,7 @@ _REQUEST_FIELD_DESTS = {
     "deck_vars": "deck_var",
     "timeout_s": "timeout_s",
     "allow_deck_errors": "allow_deck_errors",
+    "keep_deck_artifacts": "keep_deck_artifacts",
     "allow_missing_host_tools": "allow_missing_host_tools",
     "expect_rule_categories": "expect_rule_categories",
     "expect_rule_categories_file": "expect_rule_categories_file",
@@ -314,6 +316,7 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
             "expect_deck_hash": _expect_deck_hash(request),
             "min_klayout_version": _str("min_klayout_version"),
             "klayout_binary": _path("klayout_binary"),
+            "keep_deck_artifacts": _path("keep_deck_artifacts"),
             # Issue #3076: resolved against the request document's own
             # directory, like every other path field.
             "negative_control": _path("negative_control"),
@@ -399,6 +402,7 @@ def _run_klayout_engine(args: argparse.Namespace) -> dict:
     deck_file, deck_vars, min_version, native = native_deck.resolve_native_deck(args)
     if deck_file is None:
         raise DrcError(native_deck.no_deck_message(args))
+    check_deck_artifact_paths(args.keep_deck_artifacts, args.output)
     return run_drc_klayout_engine(
         args.file,
         deck_file,
@@ -418,10 +422,13 @@ def _run_klayout_engine(args: argparse.Namespace) -> dict:
         negative_control=args.negative_control,
         negative_control_categories=_negative_control_categories(args),
         max_violations=args.max_violations,
+        keep_deck_artifacts=args.keep_deck_artifacts,
     )
 
 
 def _run(args: argparse.Namespace) -> dict:
+    if args.keep_deck_artifacts is not None and args.engine != "klayout":
+        raise DrcError("--keep-deck-artifacts requires --engine klayout")
     if args.engine == "both":
         return _run_crosscheck(args)
     if args.max_violations is not None and args.max_violations < 0:

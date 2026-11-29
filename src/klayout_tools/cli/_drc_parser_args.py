@@ -5,7 +5,12 @@ import argparse
 
 
 def add_klayout_app_args(drc_parser: argparse.ArgumentParser) -> None:
-    """Add ``--min-klayout-version`` and ``--klayout-binary``."""
+    """Add native executable selection and execution options."""
+    drc_parser.add_argument(
+        "--keep-deck-artifacts",
+        metavar="DIR",
+        help="keep report.lyrdb and full deck logs in DIR (--engine klayout)",
+    )
     drc_parser.add_argument(
         "--min-klayout-version",
         dest="min_klayout_version",

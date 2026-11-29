@@ -54,6 +54,7 @@ from .drc_klayout_app import (
     _resolve_klayout_executable,
     _warn_binary_mismatch,
 )
+from .drc_klayout_artifacts import check_deck_artifact_paths, retained_deck_artifacts
 from .drc_klayout_attribution import _attribute_violations_to_instances
 from .drc_klayout_launch import launch_klayout_deck
 from .drc_klayout_rdb_values import rdb_item_evidence
@@ -1128,6 +1129,7 @@ def run_drc_klayout_engine(
     max_violations: int | None = None,
     klayout_binary: str | None = None,
     native_deck: dict | None = None,
+    keep_deck_artifacts: str | None = None,
 ) -> dict[str, Any]:
     """Run a PDK-native KLayout DRC-DSL rule-deck script (``deck_file``,
     typically resolved via :func:`klayout_tools.pdk.drc_deck_file` or an
@@ -1245,15 +1247,10 @@ def run_drc_klayout_engine(
     engine predates one) and, only on a tolerated deck-error run
     (``allow_deck_errors``), ``engine_deck_errors`` (issue #1941):
     ``{"exit_status": <int>, "error_lines": [<klayout's own ERROR lines>]}``.
-    That key is omitted entirely otherwise. Since issue #6613, every run
-    that produced a report also carries the additive ``deck_output``
-    field: ``{"stdout": <deck's captured stdout, tail-capped and
-    work-dir-scrubbed>, "truncated": <bool>, "line_count": <int>}`` --
-    execution evidence to cite, never a verdict change (see
-    :func:`_klayout_deck_output`). ``deck`` is
-    ``deck_file`` itself (there is no separate short deck *name* the way the
-    curated engine's ``sky130``/``gf180mcu`` deck identifiers are -- an
-    arbitrary PDK-native script is identified by its own path).
+    Every native report carries ``deck_output`` with scrubbed stdout, its line
+    count and truncation flag. With ``keep_deck_artifacts``, the report also
+    records the original file and full logs under ``deck_artifacts``.
+    The ``deck`` field identifies the native script by path.
 
     Unlike the curated engine, most of ``coverage`` cannot be meaningfully
     populated for an externally-run script this module has no declarative
@@ -1400,6 +1397,7 @@ def run_drc_klayout_engine(
             code=CODE_MULTIPLE_TOP_CELLS,
         )
 
+    check_deck_artifact_paths(keep_deck_artifacts, path, deck_file, negative_control)
     work_dir = tempfile.mkdtemp(prefix="klt-drc-klayout-")
     try:
         report_path = os.path.join(work_dir, "report.lyrdb")
@@ -1410,16 +1408,20 @@ def run_drc_klayout_engine(
             # reaches the deck; the caller's file is untouched.
             input_path = os.path.join(work_dir, "input-top.gds")
             top_cells[0].write(input_path)
-        # The category listing uses the same launch path and prelude.
-        completed = launch_klayout_deck(
-            klayout_exe,
-            deck_file,
-            input_path=input_path,
-            report_path=report_path,
-            prelude_files=prelude_files(native_deck),
-            deck_vars=deck_vars,
-            timeout_s=timeout_s,
-        )
+        with retained_deck_artifacts(keep_deck_artifacts, report_path) as (
+            raw_log_dir,
+            artifacts,
+        ):
+            completed = launch_klayout_deck(
+                klayout_exe,
+                deck_file,
+                input_path=input_path,
+                report_path=report_path,
+                prelude_files=prelude_files(native_deck),
+                deck_vars=deck_vars,
+                timeout_s=timeout_s,
+                raw_log_dir=raw_log_dir,
+            )
 
         selection = native_selection(
             klayout_exe, deck_file, deck_vars, completed, work_dir, timeout_s
@@ -1444,8 +1446,6 @@ def run_drc_klayout_engine(
         coverage_assertion = _evaluate_category_assertion(
             expected_rule_categories, rule_categories, deck_errored, expected_names
         )
-        # Issue #6613: built inside the `try` so the `work_dir` path can be
-        # scrubbed from the captured stdout before the temp dir goes away.
         deck_output = _klayout_deck_output(completed.stdout, work_dir)
     finally:
         _cleanup_klayout_drc_work_dir(work_dir)
@@ -1501,10 +1501,7 @@ def run_drc_klayout_engine(
         "engine": "klayout",
         **({} if top is None else {"top": top}),  # issue #7000: replayed on --rerun
         "environment": {"klayout_binary": recorded_binary},
-        # Additive, and present *only* when --allow-deck-errors actually
-        # tolerated a failed deck run (issue #1941) -- an ordinary run's
-        # payload is unchanged, and a tolerated one is self-describing
-        # rather than silently "clean".
+        # Record a tolerated partial verdict (#1941).
         **(
             {
                 "engine_deck_errors": {
@@ -1519,6 +1516,7 @@ def run_drc_klayout_engine(
         ),
         # The captured deck log is evidence only (#6613).
         "deck_output": deck_output,
+        **artifacts,
         **selection_fields(selection, native_deck),
         "dbu_um": dbu,
         "status": rollup_status(rollup, success="clean", failure="violations"),
