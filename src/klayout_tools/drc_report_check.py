@@ -222,13 +222,19 @@ def report_checks(
 #:
 #: * ``environment.klayout_binary`` -- a host-local path (#2849 precedent): the
 #:   same KLayout installed under another prefix is not a change in evidence.
+#: * ``environment.klayout_binary_sha256`` and ``repeat`` (issue #8141) -- a
+#:   report committed before them carries neither, and a replay is a single
+#:   run, so it never carries ``repeat``. A build difference still surfaces
+#:   through the diffed violations.
 #: * ``provenance.klayout_module_version`` -- the pip-wheel axis, volatile like
 #:   its sibling ``provenance.klayout_version``.
 #: * ``deck_output`` -- the deck log can include per-run paths and timings.
 DRC_RERUN_EXCLUDE_PATHS: frozenset[tuple[str, ...]] = VOLATILE_PROVENANCE_PATHS | {
     ("deck_output",),
     ("environment", "klayout_binary"),
+    ("environment", "klayout_binary_sha256"),
     ("provenance", "klayout_module_version"),
+    ("repeat",),
 }
 
 
