@@ -357,18 +357,22 @@ def test_rerun_of_a_repeat_report_matches(tmp_path, monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("fail_on", [0, 2], ids=["completed", "second-run-aborted"])
-def test_repeat_retains_verdict_or_failed_deck(tmp_path, capsys, fail_on):
+@pytest.mark.parametrize("directory", ["artifacts", ""], ids=["named-dir", "empty-dir"])
+def test_repeat_retains_verdict_or_failed_deck(
+    tmp_path, monkeypatch, capsys, fail_on, directory
+):
+    monkeypatch.chdir(tmp_path)
     exe = _fake_klayout(
         tmp_path,
         odd=_EDGE_PAIR_RDB,
         even=_TWO_VIOLATIONS_SAME_RULE_RDB,
         fail_on=fail_on,
     )
-    bundle = tmp_path / "artifacts"
+    bundle = tmp_path / directory
     code, report, stderr = _drc(
         capsys,
         _klayout_argv(
-            tmp_path, exe, "--repeat", "2", "--keep-deck-artifacts", str(bundle)
+            tmp_path, exe, "--repeat", "2", "--keep-deck-artifacts", directory
         ),
     )
     assert _launches(tmp_path) == 2
