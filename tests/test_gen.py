@@ -328,11 +328,11 @@ def test_generate_report_includes_provenance_block(tmp_path, pdk_root):
     # No rule/model deck and no single input layout stream for this verb.
     assert provenance["deck"] is None
     assert provenance["input"] is None
-    # `provenance.pdk` must agree with the report's own top-level `pdk`.
-    assert set(provenance["pdk"]) == {"name", "source", "version"}
-    assert provenance["pdk"]["name"] == report["pdk"]["variant"]
-    assert provenance["pdk"]["version"] == report["pdk"]["version"]
-    assert provenance["pdk"]["source"]
+    # `provenance.pdk` agrees with the report's own top-level `pdk` + install evidence.
+    pdk_block = provenance["pdk"]
+    assert set(pdk_block) == {"name", "source", "version", "install", "store_layout"}
+    assert pdk_block["name"] == report["pdk"]["variant"]
+    assert pdk_block["version"] == report["pdk"]["version"] and pdk_block["source"]
 
 
 def test_generate_provenance_pdk_resolves_via_env_fallback(
@@ -2087,7 +2087,7 @@ def test_mos_gate_poly_extends_past_diff_and_contact_is_drc_clean(
     dbu = layout.dbu
     licon = layout.layer(66, 44)
     li1 = layout.layer(67, 20)
-    half = CONTACT_SIZE_UM / 2.0
+    half = gen._cut_fixed_size_um("sky130", (66, 44)) / 2.0
     insert_licon_with_li1_landing(
         layout, top, licon, li1, gate["x_um"], gate["y_um"], half, dbu
     )
@@ -2442,7 +2442,7 @@ def test_mos_array_series_fingers_gate_contacts_are_drc_clean(tmp_path, pdk_root
     dbu = layout.dbu
     licon = layout.layer(66, 44)
     li1 = layout.layer(67, 20)
-    half = gen.CONTACT_SIZE_UM / 2.0
+    half = gen._cut_fixed_size_um("sky130", (66, 44)) / 2.0
     for port in report["ports"]:
         if port["name"].startswith("U0_G"):
             insert_licon_with_li1_landing(
@@ -4843,7 +4843,7 @@ def test_cap_array_gf180mcu_top_plate_masks_cover_the_whole_plate(
     tmp_path, both_pdk_root
 ):
     """`extract.py` narrows the recognised top plate to `FuseTop` ∩ every
-    `top_plate_requires` mask (`_capacitor_plate_regions`), so a mask that
+    `top_plate_requires` mask (`capacitor_plate_regions`), so a mask that
     only partially covered the plate would silently shrink the extracted
     capacitance. Both masks must therefore be drawn exactly coincident with
     the drawn `FuseTop` plate -- neither smaller (issue #1555)."""
@@ -7326,7 +7326,7 @@ def test_sg13g2_generators_draw_cont_at_its_fixed_size(
     every cut keeps its centre, and the reported ports do not move."""
     import klayout.db as kdb
 
-    from klayout_tools import gen_describe, gen_layer_params
+    from klayout_tools import gen_layer_params
 
     def _generate(name):
         output = tmp_path / f"{generator_name}_sg13g2_{name}.gds"
@@ -7346,7 +7346,6 @@ def test_sg13g2_generators_draw_cont_at_its_fixed_size(
     assert sides == {(0.16, 0.16)}
 
     monkeypatch.setattr(gen_layer_params, "_cut_fixed_size_um", lambda *a: 0.0)
-    monkeypatch.setattr(gen_describe, "_cut_fixed_size_um", lambda *a: 0.0)
     generic_output, generic_report = _generate("generic")
     assert _drawn_box_sides_um(generic_output, (6, 0))[0] == {(0.22, 0.22)}
 
@@ -7444,7 +7443,7 @@ def test_sky130_generators_draw_licon1_at_its_fixed_size(
     move."""
     import klayout.db as kdb
 
-    from klayout_tools import gen_describe, gen_layer_params
+    from klayout_tools import gen_layer_params
 
     def _generate(name):
         output = tmp_path / f"{generator_name}_sky130_{name}.gds"
@@ -7464,7 +7463,6 @@ def test_sky130_generators_draw_licon1_at_its_fixed_size(
     assert sides == {(0.17, 0.17)}
 
     monkeypatch.setattr(gen_layer_params, "_cut_fixed_size_um", lambda *a: 0.0)
-    monkeypatch.setattr(gen_describe, "_cut_fixed_size_um", lambda *a: 0.0)
     generic_output, generic_report = _generate("generic")
     assert _drawn_box_sides_um(generic_output, (66, 44))[0] == {(0.22, 0.22)}
 

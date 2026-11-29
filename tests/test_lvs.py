@@ -15939,7 +15939,7 @@ def test_check_lvs_report_klt_version_drift_advisory(tmp_path):
     advisories = {entry["field"]: entry for entry in result["advisories"]}
     assert advisories.keys() == {"provenance.klt_version"}
     assert advisories["provenance.klt_version"]["report"] == "0.0.1-forged"
-    assert advisories["provenance.klt_version"]["current"] == _provenance._klt_version()
+    assert advisories["provenance.klt_version"]["current"] == _provenance.klt_version()
 
 
 def test_check_lvs_report_klayout_version_drift_advisory(tmp_path):
@@ -15962,7 +15962,7 @@ def test_check_lvs_report_klayout_version_drift_advisory(tmp_path):
     assert advisories["provenance.klayout_version"]["report"] == "0.0.1-forged"
     assert (
         advisories["provenance.klayout_version"]["current"]
-        == _provenance._klayout_version()
+        == _provenance.klayout_version()
     )
 
 
@@ -17969,12 +17969,12 @@ def test_run_lvs_gate_level_verilog_reference_populates_provenance_pdk(tmp_path)
     }
     report = run_lvs(json.dumps(request))
 
-    assert report["provenance"]["pdk"] == {
-        "name": "myvariant",
-        "source": report["provenance"]["pdk"]["source"],
-        "version": None,
-    }
-    assert report["provenance"]["pdk"]["source"] is not None
+    pdk_block = report["provenance"]["pdk"]
+    assert set(pdk_block) == {"name", "source", "version", "install", "store_layout"}
+    assert (pdk_block["name"], pdk_block["version"]) == ("myvariant", None)
+    assert pdk_block["source"] is not None
+    # Issue #8007: install evidence is always reported, `null` when unknown.
+    assert (pdk_block["install"], pdk_block["store_layout"]) == (None, "flat")
 
 
 def test_run_lvs_plain_spice_reference_leaves_provenance_pdk_null(tmp_path):
@@ -21848,7 +21848,7 @@ def test_pre_extracted_layout_netlist_carries_resistor_geometry_for_lvs_match(
     the same run's own JSON `devices[].params`)."""
     from klayout_tools.decks import get_extraction_deck
     from klayout_tools.extract import run_extract
-    from klayout_tools.pdk_models import _format_um
+    from klayout_tools.pdk_models import format_um
 
     gds = _write_gf180mcu_poly_res_gds(tmp_path / "poly_res.gds")
     spice_path = str(tmp_path / "poly_res.spice")
@@ -21867,12 +21867,12 @@ def test_pre_extracted_layout_netlist_carries_resistor_geometry_for_lvs_match(
     # The written netlist itself must carry the geometry the JSON report
     # measured -- not just an assertion about the round trip below.
     written_text = Path(spice_path).read_text()
-    assert f"L={_format_um(l_um)} W={_format_um(w_um)}" in written_text
+    assert f"L={format_um(l_um)} W={format_um(w_um)}" in written_text
 
     substrate_net = get_extraction_deck("gf180mcu").substrate_net
     r_card = (
         f"R1 RA RB {substrate_net} {r_ohm:.5f} {device_class} "
-        f"L={_format_um(l_um)} W={_format_um(w_um)}"
+        f"L={format_um(l_um)} W={format_um(w_um)}"
     )
     reference_spice = f"""
 .subckt {top_name} RA RB {substrate_net}

@@ -71,7 +71,7 @@ def fake(tmp_path, monkeypatch) -> _FakeRunner:
     monkeypatch.delenv(sim_batch.PROFILE_ENV, raising=False)
     monkeypatch.delenv(sim_batch.MAX_JOB_SECONDS_ENV, raising=False)
     monkeypatch.delenv(sgb.APPROVALS_ENV, raising=False)
-    monkeypatch.setattr(_provenance, "_klt_version", lambda: CLIENT_VERSION)
+    monkeypatch.setattr(_provenance, "klt_version", lambda: CLIENT_VERSION)
     keep = tmp_path / "uploads"
     keep.mkdir()
     runner = _FakeRunner(keep, job_id="klt-signoff-gen-fake", tool="generator")
@@ -139,7 +139,7 @@ def repo(tmp_path) -> Path:
 
 
 def _approval(**overrides) -> dict:
-    base = {
+    return {
         "id": "ota-netlist",
         "interpreter": "python3",
         "script": "scripts/gen.py",
@@ -147,9 +147,8 @@ def _approval(**overrides) -> dict:
         "allowed_arguments": [["--seed", "1"]],
         "artifact": ARTIFACT_PATH,
         "output": "build/ota.spice",
+        **overrides,
     }
-    base.update(overrides)
-    return base
 
 
 def _approvals_file(tmp_path: Path, *approvals: dict) -> str:
@@ -483,6 +482,7 @@ def test_approval_requires_a_script_content_hash(tmp_path):
     "overrides",
     [
         {"script": "/etc/passwd"},
+        {"script": r"\scripts\gen.py"},
         {"script": "../outside.py"},
         {"output": "../../escape"},
         {"artifact": "/abs/path"},

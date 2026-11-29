@@ -38,6 +38,14 @@ def fake_completed(
     )
 
 
+def read_job_contract(argv, specs):
+    """Serve a stored job.json, or an uncapped contract for a pre-existing job."""
+    uri, destination = argv[-2:]
+    assert uri.endswith("/job.json") and destination == "-"
+    spec = specs.get(uri.split("/")[-2])
+    return fake_completed(json.dumps(spec.to_job_json() if spec else {"cmd": "true"}))
+
+
 class FakePopen:
     """Completed OpenROAD invocation with the engine's Popen interface."""
 
@@ -70,6 +78,12 @@ def patch_openroad_run(monkeypatch, fake_run: Callable) -> None:
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     monkeypatch.setattr(_openroad_engine, "Popen", popen)
+
+
+#: The per-root clock inventory a faked OpenROAD stage dump must carry.
+#: `ClockPlan.inventory` raises without it for every declared root: hex of the
+#: UTF-8 root name (here `clk`) keys the period and clocked-register count.
+CLOCK_METRICS = {"clock__period_ns__636c6b": 1.1, "clock__registers__636c6b": 2}
 
 
 _STUB_VERSION_BANNER = "ngspice-99 : stub banner\n"

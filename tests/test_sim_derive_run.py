@@ -14,13 +14,14 @@ import json
 import re
 import shutil
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
 from helpers.subprocess_fakes import fake_completed
 from helpers.tool_probes import SKIP_NO_NGSPICE as _SKIP_NO_NGSPICE
 from klayout_tools import _paths as paths_module
-from klayout_tools import evidence_lint, sim, sim_derive, sim_remote
+from klayout_tools import evidence_lint, sim, sim_derive, sim_derive_rollup, sim_remote
 from klayout_tools.cli import main
 from klayout_tools.coverage import work_id
 from klayout_tools.sim_errors import SimError
@@ -118,7 +119,7 @@ def _refuses(spec: dict, corners: dict, message: str, **request) -> None:
     with pytest.raises(SimError, match=message):
         sim_derive.validate_grid(
             with_source(spec),
-            sim._expand_corners(corners, []),
+            sim.expand_corners(corners, []),
             {"corners": corners, **request},
         )
 
@@ -157,7 +158,7 @@ def test_bare_supply_axis_needs_a_single_rail():
     _refuses(derive(axis="supply_v"), corners, "several supply rails")
     rail = derive(axis="supply_v.vdd", group_by=["params.code"])
     sim_derive.validate_grid(
-        with_source(rail), sim._expand_corners(corners, []), {"corners": corners}
+        with_source(rail), sim.expand_corners(corners, []), {"corners": corners}
     )
 
 
@@ -171,11 +172,11 @@ def test_from_must_name_a_per_corner_measurement(source):
     ]
     with pytest.raises(SimError, match=f"derive.from names {source!r}"):
         sim_derive.validate_grid(
-            specs, sim._expand_corners(corners, []), {"corners": corners}
+            specs, sim.expand_corners(corners, []), {"corners": corners}
         )
     specs[2]["derive"]["from"] = "vout"
     sim_derive.validate_grid(
-        specs, sim._expand_corners(corners, []), {"corners": corners}
+        specs, sim.expand_corners(corners, []), {"corners": corners}
     )
 
 
@@ -187,7 +188,7 @@ def test_a_request_without_derive_is_never_gated():
 def test_expected_axis_values_come_from_the_grid_before_exclude():
     spec = derive()
     corners = {"params": {"code": [0, 128, 255]}}
-    points = sim._expand_corners(corners, [{"params": {"code": 128}}])
+    points = sim.expand_corners(corners, [{"params": {"code": 128}}])
     assert [p.params["code"] for p in points] == [0, 255]
     sim_derive.validate_grid(with_source(spec), points, {"corners": corners})
     assert spec[sim_derive.EXPECTED_KEY] == [0, 128, 255]
@@ -201,7 +202,11 @@ def test_expected_axis_values_come_from_the_grid_before_exclude():
 def test_a_derived_limit_fails_the_envelope_with_unbounded_sources(
     tmp_path, monkeypatch, capsys
 ):
-    code, report = _run(tmp_path, monkeypatch, capsys, [SOURCE, DERIVE])
+    with patch.object(
+        sim_derive_rollup, "_reduce_group", wraps=sim_derive_rollup._reduce_group
+    ) as reduce_group:
+        code, report = _run(tmp_path, monkeypatch, capsys, [SOURCE, DERIVE])
+    assert reduce_group.call_count == 2  # One reduction per supply group.
     assert code == 3
     assert report["status"] == "fail"
     assert (report["passed"], report["failed"], report["errored"]) == (6, 0, 0)
@@ -363,7 +368,7 @@ def test_a_derive_entry_leaves_the_checkpoint_fingerprint_unchanged():
         netlist_path="x.spice",
         models_lib=None,
         analysis={"kind": "op", "args": ""},
-        corner_points=sim._expand_corners(CORNERS, []),
+        corner_points=sim.expand_corners(CORNERS, []),
         timeout_s=30,
         engine="ngspice",
     )

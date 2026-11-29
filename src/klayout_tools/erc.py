@@ -47,10 +47,10 @@ from typing import Any
 from . import _warn, env_provenance
 from . import erc_antenna_gf180mcu as _gf180
 from ._devices import (
-    _conductor_role_layers,
-    _cut_device_bodies,
-    _device_body_cuts,
-    _validate_devices,
+    conductor_role_layers,
+    cut_device_bodies,
+    device_body_cuts,
+    validate_devices,
 )
 from ._layout import ActiveIndex as _ActiveIndex
 from ._layout import cells_in_hierarchy, load_layout, select_top_cells
@@ -121,9 +121,9 @@ from .erc_well_regions import (  # noqa: F401 -- _cells_region is re-exported fo
 )
 from .evidence_canonicalize import rerun_result_for
 from .extract import (
-    _capacitor_plate_regions,
-    _capacitor_top_via_overlap_region,
-    _resistor_body_region,
+    capacitor_plate_regions,
+    capacitor_top_via_overlap_region,
+    resistor_body_region,
 )
 
 #: `1` -- unchanged since issue #859 (Phase 1a). Phase 1b (#860), Phase 1c
@@ -420,7 +420,7 @@ def _spec_declared_layers(
     declared side of :func:`_undeclared_stream_layers`' set difference
     (issue #2389).
 
-    The conductor roles (:func:`_conductor_role_layers`, ``stackup`` +
+    The conductor roles (:func:`conductor_role_layers`, ``stackup`` +
     ``vias``) are what the connectivity graph is actually built from, and
     they are what the disclosure is *about*. But a layer the spec names in
     any other capacity -- a ``stackup[].label_layer`` this run reads net
@@ -433,7 +433,7 @@ def _spec_declared_layers(
     stream), and a disclosure field that is never empty is one readers
     learn to ignore.
     """
-    declared = set(_conductor_role_layers(stackup, vias).values())
+    declared = set(conductor_role_layers(stackup, vias).values())
     for entry in stackup:
         for key in ("label_layer", "active_layer"):
             if entry.get(key) is not None:
@@ -971,7 +971,7 @@ def _deck_device_cuts(
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Resolve a curated extraction ``deck``'s own device-marker
     declarations into ``(cuts, applied)`` -- the deck-driven analogue of
-    :func:`klayout_tools._devices._device_body_cuts` (issue #2204, built on
+    :func:`klayout_tools._devices.device_body_cuts` (issue #2204, built on
     #2183's hand-declared ``devices[]``).
 
     **The mapping rule** (this issue's own "Marker-to-role mapping" design
@@ -984,7 +984,7 @@ def _deck_device_cuts(
 
     - :class:`~klayout_tools.decks.ResistorDevice` -- conducting-body layer
       is ``body``; region is ``body & marker`` narrowed by ``requires``/
-      ``excludes`` (:func:`~klayout_tools.extract._resistor_body_region`).
+      ``excludes`` (:func:`~klayout_tools.extract.resistor_body_region`).
       For a ``topology="abutting_heads"`` entry (sg13g2's poly resistors,
       issue #2679) the region is instead the narrowed ``marker`` body that
       touches two separate ``body``-layer heads -- the same region ``klt
@@ -996,13 +996,13 @@ def _deck_device_cuts(
       conducting-body layers, each checked separately:
 
       - ``top_plate`` -- region is the recognised top-plate region itself
-        (:func:`~klayout_tools.extract._capacitor_plate_regions`'s first
+        (:func:`~klayout_tools.extract.capacitor_plate_regions`'s first
         return value), narrowed by ``top_plate_requires``/
         ``top_plate_excludes``.
       - ``top_plate_via`` (when the deck declares one) -- region is *only*
         the geometric overlap between that via's own footprint and this
         capacitor's recognised bottom plate
-        (:func:`~klayout_tools.extract._capacitor_top_via_overlap_region`,
+        (:func:`~klayout_tools.extract.capacitor_top_via_overlap_region`,
         issue #364/#1388's own derivation) -- **not** the whole via layer,
         which is typically also this deck's ordinary inter-metal via role
         (e.g. gf180mcu's Via4 both lands a MiM cap's top plate on Metal5
@@ -1103,11 +1103,11 @@ def _deck_device_cuts(
         _record(
             resistor.name,
             resistor.body,
-            _resistor_body_region(layout, top_cell, resistor),
+            resistor_body_region(layout, top_cell, resistor),
         )
 
     for capacitor in deck.capacitors:
-        top_region, _bottom_region = _capacitor_plate_regions(
+        top_region, _bottom_region = capacitor_plate_regions(
             layout, top_cell, capacitor
         )
         _record(capacitor.name, capacitor.top_plate, top_region)
@@ -1115,7 +1115,7 @@ def _deck_device_cuts(
             _record(
                 capacitor.name,
                 capacitor.top_plate_via,
-                _capacitor_top_via_overlap_region(layout, top_cell, capacitor),
+                capacitor_top_via_overlap_region(layout, top_cell, capacitor),
             )
 
     return cuts, applied
@@ -2318,7 +2318,7 @@ def _extract_connectivity(
     Returns ``(l2n, circuit, layer_index, tie_layers)``.
 
     **A declared device body is not a wire (issue #2183).** ``device_cuts``
-    (from :func:`_device_body_cuts`, ``{}`` when the spec declares no
+    (from :func:`device_body_cuts`, ``{}`` when the spec declares no
     ``devices[]``) maps a ``stackup``/``vias`` role to the merged region of
     the device bodies drawn on it; each role's conductor region is
     registered with that region subtracted, so a rail-to-rail poly-resistor
@@ -2366,7 +2366,7 @@ def _extract_connectivity(
     layer_index: dict[str, int] = {}
     regions: dict[str, Any] = {}
     for entry in stackup:
-        conductor_region = _cut_device_bodies(
+        conductor_region = cut_device_bodies(
             _region(layout, top_cell, entry["layer"]), device_cuts.get(entry["name"])
         )
         regions[entry["name"]] = conductor_region
@@ -2377,7 +2377,7 @@ def _extract_connectivity(
         )
 
     for via in vias:
-        via_region = _cut_device_bodies(
+        via_region = cut_device_bodies(
             _region(layout, top_cell, via["layer"]), device_cuts.get(via["name"])
         )
         regions[via["name"]] = via_region
@@ -2548,7 +2548,7 @@ def _parse_erc_spec(spec_path: str) -> tuple[Any, ...]:
     # #2260), so it lives in `_devices.py` and takes the flat list of
     # conductor role names -- `stackup` first, then `vias` -- this module
     # would otherwise assemble internally.
-    devices = _validate_devices(
+    devices = validate_devices(
         spec,
         spec_path,
         stackup_names + [via["name"] for via in vias],
@@ -2838,8 +2838,8 @@ def run_erc(
 
     # The antenna/net graph and the separate tie graph both subtract device
     # bodies from their own role. Geometry keepouts inspect the raw role layers.
-    role_layers = _conductor_role_layers(stackup, vias)
-    device_cuts, devices_applied = _device_body_cuts(
+    role_layers = conductor_role_layers(stackup, vias)
+    device_cuts, devices_applied = device_body_cuts(
         layout, top_cell, devices, role_layers, verb="klt erc"
     )
 
@@ -3209,7 +3209,7 @@ def run_erc(
     # `provenance.deck` (issue #2204): `--deck` names a curated extraction
     # deck (see `_resolve_deck`), so this is populated exactly the way every
     # other `--deck`-taking verb populates it (`deck_name`/`deck_path` -->
-    # `build_provenance`'s own `_deck_block`), unlike `provenance.pdk`
+    # `build_provenance`'s own `deck_block`), unlike `provenance.pdk`
     # above, which is hand-built because `klt erc` resolves no filesystem
     # PDK at all. `None` when `--deck` was omitted, matching every other
     # verb's conditional `deck` population -- and this module's own

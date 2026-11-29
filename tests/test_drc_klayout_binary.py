@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 from pathlib import Path
@@ -27,6 +28,13 @@ def _fake_klayout_exe(path: Path) -> str:
     return str(path)
 
 
+def _file_sha256(path: str) -> str | None:
+    """Independent oracle for ``environment.klayout_binary_sha256``:
+    ``hashlib`` over the file's bytes, ``None`` when no such file exists."""
+    file = Path(path)
+    return hashlib.sha256(file.read_bytes()).hexdigest() if file.is_file() else None
+
+
 def test_klayout_binary_flag_used_for_probe_and_deck(tmp_path, monkeypatch):
     monkeypatch.delenv("KLT_KLAYOUT_BINARY", raising=False)
     gds, deck = _inputs(tmp_path)
@@ -39,7 +47,10 @@ def test_klayout_binary_flag_used_for_probe_and_deck(tmp_path, monkeypatch):
 
     assert [c[0] for c in calls] == [exe, exe]
     assert calls[0][1:] == ["-v"]
-    assert result["environment"] == {"klayout_binary": exe}
+    assert result["environment"] == {
+        "klayout_binary": exe,
+        "klayout_binary_sha256": _file_sha256(exe),
+    }
 
 
 def test_klayout_binary_precedence_flag_env_path(tmp_path, monkeypatch):
@@ -61,7 +72,10 @@ def test_klayout_binary_precedence_flag_env_path(tmp_path, monkeypatch):
     monkeypatch.setattr("shutil.which", lambda _: "/usr/bin/klayout")
     result = run_drc_klayout_engine(gds, deck)
     assert _deck_launches(calls)[0][0] == "klayout"
-    assert result["environment"] == {"klayout_binary": "/usr/bin/klayout"}
+    assert result["environment"] == {
+        "klayout_binary": "/usr/bin/klayout",
+        "klayout_binary_sha256": _file_sha256("/usr/bin/klayout"),
+    }
 
 
 def test_klayout_binary_unrunnable_override_names_source_no_fallback(
@@ -117,7 +131,35 @@ def test_klayout_binary_cli_flag(tmp_path, monkeypatch, capsys):
 
     assert code == 4  # empty deck: no rule coverage, not a clean verdict
     assert _deck_launches(calls)[0][0] == exe
-    assert json.loads(capsys.readouterr().out)["environment"]["klayout_binary"] == exe
+    assert json.loads(capsys.readouterr().out)["environment"] == {
+        "klayout_binary": exe,
+        "klayout_binary_sha256": _file_sha256(exe),
+    }
+
+
+def test_binary_digest_is_null_never_a_failure_when_the_file_cannot_be_read(
+    tmp_path, monkeypatch
+):
+    """Issue #8141: an unreadable recorded binary (permissions, a dangling
+    symlink, ...) records ``null`` -- the digest never fails the run."""
+    import klayout_tools.drc_klayout_app as app_module
+
+    monkeypatch.delenv("KLT_KLAYOUT_BINARY", raising=False)
+    gds, deck = _inputs(tmp_path)
+    exe = _fake_klayout_exe(tmp_path / "unreadable-klayout")
+    _stub_versioned_klayout(monkeypatch)
+
+    def unreadable(path):
+        assert path == exe
+        raise PermissionError(path)
+
+    monkeypatch.setattr(app_module, "sha256_file", unreadable)
+    report = run_drc_klayout_engine(gds, deck, klayout_binary=exe)
+
+    assert report["environment"] == {
+        "klayout_binary": exe,
+        "klayout_binary_sha256": None,
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -208,18 +250,22 @@ def test_binary_probe_launched_exactly_once_per_run(tmp_path, monkeypatch):
 
 
 def test_no_override_environment_records_which_then_bare_name(tmp_path, monkeypatch):
+    """The bare-name fallback (nothing on ``PATH`` resolves) names no file, so
+    its digest is ``null`` -- recorded, never a failure (issue #8141)."""
     monkeypatch.delenv("KLT_KLAYOUT_BINARY", raising=False)
     _stub_versioned_klayout(monkeypatch)
     gds, deck = _inputs(tmp_path)
 
     monkeypatch.setattr("shutil.which", lambda _: "/opt/klayout/bin/klayout")
     assert run_drc_klayout_engine(gds, deck)["environment"] == {
-        "klayout_binary": "/opt/klayout/bin/klayout"
+        "klayout_binary": "/opt/klayout/bin/klayout",
+        "klayout_binary_sha256": _file_sha256("/opt/klayout/bin/klayout"),
     }
 
     monkeypatch.setattr("shutil.which", lambda _: None)
     assert run_drc_klayout_engine(gds, deck)["environment"] == {
-        "klayout_binary": "klayout"
+        "klayout_binary": "klayout",
+        "klayout_binary_sha256": None,
     }
 
 
@@ -251,7 +297,7 @@ def test_build_provenance_override_pair_semantics(monkeypatch, capsys):
     to `null` on a soft-failed probe) and moves the mismatch computation."""
     from klayout_tools import _provenance, build_identity
 
-    monkeypatch.setattr(_provenance, "_klayout_version", lambda: "0.30.13")
+    monkeypatch.setattr(_provenance, "klayout_version", lambda: "0.30.13")
     monkeypatch.setattr(
         build_identity, "_recorded_klayout_version_expected", lambda: "0.30.12"
     )

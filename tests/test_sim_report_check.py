@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -112,6 +113,85 @@ def test_normalization_change_named(tree):
     assert "normalization" in result["note"]
 
 
+@pytest.mark.parametrize("sibling_changed", [False, True])
+def test_identity_input_disappears_after_raw_hash(tree, monkeypatch, sibling_changed):
+    from klayout_tools import sim_report_check
+
+    tmp, top, inc = tree
+    report = _write(tmp, top, inc)
+    if sibling_changed:
+        top.write_text(".include models_a.spice\nr1 n1 0 2k\n")
+
+    read_text = sim_report_check._read_text
+
+    def read_after_removal(path):
+        if path == str(inc):
+            inc.unlink()
+        return read_text(path)
+
+    monkeypatch.setattr(sim_report_check, "_read_text", read_after_removal)
+    result = check_sim_report(report, root=str(tmp))
+    assert (result["status"], result["diagnosis"]) == ("drifted", "indeterminate")
+    sibling, removed, identity = result["checks"]
+    assert sibling["match"] is (not sibling_changed)
+    assert sibling["actual"] == _raw(top)
+    assert removed["match"] and removed["actual"] == removed["expected"]
+    assert identity["actual"] is None
+    assert str(inc) in identity["error"]
+    assert "cannot read netlist file" in identity["error"]
+    assert "note" not in result
+
+
+def test_identity_read_error_keeps_recorded_identity_error(tree, monkeypatch):
+    from klayout_tools import sim_report_check
+
+    tmp, top, inc = tree
+    report = _write(tmp, top, inc, netlist_identity=None, netlist_identity_error="boom")
+
+    read_text = sim_report_check._read_text
+
+    def read_after_removal(path):
+        if path == str(inc):
+            inc.unlink()
+        return read_text(path)
+
+    monkeypatch.setattr(sim_report_check, "_read_text", read_after_removal)
+    result = check_sim_report(report, root=str(tmp))
+    identity = result["checks"][-1]
+    assert identity["actual"] is None
+    assert identity["error"].startswith("boom")
+    assert "cannot read netlist file" in identity["error"]
+    assert result["diagnosis"] == "indeterminate"
+
+
+def test_cli_check_identity_read_failure_text_and_recovery(tree, capsys, monkeypatch):
+    from klayout_tools import sim_report_check
+
+    tmp, top, inc = tree
+    report = _write(tmp, top, inc)
+    read_text = sim_report_check._read_text
+    armed = True
+
+    def read_after_removal(path):
+        if armed and path == str(inc):
+            inc.unlink()
+        return read_text(path)
+
+    monkeypatch.setattr(sim_report_check, "_read_text", read_after_removal)
+    assert main(["sim", "--check", report, "--format", "text"]) == 3
+    out = capsys.readouterr().out
+    assert "diagnosis: indeterminate" in out
+    assert "cannot read netlist file" in out
+    assert str(inc) in out
+    assert "normalization" not in out
+
+    armed = False
+    inc.write_text(".model d d\n")
+    assert main(["sim", "--check", report, "--format", "json"]) == 0
+    envelope = json.loads(capsys.readouterr().out)
+    assert (envelope["status"], envelope["diagnosis"]) == ("match", "intact")
+
+
 def test_identity_error_never_matches(tree):
     tmp, top, inc = tree
     report = _write(tmp, top, inc, netlist_identity=None, netlist_identity_error="boom")
@@ -172,6 +252,82 @@ def test_missing_file_drifts(tree):
     result = check_sim_report(report)
     assert result["status"] == "drifted"
     assert "not found" in result["checks"][1]["error"]
+
+
+def test_unusable_recorded_path_keeps_missing_file_diagnostic(tree):
+    tmp, top, inc = tree
+    report = _write(tmp, top, inc)
+    _edit_report(report, lambda env: env["netlist_closure"][1].update(path="bad\0name"))
+    result = check_sim_report(report, root=str(tmp))
+    assert result["diagnosis"] == "indeterminate"
+    assert "not found" in result["checks"][1]["error"]
+
+
+def test_unreadable_include_reports_drift_and_checks_other_files(
+    tree, monkeypatch, capsys
+):
+    from klayout_tools import sim_report_check
+
+    tmp, top, inc = tree
+    report = _write(tmp, top, inc)
+    original = sim_report_check.sha256_file
+
+    def read_digest(path):
+        if os.path.samefile(path, inc):
+            raise PermissionError("permission denied")
+        return original(path)
+
+    monkeypatch.setattr(sim_report_check, "sha256_file", read_digest)
+    assert main(["sim", "--check", report, "--format", "json"]) == 3
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "drifted"
+    assert result["diagnosis"] == "indeterminate"
+    first, failed, identity = result["checks"]
+    assert first["match"] is True
+    assert failed["match"] is False and failed["actual"] is None
+    assert inc.name in failed["error"] and "permission denied" in failed["error"]
+    assert identity["match"] is False and identity["actual"] is None
+
+
+def test_lookup_permission_error_is_not_reported_as_a_missing_include(
+    tree, monkeypatch
+):
+    tmp, top, inc = tree
+    report = _write(tmp, top, inc)
+    real_stat = os.stat
+
+    def deny_lookup(path, *args, **kwargs):
+        if path == str(inc):
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", deny_lookup)
+    top.write_text(".include models_a.spice\nr1 n1 0 2k\n")
+    result = check_sim_report(report, root=str(tmp))
+    assert (result["status"], result["diagnosis"]) == ("drifted", "indeterminate")
+    changed, inaccessible, identity = result["checks"]
+    assert not changed["match"] and changed["actual"] is not None
+    assert inaccessible["actual"] is None and identity["actual"] is None
+    assert str(inc) in inaccessible["error"]
+    assert os.strerror(errno.EACCES) in inaccessible["error"]
+
+
+def test_include_removed_during_hash_keeps_missing_file_diagnostic(tree, monkeypatch):
+    from klayout_tools import sim_report_check
+
+    tmp, top, inc = tree
+    report = _write(tmp, top, inc)
+    original = sim_report_check.sha256_file
+
+    def disappear(path):
+        if path == str(inc):
+            raise FileNotFoundError(path)
+        return original(path)
+
+    monkeypatch.setattr(sim_report_check, "sha256_file", disappear)
+    result = check_sim_report(report, root=str(tmp))
+    assert result["diagnosis"] == "indeterminate"
+    assert result["checks"][1]["error"] == f"closure file not found: {inc}"
 
 
 def test_root_reanchors(tree, tmp_path_factory):

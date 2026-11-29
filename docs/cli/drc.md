@@ -7,7 +7,7 @@ report violations as structured data.
 klt drc <file> --deck sky130|gf180mcu|sg13g2|sg13cmos5l [--top <cell>] [--rules '<id|glob>,...'] [--expect-deck-hash <hash>] [--pdk <variant> [--pdk-root <path>]] [--negative-control <layout> [--negative-control-categories <A,B>]] [--format text|json]
 klt drc --deck sky130|gf180mcu|sg13g2|sg13cmos5l --list-rules [--format text|json]
 klt drc <file> --engine both --deck <name> [--deck-file <path> | --pdk <variant> [--pdk-root <path>]] [--format text|json]
-klt drc <file> --engine klayout [--deck-file <path> | --pdk <variant> [--pdk-root <path>]] [--timeout-s <seconds>] [--allow-deck-errors] [--allow-missing-host-tools] [--min-klayout-version <X.Y.Z>] [--klayout-binary <path>] [--negative-control <layout> [--negative-control-categories <A,B>]] [--expect-rule-categories <N> | --expect-rule-categories-file <path>] [--expect-deck-hash <hash>] [--format text|json]
+klt drc <file> --engine klayout [--deck-file <path> | --pdk <variant> [--pdk-root <path>]] [--timeout-s <seconds>] [--allow-deck-errors] [--allow-missing-host-tools] [--min-klayout-version <X.Y.Z>] [--klayout-binary <path>] [--repeat <N>] [--negative-control <layout> [--negative-control-categories <A,B>]] [--expect-rule-categories <N> | --expect-rule-categories-file <path>] [--expect-deck-hash <hash>] [--format text|json]
 klt drc <file> --deck <name> --waivers <waivers.json> [--format text|json]
 klt drc <file> --deck <name> -o <report.json[.gz]> [--format text|json]
 klt drc <request.json>|-|'{...}' [--format text|json]
@@ -105,6 +105,17 @@ klt drc --check <report.json> [<file>] [--rerun] [--format text|json]
   named but non-runnable binary is an error naming its source, never a
   silent fallback to `PATH`. See "Engine" → `"klayout"` → "Pinning the
   KLayout application".
+- `--repeat N` — run the native deck `N` times (`--engine klayout` only;
+  `N` an integer 1–50; issue #8141), each in a fresh `klayout` subprocess,
+  and add a top-level `repeat` block to the report saying whether the marker
+  set was stable: `requested`, `stable`, `distinct_marker_sets`, and per run
+  its `violation_count` and `marker_set_sha256`. Everything else in the
+  report — `status`, `violations`, the exit code — is run 1's, exactly as a
+  single run would produce it; an unstable set also prints one warning to
+  stderr. Without the flag the report has no `repeat` key. Refused for
+  `--engine curated`/`both`, and for `N` outside 1–50 or not an integer.
+  Request field: `repeat`. See "Engine" → `"klayout"` → "Pinning the KLayout
+  application" → "Reproducibility".
 - `--negative-control LAYOUT` — run the same deck first against a
   known-bad fixture and require findings (both engines; issues #3076,
   #4320). See "Engine" → `"klayout"` → "Negative control".
@@ -205,6 +216,7 @@ A `--engine klayout` run, with the native deck's own script globals:
 | `allow_missing_host_tools` | boolean | `--allow-missing-host-tools` |
 | `min_klayout_version` | string | `--min-klayout-version` (dotted decimal, e.g. `"0.30.12"`) |
 | `klayout_binary` | string | `--klayout-binary` (a path, resolved relative to the request document's directory) |
+| `repeat` | integer | `--repeat` (1–50, `--engine klayout` only; a non-integer, `0`, a negative or an over-limit value is an application error, exit `1`, the same as the flag) |
 | `negative_control` | string | `--negative-control` (a path, resolved relative to the request document's directory) |
 | `negative_control_categories` | string | `--negative-control-categories` (comma-separated) |
 | `expect_rule_categories` | positive integer | `--expect-rule-categories` (booleans, floats, strings, `0` and negatives are rejected) |
@@ -341,7 +353,7 @@ also the order a `--rules` subset executes in.
 | `nominal_dbu_um` | The deck's nominal database unit in um; `threshold_dbu = threshold_um / nominal_dbu_um`. |
 | `rule_count` | Total registered rules in the deck. |
 | `groups.check` / `groups.scope` | Rule counts per check kind and per non-empty `scope` (the existing `DrcRule.scope` metadata `coverage.deck_scope` is built from), sorted by key. |
-| `rules[]` | One entry per registered rule: `id`, `description`, `check`, `layer` (`"<layer>/<datatype>"`), `layer_name`, `other_layer`/`other_layer_name` (two-layer checks), `derived_layer` (`{mode, base, intersect_with, sized_by_um}` or `null`), `scope` (`null` when unset), `threshold_um` / `threshold_max_um` (the rule's distance threshold and optional upper bound in um; `null` for check kinds without a single distance threshold — `area`, `density`, `antenna`, `ongrid`, `angle`, `comp_coverage`, `tap_distance` — and `threshold_max_um` is `null` unless the rule has an upper bound). Pin a threshold to a deck via `provenance.deck.content_hash`. |
+| `rules[]` | One entry per registered rule: `id`, `description`, `check`, `layer` (`"<layer>/<datatype>"`), `layer_name`, `other_layer`/`other_layer_name` (two-layer checks), `derived_layer` (`{mode, base, intersect_with, sized_by_um}` or `null`), `edge_band` (`{context_layers, exclude_layers, band_width_um, inner_threshold_um}`, plus `strict_layers` and `mask_layers` when the spec declares any; present only on a rule that declares `DrcRule.band_spec` — gf180mcu's `nplus.enclosing.comp.1` and `pplus.space.ncomp.1`, whose `threshold_um` is the band's limit and whose interior allows `inner_threshold_um`; see "Well-band split of `nplus.enclosing.comp.1`" and "Butted-diffusion exclusions" in the gf180mcu section below), `butted_edges` (`{side, mask_layers, mask_intersect, metrics}`, present only on a rule that declares `DrcRule.butted_spec` — gf180mcu's `nplus.enclosing.comp.1` and `pplus.enclosing.comp.far.1`), `scope` (`null` when unset), `threshold_um` / `threshold_max_um` (the rule's distance threshold and optional upper bound in um; `null` for check kinds without a single distance threshold — `area`, `density`, `antenna`, `ongrid`, `angle`, `comp_coverage`, `tap_distance` — and `threshold_max_um` is `null` unless the rule has an upper bound). Pin a threshold to a deck via `provenance.deck.content_hash`. |
 | `provenance` | The shared block, pinning the deck's content hash; no `input`, since no layout was read. |
 
 A listing **is not a DRC verdict**: it carries no `status`, `violations` or
@@ -806,9 +818,15 @@ back to `PATH`. Every `--engine klayout` report records
 the resolved override path when one was in force, else the PATH-resolved
 absolute path of the `klayout` that ran — the bare name `klayout` only when
 nothing on `PATH` resolves — so a committed envelope can always answer
-*which* `klayout` produced it. A `--list-rule-categories` listing records
-the same field. `klt` does not fetch KLayout — supply any build you trust.
-In a pinned throwaway environment:
+*which* `klayout` produced it. Beside it, `environment.klayout_binary_sha256`
+(issue #8141) is the lowercase bare-hex SHA-256 of that file, or `null` when
+the recorded path is not a readable existing file (the bare-name fallback) —
+recorded, never a failure. Two builds of the same version print the same
+`-v`, so `provenance.klayout_version` cannot tell them apart and only this
+digest can; a wrapper script on `PATH` is hashed as the wrapper, not as the
+application it launches. A `--list-rule-categories` listing records
+`klayout_binary` only. `klt` does not fetch KLayout — supply any build you
+trust. In a pinned throwaway environment:
 
 ```
 KLT_KLAYOUT_BINARY=/opt/klayout-0.30.12/klayout \
@@ -837,7 +855,49 @@ allow-list on purpose ("the tree passes today with an EMPTY allow-list, and
 that is the property worth keeping", `.github/workflows/ci.yml`), and
 `--allow-prefix` suits only a consumer whose CI does not defend that
 property. The bare-name recording (`klayout`, nothing on `PATH` resolved)
-is not a finding.
+is not a finding, and neither is the digest: a hex string is not a path, so
+`lint-envelope`/`scan` leave `klayout_binary_sha256` alone and `scrub_payload`
+carries it through unchanged.
+
+**Reproducibility: the marker set is not a function of the input (issue
+#8141).** A marker count from `--engine klayout` is treated as a result of
+the input, the deck and the KLayout version. It is not. Two official KLayout
+0.30.12 builds, each run single-threaded in a fresh process on a
+byte-identical 464-byte GDS with a 17-line deck, returned different marker
+counts for the same `well.drc(separation(guard, euclidian) <= 15.um)
+.polygons(0.001.um)` expression — `0` in 8/8 runs on one, `3` in 24/24 on
+the other — although both print the same `klayout -v` string:
+
+| Build | Binary SHA-256 | Markers per run |
+| ----- | -------------- | --------------: |
+| Ubuntu 24, `klayout 0.30.12-1 amd64` | `1e67b171e2582f584cff1e719244bc14a9f24dda04d3228cab1a1c0af4005395` | 0 in 8/8 |
+| macOS 27.2.1, Apple Silicon | `227b0d4c1d9e92d31e0882f1f0f0f840163eccc3615b8a5a28dd43b8450ee2cf` | 3 in 24/24 |
+
+On the macOS build the same expression inside a larger deck also *alternated
+between repeated runs* — 3 markers in 4 of 12 deep-mode runs and 7 of 12
+flat-mode runs — with every intermediate identical across the repeats; only
+the separation stage's exclusion polygon and edge pairs varied. The
+reproduction (a self-contained generator, the deck and both builds' output)
+is in the issue. A deck that clears three markers on one host and reports
+them on another cannot be compared, signed off or replayed from its report,
+so:
+
+- Compare `environment.klayout_binary_sha256`, not
+  `provenance.klayout_version`, when deciding whether two reports came from
+  the same engine.
+- Run a `separation`-sensitive deck with `--repeat N` (8 is the
+  reproduction's count) before signing it off: `repeat.stable: false` means
+  the recorded verdict is run 1's and may not be the deck's. An unstable set
+  also warns on stderr. The compared fields are the *serialized* ones, so
+  under `--max-violations` a difference hidden past the cap shows only
+  through `violation_count` and `rule_counts`. A run that fails is never
+  folded into `stable`: with `--allow-deck-errors` a tolerated failure
+  behaves as in a single run, without it the whole invocation fails with
+  that error.
+
+The cause is in the KLayout engine (`Region#drc(separation(...))` in 0.30.12
+builds), **is not diagnosed, and has not been reported upstream**. klt's part
+is detection and provenance; an upstream report is an operator step.
 
 **`--deck-var NAME=VALUE` (issue #1302, repeatable).** Passes an additional
 `-rd NAME=VALUE` script global to the `klayout` subprocess, beyond the
@@ -1440,8 +1500,8 @@ skips the rule as `inapplicable` (`no_applicable_geometry`). The input
 stream is never modified — the join is computed in memory.
 
 `DrcRule.other_layer_selection` (also issue #2688) narrows a two-layer rule's
-`other_layer` side to a whole-polygon sub-population. Its only value,
-`"squares"`, keeps the *merged* `other_layer` polygons that are squares
+`other_layer` side to a whole-polygon sub-population. One value, `"squares"`,
+keeps the *merged* `other_layer` polygons that are squares
 (`Region.squares()`, the complement of the DRC-DSL `non_squares` selector),
 so contact bars are neither margin-checked nor reported as escapes by that
 rule. `activ.enclosing.cont.1` uses it to match `Cnt.c`'s `cont_sq`
@@ -1449,6 +1509,29 @@ selection. It remains a **corrected subset** of `Cnt.c`, not an equivalent:
 the official rule's `DigiBnd`/`SRAM` (separate 0.05um/0.006um rules),
 `svaricap`, and `EdgeSeal` carve-outs are not modelled, so this rule can
 still over-report (never under-report) contacts inside those regions.
+
+`"not_butted"` (issue #7970) is the other value: on a `derived_layer` rule
+it drops every `other_layer` polygon that touches a butted diffusion pair,
+gf180mcu's `nplus.not_interacting(ncomp_butted)`. See "Butted-diffusion
+exclusions" in the gf180mcu section below.
+
+`DrcRule.other_layer_subtract` (issue #7954) subtracts drawn layers from a
+two-layer rule's `other_layer` region before the rule runs, so every term
+of the rule sees the subtracted operand: the `Region.*_check` edge pairs,
+and for `"enclosing"`/`"enclosed"` the zero-overlap escape term as well. It
+transcribes a foundry `cut.not(marker)`: gf180mcu's
+`comp.enclosing.contact.1` checks `Contact` minus `SramCore` (108/5), the
+PDK deck's `contact.not(sramcore)`.
+The subtraction is geometric — a cut straddling the marker keeps its
+unmasked part, which is still measured — and each marker is read through
+the hierarchy the way `other_layer` itself is. An absent marker layer is an
+empty region: nothing is subtracted and the rule is never skipped.
+`coverage.deck_layers` and the rule's `klt deck rules` entry both list the
+subtraction layers. A `Dualgate` shape overlapping only `SramCore` produces
+no CO.4 voltage-domain warning. Overlap with the checked `Comp` or `Contact`
+layers can still trigger the warning. CO.4 reports violations on `Comp` at
+its 0.07 µm enclosure threshold. A rule that subtracts without naming an
+`other_layer` raises a `DrcError` that names the rule.
 
 This exists because an *unscoped* version of some rules would be actively
 wrong, not merely conservative: gf180mcu's `mim.enclosing.via4.1`
@@ -1643,11 +1726,15 @@ no width rule of **any** kind on `licon1` (66/44) or `mcon` (67/44), so the
 0.22 µm cut the generators drew there was invisible to `klt drc --deck
 sky130` even in principle. That issue adds the minimum halves
 (`licon1.width.1`/`mcon.width.1`, both 0.17 µm) and clamps the generator side
-via `_PDK_CUT_FIXED_SIZE_UM` — the maximum halves stay deferred to #2388
-exactly like `via.width.1`'s, and are additionally gated on the compound-layer
-narrowings this engine cannot evaluate (`licon.1`'s precision-poly-resistor
-exemption, whose licons are 0.19/2.0 µm per `licon.1b/c`; `ct.1_a`/`ct.1_b`'s
-`areaid:ce` scoping and separate ring-shaped-mcon rules `ct.3`/`ct.3_a`).
+via `_PDK_CUT_FIXED_SIZE_UM`. Both rules now check the 0.17 µm maximum
+as well (#2835). For `licon1.width.1`, the deck subtracts the intersection of
+`rpm` or `urpm`, `psdm`, and poly that interacts with `poly_rs`. Any remaining
+part of a cut is measured. For `mcon.width.1`, the deck selects whole, hole-free
+contacts outside `areaid:ce`, as in the seal-enabled runset. A shared edge or
+corner keeps the contact in scope. Any positive overlap exempts the entire contact.
+The maximum uses bounding-box dimensions. Separate rectangularity checks, resistor
+head dimensions (`licon.1b/c`), and ring-width checks (`ct.3/ct.3_a`) remain
+outside the curated deck.
 
 `met2.width.1` was considered for the same backfill and found *not* to need
 it: its own upstream rule (`m2.1`, in both `sky130A_mr.drc` and the resolved
@@ -2144,10 +2231,8 @@ deck has no rule for the contacts on a precision poly resistor's heads:
 `licon.1b` (0.19 µm contact width) and `licon.1c` (2.0 µm contact length,
 and the 2.16 µm poly-contact-extension that `sky130A.tech`'s DRC reports as
 "poly contact extends poly resistor by < 2.16um"), nor `rpm.1`'s minimum
-mask width. `licon.1`'s own 0.17 µm minimum is merely exempted for these
-licons by an approximation (see the `licon1.width.1` note below), not
-replaced by `licon.1b/c`. A `klt gen res_array` `high`/`xhigh` cell reads
-`clean` here, and since issue #5704 the generator also draws its end heads
+mask width. The ordinary 0.17 µm size check excludes these heads. A
+`klt gen res_array` `high`/`xhigh` cell reads `clean` here, and since issue #5704 the generator also draws its end heads
 to the 2.16 µm extension — the two verdicts no longer disagree on that rule
 for generated cells (verified live, 2026-11-17: the pre-#5704 cell reported
 `licon.1c + li.5` under Magic `drc(fast)`/`drc(full)` while this deck said
@@ -2174,15 +2259,11 @@ the DRC-DSL script runner does. `li1.enclosing.licon1.1` and
 enclosure rules (`li.5`, `licon.7`) at their unconditional zero-margin
 floor, the one positive-margin transcription that provably flags no
 correct-by-construction geometry. `licon1.width.1` and `mcon.width.1` (issue
-#2594) carry only the *minimum* half of the two fixed-size cut rules
+#2594) carry both halves (as of issue #2835) of the two fixed-size cut rules
 `licon.1` ("min/max. licon length : 0.17um") and `ct.1`
-("minimum/maximum width of mcon : 0.17um") — the same deliberate, temporary
-`threshold_max_dbu` deferral `via.width.1` has since resolved, plus the same
-permanent rectangularity residue (`licon.1_c`, `ct.1`'s own "non-ring mcon
-should be rectangular"); `licon.1`'s precision-poly-resistor exemption
-(`licon.1b/c`, 0.19/2.0 µm edges) and `ct.1_a`/`ct.1_b`'s `areaid:ce`
-narrowing are compound-layer expressions this engine does not evaluate,
-harmless for a minimum of 0.17 µm since every exempt size exceeds it. Three
+("minimum/maximum width of mcon : 0.17um"). The cut selections above exclude
+precision-resistor geometry and ring-shaped or `areaid:ce` mcon. Rectangularity
+(`licon.1_c`, `ct.1`) remains unchecked. Three
 more (`via.width.1` — rectangularity only —
 `met1.enclosing.via.1`, `met2.enclosing.via.1`) approximate an official rule
 that additionally bounds a max length/rectangularity or a periphery-scoped/
@@ -2555,6 +2636,23 @@ transcribed (they are listed in `coverage.unmodeled_rules`, issue #3968): each c
 end-of-line predicate that `DrcRule`'s vocabulary cannot express, the same
 class of gap as sky130's `m2.6` above.
 
+`comp.enclosing.contact.1` (`CO.4`, COMP overlap of contact, 0.07 um) is
+scoped the way the foundry deck scopes it (issue #7954). The PDK's own
+`rule_decks/contact.rb` checks `contact.not(sramcore)` — for the
+`enclosed(comp, 0.07.um, euclidian)` term and for the escape term alike — so
+a contact inside `SramCore` (108/5) is outside the rule. The curated rule
+subtracts that marker from its `Contact` operand
+(`DrcRule.other_layer_subtract`, see "Sized/derived-layer rules" above),
+cutting a contact at the marker edge rather than dropping it whole. Before
+#7954 the curated rule passed the whole `Contact` layer and reported every
+contact inside `SramCore`: the #5084 campaign measured 55,208 curated `CO.4`
+markers inside the two `SRAMCORE` rectangles of the `tt_um_essen` layout,
+against zero from the foundry deck. `SramCore` (108/5) is now a deck layer: a
+stream that draws it lists it under `coverage.deck_layers`/`layers_checked`
+rather than `layers_in_stream_without_rules`. `CO.3`
+(`poly2.enclosing.contact.1`) takes the same subtraction (issue #7960); the
+untranscribed `CO.6b` also excludes `SramCore` upstream and is unchanged.
+
 The DRM 9.2 bond-pad *guideline* table (`PAD.1`, `PAD.2`, `PAD.5`–`PAD.20`) is
 not evaluated either (issue #4001): only 9.1's `PAD.4` is a coded rule. They
 are listed in `coverage.unmodeled_rules`, so a `clean` verdict says nothing
@@ -2587,14 +2685,15 @@ context our engine has no data for at all — net-potential
 which require netlist/connectivity information the geometry-only check
 primitives don't have, or a well/butting context selected by a boolean our
 engine cannot evaluate (issue #2369's six implant rules:
-`nplus.space.pcomp.1`/`pplus.space.ncomp.1` collapse the `DNWELL`/`LVPWELL`
-splits `NP.3b`-`NP.3e`/`PP.3b`-`PP.3e` onto the stricter 0.16 µm everywhere;
+`nplus.space.pcomp.1`/`pplus.space.ncomp.1` keep the `DNWELL`/`LVPWELL`
+branches `NP.3b`/`PP.3b` at the stricter 0.16 µm;
 `nplus.enclosing.poly2.1`/`pplus.enclosing.poly2.1` measure every transistor
 gate rather than only the matching channel type, because the official
-`ngate`/`pgate` is a four-layer boolean; `nplus.enclosing.comp.1`/
-`pplus.enclosing.comp.1` apply the strict 0.16 µm to butted edges the
-official rules exclude, and use KLayout's default `euclidian` metric where
-`NP.5b`/`PP.5b` use `projection`). Each is called out explicitly in its
+`ngate`/`pgate` is a four-layer boolean; `pplus.enclosing.comp.1` applies
+the strict 0.16 µm to butted edges `PP.5b` excludes, with KLayout's default
+`euclidian` metric where the official rule uses `projection` -- issue
+#7969; the other implant rules now carry the foundry exclusions, see
+"Butted-diffusion exclusions" below). Each is called out explicitly in its
 rule's docstring in `gf180mcu.py`; the threshold values used are always the
 real, unmodified DRM values, and every implant approximation errs strict
 (over-flagging), never permissive -- **with one exception, fixed in issue
@@ -2631,7 +2730,212 @@ where the context is positively identified: selection is whole-polygon (a
 `PCOMP` only partly within reach stays strict), and the `DNWELL`/`LVPWELL`
 branches (`NP.3bii`, `PP.5ci`) are **not** relaxed -- anything within reach of
 a `Dnwell` stays on the strict near rule. The mirrored `pplus.space.ncomp.1`
-and `nplus.enclosing.comp.1` keep the flat strict value.
+selects its threshold by well depth (issue #7970, below);
+`nplus.enclosing.comp.1` selects its threshold per edge (next paragraph).
+
+**Well-band split of `nplus.enclosing.comp.1` (issue #7955).** The same flat
+0.16 µm flagged an NCOMP tap sitting deep inside a large `Nwell`. The foundry
+deck (`rule_decks/nplus.drc`) measures an NCOMP edge two ways, selected per
+edge by its distance from the boundary of a pure Nwell: `NP.5di` needs
+0.16 µm within 0.429 µm of the boundary, `NP.5dii` only 0.02 µm deeper
+inside. A tap with 80 nm of `Nplus` on every side, well inside the well, is
+legal there and was reported on all four edges here.
+`nplus.enclosing.comp.1` keeps its id, its `enclosed` check kind and its
+0.16 µm `threshold_dbu`, so `--rules nplus.enclosing.comp.1` selects both
+limits, and declares the split with `DrcRule.band_spec`
+(`drc_edge_band.EdgeBandSpec`). The checked region's edges are divided per
+edge -- never by clipping the tap polygon, which would leave an artificial
+edge at the cut for the check to measure -- into:
+
+- the **band**: the part within 0.429 µm of the boundary of a pure `Nwell`
+  (a well polygon touching no `DNWELL` polygon), held to 0.16 µm with the
+  `projection` metric (`NP.5di`);
+- the **interior**: the part deeper than 0.429 µm inside such a well, held to
+  0.02 µm (`NP.5dii`);
+- everything else -- no `Nwell` under the edge, no well drawn at all, or a tap
+  that touches a `DNWELL` polygon anywhere -- at the flat 0.16 µm. This is
+  `NP.5b`'s part, which since issue #7970 also drops the butted `Nplus` edges
+  and measures by `projection`, like the foundry statement.
+
+An edge exactly 0.429 µm from the boundary is in the band. On a 1 µm `Comp`
+square with 80 nm of `Nplus`, the single rule reports **0** markers with a
+1 µm `Nwell` margin on every side, **4** with a 250 nm margin, **4** at a
+10 nm `Nplus` margin deep inside the well, and **0** at 200 nm -- the foundry
+expressions' own counts for the same geometry. A 20 nm margin passes in the
+interior and a 160 nm margin passes in the band, both at equality. With
+250 nm of `Nwell` on the left and 1 µm on the other three sides it reports
+three markers: the full left edge and the leftmost 179 nm of the top and
+bottom edges, the stretch of them inside the band. `--list-rules` shows the
+band under the rule's `edge_band` key.
+
+Both well-depth checks follow the foundry's `nwell.not_interacting(dnwell)`.
+Contact with `DNWELL` anywhere on a well excludes that whole polygon from
+`NP.5d`. A tap must overlap some `Nwell` in area to qualify for the
+well-depth checks. Taps with only external well contact use the strict
+fallback. In a qualifying well, the enclosure is measured to the edges of
+`nplus.not(dnwell).not_outside(nwell)`. A nearby `DNWELL` can therefore cut
+the implant short even when both the tap and its well are clear of `DNWELL`.
+On coarse grids, the two enclosure limits and the signed well inset round
+to the nearest layout unit, with half-unit ties toward positive infinity.
+
+**`Pplus`-coincident edges (issue #7987).** Both well-depth checks drop
+the checked NCOMP edges that coincide with a `Pplus` edge, segment by
+segment, and the interior alone drops them from the enclosing `Nplus`
+edges too -- the deck's `.not(pplus.edges)` in `NP.5di`'s and `NP.5dii`'s
+checked edges and in `NP.5dii`'s `Nplus` edges alone. The rule's
+`edge_band` object carries the mask as `mask_layers: ["31/0"]`. An NCOMP
+edge butted to a PCOMP inside a well is therefore not measured in either
+class, where the band alone reported it at zero extension (the foundry deck
+hands a butted pair to `NP.6`). An NCOMP edge that merely *faces* a
+`Pplus`-coincident `Nplus` edge is still held to 0.16 µm in the band --
+`NP.5di` keeps its operand -- and is not measured in the interior. With
+`Pplus` over only part of a side, the rest of the side is reported as
+before. The rule id, check kind and `threshold_dbu` are unchanged.
+
+On the issue's fixtures, all on a 1 nm grid: with `Comp` from (0, 0) to
+(4000, 2000), `Nplus` from (−160, −160) to (2000, 2160), `Pplus` from
+(2000, −160) to (4160, 2160) and `Nwell` from (−1000, −1000) to (6000,
+3000) the rule reports **0** markers, where it reported a zero-width box at
+x = 2000 from y = −20 to 2020; the same with the `Nwell`'s right edge at
+x = 2200 reports **0**, where it reported one from y = 0 to 2000. With
+`Comp` from (0, 0) to (1000, 1000), `Nplus` from (−160, −160) to (1010,
+1160) and `Pplus` from (1010, −160) to (1500, 1160), so only the enclosing
+edge coincides, the deep case reports **0**, where it reported (1000, −17)
+to (1010, 1017), and the case with the `Nwell`'s right edge at x = 1200
+reports **1**, (1000, 0) to (1010, 1000) -- the pinned `NP.5di` box with
+identical bounds. A `Pplus` that coincides with no `Nplus` edge masks
+nothing.
+
+Replayed on the eight pinned layouts of the two tables below, with inputs
+checked against the campaign catalogue hashes (curated engine on the
+`klayout` 0.30.13 wheel; the pinned `NP.5b`, `NP.5di` and `NP.5dii` bodies
+at commit `10ee7fc`, run flat on one thread with the KLayout 0.30.12
+binary):
+
+| Layout | Before | After | Pinned tables |
+| --- | ---: | ---: | ---: |
+| `tt_um_analog_factory_test` | 8 | 0 | 0 |
+| `tt_um_LPCAS_TTGF0P3_TP1` | 3 | 0 | 0 |
+| `tt_um_74hct00` | 12 | 0 | 0 |
+| `tt_um_algofoogle_gf_analog` | 33 | 0 | 0 |
+| `tt_um_essen`, `tt_um_tnt_gf_555`, `tt_um_tnt_gf_vco`, `tt_um_cw_testbuffer` | 0 | 0 | 0 |
+
+"Before" is the rule ahead of this change. Each of the 56 markers it
+removes equals, bounding box for bounding box and with multiplicity, a
+marker of the pinned statements run without their three
+`.not(pplus.edges)` terms. After the change the rule's markers equal the
+unmodified statements' on every layout: none.
+
+What the split still leaves approximated: the strict fallback keeps the
+0.16 µm limit for taps touching `DNWELL`, where the foundry has a separate
+`NP.5c` split for `DNWELL`/`LVPWELL`. Outside the
+well it is `NP.5b`'s part, measured by `projection` against the implant
+edges the butted selection leaves (issue #7970, next section). The `PCOMP`
+side is deliberately not given a band: its own foundry rules differ. A
+`PCOMP` inside an `Nwell` is always within reach of the oversized well, so
+`pplus.enclosing.comp.1` holds it to 0.16 µm however deep it sits -- which
+is also what the foundry deck requires there, since `PP.5b` measures
+against the `Pplus` edges *inside* the well and only `PP.5d` (taps outside
+a well) is distance-split.
+
+**Butted-diffusion exclusions and the `NCOMP` well-depth split (issue
+#7970).** The pinned `rule_decks/{nplus,pplus}.drc` do not measure an
+implant against the diffusion it is butted to. A butted pair is one `Comp`
+split between `Nplus` and `Pplus`: along the shared edge neither implant
+extends past its own diffusion, and the foundry tables drop that geometry
+before measuring. The curated rules kept it, so four spacing and
+far-enclosure categories reported 180 markers on five Tiny Tapeout layouts
+where the pinned tables report none. They now carry the foundry selections:
+
+- **Spacing** (`nplus.space.pcomp.1`, `nplus.space.pcomp.far.1`,
+  `pplus.space.ncomp.1`): `other_layer_selection="not_butted"` drops every
+  `other_layer` polygon that touches a butted pair -- a polygon of the
+  other implant's diffusion (`other_layer` AND
+  `derived_layer.intersect_with`) touching one of the derived layer's. That
+  is the deck's `nplus.not_interacting(ncomp_butted)` (`NP.3d`/`NP.3e`
+  permit zero space there), mirrored for `pplus`: the implant of the pair
+  is not measured at all, while an unrelated implant with a sub-minimum gap
+  in the same cell still is. Both Nplus rules keep ordinary shielded
+  `separation`, like the pinned `NP.3cii`.
+- **`pplus.space.ncomp.1` by well depth**: `PP.3ci` needs only 0.08 µm from
+  an NCOMP part at least 0.429 µm inside a pure Nwell; `PP.3a` and `PP.3cii`
+  keep 0.16 µm everywhere else. The rule keeps its id and its 0.16 µm
+  `threshold_dbu` and declares the split with `DrcRule.band_spec`, as
+  `nplus.enclosing.comp.1` does -- but cut by *area*, as the pinned deck
+  cuts it. Both well-depth checks clip Pplus to the pure Nwell. `PP.3a`
+  separately measures NCOMP outside that well or under `LVPWELL`
+  (`strict_layers`) against the full selected Pplus at 0.16 µm. When NCOMP
+  crosses the well boundary, each statement contributes its own markers. With Nwell from (−2000, −2000) to (5000, 5000), COMP from (0, 0) to
+  (1000, 1000), Nplus from (−200, −200) to (1200, 1200) and Pplus 60, 80,
+  100, 160 and 200 nm from the COMP's right edge, the rule reports 1, 0, 0,
+  0 and 0 markers; with no well, or with the well edge within 0.429 µm, the
+  100 nm gap is still reported.
+- **Enclosure**: `DrcRule.butted_spec`
+  (`drc_butted_diffusion.ButtedEdgeSpec`) names, segment by segment, the
+  edges of one operand that coincide with an edge of a mask. The rule identifies visible edge pairs with a shielded
+  `Region.enclosed_check` using the declared metric. It cuts coincident
+  stretches from their original edges and measures the remaining segments
+  by `projection`. The shielding stays,
+  so an implant behind the one enclosing a tap still adds no marker (issue
+  #7955). `NP.5b` masks the enclosing `Nplus` edges with `PCOMP`; `PP.5di`
+  the checked `PCOMP` edges with `Nplus`. In the ordinary butted pair each
+  implant runs past the `Comp` above and below, so 0.16 µm stubs of the
+  coincident edge remain: `projection` does not pair them with the butted
+  edge, where `euclidian` did. On `nplus.enclosing.comp.1` the selection
+  applies to `NP.5b`'s edges only, outside the band and the interior.
+
+`--list-rules` shows the edge selection under the rule's `butted_edges` key.
+
+Replayed on the five pinned layouts, with inputs checked against the
+campaign catalogue hashes (curated engine on the `klayout` 0.30.13 wheel;
+the pinned table bodies, commit `10ee7fc`, run flat on one thread with the
+KLayout 0.30.12 binary):
+
+| Curated rule | Pinned statements | Before | After | Pinned tables |
+| --- | --- | ---: | ---: | ---: |
+| `nplus.space.pcomp.1` | `NP.3a`, `NP.3ci` | 11 | 0 | 0 |
+| `nplus.space.pcomp.far.1` | `NP.3cii` | 34 | 0 | 0 |
+| `pplus.space.ncomp.1` | `PP.3a`, `PP.3ci` | 117 | 0 | 0 |
+| `pplus.enclosing.comp.far.1` | `PP.5di` | 18 | 0 | 0 |
+| `nplus.enclosing.comp.1` | `NP.5b` | 29 | 11 | 0 |
+
+"Before" is these rules ahead of the change, on top of the #7955 band. The
+markers removed -- 8 on `tt_um_analog_factory_test` and 3 on
+`tt_um_LPCAS_TTGF0P3_TP1` for `nplus.space.pcomp.1`, 28 and 6 for
+`nplus.space.pcomp.far.1`, 24 / 76 / 9 / 8 for `pplus.space.ncomp.1`
+(analog factory test, `tt_um_essen`, LPCAS, `tt_um_tnt_gf_vco`), 12 and 6
+for `pplus.enclosing.comp.far.1`, and 12 and 6 of `nplus.enclosing.comp.1`
+-- match, bounding box for bounding box and with multiplicity, what the
+pinned tables report in the campaign ledger's experimental copy (butted
+geometry retained, `PP.3ci` at 0.16 µm, `euclidian` metric). The four
+spacing and far-enclosure categories now agree with the unmodified pinned
+tables. What does not: the 11 `nplus.enclosing.comp.1` markers left on the
+analog factory test (8) and LPCAS (3) are NCOMP edges butted to a PCOMP
+inside an Nwell, which `NP.5di`/`NP.5dii` drop and the #7955 band keeps --
+they equal those two statements run without their `.not(pplus.edges)` --
+issue #7987, above, drops them; and
+`pplus.enclosing.comp.1` keeps its 445 markers pending #7969. The four
+far-well bounds the ledger saw only with edge shielding off were
+butted-pair markers and are gone; on the Linux KLayout 0.30.12 binary the
+copy's ordinary shielded `NP.3cii` reported all 28 of them by itself.
+
+The three layouts the campaign's last shard added, which the ledger did not
+compare, replay the same way (`tt_um_74hct00`, `tt_um_algofoogle_gf_analog`
+and `tt_um_cw_testbuffer`; "before" and "after" as above, pinned tables
+zero throughout):
+
+| Curated rule | Pinned statements | Before | After |
+| --- | --- | ---: | ---: |
+| `nplus.space.pcomp.1` | `NP.3a`, `NP.3ci` | 49 | 0 |
+| `nplus.space.pcomp.far.1` | `NP.3cii` | 68 | 0 |
+| `pplus.space.ncomp.1` | `PP.3a`, `PP.3ci`, `PP.3cii` | 98 | 0 |
+| `pplus.enclosing.comp.far.1` | `PP.5di` | 45 | 0 |
+| `nplus.enclosing.comp.1` | `NP.5b` | 90 | 45 |
+
+Every marker these layouts lose matches its statement in the experimental
+copy, bounding box for bounding box and with multiplicity, and the 45
+`nplus.enclosing.comp.1` markers they keep (12 and 33) equal `NP.5dii`
+without its `.not(pplus.edges)`; issue #7987 drops them.
 
 `DerivedLayer` also takes an optional **second context stage**
 (`context2_layers`, `context2_sized_by_um`, `context2`, issue #3682): the same
@@ -4344,6 +4648,7 @@ On a run with findings:
 | `rule_counts`     | object\<string, int\>    | Per-rule-id violation counts; keys sorted for determinism.               |
 | `metrics`         | object                   | Declared-namespace re-keying of `violation_count` (issue #1847). See below. |
 | `violations_truncated`, `violations_serialized` | boolean, integer | Present only on an `--engine klayout --max-violations N` run where more than `N` violations were found (issue #4464): `violations` holds the first `N`, `violations_serialized` is its length. Absent otherwise. |
+| `repeat` | object | Present only on an `--engine klayout --repeat N` run (issue #8141): `{"requested": N, "stable": <bool>, "distinct_marker_sets": <int>, "runs": [{"violation_count", "marker_set_sha256"}, …]}` — whether the deck's marker set was the same in every one of the `N` fresh KLayout processes (`stable` is `distinct_marker_sets == 1`). Everything else in the report is run 1's, unchanged, so `status` and the exit code never follow this block. Absent without the flag. See "Engine" → `"klayout"` → "Pinning the KLayout application" → "Reproducibility". |
 | `violations`      | array\<object\>          | One entry per violating geometry, see below.                             |
 | `coverage`        | object                   | What was actually checked vs. what's present in the input stream, see below. |
 | `waived_count`, `waived_rule_counts`, `waived`, `unused_waivers` | integer, object\<string, int\>, array\<object\>, array\<object\> | Present only on a `--waivers` run (issue #3483): the markers a reviewed waiver file moved out of `violations`, with their justification; see "Waivers". Absent otherwise, so a default run's report is byte-identical. |
@@ -4381,7 +4686,7 @@ zero-violation case (where `drc__error__count` is `0`).
 | `source_cell` | string \| null       | Cell-definition name of the *innermost placed instance* whose bounding box fully contains this violation's `bbox` — the originating standard cell for a hierarchical, machine-generated layout. `null` when the violation is contained in no single instance: top-level geometry, or a `bbox` that straddles an instance boundary (a violation *between* two placements belongs to neither). For a native physical-layer `ongrid` marker the owner is the one placement whose own source edges supply the offending coordinate, else `null` — never a mere bounding-box match. See "Per-instance attribution" below. |
 | `source_path` | array\<string\> \| null | The instance chain from the top cell's direct child down to `source_cell` (inclusive), e.g. `["block_a", "sky130_fd_sc_hd__inv_2"]`; a single-element list for a directly-placed leaf. `null` exactly when `source_cell` is `null`. |
 | `bbox`        | object (dbu ints)    | `{"left", "bottom", "right", "top"}`, in database units.                     |
-| `polygon`     | array\<[x,y]\> \| null | Vertices in database units, or `null` if the check produced a degenerate edge pair that could not be converted to a polygon. A marker whose hull is zero-area — every vertex collinear on the failing edge, which a total-deficit edge pair produces (e.g. an `enclosing` violation where the enclosed edge is exactly coincident with the enclosing edge, zero extension) — is reported as a 2-point segment `[min, max]` spanning the failing edge's full extent, not as the self-touching quad the hull literally is. |
+| `polygon`     | array\<[x,y]\> \| null | Vertices in database units, or `null` if the check produced a degenerate edge pair that could not be converted to a polygon. A two-dimensional edge-pair marker lists its outline vertices in perimeter order. Connect the last vertex to the first to close the ring. Parallel edges form a quadrilateral. At a chamfer or where the measured edges double back, the outline can be a triangle with an intermediate collinear point omitted. The starting vertex and winding are unspecified. A marker whose hull is zero-area — every vertex collinear on the failing edge, which a total-deficit edge pair produces (e.g. an `enclosing` violation where the enclosed edge is exactly coincident with the enclosing edge, zero extension) — is reported as a 2-point segment `[min, max]` spanning the failing edge's full extent, not as the self-touching quad the hull literally is. |
 
 `violations` is sorted by
 `(rule, cell, bbox.left, bbox.bottom, bbox.right, bbox.top)` so repeated runs
@@ -4577,8 +4882,9 @@ classes of rule are excluded from the gate:
 
 So the `Dualgate`-inside `Comp` stripe from issue #552 now produces a
 `comp.width.mv.1` violation and **no** warning, while the same stripe with a
-contact on it still warns — `comp.enclosing.contact.1` (`CO.4`) reads no
-marker. A marker shape that never overlaps any unscoped checked geometry
+contact on it still warns — `comp.enclosing.contact.1` (`CO.4`) does not
+read that marker. A marker shape that never overlaps any unscoped checked
+geometry
 (e.g. one drawn only over a device this deck already scopes to it correctly,
 such as a `Dualgate`-narrowed ESD diode) likewise produces no entry —
 avoiding a warning with nothing behind it. Always a list, empty for a deck
@@ -4766,7 +5072,7 @@ carry a populated `provenance` citing their own `sky130A_mr.drc` rule id
 `m3.7`/`m4.7`/`m5.7`, and issue #2321's `tap.width.1` cites the same
 `difftap.1` source id `diff.width.1` already carries (both halve the same
 compound rule), issue #2594's `licon1.width.1`/`mcon.width.1` cite
-`licon.1`/`ct.1`, and every one of issue #2642's 75 `OFFGRID`-group rules
+`licon.1` and `ct.1_a`/`ct.1_b`, and every one of issue #2642's 75 `OFFGRID`-group rules
 (38 `ongrid` + 37 `angle`) cites its own `x.1b`/`x.3a`/`x.2`/`x.2c` source id,
 and issue #3031's `nwell.enclosed.hvi.1` cites `nwell.9`, and issue #2934's six `npc`/`nsdm`/`psdm` width and spacing rules cite `npc.1`/`npc.2`/`nsdm.1`/`psdm.1`/`n/psdm.1`, and #3316's four
 `enclosing_adjacent` rules cite `via.5a`/`m2.5`/`via2.5`/`via3.5`,
@@ -4937,7 +5243,11 @@ vary between two runs of identical inputs on different tool
 installs/PDK snapshots; so (issue #5660) are an `--engine klayout` report's
 `environment.klayout_binary` (a host-local path) and
 `provenance.klayout_module_version` (the pip wheel), which a report committed
-before that change never carried. Every other
+before that change never carried — and likewise (issue #8141) its
+`environment.klayout_binary_sha256` and its `repeat` block: the digest for
+the same reason (a report committed before it never carried one), and
+`repeat` because a replay is a single run that never writes one. A build
+difference still surfaces through the diffed violations. Every other
 field (including `status`, `violation_count`, `violations`, and the hashes
 cheap mode also checks) is load-bearing. `provenance.klayout_version_mismatch` (issue #1490) is
 deliberately **not** excluded: unlike the raw version strings, whether the
