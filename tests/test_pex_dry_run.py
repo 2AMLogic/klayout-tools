@@ -94,7 +94,7 @@ def test_dry_run_reports_the_expansion_and_writes_nothing(bench):
     assert report["top"] == "RES"
     assert report["tops"] is None
     assert report["legs"] == ["schematic", "extracted"]
-    assert report["deck_options"] == {}
+    assert report["deck_options"] == {"parasitic_corner": "nominal"}
     assert report["declared_pins"] is None
     # `{path, scope}`, the same shape the full `klt pex` report uses.
     assert set(report["layout"]) == {"path", "scope"}
