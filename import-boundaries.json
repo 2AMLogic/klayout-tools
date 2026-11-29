@@ -2255,12 +2255,6 @@
       "reason": "Issue #5792: reuses the exact behavioural-latch regex place_and_route's netlist pre-flight rejects on, so the synthesize-time warning and the P&R rejection cannot drift; lives in the shared netlist_construct_scan module (place_and_route group) alongside the other two scanner primitives."
     },
     {
-      "consumer": "klayout_tools.evidence_lint",
-      "exporter": "klayout_tools.sim",
-      "symbol": "_grade_corners",
-      "reason": "Issue #4043: verdict re-derivation must match `klt sim` grading by construction; make it public or move it to a shared module when sim is next split."
-    },
-    {
       "consumer": "klayout_tools.evidence_record",
       "exporter": "klayout_tools.env_provenance",
       "symbol": "_assert_no_leaks",
@@ -2759,24 +2753,6 @@
         "consumer": "klayout_tools.netlist_digest",
         "exporter": "klayout_tools.lvs",
         "symbol": "_select_circuit",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.op_sanity",
-        "exporter": "klayout_tools.sim",
-        "symbol": "_SIMULATION_ABORTED_RE",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.op_sanity",
-        "exporter": "klayout_tools.sim",
-        "symbol": "_classify_diagnostics",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.op_sanity",
-        "exporter": "klayout_tools.sim",
-        "symbol": "_extract_engine_version",
         "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
       },
       {
