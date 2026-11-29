@@ -887,6 +887,7 @@ def _build_report(
     log_path: str,
     resume: dict[str, Any] | None = None,
     induction_depth: int | None = None,
+    transition_check: dict[str, Any] | None = None,
     extra_artifacts: dict[str, str | None] | None = None,
 ) -> dict[str, Any]:
     provenance = build_provenance()
@@ -919,6 +920,7 @@ def _build_report(
         "induction_depth": induction_depth,
         "counterexample": counterexample,
         "diagnostics": diagnostics,
+        "transition_check": transition_check,
         "artifacts": {
             "script_path": script_path,
             "netlist_path": netlist_path if os.path.isfile(netlist_path) else None,
@@ -929,6 +931,8 @@ def _build_report(
     }
     if induction_depth is None:
         del report["induction_depth"]
+    if engine != "yosys-sequential":
+        del report["transition_check"]
     if resume is not None:
         report["resume"] = resume
     return report
