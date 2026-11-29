@@ -11,7 +11,7 @@ in the same place, honours ``--no-netlist`` the same way and is hashed the
 same way. They lived in ``extract.py``, which is at its file-size ceiling;
 moving them is what let the second engine reuse them instead of copying.
 
-``extract.py`` re-exports ``_default_output_path``, ``_resolve_netlist_target``
+``extract.py`` re-exports ``default_output_path``, ``_resolve_netlist_target``
 and ``_validate_no_netlist_flags`` so existing ``extract.<name>`` imports keep
 working.
 """
