@@ -171,6 +171,7 @@ from .decks import (
     BipolarDevice,
     DiodeDevice,
     ExtractionDeck,
+    InvalidDeckOptionError,
     MosCapacitorDevice,
     MOSFlavour,
     ParasiticsDeck,
@@ -180,6 +181,7 @@ from .decks import (
     get_extraction_deck,
     get_parasitics_deck,
 )
+from .decks.parasitics import device_deck_options, resolve_parasitic_corner
 from .erc_islands import partition_region_by_islands, sorted_islands
 from .evidence_canonicalize import rerun_result_for
 
@@ -2330,6 +2332,9 @@ def run_extract(
             "--abstract-cell-lef only has an effect as a pin-resolution "
             "fallback for a cell type --abstract-cells actually matches"
         )
+    requested_deck_options = deck_options
+    if parasitics:
+        deck_options = device_deck_options(deck_options)
     pdk_info, model_bindings = resolve_pdk_and_model_bindings(
         deck_name=deck_name,
         deck_options=deck_options,
@@ -2338,16 +2343,14 @@ def run_extract(
         device_models=device_models,
     )
 
-    # `--parasitics` resolves the curated per-PDK RC coefficient table for
-    # this deck (see `klayout_tools.decks.ParasiticsDeck`); when the flag is
-    # omitted the whole parasitics path is skipped and the written SPICE /
-    # JSON are byte-identical to before this feature existed (additive, off
-    # by default -- see docs/cli/extract.md and issue #216's addendum).
+    # Resolve the RC table once, before any geometry is evaluated.
     parasitics_deck: ParasiticsDeck | None = None
     if parasitics:
         try:
-            parasitics_deck = get_parasitics_deck(deck_name)
-        except UnknownExtractionDeckError as exc:
+            parasitics_deck = resolve_parasitic_corner(
+                deck_name, get_parasitics_deck(deck_name), requested_deck_options
+            )
+        except (UnknownExtractionDeckError, InvalidDeckOptionError) as exc:
             raise ExtractError(str(exc)) from exc
 
     # `--mom-net` (issue #798) requires `--parasitics`: it cross-checks (and
@@ -2523,13 +2526,7 @@ def run_extract(
     # elements never appear in `device_count`/`devices[]`, and the internal
     # parasitic nodes never appear in `net_count`/`nets[]` -- they live only
     # in the written SPICE and in the separate `parasitics` block below.
-    # Already validated by `extract_netlist_from_layout` above (it would have
-    # raised `ExtractError` on an unknown deck or an invalid `deck_options`
-    # entry before reaching this point), so re-fetching it here (with the
-    # same `deck_options`, so a selected resistor flavour's name is reflected
-    # consistently) to read its static device-class coverage
-    # (`device_classes`, issue #221) and its `substrate_net` cannot itself
-    # raise.
+    # Reuse the validated device options for coverage and substrate reporting.
     deck = get_extraction_deck(deck_name, deck_options, label_layers)
 
     circuit = netlist.circuit_by_name(top_cell_name)
@@ -2705,7 +2702,7 @@ def run_extract(
         dead_metal_summary=dead_metal_summary,
         deck=deck,
         deck_name=deck_name,
-        deck_options=deck_options,
+        deck_options=requested_deck_options,
         declared_pins=declared_pins,
         def_pin_promotion=def_pin_promotion,
         def_pins=def_pins,

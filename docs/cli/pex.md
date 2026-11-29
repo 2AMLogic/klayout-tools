@@ -422,6 +422,12 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   rows) reflect the finer-grained model. Off by default -- byte-identical to
   before this feature existed. See [`extract.md`](extract.md)'s "Distributed
   (multi-segment) RC ladder for critical nets" section.
+- `--deck-option parasitic_corner=NAME` selects the extracted interconnect
+  coefficients. For example, `klt pex layout.gds --deck gf180mcu --extract-only
+  --deck-option parasitic_corner=hrlc` uses high resistance and low capacitance.
+  GF180MCU also supports `hrhc`, `lrhc`, `lrlc` and the default `nominal`.
+  The extraction provenance and dry-run plan record the choice.
+  [Extraction corner definitions](extract.md#selecting-a-gf180mcu-interconnect-corner)
 - `--parasitic-variant` (issue #3056) — passed through to `klt extract
   --parasitic-variant` (`drop-r:NET|*`, `drop-r-body:NET|*`,
   `drop-c-ground:NET|*`, `drop-c-coupling`; repeatable) to drop parasitic
