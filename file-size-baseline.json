@@ -541,7 +541,7 @@
     },
     {
       "path": "src/klayout_tools/signoff.py",
-      "lines": 6337
+      "lines": 5911
     },
     {
       "path": "src/klayout_tools/signoff_attest.py",

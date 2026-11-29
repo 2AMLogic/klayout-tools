@@ -760,11 +760,6 @@
     },
     {
       "file": "src/klayout_tools/signoff.py",
-      "function": "_classify",
-      "complexity": 15
-    },
-    {
-      "file": "src/klayout_tools/signoff.py",
       "function": "_detail",
       "complexity": 16
     },
