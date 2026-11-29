@@ -124,9 +124,10 @@ Mean area reduction 6.51358% (3 included, 1 excluded). Mean instance-count reduc
 ```
 
 The three proven candidates use less mapped area and more instances than
-the default klt flow. The sequential proof for `tt_um_CKPope_top` left
-eight output bits unresolved after blacklisting 400 internal wires. Its
-candidate is excluded from both means. Comparing klt with the authors'
+the default klt flow. The sequential proof for `tt_um_CKPope_top` dropped
+400 internal wires it could not match. Replaying the counterexample
+reproduced no diverging output. The pair remains `unestablished` and is
+excluded from both means. Comparing klt with the authors'
 submitted layouts is tracked in #8181.
 
 ## Reproducing a Phase 2 number
