@@ -977,15 +977,17 @@ Corpus tests live in `tests/test_asap7_finfet.py` and, for the port-swap cells, 
 explicit reason when the pinned PDK is not fetched and write only to temp
 paths.
 
-#### Keeping the 17 masters out of a routed block (issue #8080)
+#### Keeping the LVS-limited masters out of a routed block (issue #8080)
 
 The warning names the problem; it does not remove it. `klt place-and-route`
 has no built-in ASAP7 exclusion, and its sizing and buffering choose from
 the whole Liberty, so a synthesis-time exclusion alone does not keep a pinned
-master out of the routed layout. The opt-in recipe puts one array, derived
-from the pinned table, into `constraints.dont_use` of the `klt synthesize`
-request and `library.dont_use` of the `klt place-and-route` request, and
-leaves every other request setting as it is:
+master out of the routed layout. The opt-in recipe puts one array, every
+master of the pinned table -- `"folded-stack"`, `"series-order"` and
+`"series-order-port-swap"` alike, 28 as of 2026-11-29 -- into
+`constraints.dont_use` of the `klt synthesize` request and `library.dont_use`
+of the `klt place-and-route` request, and leaves every other request setting
+as it is:
 
 ```sh
 uv run python - synthesize.json:constraints place-and-route.json:library <<'PY'
@@ -1010,15 +1012,17 @@ because both tools match patterns case-sensitively.
 **Check that it took effect.** Read both reports before trusting a netlist:
 
 - `klt synthesize`'s `cell_exclusions.engine_supports_dont_use` must be `true`
-  and its `effective` must hold all 17 names. `false` means the resolved
-  Yosys build's `abc` has no `-dont_use`: the request is dropped, `effective`
-  is `[]`, a `dont_use_unsupported` warning lists the patterns, and the
-  mapped netlist can still hold the masters.
+  and its `effective` must hold all `len(KNOWN_UNSUPPORTED_ASAP7_CELLS)`
+  names (28 as of 2026-11-29). `false` means the resolved Yosys build's
+  `abc` has no `-dont_use`: the request is dropped, `effective` is `[]`, a
+  `dont_use_unsupported` warning lists the patterns, and the mapped netlist
+  can still hold the masters.
 - Both reports' `validated` must be `true`: every requested pattern matched
   a cell of the resolved Liberty. This needs a complete RVT Liberty view.
-  Against a single family file (34 cells, 3 of the 17) `klt synthesize`
-  exits 1 with `pattern 'A2O1A1O1Ixp25_ASAP7_75t_R' matches no cell in the
-  resolved liberty`. `null` means nothing was checked.
+  Against the single-family `asap7sc7p5t_OA_RVT_TT_nldm.lib` (34 cells, 8
+  of the 28 as of 2026-11-29) `klt synthesize` exits 1 with `pattern
+  'A2O1A1O1Ixp25_ASAP7_75t_R' matches no cell in the resolved liberty`.
+  `null` means nothing was checked.
 - `klt place-and-route`'s `cell_exclusions` is present only when
   `library.dont_use` is supplied; its `effective` is the built-in list (empty
   for ASAP7 RVT) followed by the request's patterns.
@@ -1030,7 +1034,9 @@ because both tools match patterns case-sensitively.
   keeps its pinned instances through place-and-route even when
   `library.dont_use` is set.
 
-**Worked result (2026-11-28).**
+**Worked result (2026-11-28).** Recorded against the 17-entry table, before
+issue #8084 added the eleven `"series-order-port-swap"` masters: the counts
+below and the example's `results.json` are that run's, kept as recorded.
 [`examples/asap7-lvs-keepout/`](../../examples/asap7-lvs-keepout/README.md)
 synthesizes, places and routes a 6-bit registered adder/subtractor twice
 from the same RTL and settings, then compares each routed GDS with
@@ -1052,18 +1058,19 @@ TT), whose GDS and LEF are byte-identical to the pinned lambdapdk views, and
 the pinned CDL above. Commands and hashes are in the example's README and
 `results.json`.
 
-**What the keep-out does not fix.** Eleven further masters pass the
-single-cell compare above only because the comparer swaps commutative pins
-(`AO21x1` and `AO21x2` `A1`↔`A2`; `OAI31xp33`, `OAI31xp67` and
-`OAI322xp33` `A1`↔`A3`; `AOI32xp33` and `OAI32xp33` `B1`↔`B2`;
-`OAI33xp33` `B1`↔`B3`; `XOR2x2` and `FAx1` `A`↔`B`; `AND4x1` `A`↔`D` and
-`B`↔`C`). Forced to pair each port with itself, all eleven report
-`device.unmatched` on their series stack, and a block cannot swap nets that
-other cells share. An 8-bit ALU slice built the same way still reported
-`mismatch` with the recipe applied, on every `AO21x1` instance it held. They
-are not in the pinned table, so the block-level warning does not name them;
-#8084 tracks them. `status: match` is reachable for a block that
-instantiates none of either set.
+**What the keep-out does not fix.** An exclusion stops a tool from
+*selecting* a master; it does not by itself guarantee `match`. When the
+result above was recorded the table held 17 masters, and the recipe left a
+gap: the eleven `"series-order-port-swap"` masters, which pass the
+single-cell compare only because the comparer swaps commutative pins. An
+8-bit ALU slice built the same way still reported `mismatch` with the recipe
+applied, on every `AO21x1` instance it held (the recorded residual in the
+example's `results.json`). Issue #8084 closed that gap by adding the eleven
+to the table, so the array above, being derived from it, now excludes them
+too and the block-level warning names them. Whether that slice reaches
+`match` with the current array is not measured. `status: match` was reached
+by the worked example, a fixture that instantiates none of the eleven and,
+with the recipe applied, none of the 17 either.
 
 ## Scope: schematic-equivalent, topological compare only
 
