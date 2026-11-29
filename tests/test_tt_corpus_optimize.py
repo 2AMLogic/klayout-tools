@@ -39,6 +39,7 @@ def make_pair(directory, macro, candidate_count=92, baseline_count=100):
             json.dumps(
                 {
                     "instance_count": row[f"{side}_count"],
+                    "area_um2": 15.51 if side == "baseline" else 11.12,
                     "netlist_sha256": row[f"{side}_sha256"],
                 }
             )
@@ -139,6 +140,7 @@ def test_signed_deltas_and_every_exclusion_once(sweep, tmp_path):
     assert [r["macro"] for r in designs] == [r["macro"] for r in rows]
     assert [r["optimized_count"] for r in designs[:3]] == [92, 100, 103]
     assert [r["delta"] for r in designs[:3]] == [-8, 0, 3]
+    assert all(r["area_delta_um2"] == -4.39 for r in designs[:3])
     for actual, expected in zip(
         designs[3:],
         [
@@ -310,6 +312,7 @@ def test_prepare_keeps_reports_and_only_changes_mapping(
         return {
             "run_id": "run1",
             "instance_count": count,
+            "area_um2": 11.25 if candidate else 15.5,
             "netlist_sha256": "old" if broken and failure == "digest" else digest,
             "pins": {"version": "drift" if broken and failure == "pin" else "pinned"},
             "synthesis": {
@@ -347,3 +350,12 @@ def test_prepare_keeps_reports_and_only_changes_mapping(
     assert reason in rows[1]["exclusion_reason"]
     assert rows[1]["baseline_count"] == 100
     assert rows[3]["exclusion_reason"] == "upstream exclusion"
+
+
+@pytest.mark.parametrize("field", ["baseline_area_um2", "candidate_area_um2"])
+def test_report_checks_area_against_hashed_synthesis_evidence(sweep, tmp_path, field):
+    pair = make_pair(tmp_path, "same_bytes")
+    result = report(sweep, tmp_path, [pair], [{**proof(pair), field: 999}])
+    row = result["designs"][0]
+    assert "area differs" in row["exclusion_reason"]
+    assert "optimized_area_um2" not in row
