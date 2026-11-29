@@ -276,8 +276,8 @@ from .sim_corner_rules import (  # noqa: F401 -- retain the runner's selector im
 from .sim_corner_variants import _parse_variants as _parse_variants
 from .sim_corners import (
     _corner_points_from_wire,
-    _expand_corners,
     _normalize_nodeset_values,
+    expand_corners,
 )
 from .sim_corners import _corner_points_to_wire as _corner_points_to_wire
 from .sim_decks import run_deck_request
@@ -325,13 +325,13 @@ from .sim_monte_carlo import DEFAULT_MC_QUANTILES as DEFAULT_MC_QUANTILES
 from .sim_monte_carlo import SUPPORTED_MC_SEED_MODES as SUPPORTED_MC_SEED_MODES
 from .sim_monte_carlo import SUPPORTED_MC_SEED_SCOPES as SUPPORTED_MC_SEED_SCOPES
 from .sim_monte_carlo import SUPPORTED_MC_VARY as SUPPORTED_MC_VARY
-from .sim_monte_carlo import _derive_mc_seed as _derive_mc_seed
 from .sim_monte_carlo import (
     _expand_monte_carlo,
     _resolve_mismatch_scale,
     _validate_mc_statistics_spec,
 )
 from .sim_monte_carlo import _validate_monte_carlo_spec as _validate_monte_carlo_spec
+from .sim_monte_carlo import derive_mc_seed as derive_mc_seed
 from .sim_monte_carlo_rollup import MC_WINDOW_SCOPES as MC_WINDOW_SCOPES
 from .sim_monte_carlo_rollup import _base_corner_id as _base_corner_id
 from .sim_monte_carlo_rollup import _evaluate_sigma_window as _evaluate_sigma_window
@@ -2795,7 +2795,7 @@ def _prepare_sim_request(
     sweep_started = time.monotonic()
     deadline = sweep_started + budget_s if budget_s is not None else None
 
-    corner_points = _expand_corners(corners_spec, request.get("exclude") or [])
+    corner_points = expand_corners(corners_spec, request.get("exclude") or [])
 
     monte_carlo_spec = request.get("monte_carlo")
     sim_derive.validate_grid(measurements_spec, corner_points, request)

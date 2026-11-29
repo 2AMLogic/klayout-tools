@@ -18,6 +18,7 @@ if TYPE_CHECKING:
 from ._common_params import (
     declare_cut_and_metal_params,
     declare_guard_ring_voltage_flavor_params,
+    declare_ring_gap_contact_enclosure,
     declare_ring_well_margin,
     declare_tap_and_well_layers,
     declare_well_present,
@@ -42,10 +43,9 @@ def _build_guard_ring_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         WELL_ENCLOSURE_MARGIN_UM,
         _clamp_cut_boxes,
         _insert_boxes,
-        _ring_layout,
-        _snap_ring_box_um,
         _well_box_um,
     )
+    from klayout_tools.gen_ring_layout import standalone_ring_layout
     from klayout_tools.gen_voltage_flavor import _draw_voltage_flavor_marks
 
     class _GuardRingPCell(kdb.PCellDeclarationHelper):
@@ -128,13 +128,7 @@ def _build_guard_ring_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "+x on 'N'/'S', +y on 'E'/'W'",
                 default=0.0,
             )
-            self.param(
-                "gap_contact_enclosure_um",
-                self.TypeDouble,
-                "Harness-resolved minimum Comp enclosure of contacts at the cut",
-                default=0.0,
-                hidden=True,
-            )
+            declare_ring_gap_contact_enclosure(self)
             self.param(
                 "add_well",
                 self.TypeBoolean,
@@ -181,21 +175,7 @@ def _build_guard_ring_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             li_tap = self.layout.layer(self.tap_layer)
             li_contact = self.layout.layer(self.contact_layer)
             li_metal = self.layout.layer(self.metal_layer)
-            contacts_ns = self.contacts_per_side_ns or self.contacts_per_side
-            contacts_ew = self.contacts_per_side_ew or self.contacts_per_side
-            info = _ring_layout(
-                self.inner_width_um,
-                self.inner_height_um,
-                self.ring_width_um,
-                (contacts_ns, contacts_ew),
-                self.ring_gap_side,
-                self.ring_gap_um,
-                self.ring_gap_offset_um,
-                gap_contact_enclosure_um=self.gap_contact_enclosure_um,
-                dbu=dbu,
-                mfg_grid_um=self.mfg_grid_um,
-                contact_fixed_size_um=self.contact_fixed_size_um,
-            )
+            info = standalone_ring_layout(self, dbu)
             _draw_ring_shapes(
                 self,
                 li_tap,
@@ -211,10 +191,8 @@ def _build_guard_ring_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 li_well = self.layout.layer(self.well_layer)
                 # Grows the well onto the manufacturing grid (issue #3364): an
                 # off-grid `inner_*_um` otherwise leaves Nwell vertices off it.
-                well_box = _snap_ring_box_um(
-                    _well_box_um(info, self.ring_well_margin_um),
-                    self.mfg_grid_um,
-                    dbu,
+                well_box = _well_box_um(
+                    info, self.ring_well_margin_um, self.mfg_grid_um, dbu
                 )
                 _insert_boxes(self.cell, li_well, dbu, [well_box])
                 # Issue #6025: the flavour marker covers the well tie, so a

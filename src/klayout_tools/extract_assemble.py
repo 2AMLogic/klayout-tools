@@ -277,6 +277,7 @@ def assemble_extract_report(
         # indistinguishable, in its own record, from a deck with no
         # selectable options at all.
         resolve_deck_options=True,
+        parasitics=parasitics_report is not None,
         # Issue #7824: the default in-process engine opts into the same
         # engine-drift comparison `klt drc`/`klt lvs` carry (issue #1490) --
         # an extracted netlist's measured device parameters and parasitic

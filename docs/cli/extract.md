@@ -3759,15 +3759,21 @@ DRC-DSL deck `src/klayout_tools/decks/asap7.drc` (issue #2760; see
   `NAND2xp5`, `AND2x2`, `DFFHQNx2` and `ICGx2`, plus the LVT library's
   model classes.
 - **Corpus survey** (one-off, 2026-10-07): **191 of the 208** RVT cells
-  with a CDL entry match their CDL at net level. That run joined the well
+  that draw devices match their CDL at net level. That run joined the well
   net to `VDD` and `vsubs` to `VSS` by name, which is a comparison-side
   assumption. 11 cells draw parallel series stacks the CDL folds into one
   wider stack. 6 differ from their CDL only in series order. Both groups are
   LVS-comparison questions, resolved in #2813: `klt lvs` passes 191 cells with
   an explicit, disclosed bulk policy; the 11 folded-stack cells are listed as
   unsupported and the 6 series-order cells are adjudicated as a
-  reference-vs-layout topology difference (see `docs/cli/lvs.md`, "Pinned
-  ASAP7 RVT corpus").
+  reference-vs-layout topology difference. 11 more of those 191 (#8084) differ
+  from their CDL only in series order across two commutative inputs: they
+  match standalone because the comparer swaps the two ports, and mismatch once
+  the pins are anchored or a block wires them to asymmetric nets, so they are
+  pinned too. The breakdown is 180 port-identity matches + 11
+  `"series-order-port-swap"` = 191 unanchored matches, and 28 masters in
+  `KNOWN_UNSUPPORTED_ASAP7_CELLS` across the three limitation tokens (see
+  `docs/cli/lvs.md`, "Pinned ASAP7 RVT corpus").
 - **Simulation is not verified.** The fleet host's ngspice-46 build rejects
   the ASAP7 `level = 72` BSIM-CMG cards, and no OSDI BSIM-CMG module is
   available. Simulating extracted ASAP7 netlists is tracked in #2814.
@@ -5852,6 +5858,27 @@ decision recorded in
 implementation is issue #217). When the flag is omitted the parasitics path is
 skipped entirely and the written SPICE and JSON are byte-identical to a
 schematic-equivalent extraction.
+
+### Selecting a GF180MCU interconnect corner
+
+`klt extract layout.gds --deck gf180mcu --parasitics --deck-option parasitic_corner=hrlc`
+selects the high-resistance, low-capacitance model for that extraction.
+Omitting the option or setting it to `nominal` uses the existing nominal
+coefficients. The four named corners come from the GF180MCU D Magic deck.
+
+| Corner | Interconnect resistance | Interconnect capacitance |
+| --- | --- | --- |
+| `hrhc` | High | High |
+| `hrlc` | High | Low |
+| `lrhc` | Low | High |
+| `lrlc` | Low | Low |
+
+The selection covers poly and metal sheet resistance, modeled cuts, ground
+area and fringe capacitance, adjacent-metal overlap and metal sidewall
+coupling. Explicit cut resistance and per-net MoM values retain precedence.
+Other decks accept `nominal`. The resolved value is recorded in
+`provenance.deck.options.parasitic_corner`, and its `options_explicit` entry
+records whether it was requested. Simulation PVT settings are independent.
 
 ### Engine: a first-order lumped reduction (not a wrapped PEX engine)
 
@@ -8412,8 +8439,8 @@ without the flag — output is byte-identical to a run that never had it):
 - Each landing's per-cut resistance resolves from the deck (issue #6917):
   `poly`->`metals[0]` from `ParasiticsDeck.poly_contact` (sky130 curates the
   licon at 152 ohm nominal), `metals[i]`->`metals[i+1]` from
-  `ParasiticsDeck.cuts` (issue #3053), nominal corner only --
-  `--parasitics` has no corner axis. `--resistance-graph-r-cut OHM` overrides
+  `ParasiticsDeck.cuts` (issue #3053) at the selected parasitic corner, nominal
+  by default. `--resistance-graph-r-cut OHM` overrides
   every landing uniformly (`0` = ideal via). A landing type the deck does not
   curate (gf180mcu's poly contact, every sg13g2 cut) reports
   `via_resistance_unknown` rather than an assumed ideal via. Diffusion has no

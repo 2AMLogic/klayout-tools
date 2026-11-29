@@ -7326,7 +7326,7 @@ def test_sg13g2_generators_draw_cont_at_its_fixed_size(
     every cut keeps its centre, and the reported ports do not move."""
     import klayout.db as kdb
 
-    from klayout_tools import gen_describe, gen_layer_params
+    from klayout_tools import gen_layer_params
 
     def _generate(name):
         output = tmp_path / f"{generator_name}_sg13g2_{name}.gds"
@@ -7346,7 +7346,6 @@ def test_sg13g2_generators_draw_cont_at_its_fixed_size(
     assert sides == {(0.16, 0.16)}
 
     monkeypatch.setattr(gen_layer_params, "_cut_fixed_size_um", lambda *a: 0.0)
-    monkeypatch.setattr(gen_describe, "_cut_fixed_size_um", lambda *a: 0.0)
     generic_output, generic_report = _generate("generic")
     assert _drawn_box_sides_um(generic_output, (6, 0))[0] == {(0.22, 0.22)}
 
@@ -7444,7 +7443,7 @@ def test_sky130_generators_draw_licon1_at_its_fixed_size(
     move."""
     import klayout.db as kdb
 
-    from klayout_tools import gen_describe, gen_layer_params
+    from klayout_tools import gen_layer_params
 
     def _generate(name):
         output = tmp_path / f"{generator_name}_sky130_{name}.gds"
@@ -7464,7 +7463,6 @@ def test_sky130_generators_draw_licon1_at_its_fixed_size(
     assert sides == {(0.17, 0.17)}
 
     monkeypatch.setattr(gen_layer_params, "_cut_fixed_size_um", lambda *a: 0.0)
-    monkeypatch.setattr(gen_describe, "_cut_fixed_size_um", lambda *a: 0.0)
     generic_output, generic_report = _generate("generic")
     assert _drawn_box_sides_um(generic_output, (66, 44))[0] == {(0.22, 0.22)}
 
