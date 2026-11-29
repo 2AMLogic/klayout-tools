@@ -720,11 +720,6 @@
     },
     {
       "file": "src/klayout_tools/power.py",
-      "function": "_solve_ir_drop",
-      "complexity": 17
-    },
-    {
-      "file": "src/klayout_tools/power.py",
       "function": "_validate_current_model",
       "complexity": 21
     },
