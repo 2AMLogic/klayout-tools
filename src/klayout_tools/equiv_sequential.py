@@ -3,8 +3,11 @@
 Register-correspondence sequential equivalence via ``equiv_make`` /
 ``equiv_simple`` / ``equiv_induct`` / ``equiv_status``, with a bounded-SAT
 fallback (stage 2) to extract a confirmable counterexample when stage 1 leaves
-cells unproven. See :mod:`klayout_tools.equiv`'s own docstring, "Engine:
-yosys-sequential", for the full rationale. Split out of ``equiv.py`` (#3694);
+cells unproven, and -- before that fallback -- the register-transition
+correspondence proof of :mod:`klayout_tools.equiv_transition` (#8185), which
+decides a pair whose registers the name-based pairing cannot match. See
+:mod:`klayout_tools.equiv`'s own docstring, "Engine: yosys-sequential", for
+the full rationale. Split out of ``equiv.py`` (#3694);
 behaviour and JSON output are unchanged. The replay and stage-record helpers
 live in ``equiv_replay.py`` / ``equiv_stage.py`` (#4032); the few helpers still
 in ``equiv.py`` (script/yosys-output helpers) are imported at module level here,
@@ -21,19 +24,16 @@ from typing import Any
 from ._provenance import yosys_version
 from .equiv import (
     _build_report,
-    _classify_sat_result,
     _decode_bin,
     _run_yosys_subprocess,
     _side_prep_lines,
     _write_yosys_log,
     _yosys_error_message,
-    _YosysRunResult,
 )
 from .equiv_errors import EquivError
 from .equiv_replay import (
     DEFAULT_SIM_BACKEND,
     diverging_names,
-    replay_evidence_is_untrustworthy,
     run_counterexample_confirmation,
 )
 from .equiv_stage import (
@@ -658,6 +658,11 @@ class _SequentialReportContext:
     run without the flag emits byte-identical output to pre-#2280 builds --
     the same present-only-when-requested convention ``klt sim``'s
     ``environment.resume`` block uses).
+
+    :meth:`build`'s ``transition`` (issue #8185) is the register-transition
+    stage's outcome; it supplies the additive ``transition_check`` block
+    (``None`` when the stage did not run) and the three
+    ``artifacts.transition_*`` paths.
     """
 
     engine: str
@@ -684,12 +689,9 @@ class _SequentialReportContext:
         stage2_script_path: str | None = None,
         stage2_log_path: str | None = None,
         stage1_blacklist_path: str | None = None,
-        transition_check: dict[str, Any] | None = None,
-        transition_miter_path: str | None = None,
-        transition_script_path: str | None = None,
-        transition_log_path: str | None = None,
+        transition: TransitionOutcome | None = None,
     ) -> dict[str, Any]:
-        return _build_report(
+        report = _build_report(
             resume=self.resume,
             engine=self.engine,
             engine_version=self.engine_version,
@@ -707,7 +709,6 @@ class _SequentialReportContext:
             script_path=self.stage1_script_path,
             netlist_path=self.netlist_path,
             log_path=self.stage1_log_path,
-            transition_check=transition_check,
             extra_artifacts={
                 "stage2_script_path": stage2_script_path,
                 "stage2_log_path": (
@@ -721,11 +722,19 @@ class _SequentialReportContext:
                     and os.path.isfile(stage1_blacklist_path)
                     else None
                 ),
-                "transition_miter_path": _artifact_or_none(transition_miter_path),
-                "transition_script_path": _artifact_or_none(transition_script_path),
-                "transition_log_path": _artifact_or_none(transition_log_path),
+                **_transition_artifacts(transition),
             },
         )
+        # `transition_check` follows `diagnostics`, the verdict-shaped block
+        # it explains. `_build_report` is shared with the combinational
+        # engine, which never carries the key, so it is placed here.
+        keys = list(report)
+        at = keys.index("artifacts")
+        return {
+            **{key: report[key] for key in keys[:at]},
+            "transition_check": transition.block if transition is not None else None,
+            **{key: report[key] for key in keys[at:]},
+        }
 
 
 def _new_blacklist_candidates(
@@ -871,85 +880,20 @@ def _resume_report_from_committed_stage1(
     )
 
 
-def _artifact_or_none(path: str | None) -> str | None:
-    """A transition-stage artifact path, or ``None`` when the stage never
-    wrote it (the stage-2 artifacts' own present-but-null convention)."""
+def _transition_artifacts(
+    transition: TransitionOutcome | None,
+) -> dict[str, str | None]:
+    """The transition stage's artifact paths for the envelope: a path the
+    stage never wrote is ``None``, the stage-2 artifacts' own convention."""
 
-    if path is not None and os.path.isfile(path):
-        return path
-    return None
-
-
-def _stage1_unclassified_return(
-    *,
-    stage1: _YosysRunResult,
-    report_ctx: _SequentialReportContext,
-    record_path: str,
-    fingerprint: str,
-    elapsed_s: float,
-    timeout_s: float,
-    diagnostics: list[dict[str, str]],
-    blacklist_path: str | None,
-) -> dict[str, Any] | None:
-    """Stage 1's three unclassified outcomes -- a process timeout (the
-    ``"inconclusive"`` envelope), a Yosys error and zero ``$equiv`` cells
-    (both :class:`EquivError`) -- or ``None`` when stage 1 reached a
-    classified outcome. Each leaves the on-disk record ``partial`` so a later
-    resume can never adopt it (issue #2280)."""
-
-    classified = (
-        not stage1.timed_out
-        and stage1.returncode == 0
-        and not _EQUIV_NONE_FOUND_RE.search(stage1.stdout)
-    )
-    if classified:
-        return None
-    message = _yosys_error_message(stage1.stdout, stage1.stderr, stage1.returncode)
-    if stage1.timed_out:
-        reason = "process_timeout"
-        message = (
-            "yosys (stage 1: equiv_make/equiv_induct) did not "
-            f"complete within {timeout_s}s (process "
-            "killed) -- proof is inconclusive, not 'equivalent'"
-        )
-    elif stage1.returncode == 0:
-        reason = "no_equiv_cells"
-        message = (
-            "yosys-sequential engine found no matching gold/gate signals to "
-            "compare (equiv_make only matches identically-named wires) -- "
-            "check that gold/gate share port and register names, or supply "
-            "request.port_map"
-        )
-    else:
-        reason = "yosys_error"
-    write_partial_stage_record(record_path, fingerprint, reason=reason)
-    if reason != "process_timeout":
-        raise EquivError(message)
-    return report_ctx.build(
-        status="inconclusive",
-        elapsed_s=elapsed_s,
-        counterexample=None,
-        diagnostics=diagnostics
-        + [
-            {
-                "severity": "error",
-                "code": "process_timeout",
-                "message": message,
-            }
-        ],
-        stage1_blacklist_path=blacklist_path,
-    )
-
-
-def _transition_report_fields(transition: TransitionOutcome) -> dict[str, Any]:
-    """The ``report_ctx.build`` keyword arguments that carry one
-    transition-stage outcome into the envelope."""
-
+    written = {
+        "transition_miter_path": transition.miter_path if transition else None,
+        "transition_script_path": transition.script_path if transition else None,
+        "transition_log_path": transition.log_path if transition else None,
+    }
     return {
-        "transition_check": transition.block,
-        "transition_miter_path": transition.miter_path,
-        "transition_script_path": transition.script_path,
-        "transition_log_path": transition.log_path,
+        key: path if path is not None and os.path.isfile(path) else None
+        for key, path in written.items()
     }
 
 
@@ -1099,21 +1043,55 @@ def _run_sequential(
             refinements, blacklisted
         )
 
-        # A process timeout, a Yosys error or zero `$equiv` cells: stage 1
-        # never reached a classified outcome, so nothing is committed for a
-        # later resume (issue #2280) -- see `_stage1_unclassified_return`.
-        unclassified = _stage1_unclassified_return(
-            stage1=stage1,
-            report_ctx=report_ctx,
-            record_path=record_path,
-            fingerprint=fingerprint,
-            elapsed_s=total_elapsed_s,
-            timeout_s=effective_timeout_s,
-            diagnostics=refinement_diagnostics,
-            blacklist_path=active_blacklist_path,
-        )
-        if unclassified is not None:
-            return unclassified
+        if stage1.timed_out:
+            # Stage 1 never reached a classified outcome, so nothing is
+            # committed for a later resume (issue #2280): the on-disk record is
+            # (re)written as a `partial: true` marker documenting the failed
+            # attempt -- which `load_committed_stage1` can never adopt.
+            write_partial_stage_record(
+                record_path, fingerprint, reason="process_timeout"
+            )
+            return report_ctx.build(
+                status="inconclusive",
+                elapsed_s=total_elapsed_s,
+                counterexample=None,
+                diagnostics=refinement_diagnostics
+                + [
+                    {
+                        "severity": "error",
+                        "code": "process_timeout",
+                        "message": (
+                            f"yosys (stage 1: equiv_make/equiv_induct) did not "
+                            f"complete within {effective_timeout_s}s (process "
+                            "killed) -- proof is inconclusive, not 'equivalent'"
+                        ),
+                    }
+                ],
+                stage1_blacklist_path=active_blacklist_path,
+            )
+
+        if stage1.returncode != 0:
+            # No `select -assert-none` sequential-cell guard exists in this
+            # engine's own script (unlike the combinational engine's -- this
+            # engine exists specifically *for* sequential designs), so a
+            # nonzero return here is always a genuine elaboration/build error,
+            # never the combinational engine's own scope-rejection shape.
+            write_partial_stage_record(record_path, fingerprint, reason="yosys_error")
+            message = _yosys_error_message(
+                stage1.stdout, stage1.stderr, stage1.returncode
+            )
+            raise EquivError(message)
+
+        if _EQUIV_NONE_FOUND_RE.search(stage1.stdout):
+            write_partial_stage_record(
+                record_path, fingerprint, reason="no_equiv_cells"
+            )
+            raise EquivError(
+                "yosys-sequential engine found no matching gold/gate signals to "
+                "compare (equiv_make only matches identically-named wires) -- "
+                "check that gold/gate share port and register names, or supply "
+                "request.port_map"
+            )
 
         # Stage 1 reached a classified outcome -- commit it (issue #2280) so a
         # later `--resume` run of this same request can re-enter from here
@@ -1177,138 +1155,32 @@ def _run_sequential(
             counterexample=None,
             diagnostics=refinement_diagnostics + [transition.diagnostic],
             stage1_blacklist_path=active_blacklist_path,
-            **_transition_report_fields(transition),
+            transition=transition,
         )
     refinement_diagnostics = refinement_diagnostics + [transition.diagnostic]
-    transition_fields = _transition_report_fields(transition)
 
-    # Stage 2 attempts a genuinely bounded (complete-within-its-own-depth)
-    # SAT search for an actual demonstrated counterexample; see module
-    # docstring.
-    ports = _parse_module_ports(netlist_path, "gold")
+    # Stage 2: a genuinely bounded SAT search for an actual demonstrated
+    # counterexample (`equiv_counterexample.run_stage2`). Deferred import:
+    # that module uses this one's script writer and replay helpers.
+    from .equiv_counterexample import run_stage2
 
-    script2_path = os.path.join(output_dir, "equiv_seq_stage2.ys")
-    log2_path = os.path.join(output_dir, "equiv_seq_stage2.log")
-
-    _write_sequential_stage2_script(
-        script_path=script2_path,
+    return run_stage2(
+        report_ctx=report_ctx,
         gold=gold,
         gate=gate,
         port_map=port_map,
-        ports=ports,
-        bmc_depth=induction_depth,
-        sat_timeout_s=int_timeout,
-    )
-
-    stage2 = _run_yosys_subprocess(script2_path, effective_timeout_s, yosys_binary)
-    _write_yosys_log(log2_path, stage2)
-
-    total_elapsed_s = round(total_elapsed_s + stage2.elapsed_s, 3)
-
-    if stage2.timed_out:
-        return report_ctx.build(
-            status="inconclusive",
-            elapsed_s=total_elapsed_s,
-            counterexample=None,
-            diagnostics=refinement_diagnostics
-            + [
-                {
-                    "severity": "error",
-                    "code": "process_timeout",
-                    "message": (
-                        "yosys (stage 2: bounded counterexample search) did "
-                        f"not complete within {effective_timeout_s}s "
-                        "(process killed) -- proof is inconclusive, not "
-                        "'equivalent'"
-                    ),
-                }
-            ],
-            stage2_script_path=script2_path,
-            stage2_log_path=log2_path,
-            stage1_blacklist_path=active_blacklist_path,
-            **transition_fields,
-        )
-
-    if stage2.returncode != 0:
-        message = _yosys_error_message(stage2.stdout, stage2.stderr, stage2.returncode)
-        raise EquivError(message)
-
-    status2, diagnostics2 = _classify_sat_result(stage2.stdout)
-
-    if status2 != "counterexample":
-        if status2 == "equivalent":
-            # A bounded, all-zero-start search found no violation within
-            # `induction_depth` cycles -- weaker than the general,
-            # unbounded claim register-correspondence induction itself
-            # could not prove (see module docstring). Never silently
-            # upgraded to "equivalent".
-            diagnostics2 = diagnostics2 + [
-                {
-                    "severity": "warning",
-                    "code": "unproven_by_induction",
-                    "message": (
-                        "register-correspondence induction (equiv_induct) "
-                        f"could not prove full equivalence within "
-                        f"{induction_depth} induction cycles, and a bounded "
-                        "confirmation search (from an all-registers-zero "
-                        "start state) found no counterexample either -- "
-                        "treating as inconclusive rather than silently "
-                        "upgrading to 'equivalent'"
-                    ),
-                }
-            ]
-        return report_ctx.build(
-            status="inconclusive",
-            elapsed_s=total_elapsed_s,
-            counterexample=None,
-            diagnostics=refinement_diagnostics + diagnostics2,
-            stage2_script_path=script2_path,
-            stage2_log_path=log2_path,
-            stage1_blacklist_path=active_blacklist_path,
-            **transition_fields,
-        )
-
-    cycles = _parse_multicycle_signal_table(stage2.stdout)
-    counterexample = _build_sequential_counterexample(cycles, ports)
-    _confirm_sequential_counterexample(
-        counterexample=counterexample,
-        ports=ports,
-        netlist_path=netlist_path,
         output_dir=output_dir,
-        diagnostics=diagnostics2,
+        effective_timeout_s=effective_timeout_s,
+        induction_depth=induction_depth,
+        int_timeout=int_timeout,
+        yosys_binary=yosys_binary,
         sim_backend=sim_backend,
         request_doc=request_doc,
         request_dir=request_dir,
-    )
-
-    # Mirrors the combinational engine's own downgrade (see `run_equiv`
-    # above): a stage-2 counterexample whose own iverilog/vvp replay does
-    # not reproduce a diverging output on any cycle is not a demonstrated
-    # functional difference -- it is an unproven-`$equiv`-cell artifact of
-    # `equiv_make`'s name-based wire matching (see this module's own
-    # docstring and issue #1349). Reporting it as "counterexample" would be
-    # unsound: "inconclusive" is the honest verdict. `confirmed_by_simulation
-    # is None` (simulation could not be attempted at all) is left alone --
-    # that case has no evidence either way, so the solver's own verdict
-    # stands, exactly as the combinational path does.
-    #
-    # A `sim_backend: "both"` run whose two replay backends *disagreed*
-    # (issue #2223) is downgraded the same way, for the same reason: the
-    # replay evidence is not trustworthy, and neither backend's verdict is
-    # silently preferred over the other's.
-    status3 = (
-        "inconclusive"
-        if replay_evidence_is_untrustworthy(counterexample)
-        else "counterexample"
-    )
-
-    return report_ctx.build(
-        status=status3,
-        elapsed_s=total_elapsed_s,
-        counterexample=counterexample,
-        diagnostics=refinement_diagnostics + diagnostics2,
-        stage2_script_path=script2_path,
-        stage2_log_path=log2_path,
-        stage1_blacklist_path=active_blacklist_path,
-        **transition_fields,
+        netlist_path=netlist_path,
+        refinement_diagnostics=refinement_diagnostics,
+        active_blacklist_path=active_blacklist_path,
+        transition=transition,
+        total_elapsed_s=total_elapsed_s,
+        run_yosys=_run_yosys_subprocess,
     )

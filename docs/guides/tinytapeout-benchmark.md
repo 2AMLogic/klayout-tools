@@ -38,7 +38,7 @@ These apply to the harness, its data and anything written about them.
 | `tests/corpus/tt06_sky130_sample.json` | Phase 2 sample: shuttle, repository and pinned commit of the four `tt06` designs | `29153b9409dfaae30bc83fab2e626c6285bf3f60313c6cb72816d29286a2ee19` |
 | `tests/corpus/tt06_sky130_attribution.json` | Title and author of each Phase 2 design, read from the pinned shuttle index | `28b3842360ac95327c515a636fe96831945697c39f14b90ab47c64dda3153483` |
 | `tests/corpus/tt_sky130_baseline.json` | Phase 2 baseline: per-design instance count, source digest and license, and the tool pins | `c8b1e1410fbe0cdbd4fab4ce4770c7afe152983945efc3fc4cfd2a414559854f` |
-| `tests/corpus/tt_sky130_optimized.json` | Phase 2 results: per-design baseline, optimized count, signed delta and formal verdict, or the exclusion reason | `f7f0e1429a96a7a8cd2e6753733f8b420a854ae2cd3df79aa3185178e550ef28` |
+| `tests/corpus/tt_sky130_optimized.json` | Phase 2 results: per-design baseline, optimized count, signed delta and formal verdict, or the exclusion reason | `6132e1a2318a3d550b1440d63004eda57d5284608fda1659c771396d6e790928` |
 | `tests/corpus/tt_gf180_slots.tsv` | Phase 1 catalogue: repository, commit, SPDX license and license blob of each of the 108 GF180 slots | `0ce96c2b0c925db05db25203ff95eb5f2722cdc22d5d1412562f7b87179f06e1` |
 | `tests/corpus/tt_gf0p2_drc_sample.json` | Phase 1 CI sample: the two pinned GF180 designs with title and author | `f2dbaf4bc66f5797c373d75fd0cacd77806da142e18cbbabde43970a232ec5e2` |
 
@@ -104,14 +104,14 @@ README records.
 
 Phase 2 applied one optimization configuration, `abc-area-map`, to the four
 pinned designs. It replaces the synthesis request's ABC script with
-`area.abc` (`strash`, `dch -f`, `map -a`). The gate proved three pairs
-equivalent and could not establish the fourth.
+`area.abc` (`strash`, `dch -f`, `map -a`). The gate proved all four pairs
+equivalent.
 
 | Design | Baseline | Optimized | Delta | Verdict |
 | --- | ---: | ---: | ---: | --- |
 | `tt_um_8bitALU` | 110 | 118 | +8 | equivalent |
 | `tt_um_ALU` | 97 | 127 | +30 | equivalent |
-| `tt_um_CKPope_top` | 169 | – | – | unestablished |
+| `tt_um_CKPope_top` | 169 | 219 | +50 | equivalent |
 | `tt_um_LFSR_shivam` | 38 | 46 | +8 | equivalent |
 
 Counts are mapped instances in `sky130_fd_sc_hd` at `tt_025C_1v80`, taken
@@ -119,16 +119,19 @@ from `klt synthesize`'s whole-design `instance_count`. The gate's headline,
 computed only from proven pairs, is:
 
 ```text
-mean -19.7511% across 3 designs, 1 excluded
+mean -22.2097% across 4 designs, 0 excluded
 ```
 
 What this says: under this configuration every proven design used more
 instances than under the default flow. It is a regression of the tested
 configuration against klayout-tools' own default, measured on four designs.
 It says nothing about the designs, whose authors' own flows were not
-measured. `tt_um_CKPope_top` is excluded because the sequential proof
-blacklisted 400 internal wires it could not match; the gate reports that as
-`unestablished`, never as a mismatch.
+measured. The first published result excluded `tt_um_CKPope_top`: the
+sequential proof pairs wires by name, the two mappings number the instances
+differently, and the proof blacklisted 400 internal wires it could not match,
+which the gate reports as `unestablished`, never as a mismatch. `klt equiv`'s
+register-transition check now proves the pair ("How `tt_um_CKPope_top` is
+proved", below).
 
 ## Reproducing a Phase 2 number
 
@@ -219,7 +222,7 @@ cmp run/results.json tests/corpus/tt_sky130_optimized.json
 `--work-dir` must be a directory that does not exist yet; it keeps both
 requests, both mapped netlists and both reports of every design.
 `tt_corpus_equiv.py` prints the headline,
-`mean -19.7511% across 3 designs, 1 excluded`. A silent second `cmp` means
+`mean -22.2097% across 4 designs, 0 excluded`. A silent second `cmp` means
 the results file reproduced.
 
 To read the number from the regenerated file:
@@ -258,6 +261,55 @@ only in `abc` and `abc_sha256`. With klt `0.9.3.dev6021+gbfcb6cee90ee` it
 reproduced the four counts, and the four mapped baseline netlists had the
 `baseline_sha256` digests published in `tt_sky130_optimized.json`.
 
+### How `tt_um_CKPope_top` is proved
+
+`tt_corpus_equiv.py` runs the pair through the public `klt equiv` entry
+point with the `yosys-sequential` engine. Stage 1 pairs gold and gate wires
+by name (`equiv_make`), proves what it can and blacklists the internal wires
+it cannot. The two mappings number the standard-cell instances differently:
+the `xycontroller` state registers are `_34_` to `_39_` in the baseline and
+`_50_` to `_55_` in the candidate, and both counters move from `_48_` to
+`_51_` to `_68_` to `_71_`. Fourteen of the 26 registers therefore have no
+same-named counterpart. Stage 1 blacklists 400 names in two passes (206
+instance-pin wires such as `xycontroller._34_.IQ`, 87 hierarchical
+auto-named wires such as `x_comp._00_`, and 107 RTL-named wires such as
+`xycontroller.current_state`), among them the true register pairs, and ends
+with 99 of 107 obligations proven and `uo_out[7:0]` open. Its bounded search
+then reports a trace that simulation does not reproduce, so the first
+published result was `unestablished`.
+
+`klt equiv`'s register-transition check runs next
+([`docs/cli/equiv.md`](../cli/equiv.md), "Register-transition check"). It
+maps the 26 registers one-to-one through the RTL names that alias their Q
+nets (`xycontroller.current_state[1]` to `[5]`, `x_counter.count`,
+`buttons.chain0` and so on), confirms each pair is the same flip-flop type
+(20 `$_DFF_P_`, 5 `$_DFF_PN0_`, 1 `$_DFF_PN1_`) with no initial value on
+either side, removes the flip-flops and proves, in one SAT run, that all 24
+primary output bits and all 58 flip-flop input bits are equal for every
+state and input. The report records `transition_check.status: "proven"`
+beside an `equiv_transition_proven` diagnostic, and the benchmark admits the
+row with candidate 219 and delta +50.
+
+To read the proof record on the published netlists, write this request next
+to copies of the baseline and candidate netlists and the Liberty file:
+
+```json
+{"engine": "yosys-sequential",
+ "gold": {"top": "tt_um_CKPope_top", "sources": ["baseline.v"], "liberty": "cells.lib"},
+ "gate": {"top": "tt_um_CKPope_top", "sources": ["candidate.v"], "liberty": "cells.lib"}}
+```
+
+```sh
+klt equiv equiv.json --format json
+```
+
+The host that established the verdict (Yosys `0.67+post` `b8e7da6f` built
+with Clang, 2026-11-29) ran it in 6.7 seconds. That build prints its own
+compiler banner into every netlist, so its eight netlists differ from the
+published digests only in that first comment line. Replacing the banner
+reproduced all eight published digests, and the proof was run once more on
+the banner-replaced files, whose SHA-256 values are the published ones.
+
 ## Reproducing a Phase 1 number
 
 The Phase 1 number to reproduce is Dog Battle: `klt drc` reports zero
@@ -289,7 +341,9 @@ license.
 ## Limits of the published data
 
 - Phase 2 covers four designs of one shuttle on one library and corner, and
-  one optimization configuration. Three of the four carry a proven result.
+  one optimization configuration. All four carry a proven result; the
+  `tt_um_CKPope_top` proof is a register-transition proof, which depends on
+  every register being identifiable by an RTL name on both sides.
 - The counts are klayout-tools' own baseline on that library. No external
   tool, no other library and no author's own flow was measured.
 - Byte-exact regeneration of the Phase 2 files is limited to hosts holding

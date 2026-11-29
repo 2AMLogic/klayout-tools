@@ -370,7 +370,7 @@ def test_unlaunchable_yosys_is_a_clean_error(tmp_path, monkeypatch, engine, scri
         run_equiv(_request(tmp_path, engine))
 
     equiv_dir = tmp_path / ".klt" / "equiv"
-    assert [path.name for path in equiv_dir.glob("*.log")] == (
+    assert sorted(path.name for path in equiv_dir.glob("*.log")) == (
         ["equiv_seq_stage1.log", "equiv_seq_transition_analysis.log"]
         if script == _STAGE2
         else []
