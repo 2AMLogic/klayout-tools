@@ -231,7 +231,7 @@ from .sim_batch_features import (
 )
 from .sim_batch_hints import attach_runner_hints as _attach_runner_hints
 from .sim_batch_knobs import _resolve_max_launch_attempts
-from .sim_batch_plan import dry_run_job_ceiling
+from .sim_batch_plan import dry_run_job_ceiling, plan_explicit_batch_fleet
 from .sim_batch_resume import _is_unrun_batch_corner, _record_batch_checkpoint
 from .sim_checkpoint import (  # noqa: F401 -- keep runner checkpoint imports working
     DEFAULT_MC_SEED_MODE,
@@ -3596,25 +3596,23 @@ def _run_sim_corners(
             ),
         )
     elif backend in OFFHOST_BACKENDS:
-        # Real fleet dispatch (Epic #375 Phase 1B, #377, wired in here by
-        # issue #906; `batch`'s own one-job-per-shard analog by issue
-        # #2080) -- distinct from the generic `_run_sharded` seam below,
-        # which just re-invokes the already-selected backend per shard
-        # in-process. A `remote` shard instead needs its own provisioned
-        # instance, guardrails, and teardown, which `_run_remote_fleet`
-        # gets from `remote_fleet.run_fleet` unmodified; a `batch` shard
-        # needs its own S3 job contract and launch. See this function's
-        # docstring on `hosts`.
-        fleet_dispatch = _run_remote_fleet if backend == "remote" else _run_batch_fleet
-        # The explicit fleet needs its fingerprint for the shard-to-job-id map.
-        shard_kwargs: dict[str, Any] = (
-            {
+        # A batch shard needs its own job contract. Size it before staging or launch.
+        fleet_dispatch = _run_remote_fleet
+        shard_kwargs: dict[str, Any] = {}
+        job_ceiling = None
+        if backend == "batch":
+            config, job_ceiling, fleet_hosts = plan_explicit_batch_fleet(
+                request,
+                unit_count=len(dispatch_points),
+                timeout_s=timeout_s,
+                hosts=fleet_hosts,
+            )
+            fleet_dispatch = _run_batch_fleet
+            shard_kwargs = {
+                "config": config,
                 "shard_fingerprint": shard_fingerprint(),
                 "resume": bool(resume),
             }
-            if backend == "batch"
-            else {}
-        )
         corners_new, backend_engine_version, remote_environment = fleet_dispatch(
             corner_points=dispatch_points,
             netlist_path=netlist_path,
@@ -3628,6 +3626,8 @@ def _run_sim_corners(
             request_dir=request_dir,
             **shard_kwargs,
         )
+        if job_ceiling is not None and remote_environment is not None:
+            remote_environment = {**remote_environment, "job_ceiling": job_ceiling}
     else:
 
         def _shard_runner(
