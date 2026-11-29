@@ -19,8 +19,10 @@ redistributed as this project's own work.
 
 These apply to the harness, its data and anything written about them.
 
-- **Attribution is not optional.** Every published row names its design,
-  author, repository, pinned commit and license.
+- **Attribution is not optional.** Every measured design is linked to its
+  repository, pinned commit and license. The Phase 2 attribution file and
+  Phase 1 CI sample also record titles and authors. The GF180 catalogue
+  includes excluded slots; the report gives the reason each was skipped.
 - **This is a benchmark, not a source of designs.** Nothing in the corpus is
   reimplemented, rebranded or shipped as this project's work.
 - **No claim outruns the measurement.** A result is reported with its sample
@@ -183,7 +185,7 @@ cd klayout-tools
 git worktree add ../klt-66333db1 66333db112d3d24abbf4cbb4db5886f661e80709
 (cd ../klt-66333db1 && uv sync --frozen --extra dev)
 export PATH="$PWD/../klt-66333db1/.venv/bin:$PATH"
-klt version    # klt 0.9.3.dev5792+g66333db112d3d
+klt version    # klt 0.9.3.dev5792+g66333db112d3
 ```
 
 ### Commands
