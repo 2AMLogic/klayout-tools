@@ -802,7 +802,7 @@ def _assess_published_runner(
     appending the #7857 pinned-client remedy when the client is the older
     side. Unavailable metadata leaves the runner-side preflight
     authoritative."""
-    client = _provenance._klt_version()
+    client = _provenance.klt_version()
     assessment: dict[str, Any] = {
         "status": "unknown",
         "check": config.runner_version_check,
@@ -2044,7 +2044,7 @@ def _read_runner_identity(
     to ``required``, judged by :func:`_runner_supports_decks` since it is
     not a plain min-version entry.
     """
-    client = _provenance._klt_version()
+    client = _provenance.klt_version()
     runner: str | None = None
     step_probe = None
     if local_dir is not None:
@@ -3974,9 +3974,9 @@ def _mark_resumed(
     return corners, engine_version, environment
 
 
-#: Re-exported so ``sim.py``'s own module namespace keeps the same
-#: "every shard/merge helper is reachable from `klayout_tools.sim`" property
-#: the `remote` backend established -- see that module's import block.
+#: Public batch constants, types and operations exported by this module.
+#: The simulation runner imports its backend entry points explicitly and
+#: keeps selected helpers, such as ``_resolve_batch_config``, available there.
 __all__ = [
     "BATCH_ARTIFACTS_DIRNAME",
     "BATCH_INTERRUPTED_CODE",
