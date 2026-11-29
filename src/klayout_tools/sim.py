@@ -93,8 +93,8 @@ from typing import Any, NamedTuple
 from . import _spice_number as spice_number
 
 #: ``batch`` backend entry points (issue #2080) -- the `klt sim` consumer of
-#: 2am's EDA batch fleet. Like ``sim_remote``'s: `run_sim` dispatches into them
-#: and re-exports their helpers (self-aliased) as ``klayout_tools.sim.<name>``.
+#: 2am's EDA batch fleet. `run_sim` dispatches into the batch runners below.
+#: The self-aliased imports preserve the helper paths used by callers.
 from . import (
     _warn,
     env_provenance,
@@ -206,7 +206,6 @@ from .pdk_families import pdk_variant_family
 from .remote_launcher import RemoteLauncher as RemoteLauncher
 from .remote_launcher import RemoteLaunchError as RemoteLaunchError
 from .sim_attach import apply_attach as _apply_attach
-from .sim_batch import _build_batch_job_spec as _build_batch_job_spec
 from .sim_batch import (
     _remove_shard_manifest,
     _run_batch,
@@ -241,9 +240,6 @@ from .sim_checkpoint import (  # noqa: F401 -- keep runner checkpoint imports wo
     _Checkpoint,
     _checkpoint_fingerprint,
     _checkpoint_path,
-    _key_in_initial_conditions,
-    _key_in_mc_mismatch_scale,
-    _key_in_mc_seed_options,
     _load_checkpoint,
     restore_checkpoint,
 )
@@ -261,7 +257,6 @@ from .sim_convergence_retry import (
 #: nothing below calls them -- so ``klayout_tools.sim.<name>`` keeps working.
 from .sim_corner_axes import CORNER_OPTION_NAMES as CORNER_OPTION_NAMES
 from .sim_corner_axes import NGSPICE_SOLVER_OPTIONS as NGSPICE_SOLVER_OPTIONS
-from .sim_corner_axes import _matches_exclude as _matches_exclude
 from .sim_corner_axes import _parse_process_entry as _parse_process_entry
 from .sim_corner_axes import _validate_ngspice_options
 from .sim_corner_keys import unknown_key_warnings
@@ -273,21 +268,9 @@ from .sim_corner_point import (
     _options_report_field,
     _params_report_field,
 )
-from .sim_corner_point import (
-    _validate_param_name as _validate_param_name,
-)
-from .sim_corner_point import (
-    _validate_param_scalar as _validate_param_scalar,
-)
 from .sim_corner_rules import (  # noqa: F401 -- retain the runner's selector imports
-    _NODESET_MATCH_KEYS,
-    _NODESET_MATCH_VALIDATORS,
     _apply_nodeset_rules,
-    _check_nodeset_selector_names,
     _nodeset_match_number,
-    _nodeset_match_params,
-    _nodeset_match_process,
-    _nodeset_match_supply,
     _validate_nodeset_match,
 )
 from .sim_corner_variants import _parse_variants as _parse_variants
@@ -299,8 +282,8 @@ from .sim_corners import (
 from .sim_corners import _corner_points_to_wire as _corner_points_to_wire
 from .sim_decks import run_deck_request
 from .sim_echo_checks import (  # noqa: F401 -- codes stay public on ``sim``
-    _OFFHOST_BACKENDS,
     NODESET_UNSUPPORTED_WORKER_CODE,
+    OFFHOST_BACKENDS,
     OPTIONS_UNSUPPORTED_WORKER_CODE,
     PARAMS_UNSUPPORTED_WORKER_CODE,
     SUPPLY_PRECISION_UNSUPPORTED_WORKER_CODE,
@@ -449,9 +432,6 @@ from .sim_measurement_grading import (
     _tian_measurement_result as _tian_measurement_result,
 )
 from .sim_measurement_grading import (
-    _vector_measurement_result as _vector_measurement_result,
-)
-from .sim_measurement_grading import (
     _within_plausible_range as _within_plausible_range,
 )
 from .sim_measurement_results import (
@@ -461,7 +441,7 @@ from .sim_measurement_results import (
     NOT_REACHED_DIAGNOSTIC_CODE as NOT_REACHED_DIAGNOSTIC_CODE,
 )
 from .sim_measurement_results import _corner_measurement_results, expand_request
-from .sim_param_file import _corner_lib_lines as _corner_lib_lines
+from .sim_param_file import corner_lib_lines as corner_lib_lines
 from .sim_param_file import param_file_environment, resolve_param_file
 from .sim_plot import _measurement_diagnostic_hints as _measurement_diagnostic_hints
 from .sim_plot import render_waveform_svg as render_waveform_svg
@@ -479,16 +459,13 @@ from .sim_raw import persist_waveform_with_header
 from .sim_remote import ShardRunner as ShardRunner
 from .sim_remote import _build_remote_job_description as _build_remote_job_description
 from .sim_remote import _build_remote_request as _build_remote_request
-from .sim_remote import _default_remote_run_timeout_s as _default_remote_run_timeout_s
 from .sim_remote import _lost_shard_corner as _lost_shard_corner
-from .sim_remote import _rewrite_remote_artifact_paths as _rewrite_remote_artifact_paths
 from .sim_remote import (
     _run_remote,
     _run_remote_fleet,
     _run_sharded,
     _unrun_corner_report,
 )
-from .sim_remote import _run_remote_dispatch as _run_remote_dispatch
 from .sim_remote import _shard_corner_points as _shard_corner_points
 from .sim_request_overrides import (
     _check_capacity_wait_applies,
@@ -503,38 +480,16 @@ from .sim_request_overrides import (
 from .sim_request_overrides import _with_max_units_override as _with_max_units_override
 from .sim_request_overrides import _with_pdk_root_override as _with_pdk_root_override
 from .sim_request_overrides import _with_timeout_override as _with_timeout_override
-from .sim_slug import _NON_FILENAME_CHARS_RE as _NON_FILENAME_CHARS_RE
-from .sim_slug import _PARAMS_ID_RE as _PARAMS_ID_RE
-from .sim_slug import _SLUG_HASH_CHARS as _SLUG_HASH_CHARS
-from .sim_slug import _SLUG_MAX_BYTES as _SLUG_MAX_BYTES
-from .sim_slug import _SLUG_PREFIX_BYTES as _SLUG_PREFIX_BYTES
-from .sim_slug import _bound_slug as _bound_slug
-from .sim_slug import _readable_slug as _readable_slug
 from .sim_slug import _slugify_corner_id as _slugify_corner_id
-from .sim_slug import _slugify_label as _slugify_label
 from .sim_slug import _slugify_signal as _slugify_signal
-from .sim_validate import _EXPR_MEAS_NAME_RE as _EXPR_MEAS_NAME_RE
-from .sim_validate import _MEAS_CARD_TYPE_RE as _MEAS_CARD_TYPE_RE
-from .sim_validate import _MEAS_VALUE_REF_RE as _MEAS_VALUE_REF_RE
-from .sim_validate import _SUPPORTED_MEAS_TYPES as _SUPPORTED_MEAS_TYPES
 from .sim_validate import ON_UNREACHED_VALUES as ON_UNREACHED_VALUES
 from .sim_validate import _expr_measurements as _expr_measurements
-from .sim_validate import _measurement_name_key as _measurement_name_key
-from .sim_validate import _require_measurement_form as _require_measurement_form
-from .sim_validate import _validate_crossings_form as _validate_crossings_form
-from .sim_validate import _validate_expr_body as _validate_expr_body
-from .sim_validate import _validate_expr_names_unique as _validate_expr_names_unique
 from .sim_validate import _validate_fail_on_diagnostic as _validate_fail_on_diagnostic
 from .sim_validate import _validate_meas_card as _validate_meas_card
-from .sim_validate import _validate_measurement_form as _validate_measurement_form
 from .sim_validate import _validate_measurement_forms as _validate_measurement_forms
 from .sim_validate import (
     _validate_no_dependent_meas_cards as _validate_no_dependent_meas_cards,
 )
-from .sim_validate import _validate_noise_measurement as _validate_noise_measurement
-from .sim_validate import _validate_on_unreached as _validate_on_unreached
-from .sim_validate import _validate_optional_flag as _validate_optional_flag
-from .sim_validate import _validate_rawfile_form as _validate_rawfile_form
 from .sim_window import parse_tran_window as _parse_tran_window
 
 #: Bumped only on a non-additive (breaking) change to this command's own
@@ -745,7 +700,7 @@ SUPPORTED_BACKENDS = ("local", "local-parallel", "remote", "batch")
 #: workers) sets ``KLT_SIM_BACKEND=batch`` in its daemon environment so every
 #: sweep's ``klt sim`` goes to the Spot batch fleet without editing ~20
 #: repos' request files. It is a *preference*, not a requirement -- see
-#: :func:`resolve_backend` and ``_yield_host_default_backend`` for the cases
+#: :func:`resolve_backend` and ``yield_host_default_backend`` for the cases
 #: where it steps aside to ``local``.
 BACKEND_ENV = "KLT_SIM_BACKEND"
 
@@ -756,7 +711,7 @@ def resolve_backend(backend: str | None, request: dict[str, Any]) -> tuple[str, 
 
     ``from_host_default`` is ``True`` only when the value came from the
     environment -- the one source that may later be overridden back to
-    ``local`` by :func:`_yield_host_default_backend`. An explicit flag or
+    ``local`` by :func:`yield_host_default_backend`. An explicit flag or
     request field is never second-guessed. The name is not validated here;
     the caller's :data:`SUPPORTED_BACKENDS` check names the bad value.
     """
@@ -784,7 +739,7 @@ def _backend_source(backend: str | None, request: dict[str, Any]) -> str:
     return "default"
 
 
-def _yield_host_default_backend(
+def yield_host_default_backend(
     backend: str, from_host_default: bool, *, reason_ok: bool
 ) -> str:
     """Step an env-sourced off-host default back to ``local`` when
@@ -793,7 +748,7 @@ def _yield_host_default_backend(
     checkpoint, a single-unit probe that would spend minutes waiting on a
     Spot instance to answer one corner). A no-op for an explicit choice.
     """
-    if from_host_default and backend in _OFFHOST_BACKENDS and not reason_ok:
+    if from_host_default and backend in OFFHOST_BACKENDS and not reason_ok:
         return "local"
     return backend
 
@@ -1194,7 +1149,7 @@ def _check_local_osdi_abi(
     newer than v0.3 and the local ngspice is older than 44 (issue #4438).
     Fails open on every unknown (unreadable module, unparseable version); the
     per-corner ``osdi_abi_mismatch`` log classifier stays as the backstop."""
-    if not osdi_preload or engine != "ngspice" or backend in _OFFHOST_BACKENDS:
+    if not osdi_preload or engine != "ngspice" or backend in OFFHOST_BACKENDS:
         return
     found: str | None = None
     probed = False
@@ -1226,7 +1181,7 @@ def apply_engine_host(
     ``engine_build`` (#5566) honest -- off-host ``"worker"`` makes both the
     worker's, moving the submitter's to the matching ``client_*`` key. Batch
     adds ``models_lib_comparison`` (#5321) and the sharded roll-ups (#5522)."""
-    if backend not in _OFFHOST_BACKENDS:
+    if backend not in OFFHOST_BACKENDS:
         environment["engine_host"] = "local"
         return
     environment["engine_host"] = "worker"
@@ -2202,7 +2157,7 @@ def _dispatch_command_request(
             f"unsupported backend '{resolved_backend}'{source} "
             f"(supported: {', '.join(SUPPORTED_BACKENDS)})"
         )
-    resolved_backend = _yield_host_default_backend(
+    resolved_backend = yield_host_default_backend(
         resolved_backend,
         from_host_default,
         reason_ok=len(request.get(sim_commands.COMMANDS_FIELD) or ()) > 1,
@@ -2264,7 +2219,7 @@ def _dispatch_deck_request(
     # enforces it), so the host-default's ngspice-only condition holds. A
     # single deck is one unit: like a one-corner request it stays local
     # under a host default rather than waiting on a Spot instance.
-    resolved_backend = _yield_host_default_backend(
+    resolved_backend = yield_host_default_backend(
         resolved_backend,
         from_host_default,
         reason_ok=len(request.get(sim_decks.DECKS_FIELD) or ()) > 1,
@@ -2317,7 +2272,7 @@ def _dispatch_deck_request(
     # -- they run on ngspice just like corners. Local backends are probed
     # before anything runs; off-host ones are checked against the report below.
     engine_version_pin = _validate_engine_version_pin(request)
-    if engine_version_pin is not None and resolved_backend not in _OFFHOST_BACKENDS:
+    if engine_version_pin is not None and resolved_backend not in OFFHOST_BACKENDS:
         check_local_engine_version_pin(
             engine_version_pin,
             resolved_backend,
@@ -2385,7 +2340,7 @@ def _with_forwarded_budget(
     the caller's dict) or the off-host worker never sees it. On-host backends
     consume ``budget_s`` directly and get ``request`` back unchanged.
     """
-    if backend not in _OFFHOST_BACKENDS:
+    if backend not in OFFHOST_BACKENDS:
         return request
     return {**request, "options": {**options, "wall_clock_budget_s": budget_s}}
 
@@ -2525,7 +2480,7 @@ def _prepare_sim_request(
         )
     # Off-host workers use ngspice. Keep a valid Xyce request local when
     # the host default selects an off-host backend.
-    backend = _yield_host_default_backend(
+    backend = yield_host_default_backend(
         backend, backend_from_host_default, reason_ok=engine == "ngspice"
     )
 
@@ -2652,12 +2607,12 @@ def _prepare_sim_request(
     # explicit choice is never second-guessed, so it is refused by name.
     # Runner-resolved entries (issue #3819) need neither staging nor a local
     # file, so only the host-local ones count here.
-    backend = _yield_host_default_backend(
+    backend = yield_host_default_backend(
         backend,
         backend_from_host_default,
         reason_ok=not osdi_preload or stage_model_inputs,
     )
-    if osdi_preload and backend in _OFFHOST_BACKENDS and not stage_model_inputs:
+    if osdi_preload and backend in OFFHOST_BACKENDS and not stage_model_inputs:
         raise SimError(
             f"options.osdi_preload is not supported for backend {backend!r}: "
             "an `.osdi` file is a host-architecture shared library compiled "
@@ -2672,7 +2627,7 @@ def _prepare_sim_request(
     osdi_preload, osdi_runner_environment = finalize_osdi_preload(
         options,
         request_dir,
-        backend in _OFFHOST_BACKENDS,
+        backend in OFFHOST_BACKENDS,
         osdi_preload,
         osdi_runner_resolved,
         pdk_root=osdi_pdk_root_pin(request),
@@ -2970,7 +2925,7 @@ def _prepare_sim_request(
         request_dir=request_dir,
         # The rewritten closure cannot leave this host, so an env-sourced
         # off-host default yields to local (an explicit choice is refused).
-        backend=_yield_host_default_backend(
+        backend=yield_host_default_backend(
             backend, backend_from_host_default, reason_ok=False
         ),
         explicit_points=explicit_points_wire is not None,
@@ -3048,13 +3003,13 @@ def _prepare_sim_request(
     # this process does not reconcile against a local `CornerPoint.corner_id`,
     # so it stays rejected, mirroring the existing `hosts > 1` + `remote`
     # restriction above rather than inventing a new error shape.
-    offhost_before_yield = backend in _OFFHOST_BACKENDS
-    backend = _yield_host_default_backend(
+    offhost_before_yield = backend in OFFHOST_BACKENDS
+    backend = yield_host_default_backend(
         backend, backend_from_host_default, reason_ok=not resume
     )
     # Issue #5492: that yield can land a run whose OSDI list was settled
     # off-host back on this host -- re-settle it against what executes.
-    yielded_on_host = offhost_before_yield and backend not in _OFFHOST_BACKENDS
+    yielded_on_host = offhost_before_yield and backend not in OFFHOST_BACKENDS
     # A conditional expression, not an `if`: a new branch here would push this
     # function past its `complexity-baseline.json` value without sign-off.
     osdi_preload, osdi_runner_environment = (
@@ -3278,7 +3233,7 @@ def _run_sim_corners(
         _ownership,
         artifacts_dir,
         plot_dir,
-        persistent=bool(keep_artifacts or resume or backend in _OFFHOST_BACKENDS),
+        persistent=bool(keep_artifacts or resume or backend in OFFHOST_BACKENDS),
         dry_run=dry_run,
     )
     checkpoint_path = _checkpoint_path(artifacts_dir)
@@ -3346,7 +3301,7 @@ def _run_sim_corners(
     fleet_hosts = sim_batch_resume.resume_hosts(hosts, corner_points, dispatch_points)
     sim_subckt_override.refuse_on_host_default(
         netlist_overrides_report,
-        backend_is_offhost=backend in _OFFHOST_BACKENDS,
+        backend_is_offhost=backend in OFFHOST_BACKENDS,
         backend=backend,
         backend_from_host_default=backend_from_host_default,
         n_points=len(dispatch_points),
@@ -3354,14 +3309,14 @@ def _run_sim_corners(
     # A single-unit run under a host default stays here: one corner does not
     # repay a Spot instance's minutes of boot, and it is exactly the "probe
     # one corner locally" case 2am#1004's ruling keeps local.
-    offhost_before_yield = backend in _OFFHOST_BACKENDS
-    backend = _yield_host_default_backend(
+    offhost_before_yield = backend in OFFHOST_BACKENDS
+    backend = yield_host_default_backend(
         backend, backend_from_host_default, reason_ok=len(dispatch_points) > 1
     )
     # Issue #5492: the unit count is only known here, so this is the one yield
     # that can move the run on-host after the OSDI list was already settled
     # for an off-host backend -- re-settle it against the backend that runs.
-    yielded_on_host = offhost_before_yield and backend not in _OFFHOST_BACKENDS
+    yielded_on_host = offhost_before_yield and backend not in OFFHOST_BACKENDS
     osdi_preload, osdi_runner_environment = (  # expression, see the resume site
         resettle_osdi_preload_for_local(
             request, request_dir, backend, engine, ngspice_binary or XYCE_BINARY
@@ -3389,7 +3344,7 @@ def _run_sim_corners(
         ngspice_binary or XYCE_BINARY,
         engine_version_pin,
         settle=yielded_on_host
-        or (backend_from_host_default and backend in _OFFHOST_BACKENDS),
+        or (backend_from_host_default and backend in OFFHOST_BACKENDS),
     )
     # Issue #2977: which backend actually ran, and where the request for it
     # came from -- so a host-policy audit can spot a `local` run although
@@ -3428,7 +3383,7 @@ def _run_sim_corners(
     if (
         fail_fast_probe
         and not dry_run
-        and backend not in _OFFHOST_BACKENDS
+        and backend not in OFFHOST_BACKENDS
         and dispatch_points
     ):
         probe_result = _run_fail_fast_probe(
@@ -3497,7 +3452,7 @@ def _run_sim_corners(
         osdi_preload=osdi_preload,
     )
     ngspice_init_env = sim_spiceinit.record(  # Issue #5648
-        ngspice_init_lines, effective_threads, engine, backend in _OFFHOST_BACKENDS
+        ngspice_init_lines, effective_threads, engine, backend in OFFHOST_BACKENDS
     )
     local_engine_kwargs = (
         {
@@ -3521,7 +3476,7 @@ def _run_sim_corners(
             "stimulus_lines": stimulus_lines,
             "convergence_retry": convergence_retry,
         }
-        if backend not in _OFFHOST_BACKENDS
+        if backend not in OFFHOST_BACKENDS
         else {"request_dir": request_dir}
     )
     _apply_attach(
@@ -3606,7 +3561,7 @@ def _run_sim_corners(
         bool(pre_completed),
         attach_job_id,
     )
-    if not dispatch_points and backend in _OFFHOST_BACKENDS and attach_job_id is None:
+    if not dispatch_points and backend in OFFHOST_BACKENDS and attach_job_id is None:
         # An all-covered resume dispatches nothing (#5775).
         corners_new, backend_engine_version, remote_environment = [], None, None
     elif hosts == 1 or attach_job_id is not None:  # #5777: attach never fans out
@@ -3640,7 +3595,7 @@ def _run_sim_corners(
                 else {}
             ),
         )
-    elif backend in _OFFHOST_BACKENDS:
+    elif backend in OFFHOST_BACKENDS:
         # Real fleet dispatch (Epic #375 Phase 1B, #377, wired in here by
         # issue #906; `batch`'s own one-job-per-shard analog by issue
         # #2080) -- distinct from the generic `_run_sharded` seam below,
@@ -3721,7 +3676,7 @@ def _run_sim_corners(
         code=IC_UNSUPPORTED_WORKER_CODE,
     )
     _sao.require_echo(dispatch_points, corners_new, backend)
-    sim_op_check.require_echo(analysis, corners_new, backend, _OFFHOST_BACKENDS)
+    sim_op_check.require_echo(analysis, corners_new, backend, OFFHOST_BACKENDS)
     _require_options_echo(
         dispatch_points, corners_new, backend=backend, env=remote_environment
     )
@@ -4399,7 +4354,7 @@ def _preflight_staged_model_inputs(
     reports the same netlist refusals the real submit would, before any run
     directory exists.
     """
-    if backend not in _OFFHOST_BACKENDS or not (enabled or dry_run):
+    if backend not in OFFHOST_BACKENDS or not (enabled or dry_run):
         return {}
     staged_job = sim_staging.stage_sim_job(
         request,
@@ -4684,7 +4639,7 @@ def _maybe_gate_instances(
 
     if mc_spec is None or "instances" not in mc_spec:
         return netlist_path, monte_carlo_info
-    if backend in _OFFHOST_BACKENDS or explicit_points:
+    if backend in OFFHOST_BACKENDS or explicit_points:
         raise SimError(
             "request.monte_carlo.instances is only supported on local "
             f"backends (got backend {backend!r}); the per-instance netlist "
@@ -4762,7 +4717,7 @@ def _maybe_override_subckts(
 
     if "netlist_overrides" not in request:
         return netlist_path, None
-    if backend in _OFFHOST_BACKENDS or explicit_points:
+    if backend in OFFHOST_BACKENDS or explicit_points:
         raise SimError(
             "request.netlist_overrides is only supported on local backends "
             f"(got backend {backend!r}); the rewritten include closure is not "
@@ -5536,7 +5491,7 @@ def _record_declaration(decl: _NetlistDeclarations, line: str) -> None:
             decl.voltage_specs[word] = " ".join(lowered.split()[3:])
 
 
-def _resolve_netlist_include(reference: str, base_dir: str) -> str | None:
+def resolve_netlist_include(reference: str, base_dir: str) -> str | None:
     path = os.path.expanduser(reference.strip().strip("\"'"))
     if not os.path.isabs(path):
         path = os.path.join(base_dir, path)
@@ -5566,7 +5521,7 @@ def _included_declarations(
     ]
     while pending:
         reference, base_dir = pending.pop()
-        path = _resolve_netlist_include(reference, base_dir)
+        path = resolve_netlist_include(reference, base_dir)
         if path is None:
             return None
         real = os.path.realpath(path)
@@ -5826,7 +5781,7 @@ def _validate_param_targets(
             )
 
 
-def _scale_supply_waveforms(
+def scale_supply_waveforms(
     run_netlist_path: str, original_path: str, corner_dir: str, point: CornerPoint
 ) -> tuple[str, dict[str, Any]]:
     """Write the corner's netlist copy with each ``point.supply_waveforms``
@@ -6180,7 +6135,7 @@ def _effective_threads_per_worker(
     the batch fleet). A lone worker keeps the ambient behaviour. A netlist
     that itself ``set num_threads=N`` still overrides this (it runs later).
     """
-    if backend in _OFFHOST_BACKENDS:
+    if backend in OFFHOST_BACKENDS:
         return None
     if explicit is not None:
         return explicit
@@ -6288,7 +6243,7 @@ def _run_corner(
         run_netlist_path, include_diagnostics = _expand_netlist_includes(
             netlist_path, corner_dir, pdk_root
         )
-        run_netlist_path, supply_waveform_report = _scale_supply_waveforms(
+        run_netlist_path, supply_waveform_report = scale_supply_waveforms(
             run_netlist_path, netlist_path, corner_dir, point
         )
         command, log_path, raw_path, deck_path = _prepare_corner_run(
@@ -7276,8 +7231,8 @@ def _write_corner_deck(
     # The corner's `.lib` cards: one per section for a multi-section bundle
     # (e.g. gf180mcu's per-device-family cards, each optionally against its
     # own library file -- issue #2522), a single card for a bare-string
-    # process corner, none without a process axis. See `_corner_lib_lines`.
-    lines.extend(_corner_lib_lines(point, models_lib))
+    # process corner, none without a process axis. See `corner_lib_lines`.
+    lines.extend(corner_lib_lines(point, models_lib))
     lines.append(f".include {netlist_path}")
     # Issues #3942/#5486: the sigma scale -- one `.param` card for a switch
     # family, one per scanned sigma for sg13g2. Must come after the `.lib`
@@ -7375,7 +7330,7 @@ def _save_control_lines(
     return ["save all"]
 
 
-def _supply_alter_lines(point: CornerPoint) -> list[str]:
+def supply_alter_lines(point: CornerPoint) -> list[str]:
     """One ``alter`` per swept supply rail, skipping the sources rescaled in
     the corner's netlist copy instead (issue #2902)."""
     return [
@@ -7513,7 +7468,7 @@ def _corner_deck_control_lines(
             force=sim_op_check.is_declared(analysis),
         )
     )
-    prefix.extend(_supply_alter_lines(point))
+    prefix.extend(supply_alter_lines(point))
     lines.extend(prefix)
     if sim_steps.is_steps_analysis(analysis):
         # Issue #3103: a `reset: true` step re-emits this same prefix after
@@ -7652,7 +7607,7 @@ def _write_xyce_deck(
     # Same `.lib` cards as the ngspice deck, from the same helper (multi-
     # section bundles and issue #2522's per-section libraries included) --
     # the oracle must read the same models as the run it cross-validates.
-    lines.extend(_corner_lib_lines(point, models_lib))
+    lines.extend(corner_lib_lines(point, models_lib))
     lines.append(f".include {netlist_path}")
     # Xyce's documented circuit-wide device-temperature control; `.temp`
     # would be a silent no-op (see this docstring's list).
