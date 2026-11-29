@@ -3975,8 +3975,7 @@ def _mark_resumed(
 
 
 #: Public batch constants, types and operations exported by this module.
-#: The simulation runner imports its backend entry points explicitly and
-#: keeps selected helpers, such as ``_resolve_batch_config``, available there.
+#: The simulation runner imports its backend entry points explicitly.
 __all__ = [
     "BATCH_ARTIFACTS_DIRNAME",
     "BATCH_INTERRUPTED_CODE",
