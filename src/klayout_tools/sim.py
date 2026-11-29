@@ -8954,4 +8954,3 @@ def _rollup_measurements(
 # --------------------------------------------------------------------------- #
 
 noise_representation = sim_noise.noise_representation
-_parse_spice_seconds = spice_number.parse
