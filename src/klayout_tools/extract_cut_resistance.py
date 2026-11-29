@@ -9,7 +9,7 @@ landing type resolves to, in this order:
 2. otherwise the deck's *nominal* per-cut value for that landing type --
    ``poly`` -> ``metal0`` from :attr:`ParasiticsDeck.poly_contact` (sky130's
    licon), ``metal{i}`` -> ``metal{i + 1}`` from :attr:`ParasiticsDeck.cuts`
-   (``--parasitics`` has no corner axis, so nominal only);
+   (the selected parasitic corner, nominal by default);
 3. ``None`` -- the deck curates nothing for that landing type, and the graph
    reports ``via_resistance_unknown`` / ``unsupported`` rather than assuming
    an ideal via.
