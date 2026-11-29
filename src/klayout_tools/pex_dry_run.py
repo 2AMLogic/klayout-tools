@@ -39,7 +39,6 @@ from .pex import (
     _find_dut_include,
     _load_testbench_request,
     _require_single_dut,
-    _resolve_measured_reference,
     _resolve_reference_netlist_path,
     _validate_measure_mode,
 )
@@ -412,13 +411,8 @@ def run_pex_dry_run(
     )
     resolved_top, tops_block = _preflight_tops(layout_path, deck_name, tops, options)
 
-    measured_reference_netlist = (
-        _resolve_measured_reference(reference_netlist)
-        if command is not None and reference_netlist is not None
-        else None
-    )
     reference_netlist_path = _resolve_reference_netlist_path(
-        extract_only, measured_reference_netlist, dut_paths
+        extract_only, reference_netlist, dut_paths
     )
 
     _bound_testbenches(schematic_top, resolved_top, reference_netlist_path, body_paths)
