@@ -680,7 +680,7 @@
     },
     {
       "deck": "gf180mcu",
-      "content_hash": "sha256:778e9a4eba34b67a0427367917b4c9c2602d44ff085d663affd302a8d0f197cd",
+      "content_hash": "sha256:6cb7af10a98dcb4157b98433c2bec95ebe115dc77ed7c2dd9739264197385f5b",
       "git_tag": "v0.10.0",
       "git_commit": null,
       "package_version": "0.10.0"
@@ -694,7 +694,7 @@
     },
     {
       "deck": "gf180mcu_parasitics",
-      "content_hash": "sha256:f6b00d07581d3c04e74496bd75ab1eead8b2faba2ea1eddb742203ceec8f1bb9",
+      "content_hash": "sha256:b5f802eb10a0f78e959bfac2104b68d009bde65520ed41c64365a11227595680",
       "git_tag": "v0.10.0",
       "git_commit": null,
       "package_version": "0.10.0"
@@ -715,7 +715,7 @@
     },
     {
       "deck": "parasitics",
-      "content_hash": "sha256:4af841f95682d67af3fdf33b84355c0d2d9ea9528adc4393bd93fb8f55301c23",
+      "content_hash": "sha256:c5d071cd9d62202ec0acd16e2767e0cef6a3611a1f3bbc7180815152f172a29c",
       "git_tag": "v0.10.0",
       "git_commit": null,
       "package_version": "0.10.0"
@@ -729,7 +729,7 @@
     },
     {
       "deck": "rules",
-      "content_hash": "sha256:6411a8ce2d01e403ad32797d081bab5ec24757553d9639d44267d988ce8ab771",
+      "content_hash": "sha256:04c50dd1e5d58b5a1b77e2f4e5c6ce8f05762a358850e8be63ca84b2f63c01df",
       "git_tag": "v0.10.0",
       "git_commit": null,
       "package_version": "0.10.0"
@@ -743,7 +743,7 @@
     },
     {
       "deck": "sg13g2",
-      "content_hash": "sha256:b2634caf6d96c00579ce3340e47a24b84d8671937d9886ff3aa92f7cdc539ea8",
+      "content_hash": "sha256:9ba87a3f12dbc2349064c47b6805ba9166b0cec1d09e807789f754f81222e3d1",
       "git_tag": "v0.10.0",
       "git_commit": null,
       "package_version": "0.10.0"
@@ -785,7 +785,14 @@
     },
     {
       "deck": "sky130",
-      "content_hash": "sha256:16f864ebc7de350ce4a4e70b13fc4d8982b9fac62dd33871bad13e2d9678defe",
+      "content_hash": "sha256:a12234d5571813c9f89b3dc0ff8d2a42600ea72276c29cef92b4985e4ab0f20b",
+      "git_tag": "v0.10.0",
+      "git_commit": null,
+      "package_version": "0.10.0"
+    },
+    {
+      "deck": "sky130_cuts",
+      "content_hash": "sha256:ebcaee41861ce6f518bf0dd850f02a0f0d57edab4e0d3f43e8699c2800e5b146",
       "git_tag": "v0.10.0",
       "git_commit": null,
       "package_version": "0.10.0"
@@ -806,7 +813,7 @@
     },
     {
       "deck": "sky130_unmodeled",
-      "content_hash": "sha256:f11e00bf9f0176d90feecdaf282fc23f7b4f8f8d93175e68410a667b14598c06",
+      "content_hash": "sha256:9b1b8923a96aea75a9a25a394c0294d682ec9e1fcf3da5bcfa9007723c3e5542",
       "git_tag": "v0.10.0",
       "git_commit": null,
       "package_version": "0.10.0"

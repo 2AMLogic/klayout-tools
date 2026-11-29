@@ -3956,6 +3956,351 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 - **`klt lvs` (`klayout-runset`) restores commented xschem top headers and aligns headerless `.TOP` decks** (#7918).
 
+- **`klt pex --top` is repeatable: one graded run can extract every drawn
+  cell a testbench instantiates** (#5494, 2026-11-13): `klt pex` extracted
+  exactly one `--top` per run, so a link bench instantiating two or more
+  cells that are *separate tops in the layout* (driver, declared channel,
+  receiver) had no single `--top` below the full array and no
+  both-ends-extracted leg could be produced at all — the post-layout row
+  ([`docs/design-evidence-tiers.md`](docs/design-evidence-tiers.md) item 7)
+  stayed a declared gap rather than a measured number, since two one-ended
+  deltas do not compose into the both-ends one. `--top A --top B` now
+  extracts each top on its own (one `run_extract` call per top, the caller's
+  flags unchanged) and concatenates the results into the one `-o` netlist,
+  which therefore defines a `.SUBCKT` per top; the testbench's single DUT
+  `.include` is re-pointed at that one file, so the exactly-one-`.include`
+  rule (#1030, #2871) is untouched and the testbench's own unmodified `X...`
+  lines bind each cell on both legs. Each top is extracted independently —
+  **no parasitics are modelled between tops**, exactly as two separate
+  single-top runs would behave. The schematic DUT must declare a `.SUBCKT`
+  for every `--top` (a missing one is an exit-`1` error naming the cell,
+  raised before any simulation), and a repeated cell name is a usage error.
+  The three static pre-flight diagnostics (`pin_count_mismatch`,
+  `flat_dut_mismatch`, `pin_order_mismatch`) now run once per top against the
+  combined netlist, each scoped to that top's own `.SUBCKT` header.
+  **Additive JSON: one new top-level field, `tops`** — `null` on a zero- or
+  one-`--top` run (every other field unchanged there), otherwise one block
+  per `--top` in `--top` order carrying `{top, netlist, extraction,
+  body_bias, pin_count_mismatch, flat_dut_mismatch, pin_order_mismatch,
+  provenance}`, each in the same shape as the top-level field of that name.
+  The existing singular fields keep describing the *combined* netlist the
+  extracted leg simulated, reduced so they never read cleaner than the worst
+  top: `extraction.device_count`/`net_count` and the
+  `parasitic_integrity` counters are sums (its `nets[]` concatenated in
+  `--top` order), `body_bias.status` is `"unbiased"` if **any** top's is with
+  every top's entries concatenated (so `klt signoff`'s verbatim item-7
+  citation keeps the disclosure), `extraction.unsupported_devices` (#5477's
+  device-coverage disclosure, computed per extracted cell rather than echoed
+  from a flag) is concatenated in `--top` order so a clean first top cannot
+  hide a flagged second one, `extraction.critical_nets` is passed through
+  verbatim when every top echoes the same `--critical-net` request and is
+  their union in `--top` order when `--critical-net-pattern` /
+  `--critical-net-all` resolved a different set against each top, and each
+  mismatch field is the first firing top's block. `--flatten-schematic`, `--device-only-leg`, `--tie-net`,
+  `--tie-declared-pins`, `--schematic-top`, `--engine klayout-runset`,
+  `--mom-rlc-net`, `--measure-command`,
+  `--extract-only`, `--submit-only`/`--attach`, `--resume` and `--dry-run`
+  (the last tracked for support in #5511) are each a usage error with two or
+  more tops (`error.code: "pex_multi_top_unsupported"`), raised before any
+  extraction — refusals, not
+  designs. Each curated extraction must be flat; every other flag passes through to every top unchanged, `--pins`
+  as the union of the tops' pin names. No existing field is added to, renamed
+  or removed; no `schema_version` bump. See
+  [`docs/cli/pex.md`](docs/cli/pex.md)'s "Several drawn tops in one run".
+
+- **`klt pex --dry-run` validates multi-top requests instead of refusing two or
+  more `--top` values** (#5511, additive — `schema_version` unchanged):
+  `--dry-run` is removed from `pex_multi_top_flags.reject_unsupported_flags`
+  and now runs extraction preflight once per `--top` in `--top` order (naming
+  a missing or failing top cell), enforces the shared multi-top flag refusals
+  and duplicate `--top` check, and verifies through the real run's
+  `pex_multi_top._require_subckt_per_top` helper that the schematic DUT
+  declares a `.SUBCKT` for every `--top` before reporting `status: "valid"`.
+  The dry-run report gains an additive `tops` field (`null` on a zero- or
+  one-`--top` dry run, or `[{"top": "<resolved cell name>"}, ...]` in `--top`
+  order on a multi-top dry run), while `top` stays the string name of the
+  first resolved top. See [`docs/cli/pex.md`](docs/cli/pex.md) and
+  [`docs/json-contract.md`](docs/json-contract.md).
+
+- **`klt lvs` (`klayout-runset`) makes the `DEVICE_LIST` passthrough
+  observable** (#5796, 2026-11-17): `reference_conversion` gains
+  `passthrough_callees` / `passthrough_cards` for `form: "subckt-call"` (`[]` /
+  `0` when nothing passed through), and a `reference.unresolved_subckt_call`
+  error is emitted when cards passed through but the runset recognized no
+  reference device — previously the cards vanished and only `device.unmatched`
+  showed it. Additive; `schema_version` stays `3`, and the #5402 passthrough
+  itself is unchanged.
+
+- Icarus gate-level simulations can now combine `options.initial_state` with
+  `options.sdf`. Each seed runs against the annotated design, and an SDF
+  diagnostic that indicates annotation failure in any seed fails the run (#7938).
+
+- **ERC checks substrate ties when sparse drawn wells occupy a small fraction of the layout** (#7942, 2026-11-26).
+
+- **Place-and-route carries independent root clocks through CTS, routing and post-route timing.** Declare ports and periods in `constraints.clocks`, optionally group asynchronous domains with `clock_groups`, and inspect the measured periods and register counts in `clock_roots` (#7945).
+
+- Generator approvals now reject paths beginning with a backslash, matching command approvals (#7947).
+
+- **`klt sim` can cap paid fleet launches per batch job** (#7950).
+  Set `batch.max_launch_attempts` on corner or deck-list requests to bound the
+  initial launch and unattended replacements for each job ID. The client checks
+  fleet support before launching each capped job.
+
+- **One `deck_vars` validator for the `klayout-runset` engines** (#7952):
+  `klt lvs` and `klt extract` / `klt pex` each carried its own copy of the
+  `deck_vars` normalisation loop and of the five engine-owned `-rd` names
+  (`input`, `schematic`, `report`, `top`, `topcell`), and `klt pdk decks` read
+  the LVS copy to hide those names from a runset's listed globals. All of them
+  now share one definition (`klayout_tools.runset_deck_vars`), so a change to
+  the reserved names can no longer make deck discovery and execution
+  disagree. No behaviour change: each verb still raises its own error class
+  with unchanged `message` text, and `schema_version` is unaffected.
+
+- **`klt drc --deck gf180mcu` no longer reports `comp.enclosing.contact.1`
+  (`CO.4`) for contacts inside `SRAMCORE`** (#7954): the foundry CO.4 checks
+  `contact.not(sramcore)` — for its 0.07 um COMP-enclosure term and for its
+  escape term alike — while the curated rule passed the whole `Contact`
+  layer. The #5084 campaign measured 55,208 curated `CO.4` markers inside the
+  two `SRAMCORE` rectangles of the `tt_um_essen` layout and zero from the
+  foundry deck. The new `DrcRule.other_layer_subtract` subtracts drawn marker
+  layers from a rule's `other_layer` operand before both terms run; a contact
+  partly under the marker is cut at the marker edge rather than dropped, so a
+  violation outside the marker is retained at the same place as the unmarked
+  one. `SRAMCORE` (108/5, `SramCore`) is now a gf180mcu deck layer: it shows in
+  `coverage.deck_layers`, so a stream that draws it no longer lists it under
+  `layers_in_stream_without_rules`. Rule id, reporting layer and threshold are
+  unchanged; additive JSON only, no `schema_version` bump. Verified on the
+  issue's boundary fixtures; the full #5084 corpus campaign was not re-run.
+
+- **`klt drc --deck gf180mcu` `nplus.enclosing.comp.1` no longer flags an NCOMP tap deep inside a pure Nwell.** The rule held every NCOMP edge to the flat 0.16 µm Nplus extension, where the foundry deck's `rule_decks/nplus.drc` holds an NCOMP edge within 0.429 µm of the boundary of a pure Nwell to 0.16 µm (`NP.5di`, `projection` metric) and one deeper inside to 0.02 µm (`NP.5dii`). The rule keeps its id, its `check: "enclosed"` and its 0.16 µm `threshold_dbu`, and now splits its edges three ways through the new `DrcRule.band_spec`: within 0.429 µm of the boundary of an `Nwell` that touches no `DNWELL` polygon the limit stays 0.16 µm, deeper inside such a well it is 0.02 µm, and everything else — no `Nwell` under the edge, no well drawn at all, or a tap touching a `DNWELL` polygon anywhere — keeps the flat 0.16 µm exactly as before. On a 1 µm `Comp` square with 80 nm of `Nplus` the rule now reports 0 markers with a 1 µm `Nwell` margin on every side, 4 with a 250 nm margin, 4 at a 10 nm margin deep inside the well, and 0 at 200 nm — the foundry expressions' own counts. `klt drc --list-rules --format json` gains an additive `edge_band` object on this rule only. **Behaviour change — `schema_version` unchanged:** a tap inside an `Nwell` can lose `nplus.enclosing.comp.1` findings the flat rule reported; no other rule id, field or result changes. See `docs/cli/drc.md` ("Well-band split") (#7955).
+
+- **`klt gen-compose` rejects a route whose backbone lies outside the metals
+  stack when its pin lies on it** (#7957, 2026-11-26): a `"poly"`, `"tap"` or
+  `"active"` backbone drawn to a pin on `ExtractionDeck.metals`
+  (a poly backbone over an li1 pad, say) was reported `routed: true` with
+  `unrouted_nets: []` although no contact joined the two layers, so `klt
+  extract` recovered the terminals as separate clusters while still
+  promoting the route's own label as a named pin. The net is now reported
+  unroutable. The reason identifies the effective backbone layer and explains
+  how to change or clear a leg or net override, change an inherited default,
+  or select a port on the backbone's own layer. A `ports_from_labels`
+  `access.up_to` outside the stack is rejected the same way, and its error
+  names `access.up_to` (shared or per-name) rather than a routing field.
+  Same-layer landings (a
+  poly route to a bare-poly gate) and pins on layers outside both the stack
+  and the poly/diffusion roles are unchanged. No JSON field is added or
+  renamed, and `schema_version` is unaffected.
+
+- **`klt sim --backend batch`: `engine_build_comparison` also says whether the worker ran the client's binary** (#7959).
+  The comparison's `status` is the `--version` banner result, so a worker
+  built differently from the submitting client reported
+  `{"status": "match"}` while `environment.engine_build.binary_sha256` and
+  `environment.client_engine_build.binary_sha256` disagreed, and a consumer
+  binding a result to the executing binary had to diff the two hashes
+  itself. `environment.remote.worker_environment.engine_build_comparison`
+  now also carries `digest` (`"match"` / `"mismatch"`) whenever both digests
+  are valid: `{"status": "match", "digest": "mismatch"}` is the same ngspice
+  version built differently. `digest` is independent of `status` (a missing
+  banner still yields `not_comparable` beside it) and is omitted when either
+  side has no valid hash — an older worker capture, a hash that failed — so
+  those reports are unchanged. Each `fleet[]` member compares its own
+  worker's digest. Additive only: no `schema_version` bump, and the
+  `batch_convergence_all_failed` hint still quotes `status`.
+
+- **`klt drc --deck gf180mcu` no longer reports `poly2.enclosing.contact.1`
+  (`CO.3`) for contacts inside `SRAMCORE`** (#7960): the foundry CO.3 checks
+  `contact.not(sramcore)` — for its 0.07 um Poly2-enclosure term and for its
+  escape term alike — while the curated rule passed the whole `Contact` layer.
+  The rule now carries the `DrcRule.other_layer_subtract` declaration `CO.4`
+  received in #7954, so a contact partly under the marker is cut at the marker
+  edge rather than dropped: a contact with 100 nm of Poly2 enclosure left
+  outside the marker is clean, and one with only 10 nm is still reported. No
+  deck layer is added — `SramCore` (108/5) is a deck layer since #7954 — so
+  `coverage.deck_layers` is unchanged; `klt deck rules` lists `SramCore` among
+  this rule's inputs. Rule id, reporting layer and threshold are unchanged; no
+  `schema_version` bump. Verified on the issue's four boundary fixtures, whose
+  expected counts were reproduced from the foundry CO.3 expressions under
+  standalone KLayout; whether a real layout draws Poly2 contacts inside
+  `SRAMCORE` was not measured.
+
+- **`klt artifact get -o PATH` creates the missing parent directories of
+  `PATH`** (#7967). A clean checkout can now restore an object at its
+  manifest entry name with `klt artifact get MANIFEST#NAME -o NAME` run from
+  the repo root; previously the fetch failed with a raw `FileNotFoundError`
+  traceback when any parent directory did not exist. The verified bytes still
+  land in a temporary file beside the destination and are renamed into place
+  only once their sha256 matches.
+
+- **`klt drc --deck gf180mcu` no longer flags the implant geometry of a butted NCOMP/PCOMP pair, nor an NCOMP deep inside an Nwell.** The pinned foundry tables (`rule_decks/{nplus,pplus}.drc`) drop that geometry before measuring; the curated `nplus.space.pcomp.1`, `nplus.space.pcomp.far.1`, `pplus.space.ncomp.1`, `nplus.enclosing.comp.1` and `pplus.enclosing.comp.far.1` kept it. All five keep their ids, check kinds and `threshold_dbu`. The three spacing rules now measure against `other_layer_selection="not_butted"` -- the deck's `nplus.not_interacting(ncomp_butted)`, mirrored for `pplus` -- so the implant of a butted pair is not measured while an unrelated implant with a sub-minimum gap in the same cell still is. `pplus.space.ncomp.1` gains `DrcRule.band_spec`: an NCOMP part at least 0.429 µm inside a pure `Nwell` and under no `LVPWELL` needs 0.08 µm (`PP.3ci`), everything else keeps 0.16 µm, cut by area as the deck cuts it. `NP.5b` and `PP.5di` gain `DrcRule.butted_spec`: the `Nplus` edges coincident with a PCOMP edge, and the PCOMP edges coincident with a `Nplus` edge, are not measured, and what remains is measured by `projection`. On the five Tiny Tapeout layouts of the #5084 campaign the four spacing and far-enclosure categories go from 117, 34, 18 and 11 markers to 0, matching the unmodified pinned tables, and `nplus.enclosing.comp.1` loses its 18 `NP.5b` markers (29 to 11; the rest are `NP.5di`/`NP.5dii` butted edges inside a well, #7955). `klt drc --list-rules --format json` gains an additive `butted_edges` object on the two enclosure rules and an `edge_band` object on `pplus.space.ncomp.1`. **Behaviour change -- `schema_version` unchanged:** layouts can lose findings from these five rules; no other rule id, field or result changes. `pplus.enclosing.comp.1` is unchanged (#7969). See `docs/cli/drc.md` ("Butted-diffusion exclusions") (#7970).
+
+- Batch simulation recognizes fleet capacity exit 75, including exhausted profile vCPU slices, so configured capacity waits retry the same job (#7975).
+
+- **DRC marker perimeter order** (#7979). When an enclosure check produces
+  two edges in the same direction, `klt drc` now reports the outline vertices
+  in perimeter order. This fixes the crossed quadrilaterals reported by
+  gf180mcu `nplus.enclosing.comp.1`. Parallel edges retain all four corners.
+  A chamfer or a retraced side can produce a triangle when the outline omits
+  an intermediate collinear point. The report keeps its marker bounding boxes, two-point segments and
+  null polygons. Existing simple rings keep their vertex order. The four `diff.enclosing.licon.1` markers in
+  `examples/drc/example.drc.json` show the corrected order.
+
+- **`klt sim` batch deck jobs report `stamp_scope: "image"` when a deck reads a declared input** (#7981).
+  `environment.remote.worker_environment.pdk.stamp_scope` said `executed` for
+  a `decks[]` job whose `.include`/`.lib` closure staged one of a unit's
+  `inputs[]`, although the engine ran the client's bytes and never the image's
+  PDK. One such unit anywhere in the job now reports `image`; the stamp fields
+  and `models_staged` keep their worker-observed values. An unrelated declared
+  input beside a host-resolved PDK reference leaves the scope `executed`.
+
+- `klt functional-verification` with `options.sdf` now refuses, before the build, an SDF whose `TIMESCALE` differs from the HDL unit Icarus uses for a retained delay, or whose unit cannot be established. Icarus uses the cell's unit for `IOPATH` and the annotation module's unit for `INTERCONNECT`. A `1ps` file on `1ns` cell models could apply path delays 1000x too large while the report said `annotated: true`. A matching run records the SDF's `TIMESCALE` and the unit its delays were applied in as the additive `environment.sdf.timescale` and `environment.sdf.time_unit` on both the cocotb and Verilog-bench paths (#7983).
+
+- **`klt sim` batch deck docs: a staged include does not make `stamp_scope`
+  report `image`** (#7985, 2026-11-26, docs only -- no report field, exit
+  code or `schema_version` changes): `environment.remote.worker_environment.pdk.stamp_scope`
+  can still read `executed` with `models_staged: false` for a `decks[]` job
+  whose relative `.include`/`.lib` stages a file beside the deck without a
+  `decks[].inputs[]` declaration, even when that file is the model the engine
+  ran. `docs/cli/sim.md` "Worker-observed environment" now shows that shape
+  beside the field reference, states that the stamp identifies the worker
+  image's PDK tree and cannot establish the origin of every model the
+  simulator read, and gives the check for the staged bytes: the local file's
+  SHA-256 against `key.includes[<name>]` in `<outdir>/<id>/unit.json`.
+
+- **`klt drc --deck gf180mcu` `nplus.enclosing.comp.1` no longer flags an NCOMP edge that coincides with a `Pplus` edge inside a pure Nwell.** After #7955's well-band split the rule dropped the butted `Nplus` edges of `NP.5b` but kept them in the two well-depth classes, where the foundry deck's `rule_decks/nplus.drc` also subtracts `pplus.edges`: `NP.5di` and `NP.5dii` from the checked NCOMP edges, and `NP.5dii` alone from the enclosing `Nplus` edges. The rule keeps its id, its `check: "enclosed"` and both limits, and its `band_spec` now declares `mask_layers` with `Pplus`. The mask is applied per edge segment, so the part of an edge beyond the coincident stretch is still measured, and the band keeps its `Nplus` operand: an NCOMP edge that merely faces a `Pplus`-coincident `Nplus` edge is still held to 0.16 µm there. On the issue's 1 nm fixtures the rule now reports 0, 0, 0 and 1 markers where it reported 1 on each -- the pinned `NP.5di`/`NP.5dii` statements' own results, including the surviving near-band box. On the eight pinned Tiny Tapeout layouts that carry these markers the rule goes from 8, 3, 12 and 33 to 0 on each, matching the unmodified pinned tables, and stays at 0 on the four layouts that reported none. `klt drc --list-rules --format json` gains an additive `mask_layers` array in this rule's `edge_band` object. **Behaviour change — `schema_version` unchanged:** a butted NCOMP edge inside an Nwell can lose `nplus.enclosing.comp.1` findings; no other rule id, field or result changes. See `docs/cli/drc.md` ("`Pplus`-coincident edges") (#7987).
+
+- Simulation coverage reuses the graded groups for each derived measurement, removing a second reduction over the same corners (#7996).
+
+- A calibration probe that cancels a local simulation sweep now returns the diagnostic for each pending corner before entering the sequential or parallel scheduler (#8003).
+
+- **`klt pdk find` and `klt sim` say which bundle placed a PDK tree and where
+  it sits** (#8007). A tree under a version-manager store reported only
+  `source: "search root: ~/.ciel"` and `layout: "open_pdks"` — a directory
+  name and the asset layout, neither of which says what ran there — while the
+  tree's `.pdk-store.json` recorded a bundle digest, revision, sync tool and
+  sync time that never reached a report. `klt pdk find` (JSON and text) and
+  `provenance.pdk` now carry `install`, the nearest marker's
+  `{sha256, version, via, synced}` or `null` when there is no usable evidence
+  (so the placing tool reads as unknown rather than implied), and
+  `store_layout`, the layout the tree was found in (`manager_family`,
+  `legacy_manager` or `flat`, measured from the store an enabled symlink leads
+  into; `null` when it cannot be established). A batch worker reports its own
+  evidence in `environment.remote.worker_environment.pdk` and in each
+  `fleet[]` member, so two hosts at one revision show their respective
+  recorded bundles; an older worker's capture leaves both `null`. A present
+  `SOURCES` file still supplies `version`, the revision-stamp comparison is
+  unchanged, and both fields are excluded from `--rerun` drift like `source`.
+  Additive; no `schema_version` bump. See `docs/cli/pdk.md` "Install
+  provenance".
+
+- **`klt sim` sizes a sharded batch request's whole-job bound by its largest
+  shard** (#8011, 2026-11-27): the pre-submit ceiling assessment treated
+  every request as one job (`options.timeout_s x units + 120`), so a request
+  whose `remote.hosts` already shards it into jobs that each fit was still
+  warned about -- and under `batch.job_ceiling_check: "enforce"` refused --
+  for the unsharded bound. Three corners at `options.timeout_s: 1800` with
+  `remote.hosts: 3` are three 1,920 s jobs, yet `--dry-run` and the
+  `--batch-set` preflight reported a 5,520 s bound against the 3,600 s
+  ceiling. `--dry-run`, the `--batch-set` preflight and `--submit-only` now
+  assess the largest shard, `ceil(units / remote.hosts)` units, by the
+  resolved host count (`--hosts` included): that request draws no warning and
+  passes an `"enforce"` preflight, while `remote.hosts: 2` reports the real
+  two-unit bound (3,720 s) with the three-host recommendation. The
+  `job_ceiling` assessment adds `job_unit_count` (the units behind
+  `job_bound_s`; `unit_count` stays the request's total) and, for a sharded
+  request, `split` / `effective_hosts` with the number of jobs it runs as.
+  `remote.hosts: 1` requests, a stated `batch.job_timeout_s`, the opt-in
+  auto-split and the blocking submit are unchanged.
+
+- **`klt functional-verification` measures the CPython its Icarus `vvp` actually loads, before the build** (issue #8015, 2026-11-27). On the `engine: "icarus"` cocotb path a throwaway cocotb test runs through the same launcher, loading path, `request.env` and working directory (so a relative `PATH` wrapper resolves the same in both), calls `Py_GetVersion()` inside `vvp` and records the library supplying it -- as a path only when it names an existing file the kernel confirms is mapped there. A confirmed release difference (patch and pre-release included) now stops the run with an error naming klt's version, the measured version and the resolved library path, instead of surfacing after the build as "produced no results file". The cocotb banner (`Using Python X interpreter`, the wheel's compile-time version) and the libpython `cocotb_tools.config --libpython` names are not used as evidence. An inconclusive probe (`vvp` cannot start Python, no `fork`, no scratch space or process group for the probe) lets the ordinary run proceed, and a missing `results.xml` whose transcript carries an embed marker is reported as a lead, not proof of a wrong wheel.
+
+- `klt sim --dry-run --format json` reports the requested per-job paid launch
+  limit at `batch.max_launch_attempts` for batch corner and deck-list requests (#8022).
+
+- Local simulation corners omit `peak_rss_bytes` when workers or shards can run corners concurrently and share the same child-process memory counter (#8026).
+
+- `klt netlist` reports xschem disk-undo failures and preserves the destination when a hierarchical export is incomplete (#8029).
+
+- `klt deck rules --deck sky130` now points the 45 rules sourced from
+  `sky130A_mr.drc` to the pinned runset in `fossi-foundation/mpw_precheck` (#8033).
+
+- Icarus SDF time-unit verification accepts `-tvvp`, `-M path`, `-P root.parameter=value`, and `-s root` (#8034).
+
+- Deck-backed `klt lvs` comparisons now inspect each eligible MOS body terminal once for both warnings and the body-verification report (#8038).
+
+- `klt lvs` and `klt extract` now share the KLayout runset launcher. Each command
+  reports its own timeout option when a runset exceeds its time limit (#8040).
+
+- GF180MCU `well_island` now requires a 0.72 µm minimum opening, matching
+  `guard_ring`. The generator snaps the ring and well onto the manufacturing
+  grid, checks isolation against the drawn well, and omits contacts with
+  insufficient Comp enclosure from the layout and reported count (#8049).
+
+- **A Liberty list-merge no longer lets a complex attribute named like a
+  template group swallow the header groups after it** (#8060, 2026-11-28).
+  `lu_table_template (x);` or `power_lut_template (x);` in a member header
+  is now compared like any other header field, so a member that declares it
+  and one that lacks it refuse, and the template groups declared after it are
+  unioned by name as intended. Previously the attribute armed the template
+  scanner, which dropped it and the next header group from the comparison and
+  could write a duplicate `lu_table_template` or `input_voltage` group into
+  the merged file.
+
+- `klt ring-check` and `klt keepout-check` now validate `--cells` through one
+  shared pair of helpers instead of two identical private copies. Each verb
+  still raises its own error class with the same message text (#8065).
+
+- **The SPICE deck input helpers shared by `klt sim` and `--op-lint` are public** (#8071).
+  `corner_lib_lines` (re-exported from `klayout_tools.sim`), `resolve_netlist_include`,
+  `scale_supply_waveforms` and `supply_alter_lines` drop their leading underscore, and the
+  four matching legacy private-symbol grants leave `import-boundaries.json`.
+
+- **`klt lvs` names the ASAP7 RVT port-swap limitation in-band** (issue #8084):
+  11 more RVT masters (`AND4x1`, `AO21x1`, `AO21x2`, `AOI32xp33`, `FAx1`,
+  `OAI31xp33`, `OAI31xp67`, `OAI322xp33`, `OAI32xp33`, `OAI33xp33`,
+  `XOR2x2`; suffix `_ASAP7_75t_R`) join `KNOWN_UNSUPPORTED_ASAP7_CELLS` as
+  `"series-order-port-swap"`, bringing it to 28. They match their CDL
+  standalone only because the comparer swaps two commutative ports, and
+  mismatch once the pins are anchored or a block wires them to asymmetric
+  nets; a mismatching FinFET compare involving one now adds the
+  `topology.known_limitation` warning for it, still without changing
+  `status`.
+
+- **Fixed** (#8104, `klt gen`; no JSON field changes): a `double` generator
+  parameter (`params.<name>`) too large for a float (e.g. `10**400`) raised an
+  uncaught `OverflowError` instead of the contract's `GenError` envelope, and
+  `NaN`/`Infinity` were accepted and handed to the generator as-is. Both now
+  fail with the existing `generator '<name>': params.<name> must be a number`
+  error and exit code 1. `klt gen --pdk-pcell` shares the check and gets the
+  same fix.
+
+- `klt extract --parasitics` and `klt pex` support the four published GF180MCU
+  interconnect RC corners through `--deck-option parasitic_corner=NAME`. Extraction
+  provenance records the selected corner. Omitting it preserves nominal netlists (#8134).
+
+- **`klt drc --engine klayout` records the KLayout binary's SHA-256 and gains
+  `--repeat N`** (#8141): a marker count from the native engine is treated as
+  a function of input, deck and KLayout version, and is not one -- two
+  official KLayout 0.30.12 builds that print the same `-v` returned 0 and 3
+  markers on byte-identical input, and one of them alternated between
+  repeated runs of a larger deck. Every `--engine klayout` report now carries
+  `environment.klayout_binary_sha256`, the bare-hex SHA-256 of the file
+  `environment.klayout_binary` names (`null` when it is not a readable file,
+  never a failure), so two builds of one version can be told apart where
+  `provenance.klayout_version` cannot. The new opt-in `--repeat N` (request
+  field `repeat`, 1-50) runs the deck N times, each in a fresh KLayout
+  subprocess, and adds a top-level `repeat` block: `requested`, `stable`
+  (exactly one distinct marker set), `distinct_marker_sets`, and each run's
+  `violation_count` and `marker_set_sha256` (SHA-256 of the canonical JSON of
+  that run's serialized `rule_counts` and `violations`). The rest of the
+  envelope -- `status`, `violations`, the exit code -- is run 1's unchanged;
+  an unstable set also warns on stderr. `--repeat` is refused with an
+  application error for `--engine curated`/`both` and for an out-of-range or
+  non-integer N, identically for the flag and the request document.
+  `--check --rerun` excludes both new fields, so a report committed before
+  this change still re-runs as `match`. Additive; no `schema_version` bump.
+  The engine-side cause is not diagnosed and not yet reported upstream; see
+  `docs/cli/drc.md`'s "Reproducibility" section.
+
 ## 0.9.2 (2026-11-14)
 
 - **`klt sim`'s per-measurement `min`/`max` skip an infinite value** (#5580,
