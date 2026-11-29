@@ -20,13 +20,14 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from . import equiv_sequential as _sequential
-from .equiv import _classify_sat_result, _write_yosys_log, _yosys_error_message
 from .equiv_errors import EquivError
 from .equiv_replay import replay_evidence_is_untrustworthy
-from .equiv_transition import TransitionOutcome
+
+if TYPE_CHECKING:
+    from . import equiv_sequential as _sequential
+    from .equiv_transition import TransitionOutcome
 
 
 def run_stage2(
@@ -55,6 +56,9 @@ def run_stage2(
     argument is the caller's own local of the same name; ``run_yosys`` is the
     caller's resolved launcher so a patched ``_run_yosys_subprocess`` is
     honored here too."""
+
+    from . import equiv_sequential as _sequential
+    from .equiv import _classify_sat_result, _write_yosys_log, _yosys_error_message
 
     ports = _sequential._parse_module_ports(netlist_path, "gold")
 
