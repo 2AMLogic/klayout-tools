@@ -4,10 +4,11 @@ import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 
 import pytest
 
-from klayout_tools.cli import main
+from klayout_tools.cli import drc_cmd, main
 from klayout_tools.output_lock import hold_output_dir
 from test_drc import _drc_response_validator
 from test_drc_klayout_engine import _EMPTY_RDB, _write_deck_file, _write_gds
@@ -29,13 +30,16 @@ def run_deck(tmp_path, monkeypatch):
         "import os, sys\nfrom pathlib import Path\n"
         "if sys.argv[1:] == ['-v']:\n    print('KLayout 0.30.12'); sys.exit(0)\n"
         "mode = os.environ.get('TEST_DECK_MODE', '')\n"
+        "tag = os.environ.get('TEST_DECK_TAG', '').encode()\n"
         "path = Path(next(arg[7:] for arg in sys.argv if arg.startswith('report=')))\n"
-        f"if mode != 'missing':\n    path.write_bytes({_EMPTY_RDB.encode()!r})\n"
+        "if mode != 'missing':\n"
+        f"    rdb = {_EMPTY_RDB.encode()!r}\n"
+        "    path.write_bytes(rdb + (b'<!--' + tag + b'-->' if tag else b''))\n"
         "if mode == 'timeout':\n"
         "    sys.stdout.buffer.write(bytes([255, 13, 10])); sys.stdout.flush()\n"
         "    import time; time.sleep(30)\n"
-        f"sys.stdout.buffer.write({RAW_LINE!r} * 501)\n"
-        f"sys.stderr.buffer.write({RAW_STDERR!r})\n"
+        f"sys.stdout.buffer.write(tag + {RAW_LINE!r} * 501)\n"
+        f"sys.stderr.buffer.write(tag + {RAW_STDERR!r})\n"
         "sys.exit(5 if mode else 0)\n"
     )
     binary.chmod(0o755)
@@ -202,3 +206,71 @@ def test_busy_artifact_directory_preserves_existing_evidence(run_deck, capsys):
         assert pool.submit(run_deck, "--keep-deck-artifacts", "kept").result() == 1
     assert json.loads(capsys.readouterr().err)["error"]["code"] == "outdir_locked"
     assert existing.read_bytes() == b"earlier report"
+
+
+def test_lock_covers_saved_verdict(run_deck, monkeypatch, capsys):
+    args = ("--keep-deck-artifacts", "kept", "-o", "kept/verdict.json")
+    writing, resume = Event(), Event()
+    write = drc_cmd.write_json_file
+
+    def pause_first_write(report, path):
+        if not writing.is_set():
+            writing.set()
+            assert resume.wait(timeout=15)
+        write(report, path)
+
+    monkeypatch.setattr(drc_cmd, "write_json_file", pause_first_write)
+    monkeypatch.setenv("TEST_DECK_TAG", "first run")
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(run_deck, *args)
+        try:
+            assert writing.wait(timeout=15)
+            monkeypatch.setenv("TEST_DECK_TAG", "competing run")
+            assert run_deck(*args) == 1
+            assert (
+                json.loads(capsys.readouterr().err)["error"]["code"] == "outdir_locked"
+            )
+        finally:
+            resume.set()
+        assert first.result(timeout=15) == 4
+    report = json.loads(Path("kept/verdict.json").read_bytes())
+    assert Path("kept/deck-stdout.log").read_bytes().startswith(b"first run")
+    for name, meta in report["deck_artifacts"]["files"].items():
+        raw = (Path("kept") / name).read_bytes()
+        assert meta == {
+            "bytes": len(raw),
+            "sha256": "sha256:" + hashlib.sha256(raw).hexdigest(),
+        }
+
+
+def test_rejected_deck_hash_preserves_accepted_bundle(run_deck, monkeypatch, capsys):
+    dest = Path("kept")
+    args = ("--keep-deck-artifacts", str(dest), "-o", str(dest / "verdict.json"))
+    correct = "sha256:" + hashlib.sha256(Path("deck.lydrc").read_bytes()).hexdigest()
+    assert run_deck(*args, "--expect-deck-hash", correct) == 4
+    capsys.readouterr()
+    accepted = {path.name: path.read_bytes() for path in dest.iterdir()}
+    assert set(accepted) == {
+        "verdict.json",
+        "report.lyrdb",
+        "deck-stderr.log",
+        "deck-stdout.log",
+    }
+
+    wrong = ("--expect-deck-hash", "sha256:" + "0" * 64)
+    monkeypatch.setenv("TEST_DECK_TAG", "rejected run")
+    assert run_deck(*args, *wrong) == 1
+    assert (
+        "deck-hash assertion failed"
+        in json.loads(capsys.readouterr().err)["error"]["message"]
+    )
+    assert {path.name: path.read_bytes() for path in dest.iterdir()} == accepted
+
+    monkeypatch.setenv("TEST_DECK_MODE", "missing")
+    assert run_deck(*args, *wrong) == 1
+    assert (
+        "did not produce a report"
+        in json.loads(capsys.readouterr().err)["error"]["message"]
+    )
+    assert (dest / "deck-stdout.log").read_bytes().startswith(b"rejected run")
+    assert not (dest / "report.lyrdb").exists()

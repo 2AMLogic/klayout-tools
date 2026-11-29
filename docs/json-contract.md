@@ -2583,7 +2583,9 @@ With `--engine klayout --keep-deck-artifacts DIR`, the DRC report adds
 `deck_artifacts.dir` and `deck_artifacts.files`. The latter maps
 `report.lyrdb`, `deck-stdout.log` and `deck-stderr.log` to objects with a
 `sha256` string (prefixed with `sha256:`) and an integer `bytes` count.
-The paths and digests describe the raw files from that execution.
+The paths and digests describe the raw files from that execution. The CLI
+keeps the directory locked through the verdict write. A completed run that
+fails `--expect-deck-hash` leaves the previous verdict and raw files intact.
 `--check --rerun` excludes this optional field from its diff.
 
 **Deck stdout as additive evidence** (issue #6613): every `--engine

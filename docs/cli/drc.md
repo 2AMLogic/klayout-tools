@@ -1029,9 +1029,11 @@ real open_pdks install never pays for the extra probe.
   `deck-stderr.log`. The JSON report records the directory, SHA-256 and
   byte count for each file in `deck_artifacts`. For example,
   `klt drc chip.gds --engine klayout --pdk sky130A --keep-deck-artifacts evidence`.
-  A later run using the same directory replaces these files. An aborted deck
-  leaves its logs and any partial report it produced. Concurrent runs can
-  retain separate evidence by using distinct directories.
+  The run owns the directory through the `-o/--output` verdict write. An
+  overlapping run targeting the same directory fails with `outdir_locked`.
+  A later completed run replaces the files once its optional
+  `--expect-deck-hash` check passes. A mismatch preserves the previous
+  files and verdict. An aborted deck leaves its logs and any partial report.
 - **Deck stdout as additive evidence (issue #6613).** Every `--engine
   klayout` run that produced a report carries the deck's own captured
   stdout in the additive top-level `deck_output` field:

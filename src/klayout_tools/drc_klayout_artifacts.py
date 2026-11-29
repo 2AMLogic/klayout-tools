@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from ._digest import content_hash_required
+from .deck_hash_assertion import assert_deck_hash
 from .drc import DrcError
 from .output_lock import OutputLockError, hold_output_dir
 
@@ -65,18 +66,36 @@ def _publish(stage: Path, target: Path, report: Path) -> dict[str, Any]:
 
 
 @contextmanager
-def retained_deck_artifacts(
-    directory: str | None, report_path: str
-) -> Iterator[tuple[Path | None, dict[str, Any]]]:
-    """Stage the raw outputs while the deck runs and publish them even on failure."""
-    evidence: dict[str, Any] = {}
+def hold_deck_artifacts_dir(directory: str | None) -> Iterator[None]:
+    """Own the evidence destination until its verdict has been written."""
     if directory is None:
-        yield None, evidence
+        yield
+        return
+    try:
+        with hold_output_dir(directory):
+            yield
+    except OutputLockError as exc:
+        raise DrcError(str(exc), code=exc.code) from exc
+
+
+@contextmanager
+def retained_deck_artifacts(
+    directory: str | None, report_path: str, expected_hash: str | None
+) -> Iterator[tuple[Path | None, dict[str, Any]]]:
+    """Stage raw files while the caller runs the deck and records its provenance.
+
+    Check that recorded deck hash before replacing an accepted bundle. A deck
+    abort has no verdict to pin, so publish its partial files on the error path.
+    """
+    fields: dict[str, Any] = {}
+    if directory is None:
+        yield None, fields
+        assert_deck_hash(fields, expected_hash, DrcError)
         return
 
     target = Path(directory)
     try:
-        with hold_output_dir(target):
+        with hold_deck_artifacts_dir(directory):
             target.mkdir(parents=True, exist_ok=True)
             for name in (STDOUT, STDERR, REPORT):
                 if (target / name).is_dir():
@@ -84,12 +103,13 @@ def retained_deck_artifacts(
             with tempfile.TemporaryDirectory(dir=target) as temporary:
                 stage = Path(temporary)
                 try:
-                    yield stage, evidence
-                finally:
-                    files = _publish(stage, target, Path(report_path))
-                    evidence["deck_artifacts"] = {"dir": directory, "files": files}
-    except OutputLockError as exc:
-        raise DrcError(str(exc), code=exc.code) from exc
+                    yield stage, fields
+                except DrcError:
+                    _publish(stage, target, Path(report_path))
+                    raise
+                assert_deck_hash(fields, expected_hash, DrcError)
+                files = _publish(stage, target, Path(report_path))
+                fields["deck_artifacts"] = {"dir": directory, "files": files}
     except OSError as exc:
         raise DrcError(
             f"could not retain deck artifacts in '{directory}': {exc}"

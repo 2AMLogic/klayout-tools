@@ -1130,6 +1130,7 @@ def run_drc_klayout_engine(
     klayout_binary: str | None = None,
     native_deck: dict | None = None,
     keep_deck_artifacts: str | None = None,
+    expect_deck_hash: str | None = None,
 ) -> dict[str, Any]:
     """Run a PDK-native KLayout DRC-DSL rule-deck script (``deck_file``,
     typically resolved via :func:`klayout_tools.pdk.drc_deck_file` or an
@@ -1250,7 +1251,8 @@ def run_drc_klayout_engine(
     Every native report carries ``deck_output`` with scrubbed stdout, its line
     count and truncation flag. With ``keep_deck_artifacts``, the report also
     records the original file and full logs under ``deck_artifacts``.
-    The ``deck`` field identifies the native script by path.
+    The ``deck`` field identifies the native script by path. A completed run
+    must satisfy ``expect_deck_hash`` before it publishes retained files.
 
     Unlike the curated engine, most of ``coverage`` cannot be meaningfully
     populated for an externally-run script this module has no declarative
@@ -1408,10 +1410,9 @@ def run_drc_klayout_engine(
             # reaches the deck; the caller's file is untouched.
             input_path = os.path.join(work_dir, "input-top.gds")
             top_cells[0].write(input_path)
-        with retained_deck_artifacts(keep_deck_artifacts, report_path) as (
-            raw_log_dir,
-            artifacts,
-        ):
+        with retained_deck_artifacts(
+            keep_deck_artifacts, report_path, expect_deck_hash
+        ) as (raw_log_dir, fields):
             completed = launch_klayout_deck(
                 klayout_exe,
                 deck_file,
@@ -1423,21 +1424,35 @@ def run_drc_klayout_engine(
                 raw_log_dir=raw_log_dir,
             )
 
-        selection = native_selection(
-            klayout_exe, deck_file, deck_vars, completed, work_dir, timeout_s
-        )
-        try:
-            error_lines, deck_errored = _check_klayout_run(
-                completed, report_path, allow_deck_errors=allow_deck_errors
+            selection = native_selection(
+                klayout_exe, deck_file, deck_vars, completed, work_dir, timeout_s
             )
-        except DrcError as exc:
-            if selection is not None:
-                envelope = vars(exc)
-                details = envelope.get("details") or deck_abort_info(
-                    completed.stdout, completed.stderr
+            try:
+                error_lines, deck_errored = _check_klayout_run(
+                    completed, report_path, allow_deck_errors=allow_deck_errors
                 )
-                envelope["details"] = {**details, "deck_selection": selection}
-            raise
+            except DrcError as exc:
+                if selection is not None:
+                    envelope = vars(exc)
+                    details = envelope.get("details") or deck_abort_info(
+                        completed.stdout, completed.stderr
+                    )
+                    envelope["details"] = {**details, "deck_selection": selection}
+                raise
+
+            provenance = build_provenance(
+                deck_name=os.path.basename(deck_file),
+                deck_path=deck_file,
+                pdk=pdk_info,
+                input_path=path,
+                deck_options=deck_vars,
+                include_klayout_version_mismatch=True,
+                klayout_version_override=klayout_app_version,
+                klayout_version_override_active=True,
+            )
+            _with_deck_tree(provenance, deck_file, native_deck)
+            _warn_binary_mismatch(provenance)
+            fields["provenance"] = provenance
 
         violations, rule_counts, rule_categories = _parse_klayout_rdb_report(
             report_path, dbu
@@ -1478,18 +1493,6 @@ def run_drc_klayout_engine(
     )
     deck_global_warnings = _missing_deck_globals_warning(deck_file, deck_vars)
     rollup = coverage_rollup({"coverage": coverage}, failed=bool(violation_count))
-    provenance = build_provenance(
-        deck_name=os.path.basename(deck_file),
-        deck_path=deck_file,
-        pdk=pdk_info,
-        input_path=path,
-        deck_options=deck_vars,
-        include_klayout_version_mismatch=True,
-        klayout_version_override=klayout_app_version,
-        klayout_version_override_active=True,
-    )
-    _with_deck_tree(provenance, deck_file, native_deck)
-    _warn_binary_mismatch(provenance)
     return {
         "schema_version": SCHEMA_VERSION,
         # Issue #2659: same `{path, scope}` normalization the curated engine's
@@ -1516,7 +1519,6 @@ def run_drc_klayout_engine(
         ),
         # The captured deck log is evidence only (#6613).
         "deck_output": deck_output,
-        **artifacts,
         **selection_fields(selection, native_deck),
         "dbu_um": dbu,
         "status": rollup_status(rollup, success="clean", failure="violations"),
@@ -1544,7 +1546,7 @@ def run_drc_klayout_engine(
             if negative_control_result is not None
             else {}
         ),
-        "provenance": provenance,
+        **fields,
     }
 
 

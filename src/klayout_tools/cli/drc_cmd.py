@@ -68,7 +68,7 @@ from ..drc import (
     run_drc_klayout_engine,
 )
 from ..drc_crosscheck import crosscheck_exit_code, run_drc_crosscheck
-from ..drc_klayout_artifacts import check_deck_artifact_paths
+from ..drc_klayout_artifacts import check_deck_artifact_paths, hold_deck_artifacts_dir
 from . import _drc_list_categories
 from . import _drc_native as native_deck
 from . import _request_document as reqdoc
@@ -127,16 +127,18 @@ def run(args: argparse.Namespace) -> int:
         request_arg = args.file
         if args.file is not None and looks_like_request_document(args.file):
             args = _apply_request(args)
-        report = _run(args)
-        # Issue #5806: the caller's deck-pin assertion, before anything is
-        # written or emitted -- a mismatch produces only the error envelope.
-        assert_deck_hash(report, args.expect_deck_hash, DrcError)
+        if args.keep_deck_artifacts is not None and args.engine != "klayout":
+            raise DrcError("--keep-deck-artifacts requires --engine klayout")
+        with hold_deck_artifacts_dir(args.keep_deck_artifacts):
+            return _emit_report(_run(args), args)
     except DrcError as exc:
         reqdoc.annotate_missing_file(exc, str(request_arg), str(args.file))
         return emit_error("drc", str(exc), args.format, **vars(exc))
     except pdk_module.PdkNotFoundError as exc:
         return emit_error("drc", str(exc), args.format)
 
+
+def _emit_report(report: dict, args: argparse.Namespace) -> int:
     write_failure = _write_output(report, args)
     if write_failure is not None:
         return write_failure
@@ -423,12 +425,11 @@ def _run_klayout_engine(args: argparse.Namespace) -> dict:
         negative_control_categories=_negative_control_categories(args),
         max_violations=args.max_violations,
         keep_deck_artifacts=args.keep_deck_artifacts,
+        expect_deck_hash=args.expect_deck_hash,
     )
 
 
 def _run(args: argparse.Namespace) -> dict:
-    if args.keep_deck_artifacts is not None and args.engine != "klayout":
-        raise DrcError("--keep-deck-artifacts requires --engine klayout")
     if args.engine == "both":
         return _run_crosscheck(args)
     if args.max_violations is not None and args.max_violations < 0:
@@ -447,7 +448,7 @@ def _run(args: argparse.Namespace) -> dict:
     # matching against the deck happens in `run_drc`, still before the
     # layout is loaded.
     selectors = parse_rule_selectors(args.rules)
-    return run_drc(
+    report = run_drc(
         args.file,
         args.deck,
         top=args.top,
@@ -459,6 +460,8 @@ def _run(args: argparse.Namespace) -> dict:
         negative_control=args.negative_control,
         negative_control_categories=_negative_control_categories(args),
     )
+    assert_deck_hash(report, args.expect_deck_hash, DrcError)
+    return report
 
 
 def _negative_control_categories(args: argparse.Namespace) -> list[str] | None:
