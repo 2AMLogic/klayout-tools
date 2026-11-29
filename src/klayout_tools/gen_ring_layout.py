@@ -6,6 +6,7 @@ import math
 from types import SimpleNamespace
 from typing import Any
 
+from . import gen_layer_params
 from .gen_layer_params import (
     PDK_ROLE_LAYERS,
     _ring_implant_margin_um,
@@ -26,6 +27,40 @@ def _guard_ring_gap_contact_enclosure_um(family: str) -> float:
     return 0.07 if family == "gf180mcu" else 0.0
 
 
+def standalone_ring_cut_params(
+    family: str, *, well_island: bool = False
+) -> dict[str, float]:
+    """Cut geometry used by the standalone ring PCells and their reports."""
+    layer = PDK_ROLE_LAYERS[family]["contact"]
+    return {
+        "contact_fixed_size_um": gen_layer_params.cut_fixed_size_um(family, layer),
+        "gap_contact_enclosure_um": _guard_ring_gap_contact_enclosure_um(family),
+        "mfg_grid_um": mfg_grid_um(family, layer)
+        if not well_island or family == "gf180mcu"
+        else 0.0,
+    }
+
+
+def standalone_ring_layout(pcell: Any, dbu: float) -> dict[str, Any]:
+    """Lay out a guard ring or well island using its resolved cut dimensions."""
+    return _ring_layout(
+        pcell.inner_width_um,
+        pcell.inner_height_um,
+        pcell.ring_width_um,
+        (
+            pcell.contacts_per_side_ns or pcell.contacts_per_side,
+            pcell.contacts_per_side_ew or pcell.contacts_per_side,
+        ),
+        pcell.ring_gap_side,
+        pcell.ring_gap_um,
+        pcell.ring_gap_offset_um,
+        gap_contact_enclosure_um=pcell.gap_contact_enclosure_um,
+        dbu=dbu,
+        mfg_grid_um=pcell.mfg_grid_um,
+        contact_fixed_size_um=pcell.contact_fixed_size_um,
+    )
+
+
 def _guard_ring_layer_params(
     pdk_info: dict[str, Any], params: dict[str, Any]
 ) -> dict[str, Any]:
@@ -36,8 +71,8 @@ def _guard_ring_layer_params(
     return layers
 
 
-def _validate_guard_ring_implant_gap(
-    params: dict[str, Any], pdk_info: dict[str, Any], default_dbu: float
+def _validate_standalone_ring_implant_gap(
+    generator: str, params: dict[str, Any], pdk_info: dict[str, Any], default_dbu: float
 ) -> None:
     """Check the requested and drawn Comp openings before building a PCell."""
     from .gen import RING_SIDE_DIRECTIONS, GenError, _snap_ring_box_um
@@ -53,7 +88,7 @@ def _validate_guard_ring_implant_gap(
     implant_margin = _ring_implant_margin_um("gf180mcu")
     min_gap_um = _GF180_IMPLANT_SPACING_UM + 2 * implant_margin
     error = (
-        f"generator 'guard_ring': params.ring_gap_um on GF180MCU must be at least "
+        f"generator '{generator}': params.ring_gap_um on GF180MCU must be at least "
         f"{min_gap_um:.2f} µm before and after grid snapping to leave "
         f"{_GF180_IMPLANT_SPACING_UM:.2f} µm of implant spacing after the implant "
         f"extends {implant_margin:.2f} µm into the opening from each side"

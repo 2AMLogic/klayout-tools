@@ -70,6 +70,17 @@ def declare_cut_and_metal_params(pcell: Any, kdb: Any) -> None:
     )
 
 
+def declare_ring_gap_contact_enclosure(pcell: Any) -> None:
+    """Declare the standalone ring's required Comp enclosure at a cut face."""
+    pcell.param(
+        "gap_contact_enclosure_um",
+        pcell.TypeDouble,
+        "Harness-resolved minimum Comp enclosure of contacts at the cut",
+        default=0.0,
+        hidden=True,
+    )
+
+
 def declare_tap_and_well_layers(pcell: Any, kdb: Any) -> None:
     """Declare the substrate/well tap and well drawing layers with the
     neutral wording the two frame-shaped PCells (``guard_ring``,
