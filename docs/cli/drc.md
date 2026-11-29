@@ -215,6 +215,7 @@ A `--engine klayout` run, with the native deck's own script globals:
 | `allow_deck_errors` | boolean | `--allow-deck-errors` |
 | `allow_missing_host_tools` | boolean | `--allow-missing-host-tools` |
 | `min_klayout_version` | string | `--min-klayout-version` (dotted decimal, e.g. `"0.30.12"`) |
+| `keep_deck_artifacts` | string | `--keep-deck-artifacts DIR` (native KLayout only). A relative directory resolves against the request document’s directory. |
 | `klayout_binary` | string | `--klayout-binary` (a path, resolved relative to the request document's directory) |
 | `repeat` | integer | `--repeat` (1–50, `--engine klayout` only; a non-integer, `0`, a negative or an over-limit value is an application error, exit `1`, the same as the flag) |
 | `negative_control` | string | `--negative-control` (a path, resolved relative to the request document's directory) |
@@ -1082,6 +1083,17 @@ real open_pdks install never pays for the extra probe.
   reorder alone can appear as drift. The deck supplies these strings
   as evidence only. They have no effect on coverage, `coverage_unknown`,
   or the meaning of `--expect-rule-categories`.
+- **Keep the raw native deck artifacts.** Pass `--keep-deck-artifacts DIR`
+  with `--engine klayout` to keep the exact `report.lyrdb` that supplied
+  the violations and both full byte streams, `deck-stdout.log` and
+  `deck-stderr.log`. The JSON report records the directory, SHA-256 and
+  byte count for each file in `deck_artifacts`. For example,
+  `klt drc chip.gds --engine klayout --pdk sky130A --keep-deck-artifacts evidence`.
+  The run owns the directory through the `-o/--output` verdict write. An
+  overlapping run targeting the same directory fails with `outdir_locked`.
+  A later completed run replaces the files once its optional
+  `--expect-deck-hash` check passes. A mismatch preserves the previous
+  files and verdict. An aborted deck leaves its logs and any partial report.
 - **Deck stdout as additive evidence (issue #6613).** Every `--engine
   klayout` run that produced a report carries the deck's own captured
   stdout in the additive top-level `deck_output` field:
