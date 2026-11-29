@@ -195,7 +195,7 @@ def test_enclosure_floor_survives_rounding_to_the_output_grid(tmp_path, dbu):
         }
     ]
     via_sizes = {(71, 44): 0.8}
-    pad_sizes = routing._resolve_landing_pad_sizes(routes, "sky130A", via_sizes)
+    pad_sizes = routing.resolve_landing_pad_sizes(routes, "sky130A", via_sizes)
     output = str(tmp_path / "coarse.gds")
     _write_composed_gds(
         {"seed": {"gds_path": seed_path, "cell_name": "seed"}},
