@@ -535,11 +535,6 @@
     },
     {
       "file": "src/klayout_tools/lvs.py",
-      "function": "_read_reference_netlist",
-      "complexity": 16
-    },
-    {
-      "file": "src/klayout_tools/lvs.py",
       "function": "_reconstruct_lvs_request",
       "complexity": 14
     },
@@ -557,6 +552,11 @@
       "file": "src/klayout_tools/lvs.py",
       "function": "_select_resolve_and_combine",
       "complexity": 12
+    },
+    {
+      "file": "src/klayout_tools/lvs.py",
+      "function": "read_reference_netlist",
+      "complexity": 16
     },
     {
       "file": "src/klayout_tools/lvs.py",
@@ -610,7 +610,7 @@
     },
     {
       "file": "src/klayout_tools/netlist_normalize.py",
-      "function": "_tokenize",
+      "function": "tokenize",
       "complexity": 11
     },
     {

@@ -15,7 +15,7 @@ from .lvs_coverage import _implausible_dimensions
 from .lvs_flatten import root_selected_circuit
 from .lvs_gate_level_preparation import _GateLevelPreparation, _prepare_reference_stage
 from .lvs_known_limits import count_unsupported_asap7_instances
-from .netlist_normalize import _sim_model_classes
+from .netlist_normalize import sim_model_classes
 
 
 class _ReferenceStage(NamedTuple):
@@ -141,7 +141,7 @@ def _read_reference_stage(
     # all), and left `None` everywhere else -- which keeps every other
     # form's `net_correspondence[]` byte-identical to before.
     supply_universe: _lvs._SupplyPinUniverse | None = None
-    reference_netlist = _lvs._read_reference_netlist(
+    reference_netlist = _lvs.read_reference_netlist(
         reference_netlist_path,
         form=reference_form,
         deck=reference_spec.get("deck"),
@@ -172,7 +172,7 @@ def _read_reference_stage(
         "reference",
     )
     # Issue #5676: the mirror image of the X-card form guard inside
-    # `_read_reference_netlist` -- a plain-element reference whose `M` cards
+    # `read_reference_netlist` -- a plain-element reference whose `M` cards
     # name the PDK's own simulation models cannot pair with a curated-deck
     # extraction's class names, so refuse it here rather than let the compare
     # spend a full unmatched-device/net cascade on it.
@@ -374,7 +374,7 @@ def _reject_unpairable_sim_model_classes(
     1. ``form`` is ``plain-element`` (the two conversion forms already
        rewrite the model tokens);
     2. ``deck``'s lower-cased model-name -> device-class table
-       (:func:`klayout_tools.netlist_normalize._sim_model_classes`, issue
+       (:func:`klayout_tools.netlist_normalize.sim_model_classes`, issue
        #3882) is non-empty;
     3. some reference class name, case-folded, is a model in that table
        *and* the class it maps to is registered on the layout side -- the
@@ -385,8 +385,8 @@ def _reject_unpairable_sim_model_classes(
     """
     if form != "plain-element" or not deck:
         return
-    sim_model_classes = _sim_model_classes(deck)
-    if not sim_model_classes:
+    model_classes = sim_model_classes(deck)
+    if not model_classes:
         return
     reference_names = _lvs._device_class_names(reference_netlist)
     reference_lowered = {name.lower() for name in reference_names}
@@ -394,7 +394,7 @@ def _reject_unpairable_sim_model_classes(
     offending = sorted(
         (name, target)
         for name in reference_names
-        if (target := sim_model_classes.get(name.lower())) is not None
+        if (target := model_classes.get(name.lower())) is not None
         and target.lower() in layout_lowered
         and target.lower() not in reference_lowered
     )

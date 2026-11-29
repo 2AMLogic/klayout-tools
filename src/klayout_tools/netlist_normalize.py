@@ -244,7 +244,7 @@ class NormalizeError(Exception):
     """
 
 
-def _tokenize(text: str) -> list[str]:
+def tokenize(text: str) -> list[str]:
     """Whitespace-split ``text`` into SPICE tokens, treating quoted strings
     (``'...'``/``"..."``) and bracketed expressions (``{...}``/``(...)``) as
     single tokens and stopping at an unquoted ``$`` inline comment (a ``$``
@@ -401,15 +401,15 @@ def _collect_param_scopes(lines: list[str]) -> ParamScopes:
         stripped = line.strip()
         lowered = stripped.lower()
         if lowered.startswith(".subckt"):
-            tokens = _tokenize(stripped)
+            tokens = tokenize(stripped)
             if len(tokens) >= 2:
                 current = tokens[1].lower()
-                scopes.setdefault(current, {}).update(_split_params(tokens[2:])[1])
+                scopes.setdefault(current, {}).update(split_params(tokens[2:])[1])
         elif lowered.startswith(".ends"):
             current = ""
         elif lowered.startswith(".param"):
-            tokens = _tokenize(stripped)
-            scopes.setdefault(current, {}).update(_split_params(tokens[1:])[1])
+            tokens = tokenize(stripped)
+            scopes.setdefault(current, {}).update(split_params(tokens[1:])[1])
     return scopes
 
 
@@ -574,8 +574,8 @@ def _record_call_overrides(
     """Add to ``overrides`` each header parameter the ``X`` ``card`` (inside
     subcircuit ``current``) passes with a value other than the callee's
     default."""
-    tokens = _tokenize(card)
-    positional, params = _split_params(tokens[1:])
+    tokens = tokenize(card)
+    positional, params = split_params(tokens[1:])
     if not positional:
         return
     callee = positional[-1].lower()
@@ -607,7 +607,7 @@ def _collect_call_overrides(lines: list[str], scopes: ParamScopes) -> CallOverri
         stripped = line.strip()
         lowered = stripped.lower()
         if lowered.startswith(".subckt"):
-            tokens = _tokenize(stripped)
+            tokens = tokenize(stripped)
             current = tokens[1].lower() if len(tokens) >= 2 else ""
             continue
         if lowered.startswith(".ends"):
@@ -677,7 +677,7 @@ def _reject_overridden_params(
             )
 
 
-def _split_params(tokens: list[str]) -> tuple[list[str], dict[str, str]]:
+def split_params(tokens: list[str]) -> tuple[list[str], dict[str, str]]:
     """Split an ``X`` card's tokens (after the instance name) into its
     leading positional tokens (nodes + subcircuit name) and its
     ``key=value`` parameter map (keys lower-cased).
@@ -734,7 +734,7 @@ def _convert_x_card(
 
     ``device_map_names`` is the subset of ``subckt_to_binding`` keys that
     came from a caller-supplied ``device_map`` override (as opposed to
-    ``deck``'s curated table) -- see :func:`_build_subckt_map`'s docstring.
+    ``deck``'s curated table) -- see :func:`build_subckt_map`'s docstring.
     It is only used to give a clearer error (issue #1163) when such an
     override does not actually describe a MOS-shaped device.
 
@@ -775,13 +775,13 @@ def _convert_x_card(
     capacitor. ``None``/``{}`` (the default, and every deck that declares no
     custom class) leaves behaviour byte-for-byte unchanged.
     """
-    tokens = _tokenize(line)
+    tokens = tokenize(line)
     if not tokens:
         return line
 
     name_token = tokens[0]
     rest = tokens[1:]
-    positional, params = _split_params(rest)
+    positional, params = split_params(rest)
     if not positional:
         return line
     raw_params = params
@@ -1466,7 +1466,7 @@ def _reject_multiplicity(
             )
 
 
-def _binding_known(
+def binding_known(
     subckt_name: str, subckt_to_binding: dict[str, DeviceLookup] | None
 ) -> bool:
     """Whether ``subckt_name`` resolves in the applicable curated table,
@@ -1509,7 +1509,7 @@ def _passes_through_unconverted(
     name that resolves in neither table is exactly the case
     :func:`_resolve_binding` raises on, deliberately.
     """
-    if _binding_known(subckt_name, subckt_to_binding):
+    if binding_known(subckt_name, subckt_to_binding):
         return False
     if custom_device_classes and subckt_name.upper() in custom_device_classes:
         return True
@@ -1739,7 +1739,7 @@ def _parse_device_map_fixed_um(
     return float(raw)
 
 
-def _build_subckt_map(
+def build_subckt_map(
     deck: str | None, device_map: dict[str, object] | None
 ) -> tuple[dict[str, DeviceLookup] | None, frozenset[str]]:
     """Resolve the ``<subckt-name> -> DeviceLookup`` map for a conversion
@@ -1801,16 +1801,16 @@ def _resolve_custom_device_classes(deck: str | None) -> dict[str, str]:
     through on (issue #2327), ``{}`` when no ``deck`` was given.
 
     Resolved exactly the way ``lvs.py``'s own ``_resolve_layout`` /
-    ``_read_reference_netlist`` already resolve it for the *reading* side
+    ``read_reference_netlist`` already resolve it for the *reading* side
     (:func:`~klayout_tools.decks.get_extraction_deck` +
     :func:`~klayout_tools.netlist_capacitor_recovery.custom_device_classes_for_deck`)
     -- never a second, independent table -- so a card this module passes
     through is exactly a card that reader recognises as a device.
 
     Best-effort by design: an unresolvable ``deck`` name is swallowed here
-    and yields ``{}``, because :func:`_build_subckt_map` already owns raising
+    and yields ``{}``, because :func:`build_subckt_map` already owns raising
     the authoritative :class:`NormalizeError` for a bad ``deck`` (the same
-    division of labour ``_read_reference_netlist`` documents). Imported
+    division of labour ``read_reference_netlist`` documents). Imported
     lazily -- ``klayout_tools.decks`` pulls in the extraction stack, which
     this otherwise dependency-light text transform should not require at
     import time.
@@ -1840,7 +1840,7 @@ def _deck_resistor_values(
     ``deck`` models with a sheet resistance (issue #2905), built on
     ``extract.resistor_r_ohm_for_geometry`` so the reference side can never
     drift from ``klt extract``'s ``r_ohm``. Best-effort: an unresolvable deck
-    yields ``{}`` (:func:`_build_subckt_map` owns the authoritative error)."""
+    yields ``{}`` (:func:`build_subckt_map` owns the authoritative error)."""
     if not deck or not classes:
         return {}
     from .decks import (
@@ -1891,7 +1891,7 @@ class ReferenceConversion(NamedTuple):
     placeholder_value_classes: dict[str, str]
 
 
-def _sim_model_classes(deck: str | None) -> dict[str, str]:
+def sim_model_classes(deck: str | None) -> dict[str, str]:
     """``deck``'s lower-cased simulation-model name -> device class map, used
     to rewrite plain ``M`` cards that name the PDK model (issue #3882).
     Empty without ``deck`` or for a deck with no curated MOS table."""
@@ -1908,8 +1908,8 @@ def _rewrite_m_card_model(line: str, sim_model_classes: dict[str, str]) -> str:
     """Rewrite a plain ``M`` card's model token (the last positional token,
     ``M<name> d g s b <model> [k=v ...]``) to the deck's device class when it
     names a known simulation model; any other card is returned unchanged."""
-    tokens = _tokenize(line.strip())
-    positional, _ = _split_params(tokens)
+    tokens = tokenize(line.strip())
+    positional, _ = split_params(tokens)
     if len(positional) < 6:
         return line
     device_class = sim_model_classes.get(positional[-1].lower())
@@ -1966,8 +1966,8 @@ def _convert_plain_r_card(
     needs, through the same value/placeholder logic as the ``X``-call route
     (issue #4670). A card with a value token, or whose model names no deck
     resistor class, is returned unchanged."""
-    tokens = _tokenize(line.strip())
-    positional, params = _split_params(tokens)
+    tokens = tokenize(line.strip())
+    positional, params = split_params(tokens)
     # name + 2 or 3 terminals + model
     if len(positional) not in (4, 5):
         return line
@@ -2005,8 +2005,8 @@ def _convert_plain_c_card(
     value token) the shape KLayout's reader needs, by routing it through the
     ``X``-call capacitor conversion (issue #4729). A card with a value token,
     or whose model names no curated capacitor, is returned unchanged."""
-    tokens = _tokenize(line.strip())
-    positional, _ = _split_params(tokens)
+    tokens = tokenize(line.strip())
+    positional, _ = split_params(tokens)
     # name + 2 terminals + model
     if len(positional) != 4 or not subckt_to_binding:
         return line
@@ -2084,7 +2084,7 @@ def convert_reference_netlist(
 
     ``deck`` selects that registered deck's device map (``"sky130"``/
     ``"gf180mcu"``/``"sg13g2"``/``"sg13cmos5l"`` -- see
-    :func:`_build_subckt_map` for what that map covers);
+    :func:`build_subckt_map` for what that map covers);
     ``device_map`` is an explicit ``<subckt-name> -> <override>`` override
     (merged on top of the deck's map), where ``<override>`` is either a bare
     device-class string (always a MOS ``l``/``w`` binding, unchanged since
@@ -2136,10 +2136,10 @@ def convert_reference_netlist(
     can tell it from a default-flavour device. ``False`` (the default) leaves
     the output byte-identical.
     """
-    subckt_to_binding, device_map_names = _build_subckt_map(deck, device_map)
+    subckt_to_binding, device_map_names = build_subckt_map(deck, device_map)
     geometry_style = geometry_style_for_family(deck) if deck is not None else None
     custom_device_classes = _resolve_custom_device_classes(deck)
-    sim_model_classes = _sim_model_classes(deck)
+    model_classes = sim_model_classes(deck)
     plain_resistor_classes = _deck_plain_resistor_classes(deck)
     logical_lines = fold_spice_continuations(text.splitlines())
     param_scopes = _collect_param_scopes(logical_lines)
@@ -2157,7 +2157,7 @@ def convert_reference_netlist(
             continue
         lowered = stripped.lower()
         if lowered.startswith(".subckt"):
-            tokens = _tokenize(stripped)
+            tokens = tokenize(stripped)
             subckt_scope = tokens[1].lower() if len(tokens) >= 2 else ""
         elif lowered.startswith(".ends"):
             subckt_scope = ""
@@ -2187,7 +2187,7 @@ def convert_reference_netlist(
                 _convert_plain_card(
                     line,
                     first,
-                    sim_model_classes,
+                    model_classes,
                     subckt_to_binding,
                     geometry_style,
                     placeholder_value_classes,

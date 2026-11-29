@@ -16,7 +16,7 @@ from .lvs import (
     _apply_finfet_bulk_policy,
     _reachable_circuits,
     _resolve_layout,
-    _select_circuit,
+    select_circuit,
 )
 from .lvs_combine import (
     _combine_circuit_devices_safely,
@@ -106,7 +106,7 @@ def _resolve_layout_stage(
     # Inspect original scoped nets before any transform can discard a power
     # island or flatten independent child definitions into a shared scope.
     supply_findings = supply_fragmentation_findings(
-        _select_circuit(layout_netlist, layout_spec.get("top"), "layout"),
+        select_circuit(layout_netlist, layout_spec.get("top"), "layout"),
         opts.supply_nets,
         layout_net_label_positions,
     )
@@ -128,7 +128,7 @@ def _resolve_layout_stage(
     # (empty list) unless the request declares the hint.
     layout_short_nets_warnings = apply_layout_short_nets(
         opts.layout_short_nets,
-        _select_circuit(layout_netlist, layout_spec.get("top"), "layout"),
+        select_circuit(layout_netlist, layout_spec.get("top"), "layout"),
     )
 
     # Issue #2027: which *kind* of artifact `layout_hash_source` is, for

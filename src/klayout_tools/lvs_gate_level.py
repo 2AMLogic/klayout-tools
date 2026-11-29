@@ -561,7 +561,7 @@ def _apply_gate_level_port_aliases(
     ``port_aliases`` is
     :func:`klayout_tools.verilog_netlist.collect_gate_level_port_aliases`'s
     own return shape, ``{<module name>: {<alias port>: <canonical net>}}``
-    -- every module ``_read_reference_netlist`` parsed with at least one
+    -- every module ``read_reference_netlist`` parsed with at least one
     port-to-port/port-to-net alias, empty (the common case) for every
     reference this fix does not apply to.
 
@@ -889,7 +889,7 @@ def _prune_power_only_circuits(
     ``layout_keep_name``/``reference_keep_name`` (the caller's own
     ``layout.top``/``reference.top``, when given) are never pruned even if
     they happen to classify as power-only -- this runs before
-    ``_select_circuit`` resolves the actual compare targets, and removing
+    ``select_circuit`` resolves the actual compare targets, and removing
     the very circuit the caller asked to compare would turn a
     classification edge case into a confusing "circuit not found" error
     instead of a clean no-op. Not expected to matter in practice (a real
