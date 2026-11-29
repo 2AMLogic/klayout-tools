@@ -235,6 +235,30 @@ def test_dry_run_extract_only_has_no_testbenches_and_no_legs(bench):
     assert report["top"] == "RES"
 
 
+def test_dry_run_extract_only_reference_matches_the_real_run(bench):
+    """An explicit `--reference-netlist` under `--extract-only` (issue #5477)
+    is reported as resolved provenance exactly as the real run reports it.
+    The dry run used to discard it (issue #8156), so a preflight passed for
+    an invocation the real run then refused after paying for extraction."""
+    dry = run_pex_dry_run(
+        bench["layout"], [], "sky130", extract_only=True, reference_netlist=bench["dut"]
+    )
+    real = run_pex(
+        bench["layout"],
+        [],
+        "sky130",
+        extract_only=True,
+        reference_netlist=bench["dut"],
+        output=str(bench["root"] / "o.spice"),
+    )
+    assert dry["reference_netlist"] == real["reference_netlist"]
+    # Under tmp_path, outside any repo: the committable shape never leaks
+    # the absolute path, but the scope is no longer `absent`.
+    assert dry["reference_netlist"] == {"path": None, "scope": "external"}
+    # Resolving the reference plans no leg: `--extract-only` measures nothing.
+    assert dry["legs"] == []
+
+
 def test_dry_run_measure_command_resolves_the_reference_without_running_it(bench):
     """`--measure-command` is validated and reported, never executed: the
     command here would leave a marker file if it ever ran."""
@@ -375,6 +399,25 @@ def test_extract_only_flag_conflict_message_matches(bench):
 
 def test_measure_command_without_reference_message_matches(bench):
     _assert_same_message(bench, [], measure_command=["true"])
+
+
+def test_extract_only_missing_reference_message_matches(bench):
+    """Issue #8156: the explicit reference the real run refuses after
+    extraction is refused by the dry run before it, with the same message."""
+    missing = str(bench["root"] / "absent.spice")
+    assert "could not be read" in _assert_same_message(
+        bench, [], extract_only=True, reference_netlist=missing
+    )
+
+
+def test_extract_only_parameter_only_reference_message_matches(bench):
+    """The Gap-1 check (issue #1255) on an explicit reference in
+    `--extract-only` mode, with the real run's message."""
+    params = bench["root"] / "corners.spice"
+    params.write_text(".param x=1\n")
+    assert "declares no `.SUBCKT`" in _assert_same_message(
+        bench, [], extract_only=True, reference_netlist=str(params)
+    )
 
 
 def test_unloadable_testbench_request_message_matches(bench):

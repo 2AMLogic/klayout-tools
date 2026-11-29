@@ -2053,8 +2053,9 @@ the same input, rather than a lookalike that can drift:
    plausibly declares a circuit, and every testbench agrees on one schematic
    DUT — plus, when two or more `--top` values are given (issue #5511), that
    the schematic DUT declares a `.SUBCKT` for every `--top`. In
-   `--measure-command` mode, the same "does it declare a circuit" check on
-   `--reference-netlist` instead.
+   `--measure-command` mode, and in `--extract-only` mode with an explicit
+   `--reference-netlist` (issue #5477), the same "does it declare a circuit"
+   check on `--reference-netlist` instead.
 4. **One nested `klt sim --dry-run` per testbench**, with the same backend
    and shard arguments the schematic leg would pass. Its report is embedded
    verbatim as that testbench's `sim` field.
@@ -2104,14 +2105,19 @@ fields use the same `{path, scope}` shape the full report uses.
 | `deck_options` | object | The **fully resolved** deck-option mapping, including keys the deck defaulted — the same mapping `provenance.deck.options` records on a real run. `{}` for a deck with no selectable options. |
 | `declared_pins` | array\|null | `--pins`, sorted; `null` when the flag was not given. |
 | `legs` | array | The measurement legs this invocation would run: `["schematic", "extracted"]`, plus `"device-only"` with `--device-only-leg`. Empty for `--extract-only`, which measures nothing. |
-| `reference_netlist` | object | `{path, scope}` — the one schematic DUT, as resolved: every testbench's `.include` target, or `--reference-netlist` in `--measure-command` mode. `{path: null, scope: "absent"}` for `--extract-only`. |
+| `reference_netlist` | object | `{path, scope}` — the one schematic DUT, as resolved: every testbench's `.include` target, or `--reference-netlist` in `--measure-command` mode and in `--extract-only` mode (issue #5477; validated and reported the same way the real run does, issue #8156). `{path: null, scope: "absent"}` for a bare `--extract-only`. |
 | `testbenches` | array | One entry per testbench: `request` and `schematic_netlist` (both `{path, scope}`), plus `sim` — the nested `klt sim --dry-run` report, unmodified. Empty for `--extract-only` and `--measure-command`. |
 | `not_checked` | array | The codes above, in table order. |
 
 ### The other two input modes
 
 - **`--extract-only`** — `testbenches` is `[]` and `legs` is `[]`: only the
-  extraction-side checks run, because that is all the real run would do.
+  extraction-side checks run, because that is all the real run would do. An
+  explicit `--reference-netlist` is resolved and checked to declare a circuit
+  exactly as in `--measure-command` mode, and reported in `reference_netlist`
+  (a missing or circuit-less file is exit 1, the real run's message, before
+  anything is extracted); without one, `reference_netlist` is
+  `{path: null, scope: "absent"}`.
 - **`--measure-command`** — `--reference-netlist` is resolved and checked to
   declare a circuit, and the command is **not** executed. `measure_command`
   is listed in `not_checked`.
