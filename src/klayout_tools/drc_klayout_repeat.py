@@ -8,7 +8,7 @@ print the same ``-v`` returned 0 and 3 markers on byte-identical input, and
 one of them alternated between runs. A single run records whichever count
 came out; ``--repeat`` makes the variance visible. klt's part is detection
 and provenance -- the engine-side cause is not diagnosed here and is not yet
-reported upstream (``docs/cli/drc.md``, 'Reproducibility').
+reported upstream (``docs/cli/drc.md``, 'Pinning the KLayout application').
 """
 
 from __future__ import annotations
@@ -34,7 +34,8 @@ def check_repeat_engine(engine: str) -> None:
     if engine != "klayout":
         raise DrcError(
             f"--repeat is not supported with --engine {engine}: it repeats "
-            "the native deck run only (see docs/cli/drc.md, 'Reproducibility')"
+            "the native deck run only (see docs/cli/drc.md, 'Pinning the "
+            "KLayout application')"
         )
 
 
@@ -98,7 +99,7 @@ def _warn_unstable(runs: list[dict[str, Any]]) -> None:
         f"violation counts {counts}). The recorded verdict is run 1's; the "
         "per-run fingerprints are in `repeat.runs`. This variance is KLayout "
         "engine behaviour that klt detects but does not diagnose -- see "
-        "docs/cli/drc.md, 'Reproducibility'."
+        "docs/cli/drc.md, 'Pinning the KLayout application'."
     )
 
 

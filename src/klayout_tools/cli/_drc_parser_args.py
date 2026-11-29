@@ -51,7 +51,7 @@ def add_klayout_app_args(drc_parser: argparse.ArgumentParser) -> None:
             "whose markers vary between runs is thereby visible instead of "
             "recorded as whichever count came out; an unstable set also "
             "warns on stderr. Request field: `repeat`. See docs/cli/drc.md, "
-            "'Reproducibility'."
+            "'Engine' -> 'klayout' -> 'Pinning the KLayout application'."
         ),
     )
 
