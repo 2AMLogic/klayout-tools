@@ -4,8 +4,8 @@ substrate-tie tap geometry (`tap_pplus`, issue #1084) -- inside a connected
 DNWELL island resolve to that island's own synthesized identity instead of
 always collapsing onto the deck-wide `vsubs` global. Mirrors the
 `tap_nplus`/`tap_pplus` tests in
-`tests/test_extract_body_nets_gf180mcu.py`: a fixture builder plus one test
-per acceptance-criterion case.
+`tests/test_extract_body_nets_derived_tap.py`: a fixture builder plus one
+test per acceptance-criterion case.
 
 Split out of `tests/test_extract.py` (issue #5596). The fixture builder is
 called only from here, so it moved with the tests; the `_nfet_by_drain`
