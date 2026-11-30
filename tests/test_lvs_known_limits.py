@@ -60,6 +60,48 @@ def test_known_limitation_disclosure_only_for_mismatching_pinned_cell():
     assert _disclose(True, "mismatch", "INVx1_ASAP7_75t_R") == []
 
 
+def test_known_limitation_wording_follows_the_normalisation_option():
+    """Issue #8191: with the option off the warning points at it; with it on
+    and the compare still mismatching, the text no longer presents the cell
+    as expected to mismatch, in either shape."""
+    folded = _disclose(True, "mismatch", "OAI21x1_ASAP7_75t_R")[0]["description"]
+    assert "unless options.normalize_stacks is set" in folded
+    swapped = _disclose(True, "mismatch", "AO21x1_ASAP7_75t_R")[0]["description"]
+    assert "can contribute to a mismatch when" in swapped
+    assert (
+        "options.normalize_stacks (issue #8191) compares the two orders as equal"
+        in swapped
+    )
+    single, block = [], []
+    note_known_limit(
+        single,
+        True,
+        "mismatch",
+        {"top": "OAI21x1_ASAP7_75t_R"},
+        {},
+        normalize_stacks=True,
+    )
+    note_known_limit(
+        block,
+        True,
+        "mismatch",
+        {},
+        {},
+        layout_counts={"OAI21x1_ASAP7_75t_R": 1},
+        normalize_stacks=True,
+    )
+    assert "options.normalize_stacks normally reconciles" in single[0]["description"]
+    assert "not the known topology difference" in single[0]["description"]
+    assert (
+        "not the expected contributor to this block-level mismatch"
+        in block[0]["description"]
+    )
+    assert (
+        "no stack normalisation"
+        not in single[0]["description"] + block[0]["description"]
+    )
+
+
 @_needs_corpus
 @pytest.mark.parametrize("cell", ["OAI21x1_ASAP7_75t_R", "SDFLx1_ASAP7_75t_R"])
 def test_corpus_unsupported_cell_carries_known_limitation_warning(cell):
