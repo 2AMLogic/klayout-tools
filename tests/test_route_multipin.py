@@ -84,9 +84,20 @@ def _gf_net(pins, name="n1"):
 
 
 def _gf_extract_nets(gds, spice):
-    """``run_extract`` on ``gds``: the label texts naming each extracted net."""
+    """``run_extract`` on ``gds``: the label texts naming each extracted net.
+
+    The extract deck only probes for a ``gf180mcuD/libs.tech`` install, so one
+    is fabricated beside ``spice`` and passed as ``pdk_root`` -- the test must
+    not depend on a real PDK being installed (CI has none)."""
+    pdk_root = spice.parent / "pdk_install"
+    (pdk_root / "gf180mcuD" / "libs.tech").mkdir(parents=True, exist_ok=True)
     report = run_extract(
-        gds, "gf180mcu", top="TOP", pdk_variant="gf180mcuD", output=str(spice)
+        gds,
+        "gf180mcu",
+        top="TOP",
+        pdk_variant="gf180mcuD",
+        pdk_root=str(pdk_root),
+        output=str(spice),
     )
     return [
         [label["text"] for label in net["label_positions_um"]] for net in report["nets"]
