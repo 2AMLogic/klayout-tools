@@ -165,7 +165,10 @@ def _gate_level_power_pin_evidence(
     2. **Every library cell the reference instantiates declares the name.**
        A genuine supply is declared by every standard cell in the library's
        logic set -- the conversion drops it on *all* of them, so it survives
-       the intersection. A signal pin is declared by only some of them.
+       the intersection. A signal pin is declared by only some of them. A
+       library cell that declares **zero** pins at all is no evidence and is
+       skipped rather than intersected (issue #8297 -- see
+       :func:`_gate_level_power_pin_evidence_detail`).
 
     Condition 1 alone is the pre-#2076 rule, and it does not hold when the
     design's **only carrier of a pin name leaves that pin dangling**: CTS
@@ -230,8 +233,8 @@ def _gate_level_power_pin_evidence(
     ``power_pin_names`` is ``None`` when either input is missing/unusable,
     and an empty set when nothing qualifies; :func:`_is_power_only_circuit`
     treats both as "no evidence" and prunes nothing. ``masters`` is ``[]``
-    whenever the universe is ``None`` or the reference instantiates no cell
-    of this library at all.
+    whenever the universe is ``None``, the reference instantiates no cell of
+    this library at all, or every cell it instantiates declares zero pins.
     """
     return _gate_level_power_pin_evidence_detail(reference_netlist, library_pin_orders)[
         :3
@@ -268,6 +271,29 @@ def _gate_level_power_pin_evidence_detail(
     evidence is required; instead the per-library ``corroborated`` and the
     top-level ``reason`` name each uncorroborated library so a reader can
     discount it.
+
+    **A library master that declares zero pins is no evidence and is
+    skipped (issue #8297).** Condition 2 intersects the declared pin set of
+    every instantiated master, and a master whose library declaration lists
+    no pins contributes an empty set -- which empties the intersection, and
+    with it the whole universe, however many well-formed masters share it.
+    The literal reading ("not every instantiated master declares a supply")
+    is rejected because it lets a declaration that carries no information
+    about supplies switch the power check off: *declaring* such a cell (the
+    workaround a user reaches for when a reference instantiates a cell the
+    library does not list) would turn the check off while *not* declaring it
+    leaves it on. A pin-less master declares no pin that could be mistaken
+    for a supply -- condition 2's whole purpose -- and has no layout-side pin
+    connection to compare, so dropping it loses no guard. This is the same
+    "zero declared pins is no evidence" discipline :func:`_is_power_only_circuit`
+    and :func:`_reference_power_only_masters` already apply. The skip happens
+    before ``masters``, the intersection and the per-library ``groups`` are
+    touched, so such a master is absent from ``masters`` (which stays "the
+    evidence the rule was applied to" -- ``_power_pins_derivation``'s
+    ``reason`` counts it), from the distinct-shape count, and from every
+    ``libraries[]`` record. When *every* instantiated master declares zero
+    pins the result is the same "no evidence" as a reference that
+    instantiates no library cell at all.
     """
     if not library_pin_orders:
         return None, [], False, None
@@ -291,8 +317,10 @@ def _gate_level_power_pin_evidence_detail(
         pins = by_upper_name.get(name)
         if pins is None or name in masters:
             continue
-        masters.add(name)
         declared = {pin.upper() for pin in pins if pin}
+        if not declared:
+            continue
+        masters.add(name)
         declared_per_master.append(declared)
         groups.setdefault(cell_libraries.get(name), []).append((name, declared))
     if not declared_per_master:

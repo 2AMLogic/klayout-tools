@@ -468,7 +468,9 @@ def _power_pins_derivation(
     if not masters:
         reason = (
             "the reference instantiates no cell of the resolved standard-cell "
-            "library, so nothing establishes which pin names are power/ground"
+            "library that declares any pin (a library cell declaring zero "
+            "pins is no evidence and is skipped), so nothing establishes "
+            "which pin names are power/ground"
         )
     elif not corroborated:
         if len(masters) == 1:
