@@ -215,7 +215,7 @@ a klt that reads these inputs lands.
 
 | Case | Inputs (`state_in.json`) | Upstream expectation at the pin | Netgen replay (operator) | klt (both engines) | Tracked |
 | ---- | ------------------------ | ------------------------------- | ------------------------ | ------------------ | ------- |
-| `001-success-top-level-pins` | `aes_core.spice` vs `aes_core.pnl.v` (+ `aes_decipher_block.pnl.v`, the macro's Verilog that `LVS_INCLUDE_MARCO_NETLISTS` pulls in); pin orders from the five sky130 SPICE files the case ships | `assert design__lvs_error__count == 0` | 0 errors | exit 1. As shipped: `library cell 'aes_decipher_block' has no resolvable pin order` -- the converter reads modules from the one named file. With the two modules joined: `layout netlist … is in the simulation (subcircuit-call) form: it instantiates curated PDK device subcircuit(s) sky130_fd_pr__nfet_01v8` | [#8290](https://github.com/2AMLogic/klayout-tools/issues/8290) |
+| `001-success-top-level-pins` | `aes_core.spice` vs `aes_core.pnl.v` (+ `aes_decipher_block.pnl.v`, the macro's Verilog that `LVS_INCLUDE_MARCO_NETLISTS` pulls in); pin orders from the five sky130 SPICE files the case ships | `assert design__lvs_error__count == 0` | 0 errors | exit 1. As shipped: `library cell 'aes_decipher_block' has no resolvable pin order` -- the converter reads modules from the one named file. With the two modules joined: `layout netlist … is in the simulation (subcircuit-call) form: it instantiates curated PDK device subcircuit(s) sky130_fd_pr__nfet_01v8` | [#8306](https://github.com/2AMLogic/klayout-tools/issues/8306) |
 | `002-success-flatten` | `spm.spice` vs `spm.pnl.v`; pin orders from the five sky130 SPICE files in the PDK | no `handler.py`: the step must finish (`LVS_FLATTEN_CELLS = ["test_cell"]`) | finished, 2 errors | exit 1: `library cell 'test_cell' has no resolvable pin order`. `spm.pnl.v` instantiates `test_cell test_instance();`, a module with no ports; an explicit zero-pin `.subckt test_cell` is refused the same way | [#8291](https://github.com/2AMLogic/klayout-tools/issues/8291) |
 | `003-fail-no-flatten` | byte-identical to `002` (symlinks) | `assert design__lvs_error__count == 4` (`LVS_FLATTEN_CELLS` unset) | 2 errors | the same exit 1 as `002` | [#8291](https://github.com/2AMLogic/klayout-tools/issues/8291) |
 
@@ -232,7 +232,7 @@ three are filed here. Nothing was filed upstream.
 | Case | The disagreement | Issue |
 | ---- | ---------------- | ----- |
 | `magic.drc/005-bad-def` | `klt place-and-route --from-def` accepts a malformed DEF that Magic rejects, and the merged stream reads clean | [#8289](https://github.com/2AMLogic/klayout-tools/issues/8289); the test row is `xfail(strict=True)` |
-| `netgen.lvs/001-success-top-level-pins` | a Magic-extracted layout netlist in subcircuit-call form is refused; there is no `layout.form` conversion | [#8290](https://github.com/2AMLogic/klayout-tools/issues/8290) |
+| `netgen.lvs/001-success-top-level-pins` | a Magic-extracted layout netlist in subcircuit-call form is refused; there is no `layout.form` conversion | [#8306](https://github.com/2AMLogic/klayout-tools/issues/8306) |
 | `netgen.lvs/002-success-flatten`, `003-fail-no-flatten` | a zero-port instantiated cell is refused for want of a pin order | [#8291](https://github.com/2AMLogic/klayout-tools/issues/8291) |
 
 Not filed: the reversed `klayout.drc` case names (cosmetic; upstream), and

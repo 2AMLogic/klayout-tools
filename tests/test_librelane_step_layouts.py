@@ -412,7 +412,7 @@ def test_netgen_lvs_stops_at_a_documented_input_error(
     the input before any compare, on both engines, so these rows are not
     verdict comparisons. They assert the exit code and the diagnostic family
     of each refusal, so a klt that starts reading these inputs flips the row
-    and it is re-measured: the layout in subcircuit-call form (#8290) and the
+    and it is re-measured: the layout in subcircuit-call form (#8306) and the
     zero-port ``test_cell`` (#8291).
     """
     if engine == "netgen" and cases.NETGEN_BINARY is None:

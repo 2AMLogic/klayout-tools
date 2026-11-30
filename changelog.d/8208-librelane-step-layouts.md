@@ -9,6 +9,6 @@
   asserted rows agree on all but `005-bad-def`, where `klt place-and-route
   --from-def` accepts a DEF Magic rejects (#8289, a strict-xfail row); the
   upstream-ignored seventh is listed and recorded, not asserted);
-  `netgen.lvs` (3 cases) stops at documented input errors (#8290, #8291).
+  `netgen.lvs` (3 cases) stops at documented input errors (#8306, #8291).
   Malformed inputs yield the contract error envelope. Results tables:
   `docs/design/librelane-step-layouts.md` (#8208).
