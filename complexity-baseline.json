@@ -710,11 +710,6 @@
     },
     {
       "file": "src/klayout_tools/power.py",
-      "function": "_solve_ir_drop",
-      "complexity": 17
-    },
-    {
-      "file": "src/klayout_tools/power.py",
       "function": "_validate_current_model",
       "complexity": 21
     },
@@ -747,11 +742,6 @@
       "file": "src/klayout_tools/signoff.py",
       "function": "_check_passed",
       "complexity": 14
-    },
-    {
-      "file": "src/klayout_tools/signoff.py",
-      "function": "_classify",
-      "complexity": 15
     },
     {
       "file": "src/klayout_tools/signoff.py",

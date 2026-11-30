@@ -822,6 +822,7 @@
       "description": "`klt power` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools._power_em_sections",
+        "klayout_tools._power_ir_drop",
         "klayout_tools._power_mesh",
         "klayout_tools.cli.power_cmd",
         "klayout_tools.ir_solver",
@@ -999,6 +1000,7 @@
         "klayout_tools.signoff_attest_text",
         "klayout_tools.signoff_base",
         "klayout_tools.signoff_characterization",
+        "klayout_tools.signoff_classify",
         "klayout_tools.signoff_composition",
         "klayout_tools.signoff_coverage_disclosure",
         "klayout_tools.signoff_derived_bounds",
