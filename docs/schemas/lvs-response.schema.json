@@ -31,6 +31,28 @@
         ]
       }
     },
+    "top_cell_pins": {
+      "type": "boolean",
+      "const": true,
+      "description": "Issue #8203. Present only when inline extraction applied layout.top_cell_pins: true. Omitted otherwise. Replayed by --check --rerun."
+    },
+    "declared_pins": {
+      "type": "array",
+      "items": {"type": "string"},
+      "minItems": 1,
+      "description": "Issue #8203. Present only when inline extraction applied layout.declared_pins: the declared net names, sorted. Omitted otherwise. Replayed by --check --rerun."
+    },
+    "pin_source_cells": {
+      "type": "array",
+      "items": {"type": "string"},
+      "minItems": 1,
+      "description": "Issue #8203. Present only when inline extraction applied layout.pin_source_cells: the cell names, sorted. Omitted otherwise. Replayed by --check --rerun."
+    },
+    "rename_declared_pins": {
+      "type": "boolean",
+      "const": true,
+      "description": "Issue #8203. Present only when inline extraction applied layout.rename_declared_pins: true. Omitted otherwise. Replayed by --check --rerun."
+    },
     "reference": {"$ref": "#/$defs/path_value", "description": "Resolved reference.netlist as {path, scope} (repo-relative, issue #4984; schema_version 3). The klayout-runset engine, and reports predating v3, carry the verbatim request string."},
     "top": {"type": "string", "description": "Layout side's resolved top circuit name."},
     "reference_top": {"type": "string", "description": "Reference side's resolved top circuit name."},

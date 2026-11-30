@@ -27,8 +27,8 @@
         "path": "area.abc",
         "sha256": "f7ab4fd5aaa2fca7ecbd4809d8f92a17cfcf543e063b26214e359e5c5bdad191"
       },
-      "proven": 3,
-      "excluded": 1
+      "proven": 4,
+      "excluded": 0
     },
     {
       "name": "default",
@@ -48,8 +48,8 @@
         "path": "rewrite-area.abc",
         "sha256": "c11740c484f80ae5186d8d0a7bbe739e5387bc3a1595d17fcd5f9357915e8735"
       },
-      "proven": 3,
-      "excluded": 1
+      "proven": 4,
+      "excluded": 0
     },
     {
       "name": "delay-recovery",
@@ -62,26 +62,26 @@
         "path": "delay-recovery.abc",
         "sha256": "3f3be024567dd9290d5ab8a7feae083331338ba99c81219034be4327928cbac5"
       },
-      "proven": 3,
-      "excluded": 1
+      "proven": 4,
+      "excluded": 0
     }
   ],
   "winners": {
     "sole": {
       "abc-area-map": 1,
-      "default": 1,
-      "rewrite-area": 1,
+      "default": 0,
+      "rewrite-area": 2,
       "delay-recovery": 0
     },
     "including_ties": {
       "abc-area-map": 2,
-      "default": 1,
-      "rewrite-area": 2,
+      "default": 0,
+      "rewrite-area": 3,
       "delay-recovery": 0
     },
     "decided": 4,
     "tied": 1,
-    "smaller_than_default": 3
+    "smaller_than_default": 4
   },
   "total": 4,
   "designs": [
@@ -186,9 +186,10 @@
       "source_sha256": "46d56fbeecad7dc5abc6550a688cde112e8ac64b89c997b4a51620c0d06013fa",
       "recipes": {
         "abc-area-map": {
-          "verdict": "unestablished",
-          "exclusion_reason": "stage 1 re-ran equiv_make 2x with 400 internal wire(s) blacklisted -- same-named gold/gate wires that could not be proven equivalent and so were dropped as cut points (no top-level port is ever dropped; see artifacts.stage1_blacklist_path for the exact list); re-running the solver's counterexample trace through the flattened netlists via iverilog/vvp did not reproduce a diverging output on any replayed cycle -- treat this counterexample with suspicion",
-          "candidate_sha256": "9ec690626fb392633ace60725833abc4dc6061fdb64af7b769d7b39c45464038"
+          "verdict": "equivalent",
+          "candidate_sha256": "9ec690626fb392633ace60725833abc4dc6061fdb64af7b769d7b39c45464038",
+          "count": 219,
+          "area_um2": 1442.6336
         },
         "default": {
           "verdict": "equivalent",
@@ -197,25 +198,27 @@
           "area_um2": 1493.9328
         },
         "rewrite-area": {
-          "verdict": "unestablished",
-          "exclusion_reason": "stage 1 re-ran equiv_make 1x with 308 internal wire(s) blacklisted -- same-named gold/gate wires that could not be proven equivalent and so were dropped as cut points (no top-level port is ever dropped; see artifacts.stage1_blacklist_path for the exact list); re-running the solver's counterexample trace through the flattened netlists via iverilog/vvp did not reproduce a diverging output on any replayed cycle -- treat this counterexample with suspicion",
-          "candidate_sha256": "73984087e487d2dfb271429b29d92f52ba398c37b0fd0876ba7b925c2dce5f69"
+          "verdict": "equivalent",
+          "candidate_sha256": "73984087e487d2dfb271429b29d92f52ba398c37b0fd0876ba7b925c2dce5f69",
+          "count": 227,
+          "area_um2": 1435.1264
         },
         "delay-recovery": {
-          "verdict": "unestablished",
-          "exclusion_reason": "stage 1 re-ran equiv_make 2x with 255 internal wire(s) blacklisted -- same-named gold/gate wires that could not be proven equivalent and so were dropped as cut points (no top-level port is ever dropped; see artifacts.stage1_blacklist_path for the exact list); re-running the solver's counterexample trace through the flattened netlists via iverilog/vvp did not reproduce a diverging output on any replayed cycle -- treat this counterexample with suspicion",
-          "candidate_sha256": "f5a128af5fc271c1c24e0927e26abf5a4f62b82874f952abe9752a4cdd19e60d"
+          "verdict": "equivalent",
+          "candidate_sha256": "f5a128af5fc271c1c24e0927e26abf5a4f62b82874f952abe9752a4cdd19e60d",
+          "count": 261,
+          "area_um2": 1605.2896
         }
       },
       "winner": [
-        "default"
+        "rewrite-area"
       ],
       "top": "tt_um_CKPope_top",
       "baseline_count": 169,
       "baseline_area_um2": 1493.9328,
       "baseline_sha256": "10c9d2cf839159f52c23500fb24820fcfb58f0af1ca99fbcb98c4bce2394e004",
-      "winner_area_um2": 1493.9328,
-      "area_delta_um2": 0.0
+      "winner_area_um2": 1435.1264,
+      "area_delta_um2": -58.8064
     },
     {
       "macro": "tt_um_LFSR_shivam",

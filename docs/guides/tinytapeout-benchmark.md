@@ -41,9 +41,9 @@ These apply to the harness, its data and anything written about them.
 | `tests/corpus/tt06_sky130_sample.json` | Phase 2 sample: shuttle, repository and pinned commit of the four `tt06` designs | `29153b9409dfaae30bc83fab2e626c6285bf3f60313c6cb72816d29286a2ee19` |
 | `tests/corpus/tt06_sky130_attribution.json` | Title and author of each Phase 2 design, read from the pinned shuttle index | `28b3842360ac95327c515a636fe96831945697c39f14b90ab47c64dda3153483` |
 | `tests/corpus/tt_sky130_baseline.json` | Phase 2 baseline: per-design cell area, instance count, source digest and license, and the tool pins | `eb89532a6faac4ee10046715a8b371ef79fd7ff852fcd1f7c4a61dcdf67165b2` |
-| `tests/corpus/tt_sky130_optimized.json` | Phase 2 results: baseline and candidate cell areas and counts, signed changes and formal verdict, or the exclusion reason | `9f12cc4b7377b6da5faab55a570c0fdde0d1b95b483a9573dd00e20f7b96bc48` |
+| `tests/corpus/tt_sky130_optimized.json` | Phase 2 results: baseline and candidate cell areas and counts, signed changes and formal verdict, or the exclusion reason | `183fa30e4830b5e9ca3253473383e0e61508394562d1faf8ae4e1d27f8bcc84e` |
 | `tests/corpus/synth_recipes/manifest.json` | The recorded recipe set: per recipe its name, its ABC script file beside the manifest and that file's SHA-256; the default flow has no script | `79e6abd6bac04af4fc47a8b83020f8b9a8c1caf2610658a97064d9b74e538ae9` |
-| `tests/corpus/tt_sky130_recipes.json` | Recipe sweep: per recipe the proven and excluded count, per design every recipe's verdict with its mapped area when proven, and the winning recipe by area | `d6054963d4920ed1c19468d13a49e766a3f2b78707ddac4b83ee37c87af3f9b2` |
+| `tests/corpus/tt_sky130_recipes.json` | Recipe sweep: per recipe the proven and excluded count, per design every recipe's verdict with its mapped area when proven, and the winning recipe by area | `1e1b2ac60916e983ea0ddc9c145fc67264682a33de0aa6b40e7a7e3939052ef8` |
 | `tests/corpus/tt_gf180_slots.tsv` | Phase 1 catalogue: repository, commit, SPDX license and license blob of each of the 108 GF180 slots | `0ce96c2b0c925db05db25203ff95eb5f2722cdc22d5d1412562f7b87179f06e1` |
 | `tests/corpus/tt_gf0p2_drc_sample.json` | Phase 1 CI sample: the two pinned GF180 designs with title and author | `f2dbaf4bc66f5797c373d75fd0cacd77806da142e18cbbabde43970a232ec5e2` |
 
@@ -110,14 +110,14 @@ README records.
 
 Phase 2 applied one optimization configuration, `abc-area-map`, to the four
 pinned designs. It replaces the synthesis request's ABC script with
-`area.abc` (`strash`, `dch -f`, `map -a`). The gate proved three pairs
-equivalent and could not establish the fourth.
+`area.abc` (`strash`, `dch -f`, `map -a`). The gate proved all four pairs
+equivalent.
 
 | Design | Baseline area (µm²) | Candidate area (µm²) | Area change (µm²) | Baseline cells | Candidate cells | Cell change | Verdict |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | `tt_um_8bitALU` | 760.7296 | 683.1552 | -77.5744 | 110 | 118 | +8 | equivalent |
 | `tt_um_ALU` | 639.3632 | 606.8320 | -32.5312 | 97 | 127 | +30 | equivalent |
-| `tt_um_CKPope_top` | 1493.9328 | – | – | 169 | – | – | unestablished |
+| `tt_um_CKPope_top` | 1493.9328 | 1442.6336 | -51.2992 | 169 | 219 | +50 | equivalent |
 | `tt_um_LFSR_shivam` | 352.8384 | 337.8240 | -15.0144 | 38 | 46 | +8 | equivalent |
 
 Mapped area is the sum of Liberty cell areas in `sky130_fd_sc_hd` at
@@ -126,15 +126,19 @@ in the table subtract the baseline from the candidate. The headline gives
 each proven design equal weight and expresses savings relative to its baseline.
 
 ```text
-Mean area reduction 6.51358% (3 included, 1 excluded). Mean instance-count reduction -19.7511% (3 included, 1 excluded)
+Mean area reduction 5.74365% (4 included, 0 excluded). Mean instance-count reduction -22.2097% (4 included, 0 excluded)
 ```
 
-The three proven candidates use less mapped area and more instances than
-the default klt flow. The sequential proof for `tt_um_CKPope_top` dropped
-400 internal wires it could not match. Replaying the counterexample
-reproduced no diverging output. The pair remains `unestablished` and is
-excluded from both means. Comparing klt with the authors'
-submitted layouts is tracked in #8181.
+All four proven candidates use less mapped area and more instances than
+the default klt flow. The numbers compare two klt mappings, measured on four
+designs; they say nothing about the designs, whose authors' own flows were
+not measured. Comparing klt with the authors' submitted layouts is tracked in
+#8181. The first published result excluded `tt_um_CKPope_top`: the
+sequential proof pairs wires by name, the two mappings number the instances
+differently, and the proof blacklisted 400 internal wires it could not match,
+which the gate reports as `unestablished`, never as a mismatch. `klt equiv`'s
+register-transition check now proves the pair ("How `tt_um_CKPope_top` is
+proved", below).
 
 ### The recipe sweep
 
@@ -162,8 +166,9 @@ and refactors the AIG before the same map. `delay-recovery` maps for delay
 and leaves area recovery on, which this ABC build enables by default.
 
 Every recipe mapped all four designs under the pins below, and all 16 pairs
-went through `tt_corpus_equiv.py` unchanged: the `klt equiv` gate of the
-pinned klt build, with its `yosys` engine for `tt_um_ALU` and
+went through `tt_corpus_equiv.py` with the register-transition checker from
+`f4fef5b5ceba`. The mapping pins remain as recorded below. The gate used
+the `yosys` engine for `tt_um_ALU` and
 `yosys-sequential` for the three sequential designs. The default is mapped
 against itself as a control, and that control proved all four pairs. A
 recipe's area is reported only for a proven pair; an unproven pair reports
@@ -171,16 +176,16 @@ its verdict and reason.
 
 | Recipe | Proven | Excluded | Sole winner | Winner incl. ties |
 | --- | ---: | ---: | ---: | ---: |
-| `abc-area-map` | 3 | 1 | 1 | 2 |
-| `default` | 4 | 0 | 1 | 1 |
-| `rewrite-area` | 3 | 1 | 1 | 2 |
-| `delay-recovery` | 3 | 1 | 0 | 0 |
+| `abc-area-map` | 4 | 0 | 1 | 2 |
+| `default` | 4 | 0 | 0 | 0 |
+| `rewrite-area` | 4 | 0 | 2 | 3 |
+| `delay-recovery` | 4 | 0 | 0 | 0 |
 
 | Design | Default area (µm²) | `abc-area-map` | `default` | `rewrite-area` | `delay-recovery` | Winning recipe(s) | Winning area (µm²) | Change (µm²) |
 | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |
 | `tt_um_8bitALU` | 760.7296 | 683.1552 | 760.7296 | 691.9136 | 745.7152 | `abc-area-map` | 683.1552 | -77.5744 |
 | `tt_um_ALU` | 639.3632 | 606.8320 | 639.3632 | 594.3200 | 650.6240 | `rewrite-area` | 594.3200 | -45.0432 |
-| `tt_um_CKPope_top` | 1493.9328 | unestablished | 1493.9328 | unestablished | unestablished | `default` | 1493.9328 | +0.0000 |
+| `tt_um_CKPope_top` | 1493.9328 | 1442.6336 | 1493.9328 | 1435.1264 | 1605.2896 | `rewrite-area` | 1435.1264 | -58.8064 |
 | `tt_um_LFSR_shivam` | 352.8384 | 337.8240 | 352.8384 | 337.8240 | 352.8384 | `abc-area-map`, `rewrite-area` | 337.8240 | -15.0144 |
 
 A recipe column gives the proven mapped area, or the verdict where the pair
@@ -190,18 +195,15 @@ no proven smaller mapping keeps the default. A design whose baseline was not
 measured has no winner.
 
 ```text
-4 designs decided, 1 tied, 3 with a proven mapping smaller than the default
+4 designs decided, 1 tied, 4 with a proven mapping smaller than the default
 ```
 
 The two ALUs disagree on the recipe: `abc-area-map` is the smaller mapping
 for the 8-bit ALU, `rewrite-area` for the 3-bit ALU, and each loses to the
 other on the remaining design. The LFSR is an exact tie at 337.8240 µm².
 `delay-recovery` wins nothing on this sample and maps the 3-bit ALU larger
-than the default. The three `tt_um_CKPope_top` alternatives are
-`unestablished` under the pinned checker for the reason given above; with
-the register-transition checker proposed in #8190 the operator's trial proved
-them, but that checker is not the pinned one, so no such verdict is
-published here. A wider sample is tracked in #8183 and proof coverage in
+than the default. All three CKPope alternatives proved equivalent. Rewrite-area produced the smallest
+mapping at 1435.1264 µm², 58.8064 µm² below the default. A wider sample is tracked in #8183 and proof coverage in
 #8185.
 
 ## Reproducing a Phase 2 number
@@ -377,6 +379,55 @@ pinned baseline` for every design instead of emitting a results file. On
 such a host, run the fetch and `tt_corpus_baseline.py` and compare the four
 `instance_count` values with `tests/corpus/tt_sky130_baseline.json`.
 
+### How `tt_um_CKPope_top` is proved
+
+`tt_corpus_equiv.py` runs the pair through the public `klt equiv` entry
+point with the `yosys-sequential` engine. Stage 1 pairs gold and gate wires
+by name (`equiv_make`), proves what it can and blacklists the internal wires
+it cannot. The two mappings number the standard-cell instances differently:
+the `xycontroller` state registers are `_34_` to `_39_` in the baseline and
+`_50_` to `_55_` in the candidate, and both counters move from `_48_` to
+`_51_` to `_68_` to `_71_`. Fourteen of the 26 registers therefore have no
+same-named counterpart. Stage 1 blacklists 400 names in two passes (206
+instance-pin wires such as `xycontroller._34_.IQ`, 87 hierarchical
+auto-named wires such as `x_comp._00_`, and 107 RTL-named wires such as
+`xycontroller.current_state`), among them the true register pairs, and ends
+with 99 of 107 obligations proven and `uo_out[7:0]` open. Its bounded search
+then reports a trace that simulation does not reproduce, so the first
+published result was `unestablished`.
+
+`klt equiv`'s register-transition check runs next
+([`docs/cli/equiv.md`](../cli/equiv.md), "Register-transition check"). It
+maps the 26 registers one-to-one through the RTL names that alias their Q
+nets (`xycontroller.current_state[1]` to `[5]`, `x_counter.count`,
+`buttons.chain0` and so on), confirms each pair is the same flip-flop type
+(20 `$_DFF_P_`, 5 `$_DFF_PN0_`, 1 `$_DFF_PN1_`) with no initial value on
+either side, removes the flip-flops and proves, in one SAT run, that all 24
+primary output bits and all 58 flip-flop input bits are equal for every
+state and input. The report records `transition_check.status: "proven"`
+beside an `equiv_transition_proven` diagnostic, and the benchmark admits the
+row with candidate 219 and delta +50.
+
+To read the proof record on the published netlists, write this request next
+to copies of the baseline and candidate netlists and the Liberty file:
+
+```json
+{"engine": "yosys-sequential",
+ "gold": {"top": "tt_um_CKPope_top", "sources": ["baseline.v"], "liberty": "cells.lib"},
+ "gate": {"top": "tt_um_CKPope_top", "sources": ["candidate.v"], "liberty": "cells.lib"}}
+```
+
+```sh
+klt equiv equiv.json --format json
+```
+
+The host that established the verdict (Yosys `0.67+post` `b8e7da6f` built
+with Clang, 2026-11-29) ran it in 6.7 seconds. That build prints its own
+compiler banner into every netlist, so its eight netlists differ from the
+published digests only in that first comment line. Replacing the banner
+reproduced all eight published digests, and the proof was run once more on
+the banner-replaced files, whose SHA-256 values are the published ones.
+
 ## Reproducing a Phase 1 number
 
 The Phase 1 number to reproduce is Dog Battle: `klt drc` reports zero
@@ -408,10 +459,8 @@ license.
 ## Limits of the published data
 
 - Phase 2 covers four designs of one shuttle on one library and corner, and
-  four recorded ABC mapping recipes, one of them the default flow. For the
-  single configuration `abc-area-map` three of the four designs carry a
-  proven result; the recipe sweep proves 13 of its 16 pairs and leaves the
-  other three unestablished.
+  four recorded ABC recipes. All four area-map pairs are proven after the
+  register-transition check. All 16 recipe pairs proved equivalent.
 - The measured areas and counts compare two klt mappings on that library. No external
   tool, no other library and no author's own flow was measured.
 - Byte-exact regeneration of the Phase 2 files is confirmed for the pinned
