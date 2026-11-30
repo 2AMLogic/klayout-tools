@@ -284,19 +284,9 @@
       "complexity": 17
     },
     {
-      "file": "src/klayout_tools/functional_verification.py",
-      "function": "_resolve_testbench",
-      "complexity": 12
-    },
-    {
       "file": "src/klayout_tools/functional_verification_mutation_proposals.py",
       "function": "load_mutation_proposals",
       "complexity": 17
-    },
-    {
-      "file": "src/klayout_tools/functional_verification.py",
-      "function": "run_functional_verification",
-      "complexity": 20
     },
     {
       "file": "src/klayout_tools/functional_verification_mutation.py",

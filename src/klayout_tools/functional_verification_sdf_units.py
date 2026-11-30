@@ -61,6 +61,7 @@ from .functional_verification_hdl_units import (
 )
 from .functional_verification_sdf import _sdf_split_unescaped, _split_sdf_scope
 from .functional_verification_sdf_output_concat import _sdf_output_concat_report
+from .functional_verification_sdf_pipeline import _sdf_dropped_report
 from .functional_verification_sdf_rename import _sdf_renamed_report
 from .functional_verification_sdf_unit_syntax import (
     _parse_time_unit,
@@ -317,14 +318,9 @@ def _sdf_annotation_report(
         **({"scope": sdf["scope"]} if "scope" in sdf else {}),
         "annotated": True,
         "partial": bool(dropped_counts),
-        "dropped": _fv._sdf_dropped_report(dropped_counts, dropped_arcs),
+        "dropped": _sdf_dropped_report(dropped_counts, dropped_arcs),
         **_sdf_renamed_report(renamed),
         **_sdf_output_concat_report(output_concat or [], repo_root),
         "timescale": sdf.get("timescale"),
         "time_unit": sdf.get("time_unit"),
     }
-
-
-# Imported last so that whichever of the two modules is imported first, the
-# other finds every name it needs already defined (no load-time cycle).
-from . import functional_verification as _fv  # noqa: E402
