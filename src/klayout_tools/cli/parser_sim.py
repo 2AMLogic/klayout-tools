@@ -242,15 +242,12 @@ def add_sim_parser(
         type=int,
         default=None,
         help=(
-            "backend `batch`: split the expanded corner/Monte-Carlo "
-            "unit list into batch jobs of at most this many units, so no job "
-            "outruns the fleet's whole-job ceiling (default: the request's "
-            "`batch.max_units_per_job`, else no split); overrides the request "
-            "field when given. The cap applies to an explicit "
-            "`remote.hosts > 1` too, which then runs as "
-            "`max(remote.hosts, ceil(units / N))` jobs. "
-            "Rejected before any submit when a job of that "
-            "size would still exceed the ceiling. See docs/cli/sim.md."
+            "backend `batch`: split the corner/Monte-Carlo unit list into batch jobs "
+            "of at most N units, so no job outruns the fleet's whole-job ceiling "
+            "(default: the request's `batch.max_units_per_job`, else no split); "
+            "overrides the request field when given. Applies to `remote.hosts > 1` too "
+            "(`max(hosts, ceil(units / N))` jobs). Rejected before any submit when a "
+            "job of that size would still exceed the ceiling. See docs/cli/sim.md."
         ),
     )
     sim_parser.add_argument(

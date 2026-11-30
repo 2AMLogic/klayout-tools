@@ -1797,11 +1797,9 @@ def run_sim(
     by 2am's fleet rather than by this process.
 
     ``max_units_per_job`` (the ``--max-units-per-job`` CLI flag) overrides
-    ``request.batch.max_units_per_job``: for backend ``batch`` it opts the
-    request into splitting its units into jobs of at most that many (issue
-    #3446). The cap applies to an explicit ``remote.hosts > 1`` too, which
-    then runs as ``max(hosts, ceil(units / N))`` jobs. Ignored by the other
-    backends.
+    ``request.batch.max_units_per_job``: for backend ``batch`` it splits its units
+    into jobs of at most N (issue #3446), also for explicit ``remote.hosts > 1``:
+    ``max(hosts, ceil(units / N))`` jobs. Ignored by the other backends.
 
     ``budget_s`` bounds the **whole sweep's** wall-clock time, overriding the
     request's own ``options.wall_clock_budget_s`` when given (the
