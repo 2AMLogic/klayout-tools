@@ -345,6 +345,7 @@ from .sim_netlist_includes import (
     absolutize_relative_include as _absolutize_relative_include,
 )
 from .sim_netlist_includes import expand_netlist_includes as _expand_netlist_includes
+from .sim_netlist_source import SUPPORTED_NETLIST_SOURCES, gate_level_caveat
 from .sim_osdi_pin import osdi_pdk_root_pin, resolve_request_osdi
 from .sim_osdi_settle import (
     finalize_osdi_preload,
@@ -661,16 +662,6 @@ _GRADING_MARKER_CODES: frozenset[str] = frozenset(
 #: what *is* supported rather than silently degrading. See
 #: ``_run_corner``'s ``engine`` branch and docs/design/xyce-oracle.md.
 SUPPORTED_ENGINES = ("ngspice", "xyce")
-
-#: Recognised values for the optional ``request.netlist_source`` field --
-#: caller-declared provenance of ``request.netlist``: a pre-layout schematic
-#: netlist (S6 in the stage graph), a post-layout extracted netlist (S9),
-#: or a gate-level netlist (structural netlist plus timing library,
-#: issue #5638). Mirrors the caller-declares-intent pattern already used
-#: for ``engine``/``backend`` -- rather than auto-detecting provenance from
-#: the netlist file itself (a schematic and an extracted netlist can look
-#: syntactically identical). See docs/cli/sim.md and docs/design/design-pipeline.md.
-SUPPORTED_NETLIST_SOURCES = ("schematic", "extracted", "gate-level")
 
 #: Execution backends behind ``run_sim``. ``local`` runs the corner matrix
 #: sequentially in-process (the original behaviour). ``local-parallel`` fans
@@ -3920,7 +3911,8 @@ def _run_sim_corners(
         "corners": corners,
     }
     netlist_digests.pin_provenance_input(report["provenance"])
-    # Additive/optional (#2901 runner feature, #4976 bin-range preflight).
+    # Additive/optional (#2901 runner feature, #4976 bin-range preflight,
+    # #8340 gate-level caveat).
     diag_candidates = (
         *remote_diagnostics,
         sim_spiceinit.report_init_diagnostic(
@@ -3928,6 +3920,7 @@ def _run_sim_corners(
         ),
         bin_diagnostic,
         save_diagnostic,
+        gate_level_caveat(request, netlist_path, engine, repo_root),
     )
     if top_diags := [d for d in diag_candidates if d]:
         report["diagnostics"] = top_diags
@@ -4228,9 +4221,9 @@ def _build_dry_run_report(
         report["job_ceiling"] = job_ceiling
     if published_runner is not None:
         report["published_runner"] = published_runner
-    if dry_diags := [
-        d for d in (feature_diagnostic, bin_range_diagnostic, save_diagnostic) if d
-    ]:
+    gate_diag = gate_level_caveat(request, netlist_path, engine, None)
+    diags = (feature_diagnostic, bin_range_diagnostic, save_diagnostic, gate_diag)
+    if dry_diags := [d for d in diags if d]:
         report["diagnostics"] = dry_diags
     return report
 

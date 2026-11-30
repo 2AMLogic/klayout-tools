@@ -11328,7 +11328,9 @@ event-driven primitives (e.g. XSPICE `d_*` models with `adc_bridge`/
 block can be co-simulated beside an analog macro without claiming either
 that a schematic produced it or that layout extraction did. `klt sim` builds
 no such netlist itself; the value only states, truthfully, where the one in
-`request.netlist` came from.
+`request.netlist` came from. For a gate-level deck that shares the solver
+with analog elements, see "Gate-level decks beside an analog partition"
+below.
 
 The intended use is the post-layout re-verification pass: after Loop B
 converges (DRC/LVS clean), run `klt extract` on the layout and re-run the
@@ -11347,6 +11349,85 @@ before RC-parasitic extraction lands) see
 [`.claude/skills/design-extraction/SKILL.md`](../../.claude/skills/design-extraction/SKILL.md)
 and [`docs/design/design-pipeline.md`](../design/design-pipeline.md)'s S9/S10
 stages.
+
+### Gate-level decks beside an analog partition ([#8340](https://github.com/2AMLogic/klayout-tools/issues/8340))
+
+**Note dated 2026-11-30. Reported, not reproduced here.** One reporter
+observed a lost output transition in a timed-delay XSPICE gate-level deck
+(`d_genlut`/`d_dff`, one rise/fall delay per cell from a Liberty deck)
+co-simulated with a transistor-level analog partition across
+`adc_bridge`/`dac_bridge`. A 3-input `d_genlut` had two inputs move about
+10.8 ps apart, inside the gate's delay. It emitted the output change due to
+the first input and never the one due to the second, and the next flop
+captured a wrong value. Every `.meas` resolved and the unit graded `pass`.
+The reporter saw this at 3 of 75 edges on one deck. Which edges failed
+moved whenever the saved or bridged node set changed.
+
+What is and is not established:
+
+- **Engine version.** The reporter stated ngspice-47. The run's own
+  `environment` engine banner was not quoted, and the fleet bootstrap
+  default is ngspice-42, so the version that failed is unconfirmed. This
+  repo has not run the reporter's deck on any version.
+- **Cause.** Unconfirmed. No reproducer is public (the reporter offers one
+  on request) and no fixed ngspice release is known. This note does not
+  change `klt sim`'s engine pin.
+- **Results depend on the deck and the solver's steps.** Per the reporter,
+  the digital inputs and the timepoints through the second input's event
+  were identical at failing and passing edges. Only the analog solver's
+  step pattern afterwards differed.
+
+**Cross-check the reporter demonstrated.** The same gate cards, driven by
+PWL sources in a standalone gate-level deck with no analog partition,
+handled every such input pair correctly. So did an isolated replica of
+just those cells with the same clock tree. That held with `tmax` of 1, 2,
+5 and 20 ps, and with a 1 GHz analog source loading the solver. The report
+rests on comparing a mixed deck's digital node values against that
+standalone deck. This repo has not tested that comparison as a general
+detector, and it is not a fix.
+
+**The warning.** On an ngspice run whose request declares
+`netlist_source: "gate-level"`, `klt sim` scans the deck. If it finds both
+a gate model and an analog element, the report gets one non-fatal
+top-level `diagnostics[]` entry. `klt sim --dry-run` emits the same entry.
+The entry is advisory. `status`, corner grades, measurements and the exit
+code are exactly what they would be without it. It does **not** mean this
+run lost a transition, because the tool cannot detect that. Fields (an
+additive diagnostic code, so no `schema_version` bump):
+
+| Field | Meaning |
+|-------|---------|
+| `severity` | `"warning"` |
+| `code` | `"gate_level_mixed_signal_caveat"` |
+| `message` | The caveat, attributed to issue #8340's report |
+| `gate_model_types` | Sorted gate model types the deck declares (`"d_dff"`, `"d_genlut"`) |
+| `analog_element` | Name of the first analog element card found outside any subcircuit |
+| `analog_element_file` | Present only when that card sits in an `.include`d file: the file's repo-relative label |
+| `not_scanned` | Present only when part of the include closure could not be resolved or read: `{target, reason}` entries, as in `environment.device_multiplier` |
+
+What the scan counts:
+
+- **Gate model:** a `.model` card whose type token is `d_genlut` or `d_dff`.
+  A mention in a `*`/`;`/`$` comment, a `.control` block or a parameter
+  value does not count.
+- **Analog element:** a card instantiated outside every `.subckt`, other
+  than:
+  - an independent `V`/`I` source (an ordinary stimulus);
+  - an XSPICE `A` instance of a `d_*` or `adc_bridge`/`dac_bridge` model;
+  - an `X` call to a subcircuit, defined in the scanned closure, that holds
+    no analog element.
+
+  A purely digital control (gates, PWL stimuli and bridges) is therefore
+  silent. A single resistor or capacitor counts. An `X` call to a subcircuit
+  the closure does not define counts as analog, because a sky130 transistor
+  is such a call into the PDK library.
+- **Files scanned:** the netlist and its `.include` closure, resolved the
+  same way as for `environment.device_multiplier`. The request's
+  `models_lib` is not scanned.
+
+No warning is emitted when `netlist_source` is absent or not
+`"gate-level"`, when the engine is not ngspice, or when the deck has no
+gate model or no analog element.
 
 ## Evidence discipline: records, supersession, and pinning are repo-owned
 
