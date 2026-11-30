@@ -963,6 +963,11 @@ always present, `null` included, for exactly that reason — an omitted key
 would leave the silent case silent. A verdict-changing remedy (a distinct
 `input_changed` reason, failing the item when a re-hash disagrees) is a
 deliberate follow-up, not part of this change.
+For a list-form item, `--format text` prints one
+`input CHANGED (member i of n): <label>` line for every `citations_graded[]`
+entry whose `input_verified` is `false`, the primary citation included, so a
+changed input on a later member is visible in the text report too
+(issue #8341); `true` and `null` members print nothing.
 
 ### A check that checked nothing is refused, not reported
 
