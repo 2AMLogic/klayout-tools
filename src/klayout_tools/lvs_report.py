@@ -337,6 +337,9 @@ def assemble_lvs_report(
             # `{"nmos": <net>, "pmos": <net>}` bulk-tie policy (opt-in; the
             # applied ties are disclosed in `mismatches[]`).
             "finfet_bulk": opts.finfet_bulk,
+            # Issue #8191: the effective boolean (`false` when omitted). The
+            # applied normalisations are disclosed in `mismatches[]`.
+            "normalize_stacks": opts.normalize_stacks,
         },
         # Issue #1998: every `hints.equivalent_pins` grouping actually passed
         # to `NetlistComparer.equivalent_pins()` for this run, keyed by

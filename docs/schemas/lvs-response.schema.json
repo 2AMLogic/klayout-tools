@@ -251,7 +251,8 @@
         "compare_mos_flavour": {"type": "boolean"},
         "ignore_mos_bulk": {"type": "boolean"},
         "supply_nets": {"type": "array", "items": {"type": "string"}},
-        "finfet_bulk": {"type": ["object", "null"]}
+        "finfet_bulk": {"type": ["object", "null"]},
+        "normalize_stacks": {"type": "boolean", "description": "Issue #8191: the effective options.normalize_stacks (false when omitted). The applied normalisations are disclosed as topology.stack_normalised warnings."}
       },
       "additionalProperties": true
     },

@@ -234,7 +234,6 @@ from .lvs_coverage import (
 )
 from .lvs_deck_defaults import apply_deck_ignored_parameters
 from .lvs_finfet import (
-    apply_finfet_bulk_hierarchy,
     bulk_disclosures,
     finfet_bulk_replay_options,
     prepare_finfet_comparison,
@@ -321,6 +320,7 @@ from .lvs_runset_passthrough import passthrough_rerun_excludes
 from .lvs_short_nets import _short_nets_disclosure as _short_nets_disclosure
 from .lvs_short_nets import _short_nets_drop_devices as _short_nets_drop_devices
 from .lvs_short_nets import _short_nets_merge_nets as _short_nets_merge_nets
+from .lvs_stack_normalise import stack_disclosures, stack_replay_options
 from .lvs_timeout import (
     COMPARE_TIMEOUT_CODE,
     CompareTimeout,
@@ -647,6 +647,7 @@ def _aggregate_lvs_findings(
     anchor_warnings: Any,
     constant_warnings: Any,
     finfet_bulk_records: Any,
+    stack_records: Any,
     ignore_mos_bulk_warnings: Any,
     bulk_warnings: Any,
     placeholder_warnings: Any,
@@ -764,6 +765,8 @@ def _aggregate_lvs_findings(
     mismatches.extend(
         bulk_disclosures(finfet_bulk_records, CATEGORY_DEVICE_FINFET_BULK_TIED)
     )
+    # Issue #8191: `options.normalize_stacks` disclosure (empty list is a no-op).
+    mismatches.extend(stack_disclosures(stack_records))
     mismatches.extend(ignore_mos_bulk_warnings)  # Issue #5125
 
     if bulk_warnings:
@@ -1229,7 +1232,7 @@ def run_lvs(
 
     import klayout.db as kdb
 
-    from .lvs_layout_stage import _resolve_layout_stage
+    from .lvs_layout_stage import _resolve_layout_stage, _stack_normalise
     from .lvs_passive_pairing import curated_pairing
 
     # Validate the gate-level reference before starting layout extraction.
@@ -1277,6 +1280,11 @@ def run_lvs(
     reference_placeholder_classes = ref_stage.reference_placeholder_classes
     supply_universe = ref_stage.supply_universe
     reference_netlist = ref_stage.reference_netlist
+    # Issue #8191: `options.normalize_stacks` reduces every circuit pair the two
+    # netlists share, then runs the flattens both stages deferred to it.
+    stack_records = _stack_normalise(
+        (layout_netlist, reference_netlist), request, opts, flatten_warnings
+    )
 
     (
         layout_circuit,
@@ -1683,6 +1691,7 @@ def run_lvs(
         anchor_warnings=anchor_warnings,
         constant_warnings=constant_warnings,
         finfet_bulk_records=finfet_bulk_records,
+        stack_records=stack_records,
         ignore_mos_bulk_warnings=ignore_mos_bulk_warnings,
         bulk_warnings=bulk_warnings,
         placeholder_warnings=placeholder_warnings,
@@ -1706,6 +1715,7 @@ def run_lvs(
         layout_spec,
         layout_counts=layout_known_limit_counts,
         reference_counts=ref_stage.reference_known_limit_counts,
+        normalize_stacks=opts.normalize_stacks,
     )
 
     return assemble_lvs_report(
@@ -2125,6 +2135,7 @@ def _reconstruct_lvs_request(
     # Includes []: explicitly disabling the finding must survive a replay.
     options.update(_supply_nets_replay_options(echoed))
     options.update(finfet_bulk_replay_options(echoed))
+    options.update(stack_replay_options(echoed))  # Issue #8191
     if options:
         request["options"] = options
     # Issue #3014: replay the applied `hints.constant_nets` bindings; other
@@ -3734,22 +3745,6 @@ def _resolve_gate_level_pin_orders(
 
     pin_orders, sources = _merge_pin_order_sources(plan)
     return _GateLevelPinOrders(pin_orders, pdk_info, sources)
-
-
-def _apply_finfet_bulk_policy(
-    layout_netlist: kdb.Netlist,
-    layout_spec: Mapping[str, Any],
-    finfet_layout: bool,
-    finfet_bulk: Mapping[str, str] | None,
-) -> list[dict[str, Any]]:
-    """Run ``options.finfet_bulk`` per circuit; a no-op (no top lookup) unless
-    the layout is FinFET and the policy is set."""
-    if not (finfet_layout and finfet_bulk):
-        return []
-    return apply_finfet_bulk_hierarchy(
-        _select_circuit(layout_netlist, layout_spec.get("top"), "layout"),
-        finfet_bulk,
-    )
 
 
 def _select_resolve_and_combine(

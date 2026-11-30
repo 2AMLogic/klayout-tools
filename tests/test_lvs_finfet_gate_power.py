@@ -247,6 +247,7 @@ def test_assemble_lvs_report_wires_the_derivation():
             ignore_mos_bulk=False,
             supply_nets=["VPWR", "VGND"],
             finfet_bulk=None,
+            normalize_stacks=False,
             finfet_layout=True,
             power_connectivity_enabled=True,
         )
