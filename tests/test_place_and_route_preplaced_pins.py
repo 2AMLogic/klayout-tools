@@ -13,9 +13,11 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
+from klayout_tools import place_and_route_preplaced_pins as preplaced_pins
 from klayout_tools.place_and_route import (
     PlaceAndRouteError,
     _stage_script_lines,
@@ -126,7 +128,14 @@ GOLDEN_LINES = _PRE_CHANGE_GOLDEN.splitlines()
 PLACE_PINS = "place_pins -hor_layers met3 -ver_layers met2"
 
 
-def _place_script(io_spec=IO, **extra):
+def _place_script(io_spec=IO, pins_preplaced=False):
+    with mock.patch.object(
+        preplaced_pins, "def_pins_preplaced", return_value=pins_preplaced
+    ):
+        return _stage_script_lines_place(io_spec)
+
+
+def _stage_script_lines_place(io_spec):
     return _stage_script_lines(
         stage="place",
         checkpoint_in="in.odb",
@@ -152,7 +161,6 @@ def _place_script(io_spec=IO, **extra):
         output_dir="/tmp/x",
         route_critical_nets_percentage=0,
         max_antenna_repair_iterations=0,
-        **extra,
     )
 
 

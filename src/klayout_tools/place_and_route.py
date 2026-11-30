@@ -185,7 +185,6 @@ from .place_and_route_power_audit import (
 )
 from .place_and_route_power_pins import _POWER_PIN_PATTERNS as _POWER_PIN_PATTERNS
 from .place_and_route_power_pins import rail_label_evidence
-from .place_and_route_preplaced_pins import def_pins_preplaced
 from .place_and_route_reports import (
     build_congestion,
     detailed_route_convergence,
@@ -1084,9 +1083,6 @@ def _run_single_corner(
     # across the stage loop below, for the response's `warnings` entry.
     liberty_warning_lines: list[str] = []
 
-    # Issue #8293: decided once, in Python, before any script is generated.
-    pins_preplaced = def_pins_preplaced(floorplan, netlist_path, hdl_toplevel)
-
     for stage in stages_to_run:
         script_path = os.path.join(output_dir, f"pnr_{hdl_toplevel}_{stage}.tcl")
         metrics_path = os.path.join(output_dir, f"{hdl_toplevel}_{stage}_metrics.json")
@@ -1124,7 +1120,6 @@ def _run_single_corner(
             max_antenna_repair_iterations=max_antenna_repair_iterations,
             macro_liberty_paths=macro_liberty_paths,
             library=library,
-            pins_preplaced=pins_preplaced,
         )
         write_script(
             script_path, lines, label="place-and-route", error_cls=PlaceAndRouteError

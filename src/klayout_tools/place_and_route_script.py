@@ -884,7 +884,6 @@ def _stage_script_lines(
     macro_liberty_paths: list[str] | None = None,
     instance_groups: list[dict[str, Any]] | None = None,
     multicycle: list[dict[str, Any]] | None = None,
-    pins_preplaced: bool = False,
 ) -> list[str]:
     from ._power_activity import power_activity_lines
 
@@ -973,7 +972,7 @@ def _stage_script_lines(
     if stage == "place":
         assert io_spec is not None
         lines += place_fixed
-        lines += place_pins_lines(io_spec, pins_preplaced)
+        lines += place_pins_lines(io_spec, floorplan, netlist_path, hdl_toplevel)
         lines += [
             *_wire_rc_lines(io_spec, library),
             _global_placement_call(

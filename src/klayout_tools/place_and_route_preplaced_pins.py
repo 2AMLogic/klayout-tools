@@ -66,15 +66,20 @@ def check_preplaced_pin_constraints(
         )
 
 
-def place_pins_lines(io_spec: dict[str, Any], pins_preplaced: bool) -> list[str]:
+def place_pins_lines(
+    io_spec: dict[str, Any],
+    floorplan: dict[str, Any],
+    netlist_path: str,
+    hdl_toplevel: str,
+) -> list[str]:
     """The ``place`` stage's ``set_io_pin_constraint``/``place_pins`` lines.
 
-    Issue #8293: ``[]`` when ``pins_preplaced`` -- a ``floorplan.def_path``
+    Issue #8293: ``[]`` when :func:`def_pins_preplaced` -- a ``floorplan.def_path``
     DEF that already places every port makes PPL reject ``place_pins``
     (``PPL-0107``). The decision is made in Python, so every other request's
     script stays byte-identical.
     """
-    if pins_preplaced:
+    if def_pins_preplaced(floorplan, netlist_path, hdl_toplevel):
         return []
     return [
         *pin_constraint_lines(io_spec.get("pin_constraints", [])),
