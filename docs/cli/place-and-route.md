@@ -4046,8 +4046,8 @@ concurrently. Per job:
 
 - The request's directory (minus `.klt/` and `.git/`) is uploaded as one tree,
   capped at 256 MiB, plus that unit's request (`pdk.rebuild_corners` replaced
-  by `pdk.corner`). The netlist and macro LEF/GDS must be under the request
-  directory; one outside it is refused before any upload
+  by `pdk.corner`). The netlist, macro LEF/GDS and a `floorplan.def_path` (method `def`) must be
+  under the request directory; one outside it is refused before any upload
   (`batch_input_outside_tree`, `batch_input_too_large`).
 - The runner executes `klt place-and-route` on the unit request with
   `--backend local`. This flag overrides a worker's `KLT_SIM_BACKEND=batch`
