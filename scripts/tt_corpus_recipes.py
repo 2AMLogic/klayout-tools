@@ -145,7 +145,7 @@ def candidate(result: dict) -> dict:
     return entry
 
 
-def agree(macro: str, key: str, rows: list[dict]):
+def agree(macro: str, key: str, rows: list[dict]) -> object:
     values = [row.get(key) for row in rows]
     if any(value != values[0] for value in values):
         raise ValueError(f"result files disagree on {key} for {macro}")
