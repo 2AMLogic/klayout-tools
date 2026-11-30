@@ -7,7 +7,7 @@ report violations as structured data.
 klt drc <file> --deck sky130|gf180mcu|sg13g2|sg13cmos5l [--top <cell>] [--rules '<id|glob>,...'] [--expect-deck-hash <hash>] [--pdk <variant> [--pdk-root <path>]] [--negative-control <layout> [--negative-control-categories <A,B>]] [--format text|json]
 klt drc --deck sky130|gf180mcu|sg13g2|sg13cmos5l --list-rules [--format text|json]
 klt drc <file> --engine both --deck <name> [--deck-file <path> | --pdk <variant> [--pdk-root <path>]] [--format text|json]
-klt drc <file> --engine klayout [--deck-file <path> | --pdk <variant> [--pdk-root <path>]] [--timeout-s <seconds>] [--allow-deck-errors] [--allow-missing-host-tools] [--min-klayout-version <X.Y.Z>] [--klayout-binary <path>] [--negative-control <layout> [--negative-control-categories <A,B>]] [--expect-rule-categories <N> | --expect-rule-categories-file <path>] [--expect-deck-hash <hash>] [--format text|json]
+klt drc <file> --engine klayout [--deck-file <path> | --pdk <variant> [--pdk-root <path>]] [--timeout-s <seconds>] [--allow-deck-errors] [--allow-missing-host-tools] [--min-klayout-version <X.Y.Z>] [--klayout-binary <path>] [--repeat <N>] [--negative-control <layout> [--negative-control-categories <A,B>]] [--expect-rule-categories <N> | --expect-rule-categories-file <path>] [--expect-deck-hash <hash>] [--format text|json]
 klt drc <file> --deck <name> --waivers <waivers.json> [--format text|json]
 klt drc <file> --deck <name> -o <report.json[.gz]> [--format text|json]
 klt drc <request.json>|-|'{...}' [--format text|json]
@@ -105,6 +105,17 @@ klt drc --check <report.json> [<file>] [--rerun] [--format text|json]
   named but non-runnable binary is an error naming its source, never a
   silent fallback to `PATH`. See "Engine" → `"klayout"` → "Pinning the
   KLayout application".
+- `--repeat N` — run the native deck `N` times (`--engine klayout` only;
+  `N` an integer 1–50; issue #8141), each in a fresh `klayout` subprocess,
+  and add a top-level `repeat` block to the report saying whether the marker
+  set was stable: `requested`, `stable`, `distinct_marker_sets`, and per run
+  its `violation_count` and `marker_set_sha256`. Everything else in the
+  report — `status`, `violations`, the exit code — is run 1's, exactly as a
+  single run would produce it; an unstable set also prints one warning to
+  stderr. Without the flag the report has no `repeat` key. Refused for
+  `--engine curated`/`both`, and for `N` outside 1–50 or not an integer.
+  Request field: `repeat`. See "Engine" → `"klayout"` → "Pinning the KLayout
+  application" → "Reproducibility".
 - `--negative-control LAYOUT` — run the same deck first against a
   known-bad fixture and require findings (both engines; issues #3076,
   #4320). See "Engine" → `"klayout"` → "Negative control".
@@ -205,6 +216,7 @@ A `--engine klayout` run, with the native deck's own script globals:
 | `allow_missing_host_tools` | boolean | `--allow-missing-host-tools` |
 | `min_klayout_version` | string | `--min-klayout-version` (dotted decimal, e.g. `"0.30.12"`) |
 | `klayout_binary` | string | `--klayout-binary` (a path, resolved relative to the request document's directory) |
+| `repeat` | integer | `--repeat` (1–50, `--engine klayout` only; a non-integer, `0`, a negative or an over-limit value is an application error, exit `1`, the same as the flag) |
 | `negative_control` | string | `--negative-control` (a path, resolved relative to the request document's directory) |
 | `negative_control_categories` | string | `--negative-control-categories` (comma-separated) |
 | `expect_rule_categories` | positive integer | `--expect-rule-categories` (booleans, floats, strings, `0` and negatives are rejected) |
@@ -806,9 +818,15 @@ back to `PATH`. Every `--engine klayout` report records
 the resolved override path when one was in force, else the PATH-resolved
 absolute path of the `klayout` that ran — the bare name `klayout` only when
 nothing on `PATH` resolves — so a committed envelope can always answer
-*which* `klayout` produced it. A `--list-rule-categories` listing records
-the same field. `klt` does not fetch KLayout — supply any build you trust.
-In a pinned throwaway environment:
+*which* `klayout` produced it. Beside it, `environment.klayout_binary_sha256`
+(issue #8141) is the lowercase bare-hex SHA-256 of that file, or `null` when
+the recorded path is not a readable existing file (the bare-name fallback) —
+recorded, never a failure. Two builds of the same version print the same
+`-v`, so `provenance.klayout_version` cannot tell them apart and only this
+digest can; a wrapper script on `PATH` is hashed as the wrapper, not as the
+application it launches. A `--list-rule-categories` listing records
+`klayout_binary` only. `klt` does not fetch KLayout — supply any build you
+trust. In a pinned throwaway environment:
 
 ```
 KLT_KLAYOUT_BINARY=/opt/klayout-0.30.12/klayout \
@@ -837,7 +855,49 @@ allow-list on purpose ("the tree passes today with an EMPTY allow-list, and
 that is the property worth keeping", `.github/workflows/ci.yml`), and
 `--allow-prefix` suits only a consumer whose CI does not defend that
 property. The bare-name recording (`klayout`, nothing on `PATH` resolved)
-is not a finding.
+is not a finding, and neither is the digest: a hex string is not a path, so
+`lint-envelope`/`scan` leave `klayout_binary_sha256` alone and `scrub_payload`
+carries it through unchanged.
+
+**Reproducibility: the marker set is not a function of the input (issue
+#8141).** A marker count from `--engine klayout` is treated as a result of
+the input, the deck and the KLayout version. It is not. Two official KLayout
+0.30.12 builds, each run single-threaded in a fresh process on a
+byte-identical 464-byte GDS with a 17-line deck, returned different marker
+counts for the same `well.drc(separation(guard, euclidian) <= 15.um)
+.polygons(0.001.um)` expression — `0` in 8/8 runs on one, `3` in 24/24 on
+the other — although both print the same `klayout -v` string:
+
+| Build | Binary SHA-256 | Markers per run |
+| ----- | -------------- | --------------: |
+| Ubuntu 24, `klayout 0.30.12-1 amd64` | `1e67b171e2582f584cff1e719244bc14a9f24dda04d3228cab1a1c0af4005395` | 0 in 8/8 |
+| macOS 27.2.1, Apple Silicon | `227b0d4c1d9e92d31e0882f1f0f0f840163eccc3615b8a5a28dd43b8450ee2cf` | 3 in 24/24 |
+
+On the macOS build the same expression inside a larger deck also *alternated
+between repeated runs* — 3 markers in 4 of 12 deep-mode runs and 7 of 12
+flat-mode runs — with every intermediate identical across the repeats; only
+the separation stage's exclusion polygon and edge pairs varied. The
+reproduction (a self-contained generator, the deck and both builds' output)
+is in the issue. A deck that clears three markers on one host and reports
+them on another cannot be compared, signed off or replayed from its report,
+so:
+
+- Compare `environment.klayout_binary_sha256`, not
+  `provenance.klayout_version`, when deciding whether two reports came from
+  the same engine.
+- Run a `separation`-sensitive deck with `--repeat N` (8 is the
+  reproduction's count) before signing it off: `repeat.stable: false` means
+  the recorded verdict is run 1's and may not be the deck's. An unstable set
+  also warns on stderr. The compared fields are the *serialized* ones, so
+  under `--max-violations` a difference hidden past the cap shows only
+  through `violation_count` and `rule_counts`. A run that fails is never
+  folded into `stable`: with `--allow-deck-errors` a tolerated failure
+  behaves as in a single run, without it the whole invocation fails with
+  that error.
+
+The cause is in the KLayout engine (`Region#drc(separation(...))` in 0.30.12
+builds), **is not diagnosed, and has not been reported upstream**. klt's part
+is detection and provenance; an upstream report is an operator step.
 
 **`--deck-var NAME=VALUE` (issue #1302, repeatable).** Passes an additional
 `-rd NAME=VALUE` script global to the `klayout` subprocess, beyond the
@@ -4588,6 +4648,7 @@ On a run with findings:
 | `rule_counts`     | object\<string, int\>    | Per-rule-id violation counts; keys sorted for determinism.               |
 | `metrics`         | object                   | Declared-namespace re-keying of `violation_count` (issue #1847). See below. |
 | `violations_truncated`, `violations_serialized` | boolean, integer | Present only on an `--engine klayout --max-violations N` run where more than `N` violations were found (issue #4464): `violations` holds the first `N`, `violations_serialized` is its length. Absent otherwise. |
+| `repeat` | object | Present only on an `--engine klayout --repeat N` run (issue #8141): `{"requested": N, "stable": <bool>, "distinct_marker_sets": <int>, "runs": [{"violation_count", "marker_set_sha256"}, …]}` — whether the deck's marker set was the same in every one of the `N` fresh KLayout processes (`stable` is `distinct_marker_sets == 1`). Everything else in the report is run 1's, unchanged, so `status` and the exit code never follow this block. Absent without the flag. See "Engine" → `"klayout"` → "Pinning the KLayout application" → "Reproducibility". |
 | `violations`      | array\<object\>          | One entry per violating geometry, see below.                             |
 | `coverage`        | object                   | What was actually checked vs. what's present in the input stream, see below. |
 | `waived_count`, `waived_rule_counts`, `waived`, `unused_waivers` | integer, object\<string, int\>, array\<object\>, array\<object\> | Present only on a `--waivers` run (issue #3483): the markers a reviewed waiver file moved out of `violations`, with their justification; see "Waivers". Absent otherwise, so a default run's report is byte-identical. |
@@ -5182,7 +5243,11 @@ vary between two runs of identical inputs on different tool
 installs/PDK snapshots; so (issue #5660) are an `--engine klayout` report's
 `environment.klayout_binary` (a host-local path) and
 `provenance.klayout_module_version` (the pip wheel), which a report committed
-before that change never carried. Every other
+before that change never carried — and likewise (issue #8141) its
+`environment.klayout_binary_sha256` and its `repeat` block: the digest for
+the same reason (a report committed before it never carried one), and
+`repeat` because a replay is a single run that never writes one. A build
+difference still surfaces through the diffed violations. Every other
 field (including `status`, `violation_count`, `violations`, and the hashes
 cheap mode also checks) is load-bearing. `provenance.klayout_version_mismatch` (issue #1490) is
 deliberately **not** excluded: unlike the raw version strings, whether the

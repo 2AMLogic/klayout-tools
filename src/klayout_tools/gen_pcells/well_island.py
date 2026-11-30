@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 from ._common_params import (
     declare_cut_and_metal_params,
     declare_metal_label_present,
+    declare_ring_gap_contact_enclosure,
     declare_tap_and_well_layers,
 )
 from ._ring_shapes import _draw_ring_shapes
@@ -42,10 +43,10 @@ def _build_well_island_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         WELL_ENCLOSURE_MARGIN_UM,
         _clamp_cut_boxes,
         _insert_boxes,
-        _ring_layout,
         _well_box_um,
         _well_island_label_point,
     )
+    from klayout_tools.gen_ring_layout import standalone_ring_layout
 
     class _WellIslandPCell(kdb.PCellDeclarationHelper):
         """Named-net, isolated well/tap island (issue #1421).
@@ -234,6 +235,7 @@ def _build_well_island_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 default=WELL_ENCLOSURE_MARGIN_UM,
                 hidden=True,
             )
+            declare_ring_gap_contact_enclosure(self)
 
         def display_text_impl(self) -> str:
             return f"well_island({self.net or 'unnamed'})"
@@ -243,17 +245,7 @@ def _build_well_island_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             li_tap = self.layout.layer(self.tap_layer)
             li_contact = self.layout.layer(self.contact_layer)
             li_metal = self.layout.layer(self.metal_layer)
-            contacts_ns = self.contacts_per_side_ns or self.contacts_per_side
-            contacts_ew = self.contacts_per_side_ew or self.contacts_per_side
-            info = _ring_layout(
-                self.inner_width_um,
-                self.inner_height_um,
-                self.ring_width_um,
-                (contacts_ns, contacts_ew),
-                self.ring_gap_side,
-                self.ring_gap_um,
-                self.ring_gap_offset_um,
-            )
+            info = standalone_ring_layout(self, dbu)
             _draw_ring_shapes(
                 self,
                 li_tap,
@@ -270,7 +262,11 @@ def _build_well_island_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                     self.cell,
                     self.layout.layer(self.well_layer),
                     dbu,
-                    [_well_box_um(info, self.well_margin_resolved_um)],
+                    [
+                        _well_box_um(
+                            info, self.well_margin_resolved_um, self.mfg_grid_um, dbu
+                        )
+                    ],
                 )
             if self.net and self.metal_label_present:
                 anchor = _well_island_label_point(info)

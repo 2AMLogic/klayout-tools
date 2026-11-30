@@ -19,8 +19,8 @@ from klayout_tools import gen_compose_ladder_floors as ladder_floors
 from klayout_tools import gen_compose_landing_pads as pads
 from klayout_tools.gen_compose import (
     _VIA_LANDING_SIZE_UM,
-    _drawn_leg_footprint_region,
     _resolve_intermediate_landing_pad_sizes,
+    drawn_leg_footprint_region,
 )
 from klayout_tools.gen_compose_via_cuts import via_drop_cut_side_um
 from test_gen_compose import pdk_root as pdk_root
@@ -148,7 +148,7 @@ def test_collision_footprints_measure_the_shrunk_pads(pdk_root):
     pad_box = next(b for b in boxes if b[0] == _MET1)
     assert pad_box[2] == pytest.approx((0.84, 0.84, 1.16, 1.16))
     # A pad on the leg's own route layer is terminal: unchanged footprint.
-    footprint = _drawn_leg_footprint_region(
+    footprint = drawn_leg_footprint_region(
         [(0.0, 1.0), (2.0, 1.0)], 0.3, [drop], [], dbu, _MET2, minimal
     )
     assert footprint.bbox().width() * dbu >= 0.3

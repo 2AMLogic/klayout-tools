@@ -138,7 +138,7 @@ DIAGNOSTIC_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 def classify_diagnostics(log_text: str) -> list[dict[str, str]]:
     """Classify structured diagnostics from a Xyce log, per
     :data:`DIAGNOSTIC_PATTERNS` (one match per code, same shape and
-    severity conventions as ``sim._classify_diagnostics``).
+    severity conventions as ``sim.classify_diagnostics``).
     """
     diagnostics: list[dict[str, str]] = []
     for code, pattern in DIAGNOSTIC_PATTERNS:

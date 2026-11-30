@@ -33,6 +33,9 @@ calculations import those helpers at call time.
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
+from functools import partial
+from types import SimpleNamespace
 from typing import Any
 
 from .gen_base import (
@@ -72,7 +75,6 @@ from .gen_layer_params import (
     _cap_geometry_min_um,
     _check_cap_stack_supported,
     _contact_gate_extra_offset_um,
-    _cut_fixed_size_um,
     _deck_min_width_um,
     _device_implant,
     _device_well_enclosure_um,
@@ -94,7 +96,7 @@ from .gen_layer_params import (
 )
 from .gen_pitch import _pitch_hints_and_warnings
 from .gen_res_head import _res_end_contact_um, _res_head_len_um, _res_head_note
-from .gen_ring_layout import _guard_ring_gap_contact_enclosure_um
+from .gen_ring_layout import standalone_ring_cut_params, standalone_ring_layout
 from .gen_ring_ports import _ring_ports
 from .gen_snap import _GRID_DBU_UM, _grid_snapped, _mfg_grid_neighbours
 from .gen_voltage_flavor import _voltage_flavor_hints
@@ -1719,23 +1721,10 @@ def _guard_ring_validate(params: dict[str, Any]) -> None:
 def _guard_ring_describe(
     params: dict[str, Any], dbu: float, pdk_info: dict[str, Any]
 ) -> dict[str, Any]:
-    from .gen import _ring_layout
-
     family = _pdk_family(pdk_info["variant"])
     contacts_ns, contacts_ew = _guard_ring_axis_contacts(params)
-    contact_layer = _PDK_ROLE_LAYERS[family]["contact"]
-    info = _ring_layout(
-        params["inner_width_um"],
-        params["inner_height_um"],
-        params["ring_width_um"],
-        (contacts_ns, contacts_ew),
-        params["ring_gap_side"],
-        params["ring_gap_um"],
-        params["ring_gap_offset_um"],
-        gap_contact_enclosure_um=_guard_ring_gap_contact_enclosure_um(family),
-        dbu=dbu,
-        mfg_grid_um=mfg_grid_um(family, contact_layer),
-        contact_fixed_size_um=_cut_fixed_size_um(family, contact_layer),
+    info = standalone_ring_layout(
+        SimpleNamespace(**(params | standalone_ring_cut_params(family))), dbu
     )
     metal_pair = _PDK_ROLE_LAYERS[family]["metal"]
     metal_layer = {"layer": metal_pair[0], "datatype": metal_pair[1], "name": None}
@@ -1815,26 +1804,8 @@ _SEPARATION_EPS_UM = 1e-9
 _ANONYMOUS_NET_LABEL_PREFIX = "$"
 
 
-def _well_island_ring(params: dict[str, Any]) -> dict[str, Any]:
-    """``well_island``'s tap-ring layout, from its ``params`` -- the same
-    ``_ring_layout`` call its ``produce_impl`` makes, so the isolation math,
-    the reported ports and the drawn geometry all derive from one source."""
-    from .gen import _ring_layout
-
-    contacts_ns, contacts_ew = _guard_ring_axis_contacts(params)
-    return _ring_layout(
-        params["inner_width_um"],
-        params["inner_height_um"],
-        params["ring_width_um"],
-        (contacts_ns, contacts_ew),
-        params["ring_gap_side"],
-        params["ring_gap_um"],
-        params["ring_gap_offset_um"],
-    )
-
-
 def _largest_clearing_margin_um(
-    ring: dict[str, Any],
+    well_box: Callable[[float], tuple[float, float, float, float]],
     regions: list[dict[str, Any]],
     separation_um: float,
     min_margin_um: float,
@@ -1852,10 +1823,10 @@ def _largest_clearing_margin_um(
     still needs) so it can never trade a well-spacing violation for a
     well-enclosure one.
     """
-    from .gen import _box_separation_um, _well_box_um
+    from .gen import _box_separation_um
 
     def _clears(margin_um: float) -> bool:
-        box = _well_box_um(ring, margin_um)
+        box = well_box(margin_um)
         return all(
             _box_separation_um(box, region["box_um"])
             >= separation_um - _SEPARATION_EPS_UM
@@ -1877,7 +1848,13 @@ def _largest_clearing_margin_um(
     return lo * _GRID_DBU_UM
 
 
-def _well_island_isolation(params: dict[str, Any], family: str) -> dict[str, Any]:
+def _well_island_isolation(
+    params: dict[str, Any],
+    family: str,
+    ring: dict[str, Any],
+    grid_um: float,
+    dbu: float,
+) -> dict[str, Any]:
     """Resolve ``well_island``'s well geometry against its isolation request.
 
     Runs *before* any geometry is produced (see
@@ -1988,13 +1965,14 @@ def _well_island_isolation(params: dict[str, Any], family: str) -> dict[str, Any
             "warnings": warnings,
         }
 
-    ring = _well_island_ring(params)
+    well_box = partial(_well_box_um, ring, grid_um=grid_um, dbu=dbu)
+
     if different and separation_um is not None:
         resolved = _largest_clearing_margin_um(
-            ring, different, separation_um, min_margin_um, requested_margin_um
+            well_box, different, separation_um, min_margin_um, requested_margin_um
         )
         if resolved is None:
-            floor_box = _well_box_um(ring, min_margin_um)
+            floor_box = well_box(min_margin_um)
             worst = min(
                 different,
                 key=lambda region: _box_separation_um(floor_box, region["box_um"]),
@@ -2024,7 +2002,7 @@ def _well_island_isolation(params: dict[str, Any], family: str) -> dict[str, Any
                 f"{margin_um:.4g}um to satisfy the requested well separation"
             )
 
-    well_box_um = _well_box_um(ring, margin_um)
+    well_box_um = well_box(margin_um)
     keepout_box_um = (
         None
         if separation_um is None
@@ -2122,7 +2100,8 @@ def _well_island_describe(
 ) -> dict[str, Any]:
     family = _pdk_family(pdk_info["variant"])
     contacts_ns, contacts_ew = _guard_ring_axis_contacts(params)
-    info = _well_island_ring(params)
+    cuts = standalone_ring_cut_params(family, well_island=True)
+    info = standalone_ring_layout(SimpleNamespace(**(params | cuts)), dbu)
     metal_pair = _PDK_ROLE_LAYERS[family]["metal"]
     metal_layer = {"layer": metal_pair[0], "datatype": metal_pair[1], "name": None}
     net = params["net"] or None
@@ -2138,7 +2117,7 @@ def _well_island_describe(
         pdk_variant=pdk_info["variant"],
     )
 
-    isolation = _well_island_isolation(params, family)
+    isolation = _well_island_isolation(params, family, info, cuts["mfg_grid_um"], dbu)
     notes = _ring_gap_notes(info, params["ring_gap_side"])
     notes.extend(
         _ring_contact_gap_notes(
@@ -2217,13 +2196,14 @@ def _well_island_layer_params(
     well = _role_layer_info(family, "well")
     metal_label = _role_layer_info(family, "metal_label")
     implant = _role_layer_info(family, "well_tap_implant")
-    isolation = _well_island_isolation(params, family)
+    cuts = standalone_ring_cut_params(family, well_island=True)
+    dbu = _GRID_DBU_UM  # The reference PCell library draws at 1 nm.
+    ring = standalone_ring_layout(SimpleNamespace(**(params | cuts)), dbu)
+    isolation = _well_island_isolation(params, family, ring, cuts["mfg_grid_um"], dbu)
     return {
         "tap_layer": _role_layer_info(family, "tap"),
         "contact_layer": _role_layer_info(family, "contact"),
-        "contact_fixed_size_um": _cut_fixed_size_um(
-            family, _PDK_ROLE_LAYERS[family].get("contact")
-        ),
+        **cuts,
         "metal_layer": _role_layer_info(family, "metal"),
         "metal_label_layer": (
             metal_label if metal_label is not None else kdb.LayerInfo(0, 0)
