@@ -153,6 +153,19 @@ def _print_measurement(measurement: dict) -> None:
             )
 
 
+def _print_instance_params_not_carried(uncarried: dict[str, list[str]] | None) -> None:
+    """One ``instance_params_not_carried:`` line (issue #8196), or nothing
+    when the field is ``null`` (no reference netlist) or ``{}``: per shared
+    leaf model, the call-site parameters the reference sets that the
+    extracted cards leave at the subcircuit's own default."""
+    if not uncarried:
+        return
+    listed = "  ".join(
+        f"{model}({', '.join(params)})" for model, params in uncarried.items()
+    )
+    print(f"instance_params_not_carried: {listed}")
+
+
 def _print_tops(tops: list | None) -> None:
     """The text report's ``tops:`` section (issue #5494) -- nothing at all on
     a single-top run, where ``tops`` is ``null``.
@@ -256,6 +269,9 @@ def _print_text(report: dict) -> None:
     # Additive (issue #2890): only printed when both sides declare the same
     # pins in a different order.
     _print_mismatch(report.get("pin_order_mismatch"), "pin_order_mismatch")
+    # Additive (issue #8196): only printed when the reference sets call-site
+    # parameters the extracted cards of a shared model do not carry.
+    _print_instance_params_not_carried(report.get("instance_params_not_carried"))
 
     testbenches = report["testbenches"]
     if testbenches:

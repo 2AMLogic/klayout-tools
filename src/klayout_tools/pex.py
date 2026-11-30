@@ -69,6 +69,7 @@ from .pex_netlist_text import (
     _dut_declares_a_circuit,
     _expand_reference_includes,
     _has_include_card,
+    _instance_params_not_carried,
     _instantiated_model_counts,
     _logical_cards,
     _reference_is_hierarchical,
@@ -2595,6 +2596,9 @@ def run_pex(
     ``null`` -- all three describe a measurement leg's testbench
     ``X...``-line reuse, which this mode does not do. Without a
     ``reference_netlist`` the envelope is byte-identical to before.
+    ``instance_params_not_carried`` (issue #8196) comes off the same two
+    files in every mode that has a reference, ``null`` without one -- see
+    :func:`_instance_params_not_carried`.
 
     **``device_only_leg`` (issue #3298)** adds a third, parasitic-free leg:
     the same layout is extracted again with ``parasitics=False`` (no star
@@ -2901,29 +2905,21 @@ def run_pex(
         )
     )
 
-    # Issue #2402: a device model/`.subckt` divergence (e.g. a MOS
-    # voltage-flavour mismatch) is orthogonal to both diagnostics above --
-    # it can fire (or not) independently of whether the top-level pin lists
-    # agree -- so it is computed unconditionally, once, from the same two
-    # netlists' own text, before either side simulates. See
-    # `_model_mismatch`'s own docstring. Computed in `--measure-command` mode
-    # too (issue #2478): unlike the two pin-list diagnostics, it compares
-    # what the two netlists *contain*, which is independent of how either
-    # side was measured.
-    # Issue #5477: computed in `--extract-only` mode too whenever the caller
-    # supplied a `--reference-netlist` -- comparing the two netlists' text
-    # needs no measurement leg at all, and there it is reported, not enforced
-    # (`status` stays `not_checked`, the exit code stays 4). `run_pex` states
-    # why once.
-    model_mismatch = (
-        None
-        if not schematic_netlist_path
-        else _model_mismatch(
-            reference_netlist=schematic_netlist_path,
-            extracted_netlist=extracted_netlist_path,
-            extracted_top=extract_report["top"],
-        )
+    # Issues #2402, #5477 and #8196: the reference-vs-extracted netlist-text
+    # diagnostics are orthogonal to the two pin-list ones above and to every
+    # measurement leg, so both are computed unconditionally, once, from the
+    # same two files' own text, before either side simulates -- in
+    # `--measure-command` mode (issue #2478) and in `--extract-only` mode
+    # with a `--reference-netlist` too, where they are reported, not
+    # enforced (`status` stays `not_checked`, the exit code stays 4). See
+    # each function's own docstring; `run_pex` states why once.
+    netlist_pair = dict(
+        reference_netlist=schematic_netlist_path,
+        extracted_netlist=extracted_netlist_path,
+        extracted_top=extract_report["top"],
     )
+    model_mismatch = _model_mismatch(**netlist_pair) if schematic_netlist_path else None
+    instance_params_not_carried = _instance_params_not_carried(**netlist_pair)
 
     testbenches_summary: list[dict[str, Any]] = []
     delta: list[dict[str, Any]] = []
@@ -3354,6 +3350,10 @@ def run_pex(
         # mismatch`/`flat_dut_mismatch`, it never skips the extracted-side
         # simulation and never changes `status` -- see `_model_mismatch`.
         "model_mismatch": model_mismatch,
+        # Additive field (issue #8196): per shared leaf model, the call-site
+        # parameter names the reference sets and the extracted cards do not
+        # (`null` without a reference, `{}` when all are carried); never enforced.
+        "instance_params_not_carried": instance_params_not_carried,
         # Additive fields (issue #2889): echo of `--flatten-schematic`
         # (`false` when not given) and, when given, the flattened schematic
         # DUT the schematic leg ran -- path, sha256 and inlining summary
