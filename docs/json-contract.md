@@ -1038,9 +1038,15 @@ unchanged in grading; issue #4188 adds a producer for it,
 `provenance.regeneration` (additive; no `schema_version` bump). The
 inventory-driven producers — `klt signoff --attest ITEM` for items 1, 8, 9
 and 10 (issue #5690) — populate `provenance.klayout_version` the same way:
-the `klayout` build resolved into the attesting process, which is the engine
-a declared `checks[].argv` command that imports `klayout.db` actually ran
-against (`null` when `klayout` is not importable). Like `klt_version`, it is
+the `klayout` build resolved into the attesting `klt` process (`null` when
+`klayout` is not importable). That is *not* automatically the engine a
+declared `checks[].argv` command that imports `klayout.db` ran against (issue
+#8201): the command runs with the attesting venv's `bin` stripped from `PATH`,
+so it imports whatever `klayout` its own resolved interpreter has, and the two
+agree only outside a venv or when the caller pins that interpreter to the same
+`klayout` version
+([cli/signoff.md](cli/signoff.md#item-2-declared-checks-optional---inventory-issue-4767),
+"Pinning `klayout` for item-2 regeneration"). Like `klt_version`, it is
 a version string in the `--check`/`--rerun` exclusion set, so committed
 evidence re-checked across a klayout upgrade still reports `match`. The inventory `--attest` reads is its own versioned contract —
 see "A versioned *input* contract" below.
@@ -2579,6 +2585,15 @@ values carry the field. `--engine both` retains it in
 They provide evidence only and do not affect the coverage verdict,
 `coverage_unknown`, or `--expect-rule-categories`.
 
+With `--engine klayout --keep-deck-artifacts DIR`, the DRC report adds
+`deck_artifacts.dir` and `deck_artifacts.files`. The latter maps
+`report.lyrdb`, `deck-stdout.log` and `deck-stderr.log` to objects with a
+`sha256` string (prefixed with `sha256:`) and an integer `bytes` count.
+The paths and digests describe the raw files from that execution. The CLI
+keeps the directory locked through the verdict write. A completed run that
+fails `--expect-deck-hash` leaves the previous verdict and raw files intact.
+`--check --rerun` excludes this optional field from its diff.
+
 **Deck stdout as additive evidence** (issue #6613): every `--engine
 klayout` DRC report carries a top-level `deck_output` object —
 `{"stdout": <str>, "truncated": <bool>, "line_count": <int>}` — holding
@@ -2864,8 +2879,8 @@ therefore still see that one hint line ahead of the envelope.
   | `drc` | `klayout_unavailable` | `--engine klayout` (issue #3076): the standalone `klayout` application binary is missing or could not be launched (run or `--min-klayout-version` probe) — the second opinion could not run. Exit `1`, never a verdict; not a bad-input error. See [docs/cli/drc.md](cli/drc.md) "Machine-readable failure codes". |
   | `drc` | `klayout_version_too_old` | `--engine klayout`: the `klayout` application (`--klayout-binary`, `$KLT_KLAYOUT_BINARY` or `PATH`; the resolved binary is recorded as `environment.klayout_binary` on every run, issues #4950/#5844) is older than `--min-klayout-version`. Exit `1`; the deck is never launched. See [docs/cli/drc.md](cli/drc.md) "Machine-readable failure codes". |
   | `drc` | `negative_control_failed` | `--engine klayout --negative-control`: the known-bad fixture produced no violations (or missed a `--negative-control-categories` entry) under the same deck, so a clean verdict cannot be trusted. See [docs/cli/drc.md](cli/drc.md) "Negative control". |
-  | `pex`, `sim`, `place-and-route`, `netlist --output-dir` | `outdir_locked` | Another cooperating `klt` run owns this run's persistent output directory (or an ancestor/descendant of it). Exit `1`, empty stdout. Transient: retry after the owner finishes. See "Output-directory ownership" below. |
-  | `pex`, `sim`, `place-and-route`, `netlist --output-dir` | `outdir_lock_unavailable` | Ownership could not be established for a reason other than contention (unwritable lock registry, no `flock` on this platform or filesystem). Not retryable without changing the environment. Exit `1`, empty stdout. |
+  | `pex`, `sim`, `place-and-route`, `netlist --output-dir`, `drc --keep-deck-artifacts` | `outdir_locked` | Another cooperating `klt` run owns this run's persistent output directory (or an ancestor/descendant of it). Exit `1`, empty stdout. Transient: retry after the owner finishes. See "Output-directory ownership" below. |
+  | `pex`, `sim`, `place-and-route`, `netlist --output-dir`, `drc --keep-deck-artifacts` | `outdir_lock_unavailable` | Ownership could not be established for a reason other than contention (unwritable lock registry, no `flock` on this platform or filesystem). Not retryable without changing the environment. Exit `1`, empty stdout. |
 
 Under `--format text` (the default), errors remain the pre-existing
 plain-text stderr line: `klt <command>: <message>`. Text is a courtesy

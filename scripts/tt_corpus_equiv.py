@@ -27,6 +27,8 @@ import tempfile
 from pathlib import Path
 from statistics import mean
 
+from tt_corpus_baseline import measured_area
+
 from klayout_tools._digest import sha256_file_required
 from klayout_tools.equiv import EquivError, run_equiv
 
@@ -122,7 +124,7 @@ def classify(proof: dict, engine: str) -> tuple[str, str | None]:
 
 def check_measurement(
     root: Path, pair: dict, side: str, digest: str, count: int | None
-) -> None:
+) -> float:
     path = pair.get(f"{side}_report")
     if not isinstance(path, str) or not path:
         raise ValueError(f"missing {side} synthesis report path")
@@ -136,13 +138,24 @@ def check_measurement(
         raise ValueError(
             f"{side} instance count {count} differs from measured count {measured!r}"
         )
+    area = measured_area(report)
+    key = f"{side}_area_um2"
+    if key in pair and pair[key] != area:
+        raise ValueError(f"{side} area differs from the synthesis report")
+    return area
 
 
 def admit_counts(row: dict, pair: dict, root: Path) -> None:
     before, after = row["baseline_count"], pair.get("candidate_count")
     if type(pair.get("baseline_count")) is not int or before != pair["baseline_count"]:
         raise ValueError("baseline instance count differs from the pinned measurement")
-    check_measurement(root, pair, "candidate", row["candidate_sha256"], after)
+    area = check_measurement(root, pair, "candidate", row["candidate_sha256"], after)
+    baseline_area = row["baseline_area_um2"]
+    row["candidate_area_um2"] = area
+    if baseline_area:
+        row["area_reduction_pct"] = 100 * (baseline_area - area) / baseline_area
+    else:
+        row["area_exclusion_reason"] = "percentage undefined for zero baseline area"
     if before == 0:
         raise ValueError("percentage undefined for a zero baseline")
     row.update(candidate_count=after, reduction_pct=100 * (before - after) / before)
@@ -181,9 +194,12 @@ def check_design(
             work = Path(tmp)
             identity = checked_inputs(work, root, pair, liberty, deck)
             row.update(identity)
-            check_measurement(
+            area = check_measurement(
                 root, pair, "baseline", row["baseline_sha256"], row["baseline_count"]
             )
+            if "area_um2" in base and area != base["area_um2"]:
+                raise ValueError("baseline area differs from the pinned measurement")
+            row["baseline_area_um2"] = area
             proof = (
                 prove(work, pair["top"], engine)
                 if saved is None
@@ -231,14 +247,28 @@ def run(
     included = len(reductions)
     excluded = len(rows) - included
     average = mean(reductions) if included else None
-    value = f"{average:g}%" if average is not None else "unavailable"
+    area_reductions = [
+        row["area_reduction_pct"] for row in rows if "area_reduction_pct" in row
+    ]
+    area_mean = mean(area_reductions) if area_reductions else None
+
+    def summary(label, value, count):
+        amount = f"{value:g}%" if value is not None else "unavailable"
+        coverage = f"{count} included, {len(rows) - count} excluded"
+        return f"Mean {label} reduction {amount} ({coverage})"
+
     return {
         "schema_version": 1,
         "designs": rows,
         "included": included,
         "excluded": excluded,
         "mean_reduction_pct": average,
-        "headline": f"mean {value} across {included} designs, {excluded} excluded",
+        "area_included": len(area_reductions),
+        "area_excluded": len(rows) - len(area_reductions),
+        "mean_area_reduction_pct": area_mean,
+        "headline": summary("area", area_mean, len(area_reductions))
+        + ". "
+        + summary("instance-count", average, included),
     }
 
 

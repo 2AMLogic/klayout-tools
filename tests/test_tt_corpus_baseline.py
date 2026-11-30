@@ -61,6 +61,7 @@ def report(project, deck=DECK):
         "status": "ok",
         "hdl_toplevel": project["macro"],
         "instance_count": 53,
+        "area_um2": 17.25,
         "instance_counts_by_type": {"leaf": 5},
         "engine_version": "0.67",
         "provenance": {
@@ -250,3 +251,34 @@ def test_tool_builds_rejects_a_banner_that_is_only_a_compile_stamp(
     )
     with pytest.raises(ValueError, match="could not identify abc build"):
         tool_builds()
+
+
+@pytest.mark.parametrize(
+    "fields, reason",
+    [
+        ({"cells_without_area": ["hard_ip"]}, "hard_ip"),
+        (
+            {"warnings": {"by_category": {"macro_area_excluded": 1}}},
+            "macro_area_excluded",
+        ),
+        ({"area_um2": -1}, "invalid"),
+        ({"area_um2": True}, "invalid"),
+        ({"warnings": None}, "invalid synthesis warning summary"),
+    ],
+)
+def test_partial_area_excludes_only_that_design(tmp_path, monkeypatch, fields, reason):
+    first, second = PROJECTS[:2]
+    for project in (first, second):
+        cache_project(tmp_path, project)
+    # run_fixture supplies the subprocess results keyed by the requested top.
+    result = run_fixture(
+        tmp_path,
+        monkeypatch,
+        {
+            first["macro"]: (0, {**report(first), **fields}),
+            second["macro"]: (0, {**report(second), "area_um2": 0}),
+        },
+    )
+    assert reason in result["designs"][0]["exclusion_reason"]
+    assert "area_um2" not in result["designs"][0]
+    assert result["designs"][1]["area_um2"] == 0

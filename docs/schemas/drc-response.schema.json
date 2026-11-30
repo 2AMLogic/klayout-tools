@@ -67,6 +67,7 @@
         "coverage_assertion": {"$ref": "#/$defs/coverage_assertion"},
         "deck_output": {"$ref": "#/$defs/deck_output"},
         "repeat": {"$ref": "#/$defs/repeat"},
+        "deck_artifacts": {"$ref": "#/$defs/deck_artifacts"},
         "native_deck": {
           "type": "object",
           "description": "`--engine klayout`/`both` without `--deck-file`, when the PDK's family main script (gf180mcu `tech/drc/gf180mcu.drc`) was resolved (issue #4002). Absent otherwise.",
@@ -98,7 +99,8 @@
           "engine_deck_errors": false,
           "coverage_assertion": false,
           "deck_output": false,
-          "repeat": false
+          "repeat": false,
+          "deck_artifacts": false
         }
       },
       "additionalProperties": true
@@ -411,6 +413,34 @@
         }
       ],
       "additionalProperties": true
+    },
+    "deck_artifact_file": {
+      "type": "object",
+      "required": ["sha256", "bytes"],
+      "properties": {
+        "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "bytes": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": false
+    },
+    "deck_artifacts": {
+      "description": "Raw files from this native KLayout execution, retained on explicit request. File names are relative to dir.",
+      "type": "object",
+      "required": ["dir", "files"],
+      "properties": {
+        "dir": {"type": "string"},
+        "files": {
+          "type": "object",
+          "required": ["report.lyrdb", "deck-stdout.log", "deck-stderr.log"],
+          "properties": {
+            "report.lyrdb": {"$ref": "#/$defs/deck_artifact_file"},
+            "deck-stdout.log": {"$ref": "#/$defs/deck_artifact_file"},
+            "deck-stderr.log": {"$ref": "#/$defs/deck_artifact_file"}
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
     },
     "deck_output": {
       "description": "The deck's own captured stdout, kept as additive execution evidence on every `--engine klayout` run that produced a report (issue #6613) -- citable, never a verdict change. `stdout` holds the whole log (work-dir paths scrubbed to a placeholder) or, past the 500-line cap, its tail; `line_count` counts the whole captured stdout, so `truncated: true` means `line_count - 500` lines were dropped. Excluded from the `--rerun` diff.",
