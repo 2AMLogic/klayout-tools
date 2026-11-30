@@ -296,6 +296,60 @@ def test_repeated_multipin_single_pad_writes_via_stack_and_label(tmp_path, count
     ]
 
 
+def _routed_geometry(gds):
+    """The written top cell's route geometry: via cuts, Metal3 shapes, labels."""
+    layout = kdb.Layout()
+    layout.read(gds)
+    top = layout.top_cell()
+
+    def boxes(layer):
+        return sorted(
+            (s.bbox().left, s.bbox().bottom, s.bbox().right, s.bbox().top)
+            for s in top.shapes(layout.layer(*layer)).each()
+        )
+
+    labels = sorted(
+        (s.text.string, s.text.x, s.text.y)
+        for s in top.shapes(layout.layer(42, 10)).each()
+    )
+    return {
+        "via1": boxes(GF_VIA1),
+        "via2": boxes((38, 0)),
+        "metal3": boxes(GF_M3),
+        "labels": labels,
+    }
+
+
+@pytest.mark.parametrize("kind", ["label", "position"])
+def test_omitted_direction_is_the_same_pin_as_an_explicit_default(tmp_path, kind):
+    """``direction_deg`` defaults to 0, so a pin that omits it and a repeat of
+    it that spells out ``0`` are one pin: one via stack, one net label and one
+    connection in the spanning tree, whichever copy comes first."""
+    gds = _gf_layout(tmp_path / "top.gds", CELLS_A_B, PLACED_A_B)
+
+    def pin_a(direction):
+        if kind == "label":
+            return _gf_label("A", "p1", direction)
+        return _gf_position("A", 1, 1, direction)
+
+    def run(first, second):
+        output = str(tmp_path / f"routed_{kind}_{first}_{second}.gds")
+        pins = [pin_a(first), pin_a(second), _gf_label("B", "p2", 180)]
+        report = route(_gf_request(gds, [_gf_net(pins)], output))
+        assert report["status"] == "clean"
+        return report["routes"], _routed_geometry(output)
+
+    baseline_routes, baseline_geometry = run(None, None)
+    row = baseline_routes[0]
+    assert [leg["length_um"] for leg in row["legs"]] == [60]
+    assert len(row["endpoints"]) == 3
+    assert len(baseline_geometry["via1"]) == len(baseline_geometry["via2"]) == 2
+    assert len(baseline_geometry["metal3"]) == 3
+    assert len(baseline_geometry["labels"]) == 1
+    for spelling in [(0, 0), (None, 0), (0, None)]:
+        assert run(*spelling) == (baseline_routes, baseline_geometry), spelling
+
+
 @pytest.mark.parametrize("x_um, y_um", [(1e308, 1), (1, -1e308), (4294968.296, 1)])
 def test_off_layout_position_returns_json_error(tmp_path, capsys, x_um, y_um):
     gds = _gf_layout(tmp_path / "top.gds", CELLS_A_B, PLACED_A_B)

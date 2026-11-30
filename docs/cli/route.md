@@ -73,10 +73,11 @@ paths resolve against the request file's directory.
   connection in the spanning tree. Pins
   count as the same only when everything that defines the pin agrees -- for a
   label pin `label`, `layers`, `access` and `direction_deg`; for a position pin
-  the point, the metal it resolves to and `direction_deg`. The same cell and
-  point on two different metals (`layer`), or with a different `direction_deg`,
-  is two pins, each validated and routed on its own -- in the same net or in
-  different nets.
+  the point, the metal it resolves to and `direction_deg`. An omitted
+  `direction_deg` is its default of 0, so it agrees with an explicit `0`. The
+  same cell and point on two different metals (`layer`), or with a different
+  `direction_deg`, is two pins, each validated and routed on its own -- in the
+  same net or in different nets.
 - `options.overlap_check`: only `"report"` (the default) is supported in this
   slice. `options.output` is optional; omitted means a dry run that routes and
   reports without writing a layout. The output is the input layout plus the

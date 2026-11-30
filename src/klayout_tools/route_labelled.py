@@ -194,15 +194,16 @@ def _port_identity(pin: dict[str, Any], port: dict[str, Any] | None) -> tuple[An
     point, metal and ``direction_deg`` (``port`` is its resolved port). Pins
     that agree on all of it share one port -- a pin listed twice is one pin --
     and pins that differ in any of it each get their own."""
+    direction = pin["direction_deg"] or 0  # omitted = the default, 0: same pin
     if port is None:
-        return ("label", pin["label"], repr(pin["spec"]), pin["direction_deg"])
+        return ("label", pin["label"], repr(pin["spec"]), direction)
     layer = port["layer"]
     return (
         "position",
         port["x_um"],
         port["y_um"],
         (layer["layer"], layer["datatype"]),
-        pin["direction_deg"],
+        direction,
     )
 
 
