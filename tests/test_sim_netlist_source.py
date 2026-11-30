@@ -306,3 +306,51 @@ def test_dry_run_carries_caveat(tmp_path):
     assert GATE_LEVEL_CAVEAT_CODE in _codes(dry)
     plain = sim.run_sim(str(_request(tmp_path, deck)), dry_run=True)
     assert GATE_LEVEL_CAVEAT_CODE not in _codes(plain)
+
+
+# --- SPICE scoping of .model cards (PR #8349 review) -----------------------
+
+_SCOPE_CONTROL = """\
+.model timed d_dff(clk_delay=50p)
+.model to_digital adc_bridge(in_low=0.9 in_high=0.9)
+Va a 0 PWL(0 0 1n 1.8)
+Abound [a] [da] to_digital
+Aff da dclk dset drst dq dqb timed
+"""
+_LOCAL_INVERTER = ".subckt unused i o\n.model timed d_inverter\n.ends\n"
+_LOCAL_GAIN = ".subckt unused i o\n.model to_digital gain(gain=2)\n.ends\n"
+
+
+@pytest.mark.parametrize("subckt_first", [False, True])
+def test_local_model_in_unused_subckt_does_not_hide_top_level_gate(subckt_first):
+    body = _SCOPE_CONTROL + "Rload out 0 100k\n"
+    text = _LOCAL_INVERTER + body if subckt_first else body + _LOCAL_INVERTER
+    found = scan_gate_level_deck({"n": (text, None)})
+    assert found is not None and found["analog_element"] == "Rload"
+
+
+@pytest.mark.parametrize("subckt_first", [False, True])
+def test_local_model_in_unused_subckt_does_not_flip_top_level_bridge(subckt_first):
+    text = (
+        _LOCAL_GAIN + _SCOPE_CONTROL if subckt_first else _SCOPE_CONTROL + _LOCAL_GAIN
+    )
+    assert scan_gate_level_deck({"n": (text, None)}) is None
+
+
+@pytest.mark.parametrize("top_first", [False, True])
+def test_subckt_a_card_prefers_its_local_model(top_first):
+    sub = ".subckt blk i o\n.model m adc_bridge\nAm [i] [o] m\n.ends\n"
+    top = ".model ff d_dff\n.model m gain\nX1 a b blk\nVa a 0 DC 1\n"
+    text = top + sub if top_first else sub + top
+    assert scan_gate_level_deck({"n": (text, None)}) is None
+
+
+def test_gate_model_only_in_unused_subckt_is_silent():
+    text = ".subckt unused i o\n.model g d_genlut\n.ends\nR1 a 0 1k\n"
+    assert scan_gate_level_deck({"n": (text, None)}) is None
+
+
+def test_gate_model_in_reached_subckt_counts():
+    text = ".subckt blk i o\n.model g d_genlut\n.ends\nX1 a b blk\nR1 a 0 1k\n"
+    found = scan_gate_level_deck({"n": (text, None)})
+    assert found is not None and found["gate_model_types"] == ["d_genlut"]

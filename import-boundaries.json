@@ -1176,6 +1176,7 @@
         "klayout_tools.sim_monte_carlo",
         "klayout_tools.sim_monte_carlo_rollup",
         "klayout_tools.sim_netlist_identity",
+        "klayout_tools.sim_netlist_source",
         "klayout_tools.sim_netlist_includes",
         "klayout_tools.sim_noise",
         "klayout_tools.sim_noise_contributors",

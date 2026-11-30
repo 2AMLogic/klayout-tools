@@ -25,6 +25,11 @@ The scan is textual and deliberately narrow:
   closure does not define, because on sky130 a transistor is such a call
   into the PDK library.
 
+Model names are resolved by SPICE scope: a ``.model`` inside a ``.subckt`` is
+local to it. Gate models count only at the top level or in a subcircuit
+reached from a top-level ``X`` call. Nested ``.subckt`` definitions are not
+scoped separately (all subcircuit names are one flat namespace).
+
 The netlist's ``.include`` closure is scanned with the same resolver as
 ``environment.device_multiplier``. The request's ``models_lib`` is not
 scanned.
@@ -90,7 +95,10 @@ def _last_name(card: str) -> str | None:
 
 class _Deck:
     def __init__(self) -> None:
-        self.models: dict[str, str] = {}
+        #: ``.model`` cards by enclosing scope: ``""`` is the top level, any
+        #: other key a subcircuit name (a ``.model`` inside a ``.subckt`` is
+        #: local to it in ngspice).
+        self.models: dict[str, dict[str, str]] = {"": {}}
         self.subckts: dict[str, list[_Card]] = {}
         self.top: list[_Card] = []
 
@@ -108,16 +116,44 @@ class _Deck:
             elif lowered.startswith(".model"):
                 tokens = re.split(r"[\s(]+", lowered, maxsplit=3)
                 if len(tokens) >= 3:
-                    self.models[tokens[1]] = tokens[2]
+                    scope = stack[-1] if stack else ""
+                    self.models.setdefault(scope, {})[tokens[1]] = tokens[2]
             elif not lowered.startswith("."):
                 (self.subckts[stack[-1]] if stack else self.top).append((card, label))
 
-    def is_analog(self, card: str, visiting: frozenset[str] = frozenset()) -> bool:
+    def model_type(self, name: str, scope: str) -> str | None:
+        """Resolve ``name`` in ``scope``'s local map, then the top level."""
+        if scope and name in self.models.get(scope, {}):
+            return self.models[scope][name]
+        return self.models[""].get(name)
+
+    def reached(self) -> set[str]:
+        """Subcircuit names reachable from top-level ``X`` calls."""
+        seen: set[str] = set()
+        todo = [c for c, _ in self.top]
+        while todo:
+            card = todo.pop()
+            if card[0].lower() != "x":
+                continue
+            name = _last_name(card)
+            if name is None or name in seen or name not in self.subckts:
+                continue
+            seen.add(name)
+            todo.extend(c for c, _ in self.subckts[name])
+        return seen
+
+    def gate_types(self) -> set[str]:
+        scopes = {""} | self.reached()
+        return {t for sc in scopes for t in self.models.get(sc, {}).values()}
+
+    def is_analog(
+        self, card: str, visiting: frozenset[str] = frozenset(), scope: str = ""
+    ) -> bool:
         letter = card[0].lower()
         if letter in _ANALOG_LETTERS:
             return True
         if letter == "a":
-            model_type = self.models.get(_last_name(card) or "")
+            model_type = self.model_type(_last_name(card) or "", scope)
             return model_type is not None and not (
                 model_type.startswith("d_") or model_type in _BRIDGE_MODEL_TYPES
             )
@@ -128,7 +164,7 @@ class _Deck:
             return False
         body = self.subckts.get(name)
         return body is None or any(
-            self.is_analog(c, visiting | {name}) for c, _ in body
+            self.is_analog(c, visiting | {name}, name) for c, _ in body
         )
 
 
@@ -142,7 +178,7 @@ def scan_gate_level_deck(
     deck = _Deck()
     for text, label in sources.values():
         deck.add(text, label)
-    gates = sorted(set(deck.models.values()) & GATE_MODEL_TYPES)
+    gates = sorted(deck.gate_types() & GATE_MODEL_TYPES)
     if not gates:
         return None
     for card, label in deck.top:
