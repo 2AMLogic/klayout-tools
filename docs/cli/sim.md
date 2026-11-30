@@ -4774,7 +4774,7 @@ equilibrium is found; klt does not promise any particular one, so check the
 measurement, not the hint.
 
 To make a wrong equilibrium visible instead of silent, declare
-[`analysis.op_check`](#detecting-a-metastable-operating-point-analysisop_check)
+[`analysis.op_check`](#detecting-a-metastable-operating-point-analysisop_check-issue-5077)
 on the `op`, and see its "Pinning a node" note for the deterministic
 workaround.
 
