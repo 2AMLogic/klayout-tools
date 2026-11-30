@@ -5369,6 +5369,26 @@ what acquires the recorded name; there is deliberately no `--top` override
 on `--check --rerun`, because the replay's scope must be the report's own
 recorded evidence, not the re-runner's independent memory of it.
 
+**Negative control on the rerun (issue #8217).** A report recorded with
+`--negative-control` replays that control first, exactly as a fresh run
+does, for either engine: `--rerun` reads `negative_control.file` and
+`expected_categories` from the committed report and runs the same deck over
+the control before the real layout, so the fresh report carries its own
+`negative_control` block and the two compare like-for-like. The curated
+engine used to drop the control on replay, so the fresh `negative_control`
+was `null` and every controlled report drifted on that field alone (exit
+`3`) -- the only way to make full mode pass was to record the report
+*without* the control, the opposite of what the flag is for. The file is
+resolved **as recorded**: a path given relative on the original run anchors
+to the current working directory, so re-verify from the directory the report
+was produced in (the same rule `--check` applies to a relative `file`). Two
+failure modes are reported as errors, never as a silent `match`: a control
+that no longer produces a recorded category (a deck change that stopped
+dispatching the rule) fails the rerun with the original run's ``negative
+control ... failed on the same deck`` message (exit `1`), and a control file
+absent on the checking host fails with an error naming that file as the
+recorded negative control (exit `1`) rather than a generic mismatch.
+
 ### `--check` on an `--engine both` (crosscheck) report
 
 A committed `klt drc --engine both` envelope (`mode: "crosscheck"`) carries no
@@ -5553,6 +5573,14 @@ is checked first with the same `--deck`, `--top`, `--rules` and `--pdk*`
 options, and the block has the same shape. `--waivers` is **not** applied to
 the fixture run, so a waiver cannot hide the control's violations. Without
 the flag the report carries no `negative_control` block.
+
+`--check --rerun` replays the recorded control for either engine (issue
+#8217) -- `negative_control.file`, resolved as recorded (a relative path
+anchors to the current working directory), and `expected_categories` -- so a
+controlled report re-verifies as `match` instead of drifting on a fresh
+`negative_control: null`. A control that no longer fires, or whose file is
+absent on the checking host, fails the rerun (exit `1`) rather than passing
+silently. See "Full mode (`--rerun`)".
 
 ## Seal-ring coverage
 
