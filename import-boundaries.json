@@ -463,6 +463,7 @@
         "klayout_tools.gen_compose_footprints",
         "klayout_tools.gen_compose_ladder_floors",
         "klayout_tools.gen_compose_landing_pads",
+        "klayout_tools.gen_compose_layer_override",
         "klayout_tools.gen_compose_layer_rules",
         "klayout_tools.gen_compose_pad_conflicts",
         "klayout_tools.gen_compose_pad_notch",
