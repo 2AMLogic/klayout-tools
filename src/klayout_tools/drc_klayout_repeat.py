@@ -138,6 +138,9 @@ def run_drc_klayout_engine_repeated(
     first = run_drc_klayout_engine(*args, **kwargs)
     if repeat is None:
         return first
+    # Later runs retain diagnostics only if the deck fails.
+    if kwargs.get("keep_deck_artifacts") is not None:
+        kwargs["_publish_artifacts_on_success"] = False
     runs = [_run_record(first)]
     for _ in range(repeat - 1):
         runs.append(_run_record(run_drc_klayout_engine(*args, **kwargs)))

@@ -2695,8 +2695,14 @@ by `--check`, which an argv-dependent value could not be. `klt signoff
 --attest 2 --input STREAM` with no `--inventory` has nowhere to put one.
 
 Declared `argv` commands run with the tool virtualenv's `bin` directory
-removed from `PATH` when klt itself runs inside a venv (`uvx`, pipx), so a bare
-`python3` in an `argv` is the repository's interpreter, not klt's. The one
+removed from `PATH` whenever klt itself runs inside any virtualenv
+(`sys.prefix != sys.base_prefix`: `uv tool`, `uv run`, pipx, `uvx` or a plain
+`python3 -m venv`), so a bare `python3` in an `argv` never resolves to klt's
+own interpreter. The removal keys on the running interpreter alone, not on how
+it was installed: when `klayout-tools` sits in the repository's **own** `.venv`
+(`uv run klt signoff …` or `.venv/bin/klt …`), the directory removed is
+`.venv/bin` itself, and a bare `python3` falls through to the *system*
+interpreter rather than the repository's `.venv` (issue #8201). The one
 name that removal must not take is restored: a run-scoped shim directory
 holding a single `klt` symlink to the venv's entry point is prepended to the
 command's `PATH`, so a bare `klt` resolves to the very `klt` running the
@@ -2730,6 +2736,21 @@ command's interpreter already sees. Verified 2026-11-17 on klt 0.9.x
 `["python3", "-c", "import tomli_w"]` fails as above, and the same check with
 the absolute path of a separate venv that has `tomli_w` passes.
 
+An absolute interpreter path is a debugging aid, not a committed recipe.
+`checks[].argv` is recorded **verbatim** in `attestation.checks[].argv`, so the
+host path lands in the envelope: `klt env-provenance lint-envelope` then fails
+on `attestation.checks.<n>.argv.0` — `klt env-provenance scan` too when the
+path sits under a home directory ([env-provenance.md](env-provenance.md)) — and
+`klt signoff --attest 2 --check` fails the check with `error: "launch_failed"`
+on any checkout or CI runner that lacks the path. `local_only: true` avoids the
+`launch_failed` (the command is skipped, its committed outcome carried) but the
+recorded path still fails the lint. Measured 2026-11-30 on Linux (klt on main
+`30d158bf3`): a passing absolute-path check yields `violations` on
+`attestation.checks.3.argv.0` and a `home-path` leak under `scan`, and
+`--check` after that venv was removed reports `(launch_failed)`. Keep `argv`
+host-independent (`["python3", ...]`) in anything you commit, and pin the
+interpreter's *environment* instead.
+
 A third option keeps the bare `python3` in `argv`: put an **exec-wrapper**
 `python3` in a directory of your own on `PATH`, mirroring the symlink-dir
 recipe consumer READMEs give for exposing a pinned `klt`. The wrapper is a
@@ -2745,9 +2766,67 @@ the same check through the wrapper passes, and the venv's own `python3 -I`
 passes). The strip stays deliberate (#4192, #5860, #5565): klt removes only
 the tool venv's own `bin` directory from `PATH`, and the wrapper directory is
 the consumer's, so it survives — putting the venv's `bin` itself on `PATH`
-changes nothing, that being the one directory stripped. The absolute
-interpreter path remains the more explicit choice: the wrapper changes what
-every bare `python3` in the inventory means.
+changes nothing, that being the one directory stripped. The wrapper is still
+the blunter tool — it changes what every bare `python3` in the inventory
+means — but the absolute interpreter path is recorded verbatim (above), so it
+suits a one-off run, not a committed envelope.
+
+**Pinning `klayout` for item-2 regeneration and `klayout.db` checks (issue
+#8201).** The module that matters most here is `klayout` itself. The usual
+item-2 declared check — regenerate the stream under the pinned engine and
+compare bytes — needs the *same* `klayout` wheel the attesting klt resolved.
+The stream's bytes depend on the exact `klayout` that wrote them, and
+`klayout-tools` declares only a floor (`klayout>=0.30`), so an unpinned
+install resolves whatever release the index serves that day. Under the
+stripping above, a bare `python3` that falls through to the system interpreter
+has either no `klayout` (`ModuleNotFoundError`) or a different one, and the
+byte comparison then fails outright, or — when the system interpreter carries
+a different `klayout` — passes under an engine `provenance.klayout_version`
+does not describe. Read the target version first — `klayout_version` from
+`klt version --format json` on the build that will attest, or the committed
+envelope's `provenance.klayout_version`: the engine that actually wrote the
+bytes, never `klayout_version_expected` (the "Recorded" case in
+[version.md](version.md#pinning-the-klayout-engine-version)) — then keep
+`checks[].argv` host-independent (`["python3", "tools/regen.py",
+"layout/top.gds"]`) and make the interpreter that bare `python3` resolves to
+carry `klayout==<version>`:
+
+- **Two environments.** Provision `klayout==<version>` in a dedicated check or
+  project venv whose `bin` sits on `PATH` ahead of the system directories, and
+  invoke klt from a *separate* tool environment pinned to the same engine:
+  `uvx --with "klayout==<version>" --from "klayout-tools==<klt_version>" klt
+  signoff --attest 2 …`, or a separate tool venv's `bin/klt`. Only the tool
+  environment's `bin` is stripped, so `python3` resolves to the project venv
+  while a bare `klt` still resolves to the attesting klt through the shim.
+- **A non-venv CI Python.** Where klt runs with
+  `sys.prefix == sys.base_prefix` — e.g. `actions/setup-python` with
+  `pip install "klayout-tools==<klt_version>" "klayout==<version>"` — `PATH`
+  is left unchanged, and the declared `python3` is the very interpreter klt
+  resolved its engine in.
+- **A single venv plus the exec-wrapper.** When `klayout-tools` and
+  `klayout==<version>` share one venv (the repository's own `.venv` under
+  `uv run`), put the exec-wrapper `python3` directory above on `PATH`: it
+  re-execs that venv's interpreter, whose `klayout` is the one klt resolved.
+
+Measured 2026-11-30 on Linux through `klt signoff --attest 2 --inventory`
+(klt on main `30d158bf3`, KLayout 0.30.13), regenerating a one-rectangle GDS
+with `gds2_write_timestamps` off and comparing its bytes with the committed
+stream. With klt invoked from the repository's own `.venv` and only that
+`bin` and the system directories on `PATH`, `python3 tools/regen.py` resolves
+to `/usr/bin/python3` and fails with `ModuleNotFoundError: No module named
+'klayout'` (exit `3`). With a project venv pinned to `klayout==0.30.13` ahead
+of the system directories on `PATH` and klt from a separate tool venv, the
+same bare `python3` passes with an identical GDS, a control that regenerates
+the rectangle 10 nm wider fails the byte comparison, and the committed `argv`
+stays `["python3", "tools/regen.py", "layout/top.gds"]` with `lint-envelope`
+clean — as does the exec-wrapper recipe. Nothing in klt compares the two
+engines: with `klayout==0.30.14` in the project venv and the attesting klt on
+0.30.13, a declared check asserting `klayout.__version__ == "0.30.13"` fails
+(exit `3`) — the command ran 0.30.14 while the attesting process, the only
+thing `provenance.klayout_version` measures, resolved 0.30.13. The pin is
+therefore a version *match*, not a bare `pip install klayout`. The same
+interpreter selection is reported on the 0.9.2 PyPI wheel (KLayout 0.30.14)
+in #8201.
 
 ##### Minting above the grading pin
 
