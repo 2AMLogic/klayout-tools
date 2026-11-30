@@ -4346,14 +4346,12 @@ def _cited_envelope(
 
 
 # The RFC 6901 traversal itself moved to :mod:`._json_pointer` when
-# ``evidence claims``/``evidence render`` adopted it (issue #6860); these
-# aliases keep this module's long-standing private names -- and the tests
-# that import them -- pointing at the one shared implementation. The empty
+# ``evidence claims``/``evidence render`` adopted it (issue #6860). Keep the
+# resolver alias for callers that import it from this module. The empty
 # pointer ``""`` ("the whole document") still never reaches the resolver
 # through this module: :func:`_normalize_evidence_pointer` normalizes it to
 # ``None`` (an absent pointer), which is the same citation by definition.
 _resolve_json_pointer = _json_pointer.resolve_json_pointer
-_unescape_json_pointer_token = _json_pointer.unescape_json_pointer_token
 
 
 def _yield_samples_content_hash(
