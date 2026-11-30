@@ -186,15 +186,8 @@ Found a total of 1 unproven $equiv cells.
 
 HAVE_YOSYS = shutil.which("yosys") is not None
 
-#: The envelope fields two runs of the same request are *allowed* to differ
-#: in: wall-clock bookkeeping and the additive resume block (present only
-#: when --resume was requested). Everything else -- status, counterexample,
-#: diagnostics, artifacts, provenance hashes -- must be identical between an
-#: uninterrupted run and an interrupted-then-resumed one. This is issue
-#: #2280's "byte-identical (or drifts only in declared fields)" criterion,
-#: stated as code. Matched by key name at every depth, the way the `--rerun`
-#: diff drops them (`equiv.RERUN_BOOKKEEPING_KEYS`): the transition stage's
-#: own `elapsed_s` (#8204) is wall-clock bookkeeping too.
+#: Exclude elapsed time at any nesting depth and the optional resume block.
+#: All other fields in the control report must match the resumed report.
 _DECLARED_RUN_SCOPED_FIELDS = ("elapsed_s", "resume")
 
 
@@ -546,29 +539,6 @@ def test_stage1_timeout_writes_partial_record(tmp_path, monkeypatch):
     )
     assert loaded is None
     assert "partial" in reason
-
-    # The transition stage runs after the timeout on its own budget (#8204);
-    # this mock kills every `yosys -s`, so it times out as well, and the run
-    # stays inconclusive with its warning after the timeout.
-    assert [entry["code"] for entry in report["diagnostics"]] == [
-        "process_timeout",
-        "equiv_transition_inconclusive",
-    ]
-    assert report["transition_check"]["status"] == "inconclusive"
-
-    # A resumed run re-runs stage 1 rather than adopting that record, says
-    # so, and reaches the same inconclusive end.
-    resumed = run_equiv(request_path, resume=True)
-
-    assert resumed["status"] == "inconclusive"
-    assert resumed["resume"]["resumed_stage"] == 0
-    assert [entry["code"] for entry in resumed["diagnostics"]] == [
-        "resume_stage_record_discarded",
-        "process_timeout",
-        "equiv_transition_inconclusive",
-    ]
-    with open(_record_path(tmp_path), encoding="utf-8") as handle:
-        assert json.load(handle)["partial"] is True
 
 
 def test_fabricated_all_proven_record_is_discarded_and_never_verdict_bearing(

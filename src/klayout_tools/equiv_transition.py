@@ -83,6 +83,14 @@ class TransitionOutcome:
     script_path: str | None = None
     log_path: str | None = None
 
+    def terminal_diagnostic(self) -> dict[str, str]:
+        """Explain a fallback when the stage-1 timeout rules out stage 2."""
+        summary = _fallback_summary(self.status, self.block["reason"])
+        return {
+            **self.diagnostic,
+            "message": f"{summary}. Stage 2 was skipped after the stage 1 timeout.",
+        }
+
 
 # --------------------------------------------------------------------------- #
 # Yosys scripts
@@ -208,6 +216,13 @@ def _outcome(
     )
 
 
+def _fallback_summary(status: str, reason: str) -> str:
+    return (
+        f"register-transition check {status.replace('_', ' ')}: {reason} -- "
+        "not a mismatch verdict by itself"
+    )
+
+
 def _fallback(
     status: str,
     reason: str,
@@ -220,11 +235,8 @@ def _fallback(
         "not_proven": ("info", "equiv_transition_not_proven"),
         "unsupported": ("info", "equiv_transition_unsupported"),
     }.get(status, ("warning", "equiv_transition_inconclusive"))
-    message = (
-        f"register-transition check {status.replace('_', ' ')}: {reason} -- "
-        "not a mismatch verdict by itself; the bounded counterexample "
-        "search (stage 2) decides"
-    )
+    summary = _fallback_summary(status, reason)
+    message = f"{summary}; the bounded counterexample search (stage 2) decides"
     return _outcome(
         status,
         elapsed_s,
