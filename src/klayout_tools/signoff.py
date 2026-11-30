@@ -37,14 +37,7 @@ import subprocess
 from collections.abc import Callable, Mapping
 from functools import cache
 from pathlib import Path
-from typing import (
-    Any,
-    NoReturn,
-    cast,
-    get_args,
-    get_origin,
-    get_type_hints,
-)
+from typing import Any, cast
 
 from . import _json_pointer
 from . import _report_verify_hints as hints
@@ -106,19 +99,23 @@ from .signoff_base import (
     DESCRIBE_GRADER_SCHEMA_VERSION,
     SCHEMA_VERSION,
     TIER_REPORT_SCHEMA_VERSION,
-    EnvelopeVersionSkewError,
     SignoffError,
     _citation_label,
     _finite_json_float,
     _read_envelope,
     _reject_json_constant,
-    input_set_digest,
 )
 from .signoff_base import (
     FLEET_REPORT_SCHEMA_VERSION as FLEET_REPORT_SCHEMA_VERSION,
 )
 from .signoff_base import (
+    EnvelopeVersionSkewError as EnvelopeVersionSkewError,
+)
+from .signoff_base import (
     _read_json_source as _read_json_source,
+)
+from .signoff_base import (
+    input_set_digest as input_set_digest,
 )
 
 # Item 8's `citation.attestation` disclosure block, split out for the
@@ -126,6 +123,12 @@ from .signoff_base import (
 from .signoff_characterization import (
     attach_characterization_attestation as _attach_characterization_attestation,
 )
+
+# Envelope classification and typed validation (issue #2033/#2198), moved to
+# a leaf sibling (issue #8165) so `signoff_attest_item8` recognises cited
+# envelopes without importing this orchestrator. Re-imported *by name* so
+# `signoff._classify` keeps resolving for the callers left in this module.
+from .signoff_classify import _classify, _classify_failure_reason
 from .signoff_composition import compose_rows, composed_count_field
 from .signoff_corner_box import CornerBox, corner_member_outcome, read_corner_box
 
@@ -154,14 +157,6 @@ from .signoff_derived_rows import (
     multi_row_info,
     read_require_derived_rows,
 )
-
-# The typed envelope shapes this boundary validates against (issue #2033) live
-# in their own module since issue #2313 -- ~300 lines of pure `TypedDict`
-# declarations with no runtime logic, following the same split as
-# `extract_report.py`. Every moved name is re-imported here *by name* so
-# `signoff.<name>` keeps resolving exactly as it did before the split; the
-# `X as X` form marks the ones with no call site left in this module as
-# deliberate re-exports rather than dead imports.
 from .signoff_details import (
     _DETAIL_BUILDERS,
     _drc_rule_selection_detail,
@@ -177,43 +172,14 @@ from .signoff_disclosed_evidence import (
 # rewriting the cross-check shape into the single-engine `drc` envelope the
 # existing grading rules read, at the ingestion boundary.
 from .signoff_drc_crosscheck import crosscheck_disclosure, crosscheck_project
-from .signoff_envelopes import (
-    _ENVELOPE_SHAPES,
-    _SCALAR_CHECKS,
-    _UNION_ORIGINS,
-    _EvidenceEnvelope,
-)
-from .signoff_envelopes import _DrcEnvelope as _DrcEnvelope
-from .signoff_envelopes import _DrcRequired as _DrcRequired
-from .signoff_envelopes import _EnvelopeCommon as _EnvelopeCommon
-from .signoff_envelopes import _ErcEnvelope as _ErcEnvelope
-from .signoff_envelopes import _ErcRequired as _ErcRequired
-from .signoff_envelopes import _ErrorEnvelope as _ErrorEnvelope
-from .signoff_envelopes import _ErrorRequired as _ErrorRequired
-from .signoff_envelopes import _ExtractEnvelope as _ExtractEnvelope
-from .signoff_envelopes import _ExtractRequired as _ExtractRequired
+
+# The typed evidence-envelope union from #2313; the shapes and lookup tables
+# it is validated against are read by `signoff_classify` since issue #8165.
+# Keep the functional-verification envelope importable through this module.
+from .signoff_envelopes import _EvidenceEnvelope
 from .signoff_envelopes import (
     _FunctionalVerificationEnvelope as _FunctionalVerificationEnvelope,
 )
-from .signoff_envelopes import (
-    _FunctionalVerificationRequired as _FunctionalVerificationRequired,
-)
-from .signoff_envelopes import _GenericEnvelope as _GenericEnvelope
-from .signoff_envelopes import _GenericRequired as _GenericRequired
-from .signoff_envelopes import _LvsEnvelope as _LvsEnvelope
-from .signoff_envelopes import _LvsRequired as _LvsRequired
-from .signoff_envelopes import _PexEnvelope as _PexEnvelope
-from .signoff_envelopes import _PexRequired as _PexRequired
-from .signoff_envelopes import _PlaceAndRouteEnvelope as _PlaceAndRouteEnvelope
-from .signoff_envelopes import _PlaceAndRouteRequired as _PlaceAndRouteRequired
-from .signoff_envelopes import _PowerEnvelope as _PowerEnvelope
-from .signoff_envelopes import _PowerRequired as _PowerRequired
-from .signoff_envelopes import _SimEnvelope as _SimEnvelope
-from .signoff_envelopes import _SimRequired as _SimRequired
-from .signoff_envelopes import _StaEnvelope as _StaEnvelope
-from .signoff_envelopes import _StaRequired as _StaRequired
-from .signoff_envelopes import _YieldEnvelope as _YieldEnvelope
-from .signoff_envelopes import _YieldRequired as _YieldRequired
 from .signoff_evidence_pin import (
     PIN_STALE,
     PIN_UNVERIFIABLE,
@@ -231,22 +197,14 @@ from .signoff_evidence_pin import (
 # builder), `signoff_fleet_reduction.py` (the per-block blocker reduction)
 # and `signoff_fleet_check.py` (the `--check` drift comparison), following
 # the same split precedent as `signoff_power_delivery` and
-# `signoff_envelopes`. Every moved name is re-imported here *by name* so
-# `signoff.<name>` keeps resolving exactly as it did before the split; the
+# `signoff_envelopes`. Public entry points and still-referenced helpers are
+# re-imported here *by name* so `signoff.<name>` keeps resolving; the
 # `X as X` form marks the ones with no call site left in this module as
 # deliberate re-exports rather than dead imports.
 from .signoff_fleet import DOC_PROSE_REPORT_PATHS as DOC_PROSE_REPORT_PATHS
 from .signoff_fleet import RUN_IDENTITY_REPORT_PATHS as RUN_IDENTITY_REPORT_PATHS
 from .signoff_fleet import VOLATILE_REPORT_PATHS as VOLATILE_REPORT_PATHS
-from .signoff_fleet import _blocking_item_view as _blocking_item_view
-from .signoff_fleet import _blocking_t1_item as _blocking_t1_item
 from .signoff_fleet import _check_signoff_report as _check_signoff_report
-from .signoff_fleet import _drc_coverage_rows as _drc_coverage_rows
-from .signoff_fleet import (
-    _load_committed_signoff_report as _load_committed_signoff_report,
-)
-from .signoff_fleet import _read_fleet_block_manifest as _read_fleet_block_manifest
-from .signoff_fleet import _ungraded_t1_items as _ungraded_t1_items
 from .signoff_fleet import build_fleet_report as build_fleet_report
 from .signoff_fleet import check_fleet_report as check_fleet_report
 from .signoff_fleet import check_tier_report as check_tier_report
@@ -254,6 +212,13 @@ from .signoff_generator_batch import (
     GeneratorExecution,
     match_approval,
     run_approved_generator,
+)
+from .signoff_git_source import git_scoped
+from .signoff_input_set import (
+    generic_input_set,
+    member_identity,
+    member_set_digest,
+    verify_generic_input_set,
 )
 
 # The joint-grid spec-row form (issue #6969), hooked into
@@ -337,6 +302,7 @@ from .signoff_runset import (
 from .signoff_runset import (
     REASON_RUNSET_UNRECOGNISED_DEVICE as _REASON_RUNSET_UNRECOGNISED_DEVICE,
 )
+from .signoff_sim_closure import sim_closure_disclosure, with_sim_closure
 from .signoff_spec_row_table import build_spec_row_records
 from .signoff_sta_constraints import (
     constraint_completeness_status,
@@ -350,7 +316,6 @@ from .signoff_sta_geometry import (
     sta_opt_in_refusal,
     sta_status_detail,
     sta_status_ok,
-    sta_timing_shape,
 )
 
 # The store-pin companion resolution (issue #5963): a `klt yield` citation
@@ -376,13 +341,10 @@ from .signoff_timing_margin import (
     _grade_timing_margin,
 )
 from .signoff_timing_margin import (
-    _missing_timing_margin as _missing_timing_margin,
-)
-from .signoff_timing_margin import (
     _row_margin_lacking_corners as _row_margin_lacking_corners,
 )
 
-# The 22 shared `_REASON_*` unmet-reason strings moved verbatim to the
+# The shared `_REASON_*` unmet-reason strings moved verbatim to the
 # stdlib-only `signoff_unmet_reasons` leaf in the same split as
 # `signoff_base` above (issue #7371), re-imported here *by name* so
 # `signoff.<name>` keeps resolving; the `X as X` form marks the one with
@@ -392,7 +354,6 @@ from .signoff_unmet_reasons import (
     _REASON_CHECK_FAILED,
     _REASON_COMMAND_FAILED,
     _REASON_COMMAND_TIMEOUT,
-    _REASON_ENVELOPE_VERSION_SKEW,
     _REASON_INVALID_EVIDENCE,
     _REASON_INVALID_POINTER,
     _REASON_NO_EVIDENCE,
@@ -410,26 +371,13 @@ from .signoff_unmet_reasons import (
     unmet_reason_counts,
 )
 from .signoff_unmet_reasons import (
-    _REASON_EVIDENCE_NOT_KLT_NATIVE as _REASON_EVIDENCE_NOT_KLT_NATIVE,
-)
-from .signoff_unmet_reasons import (
     _REASON_UNGRADEABLE_BY_BUILD as _REASON_UNGRADEABLE_BY_BUILD,
-)
-from .signoff_unmet_reasons import (
-    _REASON_WRONG_ITEM as _REASON_WRONG_ITEM,
 )
 from .signoff_upstream_source import read_upstream_source
 
 # The `klt yield` campaign-disclosure rollups (issue #2467), split out of
-# this file for its size-ratchet ceiling (issue #5815) and re-imported by
-# name so `signoff.<name>` keeps resolving; `X as X` marks deliberate re-exports.
+# this file for its size-ratchet ceiling (issue #5815).
 from .signoff_yield_disclosure import _yield_campaign_disclosure, graded_entry_campaign
-from .signoff_yield_disclosure import (
-    _yield_negative_control_rollup as _yield_negative_control_rollup,
-)
-from .signoff_yield_disclosure import (
-    _yield_sample_size_rollup as _yield_sample_size_rollup,
-)
 from .synthesize_abc import unmapped_comb_cells
 
 __all__ = [
@@ -1544,7 +1492,8 @@ def build_signoff(sources: list[str]) -> dict[str, Any]:
     be read/parsed as JSON, is not a JSON object, does not match a
     recognized envelope shape, or matches one but is malformed for it --
     missing a required field, or carrying one of the wrong type (issue
-    #2033; see :func:`_classify` and :func:`_validate_envelope`).
+    #2033; see :func:`_classify` and
+    :func:`klayout_tools.signoff_classify._validate_envelope`).
     """
     if not sources:
         raise SignoffError(
@@ -1591,428 +1540,6 @@ def build_signoff(sources: list[str]) -> dict[str, Any]:
         "provenance_consistency": provenance_consistency,
         "checks": checks,
     }
-
-
-# --------------------------------------------------------------------------- #
-# Reading + classifying input envelopes
-# --------------------------------------------------------------------------- #
-
-
-@cache
-def _shape_hints(kind: str) -> dict[str, Any]:
-    """Resolved annotations for ``kind``'s :data:`_ENVELOPE_SHAPES` entry.
-
-    Resolved rather than read raw off ``__annotations__`` because
-    ``signoff_envelopes.py`` (where the shapes are declared) uses
-    ``from __future__ import annotations``, so every annotation there is a
-    *string* until :func:`typing.get_type_hints` evaluates it.
-    Cached because the result is immutable per kind and this runs once per
-    ingested envelope.
-    """
-    return get_type_hints(_ENVELOPE_SHAPES[kind])
-
-
-def _matches_declared_type(annotation: Any, value: Any) -> bool:
-    """Whether ``value`` satisfies ``annotation`` -- the runtime half of a
-    declaration that is otherwise erased.
-
-    Deliberately shallow: containers are checked for their own type only
-    (``list[Any]`` means "a list", not "a list whose entries were also
-    validated"). Element-level validation is each producing verb's own
-    responsibility, and claiming it here would overstate what this boundary
-    proves. ``Any`` means "required to be present, unconstrained in shape"
-    -- used where a field's own value shape is genuinely polymorphic across
-    committed evidence (see ``_PexRequired.reference_netlist``).
-    """
-    if annotation is Any:
-        return True
-    origin = get_origin(annotation)
-    if origin in _UNION_ORIGINS:
-        return any(_matches_declared_type(arg, value) for arg in get_args(annotation))
-    check = _SCALAR_CHECKS.get(annotation)
-    if check is not None:
-        return check(value)
-    return isinstance(value, origin or annotation)
-
-
-def _type_label(annotation: Any) -> str:
-    """A short, human-readable rendering of ``annotation`` for an error
-    message (``dict[str, Any] | None`` rather than a ``typing``-qualified
-    repr)."""
-    return (
-        str(annotation).replace("typing.", "").replace("<class '", "").replace("'>", "")
-    )
-
-
-def _validate_envelope(
-    kind: str,
-    envelope: Mapping[str, Any],
-    source: str,
-    sta_fields: frozenset[str] = frozenset(),
-) -> None:
-    """Validate an envelope :func:`_classify` has already matched to ``kind``
-    against that kind's declared shape (:data:`_ENVELOPE_SHAPES`), raising
-    :class:`SignoffError` if it does not (issue #2033).
-
-    Required fields must be present and have their declared type. Manifest
-    grading validates its own STA fields so the refusal can report their
-    original values. Optional fields are checked by their readers.
-    """
-    hints = _shape_hints(kind)
-    required = _ENVELOPE_SHAPES[kind].__required_keys__
-    for field in sorted(required - sta_fields if kind == "sta" else required):
-        if field not in envelope:
-            raise SignoffError(
-                f"envelope '{source}' matches the klt {kind} shape but is "
-                f"missing required field '{field}' -- a malformed or "
-                "incomplete envelope is rejected rather than graded (see "
-                "docs/cli/signoff.md)"
-            )
-        value = envelope[field]
-        if not _matches_declared_type(hints[field], value):
-            raise SignoffError(
-                f"envelope '{source}' matches the klt {kind} shape but its "
-                f"required field '{field}' is {type(value).__name__}, expected "
-                f"{_type_label(hints[field])} -- a malformed envelope is "
-                "rejected rather than graded (see docs/cli/signoff.md)"
-            )
-
-
-#: Issue #2198: the kinds :func:`_classify` recognises by a **pair** of
-#: markers -- a primary marker that is unique to one verb's response, plus a
-#: shape discriminator that was added to that response later. One entry per
-#: such kind: ``(kind, primary field, the discriminators any one of which
-#: completes the match)``.
-#:
-#: An envelope carrying the primary marker but none of the discriminators is
-#: still refused (it is *not* graded as evidence of that kind -- the whole
-#: point of pairing the markers), but it is refused as
-#: :class:`EnvelopeVersionSkewError` /
-#: :data:`_REASON_ENVELOPE_VERSION_SKEW` rather than as a generic
-#: unrecognised shape, because that is overwhelmingly what it is: a
-#: well-formed response from a `klt` that predates the discriminator.
-#:
-#: ``sta`` is the only such kind today. Its primary marker,
-#: ``geometry_source``, shipped with the verb (#1959); its ``timing_status``
-#: discriminator is additive (#1865/#1915), so every `klt sta` response
-#: committed before that -- valid output from an already-stable verb -- has
-#: exactly this shape. A kind whose markers are *both* original (e.g.
-#: ``place-and-route``'s ``stage_reached``+``power``) has no version-skew
-#: shape and belongs nowhere in this table: it is matched by its own branch
-#: in :func:`_classify` long before the near-miss check runs.
-_NEAR_MISS_MARKERS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
-    ("sta", "geometry_source", ("timing_status", "corners")),
-)
-
-
-def _raise_unclassified(envelope: Mapping[str, Any], source: str) -> NoReturn:
-    """Refuse an envelope no kind's full marker set matched, as either
-    version skew or an unrecognised shape (issue #2198).
-
-    Called only from :func:`_classify`'s final ``else``, so a response that
-    legitimately classifies as some *other* kind can never be reported as a
-    near-miss. Separate from :func:`_classify` so that near-miss detection
-    does not add a branch to that already-branchy chain.
-    """
-    for kind, primary_field, discriminators in _NEAR_MISS_MARKERS:
-        if isinstance(envelope.get(primary_field), str):
-            missing = ", ".join(f"'{field}'" for field in discriminators)
-            raise EnvelopeVersionSkewError(
-                f"envelope '{source}' carries klt {kind}'s "
-                f"'{primary_field}' marker but none of the fields that "
-                f"identify its shape ({missing}) -- it looks like a klt "
-                f"{kind} response written before those fields existed, so "
-                f"it is refused rather than graded as {kind} evidence. "
-                "Re-run the check with the current klt to produce a "
-                "gradeable envelope (see docs/cli/signoff.md).",
-                kind=kind,
-                primary_field=primary_field,
-                missing_fields=discriminators,
-            )
-
-    raise SignoffError(
-        f"envelope '{source}' has an unrecognized shape (schema_version="
-        f"{envelope.get('schema_version')!r}): not a klt drc/lvs/extract/sim/"
-        "yield/pex/power/sta/functional-verification/erc/place-and-route/"
-        "socket-check/seam-check/lef-abstract/synthesize success or error "
-        'envelope, and not a generic evidence envelope ("kind": "generic") '
-        "either -- klt signoff aggregates those fifteen "
-        "verbs' output plus opt-in generic evidence today (see "
-        "docs/cli/signoff.md)"
-    )
-
-
-def _classify_failure_reason(error: SignoffError) -> str:
-    """The ``_REASON_*`` value a :func:`_classify` refusal renders as in
-    ``--manifest`` grading (issue #2198): version skew is reported
-    distinguishably from a genuinely unrecognised envelope, since the remedy
-    ("re-run under a newer klt") is not the same."""
-    if isinstance(error, EnvelopeVersionSkewError):
-        return _REASON_ENVELOPE_VERSION_SKEW
-    return _REASON_UNRECOGNIZED_ENVELOPE
-
-
-def _is_erc_shape(envelope: Mapping[str, Any]) -> bool:
-    # `klt erc` (issue #2025; docs/cli/erc.md): a top-level `gates` list plus
-    # `gate_role` (the `stackup[0].name` echo) is unique to this shape -- no
-    # other verb emits either field. Recognised since `klt erc` grew a
-    # top-level `status` (`"clean"`/`"violations"`) and the shared
-    # `provenance` block in issue #1968, which is what made its output
-    # gradeable at all. See this module's "Power delivery (structural)"
-    # docstring section.
-    return isinstance(envelope.get("gates"), list) and "gate_role" in envelope
-
-
-def _is_place_and_route_shape(envelope: Mapping[str, Any]) -> bool:
-    # `klt place-and-route` (issue #2025; docs/cli/place-and-route.md): a
-    # top-level `stage_reached` string plus the always-present `power`
-    # object is unique to this response -- no other verb emits either. The
-    # `power` block is the whole reason this kind is recognised (T1 item
-    # 11's digital branch asks whether the routed artifact was produced with
-    # a PDN at all); this module still deliberately ignores the response's
-    # own `worst_setup_slack_ns`/`corners` timing, whose corner set is the
-    # PDK's full shipped list rather than a declared one -- see "Digital-flow
-    # evidence" above on why `klt sta`, not this, is item 5's timing
-    # evidence.
-    return isinstance(envelope.get("stage_reached"), str) and isinstance(
-        envelope.get("power"), dict
-    )
-
-
-def _is_socket_check_shape(envelope: Mapping[str, Any]) -> bool:
-    # `klt socket-check` (issue #2839; docs/cli/socket-check.md): a
-    # top-level `socket` (the descriptor path) plus the `checks` and
-    # `budgets` lists is unique to this response. Recognised only so T1
-    # item 11 can cite its additive `power_ports` facts -- see
-    # `_ITEMS_ACCEPTING_SOCKET_CHECK_EVIDENCE`.
-    return (
-        "socket" in envelope
-        and isinstance(envelope.get("checks"), list)
-        and isinstance(envelope.get("budgets"), list)
-    )
-
-
-def _is_seam_check_shape(envelope: Mapping[str, Any]) -> bool:
-    # `klt seam-check` (issue #4189; docs/cli/seam-check.md): `tiling` and
-    # `bands_um` are always emitted (null when that assertion was not
-    # requested) beside the `violations` list, by no other verb. Opt-in
-    # evidence -- see `_ITEMS_ACCEPTING_SEAM_CHECK_EVIDENCE`.
-    return (
-        "tiling" in envelope
-        and "bands_um" in envelope
-        and isinstance(envelope.get("violations"), list)
-    )
-
-
-def _is_synthesize_shape(envelope: Mapping[str, Any]) -> bool:
-    # `klt synthesize` (issue #4015; docs/cli/synthesize.md): a top-level
-    # `structural` object plus the `netlist_sha256` string and `netlist_path`
-    # are emitted unconditionally by `run_synthesize` and, together, by no
-    # other verb (`klt extract` carries the latter two but no `structural`).
-    # Recognised so T1 item 1's netlist-evidence half can cite it -- see
-    # `_ITEMS_ACCEPTING_SYNTHESIZE_EVIDENCE`.
-    return (
-        isinstance(envelope.get("structural"), dict)
-        and isinstance(envelope.get("netlist_sha256"), str)
-        and "netlist_path" in envelope
-    )
-
-
-def _is_lef_abstract_shape(envelope: Mapping[str, Any]) -> bool:
-    # `klt lef-abstract` (issue #2839; docs/cli/lef-abstract.md): a
-    # top-level `macro_name` plus a `pins` list and the `self_check` block
-    # (issue #2769) is unique to this response. Recognised for T1 item 11's
-    # LEF-abstract half -- see `_ITEMS_ACCEPTING_LEF_ABSTRACT_EVIDENCE`.
-    return (
-        isinstance(envelope.get("macro_name"), str)
-        and isinstance(envelope.get("pins"), list)
-        and isinstance(envelope.get("self_check"), dict)
-    )
-
-
-#: The kinds :func:`_classify` matches last, in order, each by a pair of
-#: fields unique to its verb's response (none can collide with an earlier
-#: kind's markers). One table rather than one branch each (issue #2839).
-_STRUCTURAL_KINDS: tuple[tuple[str, Callable[[Mapping[str, Any]], bool]], ...] = (
-    ("erc", _is_erc_shape),
-    ("place-and-route", _is_place_and_route_shape),
-    ("socket-check", _is_socket_check_shape),
-    ("lef-abstract", _is_lef_abstract_shape),
-    ("synthesize", _is_synthesize_shape),
-)
-
-
-def _structural_kind(
-    envelope: Mapping[str, Any], sta_fields: frozenset[str]
-) -> str | None:
-    for kind, matches in _STRUCTURAL_KINDS:
-        if matches(envelope):
-            return kind
-    # Only strict STA grading diagnoses missing geometry on a timing report.
-    if (
-        "geometry_source" in sta_fields
-        and "stage_reached" not in envelope
-        and sta_timing_shape(envelope)
-    ):
-        return "sta"
-    return None
-
-
-def _classify(
-    envelope: Mapping[str, Any],
-    source: str,
-    *,
-    sta_fields: frozenset[str] = frozenset(),
-) -> str:
-    """Detect an envelope's kind from its own structural shape. Raises
-    :class:`SignoffError` for an envelope that matches none of them.
-
-    Order matters: an ``error`` envelope (any verb's own ``--format json``
-    failure output) is checked first since a failed verb run carries none
-    of the success-shape markers below. ``"generic"`` (issue #1152) is
-    checked next, ahead of every native structural check, for the opposite
-    reason every native kind is checked *after* it: a hand-rolled, non-`klt`
-    envelope could plausibly carry any field name by coincidence (e.g. a
-    caller-chosen ``"violations"`` key that has nothing to do with `klt
-    drc`), so it is never inferred structurally like the eleven kinds below --
-    only an explicit, literal ``"kind": "generic"`` self-declaration
-    classifies as ``"generic"``, checked first so no such coincidence can
-    ever misroute it into a native kind instead.
-
-    Recognition is only half the boundary (issue #2033): once a kind is
-    matched, the envelope is validated against that kind's declared shape
-    (:func:`_validate_envelope`) before the kind is returned, so an envelope
-    that *looks* like a `klt` verb's output but is missing a required field
-    -- or carries one of the wrong type -- is rejected here rather than
-    graded downstream. Callers already handle the raise: ``--manifest``
-    grading turns it into an explicit ``"unrecognized_envelope"`` item (see
-    :func:`_grade_evidence`), and :func:`build_signoff` surfaces it as the
-    CLI's ordinary clean error exit.
-
-    Version skew is distinguished from a genuinely foreign document (issue
-    #2198): an envelope carrying a kind's *primary* marker but none of the
-    discriminators it is paired with -- the shape a response written before
-    an additive discriminator existed has -- raises
-    :class:`EnvelopeVersionSkewError` (a :class:`SignoffError`), which
-    ``--manifest`` grading renders as
-    ``reason: "envelope_version_skew"`` instead. It is refused either way;
-    what changes is that the report can now say "re-run this under a newer
-    `klt`" rather than "this is not a `klt` artifact". See
-    :data:`_NEAR_MISS_MARKERS` for which kinds have such a shape.
-    """
-    if "schema_version" not in envelope:
-        raise SignoffError(
-            f"envelope '{source}' has no 'schema_version' field -- not a "
-            "recognized klt JSON envelope (see docs/json-contract.md)"
-        )
-
-    error = envelope.get("error")
-    if isinstance(error, dict) and "message" in error:
-        kind = "error"
-
-    # "generic" (issue #1152): an opt-in envelope for evidence that is not a
-    # `klt` verb's own output at all -- e.g. hand-rolled from a Markdown
-    # characterization record. See this module's "Generic evidence
-    # ingestion" docstring section and docs/cli/signoff.md for this shape's
-    # full contract and which --manifest items may cite it.
-    # "model-run" (issue #4859): a committed analytical/linear-model run
-    # record, recognised only by its explicit self-declaration like
-    # "generic". Item 5 only; see docs/cli/signoff.md "Model-run evidence".
-    elif envelope.get("kind") in ("generic", "model-run"):
-        kind = envelope["kind"]
-
-    # `klt seam-check` (issue #4189; docs/cli/seam-check.md): carries a
-    # `violations` list like `klt drc`, so it must be recognised *before* the
-    # drc branch below -- the `tiling` + `bands_um` keys (always present,
-    # possibly null) are unique to it.
-    elif _is_seam_check_shape(envelope):
-        kind = "seam-check"
-
-    elif isinstance(envelope.get("violations"), list):
-        kind = "drc"
-
-    elif isinstance(envelope.get("mismatches"), list):
-        kind = "lvs"
-
-    elif isinstance(envelope.get("measurements"), list) and "corner_count" in envelope:
-        kind = "sim"
-
-    # `klt yield` (issue #816, Phase 1a of epic #710): also carries a
-    # `measurements` list, but never a `corner_count` (checked above first,
-    # so the two can never collide) -- `measurement_count` plus a `source`
-    # object are unique to this shape (docs/cli/yield.md's JSON schema).
-    elif (
-        isinstance(envelope.get("measurements"), list)
-        and "measurement_count" in envelope
-        and isinstance(envelope.get("source"), dict)
-    ):
-        kind = "yield"
-
-    elif "device_count" in envelope and isinstance(envelope.get("nets"), list):
-        kind = "extract"
-
-    # `klt pex` (issue #871, Phase 2b of epic #706; shape ratified by #801,
-    # "Define `klt pex`", `src/klayout_tools/pex.py`): a top-level `delta`
-    # list (per-corner/per-spec-row schematic-vs-extracted comparisons) plus
-    # `reference_netlist` (the schematic netlist compared against) is unique
-    # to this shape -- it cannot collide with `sim` (detected by
-    # `measurements`+`corner_count` above, checked first) or `extract`
-    # (`device_count`+`nets`, checked just above). This recognition rule
-    # predates #801 (it recognised a Curator-proposed provisional shape
-    # ahead of the real command); #801's real output matches it exactly, so
-    # no change was needed here once the real command shipped.
-    elif isinstance(envelope.get("delta"), list) and "reference_netlist" in envelope:
-        kind = "pex"
-
-    # `klt power` (issue #1321, Phase 2 of epic #712; shape from #844/#845/
-    # #846): a top-level `power_nets` list plus a `networks` list is unique
-    # to this shape -- it cannot collide with `sim` (`measurements`+
-    # `corner_count`), `yield` (`measurements`+`measurement_count`+`source`),
-    # `extract` (`device_count`+`nets`), or `pex` (`delta`+
-    # `reference_netlist`), all checked above. See this module's "`klt
-    # power` (IR-drop/EM) evidence ingestion" docstring section.
-    elif isinstance(envelope.get("power_nets"), list) and isinstance(
-        envelope.get("networks"), list
-    ):
-        kind = "power"
-
-    # Ordinary STA recognition requires the verb's geometry marker and timing
-    # shape. A citation with malformed geometry gets a diagnostic only after
-    # other known shapes have been checked below.
-    elif isinstance(envelope.get("geometry_source"), str) and sta_timing_shape(
-        envelope
-    ):
-        kind = "sta"
-
-    # `klt functional-verification` (issue #1959;
-    # docs/cli/functional-verification.md): a top-level `tests` list (one
-    # entry per cocotb test case) plus `test_count` is unique to this shape
-    # -- it cannot collide with `drc` (`violations`), `lvs` (`mismatches`),
-    # `sim`/`yield` (`measurements`), `extract` (`device_count`+`nets`),
-    # `pex` (`delta`+`reference_netlist`), or `power`
-    # (`power_nets`+`networks`), all checked above.
-    elif isinstance(envelope.get("tests"), list) and "test_count" in envelope:
-        kind = "functional-verification"
-
-    # `klt erc`, `klt place-and-route`, `klt socket-check`, `klt
-    # lef-abstract` and `klt synthesize`: matched through one table
-    # (`_STRUCTURAL_KINDS`, which carries each shape's own recognition
-    # rationale) so a new kind is one table entry rather than another branch
-    # here (issue #2839).
-    elif (structural_kind := _structural_kind(envelope, sta_fields)) is not None:
-        kind = structural_kind
-
-    else:
-        # Issue #2198: refused either as version skew (a kind's primary
-        # marker with none of the discriminators it is paired with -- the
-        # shape a response written before the discriminator existed has) or
-        # as a genuinely unrecognised shape. Never graded as evidence either
-        # way; the distinction is only in what the report says to do about
-        # it. See :func:`_raise_unclassified`.
-        _raise_unclassified(envelope, source)
-
-    _validate_envelope(kind, envelope, source, sta_fields)
-    return kind
 
 
 # --------------------------------------------------------------------------- #
@@ -3683,7 +3210,7 @@ def build_tier_report(
       that kind's evidence -- but reported distinguishably, because the
       remedy differs: re-run the check under the current ``klt``, rather
       than fix a citation that points at the wrong artifact. See
-      :data:`_NEAR_MISS_MARKERS`.
+      :data:`klayout_tools.signoff_classify._NEAR_MISS_MARKERS`.
     - ``"invalid_pointer"`` (issue #2342) -- the entry carried a
       ``"pointer"`` (an RFC 6901 JSON Pointer naming where inside the cited
       document the envelope lives) that did not resolve to a JSON object:
@@ -4393,14 +3920,12 @@ def _cited_envelope(
 
 
 # The RFC 6901 traversal itself moved to :mod:`._json_pointer` when
-# ``evidence claims``/``evidence render`` adopted it (issue #6860); these
-# aliases keep this module's long-standing private names -- and the tests
-# that import them -- pointing at the one shared implementation. The empty
+# ``evidence claims``/``evidence render`` adopted it (issue #6860). Keep the
+# resolver alias for callers that import it from this module. The empty
 # pointer ``""`` ("the whole document") still never reaches the resolver
 # through this module: :func:`_normalize_evidence_pointer` normalizes it to
 # ``None`` (an absent pointer), which is the same citation by definition.
 _resolve_json_pointer = _json_pointer.resolve_json_pointer
-_unescape_json_pointer_token = _json_pointer.unescape_json_pointer_token
 
 
 def _yield_samples_content_hash(
@@ -5052,7 +4577,10 @@ def _attested_check_members(envelope: Mapping[str, Any]) -> list[tuple[Any, str]
             continue
         path = check.get("path")
         recorded = check.get("content_hash")
-        if (
+        if envelope.get("t1_item") == 1 and git_scoped(path):
+            # Even a missing digest must fail the comparison to the bound set.
+            members.append((path, recorded if isinstance(recorded, str) else ""))
+        elif (
             isinstance(path, str)
             and path
             and isinstance(recorded, str)
@@ -5075,13 +4603,34 @@ def _attested_checks_refusal(
     drift is :data:`_REASON_STALE_EVIDENCE`, an unreadable file
     :data:`_REASON_UNVERIFIABLE_PROVENANCE`, all-matching ``None``."""
     members = _attested_check_members(resolution["envelope"])
-    results = _verify_generic_input_set(
-        members, resolution["spec"], resolution.get("file"), repo_root
+    # A Git present check must identify the very revision bound by the manifest.
+    # Each bound member was already read from that object database in this grade.
+    bound = {
+        member_identity(m["path"]): m["content_hash"]
+        for m in resolution.get("input_members") or []
+        if git_scoped(m["path"])
+    }
+    results = []
+    local = []
+    for path, recorded in members:
+        if git_scoped(path):
+            if bound.get(member_identity(path)) != recorded:
+                results.append(
+                    {"path": path, "content_hash": recorded, "status": "unverifiable"}
+                )
+        else:
+            local.append((path, recorded))
+    results.extend(
+        verify_generic_input_set(
+            local, resolution["spec"], resolution.get("file"), repo_root
+        )
     )
     results.extend(_rehash_yaml(resolution, repo_root, _resolve_input_artifact_value))
     bad = [
         {
-            "path": member["path"]["path"],
+            "path": member["path"]
+            if git_scoped(member["path"])
+            else member["path"]["path"],
             "content_hash": member["content_hash"],
             "status": member["status"],
         }
@@ -5293,102 +4842,14 @@ def _generic_binding_path(envelope: Mapping[str, Any]) -> Any:
     return None
 
 
-def _binding_member_name(path: Any) -> str | None:
-    """The path string of one ``provenance.input.paths`` member's ``path``
-    (a non-empty string, or a ``{path, scope: "repo"}`` object), or ``None``
-    when it is neither."""
-    if isinstance(path, str) and path:
-        return path
-    if isinstance(path, Mapping) and path.get("scope") == "repo":
-        name = path.get("path")
-        if isinstance(name, str) and name:
-            return name
-    return None
-
-
-def _generic_input_set(
-    envelope: Mapping[str, Any],
-) -> tuple[bool, list[tuple[Any, str]] | None]:
-    """``(declared, members)`` for a generic envelope's opt-in
-    ``provenance.input.paths`` (issue #3044): a non-empty list of ``{path,
-    content_hash}`` members, ``path`` being as for ``input.path``.
-
-    ``declared`` is whether the key is present at all; ``members`` is the
-    ``(path value, recorded hash)`` pairs, or ``None`` when it is present
-    but malformed (not a list, empty, a member of the wrong shape, a
-    non-string or empty ``content_hash``, or two members naming the same
-    path). A malformed set never falls back to ``input.path``."""
-    provenance = envelope.get("provenance")
-    input_block = provenance.get("input") if isinstance(provenance, Mapping) else None
-    if not isinstance(input_block, Mapping) or "paths" not in input_block:
-        return False, None
-    raw = input_block["paths"]
-    if not isinstance(raw, list) or not raw:
-        return True, None
-    members: list[tuple[Any, str]] = []
-    names: set[str] = set()
-    for entry in raw:
-        if not isinstance(entry, Mapping):
-            return True, None
-        name = _binding_member_name(entry.get("path"))
-        recorded = entry.get("content_hash")
-        if name is None or not isinstance(recorded, str) or not recorded:
-            return True, None
-        if name in names:
-            return True, None
-        names.add(name)
-        members.append((entry["path"], recorded))
-    return True, members
-
-
 def _generic_binding_present(envelope: Mapping[str, Any]) -> bool:
     """Whether a generic envelope names something to bind: a valid
     ``provenance.input.paths`` set (issue #3044) when it declares one, else a
     usable ``provenance.input.path`` (issue #2718)."""
-    declared, members = _generic_input_set(envelope)
+    declared, members = generic_input_set(envelope)
     if declared:
         return members is not None
     return _generic_binding_path(envelope) is not None
-
-
-def _verify_generic_input_set(
-    members: list[tuple[Any, str]],
-    spec: Mapping[str, Any],
-    evidence_file: str | None,
-    repo_root: str | Path | None = None,
-) -> list[dict[str, Any]]:
-    """Re-hash each member of a generic envelope's ``provenance.input.paths``
-    (issue #3044) through :func:`_resolve_input_artifact_value`, as
-    :func:`_verify_pex_schematic_inputs` does for ``pex``. One ``{path,
-    content_hash, status}`` per member, ``status`` being ``"verified"``,
-    ``"stale"`` or ``"unverifiable"`` with the same meanings."""
-    evidence_dir = (
-        os.path.dirname(os.path.abspath(evidence_file)) if evidence_file else None
-    )
-    results: list[dict[str, Any]] = []
-    for path_value, recorded in members:
-        read_any = False
-        matched = False
-        for candidate in _resolve_input_artifact_value(
-            path_value, spec, evidence_dir, repo_root
-        ):
-            digest = sha256_file(candidate)
-            if digest is None:
-                continue
-            read_any = True
-            if f"sha256:{digest}" == recorded:
-                matched = True
-                break
-        results.append(
-            {
-                "path": path_value,
-                "content_hash": recorded,
-                "status": "verified"
-                if matched
-                else ("stale" if read_any else "unverifiable"),
-            }
-        )
-    return results
 
 
 def _fold_generic_input_set(
@@ -5410,15 +4871,13 @@ def _fold_generic_input_set(
     stale or the recorded combined digest is not the one its own members
     produce (member hashes rewritten without the digest); ``True`` only when
     every member re-hashes and the digest is consistent; else ``None``."""
-    declared, parsed = _generic_input_set(envelope)
+    declared, parsed = generic_input_set(envelope)
     if not declared:
         return None, input_verified
     if parsed is None:
         return None, None
-    members = _verify_generic_input_set(parsed, spec, file_label, repo_root)
-    combined = input_set_digest(
-        (_binding_member_name(path) or "", recorded) for path, recorded in parsed
-    )
+    members = verify_generic_input_set(parsed, spec, file_label, repo_root)
+    combined = member_set_digest(parsed)
     statuses = {member["status"] for member in members}
     if "stale" in statuses or recorded_hash != combined:
         return members, False
@@ -5728,24 +5187,22 @@ def _resolve_evidence(
         check_kind, envelope, spec, local_file, actual_hash, input_verified, repo_root
     )
 
-    return (
-        {
-            "spec": spec,
-            "envelope": envelope,
-            "kind": check_kind,
-            "file": file_label,
-            "command": command_label,
-            "exit_status": exit_status,
-            "content_hash": actual_hash,
-            "content_hash_unresolved": content_hash_unresolved,
-            "yield_samples_source": yield_samples_source,
-            "content_hash_basis": samples_basis or file_hash_basis,
-            "input_verified": input_verified,
-            "pex_inputs": pex_inputs,
-            "input_members": input_members,
-        },
-        None,
-    )
+    resolution = {
+        "spec": spec,
+        "envelope": envelope,
+        "kind": check_kind,
+        "file": file_label,
+        "command": command_label,
+        "exit_status": exit_status,
+        "content_hash": actual_hash,
+        "content_hash_unresolved": content_hash_unresolved,
+        "yield_samples_source": yield_samples_source,
+        "content_hash_basis": samples_basis or file_hash_basis,
+        "input_verified": input_verified,
+        "pex_inputs": pex_inputs,
+        "input_members": input_members,
+    }
+    return with_sim_closure(resolution, local_file, repo_root), None  # issue #7860
 
 
 def _citation_pointer(spec: Mapping[str, Any]) -> dict[str, Any]:
@@ -5774,6 +5231,7 @@ def _citation(
     citation.update(sta_citation_detail(resolution["kind"], resolution["envelope"]))
     citation.update(synthesis_disclosure(resolution["kind"], resolution["envelope"]))
     citation.update(declared_hash_unbound_disclosure(resolution))
+    citation.update(sim_closure_disclosure(resolution))
     # Issue #5815: the RFC 6901 `pointer` carried -- additive, never graded.
     citation.update(_citation_pointer(resolution["spec"]))
     if resolution.get("content_hash_basis") is not None:
@@ -6446,6 +5904,6 @@ def _parse_multi_members(
 # Fleet roll-up (issue #827, Phase 1c of epic #706). Moved to
 # `signoff_fleet.py` (issue #5636) -- with the per-block blocker reduction
 # in `signoff_fleet_reduction.py` and the `--check` drift comparison in
-# `signoff_fleet_check.py` -- and every name re-imported at the top of this
-# module, so `signoff.<name>` keeps resolving exactly as before the split.
+# `signoff_fleet_check.py` -- with public entry points and still-referenced
+# helpers re-imported at the top of this module so `signoff.<name>` resolves.
 # --------------------------------------------------------------------------- #

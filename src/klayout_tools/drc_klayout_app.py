@@ -9,6 +9,7 @@ import subprocess
 from typing import Any
 
 from . import _warn, build_identity
+from ._digest import sha256_file
 from ._paths import resolve_tool_binary
 from .drc import CODE_KLAYOUT_UNAVAILABLE, CODE_KLAYOUT_VERSION_TOO_OLD, DrcError
 
@@ -62,6 +63,25 @@ def _recorded_klayout_binary(exe: str, override: str | None) -> str:
     return shutil.which(exe) or exe
 
 
+def _klayout_environment(exe: str, override: str | None) -> dict[str, str | None]:
+    """The ``environment`` block of an ``--engine klayout`` report (issue
+    #8141): ``klayout_binary`` as :func:`_recorded_klayout_binary` resolves
+    it, plus ``klayout_binary_sha256`` -- the lowercase bare-hex SHA-256 of
+    that file, or ``None`` when it is not a readable existing file (the
+    bare-name fallback, an unreadable path), so a report never fails for
+    want of it. Two builds of one version print the same ``-v``, so only the
+    digest tells them apart. It hashes whatever the recorded path names: a
+    wrapper script on ``PATH`` hashes the wrapper, not the application it
+    launches.
+    """
+    recorded = _recorded_klayout_binary(exe, override)
+    try:
+        digest = sha256_file(recorded)
+    except OSError:
+        digest = None
+    return {"klayout_binary": recorded, "klayout_binary_sha256": digest}
+
+
 def _warn_binary_mismatch(provenance: dict[str, Any]) -> None:
     """The ``--engine klayout`` wording of the version-mismatch warning
     (issue #5660), printed by both klayout-engine call sites on the block
@@ -81,7 +101,7 @@ def _warn_binary_mismatch(provenance: dict[str, Any]) -> None:
     if not provenance.get("klayout_version_mismatch"):
         return
     actual = provenance.get("klayout_version")
-    expected = build_identity._recorded_klayout_version_expected()
+    expected = build_identity.recorded_klayout_version_expected()
     _warn.warn(
         f"klt: warning: the standalone KLayout application that ran this "
         f"deck reports version {actual!r}, but this klayout-tools build/"
@@ -208,12 +228,12 @@ def _klayout_app_version(binary: str) -> str | None:
     """The standalone KLayout application's own reported version token
     (``<binary> -v``, parsed with :data:`_REPORTED_VERSION_RE`), or ``None``
     if unresolvable -- never raises. The issue #5660 counterpart of
-    ``_provenance._yosys_version`` (issue #2423): ``--engine klayout``
+    ``_provenance.yosys_version`` (issue #2423): ``--engine klayout``
     records this value as ``provenance.klayout_version`` so the envelope
     names the binary that ran the deck, never klt's own pip ``klayout``
     wheel. Fails soft on every failure mode (missing, failed, timed-out,
     unparseable) because it runs even when no ``--min-klayout-version``
-    floor was declared. Sits here rather than beside ``_yosys_version`` so
+    floor was declared. Sits here rather than beside ``yosys_version`` so
     it shares this module's regex and timeout instead of importing them
     across the ``drc`` -> ``_provenance`` edge.
     """

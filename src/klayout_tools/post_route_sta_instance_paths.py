@@ -37,11 +37,13 @@ from __future__ import annotations
 from typing import Any
 
 from ._sta_request_diag import extract_block as _extract_block
+from ._sta_request_diag import validate_name_list
 from ._tcl import tcl_literal as _tcl_literal
-from .post_route_sta_errors import PostRouteStaError
+from .post_route_sta_errors import PostRouteStaError as PostRouteStaError
 from .post_route_sta_path_groups import (
     _empty_path_record,
     _worst_path_record,
+    parse_path_fields,
 )
 
 #: Issue #5754: brackets the per-instance worst-path records
@@ -65,27 +67,7 @@ def _validate_report_instances(constraints: dict[str, Any]) -> list[str] | None:
     (nothing is emitted, so the generated Tcl is byte-identical to a request
     without it). Existence is verified inside the engine session
     (:func:`_instance_check_lines`)."""
-    field = "request.constraints.report_instances"
-    value = constraints.get("report_instances")
-    if value is None:
-        return None
-    if not isinstance(value, list):
-        raise PostRouteStaError(f"{field} must be a list of instance names")
-    seen: set[str] = set()
-    for name in value:
-        if not isinstance(name, str) or not name or name != name.strip():
-            raise PostRouteStaError(
-                f"{field} entries must be non-empty instance-name strings "
-                f"without leading/trailing whitespace (got {name!r})"
-            )
-        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in name):
-            raise PostRouteStaError(
-                f"{field} entry {name!r} contains a control character"
-            )
-        if name in seen:
-            raise PostRouteStaError(f"{field} must not repeat an instance ({name!r})")
-        seen.add(name)
-    return list(value) or None
+    return validate_name_list(constraints, "report_instances", list_kind="instance")
 
 
 def _instance_check_lines(report_instances: list[str] | None) -> list[str]:
@@ -207,27 +189,12 @@ def _apply_instance_path_record(
     failure reason when the record is bad, else ``None``."""
     if parts[0] == "ERROR":
         return "engine path introspection failed: " + "\t".join(parts[2:]).strip()
-    if (
-        len(parts) != 8
-        or parts[2] not in instance_rows
-        or parts[3] not in ("max", "min")
-        or not all(parts[4:])
-    ):
+    if len(parts) < 3 or parts[2] not in instance_rows:
         return f"malformed instance path record: {line!r}"
-    try:
-        slack_s = float(parts[5])
-    except ValueError:
-        return f"malformed instance path slack: {line!r}"
-    if slack_s != slack_s or abs(slack_s) == float("inf"):
-        return f"non-finite instance path slack: {line!r}"
-    instance_rows[parts[2]][parts[3]].append(
-        {
-            "engine_check_role": parts[4],
-            "slack_ns": slack_s * 1e9,
-            "startpoint": parts[6],
-            "endpoint": parts[7],
-        }
-    )
+    side, row, reason = parse_path_fields(parts[3:], line, label="instance path")
+    if side is None or row is None:
+        return reason
+    instance_rows[parts[2]][side].append(row)
     return None
 
 

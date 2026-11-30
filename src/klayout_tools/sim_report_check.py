@@ -41,10 +41,13 @@ from .sim_errors import SimError
 from .sim_staging import IncludeStagingError, _normalized_netlist_text, _read_text
 
 
-def _entry_path(
+def entry_path(
     entry: dict[str, Any], *, report_path: str, root: str | None
 ) -> str | None:
-    """The on-disk path of one closure entry, or ``None`` when unresolvable."""
+    """The on-disk path of one closure entry, or ``None`` when unresolvable.
+
+    Public so ``klt signoff`` re-resolves a cited report's closure the same
+    way ``--check`` does (issue #7860), not with a second implementation."""
     if root and entry.get("scope") == "repo":
         relative = entry.get("path")
         return (
@@ -55,13 +58,23 @@ def _entry_path(
     return resolve_committed_path(entry, report_path=report_path)
 
 
-def _recomputed_identity(paths: list[str]) -> str | None:
+def _closure_file_digest(path: str) -> str | None:
+    """Return the raw digest, preserving lookup errors for the report."""
+    try:
+        digest = sha256_file(path)
+        if digest is None:
+            # sha256_file's isfile probe suppresses stat errors. On a miss,
+            # distinguish a missing path from a directory we cannot search.
+            os.stat(path)
+        return digest
+    except (FileNotFoundError, NotADirectoryError, ValueError):
+        return None
+
+
+def _recomputed_identity(paths: list[str]) -> str:
     digest = hashlib.sha256()
     for path in paths:
-        try:
-            text, _ = _read_text(path)
-        except IncludeStagingError:
-            return None
+        text, _ = _read_text(path)
         digest.update(_normalized_netlist_text(text).encode("utf-8"))
         digest.update(b"\0")
     return f"sha256:{digest.hexdigest()}"
@@ -75,6 +88,26 @@ def _diagnose(raw_ok: bool, identity_ok: bool, complete: bool) -> str:
     if identity_ok:
         return "cosmetic"
     return "electrical" if not raw_ok else "normalization_changed"
+
+
+def _identity_check(
+    env: dict[str, Any], resolved: list[str], complete: bool
+) -> tuple[dict[str, Any], bool]:
+    """Check the normalized identity and report whether the comparison is complete."""
+    recorded = env.get("netlist_identity")
+    identity_error = env.get("netlist_identity_error")
+    try:
+        actual_identity = _recomputed_identity(resolved) if complete else None
+    except IncludeStagingError as exc:
+        actual_identity = None
+        complete = False
+        identity_error = f"{identity_error}. {exc}" if identity_error else str(exc)
+    identity_check = hash_check(
+        "environment.netlist_identity", recorded, actual_identity
+    )
+    if identity_error:
+        identity_check["error"] = identity_error
+    return identity_check, complete and recorded is not None
 
 
 def check_sim_report(report_path: str, *, root: str | None = None) -> dict[str, Any]:
@@ -118,7 +151,7 @@ def check_sim_report(report_path: str, *, root: str | None = None) -> dict[str, 
             )
             complete = False
             continue
-        path = _entry_path(entry, report_path=report_path, root=root)
+        path = entry_path(entry, report_path=report_path, root=root)
         if path is None:
             skipped.append(
                 {
@@ -129,7 +162,14 @@ def check_sim_report(report_path: str, *, root: str | None = None) -> dict[str, 
             )
             complete = False
             continue
-        actual = sha256_file(path)
+        try:
+            actual = _closure_file_digest(path)
+        except OSError as exc:
+            check = hash_check(field, entry["sha256"], None)
+            check["error"] = f"could not read closure file {path}: {exc}"
+            checks.append(check)
+            raw_ok = complete = False
+            continue
         check = hash_check(field, entry["sha256"], actual)
         if actual is None:
             check["error"] = f"closure file not found: {path}"
@@ -138,21 +178,13 @@ def check_sim_report(report_path: str, *, root: str | None = None) -> dict[str, 
         checks.append(check)
         resolved.append(path)
 
-    recorded = env.get("netlist_identity")
-    actual_identity = _recomputed_identity(resolved) if complete else None
-    identity_check = hash_check(
-        "environment.netlist_identity", recorded, actual_identity
-    )
-    if env.get("netlist_identity_error"):
-        identity_check["error"] = env["netlist_identity_error"]
+    identity_check, identity_complete = _identity_check(env, resolved, complete)
     checks.append(identity_check)
 
     result = build_check_result(report_path=report_path, checks=checks, skipped=skipped)
     if skipped:
         result["status"] = "drifted"
-    diagnosis = _diagnose(
-        raw_ok, identity_check["match"], complete and recorded is not None
-    )
+    diagnosis = _diagnose(raw_ok, identity_check["match"], identity_complete)
     if diagnosis == "normalization_changed":
         result["note"] = (
             "every recorded file hash matches but the recomputed identity differs: "

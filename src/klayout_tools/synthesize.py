@@ -240,11 +240,11 @@ from ._jsonnum import is_finite_number, is_int, is_number
 from ._paths import _load_request_json, _reject_unknown_keys, validate_request_shape
 from ._provenance import (
     INPUT_ROLE_SOURCE,
-    _combined_content_hash,
-    _yosys_version,
     build_provenance,
+    combined_content_hash,
     content_hash,
     sha256_file,
+    yosys_version,
 )
 from ._report_verify import (
     build_check_result,
@@ -259,7 +259,7 @@ from ._verilog_params import (
     validate_defines,
     validate_parameters,
 )
-from ._yosys_error_messages import _synthesis_error_message
+from ._yosys_error_messages import synthesis_error_message
 from .equiv import EquivError, run_equiv
 from .equiv_verdict import require_equivalence
 from .evidence_canonicalize import rerun_result_for
@@ -296,17 +296,12 @@ from .synthesize_arithmetic import (
 )
 from .synthesize_arithmetic import _measure_candidate as _measure_candidate
 from .synthesize_arithmetic import _parse_yosys_param_int as _parse_yosys_param_int
-from .synthesize_arithmetic import _prepare_adder_candidate as _prepare_adder_candidate
 from .synthesize_arithmetic import _probe_add_widths as _probe_add_widths
 from .synthesize_arithmetic import (
     _select_arithmetic_candidate as _select_arithmetic_candidate,
 )
-from .synthesize_arithmetic import _verify_generated_adder as _verify_generated_adder
 from .synthesize_constrained_timing import (
     _resolve_clocks as _resolve_clocks,
-)
-from .synthesize_constrained_timing import (
-    _validate_clock_entry as _validate_clock_entry,
 )
 from .synthesize_constrained_timing import (
     constrained_timing_fields,
@@ -335,9 +330,9 @@ from .synthesize_library_hint import (
 from .synthesize_memory import collect_memory_evidence
 from .synthesize_netlist_normalize import rewrite_netlist
 
-# Re-exported from `synthesize_script` (issue #7010's split): every name
-# below stays importable from this module for its existing callers -- the
-# lazy `from .synthesize import ...` sites in `synthesize_abc_stages`/
+# Re-exported from `synthesize_script` (issue #7010's split): the names
+# below stay importable from this module for existing callers -- the lazy
+# `from .synthesize import ...` sites in `synthesize_abc_stages`/
 # `synthesize_memory` and the test suite's `synthesize.<name>` references.
 from .synthesize_script import (
     _COMMIT_RUNNABLE_HEADER,
@@ -351,12 +346,6 @@ from .synthesize_script import (
     run_script_path,
 )
 from .synthesize_script import RUN_SCRIPT_SUFFIX as RUN_SCRIPT_SUFFIX
-from .synthesize_script import (
-    _abc_pass_command as _abc_pass_command,
-)
-from .synthesize_script import (
-    _script_input_text as _script_input_text,
-)
 from .synthesize_script import (
     _script_path_text as _script_path_text,
 )
@@ -1051,7 +1040,7 @@ def run_synthesize(
     )
     if len(resolved_sources) > 1:
         provenance["input"] = {
-            "content_hash": _combined_content_hash(resolved_sources),
+            "content_hash": combined_content_hash(resolved_sources),
             "role": INPUT_ROLE_SOURCE,
         }
     # Issue #3466: record which elaboration this is, so two parameterisations
@@ -1230,7 +1219,7 @@ def run_synthesize(
         delay_target_ps,
         stats_path=stats_capture.stats_path if stats_capture is not None else None,
     )
-    engine_version = _yosys_version()
+    engine_version = yosys_version()
     structural = _compute_structural(module_stats, yosys_log, expected_latches)
     instance_counts_by_type = dict(
         sorted((module_stats.get("num_cells_by_type") or {}).items())
@@ -2782,7 +2771,7 @@ def _run_yosys(
     Never raises on a *successful* (exit 0) run; the caller validates that the
     declared output files appeared. Returns the captured ``stdout`` log text --
     Yosys's own ``Warning: `` lines land on stdout, never stderr (verified live;
-    matches :func:`_synthesis_error_message`'s stream-preference note for
+    matches :func:`synthesis_error_message`'s stream-preference note for
     ``ERROR:`` lines) -- so :func:`_compute_structural`/:func:`_summarize_warnings`
     (issue #1588) can parse it without a second Yosys invocation.
 
@@ -2826,7 +2815,7 @@ def _run_yosys(
 
     _write_yosys_log(script_path, completed.stdout, completed.stderr)
     if completed.returncode != 0:
-        raise SynthesizeError(_synthesis_error_message(completed))
+        raise SynthesizeError(synthesis_error_message(completed))
 
     return completed.stdout or ""
 
@@ -3998,7 +3987,7 @@ def _synthesize_provenance_hashes(
     the sources are resolved through the same :func:`_resolve_sources`, a
     single source hashes through :func:`klayout_tools._provenance.content_hash`
     (what :func:`build_provenance`'s ``input_path`` does) and multiple sources
-    through :func:`klayout_tools._provenance._combined_content_hash` (what
+    through :func:`klayout_tools._provenance.combined_content_hash` (what
     :func:`run_synthesize` substitutes for the multi-source case), and the
     liberty resolves through the same :func:`_resolve_liberty`. Any divergence
     here would show up as permanent, unexplained drift on a report that never
@@ -4023,7 +4012,7 @@ def _synthesize_provenance_hashes(
     if len(resolved_sources) == 1:
         input_hash = content_hash(resolved_sources[0])
     else:
-        input_hash = _combined_content_hash(resolved_sources)
+        input_hash = combined_content_hash(resolved_sources)
     if skip_deck:
         return input_hash, None
     liberty_path, _corner, _pdk_info = _resolve_liberty(

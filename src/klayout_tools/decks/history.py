@@ -75,21 +75,6 @@ def known_deck_names() -> list[str]:
     return sorted({str(entry.get("deck")) for entry in entries})
 
 
-def _recorded_deck_hashes() -> dict[str, str] | None:
-    """``_build_info.DECK_HASHES`` as recorded by ``hatch_build.py`` at build
-    time, ``{}`` when this install carries a ``_build_info`` record without
-    usable deck hashes (built before issue #2451), or ``None`` when there is
-    no ``_build_info`` at all (an editable/source install, probed live)."""
-    try:
-        from .. import _build_info  # type: ignore[attr-defined]
-    except ImportError:
-        return None
-    recorded = getattr(_build_info, "DECK_HASHES", None)
-    if not isinstance(recorded, dict):
-        return {}
-    return {str(k): v for k, v in recorded.items() if isinstance(v, str)}
-
-
 def _drc_deck_path(name: str) -> str | None:
     """Path of ``<name>.drc`` beside the deck modules (issue #3826), or
     ``None`` for a deck that ships no standalone KLayout DRC deck file."""
@@ -127,7 +112,7 @@ def _self_release_entries(content_hash: str, deck: str | None) -> list[dict[str,
         ident = build_identity.identity()
         if ident.get("is_release") is not True:
             return []
-        recorded = _recorded_deck_hashes()
+        recorded = build_identity.recorded_deck_hashes()
         matches: list[dict[str, Any]] = []
         for name in deck_names():
             if deck is not None and name != deck:
@@ -1083,24 +1068,23 @@ def _project_rule(
 
 
 def _rule_layers(rule: DrcRule, layer_names: dict[tuple[int, int], str]) -> list[str]:
-    """The drawn layer name(s) a rule reads, in ``layer``/``other_layer``
-    order -- the deck's published name when it has one, else the raw
-    ``"<layer>/<datatype>"`` pair so the entry is never empty."""
-    return [
-        layer_names.get(pair) or f"{pair[0]}/{pair[1]}" for pair in _rule_pairs(rule)
-    ]
+    """Names of drawn operands in order, falling back to layer/datatype pairs."""
+    return [layer_names.get((n, d)) or f"{n}/{d}" for n, d in _rule_pairs(rule)]
 
 
 def _rule_pairs(rule: DrcRule) -> list[tuple[int, int]]:
-    """The ``(layer, datatype)`` pair(s) a rule reads, in ``layer``/
-    ``other_layer`` order."""
+    """Rule layer pairs in operand order, followed by masks and spec inputs."""
+    from .sky130_cuts import CUT_SELECTION_LAYERS
+
     pairs = [rule.layer]
     if rule.other_layer is not None:
         pairs.append(rule.other_layer)
-    if rule.region_spec is not None:
-        pairs.extend(rule.region_spec.layers())
-    if rule.net_spec is not None:
-        pairs.extend(rule.net_spec.layers())
+    pairs.extend(rule.other_layer_subtract)
+    if rule.layer_selection:
+        pairs.extend(CUT_SELECTION_LAYERS.get(rule.layer_selection, ()))
+    for spec in (rule.region_spec, rule.net_spec):
+        if spec is not None:
+            pairs.extend(spec.layers())
     return pairs
 
 

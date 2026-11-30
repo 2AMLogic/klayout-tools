@@ -100,6 +100,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from . import (
@@ -143,7 +144,17 @@ from .sim_batch_reattach import (
     _resume_or_submit_one_job,
     _try_reattach_shard,
 )
+from .sim_batch_transport import (
+    _RETRYABLE_LAUNCH_CODES,
+    LAUNCH_LIMIT_EXHAUSTED,
+    LAUNCH_LIMIT_UNSUPPORTED,
+    _classify_launch_failure,
+    _run_checked,
+    _verify_launch_limit,
+)
+from .sim_batch_version_remedy import older_client_remedy
 from .sim_batch_warn import warn_over_serial_bound_once
+from .sim_batch_worker_engine_build import _compare_engine_builds
 from .sim_echo_checks import check_runner_option_echoes
 from .sim_errors import SimError
 from .sim_exit_reason import status_exit_code as _status_exit_code
@@ -277,6 +288,7 @@ from .sim_batch_knobs import (
     _resolve_interrupted_grace_s,
     _resolve_max_concurrent_jobs,
     _resolve_max_job_seconds,
+    _resolve_max_launch_attempts,
     _resolve_runner_version_check,
     _validate_batch_request_knobs,
     resolve_capacity_retries,
@@ -334,6 +346,25 @@ class BatchConfig:
     image_pointer_key: str = "images/eda-batch-runner/current.json"
     runner_images: list[dict[str, Any]] | None = None
     image_profile: str | None = None
+    max_launch_attempts: int | None = None
+
+    def launch_environment(
+        self,
+        *,
+        include_concurrency: bool = False,
+        shards: Sequence[dict[str, Any] | None] | None = None,
+    ) -> dict[str, Any]:
+        """Report a shared fleet limit only when every supplied shard confirms it."""
+        fields: dict[str, Any] = {}
+        if self.image_profile is not None:
+            fields["image_profile"] = self.image_profile
+        if shards is not None:
+            _batch_common.set_shared_launch_limit(fields, shards)
+        elif self.max_launch_attempts is not None:
+            fields["max_launch_attempts"] = self.max_launch_attempts
+        if include_concurrency and self.max_concurrent_jobs is not None:
+            fields["max_concurrent_jobs"] = self.max_concurrent_jobs
+        return fields
 
     def runner_identities(self, pdk: str | None) -> list[dict[str, Any]]:
         """Reuse the pointer snapshot across all gates and shards of this request."""
@@ -628,6 +659,10 @@ def _resolve_batch_config(
     _validate_batch_models_lib(request)
     _validate_batch_pdk_root(request)
     batch_spec = request.get("batch") or {}
+    # Non-sim batch verbs also use this config resolver.
+    max_launch_attempts = (
+        _resolve_max_launch_attempts(batch_spec) if sim_image_profiles else None
+    )
     provision_script = _resolve_provision_script(batch_spec)
     fleet = _read_fleet_config(provision_script)
 
@@ -680,6 +715,7 @@ def _resolve_batch_config(
         poll_interval_s=resolve_poll_interval_s(batch_spec),
         poll_timeout_s=resolve_poll_timeout_s(batch_spec, default_poll_timeout_s),
         capacity_wait_s=capacity_wait_s,
+        max_launch_attempts=max_launch_attempts,
         capacity_retries=resolve_capacity_retries(batch_spec),
         runner_version_check=runner_version_check,
         max_job_seconds=max_job_seconds,
@@ -762,9 +798,11 @@ def dry_run_runner_check(
 def _assess_published_runner(
     request: dict[str, Any], config: BatchConfig
 ) -> dict[str, Any]:
-    """Compare the published sim image's klt major.minor with the client.
-    Unavailable metadata leaves the runner-side preflight authoritative."""
-    client = _provenance._klt_version()
+    """Compare the published sim image's klt major.minor with the client,
+    appending the #7857 pinned-client remedy when the client is the older
+    side. Unavailable metadata leaves the runner-side preflight
+    authoritative."""
+    client = _provenance.klt_version()
     assessment: dict[str, Any] = {
         "status": "unknown",
         "check": config.runner_version_check,
@@ -778,10 +816,7 @@ def _assess_published_runner(
     client_release = _runner_gate_release(client)
     if not images or client_release is None:
         return assessment
-    releases = [
-        _runner_gate_release(image["klt_version"]) if image["klt_version"] else None
-        for image in images
-    ]
+    releases = [_runner_gate_release(image["klt_version"] or "") for image in images]
     if any(release is None for release in releases):
         return assessment
     if any(release == client_release for release in releases):
@@ -798,7 +833,7 @@ def _assess_published_runner(
         f"the batch image pointer publishes the fleet runner image as {published}, "
         f"but the submitting client is klt {client}; their major.minor "
         "releases differ, so the runner-side version gate would reject the job"
-    )
+    ) + older_client_remedy(client_release, releases)
     return assessment
 
 
@@ -901,13 +936,25 @@ def _enforce_published_runner_features(
     )
 
 
-def _plan_job_split(assessment: dict[str, Any], config: BatchConfig) -> int:
+def refuse_hosts_over_units(hosts: int, unit_count: int) -> None:
+    """Refuse more hosts than units (#5281): an idle member is still billed."""
+    if hosts > unit_count:
+        raise SimError(
+            f"remote.hosts ({hosts}) exceeds the number of units to dispatch "
+            f"({unit_count}) -- an idle fleet member would still be billed; "
+            "use hosts <= corner/sample count"
+        )
+
+
+def _plan_job_split(
+    assessment: dict[str, Any], config: BatchConfig, hosts: int = 1
+) -> int:
     """The effective ``remote.hosts`` for an opted-in split (issue #3446).
 
     The shard cap is ``config.max_units_per_job`` when given, else the
     largest shard the ceiling allows (``assessment["max_units_per_job"]``),
-    and the answer is the fewest balanced shards that respect it; ``1``
-    when nothing needs splitting. Raises before any S3 write with
+    and the answer is the fewest balanced shards respecting it and the
+    requested host count. Raises before any S3 write with
     :data:`BATCH_JOB_CEILING_CODE` when even one unit exceeds the ceiling
     (no split can help; lower ``options.timeout_s``). An explicit cap whose
     shards exceed the (serial upper-bound) ceiling is honored with a stderr
@@ -917,14 +964,14 @@ def _plan_job_split(assessment: dict[str, Any], config: BatchConfig) -> int:
     per_job = assessment["max_units_per_job"]
     requested = config.max_units_per_job
     if requested is None and not assessment["exceeds_ceiling"]:
-        return 1
+        return hosts
     if per_job == 0:
         raise SimError(
             f"backend 'batch' refused before submission: {assessment['warning']}",
             code=BATCH_JOB_CEILING_CODE,
         )
     cap = requested if requested is not None else per_job
-    hosts = math.ceil(units / cap)
+    hosts = max(hosts, math.ceil(units / cap))
     largest = math.ceil(units / hosts)
     if largest > per_job:
         # An explicit cap is the caller's call; the bound is serial (#4982).
@@ -933,31 +980,29 @@ def _plan_job_split(assessment: dict[str, Any], config: BatchConfig) -> int:
 
 
 def _assess_job_ceiling(
-    *, unit_count: int, per_unit_timeout_s: float, config: BatchConfig
+    *, unit_count: int, per_unit_timeout_s: float, config: BatchConfig, hosts: int = 1
 ) -> dict[str, Any]:
     """Deterministic pre-submit runtime-risk assessment of **one** batch job
     against the fleet's whole-job ceiling (issue #2833).
 
     The bound is :func:`_default_batch_job_timeout_s` -- every unit burning
     its full ``options.timeout_s`` one after another, plus
-    :data:`_BATCH_JOB_OVERHEAD_S`. It is derived from the request alone and
-    is a conservative *upper bound*, never a measured or predicted ngspice
-    runtime (``basis`` says so); a job whose units finish well inside their
-    ``timeout_s`` can run far below it. It is compared with
-    ``config.max_job_seconds``: a bound *equal* to the ceiling does not
-    exceed it.
+    :data:`_BATCH_JOB_OVERHEAD_S`: a conservative *upper bound* derived from
+    the request alone, never a runtime estimate (``basis`` says so).
+    ``hosts`` (the resolved ``remote.hosts``, issue #8011) shards the units
+    first, as :func:`sim_remote._shard_corner_points` balances them, so the
+    bound describes the largest shard, ``ceil(unit_count / hosts)`` units
+    (``job_unit_count``); ``unit_count`` stays the request's total, and a
+    bound *equal* to ``config.max_job_seconds`` does not exceed it.
 
     ``max_units_per_job`` is the largest shard whose own bound stays within
-    the ceiling (``0`` when even one unit's bound exceeds it), and
-    ``recommended_hosts`` the smallest ``remote.hosts`` whose largest shard
-    -- :func:`sim_remote._shard_corner_points` balances shards to at most
-    ``ceil(units / hosts)`` -- fits it, or ``None`` when no ``hosts`` value
-    can (lower ``options.timeout_s`` instead). When the bound exceeds the
-    ceiling the result carries a human-readable ``warning``.
+    the ceiling (``0`` when even one unit's exceeds it), ``recommended_hosts``
+    the smallest ``remote.hosts`` whose largest shard fits it, else ``None``
+    (lower ``options.timeout_s``). An exceeded ceiling adds a ``warning``.
 
-    ``config.job_timeout_s`` (issue #5544) replaces the whole assessment:
-    :func:`sim_batch_job_timeout.assess_caller_job_timeout` defines every
-    field from the caller's stated bound instead of this serial formula.
+    ``config.job_timeout_s`` (issue #5544) replaces the whole assessment with
+    :func:`sim_batch_job_timeout.assess_caller_job_timeout`'s caller-stated
+    bound; ``hosts`` changes nothing there.
     """
     if getattr(config, "job_timeout_s", None) is not None:
         return assess_caller_job_timeout(
@@ -966,8 +1011,9 @@ def _assess_job_ceiling(
             config=config,
         )
     units = max(1, unit_count)
+    largest = math.ceil(units / max(1, hosts))
     ceiling = config.max_job_seconds
-    bound = _default_batch_job_timeout_s(units, per_unit_timeout_s)
+    bound = _default_batch_job_timeout_s(largest, per_unit_timeout_s)
     if per_unit_timeout_s > 0:
         per_job = max(0, int((ceiling - _BATCH_JOB_OVERHEAD_S) // per_unit_timeout_s))
         # Settle float rounding against the bound function itself, so the
@@ -985,6 +1031,7 @@ def _assess_job_ceiling(
     assessment: dict[str, Any] = {
         "basis": JOB_CEILING_BASIS,
         "unit_count": units,
+        "job_unit_count": largest,
         "per_unit_timeout_s": per_unit_timeout_s,
         "overhead_s": _BATCH_JOB_OVERHEAD_S,
         "job_bound_s": bound,
@@ -998,7 +1045,7 @@ def _assess_job_ceiling(
     if exceeds:
         message = (
             f"batch job bound {bound:g}s (options.timeout_s {per_unit_timeout_s:g}s "
-            f"x {units} units + {_BATCH_JOB_OVERHEAD_S:g}s; a conservative "
+            f"x {largest} units + {_BATCH_JOB_OVERHEAD_S:g}s; a conservative "
             "fully-serial upper bound, not a runtime estimate) exceeds the "
             f"fleet's whole-job ceiling of {ceiling:g}s (max_job_seconds from "
             f"{config.max_job_seconds_source}); a job still running at the "
@@ -1087,88 +1134,6 @@ def _aws_argv(config: BatchConfig, *args: str) -> list[str]:
     return argv + list(args)
 
 
-def _run_checked(
-    runner: remote_transport.CommandRunner,
-    argv: list[str],
-    timeout_s: float,
-    label: str,
-    *,
-    classify: Callable[[str], str | None] | None = None,
-    redact: str | None = None,
-) -> subprocess.CompletedProcess[str]:
-    """Run one transport command; any non-zero exit becomes a
-    :class:`BatchError`. ``classify``, when given, maps the failed command's
-    stderr to the error's machine-readable ``code`` (``None`` = unclassified).
-    ``redact`` (the bucket name) is replaced by ``<bucket>`` in the error
-    message -- after classification, so ``classify`` sees the raw stderr --
-    because the message can reach committed reports (issue #3890).
-    """
-    try:
-        result = runner(argv, timeout_s)
-    except subprocess.TimeoutExpired as exc:
-        raise BatchError(f"{label} timed out after {timeout_s}s") from exc
-    except OSError as exc:
-        raise BatchError(f"{label} could not be spawned: {exc}") from exc
-    if result.returncode != 0:
-        detail = (result.stderr or "").strip()
-        code = classify(detail) if classify is not None else None
-        if redact:
-            detail = detail.replace(redact, "<bucket>")
-        raise BatchError(
-            f"{label} failed (exit {result.returncode}): {detail}",
-            code=code,
-        )
-    return result
-
-
-#: The fragment of 2am's ``batch-fleet-provision.sh launch`` refusal line
-#: (``fail "no capacity in any of the N pools after K attempt(s) -- this is
-#: the capacity-refusal case, ..."``) that identifies a Spot capacity refusal.
-_CAPACITY_REFUSAL_MARKER = "no capacity in any of the"
-
-#: The fragment of the same script's concurrency-cap refusal (``fail "N
-#: instance(s) already running + K requested exceeds
-#: BATCH_MAX_CONCURRENT_INSTANCES=M"``), checked before any launch record is
-#: opened (issue #2917).
-_CONCURRENCY_CAP_MARKER = "exceeds BATCH_MAX_CONCURRENT_INSTANCES"
-
-#: The fragment of the same script's shared vCPU-budget refusal (``fail "N
-#: vCPU already running + K instance(s) of up to M vCPU exceeds
-#: BATCH_MAX_VCPU=V ... the spot quota is shared with ci-spot"``). Transient
-#: shared-quota exhaustion, so it is classified with the Spot capacity refusal
-#: (issue #4103).
-_VCPU_BUDGET_MARKER = "exceeds BATCH_MAX_VCPU"
-
-#: The refusal codes :func:`submit_launch` waits out under ``capacity_wait_s``.
-_RETRYABLE_LAUNCH_CODES = frozenset(
-    {BATCH_NO_CAPACITY_CODE, BATCH_CONCURRENCY_CAP_CODE}
-)
-
-
-def _classify_launch_failure(stderr: str) -> str | None:
-    """:data:`BATCH_NO_CAPACITY_CODE` when a failed ``launch``'s stderr is
-    the provisioner's Spot capacity refusal or its shared vCPU-budget
-    refusal, :data:`BATCH_CONCURRENCY_CAP_CODE` when it is the shared-fleet
-    concurrency-cap refusal, else ``None``.
-
-    **Coupling:** this is a text match against 2am's
-    ``infra/aws/batch-fleet-provision.sh`` (``cmd_launch``'s final
-    ``fail "no capacity in any of the ..."``), because that script exits ``1``
-    for *every* refusal -- the diversification floors, the concurrency cap,
-    a missing ``job.json``, an IAM denial, and a capacity shortfall alike --
-    and exposes no distinct exit code. Kept in this one helper so a change on
-    the 2am side is a one-line fix here. Every other launch failure stays
-    unclassified, so it is never mistaken for something worth retrying.
-    """
-    if _CAPACITY_REFUSAL_MARKER in stderr:
-        return BATCH_NO_CAPACITY_CODE
-    if _CONCURRENCY_CAP_MARKER in stderr:
-        return BATCH_CONCURRENCY_CAP_CODE
-    if _VCPU_BUDGET_MARKER in stderr:
-        return BATCH_NO_CAPACITY_CODE
-    return None
-
-
 def _capacity_backoff_s(retry_index: int, jitter: Callable[[], float]) -> float:
     """The jittered, capped delay before capacity re-launch ``retry_index``
     (``0`` = the first re-launch). ``jitter`` returns a float in ``[0, 1)``."""
@@ -1253,6 +1218,10 @@ def submit_job(
         )
 
 
+def _ignore_phase(state: str) -> None:
+    """The ``on_phase`` default: no shard map to tell."""
+
+
 def launch_job(
     config: BatchConfig,
     job_id: str,
@@ -1262,10 +1231,11 @@ def launch_job(
     monotonic: Callable[[], float] | None = None,
     jitter: Callable[[], float] | None = None,
     on_refusal: Callable[[BatchError, int], None] | None = None,
+    on_phase: Callable[[str], None] = _ignore_phase,
 ) -> None:
     """Shell out to 2am's ``batch-fleet-provision.sh launch --job <id>
-    --apply --profile <profile>`` -- exactly one invocation per job, unless
-    ``config.capacity_wait_s`` opts into waiting out a capacity refusal.
+    --apply --profile <profile>``. For a capped job the report-only form must
+    confirm the uploaded limit first. Capacity refusals can retry below.
 
     Shelling out (rather than issuing a native ``CreateFleet``) is the
     recorded decision for this backend: ``launch`` is not a thin API
@@ -1279,7 +1249,7 @@ def launch_job(
     regression.
 
     **Capacity wait (issues #2721, #2917).** A launch the provisioner refuses
-    for lack of Spot capacity, or because the shared fleet is at
+    for lack of Spot capacity, a vCPU ceiling, or because the fleet is at
     ``BATCH_MAX_CONCURRENT_INSTANCES``, raises :class:`BatchError` with
     ``code == "batch_no_capacity"`` / ``"batch_concurrency_cap"``
     (:func:`_classify_launch_failure`). With
@@ -1302,27 +1272,28 @@ def launch_job(
     ``on_refusal`` (issue #4018) is called with each refusal being waited out
     and the attempt count, just before the backoff sleep -- how a sharded run
     reports "waiting for capacity" across all its shards.
+    ``on_phase`` records ``launching`` immediately before each paid command
+    and ``launch_refused`` when the fleet confirms a capacity refusal.
     """
     run = runner if runner is not None else _run_subprocess
     sleep = sleep if sleep is not None else time.sleep
     monotonic = monotonic if monotonic is not None else time.monotonic
     jitter = jitter if jitter is not None else random.random
-    argv = [
-        config.provision_script,
-        "launch",
-        "--job",
-        job_id,
-        "--apply",
-        "--profile",
-        config.profile,
-    ]
+    launch = [config.provision_script, "launch", "--job", job_id]
+    options = ["--profile", config.profile]
     if config.region:
-        argv += ["--region", config.region]
+        options += ["--region", config.region]
+    needs_report = config.max_launch_attempts is not None
+    argv = [*launch, "--apply", *options]
     started = monotonic()
     attempts = 0
     while True:
         attempts += 1
         try:
+            if needs_report:
+                _verify_launch_limit(config, [*launch, *options], run)
+                needs_report = False
+            on_phase("launching")
             _run_checked(
                 run,
                 argv,
@@ -1333,7 +1304,10 @@ def launch_job(
             )
             return
         except BatchError as exc:
-            if exc.code not in _RETRYABLE_LAUNCH_CODES or config.capacity_wait_s <= 0:
+            if exc.code not in _RETRYABLE_LAUNCH_CODES:
+                raise
+            on_phase("launch_refused")
+            if config.capacity_wait_s <= 0:
                 raise
             remaining = config.capacity_wait_s - (monotonic() - started)
             if remaining <= 0:
@@ -1429,6 +1403,31 @@ def job_exists(
 
     run = runner if runner is not None else _run_subprocess
     return _job_head(config, job_id, run) is not None
+
+
+def _submitted_job_config(
+    config: BatchConfig,
+    job_id: str,
+    runner: remote_transport.CommandRunner | None = None,
+) -> BatchConfig:
+    """Read the launch limit from the job being collected, including legacy jobs."""
+    uri = f"{job_uri(config, job_id)}/job.json"
+    try:
+        result = _run_checked(
+            runner if runner is not None else _run_subprocess,
+            _aws_argv(config, "s3", "cp", uri, "-"),
+            _BATCH_AWS_TIMEOUT_S,
+            "aws s3 cp (submitted job.json)",
+            redact=config.bucket,
+        )
+        spec = json.loads(result.stdout)
+        if not isinstance(spec, dict):
+            raise ValueError("expected a job object")
+        limit = _resolve_max_launch_attempts(spec)
+    except (BatchError, ValueError, SimError) as exc:
+        # This job still exists. A contract read error must not invite a paid resubmit.
+        raise SimError(f"cannot read launch limit from job {job_id!r}: {exc}") from exc
+    return replace(config, max_launch_attempts=limit)
 
 
 def _advance_interrupted_clock(
@@ -1756,10 +1755,11 @@ def _install_batch_artifacts(
 
 def _batch_job_environment(config: BatchConfig, job_id: str) -> dict[str, Any]:
     """Submit-side identifiers available before the worker reports a status."""
-    environment: dict[str, Any] = {"provider": "aws-batch-fleet", "job_id": job_id}
-    if config.image_profile is not None:
-        environment["image_profile"] = config.image_profile
-    return environment
+    return {
+        "provider": "aws-batch-fleet",
+        "job_id": job_id,
+        **config.launch_environment(),
+    }
 
 
 def _batch_environment(
@@ -1883,31 +1883,6 @@ def attach_staged_model_comparison(
             )
 
 
-def _compare_engine_builds(
-    worker_simulator: dict[str, Any] | None, client_build: dict[str, Any] | None
-) -> dict[str, Any]:
-    """Compare the worker's ``--version`` banner with the client's
-    ``environment.client_engine_build`` banner (#3095; the off-host probe key, #5566).
-    ``not_comparable`` unless both sides have one; never a proven mismatch. Whitespace
-    normalised; a match proves the same banner, not the same build options."""
-    worker = (worker_simulator or {}).get("version_banner")
-    client = (client_build or {}).get("version_banner")
-    if not isinstance(worker, str) or not isinstance(client, str):
-        return {"status": "not_comparable"}
-    if not worker.strip() or not client.strip():
-        return {"status": "not_comparable"}
-    if " ".join(worker.split()) == " ".join(client.split()):
-        return {"status": "match"}
-    return {
-        "status": "mismatch",
-        "warning": (
-            "the worker's ngspice --version banner differs from the local "
-            "binary's; build options (e.g. FFT linkage) may differ, so "
-            "results derived from them can differ from a local run"
-        ),
-    }
-
-
 def attach_engine_build_comparison(
     remote_environment: dict[str, Any] | None, client_build: dict[str, Any] | None
 ) -> None:
@@ -1932,11 +1907,10 @@ def _read_worker_environment(
 ) -> dict[str, Any]:
     """The ``worker_environment`` block of ``environment.remote`` (issue #2834).
 
-    Worker-observed: it describes what the job instance resolved, never the
-    submitter's values. Always present; ``capture`` is ``"ok"``, ``"absent"``
-    (legacy worker or no collected artifact) or ``"malformed"``, and a
-    non-ok capture carries ``None`` observations. Every field is
-    re-validated and bounded here -- the file is untrusted input.
+    Worker-observed: it describes what the job instance resolved, never the submitter's
+    values. Always present; ``capture`` is ``"ok"``, ``"absent"`` (legacy worker or no
+    artifact) or ``"malformed"``, and a non-ok capture carries ``None`` observations.
+    Every field is re-validated and bounded here -- the file is untrusted input.
     """
     unknown: dict[str, Any] = {
         "capture": "absent",
@@ -1978,11 +1952,11 @@ def _read_worker_environment(
             ),
             "stamp_text": _bounded_str(pdk_in.get("stamp_text"), 1000),
             "models_staged": pdk_in.get("models_staged") is True,
-            # Issue #4020: ``stamp_*`` always describes the worker image's
-            # tree; under staged models that is not what the job executed.
-            "stamp_scope": "image"
-            if pdk_in.get("models_staged") is True
-            else "executed",
+            # Issue #4020/#7981: ``stamp_*`` always describes the worker
+            # image's tree, which staged models or a deck executing a
+            # declared input make differ from the model bytes that ran.
+            "stamp_scope": sim_batch_pdk.stamp_scope(pdk_in, request),
+            **sim_batch_pdk.bounded_store_evidence(pdk_in),  # issue #8007
         }
         manifest_in = doc.get("image_manifest")
         manifest: dict[str, Any] | None = None
@@ -2070,7 +2044,7 @@ def _read_runner_identity(
     to ``required``, judged by :func:`_runner_supports_decks` since it is
     not a plain min-version entry.
     """
-    client = _provenance._klt_version()
+    client = _provenance.klt_version()
     runner: str | None = None
     step_probe = None
     if local_dir is not None:
@@ -2161,11 +2135,11 @@ def _fatal_log_diagnostic(
     Return None if the log contains no classified fatal diagnostic."""
     from .sim import (
         _NGSPICE_FATAL_CODES,
-        _classify_diagnostics,
         _mark_analysis_not_started,
+        classify_diagnostics,
     )
 
-    for diagnostic in _classify_diagnostics(log_text):
+    for diagnostic in classify_diagnostics(log_text):
         if diagnostic.get("code") in _NGSPICE_FATAL_CODES:
             _mark_analysis_not_started([diagnostic], log_text)
             return with_runner_hints(
@@ -2560,6 +2534,7 @@ def _prepare_batch_job_spec(
         corner_count=corner_count,
         timeout_s=timeout_s,
         job_timeout_s=config.job_timeout_s,
+        max_launch_attempts=config.max_launch_attempts,
         request_dir=request_dir,
         version_check=config.runner_version_check,
     )
@@ -2721,8 +2696,8 @@ class _ShardManifest:
 
     def mark(self, index: int, state: str) -> None:
         """Advance shard ``index`` to ``state`` and stamp its timestamp. A
-        field already stamped (a re-attach to a shard the prior run took
-        further) is left as it was, and the state never moves backwards."""
+        field already stamped is preserved. A capacity refusal returns an
+        attempted launch to submitted so it can safely be retried."""
         key = str(index)
         with self._lock:
             entry = self._entries.get(key)
@@ -2733,31 +2708,17 @@ class _ShardManifest:
                 entry = self._entries[key] = dict(prior)
             order = list(self._STATE_FIELDS)
             current = entry.get("state")
+            if state == "launch_refused":
+                if current == "launching":
+                    entry["state"] = "submitted"
+                    self._flush_locked()
+                return
             if current in order and order.index(current) >= order.index(state):
                 return
             entry["state"] = state
             field = self._STATE_FIELDS[state]
             if entry.get(field) is None:
                 entry[field] = datetime.now(timezone.utc).isoformat()
-            self._flush_locked()
-
-    def unlaunch(self, index: int) -> None:
-        """Roll shard ``index`` back from ``launching`` to ``submitted`` after
-        a refused launch (issue #4018): the provisioner creates no instance on
-        a refusal, so the job is exactly "submitted, never launched" and
-        ``--resume`` must launch it rather than poll for a ``status.json``
-        that will never appear."""
-        key = str(index)
-        with self._lock:
-            entry = self._entries.get(key)
-            if entry is None:
-                prior = self.prior.get(key)
-                if prior is None:
-                    return
-                entry = self._entries[key] = dict(prior)
-            if entry.get("state") != "launching":
-                return
-            entry["state"] = "submitted"
             self._flush_locked()
 
     def unlaunched(self) -> int:
@@ -2856,28 +2817,6 @@ def _poll_status_interruptibly(
         _signal_handlers_restore(prev_handlers)
 
 
-def _ignore_phase(state: str) -> None:
-    """The ``on_phase`` default: no shard map to tell."""
-
-
-def _launch_noting_refusal(
-    config: BatchConfig,
-    job_id: str,
-    runner: remote_transport.CommandRunner | None,
-    notify: Callable[[str], None],
-    launch_kwargs: dict[str, Any] | None,
-) -> None:
-    """:func:`launch_job`, telling ``notify`` ``"launch_refused"`` when the
-    fleet refused for capacity (issue #4018): such a launch created nothing,
-    so the shard map must show the job as never launched."""
-    try:
-        launch_job(config, job_id, runner=runner, **(launch_kwargs or {}))
-    except BatchError as exc:
-        if exc.code in _RETRYABLE_LAUNCH_CODES:
-            notify("launch_refused")
-        raise
-
-
 def _launch_attached_if_unlaunched(
     config: BatchConfig,
     job_id: str,
@@ -2896,8 +2835,7 @@ def _launch_attached_if_unlaunched(
     if _read_status(config, job_id, run) is not None:
         notify("launched")
         return None
-    notify("launching")
-    _launch_noting_refusal(config, job_id, runner, notify, launch_kwargs)
+    launch_job(config, job_id, runner=runner, on_phase=notify, **(launch_kwargs or {}))
     launched_at = now()
     notify("launched")
     sys.stderr.write(
@@ -2958,6 +2896,7 @@ def _run_batch_job(
                 "bucket/profile/region, or expired)",
                 code=BATCH_UNKNOWN_JOB_CODE,
             )
+        submitted = _submitted_job_config(config, job_id, runner)
         attach_timestamps: dict[str, str | None] = {
             "client_submitted_at": None,
             "client_launched_at": None,
@@ -2965,8 +2904,10 @@ def _run_batch_job(
             "client_collected_at": None,
         }
         if launch_if_unlaunched:
+            # A paid relaunch must still verify the caller's requested ceiling,
+            # even when the existing job was uploaded by an uncapped legacy client.
             attach_timestamps["client_launched_at"] = _launch_attached_if_unlaunched(
-                config,
+                config if config.max_launch_attempts is not None else submitted,
                 job_id,
                 runner=runner,
                 now=now,
@@ -2974,7 +2915,7 @@ def _run_batch_job(
                 launch_kwargs=launch_kwargs,
             )
         return _poll_and_collect(
-            config=config,
+            config=submitted,
             job_id=job_id,
             corner_points=corner_points,
             keep_artifacts=keep_artifacts,
@@ -3011,8 +2952,7 @@ def _run_batch_job(
     submit_job(config, job_id, spec, runner=runner)
     notify("submitted")
     sim_batch_observer.report_submitted(job_id)
-    notify("launching")
-    _launch_noting_refusal(config, job_id, runner, notify, launch_kwargs)
+    launch_job(config, job_id, runner=runner, on_phase=notify, **(launch_kwargs or {}))
     timestamps["client_launched_at"] = now()
     notify("launched")
     # Emit the job id before polling so an interrupted client can attach.
@@ -3172,32 +3112,24 @@ def _poll_and_collect(
 
 
 def _apply_job_split(
-    job_ceiling: dict[str, Any], config: BatchConfig
+    job_ceiling: dict[str, Any], config: BatchConfig, hosts: int = 1
 ) -> tuple[dict[str, Any], int]:
-    """Decide whether the request is split into several batch jobs (issues
-    #3446, #4620): returns the assessment annotated with ``split`` /
-    ``effective_hosts`` and the shard count (``1`` = one job, in which case an
-    ``enforce`` ceiling is applied here). Shared by the blocking backend and
-    ``--submit-only``, so both split identically."""
-    effective_hosts = 1
+    """Apply the split and ceiling policy and return the assessed job count."""
     if config.job_ceiling_check == "split" or config.max_units_per_job is not None:
-        effective_hosts = _plan_job_split(job_ceiling, config)
-        job_ceiling = {
-            **job_ceiling,
-            "split": effective_hosts > 1,
-            "effective_hosts": effective_hosts,
-        }
-        if effective_hosts > 1:
+        hosts = _plan_job_split(job_ceiling, config, hosts)
+        if hosts > 1:
             print(
                 f"klt sim: notice: splitting {job_ceiling['unit_count']} units "
-                f"into {effective_hosts} batch jobs of at most "
-                f"{math.ceil(job_ceiling['unit_count'] / effective_hosts)} units "
+                f"into {hosts} batch jobs of at most "
+                f"{math.ceil(job_ceiling['unit_count'] / hosts)} units "
                 "each (request.batch.job_ceiling_check / max_units_per_job)",
                 file=sys.stderr,
             )
     else:
         _enforce_job_ceiling(job_ceiling)
-    return job_ceiling, effective_hosts
+        if hosts == 1:
+            return job_ceiling, hosts
+    return {**job_ceiling, "split": hosts > 1, "effective_hosts": hosts}, hosts
 
 
 def _run_batch(
@@ -3569,10 +3501,7 @@ class _BatchFleetRun:
             self.watch.phase(index, state)
             if self.manifest is None:
                 return
-            if state == "launch_refused":
-                self.manifest.unlaunch(index)
-            else:
-                self.manifest.mark(index, state)
+            self.manifest.mark(index, state)
             if state == "launched":
                 self.watch.launched(index)
 
@@ -3691,6 +3620,9 @@ class _BatchFleetRun:
                     f"{exc}{self._budget_note(exc)} [{exc.code}]", code=exc.code
                 ) from exc
             self.capacity_refused.discard(index)
+            if exc.code in (LAUNCH_LIMIT_UNSUPPORTED, LAUNCH_LIMIT_EXHAUSTED):
+                # The shard merger exposes exception text in its lost_shard diagnostic.
+                raise BatchError(f"{exc} [{exc.code}]", code=exc.code) from exc
             raise
         finally:
             self.watch.finished(index)
@@ -3828,12 +3760,7 @@ def _run_batch_fleet(
     instead of waiting: terminal shards merge, the rest are lost units listed
     in ``environment.remote.unfinished_shards``.
     """
-    if hosts > len(corner_points):
-        raise SimError(
-            f"remote.hosts ({hosts}) exceeds the number of units to "
-            f"dispatch ({len(corner_points)}) -- an idle fleet member would "
-            "still be billed; use hosts <= corner/sample count"
-        )
+    refuse_hosts_over_units(hosts, len(corner_points))
 
     if config is None:
         config = _resolve_batch_config(
@@ -3889,10 +3816,13 @@ def _run_batch_fleet(
             )
         if fleet.abort.is_set():
             environment = {**(environment or {}), "interrupted": True}
-        if environment is not None and config.max_concurrent_jobs is not None:
+        if environment is not None or config.max_launch_attempts is not None:
             environment = {
-                **environment,
-                "max_concurrent_jobs": config.max_concurrent_jobs,
+                **(environment or {}),
+                **config.launch_environment(
+                    include_concurrency=True,
+                    shards=(environment or {}).get("fleet", []) if resume else None,
+                ),
             }
         environment = _batch_common.resumable(environment, manifest)
         if fleet.unfinished:
@@ -3996,12 +3926,9 @@ def _submit_batch_shards(
             manifest.mark(index, "submitted")
             state = "submitted"
         if state == "submitted":
-            manifest.mark(index, "launching")
-            try:
-                launch_job(config, job_id, runner=runner)
-            except BatchError:
-                manifest.unlaunch(index)
-                raise
+            launch_job(
+                config, job_id, runner=runner, on_phase=partial(manifest.mark, index)
+            )
             manifest.mark(index, "launched")
         elif state == "launching":
             # Outcome unknown: launching again could bill the shard twice.
@@ -4047,9 +3974,9 @@ def _mark_resumed(
     return corners, engine_version, environment
 
 
-#: Re-exported so ``sim.py``'s own module namespace keeps the same
-#: "every shard/merge helper is reachable from `klayout_tools.sim`" property
-#: the `remote` backend established -- see that module's import block.
+#: Public batch constants, types and operations exported by this module.
+#: The simulation runner imports its backend entry points explicitly and
+#: keeps selected helpers, such as ``_resolve_batch_config``, available there.
 __all__ = [
     "BATCH_ARTIFACTS_DIRNAME",
     "BATCH_INTERRUPTED_CODE",

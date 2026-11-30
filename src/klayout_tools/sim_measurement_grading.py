@@ -6,9 +6,9 @@ started with ``_vector_measurement_result``): the primitives that grade one
 extracted measurement value against its spec's plausibility bound and
 ``limits``, the shared vector-measurement response builder they feed, and
 the per-kind builders over it. Behaviour-preserving move; the JSON contract
-is untouched, and every moved name is re-exported on
-:mod:`klayout_tools.sim` so existing ``sim.<name>`` references (tests
-included) keep working unchanged.
+is untouched, and the names still referenced through
+:mod:`klayout_tools.sim` are re-exported there so existing ``sim.<name>``
+references (tests included) keep working unchanged.
 
 Stdlib-only by design -- a leaf -- so the measurement sidecar modules
 (``sim_measurement_results``, ``sim_snm_meas``, ``sim_slope_band_meas``,
@@ -24,6 +24,18 @@ from __future__ import annotations
 
 import functools
 from typing import Any
+
+#: The measurement ``status`` of an ``optional`` measurement that produced no
+#: value (issue #2925): data ("this figure does not exist at this point"),
+#: not a failure -- it never makes its corner ``error``/``fail``.
+_ABSENT_STATUS = "absent"
+
+#: The additive measurement status for an unreached target (its diagnostic
+#: ``code``, ``NOT_REACHED_DIAGNOSTIC_CODE``, lives in ``sim_measurement_results``).
+NOT_REACHED_STATUS = "not_reached"
+
+#: The numeric bounds that contribute coverage checks (issue #1996).
+_RECOGNISED_LIMIT_KEYS = ("min", "max")
 
 #: The marker diagnostic :func:`_grade_measurement_value` attaches to a
 #: measurement whose value fell outside its declared
@@ -66,7 +78,7 @@ def _within_plausible_range(value: float, plausible_range: dict[str, float]) -> 
     comparison (:func:`_evaluate_limits`). Deliberately not a
     log-text classification: an implausible-but-numerically-valid solve
     (a compact model evaluated far outside its fitted range) produces no
-    distinguishing ngspice log line for ``_classify_diagnostics`` to catch
+    distinguishing ngspice log line for ``classify_diagnostics`` to catch
     -- this is a purely numeric check the tool performs on the measured
     value itself.
     """
@@ -161,7 +173,7 @@ def _grade_measurement_value(
     ngspice Newton solve can converge onto a numerically valid but
     physically implausible operating point (a compact model evaluated far
     outside its fitted range) without emitting any distinguishing log line
-    for :func:`_classify_diagnostics` to match -- so the only thing standing
+    for :func:`classify_diagnostics` to match -- so the only thing standing
     between that solve and an ordinary-looking ``pass``/``fail`` verdict is
     this check running before :func:`_evaluate_limits`. A second grading
     path that reached :func:`_evaluate_limits` without passing through here

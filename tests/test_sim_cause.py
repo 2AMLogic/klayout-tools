@@ -8,7 +8,35 @@ from __future__ import annotations
 
 import pytest
 
-from klayout_tools import sim
+from klayout_tools import sim, sim_cause
+
+
+def test_window_miss_is_recognised_from_the_message_the_suffix_builds():
+    """Issue #7904: `reports_window_miss` is the consumer half of
+    `_cause_suffix`, so a `klt pex` row can tell ngspice's "out of interval"
+    (the analysis completed) from any other `.meas` failure reason."""
+    base = "measurement 'tcross' produced no value"
+    assert sim_cause.reports_window_miss(
+        base + sim_cause._cause_suffix("out of interval")
+    )
+    assert not sim_cause.reports_window_miss(base)
+    assert not sim_cause.reports_window_miss(
+        base + sim_cause._cause_suffix("Expressions like 0.5*1.62 are not supported.")
+    )
+    assert not sim_cause.reports_window_miss("")
+
+
+def test_window_miss_is_recognised_from_a_real_unreached_corner():
+    """The corner's own `measurement` diagnostic, as `_no_value_measurement`
+    builds it from ngspice's log, satisfies the predicate."""
+    spec = {"name": "tcross", "spice": ".meas tran tcross WHEN v(mid)=5 CROSS=1"}
+    _, diagnostic, _ = sim._no_value_measurement(
+        spec, {"tcross": "out of interval"}, save_mode="all"
+    )
+    assert diagnostic["code"] == "measurement"
+    assert sim_cause.reports_window_miss(diagnostic["message"])
+    _, other, _ = sim._no_value_measurement(spec, {}, save_mode="all")
+    assert not sim_cause.reports_window_miss(other["message"])
 
 
 def test_error_on_line_message_carries_model_binding_causes():
@@ -20,7 +48,7 @@ def test_error_on_line_message_carries_model_binding_causes():
         "Error on line 12 or its substitute:\n"
         "Unable to find definition of model foo\n"
     )
-    (diag,) = sim._classify_diagnostics(log)
+    (diag,) = sim.classify_diagnostics(log)
     assert diag["code"] == "ngspice_fatal"
     assert diag["message"].startswith("Error on line 12")
     assert (
@@ -31,7 +59,7 @@ def test_error_on_line_message_carries_model_binding_causes():
 
 
 def test_error_on_line_without_cause_is_unchanged():
-    (diag,) = sim._classify_diagnostics("Error on line 42 or its substitute:\n")
+    (diag,) = sim.classify_diagnostics("Error on line 42 or its substitute:\n")
     assert diag["message"] == "Error on line 42 or its substitute:"
 
 
@@ -45,7 +73,7 @@ def test_error_on_line_message_carries_the_echoed_card_and_cause():
         "  could not find a valid modelname\n"
         "Simulation interrupted due to error!\n"
     )
-    (diag,) = sim._classify_diagnostics(log)
+    (diag,) = sim.classify_diagnostics(log)
     assert diag["code"] == "ngspice_fatal"
     message = diag["message"]
     assert message.startswith("Error on line 1204")
@@ -71,7 +99,7 @@ def test_error_on_line_context_is_bounded_and_excludes_following_blocks():
         "  m.x2 d g s b nfet w=1u l=0.15u\n"
         "  another cause\n"
     )
-    (diag,) = sim._classify_diagnostics(log)
+    (diag,) = sim.classify_diagnostics(log)
     message = diag["message"]
     assert card[:200] in message
     assert "could not find a valid modelname" in message
@@ -85,7 +113,7 @@ def test_error_on_line_prioritizes_card_and_cause_over_startup_warnings(warnings
     cause = "could not find a valid modelname"
     lines = [f"Warning: startup {n}" for n in range(warnings)]
     lines.extend(["Error on line 5 or its substitute:", card, cause])
-    (diag,) = sim._classify_diagnostics("\n".join(lines))
+    (diag,) = sim.classify_diagnostics("\n".join(lines))
     assert diag["message"].endswith(f"[cause: {card[:200]} | {cause}]")
 
 
@@ -101,6 +129,6 @@ def test_error_on_line_prioritizes_card_and_cause_over_startup_warnings(warnings
 def test_error_on_line_does_not_borrow_a_later_error(continuation, boundary):
     header = "Error on line 5 : m.x1 d g s b nfet w=1u l=0.15u"
     log = "\n".join([header, continuation, boundary, "unrelated cause"])
-    (diag,) = sim._classify_diagnostics(log)
+    (diag,) = sim.classify_diagnostics(log)
     expected = f"{header} [cause: {continuation}]" if continuation else header
     assert diag["message"] == expected

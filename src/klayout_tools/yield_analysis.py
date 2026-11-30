@@ -12,7 +12,7 @@ JSON-serialisable ``dict``) and never prints -- serialisation and
 human-readable formatting live in ``cli/yield_cmd.py``, matching every other
 ``klt`` verb.
 
-The Rust/Python split mirrors ``mom.py``/``congestion.py``: everything
+The Rust/Python split mirrors ``mom.py``: everything
 statistical (distribution fit, the exact and parametric estimators, their
 confidence intervals, Cp/Cpk, the sample-size verdict) runs in the
 ``klt_yield_native`` extension (``native/yield/``, this repo's third Rust
@@ -49,7 +49,7 @@ from typing import Any
 
 from ._jsongz import READ_ERRORS, open_text
 from ._jsonnum import is_finite_number, is_int, is_number
-from ._native import _load_native_extension, native_provenance
+from ._native import load_native_extension, native_provenance
 from .yield_csv_reader import draw_csv_rows
 from .yield_provenance import (
     _attach_spec_rows,
@@ -94,7 +94,7 @@ class YieldError(Exception):
 
 
 def _load_native() -> Any:
-    return _load_native_extension(
+    return load_native_extension(
         "klt_yield_native",
         YieldError,
         "native/yield/",

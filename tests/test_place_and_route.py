@@ -75,12 +75,12 @@ from helpers.place_and_route_merge import (
     _skipped_power_stack_repair,
     _skipped_via_pad_trim,
 )
-from helpers.subprocess_fakes import fake_completed
+from helpers.subprocess_fakes import fake_completed, patch_openroad_run
 from klayout_tools import extract as extract_module
 from klayout_tools import pdk as pdk_module
 from klayout_tools import place_and_route
 from klayout_tools import place_and_route_power_audit as power_audit
-from klayout_tools._openroad_engine import _timing_status
+from klayout_tools._openroad_engine import timing_status
 from klayout_tools.cli import main
 from klayout_tools.place_and_route import (
     PlaceAndRouteError,
@@ -2079,7 +2079,7 @@ def test_run_rejects_power_straps_too_wide_for_explicit_floorplan_core(
     def fail_if_called(cmd, **kwargs):
         raise AssertionError(f"OpenROAD must not be invoked: {cmd}")
 
-    monkeypatch.setattr(place_and_route.subprocess, "run", fail_if_called)
+    patch_openroad_run(monkeypatch, fail_if_called)
 
     request_path = _setup_success_env(
         tmp_path,
@@ -2330,7 +2330,7 @@ def test_full_route_rejects_wired_port_less_macro_pin_before_openroad(
     def fail_if_called(cmd, **kwargs):
         raise AssertionError(f"OpenROAD must not be invoked: {cmd}")
 
-    monkeypatch.setattr(place_and_route.subprocess, "run", fail_if_called)
+    patch_openroad_run(monkeypatch, fail_if_called)
 
     request_path = _setup_success_env(
         tmp_path,
@@ -2426,6 +2426,8 @@ def _stage_from_script_path(script_path: str) -> str:
             return stage
     raise AssertionError(f"could not determine stage from {script_path}")
 
+
+_CLOCK_METRICS = {"clock__period_ns__636c6b": 1.1, "clock__registers__636c6b": 2}
 
 #: Real per-stage `-metrics` shapes, trimmed from issue #425's own live
 #: worked example (a real `openroad/orfs` Docker run against a real
@@ -2602,7 +2604,7 @@ def _stub_openroad_success(
             # `openroad -version` prints a *bare* version token on its own
             # stdout line -- confirmed live for issue #425's own worked
             # example -- distinct from the `OpenROAD <version>` banner a
-            # script invocation prints; see `_openroad_version`'s own
+            # script invocation prints; see `openroad_version`'s own
             # docstring.
             return fake_completed(stdout=f"{version} \n")
         assert cmd[0] == "openroad"
@@ -2672,10 +2674,9 @@ def _stub_openroad_success(
         Path(checkpoint_out).write_text("fake odb checkpoint\n")
 
         with open(metrics_path, "w", encoding="utf-8") as handle:
-            # Issue #1865: `stage_metrics` lets a test substitute a whole
-            # per-stage `-metrics` dump (e.g. OpenSTA's unconstrained
-            # `1e+39` sentinel) without rewriting the module-level default.
-            json.dump((stage_metrics or _STAGE_METRICS)[stage], handle)
+            json.dump(
+                {**_CLOCK_METRICS, **(stage_metrics or _STAGE_METRICS)[stage]}, handle
+            )
 
         stdout_lines = []
         if stage != "floorplan":
@@ -2735,7 +2736,7 @@ def _stub_openroad_success(
 
         return fake_completed(returncode=0, stdout="\n".join(stdout_lines))
 
-    monkeypatch.setattr(place_and_route.subprocess, "run", fake_run)
+    patch_openroad_run(monkeypatch, fake_run)
 
 
 def _stub_merge_def_to_gds(monkeypatch) -> list[dict]:
@@ -3613,7 +3614,7 @@ def test_count_antenna_violations_defensive_when_markers_missing():
     """`_count_antenna_violations` returns `None` (never `0`) when the
     markers are absent from stdout -- keeps a genuinely missing signal
     distinguishable from a confirmed-zero violation count, mirroring
-    `_count_violations`'s own defensive-`0` fallback shape but for a `None`
+    `count_violations`'s own defensive-`0` fallback shape but for a `None`
     sentinel (this field is nullable, unlike the setup/hold counts)."""
     assert place_and_route._count_antenna_violations("no markers here") is None
 
@@ -3675,6 +3676,7 @@ def _stub_openroad_success_with_post_route_spef(
     worst_slack_ns: float = -0.5,
     total_negative_slack_ns: float = -1.0,
     writes_sdf: bool | None = None,
+    stage_metrics: dict | None = None,
 ) -> None:
     """Layer the second, `_route_spef.tcl`-only `openroad` invocation on top
     of `_stub_openroad_success`'s existing per-stage fake -- that helper's
@@ -3687,7 +3689,7 @@ def _stub_openroad_success_with_post_route_spef(
     deliberately does not (OpenSTA reporting success while producing
     nothing), and `None` -- the default -- asserts no `write_sdf` line was
     generated at all."""
-    _stub_openroad_success(monkeypatch)
+    _stub_openroad_success(monkeypatch, stage_metrics=stage_metrics)
     base_fake_run = place_and_route.subprocess.run
 
     def fake_run(cmd, **kwargs):
@@ -3740,7 +3742,7 @@ def _stub_openroad_success_with_post_route_spef(
         stdout_lines.append(place_and_route._HOLD_VIOLATIONS_END)
         return fake_completed(returncode=0, stdout="\n".join(stdout_lines))
 
-    monkeypatch.setattr(place_and_route.subprocess, "run", fake_run)
+    patch_openroad_run(monkeypatch, fake_run)
 
 
 def test_post_route_spef_omitted_defaults_false_and_leaves_spef_sta_null(
@@ -3889,7 +3891,7 @@ def _replay_check_family_capture(monkeypatch, scenario: str, *, script_suffix: s
             stderr=completed.stderr,
         )
 
-    monkeypatch.setattr(place_and_route.subprocess, "run", fake_run)
+    patch_openroad_run(monkeypatch, fake_run)
 
 
 def test_pnr_violation_count_lines_request_every_check_family():
@@ -4073,7 +4075,7 @@ def _overlay_real_def_pins(monkeypatch, *, def_pins_text: str) -> None:
                     Path(def_path).write_text(def_pins_text)
         return result
 
-    monkeypatch.setattr(place_and_route.subprocess, "run", fake_run)
+    patch_openroad_run(monkeypatch, fake_run)
 
 
 def test_post_route_spef_declares_pins_from_def_pins_section(tmp_path, monkeypatch):
@@ -4324,7 +4326,7 @@ def test_post_route_spef_unsupported_cell_library_fails_before_engine(
     def engine_must_not_run(*args, **kwargs):
         raise AssertionError("engine invoked before request validation finished")
 
-    monkeypatch.setattr(place_and_route.subprocess, "run", engine_must_not_run)
+    patch_openroad_run(monkeypatch, engine_must_not_run)
 
     with pytest.raises(
         PlaceAndRouteError, match="post_route_spef requires a known klt extract deck"
@@ -4790,13 +4792,13 @@ def test_stubbed_engine_failure_mid_stage(tmp_path, monkeypatch):
             checkpoint_out = _script_write_db_path(script_path)
             Path(checkpoint_out).write_text("fake odb\n")
             with open(cmd[-2], "w", encoding="utf-8") as handle:
-                json.dump(_STAGE_METRICS["floorplan"], handle)
+                json.dump({**_CLOCK_METRICS, **_STAGE_METRICS["floorplan"]}, handle)
             return fake_completed(returncode=0)
         return fake_completed(
             returncode=1, stderr="[ERROR PPL-0001] no valid pin placement found\n"
         )
 
-    monkeypatch.setattr(place_and_route.subprocess, "run", fake_run)
+    patch_openroad_run(monkeypatch, fake_run)
 
     with pytest.raises(
         PlaceAndRouteError, match=r"openroad 'place' stage failed:.*PPL-0001"
@@ -5967,15 +5969,15 @@ def test_timing_status_helper_classification():
     """Unit coverage of the shared classifier: absence is not a claim
     either way, and *any* sentinel in scope is enough to withhold the
     "constrained" verdict (issue #1865)."""
-    assert _timing_status(()) is None
-    assert _timing_status((None, None)) is None
-    assert _timing_status((-1.5, 0.3)) == "constrained"
-    assert _timing_status((0.0,)) == "constrained"
-    assert _timing_status((_UNCONSTRAINED,)) == "unconstrained"
-    assert _timing_status((-_UNCONSTRAINED,)) == "unconstrained"
+    assert timing_status(()) is None
+    assert timing_status((None, None)) is None
+    assert timing_status((-1.5, 0.3)) == "constrained"
+    assert timing_status((0.0,)) == "constrained"
+    assert timing_status((_UNCONSTRAINED,)) == "unconstrained"
+    assert timing_status((-_UNCONSTRAINED,)) == "unconstrained"
     # Mixed: one real number is not enough to call the whole scope timed.
-    assert _timing_status((-1.5, _UNCONSTRAINED)) == "unconstrained"
-    assert _timing_status((None, _UNCONSTRAINED)) == "unconstrained"
+    assert timing_status((-1.5, _UNCONSTRAINED)) == "unconstrained"
+    assert timing_status((None, _UNCONSTRAINED)) == "unconstrained"
 
 
 # --------------------------------------------------------------------------- #
@@ -6620,7 +6622,7 @@ def test_stubbed_floorplan_stage_unreadable_liberty_surfaces_mount_hint(
             ),
         )
 
-    monkeypatch.setattr(place_and_route.subprocess, "run", fake_run)
+    patch_openroad_run(monkeypatch, fake_run)
 
     with pytest.raises(PlaceAndRouteError) as exc_info:
         run_place_and_route(request_path)
@@ -6650,10 +6652,10 @@ def test_stubbed_route_stage_drt_0305_surfaces_the_hint(tmp_path, monkeypatch):
         checkpoint_out = _script_write_db_path(script_path)
         Path(checkpoint_out).write_text("fake odb\n")
         with open(cmd[-2], "w", encoding="utf-8") as handle:
-            json.dump(_STAGE_METRICS[stage], handle)
+            json.dump({**_CLOCK_METRICS, **_STAGE_METRICS[stage]}, handle)
         return fake_completed(returncode=0)
 
-    monkeypatch.setattr(place_and_route.subprocess, "run", fake_run)
+    patch_openroad_run(monkeypatch, fake_run)
 
     with pytest.raises(PlaceAndRouteError, match=r"DRT-0305.*zero_"):
         run_place_and_route(request_path)
@@ -6672,7 +6674,7 @@ def test_stubbed_missing_metrics_output(tmp_path, monkeypatch):
         Path(checkpoint_out).write_text("fake odb\n")
         return fake_completed(returncode=0)  # no metrics file written
 
-    monkeypatch.setattr(place_and_route.subprocess, "run", fake_run)
+    patch_openroad_run(monkeypatch, fake_run)
 
     with pytest.raises(PlaceAndRouteError, match="did not produce the expected"):
         run_place_and_route(request_path)
@@ -6686,7 +6688,7 @@ def test_stubbed_missing_openroad_binary(tmp_path, monkeypatch):
     def fake_run(cmd, **kwargs):
         raise FileNotFoundError("no such file: openroad")
 
-    monkeypatch.setattr(place_and_route.subprocess, "run", fake_run)
+    patch_openroad_run(monkeypatch, fake_run)
 
     with pytest.raises(PlaceAndRouteError, match="could not launch openroad"):
         run_place_and_route(request_path)
@@ -6704,10 +6706,10 @@ def test_stubbed_engine_version_unresolvable(tmp_path, monkeypatch):
         checkpoint_out = _script_write_db_path(script_path)
         Path(checkpoint_out).write_text("fake odb\n")
         with open(cmd[-2], "w", encoding="utf-8") as handle:
-            json.dump(_STAGE_METRICS["floorplan"], handle)
+            json.dump({**_CLOCK_METRICS, **_STAGE_METRICS["floorplan"]}, handle)
         return fake_completed(returncode=0)
 
-    monkeypatch.setattr(place_and_route.subprocess, "run", fake_run)
+    patch_openroad_run(monkeypatch, fake_run)
 
     report = run_place_and_route(request_path)
     assert report["engine_version"] is None
@@ -6908,13 +6910,13 @@ def test_preflight_leaves_the_real_corpus_netlist_alone(tmp_path):
 
 
 def test_blank_verilog_comments_preserves_line_numbering(tmp_path):
-    """`_blank_verilog_comments` replaces comment characters with spaces
+    """`blank_verilog_comments` replaces comment characters with spaces
     rather than deleting them, so a multi-line `/* ... */` does not collapse
     the line structure the caller reports line numbers against (which is
     exactly why `_strip_verilog_comments` cannot be reused here)."""
     text = "wire a;\n/* two\n   lines */ wire b;\nwire c; // trailing\n"
 
-    lines = place_and_route._blank_verilog_comments(text)
+    lines = place_and_route.blank_verilog_comments(text)
 
     assert len(lines) == 4
     assert lines[0] == "wire a;"
@@ -8310,14 +8312,11 @@ def test_cts_stage_guards_clock_tree_synthesis_against_zero_fanout_clock(
 
     cts_lines = _script_lines(_stage_script(request_path, "cts"))
 
-    guard_index = next(
-        i
-        for i, line in enumerate(cts_lines)
-        if line.startswith("set _klt_cts_seq_sinks [llength [all_registers")
+    guard_index = cts_lines.index(
+        "    if {[llength [all_registers -clock $clk]] > 0} {"
     )
-    assert "[get_clocks {clk}]]]" in cts_lines[guard_index]
-
-    if_index = cts_lines.index("if {$_klt_cts_seq_sinks > 0} {")
+    assert cts_lines.index("foreach clk [all_clocks] {") < guard_index
+    if_index = cts_lines.index("if {[llength $klt_cts_nets] > 0} {")
     cts_call_index = next(
         i for i, line in enumerate(cts_lines) if line.startswith("clock_tree_synthesis")
     )
@@ -9812,14 +9811,14 @@ def _tie_cell_merge_inputs(tmp_path: Path, *, layer_map: bool = True) -> dict:
 def _stamped_def_net_names(gds_path: Path) -> dict[str, tuple[int, int, int, int]]:
     """`{<DEF net name>: <bbox as a dbu 4-tuple>}` for every top-cell shape in
     `gds_path` carrying the DEF net-name shape property `--def-net-names`
-    reads (`extract_abstract._DEF_NET_NAME_PROPERTY_ID`, i.e. `1`)."""
+    reads (`extract_abstract.DEF_NET_NAME_PROPERTY_ID`, i.e. `1`)."""
     layout = kdb.Layout()
     layout.read(str(gds_path))
     top = layout.top_cell()
     stamped: dict[str, tuple[int, int, int, int]] = {}
     for layer_index in layout.layer_indexes():
         for shape in top.shapes(layer_index).each():
-            name = shape.property(extract_module._DEF_NET_NAME_PROPERTY_ID)
+            name = shape.property(extract_module.DEF_NET_NAME_PROPERTY_ID)
             if isinstance(name, str) and name:
                 box = shape.bbox()
                 stamped[name] = (box.left, box.bottom, box.right, box.top)
@@ -11055,10 +11054,8 @@ def test_check_place_and_route_report_clean_pass(tmp_path, monkeypatch):
     invocation at all."""
     request_path, report_path = _committed_pnr_report(tmp_path, monkeypatch)
 
-    monkeypatch.setattr(
-        place_and_route.subprocess,
-        "run",
-        lambda *a, **k: pytest.fail("--check must not invoke OpenROAD"),
+    patch_openroad_run(
+        monkeypatch, lambda *a, **k: pytest.fail("--check must not invoke OpenROAD")
     )
     result = place_and_route.check_place_and_route_report(report_path, request_path)
 
@@ -12055,7 +12052,7 @@ def test_ord_2013_failure_names_request_macros(tmp_path, monkeypatch):
             ),
         )
 
-    monkeypatch.setattr(place_and_route.subprocess, "run", fake_run)
+    patch_openroad_run(monkeypatch, fake_run)
 
     with pytest.raises(PlaceAndRouteError) as excinfo:
         run_place_and_route(request_path)
@@ -12336,9 +12333,10 @@ def test_documented_asap7_tracks_example_validates_and_emits_issue_4493():
 
 
 def test_place_and_route_clock_lines_pin_units_issue_4089():
-    assert place_and_route._clock_lines("clk", 1.0) == [
+    lines = place_and_route._clock_lines("clk", 1.0)
+    assert [lines[0], lines[-1]] == [
         "set_cmd_units -time ns -capacitance pF",
-        "create_clock -name clk -period 1.0 [get_ports clk]",
+        "create_clock -name clk -period 1.0 $klt_root",
     ]
     assert place_and_route._clock_lines(None, None) == []
 

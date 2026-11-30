@@ -14,7 +14,7 @@ from ..env_provenance import render_path_field
 
 # Issue #2686: the same one-line `label_layers:` text rendering `klt extract`
 # prints for its own echo, reused rather than copied.
-from .extract_text import _print_label_layers
+from .extract_text import print_label_layers
 
 
 def _print_submitted_text(report: dict) -> None:
@@ -153,6 +153,45 @@ def _print_measurement(measurement: dict) -> None:
             )
 
 
+def _print_instance_params_not_carried(uncarried: dict[str, list[str]] | None) -> None:
+    """One ``instance_params_not_carried:`` line (issue #8196), or nothing
+    when the field is ``null`` (no reference netlist) or ``{}``: per shared
+    leaf model, the call-site parameters the reference sets that the
+    extracted cards leave at the subcircuit's own default."""
+    if not uncarried:
+        return
+    listed = "  ".join(
+        f"{model}({', '.join(params)})" for model, params in uncarried.items()
+    )
+    print(f"instance_params_not_carried: {listed}")
+
+
+def _print_tops(tops: list | None) -> None:
+    """The text report's ``tops:`` section (issue #5494) -- nothing at all on
+    a single-top run, where ``tops`` is ``null``.
+
+    One line per ``--top`` in ``--top`` order, naming the cell, its own staged
+    extraction, its device/net counts and its ``body_bias`` verdict, so a
+    reader of the courtesy output can attribute the summed counts on the
+    ``extraction:`` line above to the tops that contributed them without
+    reaching for ``--format json``.
+    """
+    if not tops:
+        return
+    print(f"tops: {len(tops)}  ({', '.join(entry['top'] for entry in tops)})")
+    for entry in tops:
+        extraction = entry["extraction"]
+        print(
+            f"  {entry['top']}: {render_path_field(entry['netlist'])}  "
+            f"devices={extraction['device_count']}  "
+            f"nets={extraction['net_count']}  "
+            f"body_bias={entry['body_bias']['status']}"
+        )
+        for field in ("pin_count_mismatch", "flat_dut_mismatch", "pin_order_mismatch"):
+            if entry[field] is not None:
+                print(f"    {field}: {entry[field]['detail']}")
+
+
 def _print_text(report: dict) -> None:
     # Issue #1261: `layout`/`netlist`/`reference_netlist` are the
     # `{path, scope}` shape `env_provenance.repo_relative_path` defines --
@@ -180,10 +219,14 @@ def _print_text(report: dict) -> None:
         f"extraction: deck={extraction['deck']}  "
         f"devices={extraction['device_count']}  nets={extraction['net_count']}"
     )
+    # Additive (issue #5494): only printed for a multi-top run, where the
+    # counts above are sums over every `--top` and `netlist:` names the
+    # combined file. Nothing is printed for a single-top run.
+    _print_tops(report.get("tops"))
     # Additive (issues #6559, #6606): only printed for a runset-engine leg.
     _print_runset_engine(extraction)
     # Additive (issue #2686): only printed when --label-layer was given.
-    _print_label_layers(extraction.get("label_layers"))
+    print_label_layers(extraction.get("label_layers"))
     # Additive (issue #976): only printed when --critical-net was given.
     critical_nets = extraction.get("critical_nets")
     if critical_nets:
@@ -226,6 +269,9 @@ def _print_text(report: dict) -> None:
     # Additive (issue #2890): only printed when both sides declare the same
     # pins in a different order.
     _print_mismatch(report.get("pin_order_mismatch"), "pin_order_mismatch")
+    # Additive (issue #8196): only printed when the reference sets call-site
+    # parameters the extracted cards of a shared model do not carry.
+    _print_instance_params_not_carried(report.get("instance_params_not_carried"))
 
     testbenches = report["testbenches"]
     if testbenches:

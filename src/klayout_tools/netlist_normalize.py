@@ -141,18 +141,18 @@ from typing import Any, NamedTuple
 
 from . import _spice_number as spice_number
 from ._capacitor_mf import capacitor_mf_is_m_alias
+from ._device_map_fields import parse_device_map_number, with_device_map_emitter
 from ._diode_card import convert_diode_card
-from ._jsonnum import is_number
 from ._spice_text import fold_spice_continuations
 from .pdk_models import (
     GEOMETRY_STYLE_BARE_UM,
     DeviceLookup,
     ModelBindingError,
-    _format_um,
-    _format_um2,
     build_device_binding_map,
     build_subckt_to_class_map,
     flavoured_mos_class_name,
+    format_um,
+    format_um2,
     geometry_style_for_family,
     known_device_subckt_names,
     mos_flavour_for_subckt,
@@ -972,7 +972,7 @@ def _convert_mos_card(
     if finger_count == 1 and multiplier == 1:
         return (
             f"{instance} {' '.join(nodes)} {lookup.device_class} "
-            f"L={_format_um(l_um)} W={_format_um(w_um)}"
+            f"L={format_um(l_um)} W={format_um(w_um)}"
         )
     return _expand_mos_fingers(
         instance, nodes, lookup.device_class, l_um, w_um, finger_count, multiplier
@@ -1119,7 +1119,7 @@ def _expand_mos_fingers(
                 parts.append(f"f{i}")
             lines.append(
                 f"{instance}_{'_'.join(parts)} {' '.join(nodes)} {device_class} "
-                f"L={_format_um(l_um)} W={_format_um(w_finger_um)}"
+                f"L={format_um(l_um)} W={format_um(w_finger_um)}"
             )
     return "\n".join(lines)
 
@@ -1177,7 +1177,7 @@ def _convert_geometry_card(
     if resolved is None:
         extra = ""
     else:
-        extra = f" L={_format_um(resolved[0])} W={_format_um(resolved[1])}"
+        extra = f" L={format_um(resolved[0])} W={format_um(resolved[1])}"
     value = "0"
     is_placeholder = True
     if resistor_value is not None and resolved is not None and resolved[1] > 0:
@@ -1243,7 +1243,7 @@ def _convert_capacitor_card(
         l_um, w_um = resolved
         area_um2 = l_um * w_um
         perimeter_um = 2.0 * (l_um + w_um)
-        extra = f" A={_format_um2(area_um2)} P={_format_um(perimeter_um)}"
+        extra = f" A={format_um2(area_um2)} P={format_um(perimeter_um)}"
 
     if multiplier == 1:
         return f"{instance} {' '.join(nodes)} 0 {lookup.device_class}{extra}"
@@ -1297,7 +1297,11 @@ def _convert_bipolar_card(
     generic escape hatch). ``PE`` is derived rather than stored -- both
     curated sky130 variants are square emitters (``W<n>L<n>`` with equal
     ``W``/``L``), so ``side = sqrt(AE)`` and ``PE = 4 * side``, which keeps
-    the table's nominal area the single source of truth.
+    the table's nominal area the single source of truth. The area itself
+    comes from the curated table or, for a ``device_map`` bipolar whose cell
+    the table does not know, from the entry's ``emitter_area_um2``
+    (issue #8242); that entry's optional ``emitter_perimeter_um`` then
+    replaces the derived ``PE`` for a non-square emitter.
 
     ``AB``/``PB``/``AC``/``PC`` are deliberately *not* emitted: they measure
     drawn base/collector geometry that the fixed-geometry cell name does not
@@ -1318,7 +1322,8 @@ def _convert_bipolar_card(
     area_um2 = lookup.emitter_area_um2
     if area_um2 is not None and area_um2 > 0:
         side_um = math.sqrt(area_um2)
-        extra += f" AE={_format_um2(area_um2)} PE={_format_um(4.0 * side_um)}"
+        perimeter_um = lookup.emitter_perimeter_um or 4.0 * side_um
+        extra += f" AE={format_um2(area_um2)} PE={format_um(perimeter_um)}"
     if "mult" in params:
         try:
             mult = float(params["mult"])
@@ -1629,7 +1634,8 @@ def _device_lookup_from_override(name: str, value: object) -> DeviceLookup:
       issue, for full backward compatibility with every existing caller's
       ``device_map``.
     - An object (``{"kind": ..., "class": ..., "length_param": ...,
-      "width_param": ..., "length_um": ..., "width_um": ...}``) opts into an
+      "width_param": ..., "length_um": ..., "width_um": ...,
+      "emitter_area_um2": ..., "emitter_perimeter_um": ...}``) opts into an
       explicit, non-MOS-only binding. ``kind`` (one of
       :data:`_DEVICE_MAP_KINDS`) and ``class`` (the plain-element
       device-class label, e.g. ``"res_generic_po"``) are required.
@@ -1654,6 +1660,14 @@ def _device_lookup_from_override(name: str, value: object) -> DeviceLookup:
     :func:`_resolve_geometry_dimension`) -- the fixed value only fills the
     dimension the call omits. Omitted (the default, ``None``) means both
     dimensions must come from the call site exactly as before this issue.
+
+    ``emitter_area_um2``/``emitter_perimeter_um`` (issue #8242, ``kind:
+    "bipolar"`` only) state the emitter geometry a ``device_map`` cell name
+    does not encode: ``AE`` is a *compared* parameter, so a bipolar that
+    states none can only be matched by scoping ``options.compare_parameters``.
+    The perimeter is optional and replaces the square-emitter ``PE`` derived
+    from the area -- see
+    :func:`~klayout_tools._device_map_fields.with_device_map_emitter`.
 
     Raises :class:`NormalizeError` (never a bare ``KeyError``/``TypeError``)
     for a malformed object entry -- this feeds a sign-off tool, so a
@@ -1691,7 +1705,9 @@ def _device_lookup_from_override(name: str, value: object) -> DeviceLookup:
         # spelling here would be silently ignored -- not accepted, to avoid
         # that trap. bipolar/inductor/varactor: no geometry call-site
         # parameter is carried at all.
-        return DeviceLookup(kind, device_class, "l", "w")
+        return with_device_map_emitter(
+            DeviceLookup(kind, device_class, "l", "w"), name, value
+        )
     length_param = value.get("length_param", "l")
     width_param = value.get("width_param", "w")
     if not isinstance(length_param, str) or not length_param:
@@ -1702,9 +1718,9 @@ def _device_lookup_from_override(name: str, value: object) -> DeviceLookup:
         raise NormalizeError(
             f"device_map entry '{name}': 'width_param' must be a non-empty string"
         )
-    fixed_length_um = _parse_device_map_fixed_um(name, value, "length_um")
-    fixed_width_um = _parse_device_map_fixed_um(name, value, "width_um")
-    return DeviceLookup(
+    fixed_length_um = parse_device_map_number(name, value, "length_um")
+    fixed_width_um = parse_device_map_number(name, value, "width_um")
+    lookup = DeviceLookup(
         kind,
         device_class,
         length_param,
@@ -1712,31 +1728,7 @@ def _device_lookup_from_override(name: str, value: object) -> DeviceLookup:
         fixed_length_um=fixed_length_um,
         fixed_width_um=fixed_width_um,
     )
-
-
-def _parse_device_map_fixed_um(
-    name: str, value: dict[str, object], key: str
-) -> float | None:
-    """Parse one ``device_map`` object entry's optional ``"length_um"``/
-    ``"width_um"`` field (issue #2459) into a positive micrometre float, or
-    ``None`` when the key is absent (the common case -- no fixed dimension).
-    Rejects a non-numeric or non-positive value with a named error, the same
-    discipline as every other object-entry field here.
-    """
-    if key not in value:
-        return None
-    if not is_number(raw := value[key]):
-        raise NormalizeError(
-            f"device_map entry '{name}': '{key}' must be a number (the "
-            "fixed dimension in micrometres this subcircuit's name bakes "
-            f"in), found {type(raw).__name__}"
-        )
-    if raw <= 0:
-        raise NormalizeError(
-            f"device_map entry '{name}': '{key}' must be a positive number, "
-            f"found {raw!r}"
-        )
-    return float(raw)
+    return with_device_map_emitter(lookup, name, value)
 
 
 def _build_subckt_map(

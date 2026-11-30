@@ -86,6 +86,19 @@ Three jobs (Loom's model, `rjwalters/loom`
    same single tracking issue (`Automated release blocked: ...`), naming the
    failed step, the run URL, and whether the tag was already pushed.
 
+A fourth job, **`report-failure`**, covers the first two: when `bump` or
+`publish-bump` ends red (an unreadable history, a bad `RELEASE_MIN_INTERVAL`, a
+refused or unreachable publisher, a bump that never lands within its retries) it
+runs [`scripts/release_ci.py report-failure`](scripts/release_ci.py) with the
+workflow's own token (`issues: write`, `actions: read`; it mints no OIDC token
+and keeps no Git credential) and files or refreshes the **one** open
+`Automated release blocked` issue with the failed step, the diagnostic tail of
+its log and the run and job links. It deliberately does not cover `tag`: only
+the tag job's own last step knows whether the tag was already pushed, and a
+generic report would overwrite that. Both reporters match the open issue by the
+shared `Automated release blocked:` title prefix, so whichever failure comes
+second refreshes the first one's issue instead of opening another.
+
 `tests/test_release_workflow_identity.py` pins the security-relevant shape of
 this workflow (only the publish job mints the OIDC token, no fallback push,
 no secret read, the `src/**` push filter that keeps the publisher's own
@@ -94,7 +107,11 @@ Loom's `test-version-bump-workflow-identity.sh`.
 `tests/test_release_workflow_tag_job.py` guards the tag job and runs its own
 steps against a stub `gh` and a local origin, including the stranded-tag
 recovery above; `tests/test_release_workflow_tag_report.py` runs the failure
-report the same way.
+report the same way. `tests/test_release_ci.py` covers the `report-failure`
+job: the reporter against a stub forge (one tracker across repeated failures,
+failed step, diagnostic and run link, no step command or env text) and its
+wiring (it needs every job except `tag`, runs on failure, uses the workflow
+token, cannot mint an OIDC token).
 
 ### Generated files are not in the bump commit
 
@@ -167,9 +184,15 @@ checks on `main`) lists no bypass for the publisher App (`Integration
 klayout-tools unread). **Before the first live bump, an admin must add the
 App (`bypass_mode: always`) to that ruleset and record it in 2am's
 klayout-tools ruleset snapshot.** Until then the publisher's commit is
-rejected; report that as the prerequisite, not as a workflow defect. The
-live proof — a tag publishing to PyPI with no person involved — is tracked
-on issue #5005.
+rejected; report that as the prerequisite, not as a workflow defect.
+
+The standing merge-queue ruleset 27951250 (`klayout-tools-main-merge-queue`:
+`merge_queue` + required status checks on `main`) governs the same write path
+and, as of 2026-11-30, also lists no bypass actors. **The first live bump must
+verify its write path against both rulesets**: record, for each, whether the
+publisher's commit was accepted and under which bypass, rather than inferring
+one from the other. The live proof — a tag publishing to PyPI with no person
+involved — is tracked on issue #5005.
 
 ## One-time prerequisite (human-only — completed before v0.1.0; kept for reference)
 
@@ -220,10 +243,23 @@ recorded automatically at build time.
 
 ## Re-running after a failure
 
+Any red `bump`, `publish-bump` or `tag` job leaves **one** open
+`Automated release blocked` issue, refreshed in place by the next failure
+(never re-filed): the failed step, the diagnostic tail (bump path), the run and
+job links. Start there; close it once the release has gone out.
+
+- **The cadence gate or the bump computation failed** (red `bump`): nothing was
+  published and no version file changed. The gate fails red on purpose for an
+  unreadable history (a shallow clone) or a `RELEASE_MIN_INTERVAL` that is not
+  a non-negative integer, rather than bumping blindly. Fix the cause, then
+  re-run the failed job; the next push to `src/**` and the hourly schedule also
+  re-evaluate the gate.
 - **The publisher refused the bump** (red `publish-bump`): read the refusal
-  reason in the job log. A `head_moved` is retried automatically; anything
-  else is a real policy refusal (e.g. an unlisted minor) or the missing
-  ruleset bypass above.
+  reason in the job log (the issue quotes it). A `head_moved` is retried
+  automatically; anything else is a real policy refusal (e.g. an unlisted
+  minor) or the missing ruleset bypass above. Re-running the failed job
+  re-checks the gate on the current tip, then either publishes or stops because
+  the bump already landed. Do not push a version bump by hand.
 - **A red `CI` on the bump commit:** nothing is tagged; fix forward, and the
   next green commit carrying the same `base-version` is tagged instead.
 - **A tag with no publish run** (the `tag` job's dispatch step failed): the
@@ -274,8 +310,9 @@ it. Hashes are stable only per package version; see `docs/cli/deck.md`
       before v0.1.0.
 - [x] Fleet publisher target pinned to this repo's `release.yml` (2am#6876).
 - [ ] **Before the first live bump:** ruleset 24397320 bypasses the publisher
-      App (see "Operator prerequisite"; an admin step, recorded in 2am's
-      snapshot).
+      App, and the first live bump's write path is verified against the
+      merge-queue ruleset 27951250 too (see "Operator prerequisite"; an admin
+      step, recorded in 2am's snapshot).
 - [ ] Every `klt-*-native` pin in `pyproject.toml`'s extras is on PyPI
       (`docs/releasing-native.md`); the tag job enforces this with
       `scripts/check_native_extras.py`.

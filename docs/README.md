@@ -196,5 +196,8 @@ docs/
     pdk-family-port-checklist.md
     remote-evidence-runs.md
     rtl-mutation-testing.md
+    tinytapeout-benchmark.md
     waveform-first-debugging.md
+  reports/               # measured run records: outcomes, provenance, cost
+    tt-gf180mcu-corpus-run.md
 ```

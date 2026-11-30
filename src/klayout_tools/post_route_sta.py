@@ -36,25 +36,27 @@ or runs CTS -- there is no
 ``target_stage``, no netlist, no ``link_design``; the DEF handed in is the
 one and only geometry analysed.
 
-Deliberately duplicates a couple of small helpers already defined in
-``place_and_route.py`` (``_clock_lines``, ``_read_metrics``) rather than
-importing them -- this repo's own stated convention (see
-``place_and_route.py``'s own helper docstrings) is that each verb
-module stays self-contained. Every existing cross-module import between verb
-modules in this repo is of a *public* name (``run_place_and_route``,
-``PlaceAndRouteError``, ``run_extract``, ...), never a private one.
-``_run_openroad``, ``_count_violations``, ``_openroad_version``, and (issue
-#1703) the SPEF net-name-correlation Tcl helpers ``_tcl_net_list``/
-``_count_spef_nets_annotated`` are the exceptions: those were byte-identical
-(modulo exception class/docstring length, or -- for
-``_count_spef_nets_annotated`` -- module-local marker constants) between this
-module and ``place_and_route.py`` with no caller-visible behavioral
-difference worth preserving per-copy, so they were consolidated into the
-shared ``_openroad_engine``/``_paths.py`` internal utility modules both
-import from (issues #1637/#1703) -- following the same precedent as
-``_paths.py`` (issue #642). ``_openroad_engine``/``_paths.py`` are shared
-utility modules, not verb modules, so importing their (underscore-prefixed)
-helpers by name does not violate the convention above. ``_resolve_liberty``
+Deliberately duplicates one small helper already defined in
+``place_and_route.py`` (``_clock_lines``) rather than importing it -- this
+repo's own stated convention (see ``place_and_route.py``'s own helper
+docstrings) is that each verb module stays self-contained. Every existing
+cross-module import between verb modules in this repo is of a *public* name
+(``run_place_and_route``, ``PlaceAndRouteError``, ``run_extract``, ...),
+never a private one. ``run_openroad``, ``count_violations``,
+``openroad_version``, ``write_script``, ``format_engine_error``,
+``read_metrics``, and (issue #1703) the SPEF net-name-correlation Tcl
+helpers ``_tcl_net_list``/``_count_spef_nets_annotated`` do not break that
+convention: they were byte-identical (modulo exception class / label /
+docstring length, or -- for ``_count_spef_nets_annotated`` -- module-local
+marker constants) between this module and ``place_and_route.py`` with no
+caller-visible behavioral difference worth preserving per-copy, so they
+were consolidated into the shared ``_openroad_engine``/``_openroad_io``/
+``_paths.py`` utility modules both import from (issues #1637/#1703/#8051) --
+following the same precedent as ``_paths.py`` (issue #642). Those are
+shared utility modules, not verb modules, so calling their helpers -- public
+from ``_openroad_engine``/``_openroad_io`` since issue #8051 retired the
+last grandfathered private imports, still underscore-prefixed from
+``_paths.py`` -- does not violate the convention above. ``_resolve_liberty``
 (this module's own thin wrapper, below) follows the same precedent one level
 further: its body is a one-line call into
 :func:`klayout_tools.pdk_cells.resolve_liberty_for_cell_library`, a *public* name
@@ -267,15 +269,16 @@ from . import _sta_timing_derate as _derate
 from . import macros as macro_spec
 from ._jsonnum import is_finite_number, is_number
 from ._openroad_engine import (
-    _count_violations,
-    _openroad_version,
-    _OpenRoadResult,
-    _run_openroad,
-    _timing_status,
-    _timing_violation_report_lines,
+    OpenRoadResult,
     container_runtime_hint,
+    count_violations,
+    openroad_version,
+    run_openroad,
+    timing_status,
+    timing_violation_report_lines,
     write_sdf_line,
 )
+from ._openroad_io import format_engine_error, read_metrics, write_script
 from ._openroad_mount_hint import mount_namespace_hint
 from ._paths import (
     _count_spef_nets_annotated,
@@ -289,8 +292,8 @@ from ._power_activity import validate_power_activity
 from ._provenance import (
     INPUT_ROLE_LAYOUT,
     INPUT_ROLE_NETLIST,
-    _deck_block,
     build_provenance,
+    deck_block,
     sha256_file,
 )
 from ._request_fields import check_known_fields
@@ -337,6 +340,7 @@ from ._sta_request_diag import (
     SPEF_NAME_MISMATCH_HINT,
     SPEF_NO_PIN_ATTACH_HINT,
     SPEF_SKIP_DRIVER_ONLY,
+    validate_name_list,
 )
 from ._sta_request_diag import SPEF_MISSING_NETS_BEGIN as _SPEF_MISSING_NETS_BEGIN
 from ._sta_request_diag import SPEF_MISSING_NETS_END as _SPEF_MISSING_NETS_END
@@ -349,18 +353,12 @@ from .pdk_cells import resolve_liberty_for_cell_library
 from .post_route_sta_clock_propagation import (  # noqa: F401 -- re-exported names
     _CLOCK_LATENCY_BEGIN,
     _CLOCK_LATENCY_END,
-    _CLOCK_SECTION_RE,
     _CLOCK_SINK_COUNT_BEGIN,
     _CLOCK_SINK_COUNT_END,
-    _CLOCK_SINK_COUNT_RE,
     _CLOCK_SINK_SAMPLE_LIMIT,
-    _NETWORK_LATENCY_RE,
     _clock_latency_lines,
-    _clock_latency_rows,
     _clock_sink_count_lines,
-    _max_network_latency,
     _parse_clock_latency,
-    _parse_clock_sink_count,
 )
 from .post_route_sta_electrical import (
     _ELECTRICAL_NET_PREFIX,
@@ -397,7 +395,6 @@ from .post_route_sta_path_groups import (  # noqa: F401 -- re-exported names
     _WORST_PATHS_END,
     _empty_path_record,
     _port_paths,
-    _worst_path_record,
     _worst_paths,
     _worst_paths_by_group,
 )
@@ -1148,7 +1145,7 @@ def _dispatch_sta(
         sdf_stem=run.basename if run.write_sdf else None,
     )
 
-    engine_version = _openroad_version()
+    engine_version = openroad_version()
     deck_name = f"{run.cell_library}__{resolution['corner']}"
     provenance = build_provenance(
         deck_name=deck_name,
@@ -1325,75 +1322,53 @@ def _run_corner_session(
     if has_def:
         assert run.def_path is not None
         spef_net_names = _spef_net_names(spef_path) if spef_path is not None else None
-        lines = _sta_script_lines(
-            tech_lef=tech_lef,
-            cell_lef=cell_lef,
+        design: _DefStaInput | _NetlistStaInput = _DefStaInput(
             def_path=run.def_path,
-            liberty_path=liberty_path,
-            clock_port=run.clock_port,
-            clock_period_ns=clock_period_ns,
             spef_path=spef_path,
             spef_net_names=spef_net_names,
-            input_delay_ns=constraints.input_delay_ns,
-            output_delay_ns=constraints.output_delay_ns,
-            macro_lefs=macro_lefs,
-            macro_liberty_paths=macro_liberty_paths,
-            input_delays=constraints.input_delays,
-            output_delays=constraints.output_delays,
-            input_transition_ns=constraints.input_transition_ns,
-            input_transitions=constraints.input_transitions,
-            boundary=constraints.boundary,
-            report_ports=constraints.report_ports,
-            report_path_stages=constraints.report_path_stages,
-            max_violating_endpoints=constraints.max_violating_endpoints,
-            false_path_from=constraints.false_path_from,
-            report_instances=constraints.report_instances,
             propagated_clock=run.propagated_clock,
-            clock_extras=clock_extras,
-            power_activity=run.power_activity,
-            clock_uncertainty=run.clock_uncertainty,
-            clock_transition=run.clock_transition,
-            multicycle_lines=mcp_lines,
-            timing_derate=run.timing_derate,
             sdf_path=sdf_path,
         )
     else:
         spef_net_names = None
         assert run.verilog_path is not None and run.hdl_toplevel is not None
-        lines = _sta_netlist_script_lines(
-            tech_lef=tech_lef,
-            cell_lef=cell_lef,
+        design = _NetlistStaInput(
             verilog_path=run.verilog_path,
-            liberty_path=liberty_path,
             hdl_toplevel=run.hdl_toplevel,
-            clock_port=run.clock_port,
-            clock_period_ns=clock_period_ns,
             wire_load_model=run.wire_load_model,
             wire_load_mode=run.wire_load_mode,
-            input_delay_ns=constraints.input_delay_ns,
-            output_delay_ns=constraints.output_delay_ns,
-            macro_lefs=macro_lefs,
-            macro_liberty_paths=macro_liberty_paths,
-            input_delays=constraints.input_delays,
-            output_delays=constraints.output_delays,
-            input_transition_ns=constraints.input_transition_ns,
-            input_transitions=constraints.input_transitions,
-            boundary=constraints.boundary,
-            report_ports=constraints.report_ports,
-            report_path_stages=constraints.report_path_stages,
-            max_violating_endpoints=constraints.max_violating_endpoints,
-            false_path_from=constraints.false_path_from,
-            report_instances=constraints.report_instances,
-            power_activity=run.power_activity,
-            clock_extras=clock_extras,
-            clock_uncertainty=run.clock_uncertainty,
-            clock_transition=run.clock_transition,
-            multicycle_lines=mcp_lines,
-            timing_derate=run.timing_derate,
         )
-    _write_script(script_path, lines)
+    lines = _build_sta_session_lines(
+        design,
+        tech_lef=tech_lef,
+        cell_lef=cell_lef,
+        liberty_path=liberty_path,
+        clock_port=run.clock_port,
+        clock_period_ns=clock_period_ns,
+        input_delay_ns=constraints.input_delay_ns,
+        output_delay_ns=constraints.output_delay_ns,
+        macro_lefs=macro_lefs,
+        macro_liberty_paths=macro_liberty_paths,
+        input_delays=constraints.input_delays,
+        output_delays=constraints.output_delays,
+        input_transition_ns=constraints.input_transition_ns,
+        input_transitions=constraints.input_transitions,
+        boundary=constraints.boundary,
+        report_ports=constraints.report_ports,
+        report_path_stages=constraints.report_path_stages,
+        max_violating_endpoints=constraints.max_violating_endpoints,
+        false_path_from=constraints.false_path_from,
+        report_instances=constraints.report_instances,
+        clock_extras=clock_extras,
+        power_activity=run.power_activity,
+        clock_uncertainty=run.clock_uncertainty,
+        clock_transition=run.clock_transition,
+        multicycle_lines=mcp_lines,
+        timing_derate=run.timing_derate,
+    )
+    write_script(script_path, lines, label="sta", error_cls=PostRouteStaError)
 
-    completed = _run_openroad(
+    completed = run_openroad(
         script_path,
         metrics_path,
         error_cls=PostRouteStaError,
@@ -1415,11 +1390,11 @@ def _run_corner_session(
                 _engine_error_message(completed, pdk_info, verilog_mode=not has_def)
             )
 
-        metrics = _read_metrics(metrics_path)
-    setup_violation_count = _count_violations(
+        metrics = read_metrics(metrics_path, label="sta", error_cls=PostRouteStaError)
+    setup_violation_count = count_violations(
         completed.stdout, _SETUP_VIOLATIONS_BEGIN, _SETUP_VIOLATIONS_END
     )
-    hold_violation_count = _count_violations(
+    hold_violation_count = count_violations(
         completed.stdout, _HOLD_VIOLATIONS_BEGIN, _HOLD_VIOLATIONS_END
     )
 
@@ -1452,7 +1427,7 @@ def _run_corner_session(
             round(hold_tns, 5) if hold_tns is not None else None
         ),
         "fmax_mhz": round(fmax_hz / 1e6, 4) if fmax_hz is not None else None,
-        "timing_status": _timing_status((worst_slack, worst_hold_slack)),
+        "timing_status": timing_status((worst_slack, worst_hold_slack)),
         # Additive field (issue #2780): whether every endpoint is constrained
         # and every register is clocked in this session -- independent of
         # `timing_status`, which only says whether the slack numbers are
@@ -1465,7 +1440,7 @@ def _run_corner_session(
         "setup_violation_count": setup_violation_count,
         "hold_violation_count": hold_violation_count,
         # Additive fields (issue #2740): identity of the worst setup-side /
-        # hold-side path end this session found -- see `_worst_path_record`.
+        # hold-side path end found (`post_route_sta_path_groups._worst_path_record`).
         "worst_setup_path": worst_setup_path,
         "worst_hold_path": worst_hold_path,
         # Additive field (issue #5424): every per-path-group row behind
@@ -1599,7 +1574,7 @@ def _run_multi_corner(
     report_paths = run.report_paths
     input_hash_before = sha256_file(run.input_path)
 
-    engine_version = _openroad_version()
+    engine_version = openroad_version()
     shared_pdk_info: dict[str, Any] | None = None
     corner_entries: list[dict[str, Any]] = []
     spef_axis: list[tuple[str | None, str | None]] = (
@@ -1639,7 +1614,7 @@ def _run_multi_corner(
                 **axis_fields,
                 **corner_fields,
                 **corner_targets,
-                "deck": _deck_block(
+                "deck": deck_block(
                     deck_name,
                     resolution["liberty_path"],
                     path_envelope=report_paths.output_envelope(
@@ -1697,7 +1672,7 @@ def _run_multi_corner(
 
 
 def _spef_annotation_block(
-    completed: _OpenRoadResult,
+    completed: OpenRoadResult,
     spef_net_names: list[str] | None,
 ) -> dict[str, Any]:
     """Assemble the ``spef_annotation`` response block from one completed
@@ -2287,32 +2262,12 @@ def _validate_report_ports(
     emitted, so the generated Tcl is byte-identical to a request without
     it). Existence and direction are verified inside the engine session
     (:func:`_port_check_lines`); the clock port is rejected here."""
-    field = "request.constraints.report_ports"
-    value = constraints.get("report_ports")
-    if value is None:
-        return None
-    if not isinstance(value, list):
-        raise PostRouteStaError(f"{field} must be a list of port names")
-    seen: set[str] = set()
-    for port in value:
-        if not isinstance(port, str) or not port or port != port.strip():
-            raise PostRouteStaError(
-                f"{field} entries must be non-empty port-name strings without "
-                f"leading/trailing whitespace (got {port!r})"
-            )
-        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in port):
-            raise PostRouteStaError(
-                f"{field} entry {port!r} contains a control character"
-            )
-        if port == clock_port:
-            raise PostRouteStaError(
-                f"{field} must not name the clock port {port!r} -- "
-                "it has no data path of its own"
-            )
-        if port in seen:
-            raise PostRouteStaError(f"{field} must not repeat a port ({port!r})")
-        seen.add(port)
-    return list(value) or None
+    return validate_name_list(
+        constraints,
+        "report_ports",
+        clock_port=clock_port,
+        clock_reason="it has no data path of its own",
+    )
 
 
 def _validate_report_path_stages(constraints: dict[str, Any]) -> bool:
@@ -2487,7 +2442,7 @@ def _sdf_record(
     sdf_path: str,
     report_paths: _ReportPaths | None,
     *,
-    completed: _OpenRoadResult,
+    completed: OpenRoadResult,
     scrub: Callable[[str], str],
 ) -> dict[str, Any]:
     """The ``sdf`` response record (issue #2886) for one corner session's
@@ -2628,16 +2583,6 @@ def _resolve_lef(cell_library: str, pdk_info: dict[str, Any]) -> tuple[str, str]
 # --------------------------------------------------------------------------- #
 # Tcl script generation
 # --------------------------------------------------------------------------- #
-
-
-def _write_script(script_path: str, lines: list[str]) -> None:
-    try:
-        with open(script_path, "w", encoding="utf-8") as handle:
-            handle.write("\n".join(lines) + "\n")
-    except OSError as exc:
-        raise PostRouteStaError(
-            f"could not write sta script '{script_path}': {exc}"
-        ) from exc
 
 
 # Pins the session's command units so every unit-less ``_ns`` / ``_pF``
@@ -3288,7 +3233,7 @@ def _violation_count_lines() -> list[str]:
     ``corners[]`` entry -- every per-corner session calls this).
 
     Delegates the check-family policy to
-    :func:`~klayout_tools._openroad_engine._timing_violation_report_lines`
+    :func:`~klayout_tools._openroad_engine.timing_violation_report_lines`
     (issue #2741): the setup side counts data setup + recovery + clock-gating
     setup and the hold side data hold + removal + clock-gating hold -- the
     same populations ``report_worst_slack_metric``/``report_tns_metric``
@@ -3296,7 +3241,7 @@ def _violation_count_lines() -> list[str]:
     with the WNS/TNS fields next to them. Unit: violating endpoints (one
     ``-format end`` row per endpoint per path group), not enumerated paths.
     """
-    return _timing_violation_report_lines(
+    return timing_violation_report_lines(
         setup_begin=_SETUP_VIOLATIONS_BEGIN,
         setup_end=_SETUP_VIOLATIONS_END,
         hold_begin=_HOLD_VIOLATIONS_BEGIN,
@@ -3363,16 +3308,124 @@ def _electrical_check_lines() -> list[str]:
     return lines
 
 
+@dataclass(frozen=True, kw_only=True)
+class _DefStaInput:
+    """The routed DEF supplies all placement geometry for a fresh session."""
+
+    def_path: str
+    spef_path: str | None
+    spef_net_names: list[str] | None
+    propagated_clock: bool
+    sdf_path: str | None
+
+    def load_lines(self, lefs: list[str], liberties: list[str]) -> list[str]:
+        if self.sdf_path is not None and self.spef_path is None:
+            raise ValueError("sdf_path requires spef_path")
+        # DEF component masters must already exist, including all macro LEFs.
+        return [*lefs, f"read_def {_tcl_literal(self.def_path)}", *liberties]
+
+    def parasitic_lines(self, clock_port: str) -> list[str]:
+        """Bracket SPEF reader warnings separately from SDF writer diagnostics.
+
+        Clock latency and sink counts are queried after annotation so that the
+        evidence uses the same parasitics as the timing and power reports.
+        """
+        lines: list[str] = []
+        if self.spef_path is not None:
+            lines += _spef_net_check_lines(self.spef_net_names or [])
+            lines += _delay_fingerprint_lines(_DELAY_PRE_BEGIN, _DELAY_PRE_END)
+            lines.append(f'puts "{_SPEF_READ_BEGIN}"')
+            lines.append(f"read_spef {_tcl_literal(self.spef_path)}")  # issue #5708
+            lines.append(f'puts "{_SPEF_READ_END}"')
+            if self.sdf_path is not None:
+                lines.append(write_sdf_line(self.sdf_path))
+            lines += _delay_fingerprint_lines(_DELAY_POST_BEGIN, _DELAY_POST_END)
+            lines += _parasitic_annotation_lines()
+        if self.propagated_clock:
+            lines += _clock_latency_lines()
+            lines += _clock_sink_count_lines(clock_port)
+        return lines
+
+
+@dataclass(frozen=True, kw_only=True)
+class _NetlistStaInput:
+    """Link the structural netlist after loading its cell and macro libraries."""
+
+    verilog_path: str
+    hdl_toplevel: str
+    wire_load_model: str | None
+    wire_load_mode: str | None
+
+    def load_lines(self, lefs: list[str], liberties: list[str]) -> list[str]:
+        return [
+            *liberties,
+            *lefs,
+            f"read_verilog {_tcl_literal(self.verilog_path)}",
+            f"link_design {_tcl_literal(self.hdl_toplevel)}",
+        ]
+
+    def parasitic_lines(self, _clock_port: str) -> list[str]:
+        """Apply the wire-load estimate and record the engine build."""
+        lines: list[str] = []
+        if self.wire_load_mode is not None:
+            lines.append(f"set_wire_load_mode {self.wire_load_mode}")
+        if self.wire_load_model is not None:
+            lines.append(f"set_wire_load_model -name {{{self.wire_load_model}}}")
+        lines.append(_sta_wire_load.SESSION_MARKER_TCL)
+        return lines
+
+
 def _sta_script_lines(
+    *,
+    def_path: str,
+    spef_path: str | None = None,
+    spef_net_names: list[str] | None = None,
+    propagated_clock: bool = False,
+    sdf_path: str | None = None,
+    **session: Any,
+) -> list[str]:
+    """Build one from-scratch timing session on a routed DEF."""
+    return _build_sta_session_lines(
+        _DefStaInput(
+            def_path=def_path,
+            spef_path=spef_path,
+            spef_net_names=spef_net_names,
+            propagated_clock=propagated_clock,
+            sdf_path=sdf_path,
+        ),
+        **session,
+    )
+
+
+def _sta_netlist_script_lines(
+    *,
+    verilog_path: str,
+    hdl_toplevel: str,
+    wire_load_model: str | None = None,
+    wire_load_mode: str | None = None,
+    **session: Any,
+) -> list[str]:
+    """Build one from-scratch timing session on a linked Verilog netlist."""
+    return _build_sta_session_lines(
+        _NetlistStaInput(
+            verilog_path=verilog_path,
+            hdl_toplevel=hdl_toplevel,
+            wire_load_model=wire_load_model,
+            wire_load_mode=wire_load_mode,
+        ),
+        **session,
+    )
+
+
+def _build_sta_session_lines(
+    design: _DefStaInput | _NetlistStaInput,
+    /,
     *,
     tech_lef: str,
     cell_lef: str,
-    def_path: str,
     liberty_path: str,
     clock_port: str,
     clock_period_ns: float,
-    spef_path: str | None = None,
-    spef_net_names: list[str] | None = None,
     input_delay_ns: float | None = None,
     output_delay_ns: float | None = None,
     macro_lefs: list[str] | None = None,
@@ -3387,77 +3440,28 @@ def _sta_script_lines(
     max_violating_endpoints: int | None = None,
     false_path_from: list[str] | None = None,
     report_instances: list[str] | None = None,
-    propagated_clock: bool = False,
     clock_extras: dict[str, Any] | None = None,
-    sdf_path: str | None = None,
     power_activity: dict[str, float] | None = None,
     clock_uncertainty: dict[str, float | None] | None = None,
     clock_transition: float | None = None,
     multicycle_lines: list[str] | None = None,
     timing_derate: dict[str, float | None] | None = None,
 ) -> list[str]:
-    """Build the Tcl script for the single, from-scratch OpenSTA session
-    this verb runs: load the LEF/DEF pair directly (no netlist, no
-    ``link_design``, and deliberately **no** ``-floorplan_initialize`` --
-    that flag is ``place_and_route.py``'s own floorplan-*stage* load of a
-    caller-supplied DEF as a starting point for further implementation; this
-    verb's ``read_def`` instead loads an already-complete, already-routed
-    design as the analysis target itself, the one and only geometry this
-    session ever times), then ``read_liberty``/``create_clock`` and,
-    optionally, a caller-supplied ``spef``.
-
-    ``macro_lefs``/``macro_liberty_paths`` (issue #2635,
-    ``request.macros``) are emitted **before** ``read_def`` and immediately
-    after the standard-cell ``read_liberty`` respectively. The LEF ordering
-    is load-bearing: ``read_def``'s own ``COMPONENTS`` records are resolved
-    against the already-loaded masters, so a macro LEF read afterwards is
-    too late -- that is precisely the ``[ERROR ORD-2013] instance <inst>
-    LEF master <cell> not found`` this field closes (live-reproduced against
-    OpenROAD 26Q3 on sky130A, and live-confirmed fixed by this one extra
-    ``read_lef``).
-
-    When a ``spef`` is given, ``read_spef`` is wrapped in the annotation
-    *evidence* scaffolding issue #1624 added: the pre-existing name-
-    correlation check, a ``report_checks`` delay fingerprint on either side
-    of the call, markers bracketing the call itself (so the SPEF reader's
-    own warnings land in one delimited stdout region), and a closing
-    ``report_parasitic_annotation``. See :func:`_spef_annotation_block` for
-    what each piece proves.
-
-    ``propagated_clock`` (issue #2739) emits ``set_propagated_clock`` on the
-    clock ``_clock_lines`` just created -- after the design and the timing
-    constraint are loaded, before any I/O delay / SPEF / metric collection,
-    so every report this session produces (including the SPEF delay
-    fingerprints and the timing metrics) is the propagated analysis. The
-    evidence dump (:func:`_clock_latency_lines`) runs *after* ``read_spef``
-    so its network latencies reflect the same parasitics the timing
-    numbers do, and is followed by the sink-count query
-    (:func:`_clock_sink_count_lines`, issue #7417) that
-    ``clock_propagation.clock_sinks`` is parsed from.
-
-    ``sdf_path`` (issue #2886; requires ``spef_path``) appends the shared
-    ``write_sdf`` command (:func:`~klayout_tools._openroad_engine.write_sdf_line`)
-    immediately after ``read_spef`` -- outside the reader-warning markers,
-    so SDF-writer diagnostics are never counted as SPEF reader warnings,
-    and before every report command, the same ordering ``klt
-    place-and-route``'s ``post_route_sdf`` uses.
-    """
-    if sdf_path is not None and spef_path is None:
-        raise ValueError("sdf_path requires spef_path")
-    lines = [
-        f"read_lef {_tcl_literal(tech_lef)}",
-        f"read_lef {_tcl_literal(cell_lef)}",
+    """Assemble constraints, parasitics and reports in their engine order."""
+    lefs = [
+        f"read_lef {_tcl_literal(path)}"
+        for path in [tech_lef, cell_lef, *(macro_lefs or [])]
     ]
-    lines += [f"read_lef {_tcl_literal(lef)}" for lef in macro_lefs or []]
-    lines += [
-        f"read_def {_tcl_literal(def_path)}",
-        f"read_liberty {_tcl_literal(liberty_path)}",
+    liberties = [
+        f"read_liberty {_tcl_literal(path)}"
+        for path in [liberty_path, *(macro_liberty_paths or [])]
     ]
-    lines += [f"read_liberty {_tcl_literal(lib)}" for lib in macro_liberty_paths or []]
+    lines = design.load_lines(lefs, liberties)
     lines += _clock_lines(clock_port, clock_period_ns)
     lines += _transition.transition_lines(clock_port, clock_transition)
     lines += _extra_clock_lines(clock_extras)
-    if propagated_clock:
+    # Propagate each clock before applying the I/O delays or reading SPEF.
+    if isinstance(design, _DefStaInput) and design.propagated_clock:
         lines += _propagated_clock_lines(clock_port)
         if clock_extras:
             for name in [e["port"] for e in clock_extras["clocks"]] + [
@@ -3482,19 +3486,7 @@ def _sta_script_lines(
     # Issue #6921: after the I/O delays/false paths (the port check
     # keeps its stop-the-session precedence), before every report.
     lines += multicycle_lines or []
-    if spef_path is not None:
-        lines += _spef_net_check_lines(spef_net_names or [])
-        lines += _delay_fingerprint_lines(_DELAY_PRE_BEGIN, _DELAY_PRE_END)
-        lines.append(f'puts "{_SPEF_READ_BEGIN}"')
-        lines.append(f"read_spef {_tcl_literal(spef_path)}")  # issue #5708
-        lines.append(f'puts "{_SPEF_READ_END}"')
-        if sdf_path is not None:
-            lines.append(write_sdf_line(sdf_path))
-        lines += _delay_fingerprint_lines(_DELAY_POST_BEGIN, _DELAY_POST_END)
-        lines += _parasitic_annotation_lines()
-    if propagated_clock:
-        lines += _clock_latency_lines()
-        lines += _clock_sink_count_lines(clock_port)
+    lines += design.parasitic_lines(clock_port)
     lines += [
         "report_worst_slack_metric -setup",
         "report_worst_slack_metric -hold",
@@ -3515,126 +3507,8 @@ def _sta_script_lines(
     lines += _instance_path_lines(report_instances)
     # Before the completeness query, which must stay the script's last
     # statements (issue #2780): it can take the session down.
-    lines += _electrical_check_lines()
-    lines += _generated.evidence_lines(clock_extras)
-    lines += _constraint_completeness_lines()
-    return lines
-
-
-def _sta_netlist_script_lines(
-    *,
-    tech_lef: str,
-    cell_lef: str,
-    verilog_path: str,
-    liberty_path: str,
-    hdl_toplevel: str,
-    clock_port: str,
-    clock_period_ns: float,
-    wire_load_model: str | None = None,
-    wire_load_mode: str | None = None,
-    input_delay_ns: float | None = None,
-    output_delay_ns: float | None = None,
-    macro_lefs: list[str] | None = None,
-    macro_liberty_paths: list[str] | None = None,
-    input_delays: IoDelayMap | None = None,
-    output_delays: IoDelayMap | None = None,
-    input_transition_ns: float | None = None,
-    input_transitions: dict[str, float] | None = None,
-    boundary: dict[str, Any] | None = None,
-    report_ports: list[str] | None = None,
-    report_path_stages: bool = False,
-    max_violating_endpoints: int | None = None,
-    false_path_from: list[str] | None = None,
-    report_instances: list[str] | None = None,
-    power_activity: dict[str, float] | None = None,
-    clock_extras: dict[str, Any] | None = None,
-    clock_uncertainty: dict[str, float | None] | None = None,
-    clock_transition: float | None = None,
-    multicycle_lines: list[str] | None = None,
-    timing_derate: dict[str, float | None] | None = None,
-) -> list[str]:
-    """Build the Tcl script for a from-scratch, netlist-input OpenSTA
-    session (issue #1825): no DEF, no placement, no routing. Links a
-    structural netlist directly (``read_verilog`` + ``link_design``) --
-    the same ``read_liberty`` -> ``read_lef`` x2 -> ``read_verilog`` ->
-    ``link_design`` -> ``create_clock`` order ``place_and_route.py``'s own
-    ``"floorplan"``-stage load already runs (see that module's
-    ``_stage_script_lines`` docstring for the ordering rationale), minus
-    that stage's floorplan-init/macro-placement/PDN steps -- none of those
-    have meaning without any placement geometry.
-
-    ``wire_load_model``/``wire_load_mode`` (both optional, and only ever
-    non-``None`` here -- :func:`_validate_wire_load_estimate` rejects them
-    outright for a ``def``-mode request) drive OpenSTA's own
-    ``set_wire_load_model``/``set_wire_load_mode``, this module's chosen
-    parasitics-estimate mechanism for a geometry-free session (see this
-    module's own docstring "From-scratch netlist input" section for why
-    this -- not a flat per-net capacitance, and not either of
-    ``place_and_route.py``'s ``estimate_parasitics`` modes -- was chosen).
-    The session records the engine build after processing its wire-load
-    settings. The pinned build leaves the model and mode unset unless the
-    script sets them explicitly (see :mod:`._sta_wire_load`).
-
-    Timing, power and violation reporting share the DEF session's commands.
-    """
-    lines = [f"read_liberty {_tcl_literal(liberty_path)}"]
-    # Issue #2635 (`request.macros`): each macro's corner-matching liberty
-    # right after the standard-cell one, each macro's LEF right after the
-    # cell LEF -- both necessarily before `read_verilog`/`link_design`,
-    # which is where an undeclared macro surfaces as `ORD-2013`.
-    lines += [f"read_liberty {_tcl_literal(lib)}" for lib in macro_liberty_paths or []]
-    lines += [
-        f"read_lef {_tcl_literal(tech_lef)}",
-        f"read_lef {_tcl_literal(cell_lef)}",
-    ]
-    lines += [f"read_lef {_tcl_literal(lef)}" for lef in macro_lefs or []]
-    lines += [
-        f"read_verilog {_tcl_literal(verilog_path)}",
-        f"link_design {_tcl_literal(hdl_toplevel)}",
-    ]
-    lines += _clock_lines(clock_port, clock_period_ns)
-    lines += _transition.transition_lines(clock_port, clock_transition)
-    lines += _extra_clock_lines(clock_extras)
-    lines += _clock_uncertainty_lines(clock_port, clock_uncertainty)
-    lines += _derate.timing_derate_lines(timing_derate)
-    lines += _request_io_delay_lines(
-        clock_port,
-        input_delay_ns,
-        output_delay_ns,
-        input_delays,
-        output_delays,
-        input_transition_ns,
-        input_transitions,
-        report_ports,
-        false_path_from,
-        report_instances,
-        boundary,
-    )
-    lines += multicycle_lines or []  # issue #6921: same seam as def mode
-    # Mode is enum-validated; model is a braced Tcl word (no substitution).
-    if wire_load_mode is not None:
-        lines.append(f"set_wire_load_mode {wire_load_mode}")
-    if wire_load_model is not None:
-        lines.append(f"set_wire_load_model -name {{{wire_load_model}}}")
-    lines.append(_sta_wire_load.SESSION_MARKER_TCL)
-    lines += [
-        "report_worst_slack_metric -setup",
-        "report_worst_slack_metric -hold",
-        "report_tns_metric -setup",
-        "report_tns_metric -hold",
-        "report_fmax_metric",
-    ]
-    lines += _power_activity_lines(power_activity)
-    lines += [
-        "report_power_metric",
-        "report_clock_skew_metric -setup",
-    ]
-    lines += _violation_count_lines()
-    lines += _worst_path_lines()
-    lines += _worst_path_stage_lines(report_path_stages)  # issue #5783
-    lines += _violating_endpoint_lines(max_violating_endpoints)  # issue #7418
-    lines += _port_path_lines(report_ports)
-    lines += _instance_path_lines(report_instances)
+    if isinstance(design, _DefStaInput):
+        lines += _electrical_check_lines()
     lines += _generated.evidence_lines(clock_extras)
     lines += _constraint_completeness_lines()
     return lines
@@ -3721,78 +3595,37 @@ def _spef_name_map(text: str) -> dict[str, str]:
 
 
 def _engine_error_message(
-    completed: _OpenRoadResult,
+    completed: OpenRoadResult,
     pdk_info: dict[str, Any] | None = None,
     *,
     verilog_mode: bool = False,
 ) -> str:
     """Build an actionable error message from a failed OpenROAD run.
 
-    Prefer a bracketed OpenROAD error over a bare Tcl error, as place-and-route
-    does. Append a container runtime or mount hint when the output supports it.
-    The mount hint uses the resolved PDK root when the unreadable path is a
-    PDK asset. The raw diagnostic remains available in either case."""
-    bracket_lines: list[str] = []
-    bare_error_lines: list[str] = []
-    for stream in (completed.stdout or "", completed.stderr or ""):
-        for line in stream.splitlines():
-            stripped = line.strip()
-            if "[ERROR" in stripped:
-                bracket_lines.append(stripped)
-            elif stripped.startswith("Error:"):
-                bare_error_lines.append(stripped)
-
-    if bracket_lines:
-        message = f"openroad sta run failed: {bracket_lines[0]}"
-    elif bare_error_lines:
-        message = f"openroad sta run failed: {bare_error_lines[-1]}"
-    else:
-        tail_source = (completed.stderr or completed.stdout or "").strip().splitlines()
-        snippet = " ".join(tail_source[-3:]) if tail_source else "no output captured"
-        message = f"openroad sta run exited with code {completed.returncode}: {snippet}"
-
-    hint = container_runtime_hint(completed)
-    if hint is not None:
-        message = f"{message} -- {hint}"
-    mount_hint = mount_namespace_hint(completed, pdk_info)
-    if mount_hint is not None:
-        message = f"{message} -- {mount_hint}"
-    # Issue #2635: `ORD-2013` names the instance and the LEF master but
-    # nothing about which request field would have supplied it -- the one
-    # failure mode a caller with a hard macro and no `request.macros` entry
-    # hits first. Appended as a further `--` clause, the same
-    # recognized-hint structure `container_runtime_hint` above uses.
-    macro_hint = macro_spec.missing_lef_master_hint(
-        (completed.stdout or "") + "\n" + (completed.stderr or ""),
-        blackbox_form=verilog_mode,
+    This verb's hint list wrapped around the shared diagnostic scraper
+    :func:`~klayout_tools._openroad_io.format_engine_error`: a bracketed
+    OpenROAD error is preferred over a bare Tcl error, as place-and-route
+    does, and a container runtime or mount hint is appended when the output
+    supports it. The mount hint uses the resolved PDK root when the unreadable
+    path is a PDK asset. The raw diagnostic remains available in either
+    case."""
+    return format_engine_error(
+        completed,
+        context="sta run",
+        hints=(
+            container_runtime_hint(completed),
+            mount_namespace_hint(completed, pdk_info),
+            # Issue #2635: `ORD-2013` names the instance and the LEF master
+            # but nothing about which request field would have supplied it --
+            # the one failure mode a caller with a hard macro and no
+            # `request.macros` entry hits first. Appended as a further `--`
+            # clause, the same recognized-hint structure the hints above use.
+            macro_spec.missing_lef_master_hint(
+                (completed.stdout or "") + "\n" + (completed.stderr or ""),
+                blackbox_form=verilog_mode,
+            ),
+        ),
     )
-    if macro_hint is not None:
-        message = f"{message} -- {macro_hint}"
-    return message
-
-
-def _read_metrics(metrics_path: str) -> dict[str, Any]:
-    if not os.path.isfile(metrics_path):
-        raise PostRouteStaError(
-            "openroad exited successfully but did not produce the expected "
-            f"sta metrics file '{metrics_path}'"
-        )
-    try:
-        with open(metrics_path, encoding="utf-8") as handle:
-            data = json.load(handle)
-    except (OSError, UnicodeDecodeError) as exc:
-        raise PostRouteStaError(
-            f"could not read sta metrics '{metrics_path}': {exc}"
-        ) from exc
-    except json.JSONDecodeError as exc:
-        raise PostRouteStaError(
-            f"sta metrics '{metrics_path}' is not valid JSON: {exc}"
-        ) from exc
-    if not isinstance(data, dict):
-        raise PostRouteStaError(
-            f"sta metrics '{metrics_path}' must contain a JSON object"
-        )
-    return data
 
 
 def _spef_reader_warnings(stdout: str, stderr: str) -> list[str]:

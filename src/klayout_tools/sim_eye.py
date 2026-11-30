@@ -104,17 +104,13 @@ def _seconds(name: Any, body: dict[str, Any], key: str) -> float | None:
 def validate_eye_spec(name: Any, body: Any) -> None:
     """Validate one ``measurements[].eye`` object, raising
     :class:`~klayout_tools.sim.SimError` with a corrective message."""
-    if not isinstance(body, dict):
-        raise SimError(
-            f"measurement '{name}': 'eye' must be an object, e.g. "
-            '{"signal": "v(rx)", "ui": "100p", "uis": 64}'
-        )
-    unknown = sorted(set(body) - _ALLOWED_KEYS)
-    if unknown:
-        raise SimError(
-            f"measurement '{name}': unknown eye key(s) {unknown}; "
-            f"allowed: {sorted(_ALLOWED_KEYS)}"
-        )
+    sim_measurement_kind.validate_form_object(
+        name,
+        body,
+        form="eye",
+        allowed_keys=_ALLOWED_KEYS,
+        example='{"signal": "v(rx)", "ui": "100p", "uis": 64}',
+    )
     sim_crossings._validate_signal(name, body.get("signal"))
     ui = _seconds(name, body, "ui") if body.get("ui") is not None else None
     if ui is None or ui <= 0:
@@ -157,8 +153,6 @@ def validate_eye_context(
     """An eye is a transient-time quantity: refuse any other ``analysis.kind``
     by name, and -- when the transient's stop time is readable from
     ``analysis.args`` -- a window that runs past it, up front."""
-    from .sim import _parse_tran_window
-
     declared = eye_measurements(measurements_spec)
     if not declared:
         return
@@ -169,7 +163,7 @@ def validate_eye_context(
         required="tran",
         explanation="folds a transient signal onto a unit interval",
     )
-    parsed = _parse_tran_window(analysis)
+    parsed = sim_window.parse_tran_window(analysis)
     if parsed is None:
         return
     stop = parsed[3]

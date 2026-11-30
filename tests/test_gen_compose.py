@@ -30,9 +30,7 @@ from klayout_tools.gen_compose import (
     _parse_blocks,
     _pin_ref,
     _polyline_midpoint_um,
-    _resolve_label_layer,
     _resolve_via_drop_layer,
-    _translate_bbox,
     _union_bbox,
     array_placement_bbox_um,
     compose,
@@ -41,6 +39,8 @@ from klayout_tools.gen_compose import (
     manhattan_backbone,
     resolve_bbox_target_offsets,
     resolve_explicit_offsets,
+    resolve_label_layer,
+    translate_bbox,
 )
 
 
@@ -2043,7 +2043,7 @@ def test_compose_explicit_places_three_blocks_at_non_collinear_origins(
 
     expected_bbox = _union_bbox(
         [
-            _translate_bbox(r["bbox_um"], origins[block_id])
+            translate_bbox(r["bbox_um"], origins[block_id])
             for block_id, r in (("a", r1), ("b", r2), ("c", r3))
         ]
     )
@@ -2536,11 +2536,11 @@ def test_compose_report_includes_provenance_block(tmp_path, pdk_root):
     # No rule/model deck and no single input layout stream for this verb.
     assert provenance["deck"] is None
     assert provenance["input"] is None
-    # `provenance.pdk` must agree with the report's own top-level `pdk`.
-    assert set(provenance["pdk"]) == {"name", "source", "version"}
-    assert provenance["pdk"]["name"] == report["pdk"]["variant"]
-    assert provenance["pdk"]["version"] == report["pdk"]["version"]
-    assert provenance["pdk"]["source"]
+    # `provenance.pdk` agrees with the report's own top-level `pdk` + install evidence.
+    pdk_block = provenance["pdk"]
+    assert set(pdk_block) == {"name", "source", "version", "install", "store_layout"}
+    assert pdk_block["name"] == report["pdk"]["variant"]
+    assert pdk_block["version"] == report["pdk"]["version"] and pdk_block["source"]
 
     # A compose report is itself reusable as a `blocks[].generator_report`
     # input to a further compose call -- the new key must not break that.
@@ -2777,32 +2777,32 @@ def test_cleanup_points_removes_duplicates_and_collinear():
 
 
 # --------------------------------------------------------------------------- #
-# _resolve_label_layer() / _polyline_midpoint_um() -- #200 net-labelling
+# resolve_label_layer() / _polyline_midpoint_um() -- #200 net-labelling
 # --------------------------------------------------------------------------- #
 
 
 def test_resolve_label_layer_sky130_metal_role_is_li1_pin():
     # "metal" resolves to li1.drawing (67/20), metals[0] in sky130's
     # ExtractionDeck -- its paired label is li1.pin (67/5), metal_labels[0].
-    assert _resolve_label_layer("sky130A", (67, 20)) == (67, 5)
+    assert resolve_label_layer("sky130A", (67, 20)) == (67, 5)
 
 
 def test_resolve_label_layer_gf180mcu_metal_role_is_metal1_pin():
     # "metal" resolves to Metal1 (34/0), gf180mcu's sole metals[] entry --
     # its paired label is Metal1's pin/label purpose (34/10).
-    assert _resolve_label_layer("gf180mcuA", (34, 0)) == (34, 10)
+    assert resolve_label_layer("gf180mcuA", (34, 0)) == (34, 10)
 
 
 def test_resolve_label_layer_sky130_poly_resolves_to_poly_pin():
     # #210: "poly" (66/20 on sky130) is not a `metals[]` entry, but the
     # ExtractionDeck now pairs it with a poly-label layer (poly.pin, 66/5) so a
     # bare-poly gate node can be named without a metal landing pad.
-    assert _resolve_label_layer("sky130A", (66, 20)) == (66, 5)
+    assert resolve_label_layer("sky130A", (66, 20)) == (66, 5)
 
 
 def test_resolve_label_layer_gf180mcu_poly_resolves_to_poly_label():
     # #210: Poly2 (30/0 on gf180mcu) pairs with its datatype-10 label purpose.
-    assert _resolve_label_layer("gf180mcuA", (30, 0)) == (30, 10)
+    assert resolve_label_layer("gf180mcuA", (30, 0)) == (30, 10)
 
 
 def test_resolve_label_layer_returns_none_for_a_layer_with_no_label_convention():
@@ -2810,7 +2810,7 @@ def test_resolve_label_layer_returns_none_for_a_layer_with_no_label_convention()
     # layer has no label-layer convention -- a shape on it draws without a net
     # label rather than raising or guessing a layer. `contact` (licon1, 66/44
     # on sky130) is such a layer.
-    assert _resolve_label_layer("sky130A", (66, 44)) is None
+    assert resolve_label_layer("sky130A", (66, 44)) is None
 
 
 def test_polyline_midpoint_um_straight_line_is_geometric_midpoint():
@@ -2952,31 +2952,18 @@ def test_compose_labels_jogged_route_exactly_once_not_per_segment(tmp_path, pdk_
 def test_compose_notes_missing_label_convention_for_unlabelled_route_layer(
     tmp_path, pdk_root
 ):
-    # "tap" is a valid routable role but is neither a `metals[]` entry nor the
-    # deck's `poly` layer, so `_resolve_label_layer` finds no label convention
-    # for it -- the metal is still drawn, but no label, and a note explains
-    # why. (Since #210 gave `poly` a `poly_label`, poly no longer exercises
-    # this path; `tap` still does.)
-    r1 = _gen_block(tmp_path, pdk_root, "resistor_strip", "r1")
-    r2 = _gen_block(tmp_path, pdk_root, "resistor_strip", "r2")
+    import klayout.db as kdb
+
+    # Only tap geometry can make a direct landing on the unlabelled tap stripe.
+    bjt = _gen_block(tmp_path, pdk_root, "bjt_array", "bjt", add_collector_ring=True)
+    pins = [{"block": "b1", "port": "COLL_E"}, {"block": "b2", "port": "COLL_W"}]
     output = tmp_path / "unlabelled.gds"
     report = compose(
         {
             "pdk": {"variant": "sky130A", "root": str(pdk_root)},
-            "blocks": [
-                {"id": "b1", "generator_report": r1},
-                {"id": "b2", "generator_report": r2},
-            ],
+            "blocks": [{"id": pin["block"], "generator_report": bjt} for pin in pins],
             "placement": {"strategy": "row", "order": ["b1", "b2"], "spacing_um": 1.0},
-            "connectivity": [
-                {
-                    "net": "N1",
-                    "pins": [
-                        {"block": "b1", "port": "P2"},
-                        {"block": "b2", "port": "P1"},
-                    ],
-                }
-            ],
+            "connectivity": [{"net": "N1", "pins": pins}],
             "routing": {"layer_role": "tap", "width_um": 0.17},
             "options": {"cell_name": "unlabelled_0", "output": str(output)},
         }
@@ -2986,16 +2973,23 @@ def test_compose_notes_missing_label_convention_for_unlabelled_route_layer(
         "no PDK label-layer convention" in note for note in report["drc_hints"]["notes"]
     )
 
-    import klayout.db as kdb
-
     layout = kdb.Layout()
     layout.read(str(output))
     top = layout.cell("unlabelled_0")
     tap = layout.layer(65, 44)
-    paths = [s for s in top.shapes(tap).each() if s.is_path()]
-    assert len(paths) == 1  # metal still drawn
-    li1_pin = layout.layer(67, 5)
-    assert list(top.shapes(li1_pin).each()) == []  # but no label anywhere
+    (path,) = [s for s in top.shapes(tap).each() if s.is_path()]
+    stripe = kdb.Region(path.polygon)
+    # Check positive-area overlap with each placed ring at its reported port.
+    instances = sorted(top.each_inst(), key=lambda inst: inst.trans.disp.x)
+    for inst, pin in zip(instances, pins, strict=True):
+        port = next(p for p in bjt["ports"] if p["name"] == pin["port"])
+        assert (port["layer"]["layer"], port["layer"]["datatype"]) == (65, 44)
+        local = kdb.DPoint(port["x_um"], port["y_um"]).to_itype(layout.dbu)
+        point = inst.trans * local
+        landing = kdb.Region(kdb.Box(point, point).enlarged(1))
+        ring = kdb.Region(inst.cell.begin_shapes_rec(tap)).transformed(inst.trans)
+        assert not (stripe & ring & landing).is_empty()
+    assert list(top.shapes(layout.layer(67, 5)).each()) == []  # but no li1.pin label
 
 
 def test_compose_reports_unroutable_net_as_partial_success(tmp_path, pdk_root):
@@ -3336,11 +3330,11 @@ def test_route_bundle_falls_back_to_a_farther_leg_when_the_nearest_is_rejected(
     bboxes = {block_id: blocks[block_id]["bbox_um"] for block_id in ids}
     offsets = compute_row_offsets(ids, bboxes, spacing_um=2.0)
     placed = {
-        block_id: _translate_bbox(bboxes[block_id], offsets[block_id])
+        block_id: translate_bbox(bboxes[block_id], offsets[block_id])
         for block_id in ids
     }
     pins = [{"block": block_id, "port": "U0_G"} for block_id in ids]
-    route_layer = gen_compose._resolve_route_layer("sky130A", "metal")
+    route_layer = gen_compose.resolve_route_layer("sky130A", "metal")
 
     def _gate_x(block_id):
         gate = blocks[block_id]["ports"]["U0_G"]
@@ -3398,11 +3392,11 @@ def _route_bundle_row_fixture(tmp_path, pdk_root, count, spacing_um=2.0):
     bboxes = {block_id: blocks[block_id]["bbox_um"] for block_id in ids}
     offsets = compute_row_offsets(ids, bboxes, spacing_um=spacing_um)
     placed = {
-        block_id: _translate_bbox(bboxes[block_id], offsets[block_id])
+        block_id: translate_bbox(bboxes[block_id], offsets[block_id])
         for block_id in ids
     }
     pins = [{"block": block_id, "port": "U0_G"} for block_id in ids]
-    route_layer = gen_compose._resolve_route_layer("sky130A", "metal")
+    route_layer = gen_compose.resolve_route_layer("sky130A", "metal")
 
     def _gate_x(block_id):
         gate = blocks[block_id]["ports"]["U0_G"]
@@ -5274,7 +5268,7 @@ def test_route_two_pin_ignores_a_bbox_crossing_on_a_layer_the_block_never_draws(
     blocks, offsets, bboxes, pin_a, pin_b = _three_block_row_with_real_obstacle_fixture(
         tmp_path, pdk_root
     )
-    route_layer = gen_compose._resolve_route_layer("sky130A", "metal3")
+    route_layer = gen_compose.resolve_route_layer("sky130A", "metal3")
     assert (
         gen_compose.read_block_layer_geometry(
             "obstacle", blocks["obstacle"], offsets["obstacle"], route_layer
@@ -5311,7 +5305,7 @@ def test_route_two_pin_still_rejects_a_block_that_draws_the_route_layer(
     blocks, offsets, bboxes, pin_a, pin_b = _three_block_row_with_real_obstacle_fixture(
         tmp_path, pdk_root
     )
-    route_layer = gen_compose._resolve_route_layer("sky130A", "metal")
+    route_layer = gen_compose.resolve_route_layer("sky130A", "metal")
     assert (
         gen_compose.read_block_layer_geometry(
             "obstacle", blocks["obstacle"], offsets["obstacle"], route_layer
@@ -5426,7 +5420,7 @@ def test_route_two_pin_ignores_a_bbox_crossing_through_a_ring_blocks_cavity(
     # leaves the outer ring's cavity, so it cannot short to the ring -- but
     # the pre-fix bbox-only check rejected it for "crossing" the ring block.
     blocks, offsets, bboxes = _ring_enclosure_fixture(tmp_path, pdk_root)
-    route_layer = gen_compose._resolve_route_layer("sky130A", "metal")
+    route_layer = gen_compose.resolve_route_layer("sky130A", "metal")
     ring_geometry = gen_compose.read_block_layer_geometry(
         "ring", blocks["ring"], offsets["ring"], route_layer
     )
@@ -5474,7 +5468,7 @@ def test_route_two_pin_still_rejects_a_route_across_a_rings_drawn_metal(
         "x1": blocks["outside"]["bbox_um"]["x1"] + 16.0,
         "y1": blocks["outside"]["bbox_um"]["y1"] + 4.0,
     }
-    route_layer = gen_compose._resolve_route_layer("sky130A", "metal")
+    route_layer = gen_compose.resolve_route_layer("sky130A", "metal")
 
     args = (
         {"block": "content", "port": "R0_B"},
@@ -5504,7 +5498,7 @@ def test_route_two_pin_rejects_a_real_obstruction_beyond_an_exempt_ring_cavity(
     # ring) must still be rejected -- for the genuine obstruction, and naming
     # only it.
     blocks, offsets, bboxes = _ring_enclosure_fixture(tmp_path, pdk_root)
-    route_layer = gen_compose._resolve_route_layer("sky130A", "metal")
+    route_layer = gen_compose.resolve_route_layer("sky130A", "metal")
     result = gen_compose.route_two_pin(
         {"block": "content", "port": "R0_B"},
         {"block": "content2", "port": "R0_A"},
@@ -7374,14 +7368,14 @@ def test_resolve_via_drop_layer_bare_poly_gate_port_is_rejected():
     assert "gate_contact" in error
 
 
-def test_resolve_via_drop_layer_poly_route_layer_still_draws_directly():
-    # The rejection above is about the *pin's* layer, not the backbone's: a
-    # route whose own layer_role resolves outside the metals stack (e.g.
-    # "poly"/"tap") has no stack to walk and keeps drawing directly.
+def test_resolve_via_drop_layer_poly_route_to_a_metal_pin_is_rejected():
+    # The mirror of the rejection above (#7957): a backbone whose own layer_role
+    # resolves outside the metals stack (e.g. "poly"/"tap") has no stack to walk,
+    # and a pin *on* `deck.metals` is only overlapped, never contacted.
     deck = get_extraction_deck("sky130")
     ladder, error = _resolve_via_drop_layer(deck, deck.poly, (67, 20))
-    assert ladder is None
-    assert error is None
+    assert ladder is None and "routing.layer_role" in (error or "")
+    assert _resolve_via_drop_layer(deck, deck.poly, deck.poly) == (None, None)  # direct
 
 
 def test_resolve_via_drop_layer_adjacent_metals_resolves_the_via():
@@ -7438,8 +7432,8 @@ def test_resolve_route_layer_metal3_and_via2_roles():
     # `_PDK_ROLE_LAYERS` table `_resolve_via_drop_layer` above reads off the
     # deck directly -- confirming the router-facing role names (#508) match
     # the deck's own met2/via.drawing layers.
-    assert gen_compose._resolve_route_layer("sky130A", "metal3") == (69, 20)
-    assert gen_compose._resolve_route_layer("sky130A", "via2") == (68, 44)
+    assert gen_compose.resolve_route_layer("sky130A", "metal3") == (69, 20)
+    assert gen_compose.resolve_route_layer("sky130A", "via2") == (68, 44)
 
 
 def test_resolve_via_drop_layer_metal3_to_metal2_resolves_the_via_gf180mcu():
@@ -7472,8 +7466,8 @@ def test_resolve_route_layer_metal3_and_via2_roles_gf180mcu():
     # `_PDK_ROLE_LAYERS` table `_resolve_via_drop_layer` above reads off the
     # deck directly -- confirming the router-facing role names (issue #1058)
     # match gf180mcu's own Metal3/Via2 layers.
-    assert gen_compose._resolve_route_layer("gf180mcuA", "metal3") == (42, 0)
-    assert gen_compose._resolve_route_layer("gf180mcuA", "via2") == (38, 0)
+    assert gen_compose.resolve_route_layer("gf180mcuA", "metal3") == (42, 0)
+    assert gen_compose.resolve_route_layer("gf180mcuA", "via2") == (38, 0)
 
 
 @pytest.mark.parametrize("variant", ["sky130A", "sky130B"])
@@ -7494,18 +7488,18 @@ def test_resolve_route_layer_metal3_and_via2_roles_gf180mcu():
 )
 def test_resolve_route_layer_sky130_upper_stack_roles(variant, role, pair):
     # Issue #2738: li1 counts as "metal", so "metal4" is met3, etc.
-    assert gen_compose._resolve_route_layer(variant, role) == pair
+    assert gen_compose.resolve_route_layer(variant, role) == pair
 
 
 def test_resolve_route_layer_sky130_unknown_upper_role_still_rejected():
     with pytest.raises(GenComposeError, match="not a known layer role"):
-        gen_compose._resolve_route_layer("sky130A", "metal7")
+        gen_compose.resolve_route_layer("sky130A", "metal7")
 
 
 def test_resolve_route_layer_sky130_metal6_is_top_metal_alias():
-    assert gen_compose._resolve_route_layer(
+    assert gen_compose.resolve_route_layer(
         "sky130A", "metal6"
-    ) == gen_compose._resolve_route_layer("sky130A", "top_metal")
+    ) == gen_compose.resolve_route_layer("sky130A", "top_metal")
 
 
 @pytest.mark.parametrize(
@@ -7552,12 +7546,12 @@ def test_resolve_via_drop_layer_sky130_metal6_matches_top_metal():
     deck = get_extraction_deck("sky130")
     a = _resolve_via_drop_layer(
         deck,
-        gen_compose._resolve_route_layer("sky130A", "metal6"),
+        gen_compose.resolve_route_layer("sky130A", "metal6"),
         (69, 20),
     )
     b = _resolve_via_drop_layer(
         deck,
-        gen_compose._resolve_route_layer("sky130A", "top_metal"),
+        gen_compose.resolve_route_layer("sky130A", "top_metal"),
         (69, 20),
     )
     assert a == b
@@ -7614,8 +7608,8 @@ def test_resolve_route_layer_metal4_and_via3_roles_gf180mcu():
     # match gf180mcu's own Metal4/Via3 layers, the layer a
     # `klt place-and-route`-produced macro's own top-level pins routinely
     # land on.
-    assert gen_compose._resolve_route_layer("gf180mcuA", "metal4") == (46, 0)
-    assert gen_compose._resolve_route_layer("gf180mcuA", "via3") == (40, 0)
+    assert gen_compose.resolve_route_layer("gf180mcuA", "metal4") == (46, 0)
+    assert gen_compose.resolve_route_layer("gf180mcuA", "via3") == (40, 0)
 
 
 def test_compose_via_drop_routes_self_net_that_pure_metal_would_reject(
@@ -7846,7 +7840,7 @@ def test_compose_via_drop_ladder_intermediate_pad_shorting_an_unrelated_net_is_r
     # caller-supplied `waypoints_um` steer that met1 backbone straight across
     # the exact point where "a"'s ladder lands its met1 pad.
     #
-    # Before this fix, `_drawn_leg_footprint_region` excluded "a"'s
+    # Before this fix, `drawn_leg_footprint_region` excluded "a"'s
     # intermediate met1 pad from the route-vs-route collision check
     # entirely -- it is not part of "a"'s own primary `"metal3"` footprint --
     # so this composed `unrouted_nets: []`, both nets `routed: true`, and
@@ -9198,7 +9192,7 @@ def test_route_two_pin_same_row_pair_needs_drawn_geometry_to_be_caught(
     bboxes = {"pnp": blocks["pnp"]["bbox_um"]}
     pin_a = {"block": "pnp", "port": "Q4_E"}
     pin_b = {"block": "pnp", "port": "Q3_E"}
-    route_layer = gen_compose._resolve_route_layer("sky130A", "metal")
+    route_layer = gen_compose.resolve_route_layer("sky130A", "metal")
 
     without = gen_compose.route_two_pin(
         pin_a, pin_b, blocks, offsets, bboxes, 0.17, route_layer
@@ -9241,7 +9235,7 @@ def test_read_block_layer_geometry_returns_none_for_an_undrawn_layer(
         add_collector_ring=False,
     )
     blocks = gen_compose._parse_blocks([{"id": "arr", "generator_report": arr}])
-    poly_layer = gen_compose._resolve_route_layer("sky130A", "poly")
+    poly_layer = gen_compose.resolve_route_layer("sky130A", "poly")
     assert (
         gen_compose.read_block_layer_geometry(
             "arr", blocks["arr"], {"x": 0.0, "y": 0.0}, poly_layer
@@ -10768,7 +10762,7 @@ def test_compose_bjt_array_collector_ring_strap_does_not_short_an_unrelated_net(
     # also closes the collision-check blind spot the issue reports -- before
     # the fix, an empty `via_drops` list for that leg meant its landing
     # point was invisible to the same-block footprint-collision check
-    # (`_drawn_leg_footprint_region`), so a second, unrelated same-block net
+    # (`drawn_leg_footprint_region`), so a second, unrelated same-block net
     # routed alongside it could land on/through the ring's own metal
     # undetected. This composes a `COLL_*`-terminated net together with an
     # unrelated same-block emitter-pair net at "metal2"/"metal3" (met1
@@ -11507,10 +11501,10 @@ def test_route_two_pin_reports_no_stub_widen_for_east_west_facing_ports(
     )
     offsets = {"a": {"x": 0.0, "y": 0.0}, "b": {"x": 3.0, "y": 0.0}}
     bboxes = {
-        "a": gen_compose._translate_bbox(blocks["a"]["bbox_um"], offsets["a"]),
-        "b": gen_compose._translate_bbox(blocks["b"]["bbox_um"], offsets["b"]),
+        "a": gen_compose.translate_bbox(blocks["a"]["bbox_um"], offsets["a"]),
+        "b": gen_compose.translate_bbox(blocks["b"]["bbox_um"], offsets["b"]),
     }
-    route_layer = gen_compose._resolve_route_layer("sky130A", "metal")
+    route_layer = gen_compose.resolve_route_layer("sky130A", "metal")
     result = gen_compose.route_two_pin(
         {"block": "a", "port": "U0_D"},
         {"block": "b", "port": "U0_S"},
@@ -11542,10 +11536,10 @@ def test_route_two_pin_reports_no_stub_widen_when_the_pad_needs_a_via_drop(
     )
     offsets = {"a": {"x": 0.0, "y": 0.0}, "b": {"x": 3.0, "y": 0.0}}
     bboxes = {
-        "a": gen_compose._translate_bbox(blocks["a"]["bbox_um"], offsets["a"]),
-        "b": gen_compose._translate_bbox(blocks["b"]["bbox_um"], offsets["b"]),
+        "a": gen_compose.translate_bbox(blocks["a"]["bbox_um"], offsets["a"]),
+        "b": gen_compose.translate_bbox(blocks["b"]["bbox_um"], offsets["b"]),
     }
-    route_layer = gen_compose._resolve_route_layer("sky130A", "metal")
+    route_layer = gen_compose.resolve_route_layer("sky130A", "metal")
     result = gen_compose.route_two_pin(
         {"block": "a", "port": "U0_G"},
         {"block": "b", "port": "U0_G"},
@@ -13638,7 +13632,7 @@ def test_route_two_pin_own_block_escape_check_needs_a_cell_sourced_block(
         "u1": blocks["u1"]["bbox_um"],
         "u2": blocks["u2"]["bbox_um"],
     }
-    route_layer = gen_compose._resolve_route_layer("sky130A", "metal")
+    route_layer = gen_compose.resolve_route_layer("sky130A", "metal")
     geometry = {
         "u1": gen_compose.read_block_layer_geometry(
             "u1", blocks["u1"], offsets["u1"], route_layer
@@ -14243,7 +14237,7 @@ def test_compose_mos_array_interior_channel_enables_previously_blocked_route(
 # pair of nets must cross, and two crossing nets on one layer are a short the
 # route-vs-route check (#1057) correctly rejects. `connectivity[].layer_role`
 # (and `connectivity[].legs[].layer_role`) lets the caller name a different
-# plane per net/leg, resolved through the same `_resolve_route_layer()` path.
+# plane per net/leg, resolved through the same `resolve_route_layer()` path.
 # See docs/design/gen-compose-per-net-layer.md for the decision record.
 # --------------------------------------------------------------------------- #
 

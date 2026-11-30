@@ -10103,19 +10103,30 @@ def test_lvs_res_array_dummy_suppression_no_unmatched_device(tmp_path, monkeypat
     assert not any(m["category"] == "device.unmatched" for m in report["mismatches"])
 
 
-def test_lvs_mos_array_gf180mcu_dummy_suppression_no_unmatched_device(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize(
+    "variant, deck, geometry",
+    [
+        # Issue #2599: the generator's default geometry.
+        pytest.param("gf180mcuC", "gf180mcu", {}, id="gf180mcu"),
+        # Issue #2590: its own `klt gen` width and length.
+        pytest.param("ihp-sg13g2", "sg13g2", {"w_um": 1.6, "l_um": 0.13}, id="sg13g2"),
+    ],
+)
+def test_lvs_mos_array_dummy_suppression_no_unmatched_device(
+    variant, deck, geometry, tmp_path, monkeypatch
 ):
-    """Issue #2599's own reproduction: `klt gen mos_array` on `gf180mcuC`
-    with `"dummy": 1` used to extract each dummy column as a real `nfet`, so
-    a reference netlist declaring only the real devices saw
+    """The `mos_array` dummy-suppression reproduction from two processes:
+    issue #2599 on `gf180mcuC` and issue #2590 on `ihp-sg13g2`. `klt gen
+    mos_array` with `"dummy": 1` used to extract each dummy column as a real
+    `nfet`, so a reference netlist declaring only the real devices saw
     `2 * rows * dummy` `device.unmatched` errors (plus the supply rail those
-    dummies hang off dropping out of `net_correspondence`). gf180mcu's
+    dummies hang off dropping out of `net_correspondence`). Each process's
     curated deck now declares a `dummy` marker layer and `mos_array` draws
-    it, so the compare is clean -- the gf180mcu counterpart of sky130's own
-    #491 fix.
+    it, so the compare is clean -- each is the counterpart of sky130's own
+    #491 fix. gf180mcu exercises the generator's default geometry; sg13g2
+    sets its issue's own `w_um: 1.6` / `l_um: 0.13` explicitly.
 
-    `dummy: 0` output (the pre-#2599 workaround) stands in for the reference
+    `dummy: 0` output (the pre-fix workaround) stands in for the reference
     schematic's own real-cells-only topology; `dummy: 1` output is the
     physical layout with edge fill."""
     from klayout_tools import pdk
@@ -10128,9 +10139,10 @@ def test_lvs_mos_array_gf180mcu_dummy_suppression_no_unmatched_device(
     monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
 
     pdk_root = tmp_path / "pdk_install"
-    (pdk_root / "gf180mcuC" / "libs.tech").mkdir(parents=True)
+    (pdk_root / variant / "libs.tech").mkdir(parents=True)
 
     base_params = {
+        **geometry,
         "rows": 1,
         "cols": 4,
         "topology": "common_centroid",
@@ -10144,16 +10156,16 @@ def test_lvs_mos_array_gf180mcu_dummy_suppression_no_unmatched_device(
         generate(
             {
                 "generator": "mos_array",
-                "pdk": {"variant": "gf180mcuC", "root": str(pdk_root)},
+                "pdk": {"variant": variant, "root": str(pdk_root)},
                 "params": {**base_params, "dummy": dummy},
                 "options": {"output": str(gds)},
             }
         )
         spice = tmp_path / f"{name}.spice"
-        return spice, run_extract(str(gds), "gf180mcu", output=str(spice))
+        return spice, run_extract(str(gds), deck, output=str(spice))
 
-    reference_path, ref_extracted = _extract(0, "mos_array_gf180mcu_ref")
-    layout_extracted_path, layout_extracted = _extract(1, "mos_array_gf180mcu_dummy")
+    reference_path, ref_extracted = _extract(0, "mos_array_ref")
+    layout_extracted_path, layout_extracted = _extract(1, "mos_array_dummy")
 
     # The two dummy columns are suppressed at extraction, so both sides carry
     # only the four real devices.
@@ -10176,89 +10188,7 @@ def test_lvs_mos_array_gf180mcu_dummy_suppression_no_unmatched_device(
     assert report["counts"]["devices"] == {"layout": 4, "reference": 4, "matched": 4}
     assert not any(m["category"] == "device.unmatched" for m in report["mismatches"])
     # The array's body/substrate rail is paired, not dropped -- the knock-on
-    # symptom the issue reports alongside `device.unmatched`.
-    assert any(
-        entry["layout"] == "VSUBS" and entry["reference"] == "VSUBS"
-        for entry in report["net_correspondence"]
-    )
-
-
-def test_lvs_mos_array_sg13g2_dummy_suppression_no_unmatched_device(
-    tmp_path, monkeypatch
-):
-    """Issue #2590's own reproduction: `klt gen mos_array` on `ihp-sg13g2`
-    with `"dummy": 1` used to extract each dummy as a real `nfet`, so a
-    reference netlist declaring only the real devices saw N
-    `device.unmatched` errors (plus the supply nets those dummies hang off
-    dropping out of `net_correspondence`). sg13g2's curated deck now
-    declares a `dummy` marker layer and `mos_array` draws it, so the compare
-    is clean -- the sg13g2 counterpart of sky130's own #491 fix.
-
-    `dummy: 0` output (the pre-#2590 workaround) stands in for the reference
-    schematic's own real-cells-only topology; `dummy: 1` output is the
-    physical layout with edge fill."""
-    from klayout_tools import pdk
-    from klayout_tools.extract import run_extract
-    from klayout_tools.gen import generate
-
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
-
-    pdk_root = tmp_path / "pdk_install"
-    (pdk_root / "ihp-sg13g2" / "libs.tech").mkdir(parents=True)
-
-    # The issue's own `klt gen` params, minus `dummy` (varied below).
-    base_params = {
-        "w_um": 1.6,
-        "l_um": 0.13,
-        "rows": 1,
-        "cols": 4,
-        "topology": "common_centroid",
-        "flavor": "nfet",
-        "gate_contact": True,
-        "add_guard_ring": True,
-    }
-
-    def _extract(dummy: int, name: str):
-        gds = tmp_path / f"{name}.gds"
-        generate(
-            {
-                "generator": "mos_array",
-                "pdk": {"variant": "ihp-sg13g2", "root": str(pdk_root)},
-                "params": {**base_params, "dummy": dummy},
-                "options": {"output": str(gds)},
-            }
-        )
-        spice = tmp_path / f"{name}.spice"
-        return spice, run_extract(str(gds), "sg13g2", output=str(spice))
-
-    reference_path, ref_extracted = _extract(0, "mos_array_sg13g2_ref")
-    layout_extracted_path, layout_extracted = _extract(1, "mos_array_sg13g2_dummy")
-
-    # The two dummy columns are suppressed at extraction, so both sides
-    # carry only the four real devices.
-    assert layout_extracted["dummy_devices_dropped"] == 2
-    assert ref_extracted["dummy_devices_dropped"] == 0
-
-    path = _write_request(
-        tmp_path / "request.json",
-        {
-            "layout": {
-                "netlist": str(layout_extracted_path),
-                "top": layout_extracted["top"],
-            },
-            "reference": {"netlist": str(reference_path), "top": ref_extracted["top"]},
-        },
-    )
-    report = run_lvs(path)
-
-    assert report["status"] == "match"
-    assert report["counts"]["devices"] == {"layout": 4, "reference": 4, "matched": 4}
-    assert not any(m["category"] == "device.unmatched" for m in report["mismatches"])
-    # The array's body rail is paired, not dropped -- the knock-on symptom
-    # the issue reports alongside `device.unmatched`.
+    # symptom both issues report alongside `device.unmatched`.
     assert any(
         entry["layout"] == "VSUBS" and entry["reference"] == "VSUBS"
         for entry in report["net_correspondence"]
@@ -10277,7 +10207,7 @@ def test_lvs_res_array_sg13g2_dummy_suppression_no_unmatched_device(
     is clean -- the sg13g2 counterpart of
     `test_lvs_res_array_dummy_suppression_no_unmatched_device`'s own sky130
     (#491) coverage, and the `res_array` counterpart of
-    `test_lvs_mos_array_sg13g2_dummy_suppression_no_unmatched_device` above.
+    `test_lvs_mos_array_dummy_suppression_no_unmatched_device[sg13g2]` above.
 
     `dummy: 0` output (the pre-#2590 workaround) stands in for the reference
     schematic's own real-units-only topology; `dummy: 2` output is the
@@ -10366,7 +10296,7 @@ def test_lvs_res_array_sg13cmos5l_dummy_suppression_no_unmatched_device(
     curated deck now declares a `dummy` marker layer and `res_array` draws
     it, so the compare is clean -- the sg13cmos5l counterpart of sky130's
     own #491 fix and gf180mcu's own #2599 fix
-    (`test_lvs_mos_array_gf180mcu_dummy_suppression_no_unmatched_device`).
+    (`test_lvs_mos_array_dummy_suppression_no_unmatched_device[gf180mcu]`).
     `res_array` is the only dummy-drawing generator this family's
     `_GENERATOR_FAMILY_DEFERRED` table currently lets run on `sg13cmos5l`.
 
@@ -12973,10 +12903,8 @@ def test_run_lvs_subckt_call_sky130_pnp_matches_without_compare_parameters(tmp_p
     report = run_lvs(json.dumps(request))
     assert report["status"] == "match"
     assert not [
-        finding
-        for finding in report.get("findings", [])
-        if finding.get("kind") == "device.parameter_excluded"
-    ]
+        m for m in report["mismatches"] if m["category"] == "device.parameter_excluded"
+    ], "a 'match' must not lean on a device.parameter_excluded disclosure"
 
 
 def test_run_lvs_subckt_call_sky130_pnp_array_matches_without_overrides(tmp_path):
@@ -15939,7 +15867,7 @@ def test_check_lvs_report_klt_version_drift_advisory(tmp_path):
     advisories = {entry["field"]: entry for entry in result["advisories"]}
     assert advisories.keys() == {"provenance.klt_version"}
     assert advisories["provenance.klt_version"]["report"] == "0.0.1-forged"
-    assert advisories["provenance.klt_version"]["current"] == _provenance._klt_version()
+    assert advisories["provenance.klt_version"]["current"] == _provenance.klt_version()
 
 
 def test_check_lvs_report_klayout_version_drift_advisory(tmp_path):
@@ -15962,7 +15890,7 @@ def test_check_lvs_report_klayout_version_drift_advisory(tmp_path):
     assert advisories["provenance.klayout_version"]["report"] == "0.0.1-forged"
     assert (
         advisories["provenance.klayout_version"]["current"]
-        == _provenance._klayout_version()
+        == _provenance.klayout_version()
     )
 
 
@@ -16224,14 +16152,14 @@ def test_run_lvs_echoes_reference_top_and_options(tmp_path):
         "compare_parameters": None,
         # Issue #1952: `null` when the option was omitted.
         "power_connectivity": None,
-        # Issue #2692: `null` when omitted -- the form-dependent default applies
-        # (off for this `plain-element` reference, on for `gate-level-verilog`).
+        # Issue #2692: `null` when omitted (the form-dependent default; off here).
         "anchor_top_level_pins": None,
         "strict_top_level_pin_count": False,
         "compare_mos_flavour": False,
         "ignore_mos_bulk": False,
         "supply_nets": ["GND", "VCC", "VDD", "VGND", "VPWR", "VSS"],
         "finfet_bulk": None,
+        "normalize_stacks": False,  # Issue #8191
     }
     # The pre-#1205 fields are untouched -- that change was additive and
     # earned no `schema_version` bump of its own (docs/json-contract.md,
@@ -17969,12 +17897,12 @@ def test_run_lvs_gate_level_verilog_reference_populates_provenance_pdk(tmp_path)
     }
     report = run_lvs(json.dumps(request))
 
-    assert report["provenance"]["pdk"] == {
-        "name": "myvariant",
-        "source": report["provenance"]["pdk"]["source"],
-        "version": None,
-    }
-    assert report["provenance"]["pdk"]["source"] is not None
+    pdk_block = report["provenance"]["pdk"]
+    assert set(pdk_block) == {"name", "source", "version", "install", "store_layout"}
+    assert (pdk_block["name"], pdk_block["version"]) == ("myvariant", None)
+    assert pdk_block["source"] is not None
+    # Issue #8007: install evidence is always reported, `null` when unknown.
+    assert (pdk_block["install"], pdk_block["store_layout"]) == (None, "flat")
 
 
 def test_run_lvs_plain_spice_reference_leaves_provenance_pdk_null(tmp_path):
@@ -21848,7 +21776,7 @@ def test_pre_extracted_layout_netlist_carries_resistor_geometry_for_lvs_match(
     the same run's own JSON `devices[].params`)."""
     from klayout_tools.decks import get_extraction_deck
     from klayout_tools.extract import run_extract
-    from klayout_tools.pdk_models import _format_um
+    from klayout_tools.pdk_models import format_um
 
     gds = _write_gf180mcu_poly_res_gds(tmp_path / "poly_res.gds")
     spice_path = str(tmp_path / "poly_res.spice")
@@ -21867,12 +21795,12 @@ def test_pre_extracted_layout_netlist_carries_resistor_geometry_for_lvs_match(
     # The written netlist itself must carry the geometry the JSON report
     # measured -- not just an assertion about the round trip below.
     written_text = Path(spice_path).read_text()
-    assert f"L={_format_um(l_um)} W={_format_um(w_um)}" in written_text
+    assert f"L={format_um(l_um)} W={format_um(w_um)}" in written_text
 
     substrate_net = get_extraction_deck("gf180mcu").substrate_net
     r_card = (
         f"R1 RA RB {substrate_net} {r_ohm:.5f} {device_class} "
-        f"L={_format_um(l_um)} W={_format_um(w_um)}"
+        f"L={format_um(l_um)} W={format_um(w_um)}"
     )
     reference_spice = f"""
 .subckt {top_name} RA RB {substrate_net}

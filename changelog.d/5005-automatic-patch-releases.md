@@ -14,4 +14,5 @@
   of being committed. GitHub Release notes include the `changelog.d/` fragments
   added since the previous tag (`release_notes.py`), which are no longer folded
   into `CHANGELOG.md`. Before the first live run an admin must add the
-  publisher App to ruleset 24397320's bypass list (see RELEASING.md).
+  publisher App to ruleset 24397320's bypass list, and the first live bump is
+  verified against the merge-queue ruleset 27951250 as well (see RELEASING.md).

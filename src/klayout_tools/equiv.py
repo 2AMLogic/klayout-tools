@@ -62,10 +62,10 @@ from ._paths import _load_request_json, resolve_tool_binary, validate_request_sh
 from ._paths import load_request_arg as _shared_load_request_arg
 from ._provenance import (
     INPUT_ROLE_SOURCE,
-    _combined_content_hash,
-    _yosys_version,
     build_provenance,
+    combined_content_hash,
     content_hash,
+    yosys_version,
 )
 from ._report_verify import (
     VOLATILE_FLOW_PATHS,
@@ -81,7 +81,7 @@ from ._verilog_params import (
     validate_defines,
     validate_parameters,
 )
-from ._yosys_error_messages import _yosys_error_message
+from ._yosys_error_messages import yosys_error_message
 from .equiv_errors import EquivError
 from .equiv_replay import (  # noqa: F401 -- sim-backend constants stay public here
     CANONICAL_SIM_BACKEND,
@@ -372,7 +372,7 @@ def run_equiv(
     # (`request.yosys_binary` > `$KLT_YOSYS_BINARY` > `yosys` on PATH),
     # rather than hardcoding the name `yosys` -- both engines (combinational
     # and "yosys-sequential") always invoke Yosys, so this is resolved once
-    # up front. The resolved path is what gets spawned, what `_yosys_version`
+    # up front. The resolved path is what gets spawned, what `yosys_version`
     # below re-derives its `engine_version` from, and what the returned
     # report's own `yosys_binary` field (alongside `engine_version`) records.
     yosys_binary = _resolve_yosys_binary(request_doc, request_dir)
@@ -457,7 +457,7 @@ def run_equiv(
     # Issue #2423: re-derive `engine_version` from the *same* binary that was
     # actually invoked above, so a `request.yosys_binary`/`$KLT_YOSYS_BINARY`
     # override never reports the bare-PATH `yosys`'s version (or `None`) instead.
-    engine_version = _yosys_version(yosys_binary)
+    engine_version = yosys_version(yosys_binary)
 
     status = "inconclusive"
     counterexample = None
@@ -477,7 +477,7 @@ def run_equiv(
     elif run.returncode != 0:
         message = _sequential_error_message(run.stdout, run.stderr)
         if message is None:
-            message = _yosys_error_message(run.stdout, run.stderr, run.returncode)
+            message = yosys_error_message(run.stdout, run.stderr, run.returncode)
         raise EquivError(message)
     else:
         status, diagnostics = _classify_sat_result(run.stdout)
@@ -736,7 +736,7 @@ def _sequential_error_message(stdout: str, stderr: str) -> str | None:
     """Translate the ``select -assert-none`` sequential-cell guard's Yosys
     error into a clear, actionable :class:`EquivError` message -- ``None``
     if neither stream shows that specific failure (the caller falls back to
-    :func:`_yosys_error_message`).
+    :func:`yosys_error_message`).
     """
     combined = f"{stdout}\n{stderr}"
     if "Assertion failed: selection is not empty:" not in combined:
@@ -1001,7 +1001,7 @@ def _equiv_input_hash(gold: dict[str, Any], gate: dict[str, Any]) -> str | None:
     all_sources = gold["sources"] + gate["sources"]
     if len(all_sources) == 1:
         return content_hash(all_sources[0])
-    return _combined_content_hash(all_sources)
+    return combined_content_hash(all_sources)
 
 
 def check_equiv_report(report_path: str, request: str) -> dict[str, Any]:

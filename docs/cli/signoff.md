@@ -630,6 +630,11 @@ exception, the cell hashes to `cell_hash` in the block layout **and** in
 `rules`. Any other violation, a count that moves, or a changed hash leaves
 item 3 `unmet` (`check_failed`), with
 `detail.foundry_cell_exceptions = {"applied": false, "lapsed": [...]}`.
+A report capped by `--max-violations` (`violations_truncated: true`;
+[drc.md](drc.md)) is not gradeable — only its first N violations are
+serialized, so the dropped ones cannot be checked against the excepted
+cells — and lapses as `violations_truncated`; cite an uncapped report (or
+one capped at `N >= violation_count`) instead.
 A `--rules` subset report never qualifies. Paths resolve against the working
 directory.
 
@@ -832,7 +837,7 @@ a second input the envelope happens to mention:
 | ---- | ----- | ---- |
 | `drc`, `extract`, `erc` | `file` | The layout stream each ran on. |
 | `lvs` | `layout` | The **layout side** of the compare, which is what `provenance.input` pins (issue #1969) — the GDS/OASIS stream of a `layout.file` request, or the SPICE file of a pre-extracted `layout.netlist` one. `reference` is deliberately not re-hashed: it is pinned separately under `environment.reference_sha256`, so comparing it here would report a mismatch that is not one. |
-| `sim` | `netlist` | The SPICE deck it simulated. |
+| `sim` | `netlist` | The SPICE deck it simulated — the **top deck only**. Its recorded `.include` closure is re-hashed separately; see "`klt sim` include closure" below. |
 | `pex` | `layout` | `klt pex` republishes its own `klt extract` run's `provenance` block, whose input is that layout stream. |
 | `sta` | `def_path`, else `verilog_path` | Mirrors `klt sta`'s own "DEF when given one, the gate-level Verilog otherwise" branch. Since `klt sta` schema 2 (issue #2879) both are `{path, scope}` envelopes, so a repo-scoped input verifies from any checkout; an older absolute string can also verify against a same-named file beside the evidence when its content hash matches. |
 | `yield` | `samples` | Already re-hashed since issue #870 — a `yield` citation's `content_hash` *is* a live hash of the samples document, so it reports `input_verified: true` when a tracked or non-checkout samples file is hashed. In a functioning checkout the index excludes untracked samples (#6139). Without another source, both fields are then `null`. With a store pin (issue #5963), when the samples document is store-pinned through a committed `artifact_manifest` (see "Citing an object in the artifact store" above), the hash is the manifest's recorded `sha256`, not a re-hash — `input_verified` is `null` and the citation says so via `content_hash_basis: "artifact_manifest"`. |
@@ -850,6 +855,36 @@ into `input_verified`: any `stale` makes it `false`; `true` requires the
 layout and every schematic-side input to verify; otherwise (unverifiable
 input) it is `null`, never silently `true`. Legacy envelopes with no such
 digests keep layout-only verification and carry no `pex_inputs` key.
+
+**`klt sim` include closure (issue #7860).** A `sim` report's
+`provenance.input.content_hash` digests the top deck only (it is pinned equal
+to `environment.netlist_sha256`), so a thin wrapper that `.include`s its real
+sources keeps a matching hash after an included file changes. The report
+already records the resolved closure — `environment.netlist_closure`, one
+`{path, scope, sha256}` per file ([`sim.md`](sim.md)) — so signoff re-hashes
+every include in it, resolving each path the way `klt sim --check` does
+(`scope: "repo"` against [`--repo-root`](#grading-outside-a-git-checkout---repo-root)
+or the evidence file's `.git` ancestor). The closure's first entry is the top
+deck, already covered by the check above, so it is not counted twice. The
+citation gains `sim_closure`:
+
+| `status` | Meaning | `input_verified` |
+| --- | --- | --- |
+| `verified` | Every include re-hashed to its recorded digest. | unchanged |
+| `stale` | An include was read and differs. `stale[]` names it as `{path, recorded, actual}`. A comment-only edit counts, exactly as for the top deck; `klt sim --check` gives the `cosmetic`/`electrical` diagnosis. | **`false`** |
+| `partial` | Nothing drifted, but some include could not be judged here: a host-resolved `$VAR`/`$PDK_ROOT` target, a `scope: "external"` entry, a file not readable from the grading context, or one git does not track. `unverifiable[]` names each with a `reason`. | unchanged |
+| `not_recorded` | The report carries no closure (it predates #2799) or `netlist_closure_error` is set; `reason` says which. Top-deck-only, as before. | unchanged |
+
+This is disclosure, like the rest of `input_verified`: a stale include leaves
+the item `met` (no `input_changed` reason exists), and `false` still requires
+having genuinely read a named file and found it different — an include that is
+gone, host-resolved or untracked is `unverifiable`, never `stale`. Only `stale`
+moves `input_verified`; for every other status it keeps what the top-deck check
+set, so existing citations grade exactly as before. `input_verified: true` on a
+`sim` citation therefore still means "the top deck re-hashed"; read
+`sim_closure.status` for how far the include check reached. `sim_closure` is
+absent on every other kind, and `klt sim` reports and the meaning of
+`provenance.input.content_hash` are unchanged.
 
 Every other kind reports `null`: `functional-verification`, `power` and
 `place-and-route` either populate no `provenance.input` at all or echo only
@@ -2015,7 +2050,8 @@ of members, each `{"path": <string | {"path", "scope": "repo"}>,
 "content_hash": "sha256:..."}`, with `path` resolved exactly as
 `provenance.input.path` is (including `--repo-root`). Members may also include
 an optional `role` key (`"stream"` or `"input"`) identifying an item-2 stream
-or declared generator input.
+or declared generator input. Item 1 also accepts a Git-scoped member with
+`repo`, `commit` and `path`. See [Git-backed design sources](#git-backed-design-sources).
 
 ```json
 "input": {
@@ -2028,7 +2064,7 @@ or declared generator input.
 ```
 
 `provenance.input.content_hash` is then the **combined digest** of the set,
-so the manifest pin (unchanged — pin that value) covers every member: the
+so the manifest pin covers every member. For a set of local paths, it is the
 sha256 of the lines `<hex>  <path>\n`, one per member, where `<hex>` is the
 member's hash without its `sha256:` prefix and `<path>` is the path string
 as written in the envelope (for a `{path, scope}` member, its `path`),
@@ -2664,8 +2700,14 @@ by `--check`, which an argv-dependent value could not be. `klt signoff
 --attest 2 --input STREAM` with no `--inventory` has nowhere to put one.
 
 Declared `argv` commands run with the tool virtualenv's `bin` directory
-removed from `PATH` when klt itself runs inside a venv (`uvx`, pipx), so a bare
-`python3` in an `argv` is the repository's interpreter, not klt's. The one
+removed from `PATH` whenever klt itself runs inside any virtualenv
+(`sys.prefix != sys.base_prefix`: `uv tool`, `uv run`, pipx, `uvx` or a plain
+`python3 -m venv`), so a bare `python3` in an `argv` never resolves to klt's
+own interpreter. The removal keys on the running interpreter alone, not on how
+it was installed: when `klayout-tools` sits in the repository's **own** `.venv`
+(`uv run klt signoff …` or `.venv/bin/klt …`), the directory removed is
+`.venv/bin` itself, and a bare `python3` falls through to the *system*
+interpreter rather than the repository's `.venv` (issue #8201). The one
 name that removal must not take is restored: a run-scoped shim directory
 holding a single `klt` symlink to the venv's entry point is prepended to the
 command's `PATH`, so a bare `klt` resolves to the very `klt` running the
@@ -2699,6 +2741,21 @@ command's interpreter already sees. Verified 2026-11-17 on klt 0.9.x
 `["python3", "-c", "import tomli_w"]` fails as above, and the same check with
 the absolute path of a separate venv that has `tomli_w` passes.
 
+An absolute interpreter path is a debugging aid, not a committed recipe.
+`checks[].argv` is recorded **verbatim** in `attestation.checks[].argv`, so the
+host path lands in the envelope: `klt env-provenance lint-envelope` then fails
+on `attestation.checks.<n>.argv.0` — `klt env-provenance scan` too when the
+path sits under a home directory ([env-provenance.md](env-provenance.md)) — and
+`klt signoff --attest 2 --check` fails the check with `error: "launch_failed"`
+on any checkout or CI runner that lacks the path. `local_only: true` avoids the
+`launch_failed` (the command is skipped, its committed outcome carried) but the
+recorded path still fails the lint. Measured 2026-11-30 on Linux (klt on main
+`30d158bf3`): a passing absolute-path check yields `violations` on
+`attestation.checks.3.argv.0` and a `home-path` leak under `scan`, and
+`--check` after that venv was removed reports `(launch_failed)`. Keep `argv`
+host-independent (`["python3", ...]`) in anything you commit, and pin the
+interpreter's *environment* instead.
+
 A third option keeps the bare `python3` in `argv`: put an **exec-wrapper**
 `python3` in a directory of your own on `PATH`, mirroring the symlink-dir
 recipe consumer READMEs give for exposing a pinned `klt`. The wrapper is a
@@ -2714,9 +2771,67 @@ the same check through the wrapper passes, and the venv's own `python3 -I`
 passes). The strip stays deliberate (#4192, #5860, #5565): klt removes only
 the tool venv's own `bin` directory from `PATH`, and the wrapper directory is
 the consumer's, so it survives — putting the venv's `bin` itself on `PATH`
-changes nothing, that being the one directory stripped. The absolute
-interpreter path remains the more explicit choice: the wrapper changes what
-every bare `python3` in the inventory means.
+changes nothing, that being the one directory stripped. The wrapper is still
+the blunter tool — it changes what every bare `python3` in the inventory
+means — but the absolute interpreter path is recorded verbatim (above), so it
+suits a one-off run, not a committed envelope.
+
+**Pinning `klayout` for item-2 regeneration and `klayout.db` checks (issue
+#8201).** The module that matters most here is `klayout` itself. The usual
+item-2 declared check — regenerate the stream under the pinned engine and
+compare bytes — needs the *same* `klayout` wheel the attesting klt resolved.
+The stream's bytes depend on the exact `klayout` that wrote them, and
+`klayout-tools` declares only a floor (`klayout>=0.30`), so an unpinned
+install resolves whatever release the index serves that day. Under the
+stripping above, a bare `python3` that falls through to the system interpreter
+has either no `klayout` (`ModuleNotFoundError`) or a different one, and the
+byte comparison then fails outright, or — when the system interpreter carries
+a different `klayout` — passes under an engine `provenance.klayout_version`
+does not describe. Read the target version first — `klayout_version` from
+`klt version --format json` on the build that will attest, or the committed
+envelope's `provenance.klayout_version`: the engine that actually wrote the
+bytes, never `klayout_version_expected` (the "Recorded" case in
+[version.md](version.md#pinning-the-klayout-engine-version)) — then keep
+`checks[].argv` host-independent (`["python3", "tools/regen.py",
+"layout/top.gds"]`) and make the interpreter that bare `python3` resolves to
+carry `klayout==<version>`:
+
+- **Two environments.** Provision `klayout==<version>` in a dedicated check or
+  project venv whose `bin` sits on `PATH` ahead of the system directories, and
+  invoke klt from a *separate* tool environment pinned to the same engine:
+  `uvx --with "klayout==<version>" --from "klayout-tools==<klt_version>" klt
+  signoff --attest 2 …`, or a separate tool venv's `bin/klt`. Only the tool
+  environment's `bin` is stripped, so `python3` resolves to the project venv
+  while a bare `klt` still resolves to the attesting klt through the shim.
+- **A non-venv CI Python.** Where klt runs with
+  `sys.prefix == sys.base_prefix` — e.g. `actions/setup-python` with
+  `pip install "klayout-tools==<klt_version>" "klayout==<version>"` — `PATH`
+  is left unchanged, and the declared `python3` is the very interpreter klt
+  resolved its engine in.
+- **A single venv plus the exec-wrapper.** When `klayout-tools` and
+  `klayout==<version>` share one venv (the repository's own `.venv` under
+  `uv run`), put the exec-wrapper `python3` directory above on `PATH`: it
+  re-execs that venv's interpreter, whose `klayout` is the one klt resolved.
+
+Measured 2026-11-30 on Linux through `klt signoff --attest 2 --inventory`
+(klt on main `30d158bf3`, KLayout 0.30.13), regenerating a one-rectangle GDS
+with `gds2_write_timestamps` off and comparing its bytes with the committed
+stream. With klt invoked from the repository's own `.venv` and only that
+`bin` and the system directories on `PATH`, `python3 tools/regen.py` resolves
+to `/usr/bin/python3` and fails with `ModuleNotFoundError: No module named
+'klayout'` (exit `3`). With a project venv pinned to `klayout==0.30.13` ahead
+of the system directories on `PATH` and klt from a separate tool venv, the
+same bare `python3` passes with an identical GDS, a control that regenerates
+the rectangle 10 nm wider fails the byte comparison, and the committed `argv`
+stays `["python3", "tools/regen.py", "layout/top.gds"]` with `lint-envelope`
+clean — as does the exec-wrapper recipe. Nothing in klt compares the two
+engines: with `klayout==0.30.14` in the project venv and the attesting klt on
+0.30.13, a declared check asserting `klayout.__version__ == "0.30.13"` fails
+(exit `3`) — the command ran 0.30.14 while the attesting process, the only
+thing `provenance.klayout_version` measures, resolved 0.30.13. The pin is
+therefore a version *match*, not a bare `pip install klayout`. The same
+interpreter selection is reported on the 0.9.2 PyPI wheel (KLayout 0.30.14)
+in #8201.
 
 ##### Minting above the grading pin
 
@@ -2775,7 +2890,7 @@ Every inventory is a JSON object with these common fields:
 
 | Field | Required | Meaning |
 | ----- | -------- | ------- |
-| `schema_version` | yes | Integer. This build reads `1` and `2` (version 2 adds the `{"glob": ...}` path-list members described below); any other value is refused (exit `1`). |
+| `schema_version` | yes | Integer. This build reads `1` and `2`. Version 2 adds glob entries and item 1 Git sources. Other values are refused (exit `1`). |
 | `kind` | yes | The literal `"t1-attestation-inventory"`. |
 | `t1_item` | yes | Integer; must equal the `--attest` value. One inventory attests one item. |
 | `description` | no | Free text, never graded. When non-empty (after trimming) it is carried into the envelope as `attestation.description` — the claimant's scope disclosure, e.g. "planning-level geometry; not DRC-clean" — and echoed into a met citation's `artifact_binding.attestation.description` (item 8, which has no `artifact_binding`: `citation.attestation.description`). Absent from the envelope when omitted, empty or whitespace-only. For item 2 this requires `--inventory` (see "Item 2 declared checks"). |
@@ -2786,7 +2901,7 @@ an inventory the author did not write.
 
 | Item | Field | Required | Checks run |
 | ---- | ----- | -------- | ---------- |
-| **1** Design sources | `sources`: list of paths — each entry a literal path, or (schema 2) a `{"glob": "<pattern>"}` object | yes, non-empty | each file exists (`present`, role `source`) |
+| **1** Design sources | `sources`: list of paths — each entry a literal path or, in schema 2, a glob or a pinned Git source | yes, non-empty | each file exists and each Git blob matches its declared SHA-256 (`present`, role `source`) |
 | | `derived`: list of `{path, generator, check}` or `{path, generator, recorded}` | yes, non-empty | each file exists (`present`, role `derived`), **and** exactly one of: its `check` command exits `0` (`command`, role `freshness`), or its `recorded` digests match (`recorded_hash`, role `freshness`; see below). `generator` names what produced it (e.g. `"klt netlist"`). Both or neither of `check`/`recorded` is refused (exit `1`). |
 | **2** Layout (optional inventory, with `--input`) | `checks`: list of `{name, argv, cwd?, local_only?, timeout_s?}` | `checks` and/or `inputs` — at least one | each exits `0` (`command`, role `audit`); `name` must be unique |
 | | `inputs`: list of paths (first ships in the first release after `v0.9.2`) | `checks` and/or `inputs` — at least one | each file exists and is hash-pinned (`present`, role `input`), and joins the role-tagged `provenance.input.paths` set digest; see "Pinning the generator's inputs" |
@@ -2900,8 +3015,9 @@ is the repo owner's action (the item-10 rule below).
   the inventory, so a changed *source* does not change the manifest pin;
   `--check` catches that drift through these per-file hashes, so run it in
   CI. Item 1 is different: its pin is the combined digest over sources,
-  derived files and the inventory (sorted by path), so any member edit changes
-  it.
+  derived files and the inventory. A Git source stores its declared digest
+  in `content_hash` and, on failure, the observed digest in
+  `actual_content_hash` (`null` if the blob is unavailable).
 - Item 9's member binding is shallow (issue #5850): only the `testbenches`
   members themselves are hashed. A member's own dependencies — the helper it
   imports, the model card it includes — are neither resolved nor hashed
@@ -3413,6 +3529,98 @@ producer itself as command-backed evidence (`{"command": ["klt", "signoff",
 unchanged attestation leaves the committed file untouched (mtime included),
 and a failing one never replaces a committed passing one. Without `-o`
 nothing is written.
+
+##### Git-backed design sources
+
+An item 1 schema 2 inventory can name a source in a separate checkout or bare
+Git repository. `repo` is a local filesystem path, either absolute or relative
+to the consumer repository root (the grading root selected by `--repo-root`
+when supplied). Keep the Git objects available at this locator on each grading
+host. Minting and grading use Git locally and read the raw blob at `commit:path`.
+A checkout may move to another revision, contain edits, or be replaced at the
+same locator by a bare repository retaining the pinned objects.
+
+Use the full hexadecimal commit ID (40 digits for SHA-1 or 64 for SHA-256),
+a slash-separated path from the upstream tree root, and the lowercase SHA-256
+of the blob bytes. Branch names, tag names and short revisions are refused.
+In the list form of `derived[].recorded.sources`, repeat the Git source with
+the digest recorded when the output was generated. For a local input in the
+same list, use `{"path": "...", "sha256": "..."}`.
+
+For example, this consumer tracks `inventory.json` and `top.spice`, and
+keeps a bare upstream at `../rtl.git`.
+
+```json
+{
+  "schema_version": 2,
+  "kind": "t1-attestation-inventory",
+  "t1_item": 1,
+  "sources": [
+    {
+      "repo": "../rtl.git",
+      "commit": "d2d6db31d32bc4ada339cd804d9378a6c419b409",
+      "path": "rtl/top.v",
+      "sha256": "ed3401c6a19282e3661e5ed458b1df08fa7f52c71875180a820266be6cdc0e79"
+    }
+  ],
+  "derived": [
+    {
+      "path": "top.spice",
+      "generator": "netlist export",
+      "recorded": {
+        "derived_sha256": "f21b23267c0774d234eedb910c21b8577f1348bddcb6f5b0d37d0b2d9d5dfafc",
+        "sources": [
+          {
+            "repo": "../rtl.git",
+            "commit": "d2d6db31d32bc4ada339cd804d9378a6c419b409",
+            "path": "rtl/top.v",
+            "sha256": "ed3401c6a19282e3661e5ed458b1df08fa7f52c71875180a820266be6cdc0e79"
+          }
+        ]
+      }
+    }
+  ]
+}
+```
+
+From the consumer root, mint and copy the emitted `manifest_entry` into the
+block manifest. These commands build the citation with the digest of your
+own inventory and members.
+
+```sh
+klt signoff --attest 1 --inventory inventory.json -o item1.json --format json > mint.json
+jq '{block: "demo", kind: "analog", evidence: {"1": .manifest_entry}}' mint.json > manifest.json
+klt signoff --manifest manifest.json --format json
+```
+
+The example produces the following manifest.
+
+```json
+{
+  "block": "demo",
+  "kind": "analog",
+  "evidence": {
+    "1": {
+      "file": "item1.json",
+      "content_hash": "sha256:8439cef4dad968e9d4cc5f046d2b5388803ba34a2619463fb9eed228d3fc2d73"
+    }
+  }
+}
+```
+
+The member report carries `path: {scope: "git", repo, commit, path}`, the
+expected `content_hash` and its `status`. A matching blob is `verified`.
+A readable blob with the wrong digest is `stale` (item reason
+`stale_evidence`). A missing repository, commit or blob is `unverifiable`
+(`unverifiable_provenance`). Both failures leave item 1 unmet.
+
+A set containing a Git member hashes typed records. Each local record is
+`["path", path, content_hash]` and each Git record is
+`["git", repo, commit, path, content_hash]`, with the commit lowercased.
+Sort the records lexicographically by their fields, serialize the array as
+compact ASCII-escaped JSON, prefix those bytes with `klt-git-input-set-v1`
+and a NUL byte, then take SHA-256. This binds the repository and commit even
+when another location contains identical bytes.
 
 #### CI usage: `--check`
 
@@ -6094,7 +6302,7 @@ one electrical net — every alias is joined with `|`, e.g.
 `|`-split alias set and considers a declared supply name proven when it
 equals *any one* alias, not only when it equals the row's entire joined
 spelling — mirroring how `klt erc`'s own supply matching treats a net's
-comma-split `expanded_name()` as a label set (`_match_net_clusters`). A
+comma-split `expanded_name()` as a label set (`match_net_clusters`). A
 supply that is genuinely never paired to the reference (no alias contains
 the declared name) still renders `lvs_supply_unproven`.
 

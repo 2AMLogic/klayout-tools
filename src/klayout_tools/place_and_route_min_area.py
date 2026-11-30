@@ -106,7 +106,7 @@ def _plain_layer_limits(
     resolved at all.
 
     Mirrors ``gen_compose_routing._min_area_um2_for_layer`` /
-    ``_min_width_um_for_layer`` (issues #2072 / #1501) -- same deck, same
+    ``min_width_um_for_layer`` (issues #2072 / #1501) -- same deck, same
     ``other_layer``/``derived_layer`` filters, same "largest matching
     threshold wins" rule -- but collects **every** layer in one pass and
     carries the width/spacing floors alongside, because this pass needs the

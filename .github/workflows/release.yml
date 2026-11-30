@@ -20,6 +20,16 @@ name: Release
 #                 `workflow_run` pattern): read the version THAT commit
 #                 carries, and when it is unreleased tag `vX.Y.Z` on it and
 #                 dispatch publish.yml on the tag ref.
+#   report-failure  runs after `bump` or `publish-bump` fails and files or
+#                 refreshes ONE open "Automated release blocked" issue (failed
+#                 step, diagnostic, run URL) with the workflow's own token
+#                 (#6911). `tag` is not listed on purpose: it reports its own
+#                 failures in its last step, the only place that knows whether
+#                 the tag was already pushed when the dispatch failed. Both
+#                 reporters match the open issue by the shared title prefix,
+#                 so whichever fails second refreshes the first one's issue.
+#                 The helper logic lives in scripts/release_ci.py, which
+#                 tests/test_release_ci.py exercises.
 #
 # Generated files are NOT part of the bump commit (the publisher accepts
 # exactly pyproject.toml + CHANGELOG.md): the deck history is generated from
@@ -592,3 +602,42 @@ jobs:
           else
             gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
           fi
+
+  # A red `bump` or `publish-bump` -- an unreadable history, a bad
+  # RELEASE_MIN_INTERVAL, a refused or unreachable publisher, a bump that never
+  # lands after its retries -- would otherwise only turn the run red in Actions
+  # and stall releases until someone looked (#6911: the release-PR flow went
+  # unreported for weeks exactly like that). This job files or refreshes the one
+  # open "Automated release blocked" issue with the failed step, the diagnostic
+  # from its log and the run URL, using the workflow's own token so it works
+  # whatever credential the failed job lacked.
+  #
+  # `tag` is NOT in `needs`: it reports itself in its last step because only
+  # that step knows whether the tag was already pushed (re-running dispatches
+  # publish only) or the push failed (re-running retries the tag). A generic
+  # report here would overwrite that distinction. Nothing here mints an OIDC
+  # token: `id-token: write` stays on `publish-bump` alone.
+  report-failure:
+    name: Report a failed release bump
+    needs: [bump, publish-bump]
+    if: ${{ always() && (needs.bump.result == 'failure' || needs.publish-bump.result == 'failure') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      # Only reads the helper script; nothing here pushes.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: File or refresh the "Automated release blocked" issue
+        run: |
+          set -euo pipefail
+          python3 -I scripts/release_ci.py report-failure --repo "$GITHUB_REPOSITORY" \
+            --run-id "$GITHUB_RUN_ID" \
+            --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

@@ -65,9 +65,10 @@ from ..drc import (
     load_rule_category_manifest,
     parse_rule_selectors,
     run_drc,
-    run_drc_klayout_engine,
 )
 from ..drc_crosscheck import crosscheck_exit_code, run_drc_crosscheck
+from ..drc_klayout_artifacts import check_deck_artifact_paths, hold_deck_artifacts_dir
+from ..drc_klayout_repeat import check_repeat_engine, run_drc_klayout_engine_repeated
 from . import _drc_list_categories
 from . import _drc_native as native_deck
 from . import _request_document as reqdoc
@@ -126,16 +127,18 @@ def run(args: argparse.Namespace) -> int:
         request_arg = args.file
         if args.file is not None and looks_like_request_document(args.file):
             args = _apply_request(args)
-        report = _run(args)
-        # Issue #5806: the caller's deck-pin assertion, before anything is
-        # written or emitted -- a mismatch produces only the error envelope.
-        assert_deck_hash(report, args.expect_deck_hash, DrcError)
+        if args.keep_deck_artifacts is not None and args.engine != "klayout":
+            raise DrcError("--keep-deck-artifacts requires --engine klayout")
+        with hold_deck_artifacts_dir(args.keep_deck_artifacts):
+            return _emit_report(_run(args), args)
     except DrcError as exc:
         reqdoc.annotate_missing_file(exc, str(request_arg), str(args.file))
         return emit_error("drc", str(exc), args.format, **vars(exc))
     except pdk_module.PdkNotFoundError as exc:
         return emit_error("drc", str(exc), args.format)
 
+
+def _emit_report(report: dict, args: argparse.Namespace) -> int:
     write_failure = _write_output(report, args)
     if write_failure is not None:
         return write_failure
@@ -218,13 +221,9 @@ def _non_default_flags(
     ]
 
 
-#: Every top-level field a ``klt drc`` request document may carry (issue
-#: #1867), mapped to the argparse ``dest`` it stands in for -- one entry per
-#: flag this command accepts, plus the positional ``file``. Only ``deck_vars``
-#: differs from its ``dest`` (the flag itself, ``--deck-var``, is singular
-#: because it is repeatable). ``tests/test_drc.py`` asserts this covers the
-#: subparser's whole flag surface, so a flag added later cannot silently
-#: become unreachable from the request form.
+#: Map request fields to argparse destinations, including the positional file.
+#: The repeatable --deck-var uses the singular dest. tests/test_drc.py checks
+#: that every flag remains reachable through a request document (#1867).
 _REQUEST_FIELD_DESTS = {
     "file": "file",
     "deck": "deck",
@@ -234,6 +233,7 @@ _REQUEST_FIELD_DESTS = {
     "deck_vars": "deck_var",
     "timeout_s": "timeout_s",
     "allow_deck_errors": "allow_deck_errors",
+    "keep_deck_artifacts": "keep_deck_artifacts",
     "allow_missing_host_tools": "allow_missing_host_tools",
     "expect_rule_categories": "expect_rule_categories",
     "expect_rule_categories_file": "expect_rule_categories_file",
@@ -249,6 +249,7 @@ _REQUEST_FIELD_DESTS = {
     "output": "output",
     "tile": "tile",
     "max_violations": "max_violations",
+    "repeat": "repeat",
 }
 
 
@@ -314,6 +315,7 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
             "expect_deck_hash": _expect_deck_hash(request),
             "min_klayout_version": _str("min_klayout_version"),
             "klayout_binary": _path("klayout_binary"),
+            "keep_deck_artifacts": _path("keep_deck_artifacts"),
             # Issue #3076: resolved against the request document's own
             # directory, like every other path field.
             "negative_control": _path("negative_control"),
@@ -329,6 +331,7 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
             "max_violations": reqdoc.get_int(
                 request, "max_violations", verb="drc", error_cls=DrcError
             ),
+            "repeat": reqdoc.get_int(request, "repeat", verb="drc", error_cls=DrcError),
         }
     )
 
@@ -399,7 +402,8 @@ def _run_klayout_engine(args: argparse.Namespace) -> dict:
     deck_file, deck_vars, min_version, native = native_deck.resolve_native_deck(args)
     if deck_file is None:
         raise DrcError(native_deck.no_deck_message(args))
-    return run_drc_klayout_engine(
+    check_deck_artifact_paths(args.keep_deck_artifacts, args.output)
+    return run_drc_klayout_engine_repeated(
         args.file,
         deck_file,
         top=args.top,
@@ -418,10 +422,15 @@ def _run_klayout_engine(args: argparse.Namespace) -> dict:
         negative_control=args.negative_control,
         negative_control_categories=_negative_control_categories(args),
         max_violations=args.max_violations,
+        repeat=args.repeat,
+        keep_deck_artifacts=args.keep_deck_artifacts,
+        expect_deck_hash=args.expect_deck_hash,
     )
 
 
 def _run(args: argparse.Namespace) -> dict:
+    if args.repeat is not None:
+        check_repeat_engine(args.engine)
     if args.engine == "both":
         return _run_crosscheck(args)
     if args.max_violations is not None and args.max_violations < 0:
@@ -440,7 +449,7 @@ def _run(args: argparse.Namespace) -> dict:
     # matching against the deck happens in `run_drc`, still before the
     # layout is loaded.
     selectors = parse_rule_selectors(args.rules)
-    return run_drc(
+    report = run_drc(
         args.file,
         args.deck,
         top=args.top,
@@ -452,6 +461,8 @@ def _run(args: argparse.Namespace) -> dict:
         negative_control=args.negative_control,
         negative_control_categories=_negative_control_categories(args),
     )
+    assert_deck_hash(report, args.expect_deck_hash, DrcError)
+    return report
 
 
 def _negative_control_categories(args: argparse.Namespace) -> list[str] | None:

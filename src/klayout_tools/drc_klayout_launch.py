@@ -12,8 +12,10 @@ three launch failure modes are a contract, not an implementation detail.
 from __future__ import annotations
 
 import subprocess
+from pathlib import Path
 
 from .drc import CODE_KLAYOUT_UNAVAILABLE, DrcError
+from .drc_klayout_artifacts import run_with_raw_logs
 from .pdk_native_drc import gf180_main_path
 
 
@@ -26,6 +28,7 @@ def launch_klayout_deck(
     deck_vars: dict[str, str] | None = None,
     timeout_s: float,
     prelude_files: tuple[str, ...] = (),
+    raw_log_dir: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run ``klayout -b -r <deck_file> -rd input=... -rd report=...`` and
     return the finished process. Each prelude loads via ``-rm`` before ``-r``.
@@ -58,6 +61,8 @@ def launch_klayout_deck(
     for name, value in (deck_vars or {}).items():
         cmd.extend(["-rd", f"{name}={value}"])
     try:
+        if raw_log_dir is not None:
+            return run_with_raw_logs(cmd, raw_log_dir, timeout_s)
         return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s)
     except FileNotFoundError as exc:
         raise DrcError(

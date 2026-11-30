@@ -54,7 +54,6 @@ from klayout_tools.decks.extraction import layer_operand_leaves
 from klayout_tools.extract import (
     PARASITIC_MODEL_SCOPE,
     ExtractError,
-    _apply_size_filter,
     _describe_devices,
     _describe_matched_device_groups,
     _detect_single_terminal_nets,
@@ -70,6 +69,7 @@ from klayout_tools.extract import (
     run_extract,
 )
 from klayout_tools.extract_abstract import _abstract_pin_net_score
+from klayout_tools.extract_bipolar import _apply_size_filter
 from klayout_tools.extract_parasitics import (
     _n_squares,
     _region_n_squares,
@@ -78,10 +78,10 @@ from klayout_tools.extract_parasitics import (
 from klayout_tools.gen_compose import _write_composed_gds
 from klayout_tools.pdk_models import (
     GEOMETRY_STYLE_BARE_UM,
-    _format_um,
-    _format_um2,
     _select_bipolar_variant,
     equivalent_rectangle_um,
+    format_um,
+    format_um2,
 )
 
 CORPUS_DIR = Path(__file__).parent / "corpus"
@@ -4322,7 +4322,7 @@ def test_exclude_capacitor_top_via_overlap_only_cuts_the_overlapping_area():
 def test_exclude_capacitor_top_via_overlap_is_noop_with_no_top_plate_marker_drawn():
     """Issue #775 regression finding: a deck whose `bottom_plate` is *not*
     clipped to the top plate's own footprint (`bottom_plate_oversize_um ==
-    0`, e.g. sky130's MiM stacks -- `_capacitor_plate_regions`'s
+    0`, e.g. sky130's MiM stacks -- `capacitor_plate_regions`'s
     zero-oversize branch returns the bottom conductor's *entire* drawn
     region, unscoped by whether any top-plate mark exists at all) must not
     exclude anything when this capacitor's `top_plate` marker (`capm`) is
@@ -4371,7 +4371,7 @@ def _make_sky130_mim_layout_with_far_away_routing() -> kdb.Layout:
     `met4.drawing` routing stack that has nothing to do with the capacitor --
     no `capm.drawing` drawn anywhere near it. `bottom_plate_oversize_um == 0`
     for sky130's met3 MiM stack (unlike gf180mcu's virtual-bottom-plate
-    derivation), so `_capacitor_plate_regions`'s zero-oversize branch is the
+    derivation), so `capacitor_plate_regions`'s zero-oversize branch is the
     one under test: before the #1388 fix, its unscoped `bottom_region` (the
     *entire* drawn `met3.drawing`, both islands) makes
     `_exclude_capacitor_top_via_overlap` cut the far-away `via3` too, even
@@ -4831,14 +4831,14 @@ def test_optional_pdk_resolution_is_reported(tmp_path, tmp_path_factory):
     }
     assert str(external_pdk_root) not in json.dumps(report)
 
-    # The shared provenance block mirrors the resolved PDK (name/source/
-    # version), independent of extract's own richer `pdk` echo above.
-    assert report["provenance"]["pdk"] == {
-        "name": "sky130A",
-        "source": report["provenance"]["pdk"]["source"],
-        "version": None,
-    }
-    assert report["provenance"]["pdk"]["source"] is not None
+    # The shared provenance block mirrors the resolved PDK (name/source/version,
+    # plus its install evidence, issue #8007), independent of the `pdk` echo above.
+    pdk_block = report["provenance"]["pdk"]
+    assert set(pdk_block) == {"name", "source", "version", "install", "store_layout"}
+    assert (pdk_block["name"], pdk_block["version"]) == ("sky130A", None)
+    assert pdk_block["source"] is not None
+    # Issue #8007: install evidence is always reported, `null` when unknown.
+    assert (pdk_block["install"], pdk_block["store_layout"]) == (None, "flat")
 
 
 def test_extraction_does_not_require_pdk_resolution(tmp_path):
@@ -5506,10 +5506,10 @@ def test_pdk_resolved_x_card_carries_asadpspd(tmp_path):
     assert nfet["params"]["pd_um"] > 0.0
 
     bare = GEOMETRY_STYLE_BARE_UM
-    assert f"AS={_format_um2(nfet['params']['as_um2'], bare)} " in bound_text
-    assert f"AD={_format_um2(nfet['params']['ad_um2'], bare)} " in bound_text
-    assert f"PS={_format_um(nfet['params']['ps_um'], bare)} " in bound_text
-    assert f"PD={_format_um(nfet['params']['pd_um'], bare)}" in bound_text
+    assert f"AS={format_um2(nfet['params']['as_um2'], bare)} " in bound_text
+    assert f"AD={format_um2(nfet['params']['ad_um2'], bare)} " in bound_text
+    assert f"PS={format_um(nfet['params']['ps_um'], bare)} " in bound_text
+    assert f"PD={format_um(nfet['params']['pd_um'], bare)}" in bound_text
 
 
 def test_pdk_binding_reports_no_warnings_for_pure_mos_layout(tmp_path):
@@ -13239,7 +13239,7 @@ def test_parasitics_by_layer_single_metal_level_is_one_entry(tmp_path):
 def test_parasitics_by_layer_spans_multiple_metal_levels(tmp_path):
     """Issue #1701: a net routed up through two curated metal levels
     (extending `_make_sg13g2_inverter_layout()`'s `Y` net onto Metal2, the
-    same fixture `tests/test_extract_body_nets_sg13g2.py`'s
+    same fixture `tests/test_extract_sg13g2_parasitics.py`'s
     `test_sg13g2_parasitics_metal1_metal2_report_nonzero_rc` uses) gets one
     `by_layer` entry per level (`metal0` = Metal1, `metal1` =
     Metal2), and their sum reproduces that net *object*'s scalar totals --
@@ -20386,7 +20386,7 @@ def test_def_net_names_warns_when_no_such_property_exists(tmp_path):
 
 
 def test_def_net_names_ignores_other_property_ids(tmp_path):
-    """Only property `_DEF_NET_NAME_PROPERTY_ID` is read. A GDS annotating
+    """Only property `DEF_NET_NAME_PROPERTY_ID` is read. A GDS annotating
     its shapes under some other id is left completely alone (and still gets
     the "found nothing" warning), so this flag cannot quietly consume an
     unrelated annotation convention."""
@@ -25343,20 +25343,20 @@ def _anon_connectivity(first: int, second: int):
 
 
 def test_normalized_netlist_hash_ignores_anonymous_net_numbering():
-    from klayout_tools.extract import _normalized_netlist_sha256
+    from klayout_tools.extract import normalized_netlist_sha256
 
-    base = _normalized_netlist_sha256(*_anon_connectivity(3, 7))
-    renumbered = _normalized_netlist_sha256(*_anon_connectivity(81, 12))
+    base = normalized_netlist_sha256(*_anon_connectivity(3, 7))
+    renumbered = normalized_netlist_sha256(*_anon_connectivity(81, 12))
     assert base == renumbered
 
 
 def test_normalized_netlist_hash_detects_connectivity_change():
-    from klayout_tools.extract import _normalized_netlist_sha256
+    from klayout_tools.extract import normalized_netlist_sha256
 
     devices, nets = _anon_connectivity(3, 7)
-    base = _normalized_netlist_sha256(devices, nets)
+    base = normalized_netlist_sha256(devices, nets)
     devices[1]["nets"]["G"] = "IN"  # rewire M2's gate off the anonymous net
-    assert _normalized_netlist_sha256(devices, nets) != base
+    assert normalized_netlist_sha256(devices, nets) != base
 
 
 def test_normalized_netlist_hash_is_stable_across_reruns(tmp_path):
@@ -25459,10 +25459,10 @@ def _ref_rewrite_net_name(value, name_map):
 
 
 def test_normalized_netlist_hash_golden_digest_unchanged():
-    from klayout_tools.extract import _normalized_netlist_sha256
+    from klayout_tools.extract import normalized_netlist_sha256
 
     devices, nets = _digest_fixture()
-    assert _normalized_netlist_sha256(devices, nets) == _DIGEST_FIXTURE_SHA256
+    assert normalized_netlist_sha256(devices, nets) == _DIGEST_FIXTURE_SHA256
 
 
 def test_anonymous_net_name_map_matches_reference():
@@ -25550,7 +25550,7 @@ def test_canonicalize_matches_reference_for_shuffled_reports():
 def test_normalized_netlist_hash_scales_roughly_linearly():
     import time
 
-    from klayout_tools.extract import _normalized_netlist_sha256
+    from klayout_tools.extract import normalized_netlist_sha256
 
     def timed(n_nets: int) -> float:
         devices = [
@@ -25559,7 +25559,7 @@ def test_normalized_netlist_hash_scales_roughly_linearly():
         ]
         nets = [{"name": f"\\${i}", "net_id": i} for i in range(n_nets)]
         start = time.perf_counter()
-        _normalized_netlist_sha256(devices, nets)
+        normalized_netlist_sha256(devices, nets)
         return time.perf_counter() - start
 
     small = min(timed(3000) for _ in range(5))
@@ -26128,7 +26128,7 @@ def test_resistance_graph_report_two_level_series_matches_analytic(r_cut, expect
     """F5/F5v at adapter level: a metal0 strip (Rs = 10, 20 x 2 um) and a
     metal1 strip (10 x 2 um) joined by one landing at their shared end edge:
     `Rs * 20 / 2` on level 0, the single cut, `Rs * 10 / 2` on level 1."""
-    from klayout_tools.extract_parasitics import _resistance_graph_report
+    from klayout_tools.extract_graph_ports import resistance_graph_report
 
     um, region = _graph_report_regions()
     roles = [
@@ -26140,7 +26140,7 @@ def test_resistance_graph_report_two_level_series_matches_analytic(r_cut, expect
         region((19 * um, 0, 20 * um, 2 * um)),  # metal0 <-> metal1 landing
         region((10 * um, 0, 10 * um + um // 2, 2 * um)),  # metal1 terminal
     ]
-    report = _resistance_graph_report(roles, contacts, vias, 0.001, 123.0, r_cut)
+    report = resistance_graph_report(roles, contacts, vias, 0.001, 123.0, r_cut)
     assert report["legacy_resistance_ohm"] == 123.0
     if expected is None:
         assert report["status"] == "unsupported"
@@ -26151,7 +26151,7 @@ def test_resistance_graph_report_two_level_series_matches_analytic(r_cut, expect
 
 
 def _strap_report(strapped):
-    from klayout_tools.extract_parasitics import _resistance_graph_report
+    from klayout_tools.extract_graph_ports import resistance_graph_report
 
     um, region = _graph_report_regions()
     roles = [("metal0", 10.0, region((0, 0, 40 * um, 2 * um)), None)]
@@ -26163,7 +26163,7 @@ def _strap_report(strapped):
         ]
     # Terminals: metal0 contacts at both ends (not landings).
     contacts = region((0, 0, um // 2, 2 * um), (39 * um, 0, 40 * um, 2 * um))
-    return _resistance_graph_report(roles, contacts, vias, 0.001, 400.0, 0.5)
+    return resistance_graph_report(roles, contacts, vias, 0.001, 400.0, 0.5)
 
 
 def test_resistance_graph_report_interior_landings_use_graph():
@@ -26182,7 +26182,7 @@ def test_resistance_graph_report_strapped_rail_is_lower_than_unstrapped():
 
 
 def test_resistance_graph_report_interior_landing_array_over_cap_is_too_large():
-    from klayout_tools.extract_parasitics import _resistance_graph_report
+    from klayout_tools.extract_graph_ports import resistance_graph_report
 
     um, region = _graph_report_regions()
     roles = [
@@ -26195,7 +26195,7 @@ def test_resistance_graph_report_interior_landing_array_over_cap_is_too_large():
         for y in range(2, 18, 2)
     ]
     contacts = region((0, 0, um // 2, 20 * um), (399 * um, 0, 400 * um, 20 * um))
-    report = _resistance_graph_report(roles, contacts, [region(*cuts)], 0.001, 9.0, 1.0)
+    report = resistance_graph_report(roles, contacts, [region(*cuts)], 0.001, 9.0, 1.0)
     assert report["status"] == "unsupported"
     assert {d["code"] for d in report["diagnostics"]} == {"graph_too_large"}
     assert report["resistance_source"] == "legacy"
@@ -26365,7 +26365,7 @@ def test_selection_fallbacks_keep_the_legacy_scalar_with_a_reason(tmp_path):
     ],
 )
 def test_selection_rule_unit(status, terminals, pair, source, reason):
-    from klayout_tools.extract_parasitics import _with_selected_resistance
+    from klayout_tools.extract_graph_ports import _with_selected_resistance
 
     result = _with_selected_resistance(
         {
