@@ -150,10 +150,9 @@ class FinFETExtractionDeck(ExtractionDeck):
 
     @property
     def connectivity_layers(self) -> frozenset[tuple[int, int]]:
-        return (
-            super().connectivity_layers
-            | self._finfet_connectivity_layers
-            | {self.fin, self.nselect, self.pselect}
-            | {flavour.marker for flavour in self.vt_flavours}
-            | {cap.marker for cap in self.passive_capacitors}
-        )
+        """The planar connectivity set plus the FinFET-only local
+        interconnects. The fin, implants, VT markers and passive-capacitor
+        markers need no repeating here: the base property unions
+        ``self.device_recognition_layers``, which dispatches to the override
+        above."""
+        return super().connectivity_layers | self._finfet_connectivity_layers

@@ -10,12 +10,13 @@ exclusions the comparison applies (:data:`VOLATILE_REPORT_PATHS`,
 the committed-report loading and diffing both checks share
 (:func:`_load_committed_signoff_report`, :func:`_check_signoff_report`).
 
-``signoff_fleet.py`` re-imports all of these at its own top level; the
-one call back into it (:func:`check_fleet_report` re-rendering through
-:func:`build_fleet_report`) and everything needed from ``signoff.py``
-(:func:`build_tier_report`) are deferred into the function bodies that
-need them -- ``signoff.py`` imports this subsystem at its own top level,
-so a module-level back-reference would be a circular import. The error
+``signoff_fleet.py`` re-exports the public checks, exclusion paths and
+:func:`_check_signoff_report`. :func:`check_fleet_report` imports
+:func:`build_fleet_report` from ``signoff_fleet.py`` inside the
+function, and :func:`check_tier_report` similarly defers importing
+:func:`build_tier_report` from ``signoff.py`` into its body because
+``signoff.py`` imports this subsystem at its own top level, so a
+module-level back-reference would be a circular import. The error
 contract (:class:`SignoffError`) comes from the :mod:`.signoff_base`
 leaf (issue #7371), imported at module level -- that leaf sits below
 this module, so it creates no cycle.

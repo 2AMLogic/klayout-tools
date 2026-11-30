@@ -46,9 +46,9 @@ from typing import Any, NamedTuple
 from .decks import ExtractionDeck
 from .gen_compose_layer_rules import (
     _is_gf180_9k_11k_top,
-    _min_width_um_for_layer,
     _port_own_layer,
     _route_spacing_rule,
+    min_width_um_for_layer,
 )
 from .gen_compose_plane_change import RouteConflict, _leg_conflict_reason
 
@@ -396,7 +396,7 @@ class PlaneClimbContext(NamedTuple):
         ):
             width_um = self.cross_block_width_um
         if self.pdk_variant is not None:
-            floor = _min_width_um_for_layer(self.pdk_variant, plane)
+            floor = min_width_um_for_layer(self.pdk_variant, plane)
             if floor is not None and width_um < floor[0]:
                 width_um = floor[0]
         if _is_gf180_9k_11k_top(self.pdk_variant, plane):
