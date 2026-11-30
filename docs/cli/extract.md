@@ -3373,6 +3373,15 @@ labels are unaffected either way (every MOS device, flavoured or not, still
 reports the deck's ordinary `"nfet"`/`"pfet"` class; only the *bound SPICE
 model name* differs).
 
+**Native-Vt NMOS (issue #8334).** gf180mcu also declares `06v0_nvt`, claimed
+ahead of `Dualgate`: an NMOS gate overlapping `NAT` (5/0) and `Dualgate` (55/0),
+outside `Nwell` (21/0) and `DNWELL` (12/0), binds `nfet_06v0_nvt` under
+`--pdk`. This mirrors the PDK runset's `ngate_nat = ngate_6v_n_dw.and(nat)`.
+Classification is per gate, so on shared diffusion only the gate under `NAT` is
+native. Two geometries differ from the runset, which emits no MOS card for
+them: `NAT` without `Dualgate` binds the default `nfet_03v3`, and `NAT` under
+`DNWELL` falls through to `nfet_06v0`.
+
 **Drain-extended LDMOS (issue #4570).** gf180mcu also declares two asymmetric
 flavours, claimed ahead of `Dualgate` because the device sits inside it:
 `nfet_10v0_asym` (islands interacting `MVSD` 210/0 and `LDMOS_XTOR` 226/0) and

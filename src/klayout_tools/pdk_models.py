@@ -221,10 +221,9 @@ MOS_FLAVOUR_PROPERTY = "mos_flavour"
 #: `libs.tech/magic/sky130A.tech:3975` (`calma HVI 75 20`).
 _MOS_MODEL_FLAVOURS: dict[tuple[str, str], dict[str, dict[str, str]]] = {
     ("gf180mcu", "gf180mcu"): {
-        "06v0": {
-            "nfet": "nfet_06v0",
-            "pfet": "pfet_06v0",
-        },
+        "06v0": {"nfet": "nfet_06v0", "pfet": "pfet_06v0"},
+        # Native-Vt NMOS (#8334, `mos4('nfet_06v0_nvt')`); no native PMOS.
+        "06v0_nvt": {"nfet": "nfet_06v0_nvt"},
         # Drain-extended LDMOS (issue #4570); the PDK's own `mos_extraction.lvs`
         # extracts them as `mos4('nfet_10v0_asym')` / `mos4('pfet_10v0_asym')`.
         "10v0_asym_n": {

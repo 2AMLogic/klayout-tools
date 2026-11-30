@@ -544,6 +544,10 @@ from . import (
     UnsupportedDeviceMarker,
 )
 from .gf180mcu_bond_pad import BOND_PAD_GUIDELINE_UNMODELED_RULES
+from .gf180mcu_lvs_provenance import (
+    _GF180MCU_MOS_LVS_SOURCE_PATH,
+    _gf180mcu_lvs_provenance,
+)
 from .gf180mcu_parasitics import PARASITICS  # noqa: F401  (size-split re-export, #5742)
 from .gf180mcu_unmodeled import UNMODELED_DUALGATE_RULES
 from .gf180mcu_untranscribed import UNTRANSCRIBED_RULES
@@ -3072,57 +3076,6 @@ UNMODELED_VOLTAGE_MARKERS: dict[tuple[int, int], str] = {
 #   disambiguation benefit (the marked diffusion side already decides
 #   whether the device exists).
 
-# `RuleProvenance` for `EXTRACTION_DECK`'s device-recognition entries (issue
-# #904, Epic #711 Phase 3a -- the gf180mcu counterpart of sky130's own
-# `_sky130_lvs_provenance`/issue #868). `source_repo`/`commit` are the same
-# companion KLayout LVS deck repo/pin this module's own resistor/capacitor/
-# diode derivation comments above already cite ("a real fetched PDK install:
-# volare enable gf180mcu c6d73a35f524070e85faff4a6a9eef49553ebc2b") --
-# distinct from `_GF180MCU_PDK_COMMIT` (`de3240d`), which pins the *DRM*
-# repo the DRC-side rules above transcribe from, and from
-# `_GF180MCU_KLAYOUT_DRC_DECK_COMMIT` (different repo *and*, since issue
-# #3429, a different pin: the DRC-side re-derivation cites `f6eeac7` against
-# the *DRC* rule decks, `klayout/tech/drc/...`, not the LVS ones below).
-#
-# **Re-pinned from `c6d73a3` to `f6eeac7` (issue #3540, 2026-10-16).** The LVS
-# rule decks did not survive the #3429 re-pin unchanged (`libs.tech/klayout/lvs/
-# rule_decks/` moved to `libs.tech/klayout/tech/lvs/rule_decks/`, poly resistors
-# split into `*_sub`/`*_nwell` variants, the `metal1`/`metaltop` terminals became
-# `*_con`), so every entry below was re-read against `f6eeac7`.
-_GF180MCU_LVS_REPO = "google/globalfoundries-pdk-libs-gf180mcu_fd_pv"
-# Re-pinned to open_pdks `f6eeac7` (issue #3540, child B of #3420): the LVS rule
-# decks moved to `libs.tech/klayout/tech/lvs/rule_decks/` and were re-read there
-# (entry-by-entry table: PR for #3540). Unlike the derivation comments above,
-# which describe the `c6d73a3` tree they were originally transcribed from, every
-# `source_path`/`rule_id` handed to `_gf180mcu_lvs_provenance` is verified
-# against `f6eeac7`.
-_GF180MCU_LVS_COMMIT = "f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7"
-
-
-def _gf180mcu_lvs_provenance(source_path: str, rule_id: str) -> RuleProvenance:
-    """Build a :class:`RuleProvenance` for a gf180mcu LVS device-recognition
-    entry (issue #904) -- `source_repo`/`commit` shared across every
-    `EXTRACTION_DECK` device entry (see the module-level constants above),
-    `source_path`/`rule_id` (the official upstream device-class name, e.g.
-    `"gf180mcu_fd_pr__ppolyf_u"`) per call."""
-    return RuleProvenance(
-        source_repo=_GF180MCU_LVS_REPO,
-        source_path=source_path,
-        rule_id=rule_id,
-        commit=_GF180MCU_LVS_COMMIT,
-    )
-
-
-# The official KLayout LVS deck's own per-device-family file, following the
-# naming convention of the sibling `res_`/`diode_`/`mimcap_` families, all under
-# `libs.tech/klayout/tech/lvs/rule_decks/`. Verified against the real
-# `mos_extraction.lvs` at `f6eeac7` (issue #3540): it holds the
-# `extract_devices(mos4('nfet_03v3'|'pfet_03v3'|'nfet_06v0'|'pfet_06v0', ...))`
-# calls these entries cite (previously inferred, lower-confidence).
-_GF180MCU_MOS_LVS_SOURCE_PATH = (
-    "libs.tech/klayout/tech/lvs/rule_decks/mos_extraction.lvs"
-)
-
 
 # MOS capacitors (issue #2919): `cap_nmos_*`/`cap_pmos_*`, a poly-over-COMP
 # gate whose COMP is covered by `MOS_CAP_MK` (166/5). Transcribed from
@@ -3665,6 +3618,27 @@ EXTRACTION_DECK = ExtractionDeck(
             pfet_only=True,
             drain_marker=(11, 39),
             body=(12, 0),  # DNWELL
+        ),
+        # Native-Vt NMOS (issue #8334): `mos_derivations.lvs` L101
+        # `ngate_nat = ngate_6v_n_dw.and(nat)`, extracted by
+        # `mos_extraction.lvs` L153 as `mos4('nfet_06v0_nvt')`. Declared
+        # *before* `06v0` because the native device is drawn inside Dualgate
+        # and flavours claim in declaration order. `ngate_6v_n_dw` is the
+        # Dualgate NMOS gate outside `nwell OR dnwell_n`: `nfet_only` covers
+        # Nwell (21/0) and `not_markers` covers DNWELL (12/0), a separate
+        # layer, so a DNWELL-enclosed NAT gate falls through to `06v0`.
+        MOSFlavour(
+            marker=(5, 0),  # NAT
+            flavour="06v0_nvt",
+            description=(
+                "gf180mcu 6V native-Vt NMOS nfet_06v0_nvt (NAT 5/0 AND Dualgate 55/0)"
+            ),
+            nfet_provenance=_gf180mcu_lvs_provenance(
+                _GF180MCU_MOS_LVS_SOURCE_PATH, "gf180mcu_fd_pr__nfet_06v0_nvt"
+            ),
+            and_markers=((55, 0),),  # Dualgate
+            not_markers=((12, 0),),  # DNWELL
+            nfet_only=True,
         ),
         MOSFlavour(
             marker=(55, 0),  # Dualgate
