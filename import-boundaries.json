@@ -816,6 +816,7 @@
       "kind": "verb",
       "description": "`klt power` implementation: core modules plus CLI adapter.",
       "modules": [
+        "klayout_tools._ir_solver_pcg",
         "klayout_tools._power_em_sections",
         "klayout_tools._power_mesh",
         "klayout_tools.cli.power_cmd",
