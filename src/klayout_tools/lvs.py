@@ -309,7 +309,7 @@ from .lvs_power import (
 )
 from .lvs_power import _well_layer_lef_pins as _well_layer_lef_pins
 from .lvs_power import _with_stub_power_connectivity_reason
-from .lvs_power import netlist_nwell_body_bindings as netlist_nwell_body_bindings
+from .lvs_power_pins import netlist_nwell_body_bindings as netlist_nwell_body_bindings
 from .lvs_reference_stage import _read_reference_stage
 from .lvs_replay import (
     _anchor_top_level_pins_replay_options,

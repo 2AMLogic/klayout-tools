@@ -50,7 +50,7 @@ def _extract(tmp_path, layout, deck, cell, lef_text, tag="row"):
     return report, str(lef)
 
 
-def _lvs(tmp_path, report, lef, cell, pins, signal, instances, expected):
+def _lvs(tmp_path, report, lef, cell, pins, signal, instances, expected, layout=None):
     """Two-step `klt lvs` on the extracted netlist against a gate-level
     reference whose fake PDK library declares ``pins`` (``{name: use}``)."""
     root = tmp_path / "pdk"
@@ -78,7 +78,8 @@ def _lvs(tmp_path, report, lef, cell, pins, signal, instances, expected):
         f"output {','.join(f'y{i}' for i in range(instances))}; {body} endmodule\n"
     )
     request = {
-        "layout": {
+        "layout": layout
+        or {
             "netlist": report["netlist_path"],
             "top": "top",
             "abstract_cell_lef": [lef],
@@ -189,7 +190,9 @@ def test_netlist_without_the_binding_marker_keeps_the_pin_excluded(tmp_path):
     assert power["well_pin_method"] is None
     (excluded,) = power["excluded_pins"]
     assert excluded["pin"] == "VPB"
-    assert "re-extract" in excluded["reason"]
+    assert excluded["reason"].startswith("well/substrate-layer")
+    assert "extracted before that binding existed" in excluded["reason"]
+    assert "cannot be told apart" in excluded["reason"]
 
 
 def _rail_labelled_row(**defects):
@@ -217,7 +220,14 @@ def test_label_only_extraction_claims_no_nwell_binding(tmp_path):
     )
     assert power["well_pin_method"] is None
     assert power["unchecked_expected_pins"] == ["VPB"]
-    assert [p["pin"] for p in power["excluded_pins"]] == ["VPB"]
+    (excluded,) = power["excluded_pins"]
+    assert excluded["pin"] == "VPB"
+    # A header-less netlist cannot tell a pre-#8319 extraction from this klt
+    # having bound none, so the reason must not tell the reader to re-extract
+    # as if that would help (issue #8326 review).
+    assert excluded["reason"].startswith("well/substrate-layer")
+    assert "a re-extract gives the same result" in excluded["reason"]
+    assert "cannot be told apart" in excluded["reason"]
 
 
 def test_label_only_extraction_without_lef_claims_no_nwell_binding(tmp_path):

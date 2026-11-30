@@ -23,8 +23,7 @@ from .lvs_power_pins import (
     _nwell_layer_lef_pins,
     _power_pin_connections,
     _well_layer_lef_pins,
-    inline_nwell_body_bindings,
-    netlist_nwell_body_bindings,
+    layout_nwell_body_bindings,
 )
 from .socket_check import classify_pin_by_name
 
@@ -518,6 +517,7 @@ def _power_connectivity_report(
     well_layer_pins: frozenset[tuple[str, str]] = frozenset(),
     nwell_layer_pins: frozenset[tuple[str, str]] = frozenset(),
     nwell_bound_pins: frozenset[tuple[str, str]] = frozenset(),
+    nwell_current: bool = False,
 ) -> dict[str, Any]:
     """The ``power_connectivity`` block for a
     ``reference.form: "gate-level-verilog"`` compare (issue #1952).
@@ -611,7 +611,7 @@ def _power_connectivity_report(
         )
     # Issue #4363: well/substrate-layer LEF pins are disclosed, not checked.
     excluded = _excluded_well_pins(
-        [row for row in all_rows if row["well_layer"]], nwell_layer_pins
+        [row for row in all_rows if row["well_layer"]], nwell_layer_pins, nwell_current
     )
     rows = [row for row in all_rows if not row["well_layer"]]
     well_pins_checked = sorted(
@@ -681,6 +681,9 @@ def _stub_gate_level_power_connectivity(
             "disabled by options.power_connectivity: false"
         )
     lef_paths = layout_abstraction.lef_paths if layout_abstraction is not None else ()
+    bound, current = layout_nwell_body_bindings(
+        layout_netlist_path, layout_abstracted_cells
+    )
     return _power_connectivity_report(
         layout_netlist,
         reference_netlist,
@@ -691,9 +694,6 @@ def _stub_gate_level_power_connectivity(
         # pins the extraction bound to the well conductor (issue #8319).
         well_layer_pins=_well_layer_lef_pins(lef_paths),
         nwell_layer_pins=_nwell_layer_lef_pins(lef_paths),
-        nwell_bound_pins=(
-            inline_nwell_body_bindings(layout_abstracted_cells or [])
-            if layout_netlist_path is None
-            else netlist_nwell_body_bindings(layout_netlist_path)
-        ),
+        nwell_bound_pins=bound,
+        nwell_current=current,
     )

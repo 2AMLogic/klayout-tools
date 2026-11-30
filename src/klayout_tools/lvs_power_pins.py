@@ -103,6 +103,22 @@ def inline_nwell_body_bindings(
     )
 
 
+def layout_nwell_body_bindings(
+    layout_netlist_path: str | None,
+    abstracted_cells: list[dict[str, Any]] | None,
+) -> tuple[frozenset[tuple[str, str]], bool]:
+    """``(bindings, extraction_known_current)`` for the layout under compare
+    (issue #8319): the ``{(MASTER, PIN)}`` the extraction bound, and whether
+    that extraction is known to be this klt's. An inline run
+    (``layout_netlist_path is None``) is; a pre-extracted netlist is only when
+    its header binds some pin, since one with none reads the same whether it
+    predates the binding or this klt bound nothing."""
+    if layout_netlist_path is None:
+        return inline_nwell_body_bindings(abstracted_cells or []), True
+    bound = netlist_nwell_body_bindings(layout_netlist_path)
+    return bound, bool(bound)
+
+
 #: ``power_connectivity.well_pin_method.method`` (issue #8319): the abstract
 #: extraction bound each instance's n-well body pin to the restored well
 #: conductor under it.
@@ -167,25 +183,41 @@ _EXCLUDED_WELL_PIN_REASON = (
     "abstract-cell extraction, so it is not checked"
 )
 
-#: Issue #8319: an n-well pin in a pre-extracted netlist without the
-#: ``NWELL_BODY_BINDING_MARKER`` header -- its net may be the old probe's.
-_EXCLUDED_UNMARKED_NWELL_PIN_REASON = (
+#: Issue #8319: an n-well pin left unbound by an extraction known to be
+#: current (an inline run, or a netlist whose header binds other pins).
+_EXCLUDED_UNBOUND_NWELL_PIN_REASON = (
+    "well/substrate-layer LEF pin on an n-well layer that this extraction "
+    "did not bind to the n-well conductor (issue #8319): an access point was "
+    "not a well one (e.g. a metal label) or an instance missed the `nwell` "
+    "conductor, so its per-instance net is not a well fact; see the "
+    "extraction warnings -- re-extracting gives the same result"
+)
+
+#: Issue #8319: a pre-extracted netlist with no n-well binding line at all. A
+#: pre-#8319 netlist and a current extraction that bound none of its n-well
+#: pins read the same, so the reason names both rather than guessing.
+_EXCLUDED_UNRECORDED_NWELL_PIN_REASON = (
     "well/substrate-layer LEF pin on an n-well layer, in a layout netlist "
-    "not marked as extracted with the n-well body binding (issue #8319), so "
-    "its per-instance net may come "
-    "from probing whatever conductor crosses the well; re-extract it with "
-    "`klt extract --abstract-cells` from this klt to check it"
+    "that records no n-well body binding (issue #8319); either it was "
+    "extracted before that binding existed -- then re-extract it with "
+    "`klt extract --abstract-cells` from this klt to check it -- or this klt "
+    "extracted it and bound none of its n-well pins, and a re-extract gives "
+    "the same result (see the extraction warnings); the two cannot be told "
+    "apart from the netlist"
 )
 
 
 def _excluded_well_pins(
     rows: list[dict[str, Any]],
     nwell_pins: frozenset[tuple[str, str]] = frozenset(),
+    extraction_known_current: bool = False,
 ) -> list[dict[str, Any]]:
     """``power_connectivity.excluded_pins[]`` (issue #4363): one entry per pin
     name whose rows were set aside because the LEF draws it on a well/substrate
     layer. A pin whose every row is an n-well pin (``nwell_pins``) carries the
-    issue #8319 re-extraction reason instead."""
+    issue #8319 reason instead: "this extraction did not bind it" when
+    ``extraction_known_current`` (inline run, or a netlist that binds other
+    pins), else the unrecorded-binding reason that does not presume staleness."""
     by_pin: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
         by_pin.setdefault(row["pin"], []).append(row)
@@ -197,7 +229,11 @@ def _excluded_well_pins(
                 {(row["circuit"], row["instance"]) for row in members}
             ),
             "reason": (
-                _EXCLUDED_UNMARKED_NWELL_PIN_REASON
+                (
+                    _EXCLUDED_UNBOUND_NWELL_PIN_REASON
+                    if extraction_known_current
+                    else _EXCLUDED_UNRECORDED_NWELL_PIN_REASON
+                )
                 if all(
                     (row["cell"].upper(), row["pin"]) in nwell_pins for row in members
                 )
