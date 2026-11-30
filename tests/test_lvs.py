@@ -12603,8 +12603,8 @@ def test_build_device_binding_map_derived_fallback_shape():
         "ppolyf_u_1k",
         "ppolyf_u_2k",
         "ppolyf_u_3k",
-        # Drawn metal resistors (issue #1640) -- curated, not derived, same
-        # as the poly flavours above (see `_RESISTOR_MODEL_TABLE`).
+        *(f"ppolyf_u_{v}_6p0" for v in ("1k", "2k", "3k")),  # issue #8351
+        # Drawn metal resistors (#1640), curated like the poly flavours above.
         "rm1",
         "rm2",
         "rm3",

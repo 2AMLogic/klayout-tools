@@ -199,14 +199,13 @@ def test_gf180mcu_mos_provenance_cites_lvs_deck():
 
 
 def test_gf180mcu_resistor_provenance_cites_lvs_deck():
-    """Every curated gf180mcu resistor entry but the eFuse (see
-    `test_lvs_gf180mcu_efuse.py`) carries a `provenance` citing the real
-    `res_extraction.lvs` device-class name its `sheet_rho_ohm_sq` was
-    transcribed from (issue #904; metal family `rm1`..`tm9k`, issue #1640)."""
+    """Every gf180mcu resistor but the eFuse cites its real `res_extraction.lvs`
+    device-class name (issues #904, #1640, #8351; eFuse: test_lvs_gf180mcu_efuse.py)."""
     by_name = {r.name: r for r in GF180MCU_DECK.resistors if r.name != "efuse"}
     assert set(by_name) == {
         "ppolyf_u",
         "ppolyf_u_1k",
+        "ppolyf_u_1k_6p0",
         "rm1",
         "rm2",
         "rm3",
@@ -1362,6 +1361,7 @@ _GOLDEN_PAIR_TESTED_RULE_IDS: dict[str, frozenset[str]] = {
             "gf180mcu_fd_pr__pfet_03v3",
             "gf180mcu_fd_pr__ppolyf_u",
             "gf180mcu_fd_pr__ppolyf_u_1k",
+            "gf180mcu_fd_pr__ppolyf_u_1k_6p0",  # golden: test_gf180mcu_ppolyf_6p0.py
             "gf180mcu_fd_pr__rm1",
             "gf180mcu_fd_pr__rm2",
             "gf180mcu_fd_pr__rm3",
