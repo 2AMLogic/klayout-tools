@@ -2789,8 +2789,10 @@ byte comparison then fails outright, or — when the system interpreter carries
 a different `klayout` — passes under an engine `provenance.klayout_version`
 does not describe. Read the target version first — `klayout_version` from
 `klt version --format json` on the build that will attest, or the committed
-envelope's `provenance.klayout_version`: the engine that actually wrote the
-bytes, never `klayout_version_expected` (the "Recorded" case in
+envelope's `provenance.klayout_version`: the `klayout` the attesting klt
+resolved, which is the engine behind the bytes only when the declared
+command's own interpreter carried that same `klayout` — never
+`klayout_version_expected` (the "Recorded" case in
 [version.md](version.md#pinning-the-klayout-engine-version)) — then keep
 `checks[].argv` host-independent (`["python3", "tools/regen.py",
 "layout/top.gds"]`) and make the interpreter that bare `python3` resolves to
@@ -2806,8 +2808,10 @@ carry `klayout==<version>`:
 - **A non-venv CI Python.** Where klt runs with
   `sys.prefix == sys.base_prefix` — e.g. `actions/setup-python` with
   `pip install "klayout-tools==<klt_version>" "klayout==<version>"` — `PATH`
-  is left unchanged, and the declared `python3` is the very interpreter klt
-  resolved its engine in.
+  is left unchanged, so the declared `python3` is still just the first
+  `python3` on the caller's `PATH`: it is the interpreter klt resolved its
+  engine in only when that is the same `python3` the packages were installed
+  into (confirm with `which python3` from the shell that runs klt).
 - **A single venv plus the exec-wrapper.** When `klayout-tools` and
   `klayout==<version>` share one venv (the repository's own `.venv` under
   `uv run`), put the exec-wrapper `python3` directory above on `PATH`: it

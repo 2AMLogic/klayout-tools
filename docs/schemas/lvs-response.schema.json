@@ -7,7 +7,8 @@
   "required": [
     "schema_version", "engine", "layout", "reference", "top", "reference_top",
     "parameter_tolerance", "options", "hints_applied", "status",
-    "power_connectivity", "body_verification", "device_parameter_coverage",
+    "power_connectivity", "body_verification", "top_level_pin_anchoring",
+    "device_parameter_coverage",
     "mismatch_count", "error_count", "category_counts", "category_error_counts",
     "counts", "device_classes", "environment", "provenance", "mismatches",
     "mismatches_omitted", "net_correspondence"
@@ -96,6 +97,16 @@
     "status": {"$ref": "#/$defs/status"},
     "power_connectivity": {"$ref": "#/$defs/power_connectivity"},
     "body_verification": {"$ref": "#/$defs/body_verification"},
+    "top_level_pin_anchoring": {
+      "type": "object",
+      "description": "Issue #8197. The effective top-level pin anchoring state of this compare, beside (never folded into) status. options.anchor_top_level_pins stays the request echo (null when omitted); read this block for whether anchoring ran.",
+      "required": ["enabled", "anchored_pin_count"],
+      "properties": {
+        "enabled": {"type": "boolean", "description": "True when top-level pin names were asserted as compare anchors: options.anchor_top_level_pins's resolved value (its form-dependent default when omitted -- on for reference.form gate-level-verilog, off otherwise). Always false on the netgen engine."},
+        "anchored_pin_count": {"type": "integer", "minimum": 0, "description": "Pin names asserted on the comparer for the reported pass -- the same number as the topology.top_level_pins_anchored entry's details.pin_count when that entry is present; 0 when enabled but no pin name is declared on both sides."}
+      },
+      "additionalProperties": true
+    },
     "device_parameter_coverage": {
       "type": ["array", "null"],
       "description": "Per resistor/capacitor class parameter coverage; null for the netgen engine.",

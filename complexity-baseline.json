@@ -189,11 +189,6 @@
       "complexity": 13
     },
     {
-      "file": "src/klayout_tools/eval.py",
-      "function": "run_eval",
-      "complexity": 22
-    },
-    {
       "file": "src/klayout_tools/extract.py",
       "function": "_extract_netlist",
       "complexity": 117

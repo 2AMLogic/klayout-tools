@@ -1342,13 +1342,13 @@ def run_lvs(
     # branch below rejects any `request.hints` outright (no equivalent hook
     # in that engine's scope), so this stays empty for every netgen run.
     equivalent_pins_applied: dict[str, list[list[str]]] = {}
-    # Issue #2692: populated only for `engine == "klayout"` (the netgen engine
-    # has no `same_nets` equivalent -- `_parse_anchor_top_level_pins` already
-    # rejected an explicit opt-in there), and only when anchoring is enabled
-    # for this reference form. `anchored_pins` feeds `_build_mismatches`'s
-    # same-nets reconciliation (a refused anchor is a `hints.rejected`
-    # finding); `anchor_warnings` is the single disclosure entry appended with
-    # the other request-side disclosures further down.
+    # Issue #2692: populated only for `engine == "klayout"` (the netgen engine has no
+    # `same_nets` equivalent -- `_parse_anchor_top_level_pins` already rejected an
+    # explicit opt-in there), and only when anchoring is enabled for this reference
+    # form. `anchored_pins` feeds `_build_mismatches`'s same-nets reconciliation (a
+    # refused anchor is a `hints.rejected` finding) and, by its length, the
+    # `top_level_pin_anchoring` block (issue #8197); `anchor_warnings` is the single
+    # disclosure entry appended with the other request-side disclosures further down.
     anchored_pins: list[_TopLevelPinAnchor] = []
     anchor_warnings: list[dict[str, Any]] = []
     constant_bindings: list[_ConstantNetBinding] = []
@@ -1520,11 +1520,10 @@ def run_lvs(
                     layout_circuit,
                     reference_circuit,
                 )
-                # Issue #2692: re-declared on the fresh comparer for exactly
-                # the same reason the hints above are -- an anchor is comparer
-                # state, so the second pass would otherwise compare on
-                # topology alone and could reach a `"match"` the first,
-                # anchored pass had already refused.
+                # Issue #2692: re-declared on the fresh comparer for exactly the same
+                # reason the hints above are -- an anchor is comparer state, so the
+                # second pass would otherwise compare on topology alone and could reach
+                # a `"match"` the first, anchored pass had already refused.
                 constant_bindings, constant_warnings = _apply_constant_nets(
                     comparer,
                     request.get("hints") or {},
@@ -1757,6 +1756,8 @@ def run_lvs(
         constant_bindings=constant_bindings,
         power_connectivity=power_connectivity,
         body_verification=body_verification,
+        anchor_top_level_pins=anchor_top_level_pins,
+        anchored_pins=anchored_pins,
         device_parameter_coverage=device_parameter_coverage,
         counts=counts,
         device_classes=device_classes,
@@ -2330,9 +2331,9 @@ def rerun_lvs_report(
             "reference_conversion",
             "options",
             "power_connectivity",
-            # Issue #1983: same rule -- a report committed before the
-            # `body_verification` block existed cannot have drifted in it.
+            # Issues #1983/#8197: a report predating a block cannot have drifted in it.
             "body_verification",
+            "top_level_pin_anchoring",
             "ignored_layers",
             "warnings",
             "pin_set_difference",
@@ -2341,12 +2342,11 @@ def rerun_lvs_report(
         )
         if field not in committed
     )
-    # Issue #1952 (extended by #2692's `anchor_top_level_pins`): the same "a
-    # field the committed report never carried cannot itself have drifted"
-    # rule, one level down -- a report committed after issue #1205 added the
-    # `options` echo but before one of these options existed has an `options`
-    # block without that key, and the current build's richer echo is not
-    # drift.
+    # Issue #1952 (extended by #2692's `anchor_top_level_pins`): the same "a field the
+    # committed report never carried cannot itself have drifted" rule, one level down --
+    # a report committed after issue #1205 added the `options` echo but before one of
+    # these options existed has an `options` block without that key, and the current
+    # build's richer echo is not drift.
     committed_options = committed.get("options")
     for option in (
         "power_connectivity",
