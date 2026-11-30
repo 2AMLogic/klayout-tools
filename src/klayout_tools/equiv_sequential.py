@@ -897,6 +897,58 @@ def _transition_artifacts(
     }
 
 
+def _run_transition_stage(
+    *,
+    report_ctx: _SequentialReportContext,
+    gold: dict[str, Any],
+    gate: dict[str, Any],
+    port_map: dict[str, str],
+    output_dir: str,
+    effective_timeout_s: float,
+    yosys_binary: str,
+    diagnostics: list[dict[str, str]],
+    total_elapsed_s: float,
+    stage1_blacklist_path: str | None,
+) -> tuple[TransitionOutcome, float, dict[str, Any] | None]:
+    """The register-transition proof (issue #8185) under its own **full
+    ``effective_timeout_s`` budget** -- independent of what stage 1 spent,
+    the per-stage budget the JSON contract documents -- with its elapsed
+    time folded into ``total_elapsed_s``.
+
+    Returns ``(transition, total_elapsed_s, report)``. ``report`` is the
+    final ``"equivalent"`` envelope when the proof succeeded, the only
+    outcome that settles a pair here, and ``None`` for every other outcome,
+    which each caller handles its own way: stage 2 after a completed stage
+    1, an ``"inconclusive"`` envelope after a stage-1 timeout (#8204). Both
+    callers go through this one helper, so the call, its budget and the
+    proven report cannot drift apart."""
+
+    transition = run_transition_check(
+        gold=gold,
+        gate=gate,
+        port_map=port_map,
+        output_dir=output_dir,
+        timeout_s=effective_timeout_s,
+        yosys_binary=yosys_binary,
+        run_yosys=_run_yosys_subprocess,
+    )
+    total_elapsed_s = round(total_elapsed_s + transition.elapsed_s, 3)
+    if transition.status != "proven":
+        return transition, total_elapsed_s, None
+    return (
+        transition,
+        total_elapsed_s,
+        report_ctx.build(
+            status="equivalent",
+            elapsed_s=total_elapsed_s,
+            counterexample=None,
+            diagnostics=diagnostics + [transition.diagnostic],
+            stage1_blacklist_path=stage1_blacklist_path,
+            transition=transition,
+        ),
+    )
+
+
 def _run_sequential(
     *,
     gold: dict[str, Any],
@@ -1051,23 +1103,46 @@ def _run_sequential(
             write_partial_stage_record(
                 record_path, fingerprint, reason="process_timeout"
             )
+            # A timed-out stage supplies no evidence either way, so the pair
+            # is exactly where a completed stage 1 with unproven cells left
+            # it: the transition proof gets its own full budget (#8204). The
+            # marker above is written first and no transition record is
+            # committed, so a resumed run still re-runs stage 1.
+            diagnostics = refinement_diagnostics + [
+                {
+                    "severity": "error",
+                    "code": "process_timeout",
+                    "message": (
+                        f"yosys (stage 1: equiv_make/equiv_induct) did not "
+                        f"complete within {effective_timeout_s}s (process "
+                        "killed) -- stage 1 supplies no evidence of equivalence"
+                    ),
+                }
+            ]
+            transition, total_elapsed_s, proven = _run_transition_stage(
+                report_ctx=report_ctx,
+                gold=gold,
+                gate=gate,
+                port_map=port_map,
+                output_dir=output_dir,
+                effective_timeout_s=effective_timeout_s,
+                yosys_binary=yosys_binary,
+                diagnostics=diagnostics,
+                total_elapsed_s=total_elapsed_s,
+                stage1_blacklist_path=active_blacklist_path,
+            )
+            if proven is not None:
+                return proven
+            # Stage 2 is never started on this path: its bounded search is a
+            # fallback from a *completed* stage 1, and the run stays
+            # inconclusive whatever the transition stage fell back with.
             return report_ctx.build(
                 status="inconclusive",
                 elapsed_s=total_elapsed_s,
                 counterexample=None,
-                diagnostics=refinement_diagnostics
-                + [
-                    {
-                        "severity": "error",
-                        "code": "process_timeout",
-                        "message": (
-                            f"yosys (stage 1: equiv_make/equiv_induct) did not "
-                            f"complete within {effective_timeout_s}s (process "
-                            "killed) -- proof is inconclusive, not 'equivalent'"
-                        ),
-                    }
-                ],
+                diagnostics=diagnostics + [transition.diagnostic],
                 stage1_blacklist_path=active_blacklist_path,
+                transition=transition,
             )
 
         if stage1.returncode != 0:
@@ -1138,25 +1213,20 @@ def _run_sequential(
     # re-proves the same netlists and matches the uninterrupted one. Only
     # `proven` ends the run; anything else (unsupported, a found model, a
     # timeout) falls through to stage 2 unchanged.
-    transition = run_transition_check(
+    transition, total_elapsed_s, proven = _run_transition_stage(
+        report_ctx=report_ctx,
         gold=gold,
         gate=gate,
         port_map=port_map,
         output_dir=output_dir,
-        timeout_s=effective_timeout_s,
+        effective_timeout_s=effective_timeout_s,
         yosys_binary=yosys_binary,
-        run_yosys=_run_yosys_subprocess,
+        diagnostics=refinement_diagnostics,
+        total_elapsed_s=total_elapsed_s,
+        stage1_blacklist_path=active_blacklist_path,
     )
-    total_elapsed_s = round(total_elapsed_s + transition.elapsed_s, 3)
-    if transition.status == "proven":
-        return report_ctx.build(
-            status="equivalent",
-            elapsed_s=total_elapsed_s,
-            counterexample=None,
-            diagnostics=refinement_diagnostics + [transition.diagnostic],
-            stage1_blacklist_path=active_blacklist_path,
-            transition=transition,
-        )
+    if proven is not None:
+        return proven
     refinement_diagnostics = refinement_diagnostics + [transition.diagnostic]
 
     # Stage 2: a genuinely bounded SAT search for an actual demonstrated

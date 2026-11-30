@@ -71,9 +71,9 @@ PROOF_LOG = "equiv_seq_transition.log"
 class TransitionOutcome:
     """What the transition stage established. ``status`` is ``proven``,
     ``not_proven``, ``unsupported`` or ``inconclusive``; ``block`` is the
-    report's ``transition_check`` object; ``diagnostic`` is the one
-    ``diagnostics`` entry the stage contributes; a path is ``None`` for
-    whatever the stage never wrote."""
+    report's ``transition_check`` object, carrying ``elapsed_s`` as well
+    (#8204); ``diagnostic`` is the one ``diagnostics`` entry the stage
+    contributes; a path is ``None`` for whatever the stage never wrote."""
 
     status: str
     elapsed_s: float
@@ -194,6 +194,9 @@ def _outcome(
     diagnostic: dict[str, str],
     paths: dict[str, str | None],
 ) -> TransitionOutcome:
+    # The stage's own elapsed time rides on every block (#8204), so a report
+    # can be split between its stages: the envelope's `elapsed_s` is the sum.
+    block["elapsed_s"] = elapsed_s
     return TransitionOutcome(
         status,
         elapsed_s,

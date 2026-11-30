@@ -48,6 +48,7 @@ import pytest
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import _paths as paths_module
 from klayout_tools import equiv, equiv_sequential, equiv_stage
+from klayout_tools._report_verify import strip_keys
 from klayout_tools.cli import main
 from klayout_tools.equiv import (
     EquivError,
@@ -191,7 +192,9 @@ HAVE_YOSYS = shutil.which("yosys") is not None
 #: diagnostics, artifacts, provenance hashes -- must be identical between an
 #: uninterrupted run and an interrupted-then-resumed one. This is issue
 #: #2280's "byte-identical (or drifts only in declared fields)" criterion,
-#: stated as code.
+#: stated as code. Matched by key name at every depth, the way the `--rerun`
+#: diff drops them (`equiv.RERUN_BOOKKEEPING_KEYS`): the transition stage's
+#: own `elapsed_s` (#8204) is wall-clock bookkeeping too.
 _DECLARED_RUN_SCOPED_FIELDS = ("elapsed_s", "resume")
 
 
@@ -240,10 +243,10 @@ def _assert_verdict_identical(resumed: dict, control: dict) -> None:
     :data:`_DECLARED_RUN_SCOPED_FIELDS` must match between an
     interrupted-then-resumed run and an uninterrupted control run."""
     assert set(resumed) >= set(control) - set(_DECLARED_RUN_SCOPED_FIELDS)
-    for key, value in control.items():
-        if key in _DECLARED_RUN_SCOPED_FIELDS:
-            continue
-        assert resumed[key] == value, f"envelope field {key!r} drifted on resume"
+    run_scoped = frozenset(_DECLARED_RUN_SCOPED_FIELDS)
+    stripped = strip_keys(resumed, run_scoped)
+    for key, value in strip_keys(control, run_scoped).items():
+        assert stripped[key] == value, f"envelope field {key!r} drifted on resume"
 
 
 class _RecordingYosys:
@@ -543,6 +546,29 @@ def test_stage1_timeout_writes_partial_record(tmp_path, monkeypatch):
     )
     assert loaded is None
     assert "partial" in reason
+
+    # The transition stage runs after the timeout on its own budget (#8204);
+    # this mock kills every `yosys -s`, so it times out as well, and the run
+    # stays inconclusive with its warning after the timeout.
+    assert [entry["code"] for entry in report["diagnostics"]] == [
+        "process_timeout",
+        "equiv_transition_inconclusive",
+    ]
+    assert report["transition_check"]["status"] == "inconclusive"
+
+    # A resumed run re-runs stage 1 rather than adopting that record, says
+    # so, and reaches the same inconclusive end.
+    resumed = run_equiv(request_path, resume=True)
+
+    assert resumed["status"] == "inconclusive"
+    assert resumed["resume"]["resumed_stage"] == 0
+    assert [entry["code"] for entry in resumed["diagnostics"]] == [
+        "resume_stage_record_discarded",
+        "process_timeout",
+        "equiv_transition_inconclusive",
+    ]
+    with open(_record_path(tmp_path), encoding="utf-8") as handle:
+        assert json.load(handle)["partial"] is True
 
 
 def test_fabricated_all_proven_record_is_discarded_and_never_verdict_bearing(
