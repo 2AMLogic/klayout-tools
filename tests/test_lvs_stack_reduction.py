@@ -183,6 +183,33 @@ def test_parallel_series_stacks_fold_to_one_wider_stack():
     )
 
 
+@pytest.mark.parametrize(
+    ("widths", "matches"),
+    [((4, 4, 2, 2), True), ((4, 2, 2, 4), False)],
+    ids=["proportional-branches", "crossed-widths"],
+)
+def test_parallel_fold_preserves_width_at_each_position(widths, matches):
+    pins = ["A", "B", "VSS", "Y"]
+    branches = _build(
+        pins,
+        [
+            ("M0", "nmos_rvt", "Y", "A", "n1", widths[0]),
+            ("M1", "nmos_rvt", "n1", "B", "VSS", widths[1]),
+            ("M2", "nmos_rvt", "Y", "A", "n2", widths[2]),
+            ("M3", "nmos_rvt", "n2", "B", "VSS", widths[3]),
+        ],
+    )
+    wide = _build(
+        pins,
+        [
+            ("M0", "nmos_rvt", "Y", "A", "m", 6),
+            ("M1", "nmos_rvt", "m", "B", "VSS", 6),
+        ],
+    )
+    _normalised(branches, wide)
+    assert _anchored_match(branches, wide) is matches
+
+
 def test_series_stages_are_permuted_along_a_path_of_cuts():
     # Y - {B1,B2} - n - C - VSS against Y - C - m - {B1,B2} - VSS.
     layout = _build(

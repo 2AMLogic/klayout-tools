@@ -183,6 +183,22 @@ def test_public_path_matches_a_series_pair_only_with_the_option(tmp_path):
     assert "topology.stack_normalised" not in alike["category_counts"]
 
 
+def test_flattening_already_flat_stacks_preserves_the_public_lvs_result(tmp_path):
+    report = _series_lvs(
+        tmp_path,
+        _CDL_DIFFERENT,
+        {
+            "anchor_top_level_pins": True,
+            "normalize_stacks": True,
+            "flatten_layout": True,
+            "flatten_reference": True,
+        },
+    )
+    assert report["status"] == "match", _errors(report)
+    assert report["category_counts"][CATEGORY_TOPOLOGY_STACK_NORMALISED] == 1
+    assert "topology.flattened" not in report["category_counts"]
+
+
 def test_option_round_trips_through_rerun_reconstruction(tmp_path):
     on = _lvs(tmp_path, _NCARD.format(n=3), options={"normalize_stacks": True})
     assert on["status"] == "match" and on["options"]["normalize_stacks"] is True
@@ -221,6 +237,34 @@ def _opts(**overrides) -> SimpleNamespace:
         "finfet_layout": True,
     }
     return SimpleNamespace(**{**settings, **overrides})
+
+
+def test_routed_asap7_variant_is_normalised_before_flattening(tmp_path):
+    layout = _read(tmp_path, _HIERARCHICAL_CDL)
+    reference = _read(
+        tmp_path,
+        _HIERARCHICAL_CDL.replace("Y A n", "VSS A n").replace(
+            "n B VSS VSS", "n B Y VSS"
+        ),
+    )
+    layout_cell = layout.circuit_by_name("CELL")
+    # The extracted midpoint does not carry a pin label.
+    layout_cell.net_by_name("N").name = ""
+    layout_cell.name = "CELL_ASAP7_75T_R$VAR1"
+    reference.circuit_by_name("CELL").name = "CELL_ASAP7_75T_R"
+    assert pairs_cover_devices(layout, reference, "TOP", "TOP")
+    records = _stack_normalise(
+        (layout, reference),
+        {"layout": {"top": "TOP"}, "reference": {"top": "TOP"}},
+        _opts(flatten_layout=True, flatten_reference=True),
+        [],
+    )
+    assert records
+    assert {row["circuit"].upper() for row in records} <= {
+        "CELL_ASAP7_75T_R$VAR1",
+        "CELL_ASAP7_75T_R",
+    }
+    assert _anchored_match(layout, reference)
 
 
 def test_a_flat_side_is_reduced_only_once_both_sides_are_flat(tmp_path):

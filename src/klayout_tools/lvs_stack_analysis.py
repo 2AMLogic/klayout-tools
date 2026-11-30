@@ -27,6 +27,7 @@ from __future__ import annotations
 import hashlib
 from collections import Counter
 from collections.abc import Iterator, Mapping
+from math import gcd
 from typing import Any, cast
 
 #: Refinement rounds for the signature of a net that has no stable name.
@@ -347,6 +348,21 @@ def _orient(analysis: _Analysis, chain: _Chain) -> _Chain:
     return chain if forward <= forward[::-1] else chain.reversed()
 
 
+def _fin_ratio(chain: _Chain) -> tuple[int, ...]:
+    """Parallel branches share midpoint voltages only when their fin counts
+    are proportional at every position. An empty ratio forbids a fold."""
+    fins = []
+    for dev in chain.devs:
+        if not dev.cls.has_parameter("NFIN"):
+            return ()
+        width = dev.obj.parameter("NFIN")
+        if width <= 0 or not width.is_integer():
+            return ()
+        fins.append(int(width))
+    divisor = gcd(*fins)
+    return tuple(width // divisor for width in fins)
+
+
 def _fold_groups(analysis: _Analysis) -> dict[tuple, list[_Chain]]:
     """Chains with at least one internal node, grouped into parallel copies:
     same two end nets, same device class and ``L`` per position, and the same
@@ -358,7 +374,11 @@ def _fold_groups(analysis: _Analysis) -> dict[tuple, list[_Chain]]:
         if len(chain.devs) < 2:
             continue
         oriented = _orient(analysis, chain)
+        ratio = _fin_ratio(oriented)
+        if not ratio:
+            continue
         signature = (
+            ratio,
             oriented.nets[0],
             oriented.nets[-1],
             tuple(

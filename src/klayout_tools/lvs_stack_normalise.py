@@ -36,6 +36,7 @@ reached this way is never indistinguishable from an identity match.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -125,6 +126,17 @@ def stack_disclosures(
     return entries
 
 
+def _reference_master(layout_name: str, names: Mapping[str, str]) -> str | None:
+    """Resolve an exact master first. The routed ASAP7 GDS can contain placed
+    variants such as INVx1_ASAP7_75t_R$VAR1 of one CDL master. Pairing selects
+    the circuits to normalise; the comparer still checks their devices."""
+    upper = layout_name.upper()
+    if upper in names:
+        return names[upper]
+    variant = re.fullmatch(r"(.+_ASAP7_75T_(?:R|L|SL))\$VAR[0-9]+", upper)
+    return names.get(variant[1]) if variant else None
+
+
 def _pairs(
     layout_netlist: kdb.Netlist,
     reference_netlist: kdb.Netlist,
@@ -137,11 +149,11 @@ def _pairs(
     layout_names = _reachable_names(layout_netlist, layout_top)
     reference_names = _reachable_names(reference_netlist, reference_top)
     by_upper = {name.upper(): name for name in reference_names}
-    pairs = [
-        (name, by_upper[name.upper()])
-        for name in layout_names
-        if name.upper() in by_upper
-    ]
+    pairs = []
+    for name in layout_names:
+        target = _reference_master(name, by_upper)
+        if target is not None:
+            pairs.append((name, target))
     tops = (
         [(layout_names[0], reference_names[0])]
         if layout_names and reference_names
