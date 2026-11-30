@@ -5536,6 +5536,13 @@ carries `error.code` (exit stays `1`, so no contract break):
 Any other failure carries no code. Exit `1` is deliberate: an exit-0 "could
 not run" is what a CI script could mistake for clean.
 
+The same codes reach the envelope when the failure is raised by a
+`--check --rerun` replay (issue #8220): a rerun re-runs the deck, so any
+coded failure a fresh run can raise — a recorded negative control that no
+longer flags, say — surfaces with the same `error.code` and the same exit
+`1`, and an uncoded one (a missing report, an unresolvable deck) still
+carries no `code` key.
+
 #### Deck tree identity
 
 `provenance.deck.content_hash` pins the entry script. When that script pulls
