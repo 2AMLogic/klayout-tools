@@ -3682,12 +3682,7 @@ def _install_two_call_fake_run_sim(monkeypatch):
 
 
 def test_run_pex_deck_options_threaded_through_to_extraction(tmp_path, monkeypatch):
-    """Issue #1558, Gap 1: `deck_options` (`klt pex --deck-option`) reaches
-    `run_extract`, so the extraction selects the *requested* flavour rather
-    than the deck's default -- proven against the acceptance bar itself: the
-    netlist `klt pex` extracts is byte-for-byte the one a standalone `klt
-    extract --deck-option ... --parasitics` writes for the same layout
-    (`netlist_sha256`), and is *not* the default-flavour one."""
+    """PEX and standalone extraction select the same device flavour (#1558)."""
     from klayout_tools.extract import run_extract
 
     layout, request = _mim_pex_inputs(tmp_path)
@@ -3711,11 +3706,13 @@ def test_run_pex_deck_options_threaded_through_to_extraction(tmp_path, monkeypat
     assert deck["options"] == {
         "metal_top": "9K",
         "mim_cap": "cap_mim_1f0_m4m5_noshield",
+        "parasitic_corner": "nominal",
         "poly_res": "1k",
     }
     assert deck["options_explicit"] == {
         "metal_top": False,
         "mim_cap": True,
+        "parasitic_corner": False,
         "poly_res": False,
     }
 
@@ -3827,6 +3824,7 @@ def test_run_pex_without_deck_options_still_extracts_the_deck_default(
     assert deck["options_explicit"] == {
         "metal_top": False,
         "mim_cap": False,
+        "parasitic_corner": False,
         "poly_res": False,
     }
     default_flavour = run_extract(

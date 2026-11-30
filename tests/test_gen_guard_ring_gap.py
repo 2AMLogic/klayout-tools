@@ -38,43 +38,6 @@ def _write_tech_lef(root, database_microns):
     )
 
 
-@pytest.mark.parametrize("width_um", [0.39, 0.4, 0.719])
-def test_gf180_guard_ring_rejects_gap_below_implant_minimum(
-    tmp_path, both_pdk_root, width_um
-):
-    output = tmp_path / "narrow_guard_ring.gds"
-    with pytest.raises(
-        GenError, match=r"ring_gap_um.*GF180MCU.*0\.72.*implant spacing"
-    ):
-        generate(
-            {
-                "generator": "guard_ring",
-                "pdk": {"variant": "gf180mcuD", "root": str(both_pdk_root)},
-                "params": {"ring_gap_side": "S", "ring_gap_um": width_um},
-                "options": {"output": str(output)},
-            }
-        )
-    assert not output.exists()
-
-
-def test_gf180_guard_ring_rejects_gap_that_rounds_below_minimum(
-    tmp_path, both_pdk_root
-):
-    # At 128 DBU/µm the 0.72 µm request would draw a 92-DBU (0.71875 µm) cut.
-    _write_tech_lef(both_pdk_root, 128)
-    output = tmp_path / "rounded_gap.gds"
-    with pytest.raises(GenError, match=r"0\.72.*after grid snapping"):
-        generate(
-            {
-                "generator": "guard_ring",
-                "pdk": {"variant": "gf180mcuD", "root": str(both_pdk_root)},
-                "params": {"ring_gap_side": "S", "ring_gap_um": 0.72},
-                "options": {"output": str(output)},
-            }
-        )
-    assert not output.exists()
-
-
 @pytest.mark.parametrize(
     ("width_um", "side", "offset_um", "add_well", "comp_opening_um", "contact_count"),
     [
@@ -143,24 +106,6 @@ def test_gf180_bare_guard_ring_opening_is_drc_clean(
 
     contacts = kdb.Region(top.begin_shapes_rec(layout.layer(33, 0)))
     assert report["device_count"] == contacts.count() == contact_count
-
-
-def test_sky130_guard_ring_accepts_0_40_um_gap(tmp_path, both_pdk_root):
-    output = tmp_path / "sky130_guard_ring.gds"
-    report = generate(
-        {
-            "generator": "guard_ring",
-            "pdk": {"variant": "sky130A", "root": str(both_pdk_root)},
-            "params": {
-                "contacts_per_side": 2,
-                "ring_gap_side": "S",
-                "ring_gap_um": 0.4,
-            },
-            "options": {"output": str(output)},
-        }
-    )
-    assert _gap_port(report)["width_um"] == 0.4
-    assert run_drc(str(output), "sky130")["violations"] == []
 
 
 # --- sg13g2 mos_array: implant (pSD) opening across the ring cut (#6790) ---

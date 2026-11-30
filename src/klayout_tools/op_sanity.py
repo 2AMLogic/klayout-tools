@@ -116,9 +116,9 @@ from .sim import (
     CornerPoint,
     SimError,
     _classify_diagnostics,
-    _expand_corners,
     _extract_engine_version,
     corner_lib_lines,
+    expand_corners,
     needs_models_lib,
     resolve_corner_section_libs,
     resolve_models_lib,
@@ -1470,7 +1470,7 @@ def run_op_sanity(
 
     corners_spec = request.get("corners") or {}
     try:
-        points = _expand_corners(corners_spec, request.get("exclude") or [])
+        points = expand_corners(corners_spec, request.get("exclude") or [])
     except SimError as exc:
         raise OpSanityError(str(exc)) from exc
     if not points:

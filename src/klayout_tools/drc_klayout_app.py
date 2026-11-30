@@ -9,6 +9,7 @@ import subprocess
 from typing import Any
 
 from . import _warn, build_identity
+from ._digest import sha256_file
 from ._paths import resolve_tool_binary
 from .drc import CODE_KLAYOUT_UNAVAILABLE, CODE_KLAYOUT_VERSION_TOO_OLD, DrcError
 
@@ -60,6 +61,25 @@ def _recorded_klayout_binary(exe: str, override: str | None) -> str:
     if override is not None:
         return override
     return shutil.which(exe) or exe
+
+
+def _klayout_environment(exe: str, override: str | None) -> dict[str, str | None]:
+    """The ``environment`` block of an ``--engine klayout`` report (issue
+    #8141): ``klayout_binary`` as :func:`_recorded_klayout_binary` resolves
+    it, plus ``klayout_binary_sha256`` -- the lowercase bare-hex SHA-256 of
+    that file, or ``None`` when it is not a readable existing file (the
+    bare-name fallback, an unreadable path), so a report never fails for
+    want of it. Two builds of one version print the same ``-v``, so only the
+    digest tells them apart. It hashes whatever the recorded path names: a
+    wrapper script on ``PATH`` hashes the wrapper, not the application it
+    launches.
+    """
+    recorded = _recorded_klayout_binary(exe, override)
+    try:
+        digest = sha256_file(recorded)
+    except OSError:
+        digest = None
+    return {"klayout_binary": recorded, "klayout_binary_sha256": digest}
 
 
 def _warn_binary_mismatch(provenance: dict[str, Any]) -> None:

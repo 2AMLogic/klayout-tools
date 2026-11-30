@@ -9,7 +9,7 @@ MetalTop ``(53, 0)``, and ``MT.4`` sits in its ``UNTRANSCRIBED`` list),
 so both floors are keyed by variant instead. They compose as a ``max``
 in *both* pad-size resolvers: `_landing_pad_side_um_for_layer` (the
 landing-search predictor) and `_landing_pad_floor_um` /
-`_resolve_landing_pad_sizes` (the path that sizes the pads `compose()`
+`resolve_landing_pad_sizes` (the path that sizes the pads `compose()`
 actually draws). Mirrors
 ``test_gen_compose.py``'s own
 ``test_landing_pad_side_um_for_layer_floors_to_the_deck_area_rule`` (#2072),
@@ -29,8 +29,8 @@ from klayout_tools.decks import get_deck
 from klayout_tools.gen_compose import (
     _VIA_LANDING_SIZE_UM,
     GenComposeError,
-    _resolve_landing_pad_sizes,
     compose,
+    resolve_landing_pad_sizes,
 )
 from test_gen_compose import _isolate as _isolate  # autouse PDK scrub
 from test_gen_compose import _make_install as _make_install
@@ -130,7 +130,7 @@ def test_variant_floors_are_a_max_not_a_replacement(monkeypatch):
 
 # --------------------------------------------------------------------------- #
 # The drawing path: the floor must reach the pads compose() actually draws
-# (#6612 review finding -- `_resolve_landing_pad_sizes` sizes the drawn
+# (#6612 review finding -- `resolve_landing_pad_sizes` sizes the drawn
 # pads through `_landing_pad_floor_um`, not through
 # `_landing_pad_side_um_for_layer`)
 # --------------------------------------------------------------------------- #
@@ -184,16 +184,16 @@ def test_drawing_path_floor_names_the_native_rules():
 
 def test_drawing_path_resolver_draws_the_mt4_floor_on_top_metal():
     # The exact call the #6612 review measured returning 0.42: the drawn
-    # pad side comes from `_resolve_landing_pad_sizes` ->
+    # pad side comes from `resolve_landing_pad_sizes` ->
     # `max(_VIA_LANDING_SIZE_UM, floor_side)`, so the area floor must be
     # part of that floor to change any drawn geometry.
     for variant in ("gf180mcuC", "gf180mcuD"):
-        sizes = _resolve_landing_pad_sizes(_gf180_drop(_MET5, (41, 0)), variant, {})
+        sizes = resolve_landing_pad_sizes(_gf180_drop(_MET5, (41, 0)), variant, {})
         assert sizes[(_MET5, (41, 0))] == pytest.approx(0.75)
         assert sizes[(_MET5, (41, 0))] > _VIA_LANDING_SIZE_UM
     # gf180mcuA/B keep the pre-#6612 side on the same layer.
     for variant in ("gf180mcuA", "gf180mcuB"):
-        sizes = _resolve_landing_pad_sizes(_gf180_drop(_MET5, (41, 0)), variant, {})
+        sizes = resolve_landing_pad_sizes(_gf180_drop(_MET5, (41, 0)), variant, {})
         assert sizes[(_MET5, (41, 0))] == pytest.approx(_VIA_LANDING_SIZE_UM)
 
 
@@ -201,7 +201,7 @@ def test_override_at_the_mt4_floor_is_accepted():
     # The issue #6645 control: an explicit 0.75um pad is exactly the
     # MT.4 side, so the override is honoured, not rejected.
     for variant in ("gf180mcuC", "gf180mcuD"):
-        sizes = _resolve_landing_pad_sizes(
+        sizes = resolve_landing_pad_sizes(
             _gf180_drop(_MET5, (41, 0)), variant, {}, override_um=0.75
         )
         assert sizes[(_MET5, (41, 0))] == pytest.approx(0.75)
@@ -215,7 +215,7 @@ def test_small_override_identifies_the_native_runset(variant, with_area, monkeyp
     rule = "MT.4" if with_area else "MT.1"
     minimum = "0.75um" if with_area else "0.44um"
     with pytest.raises(GenComposeError) as excinfo:
-        _resolve_landing_pad_sizes(
+        resolve_landing_pad_sizes(
             _gf180_drop(_MET5, (41, 0)), variant, {}, override_um=0.43
         )
     message = str(excinfo.value)

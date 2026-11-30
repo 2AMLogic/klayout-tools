@@ -329,7 +329,7 @@
     },
     {
       "path": "src/klayout_tools/functional_verification_sdf.py",
-      "lines": 2452
+      "lines": 2406
     },
     {
       "path": "src/klayout_tools/gen.py",
@@ -557,7 +557,7 @@
     },
     {
       "path": "src/klayout_tools/sim.py",
-      "lines": 9054
+      "lines": 8961
     },
     {
       "path": "src/klayout_tools/sim_batch.py",

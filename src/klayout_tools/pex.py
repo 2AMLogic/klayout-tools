@@ -1622,21 +1622,23 @@ def _reject_extract_only_conflicts(conflicts: Sequence[tuple[bool, str]]) -> Non
 
 def _resolve_reference_netlist_path(
     extract_only: bool,
-    measured_reference_netlist: str | None,
+    reference_netlist: str | None,
     dut_paths: Sequence[str],
 ) -> str:
     """The one ``reference_netlist`` for the run: the caller's own
     ``--reference-netlist`` whenever one was given (``--measure-command``
-    mode, issue #2478, and ``--extract-only`` mode, issue #5477), ``""`` for
-    a bare ``--extract-only`` (no schematic side at all; every consumer of
-    the path is skipped and ``env_provenance.repo_relative_path`` /
-    :func:`content_hash` read it as ``null``), else the testbenches' own
-    single ``.include``d DUT. A non-empty path in ``--extract-only`` mode
-    feeds :func:`_model_mismatch` alone, not a schematic leg -- every
-    measurement-leg consumer stays gated on ``extract_only`` at its own call
-    site; see :func:`run_pex`."""
-    if measured_reference_netlist is not None:
-        return measured_reference_netlist
+    mode, issue #2478, and ``--extract-only`` mode, issue #5477) -- validated
+    by :func:`_resolve_measured_reference` first, so a missing or
+    circuit-less file is refused wherever this is called, the dry run
+    included (issue #8156) -- ``""`` for a bare ``--extract-only`` (no
+    schematic side at all; every consumer of the path is skipped and
+    ``env_provenance.repo_relative_path`` / :func:`content_hash` read it as
+    ``null``), else the testbenches' own single ``.include``d DUT. A
+    non-empty path in ``--extract-only`` mode feeds :func:`_model_mismatch`
+    alone, not a schematic leg -- every measurement-leg consumer stays gated
+    on ``extract_only`` at its own call site; see :func:`run_pex`."""
+    if reference_netlist is not None:
+        return _resolve_measured_reference(reference_netlist)
     if extract_only:
         return ""
     return dut_paths[0]
@@ -2791,13 +2793,6 @@ def run_pex(
     # simulates -- so the digests describe the files this run used.
     input_identity: list[dict[str, Any]] = []
 
-    # Command and extraction-only modes can supply a schematic DUT directly.
-    measured_reference_netlist = (
-        _resolve_measured_reference(reference_netlist)
-        if reference_netlist is not None
-        else None
-    )
-
     # Check every DUT include before simulation. A missing include or testbenches
     # pointing at different DUTs must fail before launching any measurement leg.
     for index, testbench_path in enumerate(testbench_paths):
@@ -2850,7 +2845,7 @@ def run_pex(
     # reference netlist is `None` and the three netlist diagnostics below
     # have nothing to compare, so they are skipped rather than faked.
     reference_netlist_path = _resolve_reference_netlist_path(
-        extract_only, measured_reference_netlist, dut_paths
+        extract_only, reference_netlist, dut_paths
     )
 
     # Issue #2875: hashed at the resolution point, before either side runs

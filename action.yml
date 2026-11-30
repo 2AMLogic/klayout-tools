@@ -308,8 +308,23 @@ runs:
         cat "$summary_path" >> "$GITHUB_STEP_SUMMARY"
         echo "summary-path=$summary_path" >> "$GITHUB_OUTPUT"
 
+    # Both uploads retry once after a short backoff (issues #7678, #8147):
+    # GitHub's artifact service transiently resets the connection on
+    # CreateArtifact ("Failed to CreateArtifact: Unable to make request:
+    # ECONNRESET"). actions/upload-artifact's client rethrows ECONNRESET as a
+    # NetworkError immediately, bypassing its own 5-attempt retry, so one
+    # reset used to fail this whole composite step -- skipping the caller's
+    # follow-on steps although every klt verb had run.
+    # The initial attempt continues on error so the retry gets to run; the
+    # retry does NOT, so a persistent artifact-delivery failure still fails
+    # the action instead of silently dropping the artifacts a downstream
+    # consumer expects. `overwrite: true` covers a first attempt that
+    # registered the artifact before the reset (a plain re-upload would 409).
+    # Pinned by tests/test_action_upload_retry.py.
     - name: Upload klt JSON outputs
+      id: upload-json
       if: always()
+      continue-on-error: true
       uses: actions/upload-artifact@v7
       with:
         name: ${{ inputs.json-artifact-name }}
@@ -318,13 +333,45 @@ runs:
           ${{ inputs.output-dir }}/step-summary.md
         if-no-files-found: warn
 
+    - name: Back off before retrying klt JSON outputs upload
+      if: always() && !cancelled() && steps.upload-json.outcome == 'failure'
+      shell: bash
+      run: sleep 5
+
+    - name: Retry uploading klt JSON outputs
+      if: always() && !cancelled() && steps.upload-json.outcome == 'failure'
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ inputs.json-artifact-name }}
+        path: |
+          ${{ inputs.output-dir }}/*.json
+          ${{ inputs.output-dir }}/step-summary.md
+        if-no-files-found: warn
+        overwrite: true
+
     - name: Upload klt render PNGs
+      id: upload-renders
       if: always()
+      continue-on-error: true
       uses: actions/upload-artifact@v7
       with:
         name: ${{ inputs.render-artifact-name }}
         path: ${{ inputs.output-dir }}/renders/**
         if-no-files-found: ignore
+
+    - name: Back off before retrying klt render PNGs upload
+      if: always() && !cancelled() && steps.upload-renders.outcome == 'failure'
+      shell: bash
+      run: sleep 5
+
+    - name: Retry uploading klt render PNGs
+      if: always() && !cancelled() && steps.upload-renders.outcome == 'failure'
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ inputs.render-artifact-name }}
+        path: ${{ inputs.output-dir }}/renders/**
+        if-no-files-found: ignore
+        overwrite: true
 
     - name: Evaluate klt results
       id: evaluate

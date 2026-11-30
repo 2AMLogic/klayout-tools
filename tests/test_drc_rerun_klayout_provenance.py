@@ -108,7 +108,7 @@ def test_fresh_report_carries_the_fields_this_test_depends_on(
     """Guard against the regression tests below passing vacuously: the report
     must actually carry the two newly populated surfaces."""
     _, report = _committed_report(tmp_path, monkeypatch, capsys)
-    assert report["environment"].keys() == {"klayout_binary"}
+    assert report["environment"].keys() == {"klayout_binary", "klayout_binary_sha256"}
     assert "klayout_module_version" in report["provenance"]
 
 

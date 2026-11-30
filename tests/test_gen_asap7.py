@@ -13,10 +13,14 @@ from klayout_tools.decks.asap7_rules import DECK_PATH
 from klayout_tools.drc import run_drc_klayout_engine
 from klayout_tools.extract import run_extract
 from klayout_tools.gen_asap7 import (
+    ACT_INSET,
     ASAP7_DBU_UM,
     ASAP7_LAYERS,
     FIN_PITCH,
     GATE_PITCH,
+    SD_W,
+    SD_X0,
+    _col_x,
     all_boxes,
     finfet_layout,
     validate_finfet_params,
@@ -77,6 +81,15 @@ def test_geometry_is_on_the_fin_gate_and_dbu_grids(device, nfin, nf):
 
 def test_layout_is_deterministic():
     assert finfet_layout("pfet", 3, 2, "lvt") == finfet_layout("pfet", 3, 2, "lvt")
+
+
+def test_active_inset_is_the_shared_act_inset_constant():
+    """ACTIVE is inset ``ACT_INSET`` inside the end S/D columns -- the one
+    constant the tap generator imports rather than copying (issue #8146)."""
+    (act,) = finfet_layout("nfet", 2, 3)["boxes"]["active"]
+    assert ACT_INSET == 16
+    assert act[0] - SD_X0 == ACT_INSET
+    assert _col_x(3) + SD_W - act[2] == ACT_INSET
 
 
 def test_polarity_well_and_vt_layers():
