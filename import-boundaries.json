@@ -186,6 +186,7 @@
         "klayout_tools.drc_klayout_list",
         "klayout_tools.drc_klayout_repeat",
         "klayout_tools.drc_klayout_rdb_values",
+        "klayout_tools.drc_negative_control",
         "klayout_tools.drc_report_check",
         "klayout_tools.drc_rerun_replay",
         "klayout_tools.drc_sg13g2_implant",
@@ -581,6 +582,7 @@
         "klayout_tools.lvs_base",
         "klayout_tools.lvs_body",
         "klayout_tools.lvs_combine",
+        "klayout_tools.lvs_compare_parameters",
         "klayout_tools.lvs_coverage",
         "klayout_tools.lvs_deck_defaults",
         "klayout_tools.lvs_finfet",
@@ -817,6 +819,7 @@
         "klayout_tools.place_and_route_route_overflow",
         "klayout_tools.place_and_route_script",
         "klayout_tools.place_and_route_sta",
+        "klayout_tools.place_and_route_stage_output",
         "klayout_tools.place_and_route_warnings",
         "klayout_tools.place_and_route_unconstrained",
         "klayout_tools.place_and_route_via_enclosure",
@@ -1240,6 +1243,7 @@
         "klayout_tools.sim_waveform_opts",
         "klayout_tools.sim_window",
         "klayout_tools.sim_windowed",
+        "klayout_tools.sim_xspice_bridge",
         "klayout_tools.sim_xyce_refusals"
       ]
     },
