@@ -121,7 +121,8 @@ def _tree_files(request_dir: str) -> list[tuple[str, str]]:
 
 
 def _declared_inputs(request: dict[str, Any], request_dir: str) -> list[str]:
-    """Absolute paths of the netlist and each macro LEF/GDS the request names."""
+    """Absolute paths of the netlist, each macro LEF/GDS and the floorplan DEF
+    (``floorplan.method == "def"``) the request names."""
     paths = [_resolve_netlist(request["netlist"], request_dir)]
     for macro in request.get("macros") or []:
         if not isinstance(macro, dict):
@@ -136,6 +137,15 @@ def _declared_inputs(request: dict[str, Any], request_dir: str) -> list[str]:
                         else os.path.join(request_dir, value)
                     )
                 )
+    floorplan = request.get("floorplan")
+    if isinstance(floorplan, dict) and floorplan.get("method") == "def":
+        value = floorplan.get("def_path")
+        if isinstance(value, str) and value:
+            paths.append(
+                os.path.abspath(
+                    value if os.path.isabs(value) else os.path.join(request_dir, value)
+                )
+            )
     return paths
 
 
