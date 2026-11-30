@@ -630,6 +630,11 @@ exception, the cell hashes to `cell_hash` in the block layout **and** in
 `rules`. Any other violation, a count that moves, or a changed hash leaves
 item 3 `unmet` (`check_failed`), with
 `detail.foundry_cell_exceptions = {"applied": false, "lapsed": [...]}`.
+A report capped by `--max-violations` (`violations_truncated: true`;
+[drc.md](drc.md)) is not gradeable — only its first N violations are
+serialized, so the dropped ones cannot be checked against the excepted
+cells — and lapses as `violations_truncated`; cite an uncapped report (or
+one capped at `N >= violation_count`) instead.
 A `--rules` subset report never qualifies. Paths resolve against the working
 directory.
 
