@@ -342,6 +342,7 @@
         "klayout_tools.extract_spef_rc",
         "klayout_tools.extract_split_terminal",
         "klayout_tools.extract_subcircuit",
+        "klayout_tools.extract_top_cell_pins",
         "klayout_tools.extract_warnings",
         "klayout_tools.parasitic_integrity",
         "klayout_tools.resistance_path",
@@ -642,6 +643,7 @@
       "description": "`klt netlist` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools._capacitor_mf",
+        "klayout_tools._device_map_fields",
         "klayout_tools._diode_card",
         "klayout_tools.cli.netlist_cmd",
         "klayout_tools.cli.parser_netlist",
@@ -821,6 +823,7 @@
       "description": "`klt power` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools._power_em_sections",
+        "klayout_tools._power_ir_drop",
         "klayout_tools._power_mesh",
         "klayout_tools.cli.power_cmd",
         "klayout_tools.ir_solver",
@@ -998,6 +1001,7 @@
         "klayout_tools.signoff_attest_text",
         "klayout_tools.signoff_base",
         "klayout_tools.signoff_characterization",
+        "klayout_tools.signoff_classify",
         "klayout_tools.signoff_composition",
         "klayout_tools.signoff_coverage_disclosure",
         "klayout_tools.signoff_derived_bounds",
