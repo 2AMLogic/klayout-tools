@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-r"""Compare one area-oriented ABC mapping with the pinned tt06 sky130 baseline.
+r"""Compare recorded ABC mapping recipes with the pinned tt06 sky130 baseline.
 
 Populate the Phase 1 cache as in tt_corpus_baseline.py. With the baseline's
 tools and Liberty on PATH / PDK_ROOT, run from the repository root:
@@ -15,6 +15,15 @@ prepare requires a fresh directory and retains both requests, reports and
 mapped netlists. Artifact paths are relative to pairs.json. candidate_count
 is raw synthesis evidence for the checker. Only report emits optimized_count
 and delta. Without --verdicts it records every design as excluded.
+
+prepare maps with recipe one of tests/corpus/synth_recipes/manifest.json
+unless --recipe names another; --all-recipes maps every recorded recipe into
+<work-dir>/<recipe>. Prove and report each recipe directory as above, then
+
+    python scripts/tt_corpus_optimize.py report --recipe-results \
+        run/*/results.json --output recipes.json
+
+names the winning recipe of every design by area; see tt_corpus_recipes.py.
 """
 
 from __future__ import annotations
@@ -33,11 +42,9 @@ from pathlib import Path
 import tt_corpus_baseline as baseline
 import yaml
 from tt_corpus_fetch import safe_macro
+from tt_corpus_recipes import Recipe, load_recipes, recipe_report
 
 SNAPSHOT = baseline.SAMPLE.with_name("tt_sky130_baseline.json")
-AREA_SCRIPT = b"strash\ndch -f\nmap -a\n"
-ABC_SCRIPT = {"path": "area.abc", "sha256": hashlib.sha256(AREA_SCRIPT).hexdigest()}
-REQUEST_DIFF = {"synthesis": {"abc_script": ABC_SCRIPT["path"]}}
 SIDES = ("baseline", "candidate")
 
 
@@ -52,7 +59,9 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def map_design(run: Path, row: dict, blob: Path, pins: dict, side: str) -> dict:
+def map_design(
+    run: Path, row: dict, blob: Path, pins: dict, side: str, recipe: Recipe
+) -> dict:
     work = run / row["macro"] / side
     work.mkdir(parents=True)
     top = baseline.write_request(blob, work)
@@ -60,14 +69,20 @@ def map_design(run: Path, row: dict, blob: Path, pins: dict, side: str) -> dict:
         raise ValueError(f"invalid top module {top!r}")
     if side == "candidate":
         request = work / "request.json"
-        write_json(request, {**json.loads(request.read_text()), **REQUEST_DIFF})
-        (work / ABC_SCRIPT["path"]).write_bytes(AREA_SCRIPT)
+        write_json(
+            request, {**json.loads(request.read_text()), **recipe.request_difference}
+        )
+        if recipe.script is not None:
+            (work / recipe.script).write_bytes(recipe.contents)
     report = baseline.synthesize(work, top)
     report_file = work / "report.json"
     write_json(report_file, report)
     if baseline.report_pins(report) != pins:
         raise ValueError(f"{side} synthesis pins differ from pinned baseline")
-    if side == "candidate" and report["synthesis"]["abc_script"] != ABC_SCRIPT:
+    if (
+        side == "candidate"
+        and (report.get("synthesis") or {}).get("abc_script") != recipe.abc_script
+    ):
         raise ValueError("candidate report has a different ABC script")
     count = report["instance_count"]
     if side == "baseline" and count != row["baseline_count"]:
@@ -95,7 +110,7 @@ def map_design(run: Path, row: dict, blob: Path, pins: dict, side: str) -> dict:
     }
 
 
-def prepare(snapshot: dict, cache: Path, run: Path) -> dict:
+def prepare(snapshot: dict, cache: Path, run: Path, recipe: Recipe) -> dict:
     run.mkdir(parents=True)
     rows = []
     for project in snapshot["designs"]:
@@ -116,7 +131,12 @@ def prepare(snapshot: dict, cache: Path, run: Path) -> dict:
             for side in SIDES:
                 row.update(
                     map_design(
-                        run, row, cache / "blobs" / digest, snapshot["pins"], side
+                        run,
+                        row,
+                        cache / "blobs" / digest,
+                        snapshot["pins"],
+                        side,
+                        recipe,
                     )
                 )
         except (
@@ -134,11 +154,7 @@ def prepare(snapshot: dict, cache: Path, run: Path) -> dict:
         "schema_version": 1,
         "shuttle": snapshot["shuttle"],
         "pins": snapshot["pins"],
-        "optimization": {
-            "name": "abc-area-map",
-            "request_difference": REQUEST_DIFF,
-            "abc_script": ABC_SCRIPT,
-        },
+        "optimization": recipe.block(),
         "total": len(rows),
         "designs": rows,
     }
@@ -272,6 +288,20 @@ def results(pairs: Path, verdicts: Path | None) -> dict:
     }
 
 
+def select_recipes(name: str | None, everything: bool) -> list[Recipe]:
+    recipes = load_recipes()
+    if everything:
+        return recipes
+    if name is None:
+        return recipes[:1]
+    for recipe in recipes:
+        if recipe.name == name:
+            return [recipe]
+    raise ValueError(
+        f"unknown recipe {name!r}; recorded: " + ", ".join(r.name for r in recipes)
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -280,21 +310,50 @@ def main(argv: list[str] | None = None) -> int:
     )
     prep.add_argument("--baseline", type=Path, default=SNAPSHOT)
     prep.add_argument("--cache-dir", type=Path, default=Path(".cache/tt-corpus"))
+    choice = prep.add_mutually_exclusive_group()
+    choice.add_argument("--recipe", help="recorded recipe to map (default: recipe one)")
+    choice.add_argument(
+        "--all-recipes",
+        action="store_true",
+        help="map every recorded recipe into <work-dir>/<recipe>",
+    )
     prep.add_argument("--work-dir", type=Path, required=True)
     report = sub.add_parser("report", help="admit exact pairs with equivalent verdicts")
-    report.add_argument("--pairs", type=Path, required=True)
+    source = report.add_mutually_exclusive_group(required=True)
+    source.add_argument("--pairs", type=Path)
+    source.add_argument(
+        "--recipe-results",
+        type=Path,
+        nargs="+",
+        metavar="RESULTS",
+        help="one single-recipe results.json per recorded recipe",
+    )
     report.add_argument("--verdicts", type=Path)
     report.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
     if args.command == "prepare":
+        try:
+            recipes = select_recipes(args.recipe, args.all_recipes)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
         if args.work_dir.exists():
             parser.error("--work-dir must be a new directory")
-        data = prepare(
-            json.loads(args.baseline.read_text()), args.cache_dir, args.work_dir
-        )
-        write_json(args.work_dir / "pairs.json", data)
-    else:
+        snapshot = json.loads(args.baseline.read_text())
+        for recipe in recipes:
+            root = args.work_dir / recipe.name if args.all_recipes else args.work_dir
+            write_json(
+                root / "pairs.json", prepare(snapshot, args.cache_dir, root, recipe)
+            )
+    elif args.pairs is not None:
         write_json(args.output, results(args.pairs, args.verdicts))
+    else:
+        if args.verdicts is not None:
+            parser.error("--verdicts applies to --pairs only")
+        try:
+            data = recipe_report(args.recipe_results)
+        except (OSError, KeyError, TypeError, ValueError) as exc:
+            parser.error(str(exc))
+        write_json(args.output, data)
     return 0
 
 
