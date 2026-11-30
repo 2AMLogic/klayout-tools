@@ -5585,13 +5585,27 @@ entry — fails the run with `error.code` `negative_control_failed` (exit `1`),
 because a deck that flags nothing on known-bad input may not have executed.
 On success the report carries `negative_control`:
 `{"file", "status": "passed", "violation_count", "rules_found",
-"expected_categories"}`.
+"expected_categories"}`, plus `"top"` when the fallback below fired.
+
+`--top` scopes the layout under test, not the fixture (issue #8218). When the
+fixture does not have that cell and has exactly one top cell of its own, both
+engines check it on that cell — so one generic known-bad fixture can be
+reused for every block — and the block records the cell actually checked as
+`"top": "<cell>"`. The key is absent when `--top` is not given or the fixture
+has that cell, so those reports are unchanged. A fixture with several top
+cells, or none, still fails, now as `negative control '<LAYOUT>': top cell
+not found in stream: <TOP>`; that `negative control '<LAYOUT>': ` prefix is
+applied to every other error of the fixture run too, with its `error.code`
+kept — only `negative_control_failed`, which already names the fixture, goes
+without it. The cell is resolved from the recorded `top` and the fixture file
+alone, so a replay of the control resolves the same `top` with no extra
+recorded input.
 
 The curated engine (`--deck`, issue #4320) behaves identically: the fixture
-is checked first with the same `--deck`, `--top`, `--rules` and `--pdk*`
-options, and the block has the same shape. `--waivers` is **not** applied to
-the fixture run, so a waiver cannot hide the control's violations. Without
-the flag the report carries no `negative_control` block.
+is checked first with the same `--deck`, `--rules` and `--pdk*` options, and
+the block has the same shape. `--waivers` is **not** applied to the fixture
+run, so a waiver cannot hide the control's violations. Without the flag the
+report carries no `negative_control` block.
 
 `--check --rerun` replays the recorded control for either engine (issue
 #8217) -- `negative_control.file`, resolved as recorded (a relative path
