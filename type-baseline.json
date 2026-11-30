@@ -2661,12 +2661,6 @@
       "count": 1
     },
     {
-      "file": "src/klayout_tools/size.py",
-      "code": "index",
-      "message": "Value of type \"dict[str, Any] | None\" is not indexable",
-      "count": 11
-    },
-    {
       "file": "src/klayout_tools/socket_check.py",
       "code": "index",
       "message": "Value of type \"Any | None\" is not indexable",
