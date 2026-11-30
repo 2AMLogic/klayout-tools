@@ -801,6 +801,7 @@
         "klayout_tools.place_and_route_route_overflow",
         "klayout_tools.place_and_route_script",
         "klayout_tools.place_and_route_sta",
+        "klayout_tools.place_and_route_stage_output",
         "klayout_tools.place_and_route_warnings",
         "klayout_tools.place_and_route_unconstrained",
         "klayout_tools.place_and_route_via_enclosure",

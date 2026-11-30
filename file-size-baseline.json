@@ -477,7 +477,7 @@
     },
     {
       "path": "src/klayout_tools/place_and_route.py",
-      "lines": 2443
+      "lines": 2115
     },
     {
       "path": "src/klayout_tools/place_and_route_batch.py",
