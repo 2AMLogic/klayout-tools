@@ -29,24 +29,34 @@ def recipes(sweep):
 TIMED_OUT = {"verdict": "unestablished", "reason": "proof timed out"}
 CONTROL = {"areas": {"candidate": 15.51, "count": 100}}
 UPSTREAM = "source unavailable"
+ABC_FAILED = "klt synthesize exit 1: ABC mapping failed"
 PLAN = {
     "abc-area-map": {
         "sole": PROVEN,
         "tie": PROVEN,
         "kept": TIMED_OUT,
+        "abc_failed": ABC_FAILED,
         "ingest": UPSTREAM,
     },
-    "default": {"sole": CONTROL, "tie": CONTROL, "kept": CONTROL, "ingest": UPSTREAM},
+    "default": {
+        "sole": CONTROL,
+        "tie": CONTROL,
+        "kept": CONTROL,
+        "abc_failed": CONTROL,
+        "ingest": UPSTREAM,
+    },
     "rewrite-area": {
         "sole": {"areas": {"candidate": 12.0}},
         "tie": PROVEN,
         "kept": TIMED_OUT,
+        "abc_failed": {"areas": {"candidate": 12.0}},
         "ingest": UPSTREAM,
     },
     "delay-recovery": {
         "sole": {"areas": {"candidate": 13.0}},
         "tie": {"areas": {"candidate": 13.0}},
         "kept": {"verdict": "not-equivalent", "reason": "output mismatch"},
+        "abc_failed": TIMED_OUT,
         "ingest": UPSTREAM,
     },
 }
@@ -113,7 +123,7 @@ def recipe_results(sweep, directory, recipe, outcomes, pins=None):
     for macro, outcome in outcomes.items():
         if isinstance(outcome, str):
             rows.append(
-                {"macro": macro, "commit": "b" * 40, "exclusion_reason": outcome}
+                {"macro": macro, "commit": "a" * 40, "exclusion_reason": outcome}
             )
             continue
         row = design(directory, macro, **outcome.get("areas", {}))
@@ -199,12 +209,12 @@ def test_report_names_the_smallest_proven_area_per_design(sweep, tmp_path, recip
         report["shuttle"],
         report["pins"],
         report["total"],
-    ) == (1, "tt06", {"deck": DECK}, 4)
+    ) == (1, "tt06", {"deck": DECK}, 5)
     assert [(r["name"], r["proven"], r["excluded"]) for r in report["recipes"]] == [
-        ("abc-area-map", 2, 2),
-        ("default", 3, 1),
-        ("rewrite-area", 2, 2),
-        ("delay-recovery", 2, 2),
+        ("abc-area-map", 2, 3),
+        ("default", 4, 1),
+        ("rewrite-area", 3, 2),
+        ("delay-recovery", 2, 3),
     ]
     for entry, recipe in zip(report["recipes"], recipes, strict=True):
         block = {k: v for k, v in entry.items() if k not in ("proven", "excluded")}
@@ -213,21 +223,22 @@ def test_report_names_the_smallest_proven_area_per_design(sweep, tmp_path, recip
         "sole": {
             "abc-area-map": 1,
             "default": 1,
-            "rewrite-area": 0,
+            "rewrite-area": 1,
             "delay-recovery": 0,
         },
         "including_ties": {
             "abc-area-map": 2,
             "default": 1,
-            "rewrite-area": 1,
+            "rewrite-area": 2,
             "delay-recovery": 0,
         },
-        "decided": 3,
+        "decided": 4,
         "tied": 1,
-        "smaller_than_default": 2,
+        "smaller_than_default": 3,
     }
-    assert [d["macro"] for d in report["designs"]] == ["sole", "tie", "kept", "ingest"]
-    sole, tie, kept, ingest = report["designs"]
+    order = ["sole", "tie", "kept", "abc_failed", "ingest"]
+    assert [d["macro"] for d in report["designs"]] == order
+    sole, tie, kept, failed, ingest = report["designs"]
     assert sole["winner"] == ["abc-area-map"]
     assert (sole["winner_area_um2"], sole["area_delta_um2"]) == (11.12, -4.39)
     assert (sole["baseline_area_um2"], sole["baseline_count"]) == (15.51, 100)
@@ -264,6 +275,13 @@ def test_report_names_the_smallest_proven_area_per_design(sweep, tmp_path, recip
         "exclusion_reason": "output mismatch",
         "candidate_sha256": digest("kept", 11.12),
     }
+    assert failed["winner"] == ["rewrite-area"]
+    assert (failed["winner_area_um2"], failed["area_delta_um2"]) == (12.0, -3.51)
+    assert failed["recipes"]["abc-area-map"] == {
+        "verdict": "unestablished",
+        "exclusion_reason": ABC_FAILED,
+    }
+    assert failed["recipes"]["delay-recovery"]["verdict"] == "unestablished"
     assert ingest["winner"] == []
     undecidable = {"winner_area_um2", "area_delta_um2", "baseline_area_um2", "top"}
     assert not undecidable & ingest.keys()
