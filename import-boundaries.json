@@ -158,6 +158,7 @@
       "kind": "verb",
       "description": "`klt drc` implementation: core modules plus CLI adapter.",
       "modules": [
+        "klayout_tools.cli._drc_batch_cmd",
         "klayout_tools.cli._drc_check",
         "klayout_tools.cli._drc_list_categories",
         "klayout_tools.cli._drc_native",
@@ -170,6 +171,7 @@
         "klayout_tools.deck_global_defaults",
         "klayout_tools.drc",
         "klayout_tools.drc_attribution",
+        "klayout_tools.drc_batch",
         "klayout_tools.drc_butted_diffusion",
         "klayout_tools.drc_check_kinds",
         "klayout_tools.drc_crosscheck",
@@ -2186,6 +2188,11 @@
       "reason": "Issue #4613: `klt extract --backend batch` reuses the sim/netlist batch backends' S3 job transport and job-contract helpers as they are (one transport, one config resolver, one preflight)."
     },
     {
+      "consumer": "drc",
+      "exporter": "sim",
+      "reason": "Issue #8360: `klt drc --backend batch` reuses the sim/netlist/extract batch backends' S3 job transport and job-contract helpers as they are (one transport, one config resolver, one preflight, one capacity wait)."
+    },
+    {
       "consumer": "route",
       "exporter": "cli-infra",
       "reason": "`klt route` adapter uses the shared CLI output envelope (emit_success/emit_error), like every verb adapter (issue #5205)."
@@ -2421,6 +2428,24 @@
       "exporter": "klayout_tools.sim_batch",
       "symbol": "_read_runner_identity",
       "reason": "Issue #4613: `klt extract --backend batch` reuses the sim/netlist batch backends' S3 job transport and job-contract helpers as they are (one transport, one config resolver, one preflight)."
+    },
+    {
+      "consumer": "klayout_tools.drc_batch",
+      "exporter": "klayout_tools.sim_batch",
+      "symbol": "_assess_job_ceiling",
+      "reason": "Issue #8360: `klt drc --backend batch` reuses the extract batch backend's S3 job transport and job-contract helpers as they are (one transport, one config resolver, one preflight)."
+    },
+    {
+      "consumer": "klayout_tools.drc_batch",
+      "exporter": "klayout_tools.sim_batch",
+      "symbol": "_batch_environment",
+      "reason": "Issue #8360: `klt drc --backend batch` reuses the extract batch backend's S3 job transport and job-contract helpers as they are (one transport, one config resolver, one preflight)."
+    },
+    {
+      "consumer": "klayout_tools.drc_batch",
+      "exporter": "klayout_tools.sim_batch",
+      "symbol": "_read_runner_identity",
+      "reason": "Issue #8360: `klt drc --backend batch` reuses the extract batch backend's S3 job transport and job-contract helpers as they are (one transport, one config resolver, one preflight)."
     },
     {
       "consumer": "klayout_tools.route_labelled",
