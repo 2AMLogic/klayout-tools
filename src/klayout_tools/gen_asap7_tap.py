@@ -21,8 +21,8 @@ from __future__ import annotations
 from typing import Any
 
 from .gen_asap7 import (
+    ACT_INSET,
     ACTIVE_Y0,
-    ASAP7_DBU_UM,
     ASAP7_FINFET_SPEC,
     ASAP7_LAYERS,
     FIN_OFFSET,
@@ -35,9 +35,12 @@ from .gen_asap7 import (
     V0_INSET,
     V0_SIZE,
     Box,
+    _asap7_layer_params,
     _col_x,
+    _describe_asap7_layout,
+    _raise_param_problems,
+    all_boxes,
 )
-from .gen_base import GenError
 from .gen_spec import _GeneratorSpec
 
 __all__ = [
@@ -51,8 +54,6 @@ __all__ = [
 
 TAP_DEVICES = ("ptap", "ntap")
 
-#: ACTIVE inset inside an S/D column (matches ``finfet_layout``).
-ACT_INSET = 16
 #: NSELECT/PSELECT enclosure of ACTIVE (46 nm horizontal, 27 nm vertical).
 SEL_EN_X = 184
 SEL_EN_Y = 108
@@ -196,40 +197,29 @@ def tap_layout(
     }
 
 
-def all_boxes(info: dict[str, Any]) -> list[tuple[str, Box]]:
-    return [(role, b) for role, bs in info["boxes"].items() for b in bs]
-
-
 # --------------------------------------------------------------------------- #
 # `klt gen` registry callbacks (validate / describe / layer_params)
 # --------------------------------------------------------------------------- #
 
 
 def asap7_tap_validate(params: dict[str, Any]) -> None:
-    problems = validate_tap_params(
-        params["device"],
-        params["nfin"],
-        params["ncol"],
-        bool(params["ring"]),
-        params["inner_nfin"],
+    _raise_param_problems(
+        "asap7_tap",
+        validate_tap_params(
+            params["device"],
+            params["nfin"],
+            params["ncol"],
+            bool(params["ring"]),
+            params["inner_nfin"],
+        ),
     )
-    if problems:
-        raise GenError("generator 'asap7_tap': " + "; ".join(problems))
 
 
 def asap7_tap_layer_params(
     pdk_info: dict[str, Any], params: dict[str, Any]
 ) -> dict[str, Any]:
     """No hidden layer params; only gates the PDK family."""
-    from .pdk_families import pdk_variant_family
-
-    if pdk_variant_family(pdk_info["variant"]) != "asap7":
-        raise GenError(
-            "generator 'asap7_tap': needs an ASAP7 PDK (resolved variant "
-            f"'{pdk_info['variant']}'); pass pdk.variant/root for an asap7 "
-            "process tree"
-        )
-    return {}
+    return _asap7_layer_params("asap7_tap", pdk_info)
 
 
 def asap7_tap_describe(
@@ -239,34 +229,14 @@ def asap7_tap_describe(
     info = tap_layout(
         params["device"], params["nfin"], params["ncol"], ring, params["inner_nfin"]
     )
-    m1 = ASAP7_LAYERS["m1"]
-    box = info["ports"]["B"][-1]
-    port = {
-        "name": "B",
-        "net": None,
-        "layer": {"layer": m1[0], "datatype": m1[1], "name": None},
-        "x_um": (box[0] + box[2]) / 2 * ASAP7_DBU_UM,
-        "y_um": (box[1] + box[3]) / 2 * ASAP7_DBU_UM,
-        "width_um": (box[2] - box[0]) * ASAP7_DBU_UM,
-        "direction_deg": 90,
-    }
     ptap = params["device"] == "ptap"
-    return {
-        "device_count": 1,
-        "ports": [port],
-        "drc_hints": {
-            "min_spacing_um": 18 * 0.001,
-            "matched_group_id": None,
-            "snapped_to_grid": True,
-            "notes": [
-                "all coordinates are integer dbu at 0.00025 um on the ASAP7 "
-                "fin (108 dbu) / gate (216 dbu) grids",
-                "a tap has no gate, so klt extract reports no device for it; "
-                "the body tie is checked on the drawn layers, not extracted",
-            ],
-        },
-        "warnings": [],
-        "expected": {
+    return _describe_asap7_layout(
+        info,
+        note=(
+            "a tap has no gate, so klt extract reports no device for it; "
+            "the body tie is checked on the drawn layers, not extracted"
+        ),
+        expected={
             "tap_type": "p+ in p-substrate" if ptap else "n+ in n-well",
             "ties": "nfet body" if ptap else "pfet body",
             "implant_layer": "pselect" if ptap else "nselect",
@@ -274,7 +244,7 @@ def asap7_tap_describe(
             "ring": ring,
             "columns": params["ncol"],
         },
-    }
+    )
 
 
 ASAP7_TAP_SPEC = _GeneratorSpec(

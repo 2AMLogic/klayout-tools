@@ -8,8 +8,50 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ## Entries
 
+### 2026-11-29
+
+- **PR #8112**: refactor(sta): consolidate the duplicated timing-path row parsers
+- **PR #8107**: fix(gen): reject non-finite or overflowing double params in klt gen
+- **PR #8090**: feat(lvs): name ASAP7 RVT port-swap masters as a known limitation
+- **PR #8100**: test(sim): drain capsys before the CLI envelope in the launch-attempt-limit test
+- **PR #8098**: refactor(pdk): split em-limits and tech-LEF dbu resolution into pdk_em
+- **Issue #8106** (closed): Consolidate duplicated STA timing-path row parsers across post_route_sta_path_groups, post_route_sta_instance_paths, and post_route_sta_violating_endpoints
+- **Issue #8104** (closed): klt gen: a double param that is non-finite or overflows float is accepted or escapes as OverflowError instead of a GenError
+- **Issue #8084** (closed): ASAP7 RVT: 11 masters match the cell-level corpus only through a commutative port swap and mismatch inside a block
+- **Issue #8097** (closed): test_invalid_limit_stops_before_transport fails on hosts with two sky130A installs (PDK-ambiguity warning shares capsys buffer with the JSON envelope)
+- **Issue #8093** (closed): Extract klt pdk em-limits and tech-LEF DBU resolution from pdk.py into pdk_em.py
+
 ### 2026-11-28
 
+- **PR #8094**: docs: align OpenROAD docstrings with the public result type and helper signatures
+- **PR #8050**: refactor: drop unused private shim re-exports across 13 modules
+- **PR #8092**: refactor: publicize five _provenance helpers, retire 17 boundary grants
+- **PR #8088**: docs(sim): correct the no-collision claim in the Monte Carlo seed docstring
+- **PR #8086**: fix: consolidate FST var-type and timescale helpers into fst_convert
+- **PR #8085**: docs(lvs): add the ASAP7 RVT keep-out recipe with a routed block that reaches LVS match
+- **PR #8075**: refactor(sim): make OFFHOST_BACKENDS and yield_host_default_backend public
+- **PR #8076**: refactor: expose the SPICE deck helpers shared by sim and OP lint
+- **PR #8074**: refactor: share --cells validation between ring-check and keepout-check
+- **PR #8067**: refactor: share Liberty merge scanners from liberty_merge_syntax
+- **PR #8044**: feat: report proof-gated instance deltas for the pinned tt06 sample
+- **PR #8064**: refactor: make _devices, _native and pdk_models shared helpers public
+- **PR #8062**: feat(pex): validate multi-top requests in klt pex --dry-run
+- **PR #8000**: fix: list enclosed/enclosing marker corners in perimeter order
+- **PR #8058**: docs(pex): disclose one substrate tie per top in a multi-top combined netlist
+- **Issue #8054** (closed): Align two OpenROAD docstrings with the public result type and formatter signature
+- **Issue #8047** (closed): Remove 180 dead private re-exports from post-split compat shims (sim, signoff, gen, extract, place_and_route, +8)
+- **Issue #8091** (closed): Promote _provenance shared helpers to public and retire all 17 import-boundary grants
+- **Issue #8087** (closed): Clarify the collision guarantee in the Monte Carlo seed docstring
+- **Issue #8082** (closed): Consolidate duplicated FST var-type and timescale helpers into native/wave/src/fst_convert.rs
+- **Issue #8080** (closed): Document and verify the ASAP7 RVT LVS keep-out across synthesis and place-and-route
+- **Issue #8069** (closed): Expose sim backend selection to OSDI characterization and batch place-and-route
+- **Issue #8071** (closed): Share the SPICE deck input helpers used by sim and OP lint
+- **Issue #8065** (closed): Share --cells validation between ring-check and keepout-check
+- **Issue #8060** (closed): Consolidate duplicated Liberty lexical and group scanners across liberty_merge_syntax, liberty_merge, and liberty_merge_voltage
+- **Issue #8013** (closed): [Epic #520] Run the Tiny Tapeout optimization sweep against pinned baselines
+- **Issue #8059** (closed): Promote _devices, _native, and pdk_models shared helpers to public and retire all 15 legacy import-boundary grants
+- **Issue #7979** (closed): DRC violations[].polygon lists the corners of enclosed/enclosing markers in a self-crossing order
+- **Issue #5997** (closed): klt pex multi-top: N tops put N substrate DC-tie resistors in parallel, so --substrate-tie-ohms is effectively divided by N
 - **PR #8010**: feat: report the bundle and layout that placed a PDK tree
 - **PR #8053**: refactor: share OpenROAD script/metrics/error helpers, publicize engine names
 - **PR #8052**: fix: drop Pplus-coincident NCOMP edges from the GF180 Nplus well-depth checks
