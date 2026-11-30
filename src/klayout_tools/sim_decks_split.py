@@ -32,6 +32,7 @@ from . import (
     sim_batch_plan,
     sim_batch_shards,
     sim_decks,
+    sim_decks_pool,
     sim_remote,
 )
 from .sim_errors import SimError
@@ -175,7 +176,7 @@ def run_split(
         sub = _slice_request(pending_request, ids)
         files, worker = sim_decks.stage_deck_job(sub, request_dir=request_dir)
         try:
-            config, spec = sim_decks._prepare_decks_batch(sub, files, worker)
+            config, spec, _ceiling = sim_decks._prepare_decks_batch(sub, files, worker)
         except sim_batch.BatchError as exc:
             raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
         prepared.append((index, ids, config, spec, worker))
@@ -232,12 +233,16 @@ def run_split(
     with ThreadPoolExecutor(max_workers=max(1, min(cap, len(prepared)))) as pool:
         results = list(pool.map(run_one, prepared))
     manifest.flush()
+    reports = [report for report, _s in results]
     return merge_reports(
-        [report for report, _s in results],
+        reports,
         [summary for _r, summary in results],
         outdir=outdir,
         shard_map=_batch_common.repo_relative_str(manifest.path),
-        extra_remote=config0.launch_environment(),
+        extra_remote={
+            **config0.launch_environment(),
+            **sim_decks_pool.split_pool_diagnostic(reports),
+        },
     )
 
 
