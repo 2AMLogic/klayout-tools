@@ -1014,15 +1014,15 @@ _RESISTOR_MODEL_TABLE: dict[tuple[str, str], dict[str, str]] = {
         "ppolyf_u_2k": "ppolyf_u_2k",
         "ppolyf_u_3k": "ppolyf_u_3k",
         # Drawn metal resistors (issue #1640, the gf180mcu counterpart of
-        # sky130's res_generic_m1..m5, #1621) -- **unlike** that sky130
-        # family, all seven of these classes have a real `.subckt` in the
-        # vendored `sm141064.ngspice` (verified against a real fetched
-        # `gf180mcuB` install; see the module docstring's own note above and
-        # `decks/gf180mcu.py`'s module-level derivation comment for the full
-        # citation), so every one gets a binding entry here.
+        # sky130's res_generic_m1..m5, #1621; `rm4` issue #8354) -- **unlike**
+        # that sky130 family, all eight of these classes have a real `.subckt`
+        # in the vendored `sm141064.ngspice` (verified against real fetched
+        # `gf180mcuB` installs; full citation in `decks/gf180mcu.py`'s
+        # module-level derivation comment), so every one is bound here.
         "rm1": "rm1",
         "rm2": "rm2",
         "rm3": "rm3",
+        "rm4": "rm4",
         # All four top-metal-thickness flavours (issue #1640, mirroring
         # poly_res's own all-flavours-bound discipline above): selected by
         # `--deck-option metal_top={6K,9K,11K,30K}`.
