@@ -582,12 +582,15 @@ per-design durations, provenance, cost estimates and defect links are in
 The Phase 2 data and its attribution are checked in here. They are digests
 and counts, not vendored design source.
 
-- `tt06_sky130_sample.json` pins the four `tt06` sky130A designs.
+- `tt06_sky130_sample.json` pins the four `tt06` sky130A designs and the
+  clock rate the shuttle index records for each.
 - `tt06_sky130_attribution.json` records each design's title and author.
-- `tt_sky130_baseline.json` records the baseline instance counts and the
-  tool pins.
+- `tt_sky130_baseline.json` records the baseline instance counts, cell
+  areas, worst setup slack where the indexed clock gives one, and the tool
+  pins.
 - `tt_sky130_optimized.json` records the proof-gated result of one ABC
-  configuration per design, or the reason the design is excluded.
+  configuration per design, or the reason the design is excluded, with
+  the setup slack beside the area.
 
 [`docs/guides/tinytapeout-benchmark.md`](../../docs/guides/tinytapeout-benchmark.md)
 is the harness README: the exact commands, pins and tool versions that

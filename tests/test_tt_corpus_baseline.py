@@ -18,6 +18,11 @@ PROJECTS = json.loads((ROOT / "tests/corpus/tt06_sky130_sample.json").read_text(
 ]
 DECK = {"name": "sky130_fd_sc_hd__tt_025C_1v80", "content_hash": "sha256:" + "a" * 64}
 LICENSE = {"spdx": "Apache-2.0", "file": "LICENSE"}
+OPENROAD = "26Q3-1510-g6cb3f2b704"
+
+
+def sha256(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def cache_project(cache, project, excluded=False, sources=("nested/leaf.v", "top.v")):
@@ -40,10 +45,11 @@ def cache_project(cache, project, excluded=False, sources=("nested/leaf.v", "top
     (cache / "blobs" / digest).write_bytes(data.getvalue())
     path = cache / "manifests/tt06" / (project["macro"] + ".json")
     path.parent.mkdir(exist_ok=True, parents=True)
+    # Phase 1 manifests predate clock_hz; they carry the identity fields only.
     path.write_text(
         json.dumps(
             {
-                **project,
+                **{key: project[key] for key in ("macro", "repo", "commit")},
                 "shuttle": "tt06",
                 "pdk": "sky130A",
                 "license": LICENSE,
@@ -72,7 +78,34 @@ def report(project, deck=DECK):
     }
 
 
-def run_fixture(cache, monkeypatch, responses):
+def sta_report(project, digest, **changes):
+    """What klt sta returns for a constrained netlist under the synthesis pins."""
+    return {
+        "status": "ok",
+        "engine": "openroad",
+        "engine_version": OPENROAD,
+        "hdl_toplevel": project["macro"],
+        "geometry_source": "netlist_estimate",
+        "worst_slack_ns": 17.9453,
+        "timing_status": "constrained",
+        "liberty_warnings": {"count": 0},
+        "provenance": {
+            "klt_version": "0.9",
+            "deck": DECK,
+            "pdk": {"name": "sky130A", "version": "open_pdks 123"},
+            "input": {"content_hash": "sha256:" + digest, "role": "netlist"},
+        },
+        **changes,
+    }
+
+
+def run_fixture(cache, monkeypatch, responses, sta=None, sta_requests=None):
+    """Run the baseline over mocked klt.
+
+    ``sta`` overrides the klt sta reply per top module: ``(code, data)`` or a
+    callable ``(top, digest) -> (code, data)``. ``(top, period_ns)`` pairs are
+    appended to ``sta_requests``.
+    """
     monkeypatch.syspath_prepend(str(ROOT / "scripts"))
     import tt_corpus_baseline as baseline
 
@@ -80,20 +113,43 @@ def run_fixture(cache, monkeypatch, responses):
         baseline, "tool_builds", lambda: {"yosys": "Yosys 0.67", "abc": "ABC 1.01"}
     )
     dirs = []
+    sta_requests = [] if sta_requests is None else sta_requests
 
-    def synthesize(command, *, cwd, **kwargs):
+    def run(command, *, cwd, **kwargs):
         assert command == [
             "klt",
-            "synthesize",
+            command[1],
             "request.json",
             "--pdk",
             "sky130A",
             "--format",
             "json",
         ]
+        request = json.loads((cwd / "request.json").read_text())
+        top = request["hdl_toplevel"]
+        if command[1] == "sta":
+            assert cwd.name == "sta" and cwd.parent in dirs
+            assert request["verilog"] == "unconstrained.v"
+            assert request["pdk"] == {
+                "cell_library": "sky130_fd_sc_hd",
+                "corner": "tt_025C_1v80",
+            }
+            clocks = request["constraints"]["clocks"]
+            assert [c["port"] for c in clocks] == ["clk"]
+            sta_requests.append((top, clocks[0]["period_ns"]))
+            digest = hashlib.sha256((cwd / "unconstrained.v").read_bytes()).hexdigest()
+            reply = (sta or {}).get(top)
+            if reply is None:
+                reply = (0, sta_report({"macro": top}, digest))
+            elif callable(reply):
+                reply = reply(top, digest)
+            code, data = reply
+            if code == 1:
+                return subprocess.CompletedProcess(command, code, "", json.dumps(data))
+            return subprocess.CompletedProcess(command, code, json.dumps(data), "")
         assert cwd not in dirs
         dirs.append(cwd)
-        request = json.loads((cwd / "request.json").read_text())
+        assert set(request) == {"hdl_toplevel", "sources", "pdk"}
         assert request["sources"] == ["src/nested/leaf.v", "src/top.v"]
         assert all((cwd / src).is_file() for src in request["sources"])
         assert not (cwd / "src/scaffold.v").exists()
@@ -101,12 +157,18 @@ def run_fixture(cache, monkeypatch, responses):
             "cell_library": "sky130_fd_sc_hd",
             "corner": "tt_025C_1v80",
         }
-        code, data = responses.pop(request["hdl_toplevel"])
+        code, data = responses.pop(top)
         if code == 1:
             return subprocess.CompletedProcess(command, code, "", json.dumps(data))
+        if isinstance(data, dict):
+            out = cwd / ".klt/synthesize/run1"
+            out.mkdir(parents=True)
+            netlist = out / f"{top}_synth.v"
+            netlist.write_text(f"// mapped {top}\n")
+            data = {**data, "run_id": "run1", "netlist_sha256": sha256(netlist)}
         return subprocess.CompletedProcess(command, code, json.dumps(data), "")
 
-    monkeypatch.setattr(baseline.subprocess, "run", synthesize)
+    monkeypatch.setattr(baseline.subprocess, "run", run)
     output = cache / "baseline.json"
     assert baseline.main(["--cache-dir", str(cache), "--output", str(output)]) == 0
     assert not responses
