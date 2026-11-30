@@ -5,7 +5,7 @@ import pytest
 from klayout_tools.drc import run_drc
 from klayout_tools.gen_compose import compose
 from klayout_tools.gen_compose_pad_conflicts import leg_pad_notch_conflict
-from klayout_tools.gen_compose_routing import _drawn_leg_footprint_region
+from klayout_tools.gen_compose_routing import drawn_leg_footprint_region
 from test_gen_compose import _gen_block_variant
 from test_gen_compose import _isolate as _isolate
 from test_gen_compose import both_pdk_root as both_pdk_root
@@ -78,7 +78,7 @@ def test_explicit_turn_and_written_gds(
 def test_straight_exit_through_pad_has_no_notch():
     layer = (46, 0)
     drop = {"x_um": 0, "y_um": 0, "landing_layers": [layer]}
-    footprint = _drawn_leg_footprint_region(
+    footprint = drawn_leg_footprint_region(
         [(0, 0), (0, 2)], 0.28, [drop], [], 0.001, layer
     )
     assert (
@@ -91,7 +91,7 @@ def test_straight_exit_through_pad_has_no_notch():
 def test_without_a_positive_spacing_on_the_stream_grid(spacing):
     layer = (46, 0)
     drop = {"x_um": 0, "y_um": 0, "landing_layers": [layer]}
-    footprint = _drawn_leg_footprint_region(
+    footprint = drawn_leg_footprint_region(
         [(0, 0), (0, 0.55), (2, 0.55)], 0.28, [drop], [], 0.001, layer
     )
     assert leg_pad_notch_conflict(footprint, layer, (0.3, "control"), 0.001)

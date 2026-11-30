@@ -11402,8 +11402,8 @@ def test_no_supported_generator_path_draws_topvia1_and_compose_floor_holds():
     floor already resolves the exact fixed size -- pinned here."""
     from klayout_tools.gen_compose import (
         _VIA_DROP_SIZE_UM,
-        _min_width_um_for_layer,
         _via_fixed_size_um,
+        min_width_um_for_layer,
     )
     from klayout_tools.gen_layer_params import (
         _PDK_METAL_RES_LEVELS,
@@ -11416,7 +11416,7 @@ def test_no_supported_generator_path_draws_topvia1_and_compose_floor_holds():
     for levels in _PDK_METAL_RES_LEVELS.values():
         assert all(topvia1 not in level.values() for level in levels.values())
     for variant in ("ihp-sg13g2", "ihp-sg13cmos5l"):
-        floor = _min_width_um_for_layer(variant, topvia1)
+        floor = min_width_um_for_layer(variant, topvia1)
         assert floor is not None and floor[0] == pytest.approx(0.42)
         fixed = _via_fixed_size_um(variant, topvia1)
         assert gen._fixed_cut_side_um(

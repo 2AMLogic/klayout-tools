@@ -1173,12 +1173,6 @@ def _extract_agent_envelope(stdout: str) -> tuple[str, dict[str, int] | None]:
     return stdout, usage
 
 
-def _extract_agent_text(stdout: str) -> str:
-    """The agent's final response text alone -- :func:`_extract_agent_envelope`
-    without its token-usage leg, for callers that only want the text."""
-    return _extract_agent_envelope(stdout)[0]
-
-
 def _invoke_agent_with_usage(
     prompt: str, *, timeout_s: float = DEFAULT_AGENT_TIMEOUT_S
 ) -> tuple[str, dict[str, int] | None]:
