@@ -14,6 +14,8 @@ at module level rather than deferring them to dodge an import cycle.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
+from operator import mul, truediv
 from typing import Any
 
 from . import macros as macro_spec
@@ -211,6 +213,97 @@ def _congestion_entry(congestion: dict[str, Any] | None) -> dict[str, Any]:
     return {} if congestion is None else {"congestion": congestion}
 
 
+#: ``(entry key, metrics keys, scale, operand, digits)`` -- one OpenROAD
+#: ``-metrics`` key mapped onto a stage-entry field; see the two tables below.
+_ScaledMetric = tuple[str, tuple[str, ...], Callable[[Any, Any], Any], float, int]
+
+#: The fields every stage's own reports may populate, in response key order.
+#: The value of the first metrics key the dump carries is scaled by
+#: ``scale(value, operand)`` -- ``mul``/``truediv`` exactly as the hand-written
+#: mapping applied them, so the rounded result and its JSON scalar type
+#: (``0`` vs ``0.0``) are unchanged -- then rounded to ``digits``.
+_COMMON_SCALED_METRICS: tuple[_ScaledMetric, ...] = (
+    ("die_area_um2", ("design__die__area",), mul, 1, 4),
+    ("core_area_um2", ("design__core__area",), mul, 1, 4),
+    ("utilization_pct", ("design__instance__utilization",), mul, 100, 4),
+    ("worst_slack_ns", ("timing__setup__ws",), mul, 1, 5),
+    ("total_negative_slack_ns", ("timing__setup__tns",), mul, 1, 5),
+)
+
+#: Same shape, for the fields only the stages after ``"floorplan"`` report.
+#: A later metrics key stands in when the earlier one is absent: an estimated
+#: wirelength for an unmeasured one (an explicitly ``null`` measurement is
+#: present, not absent, and leaves the field out). ``clock__skew__setup`` is
+#: simply absent -- never present-but-zero -- on the stages whose generated Tcl
+#: does not run ``report_clock_skew_metric`` (see ``_stage_script_lines``,
+#: #783). Issue #1826: ``nominal_hold_slack_ns`` is the single, nominal-corner
+#: hold WNS, named to avoid colliding with the ``"route"``-stage-only,
+#: corner-swept ``worst_hold_slack_ns`` aggregate (issue #949); the two never
+#: replace one another, the same way ``worst_slack_ns`` and
+#: ``worst_setup_slack_ns`` coexist.
+_POST_FLOORPLAN_SCALED_METRICS: tuple[_ScaledMetric, ...] = (
+    ("wirelength_um", ("route__wirelength", "route__wirelength__estimated"), mul, 1, 4),
+    ("fmax_mhz", ("timing__fmax",), truediv, 1e6, 4),
+    ("estimated_power_mw", ("power__total",), mul, 1000, 4),
+    ("clock_skew_ns", ("clock__skew__setup",), mul, 1, 5),
+    ("nominal_hold_slack_ns", ("timing__hold__ws",), mul, 1, 5),
+)
+
+#: The order the response has always carried the post-floorplan fields in:
+#: the scaled metrics, the caller-supplied counts and aggregates, the corner
+#: breakdown and its library-limit report, and the congestion block.
+_POST_FLOORPLAN_FIELD_ORDER = (
+    "wirelength_um",
+    "fmax_mhz",
+    "estimated_power_mw",
+    "clock_skew_ns",
+    "setup_violation_count",
+    "hold_violation_count",
+    "nominal_hold_slack_ns",
+    "antenna_violation_count",
+    "route_drc_violation_count",
+    "worst_setup_slack_ns",
+    "worst_hold_slack_ns",
+    "corners",
+    "library_limit_report_path",
+    "max_transition_violation_count",
+    "max_capacitance_violation_count",
+    "max_transition_violation_count_vs_library",
+    "max_capacitance_violation_count_vs_library",
+    "congestion",
+)
+
+
+def _first_present(metrics: dict[str, Any], keys: tuple[str, ...]) -> Any:
+    """The value of the first key the dump carries, whatever it is (``None``
+    included); ``None`` when the dump carries none of them."""
+    for key in keys:
+        if key in metrics:
+            return metrics[key]
+    return None
+
+
+def _scaled_metrics(
+    metrics: dict[str, Any], table: tuple[_ScaledMetric, ...]
+) -> dict[str, Any]:
+    """``{entry key: scaled and rounded value}`` for the table's metrics keys
+    the dump populated, in table order -- an unpopulated key leaves its field
+    out rather than reporting it as present-but-null."""
+    fields: dict[str, Any] = {}
+    for key, metrics_keys, scale, operand, digits in table:
+        value = _first_present(metrics, metrics_keys)
+        if value is not None:
+            fields[key] = round(scale(value, operand), digits)
+    return fields
+
+
+def _present(pairs: tuple[tuple[str, Any], ...]) -> dict[str, Any]:
+    """``{key: value}`` over the pairs whose value is not ``None`` -- so a
+    caller that reported nothing for a field leaves it out, while a reported
+    ``0`` or ``[]`` is kept."""
+    return {key: value for key, value in pairs if value is not None}
+
+
 def _extract_stage_metrics(
     stage: str,
     metrics: dict[str, Any],
@@ -234,112 +327,61 @@ def _extract_stage_metrics(
     This function defines the key mapping and includes only the keys that
     the stage's reports populate (contract spike section 5: "each with whatever
     subset of the top-level metric fields that stage's own OpenROAD reports
-    provide")."""
-    entry: dict[str, Any] = {"name": stage}
+    provide").
 
-    die_area = metrics.get("design__die__area")
-    if die_area is not None:
-        entry["die_area_um2"] = round(die_area, 4)
-    core_area = metrics.get("design__core__area")
-    if core_area is not None:
-        entry["core_area_um2"] = round(core_area, 4)
-    utilization = metrics.get("design__instance__utilization")
-    if utilization is not None:
-        entry["utilization_pct"] = round(utilization * 100, 4)
-    worst_slack = metrics.get("timing__setup__ws")
-    if worst_slack is not None:
-        entry["worst_slack_ns"] = round(worst_slack, 5)
-    tns = metrics.get("timing__setup__tns")
-    if tns is not None:
-        entry["total_negative_slack_ns"] = round(tns, 5)
+    The scaled metrics come from the two tables above; the remaining
+    post-floorplan parameters are copied through unchanged. Every field is
+    gated on ``is not None`` (never truthiness): a field the stage did not
+    report is absent, never present-but-null, while a genuinely clean run
+    reports an explicit ``0``, an explicit ``request.pdk.sweep_corners: []``
+    reports ``corners: []`` (issue #1092), and that same corner breakdown
+    brings ``library_limit_report_path`` along even when it is ``null``.
+    The max-transition/max-capacitance pair (issue #1709) and its
+    library-only counterpart (issue #2357, before any
+    ``request.constraints`` override) come from the corner sweep alone, so
+    like the aggregates beside them they only ever appear on ``"route"``.
+    """
+    entry: dict[str, Any] = {"name": stage}
+    entry.update(_scaled_metrics(metrics, _COMMON_SCALED_METRICS))
 
     if stage != "floorplan":
-        wirelength = metrics.get(
-            "route__wirelength", metrics.get("route__wirelength__estimated")
+        # `reported` holds exactly the fields this stage reported -- a field
+        # whose value is `None` never enters it, except the corner breakdown's
+        # companion path, which is reported (as `null`) whenever the
+        # breakdown is -- and the order table emits them in response order.
+        reported = _present(
+            (
+                ("setup_violation_count", setup_violation_count),
+                ("hold_violation_count", hold_violation_count),
+                ("antenna_violation_count", antenna_violation_count),
+                ("route_drc_violation_count", route_drc_violation_count),
+                ("worst_setup_slack_ns", worst_setup_slack_ns),
+                ("worst_hold_slack_ns", worst_hold_slack_ns),
+                ("max_transition_violation_count", max_transition_violation_count),
+                ("max_capacitance_violation_count", max_capacitance_violation_count),
+                (
+                    "max_transition_violation_count_vs_library",
+                    max_transition_violation_count_vs_library,
+                ),
+                (
+                    "max_capacitance_violation_count_vs_library",
+                    max_capacitance_violation_count_vs_library,
+                ),
+            )
         )
-        if wirelength is not None:
-            entry["wirelength_um"] = round(wirelength, 4)
-        fmax_hz = metrics.get("timing__fmax")
-        if fmax_hz is not None:
-            entry["fmax_mhz"] = round(fmax_hz / 1e6, 4)
-        power_w = metrics.get("power__total")
-        if power_w is not None:
-            entry["estimated_power_mw"] = round(power_w * 1000, 4)
-        # Only the `"cts"`/`"route"` stages' own generated Tcl runs
-        # `report_clock_skew_metric` (see `_stage_script_lines`), so this
-        # key is simply absent -- never present-but-zero -- on the other
-        # stages; `.get` degrades that to `None` the same way every other
-        # field above does (#783).
-        clock_skew = metrics.get("clock__skew__setup")
-        if clock_skew is not None:
-            entry["clock_skew_ns"] = round(clock_skew, 5)
-        if setup_violation_count is not None:
-            entry["setup_violation_count"] = setup_violation_count
-        if hold_violation_count is not None:
-            entry["hold_violation_count"] = hold_violation_count
-        # Issue #1826: the single, nominal-corner hold WNS, populated from
-        # the same `"place"` stage onward as `hold_violation_count` above --
-        # a real slack-in-ns margin, not just the pass/fail count that field
-        # already provides. Named `nominal_hold_slack_ns` (not
-        # `worst_hold_slack_ns`) to avoid colliding with that existing,
-        # `"route"`-stage-only, corner-swept aggregate (issue #949) a few
-        # lines below -- this field never replaces it, the same way
-        # `worst_slack_ns` above is untouched by `worst_setup_slack_ns`.
-        nominal_hold_slack = metrics.get("timing__hold__ws")
-        if nominal_hold_slack is not None:
-            entry["nominal_hold_slack_ns"] = round(nominal_hold_slack, 5)
-        if antenna_violation_count is not None:
-            entry["antenna_violation_count"] = antenna_violation_count
-        if route_drc_violation_count is not None:
-            entry["route_drc_violation_count"] = route_drc_violation_count
-        # Issue #949: the corner-swept worst-case setup/hold slack, from the
-        # post-route corner sweep (`_run_corner_sweep`) -- absent (never
-        # present-but-null) on every stage but `"route"`, the same
-        # `.get`-degrades-to-absent convention every other route-only field
-        # above follows.
-        if worst_setup_slack_ns is not None:
-            entry["worst_setup_slack_ns"] = worst_setup_slack_ns
-        if worst_hold_slack_ns is not None:
-            entry["worst_hold_slack_ns"] = worst_hold_slack_ns
-        # Issue #1092: the per-corner setup/hold slack breakdown backing the
-        # two aggregates above -- `is not None` (not truthiness) so an
-        # explicit `request.pdk.sweep_corners: []` (sweep zero corners)
-        # reports `corners: []`, distinct from the `None`/absent value every
-        # pre-`"route"` stage reports.
+        reported.update(_scaled_metrics(metrics, _POST_FLOORPLAN_SCALED_METRICS))
         if corners is not None:
-            entry["corners"] = corners
-            entry["library_limit_report_path"] = library_limit_report_path
-        # Issue #1709: the design-rule-check verdict at those same swept
-        # corners -- absent (never present-but-null) on every stage but
-        # `"route"`, exactly like the two slack aggregates above, since the
-        # corner-sweep invocation is the only session that loads the swept
-        # decks' own max-transition/max-capacitance limits. `is not None`
-        # (not truthiness) so a genuinely clean run reports an explicit `0`
-        # rather than dropping the field, the same way
-        # `route_drc_violation_count` already does.
-        if max_transition_violation_count is not None:
-            entry["max_transition_violation_count"] = max_transition_violation_count
-        if max_capacitance_violation_count is not None:
-            entry["max_capacitance_violation_count"] = max_capacitance_violation_count
-        # Issue #2357: the library-only counterpart of the two fields above
-        # -- checked against whatever the loaded liberty decks declare on
-        # their own, *before* any `request.constraints.max_transition_ns`/
-        # `.max_capacitance_pf` override is applied to the same session.
-        # Same absent-before-`"route"`/present-but-zero-when-clean gating.
-        # Reading this pair alongside the two above lets a caller tell a
-        # guard-band overrun (this pair `0`, the effective pair nonzero)
-        # apart from a genuine library violation (both pairs nonzero)
-        # without opening the retained OpenROAD `stdout.log`.
-        if max_transition_violation_count_vs_library is not None:
-            entry["max_transition_violation_count_vs_library"] = (
-                max_transition_violation_count_vs_library
-            )
-        if max_capacitance_violation_count_vs_library is not None:
-            entry["max_capacitance_violation_count_vs_library"] = (
-                max_capacitance_violation_count_vs_library
-            )
+            reported["corners"] = corners
+            reported["library_limit_report_path"] = library_limit_report_path
         # Issue #2994: route-stage-only, absent elsewhere like the fields above.
-        entry.update(_congestion_entry(congestion))
+        reported.update(_congestion_entry(congestion))
+        entry.update(
+            {
+                key: reported[key]
+                for key in _POST_FLOORPLAN_FIELD_ORDER
+                if key in reported
+            }
+        )
 
     # Issue #1865: whether the slack fields above are measurements at all.
     # OpenSTA reports the worst slack of a design with no constrained
