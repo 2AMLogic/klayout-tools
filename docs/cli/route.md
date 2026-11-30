@@ -1,14 +1,16 @@
 # `klt route`
 
-Route between **labelled pins of an already-placed layout**. Given a layout
-whose top cell instantiates cells, `klt route` derives each endpoint from a text
-label inside a direct child instance, routes the net with the `klt gen-compose`
-router (unchanged), optionally writes the routed layout, and reports every
-positive-area overlap between a drawn route and foreign metal.
+Route between **the pins of an already-placed layout**. Given a layout whose
+top cell instantiates cells, `klt route` derives each endpoint of each net
+from a text label or a position inside a direct child instance, routes the net
+with the `klt gen-compose` router (unchanged), optionally writes the routed
+layout, and reports every positive-area overlap between a drawn route and
+foreign metal.
 
-Slice 1 of the design in
+Built from the design in
 [`docs/design/route-labelled-pins-spike.md`](../design/route-labelled-pins-spike.md):
-two-pin nets, one routing layer, pins on direct child instances of the top cell.
+nets of two or more pins, one routing layer, pins on direct child instances of
+the top cell.
 
 ```
 klt route <request.json> [--format text|json]
@@ -26,11 +28,12 @@ paths resolve against the request file's directory.
   "routing": { "layer_role": "metal2", "width_um": 0.6 },
   "nets": [
     {
-      "net": "VREF_LINK",
+      "net": "VREF",
       "pins": [
         { "cell": "adc_0", "label": "VREF", "layers": [{ "layer": 68, "datatype": 5 }] },
         { "cell": "ldo_0", "label": "VOUT", "layers": [{ "layer": 68, "datatype": 5 }],
-          "direction_deg": 180 }
+          "direction_deg": 180 },
+        { "cell": "ldo_0", "x_um": 12.0, "y_um": 40.0 }
       ]
     }
   ],
@@ -41,25 +44,44 @@ paths resolve against the request file's directory.
 - `layout.top_cell` is optional when the layout has exactly one top cell.
 - `routing.layer_role` is a `klt gen` layer role (the same names
   `gen-compose`'s `routing.layer_role` accepts); `width_um` must clear the
-  deck's minimum width.
-- `nets[].pins` has **exactly two** entries. Each is a label resolved with the
-  same label-to-net search as `gen-compose`'s `ports_from_labels`; `layers`
-  lists the label layers, and the optional `access` object is the
-  `ports_from_labels` landing-search block. `direction_deg` (0/90/180/270,
-  optional, default 0) is the direction the route leaves the pin.
+  deck's minimum width. Every net stays on this one layer (`cross_block_layer_role`
+  and the automatic plane climb are not exposed).
+- `nets[].pins` has **two or more** entries; fewer is a request error. Each
+  entry is one of two shapes, never a mix of both:
+  - a **label pin**: `label` plus `layers` (and the optional `access` object,
+    the `ports_from_labels` landing-search block), resolved with the same
+    label-to-net search as `gen-compose`'s `ports_from_labels`.
+  - a **position pin**: `x_um` and `y_um`, in micrometres in the named cell's
+    **own local frame** (un-oriented, un-translated -- where a text label
+    inside that cell sits, and the frame `gen-compose`'s `blocks[].cell.ports[]`
+    uses). The point must sit on a metal of the PDK deck's stack; pass the
+    optional `layer` (`{"layer": L, "datatype": D}`, a deck metal) when
+    unconnected metals overlap there. Without `layer`, the route layer is the
+    preferred metal when the stack reaches it at that point, else the highest
+    metal hit.
+- `direction_deg` (0/90/180/270, optional, default 0) is the direction the
+  route leaves the pin; for a position pin it is in the cell's local frame too.
 - `pins[].cell` names a **direct child instance of the top cell**. GDS stores no
   instance names, so an instance is addressed by its master cell name when only
   one direct instance uses that master, and always as `<master>#<k>` (`k` = 0-based
   position among that master's instances). A bare name shared by several
   instances fails with `error.code: "ambiguous_instance"`.
+- A pin listed twice in one net (the same cell and label, or the same cell and
+  position) is one pin: it is connected once and needs no leg of its own.
 - `options.overlap_check`: only `"report"` (the default) is supported in this
   slice. `options.output` is optional; omitted means a dry run that routes and
   reports without writing a layout. The output is the input layout plus the
-  routed metal on the top cell; instances are untouched.
+  routed metal on the top cell; instances are untouched. A net of three or
+  more pins is drawn as one tree over its pins and carries **one** net label.
 
 Instances placed at R90/R270 (or mirrored+rotated), magnified, or as arrays are
 rejected when a pin names them (`error.code: "unsupported_orientation"`); the
 supported transforms are none, mirror-x, mirror-y and rotate-180.
+
+Position-pin errors carry a `code`: `unknown_pin` when the point sits on no
+deck metal (with `layer`: on no shape of that metal), `ambiguous_pin` when it
+touches more than one unconnected metal and no `layer` names one. A `layer`
+that is not a metal of the deck's stack is a plain request error.
 
 ## Report
 
@@ -73,15 +95,25 @@ Emitted through the shared envelope (`docs/json-contract.md`).
   "output": { "gds_path": "top_routed.gds", "cell_name": "chip_top" },
   "dbu_um": 0.001,
   "routes": [
-    { "net": "VREF_LINK", "status": "routed",
-      "layer": { "layer": 68, "datatype": 20 }, "width_um": 0.6, "length_um": 184.2,
-      "points_um": [[12.0, 40.0], [12.0, 90.0], [196.2, 90.0]],
+    { "net": "VREF", "status": "routed",
+      "layer": { "layer": 68, "datatype": 20 }, "width_um": 0.6, "length_um": 334.2,
+      "legs": [
+        { "points_um": [[12.0, 40.0], [12.0, 90.0], [60.0, 90.0], [60.0, 40.0]],
+          "length_um": 148.0,
+          "endpoints": [ { "cell": "adc_0", "label": "VREF", "x_um": 12.0, "y_um": 40.0 },
+                         { "cell": "ldo_0", "label": null, "x_um": 60.0, "y_um": 40.0 } ] },
+        { "points_um": [[60.0, 40.0], [60.0, 55.0], [196.2, 55.0], [196.2, 90.0]],
+          "length_um": 186.2,
+          "endpoints": [ { "cell": "ldo_0", "label": null, "x_um": 60.0, "y_um": 40.0 },
+                         { "cell": "ldo_0", "label": "VOUT", "x_um": 196.2, "y_um": 90.0 } ] }
+      ],
       "endpoints": [ { "cell": "adc_0", "label": "VREF", "x_um": 12.0, "y_um": 40.0 },
-                     { "cell": "ldo_0", "label": "VOUT", "x_um": 196.2, "y_um": 90.0 } ] }
+                     { "cell": "ldo_0", "label": "VOUT", "x_um": 196.2, "y_um": 90.0 },
+                     { "cell": "ldo_0", "label": null, "x_um": 60.0, "y_um": 40.0 } ] }
   ],
   "unrouted_nets": [ { "net": "X", "reason": "..." } ],
   "overlaps": [
-    { "net": "VREF_LINK", "layer": { "layer": 68, "datatype": 20 },
+    { "net": "VREF", "layer": { "layer": 68, "datatype": 20 },
       "foreign_owner": { "cell": "adc_0#0", "net": null },
       "overlap_bbox_um": { "x0": 90.0, "y0": 89.7, "x1": 95.4, "y1": 90.3 },
       "overlap_area_um2": 3.24 }
@@ -93,15 +125,34 @@ Emitted through the shared envelope (`docs/json-contract.md`).
 when `overlaps[]` is non-empty (even if some other net is also unrouted),
 else `unrouted` when `unrouted_nets[]` is non-empty, else `clean`.
 
+One `routes[]` row per routed net, in request order. `endpoints` lists the
+net's pins in request order with placed top-cell coordinates; `label` is the
+label text, or `null` for a position pin.
+
+- A **two-pin net** reports its single path as top-level `points_um`
+  (`net`, `status`, `layer`, `width_um`, `length_um`, `points_um`,
+  `endpoints`), exactly as before.
+- A **net of three or more pins** omits top-level `points_um` and reports
+  `legs[]` instead: one entry per drawn leg, each with its own `points_um`,
+  `length_um` and the two `endpoints` it joins. `length_um` on the row is the
+  sum over `legs[]`. The legs are a spanning tree over the pins (nearest-first,
+  the same search `gen-compose` uses), all on the row's `layer` and `width_um`.
+
+A net is routed all or nothing: when its pins cannot all be joined, it appears
+in `unrouted_nets[]` (with the router's reason) and none of its legs is drawn
+or reported in `routes[]`.
+
 ### Foreign geometry
 
-For each routed net, the drawn footprint (backbone, via-drop pads on the route
-layer, stub-widen boxes -- the primitives `gen-compose` draws) is intersected,
-on the route layer, with the flattened layout **minus the routed net's own
-connected component** (the `LayoutToNetlist` extraction `ports_from_labels`
-uses). Touching is not an overlap; positive area is. Footprints of nets already
-routed earlier in the same request count as foreign too (`foreign_owner.cell:
-null`, `net` = that net).
+For each routed net, the drawn footprint of all its legs (backbone, via-drop
+pads on the route layer, stub-widen boxes -- the primitives `gen-compose`
+draws) is merged and intersected, on the route layer, with the flattened
+layout **minus the net's own connected shapes at every one of its pins** (the
+`LayoutToNetlist` extraction `ports_from_labels` uses). Touching is not an
+overlap; positive area is. A net's legs meeting at a shared pin are one
+conductor, never an overlap. Footprints of nets already routed earlier in the
+same request count as foreign too (`foreign_owner.cell: null`, `net` = that
+net).
 
 `foreign_owner.cell` is the instance id containing the shape, or `null` for
 top-level geometry; `net` is the extractor's net name, or `null` when it has none.
@@ -116,7 +167,7 @@ layers are not).
 | Code | Meaning |
 |------|---------|
 | 0 | every net routed, no overlaps (`status: "clean"`) |
-| 1 | application error: unreadable request/layout, unknown instance or label, ambiguous instance, unsupported orientation, bad request (error envelope) |
+| 1 | application error: unreadable request/layout, unknown instance or label, unknown or ambiguous pin position, ambiguous instance, unsupported orientation, bad request (error envelope) |
 | 2 | usage error (argparse) |
 | 3 | report emitted, but `unrouted_nets[]` or `overlaps[]` is non-empty |
 
@@ -129,4 +180,6 @@ layers are not).
   instances themselves, and from earlier nets.
 - Connectivity for the overlap pass runs on a flattened scratch copy of the
   layout, so cost scales with the flattened size of the top cell.
-- Two-pin nets only; nested instance transforms and N-pin nets are later slices.
+- Routes do not avoid each other: a later net that crosses an earlier one is
+  routed and reported in `overlaps[]`, not detoured.
+- Nested instance transforms are a later slice.

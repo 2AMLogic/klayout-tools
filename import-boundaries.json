@@ -2459,6 +2459,12 @@
       "reason": "Issue #5205: `klt route` reuses the existing shared helper rather than duplicating it; promote to a public/shared name when next reworked."
     },
     {
+      "consumer": "klayout_tools.route_request",
+      "exporter": "klayout_tools.gen_compose_port_access",
+      "symbol": "_parse_layer_pair",
+      "reason": "Issue #8241: a `klt route` position pin's optional `layer` is validated exactly like a `ports_from_labels` `layers[]` item, so the two request shapes cannot drift on what a layer pair is; promote to a public/shared name when next reworked."
+    },
+    {
       "consumer": "klayout_tools._batch_common",
       "exporter": "klayout_tools.sim_batch",
       "symbol": "_resolve_batch_config",
