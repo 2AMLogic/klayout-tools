@@ -13,8 +13,8 @@ thin front end over the existing ``gen-compose`` machinery -- it contains
   label-to-net search ``gen-compose``'s ``ports_from_labels`` uses -- and a
   *position pin* (``x_um``/``y_um`` in the child's own frame) by probing the
   same ``MacroNets`` extraction at that point;
-* each net is routed by :func:`~.gen_compose_routing.route_bundle`, unchanged,
-  and drawn by :func:`~.gen_compose_draw.draw_routed_entry` -- the same
+* two-pin nets use ``route_two_pin`` and larger nets use ``route_bundle``;
+  both are drawn by :func:`~.gen_compose_draw.draw_routed_entry` -- the same
   drawing primitive ``gen-compose`` writes with;
 * one new, **report-only** pass (:func:`_foreign_overlaps`) intersects each
   routed net's drawn footprint with the flattened layout minus the routed
@@ -24,6 +24,7 @@ The overlap pass is a diagnostic like the routers' own checks: ``klt drc``
 stays authoritative for spacing and rule compliance.
 """
 
+import math
 import os
 from typing import Any
 
@@ -38,6 +39,7 @@ from .gen_compose_routing import (
     resolve_landing_pad_sizes,
     resolve_route_layer,
     route_bundle,
+    route_two_pin,
 )
 from .gen_compose_via_cuts import via_drop_cut_side_um
 from .route_instances import (
@@ -129,16 +131,21 @@ def _cell_nets(
     return cache[master]
 
 
+def _pin_dbu(value_um: float, dbu: float) -> int | None:
+    """Round to the KLayout coordinate grid if the signed DBU is representable."""
+    scaled = value_um / dbu
+    if math.isfinite(scaled):
+        coordinate = round(scaled)
+        if -(2**31) <= coordinate < 2**31:
+            return coordinate
+    return None
+
+
 def _position_port(
     nets: Any, pin: dict[str, Any], route_layer: tuple[int, int], where: str
 ) -> dict[str, Any]:
-    """A position pin's port: the deck metal its ``(x_um, y_um)`` sits on, in
-    the named cell's own frame.
-
-    Without ``layer`` every deck metal is probed; one connected net must
-    answer. The route layer is preferred when it is among the hits (no via
-    drop needed), else the highest metal hit.
-    """
+    """Probe the child-local point on the requested metal or across the stack.
+    For connected hits, prefer the route layer, then the highest metal hit."""
     metals = list(nets.deck.metals)
     if pin["layer"] is not None and pin["layer"] not in metals:
         known = ", ".join(f"{layer}/{datatype}" for layer, datatype in metals)
@@ -146,13 +153,14 @@ def _position_port(
             f"{where}.layer {pin['layer'][0]}/{pin['layer'][1]} is not a metal of "
             f"the PDK deck's stack (known: {known}) -- omit it to probe every metal"
         )
-    x_dbu = int(round(pin["x_um"] / nets.dbu))
-    y_dbu = int(round(pin["y_um"] / nets.dbu))
+    x_dbu = _pin_dbu(pin["x_um"], nets.dbu)
+    y_dbu = _pin_dbu(pin["y_um"], nets.dbu)
     hits: list[tuple[tuple[int, int], Any]] = []
-    for metal in metals if pin["layer"] is None else [pin["layer"]]:
-        net = nets.probe(metal, x_dbu, y_dbu)
-        if net is not None:
-            hits.append((metal, net))
+    if x_dbu is not None and y_dbu is not None:
+        for metal in metals if pin["layer"] is None else [pin["layer"]]:
+            net = nets.probe(metal, x_dbu, y_dbu)
+            if net is not None:
+                hits.append((metal, net))
     details = {"cell": pin["cell"], "x_um": pin["x_um"], "y_um": pin["y_um"]}
     at = f"({pin['x_um']}, {pin['y_um']}) um"
     if not hits:
@@ -216,9 +224,7 @@ def _attach_port(
     resolved (and so validated) every time, since its ``layer`` decides which
     metal answers. The parsed ``port_key`` is only the preferred name: when
     another port on the block already has it, a ``#<n>`` suffix keeps the two
-    apart. ``direction_deg`` (default 0) is in the cell's own frame, like the
-    port's position, so it is set before the instance orientation is applied
-    -- the same remap ``gen-compose`` gives a block's ports (#1166).
+    apart. Positions are child-local and escape directions are top-cell angles.
     """
     port: dict[str, Any] | None = None
     if "label" not in pin:
@@ -236,11 +242,9 @@ def _attach_port(
     while key in block["port_names"]:
         suffix += 1
         key = f"{base}#{suffix}"
-    direction_deg = 0 if pin["direction_deg"] is None else pin["direction_deg"]
-    port = orient_port(
-        {**port, "name": key, "net": key, "direction_deg": direction_deg},
-        block["orientation"],
-    )
+    port = orient_port({**port, "name": key, "net": key}, block["orientation"])
+    if pin["direction_deg"] is not None:
+        port["direction_deg"] = pin["direction_deg"]
     block["ports"][key] = port
     block["port_names"].add(key)
     caches["port_keys"][identity] = key
@@ -325,9 +329,7 @@ def _route_row(
         "length_um": length_um,
     }
     if len(endpoints) == 2:
-        row["points_um"] = (
-            [list(p) for p in first["points_um"]] if first is not None else []
-        )
+        row["points_um"] = [list(p) for p in net_legs[0]["points_um"]]
     else:
         row["legs"] = [
             {
@@ -347,14 +349,10 @@ def _route_nets(
     pin_refs: list[list[tuple[str, dict[str, Any]]]],
     routing: tuple[Any, Any, Any],
 ) -> tuple[list[dict[str, Any]], list[dict[str, str]], list[dict[str, Any]]]:
-    """``(routes, unrouted_nets, legs)``: the report rows plus the raw legs
-    (drawing and overlap input) for every net, via ``route_bundle`` -- a
-    spanning tree over the net's pins, all on ``routing.layer_role``. A net
-    that does not connect every pin is all-or-nothing: reported unrouted,
-    with none of its legs drawn."""
+    """Build report rows and drawing legs, discarding every leg of an unrouted net."""
     route_layer, label_layer, extraction_deck = routing
     offsets_um = {bid: dict(b["_offset_um"]) for bid, b in blocks.items()}
-    placed_bboxes_um = {bid: dict(b["_placed_bbox_um"]) for bid, b in blocks.items()}
+    bboxes_um = {bid: dict(b["_placed_bbox_um"]) for bid, b in blocks.items()}
     geometry_cache: dict[str, dict[str, Any] | None] = {}
 
     def geometry_for(block_id: str) -> dict[str, dict[str, Any] | None]:
@@ -367,18 +365,37 @@ def _route_nets(
     routes: list[dict[str, Any]] = []
     unrouted: list[dict[str, str]] = []
     legs: list[dict[str, Any]] = []
+    width_um = req["width_um"]
+    routing_args = (
+        blocks,
+        offsets_um,
+        bboxes_um,
+        width_um,
+        route_layer,
+        extraction_deck,
+    )
     for net, refs in zip(req["nets"], pin_refs, strict=True):
-        result = route_bundle(
-            [{"block": block_id, "port": pin["port_key"]} for block_id, pin in refs],
-            blocks,
-            offsets_um,
-            placed_bboxes_um,
-            req["width_um"],
-            route_layer=route_layer,
-            extraction_deck=extraction_deck,
-            block_geometry_for=geometry_for,
-            auto_plane_climb=False,
-        )
+        pins = [{"block": block_id, "port": pin["port_key"]} for block_id, pin in refs]
+        if len(pins) == 2:
+            # Even a pin routed to itself draws its via stack and a net label.
+            for pin in pins:
+                geometry_for(pin["block"])
+            result = route_two_pin(
+                pins[0],
+                pins[1],
+                *routing_args,
+                block_geometry=geometry_cache,
+                block_geometry_for=geometry_for,
+            )
+            route_legs = [{**result, "pin_indices": (0, 1)}]
+        else:
+            result = route_bundle(
+                pins,
+                *routing_args,
+                block_geometry_for=geometry_for,
+                auto_plane_climb=False,
+            )
+            route_legs = result["legs"]
         if not result["routed"]:
             unrouted.append({"net": net["net"], "reason": result.get("reason") or ""})
             continue
@@ -387,7 +404,7 @@ def _route_nets(
             for block_id, pin in refs
         ]
         net_legs: list[dict[str, Any]] = []
-        for leg in result["legs"]:
+        for leg in route_legs:
             net_legs.append(
                 {
                     "net": net["net"],
@@ -410,7 +427,7 @@ def _route_nets(
                 result["route_length_um"],
                 net_legs,
                 route_layer,
-                req["width_um"],
+                width_um,
             )
         )
     return routes, unrouted, legs

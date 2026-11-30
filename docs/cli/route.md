@@ -60,18 +60,16 @@ paths resolve against the request file's directory.
     preferred metal when the stack reaches it at that point, else the highest
     metal hit.
 - `direction_deg` (0/90/180/270, optional, default 0) is the direction the
-  route leaves the pin, in the named cell's **own local frame** (the frame of
-  `x_um`/`y_um`, for label and position pins alike): the instance's
-  orientation is applied to it, as `gen-compose` applies it to a block's ports.
-  `0` on a mirror-x instance therefore leaves toward -x in the top cell; on an
-  unoriented instance the two frames are the same.
+  route leaves a label or position pin in the **top-cell frame**. For example,
+  a pin with direction 0 leaves toward +x even when its instance is mirrored.
 - `pins[].cell` names a **direct child instance of the top cell**. GDS stores no
   instance names, so an instance is addressed by its master cell name when only
   one direct instance uses that master, and always as `<master>#<k>` (`k` = 0-based
   position among that master's instances). A bare name shared by several
   instances fails with `error.code: "ambiguous_instance"`.
-- A pin listed twice in one net (the same cell and label, or the same cell and
-  position) is one pin: it is connected once and needs no leg of its own. Pins
+- A two-pin net naming the same pin twice draws a zero-length route with its
+  net label and any required via stack. In a net with three or more entries,
+  repeated pins share a connection in the spanning tree. Pins
   count as the same only when everything that defines the pin agrees -- for a
   label pin `label`, `layers`, `access` and `direction_deg`; for a position pin
   the point, the metal it resolves to and `direction_deg`. The same cell and

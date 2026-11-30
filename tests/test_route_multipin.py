@@ -159,15 +159,15 @@ def test_three_pin_net_inside_one_child_is_clean(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "trans, direction_b",
+    "trans",
     [
-        pytest.param(kdb.Trans(0, False, 60000, 5000), 180, id="translated"),
-        pytest.param(kdb.Trans(0, True, 60000, 0), 180, id="mirror_y"),
-        pytest.param(kdb.Trans(2, True, 60000, 0), 0, id="mirror_x"),
-        pytest.param(kdb.Trans(2, False, 60000, 0), 0, id="rotate_180"),
+        pytest.param(kdb.Trans(0, False, 60000, 5000), id="translated"),
+        pytest.param(kdb.Trans(0, True, 60000, 0), id="mirror_y"),
+        pytest.param(kdb.Trans(2, True, 60000, 0), id="mirror_x"),
+        pytest.param(kdb.Trans(2, False, 60000, 0), id="rotate_180"),
     ],
 )
-def test_position_pins_route_like_labels(tmp_path, trans, direction_b):
+def test_position_pins_route_like_labels(tmp_path, trans):
     placements = [("A", kdb.Trans(0, False, 0, 0)), ("B", trans)]
     labelled = _gf_layout(tmp_path / "labelled.gds", CELLS_A_B, placements)
     bare = _gf_layout(
@@ -185,8 +185,8 @@ def test_position_pins_route_like_labels(tmp_path, trans, direction_b):
                 _gf_net(
                     [
                         _gf_label("A", "p1"),
-                        _gf_label("B", "p2", direction_b),
-                        _gf_label("B", "p3", direction_b),
+                        _gf_label("B", "p2", 180),
+                        _gf_label("B", "p3", 180),
                     ]
                 )
             ],
@@ -199,8 +199,8 @@ def test_position_pins_route_like_labels(tmp_path, trans, direction_b):
                 _gf_net(
                     [
                         _gf_position("A", 1, 1),
-                        _gf_position("B", 1, 1, direction_b),
-                        _gf_position("B", 1, 11, direction_b),
+                        _gf_position("B", 1, 1, 180),
+                        _gf_position("B", 1, 11, 180),
                     ]
                 )
             ],
@@ -231,7 +231,7 @@ def test_position_pins_route_like_labels(tmp_path, trans, direction_b):
         (e["x_um"], e["y_um"]) for e in by_position["routes"][0]["endpoints"]
     ] == expected
     leg = by_position["routes"][0]["legs"][0]  # B's own 10 um leg, accepted first
-    xs = [x for x, _y in leg["points_um"]]  # direction_deg is B-local: exits west
+    xs = [x for x, _y in leg["points_um"]]  # both pins face west in the top cell
     assert min(xs) < leg["endpoints"][0]["x_um"] == max(xs)
 
 

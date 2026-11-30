@@ -1,19 +1,23 @@
 """``klt route`` -- several pins on one cell, and ``direction_deg``'s frame
 (#8241 review): pins that name the same place with a different ``layer``,
 ``direction_deg``, ``layers`` or ``access`` are distinct pins, each validated
-and routed on its own, and ``direction_deg`` is in the cell's own frame.
+and routed on its own, and ``direction_deg`` is in the top-cell frame.
 
 Shares the hand-built gf180mcuD layout helpers of ``test_route_multipin``.
 """
 
+import json
+
 import klayout.db as kdb
 import pytest
 
+from klayout_tools.cli.parser import create_parser
 from klayout_tools.route_labelled import RouteError, route
 from test_route_multipin import (
     CELLS_A_B,
     GF_M1,
     GF_M2,
+    GF_M3,
     GF_VIA1,
     PLACED_A_B,
     _gf_label,
@@ -155,8 +159,6 @@ def test_label_pins_on_one_label_keep_their_own_direction_and_layers(tmp_path):
     assert info.value.code == "unknown_label"
 
 
-# --- direction_deg is in the cell's own frame ---------------------------------
-
 _ORIENTATIONS = [
     pytest.param(kdb.Trans(0, False, 60000, 60000), id="none"),
     pytest.param(kdb.Trans(0, True, 60000, 60000), id="mirror_y"),
@@ -167,31 +169,29 @@ _ORIENTATIONS = [
 
 @pytest.mark.parametrize("trans", _ORIENTATIONS)
 @pytest.mark.parametrize(
-    "local_direction, local_vector, pad_pair",
+    "direction, vector, pad_pair",
     [
+        pytest.param(None, (1, 0), [(0, 0), (0, 10)], id="default"),
         pytest.param(0, (1, 0), [(0, 0), (0, 10)], id="east"),
         pytest.param(90, (0, 1), [(0, 0), (10, 0)], id="north"),
+        pytest.param(180, (-1, 0), [(0, 0), (0, 10)], id="west"),
+        pytest.param(270, (0, -1), [(0, 0), (10, 0)], id="south"),
     ],
 )
-def test_direction_deg_is_in_the_cells_own_frame(
-    tmp_path, trans, local_direction, local_vector, pad_pair
+def test_direction_deg_is_in_the_top_cell_frame(
+    tmp_path, trans, direction, vector, pad_pair
 ):
-    """Both pins face ``local_direction`` of the cell; the route must leave
-    them along that direction as the *instance's* transform (KLayout's own)
-    carries it into the top cell -- for a position pin and a label pin."""
+    """The same escape direction applies to labels and local position pins."""
     pads = [(f"q{i}", x, y) for i, (x, y) in enumerate(pad_pair)]
     gds = _gf_layout(tmp_path / "top.gds", {"E": pads}, [("E", trans)])
-    placed = trans * kdb.Vector(*local_vector)
     bare = _gf_layout(
         tmp_path / "bare.gds",
         {"E": [(None, x, y) for _label, x, y in pads]},
         [("E", trans)],
     )
     pins = {
-        "position": [
-            _gf_position("E", x + 1, y + 1, local_direction) for _l, x, y in pads
-        ],
-        "label": [_gf_label("E", label, local_direction) for label, _x, _y in pads],
+        "position": [_gf_position("E", x + 1, y + 1, direction) for _l, x, y in pads],
+        "label": [_gf_label("E", label, direction) for label, _x, _y in pads],
     }
     for kind, layout_gds in (("position", bare), ("label", gds)):
         report = route(_gf_request(layout_gds, [_gf_net(pins[kind])]))
@@ -199,8 +199,74 @@ def test_direction_deg_is_in_the_cells_own_frame(
         row = report["routes"][0]
         start = row["endpoints"][0]
         offsets = [
-            (x - start["x_um"]) * placed.x + (y - start["y_um"]) * placed.y
+            (x - start["x_um"]) * vector[0] + (y - start["y_um"]) * vector[1]
             for x, y in row["points_um"]
         ]
-        # Along the placed direction the path goes out and never behind it.
+        # Along the requested direction the path goes out and never behind it.
         assert max(offsets) > 0 and min(offsets) >= -1e-9, kind
+
+
+def test_mirrored_two_pin_route_preserves_base_geometry(tmp_path):
+    gds = _gf_layout(
+        tmp_path / "top.gds",
+        {"E": [("q0", 0, 0), ("q1", 0, 10)]},
+        [("E", kdb.Trans(2, True, 60000, 60000))],
+        foreign=(GF_M3, kdb.DBox(58.60, 65, 58.82, 66)),
+    )
+    output = str(tmp_path / "routed.gds")
+    pins = [_gf_label("E", "q0"), _gf_label("E", "q1")]
+    report = route(_gf_request(gds, [_gf_net(pins)], output))
+    points = [[59, 61], [59.28, 61], [59.28, 71], [59, 71]]
+    assert report["status"] == "clean"
+    assert report["routes"][0]["points_um"] == points
+    assert report["routes"][0]["length_um"] == pytest.approx(10.56)
+    layout = kdb.Layout()
+    layout.read(output)
+    paths = [
+        s.dpath
+        for s in layout.top_cell().shapes(layout.layer(*GF_M3)).each()
+        if s.is_path()
+    ]
+    assert [[[p.x, p.y] for p in path.each_point()] for path in paths] == [points]
+
+
+def test_repeated_two_pin_label_writes_zero_length_route(tmp_path):
+    gds = _gf_layout(
+        tmp_path / "top.gds",
+        {"E": [("q0", 0, 0)]},
+        [("E", kdb.Trans(2, True, 60000, 60000))],
+    )
+    output = str(tmp_path / "routed.gds")
+    pin = _gf_label("E", "q0")
+    report = route(_gf_request(gds, [_gf_net([pin, pin])], output))
+    assert report["status"] == "clean"
+    row = report["routes"][0]
+    assert row["length_um"] == 0 and row["points_um"] == [[59, 61], [59, 61]]
+    assert (
+        row["endpoints"] == [{"cell": "E", "label": "q0", "x_um": 59, "y_um": 61}] * 2
+    )
+    layout = kdb.Layout()
+    layout.read(output)
+    top = layout.top_cell()
+    for via in (GF_VIA1, (38, 0)):
+        cuts = [s.bbox() for s in top.shapes(layout.layer(*via)).each()]
+        assert cuts == [kdb.Box(58870, 60870, 59130, 61130)] * 2
+    labels = [s.text for s in top.shapes(layout.layer(42, 10)).each()]
+    assert [(label.string, label.x, label.y) for label in labels] == [
+        ("n1", 59000, 61000)
+    ]
+
+
+@pytest.mark.parametrize("x_um, y_um", [(1e308, 1), (1, -1e308), (4294968.296, 1)])
+def test_off_layout_position_returns_json_error(tmp_path, capsys, x_um, y_um):
+    gds = _gf_layout(tmp_path / "top.gds", CELLS_A_B, PLACED_A_B)
+    pin = _gf_position("A", x_um, y_um)
+    request = tmp_path / "request.json"
+    request.write_text(
+        json.dumps(_gf_request(gds, [_gf_net([pin, _gf_label("B", "p2")])]))
+    )
+    args = create_parser().parse_args(["route", str(request), "--format", "json"])
+    assert args.func(args) == 1
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert error["code"] == "unknown_pin"
+    assert {k: error[k] for k in pin} == pin
