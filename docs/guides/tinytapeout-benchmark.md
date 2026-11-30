@@ -8,7 +8,8 @@ number, and the status of the upstream offers. It is Phase 3 of
 Phase 1 built the fetch cache, the `drc`/`lvs`/`extract` runner and the
 triage tool, and ran `drc` and `extract` over the GF180 shuttles. Phase 2
 measured synthesis baselines, ran one optimization configuration against
-them and gated every result on formal equivalence.
+them, gated every result on formal equivalence, and joined each baseline to
+the figures the authors' own flow published.
 
 The designs are third-party Tiny Tapeout projects used under their own
 licenses. Every outcome below is a measurement of klayout-tools on a pinned
@@ -41,6 +42,7 @@ These apply to the harness, its data and anything written about them.
 | `tests/corpus/tt06_sky130_attribution.json` | Title and author of each Phase 2 design, read from the pinned shuttle index | `28b3842360ac95327c515a636fe96831945697c39f14b90ab47c64dda3153483` |
 | `tests/corpus/tt_sky130_baseline.json` | Phase 2 baseline: per-design cell area, instance count, source digest and license, and the tool pins | `eb89532a6faac4ee10046715a8b371ef79fd7ff852fcd1f7c4a61dcdf67165b2` |
 | `tests/corpus/tt_sky130_optimized.json` | Phase 2 results: baseline and candidate cell areas and counts, signed changes and formal verdict, or the exclusion reason | `9f12cc4b7377b6da5faab55a570c0fdde0d1b95b483a9573dd00e20f7b96bc48` |
+| `tests/corpus/tt_sky130_authors.json` | The authors' submitted synthesis figures beside klt's default result: per design the artifact and its digest, the flow pins, both per-type histograms, the comparability filter and the signed differences, or the exclusion reason | `77087508be350779ddb613794b0cc0e5f311f542e1a2c73d103286f2a41ae18a` |
 | `tests/corpus/tt_gf180_slots.tsv` | Phase 1 catalogue: repository, commit, SPDX license and license blob of each of the 108 GF180 slots | `0ce96c2b0c925db05db25203ff95eb5f2722cdc22d5d1412562f7b87179f06e1` |
 | `tests/corpus/tt_gf0p2_drc_sample.json` | Phase 1 CI sample: the two pinned GF180 designs with title and author | `f2dbaf4bc66f5797c373d75fd0cacd77806da142e18cbbabde43970a232ec5e2` |
 
@@ -51,7 +53,8 @@ report, so it carries no hash here.
 
 The tools are `scripts/tt_corpus_fetch.py`, `tt_corpus_run.py`,
 `tt_corpus_triage.py`, `tt_corpus_sample.py`, `tt_corpus_batch.py`,
-`tt_corpus_baseline.py`, `tt_corpus_optimize.py` and `tt_corpus_equiv.py`.
+`tt_corpus_baseline.py`, `tt_corpus_authors.py`, `tt_corpus_optimize.py` and
+`tt_corpus_equiv.py`.
 Each one's module docstring is its usage line.
 `tests/test_tt_benchmark_attribution.py` fails when this page's tables,
 hashes or headline drift from the files above.
@@ -76,8 +79,26 @@ from each design's own repository at the pinned commit.
 
 The published Phase 2 files record each design's repository, commit, source
 archive digest and license, so every row of
-`tt_sky130_baseline.json` and `tt_sky130_optimized.json` joins to this table
-by macro, repository and commit.
+`tt_sky130_baseline.json`, `tt_sky130_optimized.json` and
+`tt_sky130_authors.json` joins to this table by macro, repository and
+commit.
+
+The authors' own figures come from the shuttle repository
+[TinyTapeout/tinytapeout-06](https://github.com/TinyTapeout/tinytapeout-06)
+at commit `4f8caad5f922725e81f85e38e301f856363efbde`, whose `LICENSE`
+(SHA-256 `c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4`)
+is Apache-2.0. For each design it publishes `projects/<macro>/stats/synthesis-stats.txt`,
+the Yosys `stat` of the author's own synthesis stage, and
+`projects/<macro>/commit_id.json`, the record of the source commit that was
+hardened. Each `commit_id.json` names the commit in the table above, and
+`tt_sky130_authors.json` records both digests per design.
+
+| Design | Stage | Artifact | SHA-256 | `commit_id.json` SHA-256 |
+| --- | --- | --- | --- | --- |
+| `tt_um_8bitALU` | synthesis | `projects/tt_um_8bitALU/stats/synthesis-stats.txt` | `7444ca36396c97f29429829934e912d594450065331132ea24bdd91be60db30f` | `eca07e4af3b8f52f32630b7a388487821dfd91547beb7878db13397529ec43a1` |
+| `tt_um_ALU` | synthesis | `projects/tt_um_ALU/stats/synthesis-stats.txt` | `cc7c650c83b43164f53cb4c6d2e7d10ac3d3199340706b240b4d65a20098e750` | `388eff32edcd685719a0bbef1d84141accc1e13cdfba3ae05eb4fab3ce6153ec` |
+| `tt_um_CKPope_top` | synthesis | `projects/tt_um_CKPope_top/stats/synthesis-stats.txt` | `3ec19009327cf0ef2758c107f9aace4bebe82492ad1c98fdb249a6d82fc6a846` | `565b55f5fe9e7cb8c6216372dbeb052d2bcd6eb8991b82433edbd1a62d575943` |
+| `tt_um_LFSR_shivam` | synthesis | `projects/tt_um_LFSR_shivam/stats/synthesis-stats.txt` | `15969dd33890e2927cc144c853ba922bf7ecd089ca5c6d9580b26e9cefddb51f` | `eac87f3117990737d36e5359e73cd0128c49e26358edc103b41f74b9a758d1d1` |
 
 ### Phase 1: the GF180 shuttles
 
@@ -129,8 +150,70 @@ The three proven candidates use less mapped area and more instances than
 the default klt flow. The sequential proof for `tt_um_CKPope_top` dropped
 400 internal wires it could not match. Replaying the counterexample
 reproduced no diverging output. The pair remains `unestablished` and is
-excluded from both means. Comparing klt with the authors'
-submitted layouts is tracked in #8181.
+excluded from both means.
+
+### klt versus the authors
+
+Each design's author ran their own flow before submitting it. The shuttle
+repository publishes that flow's synthesis-stage statistics, so the
+like-for-like comparison with klt's default synthesis is the authors'
+figure beside the baseline column above, never beside the hardened layout,
+which also carries the cells the physical flow inserted.
+`scripts/tt_corpus_authors.py` reads the authors' figures from those files
+at the shuttle commit recorded under "Attribution" and joins each one to its
+baseline row by exact repository and commit. No figure is typed in.
+
+**The comparability filter.** The two flows surround the logic with
+different numbers of buffers and tie cells, so both totals are also shown
+with those classes removed from both sides. The filter drops every
+`sky130_fd_sc_hd` class named `buf_\d+`, `conb_\d+`, `tap.*`, `fill.*`,
+`decap.*` or `diode.*`; clock buffers (`clkbuf_*`) stay in both counts. The
+headline is the raw comparison. The filtered figures are a sensitivity
+table, and `tt_sky130_authors.json` lists the excluded classes with their
+counts and area so that both figures can be reconstructed.
+
+| Design | Submitted cells | Submitted area (µm²) | klt cells | klt area (µm²) | Area difference (µm²) | Area difference (%) | Cell difference |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `tt_um_8bitALU` | 115 | 1017.2256 | 110 | 760.7296 | -256.4960 | -25.22% | -5 |
+| `tt_um_ALU` | 110 | 837.0528 | 97 | 639.3632 | -197.6896 | -23.62% | -13 |
+| `tt_um_CKPope_top` | 146 | 1480.1696 | 169 | 1493.9328 | +13.7632 | +0.93% | +23 |
+| `tt_um_LFSR_shivam` | 55 | 446.6784 | 38 | 352.8384 | -93.8400 | -21.01% | -17 |
+
+| Design | Submitted cells after the filter | Submitted area after the filter (µm²) | klt cells after the filter | klt area after the filter (µm²) | Area difference after the filter (µm²) | Area difference after the filter (%) | Cell difference after the filter |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `tt_um_8bitALU` | 95 | 942.1536 | 92 | 688.1600 | -253.9936 | -26.96% | -3 |
+| `tt_um_ALU` | 87 | 750.7200 | 74 | 529.2576 | -221.4624 | -29.50% | -13 |
+| `tt_um_CKPope_top` | 119 | 1368.8128 | 152 | 1430.1216 | +61.3088 | +4.48% | +33 |
+| `tt_um_LFSR_shivam` | 22 | 312.8000 | 22 | 292.7808 | -20.0192 | -6.40% | 0 |
+
+```text
+4 measured of 4. Mean raw area difference klt minus the authors -17.2278% (4 included, 0 excluded). Mean filtered area difference klt minus the authors -14.595% (4 included, 0 excluded)
+```
+
+A difference is klt minus the authors, and the percentage is relative to
+the authors' area. An authors' area is what its `synthesis-stats.txt`
+prints; a filtered area subtracts the excluded classes priced with the
+Liberty pinned below, which reproduces every printed area to the printed
+micrometre. `tt_sky130_baseline.json` carries no per-type histogram for klt,
+so the script reads one from a fresh `klt synthesize` of the pinned source
+and admits it only when that run produced the design's published default
+netlist: the netlist must hash to the `baseline_sha256` recorded in
+`tt_sky130_optimized.json`, with the pinned Yosys banner substituted into its
+first line, which is where two builds of one Yosys source differ. A row that
+does not pass keeps its raw join and says why the filtered klt figure is
+unavailable.
+
+`tt_um_LFSR_shivam` shows why the classes are reported. Raw, klt maps it
+onto 17 fewer cells and 93.84 µm² less; after the filter both sides have 22
+cells and the gap is 20.0192 µm², because the authors' flow inserted 17
+buffers around the logic and klt none. `tt_um_CKPope_top` uses more area in
+klt under both comparisons.
+
+The two flows ran under different pins. Each `commit_id.json` records the
+authors' flow as `OpenLane eaba5192c45aa333ab45216ce1773d75d539e9b3` on
+`open_pdks cd1748bb197f9b7af62a54507de6624e30363943`; klt's pins are under
+"Pins" below. These are descriptive synthesis-stage measurements on four
+designs. The functional equivalence of the two flows was not established.
 
 ## Reproducing a Phase 2 number
 
@@ -203,6 +286,27 @@ cmp /tmp/tt-baseline.json tests/corpus/tt_sky130_baseline.json
 `tt_corpus_baseline.py` runs in about ten seconds. A silent `cmp` means the
 four counts and every pin reproduced. `tt_um_LFSR_shivam` is the fourth
 design; its `instance_count` is 38.
+
+The authors' side then reads nine more artifacts through the same cache,
+the shuttle `LICENSE` and two files per design, and re-maps each design
+once:
+
+```sh
+root=$(klt pdk find --pdk sky130A --format json \
+    | python -c 'import json, sys; print(json.load(sys.stdin)["root"])')
+lib="$root/libs.ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__tt_025C_1v80.lib"
+python scripts/tt_corpus_authors.py --shuttle-repo TinyTapeout/tinytapeout-06 \
+    --shuttle-commit 4f8caad5f922725e81f85e38e301f856363efbde \
+    --liberty "$lib" --output /tmp/tt-authors.json
+cmp /tmp/tt-authors.json tests/corpus/tt_sky130_authors.json
+```
+
+`tt_corpus_authors.py` takes about a minute and makes no network request on
+a warm cache. A silent third `cmp` means the four joins reproduced. The
+script exits 2 when the Liberty is not the pinned deck or the shuttle
+license cannot be read; a design whose artifact is missing, unparseable or
+hardened from another commit is an exclusion row with its reason, never a
+silent gap.
 
 The sweep maps both sides of every design, the gate proves each pair and the
 report admits only proven pairs:
@@ -298,8 +402,11 @@ license.
 
 - Phase 2 covers four designs of one shuttle on one library and corner, and
   one optimization configuration. Three of the four carry a proven result.
-- The measured areas and counts compare two klt mappings on that library. No external
-  tool, no other library and no author's own flow was measured.
+- The `abc-area-map` results compare two klt mappings on that library. The
+  authors' side of "klt versus the authors" is read from the synthesis
+  statistics the shuttle published, at the authors' own tool and PDK pins;
+  the harness ran no external tool, measured no other library and
+  established no equivalence between the two flows.
 - Byte-exact regeneration of the Phase 2 files is confirmed for the pinned
   Yosys source only, on two independently built `yosys-abc` binaries; no
   other Yosys or ABC version has been measured against it.
@@ -319,8 +426,9 @@ that a contribution under this project's identity is an outward-facing
 action.
 
 The operator ruled that this phase should close without an upstream offer. The three
-proven area reductions compare two klt configurations. Measuring the
-authors' own synthesis results is tracked in #8181.
+proven area reductions compare two klt configurations, and "klt versus the
+authors" lays each author's published synthesis statistics beside the klt
+baseline; neither is an offer.
 
 **What an offer must carry when one exists.** The harness measures
 `klt synthesize` configurations and produces no change to a design's own
