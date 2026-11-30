@@ -68,6 +68,20 @@ def plan_batch_job(
         return _apply_job_split(job_ceiling, config, hosts)
 
 
+def plan_explicit_batch_fleet(
+    request: dict[str, Any], *, unit_count: int, timeout_s: float, hosts: int
+) -> tuple[BatchConfig, dict[str, Any], int]:
+    """Resolve the launch config once and assess the outstanding shards."""
+    refuse_hosts_over_units(hosts, unit_count)
+    config = _resolve_batch_config(
+        request, corner_count=unit_count, timeout_s=timeout_s
+    )
+    assessment, effective_hosts = plan_batch_job(
+        config, unit_count=unit_count, timeout_s=timeout_s, hosts=hosts
+    )
+    return config, assessment, effective_hosts
+
+
 def dry_run_job_ceiling(
     request: dict[str, Any],
     *,

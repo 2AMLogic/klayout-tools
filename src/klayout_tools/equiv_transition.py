@@ -53,7 +53,7 @@ from .equiv import (
     _run_yosys_subprocess,
     _side_prep_lines,
     _write_yosys_log,
-    _yosys_error_message,
+    yosys_error_message,
 )
 from .equiv_transition_map import plan
 from .equiv_transition_miter import MODULE, Comparison, Plan, Register, build_miter
@@ -278,7 +278,7 @@ def _analyze(
     if analysis.returncode != 0:
         return (
             "unsupported",
-            _yosys_error_message(analysis.stdout, analysis.stderr, analysis.returncode),
+            yosys_error_message(analysis.stdout, analysis.stderr, analysis.returncode),
             elapsed,
         )
     document, problem = _load_analysis(os.path.join(output_dir, ANALYSIS_JSON))
@@ -369,7 +369,7 @@ def _prove(
     if proof.returncode != 0:
         return _fallback(
             "inconclusive",
-            _yosys_error_message(proof.stdout, proof.stderr, proof.returncode),
+            yosys_error_message(proof.stdout, proof.stderr, proof.returncode),
             elapsed,
             paths,
         )

@@ -58,7 +58,7 @@ def run_stage2(
     honored here too."""
 
     from . import equiv_sequential as _sequential
-    from .equiv import _classify_sat_result, _write_yosys_log, _yosys_error_message
+    from .equiv import _classify_sat_result, _write_yosys_log, yosys_error_message
 
     ports = _sequential._parse_module_ports(netlist_path, "gold")
 
@@ -105,7 +105,7 @@ def run_stage2(
         )
 
     if stage2.returncode != 0:
-        message = _yosys_error_message(stage2.stdout, stage2.stderr, stage2.returncode)
+        message = yosys_error_message(stage2.stdout, stage2.stderr, stage2.returncode)
         raise EquivError(message)
 
     status2, diagnostics2 = _classify_sat_result(stage2.stdout)
