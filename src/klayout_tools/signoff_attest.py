@@ -80,7 +80,11 @@ from .signoff_attest_command import _run_command, reset_command_side_channels
 from .signoff_attest_drift import drift_result
 from .signoff_attest_env import klt_shim_scope
 from .signoff_attest_glob import expand_entry
-from .signoff_attest_input import attestation_block, input_binding
+from .signoff_attest_input import (
+    attestation_block,
+    attestation_provenance,
+    input_binding,
+)
 from .signoff_attest_pins import item9_pin_checks
 from .signoff_attest_presence import file_check as _file_check
 from .signoff_attest_presence import git_source_checks, path_checks, split_entries
@@ -819,13 +823,7 @@ def build_attestation(
             passed_count,
             inventory=inventory,
         ),
-        "provenance": {
-            "klt_version": klt_version,
-            "klayout_version": klayout_version(),
-            "pdk": None,
-            "deck": None,
-            "input": prov,
-        },
+        "provenance": attestation_provenance(klt_version, klayout_version(), prov),
     }
     _self_check(envelope, item, digest)
     return envelope

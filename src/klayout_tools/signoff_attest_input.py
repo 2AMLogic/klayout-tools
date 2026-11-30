@@ -9,6 +9,7 @@ import os
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from . import _provenance
 from ._provenance import sha256_file
 from .signoff_input_set import member_set_digest
 
@@ -59,6 +60,27 @@ def attestation_block(
     if description is not None:
         block["description"] = description
     return block
+
+
+def attestation_provenance(
+    klt_version: str, klayout_version: str | None, binding: Any
+) -> dict[str, Any]:
+    """The ``provenance`` block both ``--attest`` producers write.
+
+    ``klt_git_commit`` / ``klt_reinstall_spec`` (issue #8347) come from the
+    same ``_klt_build_handle()`` every report envelope uses, in the same key
+    order, so an attestation names its build exactly like ``klt drc`` does:
+    ``None`` when the helper recovers none, never fabricated."""
+    git_commit, reinstall_spec = _provenance._klt_build_handle()
+    return {
+        "klt_version": klt_version,
+        "klt_git_commit": git_commit,
+        "klt_reinstall_spec": reinstall_spec,
+        "klayout_version": klayout_version,
+        "pdk": None,
+        "deck": None,
+        "input": binding,
+    }
 
 
 def input_binding(

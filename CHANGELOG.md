@@ -14,6 +14,16 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`klt signoff --attest` provenance names the build by commit** (issue
+  #8347, 2026-11-30, additive — `schema_version` unchanged): both attest
+  producers (item 2 `--input STREAM` and the inventory-driven items 1/8/9/10)
+  now write `provenance.klt_git_commit` and `provenance.klt_reinstall_spec`
+  from the same helper every other `klt` report envelope uses, so an
+  attestation can be bound to a commit-pinned klt like a `drc`/`lvs` report.
+  Both are `null` when the build identity is unknown, never fabricated. They
+  are already in the `--check` exclusion set, so evidence committed without
+  them still reports `match`; `build_drift`/`--require-build-match` are
+  unchanged.
 - **`klt lvs` echoes the inline-extraction pin restrictions, so `--check
   --rerun` replays them** (issue #8203, 2026-11-30, additive — `klt lvs`
   `schema_version` unchanged): a request whose layout side needed
