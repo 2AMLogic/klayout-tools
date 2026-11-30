@@ -38,7 +38,6 @@ from .drc import (
     CODE_MULTIPLE_TOP_CELLS,
     SCHEMA_VERSION,
     DrcError,
-    _grade_negative_control,
 )
 from .drc_deck_includes import _deck_script_files
 from .drc_klayout_abort import (
@@ -62,6 +61,7 @@ from .drc_klayout_selection import (
     selection_coverage,
     selection_fields,
 )
+from .drc_negative_control import run_negative_control
 from .pdk import PdkNotFoundError, find_pdk_for_deck
 from .pdk_native_drc import gf180_main_path
 
@@ -685,21 +685,6 @@ def _deck_tree_identity(deck_file: str) -> dict[str, Any] | None:
     }
 
 
-def _run_negative_control(
-    control_path: str,
-    deck_file: str,
-    categories: list[str] | None,
-    **engine_kwargs: Any,
-) -> dict[str, Any]:
-    """Run the same deck against a known-bad fixture and require findings
-    (issue #3076): proof the supplemental deck actually executed, so a
-    vacuously clean verdict cannot pass for a real one. Raises
-    :class:`DrcError` (code ``negative_control_failed``) when the fixture
-    yields no violation, or misses an expected rule category."""
-    control = run_drc_klayout_engine(control_path, deck_file, **engine_kwargs)
-    return _grade_negative_control(control, control_path, categories)
-
-
 def _preflight_deck_host_tools(deck_file: str, allow_missing_host_tools: bool) -> None:
     """Raise :class:`DrcError` if the deck script shells out to a command
     this host does not have (issue #2333), naming the command and where it is
@@ -1159,7 +1144,11 @@ def run_drc_klayout_engine(
     with identical options, and zero violations (or a missing
     ``negative_control_categories`` entry) raises :class:`DrcError` with
     code ``negative_control_failed`` rather than reporting the real layout's
-    verdict. The outcome is recorded under ``negative_control``.
+    verdict. The outcome is recorded under ``negative_control``. ``top``
+    stays the real layout's scope: a fixture without that cell but with
+    exactly one top cell of its own is checked on that cell (issue #8218)
+    and records it as ``negative_control.top``; any other error the fixture
+    run raises is prefixed ``negative control '<path>':``.
 
     Mirrors ``lvs.py``'s ``_run_netgen_lvs`` in every structural way that
     module's docstring calls out:
@@ -1365,11 +1354,12 @@ def run_drc_klayout_engine(
 
     negative_control_result = None
     if negative_control is not None:
-        negative_control_result = _run_negative_control(
+        negative_control_result = run_negative_control(
+            run_drc_klayout_engine,
             negative_control,
-            deck_file,
+            top,
             negative_control_categories,
-            top=top,
+            deck_file=deck_file,
             timeout_s=timeout_s,
             deck_vars=deck_vars,
             pdk_variant=pdk_variant,
