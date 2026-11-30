@@ -317,12 +317,6 @@ def _resolve_via_drop_layer(
             # `deck.active`. On a family whose `tap` role *is* its `active`
             # role (gf180mcu, both `(22, 0)`) the two tests coincide and
             # this is a no-op.
-            if not deck.metals:
-                return None, (
-                    "this pin is drawn on the resolved PDK's diffusion role, "
-                    "but its extraction deck declares no metals[] stack to "
-                    "land a contact on"
-                )
             contact_hop: _ViaDropHop = (deck.contact, port_layer, deck.metals[0])
             contact_ladder = [contact_hop]
             for via_index in range(0, route_idx):

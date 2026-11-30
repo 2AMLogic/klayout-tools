@@ -199,7 +199,9 @@ def ordinary_routing(routing: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def suggestions_enabled(routing: dict[str, Any]) -> bool:
+def suggestions_enabled(routing: object) -> bool:
+    if not isinstance(routing, dict):
+        raise GenComposeError("request.routing must be a JSON object")
     enabled = routing.get("suggest_layers", False)
     if not isinstance(enabled, bool):
         raise GenComposeError(

@@ -3859,11 +3859,16 @@ an earlier session, pass its directory as `--outdir`.
 
 **Detachment.** klt provides no local detached runner (the AWS dispatch
 workers forbid `nohup`/`setsid`-style launchers; the batch fleet is the
-sanctioned detached path). For deck-list requests today, `--backend batch`
-blocks until the job is collected, `--submit-only` and `--attach` are
-**refused** (they exist for corner requests only), and `--resume` re-issues
-only the units without a valid record. Detached deck submission is a
-separate gap, tracked in [#3958](https://github.com/2AMLogic/klayout-tools/issues/3958).
+sanctioned detached path). For deck-list requests that path is the
+asynchronous flow: `--submit-only`, `--job-status` and `--attach` are
+supported for a `decks` request on `--backend batch` — see
+[Asynchronous submit, status and cancel](#asynchronous-submit-status-and-cancel---submit-only---job-status---cancel-3073-4351)
+for the flow. `--resume` re-issues only the units without a valid record, but
+is refused with `--submit-only` and `--attach`, as `--wait-for-capacity` is
+with `--attach` (see the `--attach` notes in that section). `--submit-only` on
+a deck list that would split is refused with
+`error.code: "batch_decks_split_unsupported"` (see `--max-units-per-job`
+above).
 
 ### Runner support for `decks[]` on the batch backend (issue #3303)
 
@@ -4835,7 +4840,7 @@ equilibrium is found; klt does not promise any particular one, so check the
 measurement, not the hint.
 
 To make a wrong equilibrium visible instead of silent, declare
-[`analysis.op_check`](#detecting-a-metastable-operating-point-analysisop_check)
+[`analysis.op_check`](#detecting-a-metastable-operating-point-analysisop_check-issue-5077)
 on the `op`, and see its "Pinning a node" note for the deterministic
 workaround.
 
