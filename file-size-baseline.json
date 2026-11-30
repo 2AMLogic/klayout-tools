@@ -276,10 +276,6 @@
       "lines": 1250
     },
     {
-      "path": "src/klayout_tools/eval.py",
-      "lines": 694
-    },
-    {
       "path": "src/klayout_tools/extract.py",
       "lines": 8794
     },
@@ -297,7 +293,7 @@
     },
     {
       "path": "src/klayout_tools/extract_parasitics.py",
-      "lines": 2621
+      "lines": 2551
     },
     {
       "path": "src/klayout_tools/extract_passive_regions.py",

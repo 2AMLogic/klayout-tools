@@ -272,7 +272,8 @@
       "description": "`klt eval` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.eval_cmd",
-        "klayout_tools.eval"
+        "klayout_tools.eval",
+        "klayout_tools.eval_status"
       ]
     },
     "evidence": {
@@ -314,6 +315,7 @@
         "klayout_tools.extract_parasitic_body",
         "klayout_tools.extract_parasitics",
         "klayout_tools.extract_parasitics_block",
+        "klayout_tools.extract_parasitics_coupling",
         "klayout_tools.extract_parasitics_slim",
         "klayout_tools.extract_netlist_write",
         "klayout_tools.extract_detect_block",
@@ -827,6 +829,7 @@
       "kind": "verb",
       "description": "`klt power` implementation: core modules plus CLI adapter.",
       "modules": [
+        "klayout_tools._ir_solver_pcg",
         "klayout_tools._power_em_sections",
         "klayout_tools._power_ir_drop",
         "klayout_tools._power_mesh",

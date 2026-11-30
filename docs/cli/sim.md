@@ -1593,8 +1593,10 @@ for other backends, for sharded (`hosts > 1`) runs, and with `--batch-set` or
 For a deck-list request, `--attach` returns the same deck report a blocking
 run would (unit trees installed under the outdir, `environment.remote` filled
 in); the request must declare the same decks the job ran, or it fails with
-`error.code: "attach_request_mismatch"`. `--resume` and `--wait-for-capacity`
-are refused with either flag.
+`error.code: "attach_request_mismatch"`. `--resume` is refused with
+`--submit-only` and `--attach`. `--wait-for-capacity` is refused with
+`--attach` (attach launches nothing, so there is no capacity to wait for) but
+combines with `--submit-only`.
 
 ### Capacity refusal and `batch_no_capacity`
 
@@ -2965,7 +2967,7 @@ own runner and reports unknown here.
   different region yields `published_runner.status: "unknown"`. Submission
   proceeds to the existing runner-side checks. A pointer whose klt
   version cannot be parsed also yields an unknown version assessment.
-- <a name="gf180mcu-image-variants"></a>**PDK variants (#3251).** A valid
+- <a id="gf180mcu-image-variants"></a>**PDK variants (#3251).** A valid
   inventory lets preflight refuse a requested variant missing from that image
   before uploading a job. For example, the gf180mcu family alone does not
   identify which of its installed variants are available.
