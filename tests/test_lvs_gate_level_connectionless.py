@@ -165,6 +165,31 @@ def test_convert_gate_level_verilog_connectionless_unknown_cell_in_submodule():
         convert_gate_level_verilog(text, pin_order_lookup=_lookup_without("test_cell"))
 
 
+@pytest.mark.parametrize("top_first", [False, True])
+def test_connectionless_leaf_declared_before_or_after_top(top_first):
+    top = (
+        "module top(a, y);\n"
+        "  input a;\n"
+        "  output y;\n"
+        "  leaf uleaf (.sink(a), .drive(y));\n"
+        "endmodule\n"
+    )
+    leaf = (
+        "module leaf(drive, sink);\n"
+        "  output drive;\n"
+        "  input sink;\n"
+        "  test_cell ghost();\n"
+        "endmodule\n"
+    )
+    result = convert_gate_level_verilog(
+        top + leaf if top_first else leaf + top,
+        pin_order_lookup=lambda cell: None,
+    )
+    assert "Xuleaf y a leaf" in result.splitlines()
+    assert "Xghost test_cell" in result.splitlines()
+    assert ".SUBCKT leaf drive sink" in result.splitlines()
+
+
 def test_convert_gate_level_verilog_expanded_connectionless_unknown_cell_needs_body():
     """The FinFET route shares the pin-order rule, so the pinless registration
     gets past it and stops at its own missing-body error."""
