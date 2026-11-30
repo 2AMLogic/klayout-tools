@@ -286,8 +286,8 @@ def launch_prepared_job(
 ) -> dict[str, Any]:
     """Upload and launch an already-built job spec, then return the
     ``status: "submitted"`` payload. Shared by the corner and deck-list
-    paths (issue #3958); ``job_ceiling`` is ``None`` where the path does not
-    assess one (the deck-list path today)."""
+    paths (issue #3958); ``job_ceiling`` is the pre-submit assessment each
+    path makes (the deck-list path's since issue #8243)."""
     job_id = new_job_id()
     try:
         submit_job(config, job_id, spec, runner=runner)
