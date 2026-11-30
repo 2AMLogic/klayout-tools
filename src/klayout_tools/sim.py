@@ -143,6 +143,7 @@ from . import (
     sim_tian,
     sim_transfer_meas,
     sim_twoport,
+    sim_waveform_artifact,
     sim_waveform_opts,
     sim_xyce_refusals,
 )
@@ -449,7 +450,6 @@ from .sim_population_limits import validate_k_sigma as _validate_k_sigma
 #: without importing this runner; re-exported self-aliased for existing callers.
 from .sim_raw import _parse_and_persist_waveform as _parse_and_persist_waveform
 from .sim_raw import parse_ascii_rawfile as parse_ascii_rawfile
-from .sim_raw import persist_waveform_with_header
 
 #: The remaining names below are not called directly from this module -- they
 #: are re-exported (self-aliased so linters recognise the re-export as
@@ -488,6 +488,7 @@ from .sim_validate import _validate_measurement_forms as _validate_measurement_f
 from .sim_validate import (
     _validate_no_dependent_meas_cards as _validate_no_dependent_meas_cards,
 )
+from .sim_waveform_artifact import persist_artifact as _persist_waveform_artifact
 from .sim_window import parse_tran_window as _parse_tran_window
 
 #: Bumped only on a non-additive (breaking) change to this command's own
@@ -585,6 +586,10 @@ DIAGNOSTIC_CODES: frozenset[str] = frozenset(
         # Waveform JSON conversion skipped over options.waveform_max_bytes
         # (issue #3211); always a warning.
         "waveform_too_large",
+        # `options.waveform_vectors` (#8317): an unknown selected vector, and
+        # an off-host worker that ignored the option; both warnings.
+        sim_waveform_artifact.VECTORS_MISSING_CODE,
+        "waveform_vectors_unsupported_worker",
         # Incomplete `noise.mechanism` decomposition (#5553); warning.
         "noise_mechanism_incomplete",
         # Step-sequence outcomes (`analysis_steps[]`, issue #2482), synthesized
@@ -2314,6 +2319,7 @@ class _ResolvedSimRequest:
     want_waveforms: Any
     waveform_max_bytes: Any
     waveform_decimate: Any
+    waveform_vectors: Any
 
 
 def _prepare_sim_request(
@@ -2653,6 +2659,9 @@ def _prepare_sim_request(
     complex_vectors = sim_complex_vectors.validate(options, analysis, save_mode, engine)
     waveform_max_bytes = sim_waveform_opts.validate_max_bytes(options)
     waveform_decimate = sim_waveform_opts.validate_decimate(options)
+    waveform_vectors = sim_waveform_opts.validate_vectors(
+        options, want_waveforms=want_waveforms, engine=engine
+    )
     # Issue #3111: same up-front validation; off-host workers re-read it from
     # the forwarded request document, and the echo check below verifies it.
     ngspice_options = _validate_ngspice_options(options.get("ngspice_options"))
@@ -3000,6 +3009,7 @@ def _prepare_sim_request(
         want_waveforms=want_waveforms,
         waveform_max_bytes=waveform_max_bytes,
         waveform_decimate=waveform_decimate,
+        waveform_vectors=waveform_vectors,
     )
 
 
@@ -3123,6 +3133,7 @@ def _run_sim_corners(
     want_waveforms = resolved.want_waveforms
     waveform_max_bytes = resolved.waveform_max_bytes
     waveform_decimate = resolved.waveform_decimate
+    waveform_vectors = resolved.waveform_vectors
 
     # `pre_completed` holds corner reports already recorded by a prior,
     # interrupted run of this *same* request (fingerprint-matched); those
@@ -3376,6 +3387,7 @@ def _run_sim_corners(
             "complex_vectors": complex_vectors,
             "waveform_max_bytes": waveform_max_bytes,
             "waveform_decimate": waveform_decimate,
+            "waveform_vectors": waveform_vectors,
             "ngspice_options": ngspice_options,
             "transient_noise_seed": transient_noise_seed,
             "stimulus_lines": stimulus_lines,
@@ -4893,6 +4905,7 @@ def _run_local(
     complex_vectors: tuple[str, ...] = (),
     waveform_max_bytes: int | None = DEFAULT_WAVEFORM_MAX_BYTES,
     waveform_decimate: int | None = None,
+    waveform_vectors: tuple[str, ...] = (),
     ngspice_options: dict[str, Any] | None = None,
     transient_noise_seed: int | None = None,
     convergence_retry: dict[str, Any] | None = None,
@@ -4963,6 +4976,7 @@ def _run_local(
             complex_vectors=complex_vectors,
             waveform_max_bytes=waveform_max_bytes,
             waveform_decimate=waveform_decimate,
+            waveform_vectors=waveform_vectors,
             ngspice_options=ngspice_options,
             transient_noise_seed=transient_noise_seed,
             convergence_retry=convergence_retry,
@@ -5721,6 +5735,7 @@ def _prepare_corner_run(
     save_mode: str = DEFAULT_SAVE_MODE,
     save_vectors: tuple[str, ...] = (),
     complex_vectors: tuple[str, ...] = (),
+    waveform_vectors: tuple[str, ...] = (),
     ngspice_options: dict[str, Any] | None = None,
     transient_noise_seed: int | None = None,
     stimulus_lines: tuple[str, ...] = (),
@@ -5752,6 +5767,7 @@ def _prepare_corner_run(
     deck_path = os.path.join(corner_dir, "corner.cir")
     log_path = os.path.join(corner_dir, "xyce.log" if is_xyce else "ngspice.log")
     raw_path = os.path.join(corner_dir, "waveform.raw") if want_waveforms else None
+    sim_waveform_artifact.clear_stale(raw_path)  # issue #8317
     if is_xyce:
         _write_xyce_deck(
             deck_path=deck_path,
@@ -5780,6 +5796,7 @@ def _prepare_corner_run(
             save_mode=save_mode,
             save_vectors=save_vectors,
             complex_vectors=complex_vectors,
+            waveform_vectors=waveform_vectors,
             ngspice_options=ngspice_options,
             transient_noise_seed=transient_noise_seed,
             stimulus_lines=stimulus_lines,
@@ -5954,46 +5971,6 @@ def _run_corner_with_retry(
     return corner, version
 
 
-def _persist_waveform_artifact(
-    raw_path: str,
-    raw_size: int,
-    waveform_max_bytes: int | None,
-    analysis: dict[str, Any],
-    diagnostics: list[dict[str, Any]],
-    noise_fields: dict[str, str],
-    waveform_decimate: int | None = None,
-) -> str | None:
-    """Convert ``raw_path`` to its ``waveform.raw.json`` artifact and return
-    that path, or ``None`` when ``raw_size`` is over ``waveform_max_bytes``
-    (issue #3211). Past the cap, append a ``waveform_too_large`` warning.
-    Otherwise stream the points and use the header to classify noise units.
-    """
-    if waveform_max_bytes is not None and raw_size > waveform_max_bytes:
-        # Keep the raw file and every measurement; only the JSON conversion
-        # is skipped.
-        diagnostics.append(
-            {
-                "severity": "warning",
-                "code": WAVEFORM_TOO_LARGE_CODE,
-                "message": (
-                    f"waveform.raw is {raw_size} bytes, over "
-                    f"options.waveform_max_bytes ({waveform_max_bytes}); "
-                    "skipped the waveform.raw.json conversion (the raw "
-                    "file is kept at artifacts.raw, measurements are "
-                    "unaffected). To shrink it, set options.save_vectors "
-                    "to the signals you need, widen the tran step "
-                    "(tstep/tmax in analysis.args), shorten tstop, or "
-                    "raise/disable options.waveform_max_bytes"
-                ),
-            }
-        )
-        return None
-    waveform_path, header = persist_waveform_with_header(raw_path, waveform_decimate)
-    if analysis.get("kind") == "noise":
-        noise_fields["noise_representation"] = noise_representation(header)
-    return waveform_path
-
-
 def _worker_env_kwargs(
     threads_per_worker: int | None, pdk_root: str | None = None
 ) -> dict[str, Any]:
@@ -6094,6 +6071,7 @@ def _run_corner(
     complex_vectors: tuple[str, ...] = (),
     waveform_max_bytes: int | None = DEFAULT_WAVEFORM_MAX_BYTES,
     waveform_decimate: int | None = None,
+    waveform_vectors: tuple[str, ...] = (),
     ngspice_options: dict[str, Any] | None = None,
     transient_noise_seed: int | None = None,
     portable_roots: sim_portable.Roots | None = None,
@@ -6161,6 +6139,7 @@ def _run_corner(
             save_mode=save_mode,
             save_vectors=save_vectors,
             complex_vectors=complex_vectors,
+            waveform_vectors=waveform_vectors,
             ngspice_options=ngspice_options,
             transient_noise_seed=transient_noise_seed,
             stimulus_lines=stimulus_lines,
@@ -6441,6 +6420,11 @@ def _run_corner(
 
         status = _grade_corner(diagnostics, measurement_results, disqualifying)
         diagnostics.extend(sim_homotopy.recovery_diagnostics(engine, log_text))
+        diagnostics.extend(  # issue #8317: outside grading, like the cap warning
+            sim_waveform_artifact.missing_vector_diagnostics(
+                waveform_vectors, raw_path, log_text
+            )
+        )
 
         artifacts: dict[str, str | int | None] = {
             "log": None,
@@ -6470,6 +6454,8 @@ def _run_corner(
                         diagnostics,
                         noise_fields,
                         waveform_decimate,
+                        save_mode=save_mode,
+                        vectors=waveform_vectors,
                     )
                     if waveform_path is not None:
                         artifacts["waveform"] = waveform_path
@@ -6557,7 +6543,9 @@ def _run_corner(
         "diagnostics": diagnostics,
         "artifacts": artifacts,
         **noise_fields,
-        **sim_waveform_opts.report_field(waveform_decimate, artifacts),
+        **sim_waveform_opts.report_field(
+            waveform_decimate, artifacts, waveform_vectors
+        ),
         "monte_carlo": monte_carlo,
         # Additive/optional (issue #3252): the `corners.variants[]` name,
         # present only for a variant-axis request.
@@ -7074,6 +7062,7 @@ def _write_corner_deck(
     save_mode: str = DEFAULT_SAVE_MODE,
     save_vectors: tuple[str, ...] = (),
     complex_vectors: tuple[str, ...] = (),
+    waveform_vectors: tuple[str, ...] = (),
     ngspice_options: dict[str, Any] | None = None,
     transient_noise_seed: int | None = None,
     stimulus_lines: tuple[str, ...] = (),
@@ -7179,6 +7168,7 @@ def _write_corner_deck(
             save_mode=save_mode,
             save_vectors=save_vectors,
             complex_vectors=complex_vectors,
+            waveform_vectors=waveform_vectors,
             transient_noise_seed=transient_noise_seed,
             corner_dir=os.path.dirname(os.path.abspath(deck_path)),
         )
@@ -7251,6 +7241,7 @@ def _corner_deck_control_lines(
     save_mode: str = DEFAULT_SAVE_MODE,
     save_vectors: tuple[str, ...] = (),
     complex_vectors: tuple[str, ...] = (),
+    waveform_vectors: tuple[str, ...] = (),
     corner_dir: str = ".",
 ) -> list[str]:
     """The ``.control``/``.endc`` block of :func:`_write_corner_deck`'s
@@ -7425,7 +7416,7 @@ def _corner_deck_control_lines(
         lines.append("set filetype=ascii")
     lines.append(f"{analysis['kind']} {_sao.deck_args(point, analysis)}")
     if raw_path is not None:
-        lines.append(f"write {raw_path}")
+        lines.append(sim_waveform_opts.write_command(raw_path, waveform_vectors))
         lines.extend(sim_noise_spectrum.control_lines(analysis, raw_path))  # #7866
         if analysis["kind"] == "ac" and not measurements_spec:
             # An aborted sweep has no frequency vector to count (#7293).
