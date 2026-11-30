@@ -23,18 +23,30 @@
 # leaves a half-fetched or unpinned cache behind, and never disturbs a
 # complete cache that is already at its pin.
 #
+# "At its pin" means BOTH the marker and the checkout's real HEAD (`git
+# rev-parse HEAD`, read from <corpus>/.git) equal the pin. The marker is
+# untracked, so it survives a `git checkout` inside the cache that moves the
+# tree; trusting it alone would report a moved tree `present` and reuse it.
+# A marker that disagrees with HEAD, or a HEAD that cannot be read, is stale.
+# Not detected: uncommitted edits to the working tree under an at-pin HEAD
+# (use --force to refetch).
+#
 # Usage: scripts/fetch-librelane-corpora.sh [--force | --check]
 #   (no flag)  fetch every corpus not at its pin; one already at its pin is
 #              left alone (idempotent, no network)
 #   --force    refetch every corpus even when it is already at its pin
 #   --check    fetch nothing: print `<corpus>: present @ <sha>`,
-#              `stale @ <sha> (pinned <sha>)` or `missing (pinned <sha>)`
-#              for each, and exit 1 unless every corpus is at its pin
+#              `stale @ <HEAD> (pinned <sha>[; marker records <sha>])` or
+#              `missing (pinned <sha>)` for each, and exit 1 unless every
+#              corpus is at its pin (<HEAD> is `unknown` when it cannot be
+#              read)
 #
 # Environment knob (optional): KLT_LIBRELANE_CORPORA_DIR=<dir> uses <dir> as
 # the cache root instead of <checkout>/.cache/librelane-corpora -- the same
 # variable tests/helpers/librelane_corpus.py honours, for a shared or
 # read-only checkout.
+#
+# Requires git (the checkout's HEAD is read in every mode).
 #
 # Exit codes: 0 = every corpus at its pin; 1 = invalid pin file, a fetch that
 # could not complete (no network, commit no longer served), or --check finding
@@ -83,12 +95,11 @@ pin_field() {
     sed -n "s/^$(pin_prefix "$1")_$2=//p" "$PIN_FILE" | tr -d '\r'
 }
 
-# corpus_names: every `<name>_URL` key's corpus, lowercased, in file order.
-corpus_names() {
-    sed -n 's/^LIBRELANE_\([A-Z0-9_]*\)_URL=.*/\1/p' "$PIN_FILE" | tr 'A-Z_' 'a-z-'
-}
-
-# validate_pins: reject anything the two readers would not parse identically.
+# validate_pins: reject anything the two readers would not parse identically,
+# and set CORPUS_NAMES to every corpus the file declares (lowercased, in file
+# order). A corpus is declared by ANY of its keys, not only `_URL`: a group
+# that lost its URL must fail validation, not vanish from the inventory.
+CORPUS_NAMES=""
 validate_pins() {
     local key value seen=" " name url commit
     while IFS='=' read -r key value || [[ -n "$key" ]]; do
@@ -102,12 +113,20 @@ validate_pins() {
         [[ -n "$value" ]] || die "$PIN_FILE: empty value for $key"
         case "$seen" in *" $key "*) die "$PIN_FILE: duplicate key $key" ;; esac
         seen="$seen$key "
+        name="${key#LIBRELANE_}"
+        name="$(printf '%s' "${name%_*}" | tr 'A-Z_' 'a-z-')"
+        case " $CORPUS_NAMES " in
+            *" $name "*) ;;
+            *) CORPUS_NAMES="${CORPUS_NAMES:+$CORPUS_NAMES }$name" ;;
+        esac
     done <"$PIN_FILE"
-    for name in $(corpus_names); do
+    for name in $CORPUS_NAMES; do
         url="$(pin_field "$name" URL)"
         commit="$(pin_field "$name" COMMIT)"
+        [[ -n "$url" && -n "$commit" ]] ||
+            die "$PIN_FILE: corpus '$name' needs both $(pin_prefix "$name")_URL and $(pin_prefix "$name")_COMMIT"
         [[ "$url" =~ ^(https|file):// ]] ||
-            die "$PIN_FILE: $(pin_prefix "$name")_URL must be an http(s) or file URL, got '$url'"
+            die "$PIN_FILE: $(pin_prefix "$name")_URL must be an https:// or file:// URL, got '$url'"
         [[ "$commit" =~ ^[0-9a-f]{40}$ ]] ||
             die "$PIN_FILE: $(pin_prefix "$name")_COMMIT must be 40 lower-case hex characters, got '$commit'"
     done
@@ -120,6 +139,16 @@ marker_commit() {
         head -n1 "$1/$MARKER" | tr -d '\r\n'
     fi
     return 0
+}
+
+# head_commit <dest>: the commit the cache checkout's HEAD really is at, or ''
+# when it cannot be read (no .git, not a repository, git failed). --git-dir
+# names the repository outright: git run in <dest> would otherwise walk up
+# (the cache lives inside the enclosing checkout) and report THAT repository's
+# HEAD, and an inherited GIT_DIR would be followed instead.
+head_commit() {
+    [[ -d "$1/.git" ]] || return 0
+    git --git-dir="$1/.git" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true
 }
 
 # fetch_one <name> <url> <commit> <dest> <branch>: fetch the pinned commit
@@ -150,37 +179,42 @@ fetch_one() {
 
 trap '[ -n "$SCRATCH" ] && rm -rf "$SCRATCH"' EXIT
 
-if [[ "$MODE" != check ]]; then
-    command -v git >/dev/null 2>&1 || die "git is required on PATH"
-fi
+command -v git >/dev/null 2>&1 || die "git is required on PATH"
 validate_pins
-names="$(corpus_names)"
-[[ -n "$names" ]] || die "$PIN_FILE pins no corpus (no LIBRELANE_*_URL key)"
+[[ -n "$CORPUS_NAMES" ]] || die "$PIN_FILE pins no corpus (no LIBRELANE_* key)"
 
 not_at_pin=0
-for name in $names; do
+for name in $CORPUS_NAMES; do
     url="$(pin_field "$name" URL)"
     commit="$(pin_field "$name" COMMIT)"
     branch="$(pin_field "$name" BRANCH)"
     dest="$CACHE_DIR/$name"
     have="$(marker_commit "$dest")"
+    head="$(head_commit "$dest")"
+    at_pin=0
+    [[ -n "$have" && "$have" == "$commit" && "$head" == "$commit" ]] && at_pin=1
     if [[ "$MODE" == check ]]; then
         if [[ -z "$have" ]]; then
             echo "$name: missing (pinned $commit)"
             not_at_pin=1
-        elif [[ "$have" != "$commit" ]]; then
-            echo "$name: stale @ $have (pinned $commit)"
+        elif [[ "$at_pin" == 0 ]]; then
+            if [[ "$head" != "$have" ]]; then
+                echo "$name: stale @ ${head:-unknown} (pinned $commit; marker records $have)"
+            else
+                echo "$name: stale @ $have (pinned $commit)"
+            fi
             not_at_pin=1
         else
             echo "$name: present @ $commit"
         fi
         continue
     fi
-    if [[ "$have" == "$commit" && "$MODE" == fetch ]]; then
+    if [[ "$at_pin" == 1 && "$MODE" == fetch ]]; then
         echo "$name: $dest @ $commit (already present; use --force to refetch)"
         continue
     fi
-    [[ -z "$have" ]] || echo "$name: present at $have; refetching the pinned $commit"
+    [[ -z "$have" ]] ||
+        echo "$name: present at ${head:-an unreadable HEAD} (marker records $have); refetching the pinned $commit"
     fetch_one "$name" "$url" "$commit" "$dest" "$branch" || exit 1
 done
 

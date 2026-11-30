@@ -29,9 +29,9 @@ corpora, stays green.
 
 | Piece | Role |
 | ----- | ---- |
-| `scripts/librelane-corpora-pins.env` | The **one** place the pins live. `KEY=VALUE`, parsed (never sourced) by the script and by the helper under the same rules; an unknown key, a duplicate, an empty value, a non-URL or a malformed commit fails closed in both. |
-| `scripts/fetch-librelane-corpora.sh` | `git fetch --depth 1 <url> <commit>` into a scratch directory, verifies `HEAD` equals the pin, writes `.fetched-commit`, then moves the directory into place -- so a failed or interrupted run never leaves a half-fetched cache and never disturbs one already at its pin. Idempotent: a corpus already at its pin is left alone (no network). `--force` refetches; `--check` fetches nothing and exits 1 unless every corpus is at its pin. |
-| `.cache/librelane-corpora/<corpus>/` | The cache (gitignored). One shallow checkout per corpus; `.fetched-commit` records its verified `HEAD`. `$KLT_LIBRELANE_CORPORA_DIR` overrides the root for a shared or read-only checkout. |
+| `scripts/librelane-corpora-pins.env` | The **one** place the pins live. `KEY=VALUE`, parsed (never sourced) by the script and by the helper under the same rules; an unknown key, a duplicate, an empty value, a URL that is not `https://` or `file://`, a malformed commit, or a corpus missing its `_URL` or its `_COMMIT` fails closed in both. A corpus is declared by any of its keys, so a group that lost its `_URL` is rejected rather than silently dropped. |
+| `scripts/fetch-librelane-corpora.sh` | `git fetch --depth 1 <url> <commit>` into a scratch directory, verifies `HEAD` equals the pin, writes `.fetched-commit`, then moves the directory into place -- so a failed or interrupted run never leaves a half-fetched cache and never disturbs one already at its pin. Idempotent: a corpus already at its pin is left alone (no network). `--force` refetches; `--check` fetches nothing and exits 1 unless every corpus is at its pin (marker **and** the checkout's real `HEAD`, below). Needs git in every mode. |
+| `.cache/librelane-corpora/<corpus>/` | The cache (gitignored). One shallow checkout per corpus; `.fetched-commit` records the `HEAD` verified at fetch time. `$KLT_LIBRELANE_CORPORA_DIR` overrides the root for a shared or read-only checkout. |
 | `tests/helpers/librelane_corpus.py` | Finds the cache (`$KLT_LIBRELANE_CORPORA_DIR`, then the active checkout, then the checkout a Loom worktree hangs off), exposes `requires_corpus(name)` (a `pytest.mark.skipif`-style gate), `corpus_root(name)` and `corpus_provenance(...)`. |
 
 GitHub serves any commit that is still reachable by SHA, so each pin is a
@@ -59,10 +59,29 @@ def test_something(record_property):
     )
 ```
 
-A cache whose marker records a different commit than the pin is never used
-and never skipped over silently: the gate does not skip, and `corpus_root`
-raises with both commits and the remedy, so a stale cache fails loudly
-instead of testing unpinned data.
+**"At the pin" is decided by the checkout, not by the marker alone.** Both
+readers (the script and the helper) require the `.fetched-commit` marker
+*and* the checkout's real `HEAD` (`git --git-dir=<cache>/<corpus>/.git
+rev-parse HEAD`) to equal the pin. The marker is untracked, so it survives a
+`git checkout` inside the cache that moves the tree; a reader that trusted it
+alone would call that cache `present`, reuse it, and report the pinned
+commit's provenance for files from another commit. `--git-dir` names the
+repository outright because the cache sits inside this checkout: git run in
+the cache directory would otherwise walk up and report *this* repository's
+`HEAD`.
+
+A cache that is not at the pin -- a marker for another commit, a `HEAD` that
+differs from the marker, or a `HEAD` that cannot be read (no `.git`, no git
+on `PATH`) -- is never used and never skipped over silently: `--check`
+prints `stale @ <HEAD> (pinned <sha>; marker records <sha>)` and exits 1, a
+plain run refetches it, the gate does not skip, and `corpus_root` and
+`corpus_provenance` raise with the commits involved and the remedy, so a
+stale cache fails loudly instead of testing (or attesting) unpinned data.
+
+**Not detected:** uncommitted edits to the working tree under an at-pin
+`HEAD` (a modified or deleted file). Checking would mean stat-ing every file
+of a 400 MB cache on each test collection; run
+`scripts/fetch-librelane-corpora.sh --force` if a cache may have been edited.
 
 ## Licence
 
@@ -220,7 +239,8 @@ commits. There is nothing to pin, so the pin file has no entry for it.
 "Applies" means the corpus ships the input the check needs; nothing has been
 run through `klt` yet (slices B–E of #8206: #8210 for the ci-designs layouts,
 #8208 for the step unit tests, #8209 for the metrics, #8211 for the wrapper
-contract tests).
+contract tests). A check that compares one corpus's stored results with
+another corpus's inputs is subject to "Joining the corpora" below.
 
 | `klt` check | `ci-designs` | `step-unit-tests` | `metrics` |
 | ----------- | ------------ | ----------------- | --------- |
@@ -234,6 +254,34 @@ contract tests).
 | `klt place-and-route` | Applies to the configured designs (needs a PDK install) | Applies: `openroad.*` placement/routing/PDN cases and the `odb.*` cases as contract tests | `route__*`, `global_route__*`, `design__instance__displacement__*`, `antenna__*` |
 | Metrics mapping ([`metric-namespace.md`](metric-namespace.md)) | Design names match the metrics files | Not applicable | Applies: this is the corpus (#8209) |
 
+## Joining the corpora: the three pins are independent snapshots
+
+Each pin is a valid snapshot of its own repository, but together they are
+**not** the joint set LibreLane's CI used to produce the stored metrics. The
+pinned `metrics` snapshot is the `commit-00eebe1f84ea88507acb9ff83c8431fb5e89689c`
+branch, i.e. results measured from LibreLane commit `00eebe1f84ea`. That
+commit records its own test inputs as submodules of LibreLane
+(`git ls-tree -r 00eebe1f84ea… | grep ^160000`, read 2026-11-30):
+
+| Corpus | Inputs the measured flow used (submodule at LibreLane `00eebe1f84ea`) | Pinned here |
+| ------ | ---------------------------------------------------------------------- | ----------- |
+| `librelane-ci-designs` | `9d54df64bfd55d052ffb3c8bb3e482155cece3f0` (`test/designs`) | `eef8e18b03c4d5fadbaa48a6a72c2b9aee7e5372` |
+| `librelane-step-unit-tests` | `c847d6bc399983e6934f4d15bd054cf458d5992a` (`test/steps/all`) | `b221000b404735ce46c2ad7665c5561e832f4a1e` |
+
+**A flow-to-input comparison across these caches is not valid by default.**
+Comparing a stored metric (for example `design__instance__count` from the
+`metrics` cache) with what `klt` computes from the design in the `ci-designs`
+cache assumes the metric was produced from that very tree, and it was
+produced from the other commit in the table. Before such a comparison, either
+verify that the specific input blob is identical at both commits
+(`git rev-parse <commit>:<path>` for the measured and the pinned commit; fetch
+the measured one with `git fetch --depth 1 <url> <full sha>`), or use the
+measured flow's own submodule commits for that comparison. No re-pin is
+implied: every pin stays a valid independent snapshot, and comparisons that
+need only one corpus (a `klt` check on a step case against that case's own
+expectation, a `klt` check on a layout) are unaffected. The slices that join
+corpora (#8209, #8210) should state which of the two they did.
+
 ## Size
 
 Measured with `du -sh` on the fetched cache, 2026-11-30:
@@ -245,9 +293,11 @@ Measured with `du -sh` on the fetched cache, 2026-11-30:
 | `metrics` | 1.3 MB | 0.8 MB | 2.1 MB |
 | **Total** | | | **401 MB** |
 
-The `.git` directory is kept so `git -C <cache>/<corpus> rev-parse HEAD`
-cross-checks the marker and `git ls-files` lists the pinned tree; dropping it
-would save 91 MB and is a reasonable later change if the cache size matters.
+The `.git` directory is kept because both readers read the checkout's real
+`HEAD` from it (see "Pins, fetch, cache and the test helper") and compare it
+with the marker and the pin; `git ls-files` also lists the pinned tree.
+Dropping it would save 91 MB but leave no way to verify a cache, so every
+cache would read as `stale`; it is not a free cleanup.
 
 ## Corrections to the original findings (2026-11-30)
 
@@ -278,7 +328,7 @@ After `scripts/fetch-librelane-corpora.sh`, with the cache root at
 
 ```bash
 for c in ci-designs step-unit-tests metrics; do
-  git -C ".cache/librelane-corpora/$c" rev-parse HEAD      # must equal the pin
+  git -C ".cache/librelane-corpora/$c" rev-parse HEAD      # must equal the pin (the readers check this)
   git -C ".cache/librelane-corpora/$c" ls-files | wc -l
 done
 git -C .cache/librelane-corpora/ci-designs ls-files | grep -E '\.(gds|def|lef|mag)(\.gz)?$'
