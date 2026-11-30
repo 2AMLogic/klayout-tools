@@ -554,6 +554,27 @@ bodies" must now also read `inspected_count`, because a pre-#5749
 describes the new field. See `docs/cli/lvs.md`'s `body_verification` field
 table.
 
+`klt lvs` gains an additive, always-present top-level
+`top_level_pin_anchoring` block (issue #8197),
+`{"enabled": <boolean>, "anchored_pin_count": <integer>}`: the *effective*
+top-level pin anchoring state of the compare, reported beside `status` like
+`power_connectivity`/`body_verification` and never folded into it.
+`options.anchor_top_level_pins` stays what it was — the request echo,
+`null` when the option was omitted, so a committed report round-trips into
+`--check --rerun` — which left "did anchoring run?" answerable only by
+pinning the informational `topology.top_level_pins_anchored` entry in
+`mismatches[]`, coupling a safety property to an entry's shape and to the
+engine's current default. `enabled` is the option as resolved (the
+form-dependent default when omitted; always `false` on the netgen engine,
+which cannot anchor), and `anchored_pin_count` is the number the entry's
+`details.pin_count` already carried, in a named place. The entry is
+unchanged, the block does not feed grading, and `--rerun` excludes the block
+from drift for a report committed before it existed. Omitted on the
+`klayout-runset` engine, which has no such option. No `schema_version` bump;
+`docs/schemas/lvs-response.schema.json` lists the block as required and
+describes its two fields. See `docs/cli/lvs.md`'s "Top-level pin anchoring"
+and its `top_level_pin_anchoring` field row.
+
 **A new key in a documented open map, and a new member on one class of that
 map's entries, are additive.** `klt functional-verification`'s
 `environment.sdf.dropped` is documented as an open map keyed by class name,
