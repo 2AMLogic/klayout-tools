@@ -827,6 +827,32 @@ def _evaluate_category_set_assertion(
     }
 
 
+#: ``coverage_assertion.unsatisfied_reason`` when a narrowed native deck
+#: selection could not be measured (issue #8338).
+UNMEASURED_DECK_SELECTION = "unmeasured_deck_selection"
+
+
+def _gate_assertion_on_selection(
+    assertion: dict[str, Any] | None, selection: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """Issue #8338: a caller-vouched assertion on a narrowed GF180 selection
+    (``decks=all,-<tag>``, or a selection whose scope is unknown) holds only
+    when the selection is fully measured: the omitted decks are known and
+    every selected deck started (``not_reached == []``). The omitted decks
+    are recorded as ``omitted_decks`` so the partial verdict names what was
+    excluded. A count or set mismatch has already raised by this point; this
+    gate only withholds satisfaction, it never turns a match into an error.
+    """
+    if assertion is None or selection is None or selection["narrowed"] is False:
+        return assertion
+    gated = {**assertion, "omitted_decks": selection["omitted"]}
+    measured = selection["omitted"] is not None and selection["not_reached"] == []
+    if assertion["satisfied"] and not measured:
+        gated["satisfied"] = False
+        gated["unsatisfied_reason"] = UNMEASURED_DECK_SELECTION
+    return gated
+
+
 def _unmodeled_rules_for_deck(deck_file: str) -> list[str]:
     """Official rule ids the deck knowingly does not check (issue #3812).
 
@@ -1314,6 +1340,15 @@ def run_drc_klayout_engine(
     independently: the names must be reviewed for the deck revision,
     switches and inputs in use, not copied from the accepted run.
 
+    On a narrowed GF180 native selection (``native_deck.deck_selection.
+    narrowed`` not ``False``, e.g. ``decks=all,-density``) a matching
+    assertion is satisfied only when the selection is fully measured --
+    ``omitted`` known and ``not_reached == []`` (issue #8338). Otherwise
+    ``satisfied`` is ``False`` with ``unsatisfied_reason:
+    "unmeasured_deck_selection"`` and coverage stays unknown. Either way
+    the assertion records ``omitted_decks``, so a satisfied run's
+    ``clean_partial`` names what was excluded.
+
     ``pdk_variant``/``pdk_root`` (the ``--pdk``/``--pdk-root`` flags, issue
     #1901) are resolved via :func:`klayout_tools.pdk.find_pdk`, when either
     is given, purely so ``provenance.pdk`` can record which PDK revision the
@@ -1454,8 +1489,11 @@ def run_drc_klayout_engine(
             report_path, dbu
         )
         _attribute_violations_to_instances(violations, top_cells[0])  # issue #5661
-        coverage_assertion = _evaluate_category_assertion(
-            expected_rule_categories, rule_categories, deck_errored, expected_names
+        coverage_assertion = _gate_assertion_on_selection(
+            _evaluate_category_assertion(
+                expected_rule_categories, rule_categories, deck_errored, expected_names
+            ),
+            selection,
         )
         deck_output = _klayout_deck_output(completed.stdout, work_dir)
     finally:
