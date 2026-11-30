@@ -595,11 +595,6 @@
     },
     {
       "file": "src/klayout_tools/place_and_route.py",
-      "function": "_extract_stage_metrics",
-      "complexity": 23
-    },
-    {
-      "file": "src/klayout_tools/place_and_route.py",
       "function": "_power_delivery_lines",
       "complexity": 11
     },
