@@ -1043,8 +1043,10 @@ the `klayout` build resolved into the attesting `klt` process (`null` when
 declared `checks[].argv` command that imports `klayout.db` ran against (issue
 #8201): the command runs with the attesting venv's `bin` stripped from `PATH`,
 so it imports whatever `klayout` its own resolved interpreter has, and the two
-agree only outside a venv or when the caller pins that interpreter to the same
-`klayout` version
+agree only when that interpreter carries the same `klayout` version klt
+resolved — for a bare `python3`, whichever comes first on the caller's `PATH`
+after the strip; outside a venv that `PATH` is unchanged, which is no guarantee
+of agreement either
 ([cli/signoff.md](cli/signoff.md#item-2-declared-checks-optional---inventory-issue-4767),
 "Pinning `klayout` for item-2 regeneration"). Like `klt_version`, it is
 a version string in the `--check`/`--rerun` exclusion set, so committed
@@ -2768,9 +2770,12 @@ Two behaviours worth knowing when running `--attest` or grading a manifest:
   attesting `klt`.** Inventory commands run with the invoking environment,
   except that when `klt` itself runs inside a venv
   (`sys.prefix != sys.base_prefix`, as under `uvx`/pipx) that venv's `bin`
-  directory is removed from `PATH`, so a bare `python3` resolves to the
-  repo's interpreter, not the tool's. The one name the stripping must not
-  remove is restored: a run-scoped shim directory holding a single `klt`
+  directory is removed from `PATH`, so a bare `python3` is whichever
+  `python3` comes first on what remains — never klt's own interpreter, and
+  with klt in the repository's own `.venv` the *system* one unless the caller
+  puts another first (issue #8201; see
+  [cli/signoff.md](cli/signoff.md#item-2-declared-checks-optional---inventory-issue-4767)).
+  The one name the stripping must not remove is restored: a run-scoped shim directory holding a single `klt`
   symlink to the venv's entry point is **prepended** to the declared
   command's `PATH`, so `klt` on it is always the `klt` running the
   attestation — the venv's when attesting from a venv, the host's when not.
