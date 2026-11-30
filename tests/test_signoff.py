@@ -31,6 +31,7 @@ from helpers.subprocess_fakes import fake_completed
 from helpers.tool_probes import SKIP_NO_NGSPICE as requires_ngspice
 from klayout_tools import signoff as signoff_module
 from klayout_tools import signoff_attest as attest_module
+from klayout_tools import signoff_classify, signoff_envelopes
 from klayout_tools._provenance import layout_geometry_digest
 from klayout_tools._report_verify import strip_path_patterns
 from klayout_tools.build_identity import grading_ruleset_id
@@ -4160,7 +4161,7 @@ def test_every_recognized_kind_declares_a_typed_shape():
     """Drift guard: every kind `_classify` can return has a declared typed
     shape backing it, so adding a kind without a shape (which would silently
     re-open the unvalidated path for that kind) fails here."""
-    assert set(signoff_module._ENVELOPE_SHAPES) == {
+    assert set(signoff_envelopes._ENVELOPE_SHAPES) == {
         "drc",
         "lvs",
         "sim",
@@ -13694,7 +13695,7 @@ def test_input_artifact_fields_name_only_recognised_kinds_and_fields():
     actually carries -- a typo here would silently disable verification for
     that kind rather than fail."""
     for kind, fields in signoff_module._INPUT_ARTIFACT_FIELDS.items():
-        shape = signoff_module._ENVELOPE_SHAPES[kind]
+        shape = signoff_envelopes._ENVELOPE_SHAPES[kind]
         declared = set(shape.__required_keys__) | set(shape.__optional_keys__)
         assert fields, kind
         assert set(fields) <= declared, kind
@@ -17953,7 +17954,7 @@ def test_synthesize_response_classifies_as_synthesize():
 def test_synthesize_shape_does_not_capture_other_kinds():
     for envelope in (ERC_CLEAN_ENVELOPE, EXTRACT_ENVELOPE, DRC_CLEAN_ENVELOPE):
         assert signoff_module._classify(envelope, "x.json") != "synthesize"
-    assert not signoff_module._is_synthesize_shape(EXTRACT_ENVELOPE)
+    assert not signoff_classify._is_synthesize_shape(EXTRACT_ENVELOPE)
 
 
 def test_synthesize_citation_grades_item_1_met_with_matching_pin(tmp_path):
@@ -18265,7 +18266,5 @@ def test_attest_command_timeout_s_plumbed_and_defaults(monkeypatch):
 
 @pytest.mark.parametrize("bad", ["60", True, 0, -1, float("nan"), float("inf"), 21601])
 def test_attest_command_timeout_s_refused(bad):
-    from klayout_tools import signoff_attest
-
-    with pytest.raises(signoff_attest.AttestationError, match=r"f\.timeout_s"):
-        signoff_attest._command_spec({"argv": ["x"], "timeout_s": bad}, "f", ".")
+    with pytest.raises(attest_module.AttestationError, match=r"f\.timeout_s"):
+        attest_module._command_spec({"argv": ["x"], "timeout_s": bad}, "f", ".")

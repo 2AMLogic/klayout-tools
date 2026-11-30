@@ -18,7 +18,7 @@ Every caller lives in ``extract.py``: ``run_extract`` assembles the bulk of
 the report from these functions, and ``_extract_netlist`` calls
 :func:`_net_label_positions` once while the layout is still open. The report uses
 :func:`_pin_index_by_net_id` from the pin-cluster helpers.
-:func:`_describe_layers_in_set` and :func:`_each_pin_net` serve only this module.
+:func:`_describe_layers_in_set` serves only this module.
 
 The extraction report and the parasitic writers share precision and feed
 constants from ``extract_base``.
@@ -455,7 +455,6 @@ def _describe_nets(
     :func:`_net_label_positions` use cluster identity. ``label_positions_um``
     lists the drawn label locations, defaulting to an empty list.
     """
-    pin_nets = {pin.expanded_name() for pin in _each_pin_net(circuit)}
     pin_index_by_net_id = _pin_index_by_net_id(circuit)
     label_positions = net_label_positions or {}
 
@@ -465,7 +464,7 @@ def _describe_nets(
         nets.append(
             {
                 "name": spice_safe_net_name(raw_name),
-                "pin": raw_name in pin_nets,
+                "pin": bool(net.pin_count()),
                 "device_count": net.terminal_count(),
                 "structural_id": _net_structural_id(net, runset_label_ids),
                 "net_id": net.cluster_id,
@@ -855,13 +854,3 @@ def _describe_parasitics_overlap_gaps(
                 }
             )
     return gaps
-
-
-def _each_pin_net(circuit: kdb.Circuit) -> list[kdb.Net]:
-    """The distinct nets exposed as circuit pins."""
-    result = []
-    for pin in circuit.each_pin():
-        net = circuit.net_for_pin(pin.id())
-        if net is not None:
-            result.append(net)
-    return result

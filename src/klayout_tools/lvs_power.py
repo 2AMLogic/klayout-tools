@@ -54,8 +54,8 @@ def _parse_power_connectivity(
     The *echo* keeps the caller's own spelling, so a committed report still
     round-trips back into the request document it came from.
 
-    A wrong-shaped value is a clean request error, matching every other
-    option parser in this module (see :func:`_parse_compare_parameters`).
+    A wrong-shaped value is a clean request error, matching every other option
+    parser; see :func:`~klayout_tools.lvs_compare_parameters.parse_compare_parameters`.
     """
 
     if "power_connectivity" not in options:

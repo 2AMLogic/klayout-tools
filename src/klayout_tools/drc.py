@@ -2441,8 +2441,12 @@ def run_drc(
 
     ``negative_control`` (issue #4320, ``--negative-control``) names a
     known-bad layout the same deck is run over *first*, with the same
-    ``top``/``rules``/pdk options but no waivers (a waiver must not hide the
-    control's violations). A fixture with no violation, or one missing a
+    ``rules``/pdk options but no waivers (a waiver must not hide the
+    control's violations). ``top`` is the real layout's scope: a fixture
+    without that cell but with exactly one top cell of its own is checked on
+    that cell (issue #8218) and the block records it as ``"top"``; any other
+    error the fixture run raises is prefixed ``negative control '<path>':``.
+    A fixture with no violation, or one missing a
     ``negative_control_categories`` rule id, raises :class:`DrcError` (code
     ``negative_control_failed``) and no verdict is reached for ``path``. On
     success the report gains the native engine's ``negative_control`` block;
@@ -2463,16 +2467,17 @@ def run_drc(
     tile_pair = parse_tile(tile) if isinstance(tile, str) else tile
     control_result = None
     if negative_control is not None:
-        control = run_drc(
+        # Function-level: `drc_negative_control` imports this module.
+        from .drc_negative_control import run_curated_control
+
+        control_result = run_curated_control(
             negative_control,
-            deck_name=deck_name,
-            top=top,
-            pdk_variant=pdk_variant,
-            pdk_root=pdk_root,
-            rules=rules,
-        )
-        control_result = _grade_negative_control(
-            control, negative_control, negative_control_categories
+            deck_name,
+            top,
+            pdk_variant,
+            pdk_root,
+            rules,
+            negative_control_categories,
         )
     setup = _prepare_drc(
         path, deck_name, top, pdk_variant, pdk_root, rules, waivers_file, tile_pair
@@ -2490,35 +2495,6 @@ def run_drc(
     if control_result is not None:
         report["negative_control"] = control_result
     return report
-
-
-def _grade_negative_control(
-    control: dict[str, Any],
-    control_path: str,
-    categories: list[str] | None,
-) -> dict[str, Any]:
-    """Require a known-bad fixture to trigger the specified categories on this deck."""
-    found = sorted({v["rule"] for v in control["violations"]})
-    missing = sorted(set(categories or []) - set(found))
-    if control["violation_count"] < 1 or missing:
-        detail = (
-            f"missing expected categories {missing}"
-            if control["violation_count"] and missing
-            else "no violations reported"
-        )
-        raise DrcError(
-            f"negative control {control_path!r} failed on the same deck: "
-            f"{detail} -- the deck may not have executed its rules, so a "
-            "clean verdict on the real layout cannot be trusted",
-            code=CODE_NEGATIVE_CONTROL_FAILED,
-        )
-    return {
-        "file": control_path,
-        "status": "passed",
-        "violation_count": control["violation_count"],
-        "rules_found": found,
-        "expected_categories": sorted(categories or []),
-    }
 
 
 def drc_exit_code(report: dict[str, Any]) -> int:

@@ -209,6 +209,7 @@ from .lvs_base import (  # noqa: F401 -- shared vocabulary re-exported by lvs
     RULE_POWER_UNEXPECTED_PIN_NET,
     STATUS_INCONCLUSIVE,
     LvsError,
+    find_device_class,
 )
 from .lvs_body import (
     _body_inspected_and_unverified_counts,
@@ -228,6 +229,7 @@ from .lvs_combine import (
     _unmatched_combine_devices_per_circuit_warnings,  # noqa: F401
     _validate_combine_device_classes,
 )
+from .lvs_compare_parameters import apply_compare_parameters
 from .lvs_coverage import (
     _coverage_kind,
     _geometry_disclosure_kind,
@@ -1161,7 +1163,8 @@ def run_lvs(
     excluded parameter is disclosed as a ``severity: "warning"``
     ``device.parameter_excluded`` entry, so a ``"match"`` reached this way
     is never silently indistinguishable from a full parameter compare. See
-    :func:`_parse_compare_parameters` and :func:`_apply_compare_parameters`.
+    :func:`~klayout_tools.lvs_compare_parameters.parse_compare_parameters` and
+    :func:`apply_compare_parameters`.
 
     ``device.geometry_not_compared`` (issue #2461) closes the last silent
     gap in that family, and needs no option at all to reach: KLayout marks
@@ -1338,13 +1341,13 @@ def run_lvs(
     # branch below rejects any `request.hints` outright (no equivalent hook
     # in that engine's scope), so this stays empty for every netgen run.
     equivalent_pins_applied: dict[str, list[list[str]]] = {}
-    # Issue #2692: populated only for `engine == "klayout"` (the netgen engine
-    # has no `same_nets` equivalent -- `_parse_anchor_top_level_pins` already
-    # rejected an explicit opt-in there), and only when anchoring is enabled
-    # for this reference form. `anchored_pins` feeds `_build_mismatches`'s
-    # same-nets reconciliation (a refused anchor is a `hints.rejected`
-    # finding); `anchor_warnings` is the single disclosure entry appended with
-    # the other request-side disclosures further down.
+    # Issue #2692: populated only for `engine == "klayout"` (the netgen engine has no
+    # `same_nets` equivalent -- `_parse_anchor_top_level_pins` already rejected an
+    # explicit opt-in there), and only when anchoring is enabled for this reference
+    # form. `anchored_pins` feeds `_build_mismatches`'s same-nets reconciliation (a
+    # refused anchor is a `hints.rejected` finding) and, by its length, the
+    # `top_level_pin_anchoring` block (issue #8197); `anchor_warnings` is the single
+    # disclosure entry appended with the other request-side disclosures further down.
     anchored_pins: list[_TopLevelPinAnchor] = []
     anchor_warnings: list[dict[str, Any]] = []
     constant_bindings: list[_ConstantNetBinding] = []
@@ -1403,7 +1406,7 @@ def run_lvs(
             placeholder_excluded,
             excluded_parameters,
             deck_narrowed,
-        ) + _apply_compare_parameters(
+        ) + apply_compare_parameters(
             opts.compare_parameters,
             layout_netlist,
             reference_netlist,
@@ -1417,7 +1420,7 @@ def run_lvs(
 
         # Issue #2461: read the two netlists' device-class state *after* every
         # hook above has had its say (`enable_parameter` flips `is_primary` in
-        # place, so this has to run downstream of `_apply_compare_parameters`
+        # place, so this has to run downstream of `apply_compare_parameters`
         # to describe the compare that is actually about to happen) and
         # *before* the comparer is built. Read-only -- it changes nothing
         # about the compare, it only records what the compare will cover.
@@ -1516,11 +1519,10 @@ def run_lvs(
                     layout_circuit,
                     reference_circuit,
                 )
-                # Issue #2692: re-declared on the fresh comparer for exactly
-                # the same reason the hints above are -- an anchor is comparer
-                # state, so the second pass would otherwise compare on
-                # topology alone and could reach a `"match"` the first,
-                # anchored pass had already refused.
+                # Issue #2692: re-declared on the fresh comparer for exactly the same
+                # reason the hints above are -- an anchor is comparer state, so the
+                # second pass would otherwise compare on topology alone and could reach
+                # a `"match"` the first, anchored pass had already refused.
                 constant_bindings, constant_warnings = _apply_constant_nets(
                     comparer,
                     request.get("hints") or {},
@@ -1753,6 +1755,8 @@ def run_lvs(
         constant_bindings=constant_bindings,
         power_connectivity=power_connectivity,
         body_verification=body_verification,
+        anchor_top_level_pins=anchor_top_level_pins,
+        anchored_pins=anchored_pins,
         device_parameter_coverage=device_parameter_coverage,
         counts=counts,
         device_classes=device_classes,
@@ -2110,7 +2114,7 @@ def _reconstruct_lvs_request(
     # ...]}` mapping verbatim, same rationale as `combine_devices_per_circuit`
     # just above -- a `null`/missing entry (the option was never set) is left
     # out entirely, not reconstructed as `{}` (which
-    # `_parse_compare_parameters` would itself reject as invalid).
+    # `parse_compare_parameters` would itself reject as invalid).
     compare_parameters = echoed.get("compare_parameters")
     if isinstance(compare_parameters, dict) and compare_parameters:
         options["compare_parameters"] = {
@@ -2326,9 +2330,9 @@ def rerun_lvs_report(
             "reference_conversion",
             "options",
             "power_connectivity",
-            # Issue #1983: same rule -- a report committed before the
-            # `body_verification` block existed cannot have drifted in it.
+            # Issues #1983/#8197: a report predating a block cannot have drifted in it.
             "body_verification",
+            "top_level_pin_anchoring",
             "ignored_layers",
             "warnings",
             "pin_set_difference",
@@ -2337,12 +2341,11 @@ def rerun_lvs_report(
         )
         if field not in committed
     )
-    # Issue #1952 (extended by #2692's `anchor_top_level_pins`): the same "a
-    # field the committed report never carried cannot itself have drifted"
-    # rule, one level down -- a report committed after issue #1205 added the
-    # `options` echo but before one of these options existed has an `options`
-    # block without that key, and the current build's richer echo is not
-    # drift.
+    # Issue #1952 (extended by #2692's `anchor_top_level_pins`): the same "a field the
+    # committed report never carried cannot itself have drifted" rule, one level down --
+    # a report committed after issue #1205 added the `options` echo but before one of
+    # these options existed has an `options` block without that key, and the current
+    # build's richer echo is not drift.
     committed_options = committed.get("options")
     for option in (
         "power_connectivity",
@@ -4671,22 +4674,6 @@ def _force_mismatch_on(status: str, findings: list[dict[str, Any]]) -> str:
 # --------------------------------------------------------------------------- #
 
 
-def _find_device_class(netlist: Any, name: str) -> Any:
-    """The device class named ``name`` in ``netlist``, matched exactly first
-    and then case-insensitively -- ``NetlistSpiceReader`` upper-cases a
-    ``.model``/element model name (``res_x`` -> ``RES_X``), so a request
-    naturally written in the netlist's own lower-case spelling still
-    resolves. ``None`` when no class matches."""
-    exact = netlist.device_class_by_name(name)
-    if exact is not None:
-        return exact
-    lowered = name.lower()
-    for candidate in netlist.each_device_class():
-        if candidate.name.lower() == lowered:
-            return candidate
-    return None
-
-
 def _device_class_names(netlist: Any) -> list[str]:
     """Every device-class name registered on ``netlist``, sorted -- used to
     make an unresolvable ``reference.device_bulk`` key's error message
@@ -4697,7 +4684,7 @@ def _device_class_names(netlist: Any) -> list[str]:
 def _find_or_create_net(circuit: Any, name: str) -> tuple[Any, bool]:
     """``(net, created)`` for the net named ``name`` on ``circuit``, matched
     exactly first and then case-insensitively (same reason as
-    :func:`_find_device_class`), creating it when the reference netlist does
+    :func:`find_device_class`), creating it when the reference netlist does
     not model that node at all -- the ordinary case for a bulk terminal a
     schematic reference simply does not carry."""
     exact = circuit.net_by_name(name)
@@ -4767,14 +4754,14 @@ def _apply_reference_device_bulk(
                 "reference net name"
             )
 
-        reference_class = _find_device_class(reference_netlist, model)
+        reference_class = find_device_class(reference_netlist, model)
         if reference_class is None:
             present = ", ".join(_device_class_names(reference_netlist)) or "none"
             raise LvsError(
                 f"request.reference.device_bulk: device class '{model}' not "
                 f"found in the reference netlist (classes present: {present})"
             )
-        layout_class = _find_device_class(layout_netlist, model)
+        layout_class = find_device_class(layout_netlist, model)
         if layout_class is None:
             present = ", ".join(_device_class_names(layout_netlist)) or "none"
             raise LvsError(
@@ -5108,8 +5095,8 @@ def _apply_reference_placeholder_values(
         parameter = _PLACEHOLDER_VALUE_PARAMETER.get(kind)
         if parameter is None:
             continue
-        reference_class = _find_device_class(reference_netlist, model)
-        layout_class = _find_device_class(layout_netlist, model)
+        reference_class = find_device_class(reference_netlist, model)
+        layout_class = find_device_class(layout_netlist, model)
         if reference_class is None or layout_class is None:
             # The class is not instantiated on one of the two sides; there is
             # nothing to pair and the ordinary compare already says so.
@@ -5217,330 +5204,6 @@ def _format_placeholder_value(value: float) -> str:
 
 
 # --------------------------------------------------------------------------- #
-# options.compare_parameters (issue #1928): scope which device-class
-# parameters take part in the compare
-# --------------------------------------------------------------------------- #
-
-
-def _parse_compare_parameters(
-    options: Mapping[str, Any],
-) -> dict[str, list[str]] | None:
-    """Resolve ``options.compare_parameters`` into an ordered
-    ``{<device-class name>: [<parameter name>, ...]}`` mapping, or ``None``
-    when the key is absent (issue #1928).
-
-    Every numeric parameter a device class declares is always compared by
-    KLayout's own ``NetlistComparer`` unless ``DeviceClass.enable_parameter``
-    is used to turn it off -- nothing in the request document reached that
-    hook before this option existed, so a single always-compared parameter
-    neither side can state identically (a geometry-derived layout-side value
-    a reference netlist's own device cards never carry, for instance) made
-    ``status: "match"`` unreachable, with no escape hatch narrower than
-    teaching one side to state the missing parameter (explicitly out of
-    scope for this option -- see :func:`_apply_compare_parameters`).
-
-    ``compare_parameters`` names, per device class, the parameters to
-    compare; every other parameter that class declares is disabled via
-    ``enable_parameter(name, False)`` before the comparer runs (see
-    :func:`_apply_compare_parameters`) and disclosed as a
-    ``severity: "warning"`` :data:`CATEGORY_DEVICE_PARAMETER_EXCLUDED` entry
-    per suppressed parameter, so a ``"match"`` reached this way is never
-    silently indistinguishable from a full parameter compare.
-
-    A wrong-shaped value is a clean request error, matching this module's
-    other option-parsing convention (see :func:`_parse_combine_devices`):
-    the value must be a non-empty JSON object whose keys are non-empty
-    device-class name strings and whose values are non-empty lists of
-    non-empty parameter-name strings. Naming a device class or parameter
-    that does not actually exist is *not* validated here -- that requires
-    resolving against the two netlists' own device classes, which is not yet
-    available at request-parse time; see :func:`_apply_compare_parameters`
-    for that check (the same two-stage split ``options.combine_devices``'s
-    list shape uses between :func:`_parse_combine_devices` and
-    :func:`_validate_combine_device_classes`).
-    """
-    if "compare_parameters" not in options:
-        return None
-    value = options["compare_parameters"]
-    if not isinstance(value, dict) or not value:
-        raise LvsError(
-            "options.compare_parameters must be a non-empty JSON object "
-            "mapping a device-class name to a non-empty list of parameter-"
-            'name strings to compare, e.g. {"NFET_01V8": ["W", "L"]}'
-        )
-    result: dict[str, list[str]] = {}
-    for class_name, params in value.items():
-        if not isinstance(class_name, str) or not class_name.strip():
-            raise LvsError(
-                "options.compare_parameters keys must be non-empty "
-                "device-class name strings"
-            )
-        if (
-            not isinstance(params, list)
-            or not params
-            or not all(isinstance(name, str) and name.strip() for name in params)
-        ):
-            raise LvsError(
-                f"options.compare_parameters['{class_name}'] must be a "
-                "non-empty list of non-empty parameter-name strings"
-            )
-        result[class_name.strip()] = [name.strip() for name in params]
-    return result
-
-
-def _record_excluded_parameters(
-    device_class: Any,
-    wanted_lower: set[str],
-    excluded_parameters: set[tuple[str, str]] | None,
-    narrowed_parameters: set[tuple[str, str]] | None = None,
-    primary_before: AbstractSet[str] = frozenset(),
-) -> None:
-    """Note every parameter ``_apply_compare_parameters`` just disabled on
-    ``device_class``, keyed by that side's own class spelling -- the two
-    sides' spellings can differ, see
-    :func:`_apply_reference_placeholder_values`.
-
-    **Two sets, because they answer two different questions** (issue #2654):
-
-    * ``excluded_parameters`` (issue #2461) -- *every* parameter this option
-      just disabled, whatever its state beforehand. This is the set the
-      classification pass downstream reads to keep itself from reporting a
-      ``device.property`` error on, or vetoing an
-      ``options.parameter_tolerance`` snap over, a parameter this run does
-      not compare. It has to stay complete: that pass deliberately walks
-      *secondary* parameters too (see
-      :func:`~klayout_tools.lvs_mismatch._param_pair_is_comparable`), so
-      dropping one from this set would put a difference the engine never
-      looked at back into ``mismatches[]``.
-    * ``narrowed_parameters`` (issue #2654) -- only the parameters this
-      option genuinely *took out of* the compare: the ones whose
-      ``is_primary`` was ``True`` before ``enable_parameter`` ran
-      (``primary_before``, lower-cased). A parameter the device class itself
-      already declared secondary was never going to be compared, so naming a
-      sibling parameter did not exclude it and the report must not say it
-      did -- it is disclosed as ``reason: "secondary"`` instead (see
-      :data:`PARAMETER_NOT_COMPARED_SECONDARY`).
-
-    A no-op for whichever set the caller did not ask for.
-    """
-    excluded = {
-        (device_class.name.lower(), param.name.lower())
-        for param in device_class.parameter_definitions()
-        if param.name.lower() not in wanted_lower
-    }
-    if excluded_parameters is not None:
-        excluded_parameters.update(excluded)
-    if narrowed_parameters is not None:
-        narrowed_parameters.update(
-            pair for pair in excluded if pair[1] in primary_before
-        )
-
-
-def _apply_compare_parameters(
-    spec: dict[str, list[str]] | None,
-    layout_netlist: Any,
-    reference_netlist: Any,
-    excluded_parameters: set[tuple[str, str]] | None = None,
-    narrowed_parameters: set[tuple[str, str]] | None = None,
-) -> list[dict[str, Any]]:
-    """Enable exactly the requested parameters on each named device class,
-    disabling every other declared parameter on **both** sides via
-    ``DeviceClass.enable_parameter`` before the comparer is constructed
-    (issue #1928).
-
-    ``spec`` is :func:`_parse_compare_parameters`'s resolved
-    ``{<device-class name>: [<parameter name>, ...]}`` mapping. Applied to
-    both sides' own ``DeviceClass`` instance for the named class (matched
-    case-insensitively via :func:`_find_device_class`, the same convention
-    ``reference.device_bulk``/``combine_devices``'s list shape already use,
-    since ``NetlistSpiceReader`` upper-cases class names read back from
-    SPICE while a deck-declared class keeps its own casing) -- symmetrically,
-    the same way :func:`_apply_reference_placeholder_values` excludes a
-    parameter on both sides, because ``NetlistComparer`` consults each
-    device's own class object, not a single shared one.
-
-    **Validation, never a silent no-op.** A device-class name that resolves
-    on *neither* side, or a parameter name not declared by the class on
-    either side it does resolve on, is a clean :class:`LvsError` naming the
-    typo and what is actually available -- the same "typo must be visible"
-    discipline ``hints.same_nets`` and ``options.combine_devices``'s array
-    form already apply (a silently-ignored typo here would look exactly like
-    a device class whose every parameter happens to agree, which is far more
-    dangerous than a typo that simply does nothing). A class named in
-    ``spec`` but present on only one side is legitimate (mirrors
-    ``options.combine_devices``'s own "present on just one side is not an
-    error" rule) and is scoped on that side alone.
-
-    **Narrower than teaching a side to state the missing parameter.** This
-    option does not compute or synthesize a value for the disabled
-    parameter on either side -- it removes that parameter from the compare
-    entirely, on both sides, for the named class. Reconciling *what* a
-    missing parameter should read (the way ``reference.device_bulk``
-    reconciles a missing bulk terminal) is a narrower, per-case fix this
-    issue deliberately leaves out of scope; this is the generic escape
-    hatch for when that narrower fix is not (yet) available.
-
-    Returns one ``severity: "warning"`` :data:`CATEGORY_DEVICE_PARAMETER_EXCLUDED`
-    entry per parameter this option **narrowed away** from a named class (one
-    entry regardless of how many sides that class resolves on, ``side:
-    "both"``), which ``run_lvs`` appends to ``mismatches[]``. The disclosure
-    is the point -- same discipline as ``device.bulk_reconciled``/
-    ``device.placeholder_value``: a ``"match"`` reached with a parameter
-    scoped out is never silently indistinguishable from one where every
-    parameter actually agreed.
-
-    **"Narrowed away", not "unnamed"** (issue #2654). Because the option can
-    only narrow, enabling one secondary parameter of a class necessarily
-    disables every other parameter that class declares -- so naming
-    ``["R", "L", "W"]`` on a resistor also disables its ``A``/``P``. Those
-    two were ``is_primary == False`` by ``DeviceClassResistor``'s own
-    definition and therefore never took part in any default compare either:
-    the caller's option changed nothing about them, and crediting it with
-    excluding them attributed to the caller an exclusion that is KLayout's
-    own class default (the caller asked for *more* coverage and the report
-    answered with two warnings saying it dropped two axes). Only a parameter
-    that was primary -- actually being compared -- immediately before this
-    function ran yields an entry; the rest are disclosed, accurately, as
-    ``reason: "secondary"`` by :func:`_device_parameter_coverage` and by the
-    ``device.geometry_not_compared`` warning beside it.
-
-    ``excluded_parameters`` (issue #2461) and ``narrowed_parameters``
-    (issue #2654), when given, collect ``(class name, parameter name)`` pairs
-    disabled here, lower-cased, under each resolved side's own class
-    spelling -- the first every one of them, the second only the ones that
-    were primary beforehand; see :func:`_record_excluded_parameters` for why
-    the two differ, and
-    :data:`~klayout_tools.lvs_mismatch.ExcludedParameters`. Before the first
-    set existed, the classification pass downstream still walked *every* declared
-    parameter and reported a ``device.property`` **error** for each one that
-    differed, including the very parameters disclosed as excluded right here
-    (issue #2462's measurement: a class scoped to ``["L", "W"]`` against a
-    placeholder-excluded reference reported error findings on ``R``/``A``/
-    ``P`` in the same report that said all three were excluded).
-    """
-    entries: list[dict[str, Any]] = []
-    if not spec:
-        return entries
-
-    known_classes: dict[str, str] = {}
-    for netlist in (layout_netlist, reference_netlist):
-        for device_class in netlist.each_device_class():
-            known_classes.setdefault(device_class.name.lower(), device_class.name)
-    unknown_classes = sorted(
-        {name for name in spec if name.lower() not in known_classes}
-    )
-    if unknown_classes:
-        available = ", ".join(sorted(known_classes.values())) or "(none)"
-        raise LvsError(
-            "options.compare_parameters names device class(es) present in "
-            f"neither the layout nor the reference netlist: "
-            f"{', '.join(unknown_classes)} -- device classes available "
-            f"across both sides: {available}"
-        )
-
-    for class_name, wanted_params in spec.items():
-        layout_class = _find_device_class(layout_netlist, class_name)
-        reference_class = _find_device_class(reference_netlist, class_name)
-        resolved_classes = [
-            device_class
-            for device_class in (layout_class, reference_class)
-            if device_class is not None
-        ]
-
-        known_params: dict[str, str] = {}
-        for device_class in resolved_classes:
-            for param in device_class.parameter_definitions():
-                known_params.setdefault(param.name.lower(), param.name)
-        unknown_params = sorted(
-            {name for name in wanted_params if name.lower() not in known_params}
-        )
-        if unknown_params:
-            available = ", ".join(sorted(known_params.values())) or "(none)"
-            raise LvsError(
-                f"options.compare_parameters['{class_name}'] names "
-                f"parameter(s) not declared by that device class: "
-                f"{', '.join(unknown_params)} -- parameters available on "
-                f"'{class_name}': {available}"
-            )
-
-        wanted_lower = {name.lower() for name in wanted_params}
-        compared_names = sorted(
-            {known_params[name] for name in wanted_lower if name in known_params}
-        )
-        resolved_name = resolved_classes[0].name
-
-        # Issue #2654: which parameters were *actually taking part* in the
-        # compare before this option ran, per resolved side.
-        # `enable_parameter` flips `is_primary` in place, so the snapshot has
-        # to be taken before the loop below -- and only a parameter that was
-        # primary here is one this option genuinely narrowed away (see the
-        # docstring's "Narrowed away, not unnamed").
-        primary_before: list[tuple[Any, frozenset[str]]] = [
-            (
-                device_class,
-                frozenset(
-                    param.name.lower()
-                    for param in device_class.parameter_definitions()
-                    if param.is_primary
-                ),
-            )
-            for device_class in resolved_classes
-        ]
-
-        for device_class, was_primary in primary_before:
-            for param in device_class.parameter_definitions():
-                device_class.enable_parameter(
-                    param.name, param.name.lower() in wanted_lower
-                )
-            _record_excluded_parameters(
-                device_class,
-                wanted_lower,
-                excluded_parameters,
-                narrowed_parameters,
-                was_primary,
-            )
-
-        # Primary on *either* resolved side is enough to disclose: the two
-        # sides' class objects are distinct (and a class resolving on one side
-        # only is legitimate), while the entry below is a single `side:
-        # "both"` disclosure per parameter.
-        narrowed_lower = {
-            name
-            for _, was_primary in primary_before
-            for name in was_primary
-            if name not in wanted_lower
-        }
-
-        for param_lower, param_name in sorted(known_params.items()):
-            if param_lower in wanted_lower or param_lower not in narrowed_lower:
-                continue
-            entries.append(
-                _mismatch(
-                    CATEGORY_DEVICE_PARAMETER_EXCLUDED,
-                    "warning",
-                    f"options.compare_parameters scoped device class "
-                    f"'{resolved_name}' to compare only "
-                    f"{compared_names} -- '{param_name}' was excluded from "
-                    "this compare and is NOT verified; a 'match' does not "
-                    "confirm the two sides agree on it (see "
-                    "docs/cli/lvs.md, 'device.parameter_excluded')",
-                    "both",
-                    device={
-                        "layout": None,
-                        "reference": None,
-                        "class": resolved_name,
-                    },
-                    details={
-                        "parameter": param_name,
-                        "compared_parameters": compared_names,
-                    },
-                )
-            )
-
-    return entries
-
-
-# --------------------------------------------------------------------------- #
 # device.geometry_not_compared / device_parameter_coverage (issue #2461):
 # say which of a resistor/capacitor class's parameters the compare covered
 # --------------------------------------------------------------------------- #
@@ -5565,7 +5228,7 @@ def _apply_compare_parameters(
 #:   disclosed as :data:`CATEGORY_DEVICE_PLACEHOLDER_VALUE`.
 #: * ``"deck"`` -- excluded by the layout deck's ignored parameters (#4312).
 #: * ``"compare_parameters"`` -- *narrowed away* by
-#:   :func:`_apply_compare_parameters` (issue #1928): it was being compared
+#:   :func:`apply_compare_parameters` (issue #1928): it was being compared
 #:   (``is_primary == True``) until that option scoped the class to a subset
 #:   that does not name it. Already disclosed as
 #:   :data:`CATEGORY_DEVICE_PARAMETER_EXCLUDED`. Reserved for exactly that
@@ -5644,7 +5307,7 @@ def _device_parameter_coverage(
     any of the three exclusion sets already has a ``device.placeholder_value``
     or ``device.parameter_excluded`` disclosure. Coverage records its source.
 
-    ``compare_scoped_narrowed`` is :func:`_apply_compare_parameters`'
+    ``compare_scoped_narrowed`` is :func:`apply_compare_parameters`'
     *narrowed* set, not its full excluded set (issue #2654): a parameter that
     option disabled but which the device class already declared secondary was
     never in any compare to begin with, so it gets no

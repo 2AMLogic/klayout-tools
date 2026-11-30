@@ -13,7 +13,8 @@ generation, subprocess invocation and report parsing for these STA passes.
 Caller-supplied paths and corner names use the shared ``tcl_literal`` helper.
 
 Tcl emitters come from the script module, script/metrics I/O from ``_openroad_io``
-(issue #8051); the engine-error hook is resolved from the orchestrator at run time.
+(issue #8051); the engine-failure helpers come from ``place_and_route_stage_output``
+(issue #8224), so this module never loads the orchestrator.
 """
 
 from __future__ import annotations
@@ -63,6 +64,7 @@ from .place_and_route_script import (
     _violation_count_lines,
     _wire_rc_lines,
 )
+from .place_and_route_stage_output import _check_multicycle_error, _engine_error_message
 
 
 def _write_stage_script(script: str, lines: list[str]) -> None:
@@ -610,8 +612,6 @@ def _post_route_spef_metrics(
     :data:`~klayout_tools.place_and_route._CTS_BUFFER_CELLS` and its call
     sites).
     """
-    from .place_and_route import _check_multicycle_error, _engine_error_message
-
     extract_deck = _require_extract_deck_for_cell_library(cell_library)
 
     # Local import (mirrors `_merge_def_to_gds`'s own local `klayout.db`
@@ -911,8 +911,6 @@ def _run_corner_sweep(
     sweep would undermine the very multi-corner evidence claim they exist
     to support (T1 checklist item 5, ``docs/design-evidence-tiers.md``).
     """
-    from .place_and_route import _check_multicycle_error, _engine_error_message
-
     reports = prepare_reports(output_dir, hdl_toplevel)
     if not corners:
         return None, None, [], None, None, None, None, None

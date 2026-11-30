@@ -375,6 +375,16 @@ from .extract_spef_block import (
     _spef_missing_conn_warnings as _spef_missing_conn_warnings,
 )
 from .extract_spef_block import write_spef_block
+
+# Top-level pin promotion reconciliation (`--top-cell-pins`, issues #291 and
+# #8236) lives in its own module, like the other splits of this one. The
+# `X as X` re-exports keep `klayout_tools.extract.<name>` resolving for the
+# three names that were defined here before (docstrings elsewhere cite them
+# by this path).
+from .extract_top_cell_pins import _label_layer_strings as _label_layer_strings
+from .extract_top_cell_pins import _label_probe_targets as _label_probe_targets
+from .extract_top_cell_pins import _reconcile_below_top_pins
+from .extract_top_cell_pins import _reconcile_top_pins as _reconcile_top_pins
 from .extract_validate import _attach_resistance_paths as _attach_resistance_paths
 from .extract_validate import validate_run_extract_args
 
@@ -3936,91 +3946,6 @@ def _default_subcircuit_output_path(netlist_path: str, cell_name: str) -> str:
     return f"{stem}.{cell_name}{ext or '.spice'}"
 
 
-def _label_layer_strings(
-    layout: kdb.Layout,
-    cell: kdb.Cell,
-    layers: list[tuple[int, int] | None],
-    *,
-    recursive: bool,
-) -> set[str]:
-    """The set of text strings on ``layers`` under ``cell`` (issue #291).
-
-    ``recursive=False`` reads only shapes drawn *directly* in ``cell``
-    (``cell.shapes``); ``recursive=True`` reads the whole sub-tree
-    (``begin_shapes_rec``, the same flatten :func:`_texts` uses). The
-    difference -- strings that appear recursively but not directly in the top
-    cell -- is exactly the set of labels that live below an instance boundary,
-    i.e. sub-cell port names that are internal nodes once instanced.
-
-    ``None`` layers (a deck that declares no such label layer) and layers
-    absent from the stream contribute nothing.
-    """
-    import klayout.db as kdb
-
-    strings: set[str] = set()
-    for layer in layers:
-        if layer is None:
-            continue
-        layer_index = layout.find_layer(*layer)
-        if layer_index is None:
-            continue
-        shapes = (
-            cell.begin_shapes_rec(layer_index)
-            if recursive
-            else cell.shapes(layer_index)
-        )
-        for text in kdb.Texts(shapes).each():
-            strings.add(text.string)
-    return strings
-
-
-def _reconcile_top_pins(
-    netlist: kdb.Netlist,
-    top_name: str,
-    below_top_labels: set[str],
-    *,
-    demote: bool,
-    unresolved: Sequence[kdb.Net] = (),
-) -> list[str]:
-    """Reconcile top pins promoted by ``make_top_level_pins()`` (#291, #7663).
-
-    ``below_top_labels`` names nets labeled only below an instance boundary.
-    Demotion removes promoted pins and keeps their named internal nets.
-    Return sorted, unique affected names for warnings even without demotion.
-    Substrate nets named by ``connect_global`` have no such labels and keep their pins.
-
-    ``unresolved`` holds ``<instance>__<pin>`` nets minted by ``_wire_abstract_cells``
-    where an abstract pin touches no conductor. When demoting, remove their
-    pins by net identity before the early return, sparing same-named user
-    nets. Omit these names from the result because ``_wire_abstract_cells``
-    already emits per-instance "left unconnected" warnings.
-    """
-    if demote:
-        for net in unresolved:
-            for pin_id in [ref.pin().id() for ref in net.each_pin()]:
-                net.circuit().remove_pin(pin_id)
-    circuit = netlist.circuit_by_name(top_name)
-    if circuit is None or not below_top_labels:
-        return []
-
-    affected: set[str] = set()
-    to_remove: list[int] = []
-    for pin in circuit.each_pin():
-        net = circuit.net_for_pin(pin.id())
-        if net is None:
-            continue
-        name = net.name
-        if name and name in below_top_labels:
-            affected.add(name)
-            if demote:
-                to_remove.append(pin.id())
-
-    for pin_id in to_remove:
-        circuit.remove_pin(pin_id)
-
-    return sorted(affected)
-
-
 def _duplicated_declared_pin_names(
     netlist: kdb.Netlist, top_name: str, declared: frozenset[str]
 ) -> list[str]:
@@ -4430,29 +4355,6 @@ def _unread_stream_layers(
         if pair not in connectivity and info.layer in read_layer_numbers:
             unread.append((layer_index, pair))
     return unread
-
-
-def _label_probe_targets(
-    deck: ExtractionDeck,
-    poly: kdb.Region,
-    nwell: kdb.Region,
-    tap: kdb.Region,
-    metals: list[kdb.Region],
-) -> list[tuple[tuple[int, int] | None, list[kdb.Region]]]:
-    """Each of ``deck``'s own label layers paired with the conductor
-    region(s) a text drawn on it can name -- ``nwell``/``tap`` for
-    ``well_label``, ``poly`` for ``poly_label``, ``metals[i]`` for
-    ``metal_labels[i]``. The input to every ``LayoutToNetlist.probe_net``
-    label probe in this module (:func:`_pin_source_cell_net_names`,
-    :func:`_unpromoted_def_pin_geometry`), so the two cannot drift apart."""
-    return [
-        (deck.well_label, [nwell, tap]),
-        (deck.poly_label, [poly]),
-    ] + [
-        (layer, [metals[index]])
-        for index, layer in enumerate(deck.metal_labels)
-        if index < len(metals)
-    ]
 
 
 def _probe_named_net(
@@ -6516,10 +6418,15 @@ def _extract_netlist(
     tap_substrate_outside, tap_substrate_isolated = partition_region_by_islands(
         tap_substrate, isolation_islands
     )
+    substrate_tap_layers = {deck.substrate_net: layer_index["tap_substrate"]}
     if isolation_islands:
-        l2n.register(tap_substrate_outside, "tap_substrate_outside")
+        substrate_tap_layers[deck.substrate_net] = l2n.register(
+            tap_substrate_outside, "tap_substrate_outside"
+        )
         for index, isolated_slice in enumerate(tap_substrate_isolated):
-            l2n.register(isolated_slice, f"tap_substrate_iso{index}")
+            substrate_tap_layers[f"{deck.substrate_net}_iso{index}"] = l2n.register(
+                isolated_slice, f"tap_substrate_iso{index}"
+            )
 
     nfet_extractor = kdb.DeviceExtractorMOS4Transistor(deck.nfet_class)
     pfet_extractor = kdb.DeviceExtractorMOS4Transistor(deck.pfet_class)
@@ -7380,6 +7287,14 @@ def _extract_netlist(
     # ordinary internal nodes once instanced (issue #291). Identify those
     # below-top labels *before* promotion: strings present in the recursive
     # flatten of a label layer but never drawn directly in the top cell.
+    #
+    # That is a *string* difference, so it cannot see a label drawn both in
+    # the top cell (a genuine port) and inside an instanced sub-cell (an
+    # internal island): the string never enters the set and the island became
+    # a second pin of the same name (issue #8236). With the flag on,
+    # `_reconcile_below_top_pins` therefore also demotes by net *identity* --
+    # a label-named net none of whose own labels is drawn directly in the top
+    # cell, resolved by probing each top-cell label to its net.
     label_layers = [deck.well_label, deck.poly_label, *deck.metal_labels]
     top_label_strings = _label_layer_strings(
         layout, top_cell, label_layers, recursive=False
@@ -7418,18 +7333,28 @@ def _extract_netlist(
 
     netlist.make_top_level_pins()
     _promote_orphan_named_nets(netlist)
-    demoted = _reconcile_top_pins(
+    demoted = _reconcile_below_top_pins(
         netlist,
-        top_cell.name,
+        top_cell,
         below_top_labels,
+        all_label_strings,
+        label_layer_index,
+        substrate_tap_layers,
         demote=top_cell_pins_only,
         unresolved=open_abstract_nets,
+        l2n=l2n,
+        layout=layout,
+        deck=deck,
+        poly=poly,
+        nwell=nwell,
+        tap=tap,
+        metals=metals,
     )
     if demoted:
         joined = ", ".join(demoted)
         if top_cell_pins_only:
             warnings.append(
-                f"kept {len(demoted)} label-named net(s) internal: their naming "
+                "kept label-named nets internal: their naming "
                 f"label(s) are drawn below the top cell (inside instanced "
                 f"sub-cells), not in the top cell itself ({joined})"
             )
