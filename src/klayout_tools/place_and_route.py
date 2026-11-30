@@ -165,6 +165,7 @@ from .place_and_route_pin_connectivity import (
     audit_pin_connectivity,
 )
 from .place_and_route_pins import (
+    def_pins_preplaced,
     netlist_top_ports,
     pin_abutment,
     read_def_instance_groups,
@@ -1083,6 +1084,9 @@ def _run_single_corner(
     # across the stage loop below, for the response's `warnings` entry.
     liberty_warning_lines: list[str] = []
 
+    # Issue #8293: decided once, in Python, before any script is generated.
+    pins_preplaced = def_pins_preplaced(floorplan, netlist_path, hdl_toplevel)
+
     for stage in stages_to_run:
         script_path = os.path.join(output_dir, f"pnr_{hdl_toplevel}_{stage}.tcl")
         metrics_path = os.path.join(output_dir, f"{hdl_toplevel}_{stage}_metrics.json")
@@ -1120,6 +1124,7 @@ def _run_single_corner(
             max_antenna_repair_iterations=max_antenna_repair_iterations,
             macro_liberty_paths=macro_liberty_paths,
             library=library,
+            pins_preplaced=pins_preplaced,
         )
         write_script(
             script_path, lines, label="place-and-route", error_cls=PlaceAndRouteError
