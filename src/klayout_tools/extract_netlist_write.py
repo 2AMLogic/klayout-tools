@@ -17,6 +17,7 @@ from typing import Any
 
 from .extract_base import ExtractError, _parasitic_model_header_comment
 from .extract_netlist_target import _finish_netlist_write
+from .extract_top_cell_pins import spice_port_names
 from .pdk_models import create_model_binding_delegate
 
 #: KLayout's stock ``NetlistSpiceWriter`` (``use_net_names`` on; reported on
@@ -92,6 +93,14 @@ def _restore_nc_prefix(netlist_path: str, placeholder: str) -> None:
 
 
 def write_spice_netlist(
+    netlist: Any, netlist_path: str, writer: Any, description: str
+) -> None:
+    """Serialize SPICE while keeping physical ports and internal labels distinct."""
+    with spice_port_names(netlist):
+        _write_nc_safe_netlist(netlist, netlist_path, writer, description)
+
+
+def _write_nc_safe_netlist(
     netlist: Any, netlist_path: str, writer: Any, description: str
 ) -> None:
     """``netlist.write(netlist_path, writer, description)``, tolerating the
