@@ -873,10 +873,13 @@ Pinned inputs (lambdapdk v0.2.17, `scripts/fetch-pdks.sh`):
 `asap7sc7p5t_28_R.cdl` (sha256 `3e3e2548...caf53`), each cell compared as
 `klt lvs` with `finfet_bulk: {"nmos": "VSS", "pmos": "VDD"}`. Of the 209
 `.SUBCKT` entries in the CDL (verified through the public path, in a
-checked subprocess with a timeout; no native crash on any cell, ICG cells
+checked subprocess with a timeout, once unanchored and once with
+`options.anchor_top_level_pins: true`; no native crash on any cell, ICG cells
 included):
 
-- **191 match** (all 208 cells that draw devices, less the 17 below).
+- **191 match unanchored** (all 208 cells that draw devices, less the 17
+  below): 180 by port identity, plus the 11 series-order-port-swap cells
+  below, whose `match` rests on a commutative port swap.
 - **11 folded-stack cells: explicitly unsupported.** The layout draws
   parallel series stacks with distinct internal nodes that the CDL folds into
   one wider stack: `AND2x4 AND2x6 AOI21x1 AOI22x1 NAND3x2 NOR3x2 OAI21x1
@@ -894,21 +897,55 @@ included):
   For `SDFLx1`/`SDFLx2`/`SDFLx3`, exchanging the gates of the two series
   nFETs (`SE`, `SI`) in the scan-mux stack of the reference makes the cell
   match. No normalisation is applied; they are not silently turned green.
-- **`TAPCELL`** has no devices: inline extraction yields no circuit and
-  `klt lvs` exits 1 ("not found in layout netlist"). `FILLER*` and
-  `TAPCELL_WITH_FILLER` have no CDL entry.
+- **11 series-order-port-swap cells: `match` standalone only through a
+  commutative port swap (issue #8084).** `AND4x1 AO21x1 AO21x2 AOI32xp33 FAx1
+  OAI31xp33 OAI31xp67 OAI322xp33 OAI32xp33 OAI33xp33 XOR2x2` (suffix
+  `_ASAP7_75t_R`). Like the series-order cells, layout and CDL order the same
+  series devices differently -- but across two *commutative* inputs, so a
+  standalone unanchored compare absorbs the difference by pairing the two
+  ports with each other (`A1↔A2`, `A1↔A3`, `B1↔B2`, `B1↔B3`, `A↔B`, or
+  `A↔D` with `B↔C`, visible as a non-identity `net_correspondence`) and the
+  verdict reads `match`. That swap exists only while the two ports are free to
+  trade places:
+  - With `options.anchor_top_level_pins: true` (or `hints.same_nets` pinning
+    each port to itself) exactly these 11 flip to `status: "mismatch"` on
+    their stack devices (2, 4 or 8 `device.unmatched` entries).
+    `hints.rejected` identifies the asserted pairings the comparer could
+    not confirm. For example, `AND4x1` has six anchored pins and two rejected
+    pairings, `A` and `D`. The other 180 device-drawing cells retain their
+    identity port pairings.
+  - A block can preserve the swap even after flattening. A one-instance
+    wrapper that exposes the pins of `AO21x1` matches with both sides
+    flattened and pins unanchored, as does the same wrapper around `FAx1`.
+    Anchoring the wrapper pins gives two `device.unmatched` entries for
+    `AO21x1` and eight for `FAx1`. A `gate-level-verilog` reference enables
+    top-level pin anchoring by default. Asymmetric wiring can also
+    distinguish the inputs and prevent the swap.
+    Issue #8084 reported this on a routed block that used none of the 17
+    folded-stack or series-order masters.
+  - Permuting each cell's swapped ports in its CDL body, and nothing else,
+    restores `match` with the pins anchored: the difference is series order,
+    not an extraction defect. No normalisation is applied. A block that keeps
+    the compare matching -- both gates on one net, or a hierarchical instance
+    on interchangeable nets -- reports nothing.
+- **`TAPCELL`** has no devices and matches its CDL with anchoring off or on
+  (exit 0). Including it, 192 of the 209 cells match unanchored and 181
+  match anchored. `FILLER*` and `TAPCELL_WITH_FILLER` have no CDL entry.
 
-For these 17 cells (and only when the compare mismatches), `klt lvs` adds one
+For these 28 cells (and only when the compare mismatches), `klt lvs` adds one
 `severity: "warning"` `topology.known_limitation` entry to `mismatches[]`
 naming the cell (`details`: `{"cell", "limitation": "folded-stack" |
-"series-order"}`), so an agent gets the known-limit signal in-band. It never
-changes `status`: the cell stays `mismatch`, and the real `device.unmatched` /
-`net.unmatched` errors are still reported. The list is
+"series-order" | "series-order-port-swap"}`), so an agent gets the known-limit
+signal in-band. It never changes `status`: the cell stays `mismatch`, and the
+real `device.unmatched` / `net.unmatched` errors are still reported. The
+port-swap entry's description says that the cell's drawn series-stack order
+matches the CDL only under a commutative swap of symmetric input ports, since
+the unanchored table above calls that same cell a `match`. The list is
 `KNOWN_UNSUPPORTED_ASAP7_CELLS` in `klayout_tools/lvs_known_limits.py`, pinned to the
 corpus by the tests.
 
 **Block-level compares (issue #6931).** The single-cell warning above fires
-only when the compared *top* is itself one of the 17 cells -- exactly where
+only when the compared *top* is itself one of the 28 cells -- exactly where
 the top name already tells the reader which cell is involved. A block-level
 compare (a routed design whose top *instantiates* the cells) gets the same
 never-silent disclosure for every pinned master it instantiates: on a
@@ -931,28 +968,26 @@ order:
   contributes no instances and emits nothing.
 - Circuit names are matched case-insensitively (the SPICE reader upper-cases
   every `.subckt`/`X` name) and reported in the canonical library spelling.
-- The warning discloses a **possible contributor** to the block mismatch,
-  nothing more: it does not change `status`, does not suppress or explain away
-  any `device.unmatched`/`net.unmatched` error, and says nothing about *why
-  the rest of the block* mismatches. A matching compare, a non-FinFET compare,
-  or a block containing only supported masters emits none. What the warning
-  establishes is attribution, not a verdict: residual mismatches beyond the
-  named cells are still the reader's to bisect (the cell-level bisect recipe
-  above remains the path).
+- The warning identifies a **possible contributor** to the block mismatch.
+  Use the device and net errors to diagnose the failure, including errors
+  within the named master. A matching compare, a non-FinFET compare, or
+  a block containing only supported masters emits no warning.
 
-Corpus tests live in `tests/test_asap7_finfet.py` (unit tests in `tests/test_lvs_known_limits.py`); they skip with an
+Corpus tests live in `tests/test_asap7_finfet.py` and, for the port-swap cells, `tests/test_asap7_port_swap.py` (unit and synthetic report-path tests in `tests/test_lvs_known_limits.py` and `tests/test_lvs_port_swap.py`); they skip with an
 explicit reason when the pinned PDK is not fetched and write only to temp
 paths.
 
-#### Keeping the 17 masters out of a routed block (issue #8080)
+#### Keeping the LVS-limited masters out of a routed block (issue #8080)
 
 The warning names the problem; it does not remove it. `klt place-and-route`
 has no built-in ASAP7 exclusion, and its sizing and buffering choose from
 the whole Liberty, so a synthesis-time exclusion alone does not keep a pinned
-master out of the routed layout. The opt-in recipe puts one array, derived
-from the pinned table, into `constraints.dont_use` of the `klt synthesize`
-request and `library.dont_use` of the `klt place-and-route` request, and
-leaves every other request setting as it is:
+master out of the routed layout. The opt-in recipe puts one array, every
+master of the pinned table -- `"folded-stack"`, `"series-order"` and
+`"series-order-port-swap"` alike, 28 as of 2026-11-29 -- into
+`constraints.dont_use` of the `klt synthesize` request and `library.dont_use`
+of the `klt place-and-route` request, and leaves every other request setting
+as it is:
 
 ```sh
 uv run python - synthesize.json:constraints place-and-route.json:library <<'PY'
@@ -977,15 +1012,17 @@ because both tools match patterns case-sensitively.
 **Check that it took effect.** Read both reports before trusting a netlist:
 
 - `klt synthesize`'s `cell_exclusions.engine_supports_dont_use` must be `true`
-  and its `effective` must hold all 17 names. `false` means the resolved
-  Yosys build's `abc` has no `-dont_use`: the request is dropped, `effective`
-  is `[]`, a `dont_use_unsupported` warning lists the patterns, and the
-  mapped netlist can still hold the masters.
+  and its `effective` must hold all `len(KNOWN_UNSUPPORTED_ASAP7_CELLS)`
+  names (28 as of 2026-11-29). `false` means the resolved Yosys build's
+  `abc` has no `-dont_use`: the request is dropped, `effective` is `[]`, a
+  `dont_use_unsupported` warning lists the patterns, and the mapped netlist
+  can still hold the masters.
 - Both reports' `validated` must be `true`: every requested pattern matched
   a cell of the resolved Liberty. This needs a complete RVT Liberty view.
-  Against a single family file (34 cells, 3 of the 17) `klt synthesize`
-  exits 1 with `pattern 'A2O1A1O1Ixp25_ASAP7_75t_R' matches no cell in the
-  resolved liberty`. `null` means nothing was checked.
+  Against the single-family `asap7sc7p5t_OA_RVT_TT_nldm.lib` (34 cells, 8
+  of the 28 as of 2026-11-29) `klt synthesize` exits 1 with `pattern
+  'A2O1A1O1Ixp25_ASAP7_75t_R' matches no cell in the resolved liberty`.
+  `null` means nothing was checked.
 - `klt place-and-route`'s `cell_exclusions` is present only when
   `library.dont_use` is supplied; its `effective` is the built-in list (empty
   for ASAP7 RVT) followed by the request's patterns.
@@ -997,7 +1034,9 @@ because both tools match patterns case-sensitively.
   keeps its pinned instances through place-and-route even when
   `library.dont_use` is set.
 
-**Worked result (2026-11-28).**
+**Worked result (2026-11-28).** Recorded against the 17-entry table, before
+issue #8084 added the eleven `"series-order-port-swap"` masters: the counts
+below and the example's `results.json` are that run's, kept as recorded.
 [`examples/asap7-lvs-keepout/`](../../examples/asap7-lvs-keepout/README.md)
 synthesizes, places and routes a 6-bit registered adder/subtractor twice
 from the same RTL and settings, then compares each routed GDS with
@@ -1019,18 +1058,19 @@ TT), whose GDS and LEF are byte-identical to the pinned lambdapdk views, and
 the pinned CDL above. Commands and hashes are in the example's README and
 `results.json`.
 
-**What the keep-out does not fix.** Eleven further masters pass the
-single-cell compare above only because the comparer swaps commutative pins
-(`AO21x1` and `AO21x2` `A1`↔`A2`; `OAI31xp33`, `OAI31xp67` and
-`OAI322xp33` `A1`↔`A3`; `AOI32xp33` and `OAI32xp33` `B1`↔`B2`;
-`OAI33xp33` `B1`↔`B3`; `XOR2x2` and `FAx1` `A`↔`B`; `AND4x1` `A`↔`D` and
-`B`↔`C`). Forced to pair each port with itself, all eleven report
-`device.unmatched` on their series stack, and a block cannot swap nets that
-other cells share. An 8-bit ALU slice built the same way still reported
-`mismatch` with the recipe applied, on every `AO21x1` instance it held. They
-are not in the pinned table, so the block-level warning does not name them;
-#8084 tracks them. `status: match` is reachable for a block that
-instantiates none of either set.
+**What the keep-out does not fix.** An exclusion stops a tool from
+*selecting* a master; it does not by itself guarantee `match`. When the
+result above was recorded the table held 17 masters, and the recipe left a
+gap: the eleven `"series-order-port-swap"` masters, which pass the
+single-cell compare only because the comparer swaps commutative pins. An
+8-bit ALU slice built the same way still reported `mismatch` with the recipe
+applied, on every `AO21x1` instance it held (the recorded residual in the
+example's `results.json`). Issue #8084 closed that gap by adding the eleven
+to the table, so the array above, being derived from it, now excludes them
+too and the block-level warning names them. Whether that slice reaches
+`match` with the current array is not measured. `status: match` was reached
+by the worked example, a fixture that instantiates none of the eleven and,
+with the recipe applied, none of the 17 either.
 
 ## Scope: schematic-equivalent, topological compare only
 
@@ -4790,17 +4830,21 @@ original hierarchy — the same transparency precedent
 `device.parameter_tolerated`/`device.bulk_reconciled` establish for their own
 opt-in normalisations.
 
-#### `topology.known_limitation`: a pinned unsupported ASAP7 RVT cell participated in the compare (issues #4819, #6931)
+#### `topology.known_limitation`: a pinned unsupported ASAP7 RVT cell participated in the compare (issues #4819, #6931, #8084)
 
 Two shapes, both `severity: "warning"` and both emitted only on a
 **mismatching FinFET compare** (`layout.deck` is a FinFET deck and `status`
 is `"mismatch"` — never on a `"match"`, an inconclusive/timeout compare, or a
 planar deck):
 
-- **Single cell (issue #4819):** the compared top itself is one of the 17
+- **Single cell (issue #4819):** the compared top itself is one of the 28
   pinned cells. `side` is `"layout"`; `details` is `{"cell", "limitation"}`
   with no count keys. See "Pinned ASAP7 RVT corpus" above for the limitation
-  kinds and why the verdict stays `mismatch`.
+  kinds. The 11 `"series-order-port-swap"` cells (issue #8084) emit the
+  warning on any mismatching FinFET compare involving them, even if the
+  comparer successfully swaps the ports. For example, an unanchored `AO21x1`
+  with an incorrect reference fin count still pairs `A1↔A2` and reports
+  both the `device.property` error and the library warning.
 - **Block level (issue #6931):** one entry per pinned master *instantiated*
   beneath either selected top, in canonical master-name order. `side` is
   `"both"`; `details` adds `layout_count`/`reference_count` — the per-side
@@ -4809,10 +4853,9 @@ planar deck):
   through wrapper placements. A master only declared (never called or placed)
   emits nothing.
 
-The block-level entry attributes a **possible contributor** to the mismatch;
-it never changes `status`, never suppresses an underlying error, and never
-asserts the named cells are the *whole* story — residual mismatches still
-need the cell-level bisect. `category_counts["topology.known_limitation"]`
+The block-level entry identifies a **possible contributor**. The report
+retains its original `status` and errors. Use the cell-level bisect to
+locate the source of a block mismatch. `category_counts["topology.known_limitation"]`
 equals the number of emitted entries of either shape.
 
 #### `topology.hierarchy_mismatch`: the two sides sit at different hierarchy levels (issues #4548, #5756)

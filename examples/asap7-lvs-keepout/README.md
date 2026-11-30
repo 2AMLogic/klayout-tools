@@ -1,10 +1,14 @@
-# ASAP7 RVT: keeping the 17 LVS-limited masters out of a routed block
+# ASAP7 RVT: keeping the LVS-limited masters out of a routed block
 
-Issue #8080. A routed block that instantiates any of the 17
+Issue #8080. A routed block that instantiates any of the
 `KNOWN_UNSUPPORTED_ASAP7_CELLS` masters cannot reach `klt lvs`
-`status: match` on the FinFET gate-level route. This example runs one small
+`status: match` on the FinFET gate-level route: instances of the
+`"folded-stack"` and `"series-order"` masters are expected to mismatch, and
+a `"series-order-port-swap"` master (a kind #8084 added; 28 masters as of
+2026-11-29) mismatches when pin anchors or asymmetric wiring stop the
+comparer from swapping its commutative inputs. This example runs one small
 design twice, with and without the keep-out recipe from
-[`docs/cli/lvs.md`](../../docs/cli/lvs.md#keeping-the-17-masters-out-of-a-routed-block-issue-8080),
+[`docs/cli/lvs.md`](../../docs/cli/lvs.md#keeping-the-lvs-limited-masters-out-of-a-routed-block-issue-8080),
 and records the instance counts and LVS verdict of each run. The recipe is
 documented there; this directory is the reproducible fixture behind its
 worked result.
@@ -18,8 +22,9 @@ worked result.
 - `keep_out.py`: the recipe. Adds `sorted(KNOWN_UNSUPPORTED_ASAP7_CELLS)` to
   `constraints.dont_use` of a `klt synthesize` request and `library.dont_use`
   of a `klt place-and-route` request, leaving every other setting alone.
-- `count_pinned.py`: counts instances of the 17 masters in a gate-level
-  Verilog netlist (Yosys or OpenROAD) or a DEF `COMPONENTS` section.
+- `count_pinned.py`: counts instances of the `KNOWN_UNSUPPORTED_ASAP7_CELLS`
+  masters in a gate-level Verilog netlist (Yosys or OpenROAD) or a DEF
+  `COMPONENTS` section.
 - `results.json`: the recorded run summarized below, with tool and PDK
   versions, content hashes and the three failure modes.
 
@@ -80,6 +85,14 @@ done
 
 ## Recorded run (2026-11-28)
 
+Recorded against the 17-entry `KNOWN_UNSUPPORTED_ASAP7_CELLS` of
+klayout-tools 0.9.3.dev5974+g571830333aa6, before issue #8084 added the
+eleven `"series-order-port-swap"` masters. The `17`s below and in
+`results.json` are that run's numbers, kept as recorded. A run at the
+current table reports `requested` and `effective` equal to
+`len(KNOWN_UNSUPPORTED_ASAP7_CELLS)` (28 as of 2026-11-29), inferred from
+`keep_out.py` deriving the list from the table, not re-run.
+
 | | baseline | keep-out |
 |---|---|---|
 | `klt synthesize` `cell_exclusions` | `requested` [], `effective` [], `validated` null, `engine_supports_dont_use` null | `requested` 17, `effective` 17, `validated` true, `engine_supports_dont_use` true |
@@ -102,19 +115,18 @@ to the pinned lambdapdk views. CDL sha256
 
 - `library.dont_use` stops OpenROAD from selecting a master; it does not
   remove one already in the input netlist. Fed the baseline mapped netlist,
-  the keep-out place-and-route request emitted all 17 `set_dont_use` lines
-  and still routed the pinned instance.
+  the keep-out place-and-route request emitted every `set_dont_use` line of
+  the recorded 17-entry list and still routed the pinned instance.
 - Against a Liberty view holding only one family of the RVT library (34
   cells), `klt synthesize` exits 1: `request.constraints.dont_use pattern
   'A2O1A1O1Ixp25_ASAP7_75t_R' matches no cell in the resolved liberty`.
 - A Yosys whose `abc` lacks `-dont_use` reports `engine_supports_dont_use:
   false`, `effective: []` and a `dont_use_unsupported` warning, and maps the
   pinned master anyway (66 instances, pinned x1).
-- Excluding the 17 does not by itself guarantee `match`. Eleven further
-  masters pass the cell-level corpus compare only because the comparer swaps
-  commutative pins (`AO21x1`, `OAI31xp33`, `OAI32xp33`, `XOR2x2`, `FAx1`,
-  `AND4x1` and five more), and a block cannot swap nets shared with
-  asymmetric context. An 8-bit ALU slice built the same way still reported
-  `mismatch` with the recipe applied, on `AO21x1` instances. That class is
-  tracked in #8084; this fixture was chosen because it instantiates none of
-  them.
+- An exclusion does not by itself guarantee `match`. The recorded run's
+  residual (`results.json`) is an 8-bit ALU slice built the same way that
+  still reported `mismatch` with the 17-entry recipe applied, on `AO21x1`
+  instances -- a `"series-order-port-swap"` master that #8084 added to the
+  table afterwards, so the recipe as it stands now excludes it. Whether the
+  slice reaches `match` with the 28-entry array is not measured. This
+  fixture was chosen because it instantiates none of the eleven.

@@ -476,24 +476,24 @@ def get_extraction_deck(
 
 
 def resolve_deck_option_values(
-    name: str, deck_options: Mapping[str, str] | None = None
+    name: str,
+    deck_options: Mapping[str, str] | None = None,
+    *,
+    parasitics: bool = False,
 ) -> dict[str, str]:
-    """The **fully resolved** deck-option mapping for deck ``name`` under
-    ``deck_options`` -- every caller-selectable option key the deck declares,
-    including the ones ``deck_options`` never mentions, mapped to the value
-    actually wired for this call (issue #2394).
+    """Return the selected device options, including their defaults.
 
-    Exactly :attr:`ExtractionDeck.resolved_option_values` read off the deck
-    :func:`get_extraction_deck` resolves for the same arguments, so it can
-    never drift from what the run itself extracted with. ``{}`` for a deck
-    that declares no ``flavour_option`` at all.
-
-    Raises the same :class:`UnknownExtractionDeckError`/
-    :class:`InvalidDeckOptionError` :func:`get_extraction_deck` raises -- a
-    caller recording provenance *after* a successful run (``_provenance.py``)
-    has already passed that validation, so neither can fire there; a caller
-    that has not should let them surface rather than record a guess.
+    RC extraction also records its interconnect corner. Other uses of the
+    extraction deck retain their device-only option set. Validation errors
+    from device selection propagate to the caller.
     """
+    if parasitics:
+        from .parasitics import device_deck_options, parasitic_corner
+
+        device = get_extraction_deck(name, device_deck_options(deck_options))
+        return device.resolved_option_values | {
+            "parasitic_corner": parasitic_corner(name, deck_options)
+        }
     return get_extraction_deck(name, deck_options).resolved_option_values
 
 
