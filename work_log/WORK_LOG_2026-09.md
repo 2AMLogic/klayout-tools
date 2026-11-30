@@ -2,6 +2,12 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-09-29
+
+- **PR #2609**: fix(signoff): resolve an ERC envelope's spec path beside the evidence too
+- **Issue #2613** (closed): CI wall-clock budget: Tests (Python 3.11) now breaches on main itself (~800-900s vs 420s budget)
+- **Issue #2608** (closed): Friction: klt signoff resolves an ERC envelope's spec path from the process cwd only, and reports the failure as supply_spec_incomplete
+
 ### 2026-09-28
 
 - **PR #2606**: fix(lvs): name an unresolvable --check input instead of a bare null hash

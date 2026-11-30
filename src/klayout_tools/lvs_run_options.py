@@ -54,6 +54,7 @@ class _LvsRunOptions:
     options: Any
     finfet_layout: Any
     finfet_bulk: Any
+    normalize_stacks: bool
     keep_extracted: Any
     combine_devices: Any
     combine_device_classes: Any
@@ -158,8 +159,9 @@ def _parse_lvs_run_options(
     # Issue #2813: a FinFET extraction deck's devices are only correct with
     # their geometry-counted `nfin` compared exactly -- every request shape or
     # option that would drop or relax it is refused up front, and the
-    # nfin-preserving reference reader is selected below.
-    finfet_layout, finfet_bulk = prepare_finfet_request(
+    # nfin-preserving reference reader is selected below. `normalize_stacks`
+    # (issue #8191) is parsed in the same call and refused on a planar deck.
+    finfet_layout, finfet_bulk, normalize_stacks = prepare_finfet_request(
         layout_spec, reference_spec, options, engine
     )
     keep_extracted = bool(options.get("keep_extracted", False))
@@ -277,6 +279,7 @@ def _parse_lvs_run_options(
         options=options,
         finfet_layout=finfet_layout,
         finfet_bulk=finfet_bulk,
+        normalize_stacks=normalize_stacks,
         keep_extracted=keep_extracted,
         combine_devices=combine_devices,
         combine_device_classes=combine_device_classes,

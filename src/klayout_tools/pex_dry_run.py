@@ -61,7 +61,8 @@ ALWAYS_NOT_CHECKED = (
     # label roles a deck reads are actually present in the layout.
     "extraction",
     # pin_count_mismatch / pin_order_mismatch / flat_dut_mismatch /
-    # model_mismatch -- all compare the extracted netlist's own text.
+    # model_mismatch / instance_params_not_carried -- all compare the
+    # extracted netlist's own text.
     "netlist_diagnostics",
     # The extracted-side `klt sim` staging, which runs against a DUT-swapped
     # request pointing at a netlist that does not exist yet.

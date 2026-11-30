@@ -111,6 +111,38 @@ sha1 b8e7da6f40ae8f552c116bf6c359b07c6533e159), OpenROAD
 to the pinned lambdapdk views. CDL sha256
 `3e3e2548fb8f571c2e373dcbf565ecb0288e6433e803fbf06561cb16b70caf53`.
 
+## LVS with `options.normalize_stacks` (issue #8191)
+
+The keep-out is now a workaround. `options.normalize_stacks: true` lets a
+block that instantiates the pinned masters reach `match` without it: before
+the compare, every circuit pair the two netlists share is reduced to one
+canonical stack form (see "Stack normalisation" in
+[`docs/cli/lvs.md`](../../docs/cli/lvs.md)). For the baseline variant the
+request gains one key and nothing else changes:
+
+```json
+{"options": {"finfet_bulk": {"nmos": "VSS", "pmos": "VDD"},
+             "flatten_layout": true,
+             "normalize_stacks": true}}
+```
+
+**Not re-run here.** The routed `keepout` baseline above was not rebuilt for
+this change: the worker that landed #8191 had no assembled ASAP7 root (no
+7-Zip for the upstream Liberty archives), so `klt synthesize` refuses at the
+Liberty lookup. The block-level evidence recorded instead is a stand-in built
+from the pinned library, `test_corpus_block_of_pinned_masters_matches_under_normalisation`
+in `tests/test_asap7_stack_normalise.py`: six pinned masters of every
+limitation kind (`AND4x1`, `AOI211xp5`, `AOI21x1`, `XOR2x1`, `FAx1`,
+`SDFLx1`) abutted in one row beside `ICGx1` and `INVx1`, compared through
+the same `lvs.json` shape (a `gate-level-verilog` reference, the pinned CDL
+as `pin_order_files`, `finfet_bulk`, `flatten_layout`). Numbers and versions
+are under `normalize_stacks_stand_in` in `results.json`: `mismatch` with 32
+errors and six `topology.known_limitation` warnings without the option,
+`match` with 86/86 nets and 116/116 devices and twelve
+`topology.stack_normalised` warnings with it, none of them for the ICG or
+inverter. Re-recording the routed baseline with the option needs the
+prerequisites above; that run is tracked in #8192.
+
 ## What the recipe does not do
 
 - `library.dont_use` stops OpenROAD from selecting a master; it does not
