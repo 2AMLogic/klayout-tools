@@ -356,7 +356,7 @@
     {
       "file": "src/klayout_tools/gen_compose.py",
       "function": "compose",
-      "complexity": 106
+      "complexity": 89
     },
     {
       "file": "src/klayout_tools/gen_compose_routing.py",
