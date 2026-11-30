@@ -1844,26 +1844,25 @@ def _collect_decks_batch(
         sim_batch._status_exit_code(status)
         not in sim_batch._BATCH_SIM_SUCCESS_EXIT_CODES
     ):
-        recovered = _recover_failed_deck_job(
+        report = _recover_failed_deck_job(
             config, job_id, worker_request, status, outdir=outdir, runner=None
         )
-        recovered["outdir"] = os.path.abspath(outdir)
-        return recovered
-    with tempfile.TemporaryDirectory(prefix="klt-batch-outputs-") as collected:
-        sim_batch.collect_outputs(config, job_id, collected)
-        report = _read_deck_report(collected)
-        environment = {
-            **sim_batch._batch_environment(config, job_id, status),
-            **sim_batch._read_job_identity(collected, worker_request),
-        }
-        _install_unit_trees(
-            units,
-            outdir=outdir,
-            source_root=os.path.join(collected, sim_batch.BATCH_ARTIFACTS_DIRNAME),
-        )
+    else:
+        with tempfile.TemporaryDirectory(prefix="klt-batch-outputs-") as collected:
+            sim_batch.collect_outputs(config, job_id, collected)
+            report = _read_deck_report(collected)
+            environment = {
+                **sim_batch._batch_environment(config, job_id, status),
+                **sim_batch._read_job_identity(collected, worker_request),
+            }
+            _install_unit_trees(
+                units,
+                outdir=outdir,
+                source_root=os.path.join(collected, sim_batch.BATCH_ARTIFACTS_DIRNAME),
+            )
+        report["backend"] = "batch"
+        report.setdefault("environment", {})["remote"] = environment
     report["outdir"] = os.path.abspath(outdir)
-    report["backend"] = "batch"
-    report.setdefault("environment", {})["remote"] = environment
     sim_decks_pool.annotate_pool(report, worker_request)
     return report
 
