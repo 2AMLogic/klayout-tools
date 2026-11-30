@@ -282,5 +282,181 @@
         "AND3x1_ASAP7_75t_R": 1
       }
     }
+  },
+  "normalize_stacks_stand_in": {
+    "issue": 8191,
+    "what": "a stand-in for the routed baseline: pinned masters abutted in one BLOCK row, compared with this example's lvs.json shape",
+    "fixture": "tests/test_asap7_stack_normalise.py::test_corpus_block_of_pinned_masters_matches_under_normalisation",
+    "cells": [
+      "AND4x1_ASAP7_75t_R",
+      "AOI211xp5_ASAP7_75t_R",
+      "AOI21x1_ASAP7_75t_R",
+      "XOR2x1_ASAP7_75t_R",
+      "FAx1_ASAP7_75t_R",
+      "SDFLx1_ASAP7_75t_R",
+      "ICGx1_ASAP7_75t_R",
+      "INVx1_ASAP7_75t_R"
+    ],
+    "routed_baseline_rerun": {
+      "status": "not performed for #8191",
+      "why": "the worker had no assembled ASAP7 root (no 7-Zip), so klt synthesize refuses at the Liberty lookup",
+      "tracked_in": 8192
+    },
+    "options": {
+      "finfet_bulk": {
+        "nmos": "VSS",
+        "pmos": "VDD"
+      },
+      "flatten_layout": true,
+      "normalize_stacks": "the only key that differs between the two runs"
+    },
+    "variants": {
+      "default": {
+        "lvs": {
+          "status": "mismatch",
+          "error_count": 32,
+          "category_counts": {
+            "device.body_unverified": 2,
+            "device.finfet_bulk_tied": 16,
+            "device.unmatched": 20,
+            "net.merged": 5,
+            "net.split": 7,
+            "net.supply_fragmented": 8,
+            "topology": 2,
+            "topology.flattened": 2,
+            "topology.known_limitation": 6
+          },
+          "counts": {
+            "nets": {
+              "layout": 88,
+              "reference": 86,
+              "matched": 68
+            },
+            "devices": {
+              "layout": 120,
+              "reference": 116,
+              "matched": 104
+            },
+            "pins": {
+              "layout": 1,
+              "reference": 0,
+              "matched": 1
+            }
+          },
+          "known_limitation": [
+            "AND4x1_ASAP7_75t_R",
+            "AOI211xp5_ASAP7_75t_R",
+            "AOI21x1_ASAP7_75t_R",
+            "FAx1_ASAP7_75t_R",
+            "SDFLx1_ASAP7_75t_R",
+            "XOR2x1_ASAP7_75t_R"
+          ]
+        }
+      },
+      "normalize_stacks": {
+        "lvs": {
+          "status": "match",
+          "error_count": 0,
+          "category_counts": {
+            "device.body_unverified": 2,
+            "device.finfet_bulk_tied": 16,
+            "net.supply_fragmented": 8,
+            "topology": 2,
+            "topology.flattened": 2,
+            "topology.stack_normalised": 12
+          },
+          "counts": {
+            "nets": {
+              "layout": 86,
+              "reference": 86,
+              "matched": 86
+            },
+            "devices": {
+              "layout": 116,
+              "reference": 116,
+              "matched": 116
+            },
+            "pins": {
+              "layout": 1,
+              "reference": 0,
+              "matched": 1
+            }
+          },
+          "known_limitation": [],
+          "stack_normalised": [
+            [
+              "layout",
+              "AOI211xp5_ASAP7_75t_R",
+              "series-order"
+            ],
+            [
+              "layout",
+              "AOI21x1_ASAP7_75t_R",
+              "parallel-fold"
+            ],
+            [
+              "layout",
+              "AOI21x1_ASAP7_75t_R",
+              "series-order"
+            ],
+            [
+              "layout",
+              "FAx1_ASAP7_75t_R",
+              "series-order"
+            ],
+            [
+              "layout",
+              "SDFLx1_ASAP7_75t_R",
+              "series-order"
+            ],
+            [
+              "layout",
+              "XOR2x1_ASAP7_75t_R",
+              "parallel-fold"
+            ],
+            [
+              "layout",
+              "XOR2x1_ASAP7_75t_R",
+              "series-order"
+            ],
+            [
+              "reference",
+              "AND4x1_ASAP7_75t_R",
+              "series-order"
+            ],
+            [
+              "reference",
+              "AOI21x1_ASAP7_75t_R",
+              "series-order"
+            ],
+            [
+              "reference",
+              "FAx1_ASAP7_75t_R",
+              "series-order"
+            ],
+            [
+              "reference",
+              "SDFLx1_ASAP7_75t_R",
+              "series-order"
+            ],
+            [
+              "reference",
+              "XOR2x1_ASAP7_75t_R",
+              "series-order"
+            ]
+          ]
+        }
+      }
+    },
+    "environment": {
+      "klt_version": "0.9.3.dev6114+gd0cdb3c20255.dirty",
+      "klt_base_commit": "d0cdb3c202554a6c61580138d37ccec928521e1a",
+      "klayout": "0.30.13",
+      "pinned_corpus": {
+        "lambdapdk": "0.2.17",
+        "cdl_sha256": "sha256:3e3e2548fb8f571c2e373dcbf565ecb0288e6433e803fbf06561cb16b70caf53",
+        "gds_sha256_uncompressed": "sha256:f43d5b33df635cf9e66cbca66b6bdd05364f824d8040cd21528b9e12808b9263"
+      }
+    }
   }
 }
