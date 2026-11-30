@@ -809,19 +809,9 @@
       "complexity": 13
     },
     {
-      "file": "src/klayout_tools/size.py",
-      "function": "_run_single_device_size",
-      "complexity": 26
-    },
-    {
       "file": "src/klayout_tools/size_topology.py",
       "function": "_run_topology_size",
       "complexity": 18
-    },
-    {
-      "file": "src/klayout_tools/size.py",
-      "function": "_run_worst_case_margin",
-      "complexity": 15
     },
     {
       "file": "src/klayout_tools/socket_check.py",

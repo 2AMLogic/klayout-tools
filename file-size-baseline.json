@@ -605,7 +605,7 @@
     },
     {
       "path": "src/klayout_tools/size.py",
-      "lines": 2113
+      "lines": 1914
     },
     {
       "path": "src/klayout_tools/size_topology.py",
@@ -1077,7 +1077,7 @@
     },
     {
       "path": "tests/test_size.py",
-      "lines": 3427
+      "lines": 3276
     },
     {
       "path": "tests/test_socket_check.py",
