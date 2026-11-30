@@ -241,6 +241,95 @@ Metrics named after our own checks are present per design:
 `timing__*`, `power__*`, `design__instance__*`, `antenna__*` and
 `design__power_grid_violation__count` families.
 
+#### Mapping to the `klt` metric namespace (#8209)
+
+[`metric-namespace.md`](metric-namespace.md)'s claim to follow LibreLane's
+METRICS2.1 naming is checked against these reports by
+`tests/test_librelane_metrics_crosscheck.py` (skip-gated on this cache,
+provenance recorded per test): the registry's names are partitioned into the
+one that is a real upstream key, the ones upstream never emits (each with its
+reason) and everything upstream emits that `klt` has no name for. The block
+below is rendered from the pinned cache by that module and asserted to equal
+its render, so it cannot drift from the data; after a pin bump, run
+`python tests/test_librelane_metrics_crosscheck.py` and paste its output over
+the block. Only names, units and value types are compared: these reports are
+run output, not layouts ("Joining the corpora" below), so no number here is
+compared with `klt` output.
+
+<!-- librelane-metrics-mapping:begin -->
+Generated from the pinned `metrics` cache (`008fcd759bfc`; 88 reports, 882 distinct keys) by `python tests/test_librelane_metrics_crosscheck.py`, whose test module asserts this block equals that render. Regenerate it after a pin bump; do not edit it.
+
+**Mapped: a `klt` registry name that is also a real LibreLane key**
+
+| `klt` registry name | Reports with the key | Value type |
+| --- | --- | --- |
+| `design__instance__count` | 88 / 88 | non-negative `int` |
+
+Adopted by name, unit and `sum` aggregator; the scope differs. LibreLane counts the design's top-level placed instances, `klt` sums the placement records of every cell definition in the layout stream (see `metric-namespace.md`, "Cross-checked against real LibreLane output").
+
+**Mapped, but absent from the real reports by design**
+
+| `klt` registry name | Reason |
+| --- | --- |
+| `design__cell__count` | `klt`'s own name: no key in the pinned reports counts cell definitions. |
+| `design__layer__count` | `klt`'s own name: no key in the pinned reports counts layers. |
+| `drc__error__count` | Follows the `magic__drc_error__count` / `klayout__drc_error__count` family shape rather than being adopted: upstream reports DRC per engine and routing violations as `route__drc_errors`, never as one total. |
+| `extract__capacitance__ff` | `klt extract`'s own name: no key in the pinned reports starts with `extract__`. |
+| `extract__capacitor__count` | `klt extract`'s own name: no key in the pinned reports starts with `extract__`. |
+| `extract__coupling__capacitance__ff` | `klt extract`'s own name: no key in the pinned reports starts with `extract__`. |
+| `extract__coupling__capacitor__count` | `klt extract`'s own name: no key in the pinned reports starts with `extract__`. |
+| `extract__device__count` | `klt extract`'s own name: no key in the pinned reports starts with `extract__`. |
+| `extract__inductance__nh` | `klt extract`'s own name: no key in the pinned reports starts with `extract__`. |
+| `extract__inductor__count` | `klt extract`'s own name: no key in the pinned reports starts with `extract__`. |
+| `extract__net__count` | `klt extract`'s own name: no key in the pinned reports starts with `extract__`. |
+| `extract__pin__count` | `klt extract`'s own name: no key in the pinned reports starts with `extract__`. |
+| `extract__resistance__ohm` | `klt extract`'s own name: no key in the pinned reports starts with `extract__`. |
+| `extract__resistor__count` | `klt extract`'s own name: no key in the pinned reports starts with `extract__`. |
+| `sim__corner__count` | `klt sim`'s own name: no key in the pinned reports starts with `sim__`. |
+| `sim__corner__errored_count` | `klt sim`'s own name: no key in the pinned reports starts with `sim__`. |
+| `sim__corner__failed_count` | `klt sim`'s own name: no key in the pinned reports starts with `sim__`. |
+| `sim__corner__inconclusive_count` | `klt sim`'s own name: no key in the pinned reports starts with `sim__`. |
+| `sim__corner__passed_count` | `klt sim`'s own name: no key in the pinned reports starts with `sim__`. |
+
+**Unmapped: the 881 LibreLane keys with no `klt` registry name, by prefix**
+
+| Prefix | Keys |
+| --- | --- |
+| `timing` | 436 |
+| `design` | 202 |
+| `design_powergrid` | 106 |
+| `clock` | 62 |
+| `flow` | 30 |
+| `route` | 26 |
+| `power` | 4 |
+| `ir` | 3 |
+| `klayout` | 3 |
+| `antenna` | 2 |
+| `global_route` | 2 |
+| `magic` | 2 |
+| `antenna_diodes_count` | 1 |
+| `floorplan` | 1 |
+| `synthesis` | 1 |
+
+**Checked upstream keys: presence out of 88 reports, and the value type asserted wherever present**
+
+| LibreLane key | Reports with the key | Value type |
+| --- | --- | --- |
+| `design__core__area` | 77 / 88 | number |
+| `design__core__bbox` | 77 / 88 | `str` |
+| `design__die__area` | 77 / 88 | number |
+| `design__die__bbox` | 77 / 88 | `str` |
+| `design__lint_error__count` | 72 / 88 | non-negative `int` |
+| `design__lvs_error__count` | 77 / 88 | non-negative `int` |
+| `klayout__antenna_error__count` | 1 / 88 | non-negative `int` |
+| `klayout__density_error__count` | 1 / 88 | non-negative `int` |
+| `klayout__drc_error__count` | 71 / 88 | non-negative `int` |
+| `magic__drc_error__count` | 75 / 88 | non-negative `int` |
+| `route__drc_errors` | 77 / 88 | non-negative `int` |
+| `synthesis__check_error__count` | 88 / 88 | non-negative `int` |
+| `timing__setup__ws` | 74 / 88 | number |
+<!-- librelane-metrics-mapping:end -->
+
 ### `librelane-signoff-regression` — not fetched
 
 `git ls-remote HEAD` returns no refs (2026-11-30): the repository has no
