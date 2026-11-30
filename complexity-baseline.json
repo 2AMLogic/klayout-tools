@@ -639,16 +639,6 @@
       "complexity": 23
     },
     {
-      "file": "src/klayout_tools/pdk_models.py",
-      "function": "create_model_binding_delegate",
-      "complexity": 35
-    },
-    {
-      "file": "src/klayout_tools/pdk_models.py",
-      "function": "write_device",
-      "complexity": 12
-    },
-    {
       "file": "src/klayout_tools/pex.py",
       "function": "run_pex",
       "complexity": 17

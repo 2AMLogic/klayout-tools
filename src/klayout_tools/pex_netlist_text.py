@@ -127,7 +127,7 @@ def _device_model_counts(netlist_text: str) -> dict[str, tuple[str, int]]:
     """``{lowercased model/subcircuit name: (name as written, instance
     count)}`` for every `M` (raw MOSFET)/`X` (subcircuit call, `klt
     extract`'s own convention for a bound MOS/bipolar device -- see
-    ``pdk_models.py``'s ``_ModelBindingSpiceWriterDelegate.write_device``)/
+    ``pdk_spice_writer.py``'s ``_ModelBindingSpiceWriterDelegate.write_device``)/
     `Q` (raw BJT)/`D` (raw diode) device-instance card in ``netlist_text``,
     in file order.
 
