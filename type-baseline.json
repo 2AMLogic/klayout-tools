@@ -363,24 +363,6 @@
       "count": 1
     },
     {
-      "file": "src/klayout_tools/extract_parasitics.py",
-      "code": "assignment",
-      "message": "Incompatible types in assignment (expression has type \"float | None\", variable has type \"float\")",
-      "count": 1
-    },
-    {
-      "file": "src/klayout_tools/extract_parasitics.py",
-      "code": "call-overload",
-      "message": "No overload variant of \"enlarged\" of \"Box\" matches argument type \"Point\"",
-      "count": 1
-    },
-    {
-      "file": "src/klayout_tools/extract_parasitics.py",
-      "code": "operator",
-      "message": "Unsupported operand types for - (\"Region\" and \"None\")",
-      "count": 1
-    },
-    {
       "file": "src/klayout_tools/functional_verification_mutation_proposals.py",
       "code": "arg-type",
       "message": "Argument 1 to \"_resolve_one\" of \"MutationVariantPlan\" has incompatible type \"_ProposalRecord\"; expected \"MutationProposal\"",
