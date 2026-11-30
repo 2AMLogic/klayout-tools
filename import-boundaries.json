@@ -798,6 +798,7 @@
         "klayout_tools.place_and_route_pin_connectivity",
         "klayout_tools.place_and_route_power_stack",
         "klayout_tools.place_and_route_pins",
+        "klayout_tools.place_and_route_preplaced_pins",
         "klayout_tools.place_and_route_portable",
         "klayout_tools.place_and_route_rerun",
         "klayout_tools.place_and_route_power_audit",
