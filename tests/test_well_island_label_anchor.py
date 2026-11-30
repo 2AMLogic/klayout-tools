@@ -3,7 +3,7 @@
 import klayout.db as kdb
 import pytest
 
-from klayout_tools import gen
+from klayout_tools import gen_ring_layout
 from klayout_tools.gen_pcells.well_island import _build_well_island_pcell
 
 
@@ -11,7 +11,7 @@ from klayout_tools.gen_pcells.well_island import _build_well_island_pcell
 def test_named_island_requires_a_covered_side_before_drawing_label(
     monkeypatch, has_anchor
 ):
-    ring_layout = gen._ring_layout
+    ring_layout = gen_ring_layout.standalone_ring_layout
 
     def layout_with_no_side_ports(*args, **kwargs):
         ring = ring_layout(*args, **kwargs)
@@ -20,7 +20,9 @@ def test_named_island_requires_a_covered_side_before_drawing_label(
     # Current public gap parameters can open only one side. Exercise the
     # PCell's explicit fallback for a ring with no eligible label position.
     if not has_anchor:
-        monkeypatch.setattr(gen, "_ring_layout", layout_with_no_side_ports)
+        monkeypatch.setattr(
+            gen_ring_layout, "standalone_ring_layout", layout_with_no_side_ports
+        )
     layout = kdb.Layout()
     layout.dbu = 0.001
     declaration = _build_well_island_pcell()["well_island"]()

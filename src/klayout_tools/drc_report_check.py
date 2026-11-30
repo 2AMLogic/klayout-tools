@@ -25,7 +25,13 @@ from .evidence_canonicalize import rerun_result_for
 
 
 def recorded_negative_control_kwargs(committed: dict[str, Any]) -> dict[str, Any]:
-    """Read the inputs needed to run the saved report's control again."""
+    """Read the inputs needed to run the saved report's control again.
+
+    A recorded control whose file is absent on this host raises
+    :class:`klayout_tools.drc.DrcError` naming it as the recorded negative
+    control (issue #8217) -- never the engines' generic ``file not found``,
+    which on a rerun could be read as the layout itself going missing.
+    """
     control = committed.get("negative_control")
     if control is None:
         return {}
@@ -40,6 +46,11 @@ def recorded_negative_control_kwargs(committed: dict[str, Any]) -> dict[str, Any
     ):
         raise DrcError(
             "recorded negative_control.expected_categories must be a list of names"
+        )
+    if not os.path.exists(path):
+        raise DrcError(
+            f"recorded negative control not found: {path} -- the committed "
+            "report was recorded with this control, but it is absent on this host"
         )
     return {"negative_control": path, "negative_control_categories": categories}
 
@@ -222,13 +233,20 @@ def report_checks(
 #:
 #: * ``environment.klayout_binary`` -- a host-local path (#2849 precedent): the
 #:   same KLayout installed under another prefix is not a change in evidence.
+#: * ``environment.klayout_binary_sha256`` and ``repeat`` (issue #8141) -- a
+#:   report committed before them carries neither, and a replay is a single
+#:   run, so it never carries ``repeat``. A build difference still surfaces
+#:   through the diffed violations.
 #: * ``provenance.klayout_module_version`` -- the pip-wheel axis, volatile like
 #:   its sibling ``provenance.klayout_version``.
 #: * ``deck_output`` -- the deck log can include per-run paths and timings.
 DRC_RERUN_EXCLUDE_PATHS: frozenset[tuple[str, ...]] = VOLATILE_PROVENANCE_PATHS | {
     ("deck_output",),
+    ("deck_artifacts",),
     ("environment", "klayout_binary"),
+    ("environment", "klayout_binary_sha256"),
     ("provenance", "klayout_module_version"),
+    ("repeat",),
 }
 
 

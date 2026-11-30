@@ -16,9 +16,8 @@ exist to make that impossible:
   policy (``options.finfet_bulk``): ASAP7 standard cells draw no taps while
   the reference CDL ties NMOS bulk to ``VSS`` and PMOS bulk to ``VDD``.
 
-No symmetric-stack / series-order normalisation is performed: the cells whose
-drawn stack topology differs from the reference are reported as mismatches
-and documented as unsupported (``docs/cli/lvs.md``). In particular
+Series-order and parallel-stack normalisation is likewise opt-in
+(``options.normalize_stacks``, issue #8191, :mod:`lvs_stack_normalise`).
 ``NetlistComparer.join_symmetric_nets`` is never used -- it over-merges ICG
 cells and segfaulted KLayout 0.30.12.
 """
@@ -30,6 +29,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from .lvs_base import LvsError
+from .lvs_stack_normalise import parse_normalize_stacks
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -471,17 +471,17 @@ def prepare_finfet_request(
     reference_spec: Mapping[str, Any],
     options: Mapping[str, Any],
     engine: str,
-) -> tuple[bool, dict[str, str] | None]:
+) -> tuple[bool, dict[str, str] | None, bool]:
     """Request-time FinFET handling for ``run_lvs``: returns ``(is_finfet,
-    bulk policy)``. Refuses every unsupported shape/option for a FinFET deck
-    and an ``options.finfet_bulk`` on a non-FinFET deck."""
+    bulk policy, normalize_stacks)``. Refuses every unsupported shape/option
+    for a FinFET deck and ``finfet_bulk``/``normalize_stacks`` on a planar deck."""
     finfet = is_finfet_layout(layout_spec)
     if finfet:
         validate_finfet_request(layout_spec, reference_spec, options, engine)
     bulk = parse_finfet_bulk(options)
     if bulk is not None and not finfet:
         raise LvsError("options.finfet_bulk requires a FinFET layout.deck (e.g. asap7)")
-    return finfet, bulk
+    return finfet, bulk, parse_normalize_stacks(options, finfet)
 
 
 def prepare_finfet_comparison(

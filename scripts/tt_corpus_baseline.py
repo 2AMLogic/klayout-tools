@@ -19,6 +19,7 @@ import argparse
 import hashlib
 import io
 import json
+import math
 import re
 import shutil
 import subprocess
@@ -48,7 +49,9 @@ def tool_builds() -> dict[str, str]:
         if proc.returncode or not proc.stdout.strip():
             raise ValueError(f"could not identify {name} build")
         builds[name] = proc.stdout.strip().splitlines()[-1]
-    builds["abc_sha256"] = hashlib.sha256(abc.read_bytes()).hexdigest()
+    builds["abc"] = re.sub(r"\s*\(compiled [^)]*\)\s*$", "", builds["abc"]).strip()
+    if not builds["abc"]:
+        raise ValueError("could not identify abc build")
     return builds
 
 
@@ -131,6 +134,30 @@ def synthesize(work: Path, top: str) -> dict[str, Any]:
     return report
 
 
+def measured_area(report: dict) -> float:
+    """Whole-design mapped area, excluding reports with unpriced cells."""
+    missing = report.get("cells_without_area")
+    if missing:
+        raise ValueError(f"incomplete area_um2: cells_without_area={missing}")
+    summary = report.get("warnings", {})
+    if not isinstance(summary, dict) or not isinstance(
+        summary.get("by_category", {}), dict
+    ):
+        raise ValueError("invalid synthesis warning summary for area_um2")
+    warnings = summary.get("by_category", {})
+    for category in ("macro_area_excluded", "cells_without_liberty_area"):
+        if warnings.get(category):
+            raise ValueError(f"incomplete area_um2: {category}")
+    area = report.get("area_um2")
+    if (
+        type(area) not in (float, int)
+        or area < 0
+        or (isinstance(area, float) and not math.isfinite(area))
+    ):
+        raise ValueError("missing or invalid whole-design area_um2")
+    return area
+
+
 def report_pins(report: dict[str, Any]) -> dict[str, Any]:
     prov = report["provenance"]
     pdk = prov["pdk"]
@@ -156,7 +183,9 @@ def report_pins(report: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def measure(cache: Path, shuttle: str, project: dict, row: dict) -> tuple[int, dict]:
+def measure(
+    cache: Path, shuttle: str, project: dict, row: dict
+) -> tuple[int, float, dict]:
     manifest_path = cache / "manifests" / shuttle / (project["macro"] + ".json")
     if not manifest_path.is_file():
         raise ValueError("missing Phase 1 manifest")
@@ -180,7 +209,7 @@ def measure(cache: Path, shuttle: str, project: dict, row: dict) -> tuple[int, d
         work = Path(tmp)
         top = write_request(blob, work)
         report = synthesize(work, top)
-    return report["instance_count"], report_pins(report)
+    return report["instance_count"], measured_area(report), report_pins(report)
 
 
 def run(cache: Path) -> dict:
@@ -191,14 +220,14 @@ def run(cache: Path) -> dict:
         row = {**project, "license": None}
         rows.append(row)
         try:
-            count, current = measure(cache, sample["id"], project, row)
+            count, area, current = measure(cache, sample["id"], project, row)
             if pins is not None and current != pins:
                 changed = ", ".join(key for key in current if current[key] != pins[key])
                 raise ValueError(
                     f"synthesis pins differ from the first measured design: {changed}"
                 )
             pins = current
-            row["instance_count"] = count
+            row.update(instance_count=count, area_um2=area)
         except (
             OSError,
             KeyError,

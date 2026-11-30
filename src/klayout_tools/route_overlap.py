@@ -56,11 +56,11 @@ def _foreign_overlaps(
     the footprints of nets already routed in this run."""
     import klayout.db as kdb
 
-    from .gen_compose_routing import _drawn_leg_footprint_region
+    from .gen_compose_routing import drawn_leg_footprint_region
 
     layer = leg["route_layer"]
     dbu = nets_db.dbu
-    footprint = _drawn_leg_footprint_region(
+    footprint = drawn_leg_footprint_region(
         leg["points_um"],
         leg["width_um"],
         leg["via_drops"],
@@ -134,8 +134,8 @@ def _overlap_pass(
     """Report-only foreign-geometry overlaps for every routed leg."""
     import klayout.db as kdb
 
-    from .gen_compose_port_access import _MacroNets
-    from .gen_compose_routing import _drawn_leg_footprint_region
+    from .gen_compose_port_access import MacroNets
+    from .gen_compose_routing import drawn_leg_footprint_region
 
     if not legs:
         return []
@@ -146,7 +146,7 @@ def _overlap_pass(
     scratch.assign(layout)
     scratch_top = scratch.cell(top.name)
     scratch_top.flatten(True)
-    nets_db = _MacroNets(scratch, scratch_top, variant)
+    nets_db = MacroNets(scratch, scratch_top, variant)
     earlier: dict[tuple[int, int], list[tuple[str, Any]]] = {}
     owner_cache: dict[str, Any] = {}
     overlaps: list[dict[str, Any]] = []
@@ -154,7 +154,7 @@ def _overlap_pass(
         overlaps.extend(
             _foreign_overlaps(leg, nets_db, layout, instances, earlier, owner_cache)
         )
-        footprint = _drawn_leg_footprint_region(
+        footprint = drawn_leg_footprint_region(
             leg["points_um"],
             leg["width_um"],
             leg["via_drops"],

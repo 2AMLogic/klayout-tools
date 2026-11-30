@@ -73,7 +73,7 @@ netlist alone, so they are still reported when the ``.op`` itself fails to
 converge (``status: "error"``) -- which is the case where an agent most
 needs them. The simulation-side counterpart of "floating node" (ngspice's
 singular-matrix / gmin-stepping narration) is not re-implemented here:
-``sim.py``'s existing ``_classify_diagnostics``/#205 recovery logic is
+``sim.py``'s existing ``classify_diagnostics``/#205 recovery logic is
 called directly, so the two never disagree.
 
 Exit codes (mirrored in ``cli/sim_cmd.py`` -- see ``docs/cli/sim.md``):
@@ -100,8 +100,8 @@ from collections.abc import Callable
 from typing import Any
 
 from . import _spice_number as spice_number
-from . import env_provenance, op_sanity_diagnostics, sim_osdi_pin
-from ._jsonnum import is_finite_number, is_number
+from . import env_provenance, ngspice_build, op_sanity_diagnostics, sim_osdi_pin
+from ._jsonnum import is_number
 from ._paths import (
     _load_request_json,
     _resolve_relative,
@@ -109,26 +109,34 @@ from ._paths import (
 )
 from ._provenance import build_provenance, sha256_file
 from ._spice_text import logical_lines as _logical_lines
+from .op_sanity_diagnostics import (
+    _MEAS_NODE_RE,
+    _classify_region,
+    _declared_nodes,
+    _hygiene_findings,
+    _operating_point_findings,
+    _triode_margin_v,
+    _wiring_findings,
+)
 from .op_sanity_pdk import resolve_lint_pdk
 from .sim import (
-    _SIMULATION_ABORTED_RE,
     DEFAULT_TIMEOUT_S,
+    SIMULATION_ABORTED_RE,
     CornerPoint,
     SimError,
-    _classify_diagnostics,
-    _expand_corners,
-    _extract_engine_version,
-    _needs_models_lib,
-    _resolve_corner_section_libs,
-    _resolve_models_lib,
-    _resolve_param_file,
+    classify_diagnostics,
     corner_lib_lines,
+    expand_corners,
+    needs_models_lib,
+    resolve_corner_section_libs,
+    resolve_models_lib,
     resolve_netlist_include,
+    resolve_param_file,
     scale_supply_waveforms,
     supply_alter_lines,
 )
 from .sim_case_names import validate_request_measurements
-from .sim_request_overrides import _with_pdk_root_override
+from .sim_request_overrides import with_pdk_root_override
 
 #: Bumped only on a non-additive (breaking) change to this command's own
 #: JSON shape -- see docs/json-contract.md.
@@ -148,21 +156,6 @@ _OP_PARAM_KEYS = {
     "vdss": "vdsat_v",
     "id": "id_a",
 }
-
-#: Boltzmann constant over elementary charge, in volts per kelvin -- the
-#: thermal-voltage scale the default triode margin is expressed in (see
-#: :func:`_triode_margin_v`).
-_KT_OVER_Q_V_PER_K = 8.617333262e-5
-
-#: Default multiple of the thermal voltage ``kT/q`` used as the triode
-#: margin. 2 kT/q is ~52 mV at 27 C, ~40 mV at -40 C and ~69 mV at 125 C --
-#: i.e. the margin widens with temperature exactly as the moderate-inversion
-#: transition it is meant to cover does, which is what makes this
-#: "corner-aware" rather than one hardcoded millivolt count. Deliberately
-#: small: a device sitting *within* one transition region's width of
-#: ``Vdsat`` is what this warns about, not a device comfortably in
-#: saturation.
-_DEFAULT_TRIODE_MARGIN_KT = 2.0
 
 #: Drain-current magnitude at or below which a device whose ``|Vgs|`` is
 #: already under ``|Vth|`` is reported **off** rather than merely
@@ -220,9 +213,6 @@ _MODEL_CARD_RE = re.compile(r"^\.model\s+(\S+)\s+(\S+)", re.IGNORECASE)
 #: ``.param <name>=<value>`` assignments at the netlist's top level, used to
 #: resolve a source value written as ``DC {vdd}``.
 _PARAM_CARD_RE = re.compile(r"^\.param\b", re.IGNORECASE)
-
-#: A ``v(<node>)`` / ``v(<node>,<node>)`` reference inside a ``.meas`` card.
-_MEAS_NODE_RE = re.compile(r"\bv\s*\(\s*([^),\s]+)\s*(?:,\s*([^)\s]+)\s*)?\)", re.I)
 
 #: Terminal counts for the element types whose node positions are fixed.
 #: Used only for node-degree bookkeeping (the ``floating_node`` check) --
@@ -499,7 +489,6 @@ def parse_netlist(
     "Netlist convention").
     """
     parsed = ParsedNetlist()
-    model_kinds: dict[str, str] = {}
     state = IncludeState(base_dir)
 
     body_lines = _logical_lines(text)
@@ -516,24 +505,7 @@ def parse_netlist(
         if any(_SUBCKT_CARD_RE.match(entry) for entry in definition.lines):
             definition.lines = _split_subckts(definition.lines, defs, True)
 
-    # First pass: `.param` values and `.model` channel types, which later
-    # lines may reference regardless of ordering (or hierarchy level).
-    scan = list(top_lines)
-    for definition in defs.values():
-        scan.extend(definition.lines)
-    for line in scan:
-        if _PARAM_CARD_RE.match(line):
-            for match in _ASSIGNMENT_RE.finditer(line):
-                name, _, value = match.group(0).partition("=")
-                number = _parse_number(value, parsed.params)
-                if number is not None:
-                    parsed.params[name.strip().lower()] = number
-            continue
-        card = _MODEL_CARD_RE.match(line)
-        if card is not None:
-            kind = _mos_kind(card.group(2))
-            if kind is not None:
-                model_kinds[card.group(1).lower()] = kind
+    model_kinds = _collect_params_and_models(top_lines, defs, parsed.params)
 
     _walk_lines(
         parsed,
@@ -546,6 +518,34 @@ def parse_netlist(
         stack=(),
     )
     return parsed
+
+
+def _collect_params_and_models(
+    top_lines: list[str], defs: dict[str, _SubcktDef], params: dict[str, float]
+) -> dict[str, str]:
+    """First pass over every line (top level and every subckt body):
+    ``.param`` values, recorded into ``params`` in place, and ``.model``
+    channel types, returned as ``model name -> kind`` -- collected before
+    the walk because later lines may reference them regardless of ordering
+    (or hierarchy level)."""
+    model_kinds: dict[str, str] = {}
+    scan = list(top_lines)
+    for definition in defs.values():
+        scan.extend(definition.lines)
+    for line in scan:
+        if _PARAM_CARD_RE.match(line):
+            for match in _ASSIGNMENT_RE.finditer(line):
+                name, _, value = match.group(0).partition("=")
+                number = _parse_number(value, params)
+                if number is not None:
+                    params[name.strip().lower()] = number
+            continue
+        card = _MODEL_CARD_RE.match(line)
+        if card is not None:
+            kind = _mos_kind(card.group(2))
+            if kind is not None:
+                model_kinds[card.group(1).lower()] = kind
+    return model_kinds
 
 
 def _map_node(token: str, prefix: str, node_map: dict[str, str]) -> str:
@@ -790,15 +790,7 @@ def _classify_rails(
         if minus in ground or minus == "0":
             supply.add(plus)
 
-    # A source tied across two nodes with a resolvable 0 V value is a
-    # short -- the far node is the same rail as the near one (this is how
-    # `Vvsubs vsubs 0 DC 0` style substrate ties read).
-    for plus, minus, value in parsed.sources.values():
-        if value == 0.0:
-            if minus in ground:
-                ground.add(plus)
-            elif plus in ground:
-                ground.add(minus)
+    _propagate_zero_volt_ground(parsed.sources, ground)
 
     declared_ground = overrides.get("ground")
     if isinstance(declared_ground, list):
@@ -808,6 +800,21 @@ def _classify_rails(
         supply |= {str(node).lower() for node in declared_supply}
 
     return ground, supply - ground
+
+
+def _propagate_zero_volt_ground(
+    sources: dict[str, tuple[str, str, float | None]], ground: set[str]
+) -> None:
+    """A source tied across two nodes with a resolvable 0 V value is a
+    short -- the far node is the same rail as the near one (this is how
+    ``Vvsubs vsubs 0 DC 0`` style substrate ties read). Updates ``ground``
+    in place, walking ``sources`` once in declaration order."""
+    for plus, minus, value in sources.values():
+        if value == 0.0:
+            if minus in ground:
+                ground.add(plus)
+            elif plus in ground:
+                ground.add(minus)
 
 
 # --------------------------------------------------------------------------- #
@@ -908,6 +915,15 @@ def _parse_op_log(
             except ValueError:
                 continue
 
+    return _resolve_device_op_values(devices, per_device), node_voltages
+
+
+def _resolve_device_op_values(
+    devices: list[MosInstance], per_device: dict[int, dict[str, dict[str, float]]]
+) -> dict[int, str]:
+    """Second phase of :func:`_parse_op_log`: pick the winning candidate
+    path per device and fill its ``values`` in place. Returns ``device
+    index -> winning path`` for every device that answered."""
     resolved: dict[int, str] = {}
     for index, device in enumerate(devices):
         answered = per_device.get(index) or {}
@@ -923,336 +939,7 @@ def _parse_op_log(
             key = _OP_PARAM_KEYS.get(param)
             if key is not None:
                 device.values[key] = value
-    return resolved, node_voltages
-
-
-# --------------------------------------------------------------------------- #
-# Checks
-# --------------------------------------------------------------------------- #
-
-
-def _triode_margin_v(temperature_c: float, thresholds: dict[str, Any]) -> float:
-    """Corner-aware ``Vdsat`` margin, in volts.
-
-    ``op_lint.thresholds.triode_margin_v`` pins it absolutely; otherwise it
-    is ``triode_margin_kt`` (default :data:`_DEFAULT_TRIODE_MARGIN_KT`)
-    thermal voltages at *this corner's* temperature -- see that constant's
-    comment for why the thermal voltage is the right scale.
-    """
-    explicit = thresholds.get("triode_margin_v")
-    if is_finite_number(explicit):
-        return float(explicit)
-    multiple = thresholds.get("triode_margin_kt", _DEFAULT_TRIODE_MARGIN_KT)
-    if not is_finite_number(multiple):
-        multiple = _DEFAULT_TRIODE_MARGIN_KT
-    kelvin = float(temperature_c) + 273.15
-    return float(multiple) * _KT_OVER_Q_V_PER_K * kelvin
-
-
-def _finding(
-    check: str,
-    severity: str,
-    message: str,
-    suggestion: str,
-    *,
-    device: MosInstance | None = None,
-    node: str | None = None,
-    values: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """One ``findings[]`` entry. Every key is always present (``null`` when
-    it does not apply) so a consumer never has to branch on key existence --
-    the same "flat, fully-populated payload" convention the rest of the JSON
-    contract follows."""
-    return {
-        "check": check,
-        "severity": severity,
-        "device": device.name if device is not None else None,
-        "kind": device.kind if device is not None else None,
-        "node": node,
-        "nodes": dict(device.nodes) if device is not None else None,
-        "values": values,
-        "message": message,
-        "suggestion": suggestion,
-    }
-
-
-def _format_v(value: float | None) -> str:
-    return "unknown" if value is None else f"{value:.4g} V"
-
-
-def _classify_region(device: MosInstance, off_current_a: float, margin_v: float) -> str:
-    """Operating region for one device from its reported values."""
-    vgs = device.values["vgs_v"]
-    vth = device.values["vth_v"]
-    vds = device.values["vds_v"]
-    vdsat = device.values["vdsat_v"]
-    current = device.values["id_a"]
-    if vgs is None or vth is None:
-        return "unknown"
-    if abs(vgs) < abs(vth):
-        if current is not None and abs(current) <= off_current_a:
-            return "off"
-        return "subthreshold"
-    if vds is None or vdsat is None:
-        return "unknown"
-    if abs(vds) < abs(vdsat) + margin_v:
-        return "triode"
-    return "saturation"
-
-
-def _operating_point_findings(
-    devices: list[MosInstance],
-    regions: dict[str, str],
-    margin_v: float,
-) -> list[dict[str, Any]]:
-    """``off``/``triode`` findings, one device at a time, in netlist order."""
-    findings: list[dict[str, Any]] = []
-    for device in devices:
-        region = regions[device.name]
-        values = dict(device.values)
-        if region == "off":
-            findings.append(
-                _finding(
-                    "off",
-                    "error",
-                    f"{device.name} ({device.kind}): |Vgs| "
-                    f"{_format_v(device.values['vgs_v'])} is below |Vth| "
-                    f"{_format_v(device.values['vth_v'])} and Id is "
-                    f"{device.values['id_a']:.3g} A -- the device is off and "
-                    "contributes no transconductance",
-                    f"raise the gate bias on node `{device.nodes['gate']}` "
-                    f"above Vth (or check that node has a DC path at all); "
-                    "an off device makes every small-signal measurement "
-                    "downstream of it meaningless",
-                    device=device,
-                    values=values,
-                )
-            )
-        elif region == "triode":
-            findings.append(
-                _finding(
-                    "triode",
-                    "warning",
-                    f"{device.name} ({device.kind}): |Vds| "
-                    f"{_format_v(device.values['vds_v'])} is below |Vdsat| "
-                    f"{_format_v(device.values['vdsat_v'])} + "
-                    f"{margin_v * 1e3:.0f} mV margin -- the device is in "
-                    "triode, not saturation",
-                    f"give node `{device.nodes['drain']}` more headroom "
-                    f"above `{device.nodes['source']}` (or reduce the "
-                    "overdrive) if this device is meant to act as a "
-                    "transconductor rather than a switch/resistor",
-                    device=device,
-                    values=values,
-                )
-            )
-    return findings
-
-
-def _wiring_findings(
-    devices: list[MosInstance], ground: set[str], supply: set[str]
-) -> list[dict[str, Any]]:
-    """Structural "this can never work" wiring smells, computed from the
-    netlist alone (no simulator needed -- see this module's docstring)."""
-    findings: list[dict[str, Any]] = []
-    for device in devices:
-        nodes = device.nodes
-        own_rail = ground if device.kind == "nmos" else supply
-        other_rail = supply if device.kind == "nmos" else ground
-
-        if device.kind in ("nmos", "pmos") and nodes["drain"] in own_rail:
-            rail_name = "ground" if device.kind == "nmos" else "the positive supply"
-            findings.append(
-                _finding(
-                    "drain_tied_to_rail",
-                    "error",
-                    f"{device.name} ({device.kind}): drain node "
-                    f"`{nodes['drain']}` is {rail_name}, the same rail this "
-                    "device's source normally returns to -- its drain "
-                    "voltage can never move, so the device drives nothing",
-                    "re-check the terminal order on this instance "
-                    "(`<drain> <gate> <source> <bulk>`); a drain shorted to "
-                    "its own rail is almost always a swapped drain/source "
-                    "or a mistyped node name",
-                    device=device,
-                )
-            )
-
-        if nodes["gate"] == nodes["source"]:
-            findings.append(
-                _finding(
-                    "gate_shorted_to_source",
-                    "error",
-                    f"{device.name} ({device.kind}): gate and source are the "
-                    f"same node `{nodes['gate']}` -- Vgs is 0 by "
-                    "construction, so the device is permanently off",
-                    "drive the gate from the intended bias/signal node; if "
-                    "a diode connection was intended, tie the gate to the "
-                    "*drain*, not the source",
-                    device=device,
-                )
-            )
-
-        if device.kind in ("nmos", "pmos") and nodes["bulk"] not in own_rail:
-            if nodes["bulk"] != nodes["source"]:
-                detail = "the positive supply" if device.kind == "pmos" else "ground"
-                extra = " and is the other rail" if nodes["bulk"] in other_rail else ""
-                findings.append(
-                    _finding(
-                        "bulk_not_tied",
-                        "warning",
-                        f"{device.name} ({device.kind}): bulk node "
-                        f"`{nodes['bulk']}` is tied to neither its own "
-                        f"source `{nodes['source']}` nor {detail}{extra} -- "
-                        "the body effect (and any forward-biased junction) "
-                        "is not what the sizing assumed",
-                        f"tie the bulk to {detail}, or to the device's own "
-                        "source if this is a deep-nwell/isolated device "
-                        "that genuinely needs it",
-                        device=device,
-                    )
-                )
-    return findings
-
-
-def _hygiene_findings(
-    parsed: ParsedNetlist,
-    declared_nodes: list[tuple[str, str]],
-    ground: set[str],
-    supply: set[str],
-) -> list[dict[str, Any]]:
-    """Netlist-hygiene findings: a declared I/O node that is not in the
-    netlist at all, and a node with exactly one terminal on it."""
-    findings: list[dict[str, Any]] = []
-    for node, origin in declared_nodes:
-        if node in parsed.nodes:
-            continue
-        findings.append(
-            _finding(
-                "missing_node",
-                "error",
-                f"declared node `{node}` ({origin}) does not appear "
-                "anywhere in the netlist",
-                "fix the spelling, or add the missing connection -- a "
-                "measurement referencing a node the netlist never creates "
-                "can only ever report 0 V or fail outright",
-                node=node,
-            )
-        )
-
-    for node in sorted(parsed.node_degree):
-        if node in ground or node in supply:
-            continue
-        if parsed.node_degree[node] != 1:
-            continue
-        findings.append(
-            _finding(
-                "floating_node",
-                "warning",
-                f"node `{node}` has exactly one element terminal on it -- "
-                "it is floating, with no DC path to anywhere",
-                "connect it, or give it a DC reference (`.options rshunt`); "
-                "a floating node is the usual cause of the singular-matrix / "
-                "gmin-stepping narration `klt sim` classifies separately",
-                node=node,
-            )
-        )
-    return findings
-
-
-def _declared_nodes(
-    request: dict[str, Any], op_lint: dict[str, Any]
-) -> list[tuple[str, str]]:
-    """Node names the request claims exist, each paired with where the claim
-    came from (for the finding's message).
-
-    Two sources: an explicit ``op_lint.nodes`` declaration (a flat list, or
-    an ``{"inputs": [...], "outputs": [...]}`` object), and every
-    ``v(<node>)`` reference inside the request's own measurements -- the
-    latter is what makes the common Loop A failure ("my measurement reads a
-    node that does not exist") a named finding instead of a silent 0 V.
-
-    A measurement contributes its ``v(...)`` references whether it is declared
-    as a ``.meas`` card (``spice``) or as a post-analysis expression (``expr``,
-    issue #2533) -- see :func:`_measurement_node_references`.
-    """
-    collected: list[tuple[str, str]] = []
-    seen: set[str] = set()
-
-    def _add(node: str, origin: str) -> None:
-        lowered = node.strip().lower()
-        if not lowered or lowered in seen:
-            return
-        seen.add(lowered)
-        collected.append((lowered, origin))
-
-    declared = op_lint.get("nodes")
-    if isinstance(declared, list):
-        for node in declared:
-            _add(str(node), "op_lint.nodes")
-    elif isinstance(declared, dict):
-        for role in ("inputs", "outputs"):
-            for node in declared.get(role) or []:
-                _add(str(node), f"op_lint.nodes.{role}")
-
-    for node, origin in _measurement_node_references(request):
-        _add(node, origin)
-    return collected
-
-
-def _measurement_node_references(
-    request: dict[str, Any],
-) -> list[tuple[str, str]]:
-    """Every ``v(<node>)`` reference in the request's own measurements, paired
-    with the measurement name it came from.
-
-    Scans both declarable measurement forms: a ``.meas`` card (``spice``) and
-    a post-analysis expression (``expr``, issue #2533). ``expr`` is
-    specifically how an *operating-point* quantity is declared -- the very
-    analysis this lint runs -- so leaving it unscanned would blind the lint to
-    exactly the measurements most likely to reach it.
-
-    Also scans each ``analysis_steps[].measurements[]`` entry (issue #2482),
-    reported as ``<step>.<name>`` -- with a step sequence, the top-level list
-    holds only derived expressions, and the node references live in the
-    steps.
-
-    Split out of :func:`_declared_nodes` so that function's branch count does
-    not grow with the number of scanned fields (see
-    ``scripts/check_complexity_baseline.py``).
-    """
-    references: list[tuple[str, str]] = []
-    for label, spec in _all_measurement_specs(request):
-        origin = f"measurement {label!r}"
-        for field in ("spice", "expr"):
-            text = spec.get(field)
-            if not isinstance(text, str):
-                continue
-            for match in _MEAS_NODE_RE.finditer(text):
-                references.extend((group, origin) for group in match.groups() if group)
-    return references
-
-
-def _all_measurement_specs(
-    request: dict[str, Any],
-) -> list[tuple[str, dict[str, Any]]]:
-    """``(label, spec)`` for every measurement object the request declares:
-    the top-level ``measurements[]`` (shape-checked by :func:`load_request`),
-    then each ``analysis_steps[]`` step's own (``<step>.<name>``), whose
-    malformed entries are skipped -- ``klt sim`` owns validating those."""
-    specs = [
-        (str(spec.get("name", "?")), spec) for spec in request.get("measurements", [])
-    ]
-    steps = request.get("analysis_steps")
-    for step in steps if isinstance(steps, list) else []:
-        if not isinstance(step, dict) or not isinstance(step.get("measurements"), list):
-            continue
-        specs.extend(
-            (f"{step.get('name', '?')}.{spec.get('name', '?')}", spec)
-            for spec in step["measurements"]
-            if isinstance(spec, dict)
-        )
-    return specs
+    return resolved
 
 
 # --------------------------------------------------------------------------- #
@@ -1341,7 +1028,7 @@ def _other_corner_entry(
     other_devices = copy.deepcopy(pristine_devices)
     other_log, _, _, other_launch = _run_op(
         netlist_path=netlist_path,
-        models_lib=models_lib if _needs_models_lib(other) else None,
+        models_lib=models_lib if needs_models_lib(other) else None,
         point=other,
         devices=other_devices,
         probe_nodes=probe_nodes,
@@ -1350,9 +1037,9 @@ def _other_corner_entry(
     )
     other_resolved, other_voltages = _parse_op_log(other_log, other_devices)
     other_diagnostics = list(other_launch)
-    other_diagnostics.extend(_classify_diagnostics(other_log, netlist_path))
+    other_diagnostics.extend(classify_diagnostics(other_log, netlist_path))
     produced = bool(other_voltages or other_resolved)
-    if produced and not _SIMULATION_ABORTED_RE.search(other_log):
+    if produced and not SIMULATION_ABORTED_RE.search(other_log):
         for diagnostic in other_diagnostics:
             if diagnostic["code"] in ("singular_matrix", "nonconvergence"):
                 diagnostic["severity"] = "warning"
@@ -1441,7 +1128,7 @@ def run_op_sanity(
     """
     request = load_request(request_path)
     try:
-        request = _with_pdk_root_override(request, pdk_root)
+        request = with_pdk_root_override(request, pdk_root)
     except SimError as exc:
         raise OpSanityError(str(exc)) from exc
     request_dir = os.path.dirname(os.path.abspath(request_path))
@@ -1470,7 +1157,7 @@ def run_op_sanity(
 
     corners_spec = request.get("corners") or {}
     try:
-        points = _expand_corners(corners_spec, request.get("exclude") or [])
+        points = expand_corners(corners_spec, request.get("exclude") or [])
     except SimError as exc:
         raise OpSanityError(str(exc)) from exc
     if not points:
@@ -1486,13 +1173,13 @@ def run_op_sanity(
     try:
         # Issues #2522/#4759: resolve per-section corner libs and
         # `models.param_file`, then `models.lib` iff a section reads it.
-        _resolve_corner_section_libs(biased_points, models, request_dir)
-        _resolve_param_file([point, *biased_points], models, request_dir)
-        if any(_needs_models_lib(biased) for biased in biased_points):
-            models_lib = _resolve_models_lib(models, request_dir)
+        resolve_corner_section_libs(biased_points, models, request_dir)
+        resolve_param_file([point, *biased_points], models, request_dir)
+        if any(needs_models_lib(biased) for biased in biased_points):
+            models_lib = resolve_models_lib(models, request_dir)
     except SimError as exc:
         raise OpSanityError(str(exc)) from exc
-    point_models_lib = models_lib if _needs_models_lib(point) else None
+    point_models_lib = models_lib if needs_models_lib(point) else None
 
     provenance_pdk = resolve_lint_pdk(models)  # issue #5751
     options = request.get("options") or {}
@@ -1524,7 +1211,7 @@ def run_op_sanity(
     resolved, node_voltages = _parse_op_log(log_text, parsed.devices)
 
     diagnostics = list(launch_diagnostics)
-    diagnostics.extend(_classify_diagnostics(log_text, netlist_path))
+    diagnostics.extend(classify_diagnostics(log_text, netlist_path))
 
     # Issue #205, applied to an `op` run: ngspice narrates its own
     # gmin/source-stepping recovery attempts with `singular matrix` /
@@ -1534,7 +1221,7 @@ def run_op_sanity(
     # measurement came back" for the same judgement, and the same
     # `simulation(s) aborted` trailer still vetoes recovery.
     produced_values = bool(node_voltages) or bool(resolved)
-    if produced_values and not _SIMULATION_ABORTED_RE.search(log_text):
+    if produced_values and not SIMULATION_ABORTED_RE.search(log_text):
         for diagnostic in diagnostics:
             if diagnostic["code"] in ("singular_matrix", "nonconvergence"):
                 diagnostic["severity"] = "warning"
@@ -1764,7 +1451,7 @@ def _run_op(
                 text=True,
                 timeout=timeout_s,
             )
-            engine_version = _extract_engine_version(completed.stdout)
+            engine_version = ngspice_build.engine_version(completed.stdout)
         except subprocess.TimeoutExpired:
             diagnostics.append(
                 {

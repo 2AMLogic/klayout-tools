@@ -610,25 +610,21 @@ def _deck_options_hash(options: Mapping[str, str]) -> str:
 
 
 def _resolved_deck_options(
-    name: str, deck_options: Mapping[str, str] | None
+    name: str, deck_options: Mapping[str, str] | None, parasitics: bool
 ) -> tuple[dict[str, str], dict[str, bool]]:
     """``(resolved, explicit)`` for deck ``name`` under ``deck_options``
     (issue #2394): every option key the deck declares mapped to the value
     actually wired, plus the same key set mapped to whether the *caller*
     passed it (``False`` -- the deck applied its own default).
 
-    Falls back to echoing ``deck_options`` alone (every key ``explicit``)
-    when the deck's declared option surface cannot be read at all -- an
-    unregistered deck name, or any error resolving it. Provenance is written
-    *after* a successful run, so the resolution here cannot legitimately
-    fail; degrading to the pre-#2394 caller-only echo beats letting a
-    provenance lookup raise out of a completed verb.
+    RC reports include their interconnect corner. If a historical deck is
+    unavailable, echo its supplied options as explicit.
     """
     passed = dict(deck_options or {})
     try:
         from .decks import resolve_deck_option_values
 
-        resolved = resolve_deck_option_values(name, deck_options)
+        resolved = resolve_deck_option_values(name, deck_options, parasitics=parasitics)
     except Exception:
         resolved = dict(passed)
     # A caller-passed key the deck does not declare cannot reach here (both
@@ -678,6 +674,7 @@ def deck_block(
     path_envelope: Mapping[str, Any] | None = None,
     *,
     deck_sha256: str | None | EllipsisType = ...,
+    parasitics: bool = False,
 ) -> dict[str, Any] | None:
     """The provenance ``deck`` shape ``{name, content_hash, released}``;
     ``None`` when no rule/model deck was involved (e.g. LVS against a
@@ -761,7 +758,7 @@ def deck_block(
         "released": is_deck_hash_released(name, deck_hash),
     }
     if resolve_deck_options:
-        options, explicit = _resolved_deck_options(name, deck_options)
+        options, explicit = _resolved_deck_options(name, deck_options, parasitics)
         if options:
             block["options"] = options
             block["options_explicit"] = explicit
@@ -853,6 +850,7 @@ def build_provenance(
     klayout_version_override_active: bool = False,
     deck_path_envelope: Mapping[str, Any] | None = None,
     deck_sha256: str | None | EllipsisType = ...,
+    parasitics: bool = False,
 ) -> dict[str, Any]:
     """Build the shared ``provenance`` envelope block.
 
@@ -933,6 +931,7 @@ def build_provenance(
             resolve_deck_options,
             deck_path_envelope,
             deck_sha256=deck_sha256,
+            parasitics=parasitics,
         ),
         "input": _input_block(input_path, input_role),
     }
@@ -940,7 +939,7 @@ def build_provenance(
         # Report generation uses the build-time record. The checkout fallback
         # spawns git, which is appropriate for an explicit `klt version` call.
         # Editable installs without a record cannot confirm a mismatch.
-        expected_klayout_version = build_identity._recorded_klayout_version_expected()
+        expected_klayout_version = build_identity.recorded_klayout_version_expected()
         mismatch = _klayout_version_mismatch(
             actual_klayout_version, expected_klayout_version
         )

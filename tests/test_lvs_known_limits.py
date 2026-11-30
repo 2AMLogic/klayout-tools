@@ -1,6 +1,8 @@
-"""Issues #4819/#6931: ``topology.known_limitation`` disclosure on
+"""Issues #4819/#6931/#8084: ``topology.known_limitation`` disclosure on
 mismatching ASAP7 cells -- single-cell top (4819) and block-level instantiated
-masters (6931)."""
+masters (6931). The ``"series-order-port-swap"`` masters (8084) have their own
+report-path tests in ``test_lvs_port_swap.py`` and corpus pins in
+``test_asap7_port_swap.py``."""
 
 from __future__ import annotations
 
@@ -26,13 +28,18 @@ from test_asap7_finfet import (
     _needs_corpus,
     _write,
 )
+from test_asap7_port_swap import _PORT_SWAP_SERIES_ORDER_CELLS
 
 
 def test_known_unsupported_list_matches_corpus_pins():
-    assert (
-        set(KNOWN_UNSUPPORTED_ASAP7_CELLS) == _FOLDED_STACK_CELLS | _SERIES_ORDER_CELLS
-    )
-    assert len(KNOWN_UNSUPPORTED_ASAP7_CELLS) == 17
+    assert KNOWN_UNSUPPORTED_ASAP7_CELLS == {
+        **dict.fromkeys(_FOLDED_STACK_CELLS, "folded-stack"),
+        **dict.fromkeys(_SERIES_ORDER_CELLS, "series-order"),
+        **dict.fromkeys(_PORT_SWAP_SERIES_ORDER_CELLS, "series-order-port-swap"),
+    }
+    assert (len(_FOLDED_STACK_CELLS), len(_SERIES_ORDER_CELLS)) == (11, 6)
+    assert len(_PORT_SWAP_SERIES_ORDER_CELLS) == 11
+    assert len(KNOWN_UNSUPPORTED_ASAP7_CELLS) == 28
 
 
 def _disclose(finfet, status, top):
@@ -51,6 +58,48 @@ def test_known_limitation_disclosure_only_for_mismatching_pinned_cell():
     assert _disclose(True, "match", cell) == []
     assert _disclose(False, "mismatch", cell) == []
     assert _disclose(True, "mismatch", "INVx1_ASAP7_75t_R") == []
+
+
+def test_known_limitation_wording_follows_the_normalisation_option():
+    """Issue #8191: with the option off the warning points at it; with it on
+    and the compare still mismatching, the text no longer presents the cell
+    as expected to mismatch, in either shape."""
+    folded = _disclose(True, "mismatch", "OAI21x1_ASAP7_75t_R")[0]["description"]
+    assert "unless options.normalize_stacks is set" in folded
+    swapped = _disclose(True, "mismatch", "AO21x1_ASAP7_75t_R")[0]["description"]
+    assert "can contribute to a mismatch when" in swapped
+    assert (
+        "options.normalize_stacks (issue #8191) compares the two orders as equal"
+        in swapped
+    )
+    single, block = [], []
+    note_known_limit(
+        single,
+        True,
+        "mismatch",
+        {"top": "OAI21x1_ASAP7_75t_R"},
+        {},
+        normalize_stacks=True,
+    )
+    note_known_limit(
+        block,
+        True,
+        "mismatch",
+        {},
+        {},
+        layout_counts={"OAI21x1_ASAP7_75t_R": 1},
+        normalize_stacks=True,
+    )
+    assert "options.normalize_stacks normally reconciles" in single[0]["description"]
+    assert "not the known topology difference" in single[0]["description"]
+    assert (
+        "not the expected contributor to this block-level mismatch"
+        in block[0]["description"]
+    )
+    assert (
+        "no stack normalisation"
+        not in single[0]["description"] + block[0]["description"]
+    )
 
 
 @_needs_corpus

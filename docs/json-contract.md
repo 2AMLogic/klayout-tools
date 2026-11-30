@@ -1038,9 +1038,15 @@ unchanged in grading; issue #4188 adds a producer for it,
 `provenance.regeneration` (additive; no `schema_version` bump). The
 inventory-driven producers — `klt signoff --attest ITEM` for items 1, 8, 9
 and 10 (issue #5690) — populate `provenance.klayout_version` the same way:
-the `klayout` build resolved into the attesting process, which is the engine
-a declared `checks[].argv` command that imports `klayout.db` actually ran
-against (`null` when `klayout` is not importable). Like `klt_version`, it is
+the `klayout` build resolved into the attesting `klt` process (`null` when
+`klayout` is not importable). That is *not* automatically the engine a
+declared `checks[].argv` command that imports `klayout.db` ran against (issue
+#8201): the command runs with the attesting venv's `bin` stripped from `PATH`,
+so it imports whatever `klayout` its own resolved interpreter has, and the two
+agree only outside a venv or when the caller pins that interpreter to the same
+`klayout` version
+([cli/signoff.md](cli/signoff.md#item-2-declared-checks-optional---inventory-issue-4767),
+"Pinning `klayout` for item-2 regeneration"). Like `klt_version`, it is
 a version string in the `--check`/`--rerun` exclusion set, so committed
 evidence re-checked across a klayout upgrade still reports `match`. The inventory `--attest` reads is its own versioned contract —
 see "A versioned *input* contract" below.
@@ -2579,6 +2585,15 @@ values carry the field. `--engine both` retains it in
 They provide evidence only and do not affect the coverage verdict,
 `coverage_unknown`, or `--expect-rule-categories`.
 
+With `--engine klayout --keep-deck-artifacts DIR`, the DRC report adds
+`deck_artifacts.dir` and `deck_artifacts.files`. The latter maps
+`report.lyrdb`, `deck-stdout.log` and `deck-stderr.log` to objects with a
+`sha256` string (prefixed with `sha256:`) and an integer `bytes` count.
+The paths and digests describe the raw files from that execution. The CLI
+keeps the directory locked through the verdict write. A completed run that
+fails `--expect-deck-hash` leaves the previous verdict and raw files intact.
+`--check --rerun` excludes this optional field from its diff.
+
 **Deck stdout as additive evidence** (issue #6613): every `--engine
 klayout` DRC report carries a top-level `deck_output` object —
 `{"stdout": <str>, "truncated": <bool>, "line_count": <int>}` — holding
@@ -2590,6 +2605,31 @@ report that produced a verdict. It is execution evidence to cite, never a
 status upgrade: a zero-finding, zero-category run stays `coverage_unknown`
 (exit 4), `--expect-rule-categories 0` remains rejected, and klt parses
 nothing from the log. `--rerun` excludes it from the drift diff.
+
+**The klayout binary's build identity** (issue #8141): every `klt drc --engine
+klayout` report's `environment` block carries `klayout_binary_sha256` beside
+`klayout_binary` — the lowercase bare-hex SHA-256 of the file that path names,
+or `null` when it is not a readable existing file (recorded, never a failure;
+the field name carries the algorithm, like `klt sim`'s `binary_sha256`). It is
+the build axis `provenance.klayout_version` cannot see: two KLayout 0.30.12
+builds that print the same `-v` returned different marker counts on identical
+input, so `klayout_version` alone does not identify the engine. A wrapper
+script on `PATH` is hashed as the wrapper. `--list-rule-categories` records
+`klayout_binary` only.
+
+**Repeated native runs** (issue #8141): `klt drc --engine klayout --repeat N`
+adds one top-level `repeat` object — `{"requested": N, "stable": <bool>,
+"distinct_marker_sets": <int>, "runs": [{"violation_count": <int>,
+"marker_set_sha256": <hex>}, …]}` — after running the deck `N` times in fresh
+KLayout processes. `marker_set_sha256` is the SHA-256 of the canonical JSON
+(sorted keys, compact separators) of that run's serialized `rule_counts` and
+`violations`; `stable` is `distinct_marker_sets == 1`. Every other field is
+run 1's, byte-for-byte as a single run writes it, so `status` and the exit
+code never follow `repeat` — `repeat.stable` is the machine-readable signal,
+and an unstable set also emits one `klt: warning:` stderr line (deferred
+under `--format json`, like every warning). Absent without the flag; additive,
+no `schema_version` bump. `--rerun` excludes it (a replay is a single run)
+and the digest (a report committed before it never carried one).
 
 `nothing_checked` and `nothing_checked_reasons` remain available. In a v1
 coverage block, zero means **known** zero actual checked work. It is not a
@@ -2839,8 +2879,8 @@ therefore still see that one hint line ahead of the envelope.
   | `drc` | `klayout_unavailable` | `--engine klayout` (issue #3076): the standalone `klayout` application binary is missing or could not be launched (run or `--min-klayout-version` probe) — the second opinion could not run. Exit `1`, never a verdict; not a bad-input error. See [docs/cli/drc.md](cli/drc.md) "Machine-readable failure codes". |
   | `drc` | `klayout_version_too_old` | `--engine klayout`: the `klayout` application (`--klayout-binary`, `$KLT_KLAYOUT_BINARY` or `PATH`; the resolved binary is recorded as `environment.klayout_binary` on every run, issues #4950/#5844) is older than `--min-klayout-version`. Exit `1`; the deck is never launched. See [docs/cli/drc.md](cli/drc.md) "Machine-readable failure codes". |
   | `drc` | `negative_control_failed` | `--engine klayout --negative-control`: the known-bad fixture produced no violations (or missed a `--negative-control-categories` entry) under the same deck, so a clean verdict cannot be trusted. See [docs/cli/drc.md](cli/drc.md) "Negative control". |
-  | `pex`, `sim`, `place-and-route`, `netlist --output-dir` | `outdir_locked` | Another cooperating `klt` run owns this run's persistent output directory (or an ancestor/descendant of it). Exit `1`, empty stdout. Transient: retry after the owner finishes. See "Output-directory ownership" below. |
-  | `pex`, `sim`, `place-and-route`, `netlist --output-dir` | `outdir_lock_unavailable` | Ownership could not be established for a reason other than contention (unwritable lock registry, no `flock` on this platform or filesystem). Not retryable without changing the environment. Exit `1`, empty stdout. |
+  | `pex`, `sim`, `place-and-route`, `netlist --output-dir`, `drc --keep-deck-artifacts` | `outdir_locked` | Another cooperating `klt` run owns this run's persistent output directory (or an ancestor/descendant of it). Exit `1`, empty stdout. Transient: retry after the owner finishes. See "Output-directory ownership" below. |
+  | `pex`, `sim`, `place-and-route`, `netlist --output-dir`, `drc --keep-deck-artifacts` | `outdir_lock_unavailable` | Ownership could not be established for a reason other than contention (unwritable lock registry, no `flock` on this platform or filesystem). Not retryable without changing the environment. Exit `1`, empty stdout. |
 
 Under `--format text` (the default), errors remain the pre-existing
 plain-text stderr line: `klt <command>: <message>`. Text is a courtesy

@@ -22,6 +22,11 @@ from typing import Any
 from . import env_provenance, pex_async
 from ._paths import _resolve_relative
 from .decks import UnknownExtractionDeckError, get_parasitics_deck
+from .decks.parasitics import (
+    InvalidDeckOptionError,
+    device_deck_options,
+    resolve_parasitic_corner,
+)
 from .extract import ExtractError
 from .extract_pdk_resolve import resolve_pdk_and_model_bindings
 from .extract_preflight import preflight_layout, require_declared_set_for_rename
@@ -34,7 +39,6 @@ from .pex import (
     _find_dut_include,
     _load_testbench_request,
     _require_single_dut,
-    _resolve_measured_reference,
     _resolve_reference_netlist_path,
     _validate_measure_mode,
 )
@@ -57,7 +61,8 @@ ALWAYS_NOT_CHECKED = (
     # label roles a deck reads are actually present in the layout.
     "extraction",
     # pin_count_mismatch / pin_order_mismatch / flat_dut_mismatch /
-    # model_mismatch -- all compare the extracted netlist's own text.
+    # model_mismatch / instance_params_not_carried -- all compare the
+    # extracted netlist's own text.
     "netlist_diagnostics",
     # The extracted-side `klt sim` staging, which runs against a DUT-swapped
     # request pointing at a netlist that does not exist yet.
@@ -102,17 +107,20 @@ def _extraction_preflight(
     :func:`~klayout_tools.pex.run_pex` wraps its own ``run_extract`` call in,
     so a dry run's message is the real run's message.
     """
+    device_options = device_deck_options(options.deck_options)
     try:
         pdk_info, _model_bindings = resolve_pdk_and_model_bindings(
             deck_name=deck_name,
-            deck_options=options.deck_options,
+            deck_options=device_options,
             pdk_variant=options.pdk_variant,
             pdk_root=options.pdk_root,
             device_models=options.device_models,
         )
         try:
-            get_parasitics_deck(deck_name)
-        except UnknownExtractionDeckError as exc:
+            resolve_parasitic_corner(
+                deck_name, get_parasitics_deck(deck_name), options.deck_options
+            )
+        except (InvalidDeckOptionError, UnknownExtractionDeckError) as exc:
             raise ExtractError(str(exc)) from exc
 
         _tie, critical_nets_set, parasitics_nets_set, _variants, net_selectors = (
@@ -153,7 +161,7 @@ def _extraction_preflight(
             layout_path,
             deck_name,
             top=options.top,
-            deck_options=options.deck_options,
+            deck_options=device_options,
             label_layers=options.label_layers,
             refuse_options={
                 "--top-cell-pins": False,
@@ -252,7 +260,9 @@ def _resolved_deck_options(
     from .decks import resolve_deck_option_values
 
     try:
-        return dict(resolve_deck_option_values(deck_name, deck_options))
+        return dict(
+            resolve_deck_option_values(deck_name, deck_options, parasitics=True)
+        )
     except Exception:  # pragma: no cover -- the deck resolved moments ago
         return dict(deck_options or {})
 
@@ -402,13 +412,8 @@ def run_pex_dry_run(
     )
     resolved_top, tops_block = _preflight_tops(layout_path, deck_name, tops, options)
 
-    measured_reference_netlist = (
-        _resolve_measured_reference(reference_netlist)
-        if command is not None and reference_netlist is not None
-        else None
-    )
     reference_netlist_path = _resolve_reference_netlist_path(
-        extract_only, measured_reference_netlist, dut_paths
+        extract_only, reference_netlist, dut_paths
     )
 
     _bound_testbenches(schematic_top, resolved_top, reference_netlist_path, body_paths)

@@ -212,9 +212,6 @@ from .place_and_route_request import (
     PlaceAndRouteError as PlaceAndRouteError,
 )
 from .place_and_route_request import (
-    _blank_verilog_comments as _blank_verilog_comments,
-)
-from .place_and_route_request import (
     _effective_tapcell_distance as _effective_tapcell_distance,
 )
 from .place_and_route_request import (
@@ -252,6 +249,9 @@ from .place_and_route_request import (
 )
 from .place_and_route_request import (
     _validate_target_stage as _validate_target_stage,
+)
+from .place_and_route_request import (
+    blank_verilog_comments as blank_verilog_comments,
 )
 from .place_and_route_request import (
     validate_tech_lef_track_offsets as validate_tech_lef_track_offsets,
@@ -1963,7 +1963,7 @@ def _engine_error_message(
     :func:`~klayout_tools._openroad_io.format_engine_error`, whose
     bracket-first, bare-``Error:``-second, three-line-tail-last preference
     (issue #1079) applies unchanged -- the same preference
-    ``synthesize.py``'s ``_synthesis_error_message`` uses.
+    ``synthesize.py``'s ``synthesis_error_message`` uses.
 
     ``DRT-0305`` (a constant-tie net reaching TritonRoute) is additionally
     *diagnosed* rather than passed through -- see

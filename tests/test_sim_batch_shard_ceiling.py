@@ -24,12 +24,19 @@ from klayout_tools.cli import main
 from klayout_tools.sim import SimError
 from klayout_tools.sim_remote import _shard_corner_points
 from test_sim_batch import (
+    _SET_MEASUREMENT,
     _ceiling_request,
     _corner_points,
+    _grade_shard_reports,
     _split_runner,
     _write_body,
 )
-from test_sim_dry_run_batch_ceiling import CORNERS, _configless_request, _sharded
+from test_sim_dry_run_batch_ceiling import (
+    CORNERS,
+    _configless_request,
+    _sharded,
+    _write_request,
+)
 
 TIMEOUT_S = 1800.0
 
@@ -168,7 +175,7 @@ def test_dry_run_refuses_more_hosts_than_units(tmp_path, capsys, batch_set):
 @pytest.mark.parametrize("completed", [2, 3])
 def test_resume_dry_run_plans_only_outstanding_units(tmp_path, monkeypatch, completed):
     path = _sharded(tmp_path, 3, job_ceiling_check="enforce")
-    points = sim._expand_corners(CORNERS, [])
+    points = sim.expand_corners(CORNERS, [])
     reused = {point.corner_id: {} for point in points[:completed]}
     monkeypatch.setattr(
         sim, "_open_resume_checkpoint", lambda *a, **kw: (reused, None, None)
@@ -197,3 +204,92 @@ def test_split_diagnostics_use_final_host_count(
     if not batch_set:
         assert f"into {hosts} batch jobs of at most {largest} units" in captured.err
         assert json.loads(captured.out)["job_ceiling"]["effective_hosts"] == hosts
+
+
+def _blocking_request(tmp_path, timeout_s=300, **batch):
+    return _write_request(
+        tmp_path,
+        timeout_s=timeout_s,
+        corners={"supply_v": {"vdd": [1.8]}, "temperature_c": list(range(45))},
+        remote={"hosts": 5},
+        measurements=[_SET_MEASUREMENT],
+        batch={"max_job_seconds": 3600, "max_concurrent_jobs": 1, **batch},
+    )
+
+
+@pytest.mark.parametrize(
+    ("timeout_s", "batch", "bound", "exceeds", "shard_size"),
+    [
+        (300, {}, 2820, False, 9),
+        (420, {}, 3900, True, 9),
+        (300, {"max_units_per_job": 5}, 2820, False, 5),
+        (420, {"job_timeout_s": 2400}, 2400, False, 9),
+    ],
+)
+def test_blocking_fleet_reports_the_dry_run_plan(
+    tmp_path, monkeypatch, capsys, timeout_s, batch, bound, exceeds, shard_size
+):
+    runner, sizes = _split_runner(monkeypatch)
+    _grade_shard_reports(runner, monkeypatch)
+    path = _blocking_request(tmp_path, timeout_s, **batch)
+    plan = sim.run_sim(path, dry_run=True)["job_ceiling"]
+    capsys.readouterr()
+    out = tmp_path / "out"
+    assert main(["sim", path, "--format", "json", "-o", str(out)]) == 0
+    captured = capsys.readouterr()
+    report = json.loads(captured.out)
+    assert report == json.loads((out / "report.json").read_text())
+    remote = report["environment"]["remote"]
+    assert remote["job_ceiling"] == plan
+    assert plan["job_bound_s"] == bound
+    assert plan["exceeds_ceiling"] is exceeds
+    assert ("exceeds the fleet" in captured.err) is exceeds
+    jobs = remote["run"]["observed_launched_jobs"]
+    assert (
+        jobs
+        == plan["effective_hosts"]
+        == len(runner.argvs_matching("launch", "--apply"))
+    )
+    assert sorted(sizes) == [shard_size] * (45 // shard_size)
+    assert remote["run"]["completed_units"] == 45
+
+
+def test_blocking_fleet_enforce_refuses_before_any_upload(tmp_path, monkeypatch):
+    runner, sizes = _split_runner(monkeypatch)
+    path = _blocking_request(tmp_path, 420, job_ceiling_check="enforce")
+    with pytest.raises(SimError) as caught:
+        sim.run_sim(path, artifacts_dir=str(tmp_path / "out"))
+    assert caught.value.code == sb.BATCH_JOB_CEILING_CODE
+    assert not sizes
+    assert not runner.argvs_matching("launch", "--apply")
+    assert not [
+        argv
+        for argv in runner.argvs_matching("s3", "cp")
+        if argv[argv.index("cp") + 2].startswith("s3://")
+    ]
+
+
+@pytest.mark.parametrize("remaining", [0, 2])
+def test_blocking_resume_assesses_only_dispatched_shards(
+    tmp_path, monkeypatch, remaining
+):
+    runner, sizes = _split_runner(monkeypatch)
+    _grade_shard_reports(runner, monkeypatch)
+    path = _blocking_request(tmp_path)
+    prior = sim.run_sim(path, artifacts_dir=str(tmp_path / "first"))
+    reused = {c["corner_id"]: c for c in prior["corners"][: 45 - remaining]}
+    monkeypatch.setattr(
+        sim, "_open_resume_checkpoint", lambda *a, **kw: (reused, None, None)
+    )
+    sizes.clear()
+    report = sim.run_sim(path, resume=True, artifacts_dir=str(tmp_path / "resumed"))
+    remote = report["environment"].get("remote", {})
+    assert report["passed"] == 45
+    assert sorted(sizes) == [1] * remaining
+    if remaining:
+        ceiling = remote["job_ceiling"]
+        assert ceiling["effective_hosts"] == ceiling["unit_count"] == remaining
+        assert ceiling["job_unit_count"] == 1
+        assert ceiling["job_bound_s"] == 420
+    else:
+        assert "job_ceiling" not in remote
