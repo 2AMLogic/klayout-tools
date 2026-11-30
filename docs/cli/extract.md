@@ -126,7 +126,8 @@ two disagree, this document (and the code) win.
   instanced sub-cell, which are ordinary internal nodes once instanced (issue
   #291). With this flag such a below-top label keeps its net *name* but is not
   forced to a pin, so instancing a verified sub-cell no longer leaks its port
-  labels out as spurious parent pins. Independent of the flag, a `warnings`
+  labels out as spurious parent pins. A disconnected island stays internal
+  even when its label spells the name of a top-cell port (issue #8236). A `warnings`
   entry names any net whose promotion came from a label found below the top
   cell — so the promotion is always visible rather than silently inferred from
   an unexpected pin count. A flat layout (no instances), or any layout whose
@@ -4287,19 +4288,27 @@ below an instance boundary keeps its net *name* (still useful in the written
 SPICE and in `nets[]`) but is **not** promoted to a pin — it stays the internal
 node it actually is once instanced.
 
-How the two sets are distinguished: the strings on each label layer drawn
-directly in the top cell (`Cell.shapes`) versus the full recursive flatten
-(`Cell.begin_shapes_rec`); a string present recursively but never directly in
-the top cell is a below-top label. A net's global/substrate name (from
-`connect_global`, not a drawn text) is never a below-top label, so the substrate
-pin is never affected.
+**How the extractor identifies top-cell ports.** With `--top-cell-pins`, the
+extractor probes the conductor at each top-cell label's position. A label
+directly over an instance's metal can mark that net as a port. A label in
+empty space marks nothing. A separate child net whose naming labels are all
+inside instances stays internal, even when a top-level pad has the same name.
+This also applies to nets with multiple labels. A physical substrate tie
+retains its `connect_global` port, including when its own label is inside
+an instance.
 
-**Always** — with or without the flag — a `warnings` entry names any net whose
-pin promotion came from a below-top label, so the behaviour is visible rather
-than something you deduce from an unexpected pin count. Without the flag the
-warning reports the promotion (default behaviour is unchanged, so existing
-output is byte-for-byte identical); with the flag it reports that the net was
-kept internal.
+For example, a top-cell `vdd` pad and a disconnected transistor supply
+labelled `vdd` in a child produce one `vdd` port. Both nets keep the drawn
+name in `nets[]`. The child's row has `pin: false` and `pin_index: null`.
+In SPICE, the top-cell pad gets `vdd` and the internal supply gets a distinct
+name such as `vdd$1`. A demoted island without a device terminal drops out
+of the resulting netlist.
+
+With the flag, the warning lists names of nets kept internal. The default
+promotion warning identifies label strings found exclusively below the top
+cell. The `--pins`, `--def-pins`, and `--pin-source-cells` filters retain
+their existing name matching. In particular, `--def-pins` keeps same-named
+disconnected pins visible for split-net diagnosis (#2000).
 
 A flat layout (no instances), or any layout whose pin labels all live in the top
 cell, has an empty below-top set: `--top-cell-pins` is then a no-op and no

@@ -20,7 +20,7 @@ Engines (``request.engine``):
   is rejected up front (see :func:`_sequential_error_message`).
 - ``"yosys-sequential"``: register-correspondence sequential equivalence
   via Yosys's ``equiv_make``/``equiv_induct`` family, with a bounded
-  cut-point refinement loop (``equiv_sequential._MAX_STAGE1_REFINEMENTS``) and a bounded
+  cut-point refinement loop, a register-transition proof (#8185) and a bounded
   SAT search as stage 2. Not SymbiYosys: ``sby`` has no equivalence mode.
 
 Invariants that live only in code, and must be preserved:
@@ -109,8 +109,8 @@ SUPPORTED_ENGINES = ("yosys", "yosys-sequential")
 #: or the CLI's ``--timeout-s``. Generous enough for a real corpus design's
 #: proof, tight enough that an accidentally-hard SAT instance doesn't hang
 #: a CI job indefinitely. Applied independently to *each* stage of the
-#: ``"yosys-sequential"`` engine's two-stage run (see that engine's own
-#: docstring) -- a worst-case run may take up to 2x this budget.
+#: ``"yosys-sequential"`` engine's run (see that engine's own docstring) --
+#: a worst-case run may take up to 3x this budget (#8185 adds a stage).
 DEFAULT_TIMEOUT_S = 60.0
 
 #: Default ``equiv_induct -seq``/stage-2 ``sat -seq`` depth for the

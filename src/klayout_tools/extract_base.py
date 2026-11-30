@@ -405,7 +405,7 @@ def spice_safe_net_name(name: str) -> str:
 #: feed-structure variant carried through a KLayout ``DeviceParameterDefinition``
 #: (a ``double``) as a small integer enum, mapped back to the upstream
 #: ``.subckt``'s own ``none``/``same``/``double`` token only when a card is
-#: written (:data:`MOM_FEED_TOKENS`, consumed by ``pdk_models.py``) and when
+#: written (:data:`MOM_FEED_TOKENS`, consumed by ``pdk_spice_cards.py``) and when
 #: ``devices[].feed`` is reported. ``0`` is **not** a variant: it is the
 #: class's own default and means "this side never measured/stated the feed"
 #: (the same sentinel role ``0`` plays for ``MMIN``/``MMAX``, issue #2435),
