@@ -494,11 +494,6 @@
       "complexity": 12
     },
     {
-      "file": "src/klayout_tools/lvs.py",
-      "function": "_apply_compare_parameters",
-      "complexity": 13
-    },
-    {
       "file": "src/klayout_tools/lvs_gate_level.py",
       "function": "_apply_gate_level_port_aliases",
       "complexity": 12
