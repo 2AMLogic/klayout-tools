@@ -47,8 +47,11 @@ whose HEAD moved under an intact marker, or a HEAD that cannot be read (no
 silently: ``resolve_corpus`` reports ``status="mismatch"``, the skip gate does
 not skip, and ``corpus_root`` / ``corpus_provenance`` raise -- so a stale
 cache fails the test with the remedy in the message instead of testing
-unpinned data. Not detected: uncommitted edits to the working tree under an
-at-pin HEAD (``--force`` refetches).
+unpinned data. ``corpus_provenance`` given a ``Corpus`` saved earlier checks
+that object's path again at the call, so resolving once and attesting per
+test is safe: a cache that moved in between raises. Not detected: uncommitted
+edits to the working tree under an at-pin HEAD (``--force`` refetches), and
+a cache that moves after a call has returned.
 """
 
 from __future__ import annotations
@@ -123,6 +126,10 @@ class Corpus:
     ``mismatch`` (``path`` has a marker but is not at the pin).
     ``fetched_commit`` is what the marker records; ``head_commit`` is what the
     checkout's real HEAD is, or ``None`` when it cannot be read.
+
+    Every field is a snapshot of the cache when ``resolve_corpus`` read it;
+    the cache can move afterwards. ``corpus_provenance`` therefore re-checks
+    ``path`` against ``pin`` instead of believing a saved ``status``.
     """
 
     name: str
@@ -230,6 +237,23 @@ def _head(corpus_dir: Path) -> str | None:
     return out or None
 
 
+def _inspect(name: str, pin: CorpusPin, path: Path) -> Corpus:
+    """Judge the one cache directory ``path`` against ``pin`` *now*: read its
+    marker and its checkout's real HEAD. ``ABSENT`` when it records nothing,
+    ``OK`` when marker and HEAD both equal the pin, ``MISMATCH`` otherwise.
+
+    The one place cache state is decided: ``resolve_corpus`` applies it to
+    each candidate, and ``corpus_provenance`` re-applies it to the path a
+    caller's ``Corpus`` names, so a saved object is never trusted over the
+    disk."""
+    recorded = _recorded(path)
+    if recorded is None:
+        return Corpus(name, pin, path, ABSENT, None)
+    head = _head(path)
+    at_pin = recorded == pin.commit and head == pin.commit
+    return Corpus(name, pin, path, OK if at_pin else MISMATCH, recorded, head)
+
+
 def resolve_corpus(
     name: str, *, repo: Path | None = None, pins: dict[str, CorpusPin] | None = None
 ) -> Corpus:
@@ -247,14 +271,12 @@ def resolve_corpus(
     candidates = [root / name for root in _cache_roots(base)]
     first_mismatch: Corpus | None = None
     for path in candidates:
-        recorded = _recorded(path)
-        if recorded is None:
-            continue  # nothing recorded here: not a candidate at all
-        head = _head(path)
-        if recorded == pin.commit and head == pin.commit:
-            return Corpus(name, pin, path, OK, recorded, head)
-        if first_mismatch is None:
-            first_mismatch = Corpus(name, pin, path, MISMATCH, recorded, head)
+        found = _inspect(name, pin, path)
+        if found.status == OK:
+            return found
+        if found.status == MISMATCH and first_mismatch is None:
+            first_mismatch = found
+        # ABSENT: nothing recorded here, so not a candidate at all
     if first_mismatch is not None:
         return first_mismatch
     return Corpus(name, pin, candidates[0], ABSENT, None)
@@ -334,8 +356,20 @@ def corpus_provenance(
     ``record_property``): the corpus, its URL, the pinned commit its cache
     was verified at (marker and real HEAD both), the upstream ref recorded
     for it, and the path. Raises like ``corpus_root`` for a cache that is not
-    at the pin: the block never attests a commit the data is not at."""
-    if not isinstance(corpus, Corpus):
+    at the pin: the block never attests a commit the data is not at.
+
+    Given a name, it resolves the cache now. Given a ``Corpus`` the caller
+    saved earlier, it does *not* trust that object's ``status`` -- a snapshot
+    from resolution time -- but re-reads the marker and real HEAD of
+    ``corpus.path`` against ``corpus.pin`` at this call (``repo`` and ``pins``
+    are not consulted). It keeps the candidate the object names rather than
+    re-resolving, which could silently pick a different root; so a held
+    object whose cache moved raises, and attests again once that cache is
+    back at the pin. The check is made at the call: files read after it
+    can still change."""
+    if isinstance(corpus, Corpus):
+        corpus = _inspect(corpus.name, corpus.pin, corpus.path)
+    else:
         corpus = resolve_corpus(corpus, repo=repo, pins=pins)
     corpus = _require_at_pin(corpus)
     return {

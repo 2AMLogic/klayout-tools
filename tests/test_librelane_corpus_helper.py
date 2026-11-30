@@ -163,7 +163,9 @@ def test_an_unknown_corpus_name_is_rejected(tmp_path, pins):
 
 def test_a_moved_head_with_an_intact_marker_is_a_mismatch(tmp_path, upstream, pins):
     cache = seed_cache(upstream, tmp_path, "metrics")
-    assert lc.resolve_corpus("metrics", repo=tmp_path, pins=pins).status == "ok"
+    held = lc.resolve_corpus("metrics", repo=tmp_path, pins=pins)  # saved before
+    assert held.status == "ok"
+    assert lc.corpus_provenance(held)["commit"] == upstream.sha_a
     git(cache, "checkout", "-q", "--detach", upstream.sha_b)  # the tree moves ...
     assert (cache / lc.MARKER).read_text(encoding="utf-8").strip() == upstream.sha_a
     assert (cache / "f.txt").read_text(
@@ -179,17 +181,71 @@ def test_a_moved_head_with_an_intact_marker_is_a_mismatch(tmp_path, upstream, pi
         lc.requires_corpus("metrics", repo=tmp_path, pins=pins).kwargs["condition"]
         is False
     )
-    # Neither accessor hands out data under the pinned commit's name.
+    # Neither accessor hands out data under the pinned commit's name -- not
+    # for an object resolved after the move, nor for the one saved before it.
     for call in (
         lambda: lc.corpus_root("metrics", repo=tmp_path, pins=pins),
         lambda: lc.corpus_provenance("metrics", repo=tmp_path, pins=pins),
         lambda: lc.corpus_provenance(corpus),
+        lambda: lc.corpus_provenance(held),
     ):
         with pytest.raises(lc.LibrelaneCorpusPinMismatch) as excinfo:
             call()
         message = str(excinfo.value)
         assert upstream.sha_b in message and upstream.sha_a in message
         assert "marker" in message and "fetch-librelane-corpora.sh" in message
+
+
+@pytest.mark.parametrize("move", ["head", "marker", "removed"])
+def test_a_saved_corpus_is_reverified_against_its_own_path(
+    tmp_path, upstream, pins, move
+):
+    # ``status`` on a saved object is a snapshot of resolution time; the
+    # provenance block must reflect the cache as it is at the call.
+    cache = seed_cache(upstream, tmp_path, "metrics")
+    held = lc.resolve_corpus("metrics", repo=tmp_path, pins=pins)
+    assert held.status == "ok"
+    expected = lc.corpus_provenance("metrics", repo=tmp_path, pins=pins)
+    assert lc.corpus_provenance(held) == expected
+
+    if move == "head":
+        git(cache, "checkout", "-q", "--detach", upstream.sha_b)
+        error, message = lc.LibrelaneCorpusPinMismatch, "checkout is at"
+    elif move == "marker":
+        (cache / lc.MARKER).write_text(upstream.sha_b + "\n", encoding="utf-8")
+        error, message = lc.LibrelaneCorpusPinMismatch, "marker records"
+    else:
+        shutil.rmtree(cache)
+        error, message = lc.LibrelaneCorpusNotFetched, "is not fetched"
+    assert held.status == "ok"  # the saved snapshot is unchanged ...
+    with pytest.raises(error, match=message):
+        lc.corpus_provenance(held)  # ... and not believed
+
+    if move == "head":  # the check follows the disk, so recovery is seen too
+        git(cache, "checkout", "-q", "--detach", upstream.sha_a)
+        assert lc.corpus_provenance(held) == expected
+    elif move == "marker":
+        (cache / lc.MARKER).write_text(upstream.sha_a + "\n", encoding="utf-8")
+        assert lc.corpus_provenance(held) == expected
+
+
+def test_a_saved_corpus_keeps_its_own_candidate_when_it_moves(
+    tmp_path, upstream, pins, monkeypatch
+):
+    # Re-resolving would silently switch to the other, still-pinned cache and
+    # attest *its* path; the object names a path, and that path is judged.
+    shared = seed_cache(upstream, tmp_path / "shared", "metrics")
+    other = seed_cache(upstream, tmp_path / "checkout", "metrics")
+    monkeypatch.setenv("KLT_LIBRELANE_CORPORA_DIR", str(shared.parent))
+    held = lc.resolve_corpus("metrics", repo=tmp_path / "checkout", pins=pins)
+    assert held.path == shared
+    git(shared, "checkout", "-q", "--detach", upstream.sha_b)
+    with pytest.raises(lc.LibrelaneCorpusPinMismatch):
+        lc.corpus_provenance(held)
+    # A fresh resolution falls through to the correct cache, as before.
+    fresh = lc.resolve_corpus("metrics", repo=tmp_path / "checkout", pins=pins)
+    assert fresh.path == other
+    assert lc.corpus_provenance(fresh)["path"] == str(other)
 
 
 def test_a_marker_that_disagrees_with_head_is_a_mismatch_even_at_the_pin(

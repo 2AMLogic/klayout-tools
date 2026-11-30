@@ -78,10 +78,22 @@ plain run refetches it, the gate does not skip, and `corpus_root` and
 `corpus_provenance` raise with the commits involved and the remedy, so a
 stale cache fails loudly instead of testing (or attesting) unpinned data.
 
+**A saved `Corpus` is a snapshot, so attesting from one re-checks the disk.**
+`resolve_corpus` returns a frozen object whose `status` describes the cache
+when it was read. `corpus_provenance(<Corpus>)` does not believe that field:
+it re-reads the marker and the real `HEAD` of that object's own `path` against
+its `pin` at the call. Resolving once at module scope and attesting per test
+is therefore safe: a cache that moved in between (another sweep refetching a
+bumped pin into the shared `.cache/` replaces the directory) raises, and
+attests again once the cache is back at the pin. It judges the path the object
+names and does not re-resolve, which could silently attest a different root.
+
 **Not detected:** uncommitted edits to the working tree under an at-pin
 `HEAD` (a modified or deleted file). Checking would mean stat-ing every file
 of a 400 MB cache on each test collection; run
 `scripts/fetch-librelane-corpora.sh --force` if a cache may have been edited.
+Nor can anything detect a cache that moves *after* a check returns: the
+check is at the call, not held for the test that follows.
 
 ## Licence
 
