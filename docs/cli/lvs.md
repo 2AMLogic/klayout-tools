@@ -866,6 +866,81 @@ suspecting extraction.
 - **M2 is `20/0`, M3 is `30/0`** in this deck, with V1 at `21/0`; a wire
   drawn on the wrong layer number is invisible to extraction.
 
+#### Stack normalisation (`options.normalize_stacks`): opt-in and disclosed
+
+ASAP7 draws 28 RVT masters with a different stack topology than their CDL
+while the switch-level circuit is the same: the same series devices in
+another order (`AND4x1` draws `VSS-A-B-C-D`, the CDL `VSS-D-C-B-A`), parallel
+series stacks with distinct internal nodes where the CDL folds them into one
+wider stack (`AOI21x1`: two `A1`-`A2` nFET stacks of 3 fins against one of
+6), or the single device and the parallel pair of a pull-up exchanged along
+the same rail-to-output path (`AOI211xp5`). Issue #8191 closes that gap with
+an opt-in mode, FinFET decks only:
+
+```json
+{"options": {"finfet_bulk": {"nmos": "VSS", "pmos": "VDD"},
+             "normalize_stacks": true,
+             "anchor_top_level_pins": true}}
+```
+
+Before the comparer runs, every circuit pair the two netlists share by name
+(case-insensitive, the selected tops paired first) is reduced to one
+canonical form, on the layout and the reference alike, per library cell and
+before either `flatten_*` (the cost is per cell, not per placement). Three
+reductions, each electrically neutral on its own:
+
+- **Series chain.** Devices joined through *chain nodes* -- a net with
+  exactly two MOS source/drain terminals of one device class and no gate,
+  bulk, pin or subcircuit pin -- are re-ordered by gate key between the
+  chain's two end nets. A pin net keys by its pin name; a net with no stable
+  name (the output of a cell's first stage) by a refinement signature of its
+  neighbourhood, so the order is the same on both sides whatever the
+  extracted nets are called.
+- **Parallel fold.** Chains with the same two end nets, the same device
+  class and `L` per position and the *same gate net* per position are
+  parallel copies: their internal nodes are joined and the now-parallel
+  devices folded by KLayout's own combiner (`NFIN` summed), the same fold
+  the extractor applies to fingers.
+- **Series stages.** A node that carries nothing but same-class MOS
+  source/drain terminals and is touched by exactly two groups of devices is a
+  series cut; along a path of such cuts the groups are sorted by their key.
+
+Only nodes that carry nothing but same-class MOS source/drain terminals are
+ever rewired. A tap, a gate, a pin or a subcircuit pin on a node takes it out
+of every reduction, which is what keeps non-commutative stacks and the ICG
+latch cells intact; `NetlistComparer.join_symmetric_nets` is not used.
+
+**A pair is rewritten only when its two sides draw their stacks
+differently.** The tool first compares how each side draws its chains,
+parallel copies and series-stage paths, in terms that do not depend on net
+names; a pair that already agrees is left exactly as drawn. On the corpus
+that is exactly the 28 masters of the next section -- the 181 that match
+today get no entry.
+
+**Blocks.** The pairing is by circuit name, so it needs the layout's cells
+to be compared as cells: the hierarchical FinFET extraction against a
+hierarchical reference (`gate-level-verilog` with the CDL as
+`pin_order_files`, or hierarchical SPICE), with `flatten_layout` /
+`flatten_reference` applied *after* the reduction. A labelled net of a
+placed cell (its pin label) is keyed by that name like the reference's pin
+of the same name. A flat side against a hierarchical one has no per-cell
+pairs; it is reduced only once both flattens put every device in the two
+tops, and not at all when the request leaves the sides as they are.
+
+Every applied reduction adds a `severity: "warning"`
+`topology.stack_normalised` entry to `mismatches[]` (one per side, circuit
+and kind), so a `match` reached this way is never indistinguishable from an
+identity match. The option is echoed as `options.normalize_stacks` and
+replayed by `--check --rerun`; on a planar deck it is an application error
+(exit 1). A still-mismatching pinned cell keeps its
+`topology.known_limitation` warning, worded for the option's state.
+
+Negative controls, each still `mismatch` with the option on: a series device
+omitted from a stack; gates swapped between non-commutative positions,
+including across a node with an extra tap (that node is not a chain node, so
+the swap survives); a genuine open in one leg of a folded stack (the broken
+leg is no longer a parallel copy, so nothing is folded onto it).
+
 #### Pinned ASAP7 RVT corpus
 
 Pinned inputs (lambdapdk v0.2.17, `scripts/fetch-pdks.sh`):
@@ -880,14 +955,15 @@ included):
 - **191 match unanchored** (all 208 cells that draw devices, less the 17
   below): 180 by port identity, plus the 11 series-order-port-swap cells
   below, whose `match` rests on a commutative port swap.
-- **11 folded-stack cells: explicitly unsupported.** The layout draws
-  parallel series stacks with distinct internal nodes that the CDL folds into
-  one wider stack: `AND2x4 AND2x6 AOI21x1 AOI22x1 NAND3x2 NOR3x2 OAI21x1
-  OAI22x1 OR2x6 XNOR2x1 XOR2x1` (suffix `_ASAP7_75t_R`). Equating them needs
-  general transistor-network normalisation, which is out of scope, and
-  `NetlistComparer.join_symmetric_nets` is not an option (applied to one side
-  it over-merges ICG cells and segfaulted KLayout 0.30.12). They report
-  `status: "mismatch"`.
+- **11 folded-stack cells: `mismatch` in the default mode.** The layout
+  draws parallel series stacks with distinct internal nodes that the CDL
+  folds into one wider stack: `AND2x4 AND2x6 AOI21x1 AOI22x1 NAND3x2 NOR3x2
+  OAI21x1 OAI22x1 OR2x6 XNOR2x1 XOR2x1` (suffix `_ASAP7_75t_R`). Equating
+  them is a parallel-stack fold, which `options.normalize_stacks` performs
+  (issue #8191, see "Stack normalisation" above);
+  `NetlistComparer.join_symmetric_nets` is not used (applied to one side it
+  over-merges ICG cells and segfaulted KLayout 0.30.12). Without the option
+  they report `status: "mismatch"`.
 - **6 series-order cells: adjudicated as a reference-vs-layout topology
   difference, not an extraction defect.** Layout and CDL order the same
   series devices differently (logically equivalent, topologically
@@ -896,7 +972,7 @@ included):
   over every input assignment are identical and fully driven on both sides.
   For `SDFLx1`/`SDFLx2`/`SDFLx3`, exchanging the gates of the two series
   nFETs (`SE`, `SI`) in the scan-mux stack of the reference makes the cell
-  match. No normalisation is applied; they are not silently turned green.
+  match. No normalisation is applied in the default mode.
 - **11 series-order-port-swap cells: `match` standalone only through a
   commutative port swap (issue #8084).** `AND4x1 AO21x1 AO21x2 AOI32xp33 FAx1
   OAI31xp33 OAI31xp67 OAI322xp33 OAI32xp33 OAI33xp33 XOR2x2` (suffix
@@ -925,12 +1001,20 @@ included):
     folded-stack or series-order masters.
   - Permuting each cell's swapped ports in its CDL body, and nothing else,
     restores `match` with the pins anchored: the difference is series order,
-    not an extraction defect. No normalisation is applied. A block that keeps
+    not an extraction defect. No normalisation is applied by default. A block
+    that keeps
     the compare matching -- both gates on one net, or a hierarchical instance
     on interchangeable nets -- reports nothing.
 - **`TAPCELL`** has no devices and matches its CDL with anchoring off or on
   (exit 0). Including it, 192 of the 209 cells match unanchored and 181
   match anchored. `FILLER*` and `TAPCELL_WITH_FILLER` have no CDL entry.
+
+**With `options.normalize_stacks: true`** (issue #8191, see "Stack
+normalisation" above) all 28 match with `options.anchor_top_level_pins: true`
+and the bulk policy, each carrying `topology.stack_normalised` entries naming
+what was applied; the other 181 match exactly as before with no such entry,
+ICG cells included, and nothing else in their reports changes. The counts in
+this section are the default mode's.
 
 For these 28 cells (and only when the compare mismatches), `klt lvs` adds one
 `severity: "warning"` `topology.known_limitation` entry to `mismatches[]`
@@ -942,7 +1026,10 @@ port-swap entry's description says that the cell's drawn series-stack order
 matches the CDL only under a commutative swap of symmetric input ports, since
 the unanchored table above calls that same cell a `match`. The list is
 `KNOWN_UNSUPPORTED_ASAP7_CELLS` in `klayout_tools/lvs_known_limits.py`, pinned to the
-corpus by the tests.
+corpus by the tests. With the option on, a pinned cell that still mismatches
+keeps the warning, worded to say the normalisation normally reconciles this
+difference and to point at the `topology.stack_normalised` entries and the
+device and net errors.
 
 **Block-level compares (issue #6931).** The single-cell warning above fires
 only when the compared *top* is itself one of the 28 cells -- exactly where
@@ -979,8 +1066,11 @@ paths.
 
 #### Keeping the LVS-limited masters out of a routed block (issue #8080)
 
-The warning names the problem; it does not remove it. `klt place-and-route`
-has no built-in ASAP7 exclusion, and its sizing and buffering choose from
+The warning names the problem; it does not remove it. Since issue #8191
+this keep-out is a workaround rather than the end state:
+`options.normalize_stacks` (see "Stack normalisation" above) lets a block
+that instantiates these masters reach `match` without it. `klt
+place-and-route` has no built-in ASAP7 exclusion, and its sizing and buffering choose from
 the whole Liberty, so a synthesis-time exclusion alone does not keep a pinned
 master out of the routed layout. The opt-in recipe puts one array, every
 master of the pinned table -- `"folded-stack"`, `"series-order"` and
@@ -3111,6 +3201,7 @@ each resolves relative paths inside the document.
 | `options.supply_nets` | array<string> | Exact supply names for the additive `net.supply_fragmented` finding. Defaults to `["GND", "VCC", "VDD", "VGND", "VPWR", "VSS"]`; a supplied list replaces the defaults, and `[]` disables this finding. Names are trimmed, upper-cased and deduplicated; matching is case-insensitive. Independent of `options.power_connectivity` and supported with either comparator/reference form. On the FinFET `gate-level-verilog` route the same resolved allowlist also scopes the derived `power_connectivity` verdict (issue #5757 — a candidate allowlist graded by intersection: the derivation fires only when at least one of these names is proven on a matched `net_correspondence` row, so `[]` there means no supply is ever proven, not "all supplies proven"). See "Supply fragmentation" below. |
 | `options.ignore_mos_bulk` | boolean | Issue #5125. Default `false`. `true` disconnects the bulk (`B`) terminal of every MOS device on **both** netlists before comparing, so a tap-less planar layout (bulks on deck-synthesized or anonymous nets) can still have its gate/drain/source topology graded against a rail-bulk reference. Each affected device class and side adds a `device.bulk_ignored` warning; `body_verification` is unchanged. `engine: "klayout"` only; a non-boolean or `engine: "netgen"` is an application error. Echoed and replayed by `--check --rerun`. See "`device.bulk_ignored`". |
 | `options.finfet_bulk` | object | Issue #2813. FinFET decks only (e.g. `asap7`): `{"nmos": "<layout net>", "pmos": "<layout net>"}` (either key optional) — opt-in tie of each polarity's bulk net to the named layout net before comparing, disclosed as `device.finfet_bulk_tied` warnings. Default off. A non-FinFET deck, an absent/ambiguous net or ambiguous bulk is an application error. See "FinFET decks" above. |
+| `options.normalize_stacks` | boolean | Issue #8191. FinFET decks only (e.g. `asap7`); default `false`. `true` reduces both netlists to one canonical stack form before comparing, per circuit pair and before any flatten: series chains are re-ordered by gate key through nodes that carry nothing but two same-class MOS source/drain terminals, parallel series stacks with the same gates are folded (`NFIN` summed), and the device groups along a path of such series cuts are sorted. A pair whose two sides already draw their stacks the same way is left untouched. Every applied reduction is disclosed as a `topology.stack_normalised` warning, so a `match` reached this way is distinguishable from an identity match. A non-FinFET deck is an application error. See "Stack normalisation" above. |
 | `options.netgen_setup` | string | Only used with `"engine": "netgen"`. Path to a netgen LVS setup `.tcl` file — see "Engine" -> `"netgen"` above. Omit to run with netgen's own default setup. |
 | `options.netgen_timeout_s` | number | Only used with `"engine": "netgen"`. Wall-clock budget (seconds) for the `netgen` subprocess. Default `300`. |
 | `options.compare_timeout_s` | number | Issue #4165. Only for the `"klayout"` engine; no default (omitted = unbounded, output unchanged). Wall-clock budget (positive seconds) for the netlist compare. The compare first runs in a killable child process; at the deadline the child is killed and the report is `status: "inconclusive"` (exit 4) with a single `compare.timeout` error entry whose `details` carry `code: "compare_timeout"`, `timeout_s`, `elapsed_s` and the layout/reference device, net and pin counts. A timeout is never a `match` or `mismatch`. **Cost:** a compare that finishes inside the budget is then repeated in-process (the comparer's event log cannot cross a process boundary), so a run near the limit takes up to twice its compare time. Echoed under `options.compare_timeout_s` only when set. A non-positive or non-number value, or use with `engine: "netgen"`, is an application error (exit 1). |
@@ -3370,7 +3461,7 @@ section this engine buckets rather than fully structures:
 | `reference_top` | string | The **reference** side's resolved top circuit name (issue #1205). Equal to `top` for the ordinary compare, but different by construction for an LVS negative control — a deliberately-broken `<cell>_shorted` layout compared against the *intact* `<cell>`'s reference netlist. Recording only one top made such a report unreconstructable by `--check --rerun` (it applied the single `top` to both sides and failed with "top cell/subcircuit not found in reference netlist"). |
 | `reference_conversion` | object | Issue #2673. Present **only** for `reference.form: "subckt-call"` or `"gate-level-verilog"` (omitted for every other form). `subckt-call`: `{"form": "subckt-call", "deck": <string\|null>, "device_map": <object\|null>}`; `gate-level-verilog` (issue #4353): `{"form": "gate-level-verilog", "library": <string\|null>, "pdk": <string\|null>, "pdk_root": <string\|null>, "pin_order_files": <array of resolved absolute paths\|null>}`. The request-side context the reference conversion depends on, echoed as given. It lets `--check --rerun` re-convert the reference (and, for `subckt-call`, rebuild its placeholder-value exclusions); a report without it replays the reference as plain-element SPICE, as before. |
 | `parameter_tolerance` | number \| `null` | Echo of the effective `options.parameter_tolerance` (issue #589) — `null` when the option was omitted (the default exact compare). Always present, never omitted, so a consumer reading only the response can always tell whether a `"match"` was reached under a caller-supplied design tolerance at all. |
-| `options` | object | Echo of every request option that shapes *what was compared*, as resolved (issue #1205): `combine_devices` (boolean, or the normalised array of device-class names when the array shape was used — issue #1370), `combine_devices_max_attempts` (positive integer, issue #2682 — the resolved retry budget, the default `5` when the option was omitted), `combine_devices_per_circuit` (object \| `null`, issue #1552 — the resolved `{"<circuit-name-glob>": <boolean>}` mapping, or `null` when the option was omitted), `flatten_layout`, `flatten_reference` (booleans), `netgen_setup` (string \| `null`, echoed exactly as given, not resolved against the request file's directory), `parameter_tolerance` (number \| `null`, the same value as the top-level field above, repeated here so this block is a complete request-side view), `compare_parameters` (object \| `null`, issue #1928 — the resolved `{"<device-class>": [<parameter>, ...]}` mapping, or `null` when the option was omitted), and `power_connectivity` (boolean \| object \| `null`, issue #1952 — the caller's own `options.power_connectivity` value verbatim, or `null` when the option was omitted; note that `null` here means the check ran under its default-on setting, *not* that it was skipped — read `power_connectivity.status` for that), and `anchor_top_level_pins` (boolean \| `null`, issue #2692 — the caller's own value verbatim, or `null` when the option was omitted, which means the form-dependent default applied: on for `reference.form: "gate-level-verilog"`, off for every other form; read the `topology.top_level_pins_anchored` entry in `mismatches[]` to see whether anchoring actually ran, and which pins it anchored). Every key is always present, never omitted — so a consumer reading only the response can tell which compare the verdict belongs to, and `--check --rerun` can re-run *that* compare rather than a differently-shaped one whose difference it would then report as drift. `options.keep_extracted` is deliberately not echoed here (it is an output-side flag that cannot change a verdict, and is already visible as `environment.extracted_netlist`), nor is `options.netgen_timeout_s` (a runtime guard, not a compare input), nor `options.netgen_binary` (issue #2373 — host-side binary selection, already visible in its *resolved* form as `environment.netgen_binary`, which is strictly more informative than an echo of the raw request value; `--rerun` re-resolves it on the verifying host rather than replaying a path that may not exist there, and `environment.netgen_binary` is excluded from that mode's drift diff for the same reason — see "Full mode (`--rerun`)" below).  Also echoes the resolved `supply_nets` list, including `[]`, so `--rerun` preserves the chosen supply-name policy, and `finfet_bulk` (object \| `null`, issue #2813 — the resolved FinFET bulk-tie policy). |
+| `options` | object | Echo of every request option that shapes *what was compared*, as resolved (issue #1205): `combine_devices` (boolean, or the normalised array of device-class names when the array shape was used — issue #1370), `combine_devices_max_attempts` (positive integer, issue #2682 — the resolved retry budget, the default `5` when the option was omitted), `combine_devices_per_circuit` (object \| `null`, issue #1552 — the resolved `{"<circuit-name-glob>": <boolean>}` mapping, or `null` when the option was omitted), `flatten_layout`, `flatten_reference` (booleans), `netgen_setup` (string \| `null`, echoed exactly as given, not resolved against the request file's directory), `parameter_tolerance` (number \| `null`, the same value as the top-level field above, repeated here so this block is a complete request-side view), `compare_parameters` (object \| `null`, issue #1928 — the resolved `{"<device-class>": [<parameter>, ...]}` mapping, or `null` when the option was omitted), and `power_connectivity` (boolean \| object \| `null`, issue #1952 — the caller's own `options.power_connectivity` value verbatim, or `null` when the option was omitted; note that `null` here means the check ran under its default-on setting, *not* that it was skipped — read `power_connectivity.status` for that), and `anchor_top_level_pins` (boolean \| `null`, issue #2692 — the caller's own value verbatim, or `null` when the option was omitted, which means the form-dependent default applied: on for `reference.form: "gate-level-verilog"`, off for every other form; read the `topology.top_level_pins_anchored` entry in `mismatches[]` to see whether anchoring actually ran, and which pins it anchored). Every key is always present, never omitted — so a consumer reading only the response can tell which compare the verdict belongs to, and `--check --rerun` can re-run *that* compare rather than a differently-shaped one whose difference it would then report as drift. `options.keep_extracted` is deliberately not echoed here (it is an output-side flag that cannot change a verdict, and is already visible as `environment.extracted_netlist`), nor is `options.netgen_timeout_s` (a runtime guard, not a compare input), nor `options.netgen_binary` (issue #2373 — host-side binary selection, already visible in its *resolved* form as `environment.netgen_binary`, which is strictly more informative than an echo of the raw request value; `--rerun` re-resolves it on the verifying host rather than replaying a path that may not exist there, and `environment.netgen_binary` is excluded from that mode's drift diff for the same reason — see "Full mode (`--rerun`)" below).  Also echoes the resolved `supply_nets` list, including `[]`, so `--rerun` preserves the chosen supply-name policy, and `finfet_bulk` (object \| `null`, issue #2813 — the resolved FinFET bulk-tie policy), and `normalize_stacks` (boolean, issue #8191 — the effective value, `false` when omitted). |
 | `constant_nets_applied` | object\<string, string\> \| `null` | Issue #3014. The `hints.constant_nets` bindings this run applied, as `{"<reference constant net>": "<layout net>"}`; `null` when none were declared. The echo `--check --rerun` replays the bindings from. |
 | `hints_applied` | object\<string, array\<array\<string\>\>\> \| `null` | Issue #1998. Every `hints.equivalent_pins` grouping actually passed to `NetlistComparer.equivalent_pins()` for this run, keyed by the (reference-side) subcircuit name it was declared against, with each group echoed verbatim as the caller wrote it — e.g. `{"ota_5t": [["inp", "inn"]]}`. `null` when the request supplied no `hints.equivalent_pins` (including a request with only a `hints.same_nets` hint, or no `hints` at all) — the same always-present-but-nullable convention `options.compare_parameters` follows for an optional dict-shaped echo, never a spuriously present empty `{}`. This is the only visibility a report gives into an applied `equivalent_pins` hint: unlike `hints.same_nets` (a hard assertion the comparer can refuse, surfaced as a `hints.rejected` mismatch entry — see below), a swappable-pin group has no "rejected" outcome, so without this field a reader could not tell whether — or how broadly — an `equivalent_pins` hint reshaped the verdict. Does not itself change `status`, `mismatch_count`, or any other verdict field; it only discloses that the hint was applied. A request naming an unknown subcircuit or pin fails the run outright (`LvsError`, exit 1, per `hints.equivalent_pins`'s own field description above) before any report is produced, so this field is never populated with a partial or invalid entry from a failed application. |
 | `status` | `"match"` \| `"mismatch"` \| `"inconclusive"` | `"match"` when `NetlistComparer.compare()` reports the netlists equivalent; `"mismatch"` otherwise. `"inconclusive"` (issue #1370) is the third outcome: the compare the request asked for could **not** be performed, so this run reached no verdict about the design. It has exactly one cause today — `options.combine_devices` was requested and `combine_devices()` exhausted its retry budget on at least one side, so both sides were rolled back to their uncombined state (the symmetric degrade described under `options.combine_devices`) and the resulting engine `"mismatch"` was downgraded. A `"match"` is never downgraded, and neither is a run carrying a `pin.count` error (`options.strict_top_level_pin_count`, issue #2845): device combining cannot change declared pins, so that mismatch is real regardless. A run carrying a `reference.unresolved_subckt_call` error (issue #2952) is always `"mismatch"`, whatever the engine concluded (and never downgraded to `"inconclusive"`): a reference instance the reader could only satisfy with an empty placeholder circuit means the compare did not see the whole reference. This mirrors `klt equiv`'s own `"inconclusive"` vocabulary and gets its own exit code (`4`, the same value `klt equiv` uses) so an automation gate can tell "the design differs" from "the comparison could not be performed". Never `"error"` in-band — a failed run does not emit this envelope at all (see "Exit codes"). This is always the engine's own verdict, including when `options.parameter_tolerance` is in force — that option is implemented by re-running a real `compare()` on values snapped into agreement, never by re-deriving the verdict from this command's own findings (see "`device.parameter_tolerated`" below). |
@@ -3398,7 +3489,7 @@ objects involved.
 
 | Field | Type | Description |
 | ----- | ---- | ----------- |
-| `category` | string | One of `net.unmatched`, `net.merged`, `net.split`, `net.supply_fragmented`, `device.unmatched`, `device.class`, `device.class_arity`, `device.class_family_unsatisfiable`, `device.flavour_mismatch`, `device.unmerged_fingers`, `device.bulk_reconciled`, `device.finfet_bulk_tied`, `device.bulk_ignored`, `device.placeholder_value`, `device.property`, `device.connectivity`, `device.parameter_tolerated`, `device.parameter_excluded`, `device.geometry_not_compared`, `device.implausible_dimensions`, `device.body_unverified`, `device.combine_incomplete`, `device.combine_parameter_corrected`, `device.series_fold_offset_absorbed`, `pin.unmatched`, `pin.count`, `pin.declared_short`, `port.name_mismatch`, `reference.unresolved_subckt_call`, `reference.gate_level_pin_case_folded`, `topology`, `topology.flattened`, `topology.hierarchy_mismatch`, `topology.known_limitation`, `topology.power_only_pruned`, `topology.dangling_output_ambiguous`, `topology.reference_port_alias_joined`, `topology.top_level_pins_anchored`, `hints.rejected`, `hints.constant_nets_declared`, `hints.short_nets_applied`, `hints.layout_short_nets_applied`, `combine_devices_per_circuit.unmatched`, `compare.timeout`, `coverage.no_devices_recognized`, `runset.incomplete`. |
+| `category` | string | One of `net.unmatched`, `net.merged`, `net.split`, `net.supply_fragmented`, `device.unmatched`, `device.class`, `device.class_arity`, `device.class_family_unsatisfiable`, `device.flavour_mismatch`, `device.unmerged_fingers`, `device.bulk_reconciled`, `device.finfet_bulk_tied`, `device.bulk_ignored`, `device.placeholder_value`, `device.property`, `device.connectivity`, `device.parameter_tolerated`, `device.parameter_excluded`, `device.geometry_not_compared`, `device.implausible_dimensions`, `device.body_unverified`, `device.combine_incomplete`, `device.combine_parameter_corrected`, `device.series_fold_offset_absorbed`, `pin.unmatched`, `pin.count`, `pin.declared_short`, `port.name_mismatch`, `reference.unresolved_subckt_call`, `reference.gate_level_pin_case_folded`, `topology`, `topology.flattened`, `topology.hierarchy_mismatch`, `topology.known_limitation`, `topology.stack_normalised`, `topology.power_only_pruned`, `topology.dangling_output_ambiguous`, `topology.reference_port_alias_joined`, `topology.top_level_pins_anchored`, `hints.rejected`, `hints.constant_nets_declared`, `hints.short_nets_applied`, `hints.layout_short_nets_applied`, `combine_devices_per_circuit.unmatched`, `compare.timeout`, `coverage.no_devices_recognized`, `runset.incomplete`. |
 | `severity` | `"error"` \| `"warning"` | `"error"` breaks equivalence; `"warning"` is informational and never changes `status`. Informational cases include an ambiguous net pairing the comparer resolved on its own (see `hints.same_nets` above), a `topology` device-class-mismatch entry for a device class with zero actual instances on the side that registered it (e.g. an all-`nfet` layout compared against an all-`nfet` reference netlist that never mentions `pfet` — `klt extract` always registers both polarities' device classes even when only one is instantiated), every `net.supply_fragmented` entry (see below), every `device.body_unverified` entry (see below), every `device.combine_incomplete` entry (see below), and the collateral `device.unmatched`/`net.unmatched` entries left over when a minimal cell's parameter defect is recovered into a `device.property` entry (see "Negative controls" above). A device-class mismatch where the class has one or more real instances still reports `"error"`. Every `hints.rejected` entry (see below) is always `"error"` — `hints.same_nets` is a hard assertion (`must_match=True`), never a suggestion, so the comparer refusing it is always a real finding. Every `device.class_arity` entry (see below) is always `"error"` — a same-named device class the comparer cannot pair on either side is never merely informational. Every `device.class_family_unsatisfiable` entry (see below) is likewise always `"error"` — a reference netlist that names two or more device classes of one option-selected, shared-geometry family cannot match under any `deck_options` value, which is a real defect in the reference and never merely informational (it is nonetheless *diagnostic*: it explains the mismatch the compare already reported, and never moves `status` on its own). Every `pin.declared_short` entry (see below) is likewise always `"error"` — one conductor shorting two declared interface pins is a layout defect, never a naming artifact (like `device.class_family_unsatisfiable` it is *diagnostic*: it explains a mismatch the compare usually already reports, and never moves `status` on its own — a reference that models the same short can still `"match"` while carrying this entry). Every `reference.gate_level_pin_case_folded` entry (see below) is always `"warning"` — it discloses a case-insensitive pin binding made while converting a `reference.form: "gate-level-verilog"` netlist, so it never changes `status`. Every `reference.unresolved_subckt_call` entry (see below) is always `"error"` and, unlike the diagnostic-only error categories, always forces `status: "mismatch"` (issue #2952). Every `device.bulk_reconciled` entry (see below) is always `"warning"` — it discloses a request-side reconciliation applied before the compare, so it never changes `status` (a request whose only finding is this entry reports `status: "match"` with a nonzero `mismatch_count`). Every `device.placeholder_value` entry (see below) is always `"warning"` for the same reason — it discloses that a `reference.form: "subckt-call"` conversion's placeholder `0` resistance/capacitance was excluded from the compare, so it never changes `status` either. Every `device.parameter_tolerated` entry (see below) is always `"warning"` for the same reason — it discloses a numeric difference `options.parameter_tolerance` absorbed, so it never changes `status` either. Every `device.parameter_excluded` entry (see below) is always `"warning"` for the same reason — it discloses that `options.compare_parameters` removed a parameter from a device class's compare entirely, so it never changes `status` either. Every `device.geometry_not_compared` entry (see below) is likewise always `"warning"` — it discloses that a participating resistor/capacitor class's *secondary* parameters (`L`/`W`/`A`/`P` for a resistor, `A`/`P` for a capacitor) took no part in the compare, which is a property of KLayout's own device-class definitions rather than a finding about these two netlists, so it never changes `status` either. Every `device.implausible_dimensions` entry (see below) is likewise always `"warning"` — it discloses a device whose parsed W or L reaches 1,000,000 µm (one metre), which usually means a SPICE length suffix is missing, so it never changes `status` either (a request whose only finding is this entry reports whatever the comparer decided, with a nonzero `mismatch_count`). Every `topology.flattened` entry (see below) is likewise always `"warning"` — it discloses a request-side structural flatten `options.flatten_reference`/`options.flatten_layout` applied before the compare, so it never changes `status` either. Every `topology.hierarchy_mismatch` entry (see below) is likewise always `"warning"` — it is advisory only, so it never changes `status`. Every `topology.power_only_pruned` entry (see below) is likewise always `"warning"` — it discloses that a power-only layout circuit (and every instance of it) was removed before comparing, against a `reference.form: "gate-level-verilog"` reference, so it never changes `status` either. Every `topology.reference_port_alias_joined` entry (see below) is likewise always `"warning"` — it discloses that a reference port declared only via a plain `assign` alias (e.g. `assign dbg_uart_byte[i] = rx_byte[i];`) had its net joined onto its canonical target's net before comparing, against a `reference.form: "gate-level-verilog"` reference, so it never changes `status` either. Every `topology.top_level_pins_anchored` entry (see below) is likewise always `"warning"` — it discloses that `options.anchor_top_level_pins` used the two sides' shared top-level pin names as compare anchors, which only ever *removes* a degree of freedom from the comparer, so it never changes `status` on its own (a pin pairing the comparer refuses is reported separately, as `hints.rejected`). Every `device.combine_parameter_corrected` entry (see below) is likewise always `"warning"` — it discloses that a combined device's parameter was corrected in place after `combine_devices()` produced a value inconsistent with the parallel group it folded, so `status` reflects the corrected value, not the discovery of the inconsistency. Every `device.series_fold_offset_absorbed` entry (see below) is likewise always `"warning"` — it discloses that a series fold charged a resistor class's `fixed_offset_ohm` once for N drawn primitives, so it never changes `status` either (a `match` stays a `match`). Every `hints.short_nets_applied` entry (see below) is likewise always `"warning"` — it discloses that `hints.short_nets` resolved a mask-option reference to one concrete code (merging net groups, dropping link devices) before comparing, so it never changes `status` either. Every `hints.layout_short_nets_applied` entry (see below) is likewise always `"warning"` — it discloses that `hints.layout_short_nets` merged named layout nets before comparing, a tie asserted by the request rather than read from the layout, so it never changes `status` either (a request whose only finding is this entry reports `status: "match"` with a nonzero `mismatch_count`). |
 | `description` | string | Curated, human-readable explanation of this mismatch — never raw `NetlistComparer` log text (which is version-dependent and, per this repo's own testing, sometimes empty). |
 | `side` | `"layout"` \| `"reference"` \| `"both"` | Which netlist the offending object(s) live on. |
@@ -4857,6 +4948,20 @@ The block-level entry identifies a **possible contributor**. The report
 retains its original `status` and errors. Use the cell-level bisect to
 locate the source of a block mismatch. `category_counts["topology.known_limitation"]`
 equals the number of emitted entries of either shape.
+
+#### `topology.stack_normalised`: `options.normalize_stacks` rewrote this side's stack before comparing (issue #8191)
+
+`severity: "warning"`, never changing `status`, one entry per (side,
+circuit, kind) the opt-in FinFET normalisation actually changed (see "Stack
+normalisation" above). `side` is `"layout"` or `"reference"`. `details`
+carries `{"circuit", "kind", "chains", "devices_before", "devices_after"}`
+with `kind` of `"series-order"` (plus `stages`: how many series-stage paths
+were permuted) or `"parallel-fold"` (plus `status`: `"applied"`, or
+`"combine_incomplete"` when KLayout's `combine_devices()` left some of the
+joined copies unmerged, which the compare is then expected to report). A
+cell that needed no normalisation emits nothing, so
+`category_counts["topology.stack_normalised"]` counts exactly the rewrites
+the verdict rests on.
 
 #### `topology.hierarchy_mismatch`: the two sides sit at different hierarchy levels (issues #4548, #5756)
 
