@@ -67,9 +67,10 @@ paths resolve against the request file's directory.
   one direct instance uses that master, and always as `<master>#<k>` (`k` = 0-based
   position among that master's instances). A bare name shared by several
   instances fails with `error.code: "ambiguous_instance"`.
-- A two-pin net naming the same pin twice draws a zero-length route with its
-  net label and any required via stack. In a net with three or more entries,
-  repeated pins share a connection in the spanning tree. Pins
+- Naming only one distinct pin in a net (for two entries or more) draws a
+  zero-length route at that pin with its net label and any required via stack;
+  when a multi-pin net also includes other pins, repeated entries share one
+  connection in the spanning tree. Pins
   count as the same only when everything that defines the pin agrees -- for a
   label pin `label`, `layers`, `access` and `direction_deg`; for a position pin
   the point, the metal it resolves to and `direction_deg`. The same cell and

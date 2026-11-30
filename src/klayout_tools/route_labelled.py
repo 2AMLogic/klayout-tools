@@ -376,10 +376,10 @@ def _route_nets(
     )
     for net, refs in zip(req["nets"], pin_refs, strict=True):
         pins = [{"block": block_id, "port": pin["port_key"]} for block_id, pin in refs]
-        if len(pins) == 2:
-            # Even a pin routed to itself draws its via stack and a net label.
-            for pin in pins:
-                geometry_for(pin["block"])
+        if len(pins) == 2 or pins.count(pins[0]) == len(pins):
+            # A 2-pin net or a larger net on one port draws its via stack and label.
+            geometry_for(pins[0]["block"])
+            geometry_for(pins[1]["block"])
             result = route_two_pin(
                 pins[0],
                 pins[1],

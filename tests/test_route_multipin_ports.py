@@ -257,6 +257,45 @@ def test_repeated_two_pin_label_writes_zero_length_route(tmp_path):
     ]
 
 
+@pytest.mark.parametrize("count", [3, 4])
+@pytest.mark.parametrize("kind", ["label", "position"])
+def test_repeated_multipin_single_pad_writes_via_stack_and_label(tmp_path, count, kind):
+    """When every entry in a 3+-pin net resolves to one port, it still draws
+    the zero-length via stack and single net label and keeps all endpoints."""
+    gds = _gf_layout(
+        tmp_path / "top.gds",
+        {"A": [("p1", 0, 0)]},
+        [("A", kdb.Trans(0, False, 0, 0))],
+    )
+    output = str(tmp_path / f"routed_{kind}_{count}.gds")
+    pin = _gf_label("A", "p1") if kind == "label" else _gf_position("A", 1, 1)
+    expected_label = "p1" if kind == "label" else None
+    report = route(_gf_request(gds, [_gf_net([pin] * count)], output))
+    assert report["status"] == "clean"
+    row = report["routes"][0]
+    expected_ep = {"cell": "A", "label": expected_label, "x_um": 1.0, "y_um": 1.0}
+    assert row["length_um"] == 0
+    assert row["endpoints"] == [expected_ep] * count
+    assert row["legs"] == [
+        {
+            "points_um": [[1.0, 1.0], [1.0, 1.0]],
+            "length_um": 0,
+            "endpoints": [expected_ep, expected_ep],
+        }
+    ]
+    layout = kdb.Layout()
+    layout.read(output)
+    top = layout.top_cell()
+    for via in (GF_VIA1, (38, 0)):
+        cuts = [s.bbox() for s in top.shapes(layout.layer(*via)).each()]
+        assert cuts == [kdb.Box(870, 870, 1130, 1130)] * 2
+    assert top.shapes(layout.layer(*GF_M3)).size() == 3
+    labels = [s.text for s in top.shapes(layout.layer(42, 10)).each()]
+    assert [(label.string, label.x, label.y) for label in labels] == [
+        ("n1", 1000, 1000)
+    ]
+
+
 @pytest.mark.parametrize("x_um, y_um", [(1e308, 1), (1, -1e308), (4294968.296, 1)])
 def test_off_layout_position_returns_json_error(tmp_path, capsys, x_um, y_um):
     gds = _gf_layout(tmp_path / "top.gds", CELLS_A_B, PLACED_A_B)
