@@ -68,10 +68,10 @@ def attestation_provenance(
     """The ``provenance`` block both ``--attest`` producers write.
 
     ``klt_git_commit`` / ``klt_reinstall_spec`` (issue #8347) come from the
-    same ``_klt_build_handle()`` every report envelope uses, in the same key
+    same ``klt_build_handle()`` every report envelope uses, in the same key
     order, so an attestation names its build exactly like ``klt drc`` does:
     ``None`` when the helper recovers none, never fabricated."""
-    git_commit, reinstall_spec = _provenance._klt_build_handle()
+    git_commit, reinstall_spec = _provenance.klt_build_handle()
     return {
         "klt_version": klt_version,
         "klt_git_commit": git_commit,

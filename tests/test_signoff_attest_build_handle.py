@@ -2,7 +2,7 @@
 
 Both producers -- item 2 (``--input STREAM``) and the inventory-driven items
 -- write ``provenance.klt_git_commit`` / ``klt_reinstall_spec`` from the same
-``_provenance._klt_build_handle()`` every report envelope uses, ``null`` when
+``_provenance.klt_build_handle()`` every report envelope uses, ``null`` when
 it recovers none. ``--check`` against evidence committed before the fields
 existed (or minted under another commit) stays ``match``.
 """
@@ -75,7 +75,7 @@ def _producers(repo: Path):
 
 
 def _handle(monkeypatch, value):
-    monkeypatch.setattr(_provenance, "_klt_build_handle", lambda: value)
+    monkeypatch.setattr(_provenance, "klt_build_handle", lambda: value)
 
 
 @pytest.mark.parametrize("producer", ["item2", "item9"])
@@ -121,7 +121,7 @@ def test_cli_json_carries_the_real_build_handle(tmp_path, capsys, producer):
 
     assert rc == 0
     prov = json.loads(capsys.readouterr().out)["provenance"]
-    expected = _provenance._klt_build_handle()
+    expected = _provenance.klt_build_handle()
     assert (prov["klt_git_commit"], prov["klt_reinstall_spec"]) == expected
 
 
