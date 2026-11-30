@@ -1,0 +1,279 @@
+"""Shared resolution of the fetched LibreLane corpora cache (issue #8207).
+
+``scripts/fetch-librelane-corpora.sh`` fetches the LibreLane public test
+corpora at pinned commits into the gitignored ``.cache/librelane-corpora/``.
+This module is the test suite's one way to find that cache and to skip
+cleanly when it is absent -- the same real-input-gated shape as the
+real-binary oracle tests (``helpers/tool_probes.py``, ``tests/README.md``):
+absence is a skip with a specific reason, never a failure, so a host without
+the cache (CI does not fetch the corpora) stays green.
+
+The pins come from the one file the script reads too,
+``scripts/librelane-corpora-pins.env``, parsed here with the same rules, so
+a test and the fetch cannot disagree about what "pinned" means.
+
+Typical use::
+
+    from helpers.librelane_corpus import (
+        corpus_provenance, corpus_root, requires_corpus)
+
+    @requires_corpus("step-unit-tests")
+    def test_something(record_property):
+        root = corpus_root("step-unit-tests")
+        record_property(
+            "librelane_corpus",
+            json.dumps(corpus_provenance("step-unit-tests"), sort_keys=True))
+        ...
+
+Resolution order for the cache root -- the first candidate whose marker
+records the pinned commit wins:
+
+1. ``$KLT_LIBRELANE_CORPORA_DIR`` (resolved to an absolute path; the same
+   variable the fetch script honours),
+2. ``<checkout>/.cache/librelane-corpora`` in the active checkout (``repo``,
+   this repo by default),
+3. that directory in the checkout this worktree hangs off: a Loom worktree
+   under ``.loom/worktrees/`` shares the main checkout's gitignored cache.
+
+A cache whose marker records a *different* commit is never used, and never
+skipped over silently: ``resolve_corpus`` reports ``status="mismatch"``, the
+skip gate does not skip, and ``corpus_root`` raises -- so a stale cache fails
+the test with the remedy in the message instead of testing unpinned data.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+from helpers.ihp_sg13g2_root import _shared_checkout
+
+#: This checkout's root (``tests/helpers/`` is two levels down).
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+#: The one place the pins live; ``scripts/fetch-librelane-corpora.sh`` reads it too.
+PIN_FILE = REPO_ROOT / "scripts" / "librelane-corpora-pins.env"
+
+#: Cache location relative to a checkout root (gitignored).
+CACHE_DIR = Path(".cache/librelane-corpora")
+
+#: Written by the fetch script into each corpus directory with its verified HEAD.
+MARKER = ".fetched-commit"
+
+#: Cache-root override; the fetch script honours the same variable.
+OVERRIDE = "KLT_LIBRELANE_CORPORA_DIR"
+
+FETCH_SCRIPT = "scripts/fetch-librelane-corpora.sh"
+
+OK = "ok"
+ABSENT = "absent"
+MISMATCH = "mismatch"
+
+#: ``LIBRELANE_<corpus dir, uppercased, '-' -> '_'>_<FIELD>``, as the script's
+#: ``validate_pins`` accepts it.
+_KEY = re.compile(r"^LIBRELANE_([A-Z0-9_]+)_(URL|COMMIT|BRANCH)$")
+_COMMIT = re.compile(r"[0-9a-f]{40}")
+_URL = re.compile(r"(?:https|file)://")
+
+
+class PinFileError(ValueError):
+    """The pin file is missing or malformed (the fetch script fails on it too)."""
+
+
+class LibrelaneCorpusNotFetched(RuntimeError):
+    """No cache records the corpus at its pin: run the fetch script."""
+
+
+class LibrelaneCorpusPinMismatch(RuntimeError):
+    """A cache records a commit other than the pin: re-run the fetch script."""
+
+
+@dataclass(frozen=True)
+class CorpusPin:
+    """One corpus's pinned source: its cache directory name, URL and commit."""
+
+    name: str
+    url: str
+    commit: str
+    branch: str | None = None
+
+
+@dataclass(frozen=True)
+class Corpus:
+    """What this host holds for one corpus.
+
+    ``status`` is ``ok`` (the cache at ``path`` records the pinned commit),
+    ``absent`` (no candidate records any commit; ``path`` is where the fetch
+    would put it) or ``mismatch`` (``path`` records ``fetched_commit``, which
+    is not the pin).
+    """
+
+    name: str
+    pin: CorpusPin
+    path: Path
+    status: str
+    fetched_commit: str | None
+
+
+def parse_pins(text: str, *, source: str = "<pins>") -> dict[str, CorpusPin]:
+    """Parse the pin file's text under the script's ``validate_pins`` rules:
+    ``KEY=VALUE`` lines, ``#`` comments, blank and CRLF-terminated lines
+    tolerated; an unknown key, a duplicate, an empty value, a non-URL, a
+    corpus without ``_COMMIT`` or a malformed commit is an error."""
+    fields: dict[str, dict[str, str]] = {}
+    seen: set[str] = set()
+    for raw in text.splitlines():
+        key, sep, value = raw.rstrip("\r").partition("=")
+        if not key.strip() or key.startswith("#"):
+            continue
+        match = _KEY.fullmatch(key)
+        if not sep or match is None:
+            raise PinFileError(f"{source}: unknown key {key!r}")
+        if not value:
+            raise PinFileError(f"{source}: empty value for {key}")
+        if key in seen:
+            raise PinFileError(f"{source}: duplicate key {key}")
+        seen.add(key)
+        name = match[1].lower().replace("_", "-")
+        fields.setdefault(name, {})[match[2]] = value
+    pins: dict[str, CorpusPin] = {}
+    for name, field in fields.items():
+        url, commit = field.get("URL", ""), field.get("COMMIT", "")
+        if not url or not commit:
+            raise PinFileError(f"{source}: corpus {name!r} needs _URL and _COMMIT")
+        if not _URL.match(url):
+            raise PinFileError(f"{source}: {name} _URL must be an http(s) or file URL")
+        if not _COMMIT.fullmatch(commit):
+            raise PinFileError(f"{source}: {name} _COMMIT must be 40 lower-case hex")
+        pins[name] = CorpusPin(name, url, commit, field.get("BRANCH"))
+    return pins
+
+
+def load_pins(pin_file: Path | None = None) -> dict[str, CorpusPin]:
+    """The pinned corpora, from the repo's pin file unless ``pin_file`` says
+    otherwise, keyed by cache directory name."""
+    path = PIN_FILE if pin_file is None else Path(pin_file)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise PinFileError(
+            f"{path}: cannot read the pin file ({exc.strerror})"
+        ) from exc
+    return parse_pins(text, source=str(path))
+
+
+def _cache_roots(repo: Path) -> list[Path]:
+    """Cache roots that may hold a corpus directory, most specific first."""
+    override = os.environ.get(OVERRIDE)
+    repo = repo.resolve()
+    roots = [Path(override).resolve()] if override else []
+    roots.append(repo / CACHE_DIR)
+    shared = _shared_checkout(repo)
+    if shared is not None and shared != repo:
+        roots.append(shared / CACHE_DIR)
+    return roots
+
+
+def _recorded(corpus_dir: Path) -> str | None:
+    """The commit a corpus directory's marker records (its first line, CR and
+    LF stripped exactly as the script's ``marker_commit`` reads it)."""
+    try:
+        with (corpus_dir / MARKER).open(encoding="utf-8") as handle:
+            return handle.readline().rstrip("\r\n") or None
+    except OSError:
+        return None
+
+
+def resolve_corpus(
+    name: str, *, repo: Path | None = None, pins: dict[str, CorpusPin] | None = None
+) -> Corpus:
+    """Find the cache for corpus ``name`` on this host (see the module
+    docstring for the resolution order). ``pins`` defaults to the repo's pin
+    file; the environment is read at call time so ``monkeypatch.setenv`` works."""
+    table = load_pins() if pins is None else pins
+    try:
+        pin = table[name]
+    except KeyError:
+        raise KeyError(
+            f"unknown LibreLane corpus {name!r}; pinned corpora: {sorted(table)}"
+        ) from None
+    base = REPO_ROOT if repo is None else Path(repo)
+    candidates = [root / name for root in _cache_roots(base)]
+    first_mismatch: Corpus | None = None
+    for path in candidates:
+        recorded = _recorded(path)
+        if recorded == pin.commit:
+            return Corpus(name, pin, path, OK, recorded)
+        if recorded and first_mismatch is None:
+            first_mismatch = Corpus(name, pin, path, MISMATCH, recorded)
+    if first_mismatch is not None:
+        return first_mismatch
+    return Corpus(name, pin, candidates[0], ABSENT, None)
+
+
+def _absent_reason(corpus: Corpus) -> str:
+    return (
+        f"LibreLane corpus '{corpus.name}' is not fetched (expected {corpus.path}); "
+        f"run {FETCH_SCRIPT}"
+    )
+
+
+def corpus_root(
+    name: str, *, repo: Path | None = None, pins: dict[str, CorpusPin] | None = None
+) -> Path:
+    """The fetched corpus's directory. Raises ``LibrelaneCorpusNotFetched``
+    when it is absent and ``LibrelaneCorpusPinMismatch`` when a cache records
+    a commit other than the pin -- never hands out unpinned data."""
+    corpus = resolve_corpus(name, repo=repo, pins=pins)
+    if corpus.status == MISMATCH:
+        raise LibrelaneCorpusPinMismatch(
+            f"LibreLane corpus '{name}' cache at {corpus.path} records commit "
+            f"{corpus.fetched_commit}, but the pin is {corpus.pin.commit}: re-run "
+            f"{FETCH_SCRIPT} (not testing unpinned data)"
+        )
+    if corpus.status == ABSENT:
+        raise LibrelaneCorpusNotFetched(_absent_reason(corpus))
+    return corpus.path
+
+
+def requires_corpus(
+    name: str, *, repo: Path | None = None, pins: dict[str, CorpusPin] | None = None
+) -> pytest.MarkDecorator:
+    """``pytest.mark.skipif``-style gate for a test that reads corpus ``name``.
+
+    Skips, with a reason naming the expected cache path and the fetch script,
+    when the corpus is absent. A cache at the wrong commit is *not* skipped:
+    the test runs and ``corpus_root`` refuses, so a stale pin surfaces as a
+    failure rather than as a quietly missing test.
+    """
+    corpus = resolve_corpus(name, repo=repo, pins=pins)
+    if corpus.status == ABSENT:
+        return pytest.mark.skipif(condition=True, reason=_absent_reason(corpus))
+    return pytest.mark.skipif(
+        condition=False,
+        reason=f"LibreLane corpus '{name}' is fetched at {corpus.path}",
+    )
+
+
+def corpus_provenance(
+    corpus: Corpus | str,
+    *,
+    repo: Path | None = None,
+    pins: dict[str, CorpusPin] | None = None,
+) -> dict[str, str | None]:
+    """The provenance block a corpus-backed test reports (for example through
+    ``record_property``): the corpus, its URL, the pinned commit its cache
+    was verified against, the upstream ref recorded for it, and the path."""
+    if not isinstance(corpus, Corpus):
+        corpus = resolve_corpus(corpus, repo=repo, pins=pins)
+    return {
+        "corpus": corpus.name,
+        "url": corpus.pin.url,
+        "commit": corpus.pin.commit,
+        "branch": corpus.pin.branch,
+        "path": str(corpus.path),
+    }
