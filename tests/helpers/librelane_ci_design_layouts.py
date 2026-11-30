@@ -1,9 +1,9 @@
 """The layouts ``librelane-ci-designs`` ships, and the ``klt`` inputs to check them
 (issue #8210, slice 4 of #8206).
 
-The corpus is almost entirely RTL plus a flow config; seven GDS paths ship in
-it, and they are **six distinct files** (two paths are byte-identical copies of
-another). Every one is a non-trivial sky130A layout of ``sky130_fd_sc_hd`` /
+The corpus is almost entirely RTL plus a flow config; seven GDS paths identify
+**five distinct files**. Two pairs of paths share bytes. Every one is a
+non-trivial sky130A layout of ``sky130_fd_sc_hd`` /
 ``sky130_ef_sc_hd`` cells -- nothing is empty or a placeholder -- so none is
 dropped. The table below records the inspection of each distinct file
 (``LAYOUTS``), the file identity test pins every path to its SHA-256, and
@@ -95,8 +95,8 @@ SPM = Layout(
     supplies=("VGND", "VPWR"),
 )
 
-#: The four ``user_proj_example`` paths: two distinct files, each shipped twice
-#: or once. Their top-level labels are ``69/16`` (signal) and ``71/16``
+#: Four ``user_proj_example`` paths hold three distinct files. Only
+#: ``user_proj_example.gds`` is shared. Labels are ``69/16`` (signal) and ``71/16``
 #: (``vccd1``/``vssd1``), so the stock ``/5`` text layers find no rail.
 UPW = "caravel_upw/macros/"
 IO_PLACER = "io_placer/macros/"

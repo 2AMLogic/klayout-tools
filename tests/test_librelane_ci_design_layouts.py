@@ -1,20 +1,22 @@
 """The layouts ``librelane-ci-designs`` ships, through the ``klt`` checks (issue
 #8210, slice 4 of #8206).
 
-Seven GDS paths ship in the corpus and are six distinct files, every one a
+Seven GDS paths ship in the corpus and are five distinct files, every one a
 non-trivial sky130A layout of standard cells (``helpers/librelane_ci_design_
 layouts.py`` carries the inspection table). No flow verdict ships beside any
 of them -- LibreLane's metrics describe the enclosing designs' *final* layouts,
 not these input macros -- so the verdicts asserted here are klt's own, recorded
 in ``docs/design/librelane-corpora.md``:
 
-==================  =====================================  ==================
-layout              ``klt drc`` (curated ``sky130``)     ``klt erc``
-==================  =====================================  ==================
-``spm``             clean                                  ``clean_partial``
-``user_proj_example`` (4 paths)  clean                      ``clean_partial``
-``aes``             not run (see below)                    ``violations``
-==================  =====================================  ==================
+==============================  ===========  =============
+Layout                          Curated DRC  ERC
+==============================  ===========  =============
+spm (2 paths)                   clean        clean_partial
+user_proj_example (2 paths)     clean        clean_partial
+caravel_upw/user_proj_example2  clean        clean_partial
+io_placer/user_proj_example2    clean        clean_partial
+aes_example                     see below    violations
+==============================  ===========  =============
 
 ``spm`` alone also has a matching netlist (``spm.nl.v``), so it is the one
 layout ``klt lvs`` runs on (signal ``match``, power ``match``), and it is the
@@ -140,7 +142,7 @@ def test_every_shipped_gds_path_is_the_inspected_file(root, layout, relative):
 
 def test_the_table_covers_every_gds_in_the_corpus(root):
     """No shipped GDS is missing from the table: the corpus holds exactly
-    these seven paths (six files) and no other ``.gds`` or ``.gds.gz``."""
+    these seven paths (five files) and no other ``.gds`` or ``.gds.gz``."""
     shipped = sorted(
         str(p.relative_to(root))
         for pattern in ("*.gds", "*.gds.gz")

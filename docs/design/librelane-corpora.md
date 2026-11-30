@@ -258,8 +258,8 @@ they assert is `tests/helpers/librelane_ci_design_layouts.py`.
 
 ### Inspection
 
-Seven GDS paths ship in the corpus and are **six distinct files**: two paths
-duplicate another's bytes (`git ls-tree` blob ids and SHA-256 agree). Every
+Seven GDS paths identify **five distinct files**. Two pairs of paths share
+bytes, as confirmed by Git blob IDs and SHA-256. Every
 file is a non-trivial sky130A layout -- dbu 1 nm, the sky130A layer numbers
 (`li1` 67/20 to `met5` 72/20, `mcon` 67/44, `via` 68/44 ...), and **no master
 but `sky130_fd_sc_hd__*` / `sky130_ef_sc_hd__*` cells** -- so **nothing is
@@ -298,7 +298,7 @@ verdict alone, at klt `c31c6d29722b`, KLayout 0.30.13 (the standalone binary
 shared dispatch worker while other sweeps ran (upper bounds); the
 maintainer's uncontended measurements are in the issue.
 
-| Check | `spm` | `user_proj_example` (all 4 paths) | `aes_example` |
+| Check | `spm` | Three `user_proj_example{,2}` layouts (four paths) | `aes_example` |
 | ---- | ----- | ---------------------------------- | ------------- |
 | `klt drc --deck sky130` (curated) | **clean**, exit 0; 105 rules checked, 48 inapplicable; 7.8 s | **clean**, exit 0; 93 checked, 60 inapplicable; 143 s | not run -- see "Not run" |
 | `klt drc --engine klayout` on the PDK's `sky130A_mr.drc` (`feol=true beol=true floating_met=false offgrid=true`, 256 categories, deck SHA-256 `caf4a6b0…`, both asserted by the test) | **clean**, exit 0; 6.4 s | **clean**, exit 0; 94 s, 1.1 GiB | **clean**, exit 0; 282 s, 2.3 GiB |
@@ -460,7 +460,7 @@ corpora" below.
 
 | `klt` check | `ci-designs` | `step-unit-tests` | `metrics` |
 | ----------- | ------------ | ----------------- | --------- |
-| `klt drc` | Applies to the 6 GDS + 1 GDS.gz macros; no upstream verdict beside them. Measured clean (curated deck on 5 paths, PDK-native deck on all 6 files; curated on `aes_example` not run) | Applies: `klayout.drc` (3 cases: clean, violations, bad GDS) and `magic.drc` (7 cases) with expectations | Expected values: `klayout__drc_error__count`, `magic__drc_error__count`, `magic__illegal_overlap__count` |
+| `klt drc` | Applies to the 6 GDS + 1 GDS.gz macros; no upstream verdict beside them. Measured clean (curated deck on the four non-AES layouts, PDK-native deck on all five layouts; curated on `aes_example` not run) | Applies: `klayout.drc` (3 cases: clean, violations, bad GDS) and `magic.drc` (7 cases) with expectations | Expected values: `klayout__drc_error__count`, `magic__drc_error__count`, `magic__illegal_overlap__count` |
 | `klt diff` (XOR) | No pair to compare | Applies: `klayout.xor` (6 cases, KLayout vs magic GDS of the same design) | `design__xor_difference__count` |
 | `klt lvs` | Applies to `spm` only (GDS + LEF + gate-level Verilog): measured `match` on signal and power. `aes_example` ships a netlist too but the compare exceeds 300 s; the other macros ship no gate-level netlist | Applies: `netgen.lvs` (3 cases with pass/fail expectations, 8 `.spice` files) | `design__lvs_*__count` (8 metrics) |
 | `klt erc` | Measured: `clean_partial` on `spm` and the 4 `user_proj_example` paths, `violations` (4 antenna ratios over the li1 limit) on `aes_example`; no upstream expectation | Input only; no upstream expectation | None |
@@ -539,7 +539,7 @@ has no commits.
 
 For #8210 (read at the pin, 2026-11-30):
 
-- The seven GDS paths are **six** distinct files (`io_placer/macros/
+- The seven GDS paths are **five** distinct files (`io_placer/macros/
   user_proj_example.gds` is `caravel_upw`'s blob; the two `spm.magic.gds`
   paths are one blob).
 - The `caravel_upw` / `io_placer` macros do **not** "look like placeholder
@@ -569,7 +569,7 @@ layouts through `klt`") are the test's own assertions:
 ```bash
 uv run --extra dev pytest tests/test_librelane_ci_design_layouts.py -m "not slow" -v
 uv run --extra dev pytest tests/test_librelane_ci_design_layouts.py -m slow --durations=0
-git -C .cache/librelane-corpora/ci-designs ls-tree -r HEAD | grep -E '\.gds(\.gz)?$'   # blob ids: six distinct
+git -C .cache/librelane-corpora/ci-designs ls-tree -r HEAD | grep -E '\.gds(\.gz)?$'   # blob ids: five distinct
 ```
 
 Licence and size come from upstream, not the cache: the GitHub repository API
