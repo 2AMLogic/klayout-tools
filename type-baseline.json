@@ -303,12 +303,6 @@
       "count": 6
     },
     {
-      "file": "src/klayout_tools/eval.py",
-      "code": "index",
-      "message": "Invalid index type \"Any | None\" for \"dict[str, Any]\"; expected type \"str\"",
-      "count": 2
-    },
-    {
       "file": "src/klayout_tools/extract.py",
       "code": "arg-type",
       "message": "Argument 1 to \"connect\" of \"LayoutToNetlist\" has incompatible type \"Region | None\"; expected \"Region\"",
