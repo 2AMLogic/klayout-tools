@@ -8,4 +8,6 @@
   Yosys (`slow`) and OpenROAD (`live_openroad`). `docs/design/librelane-corpora.md`
   gains the per-step mapping table and the findings, including #8293
   (`place_pins` fails on a floorplan DEF whose signal pins are already
-  placed). No `klt` behaviour changes; tests only.
+  placed) and #8295 (a relative `floorplan.def_path` resolves against the
+  process cwd, not the request directory); each is pinned by a strict
+  `xfail`. No `klt` behaviour changes; tests only.
