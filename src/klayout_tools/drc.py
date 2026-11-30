@@ -110,6 +110,7 @@ from .drc_report_check import (
 )
 from .drc_sg13g2_implant import implant_coverage
 from .drc_text_exempt import text_exempt
+from .drc_violation_cap import cap_report_violations, source_cell_rollup
 from .metrics import is_registered
 from .pdk import PdkNotFoundError, find_pdk_for_deck
 
@@ -1190,27 +1191,6 @@ def _apply_waivers(
     return kept, rule_counts, fields
 
 
-def _source_cell_rollup(
-    violations: list[dict[str, Any]], waived: list[dict[str, Any]] | None
-) -> list[dict[str, Any]]:
-    """Per-``source_cell`` x rule counts (issue #4520), sorted by cell (the
-    unattributed ``None`` cell last) then rule. ``waived`` entries are counted
-    in a separate ``waived_count`` so a policy decision on waiving a third-party
-    macro can be made from the report alone."""
-    counts: dict[tuple[str | None, str], list[int]] = {}
-    for index, group in enumerate((violations, waived or [])):
-        for entry in group:
-            slot = counts.setdefault((entry.get("source_cell"), entry["rule"]), [0, 0])
-            slot[index] += 1
-    ordered = sorted(
-        counts.items(), key=lambda kv: (kv[0][0] is None, kv[0][0] or "", kv[0][1])
-    )
-    return [
-        {"source_cell": cell, "rule": rule, "count": kept, "waived_count": waived_n}
-        for (cell, rule), (kept, waived_n) in ordered
-    ]
-
-
 def _runset_correspondence(
     deck: list[DrcRule], violations: list[dict[str, Any]], waived: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
@@ -2109,7 +2089,7 @@ def _assemble_report(
     if setup.waivers is not None or any(
         v.get("source_cell") is not None for v in (*violations, *waived_entries)
     ):
-        waiver_fields["source_cell_rollup"] = _source_cell_rollup(
+        waiver_fields["source_cell_rollup"] = source_cell_rollup(
             violations, waived_entries
         )
     runset_notes = _runset_correspondence(setup.deck, violations, waived_entries)
@@ -2174,6 +2154,7 @@ def run_drc(
     tile: str | tuple[int, int] | None = None,
     negative_control: str | None = None,
     negative_control_categories: list[str] | None = None,
+    max_violations: int | None = None,
 ) -> dict[str, Any]:
     """Run ``deck_name``'s rules against the layout at ``path``.
 
@@ -2190,6 +2171,8 @@ def run_drc(
             "violation_count": <int>,
             "rule_counts": {<rule id>: <int>, ...},
             "metrics": {"drc__error__count": <int>},
+            "violations_truncated": True,  # only when `max_violations` bit (#8215)
+            "violations_serialized": <int>,  # only with `violations_truncated`
             "violations": [
                 {
                     "rule": str, "description": str, "check": str,
@@ -2452,6 +2435,19 @@ def run_drc(
     success the report gains the native engine's ``negative_control`` block;
     it is absent without the flag, so a default report is unchanged.
 
+    ``max_violations`` (issue #8215, ``--max-violations``) caps what is
+    *serialized*, never what is *counted*: the klayout engine's #4464
+    contract, now shared by both engines. Applied last, after every count
+    above was taken over the full post-waiver list, it trims ``violations``
+    to its first ``N`` entries (``0`` = summary-only) while
+    ``violation_count``, ``rule_counts``, ``metrics``, ``status``,
+    ``coverage``, ``source_cell_rollup`` and ``waived``/``waived_*`` keep the
+    true totals; the control run is never capped and ``waived`` is not
+    capped. A capped report gains ``violations_truncated: True`` and
+    ``violations_serialized``; both are absent otherwise, and a run without
+    the flag is byte-identical to before. See
+    :mod:`klayout_tools.drc_violation_cap`.
+
     Raises :class:`DrcError` if the file is missing/unreadable, the deck
     name is unknown, ``top`` names a cell absent from the stream, a rule is
     malformed (e.g. a two-layer check missing ``other_layer``),
@@ -2494,7 +2490,7 @@ def run_drc(
     report = _assemble_report(path, setup, state, waivers_file)
     if control_result is not None:
         report["negative_control"] = control_result
-    return report
+    return cap_report_violations(report, max_violations)
 
 
 def drc_exit_code(report: dict[str, Any]) -> int:

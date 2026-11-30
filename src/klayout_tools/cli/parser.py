@@ -3510,9 +3510,9 @@ def _add_drc_parser(subparsers: argparse._SubParsersAction) -> None:
         type=int,
         default=None,
         help=(
-            "issue #4464, --engine klayout only: serialize at most N entries "
-            "in `violations[]` (first N in the report's sort order); 0 = "
-            "summary-only. `violation_count`, `rule_counts` and `status` "
+            "issue #4464 (#8215 for --engine curated): serialize at most N "
+            "entries in `violations[]` (first N in the report's sort order); "
+            "0 = summary-only. `violation_count`, `rule_counts` and `status` "
             "keep the true totals and `violations_truncated` marks a capped "
             "report. Default: unlimited. See docs/cli/drc.md"
         ),
