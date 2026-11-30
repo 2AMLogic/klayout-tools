@@ -12903,10 +12903,8 @@ def test_run_lvs_subckt_call_sky130_pnp_matches_without_compare_parameters(tmp_p
     report = run_lvs(json.dumps(request))
     assert report["status"] == "match"
     assert not [
-        finding
-        for finding in report.get("findings", [])
-        if finding.get("kind") == "device.parameter_excluded"
-    ]
+        m for m in report["mismatches"] if m["category"] == "device.parameter_excluded"
+    ], "a 'match' must not lean on a device.parameter_excluded disclosure"
 
 
 def test_run_lvs_subckt_call_sky130_pnp_array_matches_without_overrides(tmp_path):
@@ -18518,8 +18516,7 @@ def test_run_lvs_macro_bus_anchoring_discloses_the_anchored_pins(tmp_path):
         "pin_count": 5,
         "pins_truncated": False,
     }
-    # The option was not named in the request: the disclosure is how a reader
-    # of a committed report learns the default-on anchoring ran at all.
+    # Not in the request, so the echo is `null`; see `top_level_pin_anchoring`.
     assert report["options"]["anchor_top_level_pins"] is None
 
 
@@ -25276,6 +25273,7 @@ _LVS_ALWAYS_REQUIRED = [
     "status",
     "power_connectivity",
     "body_verification",
+    "top_level_pin_anchoring",
     "device_parameter_coverage",
     "mismatch_count",
     "mismatches_omitted",

@@ -250,6 +250,7 @@ from .gen_compose_landing_pads import (
     _pad_other_block_contact_reason,
     _parse_landing_pad_override,
 )
+from .gen_compose_layer_override import effective_width_um, resolve_override_layer
 from .gen_compose_layer_rules import _is_gf180_9k_11k_top, _route_spacing_rule
 from .gen_compose_pad_conflicts import leg_pad_notch_conflict
 from .gen_compose_pad_ports import endpoint_pad_ports
@@ -3306,27 +3307,6 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
     _override_geometry_fetchers: dict[tuple[int, int], Any] = {}
     _labelless_override_roles: set[str] = set()
 
-    def _resolve_override_layer(role: str, where: str) -> tuple[int, int]:
-        """Resolve a per-net/per-leg ``layer_role`` to ``(layer, datatype)``.
-
-        Deliberately the *same* resolver (and therefore the same role table,
-        the same unknown-role/absent-layer errors) ``routing.layer_role``
-        uses -- only the field name quoted in the message is re-labelled, so
-        a bad per-net role points the caller at their own field rather than
-        at the request-level one (mirrors
-        :func:`_resolve_cross_block_route_layer`'s own re-labelling).
-        """
-        if role not in _override_role_layers:
-            try:
-                _override_role_layers[role] = resolve_route_layer(
-                    pdk_info["variant"], role
-                )
-            except GenComposeError as exc:
-                raise GenComposeError(
-                    str(exc).replace("routing.layer_role", where)
-                ) from exc
-        return _override_role_layers[role]
-
     def _override_label_layer(
         layer: tuple[int, int], role: str
     ) -> tuple[int, int] | None:
@@ -3390,46 +3370,6 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
 
             _override_geometry_fetchers[layer] = _fetch
         return _override_geometry_fetchers[layer]
-
-    def _effective_width_um(
-        layer: tuple[int, int] | None,
-        requested_um: float | None,
-        inherited_um: float,
-        where: str,
-    ) -> float:
-        # `where` names this entry's own width field (e.g.
-        # "request.connectivity[2] (net 'VBIAS').width_um").
-        """Resolve (and floor-check) one net's/leg's own drawn width.
-
-        ``requested_um`` is that entry's own ``width_um`` when it declared
-        one; otherwise the width is *inherited* (``routing.width_um`` for a
-        net, the net's own effective width for a leg), which is what keeps a
-        request that names only a ``layer_role`` from silently changing the
-        width it draws at. Either way the result is floored against the
-        effective layer's own minimum-width rule from the same curated deck
-        `klt drc` judges the composed layout with (#1501's lookup, reused) --
-        an inherited width that does not clear a *different* plane's stricter
-        floor is an application error naming this entry's own ``width_um``
-        as the fix, never a silent widening of the primary plane (the
-        regression #1620 fixed for ``cross_block_width_um``).
-        """
-        width = inherited_um if requested_um is None else requested_um
-        floor = min_width_um_for_layer(pdk_info["variant"], layer)
-        if floor is not None and width < floor[0] - 1e-9:
-            floor_um, rule_id = floor
-            if requested_um is None:
-                raise GenComposeError(
-                    f"the layer this entry routes on has a stricter PDK deck "
-                    f"minimum width ('{rule_id}', >= {floor_um}um) than the "
-                    f"inherited routing width ({width}um) -- set {where} "
-                    "rather than widening routing.width_um for every net"
-                )
-            raise GenComposeError(
-                f"{where} ({width}um) is narrower than the resolved PDK "
-                "deck's own minimum width for the layer this entry routes on "
-                f"-- '{rule_id}' requires >= {floor_um}um"
-            )
-        return width
 
     required_dbu = required_stream_dbu(pdk_info)
 
@@ -3538,10 +3478,14 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
         net_auto_climb = net_layer_role is None
         if not declare_only:
             if net_layer_role is not None:
-                net_route_layer = _resolve_override_layer(
-                    net_layer_role, f"{net_where}.layer_role"
+                net_route_layer = resolve_override_layer(
+                    pdk_info,
+                    net_layer_role,
+                    f"{net_where}.layer_role",
+                    _override_role_layers,
                 )
-            net_width_um = _effective_width_um(
+            net_width_um = effective_width_um(
+                pdk_info,
                 net_route_layer,
                 entry.get("width_um"),
                 width_um,
@@ -3580,11 +3524,17 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
                 leg_layer = (
                     net_route_layer
                     if leg_role is None
-                    else _resolve_override_layer(leg_role, f"{leg_where}.layer_role")
+                    else resolve_override_layer(
+                        pdk_info,
+                        leg_role,
+                        f"{leg_where}.layer_role",
+                        _override_role_layers,
+                    )
                 )
                 resolved_leg = dict(leg)
                 if leg_role is not None or leg.get("width_um") is not None:
-                    leg_width_um = _effective_width_um(
+                    leg_width_um = effective_width_um(
+                        pdk_info,
                         leg_layer,
                         leg.get("width_um"),
                         net_width_um,
@@ -3622,8 +3572,10 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
                     leg_where,
                     net_width_um,
                     leg_layer_widths,
-                    resolve_layer=_resolve_override_layer,
-                    effective_width=_effective_width_um,
+                    resolve_layer=partial(
+                        resolve_override_layer, pdk_info, cache=_override_role_layers
+                    ),
+                    effective_width=partial(effective_width_um, pdk_info),
                     label_layer=_override_label_layer,
                 )
                 resolved_legs.append(resolved_leg)
@@ -4093,8 +4045,11 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
             blocks=blocks,
             offsets_um=offsets_um,
             placed_bboxes_um=placed_bboxes_um,
-            resolve_layer=lambda role: _resolve_override_layer(
-                role, "request.pins[].request.layer_role"
+            resolve_layer=lambda role: resolve_override_layer(
+                pdk_info,
+                role,
+                "request.pins[].request.layer_role",
+                _override_role_layers,
             ),
             grid_for_layer=lambda layer: _pdk_mfg_grid_um(pdk_info, layer),
             min_width_for_layer=lambda layer: (
