@@ -201,7 +201,7 @@
     {
       "file": "src/klayout_tools/extract.py",
       "function": "_extract_netlist",
-      "complexity": 120
+      "complexity": 117
     },
     {
       "file": "src/klayout_tools/extract.py",

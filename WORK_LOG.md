@@ -10,11 +10,34 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-11-29
 
+- **PR #8140**: docs(lvs): derive the ASAP7 keep-out recipe's counts from the known-limit table
+- **PR #8136**: Select GF180MCU interconnect corners in extract and PEX
+- **PR #8135**: Share GF180MCU opening rules between well islands and guard rings
+- **PR #8077**: refactor(sim): expose derive_mc_seed publicly for yield campaigns
+- **PR #8079**: refactor(sim): publish expand_corners and migrate its callers
+- **PR #8130**: refactor: share SDF paren, path, divider and module-lookup helpers
+- **PR #8089**: refactor(gen): share fixed-cell array PCell factory and lookup validation between cap_vpp_array and pdk_cell
+- **PR #8129**: refactor: share remote-backend helpers between sim_remote and sim_decks
+- **PR #8125**: refactor: move resistance-graph adapter helpers into extract_graph_ports
+- **PR #8122**: docs: publish the Tiny Tapeout benchmark README and design attribution
+- **PR #8115**: refactor: share measurement-form object, selector and sample-window helpers
+- **PR #8118**: refactor: remove the unused sim_batch_engine_build re-export shim
 - **PR #8112**: refactor(sta): consolidate the duplicated timing-path row parsers
 - **PR #8107**: fix(gen): reject non-finite or overflowing double params in klt gen
 - **PR #8090**: feat(lvs): name ASAP7 RVT port-swap masters as a known limitation
 - **PR #8100**: test(sim): drain capsys before the CLI envelope in the launch-attempt-limit test
 - **PR #8098**: refactor(pdk): split em-limits and tech-LEF dbu resolution into pdk_em
+- **Issue #8108** (closed): docs: reconcile the ASAP7 keep-out recipe's "17 masters" prose with the 28-entry KNOWN_UNSUPPORTED_ASAP7_CELLS
+- **Issue #8134** (closed): extract --parasitics / pex: no PVT corner variant for the sheet-resistance and capacitance law
+- **Issue #8049** (closed): Share GF180MCU tap-ring gap rules between well_island and guard_ring
+- **Issue #8068** (closed): Share the deterministic Monte Carlo seed function with yield campaigns
+- **Issue #8073** (closed): Publish corner expansion and migrate its sim, sizing and matrix callers
+- **Issue #8128** (closed): Share SDF paren-matching, path-splitting, divider, module-lookup, and scope-context helpers across functional_verification_sdf*
+- **Issue #8081** (closed): Share fixed-cell array PCell factory and lookup validation between cap_vpp_array and pdk_cell
+- **Issue #8127** (closed): Share remote-backend config, launcher, SSH wait, and environment helpers between sim_remote and sim_decks
+- **Issue #8123** (closed): Consolidate resistance-graph adapter helpers in extract_graph_ports.py
+- **Issue #8109** (closed): Share measurement-form object, selector, and sample-window helpers in sim_measurement_kind and sim_window
+- **Issue #8116** (closed): Remove sim_batch_engine_build shim: no in-tree importers
 - **Issue #8106** (closed): Consolidate duplicated STA timing-path row parsers across post_route_sta_path_groups, post_route_sta_instance_paths, and post_route_sta_violating_endpoints
 - **Issue #8104** (closed): klt gen: a double param that is non-finite or overflows float is accepted or escapes as OverflowError instead of a GenError
 - **Issue #8084** (closed): ASAP7 RVT: 11 masters match the cell-level corpus only through a commutative port swap and mismatch inside a block
@@ -5420,10 +5443,4 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 - **Issue #2515** (closed): Friction: no way to extract a substrate/bulk resistance network between taps — --parasitics models conductor R and net-to-ground C only
 - **Issue #2512** (closed): klt characterize emits no measured pin capacitance -- `capacitance` is caller-declared or absent
 - **Issue #2447** (closed): klt place-and-route: no request.power.preset for sg13g2_stdcell, so every IHP caller hand-transcribes the PDN geometry presets exist to remove
-
-### 2026-09-29
-
-- **PR #2609**: fix(signoff): resolve an ERC envelope's spec path beside the evidence too
-- **Issue #2613** (closed): CI wall-clock budget: Tests (Python 3.11) now breaches on main itself (~800-900s vs 420s budget)
-- **Issue #2608** (closed): Friction: klt signoff resolves an ERC envelope's spec path from the process cwd only, and reports the failure as supply_spec_incomplete
 

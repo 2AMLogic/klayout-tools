@@ -14,6 +14,29 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`klt lvs` echoes the inline-extraction pin restrictions, so `--check
+  --rerun` replays them** (issue #8203, 2026-11-30, additive — `klt lvs`
+  `schema_version` unchanged): a request whose layout side needed
+  `layout.top_cell_pins`, `layout.declared_pins`,
+  `layout.pin_source_cells` or `layout.rename_declared_pins` produced a
+  correct report, but `klt lvs --check <report> --rerun` always reported
+  `status: "drifted"` (exit 3) on it — full mode rebuilt the request from
+  the report alone, nothing recorded those four fields, and each was
+  reconstructed at its default, so the unrestricted re-extraction promoted
+  the pins the option had demoted and the rerun reported the resulting
+  `counts.pins.layout`/`counts.pins.matched` difference as drift. The
+  response now carries the applied option as a top-level field of the same
+  name — `top_cell_pins`/`rename_declared_pins` as `true`,
+  `declared_pins`/`pin_source_cells` as the sorted name list — each
+  **omitted when not applied**, so every other report (and every report
+  committed before the field existed) is byte-identical; `--check --rerun`
+  rebuilds the request from those echoes the way it already does for
+  `label_layers`/`abstract_cells`/`def_pins`. A historical report carries
+  no echo and replays unrestricted exactly as before (use cheap `--check`
+  for one that depended on an option). The pre-extracted
+  `layout.netlist` shape never applied the options and echoes nothing.
+  `docs/schemas/lvs-response.schema.json` documents the four optional
+  fields; `reference.device_bulk` remains the one unechoed request field.
 - **`klt sta` `spef_annotation.annotation_warning` names a re-extraction
   recipe that works on a FinFET deck** (issue #7808, 2026-11-24, additive —
   `klt sta` `schema_version` unchanged; only the wording of an existing

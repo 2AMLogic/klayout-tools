@@ -27,6 +27,7 @@ import subprocess
 import tarfile
 import tempfile
 from collections import defaultdict
+from decimal import Decimal
 from pathlib import Path
 
 import tt_corpus_baseline as baseline
@@ -71,6 +72,13 @@ def map_design(run: Path, row: dict, blob: Path, pins: dict, side: str) -> dict:
     count = report["instance_count"]
     if side == "baseline" and count != row["baseline_count"]:
         raise ValueError("baseline synthesis did not reproduce pinned instance_count")
+    area = baseline.measured_area(report)
+    if (
+        side == "baseline"
+        and "baseline_area_um2" in row
+        and row["baseline_area_um2"] != area
+    ):
+        raise ValueError("baseline synthesis did not reproduce pinned area_um2")
     run_id = report["run_id"]
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", run_id):
         raise ValueError("invalid synthesis run_id")
@@ -83,6 +91,7 @@ def map_design(run: Path, row: dict, blob: Path, pins: dict, side: str) -> dict:
         f"{side}_sha256": report["netlist_sha256"],
         f"{side}_report": report_file.relative_to(run).as_posix(),
         f"{side}_count": count,
+        f"{side}_area_um2": area,
     }
 
 
@@ -94,6 +103,8 @@ def prepare(snapshot: dict, cache: Path, run: Path) -> dict:
         rows.append(row)
         if "instance_count" in row:
             row["baseline_count"] = row.pop("instance_count")
+        if "area_um2" in row:
+            row["baseline_area_um2"] = row.pop("area_um2")
         if "exclusion_reason" in row:
             continue
         try:
@@ -158,21 +169,25 @@ def matching_verdict(
     return matches[0]
 
 
-def measured_count(pair: dict, side: str, directory: Path) -> int:
+def measurement(pair: dict, side: str, directory: Path) -> tuple[int, float]:
     report = json.loads((directory / pair[f"{side}_report"]).read_text())
     count = report["instance_count"]
     if type(count) is not int or count < 0 or count != pair[f"{side}_count"]:
         raise ValueError(f"{side} instance_count differs from synthesis evidence")
     if report["netlist_sha256"] != pair[f"{side}_sha256"]:
         raise ValueError(f"{side} synthesis report describes a different netlist")
-    return count
+    area = baseline.measured_area(report)
+    key = f"{side}_area_um2"
+    if key in pair and pair[key] != area:
+        raise ValueError(f"{side} area differs from synthesis evidence")
+    return count, area
 
 
-def accepted_counts(pair: dict, checked: dict, directory: Path) -> dict:
+def accepted_measurements(pair: dict, checked: dict, directory: Path) -> dict:
     if checked["proof"]["status"] != "equivalent":
         raise ValueError("gate lacks a final equivalent proof")
-    original = measured_count(pair, "baseline", directory)
-    optimized = measured_count(pair, "candidate", directory)
+    original, original_area = measurement(pair, "baseline", directory)
+    optimized, optimized_area = measurement(pair, "candidate", directory)
     # Phase 2.C excludes a proven zero baseline from its percentage mean.
     # An absolute difference in instances is still defined for that pair.
     zero_baseline = original == 0 and checked.get("exclusion_reason") == (
@@ -184,7 +199,19 @@ def accepted_counts(pair: dict, checked: dict, directory: Path) -> dict:
         raise ValueError("gate baseline count differs from synthesis evidence")
     if not zero_baseline and checked.get("candidate_count") != optimized:
         raise ValueError("gate candidate count differs from synthesis evidence")
-    return {"optimized_count": optimized, "delta": optimized - original}
+    for side, area in (("baseline", original_area), ("candidate", optimized_area)):
+        key = f"{side}_area_um2"
+        if key in checked and checked[key] != area:
+            raise ValueError(f"gate {side} area differs from synthesis evidence")
+    return {
+        "optimized_count": optimized,
+        "delta": optimized - original,
+        "baseline_area_um2": original_area,
+        "optimized_area_um2": optimized_area,
+        "area_delta_um2": float(
+            Decimal(str(optimized_area)) - Decimal(str(original_area))
+        ),
+    }
 
 
 def result_row(pair: dict, proofs: list[dict], directory: Path, deck: str) -> dict:
@@ -196,6 +223,7 @@ def result_row(pair: dict, proofs: list[dict], directory: Path, deck: str) -> di
         "source_sha256",
         "top",
         "baseline_count",
+        "baseline_area_um2",
         "baseline_sha256",
         "candidate_sha256",
     )
@@ -214,7 +242,11 @@ def result_row(pair: dict, proofs: list[dict], directory: Path, deck: str) -> di
                 "verdict": verdict,
                 "exclusion_reason": proof.get("exclusion_reason") or verdict,
             }
-        return {**row, "verdict": verdict, **accepted_counts(pair, proof, directory)}
+        return {
+            **row,
+            "verdict": verdict,
+            **accepted_measurements(pair, proof, directory),
+        }
     except (OSError, KeyError, ValueError, TypeError) as exc:
         row["exclusion_reason"] = str(exc)
         return row

@@ -54,7 +54,6 @@ from klayout_tools.decks.extraction import layer_operand_leaves
 from klayout_tools.extract import (
     PARASITIC_MODEL_SCOPE,
     ExtractError,
-    _apply_size_filter,
     _describe_devices,
     _describe_matched_device_groups,
     _detect_single_terminal_nets,
@@ -70,6 +69,7 @@ from klayout_tools.extract import (
     run_extract,
 )
 from klayout_tools.extract_abstract import _abstract_pin_net_score
+from klayout_tools.extract_bipolar import _apply_size_filter
 from klayout_tools.extract_parasitics import (
     _n_squares,
     _region_n_squares,
@@ -13239,7 +13239,7 @@ def test_parasitics_by_layer_single_metal_level_is_one_entry(tmp_path):
 def test_parasitics_by_layer_spans_multiple_metal_levels(tmp_path):
     """Issue #1701: a net routed up through two curated metal levels
     (extending `_make_sg13g2_inverter_layout()`'s `Y` net onto Metal2, the
-    same fixture `tests/test_extract_body_nets_sg13g2.py`'s
+    same fixture `tests/test_extract_sg13g2_parasitics.py`'s
     `test_sg13g2_parasitics_metal1_metal2_report_nonzero_rc` uses) gets one
     `by_layer` entry per level (`metal0` = Metal1, `metal1` =
     Metal2), and their sum reproduces that net *object*'s scalar totals --

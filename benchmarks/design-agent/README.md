@@ -400,7 +400,7 @@ unchanged and never read any `layout-*` file.
 | `common-source-amp` | >= 6 dB small-signal gain at 1 kHz, self-biased, 18-corner sky130-style PVT sweep |
 | `source-follower` | 0.80-0.90 V/V small-signal gain at 1 kHz, same PVT sweep |
 | `current-mirror` | Output current within the reference's declared limits (nominal 1:1 ratio) |
-| `differential-pair` | Differential-mode gain >= 8 dB *and* common-mode-driven output <= 0 dB, same PVT sweep — the differential-vs-common-mode comparison AnalogCoder's own diff-pair check calls for |
+| `differential-pair` | Differential-mode gain >= 8 dB *and* common-mode-driven output <= -80 dB, same PVT sweep — the differential-vs-common-mode comparison AnalogCoder's own diff-pair check calls for |
 
 ### Medium tier
 

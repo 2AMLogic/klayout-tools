@@ -44,6 +44,8 @@ if [ "$1" = "-v" ]; then echo "KLayout 0.30.12"; exit 0; fi
 here="$(dirname "$0")"
 n=$(( $(cat "$here/launches" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$here/launches"
+echo "stdout from run $n"
+echo "stderr from run $n" >&2
 for arg in "$@"; do
   case "$arg" in report=*) report="${arg#report=}";; esac
 done
@@ -352,3 +354,44 @@ def test_rerun_of_a_repeat_report_matches(tmp_path, monkeypatch, capsys):
     code, drifted = _rerun(report_path, capsys)
     assert code == 3
     assert "violation_count" in [d["field"] for d in drifted["drift"]]
+
+
+@pytest.mark.parametrize("fail_on", [0, 2], ids=["completed", "second-run-aborted"])
+@pytest.mark.parametrize("directory", ["artifacts", ""], ids=["named-dir", "empty-dir"])
+def test_repeat_retains_verdict_or_failed_deck(
+    tmp_path, monkeypatch, capsys, fail_on, directory
+):
+    monkeypatch.chdir(tmp_path)
+    exe = _fake_klayout(
+        tmp_path,
+        odd=_EDGE_PAIR_RDB,
+        even=_TWO_VIOLATIONS_SAME_RULE_RDB,
+        fail_on=fail_on,
+    )
+    bundle = tmp_path / directory
+    code, report, stderr = _drc(
+        capsys,
+        _klayout_argv(
+            tmp_path, exe, "--repeat", "2", "--keep-deck-artifacts", directory
+        ),
+    )
+    assert _launches(tmp_path) == 2
+    if fail_on:
+        assert code == 1 and report is None
+        assert "simulated deck abort" in json.loads(stderr)["error"]["message"]
+        expected_run, expected_rdb = 2, _TWO_VIOLATIONS_SAME_RULE_RDB
+    else:
+        assert code == 3
+        assert [r["violation_count"] for r in report["repeat"]["runs"]] == [1, 2]
+        for name, entry in report["deck_artifacts"]["files"].items():
+            raw = (bundle / name).read_bytes()
+            assert entry == {
+                "bytes": len(raw),
+                "sha256": "sha256:" + hashlib.sha256(raw).hexdigest(),
+            }
+        expected_run, expected_rdb = 1, _EDGE_PAIR_RDB
+    assert (bundle / "report.lyrdb").read_text() == expected_rdb
+    for stream in ["stdout", "stderr"]:
+        assert (bundle / f"deck-{stream}.log").read_text().splitlines()[0] == (
+            f"{stream} from run {expected_run}"
+        )
