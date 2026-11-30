@@ -235,11 +235,6 @@
     },
     {
       "file": "src/klayout_tools/extract_parasitics.py",
-      "function": "_compute_parasitics",
-      "complexity": 59
-    },
-    {
-      "file": "src/klayout_tools/extract_parasitics.py",
       "function": "_inject_parasitics",
       "complexity": 21
     },
