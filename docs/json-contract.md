@@ -1038,9 +1038,15 @@ unchanged in grading; issue #4188 adds a producer for it,
 `provenance.regeneration` (additive; no `schema_version` bump). The
 inventory-driven producers — `klt signoff --attest ITEM` for items 1, 8, 9
 and 10 (issue #5690) — populate `provenance.klayout_version` the same way:
-the `klayout` build resolved into the attesting process, which is the engine
-a declared `checks[].argv` command that imports `klayout.db` actually ran
-against (`null` when `klayout` is not importable). Like `klt_version`, it is
+the `klayout` build resolved into the attesting `klt` process (`null` when
+`klayout` is not importable). That is *not* automatically the engine a
+declared `checks[].argv` command that imports `klayout.db` ran against (issue
+#8201): the command runs with the attesting venv's `bin` stripped from `PATH`,
+so it imports whatever `klayout` its own resolved interpreter has, and the two
+agree only outside a venv or when the caller pins that interpreter to the same
+`klayout` version
+([cli/signoff.md](cli/signoff.md#item-2-declared-checks-optional---inventory-issue-4767),
+"Pinning `klayout` for item-2 regeneration"). Like `klt_version`, it is
 a version string in the `--check`/`--rerun` exclusion set, so committed
 evidence re-checked across a klayout upgrade still reports `match`. The inventory `--attest` reads is its own versioned contract —
 see "A versioned *input* contract" below.
