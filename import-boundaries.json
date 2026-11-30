@@ -268,7 +268,8 @@
       "description": "`klt eval` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.eval_cmd",
-        "klayout_tools.eval"
+        "klayout_tools.eval",
+        "klayout_tools.eval_status"
       ]
     },
     "evidence": {
