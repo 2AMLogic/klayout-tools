@@ -248,17 +248,20 @@ commits. There is nothing to pin, so the pin file has no entry for it.
 
 ## Which `klt` checks apply
 
-"Applies" means the corpus ships the input the check needs; nothing has been
-run through `klt` yet (slices B–E of #8206: #8210 for the ci-designs layouts,
-#8208 for the step unit tests, #8209 for the metrics, #8211 for the wrapper
-contract tests). A check that compares one corpus's stored results with
-another corpus's inputs is subject to "Joining the corpora" below.
+"Applies" means the corpus ships the input the check needs. Nothing had been
+run through `klt` when this table was written (slices B–E of #8206: #8210 for
+the ci-designs layouts, #8209 for the metrics, #8211 for the wrapper contract
+tests). The `step-unit-tests` column has since been run: its per-case results
+tables, the explained non-disagreements and the filed ones are in
+[`librelane-step-layouts.md`](librelane-step-layouts.md) (#8208). A check
+that compares one corpus's stored results with another corpus's inputs is
+subject to "Joining the corpora" below.
 
 | `klt` check | `ci-designs` | `step-unit-tests` | `metrics` |
 | ----------- | ------------ | ----------------- | --------- |
-| `klt drc` | Applies to the 6 GDS + 1 GDS.gz macros; no upstream verdict beside them | Applies: `klayout.drc` (3 cases: clean, violations, bad GDS) and `magic.drc` (7 cases) with expectations | Expected values: `klayout__drc_error__count`, `magic__drc_error__count`, `magic__illegal_overlap__count` |
-| `klt diff` (XOR) | No pair to compare | Applies: `klayout.xor` (6 cases, KLayout vs magic GDS of the same design) | `design__xor_difference__count` |
-| `klt lvs` | Partial: macros ship GDS + LEF, mostly without a SPICE reference | Applies: `netgen.lvs` (3 cases with pass/fail expectations, 8 `.spice` files) | `design__lvs_*__count` (8 metrics) |
+| `klt drc` | Applies to the 6 GDS + 1 GDS.gz macros; no upstream verdict beside them | Run: `klayout.drc` (3 cases; the names are reversed, `001-drc_clean` expects violations and `002-drc_vios` clean) and `magic.drc` (7 cases) -- the verdict class agrees on all but `magic.drc/005-bad-def` (#8289), see [`librelane-step-layouts.md`](librelane-step-layouts.md) | Expected values: `klayout__drc_error__count`, `magic__drc_error__count`, `magic__illegal_overlap__count` |
+| `klt diff` (XOR) | No pair to compare | Run: `klayout.xor` (6 cases, KLayout vs magic GDS of the same design) -- the polygon count outside each case's ignore list matches the handler; labels are compared as a separate fact, see [`librelane-step-layouts.md`](librelane-step-layouts.md) | `design__xor_difference__count` |
+| `klt lvs` | Partial: macros ship GDS + LEF, mostly without a SPICE reference | Attempted: `netgen.lvs` (3 cases with pass/fail expectations, 8 `.spice` files) -- klt refuses all three inputs before any compare (#8290, #8291), see [`librelane-step-layouts.md`](librelane-step-layouts.md) | `design__lvs_*__count` (8 metrics) |
 | `klt erc` | Input only; no upstream expectation | Input only; no upstream expectation | None |
 | `klt extract` / `klt pex` | Input only | Applies: `magic.spiceextraction` (3 cases, GDS to SPICE) | None |
 | `klt sta` | Input: 9 `.sdc`, 3 `.spef` | Applies: `openroad.staprepnr` (2), `openroad.stapostpnr` (5), the `checker.*violations` cases (12), 16 `.sdc`, 23 `.spef` | `timing__*` per corner, `clock__skew__*` |
