@@ -18588,8 +18588,7 @@ def test_run_lvs_macro_bus_anchoring_discloses_the_anchored_pins(tmp_path):
         "pin_count": 5,
         "pins_truncated": False,
     }
-    # The option was not named in the request: the disclosure is how a reader
-    # of a committed report learns the default-on anchoring ran at all.
+    # Not in the request, so the echo is `null`; see `top_level_pin_anchoring`.
     assert report["options"]["anchor_top_level_pins"] is None
 
 
@@ -25346,6 +25345,7 @@ _LVS_ALWAYS_REQUIRED = [
     "status",
     "power_connectivity",
     "body_verification",
+    "top_level_pin_anchoring",
     "device_parameter_coverage",
     "mismatch_count",
     "mismatches_omitted",

@@ -154,6 +154,19 @@ def test_unlabelled_layout_pin_report_matches_shipped_schema(tmp_path, fake_klay
     assert result["status"] == "match", [c for c in result["checks"] if not c["match"]]
 
 
+def test_runset_report_carries_no_top_level_pin_anchoring_block(tmp_path, fake_klayout):
+    """Issue #8197: ``top_level_pin_anchoring`` describes the ``klayout``
+    engine's ``options.anchor_top_level_pins`` hook, which this engine does
+    not offer (its ``options`` refuse the key). Omitted rather than emitted
+    as ``enabled: false``, which would read as "anchoring was switched off"
+    for a compare that never had the choice."""
+    report = run_lvs(_request(tmp_path, 1, spice=SPICE_PINNED))
+
+    assert report["engine"] == "klayout-runset"
+    assert "anchor_top_level_pins" not in report["options"]
+    assert "top_level_pin_anchoring" not in report
+
+
 def test_circuit_mismatch_keeps_pin_warnings_from_overriding_the_verdict(
     tmp_path, fake_klayout
 ):
