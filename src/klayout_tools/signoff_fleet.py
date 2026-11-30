@@ -44,12 +44,8 @@ from .signoff_fleet_check import DOC_PROSE_REPORT_PATHS as DOC_PROSE_REPORT_PATH
 from .signoff_fleet_check import RUN_IDENTITY_REPORT_PATHS as RUN_IDENTITY_REPORT_PATHS
 from .signoff_fleet_check import VOLATILE_REPORT_PATHS as VOLATILE_REPORT_PATHS
 from .signoff_fleet_check import _check_signoff_report as _check_signoff_report
-from .signoff_fleet_check import (
-    _load_committed_signoff_report as _load_committed_signoff_report,
-)
 from .signoff_fleet_check import check_fleet_report as check_fleet_report
 from .signoff_fleet_check import check_tier_report as check_tier_report
-from .signoff_fleet_reduction import _blocking_item_view as _blocking_item_view
 from .signoff_fleet_reduction import (
     _blocking_t1_item,
     _drc_coverage_rows,

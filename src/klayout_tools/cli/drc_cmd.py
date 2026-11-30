@@ -65,9 +65,9 @@ from ..drc import (
     load_rule_category_manifest,
     parse_rule_selectors,
     run_drc,
-    run_drc_klayout_engine,
 )
 from ..drc_crosscheck import crosscheck_exit_code, run_drc_crosscheck
+from ..drc_klayout_repeat import check_repeat_engine, run_drc_klayout_engine_repeated
 from . import _drc_list_categories
 from . import _drc_native as native_deck
 from . import _request_document as reqdoc
@@ -249,6 +249,7 @@ _REQUEST_FIELD_DESTS = {
     "output": "output",
     "tile": "tile",
     "max_violations": "max_violations",
+    "repeat": "repeat",
 }
 
 
@@ -329,6 +330,7 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
             "max_violations": reqdoc.get_int(
                 request, "max_violations", verb="drc", error_cls=DrcError
             ),
+            "repeat": reqdoc.get_int(request, "repeat", verb="drc", error_cls=DrcError),
         }
     )
 
@@ -399,7 +401,7 @@ def _run_klayout_engine(args: argparse.Namespace) -> dict:
     deck_file, deck_vars, min_version, native = native_deck.resolve_native_deck(args)
     if deck_file is None:
         raise DrcError(native_deck.no_deck_message(args))
-    return run_drc_klayout_engine(
+    return run_drc_klayout_engine_repeated(
         args.file,
         deck_file,
         top=args.top,
@@ -418,10 +420,13 @@ def _run_klayout_engine(args: argparse.Namespace) -> dict:
         negative_control=args.negative_control,
         negative_control_categories=_negative_control_categories(args),
         max_violations=args.max_violations,
+        repeat=args.repeat,
     )
 
 
 def _run(args: argparse.Namespace) -> dict:
+    if args.repeat is not None:
+        check_repeat_engine(args.engine)
     if args.engine == "both":
         return _run_crosscheck(args)
     if args.max_violations is not None and args.max_violations < 0:
