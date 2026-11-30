@@ -662,8 +662,7 @@ class DeviceLookup:
     subcircuit's own call-site parameter spellings (``l``/``w`` for sky130,
     ``r_length``/``r_width`` or ``c_length``/``c_width`` for gf180mcu) --
     ``None`` for a kind with no geometry call-site parameter (bipolar's
-    fixed-geometry cells, see :func:`known_device_subckt_names`'s
-    docstring).
+    fixed-geometry cells, see :func:`known_device_subckt_names`'s docstring).
 
     ``emitter_area_um2`` (issue #2335) is the *bipolar* counterpart of those
     call-site parameters: a fixed-geometry cell states no geometry at its
@@ -674,9 +673,10 @@ class DeviceLookup:
     which variant to call. Carrying it here lets the ingestion direction
     state ``AE``/``PE`` on the converted ``Q`` card instead of emitting a
     geometry-free card that can never match a layout-extracted one under
-    ``DeviceClassBJT3Transistor``'s default full-parameter compare.
-    ``None`` for every non-bipolar kind, and for a bipolar binding whose
-    geometry is not curated (a caller-supplied ``device_map`` override).
+    ``DeviceClassBJT3Transistor``'s default full-parameter compare. ``None``
+    for every non-bipolar kind and for a bipolar that states none (a
+    ``device_map`` entry omitting ``emitter_area_um2``, issue #8242; the entry's
+    ``emitter_perimeter_um`` states a ``PE`` for a non-square emitter).
 
     ``fixed_length_um``/``fixed_width_um`` (issue #2459) are the
     resistor/capacitor counterpart of ``emitter_area_um2`` for a *partially*
@@ -691,11 +691,10 @@ class DeviceLookup:
     case; the symmetric fixed-length shape is supported for the same
     reason even though no curated table below currently needs it. When set,
     :mod:`klayout_tools.netlist_normalize` uses the fixed value only for the
-    dimension the call itself omits -- a call-site value always wins over
-    it, matching a real override's precedence over a subcircuit default.
-    ``None`` (the default) for a binding with no fixed dimension, meaning
-    both ``length_param`` and ``width_param`` must come from the call site
-    exactly as before this issue.
+    dimension the call omits -- a call-site value always wins, as a real
+    override's does over a subcircuit default.
+    ``None`` (the default) for a binding with no fixed dimension: both
+    ``length_param`` and ``width_param`` then come from the call site.
     """
 
     kind: str
@@ -705,6 +704,7 @@ class DeviceLookup:
     emitter_area_um2: float | None = None
     fixed_length_um: float | None = None
     fixed_width_um: float | None = None
+    emitter_perimeter_um: float | None = None
 
 
 _BindingValue = TypeVar("_BindingValue")
