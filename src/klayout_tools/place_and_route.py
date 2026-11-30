@@ -494,6 +494,7 @@ _ALLOWED_REQUEST_KEYS = (
     "library",
     "post_route_spef",
     "post_route_sdf",
+    "post_route_sdf_time_unit",
     "portable_paths",
     "output_dbu_um",
     "backend",
@@ -1011,6 +1012,7 @@ def _run_single_corner(
         output_dbu_um,
         post_route_sdf,
         multicycle,
+        post_route_sdf_time_unit,
     ) = _validate_request_level(request, request_dir, corner_override=corner_override)
 
     liberty_path, corner, pdk_info = _resolve_liberty(
@@ -1390,9 +1392,9 @@ def _run_single_corner(
                     output_delay_ns=output_delay_ns,
                     multicycle=multicycle,
                     checkpoint_in=checkpoint_path,
-                    # Issue #1002: `write_sdf` inside that same session, right
-                    # after its `read_spef` -- see `_validate_post_route_sdf`.
+                    # Issues #1002/#8332: `write_sdf` after that session's `read_spef`.
                     write_sdf=post_route_sdf,
+                    sdf_time_unit=post_route_sdf_time_unit,
                     repo_root=repo_root,
                 )
     else:
@@ -1763,11 +1765,9 @@ def _run_single_corner(
         "verilog_path": verilog_path,
         # Additive field (issue #948): `null` unless `request.post_route_spef`
         # was `true` *and* `stage_reached` is `"route"` -- the real-parasitics
-        # A/B counterpart to the top-level (`estimate_parasitics
-        # -global_routing`-derived) `worst_slack_ns`/etc. fields above. See
-        # `_post_route_spef_metrics`'s docstring for the field list. Its own
-        # `sdf_path` member (issue #1002) is `null` in turn unless
-        # `request.post_route_sdf` was also `true`.
+        # A/B counterpart to the top-level `estimate_parasitics`-derived
+        # `worst_slack_ns`/etc.; field list in `_post_route_spef_metrics`. Its
+        # `sdf_path` (#1002) and `sdf_time_unit` members (#8332) are opt-in.
         "spef_sta": spef_sta,
         # Additive field (issue #1091) -- see the construction comment above.
         "power": power_info,

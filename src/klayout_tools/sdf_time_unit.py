@@ -32,6 +32,7 @@ import re
 import tempfile
 from decimal import Decimal
 
+from ._provenance import sha256_file
 from .functional_verification_sdf_unit_syntax import (
     _SDF_TIMESCALE_RE,
     _children,
@@ -99,24 +100,54 @@ _MAX_EXPONENT = 30
 
 
 def validate_unit(
-    value: object, *, field: str, enabled: bool, requires: str
+    value: object, export: str, enabled: bool, error_cls: type[Exception]
 ) -> str | None:
-    """A request's unit field: ``None`` when omitted, else one of
-    :data:`SUPPORTED_UNITS`. Raises :class:`SdfTimeUnitError` for any other
-    value, or for a unit requested without the SDF export it applies to."""
+    """``<export>_time_unit``: ``None`` when omitted, else one of
+    :data:`SUPPORTED_UNITS`. Raises ``error_cls`` for any other value, or for
+    a unit requested while the ``export`` flag it applies to is off."""
+    field = f"{export}_time_unit"
     if value is None:
         return None
     if not isinstance(value, str) or value not in SUPPORTED_UNITS:
-        raise SdfTimeUnitError(
+        raise error_cls(
             f"{field} must be one of {', '.join(SUPPORTED_UNITS)} "
             f"(got {value!r}); omit it to keep the SDF in the Liberty time unit"
         )
     if not enabled:
-        raise SdfTimeUnitError(
-            f"{field} requires {requires} -- it sets the time unit of the "
+        raise error_cls(
+            f"{field} requires {export}: true -- it sets the time unit of the "
             "exported SDF, and none is exported"
         )
     return value
+
+
+def deliver(
+    path: str, unit: str, export: str, error_cls: type[Exception]
+) -> dict[str, str]:
+    """Convert the written SDF at ``path`` to ``unit`` in place and return
+    the report fields ``{"time_unit", "converted_from"}``. A failure raises
+    ``error_cls`` naming ``export`` and leaves no file at ``path``."""
+    try:
+        original = convert_sdf_file(path, unit)
+    except SdfTimeUnitError as exc:
+        raise error_cls(f"{export}_time_unit: {exc}") from exc
+    return {"time_unit": unit, "converted_from": original}
+
+
+def deliver_prefixed(
+    path: str | None,
+    unit: str | None,
+    error_cls: type[Exception],
+    export: str = "request.post_route_sdf",
+) -> dict[str, str]:
+    """:func:`deliver` as ``sdf_``-prefixed fields plus ``sdf_content_hash``
+    of the delivered bytes, for a report that names the file ``sdf_path``;
+    ``{}`` (the report unchanged) when no unit was requested."""
+    if path is None or unit is None:
+        return {}
+    fields = deliver(path, unit, export, error_cls)
+    fields["content_hash"] = f"sha256:{sha256_file(path)}"
+    return {f"sdf_{key}": value for key, value in fields.items()}
 
 
 def _power_of_ten(source_fs: int, target_fs: int) -> int | None:
