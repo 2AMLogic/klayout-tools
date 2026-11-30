@@ -8212,7 +8212,7 @@ def test_compact_without_findings_only_raises(tmp_path):
 
 
 def test_cli_compact_json_and_signoff_classifier(tmp_path, capsys):
-    from klayout_tools.signoff import _is_erc_shape
+    from klayout_tools.signoff_classify import _is_erc_shape
 
     gds = tmp_path / "basic.gds"
     spec = tmp_path / "basic.erc.json"
@@ -8807,7 +8807,7 @@ def test_omit_antenna_tables_pdk_still_rejected(tmp_path):
 
 
 def test_omit_antenna_tables_cli_exit_code_and_signoff_shape(tmp_path, capsys):
-    from klayout_tools.signoff import _is_erc_shape
+    from klayout_tools.signoff_classify import _is_erc_shape
 
     gds = tmp_path / "basic.gds"
     spec = tmp_path / "basic.erc.json"
