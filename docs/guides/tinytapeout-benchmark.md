@@ -44,7 +44,7 @@ These apply to the harness, its data and anything written about them.
 | `tests/corpus/tt_gf180_slots.tsv` | Phase 1 catalogue: repository, commit, SPDX license and license blob of each of the 108 GF180 slots | `0ce96c2b0c925db05db25203ff95eb5f2722cdc22d5d1412562f7b87179f06e1` |
 | `tests/corpus/tt_gf0p2_drc_sample.json` | Phase 1 CI sample: the two pinned GF180 designs with title and author | `f2dbaf4bc66f5797c373d75fd0cacd77806da142e18cbbabde43970a232ec5e2` |
 | `tests/corpus/tt_sky130_wide_sample.json` | Wide sample: shuttle, repository, pinned commit, title, author, tiles and analog pins of the 40 designs drawn from the `tt06` and `tt07` indexes, with the draw rule, seed and index hashes | `785acfcd1a33b8da588e73c20c98a3bab0953e7aa5a584eca841709ac8ee7481` |
-| `tests/corpus/tt_sky130_wide_baseline.json` | Wide baseline: per-design count, area, license and exclusion reason for the 40 drawn designs, the distribution over the measured designs and the tool pins | `48e6b1675b0bbf743575e4cf3b66215b3f763a1d45fe6eb09851950ccf6c80ea` |
+| `tests/corpus/tt_sky130_wide_baseline.json` | Wide baseline: per-design count, area, license and exclusion reason for the 40 drawn designs, the distribution over the measured designs and the tool pins | `126c183b632fd0022fb405d49ae66393b325b2b0d8ee6dfab183250e6445e3d0` |
 
 [`docs/reports/tt-gf180mcu-corpus-run.md`](../reports/tt-gf180mcu-corpus-run.md)
 is the Phase 1 run record: every slot's `drc` and `extract` outcome, wall
@@ -420,10 +420,14 @@ klt version    # klt 0.9.3.dev6160+ga0428f37cc05
 | PDK | `sky130A`, `open_pdks f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7` |
 | Liberty | `sky130_fd_sc_hd__tt_025C_1v80`, SHA-256 `8e78e14442062dba34d414fca6490b2f6b96038d4510d1438ca44fee31487135` |
 
-The draw fetches the two indexes and the 40 pinned archives through the
-Phase 1 cache, with its identifying User-Agent, one request per second and
-one fetch per artifact; nothing from the cache is committed. The baseline
-reads only the cache.
+The draw uses the Phase 1 cache, its identifying User-Agent and a pacing
+limit of one request per second. In the draw summary, `network_requests`
+counts all attempts and `index_requests` counts the subset for indexes.
+In each shuttle's ingest summary, `network_requests` counts that shuttle's
+archive attempts. The cold run made 42 attempts, two for indexes and 20 for
+each shuttle's archives. Replaying the draw reused both indexes and 38
+archives and retried the two HTTP 404s, one per shuttle. The baseline reads
+only the cache.
 
 ```sh
 python scripts/tt_corpus_draw.py --shuttle tt06 --shuttle tt07 \

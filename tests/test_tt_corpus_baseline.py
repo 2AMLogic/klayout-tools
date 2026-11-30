@@ -383,8 +383,35 @@ def test_write_request_names_a_missing_source_and_a_missing_top(tmp_path, monkey
     result = run_fixture(tmp_path, monkeypatch, {})
     reasons = {row["macro"]: row["exclusion_reason"] for row in result["designs"]}
     assert reasons[a["macro"]] == "declared source missing from archive: src/absent.v"
-    assert reasons[b["macro"]] == "info.yaml must declare top_module and source_files"
+    assert reasons[b["macro"]] == "info.yaml must declare top_module"
     assert all("instance_count" not in row for row in result["designs"])
+
+
+@pytest.mark.parametrize("project", [None, []])
+def test_metadata_exclusions_allow_later_measurement(tmp_path, monkeypatch, project):
+    invalid, no_top, no_sources, valid = PROJECTS
+    cache_project(tmp_path, invalid, info={"project": project})
+    cache_project(tmp_path, no_top, info={"project": {"top_module": " "}})
+    cache_project(tmp_path, no_sources, sources=())
+    cache_project(tmp_path, valid)
+    sample = tmp_path / "sample.json"
+    sample.write_text(
+        json.dumps({"id": "tt06", "shuttles": ["tt06"], "projects": PROJECTS})
+    )
+    responses = {valid["macro"]: (0, report(valid))}
+    result = run_fixture(tmp_path, monkeypatch, responses, sample)
+    assert [row.get("exclusion_reason") for row in result["designs"]] == [
+        "info.yaml must contain a project mapping",
+        "info.yaml must declare top_module",
+        "info.yaml must declare source_files",
+        None,
+    ]
+    assert result["designs"][-1]["instance_count"] == 53
+    assert result["exclusions_by_reason"] == {
+        "invalid project metadata": 1,
+        "no top module in project metadata": 1,
+        "no source files in project metadata": 1,
+    }
 
 
 def test_untrusted_source_path_and_corrupt_blob(tmp_path, monkeypatch):

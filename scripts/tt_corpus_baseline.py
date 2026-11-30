@@ -54,7 +54,9 @@ EXCLUSION_CATEGORIES: tuple[tuple[str, str], ...] = (
     ("missing Phase 1 manifest", "manifest not ingested"),
     ("manifest identity", "manifest mismatch"),
     ("expected one project info.yaml", "no project info.yaml"),
+    ("info.yaml must contain a project mapping", "invalid project metadata"),
     ("info.yaml must declare top_module", "no top module in project metadata"),
+    ("info.yaml must declare source_files", "no source files in project metadata"),
     ("declared source missing from archive", "declared source missing from archive"),
     ("incomplete area_um2", "mapped cell without Liberty area"),
     ("klt synthesize exit", "synthesis failed"),
@@ -92,6 +94,20 @@ def read_member(archive: tarfile.TarFile, name: str) -> bytes:
         return stream.read()
 
 
+def project_inputs(metadata: bytes) -> tuple[str, list[Any]]:
+    info = yaml.safe_load(metadata)
+    project = info.get("project") if isinstance(info, dict) else None
+    if not isinstance(project, dict):
+        raise ValueError("info.yaml must contain a project mapping")
+    top = project.get("top_module")
+    if not isinstance(top, str) or not top.strip():
+        raise ValueError("info.yaml must declare top_module")
+    names = project.get("source_files")
+    if not isinstance(names, list) or not names:
+        raise ValueError("info.yaml must declare source_files")
+    return top, names
+
+
 def write_request(blob: Path, work: Path) -> str:
     """Read only the regular files named by the pinned project's info.yaml."""
     raw = blob.read_bytes()
@@ -107,11 +123,7 @@ def write_request(blob: Path, work: Path) -> str:
             raise ValueError("expected one project info.yaml")
         info = infos[0]
         root = info.split("/")[0]
-        project = yaml.safe_load(read_member(archive, info))["project"]
-        top = project.get("top_module")
-        names = project.get("source_files")
-        if not isinstance(top, str) or not isinstance(names, list) or not names:
-            raise ValueError("info.yaml must declare top_module and source_files")
+        top, names = project_inputs(read_member(archive, info))
         sources = []
         for name in names:
             if (

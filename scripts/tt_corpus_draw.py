@@ -27,11 +27,13 @@ the index's records.
 Each index is read at one immutable ``TinyTapeout/tinytapeout-index`` commit
 through the fetch cache's paced transport, or from ``--index-file`` offline,
 and must match the SHA-256 given for its shuttle. ``--ingest`` then fetches
-each drawn design's pinned archive through ``tt_corpus_fetch.run``: the
-cache's identifying User-Agent and one request per artifact. The sample file
-records the seed, the rule, each index's commit and hash, and the SHA-256 of
-its own rows, so one digest checks a redraw. No design source is written
-outside the cache.
+each drawn design's pinned archive through ``tt_corpus_fetch.run``. A replay
+reuses cached downloads and retries failed downloads.
+The draw summary counts all network attempts, including index requests. Each
+shuttle's ingest summary counts only attempts to fetch its artifacts. The
+sample file records the seed, the rule, each index's commit and hash, and
+the SHA-256 of its own rows, so one digest checks a redraw. No design source
+is written outside the cache.
 """
 
 from __future__ import annotations
@@ -138,7 +140,10 @@ def ingest(rows: list[dict[str, Any]], cache: BlobCache) -> list[dict[str, Any]]
             "id": shuttle,
             "projects": [row for row in rows if row["shuttle"] == shuttle],
         }
-        summaries.append(fetch_run(view, cache, shuttle=shuttle, pdk=PDK))
+        before = cache.network_requests
+        summary = fetch_run(view, cache, shuttle=shuttle, pdk=PDK)
+        summary["network_requests"] = cache.network_requests - before
+        summaries.append(summary)
     return summaries
 
 
@@ -287,6 +292,7 @@ def main(argv: list[str] | None = None, transport: Transport | None = None) -> i
         }
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(document, indent=2) + "\n")
+        index_requests = cache.network_requests
         summaries = ingest(rows, cache) if args.ingest else []
     except (FetchError, OSError, ValueError) as exc:
         print(json.dumps({"schema_version": 1, "error": str(exc)}))
@@ -301,6 +307,8 @@ def main(argv: list[str] | None = None, transport: Transport | None = None) -> i
                 "output": str(args.output),
                 "total": len(rows),
                 "by_shuttle": drawn,
+                "index_requests": index_requests,
+                "network_requests": cache.network_requests,
                 "rows_sha256": rows_digest(rows),
             }
         )

@@ -399,6 +399,9 @@ def test_ingest_fetches_each_drawn_archive_once_under_its_shuttle(tmp_path, caps
         ("tt07", 1, 1),
     ]
     assert len(transport.calls) == len(routes) + 1  # every route once, plus the 404
+    assert lines[0]["network_requests"] == len(transport.calls)
+    assert lines[0]["index_requests"] == 2
+    assert [line["network_requests"] for line in lines[1:]] == [2, 2]
     for shuttle in ("tt06", "tt07"):
         for i in range(2):
             manifest = json.loads(
@@ -415,4 +418,8 @@ def test_ingest_fetches_each_drawn_archive_once_under_its_shuttle(tmp_path, caps
                 assert manifest["license"] == {"spdx": "Apache-2.0", "file": "LICENSE"}
     calls_before = len(transport.calls)
     assert draw_tool.main(arguments, transport=transport) == 0
-    assert len(transport.calls) == calls_before + 1  # only the 404 is retried
+    assert transport.calls[calls_before:] == [archive("tt07", 1)]
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert lines[0]["network_requests"] == 1
+    assert lines[0]["index_requests"] == 0
+    assert [line["network_requests"] for line in lines[1:]] == [0, 1]

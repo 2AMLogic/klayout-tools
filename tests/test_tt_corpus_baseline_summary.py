@@ -54,7 +54,7 @@ def test_distribution_interpolates_at_p_times_n_minus_one(monkeypatch):
         ("missing Phase 1 manifest", "manifest not ingested"),
         ("manifest identity does not match the pinned sample", "manifest mismatch"),
         (
-            "info.yaml must declare top_module and source_files",
+            "info.yaml must declare top_module",
             "no top module in project metadata",
         ),
         (

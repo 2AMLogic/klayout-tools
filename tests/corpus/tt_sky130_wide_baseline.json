@@ -221,7 +221,7 @@
         "spdx": "Apache-2.0"
       },
       "source_sha256": "0b11d86cba6bc567c993882056535fc4f4c199be7e75162f615c01679f3f5c2b",
-      "exclusion_reason": "info.yaml must declare top_module and source_files"
+      "exclusion_reason": "info.yaml must declare top_module"
     },
     {
       "shuttle": "tt06",
@@ -287,7 +287,7 @@
         "spdx": "Apache-2.0"
       },
       "source_sha256": "09b28d9648401de76198f800b22fa4f8e752e26166e1208fdf018ae5930eb8d3",
-      "exclusion_reason": "info.yaml must declare top_module and source_files"
+      "exclusion_reason": "info.yaml must declare top_module"
     },
     {
       "shuttle": "tt06",
@@ -355,7 +355,7 @@
         "spdx": "Apache-2.0"
       },
       "source_sha256": "943d0a837e7aaafb40e5cb211fbd5d259762f0d796af7bd5f0e68bb19df4dd5a",
-      "exclusion_reason": "info.yaml must declare top_module and source_files"
+      "exclusion_reason": "info.yaml must declare top_module"
     },
     {
       "shuttle": "tt06",
@@ -389,7 +389,7 @@
         "spdx": "Apache-2.0"
       },
       "source_sha256": "1b030aab1d6c9ee00264d143760222444aafe5ed0e4ea9d2ceea0ff372b7eede",
-      "exclusion_reason": "info.yaml must declare top_module and source_files"
+      "exclusion_reason": "info.yaml must declare top_module"
     },
     {
       "shuttle": "tt07",
@@ -631,7 +631,7 @@
         "spdx": "Apache-2.0"
       },
       "source_sha256": "538a31fc81e037c4575246afd7e306d186f108312912b22dbec73824893b0e9f",
-      "exclusion_reason": "info.yaml must declare top_module and source_files"
+      "exclusion_reason": "info.yaml must declare top_module"
     },
     {
       "shuttle": "tt07",
