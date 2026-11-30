@@ -439,16 +439,6 @@
       "complexity": 12
     },
     {
-      "file": "src/klayout_tools/ir_solver.py",
-      "function": "_pcg",
-      "complexity": 11
-    },
-    {
-      "file": "src/klayout_tools/ir_solver.py",
-      "function": "solve_ir_drop",
-      "complexity": 42
-    },
-    {
       "file": "src/klayout_tools/kb.py",
       "function": "_recheck_measured_errors",
       "complexity": 12

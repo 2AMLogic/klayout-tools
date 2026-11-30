@@ -2109,12 +2109,6 @@
       "count": 1
     },
     {
-      "file": "src/klayout_tools/ir_solver.py",
-      "code": "assignment",
-      "message": "Incompatible types in assignment (expression has type \"float | None\", variable has type \"float\")",
-      "count": 2
-    },
-    {
       "file": "src/klayout_tools/layout_plan.py",
       "code": "arg-type",
       "message": "Argument 1 to \"get\" of \"dict\" has incompatible type \"str | None\"; expected \"str\"",
