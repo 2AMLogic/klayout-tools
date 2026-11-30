@@ -33,13 +33,13 @@ import tempfile
 from decimal import Decimal
 
 from ._provenance import sha256_file
-from .functional_verification_sdf_unit_syntax import (
-    _SDF_TIMESCALE_RE,
-    _children,
-    _file_clauses,
-    _parse_time_unit,
-    _sdf_clause_end,
-    _sdf_syntax,
+from .sdf_syntax import (
+    TIMESCALE_RE,
+    child_clauses,
+    clause_end,
+    file_clauses,
+    mask_syntax,
+    parse_time_unit,
 )
 
 #: The units a producer request may name. A multiplier other than 1 is not
@@ -166,7 +166,7 @@ class _Rewriter:
 
     def __init__(self, text: str) -> None:
         self.text = text
-        self.syntax = _sdf_syntax(text)
+        self.syntax = mask_syntax(text)
         self.exponent = 0
         self.edits: list[tuple[int, int, str]] = []
 
@@ -191,7 +191,7 @@ class _Rewriter:
 
     def clauses(self, start: int) -> list[tuple[int, int]]:
         """Direct child clauses of the clause opening at ``start``."""
-        return list(_children(self.syntax, self.body_start(start)))
+        return list(child_clauses(self.syntax, self.body_start(start)))
 
     def value(self, start: int, end: int) -> bool:
         """Scale the ``rvalue``/``rtriple`` at ``[start:end]``; ``False``
@@ -209,7 +209,7 @@ class _Rewriter:
         (``((1:2:3) (0.5:0.6:0.7))``)."""
         if self.value(start, end):
             return True
-        children = list(_children(self.syntax, start + 1))
+        children = list(child_clauses(self.syntax, start + 1))
         if not children:
             return False
         bounds = [start + 1, *(edge for child in children for edge in child), end - 1]
@@ -318,13 +318,13 @@ class _Rewriter:
         the ``CELL`` spans; any other clause must be a time-free header."""
         timescale: tuple[int, int, str, int] | None = None
         cells: list[tuple[int, int]] = []
-        for start, end in _file_clauses(self.syntax):
+        for start, end in file_clauses(self.syntax):
             keyword = self.keyword(start)
             if keyword == "CELL":
                 cells.append((start, end))
             elif keyword == "TIMESCALE" and not cells and timescale is None:
-                match = _SDF_TIMESCALE_RE.fullmatch(self.syntax, start, end)
-                parsed = _parse_time_unit(match[1]) if match else None
+                match = TIMESCALE_RE.fullmatch(self.syntax, start, end)
+                parsed = parse_time_unit(match[1]) if match else None
                 if parsed is None:
                     raise self.unsupported(start, end, "unreadable TIMESCALE")
                 timescale = (start, end, *parsed)
@@ -347,7 +347,7 @@ def convert_sdf_text(text: str, unit: str) -> tuple[str, str]:
     """``(converted text, the file's original unit)`` for ``text`` rewritten
     into ``unit`` (one of :data:`SUPPORTED_UNITS`). Raises
     :class:`SdfTimeUnitError` on anything the rewrite cannot place."""
-    target = _parse_time_unit(unit)
+    target = parse_time_unit(unit)
     assert target is not None and unit in SUPPORTED_UNITS, unit
     rewriter = _Rewriter(text)
     syntax = rewriter.syntax
@@ -357,7 +357,7 @@ def convert_sdf_text(text: str, unit: str) -> tuple[str, str]:
             "cannot convert the SDF's time unit: the file does not start "
             "with (DELAYFILE; no SDF was delivered"
         )
-    file_end = _sdf_clause_end(syntax, syntax.index("("))
+    file_end = clause_end(syntax, syntax.index("("))
     if file_end is None or syntax[file_end:].strip():
         raise SdfTimeUnitError(
             "cannot convert the SDF's time unit: unbalanced parentheses; "

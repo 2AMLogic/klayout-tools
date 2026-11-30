@@ -64,8 +64,8 @@ from .place_and_route_script import (
     _violation_count_lines,
     _wire_rc_lines,
 )
-from .sdf_time_unit import deliver_prefixed as _deliver_sdf_unit
 from .place_and_route_stage_output import _check_multicycle_error, _engine_error_message
+from .sdf_time_unit import deliver_prefixed as _deliver_sdf_unit
 
 
 def _write_stage_script(script: str, lines: list[str]) -> None:
