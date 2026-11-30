@@ -3,9 +3,11 @@
 Factored out of ``pex.py`` (issue #5477) with no behaviour change: these are
 the pure text readers/tallies every netlist diagnostic in that module builds
 on -- logical-line folding, ``.subckt`` header parsing, the device-model
-instance multiset, and the ``.include`` expansion the multiset reads through.
-They depend on nothing in ``pex.py``, so they live here rather than keeping
-that module's line count climbing; ``pex`` re-imports every name below, so
+instance multiset, and the ``.include`` expansion the multiset reads through
+-- plus, since issue #8196, the per-model call-site *parameter* sets the
+``instance_params_not_carried`` disclosure is the difference of. They depend
+on nothing in ``pex.py``, so they live here rather than keeping that module's
+line count climbing; ``pex`` re-imports every name below, so
 ``klayout_tools.pex._logical_lines`` & co. still resolve for callers (and for
 tests that monkeypatch them) exactly as before.
 """
@@ -17,6 +19,7 @@ import re
 
 from ._spice_text import fold_spice_continuations, strip_spice_inline_comment
 from ._spice_tokens import spice_nodes, split_card_assignments, split_spice_tokens
+from ._text import read_text as _read_text
 from .op_sanity import INCLUDE_CARD_RE, IncludeState, expand_includes
 from .pex_asap7 import DEVICE_MODEL_CARD_PREFIXES
 
@@ -123,32 +126,20 @@ def _dut_declares_a_circuit(text: str) -> bool:
     return False
 
 
-#: Stands where a model would sit when a card's parameter tail opens right
-#: after its name (``X1 PARAMS: w=1``). A split token is never empty, so its
-#: return from :func:`split_card_assignments` means "nothing before the tail".
-_NO_MODEL = ""
+def _model_and_assignments(
+    tokens: list[str],
+) -> tuple[str | None, list[tuple[str, str]]]:
+    """Return the positional model and parameter assignments on a device card.
 
-
-def _card_model(tokens: list[str]) -> str | None:
-    """The model/``.subckt`` a device card names, ``tokens`` being that card
-    as :func:`split_spice_tokens` split it: the token before its parameter
-    tail -- an optional ``PARAMS:`` separator or the first ``name=value``, as
-    :func:`split_card_assignments` reads it -- or, on a card with no tail, the
-    last token (``Q1 c b e <model>``, ``X1 a b <subckt>``). ``None`` when there
-    is none: a card too short to name one, or one whose tail opens right after
-    its name.
-
-    "The last token without ``=``" used to stand in for this (issue #8205).
-    The separator is positional, so ``XM1 d g s b <model> PARAMS: NRD=...``
-    named ``PARAMS:`` as its model, and a marked call into a local ``.subckt``
-    was neither a hierarchy edge nor a known device.
+    An empty sentinel distinguishes a parameter tail that starts immediately
+    after the card name from a card with no tail, whose last token is its model.
     """
     if len(tokens) < 2:
-        return None
-    _assignments, before_tail = split_card_assignments([_NO_MODEL, *tokens[1:]])
-    if before_tail is None:
-        return tokens[-1]
-    return None if before_tail == _NO_MODEL else before_tail
+        return None, []
+    assignments, preceding = split_card_assignments(["", *tokens[1:]])
+    if preceding is None:
+        return tokens[-1], assignments
+    return preceding or None, assignments
 
 
 def _device_model_counts(netlist_text: str) -> dict[str, tuple[str, int]]:
@@ -160,7 +151,7 @@ def _device_model_counts(netlist_text: str) -> dict[str, tuple[str, int]]:
     in file order.
 
     The model/subcircuit name is the token before the card's parameter tail,
-    or the last token of a card that has none (:func:`_card_model`) --
+    or the last token of a card that has none (:func:`_model_and_assignments`) --
     SPICE's own convention is that a device card's trailing tokens, after
     its nodes, are either exactly one model/subcircuit name or a run of
     ``name=value`` parameters (e.g. ``L=``/``W=``/``AS=``/``AD=``), optionally
@@ -180,7 +171,7 @@ def _device_model_counts(netlist_text: str) -> dict[str, tuple[str, int]]:
         stripped = line.strip()
         if not stripped or stripped[0].upper() not in DEVICE_MODEL_CARD_PREFIXES:
             continue
-        model = _card_model(split_spice_tokens(stripped))
+        model, _ = _model_and_assignments(split_spice_tokens(stripped))
         if model is None:
             continue  # no nodes/model at all -- not a real device instance
         key = model.lower()
@@ -198,7 +189,7 @@ def _device_card(line: str) -> tuple[str, str] | None:
     stripped = line.strip()
     if not stripped or stripped[0].upper() not in DEVICE_MODEL_CARD_PREFIXES:
         return None
-    model = _card_model(split_spice_tokens(stripped))
+    model, _ = _model_and_assignments(split_spice_tokens(stripped))
     return None if model is None else (stripped[0].upper(), model)
 
 
@@ -330,7 +321,7 @@ def _reference_is_hierarchical(netlist_text: str) -> bool:
         stripped = line.strip()
         if not stripped or stripped[0].upper() != "X":
             continue
-        model = _card_model(split_spice_tokens(stripped))
+        model, _ = _model_and_assignments(split_spice_tokens(stripped))
         if model is not None and model.lower() in local_subckts:
             return True
     return False
@@ -351,3 +342,156 @@ def _expand_reference_includes(netlist_text: str, netlist_path: str) -> str:
     return "\n".join(
         expand_includes(_logical_lines(netlist_text), base_dir, IncludeState(base_dir))
     )
+
+
+#: One ``M``/``X``/``Q``/``D``/``N`` device card inside a ``.subckt`` scope:
+#: ``(card prefix, model/subcircuit name as written, lowercased call-site
+#: parameter names)``. See :func:`_device_param_cards`.
+_DeviceCard = tuple[str, str, frozenset[str]]
+
+#: Per lowercased leaf model: ``(model as first written, the union of its
+#: cards' lowercased call-site parameter names)`` -- the parameter-set
+#: analogue of :data:`_Counts`.
+_ParamSets = dict[str, tuple[str, frozenset[str]]]
+
+
+def _device_param_card(line: str) -> _DeviceCard | None:
+    """:func:`_device_card` with the card's call-site parameter names kept,
+    or ``None`` for any other line.
+
+    The model is the token before the parameter tail -- an optional
+    ``PARAMS:`` separator or the first ``name=value`` -- which
+    :func:`split_card_assignments` reads in every spelling the shared
+    tokenizer folds (spaced, ``{}``-wrapped, quoted, parenthesised). A card
+    with no parameter tail at all (a bipolar ``X`` card, or a
+    ``klayout-runset`` ``X`` card written without ``--device-param``) has no
+    such token, so there the model is the card's last token exactly as
+    :func:`_device_model_counts` reads it, and the parameter set is empty.
+    """
+    stripped = line.strip()
+    if not stripped or stripped[0].upper() not in DEVICE_MODEL_CARD_PREFIXES:
+        return None
+    model, assignments = _model_and_assignments(split_spice_tokens(stripped))
+    if model is None:
+        return None
+    return (
+        stripped[0].upper(),
+        model,
+        frozenset(name.lower() for name, _value in assignments),
+    )
+
+
+def _device_param_cards(netlist_text: str) -> dict[str, list[_DeviceCard]]:
+    """:func:`_subckt_cards` with each card's parameter names kept: every
+    ``.subckt`` definition's device cards, keyed by lowercased name, ``""``
+    holding the cards written outside any definition.
+
+    An ``X`` call targeting a locally defined ``.subckt`` is kept here as a
+    hierarchy edge for :func:`_leaf_params` to follow; it is never a leaf
+    device."""
+    scopes: dict[str, list[_DeviceCard]] = {"": []}
+    stack: list[str] = []
+    for line in _logical_lines(netlist_text):
+        header = _SUBCKT_RE.match(line)
+        if header:
+            stack.append(header.group("body").split()[0].lower())
+            scopes.setdefault(stack[-1], [])
+        elif _ENDS_RE.match(line):
+            if stack:
+                stack.pop()
+        else:
+            card = _device_param_card(line)
+            if card:
+                scopes[stack[-1] if stack else ""].append(card)
+    return scopes
+
+
+def _add_params(into: _ParamSets, found: _ParamSets) -> None:
+    for key, (shown, names) in found.items():
+        name, have = into.get(key, (shown, frozenset()))
+        into[key] = (name, have | names)
+
+
+def _leaf_params(cards: dict[str, list[_DeviceCard]], root: str | None) -> _ParamSets:
+    """Per leaf model, the union of its cards' call-site parameter names.
+
+    An ``X`` card whose target is defined in the same text is a hierarchy
+    edge, not a device -- the :class:`_Instantiation` rule -- so a local cell
+    name is never a key: with ``root`` it contributes what its target
+    instantiates, without one it contributes nothing and every definition is
+    read once on its own.
+    """
+    local = {name for name in cards if name}
+    memo: dict[str, _ParamSets] = {}
+
+    def expand(scope: str, trail: tuple[str, ...]) -> _ParamSets:
+        if scope in memo:
+            return memo[scope]
+        out: _ParamSets = {}
+        for prefix, model, params in cards[scope]:
+            key = model.lower()
+            if prefix != "X" or key not in local:
+                _add_params(out, {key: (model, params)})
+            elif root is not None and key not in trail:
+                _add_params(out, expand(key, (*trail, key)))
+        memo[scope] = out
+        return out
+
+    merged: _ParamSets = {}
+    for scope in ["", *([root] if root is not None else sorted(local))]:
+        _add_params(merged, expand(scope, (scope,)))
+    return merged
+
+
+def _leaf_params_of(netlist_text: str, top: str | None) -> _ParamSets:
+    """:func:`_leaf_params` over ``netlist_text``'s own cards, instantiated
+    from ``top`` by :func:`_instantiated_model_counts`'s root rule."""
+    cards = _device_param_cards(netlist_text)
+    local = {name for name in cards if name}
+    called = {
+        model.lower()
+        for scope in cards.values()
+        for prefix, model, _params in scope
+        if prefix == "X" and model.lower() in local
+    }
+    return _leaf_params(cards, _hierarchy_root(local, called, top))
+
+
+def _instance_params_not_carried(
+    *,
+    reference_netlist: str | None,
+    extracted_netlist: str,
+    extracted_top: str | None = None,
+) -> dict[str, list[str]] | None:
+    """The ``instance_params_not_carried`` disclosure (issue #8196), or
+    ``None`` when no reference netlist was supplied.
+
+    For every leaf device model *both* netlists instantiate -- ``M``/``X``/
+    ``Q``/``D``/``N`` cards matched case-insensitively, the reference's
+    ``.include``\\ s read through, a ``klayout-runset`` hierarchy expanded
+    from ``extracted_top`` -- the lowercased call-site parameter names the
+    reference cards set that the extracted cards of that model do not,
+    keyed by the reference's spelling of the model and sorted. A model with
+    nothing left out is omitted, so ``{}`` means every reference parameter
+    on a shared model is carried. No value is compared and no expression is
+    evaluated: the names are the disclosure, there so a ``delta[]`` reader
+    can tell a parameter-default shift (a schematic symbol's ``nrd``/``nrs``
+    against the PDK subcircuit's own default) from parasitics. Models only
+    one side instantiates are :func:`klayout_tools.pex._model_mismatch`'s
+    to report, not this field's.
+    """
+    if not reference_netlist:
+        return None
+    reference = _leaf_params_of(
+        _expand_reference_includes(
+            _read_text(reference_netlist) or "", reference_netlist
+        ),
+        None,
+    )
+    extracted = _leaf_params_of(_read_text(extracted_netlist) or "", extracted_top)
+    omitted = {
+        shown: sorted(names - extracted[key][1])
+        for key, (shown, names) in reference.items()
+        if key in extracted and names - extracted[key][1]
+    }
+    return dict(sorted(omitted.items()))

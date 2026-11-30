@@ -8,7 +8,8 @@ rather than argued, and what `klt signoff` does with a parasitic-free pex leg
 (AC 4).
 
 Measurements used KLayout 0.30.12 with the IHP SG13CMOS5L `pnpMPA` LVS
-testcase and the inverter fixture in `tests/test_extract_body_nets_sg13cmos5l.py`.
+testcase and the inverter fixture `_make_sg13cmos5l_inverter_layout` in
+`tests/helpers/extract_inverter_fixtures.py`.
 The table identifies runs using the PDK runset and runs using controlled
 connectivity changes. Separate pad layouts test split detection and stacked metals.
 

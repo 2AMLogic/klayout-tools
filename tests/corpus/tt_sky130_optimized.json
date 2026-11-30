@@ -40,11 +40,14 @@
       "source_sha256": "6515efa59dccd99c30216fa6c68b32524e0d202597e103442dc93d60d57167ef",
       "top": "tt_um_8bitALU",
       "baseline_count": 110,
+      "baseline_area_um2": 760.7296,
       "baseline_sha256": "508df7541928f958de59dd064b7d88502c8a77ba40bbc186924227009d100788",
       "candidate_sha256": "aff080824a8f49295974fe7fcb3201f14bd83c212e7c02dc58226aa1a3f8aa13",
       "verdict": "equivalent",
       "optimized_count": 118,
-      "delta": 8
+      "delta": 8,
+      "optimized_area_um2": 683.1552,
+      "area_delta_um2": -77.5744
     },
     {
       "macro": "tt_um_ALU",
@@ -57,11 +60,14 @@
       "source_sha256": "07a3e743ae2a7ffcee5b555133cd8cc93585ae86c3d65ae16a4675959cd70fac",
       "top": "tt_um_ALU",
       "baseline_count": 97,
+      "baseline_area_um2": 639.3632,
       "baseline_sha256": "4744a8ad78bb149fa2f1bd3a5d8043cca91056313576f8f41b9cb7560317debe",
       "candidate_sha256": "1b6ebecdf372b7cd27ca96bf74a0fad0e0dd59bd56edac91ce4cb86d5975d1a4",
       "verdict": "equivalent",
       "optimized_count": 127,
-      "delta": 30
+      "delta": 30,
+      "optimized_area_um2": 606.832,
+      "area_delta_um2": -32.5312
     },
     {
       "macro": "tt_um_CKPope_top",
@@ -74,6 +80,7 @@
       "source_sha256": "46d56fbeecad7dc5abc6550a688cde112e8ac64b89c997b4a51620c0d06013fa",
       "top": "tt_um_CKPope_top",
       "baseline_count": 169,
+      "baseline_area_um2": 1493.9328,
       "baseline_sha256": "10c9d2cf839159f52c23500fb24820fcfb58f0af1ca99fbcb98c4bce2394e004",
       "candidate_sha256": "9ec690626fb392633ace60725833abc4dc6061fdb64af7b769d7b39c45464038",
       "verdict": "unestablished",
@@ -90,11 +97,14 @@
       "source_sha256": "23ecc4527a933f891b73f6fa6ba46dd33cafd1d97e61cc9e0df117f13d873c21",
       "top": "tt_um_LFSR_shivam",
       "baseline_count": 38,
+      "baseline_area_um2": 352.8384,
       "baseline_sha256": "e19d1a496bd3757f8a2299b73495016a8851301cc11969ff4036e6917a07ca82",
       "candidate_sha256": "c28a1be53592a5bc2b0d8dd35087307491f99e686c68b5e332e6c782d6d94756",
       "verdict": "equivalent",
       "optimized_count": 46,
-      "delta": 8
+      "delta": 8,
+      "optimized_area_um2": 337.824,
+      "area_delta_um2": -15.0144
     }
   ],
   "reported": 3,
