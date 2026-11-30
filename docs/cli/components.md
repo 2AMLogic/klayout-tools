@@ -220,15 +220,17 @@ island is not strapped to the force island by metal.** That is what the two
 minimal macro `tests/test_components_kelvin_recipe.py` builds — a 20 × 2 µm
 Poly2 bar whose middle 8 µm is the `RES_MK` body, one force and one sense
 Metal1 pad on each head — which runs both commands verbatim, so the recipe
-cannot drift from the engine. Substitute your own tap coordinates.
+cannot drift from the engine. Substitute your own tap coordinates. On a
+larger layout, compare the four probed IDs within each report. Other
+conductor islands can increase `component_count`.
 
 ### Metal-only stack
 
 Metal1, Metal2 and Via1 only — no poly. Every tap is its own component
 unless metal strapped them. **Assert: the four taps land in four different
-`component_id`s** (`component_count` is `4`). `fl`/`sl` are the left end's
-force/sense taps, `sr`/`fr` the right end's; probe each tap at a point on
-its own pad.
+`component_id`s**. The minimal macro has four components. Probe each tap on
+its own pad. `fl`/`sl` are the left force/sense taps and `sr`/`fr` are the
+right sense/force taps.
 
 ```bash
 klt components kelvin.gds \
@@ -251,7 +253,7 @@ The metal-only stack plus the resistor **heads** — Poly2 with the `RES_MK`
 body removed, so the two ends stay separate — joined to Metal1 by Contact.
 Each sense now merges with exactly its own force, through the head. **Assert:
 `fl` and `sl` share a `component_id`, `sr` and `fr` share another, and the
-two differ** (`component_count` is `2`).
+two differ**. The minimal macro has two components.
 
 ```bash
 klt components kelvin.gds \
@@ -274,9 +276,8 @@ alone calls that layout clean.
 ### Negative control: a strap
 
 Draw a Metal1 bar over one end's force and sense pads and run the metal-only
-command again: those two taps collapse into one `component_id`
-(`component_count` drops to `3`) while the other end stays split. This is
-how a reader knows the probe can fail.
+command again. Those two taps share a `component_id` while the other end
+stays split. On the minimal macro, `component_count` drops from four to three.
 
 ```json
 {
@@ -296,7 +297,8 @@ abutting its force island merges with it.
 
 - **`klt lvs`** — with the reference naming each end by its force pin only
   (`layout.declared_pins` + `layout.rename_declared_pins` fold the sense
-  label into it; see [`docs/cli/lvs.md`](lvs.md#declared-pin-set---pins-514))
+  label into it, as described in the [LVS request fields](lvs.md#request)
+  and the [`klt extract` declared pin set](extract.md#declared-pin-set---pins-514))
   — proves device count, `W`/`L` and end identity. It is blind to a
   force–sense strap.
 - **The metal-only probe** proves force/sense isolation. The head-joined
@@ -309,7 +311,7 @@ abutting its force island merges with it.
   head-resistance model.
 - **The metal-only stack detects Metal1/Via1/Metal2 straps, not a
   contact-level bridge.** A single Contact spanning both islands is not in
-  that stack, so the probe still reports four components; a pass proves
+  that stack, so the four metal tap IDs remain distinct. A pass proves
   *metal* isolation, never contact isolation, which is a `klt drc`
   question.
 
