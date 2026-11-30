@@ -54,7 +54,6 @@ from klayout_tools.decks.extraction import layer_operand_leaves
 from klayout_tools.extract import (
     PARASITIC_MODEL_SCOPE,
     ExtractError,
-    _apply_size_filter,
     _describe_devices,
     _describe_matched_device_groups,
     _detect_single_terminal_nets,
@@ -70,6 +69,7 @@ from klayout_tools.extract import (
     run_extract,
 )
 from klayout_tools.extract_abstract import _abstract_pin_net_score
+from klayout_tools.extract_bipolar import _apply_size_filter
 from klayout_tools.extract_parasitics import (
     _n_squares,
     _region_n_squares,
