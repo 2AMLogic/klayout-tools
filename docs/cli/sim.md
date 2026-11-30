@@ -2965,7 +2965,7 @@ own runner and reports unknown here.
   different region yields `published_runner.status: "unknown"`. Submission
   proceeds to the existing runner-side checks. A pointer whose klt
   version cannot be parsed also yields an unknown version assessment.
-- <a name="gf180mcu-image-variants"></a>**PDK variants (#3251).** A valid
+- <a id="gf180mcu-image-variants"></a>**PDK variants (#3251).** A valid
   inventory lets preflight refuse a requested variant missing from that image
   before uploading a job. For example, the gf180mcu family alone does not
   identify which of its installed variants are available.
