@@ -193,22 +193,8 @@ _NETGEN_PROPERTY_ERROR_MARKERS: tuple[str, ...] = (
     "had property errors",
 )
 
-#: Side-by-side report section headers netgen prints ahead of a topology
-#: mismatch, and the ``mismatches[]`` category/label each buckets into when
-#: this module does not attempt to parse the column-aligned table itself
-#: (see ``_parse_netgen_section_blocks``'s docstring for why: a fixed-width,
-#: pipe-delimited table with filler cells like ``"(no matching net)"`` is
-#: brittle to parse precisely across netgen versions, so the raw block is
-#: preserved in ``details.raw`` instead of guessing at a per-net/per-device
-#: split that could be wrong in an unbounded way).
-_NETGEN_SECTION_HEADER_TEXT: tuple[tuple[str, str], ...] = (
-    ("NET mismatches:", "net mismatch(es)"),
-    ("DEVICE mismatches:", "device mismatch(es)"),
-)
-
-#: Boundary markers used to find the end of a
-#: :data:`_NETGEN_SECTION_HEADER_TEXT` block: the next section (of either
-#: kind), the "Subcircuit pins:" report that always follows the mismatch
+#: The net or device mismatch table ends at the next section of either
+#: kind, the "Subcircuit pins:" report that always follows the mismatch
 #: tables, or the terminal verdict line (either wording -- see
 #: :data:`_NETGEN_VERDICT_MARKERS`) -- whichever appears first.
 _NETGEN_SECTION_BOUNDARIES: tuple[str, ...] = (

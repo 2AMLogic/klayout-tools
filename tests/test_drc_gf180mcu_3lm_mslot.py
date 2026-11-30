@@ -289,3 +289,4 @@ def test_rerun_executes_recorded_negative_control(tmp_path, monkeypatch, capsys)
     assert main(check) == 1
     error = json.loads(capsys.readouterr().err)["error"]
     assert "missing expected categories ['W.1']" in error["message"]
+    assert error["code"] == "negative_control_failed"
