@@ -1,7 +1,9 @@
 """Run a DRC deck headless against a GDSII/OASIS stream.
 
 Pure library: :func:`run_drc` returns plain Python data (a ``dict`` of
-JSON-serialisable primitives) and never prints, mirroring ``layers.py``.
+JSON-serialisable primitives) and never writes to stdout or the report,
+mirroring ``layers.py``; its one output is the slow-rule progress line
+:mod:`klayout_tools.drc_rule_progress` prints to stderr (issue #8307).
 
 Headless invariant (default engine, :func:`run_drc`): uses only the pip
 ``klayout`` package's batch database API (``klayout.db``) — specifically
@@ -108,6 +110,7 @@ from .drc_report_check import (
     report_checks,
     resolve_report_deck,
 )
+from .drc_rule_progress import run_rules as _run_rules
 from .drc_sg13g2_implant import implant_coverage
 from .drc_text_exempt import text_exempt
 from .metrics import is_registered
@@ -2479,12 +2482,9 @@ def run_drc(
     )
     state = _DrcState()
 
-    # Issue #2768: a rule left out of a `--rules` subset is never dispatched
-    # -- not run-and-filtered (see `_dispatched_rules`). It is recorded
-    # separately from `rules_skipped` (absent-layer skips) so the omission
-    # cannot be reclassified as inapplicable work.
-    for rule in _dispatched_rules(setup.deck, setup.omitted_ids):
-        _evaluate_rule(rule, setup, state)
+    # Deck order, timed per rule (`drc_rule_progress`, #8307); a `--rules`
+    # omission never reaches the loop (#2768, see `run_rules`).
+    _run_rules(_dispatched_rules(setup.deck, setup.omitted_ids), setup, state)
 
     report = _assemble_report(path, setup, state, waivers_file)
     if control_result is not None:
