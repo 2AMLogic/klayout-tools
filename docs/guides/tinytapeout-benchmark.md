@@ -43,6 +43,8 @@ These apply to the harness, its data and anything written about them.
 | `tests/corpus/tt_sky130_optimized.json` | Phase 2 results: baseline and candidate cell areas and counts, signed changes and formal verdict, or the exclusion reason | `9f12cc4b7377b6da5faab55a570c0fdde0d1b95b483a9573dd00e20f7b96bc48` |
 | `tests/corpus/tt_gf180_slots.tsv` | Phase 1 catalogue: repository, commit, SPDX license and license blob of each of the 108 GF180 slots | `0ce96c2b0c925db05db25203ff95eb5f2722cdc22d5d1412562f7b87179f06e1` |
 | `tests/corpus/tt_gf0p2_drc_sample.json` | Phase 1 CI sample: the two pinned GF180 designs with title and author | `f2dbaf4bc66f5797c373d75fd0cacd77806da142e18cbbabde43970a232ec5e2` |
+| `tests/corpus/tt_sky130_wide_sample.json` | Wide sample: shuttle, repository, pinned commit, title, author, tiles and analog pins of the 40 designs drawn from the `tt06` and `tt07` indexes, with the draw rule, seed and index hashes | `785acfcd1a33b8da588e73c20c98a3bab0953e7aa5a584eca841709ac8ee7481` |
+| `tests/corpus/tt_sky130_wide_baseline.json` | Wide baseline: per-design count, area, license and exclusion reason for the 40 drawn designs, the distribution over the measured designs and the tool pins | `48e6b1675b0bbf743575e4cf3b66215b3f763a1d45fe6eb09851950ccf6c80ea` |
 
 [`docs/reports/tt-gf180mcu-corpus-run.md`](../reports/tt-gf180mcu-corpus-run.md)
 is the Phase 1 run record: every slot's `drc` and `extract` outcome, wall
@@ -51,7 +53,8 @@ report, so it carries no hash here.
 
 The tools are `scripts/tt_corpus_fetch.py`, `tt_corpus_run.py`,
 `tt_corpus_triage.py`, `tt_corpus_sample.py`, `tt_corpus_batch.py`,
-`tt_corpus_baseline.py`, `tt_corpus_optimize.py` and `tt_corpus_equiv.py`.
+`tt_corpus_draw.py`, `tt_corpus_baseline.py`, `tt_corpus_optimize.py` and
+`tt_corpus_equiv.py`.
 Each one's module docstring is its usage line.
 `tests/test_tt_benchmark_attribution.py` fails when this page's tables,
 hashes or headline drift from the files above.
@@ -266,6 +269,178 @@ pinned baseline` for every design instead of emitting a results file. On
 such a host, run the fetch and `tt_corpus_baseline.py` and compare the four
 `instance_count` values with `tests/corpus/tt_sky130_baseline.json`.
 
+## The wide sample
+
+[#8183](https://github.com/2AMLogic/klayout-tools/issues/8183) widened the
+corpus from four designs of one shuttle to a seeded draw of 40 designs from
+the two `sky130A` shuttles of the pinned index, `tt06` and `tt07`. The Phase
+2 files above are unchanged; the wide sample is the two additive files
+`tests/corpus/tt_sky130_wide_sample.json` (the draw) and
+`tests/corpus/tt_sky130_wide_baseline.json` (the measurement).
+
+**40 designs drawn, 18 measured and 22 excluded.** Nothing drawn was
+dropped. Every design that could not be measured stays in both files with
+its reason, so the denominator of each number below can be audited.
+
+### The draw
+
+`scripts/tt_corpus_draw.py` reads `index/tt06.json` (238 projects) and
+`index/tt07.json` (120 projects) at the same immutable
+`TinyTapeout/tinytapeout-index` commit as the Phase 2 attribution,
+`dfa8764c60911bd85ec42b9c30572c747cb81444`, and refuses an index whose
+SHA-256 is not the one given:
+`b133c63f2b78d345e7676abd76f71965af29c6efb4a8c8f9d4750286418d3703` for `tt06`
+and `6ed8537abab19ef35cbb221d5500c281f917085e8fd32731d12cc407000802d3` for
+`tt07`. Every row of a shuttle is ranked by the SHA-256 of four UTF-8 fields
+joined by single NUL bytes: the seed `klt-tt-wide-v1`, the shuttle id, the
+macro and the pinned commit. Ties break by shuttle, macro and commit. The
+first 20 rows of each shuttle are kept before any eligibility check, in the
+order `tt06` then `tt07`. The set therefore depends on the index bytes and
+the seed alone: reversing the index records redraws the same rows, and the
+SHA-256 of the 40 drawn `shuttle`, `macro`, `commit` identities is
+`849231198025933e8e9220ef39e5aac75af2f2ad5e2c00244628d27cfa89f068`. The
+sample file records the rule, the seed, both index hashes and that digest,
+and `tests/test_tt_benchmark_attribution.py` recomputes the digest from the
+file's own rows.
+
+### What was measured
+
+Count and area have the Phase 2 definitions: the `instance_count` and the
+sum of `sky130_fd_sc_hd` Liberty areas at `tt_025C_1v80` that
+`klt synthesize` reports. The result is the distribution over the 18
+measured designs, not a mean, because the largest design has more than 800
+times the instances of the smallest. A quartile at probability p is read at
+position p × (N − 1) of the sorted values with linear interpolation.
+
+| Metric | Min | Q1 | Median | Q3 | Max |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Instances | 23 | 87.25 | 1114.5 | 2516.25 | 18686 |
+| Area (µm²) | 90.0864 | 914.94 | 9713.6912 | 18912.5136 | 126712.7776 |
+
+Eight of the 18 measured designs occupy more than one tile, so tile count is
+no exclusion. The four designs with analog pins on each shuttle are
+excluded, because this flow measures digital logic only.
+
+### The 22 exclusions
+
+| Reason | Designs |
+| --- | ---: |
+| analog pins declared | 8 |
+| no top module in project metadata | 5 |
+| synthesis failed | 5 |
+| pinned archive unavailable | 2 |
+| declared source missing from archive | 1 |
+| mapped cell without Liberty area | 1 |
+
+Each is a limit of this flow on the pinned input, not a verdict on the
+design, and the baseline file keeps the exact message per design. The eight
+analog designs declare `analog_pins` in the index and are excluded before
+synthesis. The five projects whose `info.yaml` names no top module cannot be
+turned into a synthesis request. Of the five synthesis failures,
+`tt_um_toivoh_retro_console` and `tt_um_vga_clock` read a file the request
+does not stage (an include file and a `$readmemh` image), `tt_um_eater_8bit`
+has a signal driven by two ternary cells, `tt_um_lisa` uses a static cast
+that Yosys accepts only in SystemVerilog mode, and `tt_um_template` has a
+syntax error in `src/project.v`. The pinned archives of
+`tt_um_zhwa_rgb_mixer` and `tt_um_jleightcap` return HTTP 404, so their
+license is unknown. `tt_um_agurrier_mastermind` declares `src/project.sv`,
+which is absent from its archive. `tt_um_bomba1` maps completely but retains
+a `$_DLATCH_N_` cell with no Liberty area, so its area would be incomplete.
+
+### The 40 drawn designs
+
+Author and title are read from the pinned index with surrounding whitespace
+removed; the license is read from each design's own repository at the
+pinned commit. Instances and area are the baseline measurement, or "–" for
+an excluded design, and Outcome is the exclusion category or `measured`.
+
+| Shuttle | Design | Author(s) | Repository | Commit | License | Tiles | Instances | Area (µm²) | Outcome |
+| --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | --- |
+| tt06 | `tt_um_bit_ctrl` | K Opong-Mensah | [kdotom/bit_ctrl](https://github.com/kdotom/bit_ctrl) | `d58e2a8754b9dd4af211d38ee3eb788c1476c85e` | Apache-2.0 | 1x1 | 33 | 212.704 | measured |
+| tt06 | `tt_um_haeuslermarkus_fir_filter` | Markus Häusler | [MrMisterial/tt06-FIR_FILTER_ADAPT](https://github.com/MrMisterial/tt06-FIR_FILTER_ADAPT) | `247885227caf155d3a5144f5f97697fad07d52ed` | Apache-2.0 | 1x1 | 745 | 5935.6928 | measured |
+| tt06 | `tt_um_rejunity_fp4_mul_i8` | ReJ aka Renaldas Zioma | [rejunity/tiny-asic-4bit-matrix-mul](https://github.com/rejunity/tiny-asic-4bit-matrix-mul) | `93309d34987ca0c131b35ac5ef3655d6ed03ac7e` | Apache-2.0 | 1x2 | 1284 | 12000.2592 | measured |
+| tt06 | `tt_um_dsatizabal_opamp` | Diego Satizabal | [dsatizabal/tt06-fet-opamp](https://github.com/dsatizabal/tt06-fet-opamp) | `137d7bee5b41e795a7d80a588f7d210ccc6bcaeb` | Apache-2.0 | 1x2 | – | – | analog pins declared |
+| tt06 | `tt_um_zhwa_rgb_mixer` | Zhe Wang | [zhwa/zeroasic](https://github.com/zhwa/zeroasic) | `cfe3cd5628735c544dd4fcfa4e3b1902c85de30d` | unknown | 1x1 | – | – | pinned archive unavailable |
+| tt06 | `tt_um_cejmu_riscv` | Prof. Dr. Matthias Jung, Jonathan Hager, Philipp Wetzstein | [CEJMU/tt06_tinyrv1](https://github.com/CEJMU/tt06_tinyrv1) | `defe915e0b6acd64ab23a3e52857420947b1b0ae` | Apache-2.0 | 3x2 | 7063 | 75247.168 | measured |
+| tt06 | `tt_um_CKPope_top` | Charles Pope | [CKPope/tt06-verilog-template](https://github.com/CKPope/tt06-verilog-template) | `c93539faf09c864f1e4ed1ac31a8b16fcb5d7b73` | Apache-2.0 | 1x1 | 169 | 1493.9328 | measured |
+| tt06 | `tt_um_wokwi_395134712676183041` | James Meech | [JamesTimothyMeech/TT06-beta](https://github.com/JamesTimothyMeech/TT06-beta) | `52f9da938c72d4fa6970acac83839390bc689288` | Apache-2.0 | 1x1 | 23 | 102.5984 | measured |
+| tt06 | `tt_um_JamesTimothyMeech_inverter` | James Meech | [JamesTimothyMeech/tt06-programmable-thing](https://github.com/JamesTimothyMeech/tt06-programmable-thing) | `0f6eaea4cc37f3142418e4cbd9a57fdda0808455` | Apache-2.0 | 1x2 | – | – | analog pins declared |
+| tt06 | `tt_um_wokwi_395355133883896833` | FELIPE SD | [felipe-SD/tt06-wokwi-template-BIT_TEST](https://github.com/felipe-SD/tt06-wokwi-template-BIT_TEST) | `99be8383548cbc58a266b0452e8c4537eaaab764` | Apache-2.0 | 1x1 | – | – | no top module in project metadata |
+| tt06 | `tt_um_toivoh_retro_console` | Toivo Henningsson | [toivoh/tt06-retro-console](https://github.com/toivoh/tt06-retro-console) | `0ba2cb6a3082c664f4839961a3639472d2e525c6` | Apache-2.0 | 3x2 | – | – | synthesis failed |
+| tt06 | `tt_um_hpretl_tt06_tdc` | Harald Pretl | [iic-jku/jku-tt06-tdc-v1](https://github.com/iic-jku/jku-tt06-tdc-v1) | `beeb8db07992302216fbea7e0da7845b8ada2a2c` | Apache-2.0 | 1x1 | 1166 | 8115.2832 | measured |
+| tt06 | `tt_um_MNSLab_BLDC` | Assoc. Prof. Dinçer Gökcen, Ethem Buğra Arslan, Batu Cem Özyurt | [BatuCem/tt06-mnslab-bldc-0](https://github.com/BatuCem/tt06-mnslab-bldc-0) | `0d6ce2c0a5b0b1780600dd711800506df73fdf3e` | Apache-2.0 | 4x2 | 7392 | 64351.7184 | measured |
+| tt06 | `tt_um_wokwi_395055035944909825` | marsPRE | [marsPRE/tinytapeout_workshop](https://github.com/marsPRE/tinytapeout_workshop) | `50693c5b26485f320d264639f947fc45f10b2a3e` | Apache-2.0 | 1x1 | – | – | no top module in project metadata |
+| tt06 | `tt_um_exai_izhikevich_neuron` | ExAI Dmitri Lyalikov | [existential-ai/izhekevich_neuron](https://github.com/existential-ai/izhekevich_neuron) | `3c96176dd22af711373543317ab76e14c3fbb72f` | Apache-2.0 | 2x2 | 2735 | 20065.4944 | measured |
+| tt06 | `tt_um_vaf_555_timer` | Vincent Fusco | [vincentfusco/tt06_555](https://github.com/vincentfusco/tt06_555) | `d6d15863d6a5ec6e1ea4f2659cf53d1356629780` | Apache-2.0 | 1x2 | – | – | analog pins declared |
+| tt06 | `tt_um_bomba1` | Arizaga Silva | [arizaga1/Latin_bomba](https://github.com/arizaga1/Latin_bomba) | `62d773d6f0c1fd22684e322ba0ab0db1bfea99cb` | Apache-2.0 | 1x1 | – | – | mapped cell without Liberty area |
+| tt06 | `tt_um_wokwi_394640918790880257` | Roddy Romero; Gabriel Mota; Luis Davi Paganella; Vinicius Westphal De Paula; | [luisdavikp/tt06-IFSC_Keyboard_Locker](https://github.com/luisdavikp/tt06-IFSC_Keyboard_Locker) | `ff85216fd88ed0878ab6b29ee4f6ee181771502e` | Apache-2.0 | 1x1 | – | – | no top module in project metadata |
+| tt06 | `tt_um_mattvenn_inverter` | Matt Venn | [mattvenn/tt06-inverter](https://github.com/mattvenn/tt06-inverter) | `4efe453fc1028e0a57fe4273216b5590e355f0eb` | Apache-2.0 | 1x2 | – | – | analog pins declared |
+| tt06 | `tt_um_wokwi_395615790979120129` | Equipo6TESVG | [JuanSebastianMoya7/tt06-32b_fibonacci](https://github.com/JuanSebastianMoya7/tt06-32b_fibonacci) | `1394b391e6f6f270a4edee11542b3d3960bd51b6` | Apache-2.0 | 1x1 | – | – | no top module in project metadata |
+| tt07 | `tt_um_eater_8bit` | Jason Kaufmann | [jasonkaufmann/tt07-beneater8bit](https://github.com/jasonkaufmann/tt07-beneater8bit) | `2220e3ec09fef4cbbfbde8cc4b850d104e2dca27` | Apache-2.0 | 1x2 | – | – | synthesis failed |
+| tt07 | `tt_um_jleightcap` | Jack Leightcap | [jleightcap/tt07](https://github.com/jleightcap/tt07) | `8ed48304f74f94360a5ea46cd2ba23a3c9e08ae6` | unknown | 1x1 | – | – | pinned archive unavailable |
+| tt07 | `tt_um_agurrier_mastermind` | Tom Gurrieri and Anthony Gurrieri | [agurrier/tt07-makerchip-template](https://github.com/agurrier/tt07-makerchip-template) | `591c0b59ece1fd958dd4210c6790343ee867eedc` | Apache-2.0 | 3x2 | – | – | declared source missing from archive |
+| tt07 | `tt_um_lisa` | Ken Pettit | [kdp1965/tt07-um-lisa-ttlc](https://github.com/kdp1965/tt07-um-lisa-ttlc) | `c29f97c305a64d5b5d472fc577e3f693cc4ea89e` | Apache-2.0 | 8x2 | – | – | synthesis failed |
+| tt07 | `tt_um_twin_tee_opamp_osc` | Matt Venn | [mattvenn/tt07-twin-tee-opamp-osc](https://github.com/mattvenn/tt07-twin-tee-opamp-osc) | `e4c9827ad839dde549cc23cc8d163ac26353b3a9` | Apache-2.0 | 1x2 | – | – | analog pins declared |
+| tt07 | `tt_um_adonairc_dda` | Adonai Cruz | [adonairc/tt07-dda-van-der-pol](https://github.com/adonairc/tt07-dda-van-der-pol) | `3432bfa2a219c475e3e8a918b96ca25cba5a656c` | Apache-2.0 | 3x2 | 14438 | 114477.2928 | measured |
+| tt07 | `tt_um_template` | Joseph Hsu | [JHsu01/tt07-clock](https://github.com/JHsu01/tt07-clock) | `0b8b9f4e4c177f0cad0b9ddb828c5dc099f49535` | Apache-2.0 | 1x1 | – | – | synthesis failed |
+| tt07 | `tt_um_ender_clock` | ender | [ender110/tt07-clock](https://github.com/ender110/tt07-clock) | `06e62234b91c5e0854619810968ef71996dbc96b` | Apache-2.0 | 1x1 | 735 | 7687.3728 | measured |
+| tt07 | `tt_um_KolosKoblasz_mixer` | Kolos Koblasz | [KolosKoblasz/tt07-mixer](https://github.com/KolosKoblasz/tt07-mixer) | `79ce878d2f4c3760930e311514db15b78f7d6d6f` | Apache-2.0 | 1x2 | – | – | analog pins declared |
+| tt07 | `tt_um_lcasimon_tdc` | Luis Carlos Alvarez Simon | [luis-asimon/tt07_AnalogTdc](https://github.com/luis-asimon/tt07_AnalogTdc) | `adaef01bec3ffdf4cc12a1a05adc1829443c23a0` | Apache-2.0 | 1x2 | – | – | analog pins declared |
+| tt07 | `tt_um_router` | Leeja & Saranya | [leeja-j/router_tinytapeout](https://github.com/leeja-j/router_tinytapeout) | `203cfc74c587d9687d7527de39c482ef231acada` | Apache-2.0 | 1x2 | 1063 | 11312.0992 | measured |
+| tt07 | `tt_um_adia_psu_seq_test` | Chris Pacejo | [cpacejo/adia_psu_seq_test](https://github.com/cpacejo/adia_psu_seq_test) | `d81cf5b5eb6badef35777dafab87332be83bab1d` | Apache-2.0 | 1x1 | 60 | 721.9424 | measured |
+| tt07 | `tt_um_analog_rf_readout_circuit` | Shilpa Pavithran, Vineeta V Nair, Sruthi P, Aravind S, Vyshnav P Dinesh, Aswani A R | [ShilpaPavithranManju/AnalogRF_peripheral_circuit](https://github.com/ShilpaPavithranManju/AnalogRF_peripheral_circuit) | `aa4607bc61bbc7c0052cd93f0c754775dbcbbdf5` | Apache-2.0 | 1x2 | – | – | analog pins declared |
+| tt07 | `tt_um_wokwi_397268065185737729` | Dyrick Williams | [Dyrand/Tiny-Tapeout-Mini-Light-Up-Game](https://github.com/Dyrand/Tiny-Tapeout-Mini-Light-Up-Game) | `b74223654d9883bc65514ae0537d44690bbc16a1` | Apache-2.0 | 1x1 | – | – | no top module in project metadata |
+| tt07 | `tt_um_vga_clock` | Matt Venn | [mattvenn/tt07-vga-clock](https://github.com/mattvenn/tt07-vga-clock) | `7a30cdd04f9efdb74a65fac3441d585483587cce` | Apache-2.0 | 1x1 | – | – | synthesis failed |
+| tt07 | `tt_um_vzayakov_top` | Victor Zayakov | [vzayakov/tt07-pong-vga](https://github.com/vzayakov/tt07-pong-vga) | `991830edb2b3f3a98edc5bfef38a7bb6240bed73` | Apache-2.0 | 1x1 | 18686 | 126712.7776 | measured |
+| tt07 | `tt_um_6bitaddr` | Nigel Coburn, Jason Murray | [njcoburn/tt07-verilog-template](https://github.com/njcoburn/tt07-verilog-template) | `4d331efc20d33be2a606883539cc3571cfa95ce5` | Apache-2.0 | 1x1 | 36 | 240.2304 | measured |
+| tt07 | `tt_um_neural_network` | Kevin Gajardo, David Tapia | [Kevomlml/tt07_chipusm_neural_network](https://github.com/Kevomlml/tt07_chipusm_neural_network) | `bffdd5672e393de450e66fd86f7f2300ee9ccb31` | Apache-2.0 | 1x2 | 1860 | 15453.5712 | measured |
+| tt07 | `tt_um_chip_rom` | Uri Shaked | [TinyTapeout/tt-chip-rom](https://github.com/TinyTapeout/tt-chip-rom) | `7b1d3638536711cabd8fd4d131e10a37cdd208df` | Apache-2.0 | 1x1 | 24 | 90.0864 | measured |
+| tt07 | `tt_um_mitssdd` | MITS ECE | [mitsece/tt07-verilog-mitssdd](https://github.com/mitsece/tt07-verilog-mitssdd) | `29a4fa2926c7d9ecdd780c3448515357b9d92569` | Apache-2.0 | 1x2 | 1463 | 12227.9776 | measured |
+
+`tt_um_CKPope_top` is also one of the four Phase 2 designs; both samples
+record the same count, area and source archive digest for it.
+
+### Reproducing the wide baseline
+
+The wide run used the pinned Yosys, PDK and Liberty above and klt built
+from `a0428f37c`, the `main` the draw was made on:
+
+```sh
+git worktree add --detach ../klt-a0428f37 a0428f37c
+(cd ../klt-a0428f37 && uv sync --frozen --extra dev)
+export PATH="$PWD/../klt-a0428f37/.venv/bin:$PATH"
+klt version    # klt 0.9.3.dev6160+ga0428f37cc05
+```
+
+| Wide pin | Value |
+| --- | --- |
+| klt | `0.9.3.dev6160+ga0428f37cc05`, git commit `a0428f37cc0572faa118b5403ed977a85a1d9bfe` |
+| Yosys | `Yosys 0.67+post (git sha1 b8e7da6f40ae8f552c116bf6c359b07c6533e159, Release, GNU /usr/bin/c++ 13.3.0)` |
+| ABC | `UC Berkeley, ABC 1.01` |
+| PDK | `sky130A`, `open_pdks f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7` |
+| Liberty | `sky130_fd_sc_hd__tt_025C_1v80`, SHA-256 `8e78e14442062dba34d414fca6490b2f6b96038d4510d1438ca44fee31487135` |
+
+The draw fetches the two indexes and the 40 pinned archives through the
+Phase 1 cache, with its identifying User-Agent, one request per second and
+one fetch per artifact; nothing from the cache is committed. The baseline
+reads only the cache.
+
+```sh
+python scripts/tt_corpus_draw.py --shuttle tt06 --shuttle tt07 \
+    --index-commit dfa8764c60911bd85ec42b9c30572c747cb81444 \
+    --index-sha256 tt06=b133c63f2b78d345e7676abd76f71965af29c6efb4a8c8f9d4750286418d3703 \
+    --index-sha256 tt07=6ed8537abab19ef35cbb221d5500c281f917085e8fd32731d12cc407000802d3 \
+    --ingest --output /tmp/tt-wide-sample.json
+cmp /tmp/tt-wide-sample.json tests/corpus/tt_sky130_wide_sample.json
+python scripts/tt_corpus_baseline.py --sample tests/corpus/tt_sky130_wide_sample.json \
+    --output /tmp/tt-wide-baseline.json
+cmp /tmp/tt-wide-baseline.json tests/corpus/tt_sky130_wide_baseline.json
+```
+
+The baseline takes under two minutes. On 2026-11-30 two runs with these pins
+were byte-identical, and the 18 counts and areas equal those of the
+independent run recorded on #8183.
+
 ## Reproducing a Phase 1 number
 
 The Phase 1 number to reproduce is Dog Battle: `klt drc` reports zero
@@ -298,6 +473,11 @@ license.
 
 - Phase 2 covers four designs of one shuttle on one library and corner, and
   one optimization configuration. Three of the four carry a proven result.
+- The wide sample measures 18 of 40 drawn designs on one library and corner,
+  with no optimization applied. Its 22 exclusions are limits of this flow on
+  the pinned inputs, kept in the file so the denominator can be audited; they
+  are not verdicts on the designs. Recipe sweeps and equivalence on the wide
+  sample are not measured.
 - The measured areas and counts compare two klt mappings on that library. No external
   tool, no other library and no author's own flow was measured.
 - Byte-exact regeneration of the Phase 2 files is confirmed for the pinned
