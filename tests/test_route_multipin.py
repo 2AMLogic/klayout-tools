@@ -230,6 +230,9 @@ def test_position_pins_route_like_labels(tmp_path, trans, direction_b):
     assert [
         (e["x_um"], e["y_um"]) for e in by_position["routes"][0]["endpoints"]
     ] == expected
+    leg = by_position["routes"][0]["legs"][0]  # B's own 10 um leg, accepted first
+    xs = [x for x, _y in leg["points_um"]]  # direction_deg is B-local: exits west
+    assert min(xs) < leg["endpoints"][0]["x_um"] == max(xs)
 
 
 @pytest.mark.parametrize(

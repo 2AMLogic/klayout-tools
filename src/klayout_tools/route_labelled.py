@@ -174,12 +174,28 @@ def _position_port(
         route_layer if route_layer in hit_layers else max(hit_layers, key=metals.index)
     )
     return {
-        "name": pin["port_key"],
-        "net": pin["port_key"],
         "x_um": pin["x_um"],
         "y_um": pin["y_um"],
         "layer": {"layer": metal[0], "datatype": metal[1]},
     }
+
+
+def _port_identity(pin: dict[str, Any], port: dict[str, Any] | None) -> tuple[Any, ...]:
+    """What makes two pins on one block the *same* port: a label pin's label,
+    ``layers``/``access`` and ``direction_deg``; a position pin's resolved
+    point, metal and ``direction_deg`` (``port`` is its resolved port). Pins
+    that agree on all of it share one port -- a pin listed twice is one pin --
+    and pins that differ in any of it each get their own."""
+    if port is None:
+        return ("label", pin["label"], repr(pin["spec"]), pin["direction_deg"])
+    layer = port["layer"]
+    return (
+        "position",
+        port["x_um"],
+        port["y_um"],
+        (layer["layer"], layer["datatype"]),
+        pin["direction_deg"],
+    )
 
 
 def _attach_port(
@@ -191,23 +207,44 @@ def _attach_port(
     where: str,
     layout: Any,
     route_layer: tuple[int, int],
-    nets_cache: dict[str, Any],
-) -> None:
-    """Derive ``pin``'s port on ``block`` (once per port key)."""
-    key = pin["port_key"]
-    if key in block["port_names"]:
-        return
-    if "label" in pin:
-        port = _label_port(instance_id, info, pin, req, where)
-    else:
+    caches: dict[str, Any],
+) -> dict[str, Any]:
+    """Derive ``pin``'s port on ``block`` and return ``pin`` with ``port_key``
+    naming that port *on this block*.
+
+    A port is derived once per :func:`_port_identity`; a position pin is
+    resolved (and so validated) every time, since its ``layer`` decides which
+    metal answers. The parsed ``port_key`` is only the preferred name: when
+    another port on the block already has it, a ``#<n>`` suffix keeps the two
+    apart. ``direction_deg`` (default 0) is in the cell's own frame, like the
+    port's position, so it is set before the instance orientation is applied
+    -- the same remap ``gen-compose`` gives a block's ports (#1166).
+    """
+    port: dict[str, Any] | None = None
+    if "label" not in pin:
         port = _position_port(
-            _cell_nets(layout, info, req, nets_cache), pin, route_layer, where
+            _cell_nets(layout, info, req, caches["nets"]), pin, route_layer, where
         )
-    port = orient_port(port, block["orientation"])
-    if pin["direction_deg"] is not None:
-        port["direction_deg"] = pin["direction_deg"]
+    identity = (instance_id, _port_identity(pin, port))
+    known = caches["port_keys"].get(identity)
+    if known is not None:
+        return {**pin, "port_key": known}
+    if port is None:
+        port = _label_port(instance_id, info, pin, req, where)
+    key = base = pin["port_key"]
+    suffix = 1
+    while key in block["port_names"]:
+        suffix += 1
+        key = f"{base}#{suffix}"
+    direction_deg = 0 if pin["direction_deg"] is None else pin["direction_deg"]
+    port = orient_port(
+        {**port, "name": key, "net": key, "direction_deg": direction_deg},
+        block["orientation"],
+    )
     block["ports"][key] = port
     block["port_names"].add(key)
+    caches["port_keys"][identity] = key
+    return {**pin, "port_key": key}
 
 
 def _build_blocks(
@@ -220,13 +257,14 @@ def _build_blocks(
     """``(blocks, instances, pin_refs)``. Every direct child is a block (an
     obstacle by bbox); only blocks a pin names get a port table, and only those
     must have a supported transform. ``pin_refs[i]`` is net ``i``'s
-    ``[(instance id, pin), ...]`` in request order."""
+    ``[(instance id, pin), ...]`` in request order, each pin carrying its
+    ``port_key`` on that block (see :func:`_attach_port`)."""
     instances, ambiguous = _enumerate_instances(top)
     blocks = {
         key: _build_block(key, instances[key], req["gds_path"], "none")
         for key in sorted(k for k in instances if "#" in k)
     }
-    nets_cache: dict[str, Any] = {}
+    caches: dict[str, Any] = {"nets": {}, "port_keys": {}}
     pin_refs: list[list[tuple[str, dict[str, Any]]]] = []
     for n_index, net in enumerate(req["nets"]):
         refs = []
@@ -237,7 +275,7 @@ def _build_blocks(
             )
             block = blocks[instance_id]
             block["orientation"] = _orientation_of(info["inst"], instance_id)
-            _attach_port(
+            keyed = _attach_port(
                 block,
                 instance_id,
                 info,
@@ -246,9 +284,9 @@ def _build_blocks(
                 where,
                 layout,
                 route_layer,
-                nets_cache,
+                caches,
             )
-            refs.append((instance_id, pin))
+            refs.append((instance_id, keyed))
         pin_refs.append(refs)
     for block in blocks.values():
         # Placed instance boxes are already oriented; rebuild the local bbox.
