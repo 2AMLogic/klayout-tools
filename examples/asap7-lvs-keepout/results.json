@@ -80,7 +80,94 @@
         ],
         "power_connectivity": "unchecked",
         "layout_sha256": "92cec224a4f7c873c2db7956260b52645c76305ccd4d8c7dc2f292b7b8896888",
-        "reference_sha256": "f70b1258d32849d518152a55bb3dcace6f48f9ee78015cf2f335e7bd636f7f4f"
+        "reference_sha256": "f70b1258d32849d518152a55bb3dcace6f48f9ee78015cf2f335e7bd636f7f4f",
+        "normalize_stacks": {
+          "issue": 8192,
+          "recorded": "2026-11-30",
+          "request": "the request above with options.normalize_stacks: true added; the only key that differs",
+          "status": "match",
+          "exit_code": 0,
+          "error_count": 0,
+          "category_counts": {
+            "device.finfet_bulk_tied": 46,
+            "net.supply_fragmented": 23,
+            "topology.flattened": 2,
+            "topology.stack_normalised": 2,
+            "topology.top_level_pins_anchored": 1
+          },
+          "counts": {
+            "nets": {
+              "layout": 435,
+              "reference": 435,
+              "matched": 435
+            },
+            "devices": {
+              "layout": 798,
+              "reference": 798,
+              "matched": 798
+            },
+            "pins": {
+              "layout": 23,
+              "reference": 21,
+              "matched": 23
+            }
+          },
+          "known_limitation": [],
+          "stack_normalised": [
+            {
+              "side": "layout",
+              "cell": "A2O1A1O1Ixp25_ASAP7_75t_R",
+              "kind": "series-order",
+              "chains": 1,
+              "stages": 1,
+              "devices": 10
+            },
+            {
+              "side": "reference",
+              "cell": "A2O1A1O1IXP25_ASAP7_75T_R",
+              "kind": "series-order",
+              "chains": 2,
+              "stages": 2,
+              "devices": 10
+            }
+          ],
+          "power_connectivity": "match",
+          "layout_sha256": "92cec224a4f7c873c2db7956260b52645c76305ccd4d8c7dc2f292b7b8896888",
+          "reference_sha256": "f70b1258d32849d518152a55bb3dcace6f48f9ee78015cf2f335e7bd636f7f4f",
+          "cdl_sha256": "3e3e2548fb8f571c2e373dcbf565ecb0288e6433e803fbf06561cb16b70caf53",
+          "inputs": {
+            "how": "the README 'Commands' for the baseline variant re-run on 2026-11-30: klt synthesize and klt place-and-route against a freshly assembled ASAP7 root wrote a routed GDS and an as-built Verilog with the two sha256 values recorded above on 2026-11-28, so this compare used the same inputs as that run and as the frozen replay bundle named in issue #8192",
+            "instance_counts": "mapped 66, as-built 70, routed DEF 555, pinned x1 in each, as recorded above",
+            "control": "the request without the option, re-run at the same klt commit: mismatch, exit 3, 9 errors (3 device.unmatched, 6 topology), one topology.known_limitation warning, 795/798 devices and 429/435 nets matched, as recorded above",
+            "reference_cell_name": "the reference entry's circuit name is as reported: the gate-level Verilog reader uppercases cell names"
+          },
+          "environment": {
+            "klt_version": "0.9.3.dev6165+ge971fd0a3490",
+            "klt_git_commit": "e971fd0a349001a72cbf13081cda6d2a1919b604",
+            "klayout": "0.30.13",
+            "yosys": "0.67+post",
+            "yosys_sha1": "b8e7da6f40ae8f552c116bf6c359b07c6533e159",
+            "openroad": "26Q3-1510-g6cb3f2b704",
+            "deck": {
+              "name": "asap7",
+              "content_hash": "sha256:5c58a50e5f6a9099810b3fde37eaa8d93b0897653cb6597a831baac1f5ebee76",
+              "released": true
+            },
+            "asap7_root": {
+              "script": "scripts/assemble-asap7-pdk-root.py",
+              "commits": {
+                ".": "d24f8b857ff74cf5b21ab18a7e1b11a3954c449b",
+                "asap7_pdk_r1p7": "58d72c9d291e186a77468586ab0c43d8a21eda6a",
+                "asap7sc7p5t_28": "f970bd3c3292b79ae4d022a3ec80533534614066"
+              },
+              "liberty_archives": "the host had no 7-Zip, so the assembler's one '7zz x -so' call per Liberty archive was served by a throwaway py7zr stand-in in a scratch directory; the archives it hashed and the merged Liberty are the assembler's own, and the root's normalizations equal the ones recorded under environment.asap7_root"
+            },
+            "pinned_corpus": {
+              "lambdapdk": "0.2.17",
+              "cdl_sha256": "sha256:3e3e2548fb8f571c2e373dcbf565ecb0288e6433e803fbf06561cb16b70caf53"
+            }
+          }
+        }
       }
     },
     "keepout": {
@@ -298,9 +385,8 @@
       "INVx1_ASAP7_75t_R"
     ],
     "routed_baseline_rerun": {
-      "status": "not performed for #8191",
-      "why": "the worker had no assembled ASAP7 root (no 7-Zip), so klt synthesize refuses at the Liberty lookup",
-      "tracked_in": 8192
+      "status": "performed for #8192 and recorded under variants.baseline.lvs.normalize_stacks",
+      "issue": 8192
     },
     "options": {
       "finfet_bulk": {
