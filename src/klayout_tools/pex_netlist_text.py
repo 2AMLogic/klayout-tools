@@ -338,7 +338,7 @@ _DeviceCard = tuple[str, str, frozenset[str]]
 #: Per lowercased leaf model: ``(model as first written, the union of its
 #: cards' lowercased call-site parameter names)`` -- the parameter-set
 #: analogue of :data:`_Counts`.
-_ParamSets = dict[str, tuple[str, set[str]]]
+_ParamSets = dict[str, tuple[str, frozenset[str]]]
 
 
 def _device_param_card(line: str) -> _DeviceCard | None:
@@ -397,7 +397,7 @@ def _device_param_cards(netlist_text: str) -> dict[str, list[_DeviceCard]]:
 
 def _add_params(into: _ParamSets, found: _ParamSets) -> None:
     for key, (shown, names) in found.items():
-        name, have = into.get(key, (shown, set()))
+        name, have = into.get(key, (shown, frozenset()))
         into[key] = (name, have | names)
 
 
