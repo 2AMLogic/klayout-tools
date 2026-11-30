@@ -33,6 +33,7 @@ PUBLISHED = (
     "tt_gf0p2_drc_sample.json",
 )
 HEX40 = re.compile(r"[0-9a-f]{40}")
+HEX_SUFFIX = re.compile(r"[0-9a-f]{7,}$")
 REPO = re.compile(r"https://github\.com/[^/]+/[^/]+|git@github\.com:[^/]+/[^/]+")
 
 
@@ -142,7 +143,12 @@ def test_guide_states_the_published_pins():
     baseline = load(BASELINE)
     assert baseline["pins"] == load(RESULTS)["pins"]
     for pin in (*leaves(baseline["pins"]), *leaves(load(RESULTS)["optimization"])):
-        assert pin.removeprefix("sha256:") in guide, pin
+        value = pin.removeprefix("sha256:")
+        assert value in guide, pin
+        if HEX_SUFFIX.search(value):
+            escaped = re.escape(value)
+            assert re.search(rf"(?<![0-9a-f]){escaped}(?![0-9a-f])", guide), pin
+            assert not re.search(rf"{escaped}[0-9a-f]", guide), pin
 
 
 def test_guide_headline_and_counts_match_the_published_results():

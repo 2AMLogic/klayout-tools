@@ -26,8 +26,8 @@ from klayout_tools import gen_compose_layer_rules as layer_rules
 from klayout_tools.gen_compose import (
     _VIA_LANDING_SIZE_UM,
     GenComposeError,
-    _resolve_landing_pad_sizes,
     compose,
+    resolve_landing_pad_sizes,
 )
 from klayout_tools.gen_compose_via_cuts import via_drop_cut_side_um
 from test_gen_compose import _gen_block
@@ -61,7 +61,7 @@ def _routed_drops(*pairs):
 
 def test_default_resolution_matches_the_pre_5803_baseline(pdk_root):
     geometry = _routed_drops((_LI1, _CONTACT), (_MET1, _VIA1), (_MET2, _VIA1))
-    sizes = _resolve_landing_pad_sizes(
+    sizes = resolve_landing_pad_sizes(
         geometry,
         "sky130A",
         {},
@@ -101,7 +101,7 @@ def test_override_parser_rejects_non_positive_or_non_numbers(raw):
 
 def test_override_replaces_the_baseline_where_floors_allow(pdk_root):
     geometry = _routed_drops((_LI1, _CONTACT), (_MET1, _VIA1))
-    sizes = _resolve_landing_pad_sizes(geometry, "sky130A", {}, override_um=0.45)
+    sizes = resolve_landing_pad_sizes(geometry, "sky130A", {}, override_um=0.45)
     for side in sizes.values():
         assert side == pytest.approx(0.45)
 
@@ -115,7 +115,7 @@ def test_override_below_the_deck_floor_names_the_binding_rule(pdk_root):
     )
     rule_id = max(floors, key=lambda f: f[1])[0]
     with pytest.raises(GenComposeError) as excinfo:
-        _resolve_landing_pad_sizes(geometry, "sky130A", {}, override_um=floor / 2)
+        resolve_landing_pad_sizes(geometry, "sky130A", {}, override_um=floor / 2)
     message = str(excinfo.value)
     assert "routing.landing_pad_size_um" in message
     assert rule_id in message
@@ -128,7 +128,7 @@ def test_override_resolver_answers_the_drawn_side(pdk_root):
     # >= every sky130 floor for these pairs: drawn exactly at the override.
     assert side(_LI1, _CONTACT) == pytest.approx(0.45)
     # Below a pair's floor: grown to it (the request is rejected before
-    # drawing by _resolve_landing_pad_sizes; the checks mirror the grown
+    # drawing by resolve_landing_pad_sizes; the checks mirror the grown
     # size in the meantime).
     floor, _rules = layer_rules._landing_pad_floor_um(
         "sky130A", _MET1, _VIA1, via_drop_cut_side_um("sky130A", _VIA1)

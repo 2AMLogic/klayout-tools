@@ -91,8 +91,6 @@ from .lef_abstract_no_layout import (
 )
 from .lef_abstract_resource import resolve_obs_regions, routing_resource
 from .socket_check import (
-    GROUND_NAME_TOKENS,
-    POWER_NAME_TOKENS,
     SocketCheckError,
     classify_pin_by_name,
     load_socket_descriptor,
@@ -108,14 +106,6 @@ from .socket_check import (
 #: ``provenance.input`` layout can be re-verified by `klt signoff` from any
 #: checkout. ``socket`` and ``output`` stay plain strings.
 SCHEMA_VERSION = 2
-
-#: The supply-pin name heuristic (``_GROUND_TOKENS``/``_POWER_TOKENS``) and
-#: :func:`_classify_pin` live in :mod:`klayout_tools.socket_check` since
-#: issue #2839 (as :func:`~klayout_tools.socket_check.classify_pin_by_name`),
-#: so `klt socket-check`'s ``power_ports`` check and this command's emitted
-#: ``PIN USE`` share one classification and can never disagree.
-_GROUND_TOKENS = GROUND_NAME_TOKENS
-_POWER_TOKENS = POWER_NAME_TOKENS
 
 #: Fallback synthesized-pin square size (micrometres) when neither the
 #: descriptor's ``width_um``/``height_um`` nor a resolved tech-LEF routing

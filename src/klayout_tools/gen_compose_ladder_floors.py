@@ -5,7 +5,7 @@ sized to, and the resolver that maps a request's ``via_drops`` onto them --
 kept out of ``gen_compose_layer_rules.py``, which stands at 430 lines after
 the #6612 top-metal floor: all of this PR's additions there would pass its
 500-line per-file size ratchet. The terminal-pad resolvers these are the
-counterpart of (``_landing_pad_floor_um``, ``_resolve_landing_pad_sizes``)
+counterpart of (``_landing_pad_floor_um``, ``resolve_landing_pad_sizes``)
 and the deck lookups they build on (width / area / plain and
 two-adjacent-edges enclosure) stay in ``gen_compose_layer_rules``, which this
 module imports at module scope; that module never imports this one.
@@ -23,7 +23,7 @@ from .gen_compose_layer_rules import (
     _min_area_um2_for_layer,
     _min_enclosing_adjacent_margin_um_for_layer,
     _min_enclosing_margin_um_for_layer,
-    _min_width_um_for_layer,
+    min_width_um_for_layer,
 )
 
 
@@ -63,7 +63,7 @@ def _intermediate_landing_pad_floor_um(
         needed = math.sqrt(area_floor[0])
         floors.append((area_floor[1], needed))
         floor_side = max(floor_side, needed)
-    width_floor = _min_width_um_for_layer(variant, pad_layer)
+    width_floor = min_width_um_for_layer(variant, pad_layer)
     if width_floor is not None:
         floors.append((width_floor[1], width_floor[0]))
         floor_side = max(floor_side, width_floor[0])
@@ -99,7 +99,7 @@ def _resolve_intermediate_landing_pad_sizes(
     -- the per-pair enclosure/area/width floors, without the contact-derived
     baseline. Terminal landings (and drops without the marking -- a
     caller-built drop, or the whole ``klt route`` path) are not this
-    function's business: they keep :func:`_resolve_landing_pad_sizes`'s own
+    function's business: they keep :func:`resolve_landing_pad_sizes`'s own
     sizing, unchanged.
 
     A pair absent from the returned dict keeps its terminal size -- the

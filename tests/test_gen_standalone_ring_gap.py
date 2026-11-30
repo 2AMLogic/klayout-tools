@@ -67,6 +67,93 @@ def test_sky130_tap_ring_accepts_0_40_um_gap(tmp_path, both_pdk_root, generator)
     assert run_drc(str(output), "sky130")["violations"] == []
 
 
+@pytest.mark.parametrize("offset_um", [0.0, 0.005, 0.0013, 0.041])
+def test_sky130_well_island_snaps_off_grid_opening_onto_deck_grid(
+    tmp_path, both_pdk_root, offset_um
+):
+    # An off-grid opening offset used to leave cut and li1/tap vertices off
+    # the 5 nm grid (4 tap.ongrid.1 + 4 li1.ongrid.1) while guard_ring, which
+    # always snapped, was clean on the identical request (#8138).
+    import klayout.db as kdb
+
+    output = tmp_path / "island.gds"
+    report = generate(
+        {
+            "generator": "well_island",
+            "pdk": {"variant": "sky130A", "root": str(both_pdk_root)},
+            "params": {
+                "contacts_per_side": 2,
+                "ring_gap_side": "S",
+                "ring_gap_um": 0.6,
+                "ring_gap_offset_um": offset_um,
+            },
+            "options": {"output": str(output)},
+        }
+    )
+    layout = kdb.Layout()
+    layout.read(str(output))
+    contacts = kdb.Region(layout.top_cell().begin_shapes_rec(layout.layer(66, 44)))
+    assert contacts.count() == report["device_count"] == 8
+    assert run_drc(str(output), "sky130")["violations"] == []
+
+
+def test_sky130_well_island_off_grid_inner_dimension_is_drc_clean(
+    tmp_path, both_pdk_root
+):
+    # Positive control for the clearance test below: the same 3.008 µm inner
+    # height without a neighbour snaps the well outward onto the 5 nm grid
+    # instead of emitting 50 ongrid findings, and the drawn well is exactly
+    # the rectangle the response reports (#8138).
+    import klayout.db as kdb
+
+    output = tmp_path / "island.gds"
+    report = generate(
+        {
+            "generator": "well_island",
+            "pdk": {"variant": "sky130A", "root": str(both_pdk_root)},
+            "params": {"inner_height_um": 3.008, "ring_width_um": 0.6},
+            "options": {"output": str(output)},
+        }
+    )
+    layout = kdb.Layout()
+    layout.read(str(output))
+    well = kdb.Region(layout.top_cell().begin_shapes_rec(layout.layer(64, 20)))
+    assert well.count() == 1
+    assert [
+        well.bbox().left,
+        well.bbox().bottom,
+        well.bbox().right,
+        well.bbox().top,
+    ] == [
+        round(report["drc_hints"]["well_box_um"][edge] / layout.dbu)
+        for edge in ("x0", "y0", "x1", "y1")
+    ]
+    assert run_drc(str(output), "sky130")["violations"] == []
+
+
+def test_sky130_well_island_checks_clearance_after_well_snapping(
+    tmp_path, both_pdk_root
+):
+    # The unsnapped well ends at 4.358 µm and clears the other well by exactly
+    # the 1.270 µm nwell.2 floor. Its snapped edge at 4.360 µm leaves 1.268 µm,
+    # so the request is rejected rather than drawing a merged well (#8138).
+    output = tmp_path / "island.gds"
+    with pytest.raises(GenError, match=r"only 1\.268um, but 1\.27um is required"):
+        generate(
+            {
+                "generator": "well_island",
+                "pdk": {"variant": "sky130A", "root": str(both_pdk_root)},
+                "params": {
+                    "inner_height_um": 3.008,
+                    "ring_width_um": 0.6,
+                    "isolate_from": [[0.0, 5.628, 3.0, 8.0, "OTHER"]],
+                },
+                "options": {"output": str(output)},
+            }
+        )
+    assert not output.exists()
+
+
 @pytest.mark.parametrize(
     ("side", "width", "offset", "height", "cuts"),
     [
