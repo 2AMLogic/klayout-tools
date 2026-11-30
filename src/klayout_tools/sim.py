@@ -98,6 +98,7 @@ from . import _spice_number as spice_number
 from . import (
     _warn,
     env_provenance,
+    ngspice_build,
     output_lock,
     sim_ac_waveform,
     sim_batch_history,
@@ -196,9 +197,6 @@ from .coverage import (
 from .metrics import is_registered
 from .ngspice_build import ENGINE_BANNER_MAX
 from .ngspice_build import (
-    engine_version as _extract_engine_version,
-)
-from .ngspice_build import (
     probe_engine_build as _probe_engine_build,
 )
 from .pdk import PdkNotFoundError, find_pdk
@@ -231,7 +229,7 @@ from .sim_batch_features import (
 )
 from .sim_batch_hints import attach_runner_hints as _attach_runner_hints
 from .sim_batch_knobs import _resolve_max_launch_attempts
-from .sim_batch_plan import dry_run_job_ceiling
+from .sim_batch_plan import dry_run_job_ceiling, plan_explicit_batch_fleet
 from .sim_batch_resume import _is_unrun_batch_corner, _record_batch_checkpoint
 from .sim_checkpoint import (  # noqa: F401 -- keep runner checkpoint imports working
     DEFAULT_MC_SEED_MODE,
@@ -276,8 +274,8 @@ from .sim_corner_rules import (  # noqa: F401 -- retain the runner's selector im
 from .sim_corner_variants import _parse_variants as _parse_variants
 from .sim_corners import (
     _corner_points_from_wire,
-    _expand_corners,
     _normalize_nodeset_values,
+    expand_corners,
 )
 from .sim_corners import _corner_points_to_wire as _corner_points_to_wire
 from .sim_decks import run_deck_request
@@ -325,13 +323,13 @@ from .sim_monte_carlo import DEFAULT_MC_QUANTILES as DEFAULT_MC_QUANTILES
 from .sim_monte_carlo import SUPPORTED_MC_SEED_MODES as SUPPORTED_MC_SEED_MODES
 from .sim_monte_carlo import SUPPORTED_MC_SEED_SCOPES as SUPPORTED_MC_SEED_SCOPES
 from .sim_monte_carlo import SUPPORTED_MC_VARY as SUPPORTED_MC_VARY
-from .sim_monte_carlo import _derive_mc_seed as _derive_mc_seed
 from .sim_monte_carlo import (
     _expand_monte_carlo,
     _resolve_mismatch_scale,
     _validate_mc_statistics_spec,
 )
 from .sim_monte_carlo import _validate_monte_carlo_spec as _validate_monte_carlo_spec
+from .sim_monte_carlo import derive_mc_seed as derive_mc_seed
 from .sim_monte_carlo_rollup import MC_WINDOW_SCOPES as MC_WINDOW_SCOPES
 from .sim_monte_carlo_rollup import _base_corner_id as _base_corner_id
 from .sim_monte_carlo_rollup import _evaluate_sigma_window as _evaluate_sigma_window
@@ -478,8 +476,8 @@ from .sim_request_overrides import (
     _with_max_concurrent_override as _with_max_concurrent_override,
 )
 from .sim_request_overrides import _with_max_units_override as _with_max_units_override
-from .sim_request_overrides import _with_pdk_root_override as _with_pdk_root_override
 from .sim_request_overrides import _with_timeout_override as _with_timeout_override
+from .sim_request_overrides import with_pdk_root_override as with_pdk_root_override
 from .sim_slug import _slugify_corner_id as _slugify_corner_id
 from .sim_slug import _slugify_signal as _slugify_signal
 from .sim_validate import ON_UNREACHED_VALUES as ON_UNREACHED_VALUES
@@ -901,7 +899,7 @@ _DIAGNOSTIC_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         # `level = 72` on a stock ngspice (`Only MOS device levels
         # 1-6,8-10,14,49,54-58,60,68,73 are supported in this binary`,
         # issue #2814). It is a missing *capability*, not a netlist or bin
-        # problem, so it gets its own code and (see `_classify_diagnostics`)
+        # problem, so it gets its own code and (see `classify_diagnostics`)
         # suppresses the misleading `model_bin_range` follow-on error.
         "unsupported_model_level",
         re.compile(
@@ -946,7 +944,7 @@ _DIAGNOSTIC_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         # netlist line no. N, new internal line no. M:` (issue #4603).
         # Last on purpose: every specific
         # pattern above names a cause, so this one is only the fallback cause
-        # (`_classify_diagnostics` drops it when a specific fatal code was
+        # (`classify_diagnostics` drops it when a specific fatal code was
         # already classified). The message is the first matching log line.
         "ngspice_fatal",
         re.compile(
@@ -1116,7 +1114,7 @@ def _probe_engine_version(engine: str, binary: str) -> str | None:
         return None
     text = (proc.stdout or "") + (proc.stderr or "")
     if engine == "ngspice":
-        return _extract_engine_version(text)
+        return ngspice_build.engine_version(text)
     match = re.search(r"Release\s+([\w.]+)", text)
     return match.group(1) if match else None
 
@@ -1230,7 +1228,7 @@ def load_request(request_path: str) -> dict[str, Any]:
     ``analysis`` or -- #2482 -- ``analysis_steps``; which one, and that not
     both are declared, is validated in :func:`run_sim`). ``models`` is
     validated in :func:`run_sim`, only for a ``corners.process`` axis (see
-    ``_resolve_models_lib``). No ``schema`` field is required.
+    ``resolve_models_lib``). No ``schema`` field is required.
     """
     request = _load_request_json(request_path, SimError)
     if not isinstance(request, dict):  # #7720: guard before membership tests
@@ -1447,99 +1445,6 @@ def _attach_meas_lint(
         _warn.warn(f"warning: {diag['message']}")
     for corner in corners:
         corner["diagnostics"].extend(dict(d) for d in lint)
-
-
-def _portable_artifacts_option(options: dict[str, Any]) -> bool:
-    """Validate ``options.portable_artifacts`` (issue #3052): a boolean, default off."""
-    value = options.get("portable_artifacts", False)
-    if not isinstance(value, bool):
-        raise SimError("request.options.portable_artifacts must be a boolean")
-    return value
-
-
-def _portable_roots_for_run(
-    *,
-    portable_artifacts: bool,
-    keep_artifacts: bool,
-    request_dir: str,
-    artifacts_dir: str,
-    models_lib: str | None,
-    corner_points: list[Any],
-    osdi_preload: Any,
-) -> sim_portable.Roots | None:
-    """Run-wide substitution roots for ``options.portable_artifacts``, or ``None``.
-
-    Only active alongside ``keep_artifacts``: nothing is persisted otherwise.
-    """
-    if not (portable_artifacts and keep_artifacts):
-        return None
-    return sim_portable.build_roots(
-        request_dir=request_dir,
-        artifacts_dir=artifacts_dir,
-        models_lib=models_lib,
-        section_libs=[
-            lib
-            for point in corner_points
-            if point.process_sections is not None
-            for lib in (
-                point.section_lib(i, models_lib)
-                for i in range(len(point.process_sections))
-            )
-            if lib != models_lib
-        ],
-        osdi_preload=osdi_preload,
-    )
-
-
-def _portable_environment(
-    roots: sim_portable.Roots | None,
-    *,
-    repo_root: str | None,
-    models_lib_sha256: str | None,
-) -> dict[str, Any]:
-    """``environment.portable_artifacts`` (additive/optional, issue #3052).
-
-    Only present when ``options.portable_artifacts`` rewrote the persisted
-    deck/log. Names what each token stood for; the inputs themselves stay
-    pinned by ``models_lib_sha256`` / ``netlist_closure``.
-    """
-    if roots is None:
-        return {}
-    return {
-        "portable_artifacts": {
-            "substitutions": _portable_substitutions(
-                roots, repo_root=repo_root, models_lib_sha256=models_lib_sha256
-            )
-        }
-    }
-
-
-def _portable_substitutions(
-    roots: sim_portable.Roots, *, repo_root: str | None, models_lib_sha256: str | None
-) -> list[dict[str, Any]]:
-    """``environment.portable_artifacts.substitutions``: one entry per token
-    (issue #3052), with the root it stood for normalised like every other
-    path this report echoes (so the report itself carries no host path),
-    plus ``$CORNER_DIR``, the per-corner scratch directory."""
-    out: list[dict[str, Any]] = [
-        {
-            "token": sim_portable.CORNER_DIR_TOKEN,
-            "stands_for": "per-corner artifact directory",
-        }
-    ]
-    seen: set[str] = set()
-    for token, root in roots:
-        if token in seen:
-            continue
-        seen.add(token)
-        entry: dict[str, Any] = {
-            "token": token,
-            "stands_for": env_provenance.repo_relative_path(root, repo_root=repo_root),
-        }
-        if token == "$MODELS_DIR" and models_lib_sha256 is not None:
-            entry["models_lib_sha256"] = models_lib_sha256
-        out.append(entry)
-    return out
 
 
 def _resolve_convergence_retry(
@@ -2446,7 +2351,7 @@ def _prepare_sim_request(
     request = _with_max_concurrent_override(request, max_concurrent_jobs)
     request = _with_capacity_wait_override(request, capacity_wait_s)
     request = _with_capacity_retries_override(request, capacity_retries)
-    request = _with_pdk_root_override(request, pdk_root)
+    request = with_pdk_root_override(request, pdk_root)
     request = _with_timeout_override(request, timeout_s)
     request_dir = os.path.dirname(os.path.abspath(request_path))
     # Issue #1261 (and #1274 for `environment.models_lib`): every input-path
@@ -2656,7 +2561,7 @@ def _prepare_sim_request(
     keep_artifacts = sim_complex_vectors.forces_artifacts(
         options, bool(options.get("keep_artifacts", False))
     )
-    portable_artifacts = _portable_artifacts_option(options)
+    portable_artifacts = sim_portable.portable_artifacts_option(options)
     want_waveforms = bool(options.get("waveforms", False))
     if plot_dir is not None:
         # A waveform SVG can only be rendered from a waveform artifact that
@@ -2795,7 +2700,7 @@ def _prepare_sim_request(
     sweep_started = time.monotonic()
     deadline = sweep_started + budget_s if budget_s is not None else None
 
-    corner_points = _expand_corners(corners_spec, request.get("exclude") or [])
+    corner_points = expand_corners(corners_spec, request.get("exclude") or [])
 
     monte_carlo_spec = request.get("monte_carlo")
     sim_derive.validate_grid(measurements_spec, corner_points, request)
@@ -2976,10 +2881,10 @@ def _prepare_sim_request(
     # -- never joined onto the image's PDK directory. `models.pdk` stays in
     # the request for image identity/provenance; only *resolution* ignores it.
     resolution_models = _model_resolution_models(request, models)
-    corner_section_libs = _resolve_corner_section_libs(
+    corner_section_libs = resolve_corner_section_libs(
         corner_points, resolution_models, request_dir
     )
-    param_file = _resolve_param_file(corner_points, resolution_models, request_dir)
+    param_file = resolve_param_file(corner_points, resolution_models, request_dir)
 
     # Gated on the *actually dispatched* `corner_points`, not `corners_spec`,
     # so a fleet shard reconstructed from `_explicit_points` (which pops
@@ -2987,12 +2892,12 @@ def _prepare_sim_request(
     # model library when its own points carry a `process` value, even though
     # the pushed request's `corners_spec` is empty on the remote box. A bundle
     # whose every section names its own library needs no `models.lib` at all
-    # (see `_needs_models_lib`).
-    if any(_needs_models_lib(point) for point in corner_points):
+    # (see `needs_models_lib`).
+    if any(needs_models_lib(point) for point in corner_points):
         # Only the process axis needs a model library -- supply/temperature
         # are plain netlist/control-block mutations (see this module's
         # docstring and the spike's "Native PVT sweeping" survey row).
-        models_lib = _resolve_models_lib(resolution_models, request_dir)
+        models_lib = resolve_models_lib(resolution_models, request_dir)
 
     # Resumability (issue #473): only active when the caller opts in. The
     # `local`/`local-parallel` backends (including any `hosts > 1` shard
@@ -3442,7 +3347,7 @@ def _run_sim_corners(
     # Issue #3052: the run-wide substitution roots for `options.portable_artifacts`;
     # `None` (the default) leaves every persisted deck/log byte-identical.
     # Off-host shards read the option from the forwarded request themselves.
-    portable_roots = _portable_roots_for_run(
+    portable_roots = sim_portable.portable_roots_for_run(
         portable_artifacts=portable_artifacts,
         keep_artifacts=keep_artifacts,
         request_dir=request_dir,
@@ -3596,25 +3501,23 @@ def _run_sim_corners(
             ),
         )
     elif backend in OFFHOST_BACKENDS:
-        # Real fleet dispatch (Epic #375 Phase 1B, #377, wired in here by
-        # issue #906; `batch`'s own one-job-per-shard analog by issue
-        # #2080) -- distinct from the generic `_run_sharded` seam below,
-        # which just re-invokes the already-selected backend per shard
-        # in-process. A `remote` shard instead needs its own provisioned
-        # instance, guardrails, and teardown, which `_run_remote_fleet`
-        # gets from `remote_fleet.run_fleet` unmodified; a `batch` shard
-        # needs its own S3 job contract and launch. See this function's
-        # docstring on `hosts`.
-        fleet_dispatch = _run_remote_fleet if backend == "remote" else _run_batch_fleet
-        # The explicit fleet needs its fingerprint for the shard-to-job-id map.
-        shard_kwargs: dict[str, Any] = (
-            {
+        # A batch shard needs its own job contract. Size it before staging or launch.
+        fleet_dispatch = _run_remote_fleet
+        shard_kwargs: dict[str, Any] = {}
+        job_ceiling = None
+        if backend == "batch":
+            config, job_ceiling, fleet_hosts = plan_explicit_batch_fleet(
+                request,
+                unit_count=len(dispatch_points),
+                timeout_s=timeout_s,
+                hosts=fleet_hosts,
+            )
+            fleet_dispatch = _run_batch_fleet
+            shard_kwargs = {
+                "config": config,
                 "shard_fingerprint": shard_fingerprint(),
                 "resume": bool(resume),
             }
-            if backend == "batch"
-            else {}
-        )
         corners_new, backend_engine_version, remote_environment = fleet_dispatch(
             corner_points=dispatch_points,
             netlist_path=netlist_path,
@@ -3628,6 +3531,8 @@ def _run_sim_corners(
             request_dir=request_dir,
             **shard_kwargs,
         )
+        if job_ceiling is not None and remote_environment is not None:
+            remote_environment = {**remote_environment, "job_ceiling": job_ceiling}
     else:
 
         def _shard_runner(
@@ -3812,7 +3717,7 @@ def _run_sim_corners(
         measurements_rollup, corners, capture_only=capture_only, grid_stats=grid_stats
     )
     measurements_rollup.extend(grid_stats)
-    graded = _grade_corners(corners, measurements_rollup, coverage)
+    graded = grade_corners(corners, measurements_rollup, coverage)
     passed = graded["passed"]
     failed = graded["failed"]
     errored = graded["errored"]
@@ -3885,7 +3790,7 @@ def _run_sim_corners(
     # backend -- see `_preflight_staged_model_inputs`.
     environment.update(staged_model_environment)
     environment.update(
-        _portable_environment(
+        sim_portable.portable_environment(
             portable_roots,
             repo_root=repo_root,
             models_lib_sha256=environment["models_lib_sha256"],
@@ -4078,7 +3983,7 @@ def _diagnostic_counts(corners: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _grade_corners(
+def grade_corners(
     corners: list[dict[str, Any]],
     measurements_rollup: list[dict[str, Any]],
     coverage: dict[str, Any],
@@ -4399,7 +4304,7 @@ def _model_resolution_models(
     }
 
 
-def _resolve_models_lib(models: dict[str, Any], request_dir: str) -> str:
+def resolve_models_lib(models: dict[str, Any], request_dir: str) -> str:
     """Resolve ``request.models`` to an absolute model-library path.
 
     Two supported shapes:
@@ -4426,12 +4331,7 @@ def _resolve_models_lib(models: dict[str, Any], request_dir: str) -> str:
     return resolved
 
 
-def _resolve_param_file(points: list[CornerPoint], models: Any, request_dir: str):
-    """``models.param_file`` (#4759); see :mod:`klayout_tools.sim_param_file`."""
-    return resolve_param_file(points, models, request_dir, _resolve_lib_ref)
-
-
-def _resolve_corner_section_libs(
+def resolve_corner_section_libs(
     points: list[CornerPoint], models: dict[str, Any], request_dir: str
 ) -> tuple[str, ...]:
     """Resolve every per-section corner library declared by a
@@ -4443,7 +4343,7 @@ def _resolve_corner_section_libs(
     Resolution is the same rule as ``models.lib``'s
     (:func:`_resolve_lib_ref`), and every ref is existence-checked **here**,
     before any corner is dispatched -- the same posture as
-    :func:`_resolve_models_lib`'s ``model library not found`` and
+    :func:`resolve_models_lib`'s ``model library not found`` and
     :func:`resolve_request_osdi`, rather than left to surface as a
     per-corner ngspice parse error deep inside the run.
 
@@ -4474,7 +4374,7 @@ def _resolve_corner_section_libs(
     return tuple(resolved_by_ref.values())
 
 
-def _needs_models_lib(point: CornerPoint) -> bool:
+def needs_models_lib(point: CornerPoint) -> bool:
     """Whether this corner still needs the request's own ``models.lib``.
 
     ``False`` for a process-less point (nothing selects a model section), and
@@ -5907,7 +5807,7 @@ def _classify_engine_diagnostics(
     for ngspice."""
     if engine == "xyce":
         return _classify_xyce_diagnostics(log_text)
-    return _classify_diagnostics(log_text, netlist_path)
+    return classify_diagnostics(log_text, netlist_path)
 
 
 #: ngspice's reply to an ``alterparam`` whose target is not a ``.param`` it
@@ -6313,7 +6213,7 @@ def _run_corner(
             # on stdout, read below); the log is read either way.
             engine_version = _extract_xyce_version(log_text)
         elif not timed_out:
-            engine_version = _extract_engine_version(stdout_text)
+            engine_version = ngspice_build.engine_version(stdout_text)
 
         if timed_out:
             diagnostics.append(
@@ -6507,7 +6407,7 @@ def _run_corner(
         # diagnostic, always at `severity: "error"`, reported alongside (not
         # instead of) the per-measurement ones. Appended before
         # `disqualifying` is sampled so `fail_on_diagnostic` can name it.
-        aborted_re = _XYCE_SIMULATION_ABORTED_RE if is_xyce else _SIMULATION_ABORTED_RE
+        aborted_re = _XYCE_SIMULATION_ABORTED_RE if is_xyce else SIMULATION_ABORTED_RE
         aborted_diagnostic = _analysis_aborted_diagnostic(log_text, aborted_re)
         if aborted_diagnostic is not None:
             diagnostics.append(aborted_diagnostic)
@@ -7777,7 +7677,7 @@ _XYCE_DIAGNOSTIC_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 def _classify_xyce_diagnostics(log_text: str) -> list[dict[str, str]]:
     """Classify structured diagnostics from a Xyce log, per
     ``_XYCE_DIAGNOSTIC_PATTERNS`` (one match per code, same shape and
-    severity conventions as :func:`_classify_diagnostics`).
+    severity conventions as :func:`classify_diagnostics`).
     """
     diagnostics: list[dict[str, str]] = []
     for code, pattern in _XYCE_DIAGNOSTIC_PATTERNS:
@@ -8067,7 +7967,7 @@ def _run_calibration_probe(
 
         if not timed_out and error is None:
             log_text = _read_log_file(log_path)
-            if _SIMULATION_ABORTED_RE.search(log_text):
+            if SIMULATION_ABORTED_RE.search(log_text):
                 # The probe's own (shortened) analysis never completed cleanly
                 # -- e.g. a genuine convergence failure at this corner, not the
                 # probe window being too generous. Its wall time is not a
@@ -8293,9 +8193,7 @@ def _par_call_cap_preflight(deck_path: str, is_xyce: bool) -> list[dict[str, str
     ]
 
 
-def _classify_diagnostics(
-    log_text: str, netlist_path: str = ""
-) -> list[dict[str, Any]]:
+def classify_diagnostics(log_text: str, netlist_path: str = "") -> list[dict[str, Any]]:
     """Classify structured diagnostics from ``log_text``, per this module's
     ordered ``_DIAGNOSTIC_PATTERNS`` (most specific first, one match per
     code). ``netlist_path``, when provided, also lets two codes read the
@@ -8459,14 +8357,14 @@ def _diagnose_modelname_error(netlist_path: str) -> str | None:
 
 #: ngspice's own "analysis never completed" trailer (issue #205); the one
 #: definition lives with the stepping-code pair it qualifies (issue #7906).
-_SIMULATION_ABORTED_RE = sim_stepping_narration.SIMULATION_ABORTED_RE
+SIMULATION_ABORTED_RE = sim_stepping_narration.SIMULATION_ABORTED_RE
 
 
 def _recovered_from_stepping(
     measurements_spec: list[dict[str, Any]],
     measurement_results: list[dict[str, Any]],
     log_text: str,
-    aborted_re: re.Pattern[str] = _SIMULATION_ABORTED_RE,
+    aborted_re: re.Pattern[str] = SIMULATION_ABORTED_RE,
     waveform_complete: bool = False,
 ) -> bool:
     """True when a ``singular_matrix``/``nonconvergence`` classification for
@@ -9051,4 +8949,3 @@ def _rollup_measurements(
 # --------------------------------------------------------------------------- #
 
 noise_representation = sim_noise.noise_representation
-_parse_spice_seconds = spice_number.parse

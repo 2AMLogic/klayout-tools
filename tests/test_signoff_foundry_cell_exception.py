@@ -142,10 +142,11 @@ def test_violation_attributed_to_other_cell_is_unmet(tmp_path):
     )
 
 
-def _with_violations(tmp_path, violations):
+def _with_violations(tmp_path, violations, **fields):
     report, exc = _setup(tmp_path)
     data = json.loads(report.read_text())
     data["violations"] = violations
+    data.update(fields)
     report.write_text(json.dumps(data))
     return _item3(report, [exc])
 
@@ -199,6 +200,45 @@ def test_klayout_engine_attribution_now_lapses_outside_cell(tmp_path):
         "violation_outside_excepted_cell"
         in bad["detail"]["foundry_cell_exceptions"]["lapsed"]
     )
+
+
+def test_truncated_report_lapses_even_when_visible_rows_are_inside_cell(tmp_path):
+    item = _with_violations(
+        tmp_path,
+        [{"rule": "met4.2", "source_cell": "B", "source_path": ["PAD", "A", "B"]}],
+        violations_truncated=True,
+        violations_serialized=1,
+    )
+    assert item["status"] == "unmet"
+    assert item["reason"] == "check_failed"
+    assert item["detail"]["foundry_cell_exceptions"] == {
+        "applied": False,
+        "lapsed": ["violations_truncated"],
+    }
+
+
+def test_truncated_report_with_count_mismatch_reports_both_lapses_sorted(tmp_path):
+    item = _with_violations(
+        tmp_path,
+        [{"rule": "met4.2", "source_cell": "B", "source_path": ["PAD", "A", "B"]}],
+        violations_truncated=True,
+        violations_serialized=1,
+        rule_counts={"met4.2": 3, "met5.1": 2, "m1.1": 1},
+    )
+    assert item["status"] == "unmet"
+    assert item["detail"]["foundry_cell_exceptions"]["lapsed"] == [
+        "block_counts_differ",
+        "violations_truncated",
+    ]
+
+
+def test_explicitly_uncapped_report_grades_visible_rows_as_before(tmp_path):
+    item = _with_violations(
+        tmp_path,
+        [{"rule": "met4.2", "source_cell": "B", "source_path": ["PAD", "A", "B"]}],
+        violations_truncated=False,
+    )
+    assert item["status"] == "met"
 
 
 def test_null_source_path_falls_back_to_source_cell(tmp_path):

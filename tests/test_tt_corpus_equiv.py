@@ -26,7 +26,13 @@ def digest(path):
 def synthesis_report(netlist, count):
     report = netlist.with_suffix(".report.json")
     report.write_text(
-        json.dumps({"netlist_sha256": digest(netlist), "instance_count": count})
+        json.dumps(
+            {
+                "netlist_sha256": digest(netlist),
+                "instance_count": count,
+                "area_um2": count,
+            }
+        )
     )
     return report.name
 
@@ -110,7 +116,10 @@ def test_headline_counts_each_design_and_preserves_witness(
     assert (
         capsys.readouterr().out.strip()
         == report["headline"]
-        == "mean 5% across 2 designs, 2 excluded"
+        == (
+            "Mean area reduction 5% (2 included, 2 excluded). "
+            "Mean instance-count reduction 5% (2 included, 2 excluded)"
+        )
     )
     a, b, c, d = report["designs"]
     assert [a["reduction_pct"], b["reduction_pct"]] == [20, -10]
@@ -142,7 +151,10 @@ def test_exclusions_survive_missing_inputs_and_unproven_induction(
         },
     )
     result = cli(gate, tmp_path, baseline, pairs, lib)
-    assert result["headline"] == "mean unavailable across 0 designs, 5 excluded"
+    assert result["headline"] == (
+        "Mean area reduction unavailable (0 included, 5 excluded). "
+        "Mean instance-count reduction unavailable (0 included, 5 excluded)"
+    )
     rows = result["designs"]
     assert all(row["verdict"] == "unestablished" for row in rows)
     assert [r["macro"] for r in rows] == [r["macro"] for r in baseline["designs"]]
@@ -158,7 +170,10 @@ def test_zero_and_unusable_counts_keep_proof_verdict(gate, tmp_path, monkeypatch
         gate, "run_equiv", lambda req: {"engine": "yosys", "status": "equivalent"}
     )
     report = cli(gate, tmp_path, baseline, pairs, lib)
-    assert report["headline"] == "mean 0% across 1 designs, 2 excluded"
+    assert report["headline"] == (
+        "Mean area reduction 0% (1 included, 2 excluded). "
+        "Mean instance-count reduction 0% (1 included, 2 excluded)"
+    )
     a, b, c = report["designs"]
     assert a["reduction_pct"] == 0
     assert b["verdict"] == c["verdict"] == "equivalent"
@@ -181,7 +196,10 @@ def test_candidate_count_requires_matching_synthesis_evidence(
     (tmp_path / missing["candidate_report"]).unlink()
     for evidence in (None, saved):
         report = cli(gate, tmp_path, baseline, pairs, lib, saved=evidence)
-        assert report["headline"] == "mean unavailable across 0 designs, 3 excluded"
+        assert report["headline"] == (
+            "Mean area reduction unavailable (0 included, 3 excluded). "
+            "Mean instance-count reduction unavailable (0 included, 3 excluded)"
+        )
         for row, reason in zip(
             report["designs"],
             ["count", "netlist", missing["candidate_report"]],
@@ -212,7 +230,10 @@ def test_baseline_report_binds_gold_bytes_and_pinned_count(gate, tmp_path, monke
     monkeypatch.setattr(gate, "run_equiv", lambda req: pytest.fail("unexpected proof"))
     for evidence in (None, saved):
         report = cli(gate, tmp_path, baseline, pairs, lib, saved=evidence)
-        assert report["headline"] == "mean unavailable across 0 designs, 3 excluded"
+        assert report["headline"] == (
+            "Mean area reduction unavailable (0 included, 3 excluded). "
+            "Mean instance-count reduction unavailable (0 included, 3 excluded)"
+        )
         for row, reason in zip(
             report["designs"], ["netlist", "count", "report"], strict=True
         ):
@@ -237,7 +258,10 @@ def test_conflicting_source_archive_excludes_fresh_and_replayed_proofs(
     )
     for evidence in (None, saved):
         report = cli(gate, tmp_path, baseline, pairs, lib, saved=evidence)
-        assert report["headline"] == "mean unavailable across 0 designs, 1 excluded"
+        assert report["headline"] == (
+            "Mean area reduction unavailable (0 included, 1 excluded). "
+            "Mean instance-count reduction unavailable (0 included, 1 excluded)"
+        )
         row = report["designs"][0]
         assert row["verdict"] == "unestablished" and "proof" not in row
         assert "source archive" in row["exclusion_reason"]
@@ -301,7 +325,10 @@ def test_mapped_tt06_pair_through_yosys(gate, tmp_path, monkeypatch, top, engine
     count = synth["instance_count"]
     snapshot = json.loads(gate.BASELINE.read_text())
     row = next(design for design in snapshot["designs"] if design["macro"] == top)
-    baseline = {"pins": pins, "designs": [{**row, "instance_count": count}]}
+    baseline = {
+        "pins": pins,
+        "designs": [{**row, "instance_count": count, "area_um2": synth["area_um2"]}],
+    }
     gold_report = tmp_path / "baseline.report.json"
     gold_report.write_text(json.dumps(synth))
     pair = {
@@ -337,7 +364,10 @@ def test_mapped_tt06_pair_through_yosys(gate, tmp_path, monkeypatch, top, engine
             stale["verdict"] == "unestablished" and "stale" in stale["exclusion_reason"]
         )
         broken = cli(gate, tmp_path, baseline, pairs, lib)
-        assert broken["headline"] == "mean unavailable across 0 designs, 1 excluded"
+        assert broken["headline"] == (
+            "Mean area reduction unavailable (0 included, 1 excluded). "
+            "Mean instance-count reduction unavailable (0 included, 1 excluded)"
+        )
         rejected = broken["designs"][0]
         assert rejected["verdict"] == "not-equivalent", rejected
         assert "uio_out" in rejected["proof"]["counterexample"]["diverging_outputs"]
@@ -367,7 +397,10 @@ def test_report_only_rechecks_digests_and_requires_formal_evidence(
     pairs["designs"].append(e.copy())
     saved["designs"].append(saved["designs"][5].copy())
     report = cli(gate, tmp_path, baseline, pairs, lib, saved=saved)
-    assert report["headline"] == "mean unavailable across 0 designs, 6 excluded"
+    assert report["headline"] == (
+        "Mean area reduction unavailable (0 included, 6 excluded). "
+        "Mean instance-count reduction unavailable (0 included, 6 excluded)"
+    )
     assert all(r["verdict"] == "unestablished" for r in report["designs"])
     for row, reason in zip(
         report["designs"],
@@ -395,5 +428,31 @@ def test_changed_liberty_and_source_pin_cannot_admit_results(
 def test_absent_proof_file_excludes_each_pinned_row(gate, tmp_path):
     baseline, pairs, lib = inputs(tmp_path, [(5, 3)])
     report = cli(gate, tmp_path, baseline, pairs, lib, saved=tmp_path / "absent.json")
-    assert report["headline"] == "mean unavailable across 0 designs, 1 excluded"
+    assert report["headline"] == (
+        "Mean area reduction unavailable (0 included, 1 excluded). "
+        "Mean instance-count reduction unavailable (0 included, 1 excluded)"
+    )
     assert "missing formal proof" in report["designs"][0]["exclusion_reason"]
+
+
+def test_zero_area_keeps_absolute_measurement_and_separate_denominators(
+    gate, tmp_path, monkeypatch
+):
+    baseline, pairs, lib = inputs(tmp_path, [(10, 11), (10, 12)])
+    for pair, (before, after) in zip(pairs["designs"], [(20, 10), (0, 5)], strict=True):
+        for side, area in (("baseline", before), ("candidate", after)):
+            path = tmp_path / pair[f"{side}_report"]
+            report = json.loads(path.read_text())
+            path.write_text(json.dumps({**report, "area_um2": area}))
+    monkeypatch.setattr(
+        gate, "run_equiv", lambda _: {"engine": "yosys", "status": "equivalent"}
+    )
+    checked = cli(gate, tmp_path, baseline, pairs, lib)
+    assert checked["mean_area_reduction_pct"] == 50
+    assert checked["mean_reduction_pct"] == -15
+    assert (
+        checked["area_included"],
+        checked["area_excluded"],
+        checked["included"],
+    ) == (1, 1, 2)
+    assert "zero" in checked["designs"][1]["area_exclusion_reason"]

@@ -8,11 +8,129 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ## Entries
 
+### 2026-11-30
+
+- **PR #8164**: fix(gen): snap sky130 well_island cuts onto the manufacturing grid
+- **PR #8160**: test: parameterize the MOS-array dummy-suppression LVS regression by process
+- **PR #8078**: refactor: publish sim's diagnostic classifier, corner grader and abort trailer
+- **PR #8157**: fix(pex): resolve an explicit --reference-netlist in --dry-run --extract-only
+- **PR #8124**: refactor: move portable-artifact helpers into sim_portable.py
+- **PR #8154**: docs: fix Tiny Tapeout guide pin typo, attribution, tighten pin test
+- **Issue #8138** (closed): well_island still draws off-grid cuts on sky130/sg13g2 when ring_gap_offset_um is off-grid
+- **Issue #8158** (closed): Parameterize the GF180MCU and SG13G2 MOS-array dummy suppression tests
+- **Issue #8072** (closed): Expose simulator diagnostics, engine version and corner grading to their consumers
+- **Issue #8156** (closed): Use one reference-netlist resolver for PEX extraction and dry runs
+- **Issue #8120** (closed): Consolidate portable artifact handling in sim_portable.py
+- **Issue #8126** (closed): Two wording defects in docs/guides/tinytapeout-benchmark.md
+- **Issue #4891** (closed): batch fleet runner's ngspice cannot evaluate sky130A model-library expr() parameters (runner image gap), engine_version still null
+- **Issue #5511** (closed): klt pex --dry-run: validate a multi-top request instead of refusing it
+
+### 2026-11-29
+
+- **PR #8155**: fix: pin ABC by version in the Tiny Tapeout baseline, not by binary hash
+- **PR #8150**: refactor: derive connectivity_layers from the deck's structural, merge and recognition role sets
+- **PR #8151**: refactor: make the seven cross-verb gen_compose helpers public
+- **PR #8153**: refactor(gen): share the ASAP7 box PCell factory and registry-callback helpers
+- **PR #8148**: fix(ci): retry a transiently failed klt artifact upload once
+- **PR #8145**: feat(drc): record the klayout binary digest and add --repeat N
+- **PR #8111**: refactor: make extract's shared cross-verb helpers public, retire 8 boundary grants
+- **Issue #8121** (closed): Tiny Tapeout Phase 2 pins tie byte-exact reproduction to one yosys-abc binary build
+- **Issue #520** (closed): Epic: the Tiny Tapeout corpus as a regression and optimization benchmark
+- **Issue #8119** (closed): [Epic #520] Publish the Tiny Tapeout harness, reproduce guide and upstream offers
+- **Issue #8149** (closed): Reuse the extraction deck’s structural layers in connectivity_layers
+- **Issue #6620** (closed): Judge dispatches are reaped (~30 min) before this repo's CI settles (~37 min), so a fresh-head Judge can never reach a verdict
+- **Issue #8144** (closed): Expose gen-compose layer, footprint, MacroNets, and bbox helpers to klt route and layout-plan
+- **Issue #8146** (closed): Share ASAP7 PCell factory, describe, PDK-gate, and box helpers between asap7_finfet and asap7_tap
+- **Issue #8147** (closed): test flake: klt verify Action smoke test fails on actions/upload-artifact CreateArtifact (ECONNRESET) — recurrence of #7678
+- **Issue #8141** (closed): drc --engine klayout: a separation check returns 0 or 3 markers on byte-identical input depending on the KLayout 0.30.12 build, and varies across repeated runs on macOS
+- **Issue #8102** (closed): Promote extract-group shared helpers to public and retire all 8 import-boundary grants
+
+- **PR #8140**: docs(lvs): derive the ASAP7 keep-out recipe's counts from the known-limit table
+- **PR #8136**: Select GF180MCU interconnect corners in extract and PEX
+- **PR #8135**: Share GF180MCU opening rules between well islands and guard rings
+- **PR #8077**: refactor(sim): expose derive_mc_seed publicly for yield campaigns
+- **PR #8079**: refactor(sim): publish expand_corners and migrate its callers
+- **PR #8130**: refactor: share SDF paren, path, divider and module-lookup helpers
+- **PR #8089**: refactor(gen): share fixed-cell array PCell factory and lookup validation between cap_vpp_array and pdk_cell
+- **PR #8129**: refactor: share remote-backend helpers between sim_remote and sim_decks
+- **PR #8125**: refactor: move resistance-graph adapter helpers into extract_graph_ports
+- **PR #8122**: docs: publish the Tiny Tapeout benchmark README and design attribution
+- **PR #8115**: refactor: share measurement-form object, selector and sample-window helpers
+- **PR #8118**: refactor: remove the unused sim_batch_engine_build re-export shim
+- **PR #8112**: refactor(sta): consolidate the duplicated timing-path row parsers
+- **PR #8107**: fix(gen): reject non-finite or overflowing double params in klt gen
+- **PR #8090**: feat(lvs): name ASAP7 RVT port-swap masters as a known limitation
+- **PR #8100**: test(sim): drain capsys before the CLI envelope in the launch-attempt-limit test
+- **PR #8098**: refactor(pdk): split em-limits and tech-LEF dbu resolution into pdk_em
+- **Issue #8108** (closed): docs: reconcile the ASAP7 keep-out recipe's "17 masters" prose with the 28-entry KNOWN_UNSUPPORTED_ASAP7_CELLS
+- **Issue #8134** (closed): extract --parasitics / pex: no PVT corner variant for the sheet-resistance and capacitance law
+- **Issue #8049** (closed): Share GF180MCU tap-ring gap rules between well_island and guard_ring
+- **Issue #8068** (closed): Share the deterministic Monte Carlo seed function with yield campaigns
+- **Issue #8073** (closed): Publish corner expansion and migrate its sim, sizing and matrix callers
+- **Issue #8128** (closed): Share SDF paren-matching, path-splitting, divider, module-lookup, and scope-context helpers across functional_verification_sdf*
+- **Issue #8081** (closed): Share fixed-cell array PCell factory and lookup validation between cap_vpp_array and pdk_cell
+- **Issue #8127** (closed): Share remote-backend config, launcher, SSH wait, and environment helpers between sim_remote and sim_decks
+- **Issue #8123** (closed): Consolidate resistance-graph adapter helpers in extract_graph_ports.py
+- **Issue #8109** (closed): Share measurement-form object, selector, and sample-window helpers in sim_measurement_kind and sim_window
+- **Issue #8116** (closed): Remove sim_batch_engine_build shim: no in-tree importers
+- **Issue #8106** (closed): Consolidate duplicated STA timing-path row parsers across post_route_sta_path_groups, post_route_sta_instance_paths, and post_route_sta_violating_endpoints
+- **Issue #8104** (closed): klt gen: a double param that is non-finite or overflows float is accepted or escapes as OverflowError instead of a GenError
+- **Issue #8084** (closed): ASAP7 RVT: 11 masters match the cell-level corpus only through a commutative port swap and mismatch inside a block
+- **Issue #8097** (closed): test_invalid_limit_stops_before_transport fails on hosts with two sky130A installs (PDK-ambiguity warning shares capsys buffer with the JSON envelope)
+- **Issue #8093** (closed): Extract klt pdk em-limits and tech-LEF DBU resolution from pdk.py into pdk_em.py
+
 ### 2026-11-28
 
+- **PR #8094**: docs: align OpenROAD docstrings with the public result type and helper signatures
+- **PR #8050**: refactor: drop unused private shim re-exports across 13 modules
+- **PR #8092**: refactor: publicize five _provenance helpers, retire 17 boundary grants
+- **PR #8088**: docs(sim): correct the no-collision claim in the Monte Carlo seed docstring
+- **PR #8086**: fix: consolidate FST var-type and timescale helpers into fst_convert
+- **PR #8085**: docs(lvs): add the ASAP7 RVT keep-out recipe with a routed block that reaches LVS match
+- **PR #8075**: refactor(sim): make OFFHOST_BACKENDS and yield_host_default_backend public
+- **PR #8076**: refactor: expose the SPICE deck helpers shared by sim and OP lint
+- **PR #8074**: refactor: share --cells validation between ring-check and keepout-check
+- **PR #8067**: refactor: share Liberty merge scanners from liberty_merge_syntax
+- **PR #8044**: feat: report proof-gated instance deltas for the pinned tt06 sample
+- **PR #8064**: refactor: make _devices, _native and pdk_models shared helpers public
+- **PR #8062**: feat(pex): validate multi-top requests in klt pex --dry-run
+- **PR #8000**: fix: list enclosed/enclosing marker corners in perimeter order
+- **PR #8058**: docs(pex): disclose one substrate tie per top in a multi-top combined netlist
+- **Issue #8054** (closed): Align two OpenROAD docstrings with the public result type and formatter signature
+- **Issue #8047** (closed): Remove 180 dead private re-exports from post-split compat shims (sim, signoff, gen, extract, place_and_route, +8)
+- **Issue #8091** (closed): Promote _provenance shared helpers to public and retire all 17 import-boundary grants
+- **Issue #8087** (closed): Clarify the collision guarantee in the Monte Carlo seed docstring
+- **Issue #8082** (closed): Consolidate duplicated FST var-type and timescale helpers into native/wave/src/fst_convert.rs
+- **Issue #8080** (closed): Document and verify the ASAP7 RVT LVS keep-out across synthesis and place-and-route
+- **Issue #8069** (closed): Expose sim backend selection to OSDI characterization and batch place-and-route
+- **Issue #8071** (closed): Share the SPICE deck input helpers used by sim and OP lint
+- **Issue #8065** (closed): Share --cells validation between ring-check and keepout-check
+- **Issue #8060** (closed): Consolidate duplicated Liberty lexical and group scanners across liberty_merge_syntax, liberty_merge, and liberty_merge_voltage
+- **Issue #8013** (closed): [Epic #520] Run the Tiny Tapeout optimization sweep against pinned baselines
+- **Issue #8059** (closed): Promote _devices, _native, and pdk_models shared helpers to public and retire all 15 legacy import-boundary grants
+- **Issue #7979** (closed): DRC violations[].polygon lists the corners of enclosed/enclosing markers in a self-crossing order
+- **Issue #5997** (closed): klt pex multi-top: N tops put N substrate DC-tie resistors in parallel, so --substrate-tie-ohms is effectively divided by N
+- **PR #8010**: feat: report the bundle and layout that placed a PDK tree
+- **PR #8053**: refactor: share OpenROAD script/metrics/error helpers, publicize engine names
+- **PR #8052**: fix: drop Pplus-coincident NCOMP edges from the GF180 Nplus well-depth checks
+- **PR #8035**: fix(drc): cite the mpw_precheck runset for SKY130 MR rules
+- **PR #8048**: refactor: share gate-level cell-model and flat-netlist helpers
+- **PR #5781**: docs: clarify batch artifact collection and retention
+- **PR #8045**: fix: accept unit-neutral Icarus arguments in SDF time-unit checks
+- **PR #8043**: feat: gate Tiny Tapeout reductions on mapped netlist proofs
+- **PR #5523**: feat(pex): extract every --top into one combined netlist for a both-ends-extracted leg
 - **PR #6131**: feat: report klayout-runset DEVICE_LIST passthrough in reference_conversion
 - **PR #8041**: refactor: share the KLayout runset launcher across LVS and extract
 - **PR #8019**: feat(functional-verification): probe the CPython Icarus vvp loads before the build
+- **Issue #8007** (closed): klt sim and klt pdk find provenance do not say which store or manager placed the PDK tree
+- **Issue #8051** (closed): Consolidate OpenROAD error/metrics/script helpers into _openroad_engine and retire its 15 legacy private-import grants
+- **Issue #7987** (closed): nplus.enclosing.comp.1 still flags NCOMP edges butted to PCOMP inside an Nwell (NP.5di/NP.5dii drop them)
+- **Issue #8033** (closed): SKY130 rule provenance points 45 existing rules at a missing open-pdks source file
+- **Issue #8046** (closed): Promote gate-level cell-model loader and flat-netlist helpers out of reset_coverage into shared verilog_cell_models module
+- **Issue #5595** (closed): Remove the dead keep_artifacts parameter from _build_batch_job_spec
+- **Issue #8034** (closed): Accept -tvvp, -M, -P and -s in the Icarus SDF time-unit preflight
+- **Issue #8014** (closed): [Epic #520] Gate Tiny Tapeout optimization results on formal equivalence
+- **Issue #5494** (closed): klt pex: multi-top mode so one graded run can extract every drawn cell a link testbench instantiates
 - **Issue #5796** (closed): klt lvs (klayout-runset): no device map for subckt-call references — reference side converts ~nothing, silently
 - **Issue #8040** (closed): Promote KLayout runset launcher out of lvs_runset into shared runset_launch module
 - **Issue #8015** (closed): functional-verification: detect the cocotb libpython/interpreter mismatch before the simulation and name the resolved libpython
@@ -5360,10 +5478,4 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 - **Issue #2515** (closed): Friction: no way to extract a substrate/bulk resistance network between taps — --parasitics models conductor R and net-to-ground C only
 - **Issue #2512** (closed): klt characterize emits no measured pin capacitance -- `capacitance` is caller-declared or absent
 - **Issue #2447** (closed): klt place-and-route: no request.power.preset for sg13g2_stdcell, so every IHP caller hand-transcribes the PDN geometry presets exist to remove
-
-### 2026-09-29
-
-- **PR #2609**: fix(signoff): resolve an ERC envelope's spec path beside the evidence too
-- **Issue #2613** (closed): CI wall-clock budget: Tests (Python 3.11) now breaches on main itself (~800-900s vs 420s budget)
-- **Issue #2608** (closed): Friction: klt signoff resolves an ERC envelope's spec path from the process cwd only, and reports the failure as supply_spec_incomplete
 

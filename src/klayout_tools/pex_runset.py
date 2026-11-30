@@ -150,11 +150,13 @@ class PexExtractOptions:
         can serve: the parasitics-only options (``critical_nets``,
         ``distributed_rc``, ``mom_rlc_*``) are not passed, as ``run_extract``
         rejects them without parasitics."""
+        from .decks.parasitics import device_deck_options
+
         return {
             "top": self.top,
             "pdk_variant": self.pdk_variant,
             "pdk_root": self.pdk_root,
-            "deck_options": self.deck_options,
+            "deck_options": device_deck_options(self.deck_options),
             "declared_pins": self.declared_pins,
             "rename_declared_pins": self.rename_declared_pins,
             "tie_declared_pins": self.tie_declared_pins,

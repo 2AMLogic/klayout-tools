@@ -2307,7 +2307,7 @@ def _prepared_models(tmp_path: Path, models: dict) -> tuple[dict, Path, Path]:
 def test_prepare_extracted_request_pdk_relative_lib_resolves_via_pdk(tmp_path):
     """Issue #1395: a `{"pdk": ..., "lib": "<relative>"}` models block must
     keep resolving against the *PDK-variant* directory on the extracted-side
-    leg, exactly as `sim._resolve_models_lib` does for the schematic-side
+    leg, exactly as `sim.resolve_models_lib` does for the schematic-side
     leg. Before the fix, `_prepare_extracted_request` unconditionally joined
     the relative `lib` against the *request file's* directory, producing
     `<request-dir>/libs.tech/combined/sky130.lib.spice` and a
@@ -2324,10 +2324,10 @@ def test_prepare_extracted_request_pdk_relative_lib_resolves_via_pdk(tmp_path):
 
     # The extracted-side copy must resolve to the same library the original
     # request does -- not to a request-dir-relative join.
-    assert sim._resolve_models_lib(
+    assert sim.resolve_models_lib(
         extracted_models, request_dir=str(work_dir)
-    ) == sim._resolve_models_lib(models, request_dir=str(request_dir))
-    assert sim._resolve_models_lib(extracted_models, request_dir=str(work_dir)) == str(
+    ) == sim.resolve_models_lib(models, request_dir=str(request_dir))
+    assert sim.resolve_models_lib(extracted_models, request_dir=str(work_dir)) == str(
         lib_path
     )
     assert str(request_dir) not in json.dumps(extracted_models)
@@ -2351,7 +2351,7 @@ def test_prepare_extracted_request_literal_relative_lib_still_resolved_eagerly(
     lib_path.write_text(".lib tt\n.endl tt\n")
 
     assert extracted_models["lib"] == str(lib_path)
-    assert sim._resolve_models_lib(extracted_models, request_dir=str(work_dir)) == str(
+    assert sim.resolve_models_lib(extracted_models, request_dir=str(work_dir)) == str(
         lib_path
     )
 
@@ -2369,14 +2369,14 @@ def test_prepare_extracted_request_env_var_lib_left_expandable(tmp_path, monkeyp
         tmp_path, {"lib": "$PDK_ROOT/sky130A/libs.tech/combined/sky130.lib.spice"}
     )
 
-    assert sim._resolve_models_lib(extracted_models, request_dir=str(work_dir)) == str(
+    assert sim.resolve_models_lib(extracted_models, request_dir=str(work_dir)) == str(
         lib_path
     )
 
 
 def test_prepare_extracted_request_absolute_lib_with_pdk_left_untouched(tmp_path):
     """An already-absolute `lib` alongside `models.pdk` must survive
-    verbatim (`_resolve_models_lib`'s own `os.path.isabs` check)."""
+    verbatim (`resolve_models_lib`'s own `os.path.isabs` check)."""
     install_root = tmp_path / "install"
     lib_path = _make_fake_pdk_install(install_root)
     models = {"pdk": "sky130A", "pdk_root": str(install_root), "lib": str(lib_path)}
@@ -2384,7 +2384,7 @@ def test_prepare_extracted_request_absolute_lib_with_pdk_left_untouched(tmp_path
     extracted_models, _request_dir, work_dir = _prepared_models(tmp_path, models)
 
     assert extracted_models["lib"] == str(lib_path)
-    assert sim._resolve_models_lib(extracted_models, request_dir=str(work_dir)) == str(
+    assert sim.resolve_models_lib(extracted_models, request_dir=str(work_dir)) == str(
         lib_path
     )
 
@@ -3682,12 +3682,7 @@ def _install_two_call_fake_run_sim(monkeypatch):
 
 
 def test_run_pex_deck_options_threaded_through_to_extraction(tmp_path, monkeypatch):
-    """Issue #1558, Gap 1: `deck_options` (`klt pex --deck-option`) reaches
-    `run_extract`, so the extraction selects the *requested* flavour rather
-    than the deck's default -- proven against the acceptance bar itself: the
-    netlist `klt pex` extracts is byte-for-byte the one a standalone `klt
-    extract --deck-option ... --parasitics` writes for the same layout
-    (`netlist_sha256`), and is *not* the default-flavour one."""
+    """PEX and standalone extraction select the same device flavour (#1558)."""
     from klayout_tools.extract import run_extract
 
     layout, request = _mim_pex_inputs(tmp_path)
@@ -3711,11 +3706,13 @@ def test_run_pex_deck_options_threaded_through_to_extraction(tmp_path, monkeypat
     assert deck["options"] == {
         "metal_top": "9K",
         "mim_cap": "cap_mim_1f0_m4m5_noshield",
+        "parasitic_corner": "nominal",
         "poly_res": "1k",
     }
     assert deck["options_explicit"] == {
         "metal_top": False,
         "mim_cap": True,
+        "parasitic_corner": False,
         "poly_res": False,
     }
 
@@ -3827,6 +3824,7 @@ def test_run_pex_without_deck_options_still_extracts_the_deck_default(
     assert deck["options_explicit"] == {
         "metal_top": False,
         "mim_cap": False,
+        "parasitic_corner": False,
         "poly_res": False,
     }
     default_flavour = run_extract(

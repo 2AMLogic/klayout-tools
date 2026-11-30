@@ -67,6 +67,7 @@ def assemble_lvs_report(
     layout_input_role: Any,
     layout_circuit: Any,
     layout_abstracted_cells: Any,
+    layout_pin_options_echo: dict[str, Any] | None = None,
     reference_circuit: Any,
     reference_form: Any,
     reference_spec: Any,
@@ -234,6 +235,10 @@ def assemble_lvs_report(
         # -- see `_layout_abstraction_echo`. Absent when no abstraction was
         # requested, so those reports stay byte-identical to before.
         **_layout_abstraction_echo(opts.layout_abstraction, layout_abstracted_cells),
+        # Issue #8203: the applied `layout.top_cell_pins`/`declared_pins`/
+        # `pin_source_cells`/`rename_declared_pins` pin restrictions. Absent
+        # when none was requested, so those reports stay byte-identical.
+        **(layout_pin_options_echo or {}),
         "reference": env_provenance.repo_relative_path(
             reference_netlist_path, repo_root=repo_root
         ),
@@ -334,6 +339,9 @@ def assemble_lvs_report(
             # `{"nmos": <net>, "pmos": <net>}` bulk-tie policy (opt-in; the
             # applied ties are disclosed in `mismatches[]`).
             "finfet_bulk": opts.finfet_bulk,
+            # Issue #8191: the effective boolean (`false` when omitted). The
+            # applied normalisations are disclosed in `mismatches[]`.
+            "normalize_stacks": opts.normalize_stacks,
         },
         # Issue #1998: every `hints.equivalent_pins` grouping actually passed
         # to `NetlistComparer.equivalent_pins()` for this run, keyed by

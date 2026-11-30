@@ -2708,7 +2708,7 @@ divergence is deliberate and recorded in
 [`docs/json-contract.md`](../json-contract.md).
 Existing instances in the input netlist can still appear in the output.
 
-For ASAP7 RVT, [`lvs.md`](lvs.md#keeping-the-17-masters-out-of-a-routed-block-issue-8080)
+For ASAP7 RVT, [`lvs.md`](lvs.md#keeping-the-lvs-limited-masters-out-of-a-routed-block-issue-8080)
 derives the list from the LVS known-limitation table, so a block avoids the
 masters whose drawn layout cannot compare against the library CDL. The same
 array goes into `constraints.dont_use` for synthesis and `library.dont_use`

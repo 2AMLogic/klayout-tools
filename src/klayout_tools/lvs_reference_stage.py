@@ -329,7 +329,10 @@ def _read_reference_stage(
     reference_known_limit_counts = count_unsupported_asap7_instances(
         reference_netlist, reference_spec.get("top")
     )
-    if opts.flatten_reference:
+    # Issue #8191: with `options.normalize_stacks` the flatten waits until the
+    # layout has been normalised against this netlist
+    # (`lvs_layout_stage._stack_normalise`).
+    if opts.flatten_reference and not opts.normalize_stacks:
         reference_flatten_warning = _flatten_reference(
             reference_netlist, reference_spec.get("top"), opts.flatten_reference
         )

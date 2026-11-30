@@ -14,7 +14,7 @@ from ..env_provenance import render_path_field
 
 # Issue #2686: the same one-line `label_layers:` text rendering `klt extract`
 # prints for its own echo, reused rather than copied.
-from .extract_text import _print_label_layers
+from .extract_text import print_label_layers
 
 
 def _print_submitted_text(report: dict) -> None:
@@ -153,6 +153,19 @@ def _print_measurement(measurement: dict) -> None:
             )
 
 
+def _print_instance_params_not_carried(uncarried: dict[str, list[str]] | None) -> None:
+    """One ``instance_params_not_carried:`` line (issue #8196), or nothing
+    when the field is ``null`` (no reference netlist) or ``{}``: per shared
+    leaf model, the call-site parameters the reference sets that the
+    extracted cards leave at the subcircuit's own default."""
+    if not uncarried:
+        return
+    listed = "  ".join(
+        f"{model}({', '.join(params)})" for model, params in uncarried.items()
+    )
+    print(f"instance_params_not_carried: {listed}")
+
+
 def _print_tops(tops: list | None) -> None:
     """The text report's ``tops:`` section (issue #5494) -- nothing at all on
     a single-top run, where ``tops`` is ``null``.
@@ -213,7 +226,7 @@ def _print_text(report: dict) -> None:
     # Additive (issues #6559, #6606): only printed for a runset-engine leg.
     _print_runset_engine(extraction)
     # Additive (issue #2686): only printed when --label-layer was given.
-    _print_label_layers(extraction.get("label_layers"))
+    print_label_layers(extraction.get("label_layers"))
     # Additive (issue #976): only printed when --critical-net was given.
     critical_nets = extraction.get("critical_nets")
     if critical_nets:
@@ -256,6 +269,9 @@ def _print_text(report: dict) -> None:
     # Additive (issue #2890): only printed when both sides declare the same
     # pins in a different order.
     _print_mismatch(report.get("pin_order_mismatch"), "pin_order_mismatch")
+    # Additive (issue #8196): only printed when the reference sets call-site
+    # parameters the extracted cards of a shared model do not carry.
+    _print_instance_params_not_carried(report.get("instance_params_not_carried"))
 
     testbenches = report["testbenches"]
     if testbenches:

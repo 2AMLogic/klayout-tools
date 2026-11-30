@@ -1015,7 +1015,7 @@ def test_resolve_models_lib_via_pdk_variant(tmp_path):
     # A minimal libs.tech marker so pdk.find_pdk recognises the variant.
     (install_root / "sky130A" / "libs.tech" / "klayout").mkdir()
 
-    resolved = sim._resolve_models_lib(
+    resolved = sim.resolve_models_lib(
         {
             "pdk": "sky130A",
             "pdk_root": str(install_root),
@@ -1029,7 +1029,7 @@ def test_resolve_models_lib_via_pdk_variant(tmp_path):
 
 def test_resolve_models_lib_via_pdk_missing_install_raises(tmp_path):
     with pytest.raises(sim.SimError):
-        sim._resolve_models_lib(
+        sim.resolve_models_lib(
             {
                 "pdk": "sky130A",
                 "pdk_root": str(tmp_path / "nope"),
@@ -1043,7 +1043,7 @@ def test_resolve_models_lib_env_var_expansion(tmp_path, monkeypatch):
     lib_path = _write_corner_lib(tmp_path)
     monkeypatch.setenv("PDK_ROOT", str(tmp_path))
 
-    resolved = sim._resolve_models_lib(
+    resolved = sim.resolve_models_lib(
         {"lib": "$PDK_ROOT/corner.lib"}, request_dir=str(tmp_path)
     )
 
@@ -1053,19 +1053,19 @@ def test_resolve_models_lib_env_var_expansion(tmp_path, monkeypatch):
 def test_resolve_models_lib_relative_to_request_dir(tmp_path):
     _write_corner_lib(tmp_path)
 
-    resolved = sim._resolve_models_lib({"lib": "corner.lib"}, request_dir=str(tmp_path))
+    resolved = sim.resolve_models_lib({"lib": "corner.lib"}, request_dir=str(tmp_path))
 
     assert resolved == str(tmp_path / "corner.lib")
 
 
 def test_resolve_models_lib_missing_lib_field_raises(tmp_path):
     with pytest.raises(sim.SimError, match="models.lib"):
-        sim._resolve_models_lib({}, request_dir=str(tmp_path))
+        sim.resolve_models_lib({}, request_dir=str(tmp_path))
 
 
 def test_resolve_models_lib_missing_file_raises(tmp_path):
     with pytest.raises(sim.SimError, match="not found"):
-        sim._resolve_models_lib({"lib": "nope.lib"}, request_dir=str(tmp_path))
+        sim.resolve_models_lib({"lib": "nope.lib"}, request_dir=str(tmp_path))
 
 
 # --------------------------------------------------------------------------- #
@@ -1074,7 +1074,7 @@ def test_resolve_models_lib_missing_file_raises(tmp_path):
 
 
 def test_expand_corners_defaults_to_single_point():
-    points = sim._expand_corners({}, [])
+    points = sim.expand_corners({}, [])
 
     assert len(points) == 1
     (point,) = points
@@ -1085,7 +1085,7 @@ def test_expand_corners_defaults_to_single_point():
 
 
 def test_expand_corners_cross_product_order():
-    points = sim._expand_corners(
+    points = sim.expand_corners(
         {
             "process": ["tt", "ss"],
             "supply_v": {"vdd": [1.62, 1.98]},
@@ -1109,7 +1109,7 @@ def test_expand_corners_cross_product_order():
 
 
 def test_expand_corners_exclude_partial_match():
-    points = sim._expand_corners(
+    points = sim.expand_corners(
         {"process": ["tt", "ss"], "temperature_c": [-40, 125]},
         [{"process": "ss", "temperature_c": -40}],
     )
@@ -1120,7 +1120,7 @@ def test_expand_corners_exclude_partial_match():
 
 
 def test_expand_corners_supply_rails_move_together():
-    points = sim._expand_corners(
+    points = sim.expand_corners(
         {"supply_v": {"vdd": [1.62, 1.98], "vdda": [1.7, 2.0]}}, []
     )
 
@@ -1131,7 +1131,7 @@ def test_expand_corners_supply_rails_move_together():
 
 def test_expand_corners_mismatched_supply_lengths_raises():
     with pytest.raises(sim.SimError, match="same length"):
-        sim._expand_corners({"supply_v": {"vdd": [1.62, 1.98], "vdda": [1.7]}}, [])
+        sim.expand_corners({"supply_v": {"vdd": [1.62, 1.98], "vdda": [1.7]}}, [])
 
 
 # --------------------------------------------------------------------------- #
@@ -1143,7 +1143,7 @@ def test_expand_corners_bare_string_process_is_unchanged():
     """Regression: a bare-string `corners.process` entry keeps producing a
     `CornerPoint` with `process_sections=None` -- the exact shape
     `_write_corner_deck` used before the bundle form existed."""
-    points = sim._expand_corners({"process": ["tt", "ss"]}, [])
+    points = sim.expand_corners({"process": ["tt", "ss"]}, [])
 
     assert [p.process for p in points] == ["tt", "ss"]
     assert [p.process_sections for p in points] == [None, None]
@@ -1151,7 +1151,7 @@ def test_expand_corners_bare_string_process_is_unchanged():
 
 
 def test_expand_corners_bundle_process_entry():
-    points = sim._expand_corners(
+    points = sim.expand_corners(
         {
             "process": [
                 "tt",
@@ -1191,8 +1191,8 @@ def test_expand_corners_bundle_single_section_matches_bare_string_shape():
     (see the issue's edge-case list) -- same `process`, same `corner_id`,
     just routed through the loop path in `_write_corner_deck` instead of the
     single-line path."""
-    (bare,) = sim._expand_corners({"process": ["tt"]}, [])
-    (bundle,) = sim._expand_corners(
+    (bare,) = sim.expand_corners({"process": ["tt"]}, [])
+    (bundle,) = sim.expand_corners(
         {"process": [{"name": "tt", "sections": ["tt"]}]}, []
     )
 
@@ -1216,14 +1216,14 @@ def test_expand_corners_bundle_single_section_matches_bare_string_shape():
 )
 def test_expand_corners_bundle_process_entry_validation(entry, match):
     with pytest.raises(sim.SimError, match=match):
-        sim._expand_corners({"process": [entry]}, [])
+        sim.expand_corners({"process": [entry]}, [])
 
 
 def test_expand_corners_exclude_matches_bundle_corner_by_name():
     """`corners.exclude[].process` compares against the bundle's `name`, not
     the raw `{"name", "sections"}` object -- an object `!=` a bare string
     would silently never match without this."""
-    points = sim._expand_corners(
+    points = sim.expand_corners(
         {
             "process": [
                 "tt",
@@ -1666,7 +1666,7 @@ def test_validate_monte_carlo_spec_accepts_every_vary_value():
 
 
 def test_expand_monte_carlo_produces_n_samples_per_corner():
-    corner_points = sim._expand_corners({"process": ["tt", "ss"]}, [])
+    corner_points = sim.expand_corners({"process": ["tt", "ss"]}, [])
     sampled, info = sim._expand_monte_carlo(
         corner_points, {"n": 3, "seed": 1, "vary": "both"}
     )
@@ -1695,7 +1695,7 @@ def _mc_by_corner(sampled):
 def test_seed_scope_default_is_bit_identical_to_pre_2899_seeds():
     # Concrete integers computed from the original positional derivation
     # (seed, axis, corner_index, sample_index-or-"fixed"); must never change.
-    points = sim._expand_corners({"process": ["tt", "ss"]}, [])
+    points = sim.expand_corners({"process": ["tt", "ss"]}, [])
     for mc in (
         {"n": 2, "seed": 42, "vary": "mismatch"},
         {"n": 2, "seed": 42, "vary": "mismatch", "seed_scope": "per_corner"},
@@ -1726,7 +1726,7 @@ def test_seed_scope_rejects_unknown_value():
 
 
 def test_seed_scope_shared_pairs_samples_across_corners():
-    points = sim._expand_corners(
+    points = sim.expand_corners(
         {"process": ["tt", "ss"], "temperature_c": [-40, 125]}, []
     )
     sampled, info = sim._expand_monte_carlo(
@@ -1747,7 +1747,7 @@ def test_seed_scope_shared_pairs_samples_across_corners():
 )
 @pytest.mark.parametrize("scope", ["per_corner", "shared", "point"])
 def test_seed_scope_keeps_negative_control(scope, vary, pinned):
-    points = sim._expand_corners({"process": ["tt", "ss"]}, [])
+    points = sim.expand_corners({"process": ["tt", "ss"]}, [])
     sampled, _ = sim._expand_monte_carlo(
         points, {"n": 4, "seed": 3, "vary": vary, "seed_scope": scope}
     )
@@ -1763,7 +1763,7 @@ def test_seed_scope_point_is_split_and_order_stable():
         "supply_v": {"vdd": [1.62, 1.98]},
     }
     mc = {"n": 3, "seed": 45, "vary": "mismatch", "seed_scope": "point"}
-    full_points = sim._expand_corners(axes, [])
+    full_points = sim.expand_corners(axes, [])
     full, _ = sim._expand_monte_carlo(full_points, mc)
     full_by = _mc_by_corner(full)
     assert len(full_by) == 8
@@ -1781,7 +1781,7 @@ def test_seed_scope_point_is_split_and_order_stable():
 def test_checkpoint_fingerprint_changes_with_seed_scope(tmp_path):
     netlist = tmp_path / "n.cir"
     netlist.write_text("* x\n.end\n")
-    points = sim._expand_corners({"process": ["tt", "ss"]}, [])
+    points = sim.expand_corners({"process": ["tt", "ss"]}, [])
 
     def fp(scope):
         sampled, _ = sim._expand_monte_carlo(
@@ -1804,7 +1804,7 @@ def test_checkpoint_fingerprint_changes_with_seed_scope(tmp_path):
 def test_points_to_push_resolves_non_default_scope_client_side():
     from klayout_tools import sim_remote
 
-    points = sim._expand_corners({"process": ["tt"]}, [])
+    points = sim.expand_corners({"process": ["tt"]}, [])
     base = {"monte_carlo": {"n": 1, "seed": 1, "vary": "both"}}
     assert sim_remote._points_to_push(base, points, None) is None
     shared = {"monte_carlo": {**base["monte_carlo"], "seed_scope": "shared"}}
@@ -1823,7 +1823,7 @@ def _mc_rndseeds(sampled):
 
 
 def test_seed_mode_derived_is_bit_identical_to_default():
-    points = sim._expand_corners({"process": ["tt", "ss"]}, [])
+    points = sim.expand_corners({"process": ["tt", "ss"]}, [])
     mc = {"n": 2, "seed": 42, "vary": "mismatch"}
     base, base_info = sim._expand_monte_carlo(points, mc)
     derived, info = sim._expand_monte_carlo(points, {**mc, "seed_mode": "derived"})
@@ -1838,7 +1838,7 @@ def test_seed_mode_derived_is_bit_identical_to_default():
 
 @pytest.mark.parametrize("scope", ["per_corner", "shared", "point"])
 def test_seed_mode_sequential_is_seed_plus_index_at_every_corner(scope):
-    points = sim._expand_corners({"process": ["tt", "ss"]}, [])
+    points = sim.expand_corners({"process": ["tt", "ss"]}, [])
     mc = {"n": 3, "seed": 20260909, "vary": "mismatch", "seed_scope": scope}
     sampled, info = sim._expand_monte_carlo(points, {**mc, "seed_mode": "sequential"})
     assert _mc_rndseeds(sampled) == [20260909, 20260910, 20260911] * 2
@@ -1852,7 +1852,7 @@ def test_seed_mode_sequential_is_seed_plus_index_at_every_corner(scope):
 
 
 def test_seed_mode_sequential_keeps_negative_control():
-    points = sim._expand_corners({"process": ["tt"]}, [])
+    points = sim.expand_corners({"process": ["tt"]}, [])
     sampled, _ = sim._expand_monte_carlo(
         points, {"n": 4, "seed": 3, "vary": "process", "seed_mode": "sequential"}
     )
@@ -1861,7 +1861,7 @@ def test_seed_mode_sequential_keeps_negative_control():
 
 
 def test_seed_mode_edge_cases():
-    points = sim._expand_corners({"process": ["tt"]}, [])
+    points = sim.expand_corners({"process": ["tt"]}, [])
     for seed, n in ((0, 1), (0, 3)):
         sampled, _ = sim._expand_monte_carlo(
             points, {"n": n, "seed": seed, "vary": "both", "seed_mode": "sequential"}
@@ -1889,7 +1889,7 @@ def test_seed_mode_sequential_rejects_out_of_range(seed, n):
 def test_checkpoint_fingerprint_changes_with_seed_mode(tmp_path):
     netlist = tmp_path / "n.cir"
     netlist.write_text("* x\n.end\n")
-    points = sim._expand_corners({"process": ["tt"]}, [])
+    points = sim.expand_corners({"process": ["tt"]}, [])
 
     def fp(extra):
         sampled, _ = sim._expand_monte_carlo(
@@ -1912,7 +1912,7 @@ def test_checkpoint_fingerprint_changes_with_seed_mode(tmp_path):
 def test_points_to_push_resolves_sequential_seed_mode_client_side():
     from klayout_tools import sim_remote
 
-    points = sim._expand_corners({"process": ["tt"]}, [])
+    points = sim.expand_corners({"process": ["tt"]}, [])
     base = {"monte_carlo": {"n": 1, "seed": 1, "vary": "both"}}
     derived = {"monte_carlo": {**base["monte_carlo"], "seed_mode": "derived"}}
     assert sim_remote._points_to_push(derived, points, None) is None
@@ -1947,7 +1947,7 @@ def test_mismatch_scale_resolves_per_family_param():
 
 
 def test_mismatch_scale_default_shape_is_unchanged():
-    points = sim._expand_corners({"process": ["tt"]}, [])
+    points = sim.expand_corners({"process": ["tt"]}, [])
     sampled, info = sim._expand_monte_carlo(
         points, {"n": 2, "seed": 1, "vary": "mismatch"}
     )
@@ -1956,7 +1956,7 @@ def test_mismatch_scale_default_shape_is_unchanged():
 
 
 def test_mismatch_scale_echo_and_deck_card_follows_the_lib(tmp_path):
-    points = sim._expand_corners({"process": ["tt_mm"]}, [])
+    points = sim.expand_corners({"process": ["tt_mm"]}, [])
     sampled, info = sim._expand_monte_carlo(
         points,
         {"n": 2, "seed": 1, "vary": "mismatch"},
@@ -1975,7 +1975,7 @@ def test_mismatch_scale_echo_and_deck_card_follows_the_lib(tmp_path):
 
 
 def test_mismatch_scale_zero_deck_card_is_integral(tmp_path):
-    points = sim._expand_corners({"process": ["typical"]}, [])
+    points = sim.expand_corners({"process": ["typical"]}, [])
     sampled, _ = sim._expand_monte_carlo(
         points,
         {"n": 1, "seed": 1, "vary": "mismatch"},
@@ -1985,7 +1985,7 @@ def test_mismatch_scale_zero_deck_card_is_integral(tmp_path):
 
 
 def test_mismatch_scale_without_declaration_adds_no_deck_card(tmp_path):
-    points = sim._expand_corners({"process": ["tt_mm"]}, [])
+    points = sim.expand_corners({"process": ["tt_mm"]}, [])
     sampled, _ = sim._expand_monte_carlo(
         points, {"n": 1, "seed": 1, "vary": "mismatch"}
     )
@@ -1993,7 +1993,7 @@ def test_mismatch_scale_without_declaration_adds_no_deck_card(tmp_path):
 
 
 def test_mismatch_scale_rides_the_fleet_wire():
-    points = sim._expand_corners({"process": ["tt_mm"]}, [])
+    points = sim.expand_corners({"process": ["tt_mm"]}, [])
     sampled, _ = sim._expand_monte_carlo(
         points,
         {"n": 1, "seed": 1, "vary": "mismatch"},
@@ -2007,7 +2007,7 @@ def test_mismatch_scale_rides_the_fleet_wire():
 def test_mismatch_scale_changes_checkpoint_fingerprint(tmp_path):
     netlist = tmp_path / "n.cir"
     netlist.write_text("* x\n.end\n")
-    points = sim._expand_corners({"process": ["tt_mm"]}, [])
+    points = sim.expand_corners({"process": ["tt_mm"]}, [])
 
     def fp(scale):
         declared = {} if scale is None else {"mismatch_scale": scale}
@@ -2032,13 +2032,13 @@ def test_mismatch_scale_changes_checkpoint_fingerprint(tmp_path):
 def test_points_to_push_resolves_mismatch_scale_client_side():
     from klayout_tools import sim_remote
 
-    points = sim._expand_corners({"process": ["tt_mm"]}, [])
+    points = sim.expand_corners({"process": ["tt_mm"]}, [])
     mc = {"n": 1, "seed": 1, "vary": "mismatch", "mismatch_scale": 0}
     assert sim_remote._points_to_push({"monte_carlo": mc}, points, None) is points
 
 
 def test_expand_monte_carlo_is_reproducible_given_the_same_seed():
-    corner_points = sim._expand_corners({"process": ["tt"]}, [])
+    corner_points = sim.expand_corners({"process": ["tt"]}, [])
     mc_spec = {"n": 5, "seed": 20260801, "vary": "both"}
 
     sampled_a, _ = sim._expand_monte_carlo(corner_points, mc_spec)
@@ -2052,7 +2052,7 @@ def test_expand_monte_carlo_is_reproducible_given_the_same_seed():
 
 
 def test_expand_monte_carlo_different_seed_diverges():
-    corner_points = sim._expand_corners({}, [])
+    corner_points = sim.expand_corners({}, [])
     sampled_a, _ = sim._expand_monte_carlo(
         corner_points, {"n": 3, "seed": 1, "vary": "both"}
     )
@@ -2075,7 +2075,7 @@ def test_expand_monte_carlo_negative_control(vary, varying_key, pinned_key):
     of a corner, while the requested axis actually varies -- a broken/no-op
     sampler that always returns the same seeds for both axes (or that
     varies both regardless of `vary`) fails this test."""
-    corner_points = sim._expand_corners({}, [])
+    corner_points = sim.expand_corners({}, [])
     sampled, _ = sim._expand_monte_carlo(
         corner_points, {"n": 4, "seed": 7, "vary": vary}
     )
@@ -2088,7 +2088,7 @@ def test_expand_monte_carlo_negative_control(vary, varying_key, pinned_key):
 
 
 def test_expand_monte_carlo_both_varies_every_axis():
-    corner_points = sim._expand_corners({}, [])
+    corner_points = sim.expand_corners({}, [])
     sampled, _ = sim._expand_monte_carlo(
         corner_points, {"n": 4, "seed": 7, "vary": "both"}
     )
@@ -2101,7 +2101,7 @@ def test_expand_monte_carlo_negative_control_is_per_corner():
     # different corners still derive independent (not globally identical)
     # pinned values -- the negative control isn't a single hard-coded
     # sentinel that would mask a broken corner_index derivation.
-    corner_points = sim._expand_corners({"process": ["tt", "ss"]}, [])
+    corner_points = sim.expand_corners({"process": ["tt", "ss"]}, [])
     sampled, _ = sim._expand_monte_carlo(
         corner_points, {"n": 3, "seed": 7, "vary": "process"}
     )
@@ -2154,19 +2154,19 @@ def test_parse_measurements_ignores_unrelated_lines():
 
 def test_classify_diagnostics_singular_matrix():
     log = "Warning: singular matrix:  check node b\n"
-    codes = [d["code"] for d in sim._classify_diagnostics(log)]
+    codes = [d["code"] for d in sim.classify_diagnostics(log)]
     assert codes == ["singular_matrix"]
 
 
 def test_classify_diagnostics_nonconvergence():
     log = "Warning: Dynamic gmin stepping failed\n"
-    codes = [d["code"] for d in sim._classify_diagnostics(log)]
+    codes = [d["code"] for d in sim.classify_diagnostics(log)]
     assert "nonconvergence" in codes
 
 
 def test_classify_diagnostics_netlist_error():
     log = "Error: unknown subckt: foo\n"
-    codes = [d["code"] for d in sim._classify_diagnostics(log)]
+    codes = [d["code"] for d in sim.classify_diagnostics(log)]
     assert "netlist" in codes
 
 
@@ -2181,7 +2181,7 @@ def test_classify_diagnostics_missing_include():
         "    While reading /home/ubuntu/job/netlist.cir\n"
         "Error: no such device or model name vtail\n"
     )
-    diagnostics = sim._classify_diagnostics(log)
+    diagnostics = sim.classify_diagnostics(log)
     codes = [d["code"] for d in diagnostics]
     assert "missing_include" in codes
     (diag,) = [d for d in diagnostics if d["code"] == "missing_include"]
@@ -2200,7 +2200,7 @@ def test_classify_diagnostics_no_such_vector():
         "Error: no such vector as v(mid).\n"
         " .meas dc mout_val find v(mid) at=0 failed!\n"
     )
-    diagnostics = sim._classify_diagnostics(log)
+    diagnostics = sim.classify_diagnostics(log)
     codes = [d["code"] for d in diagnostics]
     assert "no_such_vector" in codes
     (diag,) = [d for d in diagnostics if d["code"] == "no_such_vector"]
@@ -2210,7 +2210,7 @@ def test_classify_diagnostics_no_such_vector():
 
 def test_classify_diagnostics_clean_log_is_empty():
     log = "Note: Transient op finished successfully\nngspice-46 done\n"
-    assert sim._classify_diagnostics(log) == []
+    assert sim.classify_diagnostics(log) == []
 
 
 def test_classify_diagnostics_does_not_false_positive_on_title_text():
@@ -2220,7 +2220,7 @@ def test_classify_diagnostics_does_not_false_positive_on_title_text():
         "Circuit: * a singular matrix test circuit\n"
         "Note: Transient op finished successfully\n"
     )
-    assert sim._classify_diagnostics(log) == []
+    assert sim.classify_diagnostics(log) == []
 
 
 # --------------------------------------------------------------------------- #
@@ -2234,7 +2234,7 @@ _NO_LEVEL72_LOG = (
 
 
 def test_unsupported_model_level_names_the_missing_capability():
-    diagnostics = sim._classify_diagnostics(_NO_LEVEL72_LOG)
+    diagnostics = sim.classify_diagnostics(_NO_LEVEL72_LOG)
     codes = [d["code"] for d in diagnostics]
     # The follow-on modelname error is a consequence, not a bin range.
     assert codes == ["unsupported_model_level"]
@@ -2247,7 +2247,7 @@ def test_unsupported_model_level_names_the_missing_capability():
 
 def test_osdi_abi_mismatch_names_the_missing_capability():
     log = 'NGSPICE only supports OSDI v0.3 but "bsimcmg.osdi" targets v0.4!\n'
-    (diag,) = sim._classify_diagnostics(log)
+    (diag,) = sim.classify_diagnostics(log)
     assert diag["code"] == "osdi_abi_mismatch"
     assert diag["severity"] == "error"
     assert "prerequisite missing" in diag["message"]
@@ -2261,7 +2261,7 @@ def test_osdi_load_failure_names_the_missing_capability():
         'Error opening osdi lib "x.osdi": no such file\n'
         "Error: Library x.osdi couldn't be loaded!\n"
     )
-    (diag,) = sim._classify_diagnostics(log)
+    (diag,) = sim.classify_diagnostics(log)
     assert diag["code"] == "osdi_load_failed"
     assert "prerequisite missing" in diag["message"]
     assert "fetch-sg13g2-sim-toolchain.sh" in diag["message"]
@@ -2304,9 +2304,9 @@ _MODELNAME_LOG = "Error: could not find a valid modelname\n"
 def test_classify_diagnostics_modelname_without_netlist_falls_back_to_raw_line():
     # No netlist_path provided (matches every pre-#1214 caller/test) --
     # falls back to ngspice's own raw, uninformative line.
-    codes = [d["code"] for d in sim._classify_diagnostics(_MODELNAME_LOG)]
+    codes = [d["code"] for d in sim.classify_diagnostics(_MODELNAME_LOG)]
     assert codes == ["model_bin_range"]
-    (diag,) = sim._classify_diagnostics(_MODELNAME_LOG)
+    (diag,) = sim.classify_diagnostics(_MODELNAME_LOG)
     assert diag["message"] == "Error: could not find a valid modelname"
     assert diag["severity"] == "error"
 
@@ -2315,7 +2315,7 @@ def test_classify_diagnostics_modelname_with_wide_w_names_culprit(tmp_path):
     netlist = tmp_path / "netlist.spice"
     netlist.write_text("X5 d g s b nfet_06v0 w=150u l=0.6u nf=1 m=1\n")
 
-    (diag,) = sim._classify_diagnostics(_MODELNAME_LOG, str(netlist))
+    (diag,) = sim.classify_diagnostics(_MODELNAME_LOG, str(netlist))
 
     assert diag["code"] == "model_bin_range"
     assert diag["severity"] == "error"
@@ -2330,7 +2330,7 @@ def test_classify_diagnostics_modelname_with_wide_nf_names_culprit(tmp_path):
     netlist = tmp_path / "netlist.spice"
     netlist.write_text("X5 d g s b nfet_06v0 w=128u l=0.6u nf=64 m=1\n")
 
-    (diag,) = sim._classify_diagnostics(_MODELNAME_LOG, str(netlist))
+    (diag,) = sim.classify_diagnostics(_MODELNAME_LOG, str(netlist))
 
     assert diag["code"] == "model_bin_range"
     assert "nf=64" in diag["message"]
@@ -2345,7 +2345,7 @@ def test_classify_diagnostics_modelname_with_m_workaround_finds_no_culprit(tmp_p
     netlist = tmp_path / "netlist.spice"
     netlist.write_text("X5 d g s b nfet_06v0 w=50u l=0.6u m=450\n")
 
-    (diag,) = sim._classify_diagnostics(_MODELNAME_LOG, str(netlist))
+    (diag,) = sim.classify_diagnostics(_MODELNAME_LOG, str(netlist))
 
     assert diag["code"] == "model_bin_range"
     assert diag["message"] == "Error: could not find a valid modelname"
@@ -2355,13 +2355,13 @@ def test_classify_diagnostics_modelname_narrow_width_finds_no_culprit(tmp_path):
     netlist = tmp_path / "netlist.spice"
     netlist.write_text("M1 d g s b nfet_06v0 w=5u l=0.6u\n")
 
-    (diag,) = sim._classify_diagnostics(_MODELNAME_LOG, str(netlist))
+    (diag,) = sim.classify_diagnostics(_MODELNAME_LOG, str(netlist))
 
     assert diag["message"] == "Error: could not find a valid modelname"
 
 
 def test_classify_diagnostics_modelname_missing_netlist_file_falls_back(tmp_path):
-    (diag,) = sim._classify_diagnostics(
+    (diag,) = sim.classify_diagnostics(
         _MODELNAME_LOG, str(tmp_path / "does-not-exist.spice")
     )
     assert diag["message"] == "Error: could not find a valid modelname"
@@ -2528,7 +2528,7 @@ def test_nonconvergence_pattern_alone_misses_ngspice_timestep_text():
 
 
 def test_classify_diagnostics_timestep_too_small_structured_fields():
-    (diagnostic,) = sim._classify_diagnostics(_TIMESTEP_ABORT_LOG)
+    (diagnostic,) = sim.classify_diagnostics(_TIMESTEP_ABORT_LOG)
     assert diagnostic["code"] == "timestep_too_small"
     assert diagnostic["severity"] == "error"
     assert diagnostic["time_s"] == pytest.approx(1.0001e-09)
@@ -2547,7 +2547,7 @@ def test_classify_diagnostics_timestep_too_small_structured_fields():
     ],
 )
 def test_classify_diagnostics_timestep_too_small_without_detail(line):
-    (diagnostic,) = sim._classify_diagnostics(line + "\n")
+    (diagnostic,) = sim.classify_diagnostics(line + "\n")
     assert diagnostic["code"] == "timestep_too_small"
     assert diagnostic["time_s"] is None
     assert diagnostic["timestep_s"] is None
@@ -2561,8 +2561,8 @@ def test_classify_diagnostics_timestep_trnoise_hint_only_when_netlist_uses_it(
     noisy.write_text("Vn n 0 trnoise(1m 1n 0 0)\nVctl ctl 0 PWL(0 0 1n 1)\n")
     quiet = tmp_path / "quiet.spice"
     quiet.write_text("Vctl ctl 0 PWL(0 0 1n 1)\n")
-    (with_hint,) = sim._classify_diagnostics(_TIMESTEP_ABORT_LOG, str(noisy))
-    (without_hint,) = sim._classify_diagnostics(_TIMESTEP_ABORT_LOG, str(quiet))
+    (with_hint,) = sim.classify_diagnostics(_TIMESTEP_ABORT_LOG, str(noisy))
+    (without_hint,) = sim.classify_diagnostics(_TIMESTEP_ABORT_LOG, str(quiet))
     assert "trnoise()" in with_hint["message"]
     assert "trnoise" not in without_hint["message"]
 
@@ -2572,7 +2572,7 @@ def test_classify_diagnostics_timestep_beside_recovered_stepping_narration():
     # noise on its own) plus the terminal transient abort -- both classify,
     # each under its own code.
     log = "Warning: Dynamic gmin stepping failed\n" + _TIMESTEP_ABORT_LOG
-    codes = [d["code"] for d in sim._classify_diagnostics(log)]
+    codes = [d["code"] for d in sim.classify_diagnostics(log)]
     assert codes == ["timestep_too_small", "nonconvergence"]
 
 
@@ -3073,7 +3073,7 @@ def test_run_sim_zero_corners_via_exclude_is_not_checked_never_pass(
                 }
             ],
             # No process/supply axis declared -- the one implicit default
-            # corner's temperature is 27C (see `_expand_corners`'s
+            # corner's temperature is 27C (see `expand_corners`'s
             # docstring), so excluding it leaves zero corners.
             "exclude": [{"temperature_c": 27}],
         },
@@ -3809,7 +3809,7 @@ def test_bare_fatal_error_message_carries_cause_lines():
         "Error: third " + "x" * 500 + "\n"
         "fatal error in ngspice, exit(1)\n"
     )
-    (diag,) = sim._classify_diagnostics(log)
+    (diag,) = sim.classify_diagnostics(log)
     assert diag["code"] == "ngspice_fatal"
     assert diag["message"].startswith("fatal error in ngspice, exit(1)")
     assert "can't find model 'nfet'" in diag["message"]
@@ -3818,7 +3818,7 @@ def test_bare_fatal_error_message_carries_cause_lines():
 
 
 def test_bare_fatal_error_without_cause_is_unchanged():
-    (diag,) = sim._classify_diagnostics("fatal error in ngspice, exit(1)\n")
+    (diag,) = sim.classify_diagnostics("fatal error in ngspice, exit(1)\n")
     assert diag["message"] == "fatal error in ngspice, exit(1)"
 
 
@@ -8563,7 +8563,7 @@ def test_run_sim_bundle_process_corner_writes_one_lib_per_section(
     tmp_path, monkeypatch
 ):
     """End-to-end (stubbed ngspice): a `corners.process` bundle entry flows
-    from the request through `_expand_corners` and `_write_corner_deck`
+    from the request through `expand_corners` and `_write_corner_deck`
     into the actual generated deck on disk, gf180mcu-style (one `.lib` card
     per device-family section, in declaration order)."""
     _write_body(tmp_path)
@@ -10646,7 +10646,7 @@ def test_examples_sim_monte_carlo_statistics_shape():
 
 def test_pdk_module_is_the_only_resolution_path(monkeypatch, tmp_path):
     """Guard against a future regression re-introducing a hand-rolled PDK
-    path lookup: `_resolve_models_lib`'s pdk-variant branch must go through
+    path lookup: `resolve_models_lib`'s pdk-variant branch must go through
     `klayout_tools.pdk.find_pdk` (issue #45), not a private reimplementation."""
     calls = []
     original = pdk.find_pdk
@@ -10662,7 +10662,7 @@ def test_pdk_module_is_the_only_resolution_path(monkeypatch, tmp_path):
     (variant_dir / "ngspice").mkdir(parents=True)
     (variant_dir / "ngspice" / "sky130.lib.spice").write_text(".lib tt\n.endl tt\n")
 
-    sim._resolve_models_lib(
+    sim.resolve_models_lib(
         {
             "pdk": "sky130A",
             "pdk_root": str(install_root),
@@ -10828,7 +10828,7 @@ _EXPECTED_INDIRECT_CODE_SITES = {
     # `for code, pattern in _DIAGNOSTIC_PATTERNS` / `_XYCE_DIAGNOSTIC_PATTERNS`
     # -- the loop variable; the tables themselves are rule 1.
     ("klayout_tools.sim", "_classify_xyce_diagnostics", "code"),
-    ("klayout_tools.sim", "_classify_diagnostics", "code"),
+    ("klayout_tools.sim", "classify_diagnostics", "code"),
     # `code` is this function's own parameter; its call sites are rule 3.
     ("klayout_tools.sim_remote", "_unrun_corner_report", "code"),
     # The probe supplies its own code. The two schedulers use a nullable
@@ -12127,7 +12127,7 @@ def _write_family_lib(tmp_path: Path, name: str, section: str = "tt") -> Path:
 
 
 def test_expand_corners_bundle_per_section_libs():
-    (point,) = sim._expand_corners(
+    (point,) = sim.expand_corners(
         {
             "process": [
                 {
@@ -12146,7 +12146,7 @@ def test_expand_corners_bundle_per_section_libs():
     assert point.process_sections == ["mos_tt", "cap_tt"]
     assert point.process_section_libs == ["mos.lib", "cap.lib"]
     # Nothing is resolved at expansion time -- the declared refs are what a
-    # fleet shard is handed (see `_resolve_corner_section_libs`).
+    # fleet shard is handed (see `resolve_corner_section_libs`).
     assert point.process_section_libs_resolved is None
     assert point.corner_id == "tt/novdd/27C"
 
@@ -12154,7 +12154,7 @@ def test_expand_corners_bundle_per_section_libs():
 def test_expand_corners_bundle_mixes_bare_and_per_section_lib_entries():
     """The issue's edge case: a bare-string section (models.lib) and a
     per-section-lib object in the same `sections` array."""
-    (point,) = sim._expand_corners(
+    (point,) = sim.expand_corners(
         {
             "process": [
                 {
@@ -12174,7 +12174,7 @@ def test_expand_corners_bundle_of_bare_strings_declares_no_section_libs():
     """Regression: today's all-bare-string bundle keeps
     `process_section_libs=None` -- the shape every pre-#2522 caller produced,
     which `_write_corner_deck` renders against `models.lib` alone."""
-    (point,) = sim._expand_corners(
+    (point,) = sim.expand_corners(
         {"process": [{"name": "ss", "sections": ["ss", "bjt_ss"]}]}, []
     )
 
@@ -12196,14 +12196,14 @@ def test_expand_corners_bundle_of_bare_strings_declares_no_section_libs():
 )
 def test_expand_corners_bundle_per_section_lib_validation(section, match):
     with pytest.raises(sim.SimError, match=match):
-        sim._expand_corners(
+        sim.expand_corners(
             {"process": [{"name": "tt", "sections": [section]}]},
             [],
         )
 
 
 def test_corner_points_wire_round_trip_preserves_per_section_libs():
-    points = sim._expand_corners(
+    points = sim.expand_corners(
         {
             "process": [
                 "ff",
@@ -12237,7 +12237,7 @@ def test_corner_points_wire_round_trip_preserves_per_section_libs():
 def test_corner_points_wire_round_trip_without_per_section_libs():
     """A pre-#2522 corner list round-trips with `process_section_libs` null,
     and reconstructs the exact shape `_write_corner_deck` used before."""
-    points = sim._expand_corners(
+    points = sim.expand_corners(
         {"process": ["tt", {"name": "ss", "sections": ["ss", "bjt_ss"]}]}, []
     )
     wire = sim._corner_points_to_wire(points)
@@ -12287,7 +12287,7 @@ def test_write_corner_deck_per_section_libs_emit_their_own_lib_file(tmp_path):
 def test_write_corner_deck_unresolved_per_section_libs_use_the_declared_ref(
     tmp_path,
 ):
-    """A point that never went through `_resolve_corner_section_libs` (a
+    """A point that never went through `resolve_corner_section_libs` (a
     direct caller, not `run_sim`) still names the declared ref rather than
     silently falling back to `models.lib`."""
     point = sim.CornerPoint(
@@ -12331,7 +12331,7 @@ def test_write_xyce_deck_per_section_libs_emit_their_own_lib_file(tmp_path):
 
 def test_resolve_corner_section_libs_resolves_relative_to_the_request_dir(tmp_path):
     cap = _write_family_lib(tmp_path, "cap.lib", section="cap_tt")
-    (point,) = sim._expand_corners(
+    (point,) = sim.expand_corners(
         {
             "process": [
                 {"name": "tt", "sections": [{"lib": "cap.lib", "section": "cap_tt"}]}
@@ -12340,7 +12340,7 @@ def test_resolve_corner_section_libs_resolves_relative_to_the_request_dir(tmp_pa
         [],
     )
 
-    libs = sim._resolve_corner_section_libs([point], {}, str(tmp_path))
+    libs = sim.resolve_corner_section_libs([point], {}, str(tmp_path))
 
     assert libs == (str(cap),)
     assert point.process_section_libs_resolved == [str(cap)]
@@ -12351,7 +12351,7 @@ def test_resolve_corner_section_libs_resolves_relative_to_the_request_dir(tmp_pa
 def test_resolve_corner_section_libs_expands_env_vars(tmp_path, monkeypatch):
     cap = _write_family_lib(tmp_path, "cap.lib", section="cap_tt")
     monkeypatch.setenv("PDK_ROOT", str(tmp_path))
-    (point,) = sim._expand_corners(
+    (point,) = sim.expand_corners(
         {
             "process": [
                 {
@@ -12365,7 +12365,7 @@ def test_resolve_corner_section_libs_expands_env_vars(tmp_path, monkeypatch):
         [],
     )
 
-    assert sim._resolve_corner_section_libs([point], {}, str(tmp_path)) == (str(cap),)
+    assert sim.resolve_corner_section_libs([point], {}, str(tmp_path)) == (str(cap),)
 
 
 def test_resolve_corner_section_libs_joins_relative_refs_against_the_pdk_variant(
@@ -12381,7 +12381,7 @@ def test_resolve_corner_section_libs_joins_relative_refs_against_the_pdk_variant
     cap = variant_dir / "cap.lib"
     cap.write_text(".lib cap_tt\n.endl cap_tt\n")
 
-    (point,) = sim._expand_corners(
+    (point,) = sim.expand_corners(
         {
             "process": [
                 {
@@ -12397,7 +12397,7 @@ def test_resolve_corner_section_libs_joins_relative_refs_against_the_pdk_variant
         },
         [],
     )
-    libs = sim._resolve_corner_section_libs(
+    libs = sim.resolve_corner_section_libs(
         [point],
         {"pdk": "sky130A", "pdk_root": str(install_root)},
         str(tmp_path),
@@ -12407,7 +12407,7 @@ def test_resolve_corner_section_libs_joins_relative_refs_against_the_pdk_variant
 
 
 def test_resolve_corner_section_libs_missing_file_raises(tmp_path):
-    (point,) = sim._expand_corners(
+    (point,) = sim.expand_corners(
         {
             "process": [
                 {"name": "tt", "sections": [{"lib": "nope.lib", "section": "cap_tt"}]}
@@ -12417,13 +12417,13 @@ def test_resolve_corner_section_libs_missing_file_raises(tmp_path):
     )
 
     with pytest.raises(sim.SimError, match="corner section library not found"):
-        sim._resolve_corner_section_libs([point], {}, str(tmp_path))
+        sim.resolve_corner_section_libs([point], {}, str(tmp_path))
 
 
 def test_resolve_corner_section_libs_deduplicates_in_first_appearance_order(tmp_path):
     cap = _write_family_lib(tmp_path, "cap.lib", section="cap_tt")
     bjt = _write_family_lib(tmp_path, "bjt.lib", section="bjt_tt")
-    points = sim._expand_corners(
+    points = sim.expand_corners(
         {
             "process": [
                 {
@@ -12442,18 +12442,18 @@ def test_resolve_corner_section_libs_deduplicates_in_first_appearance_order(tmp_
         [],
     )
 
-    assert sim._resolve_corner_section_libs(points, {}, str(tmp_path)) == (
+    assert sim.resolve_corner_section_libs(points, {}, str(tmp_path)) == (
         str(cap),
         str(bjt),
     )
 
 
 def test_resolve_corner_section_libs_leaves_ordinary_points_alone(tmp_path):
-    points = sim._expand_corners(
+    points = sim.expand_corners(
         {"process": ["tt", {"name": "ss", "sections": ["ss", "bjt_ss"]}]}, []
     )
 
-    assert sim._resolve_corner_section_libs(points, {}, str(tmp_path)) == ()
+    assert sim.resolve_corner_section_libs(points, {}, str(tmp_path)) == ()
     assert [p.process_section_libs_resolved for p in points] == [None, None]
 
 
@@ -12880,7 +12880,7 @@ def test_staged_worker_directory_reproduces_model_cards_and_provenance(
     local_decks = _capture_decks(monkeypatch)
     local_report = sim.run_sim(str(request_path))
 
-    points = sim._expand_corners(request["corners"], [])
+    points = sim.expand_corners(request["corners"], [])
     worker_seed = sim._build_remote_request(
         request,
         timeout_s=30.0,
@@ -13766,7 +13766,7 @@ def test_expand_netlist_includes_plain_netlist_untouched(tmp_path):
 
 
 def test_classify_diagnostics_missing_include_ngspice42_wording():
-    diagnostics = sim._classify_diagnostics("Error: .include filename missing\n")
+    diagnostics = sim.classify_diagnostics("Error: .include filename missing\n")
     assert "missing_include" in [d["code"] for d in diagnostics]
 
 
@@ -14450,7 +14450,7 @@ def test_monte_carlo_block_has_no_absent_key_unless_optional(tmp_path, monkeypat
 
 
 def test_expand_corners_units_match_crossed_ids_in_record_order():
-    crossed = sim._expand_corners(
+    crossed = sim.expand_corners(
         {
             "process": ["tt", "ss"],
             "supply_v": {"vdd": [1.62, 1.98]},
@@ -14468,7 +14468,7 @@ def test_expand_corners_units_match_crossed_ids_in_record_order():
         for p in wanted
     ]
 
-    points = sim._expand_corners({"units": units}, [])
+    points = sim.expand_corners({"units": units}, [])
 
     assert [p.corner_id for p in points] == [p.corner_id for p in wanted]
 
@@ -14478,12 +14478,12 @@ def test_expand_corners_units_sparse_set_is_not_crossed():
         {"process": "tt", "supply_v": {"vdd": 1.8, "vin": 0.001 * i}}
         for i in range(810)
     ]
-    assert len(sim._expand_corners({"units": units}, [])) == 810
+    assert len(sim.expand_corners({"units": units}, [])) == 810
 
 
 def test_expand_corners_units_defaults_and_bundle():
     bundle = {"name": "b", "sections": ["s1", "s2"]}
-    points = sim._expand_corners(
+    points = sim.expand_corners(
         {"units": [{"temperature_c": 85}, {"process": bundle}]}, []
     )
 
@@ -14511,11 +14511,11 @@ def test_expand_corners_units_defaults_and_bundle():
 )
 def test_expand_corners_units_validation(corners, exclude, match):
     with pytest.raises(sim.SimError, match=match):
-        sim._expand_corners(corners, exclude)
+        sim.expand_corners(corners, exclude)
 
 
 def test_expand_corners_units_compose_with_monte_carlo():
-    points = sim._expand_corners({"units": [{"process": "tt"}, {"process": "ss"}]}, [])
+    points = sim.expand_corners({"units": [{"process": "tt"}, {"process": "ss"}]}, [])
     expanded, info = sim._expand_monte_carlo(
         points, {"n": 3, "seed": 7, "vary": "mismatch"}
     )
@@ -15529,7 +15529,7 @@ def test_analysis_aborted_is_error_even_when_all_measurements_returned(
 def test_analysis_aborted_absent_without_trailer():
     assert (
         sim._analysis_aborted_diagnostic(
-            _RECOVERED_SINGULAR_MATRIX_LOG, sim._SIMULATION_ABORTED_RE
+            _RECOVERED_SINGULAR_MATRIX_LOG, sim.SIMULATION_ABORTED_RE
         )
         is None
     )
@@ -15598,7 +15598,7 @@ def test_param_brace_in_step_analysis_args_rejected():
 
 def test_par_call_cap_log_classified():
     log = "Circuit: x\nERROR: More than 99 function calls to par()\n"
-    diagnostics = sim._classify_diagnostics(log)
+    diagnostics = sim.classify_diagnostics(log)
     par = [d for d in diagnostics if d["code"] == "par_call_cap"]
     assert len(par) == 1
     assert par[0]["severity"] == "error"
@@ -15616,7 +15616,7 @@ def test_par_call_cap_real_ngspice_46_log_classified():
         "  Limited to 99 per input file\n\n"
         "ERROR: fatal error in ngspice, exit(1)\n"
     )
-    codes = [d["code"] for d in sim._classify_diagnostics(log)]
+    codes = [d["code"] for d in sim.classify_diagnostics(log)]
     assert codes.count("par_call_cap") == 1
 
 

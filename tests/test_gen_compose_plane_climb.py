@@ -251,7 +251,7 @@ def test_automatic_climb_tries_configured_plane_after_primary_fails():
 
 def test_spacing_rejection_climbs_and_uses_actual_width_for_parallel_net():
     from klayout_tools.gen_compose_pad_conflicts import _leg_conflict_message
-    from klayout_tools.gen_compose_routing import _drawn_leg_footprint_region
+    from klayout_tools.gen_compose_routing import drawn_leg_footprint_region
 
     met3 = (70, 20)
     fixture = _same_facing_row_fixture()
@@ -266,7 +266,7 @@ def test_spacing_rejection_climbs_and_uses_actual_width_for_parallel_net():
             return "comes within 0.17um of already-routed net 'PRE'"
         if layer != met3:
             return None
-        region = _drawn_leg_footprint_region(
+        region = drawn_leg_footprint_region(
             points, candidate_width_um, drops, stub, DBU, layer
         )
         reason = _leg_conflict_message(

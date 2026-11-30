@@ -55,7 +55,7 @@ import math
 import os
 from typing import TYPE_CHECKING, Any
 
-from ._jsonnum import is_int, is_number
+from ._jsonnum import is_finite_number, is_int, is_number
 from ._layout import new_canonical_layout, write_layout
 from ._provenance import build_provenance
 from .gen_asap7_tap import ASAP7_SPECS
@@ -273,7 +273,7 @@ from .gen_ring_layout import (
     _guard_ring_layer_params,
     _ring_layout,
     _validate_device_ring_implant_gap,
-    _validate_guard_ring_implant_gap,
+    _validate_standalone_ring_implant_gap,
 )
 from .gen_spec import _GeneratorSpec
 from .pdk import PdkNotFoundError, find_pdk
@@ -2163,18 +2163,16 @@ def _well_island_label_point(ring: dict[str, Any]) -> tuple[float, float] | None
 
 
 def _well_box_um(
-    ring: dict[str, Any], margin_um: float
+    ring: dict[str, Any], margin_um: float, grid_um: float, dbu: float
 ) -> tuple[float, float, float, float]:
-    """The well rectangle enclosing ``ring``'s outer box by ``margin_um`` on
-    every side -- the same shape ``guard_ring``'s ``add_well`` already draws,
-    factored out so ``well_island``'s isolation math and its ``produce_impl``
-    can never derive it differently."""
-    return (
+    """Enclose the tap ring and snap its well outward onto the drawing grid."""
+    box = (
         -margin_um,
         -margin_um,
         ring["outer_w_um"] + margin_um,
         ring["outer_h_um"] + margin_um,
     )
+    return _snap_ring_box_um(box, grid_um, dbu)
 
 
 def _box_separation_um(
@@ -3366,8 +3364,8 @@ def _resolve_params(
             resolved[name] = pdecl.default
     if spec.name == "esd_device":
         _esd_device_resolve_total_width(raw_params, resolved)
-    if spec.name == "guard_ring":
-        _validate_guard_ring_implant_gap(resolved, pdk_info, spec.dbu)
+    if spec.name in ("guard_ring", "well_island"):
+        _validate_standalone_ring_implant_gap(spec.name, resolved, pdk_info, spec.dbu)
     if spec.name == "diode":
         # Before spec.validate: report the family's flavours, not the union (#6630).
         resolve_diode_voltage_class(raw_params, resolved, pdk_info["variant"])
@@ -3382,7 +3380,7 @@ def _coerce_param(generator: str, name: str, value: Any, ptype: int) -> Any:
 
     Decl = kdb.PCellParameterDeclaration
     if ptype == Decl.TypeDouble:
-        if not is_number(value):
+        if not is_finite_number(value):
             raise GenError(f"generator '{generator}': params.{name} must be a number")
         return float(value)
     if ptype == Decl.TypeInt:

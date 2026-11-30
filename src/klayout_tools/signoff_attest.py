@@ -74,7 +74,6 @@ from .build_identity import build_version, klayout_version
 from .env_provenance import find_repo_root
 from .signoff import (
     _ITEMS_REQUIRING_ANCHORED_GENERIC_EVIDENCE,
-    _classify,
     _generic_item_binding_refusal,
 )
 from .signoff_attest_command import _run_command, reset_command_side_channels
@@ -94,6 +93,7 @@ from .signoff_base import (
 from .signoff_base import STREAM_ATTESTABLE_ITEM as STREAM_ATTESTABLE_ITEM
 from .signoff_base import AttestationError as AttestationError
 from .signoff_base import SignoffError as SignoffError
+from .signoff_classify import _classify
 from .signoff_git_source import GitPath, git_entry, git_source
 
 #: The attestation-inventory schema version this build mints against. The
