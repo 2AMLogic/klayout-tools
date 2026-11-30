@@ -1,0 +1,1 @@
+- Blocking batch simulations with explicit hosts now apply the whole-job timeout policy before launch and report the assessment and planned shard count in `environment.remote.job_ceiling` (#8187).
