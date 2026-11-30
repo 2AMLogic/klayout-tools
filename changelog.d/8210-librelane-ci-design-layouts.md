@@ -1,7 +1,8 @@
 - New `tests/test_librelane_ci_design_layouts.py` runs the layouts
   `librelane-ci-designs` ships (five distinct sky130A GDS files at seven
-  paths: the `spm` macro, three distinct `user_proj_example{,2}` macros and
-  the gzipped `aes_example`) through `klt drc` (the curated `sky130` deck and, where a
+  paths, three distinct layouts: the `spm` macro, the `user_proj_example`
+  design as three byte-distinct files that differ only in header metadata and
+  top cell name, and the gzipped `aes_example`) through `klt drc` (the curated `sky130` deck and, where a
   sky130A install and a `klayout` binary exist, the PDK's own pinned
   `sky130A_mr.drc`), `klt extract`, `klt erc` with each layout's own supply
   rails declared, and — for `spm`, the one layout with a matching netlist —

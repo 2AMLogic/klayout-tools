@@ -18,6 +18,10 @@ io_placer/user_proj_example2    clean        clean_partial
 aes_example                     see below    violations
 ==============================  ===========  =============
 
+The three ``user_proj_example`` rows are byte-distinct files of one layout
+(``LayoutDiff``-identical up to the top cell name; they differ in header
+metadata), so they are one design measured three ways, not three results.
+
 ``spm`` alone also has a matching netlist (``spm.nl.v``), so it is the one
 layout ``klt lvs`` runs on (signal ``match``, power ``match``), and it is the
 only layout under ~1 MB: its tests are the default tier. Every check on an

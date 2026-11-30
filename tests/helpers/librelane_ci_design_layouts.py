@@ -95,9 +95,11 @@ SPM = Layout(
     supplies=("VGND", "VPWR"),
 )
 
-#: Four ``user_proj_example`` paths hold three distinct files. Only
-#: ``user_proj_example.gds`` is shared. Labels are ``69/16`` (signal) and ``71/16``
-#: (``vccd1``/``vssd1``), so the stock ``/5`` text layers find no rail.
+#: Four ``user_proj_example`` paths hold three distinct files of one
+#: layout (geometrically identical; they differ in header metadata and top cell
+#: name). Only ``user_proj_example.gds`` is shared. Labels are ``69/16``
+#: (signal) and ``71/16`` (``vccd1``/``vssd1``), so the stock ``/5`` text layers
+#: find no rail.
 UPW = "caravel_upw/macros/"
 IO_PLACER = "io_placer/macros/"
 

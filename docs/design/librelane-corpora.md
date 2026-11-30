@@ -278,7 +278,15 @@ with KLayout 0.30.13 at the pin on 2026-11-30:
 
 "Top-level placements" counts the instances directly under the top cell;
 "masters" the distinct cell types among them. The two `user_proj_example2`
-files are different bytes with the same counts and the same verdicts below.
+files are different bytes but **one layout**: `LayoutDiff` finds them
+identical (cells, instances, shapes, texts), and the 14-byte difference is
+GDS header metadata (`BGNLIB`/`BGNSTR` timestamps and `LIBNAME`).
+`user_proj_example.gds` is the same layout again under another top cell name:
+`LayoutDiff` is `True` once the top cell is renamed, the flattened per-layer
+XOR is empty on every layer, and only the timestamps (and top name) differ. So
+the seven paths are five files but three distinct layouts (`spm`,
+`user_proj_example`, `aes_example`); the `user_proj_example` columns below are
+one design measured on its byte variants, not independent results.
 `spm.magic.gds` is the one file whose top cell is not its file stem, and
 `aes_example.gds.gz` the one gzipped input; `klt` reads both as they ship.
 `double_height/dummy_doubleheight.lef` is a LEF-only dummy macro: nothing to
@@ -298,7 +306,7 @@ verdict alone, at klt `c31c6d29722b`, KLayout 0.30.13 (the standalone binary
 shared dispatch worker while other sweeps ran (upper bounds); the
 maintainer's uncontended measurements are in the issue.
 
-| Check | `spm` | Three `user_proj_example{,2}` layouts (four paths) | `aes_example` |
+| Check | `spm` | `user_proj_example` layout (three files, four paths) | `aes_example` |
 | ---- | ----- | ---------------------------------- | ------------- |
 | `klt drc --deck sky130` (curated) | **clean**, exit 0; 105 rules checked, 48 inapplicable; 7.8 s | **clean**, exit 0; 93 checked, 60 inapplicable; 143 s | not run -- see "Not run" |
 | `klt drc --engine klayout` on the PDK's `sky130A_mr.drc` (`feol=true beol=true floating_met=false offgrid=true`, 256 categories, deck SHA-256 `caf4a6b0…`, both asserted by the test) | **clean**, exit 0; 6.4 s | **clean**, exit 0; 94 s, 1.1 GiB | **clean**, exit 0; 282 s, 2.3 GiB |
