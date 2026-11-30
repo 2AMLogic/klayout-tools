@@ -167,7 +167,8 @@ and leaves area recovery on, which this ABC build enables by default.
 
 Every recipe mapped all four designs under the pins below, and all 16 pairs
 went through `tt_corpus_equiv.py` with the register-transition checker from
-`f4fef5b5ceba`. The mapping pins remain as recorded below. The gate used
+`f4fef5b5ceba`. The mapping pins remain as recorded below; they name the
+mapping build, not the checker. The gate used
 the `yosys` engine for `tt_um_ALU` and
 `yosys-sequential` for the three sequential designs. The default is mapped
 against itself as a control, and that control proved all four pairs. A
@@ -209,9 +210,13 @@ mapping at 1435.1264 µm², 58.8064 µm² below the default. A wider sample is t
 ## Reproducing a Phase 2 number
 
 For `tt_um_LFSR_shivam`, mapped area falls from 352.8384 to 337.8240 µm²
-and instance count rises from 38 to 46. The formal verdict is `equivalent`. The same commands
-regenerate the baseline and the single-recipe results byte for byte when
-every pin below matches; the recipe sweep has its own commands further down.
+and instance count rises from 38 to 46. The formal verdict is `equivalent`.
+Two klt builds take part, and they are not the same one. The mapping runs on
+the klt build pinned below. The proof step needs the register-transition
+checker, which that build lacks, so it runs on a checkout at or after
+`f4fef5b5ceba` ("Toolchain"). "Off the pinned build" records which files the
+commands were measured to reproduce and which they were not. The recipe sweep
+has its own commands further down.
 
 ### Pins
 
@@ -238,13 +243,12 @@ pins.
 ### Toolchain
 
 Yosys must be on `PATH` as the `0.67+post` build at git sha1 `b8e7da6f`, with
-its `yosys-abc` beside it, which is how the runners locate ABC. Any build of
-that source reproduces both files byte for byte. `yosys-abc` compiles its
-build time into its version banner, so every rebuild carries a new
-`(compiled ...)` stamp and a new binary hash; the runners pin the version
+its `yosys-abc` beside it, which is how the runners locate ABC. `yosys-abc`
+compiles its build time into its version banner, so every rebuild carries a
+new `(compiled ...)` stamp and a new binary hash; the runners pin the version
 alone, and two independently built binaries have produced the same mapped
-netlists and byte-identical files on this sample. "Off the pinned build"
-below says what does not reproduce.
+netlists on this sample. "Off the pinned build" below says what was measured
+and what was not.
 
 Install `sky130A` at the pinned `open_pdks` revision, for example with
 [volare](https://github.com/precisioninnovations/volare), and confirm it with
@@ -260,11 +264,22 @@ build it beside the checkout and put it first on `PATH`:
 ```sh
 git clone https://github.com/2AMLogic/klayout-tools.git
 cd klayout-tools
+uv sync --frozen --extra dev    # the checkout's own environment, for the proof step
 git worktree add ../klt-66333db1 66333db112d3d24abbf4cbb4db5886f661e80709
 (cd ../klt-66333db1 && uv sync --frozen --extra dev)
 export PATH="$PWD/../klt-66333db1/.venv/bin:$PATH"
 klt version    # klt 0.9.3.dev5792+g66333db112d3
 ```
+
+The two builds do different jobs. `tt_corpus_baseline.py` and
+`tt_corpus_optimize.py prepare` run `klt synthesize` from `PATH`, so the pinned
+build does the mapping. `tt_corpus_equiv.py` instead imports
+`klayout_tools.equiv` from the Python environment that runs it, and the pinned
+build has no register-transition check: proving with it leaves
+`tt_um_CKPope_top` `unestablished`, as in the first published result. Run the
+proof step with `uv run --frozen`, which uses the checkout's own environment
+rather than the pinned build on `PATH`, and clone a revision at or after
+`f4fef5b5ceba`; its checker is the one the published verdicts came from.
 
 ### Commands
 
@@ -291,8 +306,8 @@ root=$(klt pdk find --pdk sky130A --format json \
     | python -c 'import json, sys; print(json.load(sys.stdin)["root"])')
 lib="$root/libs.ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__tt_025C_1v80.lib"
 sha256sum "$lib"    # 8e78e14442062dba34d414fca6490b2f6b96038d4510d1438ca44fee31487135
-python scripts/tt_corpus_equiv.py --pairs run/pairs.json --output run/verdicts.json \
-    --liberty "$lib"
+uv run --frozen python scripts/tt_corpus_equiv.py --pairs run/pairs.json \
+    --output run/verdicts.json --liberty "$lib"
 python scripts/tt_corpus_optimize.py report --pairs run/pairs.json \
     --verdicts run/verdicts.json --output run/results.json
 cmp run/results.json tests/corpus/tt_sky130_optimized.json
@@ -331,7 +346,7 @@ then runs the same gate and the same single-recipe report on each, with
 ```sh
 python scripts/tt_corpus_optimize.py prepare --all-recipes --work-dir sweep
 for recipe in sweep/*; do
-    python scripts/tt_corpus_equiv.py --pairs "$recipe/pairs.json" \
+    uv run --frozen python scripts/tt_corpus_equiv.py --pairs "$recipe/pairs.json" \
         --output "$recipe/verdicts.json" --liberty "$lib"
     python scripts/tt_corpus_optimize.py report --pairs "$recipe/pairs.json" \
         --verdicts "$recipe/verdicts.json" --output "$recipe/results.json"
@@ -344,32 +359,53 @@ cmp sweep/recipes.json tests/corpus/tt_sky130_recipes.json
 
 `--recipe <name>` maps that one recipe into `--work-dir` instead; without
 either option `prepare` maps recipe one, which is what the single-recipe
-commands rely on. The first `cmp` is silent because recipe one is the single
-configuration: its `results.json` is the published single-recipe file, byte
-for byte. The multi-recipe `report`, backed by `tt_corpus_recipes.py`, reads
-one results file per recorded recipe, refuses files measured under different
-pins or listing different designs, and writes `tt_sky130_recipes.json` from
-the baseline areas and the proven areas only. The second `cmp` is silent
-when it reproduced. On 2026-11-30 all four `cmp` calls on this page were
-silent on a host with the build recorded under "Off the pinned build".
+commands rely on. The first `cmp` is silent when the run reproduced, because
+recipe one is the single configuration: its `results.json` is the published
+single-recipe file. The multi-recipe `report`, backed by
+`tt_corpus_recipes.py`, reads one results file per recorded recipe, refuses
+files measured under different pins or listing different designs, and writes
+`tt_sky130_recipes.json` from the baseline areas and the proven areas only.
+The second `cmp` is silent when it reproduced. No run of these commands
+against the files this page ships is recorded; "Off the pinned build" says
+which files each recorded run covered.
 
 ### Off the pinned build
 
 A rebuilt `yosys-abc` is on the pinned build: the runners pin the ABC
-version, not the binary, so the commands above reproduce both files on any
-build of the pinned Yosys source. On 2026-11-28 a host with the pinned Yosys,
+version, not the binary, so a rebuild of the pinned Yosys source maps the
+sample to the same netlists. On 2026-11-28 a host with the pinned Yosys,
 PDK and Liberty, a rebuilt `yosys-abc` (`UC Berkeley, ABC 1.01 (compiled
 Nov 22 2026 07:08:28)`, SHA-256
 `339f646104bb8238308cdffbb472aec78088851c2bf593e0f6cd8aef12519eae`)
 and KLayout 0.30.13 produced the four mapped baseline netlists with the
 `baseline_sha256` digests published in `tt_sky130_optimized.json`, and with
 klt `0.9.3.dev6021+gbfcb6cee90ee` it reproduced the four counts. On
-2026-11-29 both `cmp` calls above were silent on a host with that binary and
-the pinned klt. On 2026-11-30 a host with a from-source GNU build of the
-pinned Yosys, so with the pinned banner, and its `yosys-abc` (`UC Berkeley,
-ABC 1.01 (compiled Nov 30 2026 12:14:42)`, SHA-256
-`e00c42d2fb7c46f2b5d538029c6e45835e287154f2ee1a0222c90cd54eaf105f`)
-made all four `cmp` calls on this page silent with the pinned klt.
+2026-11-29 the baseline and single-recipe `cmp` calls were silent on a host
+with that binary and the pinned klt, against the single-recipe file published
+then, in which `tt_um_CKPope_top` was `unestablished`. On 2026-11-30 a host
+with a from-source GNU build of the pinned Yosys, so with the pinned banner,
+and its `yosys-abc` (`UC Berkeley, ABC 1.01 (compiled Nov 30 2026 12:14:42)`,
+SHA-256 `e00c42d2fb7c46f2b5d538029c6e45835e287154f2ee1a0222c90cd54eaf105f`)
+made all four `cmp` calls on this page silent with the pinned klt, against an
+earlier head of the pull request that added the sweep. Its files were
+`tt_sky130_optimized.json` with SHA-256
+`9f12cc4b7377b6da5faab55a570c0fdde0d1b95b483a9573dd00e20f7b96bc48` and
+`tt_sky130_recipes.json` with
+`d6054963d4920ed1c19468d13a49e766a3f2b78707ddac4b83ee37c87af3f9b2`, which
+predate the register-transition check. Those are not the files shipped here.
+
+The shipped files, SHA-256
+`183fa30e4830b5e9ca3253473383e0e61508394562d1faf8ae4e1d27f8bcc84e` and
+`1e1b2ac60916e983ea0ddc9c145fc67264682a33de0aa6b40e7a7e3939052ef8`, differ
+from those only in the `tt_um_CKPope_top` verdicts and areas, now proven by
+the checker of `f4fef5b5ceba`, and in the summary counts that follow from
+them. Every mapped `candidate_sha256` and every `pins` value is unchanged, so
+the mapping still reproduces on the pinned klt. They were regenerated on a
+tree that carries the checker, and no committed file records which klt build
+ran the proofs: `pins` names the mapping build, not the checker. A replay of
+the commands above, with the pinned klt mapping and a checkout at or after
+`f4fef5b5ceba` proving, against these shipped files is not recorded. Until
+one is, treat a silent `cmp` as the expected outcome, not a measured one.
 
 Any other difference is off the pinned build. The runners compare the whole
 pin set and exclude any row measured under a different one, so a different
@@ -463,9 +499,12 @@ license.
   register-transition check. All 16 recipe pairs proved equivalent.
 - The measured areas and counts compare two klt mappings on that library. No external
   tool, no other library and no author's own flow was measured.
-- Byte-exact regeneration of the Phase 2 files is confirmed for the pinned
-  Yosys source only, on two independently built `yosys-abc` binaries; no
-  other Yosys or ABC version has been measured against it.
+- The mapped netlists regenerate identically for the pinned Yosys source
+  only, on two independently built `yosys-abc` binaries; no other Yosys or
+  ABC version has been measured against it. The verdicts in the shipped
+  Phase 2 files depend on the register-transition checker of `f4fef5b5ceba`,
+  which the pinned klt lacks, and no byte-exact regeneration of the shipped
+  files with the documented commands is recorded ("Off the pinned build").
 - The Phase 1 campaign ran `klt 0.9.0` on KLayout 0.30.13 with a
   300-second limit per stage. 19 DRC and 43 extraction timeouts are limits
   of that run, not verdicts on the designs. All eight designs with DRC
