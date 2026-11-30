@@ -183,23 +183,13 @@ def _gate_level_power_pin_evidence(
     flip-flops declare ``Q``, the clock buffers ``X``, and neither declares
     ``Y``, while all three declare the four supplies.
 
-    Both conditions keep the universe free of any hardcoded per-PDK name
-    table (sky130's ``VPWR``/``VGND``/``VPB``/``VNB`` vs. gf180mcu's
-    ``VDD``/``VSS``/``VNW``/``VPW``) and of any cell-name glob
-    (``fill_*``/``tap*``, the superseded ``docs/cli/lvs.md`` workaround).
+    These rules need no PDK-specific pin lists or cell-name patterns, such
+    as the earlier fill and tap cell workaround in ``docs/cli/lvs.md``.
 
-    **Restricting the candidate set to cells the reference instantiates is
-    the whole point, not an optimisation.** The obvious wider version --
-    "every pin name anywhere in the library that is not in the reference's
-    signal-pin universe" -- is unsound in exactly the direction this
-    function exists to prevent: in a library containing ``dfxtp_1``
-    (``CLK D Q VGND VNB VPB VPWR``), a reference that only instantiates
-    inverters and buffers mentions ``CLK``/``D``/``Q`` nowhere, so they
-    would be admitted as "power" pins and a stray, genuinely
-    signal-bearing ``dfxtp_1`` master in the layout would be pruned as
-    power-only -- masking a real missing-cell defect. A cell the reference
-    never instantiates contributes nothing here, so its signal pins can
-    never be mistaken for power pins.
+    Only cells instantiated in the reference supply evidence. For example,
+    if the library has a flip-flop but the reference only uses buffers, treating
+    the flip-flop's unused CLK/D/Q pins as supplies could prune a stray
+    flip-flop from the layout and hide a missing-cell defect.
 
     **Where the evidence genuinely runs out, and why it is reported rather
     than guessed at.** Condition 2 is a cross-master corroboration, so it
@@ -272,28 +262,10 @@ def _gate_level_power_pin_evidence_detail(
     top-level ``reason`` name each uncorroborated library so a reader can
     discount it.
 
-    **A library master that declares zero pins is no evidence and is
-    skipped (issue #8297).** Condition 2 intersects the declared pin set of
-    every instantiated master, and a master whose library declaration lists
-    no pins contributes an empty set -- which empties the intersection, and
-    with it the whole universe, however many well-formed masters share it.
-    The literal reading ("not every instantiated master declares a supply")
-    is rejected because it lets a declaration that carries no information
-    about supplies switch the power check off: *declaring* such a cell (the
-    workaround a user reaches for when a reference instantiates a cell the
-    library does not list) would turn the check off while *not* declaring it
-    leaves it on. A pin-less master declares no pin that could be mistaken
-    for a supply -- condition 2's whole purpose -- and has no layout-side pin
-    connection to compare, so dropping it loses no guard. This is the same
-    "zero declared pins is no evidence" discipline :func:`_is_power_only_circuit`
-    and :func:`_reference_power_only_masters` already apply. The skip happens
-    before ``masters``, the intersection and the per-library ``groups`` are
-    touched, so such a master is absent from ``masters`` (which stays "the
-    evidence the rule was applied to" -- ``_power_pins_derivation``'s
-    ``reason`` counts it), from the distinct-shape count, and from every
-    ``libraries[]`` record. When *every* instantiated master declares zero
-    pins the result is the same "no evidence" as a reference that
-    instantiates no library cell at all.
+    Skip masters with zero declared pins before counting masters or grouping by
+    library (issue #8297). Intersecting with an empty set would erase the supply
+    evidence from every other cell. If all masters are pinless, the check
+    reports that it has no evidence.
     """
     if not library_pin_orders:
         return None, [], False, None
