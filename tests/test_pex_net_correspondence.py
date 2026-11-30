@@ -24,15 +24,13 @@ import subprocess
 import klayout.db as kdb
 import pytest
 
+from helpers.extract_inverter_fixtures import _make_sg13cmos5l_inverter_layout
 from klayout_tools.pex_merged_leg import merged_runset_extract
 from klayout_tools.pex_net_correspondence import (
     correspondence,
     preferred_renames,
 )
 from klayout_tools.pex_runset import PexExtractOptions, PexRunset
-from test_extract_body_nets_sg13cmos5l import (
-    _make_sg13cmos5l_inverter_layout,
-)
 
 #: The fixture's own layers (see ``_make_sg13cmos5l_inverter_layout``):
 #: activ 1/0, gatpoly 5/0, cont 6/0, metal1 8/0, nwell 31/0, labels 8/2.
