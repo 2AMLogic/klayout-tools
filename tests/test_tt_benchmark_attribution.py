@@ -144,6 +144,29 @@ def test_guide_hashes_match_the_published_files():
         assert sha256(file) == digest.strip("`"), path
 
 
+def test_published_results_are_written_in_the_order_report_emits():
+    """``cmp run/results.json`` is byte-exact, so key order is part of the file.
+
+    ``prepare`` returns the manifest keys and ``report`` appends its counts, so a
+    results file in any other order cannot be what the documented sequence writes.
+    """
+    text = (CORPUS / RESULTS).read_text()
+    data = json.loads(text)
+    assert list(data) == [
+        "schema_version",
+        "shuttle",
+        "pins",
+        "optimization",
+        "total",
+        "designs",
+        "reported",
+        "excluded",
+        "timing_reported",
+        "timing_excluded",
+    ]
+    assert text == json.dumps(data, indent=2) + "\n"
+
+
 def test_guide_states_the_published_pins():
     guide = GUIDE.read_text()
     baseline = load(BASELINE)

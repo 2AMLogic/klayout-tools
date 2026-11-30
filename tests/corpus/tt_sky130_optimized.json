@@ -1,4 +1,6 @@
 {
+  "schema_version": 1,
+  "shuttle": "tt06",
   "pins": {
     "yosys": "Yosys 0.67+post (git sha1 b8e7da6f40ae8f552c116bf6c359b07c6533e159, Release, GNU /usr/bin/c++ 13.3.0)",
     "abc": "UC Berkeley, ABC 1.01",
@@ -14,6 +16,19 @@
     },
     "openroad": "26Q3-1510-g6cb3f2b704"
   },
+  "optimization": {
+    "name": "abc-area-map",
+    "request_difference": {
+      "synthesis": {
+        "abc_script": "area.abc"
+      }
+    },
+    "abc_script": {
+      "path": "area.abc",
+      "sha256": "f7ab4fd5aaa2fca7ecbd4809d8f92a17cfcf543e063b26214e359e5c5bdad191"
+    }
+  },
+  "total": 4,
   "designs": [
     {
       "macro": "tt_um_8bitALU",
@@ -110,21 +125,6 @@
       "slack_delta_ns": -0.0457
     }
   ],
-  "schema_version": 1,
-  "shuttle": "tt06",
-  "optimization": {
-    "name": "abc-area-map",
-    "request_difference": {
-      "synthesis": {
-        "abc_script": "area.abc"
-      }
-    },
-    "abc_script": {
-      "path": "area.abc",
-      "sha256": "f7ab4fd5aaa2fca7ecbd4809d8f92a17cfcf543e063b26214e359e5c5bdad191"
-    }
-  },
-  "total": 4,
   "reported": 4,
   "excluded": 0,
   "timing_reported": 3,
