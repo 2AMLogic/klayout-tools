@@ -643,6 +643,44 @@ check kind, threshold, optional second layer) that drives those check
 primitives — not the official sky130 `.lydrc` script executed verbatim. See
 "Coverage" below for what that means for rule fidelity.
 
+#### Cost on dense `li1` (issue #8312, measured 2026-11-30)
+
+Measurements on one pinned layout, one low-priority worker thread, KLayout
+0.30.13, `klt` at `a2193e75f9d0`:
+`librelane-ci-designs` @ `eef8e18b03c4d5fadbaa48a6a72c2b9aee7e5372`,
+`caravel_upw/macros/user_proj_example.gds` (SHA-256 starts `0965cfe3c5e6`;
+53,229 top-level placements, 129,784 `li1` shapes, 0 violations for both
+rules below). The corpus is fetched by `scripts/fetch-librelane-corpora.sh`
+into a gitignored cache; none of it is committed.
+
+| Step (seconds) | `li1.space.1` | `li1.enclosing.licon1.1` |
+| --- | ---: | ---: |
+| Merge `li1` | 0.42 | 0.43 |
+| Merge `licon1` | n/a | 0.75 |
+| KLayout edge-pair check (`space_check` / `enclosing_check`) | 28.54 | 18.12 |
+| Escape pass (`licon1 - li1`) | n/a | 0.61 |
+| Whole rule | 28.97 | 19.96 |
+
+On this macro the flat edge-pair primitives account for 46.66 s of the
+48.93 s combined; merging and the containment subtraction are each under a
+second. (A full-deck run on a loaded host, load about 13, took 50.6 s and
+39.3 s for these two rules; those are upper bounds.) These figures describe
+this macro on this date. They are not a per-shape cost model and do not rule
+out other optimizations.
+
+**A hierarchical region build is not a safe speed-up for spacing.** Building
+both regions from one shared single-threaded `DeepShapeStore` brought the two
+rules to 5.16 s and 5.51 s with identical results on the macro, but it changes
+`li1.space.1` results on legal hierarchical inputs. An 824-byte layout (0.001
+um DBU, shapes on GDS 67/20, four cell definitions with rotated, mirrored and
+arrayed instances) reports **7** spacing violations through the flat path and
+**9** through the hierarchical one; across 40 generated mixed-hierarchy
+layouts, 39 gave different spacing edge-pair counts. The curated engine
+therefore keeps the flat `merged()` + `space_check` path. The enclosure
+primitive and escape-geometry union agreed across the same 40 layouts, but
+full public enclosure equivalence was not established, so no enclosure-only
+change is shipped either.
+
 ### `"klayout"` (issue #565 — opt-in, run the PDK's own native deck)
 
 Wraps the standalone `klayout` application binary as a subprocess, the same
