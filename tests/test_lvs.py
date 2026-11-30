@@ -8461,7 +8461,7 @@ def test_rerun_reconstructs_compare_parameters(tmp_path):
     assert request["options"]["compare_parameters"] == {"NFET": ["W"]}
 
     # `null`/omitted stays omitted, not reconstructed as `{}` (which
-    # `_parse_compare_parameters` would itself reject as invalid).
+    # `parse_compare_parameters` would itself reject as invalid).
     committed["options"]["compare_parameters"] = None
     request = lvs._reconstruct_lvs_request(committed)
     assert "compare_parameters" not in request.get("options", {})

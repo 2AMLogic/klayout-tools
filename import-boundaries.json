@@ -571,6 +571,7 @@
         "klayout_tools.lvs_base",
         "klayout_tools.lvs_body",
         "klayout_tools.lvs_combine",
+        "klayout_tools.lvs_compare_parameters",
         "klayout_tools.lvs_coverage",
         "klayout_tools.lvs_deck_defaults",
         "klayout_tools.lvs_finfet",
