@@ -6,7 +6,8 @@ import os
 import re
 from typing import Any
 
-from .pdk_store import client_pdk_stamp
+from .pdk_store import STORE_LAYOUTS, client_pdk_stamp, install_facts
+from .sim_batch_contract_worker import _bounded_str
 from .sim_errors import SimError, request_options
 
 PDK_EXPECT_FIELD = "pdk_expect"
@@ -74,6 +75,68 @@ def observed_stamp(value: Any, request: dict[str, Any] | None) -> Any:
             return None
         return value.lower()
     return value
+
+
+def bounded_store_evidence(capture: dict[str, Any]) -> dict[str, Any]:
+    """The worker's own install evidence (issue #8007), re-validated and
+    bounded: ``{"install": {sha256, version, via, synced} | None,
+    "store_layout": manager_family | legacy_manager | flat | None}``. Each is
+    ``None`` -- unknown -- when the capture carries no usable value: an older
+    worker's capture has neither field, and an object with no valid fact is
+    no evidence."""
+    install = capture.get("install")
+    facts = install_facts(install) if isinstance(install, dict) else None
+    layout = capture.get("store_layout")
+    return {
+        "install": {key: _bounded_str(value) for key, value in facts.items()}
+        if facts
+        else None,
+        "store_layout": layout
+        if isinstance(layout, str) and layout in STORE_LAYOUTS
+        else None,
+    }
+
+
+def decks_execute_declared_inputs(request: dict[str, Any] | None) -> bool:
+    """Whether a deck-list request holds a unit whose ``.include``/``.lib``
+    closure stages one of that unit's own declared ``inputs[]`` (issue
+    #7981): the engine then executes client-supplied bytes, so the worker
+    image's PDK stamp does not describe every model file the job ran. The
+    unit-relative destinations are compared within a unit; a declared input
+    no directive reads does not count. Never raises."""
+    decks = (request or {}).get("decks")
+    if not isinstance(decks, list):
+        return False
+    for unit in decks:
+        if not isinstance(unit, dict):
+            continue
+        declared = _destinations(unit.get("inputs"))
+        staged = _destinations(unit.get("includes"))
+        if not declared.isdisjoint(staged):
+            return True
+    return False
+
+
+def _destinations(refs: Any) -> set[str]:
+    """The unit-relative ``name`` of every well-formed ``{staged, name}``
+    reference in a worker-form unit list."""
+    if not isinstance(refs, list):
+        return set()
+    return {
+        ref["name"]
+        for ref in refs
+        if isinstance(ref, dict) and isinstance(ref.get("name"), str)
+    }
+
+
+def stamp_scope(captured: dict[str, Any], request: dict[str, Any] | None) -> str:
+    """What the worker's ``pdk.stamp_*`` covers: ``image`` when the model
+    bytes that ran were not the image tree's own -- ``models_staged`` (issue
+    #4020) or a deck executing a declared input (issue #7981) -- and
+    ``executed`` otherwise."""
+    if captured.get("models_staged") is True or decks_execute_declared_inputs(request):
+        return "image"
+    return "executed"
 
 
 def _compare_pdk_stamps(

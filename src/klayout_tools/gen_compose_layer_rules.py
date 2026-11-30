@@ -29,7 +29,7 @@ from .gen_compose_base import (
 )
 
 
-def _resolve_route_layer(variant: str, layer_role: str) -> tuple[int, int]:
+def resolve_route_layer(variant: str, layer_role: str) -> tuple[int, int]:
     """Resolve a role using the generator's own PDK layer map.
 
     Unknown variants, unsupported roles and roles without a layer are errors.
@@ -74,7 +74,7 @@ def routing_planes_above(
 
 def alternative_routing_roles(variant: str, primary_role: str) -> tuple[str, ...]:
     """List named metal planes above then below primary, or bottom-up if off-stack."""
-    primary = _resolve_route_layer(variant, primary_role)
+    primary = resolve_route_layer(variant, primary_role)
     family = _pdk_family(variant)
     planes = _variant_planes(get_extraction_deck(family), variant)
     if primary in planes:
@@ -110,7 +110,7 @@ def _route_spacing_rule(
     return _min_rule_um_for_layer(variant, layer, "space")
 
 
-def _min_width_um_for_layer(
+def min_width_um_for_layer(
     variant: str, layer: tuple[int, int] | None
 ) -> tuple[float, str] | None:
     return _min_rule_um_for_layer(variant, layer, "width")
@@ -137,7 +137,7 @@ def _min_area_um2_for_layer(
     ``ExtractionDeck``/``DrcRule`` set ``klt drc`` judges composed geometry
     with, never a private, hard-coded threshold (issue #2072).
 
-    Mirrors :func:`_min_width_um_for_layer` above, generalised to ``"area"``
+    Mirrors :func:`min_width_um_for_layer` above, generalised to ``"area"``
     rules -- used by :func:`_landing_pad_side_um_for_layer` below to floor a
     via-drop's landing-pad square against whichever metal level it actually
     lands on. Returns ``(threshold_um2, rule_id)`` for the *largest*
@@ -149,7 +149,7 @@ def _min_area_um2_for_layer(
     ``layer`` is ``None``, the layer has no such rule in the resolved deck,
     or the PDK family/deck cannot be resolved at all -- an unresolvable
     family degrades this check to a no-op, exactly like
-    :func:`_min_width_um_for_layer` does.
+    :func:`min_width_um_for_layer` does.
     """
     if layer is None:
         return None
@@ -214,7 +214,7 @@ def _top_metal_width_floor_um(
 
     The single lookup both pad-size resolvers compose as a ``max``: the
     drawing-path floor :func:`_landing_pad_floor_um` (whose result
-    :func:`_resolve_landing_pad_sizes` actually draws) and the search
+    :func:`resolve_landing_pad_sizes` actually draws) and the search
     predictor :func:`_landing_pad_side_um_for_layer` -- one table, so the
     drawn pads and the landing search can never disagree on it again.
     The exact-variant dict lookup gates the (unraisable-for-these-
@@ -254,7 +254,7 @@ def _top_metal_area_floor_side_um(
 def _landing_pad_side_um_for_layer(variant: str, layer: tuple[int, int]) -> float:
     """A landing pad's baseline/area side length (um) on ``layer`` (#2072).
 
-    :func:`_resolve_landing_pad_sizes` additionally applies each hop's
+    :func:`resolve_landing_pad_sizes` additionally applies each hop's
     via-enclosure floor before passing the final size into drawing (#2074).
 
     A via-drop's landing pad (``_VIA_LANDING_SIZE_UM``, sized from the PDK's
@@ -437,7 +437,7 @@ def _landing_pad_side_um_for_pair(
     return override_um
 
 
-def _resolve_landing_pad_sizes(
+def resolve_landing_pad_sizes(
     routed_geometry: list[dict[str, Any]],
     variant: str,
     via_drop_size_um: dict[tuple[int, int], float],

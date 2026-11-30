@@ -109,7 +109,7 @@ def test_sky130_poly_primary_searches_the_metal_stack(tmp_path, pdk_root, capsys
     request["routing"] = {"layer_role": "poly", "width_um": 0.17}
     baseline = _run_cli(path, request, capsys, 3)
     assert baseline["unrouted_nets"] == ["NET_H", "NET_V1", "NET_V2"]
-    assert "no via-drop" in baseline["nets"][0]["legs"][0]["reason"]
+    assert "issue #7957" in baseline["nets"][0]["legs"][0]["reason"]
     request["routing"].update(suggest_layers=True, suggest_layers_budget=1)
     partial = _run_cli(path, request, capsys, 3)["layer_suggestions"]
     assert partial["status"] == "budget_exhausted"

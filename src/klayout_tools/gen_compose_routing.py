@@ -1,7 +1,7 @@
 """Two- and multi-pin Manhattan routing subsystem for ``klt gen-compose``.
 
 Split out of ``gen_compose.py`` (issue #1708) as the routing half of that
-module -- layer resolution (:func:`_resolve_route_layer` and friends)
+module -- layer resolution (:func:`resolve_route_layer` and friends)
 through the two-pin (:func:`route_two_pin`) and bundle/N-pin
 (:func:`route_bundle`) routers, ending at :func:`_declare_only_bundle_result`
 (the ``route_bundle``-shaped stand-in :func:`~klayout_tools.gen_compose.compose`
@@ -16,7 +16,7 @@ for the same reason -- this file reaching its own per-file size ratchet
 ceiling, leaving routing work no headroom: the own-block via-cut clearance
 check into ``gen_compose_via_cuts.py`` (#5398), and, in #5426, layer-rule
 resolution into :mod:`~klayout_tools.gen_compose_layer_rules` (the
-``_resolve_route_layer``/width/area/enclosure/landing-pad lookups named
+``resolve_route_layer``/width/area/enclosure/landing-pad lookups named
 above) plus the pin helpers and plane-changing leg routing
 (``_pin_ref`` .. ``_plane_change_failure``, #2930) into
 :mod:`~klayout_tools.gen_compose_plane_change`. Both #5426 modules are
@@ -63,7 +63,6 @@ from .gen_compose_base import (
     GenComposeError,
     _port_has_geometry,
 )
-from .gen_compose_base import _drop_array_extra_um as _drop_array_extra_um
 
 # Layer-rule resolution (``routing.layer_role`` -> ``(layer, datatype)`` and
 # the deck floors that pair implies) lives in ``gen_compose_layer_rules``
@@ -97,14 +96,14 @@ from .gen_compose_layer_rules import (
     _min_enclosing_margin_um_for_layer as _min_enclosing_margin_um_for_layer,
 )
 from .gen_compose_layer_rules import (
-    _min_width_um_for_layer as _min_width_um_for_layer,
-)
-from .gen_compose_layer_rules import (
     _port_own_layer,
-    _resolve_route_layer,
+    resolve_route_layer,
 )
 from .gen_compose_layer_rules import (
-    _resolve_landing_pad_sizes as _resolve_landing_pad_sizes,
+    min_width_um_for_layer as min_width_um_for_layer,
+)
+from .gen_compose_layer_rules import (
+    resolve_landing_pad_sizes as resolve_landing_pad_sizes,
 )
 from .gen_compose_pad_notch import _pad_introduced_notches_dbu
 from .gen_compose_plane_change import (
@@ -192,6 +191,15 @@ def _endpoint_stub_widen_um(
 #: (issue #1567).
 _ViaDropHop = tuple[tuple[int, int], tuple[int, int], tuple[int, int]]
 
+#: Rejection for a backbone outside ``deck.metals`` whose pin is on it (#7957).
+_BACKBONE_OFF_METALS_REASON = (
+    "the backbone is outside the PDK's metals stack and has no contact to the "
+    "pin's metal pad. Set the applicable connectivity[].legs[].layer_role or "
+    "connectivity[].layer_role to a metal role, or clear the override to inherit "
+    "a metal role. If the leg inherits routing.layer_role, set that default to a "
+    "metal role. Alternatively, use a port on the backbone's own layer (issue #7957)"
+)
+
 
 def _resolve_via_drop_layer(
     deck: ExtractionDeck,
@@ -213,7 +221,10 @@ def _resolve_via_drop_layer(
 
     Returns ``(ladder, error)``:
 
-    * ``(None, None)`` -- draw directly when the layers match.
+    * ``(None, None)`` -- no drop needed: ``port_layer`` already *is* ``route_layer``
+      (the pre-#454 single-metal path, unchanged), or no stack joins them to walk:
+      ``route_layer`` is not a member of ``deck.metals`` and neither is ``port_layer``,
+      or ``port_layer`` is ``deck.nwell`` (a well, not a terminal; as before).
     * ``(ladder, None)`` -- a drop is needed and fully resolved. ``ladder`` is
       a non-empty, ordered tuple of :data:`_ViaDropHop` entries -- one per via
       the backbone must drop through between ``route_layer`` and
@@ -232,8 +243,12 @@ def _resolve_via_drop_layer(
       licon/comp-contact that lands on ``deck.metals[0]``), followed by the
       ordinary metals-stack hops up to ``route_layer`` -- a real contact
       reaching the diffusion, not just a metal stub sitting near it.
-    * ``(None, reason)`` -- the router has no supported via path between the
-      layers. The caller reports the leg as unroutable.
+    * ``(None, reason)`` -- a drop is needed but not resolvable (the deck
+      declares no via for one of the hops the ladder needs; the pin is a
+      bare-``poly`` gate; the backbone is outside ``deck.metals`` while the
+      pin is on it, issue #7957; or the pin is on a layer outside the stack
+      that no via reaches, e.g. a MiM plate) -- the caller reports the net
+      unroutable rather than drawing a disconnected short.
 
     That last case is issue #492: before it, a metal-role backbone ending on
     a bare-poly gate port fell into the ``(None, None)`` "unrelated role,
@@ -242,27 +257,19 @@ def _resolve_via_drop_layer(
     joining the two. That is an open net (or, where the stub crosses other
     geometry, a short) that only a later ``klt drc``/``klt extract``/``klt
     lvs`` run would surface, with nothing pointing back at the cause. It is
-    now an explicit rejection naming the fix. Issue #1894 found the same
-    failure shape one branch over: a diffusion-role port (``deck.active``)
-    fell into that same "unrelated role, nothing to do" branch, so no
-    licon/mcon contact was ever drawn between the routed metal and the
-    diffusion it was meant to strap -- ``"routed": true`` and a clean ``klt
-    drc`` both held while `klt extract` recovered either an unstrapped node
-    (the strap never landed) or a short (an unrelated net's own via-drop
-    landing pad overlapped the un-tracked stub, invisible to the same-block
-    footprint-collision check since it never saw a landing pad for this leg
-    at all). That branch is now resolved via ``deck.contact`` instead,
-    exactly like the bare-poly case above but with a real contact available.
+    now an explicit rejection naming the fix. Issue #1894 found the same failure
+    shape one branch over (a diffusion-role pin), issue #7957 on the backbone side.
     """
     if route_layer == port_layer:
         return None, None
     try:
         route_idx = deck.metals.index(route_layer)
     except ValueError:
-        return None, (
-            "the route is outside the deck's metal stack and no via-drop "
-            "connects it to this pin's layer"
-        )
+        # The backbone itself is not on a declared routing-metal level (e.g.
+        # routing.layer_role "tap"/"poly"): no metals stack to drop through, so
+        # it draws directly as before #454 -- unless the pin *is* on the stack
+        # (issue #7957): no via joins them, so the stripe would only overlap.
+        return None, _BACKBONE_OFF_METALS_REASON if port_layer in deck.metals else None
     try:
         port_idx = deck.metals.index(port_layer)
     except ValueError:
@@ -324,7 +331,7 @@ def _resolve_via_drop_layer(
                         "the resolved PDK's extraction deck declares no via "
                         f"connecting deck metals[{via_index}] and "
                         f"metals[{via_index + 1}] -- needed for a via-drop "
-                        "ladder between routing.layer_role's metal (deck "
+                        "ladder between the backbone metal (deck "
                         f"metals[{route_idx}]) and this pin's own diffusion "
                         "layer (reached via deck.contact)"
                     )
@@ -336,6 +343,8 @@ def _resolve_via_drop_layer(
                     )
                 )
             return tuple(contact_ladder), None
+        if port_layer == deck.nwell:
+            return None, None  # a well is not a terminal: direct landing kept (#7957)
         return None, (
             "this pin is outside the deck's metal stack and the router has "
             "no supported via-drop to its layer"
@@ -348,7 +357,7 @@ def _resolve_via_drop_layer(
                 "the resolved PDK's extraction deck declares no via "
                 f"connecting deck metals[{via_index}] and "
                 f"metals[{via_index + 1}] -- needed for a via-drop ladder "
-                f"between routing.layer_role's metal (deck "
+                f"between the backbone metal (deck "
                 f"metals[{route_idx}]) and this pin's own layer (deck "
                 f"metals[{port_idx}])"
             )
@@ -369,7 +378,7 @@ def _resolve_cross_block_route_layer(
     via_layers)`` (issue #1168).
 
     ``routing.layer_role`` resolves to exactly one ``(layer, datatype)`` pair
-    for the whole composition (:func:`_resolve_route_layer`) -- a net whose
+    for the whole composition (:func:`resolve_route_layer`) -- a net whose
     backbone must cross an *intermediate* block's own same-layer pin (the
     canonical case: a same-block self-net leg bussing two of a matched
     array's terminals together across a third terminal sitting between them,
@@ -378,35 +387,34 @@ def _resolve_cross_block_route_layer(
     move to a second layer, even for nets that never needed it. This resolves
     an optional *second*, higher metal role -- the one :func:`route_two_pin`
     retries a same-layer-short leg on instead of rejecting it outright -- via
-    the *same* ``_PDK_ROLE_LAYERS`` table :func:`_resolve_route_layer` reads
+    the *same* ``_PDK_ROLE_LAYERS`` table :func:`resolve_route_layer` reads
     (never a second, private layer map).
 
-    Reuses :func:`_resolve_via_drop_layer` verbatim to confirm the two
-    resolved layers are connectable by a via-drop ladder in the resolved PDK
-    family's own ``ExtractionDeck.metals``/``.vias`` stack, and to resolve
-    which via(s) connect them -- the identical hop-resolution logic
-    :func:`route_two_pin`'s check 6 (via-drop) already relies on, called here
-    with the roles reversed (``route_layer`` slot = the cross-block layer,
-    ``port_layer`` slot = the primary ``layer_role``) rather than
-    reimplemented a second time. ``via_layers`` is returned for
-    completeness/testability only -- the actual via-drop(s) a leg falling
-    back to this cross layer needs are re-resolved per pin by check 6 itself
-    (:func:`route_two_pin`), since that is also where a pin's own reported
-    layer, not just the two routing layers, enters the picture.
+    Reuses :func:`_resolve_via_drop_layer` verbatim to confirm the two resolved layers
+    are connectable by a via-drop ladder in the resolved PDK family's own
+    ``ExtractionDeck.metals``/``.vias`` stack, and to resolve which via(s) connect
+    them -- the identical hop-resolution logic :func:`route_two_pin`'s check 6
+    (via-drop) already relies on, called here with the roles reversed (``route_layer``
+    slot = the cross-block layer, ``port_layer`` slot = the primary ``layer_role``)
+    rather than reimplemented a second time. ``via_layers`` is returned for
+    completeness/testability only -- the actual via-drop(s) a leg falling back to this
+    cross layer needs are re-resolved per pin by check 6 itself
+    (:func:`route_two_pin`), since that is also where a pin's own reported layer,
+    not just the two routing layers, enters the picture.
 
     Raises :class:`GenComposeError` when either role does not resolve (the
-    same errors :func:`_resolve_route_layer` raises), when the two roles
+    same errors :func:`resolve_route_layer` raises), when the two roles
     resolve to the identical layer, or when they are not connectable by any
     via-drop ladder at all (one/both roles outside the metals stack
     entirely, or the deck declares no via for one of the hops between them --
     issue #1567 removed the earlier single-hop-only restriction here, the
     same as it did for :func:`_resolve_via_drop_layer` itself).
     """
-    route_layer = _resolve_route_layer(variant, layer_role)
+    route_layer = resolve_route_layer(variant, layer_role)
     try:
-        cross_layer = _resolve_route_layer(variant, cross_layer_role)
+        cross_layer = resolve_route_layer(variant, cross_layer_role)
     except GenComposeError as exc:
-        # _resolve_route_layer's own message names the field "routing.
+        # resolve_route_layer's own message names the field "routing.
         # layer_role" regardless of which caller-facing field is actually
         # invalid -- re-labelled here so a bad cross_block_layer_role points
         # a caller at the right request field, not the primary one.
@@ -422,7 +430,8 @@ def _resolve_cross_block_route_layer(
     deck = get_extraction_deck(_pdk_family(variant))
     ladder, error = _resolve_via_drop_layer(deck, cross_layer, route_layer)
     if ladder is None:
-        reason = error or (
+        # #7957: a non-metals cross-block role keeps the generic wording (no pin here).
+        reason = (error if cross_layer in deck.metals else None) or (
             f"'{cross_layer_role}' and '{layer_role}' are not both members of "
             "the PDK's metals/via stack"
         )
@@ -435,7 +444,7 @@ def _resolve_cross_block_route_layer(
     return cross_layer, via_layers
 
 
-def _resolve_label_layer(
+def resolve_label_layer(
     variant: str, draw_layer: tuple[int, int]
 ) -> tuple[int, int] | None:
     """Resolve the PDK-family net-label layer/datatype that pairs with
@@ -1279,7 +1288,7 @@ def _leg_plane_clears_ring(
 
     # A via-drop's landing pad is a fixed-size square (`_VIA_LANDING_SIZE_UM`,
     # sized from the PDK's own contact-enclosure convention), independent of
-    # the route's own `width_um` -- the same convention `_drawn_leg_footprint_region`
+    # the route's own `width_um` -- the same convention `drawn_leg_footprint_region`
     # and `_drawn_leg_intermediate_pad_regions` already use. Sizing this
     # clearance off `width_um` instead would underestimate the real pad
     # footprint for any route narrower than `_VIA_LANDING_SIZE_UM`.
@@ -1737,7 +1746,7 @@ def _drawn_route_region(
     return kdb.Region(path.polygon())
 
 
-def _drawn_leg_footprint_region(
+def drawn_leg_footprint_region(
     points_um: list[tuple[float, float]],
     width_um: float,
     via_drops: list[dict[str, Any]],
@@ -1904,7 +1913,7 @@ def _leg_block_spacing_violation_um(
     to check against, already translated into the composed frame (the same
     input :func:`_self_net_drawn_short` and
     :func:`_pad_self_notch_violation_um` take). The compared footprint is
-    :func:`_drawn_leg_footprint_region` -- backbone plus via-drop landing pads
+    :func:`drawn_leg_footprint_region` -- backbone plus via-drop landing pads
     plus stub-widen boxes -- so this check and
     ``_write_composed_gds``'s actual output cannot disagree about what the
     leg draws.
@@ -1958,7 +1967,7 @@ def _leg_block_spacing_violation_um(
     if spacing_dbu <= 0:
         return None
 
-    drawn = _drawn_leg_footprint_region(
+    drawn = drawn_leg_footprint_region(
         points_um, width_um, via_drops, stub_widen, dbu, route_layer
     )
     if drawn.is_empty():
@@ -3166,7 +3175,7 @@ def _resolve_via_drops(
             if drop_error is not None:
                 return via_drops, (
                     f"pin '{pin['port']}' on block '{pin['block']}' is drawn "
-                    f"on layer {port_layer}, which routing.layer_role's "
+                    f"on layer {port_layer}, which the effective backbone layer "
                     f"{effective_route_layer} cannot reach: {drop_error}"
                 )
             if ladder is not None:
@@ -3626,7 +3635,7 @@ def route_two_pin(
     ``unrouted_nets[]``) rather than silently drawing a short; check 6 does
     the same for a route it cannot connect end to end. ``route_layer`` (the
     ``(layer, datatype)`` pair ``routing.layer_role`` resolved to, see
-    :func:`_resolve_route_layer`) is optional only for callers that predate
+    :func:`resolve_route_layer`) is optional only for callers that predate
     #433/don't care about check 3 (e.g. direct unit tests) -- ``compose()``
     always passes it when ``connectivity[]`` is non-empty.
     ``block_geometry`` (block ``id`` -> :func:`read_block_layer_geometry`
@@ -4180,7 +4189,7 @@ def route_bundle(
     also carry a resolved ``"route_layer"`` (a ``(layer, datatype)`` pair)
     and/or ``"width_um"`` of its own -- ``compose()`` puts them there when
     the request named a ``connectivity[].legs[].layer_role``/``width_um``
-    override (resolved through the same ``_resolve_route_layer`` path
+    override (resolved through the same ``resolve_route_layer`` path
     ``routing.layer_role`` uses, and floored against that layer's own deck
     minimum width, before this function ever sees them). A leg carrying a
     ``"route_layer"`` is routed on *that* plane instead of the net's own, with

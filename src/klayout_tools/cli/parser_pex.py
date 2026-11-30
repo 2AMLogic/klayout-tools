@@ -135,7 +135,11 @@ def add_pex_parser(
             "only the model_mismatch device-set comparison -- the one signal "
             "that names a device family the resolved deck declares no class "
             "for, which extraction.unsupported_devices cannot see when the "
-            "family has no drawn marker layer. Rejected in testbench mode -- "
+            "family has no drawn marker layer -- and the "
+            "instance_params_not_carried disclosure (issue #8196): per shared "
+            "device model, the call-site parameters this netlist sets (a "
+            "symbol's nrd/nrs) that the extracted cards leave at the "
+            "subcircuit's own default. Rejected in testbench mode -- "
             "there the schematic DUT is whatever every "
             "testbench `.include`s, which is an observation rather than a "
             "caller's claim."
@@ -231,8 +235,10 @@ def add_pex_parser(
             "(issue #5477) to compute model_mismatch -- a device-set "
             "comparison over both netlists' text, which needs no measurement "
             "leg -- so an extraction missing a whole device family is named "
-            "rather than silently absent; status and the exit code are "
-            "unchanged by it. Off by default."
+            "rather than silently absent, and instance_params_not_carried "
+            "(issue #8196), naming per shared model the call-site parameters "
+            "the reference sets that the extracted cards do not; status and "
+            "the exit code are unchanged by either. Off by default."
         ),
     )
     pex_parser.add_argument(
@@ -258,10 +264,19 @@ def add_pex_parser(
     )
     pex_parser.add_argument(
         "--top",
+        action="append",
         default=None,
+        metavar="CELL",
         help=(
             "top cell to extract when the stream has more than one "
-            "(required in that case; optional otherwise)"
+            "(required in that case; optional otherwise). Repeatable "
+            "(issue #5494): give it twice or more and every named cell is "
+            "extracted on its own and the results are concatenated into the "
+            "one -o netlist, so a testbench instantiating two separately "
+            "drawn cells gets a both-ends-extracted leg from one run. The "
+            "schematic DUT must then declare a `.SUBCKT` for every --top, "
+            "and the flags listed in docs/cli/pex.md as unsupported with "
+            "two or more tops are refused"
         ),
     )
     _add_pdk_args(

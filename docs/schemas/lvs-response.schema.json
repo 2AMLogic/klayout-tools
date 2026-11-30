@@ -31,6 +31,28 @@
         ]
       }
     },
+    "top_cell_pins": {
+      "type": "boolean",
+      "const": true,
+      "description": "Issue #8203. Present only when inline extraction applied layout.top_cell_pins: true. Omitted otherwise. Replayed by --check --rerun."
+    },
+    "declared_pins": {
+      "type": "array",
+      "items": {"type": "string"},
+      "minItems": 1,
+      "description": "Issue #8203. Present only when inline extraction applied layout.declared_pins: the declared net names, sorted. Omitted otherwise. Replayed by --check --rerun."
+    },
+    "pin_source_cells": {
+      "type": "array",
+      "items": {"type": "string"},
+      "minItems": 1,
+      "description": "Issue #8203. Present only when inline extraction applied layout.pin_source_cells: the cell names, sorted. Omitted otherwise. Replayed by --check --rerun."
+    },
+    "rename_declared_pins": {
+      "type": "boolean",
+      "const": true,
+      "description": "Issue #8203. Present only when inline extraction applied layout.rename_declared_pins: true. Omitted otherwise. Replayed by --check --rerun."
+    },
     "reference": {"$ref": "#/$defs/path_value", "description": "Resolved reference.netlist as {path, scope} (repo-relative, issue #4984; schema_version 3). The klayout-runset engine, and reports predating v3, carry the verbatim request string."},
     "top": {"type": "string", "description": "Layout side's resolved top circuit name."},
     "reference_top": {"type": "string", "description": "Reference side's resolved top circuit name."},
@@ -43,7 +65,9 @@
           "properties": {
             "form": {"const": "subckt-call"},
             "deck": {"type": ["string", "null"]},
-            "device_map": {"type": ["object", "null"]}
+            "device_map": {"type": ["object", "null"]},
+            "passthrough_callees": {"type": "array", "items": {"type": "string"}, "description": "klayout-runset engine only (issue #5796): sorted subcircuit names of the X cards the conversion left untouched for the runset's own reader (deck DEVICE_LIST passthrough, issue #5402); [] when none. Optional: absent on other engines and on reports committed before it existed."},
+            "passthrough_cards": {"type": "integer", "minimum": 0, "description": "klayout-runset engine only (issue #5796): number of X cards left untouched; 0 when none."}
           }
         },
         {
@@ -238,7 +262,8 @@
         "compare_mos_flavour": {"type": "boolean"},
         "ignore_mos_bulk": {"type": "boolean"},
         "supply_nets": {"type": "array", "items": {"type": "string"}},
-        "finfet_bulk": {"type": ["object", "null"]}
+        "finfet_bulk": {"type": ["object", "null"]},
+        "normalize_stacks": {"type": "boolean", "description": "Issue #8191: the effective options.normalize_stacks (false when omitted). The applied normalisations are disclosed as topology.stack_normalised warnings."}
       },
       "additionalProperties": true
     },

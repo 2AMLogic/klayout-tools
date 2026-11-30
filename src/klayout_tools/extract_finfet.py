@@ -65,7 +65,7 @@ from typing import TYPE_CHECKING, Any
 
 from .decks.finfet import FinFETExtractionDeck
 from .extract_abstract import (
-    _DEF_NET_NAME_PROPERTY_ID,
+    DEF_NET_NAME_PROPERTY_ID,
     _apply_def_net_name_overrides,
     _def_net_name_probes,
 )
@@ -817,7 +817,7 @@ def _def_net_name_warnings(
     if not probes:
         return [
             "--def-net-names found no DEF net-name shape property "
-            f"({_DEF_NET_NAME_PROPERTY_ID}) on any routed-metal shape in "
+            f"({DEF_NET_NAME_PROPERTY_ID}) on any routed-metal shape in "
             f"'{top_name}' -- net names are unchanged (this flag expects a "
             "layout produced by a LEF/DEF -> GDS merge, e.g. `klt "
             "place-and-route`'s routed GDS)"
@@ -1024,7 +1024,7 @@ def finfet_card(device: kdb.Device, format_name: Any, net_to_string: Any) -> str
     """
     import klayout.db as kdb
 
-    from .pdk_models import _format_um
+    from .pdk_models import format_um
 
     device_class = device.device_class()
     if not isinstance(device_class, kdb.DeviceClassMOS4Transistor):
@@ -1040,8 +1040,8 @@ def finfet_card(device: kdb.Device, format_name: Any, net_to_string: Any) -> str
     return (
         f"M{format_name(device.expanded_name())} "
         f"{' '.join(net_to_string(net) for net in nets)} {device_class.name} "
-        f"L={_format_um(device.parameter('L'))} "
-        f"W={_format_um(device.parameter('W'))} "
+        f"L={format_um(device.parameter('L'))} "
+        f"W={format_um(device.parameter('W'))} "
         f"NFIN={int(round(device.parameter(NFIN_PARAM)))}"
     )
 

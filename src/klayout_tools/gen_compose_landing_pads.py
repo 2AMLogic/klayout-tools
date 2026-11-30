@@ -1,7 +1,7 @@
 """Via-drop landing-pad geometry helpers for ``klt gen-compose`` (issue #5803).
 
 Landing-pad sizing lives in :mod:`.gen_compose_layer_rules` (the deck-floor
-lookups and ``_resolve_landing_pad_sizes``); this module holds everything
+lookups and ``resolve_landing_pad_sizes``); this module holds everything
 those sizes feed on the *check* side of the router:
 
 * ``_make_landing_pad_side_um`` -- the per-request resolver for terminal
@@ -24,9 +24,9 @@ pad-vs-pitch rejection (``_leg_conflict_message``,
 ``_drawn_pad_side_um``, ``_pad_conflict_escape_note``,
 ``_pad_is_intermediate``) moved to
 :mod:`.gen_compose_pad_conflicts` when #6058 grew it past this file's own
-size-ratchet ceiling; the names are re-imported at module scope below so
-every pre-existing ``gen_compose_landing_pads.<name>`` import path (the
-test suite's included) keeps resolving unchanged.
+size-ratchet ceiling; the still-referenced names are re-imported at module
+scope below so pre-existing ``gen_compose_landing_pads.<name>`` import paths
+keep resolving unchanged.
 
 Landing-pad calculations share dimensions and array geometry with the drawing code.
 """
@@ -42,13 +42,10 @@ from .gen_compose_base import (
     _drop_array_extra_um,
 )
 from .gen_compose_pad_conflicts import (  # noqa: F401 -- re-export (see above)
-    _drawn_pad_side_um,
     _landing_pad_conflict_reason,
     _leg_conflict_message,
-    _pad_conflict_escape_note,
     _pad_is_intermediate,
     _pad_other_block_contact_reason,
-    _terminal_pitch_um,
 )
 
 #: One pad box a leg draws: ``(pad_layer, block_id, (x0, y0, x1, y1)_um,
@@ -72,7 +69,7 @@ def _parse_landing_pad_override(raw: Any, where: str) -> float | None:
     must be a positive number of um. The *deck floor* is not checked here --
     the resolved PDK variant (and the actually-drawn ``(landing, via)``
     pairs) are not in scope at request-parse time; the floor rejection
-    naming the binding rule lives in :func:`_resolve_landing_pad_sizes`,
+    naming the binding rule lives in :func:`resolve_landing_pad_sizes`,
     which raises once the router has resolved which pairs this request
     really draws.
     """
@@ -88,7 +85,7 @@ class _LandingPadSideResolver:
     what :func:`_make_landing_pad_side_um` returns.
 
     ``compose()`` builds one per request and threads it into every
-    collision-check footprint builder (``_drawn_leg_footprint_region``,
+    collision-check footprint builder (``drawn_leg_footprint_region``,
     :func:`_drawn_leg_intermediate_pad_regions`, ``_leg_conflict``'s #1520
     pad-box loop through ``drawn_side``, and its own-block escape checks).
     The self-notch check uses the side that drawing inserts for the pair.
@@ -98,7 +95,7 @@ class _LandingPadSideResolver:
     those builders assumed before #5803, byte-for-byte unchanged. With
     ``routing.landing_pad_size_um`` set it answers the drawn side,
     ``max(override, deck floor)``: the floor growth mirrors drawing
-    (:func:`.gen_compose_layer_rules._resolve_landing_pad_sizes` rejects the
+    (:func:`.gen_compose_layer_rules.resolve_landing_pad_sizes` rejects the
     request outright before drawing when the override is below the floor,
     so the grown value only ever reaches the checks for pairs whose floor
     is legal), keeping the two from disagreeing mid-flight.
@@ -324,7 +321,7 @@ def _drawn_leg_intermediate_pad_regions(
     *other than* its own primary ``route_layer``, grouped by that pad's own
     layer (issue #1913).
 
-    :func:`~.gen_compose_routing._drawn_leg_footprint_region` deliberately
+    :func:`~.gen_compose_routing.drawn_leg_footprint_region` deliberately
     excludes a multi-hop via-drop ladder's intermediate/far landing pads --
     they are not part of the leg's footprint *on route_layer* -- and the
     module docstring for that function pointed at `klt drc` as the backstop
@@ -334,7 +331,7 @@ def _drawn_leg_intermediate_pad_regions(
     not a spacing violation, so no rule deck has anything to flag.
 
     This is the complement of
-    :func:`~.gen_compose_routing._drawn_leg_footprint_region`: the
+    :func:`~.gen_compose_routing.drawn_leg_footprint_region`: the
     landing-pad geometry it leaves out, keyed by the pad's own layer so the
     route-vs-route collision check in :func:`compose` can compare it against
     another already-accepted net's footprint on that *same* plane -- even
@@ -352,7 +349,7 @@ def _drawn_leg_intermediate_pad_regions(
     Returns ``{}`` when ``route_layer`` is ``None`` -- a caller that
     genuinely does not know its own leg's layer already gets every via-drop
     pad folded into the single conservative region
-    :func:`~.gen_compose_routing._drawn_leg_footprint_region` returns for
+    :func:`~.gen_compose_routing.drawn_leg_footprint_region` returns for
     that case, so there is nothing left here to separate out.
     """
     import klayout.db as kdb
@@ -370,7 +367,7 @@ def _drawn_leg_intermediate_pad_regions(
         # `_leg_conflict`'s own-block pad self-notch loop).
         for pad_layer in dict.fromkeys(landing_layers):
             if pad_layer == route_layer:
-                continue  # already part of _drawn_leg_footprint_region
+                continue  # already part of drawn_leg_footprint_region
             box = _landing_pad_box(drop, pad_layer, dbu, side_for_pair, cut_side_um)
             region = regions.get(pad_layer)
             if region is None:

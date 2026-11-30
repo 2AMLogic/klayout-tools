@@ -426,6 +426,24 @@ stub-deck unit tests in `tests/test_lvs_runset_reference.py`: the IHP deck,
 the only one exercised here, declares no `DEVICE_LIST` (its RF devices go
 through the SG13G2 conversion described above).
 
+For a `subckt-call` reference, `reference_conversion.passthrough_callees`
+lists the sorted, unique callee names as written, and `passthrough_cards`
+counts the calls left for the runset's reader by the `DEVICE_LIST` rule
+(issue #5796). Both fields are present even when empty (`[]` and `0`).
+The `form`, `deck`, and `device_map` fields echo the request. These additions
+preserve schema version 3 and older reports still replay under `--check --rerun`.
+
+When calls pass through and `coverage.recognized_device_classes.reference`
+is empty, the runset compared no reference devices. The report returns
+`status: "mismatch"` and one `reference.unresolved_subckt_call` error whose
+`details` name the callees and card count. Supply a suitable `reference.deck`
+or `reference.device_map`, or write the devices as plain-element cards.
+Runset readers can rename device classes, so the report cannot reliably
+attribute a recognized device to an individual callee. If any reference
+device was recognized, the report records the passthrough without this
+aggregate finding. SG13G2 calls preserved for hierarchy or individual
+unresolved-call diagnostics do not contribute to the `DEVICE_LIST` count.
+
 **The verdict is taken from the `.lvsdb`, not the process.** The database is
 read back with `klayout.db.LayoutVsSchematic.read()` + `xref()`. A PDK driver
 may exit `0` on a non-matching pair, and another (sky130's `sky130.lvs`) exits
@@ -848,6 +866,81 @@ suspecting extraction.
 - **M2 is `20/0`, M3 is `30/0`** in this deck, with V1 at `21/0`; a wire
   drawn on the wrong layer number is invisible to extraction.
 
+#### Stack normalisation (`options.normalize_stacks`): opt-in and disclosed
+
+ASAP7 draws 28 RVT masters with a different stack topology than their CDL
+while the switch-level circuit is the same: the same series devices in
+another order (`AND4x1` draws `VSS-A-B-C-D`, the CDL `VSS-D-C-B-A`), parallel
+series stacks with distinct internal nodes where the CDL folds them into one
+wider stack (`AOI21x1`: two `A1`-`A2` nFET stacks of 3 fins against one of
+6), or the single device and the parallel pair of a pull-up exchanged along
+the same rail-to-output path (`AOI211xp5`). Issue #8191 closes that gap with
+an opt-in mode, FinFET decks only:
+
+```json
+{"options": {"finfet_bulk": {"nmos": "VSS", "pmos": "VDD"},
+             "normalize_stacks": true,
+             "anchor_top_level_pins": true}}
+```
+
+Before the comparer runs, every circuit pair the two netlists share by name
+(case-insensitive, the selected tops paired first) is reduced to one
+canonical form, on the layout and the reference alike, per library cell and
+before either `flatten_*` (the cost is per cell, not per placement). Three
+reductions, each electrically neutral on its own:
+
+- **Series chain.** Devices joined through *chain nodes* -- a net with
+  exactly two MOS source/drain terminals of one device class and no gate,
+  bulk, pin or subcircuit pin -- are re-ordered by gate key between the
+  chain's two end nets. A pin net keys by its pin name; a net with no stable
+  name (the output of a cell's first stage) by a refinement signature of its
+  neighbourhood, so the order is the same on both sides whatever the
+  extracted nets are called.
+- **Parallel fold.** Chains with the same two end nets, the same device
+  class and `L` per position and the *same gate net* per position are
+  parallel copies: their internal nodes are joined and the now-parallel
+  devices folded by KLayout's own combiner (`NFIN` summed), the same fold
+  the extractor applies to fingers.
+- **Series stages.** A node that carries nothing but same-class MOS
+  source/drain terminals and is touched by exactly two groups of devices is a
+  series cut; along a path of such cuts the groups are sorted by their key.
+
+Only nodes that carry nothing but same-class MOS source/drain terminals are
+ever rewired. A tap, a gate, a pin or a subcircuit pin on a node takes it out
+of every reduction, which is what keeps non-commutative stacks and the ICG
+latch cells intact; `NetlistComparer.join_symmetric_nets` is not used.
+
+**A pair is rewritten only when its two sides draw their stacks
+differently.** The tool first compares how each side draws its chains,
+parallel copies and series-stage paths, in terms that do not depend on net
+names; a pair that already agrees is left exactly as drawn. On the corpus
+that is exactly the 28 masters of the next section -- the 181 that match
+today get no entry.
+
+**Blocks.** The pairing is by circuit name, so it needs the layout's cells
+to be compared as cells: the hierarchical FinFET extraction against a
+hierarchical reference (`gate-level-verilog` with the CDL as
+`pin_order_files`, or hierarchical SPICE), with `flatten_layout` /
+`flatten_reference` applied *after* the reduction. A labelled net of a
+placed cell (its pin label) is keyed by that name like the reference's pin
+of the same name. A flat side against a hierarchical one has no per-cell
+pairs; it is reduced only once both flattens put every device in the two
+tops, and not at all when the request leaves the sides as they are.
+
+Every applied reduction adds a `severity: "warning"`
+`topology.stack_normalised` entry to `mismatches[]` (one per side, circuit
+and kind), so a `match` reached this way is never indistinguishable from an
+identity match. The option is echoed as `options.normalize_stacks` and
+replayed by `--check --rerun`; on a planar deck it is an application error
+(exit 1). A still-mismatching pinned cell keeps its
+`topology.known_limitation` warning, worded for the option's state.
+
+Negative controls, each still `mismatch` with the option on: a series device
+omitted from a stack; gates swapped between non-commutative positions,
+including across a node with an extra tap (that node is not a chain node, so
+the swap survives); a genuine open in one leg of a folded stack (the broken
+leg is no longer a parallel copy, so nothing is folded onto it).
+
 #### Pinned ASAP7 RVT corpus
 
 Pinned inputs (lambdapdk v0.2.17, `scripts/fetch-pdks.sh`):
@@ -855,18 +948,22 @@ Pinned inputs (lambdapdk v0.2.17, `scripts/fetch-pdks.sh`):
 `asap7sc7p5t_28_R.cdl` (sha256 `3e3e2548...caf53`), each cell compared as
 `klt lvs` with `finfet_bulk: {"nmos": "VSS", "pmos": "VDD"}`. Of the 209
 `.SUBCKT` entries in the CDL (verified through the public path, in a
-checked subprocess with a timeout; no native crash on any cell, ICG cells
+checked subprocess with a timeout, once unanchored and once with
+`options.anchor_top_level_pins: true`; no native crash on any cell, ICG cells
 included):
 
-- **191 match** (all 208 cells that draw devices, less the 17 below).
-- **11 folded-stack cells: explicitly unsupported.** The layout draws
-  parallel series stacks with distinct internal nodes that the CDL folds into
-  one wider stack: `AND2x4 AND2x6 AOI21x1 AOI22x1 NAND3x2 NOR3x2 OAI21x1
-  OAI22x1 OR2x6 XNOR2x1 XOR2x1` (suffix `_ASAP7_75t_R`). Equating them needs
-  general transistor-network normalisation, which is out of scope, and
-  `NetlistComparer.join_symmetric_nets` is not an option (applied to one side
-  it over-merges ICG cells and segfaulted KLayout 0.30.12). They report
-  `status: "mismatch"`.
+- **191 match unanchored** (all 208 cells that draw devices, less the 17
+  below): 180 by port identity, plus the 11 series-order-port-swap cells
+  below, whose `match` rests on a commutative port swap.
+- **11 folded-stack cells: `mismatch` in the default mode.** The layout
+  draws parallel series stacks with distinct internal nodes that the CDL
+  folds into one wider stack: `AND2x4 AND2x6 AOI21x1 AOI22x1 NAND3x2 NOR3x2
+  OAI21x1 OAI22x1 OR2x6 XNOR2x1 XOR2x1` (suffix `_ASAP7_75t_R`). Equating
+  them is a parallel-stack fold, which `options.normalize_stacks` performs
+  (issue #8191, see "Stack normalisation" above);
+  `NetlistComparer.join_symmetric_nets` is not used (applied to one side it
+  over-merges ICG cells and segfaulted KLayout 0.30.12). Without the option
+  they report `status: "mismatch"`.
 - **6 series-order cells: adjudicated as a reference-vs-layout topology
   difference, not an extraction defect.** Layout and CDL order the same
   series devices differently (logically equivalent, topologically
@@ -875,22 +972,67 @@ included):
   over every input assignment are identical and fully driven on both sides.
   For `SDFLx1`/`SDFLx2`/`SDFLx3`, exchanging the gates of the two series
   nFETs (`SE`, `SI`) in the scan-mux stack of the reference makes the cell
-  match. No normalisation is applied; they are not silently turned green.
-- **`TAPCELL`** has no devices: inline extraction yields no circuit and
-  `klt lvs` exits 1 ("not found in layout netlist"). `FILLER*` and
-  `TAPCELL_WITH_FILLER` have no CDL entry.
+  match. No normalisation is applied in the default mode.
+- **11 series-order-port-swap cells: `match` standalone only through a
+  commutative port swap (issue #8084).** `AND4x1 AO21x1 AO21x2 AOI32xp33 FAx1
+  OAI31xp33 OAI31xp67 OAI322xp33 OAI32xp33 OAI33xp33 XOR2x2` (suffix
+  `_ASAP7_75t_R`). Like the series-order cells, layout and CDL order the same
+  series devices differently -- but across two *commutative* inputs, so a
+  standalone unanchored compare absorbs the difference by pairing the two
+  ports with each other (`A1↔A2`, `A1↔A3`, `B1↔B2`, `B1↔B3`, `A↔B`, or
+  `A↔D` with `B↔C`, visible as a non-identity `net_correspondence`) and the
+  verdict reads `match`. That swap exists only while the two ports are free to
+  trade places:
+  - With `options.anchor_top_level_pins: true` (or `hints.same_nets` pinning
+    each port to itself) exactly these 11 flip to `status: "mismatch"` on
+    their stack devices (2, 4 or 8 `device.unmatched` entries).
+    `hints.rejected` identifies the asserted pairings the comparer could
+    not confirm. For example, `AND4x1` has six anchored pins and two rejected
+    pairings, `A` and `D`. The other 180 device-drawing cells retain their
+    identity port pairings.
+  - A block can preserve the swap even after flattening. A one-instance
+    wrapper that exposes the pins of `AO21x1` matches with both sides
+    flattened and pins unanchored, as does the same wrapper around `FAx1`.
+    Anchoring the wrapper pins gives two `device.unmatched` entries for
+    `AO21x1` and eight for `FAx1`. A `gate-level-verilog` reference enables
+    top-level pin anchoring by default. Asymmetric wiring can also
+    distinguish the inputs and prevent the swap.
+    Issue #8084 reported this on a routed block that used none of the 17
+    folded-stack or series-order masters.
+  - Permuting each cell's swapped ports in its CDL body, and nothing else,
+    restores `match` with the pins anchored: the difference is series order,
+    not an extraction defect. No normalisation is applied by default. A block
+    that keeps
+    the compare matching -- both gates on one net, or a hierarchical instance
+    on interchangeable nets -- reports nothing.
+- **`TAPCELL`** has no devices and matches its CDL with anchoring off or on
+  (exit 0). Including it, 192 of the 209 cells match unanchored and 181
+  match anchored. `FILLER*` and `TAPCELL_WITH_FILLER` have no CDL entry.
 
-For these 17 cells (and only when the compare mismatches), `klt lvs` adds one
+**With `options.normalize_stacks: true`** (issue #8191, see "Stack
+normalisation" above) all 28 match with `options.anchor_top_level_pins: true`
+and the bulk policy, each carrying `topology.stack_normalised` entries naming
+what was applied; the other 181 match exactly as before with no such entry,
+ICG cells included, and nothing else in their reports changes. The counts in
+this section are the default mode's.
+
+For these 28 cells (and only when the compare mismatches), `klt lvs` adds one
 `severity: "warning"` `topology.known_limitation` entry to `mismatches[]`
 naming the cell (`details`: `{"cell", "limitation": "folded-stack" |
-"series-order"}`), so an agent gets the known-limit signal in-band. It never
-changes `status`: the cell stays `mismatch`, and the real `device.unmatched` /
-`net.unmatched` errors are still reported. The list is
+"series-order" | "series-order-port-swap"}`), so an agent gets the known-limit
+signal in-band. It never changes `status`: the cell stays `mismatch`, and the
+real `device.unmatched` / `net.unmatched` errors are still reported. The
+port-swap entry's description says that the cell's drawn series-stack order
+matches the CDL only under a commutative swap of symmetric input ports, since
+the unanchored table above calls that same cell a `match`. The list is
 `KNOWN_UNSUPPORTED_ASAP7_CELLS` in `klayout_tools/lvs_known_limits.py`, pinned to the
-corpus by the tests.
+corpus by the tests. With the option on, a pinned cell that still mismatches
+keeps the warning, worded to say the normalisation normally reconciles this
+difference and to point at the `topology.stack_normalised` entries and the
+device and net errors.
 
 **Block-level compares (issue #6931).** The single-cell warning above fires
-only when the compared *top* is itself one of the 17 cells -- exactly where
+only when the compared *top* is itself one of the 28 cells -- exactly where
 the top name already tells the reader which cell is involved. A block-level
 compare (a routed design whose top *instantiates* the cells) gets the same
 never-silent disclosure for every pinned master it instantiates: on a
@@ -913,18 +1055,112 @@ order:
   contributes no instances and emits nothing.
 - Circuit names are matched case-insensitively (the SPICE reader upper-cases
   every `.subckt`/`X` name) and reported in the canonical library spelling.
-- The warning discloses a **possible contributor** to the block mismatch,
-  nothing more: it does not change `status`, does not suppress or explain away
-  any `device.unmatched`/`net.unmatched` error, and says nothing about *why
-  the rest of the block* mismatches. A matching compare, a non-FinFET compare,
-  or a block containing only supported masters emits none. What the warning
-  establishes is attribution, not a verdict: residual mismatches beyond the
-  named cells are still the reader's to bisect (the cell-level bisect recipe
-  above remains the path).
+- The warning identifies a **possible contributor** to the block mismatch.
+  Use the device and net errors to diagnose the failure, including errors
+  within the named master. A matching compare, a non-FinFET compare, or
+  a block containing only supported masters emits no warning.
 
-Corpus tests live in `tests/test_asap7_finfet.py` (unit tests in `tests/test_lvs_known_limits.py`); they skip with an
+Corpus tests live in `tests/test_asap7_finfet.py` and, for the port-swap cells, `tests/test_asap7_port_swap.py` (unit and synthetic report-path tests in `tests/test_lvs_known_limits.py` and `tests/test_lvs_port_swap.py`); they skip with an
 explicit reason when the pinned PDK is not fetched and write only to temp
 paths.
+
+#### Keeping the LVS-limited masters out of a routed block (issue #8080)
+
+The warning names the problem; it does not remove it. Since issue #8191
+this keep-out is a workaround rather than the end state:
+`options.normalize_stacks` (see "Stack normalisation" above) lets a block
+that instantiates these masters reach `match` without it. `klt
+place-and-route` has no built-in ASAP7 exclusion, and its sizing and buffering choose from
+the whole Liberty, so a synthesis-time exclusion alone does not keep a pinned
+master out of the routed layout. The opt-in recipe puts one array, every
+master of the pinned table -- `"folded-stack"`, `"series-order"` and
+`"series-order-port-swap"` alike, 28 as of 2026-11-29 -- into
+`constraints.dont_use` of the `klt synthesize` request and `library.dont_use`
+of the `klt place-and-route` request, and leaves every other request setting
+as it is:
+
+```sh
+uv run python - synthesize.json:constraints place-and-route.json:library <<'PY'
+import json, sys
+from pathlib import Path
+from klayout_tools.lvs_known_limits import KNOWN_UNSUPPORTED_ASAP7_CELLS
+
+keep_out = sorted(KNOWN_UNSUPPORTED_ASAP7_CELLS)
+for argument in sys.argv[1:]:
+    path, section = argument.rsplit(":", 1)
+    document = json.loads(Path(path).read_text())
+    settings = dict(document.get(section) or {})
+    settings["dont_use"] = list(dict.fromkeys([*settings.get("dont_use", []), *keep_out]))
+    document[section] = settings
+    Path(path).write_text(json.dumps(document, indent=2) + "\n")
+PY
+```
+
+The names keep the library's mixed-case spelling and `_ASAP7_75t_R` suffix
+because both tools match patterns case-sensitively.
+
+**Check that it took effect.** Read both reports before trusting a netlist:
+
+- `klt synthesize`'s `cell_exclusions.engine_supports_dont_use` must be `true`
+  and its `effective` must hold all `len(KNOWN_UNSUPPORTED_ASAP7_CELLS)`
+  names (28 as of 2026-11-29). `false` means the resolved Yosys build's
+  `abc` has no `-dont_use`: the request is dropped, `effective` is `[]`, a
+  `dont_use_unsupported` warning lists the patterns, and the mapped netlist
+  can still hold the masters.
+- Both reports' `validated` must be `true`: every requested pattern matched
+  a cell of the resolved Liberty. This needs a complete RVT Liberty view.
+  Against the single-family `asap7sc7p5t_OA_RVT_TT_nldm.lib` (34 cells, 8
+  of the 28 as of 2026-11-29) `klt synthesize` exits 1 with `pattern
+  'A2O1A1O1Ixp25_ASAP7_75t_R' matches no cell in the resolved liberty`.
+  `null` means nothing was checked.
+- `klt place-and-route`'s `cell_exclusions` is present only when
+  `library.dont_use` is supplied; its `effective` is the built-in list (empty
+  for ASAP7 RVT) followed by the request's patterns.
+- Count the masters where they are instantiated: `klt synthesize`'s
+  `instance_counts_by_type` for the mapped netlist, and the as-built
+  `verilog_path` or routed DEF for what was actually built
+  (`examples/asap7-lvs-keepout/count_pinned.py` reads either). An exclusion
+  stops a tool from *selecting* a master; a netlist synthesized without it
+  keeps its pinned instances through place-and-route even when
+  `library.dont_use` is set.
+
+**Worked result (2026-11-28).** Recorded against the 17-entry table, before
+issue #8084 added the eleven `"series-order-port-swap"` masters: the counts
+below and the example's `results.json` are that run's, kept as recorded.
+[`examples/asap7-lvs-keepout/`](../../examples/asap7-lvs-keepout/README.md)
+synthesizes, places and routes a 6-bit registered adder/subtractor twice
+from the same RTL and settings, then compares each routed GDS with
+`reference.form: "gate-level-verilog"` against its own as-built
+`verilog_path`, the pinned CDL as `reference.pin_order_files`, and
+`options.finfet_bulk` with `flatten_layout: true`:
+
+| | baseline | keep-out |
+|---|---|---|
+| `klt synthesize` `cell_exclusions` | `effective` [], `validated` null | `engine_supports_dont_use` true, `effective` 17, `validated` true |
+| mapped netlist | 66 instances, `A2O1A1O1Ixp25_ASAP7_75t_R` x1 | 67 instances, none of the 17 |
+| as-built netlist / routed DEF | 70 / 555 instances, pinned x1 | 71 / 554 instances, none of the 17 |
+| `klt lvs` | `mismatch`: 3 `device.unmatched`, all in the pinned instance, plus one `topology.known_limitation` warning | `match`: 436/436 nets, 800/800 devices |
+
+Tools: klayout-tools 0.9.3.dev5974+g571830333aa6, Yosys 0.67+post, OpenROAD
+26Q3-1510-g6cb3f2b704, KLayout 0.30.13. PDK: an ASAP7 root from
+`scripts/assemble-asap7-pdk-root.py` (superproject `d24f8b857ff7`, RVT at
+TT), whose GDS and LEF are byte-identical to the pinned lambdapdk views, and
+the pinned CDL above. Commands and hashes are in the example's README and
+`results.json`.
+
+**What the keep-out does not fix.** An exclusion stops a tool from
+*selecting* a master; it does not by itself guarantee `match`. When the
+result above was recorded the table held 17 masters, and the recipe left a
+gap: the eleven `"series-order-port-swap"` masters, which pass the
+single-cell compare only because the comparer swaps commutative pins. An
+8-bit ALU slice built the same way still reported `mismatch` with the recipe
+applied, on every `AO21x1` instance it held (the recorded residual in the
+example's `results.json`). Issue #8084 closed that gap by adding the eleven
+to the table, so the array above, being derived from it, now excludes them
+too and the block-level warning names them. Whether that slice reaches
+`match` with the current array is not measured. `status: match` was reached
+by the worked example, a fixture that instantiates none of the eleven and,
+with the recipe applied, none of the 17 either.
 
 ## Scope: schematic-equivalent, topological compare only
 
@@ -1276,7 +1512,27 @@ parameter/unit mapping into a sign-off tool must never pass silently):
   `AC`/`PC` are deliberately *not* emitted: they measure drawn
   base/collector geometry the fixed-geometry cell name does not encode, and
   they are *secondary* parameters — once the primary `AE`/`NE` agree the
-  devices pair and the comparer never reports them.
+  devices pair and the comparer never reports them. A **`device_map`
+  bipolar** — a cell the curated table does not list, bound as
+  `{"kind": "bipolar", "class": "bjt"}` — has no curated area to carry, so
+  its card states no `AE=` and compares as `0` against the extracted
+  emitter area (`device.property` on `ae`, cascading into
+  `device.unmatched`). Reach `match` by either scoping
+  `options.compare_parameters` for that class — the emitter area is then
+  *not* verified, disclosed as `device.parameter_excluded` — or, when the
+  emitter geometry is known, stating it on the entry (issue #8242):
+
+  ```json
+  {"pnp_05p00x05p00": {"kind": "bipolar", "class": "bjt", "emitter_area_um2": 25.0}}
+  ```
+
+  converts `xq1 c b e pnp_05p00x05p00` to `q1 c b e bjt AE=25P PE=20U`
+  (`PE` derived for a square emitter; an optional `emitter_perimeter_um`,
+  which requires `emitter_area_um2`, states a non-square emitter's), which
+  matches a layout BJT with a 5 x 5 um emitter under the default
+  full-parameter compare with no `compare_parameters` override. Without
+  `emitter_area_um2` the entry converts exactly as before (no `AE=`), and
+  both keys are refused on any other `kind`.
 - `nf`/`m`/`mult`/`mf` > 1 on a resistor call, or `nf`/`mult` > 1 on a capacitor call (a multiplied device the
   curated plain-element form cannot represent) is **rejected** with a specific error naming the device —
   never silently dropped or misinterpreted. Flatten it (one device per
@@ -2933,7 +3189,7 @@ each resolves relative paths inside the document.
 | `layout.deck_options` | object\<string, string\> | Optional `{"<key>": "<value>"}` pairs, the JSON-request-document counterpart of `klt extract --deck-option <key>=<value>` (issue #600/#595) — selects a caller-visible sheet-rho flavour of a shared-geometry resistor family (e.g. gf180mcu's `poly_res`, one of `1k`/`2k`/`3k`). Honored for both `layout` shapes wherever `layout.deck` is given — inline extraction (`layout.file`) and the pre-extracted `layout.netlist` shape (issue #585). Omitting it (or giving `{}`) resolves every deck exactly as before this field existed. An unrecognised key or value is an application error (exit 1), not a silent no-op or a silently-kept default; giving it without `layout.deck` is likewise an application error (there is no deck to apply it to). The fully resolved mapping — every option key the deck declares, including those it applied by default because `deck_options` did not name them (issue #2394) — is recorded under `provenance.deck.options`, alongside `provenance.deck.options_explicit`/`options_hash`; see "`layout` shapes" below and the `provenance` row further down. |
 | `layout.join_same_named_nets` | boolean | Optional, default `false`. With `layout.file` and `layout.deck`, `true` connects disjoint nets carrying the same label before inline extraction. See [Implicit connections by label](#implicit-connections-by-label). |
 | `layout.label_layers` | object\<string, [int, int] \| null\> | Optional, issue #2686. The request-document counterpart of `klt extract --label-layer <role>=<layer>/<datatype>` — the same `{"<role>": [layer, datatype] \| null}` shape as `klt extract`'s own `label_layers` request field (issue #2656). Re-points each named label role (`well`, `poly`, `metal<i>` — 0-based, index-aligned with the deck's metal stack) at the GDS purpose this layout actually wrote its net/pin name text on, *replacing* the deck's own pair for that role; `null` reads no label layer for that role. **Inline extraction only**: a non-empty value requires `layout.file` + `layout.deck` and is an application error (exit 1) on the pre-extracted `layout.netlist` shape, whose net names were fixed when it was extracted (unlike `layout.deck_options`, which that shape does honor). Omitting it, `null`, or `{}` extracts exactly as before this field existed. A value that is not an object, a role value that is neither `null` nor a `[layer, datatype]` pair of non-negative integers (no coercion — `true`, `8.0`, `"8/25"` are all rejected), and a role the deck has no slot for are all application errors. An applied override is echoed as the response's top-level `label_layers` field and replayed by `--check --rerun` — see "Reading names off a different label purpose" below. |
-| `layout.rename_declared_pins` | boolean | Optional, issue #2854, default `false`. The request-document counterpart of `klt extract --rename-declared-pins`: renames each surviving promoted pin net whose comma-joined component labels contain **exactly one** `layout.declared_pins` name to that name, so the layout side's pin names are the canonical interface names — which is what lets `options.anchor_top_level_pins` pair a boundary pin with a same-named reference pin even when the boundary conductor carries extra drawn labels (a macro's internal node label plus the parent's boundary label, extracted as one joined `Y\|dout`-style name). A net matching 2+ declared names is reported as a `pin.declared_short` `mismatches[]` entry (a short between interface pins — reported, never repaired); a rename colliding with an existing net name is skipped and stays extract-report-only. **Inline extraction only** — like `top_cell_pins`/`declared_pins` it has no effect on a pre-extracted `layout.netlist`, whose pins are already fixed. A non-boolean value, and `true` without `layout.declared_pins` or `layout.def_pins`, are request errors (exit 1). `false` (the default) is byte-identical to before this field existed. See `klt extract`'s "Renaming promoted pins to their declared name" section ([`docs/cli/extract.md`](extract.md)) for the full mechanism. |
+| `layout.rename_declared_pins` | boolean | Optional, issue #2854, default `false`. The request-document counterpart of `klt extract --rename-declared-pins`: renames each surviving promoted pin net whose comma-joined component labels contain **exactly one** `layout.declared_pins` name to that name, so the layout side's pin names are the canonical interface names — which is what lets `options.anchor_top_level_pins` pair a boundary pin with a same-named reference pin even when the boundary conductor carries extra drawn labels (a macro's internal node label plus the parent's boundary label, extracted as one joined `Y\|dout`-style name). A net matching 2+ declared names is reported as a `pin.declared_short` `mismatches[]` entry (a short between interface pins — reported, never repaired); a rename colliding with an existing net name is skipped and stays extract-report-only. **Inline extraction only** — like `top_cell_pins`/`declared_pins` it has no effect on a pre-extracted `layout.netlist`, whose pins are already fixed. A non-boolean value, and `true` without `layout.declared_pins` or `layout.def_pins`, are request errors (exit 1). `false` (the default) is byte-identical to before this field existed. An applied `true` is echoed as the response's top-level `rename_declared_pins` and replayed by `--check --rerun` (issue #8203). See `klt extract`'s "Renaming promoted pins to their declared name" section ([`docs/cli/extract.md`](extract.md)) for the full mechanism. |
 | `layout.def_net_names` | boolean | Optional, issue #4347, default `false`. The request-document counterpart of `klt extract --def-net-names`: recovers the design's real net names from the DEF-merged GDS that `klt place-and-route` writes (property 1 on routed shapes). **Inline extraction only**: `true` on the pre-extracted `layout.netlist` shape, or a non-boolean, is a request error (exit 1). Echoed as the response's top-level `def_net_names` (only when `true`) and replayed by `--check --rerun`. `false` is byte-identical to before this field existed. |
 | `layout.def_pins` | string | Optional, issue #4347. The request-document counterpart of `klt extract --def-pins`: a DEF path (relative paths resolve against the request document's directory) whose `PINS` section supplies the declared top-level port net names, reconciling promoted pins against the design's real interface. Also satisfies `layout.rename_declared_pins` without `layout.declared_pins`. A DEF with no parseable `PINS` section, a non-string value, or use on the pre-extracted `layout.netlist` shape is a request error (exit 1). Echoed as given as the response's top-level `def_pins` and replayed by `--check --rerun` (a relative path then resolves against the current directory). |
 | `layout.abstract_cells` | string \| array\<string\> | Optional, issue #2853. The request-document counterpart of `klt extract --abstract-cells <glob>` (issue #620): the same shape `klt extract`'s own `abstract_cells` request field takes (a bare string is a one-element list). Every instantiated cell whose name matches one of these `fnmatch` globs is extracted as a pin-only black box: its devices are erased, and its pins are resolved from in-cell labels or `layout.abstract_cell_lef`. It does not contribute devices to the flat top circuit. One request can then compare a transistor-level region next to placed cells against a reference carrying pin-only stubs for those cells (see "Mixed-level LVS" below). **Inline extraction only**: a non-empty value on the pre-extracted `layout.netlist` shape is an application error (exit 1). Abstract with `klt extract --abstract-cells` instead, or give `layout.file`. Omitting it, or giving `null` or `[]`, extracts exactly as before this field existed. A value that is neither a string nor an array of strings is an application error. Echoed as the response's top-level `abstract_cells`, with the per-cell report as `abstracted_cells`, and replayed by `--check --rerun`. |
@@ -2942,7 +3198,7 @@ each resolves relative paths inside the document.
 | `reference.top` | string | The subcircuit in the reference netlist to compare. Omit when the reference file has exactly one top-level circuit (auto-selected, same convention as `layout.top`/`klt extract`'s `--top`). |
 | `reference.form` | string | `"plain-element"` (default), `"subckt-call"`, or `"gate-level-verilog"` (issue #1336). `"plain-element"` reads the reference as the schematic-equivalent form `klt lvs` requires, and detects/errors on a misfiled simulation-form netlist — including a plain-element reference whose `M` cards name PDK model names against a deck extraction (issue #5676). `"subckt-call"` converts a PDK schematic flow's simulation-form netlist to the plain-element form first — see "Netlist form" above; with `reference.deck` set it also rewrites a plain `M` card's model token to the deck's device class, so it is the correct form for a reference that carries PDK model names (issues #3882, #5676). `"gate-level-verilog"` reads `reference.netlist` as a `klt place-and-route` `verilog_path` gate-level Verilog netlist instead of SPICE and converts it to plain-element-shaped SPICE first — see "Digital gate-level LVS" above. |
 | `reference.deck` | string | The conversion use is only for `form: "subckt-call"`; on any `reference.form` the field is also consulted by the layout-side resistor `X`-card pre-flight guard (issue #3078), and on `plain-element` by the sim-model pre-flight guard that refuses a reference whose `M` cards name the deck's PDK simulation models (issue #5676). `"sky130"`/`"gf180mcu"`/`"sg13g2"`/`"sg13cmos5l"` — selects that deck's device-name map for the conversion (and validates device names against it). That map is the curated subcircuit-name tables plus, for a resistor/capacitor family those tables do not cover for this deck, one assumed-identity binding per class the deck's own `ExtractionDeck` declares (issue #1464) — see "Per-deck coverage" above. Omit to auto-resolve each device subcircuit name against the whole curated table (curated names only — the per-deck derived bindings are not part of that cross-deck table, so a deck-declared class it does not cover needs `reference.deck` or `reference.device_map`). |
-| `reference.device_map` | object\<string, string \| object\> | Only used with `form: "subckt-call"`. Explicit `{ "<subckt-name>": <override> }` overrides, merged on top of `reference.deck`'s map — for a device subcircuit name the curated table does not cover. Two `<override>` shapes (issue #1271): a bare string (`"<nfet\|pfet>"`, e.g. `"nfet"`) always means a 4-terminal MOS (`d g s b`) `l`/`w` binding — the original shape, unchanged, so every existing caller's `device_map` keeps working exactly as before. An object `{ "kind": "mos"\|"resistor"\|"capacitor"\|"bipolar"\|"inductor"\|"varactor", "class": "<device-class>", "length_param": "<param>", "width_param": "<param>", "length_um": <number>, "width_um": <number> }` opts into an explicit non-MOS (or MOS) binding: `kind` and `class` (the plain-element device-class label, e.g. `"res_generic_po"`) are required; `length_param`/`width_param` (the real subcircuit's own call-site geometry parameter spellings, e.g. gf180mcu's `"r_length"`/`"r_width"`) default to `"l"`/`"w"` and are ignored for `kind: "bipolar"` (no geometry call-site parameter at all) and `kind: "mos"` (the MOS conversion always reads the literal `l`/`w` parameter keys). `length_um`/`width_um` (issue #2459, `kind: "resistor"`/`"capacitor"` only) state a constant micrometre value for the dimension a fixed-geometry wrapper subcircuit bakes into its *name* rather than a call-site parameter (e.g. sky130's `res_high_po_0p35` fixes `w=0.35`, only `l` is a real call-site parameter) — a call-site value for that dimension still wins when the reference netlist happens to supply one; omitted (the default) means both dimensions must come from the call site exactly as before this issue. `kind: "inductor"` (3 terminals: `p1 p2 sub`) and `kind: "varactor"` (4 terminals: `p1 p2 well sub`) (issue #3206) cover devices with no native SPICE element letter. They normalize to a subcircuit-call card with the model name rewritten to the device class — `XL1 p1 p2 sub ind_sub` becomes `XL1 p1 p2 sub inductor3` — after validating the terminal count; call-site parameters are not carried and `length_um`/`width_um` are refused. The element form and terminal order were chosen offline (the standalone KLayout binary and an IHP runset are not available to CI): confirm the class label matches the one the runset writes into the `.lvsdb`. When the conversion meets several unknown subcircuits it refuses once, listing all of them. A malformed object entry (an unrecognised `kind`, a missing/empty `class`, an empty `length_param`/`width_param`, a non-numeric/non-positive `length_um`/`width_um`, or `length_um`/`width_um` on `kind: "mos"`/`"bipolar"`) is an application error (exit 1) naming the offending entry, never a silent fallback. A bare-string entry naming a subcircuit that is not actually MOS-shaped (wrong terminal count) still fails with the original `device_map only supports MOS-shaped ...` error — pass the object form naming the real `kind` instead, or `reference.deck` when the device is one of a registered deck's curated classes. |
+| `reference.device_map` | object\<string, string \| object\> | Only used with `form: "subckt-call"`. Explicit `{ "<subckt-name>": <override> }` overrides, merged on top of `reference.deck`'s map — for a device subcircuit name the curated table does not cover. Two `<override>` shapes (issue #1271): a bare string (`"<nfet\|pfet>"`, e.g. `"nfet"`) always means a 4-terminal MOS (`d g s b`) `l`/`w` binding — the original shape, unchanged, so every existing caller's `device_map` keeps working exactly as before. An object `{ "kind": "mos"\|"resistor"\|"capacitor"\|"bipolar"\|"inductor"\|"varactor", "class": "<device-class>", "length_param": "<param>", "width_param": "<param>", "length_um": <number>, "width_um": <number>, "emitter_area_um2": <number>, "emitter_perimeter_um": <number> }` opts into an explicit non-MOS (or MOS) binding: `kind` and `class` (the plain-element device-class label, e.g. `"res_generic_po"`) are required; `length_param`/`width_param` (the real subcircuit's own call-site geometry parameter spellings, e.g. gf180mcu's `"r_length"`/`"r_width"`) default to `"l"`/`"w"` and are ignored for `kind: "bipolar"` (no geometry call-site parameter at all) and `kind: "mos"` (the MOS conversion always reads the literal `l`/`w` parameter keys). `length_um`/`width_um` (issue #2459, `kind: "resistor"`/`"capacitor"` only) state a constant micrometre value for the dimension a fixed-geometry wrapper subcircuit bakes into its *name* rather than a call-site parameter (e.g. sky130's `res_high_po_0p35` fixes `w=0.35`, only `l` is a real call-site parameter) — a call-site value for that dimension still wins when the reference netlist happens to supply one; omitted (the default) means both dimensions must come from the call site exactly as before this issue. `emitter_area_um2` (square micrometres; issue #8242, `kind: "bipolar"` only) states the nominal emitter area a `device_map` bipolar's subcircuit name does not encode, so its converted `Q` card carries `AE=`/`PE=` exactly as a curated sky130 `pnp_05v5` cell's does — `AE` is a *compared* parameter, so an entry that states no area converts to a card comparing as `0` against the layout's extracted emitter area, and the caller must then scope `options.compare_parameters` to reach `match` (leaving the emitter area unverified, disclosed as `device.parameter_excluded`). `PE` is derived as `4 * sqrt(AE)` (a square emitter); the optional `emitter_perimeter_um` (micrometres, requires `emitter_area_um2`) states a non-square emitter's real perimeter instead — `PE` is a secondary parameter, so it refines the card's stated geometry, not the verdict. Omitting both keys leaves a bipolar entry converted exactly as before. `kind: "inductor"` (3 terminals: `p1 p2 sub`) and `kind: "varactor"` (4 terminals: `p1 p2 well sub`) (issue #3206) cover devices with no native SPICE element letter. They normalize to a subcircuit-call card with the model name rewritten to the device class — `XL1 p1 p2 sub ind_sub` becomes `XL1 p1 p2 sub inductor3` — after validating the terminal count; call-site parameters are not carried and `length_um`/`width_um` are refused. The element form and terminal order were chosen offline (the standalone KLayout binary and an IHP runset are not available to CI): confirm the class label matches the one the runset writes into the `.lvsdb`. When the conversion meets several unknown subcircuits it refuses once, listing all of them. A malformed object entry (an unrecognised `kind`, a missing/empty `class`, an empty `length_param`/`width_param`, a non-numeric/non-positive `length_um`/`width_um`, `length_um`/`width_um` on `kind: "mos"`/`"bipolar"`, a non-numeric/non-positive `emitter_area_um2`/`emitter_perimeter_um`, `emitter_perimeter_um` without `emitter_area_um2`, or an emitter key on any `kind` other than `"bipolar"`) is an application error (exit 1) naming the offending entry, never a silent fallback. A bare-string entry naming a subcircuit that is not actually MOS-shaped (wrong terminal count) still fails with the original `device_map only supports MOS-shaped ...` error — pass the object form naming the real `kind` instead, or `reference.deck` when the device is one of a registered deck's curated classes. |
 | `reference.library` | string \| array\<string\> | Required with `form: "gate-level-verilog"` (issue #1336) unless `reference.pin_order_files` is given instead; ignored otherwise. Names the standard-cell library (e.g. `"sky130_fd_sc_hd"`, `"gf180mcu_fd_sc_mcu9t5v0"`) whose real `libs.ref/<library>/spice/<library>.spice` (falling back to `.../cdl/<library>.cdl`) file resolves each instantiated cell type's pin order. **An array (issue #2693) names several libraries, resolved left to right** — a macro-backed design instantiates cells from at least two (the standard cells plus each hard macro's own), and a macro library ships one file *per macro* with no aggregate `<library>.spice` at all, so each named library falls back to reading every `.spice` (then every `.cdl`) file in its asset directory when no aggregate exists. Duplicate names are collapsed; a non-string or empty entry is an application error (exit 1), as is naming neither this nor `reference.pin_order_files`, or a named library that ships no pin-order source (the error names every candidate path tried). A cell type declared by two sources with **different** pin lists is an application error naming both sources and both pin lists — never a silent "first wins"; an identical redeclaration is accepted. |
 | `reference.pin_order_files` | array\<string\> | Only used with `form: "gate-level-verilog"` (issue #2693). Explicit `.spice`/`.cdl` paths merged into the same pin-order lookup `reference.library` builds, for a source the `libs.ref/<library>/...` convention does not reach (a macro netlist delivered beside the design, a hand-written stub for a cell no installed library ships). Paths resolve against the request file's directory, exactly like `reference.netlist`. May be given **instead of** `reference.library`, in which case the run resolves no PDK at all and `provenance.pdk` is `null`. An empty list, a non-string/empty entry, or a path that does not exist is an application error (exit 1) — omit the key entirely rather than passing `[]`. |
 | `reference.pdk` / `reference.pdk_root` | string | Only used with `form: "gate-level-verilog"`. Forwarded verbatim to `klt pdk`'s resolver (`find_pdk(variant=reference.pdk, root=reference.pdk_root)`) exactly like `klt extract`'s own `--pdk`/`--pdk-root` flags — see `docs/cli/pdk.md`. Omit both to fall back to `$PDK_ROOT`/the ciel/volare store search. When `reference.pdk` is omitted and several variants are installed, the first variant alphabetically is used unless `$PDK` is set — set `reference.pdk` (e.g. `"sky130A"`) for a multi-PDK install; a `reference.library` that variant does not ship is an application error that names `reference.pdk` and any other installed variant shipping the library. An unresolvable PDK, or a resolved variant with no `libs.ref` asset, is an application error (exit 1). |
@@ -2965,6 +3221,7 @@ each resolves relative paths inside the document.
 | `options.supply_nets` | array<string> | Exact supply names for the additive `net.supply_fragmented` finding. Defaults to `["GND", "VCC", "VDD", "VGND", "VPWR", "VSS"]`; a supplied list replaces the defaults, and `[]` disables this finding. Names are trimmed, upper-cased and deduplicated; matching is case-insensitive. Independent of `options.power_connectivity` and supported with either comparator/reference form. On the FinFET `gate-level-verilog` route the same resolved allowlist also scopes the derived `power_connectivity` verdict (issue #5757 — a candidate allowlist graded by intersection: the derivation fires only when at least one of these names is proven on a matched `net_correspondence` row, so `[]` there means no supply is ever proven, not "all supplies proven"). See "Supply fragmentation" below. |
 | `options.ignore_mos_bulk` | boolean | Issue #5125. Default `false`. `true` disconnects the bulk (`B`) terminal of every MOS device on **both** netlists before comparing, so a tap-less planar layout (bulks on deck-synthesized or anonymous nets) can still have its gate/drain/source topology graded against a rail-bulk reference. Each affected device class and side adds a `device.bulk_ignored` warning; `body_verification` is unchanged. `engine: "klayout"` only; a non-boolean or `engine: "netgen"` is an application error. Echoed and replayed by `--check --rerun`. See "`device.bulk_ignored`". |
 | `options.finfet_bulk` | object | Issue #2813. FinFET decks only (e.g. `asap7`): `{"nmos": "<layout net>", "pmos": "<layout net>"}` (either key optional) — opt-in tie of each polarity's bulk net to the named layout net before comparing, disclosed as `device.finfet_bulk_tied` warnings. Default off. A non-FinFET deck, an absent/ambiguous net or ambiguous bulk is an application error. See "FinFET decks" above. |
+| `options.normalize_stacks` | boolean | Issue #8191. FinFET decks only (e.g. `asap7`); default `false`. `true` reduces both netlists to one canonical stack form before comparing, per circuit pair and before any flatten: series chains are re-ordered by gate key through nodes that carry nothing but two same-class MOS source/drain terminals, parallel series stacks with the same gates are folded (`NFIN` summed), and the device groups along a path of such series cuts are sorted. A pair whose two sides already draw their stacks the same way is left untouched. Every applied reduction is disclosed as a `topology.stack_normalised` warning, so a `match` reached this way is distinguishable from an identity match. A non-FinFET deck is an application error. See "Stack normalisation" above. |
 | `options.netgen_setup` | string | Only used with `"engine": "netgen"`. Path to a netgen LVS setup `.tcl` file — see "Engine" -> `"netgen"` above. Omit to run with netgen's own default setup. |
 | `options.netgen_timeout_s` | number | Only used with `"engine": "netgen"`. Wall-clock budget (seconds) for the `netgen` subprocess. Default `300`. |
 | `options.compare_timeout_s` | number | Issue #4165. Only for the `"klayout"` engine; no default (omitted = unbounded, output unchanged). Wall-clock budget (positive seconds) for the netlist compare. The compare first runs in a killable child process; at the deadline the child is killed and the report is `status: "inconclusive"` (exit 4) with a single `compare.timeout` error entry whose `details` carry `code: "compare_timeout"`, `timeout_s`, `elapsed_s` and the layout/reference device, net and pin counts. A timeout is never a `match` or `mismatch`. **Cost:** a compare that finishes inside the budget is then repeated in-process (the comparer's event log cannot cross a process boundary), so a run near the limit takes up to twice its compare time. Echoed under `options.compare_timeout_s` only when set. A non-positive or non-number value, or use with `engine: "netgen"`, is an application error (exit 1). |
@@ -2982,7 +3239,7 @@ The report echoes the switch and records one layout warning even when the nets a
 
 Extraction and compare are separable steps that also compose in one call:
 
-- **Inline extraction** — `{"file": "design.gds", "deck": "sky130", "top": "ota_5t"}`. Runs `klt extract`'s core extraction (the same `extract_netlist_from_layout` function `klt extract` itself calls) against the named curated deck (`sky130`/`gf180mcu`/`sg13g2`/`sg13cmos5l`), then compares the resulting in-memory netlist directly — no SPICE round-trip is required unless `options.keep_extracted` is set. `top` is optional (defaults to the layout's sole top cell, same as `klt extract --top`); `deck` is required in this shape. An optional boolean `top_cell_pins` (default `false`) mirrors `klt extract --top-cell-pins`: when `true`, only labels drawn directly in the top cell are promoted to top-level pins, so a net named only by a label inside an instanced sub-cell stays internal instead of demanding a matching port in `reference.netlist` (issue #291). An optional array of strings `declared_pins` (default unset) mirrors `klt extract --pins` (issue #514): when given, every promoted pin not named in this set is demoted back to an internal net, so naming an internal node of a lumped schematic device (e.g. one tap of a metal-option ladder) for documentation no longer promotes it to a pin `options.combine_devices` cannot fold through. Applied after `top_cell_pins`'s own reconciliation — it can only further restrict the promoted set. An empty `declared_pins` array is a request error (omit the field entirely to keep every named net promoted). An optional array of strings `pin_source_cells` (default unset, issue #1513) mirrors `klt extract --pin-source-cells`: a *positional* counterpart to `declared_pins`, for a `klt gen-compose`d assembly of several pre-labelled macros with no governing top-level DEF of its own — every drawn pin-name label physically located inside an instance of one of these named cells (anywhere in the hierarchy, at any depth) is resolved to its real net by probing that label's own position, not by matching its text; every currently-promoted pin not reached this way is demoted, exactly as `declared_pins` demotes on a miss. Applied after `declared_pins`'s own reconciliation (when both are given) — it can only further restrict. An empty `pin_source_cells` array is likewise a request error. `top_cell_pins`, `declared_pins`, and `pin_source_cells` are all only meaningful in this inline-extraction shape — they have no effect on a pre-extracted `layout.netlist`, whose pins are already fixed. An optional boolean `rename_declared_pins` (default `false`, issue #2854) mirrors `klt extract --rename-declared-pins`: renames each surviving promoted pin net whose component labels contain exactly one `declared_pins` name to that name, so `options.anchor_top_level_pins` can pair it with a same-named reference pin — see the `layout.rename_declared_pins` field-table row above for the full contract. An optional object `deck_options` (issue #600) mirrors `klt extract --deck-option`: selects a caller-visible sheet-rho flavour of a shared-geometry resistor family for this extraction — see the `layout.deck_options` field-table row above. An optional object `label_layers` (issue #2686) mirrors `klt extract --label-layer`: re-points a label role at the GDS purpose this layout wrote its names on — see the `layout.label_layers` field-table row above. Optional `abstract_cells`/`abstract_cell_lef` (issue #2853) mirror `klt extract --abstract-cells`/`--abstract-cell-lef`: matched cells become pin-only black boxes. See the field-table rows above and "Mixed-level LVS" below. Optional `def_net_names` (boolean) and `def_pins` (DEF path) (issue #4347) mirror `klt extract --def-net-names`/`--def-pins`, so a DEF-merged GDS from `klt place-and-route` can be verified in one call; both are inline-extraction only.
+- **Inline extraction** — `{"file": "design.gds", "deck": "sky130", "top": "ota_5t"}`. Runs `klt extract`'s core extraction (the same `extract_netlist_from_layout` function `klt extract` itself calls) against the named curated deck (`sky130`/`gf180mcu`/`sg13g2`/`sg13cmos5l`), then compares the resulting in-memory netlist directly — no SPICE round-trip is required unless `options.keep_extracted` is set. `top` is optional (defaults to the layout's sole top cell, same as `klt extract --top`); `deck` is required in this shape. An optional boolean `top_cell_pins` (default `false`) mirrors `klt extract --top-cell-pins`: when `true`, only labels drawn directly in the top cell are promoted to top-level pins, so a net named only by a label inside an instanced sub-cell stays internal instead of demanding a matching port in `reference.netlist` (issue #291). An optional array of strings `declared_pins` (default unset) mirrors `klt extract --pins` (issue #514): when given, every promoted pin not named in this set is demoted back to an internal net, so naming an internal node of a lumped schematic device (e.g. one tap of a metal-option ladder) for documentation no longer promotes it to a pin `options.combine_devices` cannot fold through. Applied after `top_cell_pins`'s own reconciliation — it can only further restrict the promoted set. An empty `declared_pins` array is a request error (omit the field entirely to keep every named net promoted). An optional array of strings `pin_source_cells` (default unset, issue #1513) mirrors `klt extract --pin-source-cells`: a *positional* counterpart to `declared_pins`, for a `klt gen-compose`d assembly of several pre-labelled macros with no governing top-level DEF of its own — every drawn pin-name label physically located inside an instance of one of these named cells (anywhere in the hierarchy, at any depth) is resolved to its real net by probing that label's own position, not by matching its text; every currently-promoted pin not reached this way is demoted, exactly as `declared_pins` demotes on a miss. Applied after `declared_pins`'s own reconciliation (when both are given) — it can only further restrict. An empty `pin_source_cells` array is likewise a request error. `top_cell_pins`, `declared_pins`, and `pin_source_cells` are all only meaningful in this inline-extraction shape — they have no effect on a pre-extracted `layout.netlist`, whose pins are already fixed. An applied one is echoed as the response's same-named top-level field (the two lists sorted) and replayed by `--check --rerun` (issue #8203), so a report whose pins depended on it reruns without drift. An optional boolean `rename_declared_pins` (default `false`, issue #2854) mirrors `klt extract --rename-declared-pins`: renames each surviving promoted pin net whose component labels contain exactly one `declared_pins` name to that name, so `options.anchor_top_level_pins` can pair it with a same-named reference pin — see the `layout.rename_declared_pins` field-table row above for the full contract. An optional object `deck_options` (issue #600) mirrors `klt extract --deck-option`: selects a caller-visible sheet-rho flavour of a shared-geometry resistor family for this extraction — see the `layout.deck_options` field-table row above. An optional object `label_layers` (issue #2686) mirrors `klt extract --label-layer`: re-points a label role at the GDS purpose this layout wrote its names on — see the `layout.label_layers` field-table row above. Optional `abstract_cells`/`abstract_cell_lef` (issue #2853) mirror `klt extract --abstract-cells`/`--abstract-cell-lef`: matched cells become pin-only black boxes. See the field-table rows above and "Mixed-level LVS" below. Optional `def_net_names` (boolean) and `def_pins` (DEF path) (issue #4347) mirror `klt extract --def-net-names`/`--def-pins`, so a DEF-merged GDS from `klt place-and-route` can be verified in one call; both are inline-extraction only.
 - **Pre-extracted netlist** — `{"netlist": "design.spice", "top": "ota_5t"}`. Reads an existing extracted (or hand-written) SPICE netlist directly via `NetlistSpiceReader`, skipping extraction entirely. `top` is optional (defaults to the sole top circuit). `deck_options` is also honored here when `deck` is supplied alongside `netlist` (issue #585's pre-extracted-plus-deck shape): no extraction runs in this shape, so `deck_options` only affects `device_classes` and the deferred resistor `fixed_offset_ohm` correction (`options.combine_devices`) — it has no effect on the SPICE `R` values already baked into the supplied netlist. **`body_verification` with a deck (issue #3177):** when `deck` accompanies `netlist`, the `body_verification` / `device.body_unverified` determination runs against the netlist read back from disk, comparing class and net names case-insensitively and recognizing the escaped `\\$<n>` anonymous-net spelling, so it agrees with the inline-extraction verdict for the same layout. `label_layers` is **not** accepted here (a non-empty value is an application error): it only changes where extraction reads name text from, and this shape runs no extraction — re-extract with `klt extract --label-layer ...` instead. `abstract_cells` is likewise **not** accepted here (issue #2853): this netlist was already abstracted, or not, when it was extracted. `abstract_cell_lef` alone **is** accepted as a disclosure-only input (issue #5842): it does not affect extraction, it only feeds `power_connectivity.excluded_pins`. **Capacitor device-class recovery (issue #1876):** `klt extract -o` writes an unbound capacitor's `C` card bare and value-only, with no trailing device-class token (issue #1558 — see `klt extract`'s own docs for why). This shape (and `reference.netlist`, below) recovers that capacitor's real device-class name from the writer's own preceding `* device instance … <class>` comment instead of falling back to KLayout's generic `CAP` class, so a two-step `klt extract -o netlist.spice && klt lvs` pipeline against a reference that names the capacitor's class explicitly still reaches `status: "match"`. A missing or malformed comment (e.g. a hand-edited SPICE file) degrades gracefully to the generic class, exactly as before this recovery existed — it never raises. This is unrelated to `options.combine_devices_per_circuit` immediately below except that both are only meaningful against this pre-extracted shape; recovery runs regardless of whether per-circuit combining is used.
 
 `layout.top`/`reference.top` are always compared as a declared pair, even
@@ -3219,12 +3476,16 @@ section this engine buckets rather than fully structures:
 | `abstract_cells` | array\<string\> | Issue #2853. Present **only** when the request gave a non-empty `layout.abstract_cells`, and omitted otherwise, so every other report is unchanged. The cell-name globs, as given. `--check --rerun` replays it. |
 | `abstract_cell_lef` | array\<string\> | Issue #2853. Present **only** when the request gave a non-empty `layout.abstract_cell_lef` (alone, on the pre-extracted netlist shape, no `abstracted_cells` accompanies it): the LEF paths, as given (unresolved). `--check --rerun` replays it. |
 | `abstracted_cells` | array\<object\> | Issue #2853. Present **only** alongside `abstract_cells`. Inline extraction's per-matched-cell-type report, the same entries `klt extract` emits under this name (`{"cell", "instance_count", "pin_count", "resolution_source", "lef_path"}`). `[]` when the globs matched no instantiated cell. |
+| `top_cell_pins` | boolean | Issue #8203. Present **only** when inline extraction applied `layout.top_cell_pins: true` (the resolved boolean); omitted otherwise, so every other report — and every report committed before the field existed — is unchanged. Replayed by `--check --rerun`. |
+| `declared_pins` | array\<string\> | Issue #8203. Present **only** when inline extraction applied `layout.declared_pins`: the declared net names, sorted (the report does not depend on request order). Omitted otherwise. Replayed by `--check --rerun`. |
+| `pin_source_cells` | array\<string\> | Issue #8203. Present **only** when inline extraction applied `layout.pin_source_cells`: the cell names, sorted. Omitted otherwise. Replayed by `--check --rerun`. |
+| `rename_declared_pins` | boolean | Issue #8203. Present **only** when inline extraction applied `layout.rename_declared_pins: true`; omitted otherwise. Replayed by `--check --rerun`. |
 | `reference` | object \| string | The resolved reference netlist as the same `{"path", "scope"}` envelope as `layout` (issue #4984, `schema_version` 3), built from the file `environment.reference_sha256` hashes — no longer the request's verbatim, request-relative echo, which only re-hashed from the directory it was relative to. `--check` resolves it from the report's own repo, independent of cwd. A report predating v3 (and a `klayout-runset` report) carries the bare request string and is still checked as before. **One root per report (issue #5631):** `layout` and `reference` are normalised against a single repo root -- the innermost root containing every input, i.e. the outermost when inputs sit in nested repos (a vendored clone or submodule), falling back to the layout's root for unrelated sibling repos (the other input then reads `scope: "external"`). Residual limitation: `--check` anchors on the report's own nearest `.git`, so a report committed *inside* the nested repo while its inputs are anchored to the outer root does not re-verify; a report written before this rule with an inner-relative `reference` must be regenerated. |
 | `top` | string | The compared top circuit's name (the layout side's resolved top cell/circuit name). |
 | `reference_top` | string | The **reference** side's resolved top circuit name (issue #1205). Equal to `top` for the ordinary compare, but different by construction for an LVS negative control — a deliberately-broken `<cell>_shorted` layout compared against the *intact* `<cell>`'s reference netlist. Recording only one top made such a report unreconstructable by `--check --rerun` (it applied the single `top` to both sides and failed with "top cell/subcircuit not found in reference netlist"). |
 | `reference_conversion` | object | Issue #2673. Present **only** for `reference.form: "subckt-call"` or `"gate-level-verilog"` (omitted for every other form). `subckt-call`: `{"form": "subckt-call", "deck": <string\|null>, "device_map": <object\|null>}`; `gate-level-verilog` (issue #4353): `{"form": "gate-level-verilog", "library": <string\|null>, "pdk": <string\|null>, "pdk_root": <string\|null>, "pin_order_files": <array of resolved absolute paths\|null>}`. The request-side context the reference conversion depends on, echoed as given. It lets `--check --rerun` re-convert the reference (and, for `subckt-call`, rebuild its placeholder-value exclusions); a report without it replays the reference as plain-element SPICE, as before. |
 | `parameter_tolerance` | number \| `null` | Echo of the effective `options.parameter_tolerance` (issue #589) — `null` when the option was omitted (the default exact compare). Always present, never omitted, so a consumer reading only the response can always tell whether a `"match"` was reached under a caller-supplied design tolerance at all. |
-| `options` | object | Echo of every request option that shapes *what was compared*, as resolved (issue #1205): `combine_devices` (boolean, or the normalised array of device-class names when the array shape was used — issue #1370), `combine_devices_max_attempts` (positive integer, issue #2682 — the resolved retry budget, the default `5` when the option was omitted), `combine_devices_per_circuit` (object \| `null`, issue #1552 — the resolved `{"<circuit-name-glob>": <boolean>}` mapping, or `null` when the option was omitted), `flatten_layout`, `flatten_reference` (booleans), `netgen_setup` (string \| `null`, echoed exactly as given, not resolved against the request file's directory), `parameter_tolerance` (number \| `null`, the same value as the top-level field above, repeated here so this block is a complete request-side view), `compare_parameters` (object \| `null`, issue #1928 — the resolved `{"<device-class>": [<parameter>, ...]}` mapping, or `null` when the option was omitted), and `power_connectivity` (boolean \| object \| `null`, issue #1952 — the caller's own `options.power_connectivity` value verbatim, or `null` when the option was omitted; note that `null` here means the check ran under its default-on setting, *not* that it was skipped — read `power_connectivity.status` for that), and `anchor_top_level_pins` (boolean \| `null`, issue #2692 — the caller's own value verbatim, or `null` when the option was omitted, which means the form-dependent default applied: on for `reference.form: "gate-level-verilog"`, off for every other form; read the `topology.top_level_pins_anchored` entry in `mismatches[]` to see whether anchoring actually ran, and which pins it anchored). Every key is always present, never omitted — so a consumer reading only the response can tell which compare the verdict belongs to, and `--check --rerun` can re-run *that* compare rather than a differently-shaped one whose difference it would then report as drift. `options.keep_extracted` is deliberately not echoed here (it is an output-side flag that cannot change a verdict, and is already visible as `environment.extracted_netlist`), nor is `options.netgen_timeout_s` (a runtime guard, not a compare input), nor `options.netgen_binary` (issue #2373 — host-side binary selection, already visible in its *resolved* form as `environment.netgen_binary`, which is strictly more informative than an echo of the raw request value; `--rerun` re-resolves it on the verifying host rather than replaying a path that may not exist there, and `environment.netgen_binary` is excluded from that mode's drift diff for the same reason — see "Full mode (`--rerun`)" below).  Also echoes the resolved `supply_nets` list, including `[]`, so `--rerun` preserves the chosen supply-name policy, and `finfet_bulk` (object \| `null`, issue #2813 — the resolved FinFET bulk-tie policy). |
+| `options` | object | Echo of every request option that shapes *what was compared*, as resolved (issue #1205): `combine_devices` (boolean, or the normalised array of device-class names when the array shape was used — issue #1370), `combine_devices_max_attempts` (positive integer, issue #2682 — the resolved retry budget, the default `5` when the option was omitted), `combine_devices_per_circuit` (object \| `null`, issue #1552 — the resolved `{"<circuit-name-glob>": <boolean>}` mapping, or `null` when the option was omitted), `flatten_layout`, `flatten_reference` (booleans), `netgen_setup` (string \| `null`, echoed exactly as given, not resolved against the request file's directory), `parameter_tolerance` (number \| `null`, the same value as the top-level field above, repeated here so this block is a complete request-side view), `compare_parameters` (object \| `null`, issue #1928 — the resolved `{"<device-class>": [<parameter>, ...]}` mapping, or `null` when the option was omitted), and `power_connectivity` (boolean \| object \| `null`, issue #1952 — the caller's own `options.power_connectivity` value verbatim, or `null` when the option was omitted; note that `null` here means the check ran under its default-on setting, *not* that it was skipped — read `power_connectivity.status` for that), and `anchor_top_level_pins` (boolean \| `null`, issue #2692 — the caller's own value verbatim, or `null` when the option was omitted, which means the form-dependent default applied: on for `reference.form: "gate-level-verilog"`, off for every other form; read the `topology.top_level_pins_anchored` entry in `mismatches[]` to see whether anchoring actually ran, and which pins it anchored). Every key is always present, never omitted — so a consumer reading only the response can tell which compare the verdict belongs to, and `--check --rerun` can re-run *that* compare rather than a differently-shaped one whose difference it would then report as drift. `options.keep_extracted` is deliberately not echoed here (it is an output-side flag that cannot change a verdict, and is already visible as `environment.extracted_netlist`), nor is `options.netgen_timeout_s` (a runtime guard, not a compare input), nor `options.netgen_binary` (issue #2373 — host-side binary selection, already visible in its *resolved* form as `environment.netgen_binary`, which is strictly more informative than an echo of the raw request value; `--rerun` re-resolves it on the verifying host rather than replaying a path that may not exist there, and `environment.netgen_binary` is excluded from that mode's drift diff for the same reason — see "Full mode (`--rerun`)" below).  Also echoes the resolved `supply_nets` list, including `[]`, so `--rerun` preserves the chosen supply-name policy, and `finfet_bulk` (object \| `null`, issue #2813 — the resolved FinFET bulk-tie policy), and `normalize_stacks` (boolean, issue #8191 — the effective value, `false` when omitted). |
 | `constant_nets_applied` | object\<string, string\> \| `null` | Issue #3014. The `hints.constant_nets` bindings this run applied, as `{"<reference constant net>": "<layout net>"}`; `null` when none were declared. The echo `--check --rerun` replays the bindings from. |
 | `hints_applied` | object\<string, array\<array\<string\>\>\> \| `null` | Issue #1998. Every `hints.equivalent_pins` grouping actually passed to `NetlistComparer.equivalent_pins()` for this run, keyed by the (reference-side) subcircuit name it was declared against, with each group echoed verbatim as the caller wrote it — e.g. `{"ota_5t": [["inp", "inn"]]}`. `null` when the request supplied no `hints.equivalent_pins` (including a request with only a `hints.same_nets` hint, or no `hints` at all) — the same always-present-but-nullable convention `options.compare_parameters` follows for an optional dict-shaped echo, never a spuriously present empty `{}`. This is the only visibility a report gives into an applied `equivalent_pins` hint: unlike `hints.same_nets` (a hard assertion the comparer can refuse, surfaced as a `hints.rejected` mismatch entry — see below), a swappable-pin group has no "rejected" outcome, so without this field a reader could not tell whether — or how broadly — an `equivalent_pins` hint reshaped the verdict. Does not itself change `status`, `mismatch_count`, or any other verdict field; it only discloses that the hint was applied. A request naming an unknown subcircuit or pin fails the run outright (`LvsError`, exit 1, per `hints.equivalent_pins`'s own field description above) before any report is produced, so this field is never populated with a partial or invalid entry from a failed application. |
 | `status` | `"match"` \| `"mismatch"` \| `"inconclusive"` | `"match"` when `NetlistComparer.compare()` reports the netlists equivalent; `"mismatch"` otherwise. `"inconclusive"` (issue #1370) is the third outcome: the compare the request asked for could **not** be performed, so this run reached no verdict about the design. It has exactly one cause today — `options.combine_devices` was requested and `combine_devices()` exhausted its retry budget on at least one side, so both sides were rolled back to their uncombined state (the symmetric degrade described under `options.combine_devices`) and the resulting engine `"mismatch"` was downgraded. A `"match"` is never downgraded, and neither is a run carrying a `pin.count` error (`options.strict_top_level_pin_count`, issue #2845): device combining cannot change declared pins, so that mismatch is real regardless. A run carrying a `reference.unresolved_subckt_call` error (issue #2952) is always `"mismatch"`, whatever the engine concluded (and never downgraded to `"inconclusive"`): a reference instance the reader could only satisfy with an empty placeholder circuit means the compare did not see the whole reference. This mirrors `klt equiv`'s own `"inconclusive"` vocabulary and gets its own exit code (`4`, the same value `klt equiv` uses) so an automation gate can tell "the design differs" from "the comparison could not be performed". Never `"error"` in-band — a failed run does not emit this envelope at all (see "Exit codes"). This is always the engine's own verdict, including when `options.parameter_tolerance` is in force — that option is implemented by re-running a real `compare()` on values snapped into agreement, never by re-deriving the verdict from this command's own findings (see "`device.parameter_tolerated`" below). |
@@ -3252,7 +3513,7 @@ objects involved.
 
 | Field | Type | Description |
 | ----- | ---- | ----------- |
-| `category` | string | One of `net.unmatched`, `net.merged`, `net.split`, `net.supply_fragmented`, `device.unmatched`, `device.class`, `device.class_arity`, `device.class_family_unsatisfiable`, `device.flavour_mismatch`, `device.unmerged_fingers`, `device.bulk_reconciled`, `device.finfet_bulk_tied`, `device.bulk_ignored`, `device.placeholder_value`, `device.property`, `device.connectivity`, `device.parameter_tolerated`, `device.parameter_excluded`, `device.geometry_not_compared`, `device.implausible_dimensions`, `device.body_unverified`, `device.combine_incomplete`, `device.combine_parameter_corrected`, `device.series_fold_offset_absorbed`, `pin.unmatched`, `pin.count`, `pin.declared_short`, `port.name_mismatch`, `reference.unresolved_subckt_call`, `reference.gate_level_pin_case_folded`, `topology`, `topology.flattened`, `topology.hierarchy_mismatch`, `topology.known_limitation`, `topology.power_only_pruned`, `topology.dangling_output_ambiguous`, `topology.reference_port_alias_joined`, `topology.top_level_pins_anchored`, `hints.rejected`, `hints.constant_nets_declared`, `hints.short_nets_applied`, `hints.layout_short_nets_applied`, `combine_devices_per_circuit.unmatched`, `compare.timeout`, `coverage.no_devices_recognized`, `runset.incomplete`. |
+| `category` | string | One of `net.unmatched`, `net.merged`, `net.split`, `net.supply_fragmented`, `device.unmatched`, `device.class`, `device.class_arity`, `device.class_family_unsatisfiable`, `device.flavour_mismatch`, `device.unmerged_fingers`, `device.bulk_reconciled`, `device.finfet_bulk_tied`, `device.bulk_ignored`, `device.placeholder_value`, `device.property`, `device.connectivity`, `device.parameter_tolerated`, `device.parameter_excluded`, `device.geometry_not_compared`, `device.implausible_dimensions`, `device.body_unverified`, `device.combine_incomplete`, `device.combine_parameter_corrected`, `device.series_fold_offset_absorbed`, `pin.unmatched`, `pin.count`, `pin.declared_short`, `port.name_mismatch`, `reference.unresolved_subckt_call`, `reference.gate_level_pin_case_folded`, `topology`, `topology.flattened`, `topology.hierarchy_mismatch`, `topology.known_limitation`, `topology.stack_normalised`, `topology.power_only_pruned`, `topology.dangling_output_ambiguous`, `topology.reference_port_alias_joined`, `topology.top_level_pins_anchored`, `hints.rejected`, `hints.constant_nets_declared`, `hints.short_nets_applied`, `hints.layout_short_nets_applied`, `combine_devices_per_circuit.unmatched`, `compare.timeout`, `coverage.no_devices_recognized`, `runset.incomplete`. |
 | `severity` | `"error"` \| `"warning"` | `"error"` breaks equivalence; `"warning"` is informational and never changes `status`. Informational cases include an ambiguous net pairing the comparer resolved on its own (see `hints.same_nets` above), a `topology` device-class-mismatch entry for a device class with zero actual instances on the side that registered it (e.g. an all-`nfet` layout compared against an all-`nfet` reference netlist that never mentions `pfet` — `klt extract` always registers both polarities' device classes even when only one is instantiated), every `net.supply_fragmented` entry (see below), every `device.body_unverified` entry (see below), every `device.combine_incomplete` entry (see below), and the collateral `device.unmatched`/`net.unmatched` entries left over when a minimal cell's parameter defect is recovered into a `device.property` entry (see "Negative controls" above). A device-class mismatch where the class has one or more real instances still reports `"error"`. Every `hints.rejected` entry (see below) is always `"error"` — `hints.same_nets` is a hard assertion (`must_match=True`), never a suggestion, so the comparer refusing it is always a real finding. Every `device.class_arity` entry (see below) is always `"error"` — a same-named device class the comparer cannot pair on either side is never merely informational. Every `device.class_family_unsatisfiable` entry (see below) is likewise always `"error"` — a reference netlist that names two or more device classes of one option-selected, shared-geometry family cannot match under any `deck_options` value, which is a real defect in the reference and never merely informational (it is nonetheless *diagnostic*: it explains the mismatch the compare already reported, and never moves `status` on its own). Every `pin.declared_short` entry (see below) is likewise always `"error"` — one conductor shorting two declared interface pins is a layout defect, never a naming artifact (like `device.class_family_unsatisfiable` it is *diagnostic*: it explains a mismatch the compare usually already reports, and never moves `status` on its own — a reference that models the same short can still `"match"` while carrying this entry). Every `reference.gate_level_pin_case_folded` entry (see below) is always `"warning"` — it discloses a case-insensitive pin binding made while converting a `reference.form: "gate-level-verilog"` netlist, so it never changes `status`. Every `reference.unresolved_subckt_call` entry (see below) is always `"error"` and, unlike the diagnostic-only error categories, always forces `status: "mismatch"` (issue #2952). Every `device.bulk_reconciled` entry (see below) is always `"warning"` — it discloses a request-side reconciliation applied before the compare, so it never changes `status` (a request whose only finding is this entry reports `status: "match"` with a nonzero `mismatch_count`). Every `device.placeholder_value` entry (see below) is always `"warning"` for the same reason — it discloses that a `reference.form: "subckt-call"` conversion's placeholder `0` resistance/capacitance was excluded from the compare, so it never changes `status` either. Every `device.parameter_tolerated` entry (see below) is always `"warning"` for the same reason — it discloses a numeric difference `options.parameter_tolerance` absorbed, so it never changes `status` either. Every `device.parameter_excluded` entry (see below) is always `"warning"` for the same reason — it discloses that `options.compare_parameters` removed a parameter from a device class's compare entirely, so it never changes `status` either. Every `device.geometry_not_compared` entry (see below) is likewise always `"warning"` — it discloses that a participating resistor/capacitor class's *secondary* parameters (`L`/`W`/`A`/`P` for a resistor, `A`/`P` for a capacitor) took no part in the compare, which is a property of KLayout's own device-class definitions rather than a finding about these two netlists, so it never changes `status` either. Every `device.implausible_dimensions` entry (see below) is likewise always `"warning"` — it discloses a device whose parsed W or L reaches 1,000,000 µm (one metre), which usually means a SPICE length suffix is missing, so it never changes `status` either (a request whose only finding is this entry reports whatever the comparer decided, with a nonzero `mismatch_count`). Every `topology.flattened` entry (see below) is likewise always `"warning"` — it discloses a request-side structural flatten `options.flatten_reference`/`options.flatten_layout` applied before the compare, so it never changes `status` either. Every `topology.hierarchy_mismatch` entry (see below) is likewise always `"warning"` — it is advisory only, so it never changes `status`. Every `topology.power_only_pruned` entry (see below) is likewise always `"warning"` — it discloses that a power-only layout circuit (and every instance of it) was removed before comparing, against a `reference.form: "gate-level-verilog"` reference, so it never changes `status` either. Every `topology.reference_port_alias_joined` entry (see below) is likewise always `"warning"` — it discloses that a reference port declared only via a plain `assign` alias (e.g. `assign dbg_uart_byte[i] = rx_byte[i];`) had its net joined onto its canonical target's net before comparing, against a `reference.form: "gate-level-verilog"` reference, so it never changes `status` either. Every `topology.top_level_pins_anchored` entry (see below) is likewise always `"warning"` — it discloses that `options.anchor_top_level_pins` used the two sides' shared top-level pin names as compare anchors, which only ever *removes* a degree of freedom from the comparer, so it never changes `status` on its own (a pin pairing the comparer refuses is reported separately, as `hints.rejected`). Every `device.combine_parameter_corrected` entry (see below) is likewise always `"warning"` — it discloses that a combined device's parameter was corrected in place after `combine_devices()` produced a value inconsistent with the parallel group it folded, so `status` reflects the corrected value, not the discovery of the inconsistency. Every `device.series_fold_offset_absorbed` entry (see below) is likewise always `"warning"` — it discloses that a series fold charged a resistor class's `fixed_offset_ohm` once for N drawn primitives, so it never changes `status` either (a `match` stays a `match`). Every `hints.short_nets_applied` entry (see below) is likewise always `"warning"` — it discloses that `hints.short_nets` resolved a mask-option reference to one concrete code (merging net groups, dropping link devices) before comparing, so it never changes `status` either. Every `hints.layout_short_nets_applied` entry (see below) is likewise always `"warning"` — it discloses that `hints.layout_short_nets` merged named layout nets before comparing, a tie asserted by the request rather than read from the layout, so it never changes `status` either (a request whose only finding is this entry reports `status: "match"` with a nonzero `mismatch_count`). |
 | `description` | string | Curated, human-readable explanation of this mismatch — never raw `NetlistComparer` log text (which is version-dependent and, per this repo's own testing, sometimes empty). |
 | `side` | `"layout"` \| `"reference"` \| `"both"` | Which netlist the offending object(s) live on. |
@@ -4684,17 +4945,21 @@ original hierarchy — the same transparency precedent
 `device.parameter_tolerated`/`device.bulk_reconciled` establish for their own
 opt-in normalisations.
 
-#### `topology.known_limitation`: a pinned unsupported ASAP7 RVT cell participated in the compare (issues #4819, #6931)
+#### `topology.known_limitation`: a pinned unsupported ASAP7 RVT cell participated in the compare (issues #4819, #6931, #8084)
 
 Two shapes, both `severity: "warning"` and both emitted only on a
 **mismatching FinFET compare** (`layout.deck` is a FinFET deck and `status`
 is `"mismatch"` — never on a `"match"`, an inconclusive/timeout compare, or a
 planar deck):
 
-- **Single cell (issue #4819):** the compared top itself is one of the 17
+- **Single cell (issue #4819):** the compared top itself is one of the 28
   pinned cells. `side` is `"layout"`; `details` is `{"cell", "limitation"}`
   with no count keys. See "Pinned ASAP7 RVT corpus" above for the limitation
-  kinds and why the verdict stays `mismatch`.
+  kinds. The 11 `"series-order-port-swap"` cells (issue #8084) emit the
+  warning on any mismatching FinFET compare involving them, even if the
+  comparer successfully swaps the ports. For example, an unanchored `AO21x1`
+  with an incorrect reference fin count still pairs `A1↔A2` and reports
+  both the `device.property` error and the library warning.
 - **Block level (issue #6931):** one entry per pinned master *instantiated*
   beneath either selected top, in canonical master-name order. `side` is
   `"both"`; `details` adds `layout_count`/`reference_count` — the per-side
@@ -4703,11 +4968,24 @@ planar deck):
   through wrapper placements. A master only declared (never called or placed)
   emits nothing.
 
-The block-level entry attributes a **possible contributor** to the mismatch;
-it never changes `status`, never suppresses an underlying error, and never
-asserts the named cells are the *whole* story — residual mismatches still
-need the cell-level bisect. `category_counts["topology.known_limitation"]`
+The block-level entry identifies a **possible contributor**. The report
+retains its original `status` and errors. Use the cell-level bisect to
+locate the source of a block mismatch. `category_counts["topology.known_limitation"]`
 equals the number of emitted entries of either shape.
+
+#### `topology.stack_normalised`: `options.normalize_stacks` rewrote this side's stack before comparing (issue #8191)
+
+`severity: "warning"`, never changing `status`, one entry per (side,
+circuit, kind) the opt-in FinFET normalisation actually changed (see "Stack
+normalisation" above). `side` is `"layout"` or `"reference"`. `details`
+carries `{"circuit", "kind", "chains", "devices_before", "devices_after"}`
+with `kind` of `"series-order"` (plus `stages`: how many series-stage paths
+were permuted) or `"parallel-fold"` (plus `status`: `"applied"`, or
+`"combine_incomplete"` when KLayout's `combine_devices()` left some of the
+joined copies unmerged, which the compare is then expected to report). A
+cell that needed no normalisation emits nothing, so
+`category_counts["topology.stack_normalised"]` counts exactly the rewrites
+the verdict rests on.
 
 #### `topology.hierarchy_mismatch`: the two sides sit at different hierarchy levels (issues #4548, #5756)
 
@@ -5961,6 +6239,13 @@ from the report's top-level `abstract_cells`/`abstract_cell_lef` echo, under
 the same rule.
 `layout.def_net_names`/`def_pins` **are** replayed (issue #4347) from the
 top-level `def_net_names`/`def_pins` echo, under the same rule.
+`layout.top_cell_pins`/`declared_pins`/`pin_source_cells`/`rename_declared_pins`
+**are** replayed too (issue #8203) from their own top-level echoes, under the
+same rule: a report whose pins depended on one of them no longer reports its
+own pin-count difference as drift. A report committed before those echoes
+existed (or produced by a request that set none of them) carries none and
+replays unrestricted, exactly as it was produced — for such a historical
+report that *did* use one, use cheap mode.
 A `--omit-mismatches` / `request.omit_mismatches` compaction **is**
 replayed (issue #5610) from the report's top-level `mismatches_omitted`
 echo — a committed report with `mismatches: []` reruns compacted the same
@@ -5971,11 +6256,9 @@ reporting false drift (the false-drift shape issue #1205 produced for
 `mismatches_omitted` echo existed has that field excluded from its drift
 diff (a field it never carried cannot itself have drifted) and reruns
 uncompacted, exactly as it was produced.
-`reference.device_bulk` and
-`layout.top_cell_pins`/`declared_pins`/`pin_source_cells`/`rename_declared_pins`
-are never echoed
-anywhere in the response and are always reconstructed as each option's own
-default. Use cheap mode instead when any of these apply to the original
+`reference.device_bulk` is never echoed anywhere in the response and is
+always reconstructed as its own default. Use cheap mode instead when it
+applies to the original
 request. When the omitted `reference.form` makes the default
 `"plain-element"` re-read of the reference fail to parse (e.g. a
 gate-level Verilog `.v` reference committed before issue #4353), `--rerun` exits `1` with the usual

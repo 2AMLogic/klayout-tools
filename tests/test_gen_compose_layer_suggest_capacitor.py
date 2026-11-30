@@ -98,5 +98,7 @@ def test_layer_search_matches_extracted_plate_connectivity(
     replay = _run_cli(path, request, capsys, code)
     assert replay["unrouted_nets"] == (["N"] if top_port else [])
     if top_port:
-        assert "via-drop" in replay["nets"][0]["legs"][0]["reason"]
+        reason = replay["nets"][0]["legs"][0]["reason"]
+        # A metal backbone cannot reach the plate; a plate backbone lacks a contact.
+        assert ("no supported via-drop" if start_on_metal else "issue #7957") in reason
     _assert_plate_connectivity(replay, tmp_path, top_port)

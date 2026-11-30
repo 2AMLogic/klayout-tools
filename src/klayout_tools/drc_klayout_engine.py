@@ -49,11 +49,12 @@ from .drc_klayout_abort import (
     deck_aborted_error,
 )
 from .drc_klayout_app import (
+    _klayout_environment,
     _preflight_klayout_version,
-    _recorded_klayout_binary,
     _resolve_klayout_executable,
     _warn_binary_mismatch,
 )
+from .drc_klayout_artifacts import check_deck_artifact_paths, retained_deck_artifacts
 from .drc_klayout_attribution import _attribute_violations_to_instances
 from .drc_klayout_launch import launch_klayout_deck
 from .drc_klayout_rdb_values import rdb_item_evidence
@@ -1128,6 +1129,9 @@ def run_drc_klayout_engine(
     max_violations: int | None = None,
     klayout_binary: str | None = None,
     native_deck: dict | None = None,
+    keep_deck_artifacts: str | None = None,
+    _publish_artifacts_on_success: bool = True,
+    expect_deck_hash: str | None = None,
 ) -> dict[str, Any]:
     """Run a PDK-native KLayout DRC-DSL rule-deck script (``deck_file``,
     typically resolved via :func:`klayout_tools.pdk.drc_deck_file` or an
@@ -1141,18 +1145,10 @@ def run_drc_klayout_engine(
     ahead of the main script. The ``.lyrdb`` suffix requests the structured
     RDB XML consumed by :func:`_parse_klayout_rdb_report`.
 
-    ``deck_vars`` (issue #1302, CLI: repeatable ``--deck-var name=value``)
-    appends additional ``-rd name=value`` pairs to the invocation, after the
-    ``input``/``report`` pair, in insertion order. Some PDK-native decks are
-    assembled from feature-toggle globals a PDK's own run wrapper would
-    normally set (FEOL/BEOL enable flags, a metal-stack selector, etc.) and
-    gate every rule behind them -- without a way to set those extra globals,
-    every rule's enable condition evaluates false and the deck silently
-    checks nothing while still producing a well-formed, empty report (a
-    false "clean" verdict indistinguishable from a real one). ``deck_vars``
-    is empty/``None`` by default, so the existing zero-config contract for a
-    self-contained deck (e.g. sky130A's ``sky130A.lydrc``, which needs only
-    ``input``/``report``) is unchanged.
+    ``deck_vars`` (--deck-var, #1302) appends ordered ``-rd name=value`` pairs
+    after ``input`` and ``report``. Set the PDK wrapper's FEOL, BEOL or metal-stack
+    globals when its deck gates rules on them. Missing toggles can leave a
+    valid empty report. Self-contained decks such as sky130A need no extras.
 
     ``negative_control`` (issue #3076, CLI ``--negative-control``) names a
     known-bad fixture layout that the same deck must flag: it is run first
@@ -1245,15 +1241,11 @@ def run_drc_klayout_engine(
     engine predates one) and, only on a tolerated deck-error run
     (``allow_deck_errors``), ``engine_deck_errors`` (issue #1941):
     ``{"exit_status": <int>, "error_lines": [<klayout's own ERROR lines>]}``.
-    That key is omitted entirely otherwise. Since issue #6613, every run
-    that produced a report also carries the additive ``deck_output``
-    field: ``{"stdout": <deck's captured stdout, tail-capped and
-    work-dir-scrubbed>, "truncated": <bool>, "line_count": <int>}`` --
-    execution evidence to cite, never a verdict change (see
-    :func:`_klayout_deck_output`). ``deck`` is
-    ``deck_file`` itself (there is no separate short deck *name* the way the
-    curated engine's ``sky130``/``gf180mcu`` deck identifiers are -- an
-    arbitrary PDK-native script is identified by its own path).
+    Every native report carries ``deck_output`` with scrubbed stdout, its line
+    count and truncation flag. With ``keep_deck_artifacts``, the report also
+    records the original file and full logs under ``deck_artifacts``.
+    The ``deck`` field identifies the native script by path. A completed run
+    must satisfy ``expect_deck_hash`` before it publishes retained files.
 
     Unlike the curated engine, most of ``coverage`` cannot be meaningfully
     populated for an externally-run script this module has no declarative
@@ -1361,7 +1353,7 @@ def run_drc_klayout_engine(
 
     klayout_exe, klayout_override = _resolve_klayout_executable(klayout_binary)
     klayout_app_version = _preflight_klayout_version(klayout_exe, min_klayout_version)
-    recorded_binary = _recorded_klayout_binary(klayout_exe, klayout_override)
+    environment = _klayout_environment(klayout_exe, klayout_override)
 
     negative_control_result = None
     if negative_control is not None:
@@ -1400,6 +1392,7 @@ def run_drc_klayout_engine(
             code=CODE_MULTIPLE_TOP_CELLS,
         )
 
+    check_deck_artifact_paths(keep_deck_artifacts, path, deck_file, negative_control)
     work_dir = tempfile.mkdtemp(prefix="klt-drc-klayout-")
     try:
         report_path = os.path.join(work_dir, "report.lyrdb")
@@ -1410,32 +1403,52 @@ def run_drc_klayout_engine(
             # reaches the deck; the caller's file is untouched.
             input_path = os.path.join(work_dir, "input-top.gds")
             top_cells[0].write(input_path)
-        # The category listing uses the same launch path and prelude.
-        completed = launch_klayout_deck(
-            klayout_exe,
-            deck_file,
-            input_path=input_path,
-            report_path=report_path,
-            prelude_files=prelude_files(native_deck),
-            deck_vars=deck_vars,
-            timeout_s=timeout_s,
-        )
-
-        selection = native_selection(
-            klayout_exe, deck_file, deck_vars, completed, work_dir, timeout_s
-        )
-        try:
-            error_lines, deck_errored = _check_klayout_run(
-                completed, report_path, allow_deck_errors=allow_deck_errors
+        with retained_deck_artifacts(
+            keep_deck_artifacts,
+            report_path,
+            expect_deck_hash,
+            publish_on_success=_publish_artifacts_on_success,
+        ) as (raw_log_dir, fields):
+            completed = launch_klayout_deck(
+                klayout_exe,
+                deck_file,
+                input_path=input_path,
+                report_path=report_path,
+                prelude_files=prelude_files(native_deck),
+                deck_vars=deck_vars,
+                timeout_s=timeout_s,
+                raw_log_dir=raw_log_dir,
             )
-        except DrcError as exc:
-            if selection is not None:
-                envelope = vars(exc)
-                details = envelope.get("details") or deck_abort_info(
-                    completed.stdout, completed.stderr
+
+            selection = native_selection(
+                klayout_exe, deck_file, deck_vars, completed, work_dir, timeout_s
+            )
+            try:
+                error_lines, deck_errored = _check_klayout_run(
+                    completed, report_path, allow_deck_errors=allow_deck_errors
                 )
-                envelope["details"] = {**details, "deck_selection": selection}
-            raise
+            except DrcError as exc:
+                if selection is not None:
+                    envelope = vars(exc)
+                    details = envelope.get("details") or deck_abort_info(
+                        completed.stdout, completed.stderr
+                    )
+                    envelope["details"] = {**details, "deck_selection": selection}
+                raise
+
+            provenance = build_provenance(
+                deck_name=os.path.basename(deck_file),
+                deck_path=deck_file,
+                pdk=pdk_info,
+                input_path=path,
+                deck_options=deck_vars,
+                include_klayout_version_mismatch=True,
+                klayout_version_override=klayout_app_version,
+                klayout_version_override_active=True,
+            )
+            _with_deck_tree(provenance, deck_file, native_deck)
+            _warn_binary_mismatch(provenance)
+            fields["provenance"] = provenance
 
         violations, rule_counts, rule_categories = _parse_klayout_rdb_report(
             report_path, dbu
@@ -1444,8 +1457,6 @@ def run_drc_klayout_engine(
         coverage_assertion = _evaluate_category_assertion(
             expected_rule_categories, rule_categories, deck_errored, expected_names
         )
-        # Issue #6613: built inside the `try` so the `work_dir` path can be
-        # scrubbed from the captured stdout before the temp dir goes away.
         deck_output = _klayout_deck_output(completed.stdout, work_dir)
     finally:
         _cleanup_klayout_drc_work_dir(work_dir)
@@ -1478,18 +1489,6 @@ def run_drc_klayout_engine(
     )
     deck_global_warnings = _missing_deck_globals_warning(deck_file, deck_vars)
     rollup = coverage_rollup({"coverage": coverage}, failed=bool(violation_count))
-    provenance = build_provenance(
-        deck_name=os.path.basename(deck_file),
-        deck_path=deck_file,
-        pdk=pdk_info,
-        input_path=path,
-        deck_options=deck_vars,
-        include_klayout_version_mismatch=True,
-        klayout_version_override=klayout_app_version,
-        klayout_version_override_active=True,
-    )
-    _with_deck_tree(provenance, deck_file, native_deck)
-    _warn_binary_mismatch(provenance)
     return {
         "schema_version": SCHEMA_VERSION,
         # Issue #2659: same `{path, scope}` normalization the curated engine's
@@ -1500,7 +1499,7 @@ def run_drc_klayout_engine(
         "deck": deck_file,
         "engine": "klayout",
         **({} if top is None else {"top": top}),  # issue #7000: replayed on --rerun
-        "environment": {"klayout_binary": recorded_binary},
+        "environment": environment,
         # Additive, and present *only* when --allow-deck-errors actually
         # tolerated a failed deck run (issue #1941) -- an ordinary run's
         # payload is unchanged, and a tolerated one is self-describing
@@ -1546,7 +1545,7 @@ def run_drc_klayout_engine(
             if negative_control_result is not None
             else {}
         ),
-        "provenance": provenance,
+        **fields,
     }
 
 

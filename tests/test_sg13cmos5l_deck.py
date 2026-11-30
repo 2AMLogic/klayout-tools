@@ -1615,7 +1615,7 @@ def test_sg13cmos5l_mom_capacitor_card_drops_params_keyword_and_suffixes_geometr
     keeps `cap_cmomi`/`cap_cmomf` as the trailing subcircuit-name token
     (this device's own real upstream `.subckt` name), and formats `W=`/`L=`
     with the same `U`-suffix style this family's unbound resistor cards
-    already use (`_format_um`'s default `GEOMETRY_STYLE_UNIT_SUFFIX`) --
+    already use (`format_um`'s default `GEOMETRY_STYLE_UNIT_SUFFIX`) --
     `w_um=3.0`/`l_um=8.0` (the golden pair test above) becomes `W=3U
     L=8U`. `devices[].params` itself is untouched -- this is a
     netlist-text-only formatting fix.
@@ -1675,7 +1675,7 @@ _MOM_CAPACITOR_UNMEASURED_SUBCKT_PARAMS = ("feed", "subblock", "mm_ok")
 
 #: The parameters a written `cap_cmomi`/`cap_cmomf` card DOES carry, in the
 #: order the writer emits them (`_unbound_mom_capacitor_card` in
-#: `pdk_models.py`): the two #2355 geometry parameters followed by issue
+#: `pdk_spice_cards.py`): the two #2355 geometry parameters followed by issue
 #: #2435's measured finger-stack metal range.
 _MOM_CAPACITOR_WRITTEN_CARD_PARAMS = ["W", "L", "MMIN", "MMAX"]
 
