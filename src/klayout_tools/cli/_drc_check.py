@@ -33,6 +33,10 @@ EXIT_DRIFTED = 3
 
 
 def run_check(args: argparse.Namespace) -> int:
+    if args.keep_deck_artifacts is not None:
+        return emit_error(
+            "drc", "--keep-deck-artifacts cannot be combined with --check", args.format
+        )
     if args.output is not None:
         # Issue #4393: --check emits a verification result, not a run report.
         return emit_error(
