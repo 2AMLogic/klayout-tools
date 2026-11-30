@@ -1593,8 +1593,10 @@ for other backends, for sharded (`hosts > 1`) runs, and with `--batch-set` or
 For a deck-list request, `--attach` returns the same deck report a blocking
 run would (unit trees installed under the outdir, `environment.remote` filled
 in); the request must declare the same decks the job ran, or it fails with
-`error.code: "attach_request_mismatch"`. `--resume` and `--wait-for-capacity`
-are refused with either flag.
+`error.code: "attach_request_mismatch"`. `--resume` is refused with
+`--submit-only` and `--attach`. `--wait-for-capacity` is refused with
+`--attach` (attach launches nothing, so there is no capacity to wait for) but
+combines with `--submit-only`.
 
 ### Capacity refusal and `batch_no_capacity`
 
