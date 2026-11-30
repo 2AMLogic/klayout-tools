@@ -239,6 +239,8 @@ def assemble_lvs_report(
         # `pin_source_cells`/`rename_declared_pins` pin restrictions. Absent
         # when none was requested, so those reports stay byte-identical.
         **(layout_pin_options_echo or {}),
+        # Issue #8306: the applied `layout.form` conversion context, for replay.
+        **opts.layout_conversion_echo,
         "reference": env_provenance.repo_relative_path(
             reference_netlist_path, repo_root=repo_root
         ),

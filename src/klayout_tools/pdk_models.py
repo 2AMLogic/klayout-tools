@@ -265,14 +265,14 @@ _MOS_MODEL_FLAVOURS: dict[tuple[str, str], dict[str, dict[str, str]]] = {
         },
     },
     ("sky130", "sky130"): {
-        # Native-Vt NMOS only (issue #3599, `sky130.lvs` L1214/1226/2081);
-        # deliberately no "pfet" entry -- there is no native PMOS.
+        # nvt: no "pfet" (no native PMOS; #3599). hvt: PMOS only, read-side (#8306).
         "nvt": {"nfet": "sky130_fd_pr__nfet_05v0_nvt"},
         "hvi": {
             "nfet": "sky130_fd_pr__nfet_g5v0d10v5",
             "pfet": "sky130_fd_pr__pfet_g5v0d10v5",
         },
         "lvt": {p: f"sky130_fd_pr__{p}_01v8_lvt" for p in ("nfet", "pfet")},
+        "hvt": {"pfet": "sky130_fd_pr__pfet_01v8_hvt"},
     },
 }
 

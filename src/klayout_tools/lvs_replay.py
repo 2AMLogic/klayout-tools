@@ -9,7 +9,7 @@ Portable conversion inputs are resolved on the verifying host.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from ._report_verify import get_path, resolve_committed_path
@@ -230,3 +230,39 @@ def _anchor_top_level_pins_replay_options(echoed: dict[str, Any]) -> dict[str, A
 def _supply_nets_replay_options(echoed: dict[str, Any]) -> dict[str, Any]:
     names = echoed.get("supply_nets")
     return {"supply_nets": list(names)} if isinstance(names, list) else {}
+
+
+def _layout_conversion_echo(layout_spec: Mapping[str, Any]) -> dict[str, Any]:
+    """``{"layout_conversion": {...}}`` for ``layout.form: "subckt-call"``
+    (issue #8306), else ``{}`` -- the layout twin of
+    :func:`_reference_conversion_echo`, so ``--check --rerun`` can replay the
+    conversion. Absent otherwise, keeping every other report byte-identical."""
+    if layout_spec.get("form") != "subckt-call":
+        return {}
+    return {
+        "layout_conversion": {
+            "form": "subckt-call",
+            "deck": layout_spec.get("deck"),
+            "device_map": layout_spec.get("device_map"),
+            "deck_options": layout_spec.get("deck_options"),
+        }
+    }
+
+
+def _layout_conversion_replay(
+    committed: dict[str, Any], layout_spec: dict[str, Any], layout: Any
+) -> dict[str, Any]:
+    """``layout_spec`` extended to replay a committed report's
+    ``layout_conversion`` echo (issue #8306): the recorded layout is then the
+    pre-extracted netlist, not a GDS. Unchanged for a report without one."""
+    echoed = committed.get("layout_conversion")
+    if not isinstance(echoed, dict) or echoed.get("form") != "subckt-call":
+        return layout_spec
+    spec = {k: v for k, v in layout_spec.items() if k != "file"}
+    spec.update({"netlist": layout, "form": "subckt-call"})
+    if echoed.get("deck") is not None:
+        spec["deck"] = echoed["deck"]
+    for key in ("device_map", "deck_options"):
+        if isinstance(echoed.get(key), dict):
+            spec[key] = dict(echoed[key])
+    return spec
