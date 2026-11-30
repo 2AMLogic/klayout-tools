@@ -165,7 +165,6 @@ from .place_and_route_pin_connectivity import (
     audit_pin_connectivity,
 )
 from .place_and_route_pins import (
-    def_pins_preplaced,
     netlist_top_ports,
     pin_abutment,
     read_def_instance_groups,
@@ -186,6 +185,7 @@ from .place_and_route_power_audit import (
 )
 from .place_and_route_power_pins import _POWER_PIN_PATTERNS as _POWER_PIN_PATTERNS
 from .place_and_route_power_pins import rail_label_evidence
+from .place_and_route_preplaced_pins import def_pins_preplaced
 from .place_and_route_reports import (
     build_congestion,
     detailed_route_convergence,

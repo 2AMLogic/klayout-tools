@@ -26,10 +26,8 @@ from typing import Any, NamedTuple
 from ._power_activity import validate_power_activity
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_multicycle import validated_entries as validate_multicycle_entries
-from .place_and_route_pins import (
-    check_io_pin_constraints,
-    check_preplaced_pin_constraints,
-)
+from .place_and_route_pins import check_io_pin_constraints
+from .place_and_route_preplaced_pins import check_preplaced_pin_constraints
 from .place_and_route_request import (
     PlaceAndRouteError,
     _reject_unsupported_netlist_constructs,

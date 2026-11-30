@@ -21,7 +21,7 @@ from klayout_tools.place_and_route import (
     _stage_script_lines,
     run_place_and_route,
 )
-from klayout_tools.place_and_route_pins import def_pins_preplaced
+from klayout_tools.place_and_route_preplaced_pins import def_pins_preplaced
 from test_place_and_route import (
     _base_request,
     _isolate_pdk,

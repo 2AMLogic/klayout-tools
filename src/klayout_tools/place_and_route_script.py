@@ -48,8 +48,8 @@ from .place_and_route_groups import fixed_group_commands
 from .place_and_route_hints import make_tracks_lines as _make_tracks_lines
 from .place_and_route_layers import _ROUTING_LAYER_RANGE
 from .place_and_route_macro_halo import merge_macro_margins
-from .place_and_route_pins import pin_constraint_lines
 from .place_and_route_power_pins import applied_power_pins
+from .place_and_route_preplaced_pins import place_pins_lines
 from .place_and_route_reports import detailed_route_lines, routing_completeness_lines
 from .place_and_route_unconstrained import (
     cts_stage_lines,
@@ -391,22 +391,6 @@ def _power_physical_only_masters(
     tap_master, endcap_master, _distance_um = _tapcell_masters(cell_library, library)
     masters = [master for master in (tap_master, endcap_master) if master is not None]
     return masters + list(_filler_masters(cell_library, library))
-
-
-def _place_pins_lines(io_spec: dict[str, Any], pins_preplaced: bool) -> list[str]:
-    """The ``place`` stage's ``set_io_pin_constraint``/``place_pins`` lines.
-
-    Issue #8293: ``[]`` when ``pins_preplaced`` -- a ``floorplan.def_path``
-    DEF that already places every port makes PPL reject ``place_pins``
-    (``PPL-0107``). The decision is made in Python, so every other request's
-    script stays byte-identical.
-    """
-    if pins_preplaced:
-        return []
-    return [
-        *pin_constraint_lines(io_spec.get("pin_constraints", [])),
-        f"place_pins -hor_layers {io_spec['layer_h']} -ver_layers {io_spec['layer_v']}",
-    ]
 
 
 def _wire_rc_lines(
@@ -989,7 +973,7 @@ def _stage_script_lines(
     if stage == "place":
         assert io_spec is not None
         lines += place_fixed
-        lines += _place_pins_lines(io_spec, pins_preplaced)
+        lines += place_pins_lines(io_spec, pins_preplaced)
         lines += [
             *_wire_rc_lines(io_spec, library),
             _global_placement_call(
