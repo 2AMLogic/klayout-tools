@@ -343,6 +343,25 @@ separately for exactly this reason. Moving instance `_194_`'s `A1` from
 `net36` to `clk` in the Verilog only turns the signal compare `mismatch`
 (exit 3) and leaves power `match`.
 
+A met5 bridge is also a broken-layout control for both DRC decks (curated:
+exactly one `met5.width.1`; native: one `m5.1` added to the unbridged run on
+the same engine), so each DRC verdict is shown to read this layout's met5.
+
+**The native-deck verdict is pinned to the `klayout` binary 0.30.12, not only
+to the deck.** The deck bytes (SHA-256) and the 256-category count are
+asserted, but the engine that runs the deck is a third input, and the test
+skips unless `klayout -v` reports 0.30.12 (the Python module the other tests
+use is 0.30.13). **Measured counter-example:** on the same pinned deck and
+switches, KLayout **0.30.10** (which satisfies `klayout>=0.30` and is not
+flagged by `provenance.klayout_version_mismatch`) reports **37 violations** on
+`spm.magic.gds`: `li.5` x1 (in `sky130_fd_sc_hd__clkbuf_4`), `m2.4` x11,
+`m2.5` x11, `m3.4` x10, `via3.4` x4 (in `spm`). The PDK's own
+`sky130_fd_sc_hd__clkbuf_4`, copied alone out of `libs.ref`, fails `li.5`
+there too, so at least that hit is an engine effect, not a layout defect. The
+36 routing hits are **not separated** into engine versus design. A red native
+test on another binary is therefore a version question first; this module does
+not decide it.
+
 The LVS request: `layout.top=spm`, `deck=sky130`, `top_cell_pins=true`, the
 36 signal `PIN` names of `spm.lef` as `declared_pins`, every
 `sky130_fd_sc_hd__*` / `sky130_ef_sc_hd__*` cell abstracted with the two LEFs
@@ -366,7 +385,9 @@ corpora.
 | | the four large files | `slow` | — |
 | `test_drc_curated_sky130_deck_is_clean` | `spm` | default | — |
 | | `user_proj_example`, `user_proj_example2` ×2 | `slow` | — |
-| `test_drc_pdk_native_deck_is_clean` | `spm` | default | `klayout` on `PATH`, a sky130A install whose `sky130A_mr.drc` has the pinned SHA-256 (else skips, saying which) |
+| `test_drc_curated_a_rail_bridge_adds_one_met5_width_finding` | `spm` | default | — |
+| `test_drc_pdk_native_a_rail_bridge_adds_one_m5_finding` | `spm` | default | same as the native deck test below |
+| `test_drc_pdk_native_deck_is_clean` | `spm` | default | `klayout` on `PATH`, a sky130A install whose `sky130A_mr.drc` has the pinned SHA-256, and a `klayout` binary reporting 0.30.12 (else skips, saying which) |
 | | the four large files | `slow` | same |
 | `test_extract_counts_the_library_devices` | `spm` | default | — |
 | | `user_proj_example` | `slow` | — |

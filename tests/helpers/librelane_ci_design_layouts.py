@@ -47,6 +47,10 @@ MR_DECK = "sky130A_mr.drc"
 MR_DECK_SHA256 = "caf4a6b08cb12f78d6bb2d120737424c786b3bae8d6489234b9b269e91107bfc"
 MR_DECK_VARS = ("feol=true", "beol=true", "floating_met=false", "offgrid=true")
 MR_DECK_CATEGORIES = 256
+#: The standalone ``klayout`` binary (``klayout -v``) the native verdict was
+#: recorded with. Deck bytes and category count are not the whole input: on
+#: 0.30.10 the same deck reports 37 findings on ``spm`` (see the doc).
+MR_DECK_KLAYOUT_BINARY = "0.30.12"
 
 
 @dataclass(frozen=True)

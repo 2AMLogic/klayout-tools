@@ -6,8 +6,9 @@
   sky130A install and a `klayout` binary exist, the PDK's own pinned
   `sky130A_mr.drc`), `klt extract`, `klt erc` with each layout's own supply
   rails declared, and — for `spm`, the one layout with a matching netlist —
-  `klt lvs` against its shipped gate-level Verilog, with `spm` rail-bridge and
-  rewired-Verilog negative controls. The `spm` tests are the default tier;
+  `klt lvs` against its shipped gate-level Verilog, with `spm` rail-bridge (ERC, LVS and both DRC decks) and
+  rewired-Verilog negative controls. The native-deck test skips unless the
+  `klayout` binary is 0.30.12; 0.30.10 reports 37 findings on the same deck. The `spm` tests are the default tier;
   every check on an 8–16 MB layout carries the existing `slow` marker, and all
   of them skip when the fetched-corpus cache (#8207) is absent.
   `docs/design/librelane-corpora.md` records the inspection, each klt verdict

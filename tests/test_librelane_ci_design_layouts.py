@@ -49,6 +49,7 @@ import hashlib
 import json
 import re
 import shutil
+import subprocess
 from pathlib import Path
 
 import klayout.db as kdb
@@ -226,6 +227,22 @@ def _require_mr_deck(libs_ref: Path) -> None:
         )
 
 
+def _require_mr_engine() -> None:
+    """Skip unless the ``klayout`` binary is the one the verdict was recorded
+    with: the native runset's findings depend on the engine as well as the deck
+    (0.30.10 reports ``li.5`` on the PDK's own ``clkbuf_4``)."""
+    out = subprocess.run(
+        ["klayout", "-v"], capture_output=True, text=True, timeout=60, check=False
+    )
+    found = re.search(r"\d+\.\d+\.\d+", out.stdout + out.stderr)
+    if found is None or found.group(0) != lcd.MR_DECK_KLAYOUT_BINARY:
+        pytest.skip(
+            f"the native verdict is pinned to the klayout binary "
+            f"{lcd.MR_DECK_KLAYOUT_BINARY}; this one reports "
+            f"{found.group(0) if found else 'no version'}"
+        )
+
+
 def _assert_native_clean(code: int, report: dict) -> None:
     assert code == 0, report.get("error")
     assert report["status"] == "clean"
@@ -260,11 +277,15 @@ def test_drc_curated_sky130_deck_is_clean(root, layout, capsys, record_property)
 @pytest.mark.parametrize("layout", TIERED_LAYOUTS)
 def test_drc_pdk_native_deck_is_clean(root, libs_ref, layout, capsys, record_property):
     """The PDK's own ``sky130A_mr.drc`` (256 categories, deck bytes pinned) --
-    the runset LibreLane's ``klayout.drc`` step uses -- finds nothing."""
+    the runset LibreLane's ``klayout.drc`` step uses -- finds nothing on the
+    klayout binary the verdict was recorded with; any other skips."""
     _require_mr_deck(libs_ref)
+    _require_mr_engine()
     timeout_s = 1800 if layout is lcd.AES else 600
     code = main(_native_drc_args(root / layout.paths[0], libs_ref, timeout_s))
-    _assert_native_clean(code, _json(capsys))
+    report = _json(capsys)
+    _assert_native_clean(code, report)
+    assert report["provenance"]["klayout_version"] == lcd.MR_DECK_KLAYOUT_BINARY
     _attest(record_property)
 
 
@@ -357,6 +378,37 @@ def _with_rail_bridge(source: Path, dest: Path) -> None:
         kdb.Box(left, bottom, right, top)
     )
     stream.write(str(dest))
+
+
+def test_drc_curated_a_rail_bridge_adds_one_met5_width_finding(root, tmp_path, capsys):
+    """Broken-layout control: the curated deck reads met5 on this layout -- the
+    bridge adds exactly one ``met5.width.1`` finding to a clean run."""
+    bridged = tmp_path / "spm-bridged.gds"
+    _with_rail_bridge(root / lcd.SPM.paths[0], bridged)
+    code = main(["drc", str(bridged), "--deck", "sky130", "--format", "json"])
+    report = _json(capsys)
+    assert code == 3
+    assert report["rule_counts"] == {"met5.width.1": 1}
+
+
+@NO_KLAYOUT_BINARY
+def test_drc_pdk_native_a_rail_bridge_adds_one_m5_finding(
+    root, libs_ref, tmp_path, capsys
+):
+    """Broken-layout control for the native runset: against the unbridged run
+    on the same engine, the bridge adds exactly one ``m5.1`` finding."""
+    _require_mr_deck(libs_ref)
+    _require_mr_engine()
+    gds = root / lcd.SPM.paths[0]
+    main(_native_drc_args(gds, libs_ref, 600))
+    baseline = _json(capsys)["rule_counts"]
+    bridged = tmp_path / "spm-bridged.gds"
+    _with_rail_bridge(gds, bridged)
+    main(_native_drc_args(bridged, libs_ref, 600))
+    after = _json(capsys)["rule_counts"]
+    assert {k: after.get(k, 0) - baseline.get(k, 0) for k in after | baseline} == {
+        k: int(k == "m5.1") for k in after | baseline
+    }
 
 
 def test_erc_a_rail_bridge_is_a_supply_short(root, tmp_path, capsys):
