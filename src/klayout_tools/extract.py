@@ -207,6 +207,7 @@ from .extract_abstract import (
     _wire_abstract_cells,
     lef_layer_probe_roles,
     load_abstract_cell_lefs,
+    nwell_body_binding_lines,
 )
 from .extract_abstract import _sanitize_instance_name as _sanitize_instance_name
 from .extract_abstract_poly import connect_terminal_poly, terminal_poly
@@ -1701,6 +1702,7 @@ def run_extract(
                     "cell": str, "instance_count": int, "pin_count": int,
                     "resolution_source": "in_cell_labels" | "lef_abstract",
                     "lef_path": str | None,
+                    "nwell_body_pins": [str, ...],  # only when non-empty
                 },
                 ...
             ],
@@ -2674,15 +2676,11 @@ def run_extract(
         pin_renames=pin_renames,
         warnings=warnings,
         pin_order=getattr(declared_pins, "order", ()),
-        abstracted=bool(abstracted_cells),
+        nwell_body_binding_lines=nwell_body_binding_lines(abstracted_cells),
     )
 
-    # `--subcircuit` (issue #2245): a *second*, independent deck carrying one
-    # named `.SUBCKT <cell>` for the sub-cell's own extracted devices. Run
-    # strictly after the flat netlist above has been written and hashed --
-    # `slice_subcircuit` mutates the live circuit destructively, and the whole
-    # point of the flag is that the flat output stays byte-for-byte what it
-    # would have been without it.
+    # Write and hash the flat result before --subcircuit slices the live
+    # circuit. The separate deck contains the selected cell's devices (#2245).
     subcircuit_report = _write_subcircuit_deck(
         kdb,
         netlist,

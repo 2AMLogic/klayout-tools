@@ -150,7 +150,7 @@ def write_flat_netlist(
     pin_renames: Any,
     warnings: Any,
     pin_order: Any = (),
-    abstracted: bool = False,
+    nwell_body_binding_lines: list[str] | None = None,
 ) -> tuple[Any, Any, Any]:
 
     # Issue #2761: a FinFET deck gets its own card writer (`L`/`W`/`NFIN`,
@@ -173,12 +173,11 @@ def write_flat_netlist(
     )
     writer.use_net_names = True
     netlist_description = f"extracted by klt extract --deck {deck_name}"
-    if abstracted:
-        # Issue #8319: provenance a two-step `klt lvs` reads to trust the
-        # abstracted cells' n-well body pins.
-        from .extract_abstract import NWELL_BODY_BINDING_MARKER
-
-        netlist_description += "\n* " + NWELL_BODY_BINDING_MARKER
+    # Issue #8319: per-(master, pin) provenance a two-step `klt lvs` reads to
+    # trust exactly the n-well body pins this extraction bound.
+    netlist_description += "".join(
+        "\n* " + line for line in nwell_body_binding_lines or ()
+    )
     if parasitics_report is not None:
         netlist_description += "\n" + _parasitic_model_header_comment(
             substrate_tie_requested

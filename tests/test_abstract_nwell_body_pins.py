@@ -17,7 +17,7 @@ import pytest
 
 from klayout_tools.extract import run_extract
 from klayout_tools.extract_abstract import NWELL_BODY_BINDING_MARKER
-from klayout_tools.lvs import run_lvs
+from klayout_tools.lvs import netlist_nwell_body_bindings, run_lvs
 from test_abstract_well_connectivity import _row_layout
 
 CORPUS = Path(__file__).parent / "corpus"
@@ -108,7 +108,8 @@ _SYN_PINS = {
 }
 # The cell's own well (-0.5..4.5, -0.5..3.0 um); its centre (2.0, 1.25) is
 # where the pre-#8319 probe looked for a conductor.
-_SYN_LEF = _lef(_SYN_CELL, [("VPB", "POWER", "nwell", [(-0.5, -0.5, 4.5, 3.0)])])
+_SYN_LEF_PIN = ("VPB", "POWER", "nwell", [(-0.5, -0.5, 4.5, 3.0)])
+_SYN_LEF = _lef(_SYN_CELL, [_SYN_LEF_PIN])
 
 
 def _synthetic_row(**defects):
@@ -189,6 +190,90 @@ def test_netlist_without_the_binding_marker_keeps_the_pin_excluded(tmp_path):
     (excluded,) = power["excluded_pins"]
     assert excluded["pin"] == "VPB"
     assert "re-extract" in excluded["reason"]
+
+
+def _rail_labelled_row(**defects):
+    """The synthetic row with a `VPB` text label on the cell's metal power
+    rail (issue #8319 review): the label wins over the LEF's n-well box, so
+    the pin is resolved by the cross-layer label path, not the well."""
+    layout = _synthetic_row(**defects)
+    layout.cell(_SYN_CELL).shapes(layout.layer(67, 5)).insert(
+        kdb.Text("VPB", kdb.Trans(2000, 2400))
+    )
+    return layout
+
+
+def test_label_only_extraction_claims_no_nwell_binding(tmp_path):
+    """A label-resolved `VPB` (rail-labelled) carries no binding marker, even
+    with the n-well LEF supplied at extraction, so the two-step compare with
+    the same LEF keeps the pin excluded instead of a false `match` over the
+    broken (wrong-net-tied) well."""
+    layout = _rail_labelled_row(broken_well=True)
+    report, lef = _extract(tmp_path, layout, "sky130", _SYN_CELL, _SYN_LEF)
+    assert all("nwell_body_pins" not in cell for cell in report["abstracted_cells"])
+    assert NWELL_BODY_BINDING_MARKER not in Path(report["netlist_path"]).read_text()
+    power = _lvs(
+        tmp_path, report, lef, _SYN_CELL, _SYN_PINS, ("A", "Y"), 2, {"VPB": "VPWR"}
+    )
+    assert power["well_pin_method"] is None
+    assert power["unchecked_expected_pins"] == ["VPB"]
+    assert [p["pin"] for p in power["excluded_pins"]] == ["VPB"]
+
+
+def test_label_only_extraction_without_lef_claims_no_nwell_binding(tmp_path):
+    report = run_extract(
+        _write(tmp_path, _rail_labelled_row(broken_well=True)),
+        "sky130",
+        output=str(tmp_path / "nolef.spice"),
+        top="top",
+        abstract_cell_patterns=(_SYN_CELL,),
+    )
+    assert NWELL_BODY_BINDING_MARKER not in Path(report["netlist_path"]).read_text()
+
+
+def _write(tmp_path, layout, name="mixed.gds"):
+    path = tmp_path / name
+    layout.write(str(path))
+    return str(path)
+
+
+def test_marker_scope_is_per_master_and_pin(tmp_path):
+    """A master whose `VPB` is bound through the LEF n-well box must not
+    qualify another master whose `VPB` was resolved from a label."""
+    layout = _synthetic_row()
+    other = layout.create_cell("mylib__cell2")
+    other.copy_shapes(layout.cell(_SYN_CELL))
+    other.shapes(layout.layer(67, 5)).insert(kdb.Text("VPB", kdb.Trans(2000, 2400)))
+    layout.cell("top").insert(
+        kdb.CellInstArray(other.cell_index(), kdb.Trans(20000, 0))
+    )
+    lef = tmp_path / "mixed.lef"
+    lef.write_text(_SYN_LEF + _lef("mylib__cell2", [_SYN_LEF_PIN]))
+    report = run_extract(
+        _write(tmp_path, layout),
+        "sky130",
+        output=str(tmp_path / "mixed.spice"),
+        top="top",
+        abstract_cell_patterns=(_SYN_CELL, "mylib__cell2"),
+        abstract_cell_lef_paths=(str(lef),),
+    )
+    by_cell = {c["cell"]: c for c in report["abstracted_cells"]}
+    assert by_cell[_SYN_CELL]["nwell_body_pins"] == ["VPB"]
+    assert "nwell_body_pins" not in by_cell["mylib__cell2"]
+    netlist = report["netlist_path"]
+    assert netlist_nwell_body_bindings(netlist) == {(_SYN_CELL.upper(), "VPB")}
+    assert Path(netlist).read_text().count(NWELL_BODY_BINDING_MARKER) == 1
+
+
+def test_binding_header_parser_fails_closed(tmp_path):
+    netlist = tmp_path / "n.spice"
+    netlist.write_text(
+        f"* extracted\n* {NWELL_BODY_BINDING_MARKER} cellA vpb\n"
+        f"* {NWELL_BODY_BINDING_MARKER}\n* {NWELL_BODY_BINDING_MARKER} x y z\n"
+        f".subckt t\n* {NWELL_BODY_BINDING_MARKER} late PIN\n.ends\n"
+    )
+    assert netlist_nwell_body_bindings(str(netlist)) == {("CELLA", "VPB")}
+    assert netlist_nwell_body_bindings(str(tmp_path / "missing")) == frozenset()
 
 
 # --- Real library cells ------------------------------------------------------

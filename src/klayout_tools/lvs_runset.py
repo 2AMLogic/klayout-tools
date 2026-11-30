@@ -31,8 +31,7 @@ each side. A runset that recognizes no device on either side yields
 ``status: "inconclusive"`` (exit 4) with ``coverage.nothing_checked`` set --
 a clean-looking empty compare is not evidence.
 
-Runset validation uses the shared errors and categories from ``lvs_base``.
-The compare path imports runner helpers when it needs them.
+Validation uses ``lvs_base`` errors and categories. The comparer imports helpers lazily.
 """
 
 from __future__ import annotations

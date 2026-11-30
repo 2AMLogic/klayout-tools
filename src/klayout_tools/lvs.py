@@ -301,14 +301,15 @@ from .lvs_pin_options import (  # noqa: F401 -- _parse_layout_rename_declared_pi
     _parse_layout_rename_declared_pins,
     parse_layout_pin_options,
 )
+from .lvs_power import _nwell_layer_lef_pins as _nwell_layer_lef_pins
+from .lvs_power import _power_connectivity_report as _power_connectivity_report
+from .lvs_power import _power_connectivity_unchecked as _power_connectivity_unchecked
 from .lvs_power import (
-    _nwell_layer_lef_pins,
-    _power_connectivity_report,
-    _power_connectivity_unchecked,
-    _well_layer_lef_pins,
-    _with_stub_power_connectivity_reason,
-    netlist_has_nwell_body_binding,
+    _stub_gate_level_power_connectivity as _stub_gate_level_power_connectivity,
 )
+from .lvs_power import _well_layer_lef_pins as _well_layer_lef_pins
+from .lvs_power import _with_stub_power_connectivity_reason
+from .lvs_power import netlist_nwell_body_bindings as netlist_nwell_body_bindings
 from .lvs_reference_stage import _read_reference_stage
 from .lvs_replay import (
     _anchor_top_level_pins_replay_options,
@@ -1281,6 +1282,7 @@ def run_lvs(
         power_only_pruning_warnings,
         combine_per_circuit_warnings,
         preparation=reference_preparation,
+        layout_abstracted_cells=layout_abstracted_cells,
     )
     anchor_top_level_pins = ref_stage.anchor_top_level_pins
     power_connectivity = ref_stage.power_connectivity
@@ -3321,45 +3323,6 @@ def _read_reference_netlist(
             except OSError:
                 pass
     return netlist
-
-
-def _stub_gate_level_power_connectivity(
-    enabled: bool,
-    layout_netlist: Any,
-    reference_netlist: Any,
-    reference_pin_orders: Any,
-    *,
-    expected_nets: Any,
-    layout_abstraction: Any,
-    layout_netlist_path: str | None = None,
-) -> Any:
-    """Issue #1952 power/ground report for a stub-form gate-level reference
-    (or the "disabled" disclosure).
-
-    ``layout_netlist_path`` is the pre-extracted ``layout.netlist`` file, or
-    ``None`` when this run extracted the layout itself (issue #8319): an
-    inline extraction always binds n-well body pins to the well conductor,
-    a pre-extracted netlist only when its header says so."""
-    if not enabled:
-        return _power_connectivity_unchecked(
-            "disabled by options.power_connectivity: false"
-        )
-    lef_paths = layout_abstraction.lef_paths if layout_abstraction is not None else ()
-    return _power_connectivity_report(
-        layout_netlist,
-        reference_netlist,
-        reference_pin_orders,
-        expected_nets=expected_nets,
-        # Issue #4363: LEF pins drawn on a pwell/nwell layer are
-        # disclosed in `excluded_pins`, not cross-checked -- except n-well
-        # pins the extraction bound to the well conductor (issue #8319).
-        well_layer_pins=_well_layer_lef_pins(lef_paths),
-        nwell_layer_pins=_nwell_layer_lef_pins(lef_paths),
-        nwell_body_bound=(
-            layout_netlist_path is None
-            or netlist_has_nwell_body_binding(layout_netlist_path)
-        ),
-    )
 
 
 #: `<library>`'s pin-order source, in resolution order (issue #1336) --

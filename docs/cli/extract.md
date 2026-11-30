@@ -1419,10 +1419,17 @@ every occurrence of that type):
    depend on whether the well was tied at all). The pin now reaches the net
    the merged well reaches: the tied rail, a floating `$<n>` net for an
    untied well, or the other net for a well tied elsewhere. When any cell is
-   abstracted, the netlist's header carries the comment
-   `* klt: abstract-cell n-well body pins bound to the restored well
-   conductor`, which a two-step `klt lvs` reads before it checks those pins
-   (see `klt lvs` `power_connectivity.well_pin_method`). Substrate-layer
+   abstracted, the netlist's header carries one comment per bound pin,
+   `* klt: abstract-cell n-well body pin bound to the restored well
+   conductor: <MASTER> <PIN>`, which a two-step `klt lvs` reads before it
+   checks those pins (see `klt lvs` `power_connectivity.well_pin_method`).
+   Only a pin whose every access point is a well one (a LEF n-well box or
+   text on the deck's `well_label` layer) and which landed on the `nwell`
+   conductor on every instance is listed (and reported as
+   `abstracted_cells[].nwell_body_pins`). A pin resolved from a label on
+   metal gets no line — even when the LEF also declares it on an n-well,
+   the label wins and the cross-layer fallback applies — and a listed
+   master never vouches for another one. Substrate-layer
    ports (`pwell`/`psub`/`subs`) are unchanged: see "LEF merge" below.
 
    Passing `--pdk` matters for a **hard macro** here. Its ports sit on an

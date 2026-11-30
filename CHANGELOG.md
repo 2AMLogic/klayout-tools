@@ -30,6 +30,12 @@ not `klt --version`, if you need to detect this kind of drift. See
   pre-extracted netlist without the header comment keeps the #4363
   disclosure, with a re-extract `reason`. Substrate-layer pins (`VNB`,
   `VPW`) stay excluded: they bind to the synthesized substrate global.
+  The header comment is per master and pin
+  (`* klt: … bound to the restored well conductor: <MASTER> <PIN>`) and is
+  written only for pins that landed on the `nwell` conductor through a LEF
+  n-well box or a `well_label` text — a pin resolved from a metal label
+  (cross-layer fallback) is never marked, nor is another master next to a
+  marked one. `abstracted_cells[]` gains `nwell_body_pins` when non-empty.
 - **`klt lvs` echoes the inline-extraction pin restrictions, so `--check
   --rerun` replays them** (issue #8203, 2026-11-30, additive — `klt lvs`
   `schema_version` unchanged): a request whose layout side needed

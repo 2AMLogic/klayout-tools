@@ -44,7 +44,13 @@ from typing import TYPE_CHECKING, Any
 from ._layout import complement_well_tie as _complement_well_tie
 from ._layout import region as _region
 from .decks import ExtractionDeck
-from .extract_abstract_pin_join import AbstractPinJoins, tied_instances
+from .extract_abstract_pin_join import (
+    LEF_NWELL_BODY_ROLE,
+    AbstractPinJoins,
+    _nwell_bound_pin_names,
+    _probe_single_abstract_pin_point,
+    tied_instances,
+)
 from .extract_spef import ExtractError
 from .extract_warnings import (
     _collapsed_abstract_pin_warning as _collapsed_abstract_pin_warning,
@@ -103,39 +109,26 @@ _DEF_NET_NAME_PROBE_CANDIDATES = 4
 _INSTANCE_NAME_UNSAFE_RE = re.compile(r"[^A-Za-z0-9_]")
 
 
-#: The :func:`_wire_abstract_cells` ``probe_layers`` roles that are **body
-#: identity** rather than signal interconnect -- issue #2142.
-#:
-#: ``nwell``/``tap`` are *field* layers: a well strap or a substrate/guard
-#: ring is one electrically continuous shape spanning most of a block, so the
-#: net probed off one is the same net for every coordinate it covers. That
-#: makes them uniquely dangerous as a *fallback* probe target for an
-#: abstracted cell's pin -- every pin whose own conductor happens to miss at
-#: its access point lands on the **same** design-wide net, which is exactly
-#: the "several of one macro's separately declared pins collapsed onto one
-#: net, and that net is a top-level net that is not one of the macro's ports"
-#: shape issue #2142 reports. They are therefore probed only when a pin's own
-#: declared role *is* that layer (a ``deck.well_label`` pin), never as a
-#: cross-layer fallback -- see :func:`_probe_single_abstract_pin_point`.
-_BODY_IDENTITY_PROBE_ROLES = frozenset({"nwell", "tap"})
-
-#: Probe role of a ``--abstract-cell-lef`` ``PORT`` box drawn on an n-well
-#: layer (issue #8319): a standard cell's n-well body pin (sky130 ``VPB``,
-#: gf180mcu ``VNW``). It is probed on the restored ``nwell`` conductor
-#: (#2082/#2434) and nowhere else -- never the cross-layer metal fallback,
-#: whose first conductor under the LEF box centre is whatever signal happens
-#: to cross the well there (the per-instance arbitrariness issue #4363
-#: excluded these pins over). A miss leaves the pin unconnected and warned.
-LEF_NWELL_BODY_ROLE = "nwell_body"
-
-
-#: SPICE header comment ``klt extract`` writes on a netlist whose abstracted
-#: cells were wired with :data:`LEF_NWELL_BODY_ROLE` (issue #8319), so a
-#: two-step ``klt lvs`` on the pre-extracted ``layout.netlist`` can tell such a
-#: netlist from one whose n-well body pins came from the older probe.
+#: SPICE header comment prefix ``klt extract`` writes, one line per
+#: ``<MASTER> <PIN>`` whose **every** access point was a
+#: :data:`LEF_NWELL_BODY_ROLE` point (issue #8319), so a two-step ``klt lvs``
+#: on the pre-extracted ``layout.netlist`` can tell exactly which masters' pins
+#: were bound to the well conductor. A master whose pin was resolved from an
+#: in-cell label (the cross-layer-fallback path) gets no line, and a verified
+#: master never vouches for another one.
 NWELL_BODY_BINDING_MARKER = (
-    "klt: abstract-cell n-well body pins bound to the restored well conductor"
+    "klt: abstract-cell n-well body pin bound to the restored well conductor:"
 )
+
+
+def nwell_body_binding_lines(abstracted_cells: list[dict[str, Any]]) -> list[str]:
+    """Header comment lines (without the leading ``* ``) for the
+    ``abstracted_cells[]`` entries that carry ``nwell_body_pins``."""
+    return [
+        f"{NWELL_BODY_BINDING_MARKER} {entry['cell']} {pin}"
+        for entry in abstracted_cells
+        for pin in entry.get("nwell_body_pins", ())
+    ]
 
 
 def lef_layer_is_nwell(layer: str) -> bool:
@@ -1498,61 +1491,6 @@ def _apply_def_net_name_overrides(
     return renamed, sorted(unresolved)
 
 
-def _probe_single_abstract_pin_point(
-    l2n: kdb.LayoutToNetlist,
-    point: kdb.Point,
-    role: str | None,
-    probe_layers: list[tuple[str, kdb.Region]],
-) -> tuple[kdb.Net | None, bool]:
-    """Probe one access point and return its net and declared-conductor hit flag.
-
-    Each point carries its own label or fragment layer (#2142). A macro can
-    label the same pin on several layers. Probe the declared layer first.
-    A hit there returns ``(net, True)`` and supplies landing evidence for
-    :meth:`AbstractPinJoins.record` (#7561). A LEF point has no translated
-    GDS layer. A cross-layer hit returns ``(net, False)``.
-
-    **The cross-layer fallback never reaches ``nwell``/``tap``** unless one
-    of them *is* this point's own ``role`` (a ``deck.well_label`` pin) --
-    :data:`_BODY_IDENTITY_PROBE_ROLES`. Those are field layers whose probed
-    net is the same design-wide net at every coordinate a well strap or
-    guard/substrate ring covers, so using one as a "nothing else is here"
-    fallback answer binds *every* pin that misses its own conductor onto the
-    same foreign net at once -- the collapse issue #2142 reports, and the
-    residual half of the exposure PR #622's review only reordered
-    ``probe_layers`` for. A point with nothing but well/tap under it now
-    resolves to ``None`` instead, which :func:`_wire_abstract_cells` already
-    reports as a per-instance "no conductor found at its resolved access
-    point" warning rather than silently shorting the pin into a rail.
-
-    A :data:`LEF_NWELL_BODY_ROLE` point (a LEF n-well body pin, issue
-    #8319) probes the ``nwell`` conductor only and has no fallback at all.
-
-    If every eligible layer misses, return ``(None, False)``.
-    :func:`_probe_abstract_pin_net` ranks hits across the pin's points (#1181).
-    """
-    if role == LEF_NWELL_BODY_ROLE:
-        for name, region in probe_layers:
-            if name == "nwell":
-                net = l2n.probe_net(region, point)
-                if net is not None:
-                    return net, True
-        return None, False
-    if role is not None:
-        for name, region in probe_layers:
-            if name == role:
-                net = l2n.probe_net(region, point)
-                if net is not None:
-                    return net, True
-    for name, region in probe_layers:
-        if name in _BODY_IDENTITY_PROBE_ROLES and name != role:
-            continue
-        net = l2n.probe_net(region, point)
-        if net is not None:
-            return net, False
-    return None, False
-
-
 def _abstract_pin_net_score(net: kdb.Net) -> tuple[int, int]:
     """Ranking key for choosing among several nets one pin's candidate
     access points resolve to (issue #1181): ``(has_name,
@@ -1639,7 +1577,7 @@ def _probe_abstract_pin_net(
     joins: AbstractPinJoins,
     instance: str,
     pin: str,
-) -> kdb.Net | None:
+) -> tuple[kdb.Net | None, bool]:
     """The best-resolved net across every candidate access point for one
     abstracted-cell pin (issue #1181).
 
@@ -1662,9 +1600,10 @@ def _probe_abstract_pin_net(
     resolves to a net at all, the one with the highest
     :func:`_abstract_pin_net_score` wins, with ties broken by ``points``'
     own order (so a single-candidate pin's behaviour is unchanged). Returns
-    ``None`` only when *no* candidate point resolves to any net -- the "pin
-    lands on no conductor anywhere" case the caller already reports as a
-    per-instance warning.
+    ``None`` as the net only when *no* candidate point resolves to any net --
+    the "pin lands on no conductor anywhere" case the caller already reports
+    as a per-instance warning. The second result is ``True`` when the winning
+    net was hit on a point's own declared layer (not the cross-layer fallback).
 
     :meth:`AbstractPinJoins.record` retains declared-layer hits for the group.
     Joining an anonymous routed net to a differently named net requires a
@@ -1701,7 +1640,7 @@ def _probe_abstract_pin_net(
     winner = max(candidates.values(), key=_abstract_pin_net_score, default=None)
     if winner is not None:
         joins.record(instance, pin, winner, candidates, landed)
-    return winner
+    return winner, winner is not None and winner.cluster_id in landed
 
 
 def _lef_pin_is_substrate(
@@ -1923,6 +1862,7 @@ def _wire_abstract_cells(
             pin_ids[pin_name] = pin.id()
         netlist.add(black_box_circuit)
 
+        unbound_pins: set[str] = set()
         for index, trans in enumerate(transforms):
             instance_name = _sanitize_instance_name(f"{cell.name}_{index}")
             subcircuit = top_circuit.create_subcircuit(black_box_circuit, instance_name)
@@ -1933,33 +1873,37 @@ def _wire_abstract_cells(
                 # on a routed conductor: bind it to the substrate net without
                 # probing, so a signal drawn over the LEF box centre cannot
                 # capture it on some instances only (issue #4571).
-                net = (
-                    _substrate_net(top_circuit, deck)
+                pin_net, declared = (
+                    (_substrate_net(top_circuit, deck), False)
                     if pin_name in substrate_pins
                     else _probe_abstract_pin_net(
                         l2n, global_points, probe_layers, joins, instance_name, pin_name
                     )
                 )
-                if net is None:
-                    net = top_circuit.create_net(f"{instance_name}__{pin_name}")
-                    unresolved.append(net)
+                unbound_pins.update(() if declared else (pin_name,))
+                resolved = pin_net
+                if resolved is None:
+                    resolved = top_circuit.create_net(f"{instance_name}__{pin_name}")
+                    unresolved.append(resolved)
                     warnings.append(
                         f"--abstract-cells instance '{instance_name}' (cell "
                         f"'{cell.name}') pin '{pin_name}': no conductor found "
                         "at its resolved access point -- left unconnected to "
                         "any parent net"
                     )
-                subcircuit.connect_pin(pin_ids[pin_name], net)
+                subcircuit.connect_pin(pin_ids[pin_name], resolved)
 
-        report.append(
-            {
-                "cell": cell.name,
-                "instance_count": len(transforms),
-                "pin_count": len(pins),
-                "resolution_source": source,
-                "lef_path": lef_path,
-            }
-        )
+        entry: dict[str, Any] = {
+            "cell": cell.name,
+            "instance_count": len(transforms),
+            "pin_count": len(pins),
+            "resolution_source": source,
+            "lef_path": lef_path,
+        }
+        nwell_body_pins = _nwell_bound_pin_names(pins, unbound_pins)
+        if nwell_body_pins:
+            entry["nwell_body_pins"] = nwell_body_pins
+        report.append(entry)
 
     joins.read_def_names(l2n, probe_layers, def_probes or {})
     warnings.extend(joins.apply(top_circuit))
