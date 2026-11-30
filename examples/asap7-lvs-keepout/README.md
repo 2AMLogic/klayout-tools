@@ -101,6 +101,7 @@ current table reports `requested` and `effective` equal to
 | as-built `verilog_path` | 70 instances, pinned x1 | 71 instances, pinned 0 |
 | routed DEF `COMPONENTS` | 555, pinned x1 | 554, pinned 0 |
 | `klt lvs` | `mismatch`: 3 `device.unmatched` (all in the pinned instance), 6 `topology`, one `topology.known_limitation` warning (`layout_count` 1, `reference_count` 1) | `match`: 436/436 nets, 800/800 devices, no `topology.known_limitation`, `power_connectivity` `match` |
+| `klt lvs` with `options.normalize_stacks: true` (issue #8192, recorded 2026-11-30) | `match`: 435/435 nets, 798/798 devices, two `topology.stack_normalised` warnings (the pinned cell, one per side), no `topology.known_limitation`, `power_connectivity` `match` | not re-run |
 
 Versions: klayout-tools 0.9.3.dev5974+g571830333aa6, Yosys 0.67+post (git
 sha1 b8e7da6f40ae8f552c116bf6c359b07c6533e159), OpenROAD
@@ -110,6 +111,13 @@ sha1 b8e7da6f40ae8f552c116bf6c359b07c6533e159), OpenROAD
 `58d72c9d291e186a77468586ab0c43d8a21eda6a`; its GDS and LEF are byte-identical
 to the pinned lambdapdk views. CDL sha256
 `3e3e2548fb8f571c2e373dcbf565ecb0288e6433e803fbf06561cb16b70caf53`.
+
+The `normalize_stacks` row was recorded on 2026-11-30 at klayout-tools
+0.9.3.dev6165+ge971fd0a3490 with the same Yosys, OpenROAD and KLayout versions
+and a root assembled at the same three commits, on a layout and reference
+rebuilt by the commands above with the `layout_sha256` and `reference_sha256`
+of the rows before it (`variants.baseline.lvs.normalize_stacks` in
+`results.json`).
 
 ## LVS with `options.normalize_stacks` (issue #8191)
 
@@ -126,11 +134,26 @@ request gains one key and nothing else changes:
              "normalize_stacks": true}}
 ```
 
-**Not re-run here.** The routed `keepout` baseline above was not rebuilt for
-this change: the worker that landed #8191 had no assembled ASAP7 root (no
-7-Zip for the upstream Liberty archives), so `klt synthesize` refuses at the
-Liberty lookup. The block-level evidence recorded instead is a stand-in built
-from the pinned library, `test_corpus_block_of_pinned_masters_matches_under_normalisation`
+**Routed result (issue #8192, recorded 2026-11-30).** With the key added, the
+baseline `lvs.json` run at klayout-tools `0.9.3.dev6165+ge971fd0a3490` reports
+`match` and exits 0: 798/798 devices, 435/435 nets, `power_connectivity`
+`match`, and nothing at error severity. Its two `topology.stack_normalised`
+warnings are both the pinned `A2O1A1O1Ixp25_ASAP7_75t_R` cell, one per side,
+each a `series-order` reduction that leaves ten devices; there is no
+`topology.known_limitation` and no `device.unmatched`. The layout and
+reference were rebuilt with the commands above, not taken from a frozen copy:
+a fresh `klt synthesize` and `klt place-and-route` wrote a routed GDS and an
+as-built Verilog with the same two sha256 values as the 2026-11-28 run, so the
+compare used the same inputs as that run's nine-error verdict, and re-running
+the request without the key at the same commit reproduced that verdict. The
+host had no 7-Zip for the assembler's Liberty archives; a scratch `py7zr`
+stand-in answered its `7zz x -so` calls, which returns the archive's own
+member bytes, and no host tool was installed. Numbers, both
+`stack_normalised` entries and versions are under
+`variants.baseline.lvs.normalize_stacks` in `results.json`.
+
+The block-level evidence recorded for #8191 itself is a stand-in built from
+the pinned library, `test_corpus_block_of_pinned_masters_matches_under_normalisation`
 in `tests/test_asap7_stack_normalise.py`: six pinned masters of every
 limitation kind (`AND4x1`, `AOI211xp5`, `AOI21x1`, `XOR2x1`, `FAx1`,
 `SDFLx1`) abutted in one row beside `ICGx1` and `INVx1`, compared through
@@ -140,8 +163,7 @@ are under `normalize_stacks_stand_in` in `results.json`: `mismatch` with 32
 errors and six `topology.known_limitation` warnings without the option,
 `match` with 86/86 nets and 116/116 devices and twelve
 `topology.stack_normalised` warnings with it, none of them for the ICG or
-inverter. Re-recording the routed baseline with the option needs the
-prerequisites above; that run is tracked in #8192.
+inverter.
 
 ## What the recipe does not do
 
