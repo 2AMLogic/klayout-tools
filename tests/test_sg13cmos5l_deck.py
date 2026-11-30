@@ -1675,7 +1675,7 @@ _MOM_CAPACITOR_UNMEASURED_SUBCKT_PARAMS = ("feed", "subblock", "mm_ok")
 
 #: The parameters a written `cap_cmomi`/`cap_cmomf` card DOES carry, in the
 #: order the writer emits them (`_unbound_mom_capacitor_card` in
-#: `pdk_models.py`): the two #2355 geometry parameters followed by issue
+#: `pdk_spice_cards.py`): the two #2355 geometry parameters followed by issue
 #: #2435's measured finger-stack metal range.
 _MOM_CAPACITOR_WRITTEN_CARD_PARAMS = ["W", "L", "MMIN", "MMAX"]
 

@@ -102,7 +102,7 @@ def run_check(args: argparse.Namespace) -> int:
                 args.check, input_path=args.file, deck_path=args.deck_file
             )
     except DrcError as exc:
-        return emit_error("drc", str(exc), args.format)
+        return emit_error("drc", str(exc), args.format, **vars(exc))
     except pdk_module.PdkNotFoundError as exc:
         return emit_error("drc", str(exc), args.format)
 
