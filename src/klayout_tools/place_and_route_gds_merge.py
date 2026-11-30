@@ -11,7 +11,10 @@ routed-net GDS ``(layer, datatype)`` pair (``_lef_net_layer_gds_map``, now in
 ``place_and_route_pin_conductor``), a region-based drawn-geometry coverage test
 (:func:`_box_is_inside_drawn_geometry`), stamping unrouted single-pin DEF
 nets with a recoverable name marker (:func:`_stamp_single_pin_def_net_names`,
-issue #1488), and the merge's own top-level orchestration
+issue #1488), refusing a DEF that holds an empty statement before
+KLayout's own lenient reader accepts it
+(:func:`_reject_def_empty_statements`, issue #8289), and the merge's own
+top-level orchestration
 (:func:`_merge_def_to_gds`). This mirrors the shape of the earlier
 ``extract.py``/``extract_abstract.py`` (#1303), ``gen.py``/``gen_pcells``
 (#1698), ``gen_compose.py``/``gen_compose_routing.py`` (#1708), and this
@@ -75,6 +78,16 @@ _DEF_UNITS_RE = re.compile(r"UNITS\s+DISTANCE\s+MICRONS\s+(\d+)\s*;")
 _DEF_DIEAREA_RE = re.compile(r"DIEAREA\s+((?:\(\s*-?\d+\s+-?\d+\s*\)\s*)+);")
 _DEF_DIEAREA_POINT_RE = re.compile(r"\(\s*(-?\d+)\s+(-?\d+)\s*\)")
 
+#: The boundaries :func:`_reject_def_empty_statements` has to look at while
+#: scanning a DEF for a stray statement terminator: a statement terminator,
+#: the start of a ``#`` comment, and a string delimiter. The lookbehind and
+#: the backslash pairs hide every *escaped* occurrence (``\;``, ``\#``,
+#: ``\"`` -- KLayout's own DEF lexer convention, inside a string or a bare
+#: name alike) from the scan: an odd run of backslashes before the character
+#: makes it a literal, never a boundary, while an even run is part of the
+#: preceding token and the character is a real boundary.
+_DEF_SCAN_BOUNDARY_RE = re.compile(r'(?<!\\)(?:\\\\)*["#;]')
+
 #: The user-property key KLayout's own LEF/DEF reader records each DEF
 #: ``COMPONENTS`` entry's **instance name** under, on the ``kdb.Instance`` it
 #: places for that entry -- ``LEFDEFReaderConfiguration.instance_property_name``,
@@ -132,6 +145,79 @@ def _parse_def_die_area_um(def_path: str) -> tuple[float, float, float, float] |
     xs = [p[0] for p in points]
     ys = [p[1] for p in points]
     return min(xs), min(ys), max(xs), max(ys)
+
+
+def _scan_def_line_for_stray_terminator(
+    line: str, in_string: bool, seen_token: bool
+) -> tuple[bool, bool, bool]:
+    """Advance the stray-terminator scan's state over one DEF ``line``.
+
+    Returns ``(in_string, seen_token, stray)``: whether the line ends
+    inside a ``"…"`` string, whether a token has been seen since the last
+    ``;``, and whether the line holds a stray ``;`` -- one with no token
+    before it since the previous ``;``. Plain text outside strings and
+    comments counts as tokens wherever it sits on the line; a line ending
+    inside a string leaves ``seen_token`` set, the opening quote having
+    counted the whole string as one token.
+    """
+    stray = False
+    pos = 0
+    for match in _DEF_SCAN_BOUNDARY_RE.finditer(line):
+        boundary = match.end() - 1
+        if line[pos:boundary].strip():
+            seen_token = True
+        pos = match.end()
+        char = line[boundary]
+        if in_string:
+            in_string = char != '"'
+        elif char == '"':
+            in_string = True
+            seen_token = True
+        elif char == "#":
+            pos = len(line)  # the rest of the line is a comment
+            break
+        elif not seen_token:
+            stray = True
+            break
+        else:
+            seen_token = False
+    if line[pos:].strip():
+        seen_token = True
+    return in_string, seen_token, stray
+
+
+def _reject_def_empty_statements(def_path: str) -> None:
+    """Raise :class:`PlaceAndRouteError` when the DEF at ``def_path`` holds
+    an empty statement -- a ``;`` with no token before it since the previous
+    ``;`` (issue #8289) -- naming the DEF and the 1-based line.
+
+    KLayout's DEF reader tolerates that malformation (verified against
+    klayout 0.30.13: ``... ; ;`` reads without complaint), while the
+    reference flow refuses the DEF, so :func:`_merge_def_to_gds` runs this
+    scan first -- a DEF the flow rejects must not be graded clean. The scan
+    is deliberately narrow: only the empty-statement shape, not a grammar
+    check. It reads the file line by line (a routed DEF can be far too
+    large to hold in memory) and skips exactly what KLayout's own lexer
+    skips: ``#`` comments to end of line, ``"…"`` strings (which may span
+    lines and hold ``;``), and backslash-escaped characters. An unreadable
+    DEF never raises here (matching :func:`_parse_def_die_area_um`'s own
+    convention): the read that follows reports it.
+    """
+    in_string = False
+    seen_token = False
+    try:
+        with open(def_path, encoding="utf-8-sig", errors="replace") as handle:
+            for lineno, line in enumerate(handle, start=1):
+                in_string, seen_token, stray = _scan_def_line_for_stray_terminator(
+                    line, in_string, seen_token
+                )
+                if stray:
+                    raise PlaceAndRouteError(
+                        f"DEF '{def_path}' has an empty statement (stray ';') "
+                        f"at line {lineno}"
+                    )
+    except OSError:
+        return
 
 
 def _merge_gds_view(kdb: Any, main_layout: Any, gds_path: str) -> None:
@@ -495,6 +581,10 @@ def _merge_def_to_gds(
         lefdef_config.dbu = 1.0 / database_microns
 
     main_layout = kdb.Layout()
+    # Issue #8289: KLayout's DEF reader accepts an empty statement (`; ;`)
+    # that the reference flow refuses, which graded a bad DEF clean. Refuse
+    # it first, naming the line, before any output is written.
+    _reject_def_empty_statements(def_path)
     try:
         # Keep the PDK map unchanged; the derived map lives only for the read.
         with tempfile.TemporaryDirectory(prefix="klt-pin-conductor-") as tmp:

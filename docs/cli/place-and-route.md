@@ -673,7 +673,11 @@ when a placement run produced them.
 
 **Errors** (exit 1, existing checks): a missing `--from-def` file, an
 unresolvable PDK/LEF pair, a missing standard-cell GDS view, or a DEF that
-does not define the request's `hdl_toplevel` top cell. `--from-def` is
+does not define the request's `hdl_toplevel` top cell. A DEF with an empty
+statement — a stray `;` with no tokens before it since the previous `;`,
+which the reference flow rejects — is refused before the merge with a
+message naming the DEF and the line, and no GDS is written; `;` inside a
+`#` comment or a `"…"` string does not count (issue #8289). `--from-def` is
 mutually exclusive with `--check`, `--rerun`, `--resume` and `--backend`.
 
 **Comparing the original and regenerated stream with the same deck** — the
