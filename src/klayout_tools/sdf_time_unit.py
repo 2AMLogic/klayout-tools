@@ -311,6 +311,29 @@ class _Rewriter:
                     child_start, child_end, f"unsupported CELL clause {keyword or '()'}"
                 )
 
+    def top_level(
+        self,
+    ) -> tuple[tuple[int, int, str, int] | None, list[tuple[int, int]]]:
+        """The ``TIMESCALE`` clause ``(start, end, unit, femtoseconds)`` and
+        the ``CELL`` spans; any other clause must be a time-free header."""
+        timescale: tuple[int, int, str, int] | None = None
+        cells: list[tuple[int, int]] = []
+        for start, end in _file_clauses(self.syntax):
+            keyword = self.keyword(start)
+            if keyword == "CELL":
+                cells.append((start, end))
+            elif keyword == "TIMESCALE" and not cells and timescale is None:
+                match = _SDF_TIMESCALE_RE.fullmatch(self.syntax, start, end)
+                parsed = _parse_time_unit(match[1]) if match else None
+                if parsed is None:
+                    raise self.unsupported(start, end, "unreadable TIMESCALE")
+                timescale = (start, end, *parsed)
+            elif keyword not in _HEADER_KEYWORDS or cells:
+                raise self.unsupported(
+                    start, end, f"unsupported top-level clause {keyword or '()'}"
+                )
+        return timescale, cells
+
     def apply(self) -> str:
         pieces, cursor = [], 0
         for start, end, replacement in sorted(self.edits):
@@ -340,22 +363,7 @@ def convert_sdf_text(text: str, unit: str) -> tuple[str, str]:
             "cannot convert the SDF's time unit: unbalanced parentheses; "
             "no SDF was delivered"
         )
-    timescale: tuple[int, int, str, int] | None = None
-    cells: list[tuple[int, int]] = []
-    for start, end in _file_clauses(syntax):
-        keyword = rewriter.keyword(start)
-        if keyword == "CELL":
-            cells.append((start, end))
-        elif keyword == "TIMESCALE" and not cells and timescale is None:
-            match = _SDF_TIMESCALE_RE.fullmatch(syntax, start, end)
-            parsed = _parse_time_unit(match[1]) if match else None
-            if parsed is None:
-                raise rewriter.unsupported(start, end, "unreadable TIMESCALE")
-            timescale = (start, end, *parsed)
-        elif keyword not in _HEADER_KEYWORDS or cells:
-            raise rewriter.unsupported(
-                start, end, f"unsupported top-level clause {keyword or '()'}"
-            )
+    timescale, cells = rewriter.top_level()
     if timescale is None:
         raise SdfTimeUnitError(
             "cannot convert the SDF's time unit: the file has no TIMESCALE "

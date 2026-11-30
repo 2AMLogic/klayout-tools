@@ -853,7 +853,11 @@ delay and refuses (exit 1) when it differs from the SDF's unit. The refusal
 names the SDF's unit, the target
 (``'u1' (CELLTYPE "and_cell", `timescale 1ns)``) and how far off each delay
 would be. The multiplier is part of the unit: a `10ps` file is refused on a
-`1ns/10ps` model, whose unit is `1ns`.
+`1ns/10ps` model, whose unit is `1ns`. The refusal is the default and stays;
+the producer-side fix is to ask `klt sta` (`sdf_time_unit`) or `klt
+place-and-route` (`post_route_sdf_time_unit`) for the models' unit, an exact
+rewrite of the export (issue #8332, see
+[`sta.md`](sta.md#explicit-sdf-time-unit-sdf_time_unit-issue-8332)).
 A `CELL` carrying only `TIMINGCHECK` entries, or whose entries a
 normalization pass removed, receives no delay and is not compared, and
 neither is a module no retained delay lands in.
