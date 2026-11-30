@@ -197,6 +197,15 @@ refused before simulating (exit 1, usual error envelope) with both stamps in
 the message. No `schema_version` bump. See [`docs/cli/sim.md`](cli/sim.md)'s
 "`environment.netlist_identity`".
 
+`klt sim` corner reports also gain an additive `environment.max_workers`
+(issue #8348): the `local-parallel` pool width after every clamp (`1` on
+`local`; off-host, the worker's own report carries it). When the request sets
+`options.mem_per_worker_mb`, the report adds `environment.mem_per_worker_mb`
+(echoed) and `environment.memory_cap` (`{"workers": int, "available_bytes":
+int}`, omitted when the host's memory could not be read). A request without
+that option carries neither. No `schema_version` bump. See
+[`docs/cli/sim.md`](cli/sim.md)'s "Memory cap".
+
 `klt sim` also gains an additive `environment.device_multiplier` (issue
 #5779): the device-multiplier lint's findings for instances whose vendor
 `mult` parameter and SPICE `m=` drive multiplier disagree on a subcircuit
