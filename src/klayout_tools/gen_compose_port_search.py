@@ -30,15 +30,15 @@ from .gen_compose_base import GenComposeError
 from .gen_compose_pad_notch import _pad_introduced_notches_dbu
 from .gen_compose_routing import (
     _BACKBONE_OFF_METALS_REASON,
-    _resolve_route_layer,
     _resolve_via_drop_layer,
     pdk_family,
+    resolve_route_layer,
 )
 from .gen_compose_via_cuts import _array_extra_um, _stack_sizes, landing_pad_half_dbu
 from .gen_layer_params import mfg_grid_um
 
 if TYPE_CHECKING:
-    from .gen_compose_port_access import _LayerPair, _MacroNets
+    from .gen_compose_port_access import MacroNets, _LayerPair
 
 #: Hard bound on how many grid points one net's bounding box may enumerate
 #: before the caller must coarsen ``access.grid_um``.
@@ -287,7 +287,7 @@ def _grid_candidates(
 
 
 def _stack_obstacles(
-    nets: _MacroNets,
+    nets: MacroNets,
     net: Any,
     pad_half: dict[_LayerPair, int],
     cut_half: dict[_LayerPair, int],
@@ -310,7 +310,7 @@ def _stack_obstacles(
     return obstacles, self_region
 
 
-def _keepout_region(nets: _MacroNets, layers: list[_LayerPair]) -> Any:
+def _keepout_region(nets: MacroNets, layers: list[_LayerPair]) -> Any:
     """Merged region of the caller's keep-out layers, or ``None`` if unset."""
     import klayout.db as kdb
 
@@ -326,7 +326,7 @@ def _keepout_region(nets: _MacroNets, layers: list[_LayerPair]) -> Any:
 
 
 def _search_landing(
-    nets: _MacroNets,
+    nets: MacroNets,
     variant: str,
     name: str,
     net: Any,
@@ -337,7 +337,7 @@ def _search_landing(
 ) -> dict[str, Any]:
     """Find the nearest legal via-stack landing on ``net``; raises a
     ``GenComposeError`` listing per-category rejections when none exists."""
-    up_to_layer = _resolve_route_layer(variant, access["up_to"])
+    up_to_layer = resolve_route_layer(variant, access["up_to"])
     ladder, ladder_error = _resolve_via_drop_layer(nets.deck, up_to_layer, net_layer)
     if ladder_error == _BACKBONE_OFF_METALS_REASON:
         # That reason is worded for a routing leg; this search takes its layer

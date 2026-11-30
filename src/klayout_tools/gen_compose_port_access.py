@@ -210,7 +210,7 @@ def _label_candidates(
     return found
 
 
-class _MacroNets:
+class MacroNets:
     """``LayoutToNetlist`` connectivity over a macro's deck metal/via stack,
     plus flat per-layer regions for the clearance search."""
 
@@ -287,7 +287,7 @@ class _MacroNets:
 
 
 def _resolve_label(
-    nets: _MacroNets, name: str, entries: list[tuple[_LayerPair, int, int]]
+    nets: MacroNets, name: str, entries: list[tuple[_LayerPair, int, int]]
 ) -> tuple[Any, _LayerPair, int, int]:
     """``(net, metal layer, x_dbu, y_dbu)`` for label ``name`` -- the first
     (lowest x, y) text of that name that sits on a conductor. Every text of
@@ -341,7 +341,7 @@ def derive_label_ports(
         block_id, {"gds_path": gds_path, "cell_name": cell_name}
     )
     labels = _label_candidates(src_layout, src_cell, spec["layers"])
-    nets = _MacroNets(src_layout, src_cell, variant)
+    nets = MacroNets(src_layout, src_cell, variant)
     ports: list[dict[str, Any]] = []
     reports: list[dict[str, Any]] = []
     warnings: list[str] = []

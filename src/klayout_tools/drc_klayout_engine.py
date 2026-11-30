@@ -49,8 +49,8 @@ from .drc_klayout_abort import (
     deck_aborted_error,
 )
 from .drc_klayout_app import (
+    _klayout_environment,
     _preflight_klayout_version,
-    _recorded_klayout_binary,
     _resolve_klayout_executable,
     _warn_binary_mismatch,
 )
@@ -1361,7 +1361,7 @@ def run_drc_klayout_engine(
 
     klayout_exe, klayout_override = _resolve_klayout_executable(klayout_binary)
     klayout_app_version = _preflight_klayout_version(klayout_exe, min_klayout_version)
-    recorded_binary = _recorded_klayout_binary(klayout_exe, klayout_override)
+    environment = _klayout_environment(klayout_exe, klayout_override)
 
     negative_control_result = None
     if negative_control is not None:
@@ -1500,7 +1500,7 @@ def run_drc_klayout_engine(
         "deck": deck_file,
         "engine": "klayout",
         **({} if top is None else {"top": top}),  # issue #7000: replayed on --rerun
-        "environment": {"klayout_binary": recorded_binary},
+        "environment": environment,
         # Additive, and present *only* when --allow-deck-errors actually
         # tolerated a failed deck run (issue #1941) -- an ordinary run's
         # payload is unchanged, and a tolerated one is self-describing

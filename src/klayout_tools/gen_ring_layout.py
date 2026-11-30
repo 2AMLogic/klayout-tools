@@ -27,17 +27,13 @@ def _guard_ring_gap_contact_enclosure_um(family: str) -> float:
     return 0.07 if family == "gf180mcu" else 0.0
 
 
-def standalone_ring_cut_params(
-    family: str, *, well_island: bool = False
-) -> dict[str, float]:
+def standalone_ring_cut_params(family: str) -> dict[str, float]:
     """Cut geometry used by the standalone ring PCells and their reports."""
     layer = PDK_ROLE_LAYERS[family]["contact"]
     return {
         "contact_fixed_size_um": gen_layer_params.cut_fixed_size_um(family, layer),
         "gap_contact_enclosure_um": _guard_ring_gap_contact_enclosure_um(family),
-        "mfg_grid_um": mfg_grid_um(family, layer)
-        if not well_island or family == "gf180mcu"
-        else 0.0,
+        "mfg_grid_um": mfg_grid_um(family, layer),
     }
 
 

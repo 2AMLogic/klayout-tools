@@ -112,6 +112,27 @@ def run_fixture(cache, monkeypatch, responses):
     return json.loads(output.read_text())
 
 
+def tool_builds_fixture(monkeypatch, tmp_path, abc_banner, yosys_banner="Yosys 0.67"):
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    import tt_corpus_baseline as baseline
+
+    yosys = tmp_path / "bin" / "yosys"
+    yosys.parent.mkdir()
+    yosys.touch()
+    yosys.with_name("yosys-abc").write_bytes(b"not a real binary")
+    monkeypatch.setattr(baseline.shutil, "which", lambda name: str(yosys))
+    commands = []
+
+    def run(command, **kwargs):
+        commands.append(command)
+        banner = yosys_banner if command[0] == str(yosys) else abc_banner
+        return subprocess.CompletedProcess(command, 0, f"noise\n{banner}\n", "")
+
+    monkeypatch.setattr(baseline.subprocess, "run", run)
+    resolved = yosys.resolve()
+    return baseline.tool_builds, commands, resolved
+
+
 @pytest.mark.parametrize(
     "code,error",
     [
@@ -202,3 +223,30 @@ def test_malformed_report_leaves_later_measurement_intact(tmp_path, monkeypatch)
     )
     assert "report" in result["designs"][0]["exclusion_reason"]
     assert result["designs"][1]["instance_count"] == 53
+
+
+@pytest.mark.parametrize(
+    "banner",
+    [
+        "UC Berkeley, ABC 1.01 (compiled Nov 19 2026 03:14:20)",
+        "UC Berkeley, ABC 1.01 (compiled Nov 22 2026 07:08:28)",
+        "UC Berkeley, ABC 1.01",
+    ],
+)
+def test_tool_builds_pins_the_abc_version_not_the_binary(monkeypatch, tmp_path, banner):
+    tool_builds, commands, resolved = tool_builds_fixture(monkeypatch, tmp_path, banner)
+    assert tool_builds() == {"yosys": "Yosys 0.67", "abc": "UC Berkeley, ABC 1.01"}
+    assert commands == [
+        [str(resolved), "-V"],
+        [str(resolved.with_name("yosys-abc")), "-c", "version"],
+    ]
+
+
+def test_tool_builds_rejects_a_banner_that_is_only_a_compile_stamp(
+    monkeypatch, tmp_path
+):
+    tool_builds, _, _ = tool_builds_fixture(
+        monkeypatch, tmp_path, "(compiled Nov 19 2026 03:14:20)"
+    )
+    with pytest.raises(ValueError, match="could not identify abc build"):
+        tool_builds()

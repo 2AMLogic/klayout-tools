@@ -12,7 +12,7 @@ from .gen import GenError, cut_fixed_size_um, fixed_cut_side_um
 from .gen_compose_base import _VIA_DROP_SIZE_UM, _drop_array_extra_um
 from .gen_compose_layer_rules import (
     _landing_pad_side_um_for_pair,
-    _min_width_um_for_layer,
+    min_width_um_for_layer,
     pdk_family,
 )
 from .gen_compose_plane_change import RouteConflict
@@ -26,7 +26,7 @@ def _via_fixed_size_um(variant: str, via_layer: tuple[int, int]) -> float:
     :func:`klayout_tools.gen_layer_params.cut_fixed_size_um`), or ``0.0``
     when the layer has no upper size bound or the family cannot be resolved
     at all -- an unresolvable family degrades to the unclamped via size,
-    exactly like :func:`_min_width_um_for_layer`'s own floor lookup."""
+    exactly like :func:`min_width_um_for_layer`'s own floor lookup."""
     try:
         family = pdk_family(variant)
     except GenError:
@@ -215,7 +215,7 @@ def via_drop_cut_side_um(variant: str, via_pair: tuple[int, int]) -> float:
     0.19um, #2585) -- the generic 0.22um square is over that maximum. The one
     definition shared by the drawing side and the route-time own-block
     cut-clearance check (#5398), so the two cannot disagree."""
-    floor = _min_width_um_for_layer(variant, via_pair)
+    floor = min_width_um_for_layer(variant, via_pair)
     return fixed_cut_side_um(
         max(_VIA_DROP_SIZE_UM, floor[0] if floor is not None else 0.0),
         _via_fixed_size_um(variant, via_pair),

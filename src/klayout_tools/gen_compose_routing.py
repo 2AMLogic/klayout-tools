@@ -1,7 +1,7 @@
 """Two- and multi-pin Manhattan routing subsystem for ``klt gen-compose``.
 
 Split out of ``gen_compose.py`` (issue #1708) as the routing half of that
-module -- layer resolution (:func:`_resolve_route_layer` and friends)
+module -- layer resolution (:func:`resolve_route_layer` and friends)
 through the two-pin (:func:`route_two_pin`) and bundle/N-pin
 (:func:`route_bundle`) routers, ending at :func:`_declare_only_bundle_result`
 (the ``route_bundle``-shaped stand-in :func:`~klayout_tools.gen_compose.compose`
@@ -16,7 +16,7 @@ for the same reason -- this file reaching its own per-file size ratchet
 ceiling, leaving routing work no headroom: the own-block via-cut clearance
 check into ``gen_compose_via_cuts.py`` (#5398), and, in #5426, layer-rule
 resolution into :mod:`~klayout_tools.gen_compose_layer_rules` (the
-``_resolve_route_layer``/width/area/enclosure/landing-pad lookups named
+``resolve_route_layer``/width/area/enclosure/landing-pad lookups named
 above) plus the pin helpers and plane-changing leg routing
 (``_pin_ref`` .. ``_plane_change_failure``, #2930) into
 :mod:`~klayout_tools.gen_compose_plane_change`. Both #5426 modules are
@@ -96,14 +96,14 @@ from .gen_compose_layer_rules import (
     _min_enclosing_margin_um_for_layer as _min_enclosing_margin_um_for_layer,
 )
 from .gen_compose_layer_rules import (
-    _min_width_um_for_layer as _min_width_um_for_layer,
-)
-from .gen_compose_layer_rules import (
     _port_own_layer,
-    _resolve_route_layer,
+    resolve_route_layer,
 )
 from .gen_compose_layer_rules import (
-    _resolve_landing_pad_sizes as _resolve_landing_pad_sizes,
+    min_width_um_for_layer as min_width_um_for_layer,
+)
+from .gen_compose_layer_rules import (
+    resolve_landing_pad_sizes as resolve_landing_pad_sizes,
 )
 from .gen_compose_pad_notch import _pad_introduced_notches_dbu
 from .gen_compose_plane_change import (
@@ -376,7 +376,7 @@ def _resolve_cross_block_route_layer(
     via_layers)`` (issue #1168).
 
     ``routing.layer_role`` resolves to exactly one ``(layer, datatype)`` pair
-    for the whole composition (:func:`_resolve_route_layer`) -- a net whose
+    for the whole composition (:func:`resolve_route_layer`) -- a net whose
     backbone must cross an *intermediate* block's own same-layer pin (the
     canonical case: a same-block self-net leg bussing two of a matched
     array's terminals together across a third terminal sitting between them,
@@ -385,7 +385,7 @@ def _resolve_cross_block_route_layer(
     move to a second layer, even for nets that never needed it. This resolves
     an optional *second*, higher metal role -- the one :func:`route_two_pin`
     retries a same-layer-short leg on instead of rejecting it outright -- via
-    the *same* ``PDK_ROLE_LAYERS`` table :func:`_resolve_route_layer` reads
+    the *same* ``PDK_ROLE_LAYERS`` table :func:`resolve_route_layer` reads
     (never a second, private layer map).
 
     Reuses :func:`_resolve_via_drop_layer` verbatim to confirm the two resolved layers
@@ -401,18 +401,18 @@ def _resolve_cross_block_route_layer(
     not just the two routing layers, enters the picture.
 
     Raises :class:`GenComposeError` when either role does not resolve (the
-    same errors :func:`_resolve_route_layer` raises), when the two roles
+    same errors :func:`resolve_route_layer` raises), when the two roles
     resolve to the identical layer, or when they are not connectable by any
     via-drop ladder at all (one/both roles outside the metals stack
     entirely, or the deck declares no via for one of the hops between them --
     issue #1567 removed the earlier single-hop-only restriction here, the
     same as it did for :func:`_resolve_via_drop_layer` itself).
     """
-    route_layer = _resolve_route_layer(variant, layer_role)
+    route_layer = resolve_route_layer(variant, layer_role)
     try:
-        cross_layer = _resolve_route_layer(variant, cross_layer_role)
+        cross_layer = resolve_route_layer(variant, cross_layer_role)
     except GenComposeError as exc:
-        # _resolve_route_layer's own message names the field "routing.
+        # resolve_route_layer's own message names the field "routing.
         # layer_role" regardless of which caller-facing field is actually
         # invalid -- re-labelled here so a bad cross_block_layer_role points
         # a caller at the right request field, not the primary one.
@@ -442,7 +442,7 @@ def _resolve_cross_block_route_layer(
     return cross_layer, via_layers
 
 
-def _resolve_label_layer(
+def resolve_label_layer(
     variant: str, draw_layer: tuple[int, int]
 ) -> tuple[int, int] | None:
     """Resolve the PDK-family net-label layer/datatype that pairs with
@@ -1289,7 +1289,7 @@ def _leg_plane_clears_ring(
 
     # A via-drop's landing pad is a fixed-size square (`_VIA_LANDING_SIZE_UM`,
     # sized from the PDK's own contact-enclosure convention), independent of
-    # the route's own `width_um` -- the same convention `_drawn_leg_footprint_region`
+    # the route's own `width_um` -- the same convention `drawn_leg_footprint_region`
     # and `_drawn_leg_intermediate_pad_regions` already use. Sizing this
     # clearance off `width_um` instead would underestimate the real pad
     # footprint for any route narrower than `_VIA_LANDING_SIZE_UM`.
@@ -1747,7 +1747,7 @@ def _drawn_route_region(
     return kdb.Region(path.polygon())
 
 
-def _drawn_leg_footprint_region(
+def drawn_leg_footprint_region(
     points_um: list[tuple[float, float]],
     width_um: float,
     via_drops: list[dict[str, Any]],
@@ -1914,7 +1914,7 @@ def _leg_block_spacing_violation_um(
     to check against, already translated into the composed frame (the same
     input :func:`_self_net_drawn_short` and
     :func:`_pad_self_notch_violation_um` take). The compared footprint is
-    :func:`_drawn_leg_footprint_region` -- backbone plus via-drop landing pads
+    :func:`drawn_leg_footprint_region` -- backbone plus via-drop landing pads
     plus stub-widen boxes -- so this check and
     ``_write_composed_gds``'s actual output cannot disagree about what the
     leg draws.
@@ -1968,7 +1968,7 @@ def _leg_block_spacing_violation_um(
     if spacing_dbu <= 0:
         return None
 
-    drawn = _drawn_leg_footprint_region(
+    drawn = drawn_leg_footprint_region(
         points_um, width_um, via_drops, stub_widen, dbu, route_layer
     )
     if drawn.is_empty():
@@ -3638,7 +3638,7 @@ def route_two_pin(
     ``unrouted_nets[]``) rather than silently drawing a short; check 6 does
     the same for a route it cannot connect end to end. ``route_layer`` (the
     ``(layer, datatype)`` pair ``routing.layer_role`` resolved to, see
-    :func:`_resolve_route_layer`) is optional only for callers that predate
+    :func:`resolve_route_layer`) is optional only for callers that predate
     #433/don't care about check 3 (e.g. direct unit tests) -- ``compose()``
     always passes it when ``connectivity[]`` is non-empty.
     ``block_geometry`` (block ``id`` -> :func:`read_block_layer_geometry`
@@ -4192,7 +4192,7 @@ def route_bundle(
     also carry a resolved ``"route_layer"`` (a ``(layer, datatype)`` pair)
     and/or ``"width_um"`` of its own -- ``compose()`` puts them there when
     the request named a ``connectivity[].legs[].layer_role``/``width_um``
-    override (resolved through the same ``_resolve_route_layer`` path
+    override (resolved through the same ``resolve_route_layer`` path
     ``routing.layer_role`` uses, and floored against that layer's own deck
     minimum width, before this function ever sees them). A leg carrying a
     ``"route_layer"`` is routed on *that* plane instead of the net's own, with

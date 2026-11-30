@@ -8,7 +8,7 @@ import shutil
 import klayout.db as kdb
 import pytest
 
-from klayout_tools import gen, pdk
+from klayout_tools import gen, gen_asap7, gen_asap7_tap, pdk
 from klayout_tools.decks.asap7_rules import DECK_PATH
 from klayout_tools.drc import run_drc_klayout_engine
 from klayout_tools.gen_asap7 import (
@@ -118,6 +118,33 @@ def test_listed_with_documented_params():
         "ring",
         "inner_nfin",
     ]
+
+
+def test_family_helpers_are_imported_not_copied():
+    """``gen_asap7_tap`` reuses ``gen_asap7``'s ``all_boxes``/``ACT_INSET``
+    rather than carrying copies (issue #8146); ``all_boxes`` stays
+    importable from here."""
+    assert gen_asap7_tap.all_boxes is gen_asap7.all_boxes
+    assert gen_asap7_tap.ACT_INSET == gen_asap7.ACT_INSET == 16
+    assert "all_boxes" in gen_asap7_tap.__all__
+
+
+def test_both_pcells_come_from_the_shared_box_factory(monkeypatch):
+    """The finfet and tap PCells are both built by ``_build_asap7_box_pcell``
+    (issue #8146): one ``PCellDeclarationHelper`` subclass, two registrations."""
+    from klayout_tools.gen_pcells import asap7_finfet, asap7_tap
+
+    built = []
+    real = asap7_finfet._build_asap7_box_pcell
+
+    def spy(generator_name, **kwargs):
+        built.append(generator_name)
+        return real(generator_name, **kwargs)
+
+    monkeypatch.setattr(asap7_finfet, "_build_asap7_box_pcell", spy)
+    monkeypatch.setattr(asap7_tap, "_build_asap7_box_pcell", spy)
+    classes = asap7_tap._build_asap7_pcells()
+    assert sorted(classes) == sorted(built) == ["asap7_finfet", "asap7_tap"]
 
 
 def test_non_asap7_pdk_is_rejected(tmp_path):

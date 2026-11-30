@@ -28,12 +28,12 @@ from ._layout import load_layout, write_layout
 from .gen_compose_base import GenComposeError, orient_port
 from .gen_compose_draw import draw_routed_entry
 from .gen_compose_routing import (
-    _min_width_um_for_layer,
-    _resolve_label_layer,
-    _resolve_landing_pad_sizes,
-    _resolve_route_layer,
+    min_width_um_for_layer,
     pdk_family,
     read_block_layer_geometry,
+    resolve_label_layer,
+    resolve_landing_pad_sizes,
+    resolve_route_layer,
     route_two_pin,
 )
 from .gen_compose_via_cuts import via_drop_cut_side_um
@@ -61,7 +61,7 @@ def _via_sizes(
             via_pair = drop["via_layer"]
             if via_pair not in via_drop_size_um:
                 via_drop_size_um[via_pair] = via_drop_cut_side_um(variant, via_pair)
-    return via_drop_size_um, _resolve_landing_pad_sizes(
+    return via_drop_size_um, resolve_landing_pad_sizes(
         routed, variant, via_drop_size_um
     )
 
@@ -74,18 +74,18 @@ def _resolve_routing(req: dict[str, Any]) -> tuple[Any, Any, Any]:
 
     variant = req["variant"]
     try:
-        route_layer = _resolve_route_layer(variant, req["layer_role"])
+        route_layer = resolve_route_layer(variant, req["layer_role"])
         extraction_deck = get_extraction_deck(pdk_family(variant))
     except (GenComposeError, GenError) as exc:
         raise RouteError(str(exc)) from exc
-    floor = _min_width_um_for_layer(variant, route_layer)
+    floor = min_width_um_for_layer(variant, route_layer)
     if floor is not None and req["width_um"] < floor[0] - 1e-9:
         raise RouteError(
             f"request.routing.width_um ({req['width_um']}um) is narrower than the "
             f"resolved PDK deck's minimum width for layer_role "
             f"'{req['layer_role']}' -- '{floor[1]}' requires >= {floor[0]}um"
         )
-    return route_layer, _resolve_label_layer(variant, route_layer), extraction_deck
+    return route_layer, resolve_label_layer(variant, route_layer), extraction_deck
 
 
 def _attach_port(

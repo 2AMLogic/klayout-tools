@@ -123,7 +123,7 @@ Scope (phase 2, this module's current state):
   check correctly rejects. ``connectivity[].layer_role`` (and
   ``connectivity[].legs[].layer_role``, plus a ``width_um`` beside each)
   names the plane an individual net -- or one named leg of it -- draws on,
-  resolved through the same :func:`_resolve_route_layer` path and floored
+  resolved through the same :func:`resolve_route_layer` path and floored
   against that plane's own deck minimum width. An explicit per-net plane
   wins over the ``cross_block_layer_role`` fallback; a net that names none
   keeps it unchanged. Legs of one net that span two planes stitch at their
@@ -268,18 +268,18 @@ from .gen_compose_routing import (
 from .gen_compose_routing import (
     _RING_GAP_PORT_PREFIX,
     _declare_only_bundle_result,
-    _drawn_leg_footprint_region,
     _drawn_leg_intermediate_pad_regions,
     _leg_block_spacing_violation_um,
-    _min_width_um_for_layer,
     _pad_self_notch_violation_um,
     _port_own_layer,
     _resolve_cross_block_route_layer,
-    _resolve_label_layer,
-    _resolve_landing_pad_sizes,
-    _resolve_route_layer,
     _ring_port_side,
+    drawn_leg_footprint_region,
+    min_width_um_for_layer,
     read_block_layer_geometry,
+    resolve_label_layer,
+    resolve_landing_pad_sizes,
+    resolve_route_layer,
     route_bundle,
 )
 from .gen_compose_routing import _cleanup_points as _cleanup_points
@@ -418,7 +418,7 @@ def resolve_explicit_offsets(
 
     Unlike :func:`compute_row_offsets`, a block's own ``bbox_um`` plays no
     role here at all -- ``origins_um[block_id]`` *is* the block's
-    ``offset_um`` directly, applied by :func:`_translate_bbox` exactly the
+    ``offset_um`` directly, applied by :func:`translate_bbox` exactly the
     same way a ``"row"`` offset is (added straight to ``bbox_um``'s
     x0/y0/x1/y1). This mirrors how ``compute_row_offsets`` already treats the
     first block's ``offset_um`` as ``{0, 0}`` regardless of that block's own
@@ -539,7 +539,7 @@ def array_placement_bbox_um(
     }
 
 
-def _translate_bbox(
+def translate_bbox(
     bbox_um: dict[str, float], offset_um: dict[str, float]
 ) -> dict[str, float]:
     return {
@@ -695,7 +695,7 @@ def _block_real_placed_bbox_um(
     orientation = block.get("orientation", "none")
     if orientation != "none":
         real_bbox_um = _orient_bbox_um(real_bbox_um, orientation)
-    return _translate_bbox(real_bbox_um, offset_um)
+    return translate_bbox(real_bbox_um, offset_um)
 
 
 def _load_block_cell(block_id: str, block: dict[str, Any]) -> tuple[Any, Any]:
@@ -1876,7 +1876,7 @@ def _parse_layer_role_override(raw_role: Any, where: str) -> str | None:
     field is purely additive with no ``schema_version`` bump. Anything else
     must be a non-empty string naming a layer role; it is *resolved* against
     the request's own PDK variant later, by :func:`compose`, through the
-    same :func:`_resolve_route_layer` path ``routing.layer_role`` goes
+    same :func:`resolve_route_layer` path ``routing.layer_role`` goes
     through (never a second, private layer map).
     """
     if raw_role is None:
@@ -1895,7 +1895,7 @@ def _parse_width_override(raw_width: Any, where: str) -> float | None:
     ``None``/absent means "inherit" (``routing.width_um`` for a net, the
     net's own effective width for a leg). Floored against the *effective*
     layer's own minimum-width rule by :func:`compose` (the same
-    :func:`_min_width_um_for_layer` lookup ``routing.width_um`` and
+    :func:`min_width_um_for_layer` lookup ``routing.width_um`` and
     ``routing.cross_block_width_um`` already go through), not here.
     """
     if raw_width is None:
@@ -2420,7 +2420,7 @@ def _plan_pin_label(
         )
         return False, None
     draw_layer = (port["layer"]["layer"], port["layer"]["datatype"])
-    pin_label_layer = _resolve_label_layer(variant, draw_layer)
+    pin_label_layer = resolve_label_layer(variant, draw_layer)
     if pin_label_layer is None:
         notes.append(
             f"{where} is on layer {draw_layer[0]}/{draw_layer[1]}, which has no "
@@ -3049,7 +3049,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
         }
     else:
         placed_bboxes_um = {
-            block_id: _translate_bbox(bboxes_um[block_id], offsets_um[block_id])
+            block_id: translate_bbox(bboxes_um[block_id], offsets_um[block_id])
             for block_id in order
         }
     composed_bbox_um = _union_bbox([placed_bboxes_um[block_id] for block_id in order])
@@ -3141,7 +3141,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
                 "connectivity[] is non-empty"
             )
         width_um = float(raw_width)
-        route_layer = _resolve_route_layer(pdk_info["variant"], layer_role)
+        route_layer = resolve_route_layer(pdk_info["variant"], layer_role)
         # #1501: routing.width_um must clear the resolved PDK deck's own
         # minimum-width rule for route_layer -- the same deck `klt drc`
         # judges the drawn backbone with. Without this, a request that omits
@@ -3151,7 +3151,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
         # warning at generation time, and the resulting `klt drc` violation
         # count is silently mis-attributed to placement/routing rather than
         # this units mismatch.
-        route_width_floor = _min_width_um_for_layer(pdk_info["variant"], route_layer)
+        route_width_floor = min_width_um_for_layer(pdk_info["variant"], route_layer)
         if route_width_floor is not None and width_um < route_width_floor[0] - 1e-9:
             floor_um, rule_id = route_width_floor
             raise GenComposeError(
@@ -3160,7 +3160,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
                 f"routing.layer_role '{layer_role}' -- '{rule_id}' requires "
                 f">= {floor_um}um"
             )
-        label_layer = _resolve_label_layer(pdk_info["variant"], route_layer)
+        label_layer = resolve_label_layer(pdk_info["variant"], route_layer)
         if label_layer is None:
             notes.append(
                 f"routing.layer_role '{layer_role}' has no PDK label-layer "
@@ -3200,7 +3200,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
             # each plane" never has to spell either width out; explicitly
             # supplying one is still validated against that layer's own
             # floor, exactly as width_um is against route_layer's above.
-            cross_width_floor = _min_width_um_for_layer(
+            cross_width_floor = min_width_um_for_layer(
                 pdk_info["variant"], cross_route_layer
             )
             raw_cross_width = routing.get("cross_block_width_um")
@@ -3227,7 +3227,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
                     f"routing.cross_block_layer_role '{cross_layer_role}' -- "
                     f"'{rule_id}' requires >= {floor_um}um"
                 )
-            cross_label_layer = _resolve_label_layer(
+            cross_label_layer = resolve_label_layer(
                 pdk_info["variant"], cross_route_layer
             )
             if cross_label_layer is None:
@@ -3295,7 +3295,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
     # route-vs-route check (#1057) correctly rejects. `connectivity[].
     # layer_role` (and `legs[].layer_role`) lets a caller name a *different*
     # plane per net (per leg), resolved through the same
-    # `_resolve_route_layer()` path `routing.layer_role` goes through. See
+    # `resolve_route_layer()` path `routing.layer_role` goes through. See
     # docs/design/gen-compose-per-net-layer.md for the decision record --
     # including why an explicit per-net choice wins over the
     # `routing.cross_block_layer_role` fallback (which still applies, exactly
@@ -3317,7 +3317,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
         """
         if role not in _override_role_layers:
             try:
-                _override_role_layers[role] = _resolve_route_layer(
+                _override_role_layers[role] = resolve_route_layer(
                     pdk_info["variant"], role
                 )
             except GenComposeError as exc:
@@ -3334,7 +3334,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
         own notes above -- an unlabelled net still draws, it just will not
         survive as a named ``.SUBCKT`` pin)."""
         if layer not in _override_label_layers:
-            _override_label_layers[layer] = _resolve_label_layer(
+            _override_label_layers[layer] = resolve_label_layer(
                 pdk_info["variant"], layer
             )
         resolved = _override_label_layers[layer]
@@ -3355,7 +3355,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
         request with no per-net override resolves exactly the layers it did
         before #1655); any other plane -- reachable only through a per-net or
         per-leg ``layer_role`` -- resolves through the same
-        :func:`_resolve_label_layer` convention, cached per layer.
+        :func:`resolve_label_layer` convention, cached per layer.
         """
         if layer is None:
             return None
@@ -3364,7 +3364,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
         if cross_route_layer is not None and layer == cross_route_layer:
             return cross_label_layer
         if layer not in _override_label_layers:
-            _override_label_layers[layer] = _resolve_label_layer(
+            _override_label_layers[layer] = resolve_label_layer(
                 pdk_info["variant"], layer
             )
         return _override_label_layers[layer]
@@ -3413,7 +3413,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
         regression #1620 fixed for ``cross_block_width_um``).
         """
         width = inherited_um if requested_um is None else requested_um
-        floor = _min_width_um_for_layer(pdk_info["variant"], layer)
+        floor = min_width_um_for_layer(pdk_info["variant"], layer)
         if floor is not None and width < floor[0] - 1e-9:
             floor_um, rule_id = floor
             if requested_um is None:
@@ -3453,7 +3453,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
         dbu = _drawing_dbu()
         side, cut = side_for_pair.drawn_side, side_for_pair.via_side_um
         regions = {
-            layer: _drawn_leg_footprint_region(
+            layer: drawn_leg_footprint_region(
                 points, width, drops, stub_widen, dbu, layer, side, cut
             )
         }
@@ -3681,7 +3681,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
             regardless of its layer, preserving this check's pre-#1386
             behaviour exactly.
 
-            The compared region is built by :func:`_drawn_leg_footprint_region`,
+            The compared region is built by :func:`drawn_leg_footprint_region`,
             not the bare backbone alone (issue #1197): a via-drop's landing
             pad or a stub-widen box can extend past the backbone far enough
             to land on another net's already-accepted route even when the
@@ -3693,7 +3693,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
             silently merged them onto one node. Scoped to ``layer`` (issue
             #1567): a multi-hop via-drop ladder's intermediate/far landing
             pads sit on layers *other* than this leg's own primary ``layer``
-            -- :func:`_drawn_leg_footprint_region` excludes them here, the
+            -- :func:`drawn_leg_footprint_region` excludes them here, the
             same as it always excluded a single-hop drop's *far* (port-side)
             pad.
 
@@ -4097,7 +4097,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
             ),
             grid_for_layer=lambda layer: _pdk_mfg_grid_um(pdk_info, layer),
             min_width_for_layer=lambda layer: (
-                _min_width_um_for_layer(pdk_info["variant"], layer) or (None,)
+                min_width_um_for_layer(pdk_info["variant"], layer) or (None,)
             )[0],
             min_spacing_for_layer=lambda layer: (
                 _min_spacing_um_for_layer(layer) or (None,)
@@ -4164,12 +4164,12 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
     # #2074 adds each pair's enclosure floor using the resolved via size
     # above, independently on both sides of each hop. Missing area or
     # enclosure rules leave the other floors intact. The loop itself lives in
-    # `_resolve_landing_pad_sizes` (beside `_landing_pad_side_um_for_layer`,
+    # `resolve_landing_pad_sizes` (beside `_landing_pad_side_um_for_layer`,
     # which was likewise extracted rather than inlined) instead of inline
     # here, so this function -- already the worst entry in the repo's `C901`
     # ratchet baseline -- does not grow by drawing DRC-clean landing pads
     # (PR #2075 review).
-    landing_pad_size_um = _resolve_landing_pad_sizes(
+    landing_pad_size_um = resolve_landing_pad_sizes(
         routed_geometry,
         pdk_info["variant"],
         via_drop_size_um,
@@ -4461,7 +4461,7 @@ def _write_composed_gds(
     #1168, see :func:`route_two_pin`), which carries that second layer
     instead. When an entry's own ``label_layer`` (falling back to this
     function's ``label_layer`` parameter, resolved by
-    :func:`_resolve_label_layer`) is not ``None``, that routed net also gets
+    :func:`resolve_label_layer`) is not ``None``, that routed net also gets
     one :class:`kdb.Text` label -- named after its own ``net`` field -- on
     that layer, at the arc-length midpoint of its drawn path
     (:func:`_polyline_midpoint_um`), so `klt extract`'s label-recognition

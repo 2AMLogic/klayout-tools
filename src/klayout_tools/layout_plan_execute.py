@@ -182,7 +182,7 @@ from . import layout_plan_routing as nr
 from ._jsonnum import is_number
 from ._paths import _resolve_relative
 from .gen import GenError, generate, pdk_family, resolve_expected_device_class
-from .gen_compose import GenComposeError, _translate_bbox, compose
+from .gen_compose import GenComposeError, compose, translate_bbox
 from .layout_plan_diff_pair import apply_diff_pair_unit_w_um, apply_strap_splits
 from .layout_plan_fields import ingest_netlist
 from .layout_plan_ports import (
@@ -653,7 +653,7 @@ def _abutment_target_offset(
     (never placed yet) centers the target on the anchor along that axis
     instead.
     """
-    anchor_bbox = _translate_bbox(anchor_bbox_raw, anchor_offset)
+    anchor_bbox = translate_bbox(anchor_bbox_raw, anchor_offset)
     offset = (
         dict(target_offset_hint)
         if target_offset_hint is not None

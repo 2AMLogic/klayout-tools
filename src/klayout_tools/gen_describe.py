@@ -2100,7 +2100,7 @@ def _well_island_describe(
 ) -> dict[str, Any]:
     family = pdk_family(pdk_info["variant"])
     contacts_ns, contacts_ew = _guard_ring_axis_contacts(params)
-    cuts = standalone_ring_cut_params(family, well_island=True)
+    cuts = standalone_ring_cut_params(family)
     info = standalone_ring_layout(SimpleNamespace(**(params | cuts)), dbu)
     metal_pair = PDK_ROLE_LAYERS[family]["metal"]
     metal_layer = {"layer": metal_pair[0], "datatype": metal_pair[1], "name": None}
@@ -2196,7 +2196,7 @@ def _well_island_layer_params(
     well = _role_layer_info(family, "well")
     metal_label = _role_layer_info(family, "metal_label")
     implant = _role_layer_info(family, "well_tap_implant")
-    cuts = standalone_ring_cut_params(family, well_island=True)
+    cuts = standalone_ring_cut_params(family)
     dbu = _GRID_DBU_UM  # The reference PCell library draws at 1 nm.
     ring = standalone_ring_layout(SimpleNamespace(**(params | cuts)), dbu)
     isolation = _well_island_isolation(params, family, ring, cuts["mfg_grid_um"], dbu)
