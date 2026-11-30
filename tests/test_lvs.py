@@ -12903,10 +12903,8 @@ def test_run_lvs_subckt_call_sky130_pnp_matches_without_compare_parameters(tmp_p
     report = run_lvs(json.dumps(request))
     assert report["status"] == "match"
     assert not [
-        finding
-        for finding in report.get("findings", [])
-        if finding.get("kind") == "device.parameter_excluded"
-    ]
+        m for m in report["mismatches"] if m["category"] == "device.parameter_excluded"
+    ], "a 'match' must not lean on a device.parameter_excluded disclosure"
 
 
 def test_run_lvs_subckt_call_sky130_pnp_array_matches_without_overrides(tmp_path):
