@@ -119,11 +119,6 @@
       "complexity": 18
     },
     {
-      "file": "src/klayout_tools/cli/yield_cmd.py",
-      "function": "_print_text",
-      "complexity": 12
-    },
-    {
       "file": "src/klayout_tools/components.py",
       "function": "_components_for_cell",
       "complexity": 13
@@ -615,26 +610,6 @@
     },
     {
       "file": "src/klayout_tools/op_sanity.py",
-      "function": "_classify_rails",
-      "complexity": 11
-    },
-    {
-      "file": "src/klayout_tools/op_sanity.py",
-      "function": "_declared_nodes",
-      "complexity": 13
-    },
-    {
-      "file": "src/klayout_tools/op_sanity.py",
-      "function": "_parse_op_log",
-      "complexity": 15
-    },
-    {
-      "file": "src/klayout_tools/op_sanity.py",
-      "function": "parse_netlist",
-      "complexity": 18
-    },
-    {
-      "file": "src/klayout_tools/op_sanity.py",
       "function": "run_op_sanity",
       "complexity": 23
     },
@@ -710,11 +685,6 @@
     },
     {
       "file": "src/klayout_tools/power.py",
-      "function": "_solve_ir_drop",
-      "complexity": 17
-    },
-    {
-      "file": "src/klayout_tools/power.py",
       "function": "_validate_current_model",
       "complexity": 21
     },
@@ -747,11 +717,6 @@
       "file": "src/klayout_tools/signoff.py",
       "function": "_check_passed",
       "complexity": 14
-    },
-    {
-      "file": "src/klayout_tools/signoff.py",
-      "function": "_classify",
-      "complexity": 15
     },
     {
       "file": "src/klayout_tools/signoff.py",
