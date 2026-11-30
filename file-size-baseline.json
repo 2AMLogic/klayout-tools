@@ -445,7 +445,7 @@
     },
     {
       "path": "src/klayout_tools/op_sanity.py",
-      "lines": 1798
+      "lines": 1485
     },
     {
       "path": "src/klayout_tools/parasitic_integrity.py",
@@ -461,7 +461,7 @@
     },
     {
       "path": "src/klayout_tools/pdk_models.py",
-      "lines": 2073
+      "lines": 1449
     },
     {
       "path": "src/klayout_tools/pdk_pcell.py",
@@ -509,7 +509,7 @@
     },
     {
       "path": "src/klayout_tools/power.py",
-      "lines": 2571
+      "lines": 2120
     },
     {
       "path": "src/klayout_tools/power_intent.py",
@@ -541,7 +541,7 @@
     },
     {
       "path": "src/klayout_tools/signoff.py",
-      "lines": 6337
+      "lines": 5909
     },
     {
       "path": "src/klayout_tools/signoff_attest.py",

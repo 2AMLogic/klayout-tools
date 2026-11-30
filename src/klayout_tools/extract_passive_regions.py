@@ -889,7 +889,7 @@ def _build_mom_capacitor_extractor(
     own built-in extractors (``DeviceExtractorCapacitor`` etc.) are written
     against internally -- the same "reimplement the C++ extension base
     class from script" mechanism this codebase already uses for
-    ``kdb.NetlistSpiceWriterDelegate`` (``pdk_models.py``'s
+    ``kdb.NetlistSpiceWriterDelegate`` (``pdk_spice_writer.py``'s
     ``_ModelBindingSpiceWriterDelegate``) and ``kdb.GenericNetlistCompareLogger``
     (``lvs.py``'s ``_Logger``); this is the first such subclass for *device
     extraction* rather than netlist writing/comparison, because no built-in

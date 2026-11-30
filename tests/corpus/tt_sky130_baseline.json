@@ -28,7 +28,8 @@
         "spdx": "Apache-2.0"
       },
       "source_sha256": "6515efa59dccd99c30216fa6c68b32524e0d202597e103442dc93d60d57167ef",
-      "instance_count": 110
+      "instance_count": 110,
+      "area_um2": 760.7296
     },
     {
       "macro": "tt_um_ALU",
@@ -39,7 +40,8 @@
         "spdx": "Apache-2.0"
       },
       "source_sha256": "07a3e743ae2a7ffcee5b555133cd8cc93585ae86c3d65ae16a4675959cd70fac",
-      "instance_count": 97
+      "instance_count": 97,
+      "area_um2": 639.3632
     },
     {
       "macro": "tt_um_CKPope_top",
@@ -50,7 +52,8 @@
         "spdx": "Apache-2.0"
       },
       "source_sha256": "46d56fbeecad7dc5abc6550a688cde112e8ac64b89c997b4a51620c0d06013fa",
-      "instance_count": 169
+      "instance_count": 169,
+      "area_um2": 1493.9328
     },
     {
       "macro": "tt_um_LFSR_shivam",
@@ -61,7 +64,8 @@
         "spdx": "Apache-2.0"
       },
       "source_sha256": "23ecc4527a933f891b73f6fa6ba46dd33cafd1d97e61cc9e0df117f13d873c21",
-      "instance_count": 38
+      "instance_count": 38,
+      "area_um2": 352.8384
     }
   ]
 }

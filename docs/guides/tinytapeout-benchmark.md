@@ -39,8 +39,8 @@ These apply to the harness, its data and anything written about them.
 | --- | --- | --- |
 | `tests/corpus/tt06_sky130_sample.json` | Phase 2 sample: shuttle, repository and pinned commit of the four `tt06` designs | `29153b9409dfaae30bc83fab2e626c6285bf3f60313c6cb72816d29286a2ee19` |
 | `tests/corpus/tt06_sky130_attribution.json` | Title and author of each Phase 2 design, read from the pinned shuttle index | `28b3842360ac95327c515a636fe96831945697c39f14b90ab47c64dda3153483` |
-| `tests/corpus/tt_sky130_baseline.json` | Phase 2 baseline: per-design instance count, source digest and license, and the tool pins | `5dac965589e901665b755f0d5eced23e9a1c3a7d29ef91eae32642bfd30a97e2` |
-| `tests/corpus/tt_sky130_optimized.json` | Phase 2 results: per-design baseline, optimized count, signed delta and formal verdict, or the exclusion reason | `361ea8dcc105381529b6b5713167624c876f4c615959df33f2a602b69d2e1f55` |
+| `tests/corpus/tt_sky130_baseline.json` | Phase 2 baseline: per-design cell area, instance count, source digest and license, and the tool pins | `eb89532a6faac4ee10046715a8b371ef79fd7ff852fcd1f7c4a61dcdf67165b2` |
+| `tests/corpus/tt_sky130_optimized.json` | Phase 2 results: baseline and candidate cell areas and counts, signed changes and formal verdict, or the exclusion reason | `9f12cc4b7377b6da5faab55a570c0fdde0d1b95b483a9573dd00e20f7b96bc48` |
 | `tests/corpus/tt_gf180_slots.tsv` | Phase 1 catalogue: repository, commit, SPDX license and license blob of each of the 108 GF180 slots | `0ce96c2b0c925db05db25203ff95eb5f2722cdc22d5d1412562f7b87179f06e1` |
 | `tests/corpus/tt_gf0p2_drc_sample.json` | Phase 1 CI sample: the two pinned GF180 designs with title and author | `f2dbaf4bc66f5797c373d75fd0cacd77806da142e18cbbabde43970a232ec5e2` |
 
@@ -109,33 +109,33 @@ pinned designs. It replaces the synthesis request's ABC script with
 `area.abc` (`strash`, `dch -f`, `map -a`). The gate proved three pairs
 equivalent and could not establish the fourth.
 
-| Design | Baseline | Optimized | Delta | Verdict |
-| --- | ---: | ---: | ---: | --- |
-| `tt_um_8bitALU` | 110 | 118 | +8 | equivalent |
-| `tt_um_ALU` | 97 | 127 | +30 | equivalent |
-| `tt_um_CKPope_top` | 169 | – | – | unestablished |
-| `tt_um_LFSR_shivam` | 38 | 46 | +8 | equivalent |
+| Design | Baseline area (µm²) | Candidate area (µm²) | Area change (µm²) | Baseline cells | Candidate cells | Cell change | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `tt_um_8bitALU` | 760.7296 | 683.1552 | -77.5744 | 110 | 118 | +8 | equivalent |
+| `tt_um_ALU` | 639.3632 | 606.8320 | -32.5312 | 97 | 127 | +30 | equivalent |
+| `tt_um_CKPope_top` | 1493.9328 | – | – | 169 | – | – | unestablished |
+| `tt_um_LFSR_shivam` | 352.8384 | 337.8240 | -15.0144 | 38 | 46 | +8 | equivalent |
 
-Counts are mapped instances in `sky130_fd_sc_hd` at `tt_025C_1v80`, taken
-from `klt synthesize`'s whole-design `instance_count`. The gate's headline,
-computed only from proven pairs, is:
+Mapped area is the sum of Liberty cell areas in `sky130_fd_sc_hd` at
+`tt_025C_1v80`. A pair with an unpriced cell is excluded. The signed changes
+in the table subtract the baseline from the candidate. The headline gives
+each proven design equal weight and expresses savings relative to its baseline.
 
 ```text
-mean -19.7511% across 3 designs, 1 excluded
+Mean area reduction 6.51358% (3 included, 1 excluded). Mean instance-count reduction -19.7511% (3 included, 1 excluded)
 ```
 
-What this says: under this configuration every proven design used more
-instances than under the default flow. It is a regression of the tested
-configuration against klayout-tools' own default, measured on four designs.
-It says nothing about the designs, whose authors' own flows were not
-measured. `tt_um_CKPope_top` is excluded because the sequential proof
-blacklisted 400 internal wires it could not match; the gate reports that as
-`unestablished`, never as a mismatch.
+The three proven candidates use less mapped area and more instances than
+the default klt flow. The sequential proof for `tt_um_CKPope_top` dropped
+400 internal wires it could not match. Replaying the counterexample
+reproduced no diverging output. The pair remains `unestablished` and is
+excluded from both means. Comparing klt with the authors'
+submitted layouts is tracked in #8181.
 
 ## Reproducing a Phase 2 number
 
-The number reproduced here is `tt_um_LFSR_shivam`: 38 instances at baseline,
-46 under `abc-area-map`, delta +8, verdict `equivalent`. The same commands
+For `tt_um_LFSR_shivam`, mapped area falls from 352.8384 to 337.8240 µm²
+and instance count rises from 38 to 46. The formal verdict is `equivalent`. The same commands
 regenerate both published Phase 2 files byte for byte when every pin below
 matches.
 
@@ -223,7 +223,7 @@ cmp run/results.json tests/corpus/tt_sky130_optimized.json
 `--work-dir` must be a directory that does not exist yet; it keeps both
 requests, both mapped netlists and both reports of every design.
 `tt_corpus_equiv.py` prints the headline,
-`mean -19.7511% across 3 designs, 1 excluded`. A silent second `cmp` means
+shown under “The reported numbers”. A silent second `cmp` means
 the results file reproduced.
 
 To read the number from the regenerated file:
@@ -235,12 +235,13 @@ import json
 with open("run/results.json") as stream:
     results = json.load(stream)
 row = {x["macro"]: x for x in results["designs"]}["tt_um_LFSR_shivam"]
-print(row["baseline_count"], row["optimized_count"], row["delta"], row["verdict"])
+print(f"{row['baseline_area_um2']:.4f}", f"{row['optimized_area_um2']:.4f}",
+      row["baseline_count"], row["optimized_count"], row["verdict"])
 EOF
 ```
 
 ```text
-38 46 8 equivalent
+352.8384 337.8240 38 46 equivalent
 ```
 
 ### Off the pinned build
@@ -297,7 +298,7 @@ license.
 
 - Phase 2 covers four designs of one shuttle on one library and corner, and
   one optimization configuration. Three of the four carry a proven result.
-- The counts are klayout-tools' own baseline on that library. No external
+- The measured areas and counts compare two klt mappings on that library. No external
   tool, no other library and no author's own flow was measured.
 - Byte-exact regeneration of the Phase 2 files is confirmed for the pinned
   Yosys source only, on two independently built `yosys-abc` binaries; no
@@ -317,11 +318,9 @@ without the operator's approval. The 2026-08-10 classification on #520 holds
 that a contribution under this project's identity is an outward-facing
 action.
 
-**The sweep produced no improvement to offer.** The epic asks for an
-upstream offer where the sweep produces a genuine improvement to a project.
-Under the one configuration measured, every proven design used more
-instances (see "The reported numbers"). Offering that to an author would
-not be an improvement, so no offer is prepared for submission.
+The operator ruled that this phase should close without an upstream offer. The three
+proven area reductions compare two klt configurations. Measuring the
+authors' own synthesis results is tracked in #8181.
 
 **What an offer must carry when one exists.** The harness measures
 `klt synthesize` configurations and produces no change to a design's own

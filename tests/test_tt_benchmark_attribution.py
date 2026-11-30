@@ -70,16 +70,21 @@ def leaves(value: object) -> list[str]:
 
 
 def headline(results: dict) -> str:
-    """The same arithmetic and rendering as ``tt_corpus_equiv.run``."""
-    reductions = [
-        100 * (row["baseline_count"] - row["optimized_count"]) / row["baseline_count"]
-        for row in results["designs"]
-        if "optimized_count" in row
-    ]
-    average = mean(reductions) if reductions else None
-    value = f"{average:g}%" if average is not None else "unavailable"
-    excluded = len(results["designs"]) - len(reductions)
-    return f"mean {value} across {len(reductions)} designs, {excluded} excluded"
+    rows = results["designs"]
+    parts = []
+    for label, before, after in (
+        ("area", "baseline_area_um2", "optimized_area_um2"),
+        ("instance-count", "baseline_count", "optimized_count"),
+    ):
+        changes = [
+            100 * (row[before] - row[after]) / row[before]
+            for row in rows
+            if after in row and row[before] > 0
+        ]
+        value = f"{mean(changes):g}%" if changes else "unavailable"
+        coverage = f"{len(changes)} included, {len(rows) - len(changes)} excluded"
+        parts.append(f"Mean {label} reduction {value} ({coverage})")
+    return ". ".join(parts)
 
 
 def test_every_published_phase2_design_has_attribution():
@@ -159,18 +164,30 @@ def test_guide_headline_and_counts_match_the_published_results():
         len(proven),
         len(results["designs"]) - len(proven),
     )
-    rows = table(GUIDE.read_text(), "Design", "Baseline", "Verdict")
+    rows = table(GUIDE.read_text(), "Design", "Baseline area (µm²)", "Verdict")
     assert len(rows) == len(results["designs"])
     for cells, row in zip(rows, results["designs"], strict=True):
-        macro, baseline, optimized, delta, verdict = cells
+        (
+            macro,
+            baseline_area,
+            optimized_area,
+            area_delta,
+            baseline,
+            optimized,
+            delta,
+            verdict,
+        ) = cells
+        assert baseline_area == f"{row['baseline_area_um2']:.4f}"
         assert macro == f"`{row['macro']}`"
         assert int(baseline) == row["baseline_count"]
         assert verdict == row["verdict"]
         if "optimized_count" in row:
+            assert optimized_area == f"{row['optimized_area_um2']:.4f}"
+            assert area_delta == f"{row['area_delta_um2']:+.4f}"
             assert int(optimized) == row["optimized_count"]
             assert int(delta) == row["delta"] and delta.startswith("+")
         else:
-            assert (optimized, delta) == ("–", "–")
+            assert [optimized_area, area_delta, optimized, delta] == ["–"] * 4
             assert row["exclusion_reason"]
 
 

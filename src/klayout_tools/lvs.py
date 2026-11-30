@@ -234,7 +234,6 @@ from .lvs_coverage import (
 )
 from .lvs_deck_defaults import apply_deck_ignored_parameters
 from .lvs_finfet import (
-    apply_finfet_bulk_hierarchy,
     bulk_disclosures,
     finfet_bulk_replay_options,
     prepare_finfet_comparison,
@@ -297,6 +296,11 @@ from .lvs_pin_anchors import (
     _retry_with_neutral_family_names,
     _TopLevelPinAnchor,
 )
+from .lvs_pin_options import (  # noqa: F401 -- _parse_layout_rename_declared_pins re-exported for tests
+    _layout_pin_options_replay,
+    _parse_layout_rename_declared_pins,
+    parse_layout_pin_options,
+)
 from .lvs_power import (
     _power_connectivity_report,
     _power_connectivity_unchecked,
@@ -321,6 +325,7 @@ from .lvs_runset_passthrough import passthrough_rerun_excludes
 from .lvs_short_nets import _short_nets_disclosure as _short_nets_disclosure
 from .lvs_short_nets import _short_nets_drop_devices as _short_nets_drop_devices
 from .lvs_short_nets import _short_nets_merge_nets as _short_nets_merge_nets
+from .lvs_stack_normalise import stack_disclosures, stack_replay_options
 from .lvs_timeout import (
     COMPARE_TIMEOUT_CODE,
     CompareTimeout,
@@ -647,6 +652,7 @@ def _aggregate_lvs_findings(
     anchor_warnings: Any,
     constant_warnings: Any,
     finfet_bulk_records: Any,
+    stack_records: Any,
     ignore_mos_bulk_warnings: Any,
     bulk_warnings: Any,
     placeholder_warnings: Any,
@@ -764,6 +770,8 @@ def _aggregate_lvs_findings(
     mismatches.extend(
         bulk_disclosures(finfet_bulk_records, CATEGORY_DEVICE_FINFET_BULK_TIED)
     )
+    # Issue #8191: `options.normalize_stacks` disclosure (empty list is a no-op).
+    mismatches.extend(stack_disclosures(stack_records))
     mismatches.extend(ignore_mos_bulk_warnings)  # Issue #5125
 
     if bulk_warnings:
@@ -1229,7 +1237,7 @@ def run_lvs(
 
     import klayout.db as kdb
 
-    from .lvs_layout_stage import _resolve_layout_stage
+    from .lvs_layout_stage import _resolve_layout_stage, _stack_normalise
     from .lvs_passive_pairing import curated_pairing
 
     # Validate the gate-level reference before starting layout extraction.
@@ -1245,6 +1253,7 @@ def run_lvs(
         extracted_netlist_path,
         layout_pin_renames,
         layout_abstracted_cells,
+        layout_pin_options_echo,
         supply_findings,
         layout_dimensions,
         layout_input_role,
@@ -1277,6 +1286,11 @@ def run_lvs(
     reference_placeholder_classes = ref_stage.reference_placeholder_classes
     supply_universe = ref_stage.supply_universe
     reference_netlist = ref_stage.reference_netlist
+    # Issue #8191: `options.normalize_stacks` reduces every circuit pair the two
+    # netlists share, then runs the flattens both stages deferred to it.
+    stack_records = _stack_normalise(
+        (layout_netlist, reference_netlist), request, opts, flatten_warnings
+    )
 
     (
         layout_circuit,
@@ -1684,6 +1698,7 @@ def run_lvs(
         anchor_warnings=anchor_warnings,
         constant_warnings=constant_warnings,
         finfet_bulk_records=finfet_bulk_records,
+        stack_records=stack_records,
         ignore_mos_bulk_warnings=ignore_mos_bulk_warnings,
         bulk_warnings=bulk_warnings,
         placeholder_warnings=placeholder_warnings,
@@ -1707,6 +1722,7 @@ def run_lvs(
         layout_spec,
         layout_counts=layout_known_limit_counts,
         reference_counts=ref_stage.reference_known_limit_counts,
+        normalize_stacks=opts.normalize_stacks,
     )
 
     return assemble_lvs_report(
@@ -1723,6 +1739,7 @@ def run_lvs(
         layout_input_role=layout_input_role,
         layout_circuit=layout_circuit,
         layout_abstracted_cells=layout_abstracted_cells,
+        layout_pin_options_echo=layout_pin_options_echo,
         reference_circuit=reference_circuit,
         reference_form=ref_stage.reference_form,
         reference_spec=reference_spec,
@@ -1951,7 +1968,9 @@ def _reconstruct_lvs_request(
 
     Reconstructs the fields the response actually echoes: ``engine``,
     ``layout`` (``file``+``deck``[+``deck_options``][+``label_layers``,
-    issue #2686, from the report's own ``label_layers`` echo] when
+    issue #2686, from the report's own ``label_layers`` echo][+
+    ``top_cell_pins``/``declared_pins``/``pin_source_cells``/
+    ``rename_declared_pins``, issue #8203, from their own echoes] when
     ``provenance.deck`` is populated, else ``netlist`` -- the pre-extracted
     ``layout.netlist`` shape is unambiguous *without* a deck, since only
     ``layout.file`` and the ``layout.netlist``+``layout.deck`` combo, issue
@@ -1988,12 +2007,11 @@ def _reconstruct_lvs_request(
     since the recorded "layout" is actually a SPICE netlist. A
     ``"subckt-call"`` reference is replayed from the ``reference_conversion``
     echo (issue #2673; older reports stay best-effort), as is a
-    ``"gate-level-verilog"`` one (issue #4353); ``reference.device_bulk`` and
-    ``layout.top_cell_pins``/``declared_pins``/``pin_source_cells``/
-    ``rename_declared_pins`` are never echoed and always omitted (each
-    reconstructs at its own default). Use cheap ``--check`` when any
-    of these apply; when an omitted form breaks the plain-element re-read,
-    :func:`_run_reconstructed_lvs` says so in the error (issue #2250).
+    ``"gate-level-verilog"`` one (issue #4353); ``reference.device_bulk`` is
+    never echoed and always omitted (it reconstructs at its default). Use
+    cheap ``--check`` when it applies; when an omitted form breaks the
+    plain-element re-read, :func:`_run_reconstructed_lvs` says so in the
+    error (issue #2250).
     """
     deck = get_path(committed, ("provenance", "deck"))
     has_deck = isinstance(deck, dict) and deck.get("name") is not None
@@ -2029,6 +2047,8 @@ def _reconstruct_lvs_request(
         layout_spec.update(_layout_connectivity_replay(committed))
         # Issue #2853: replay the cell-level black-box abstraction too.
         layout_spec.update(_layout_abstraction_replay(committed))
+        # Issue #8203: replay the applied pin restrictions the same way.
+        layout_spec.update(_layout_pin_options_replay(committed))
     else:
         layout_spec["netlist"] = layout
 
@@ -2124,6 +2144,7 @@ def _reconstruct_lvs_request(
     # Includes []: explicitly disabling the finding must survive a replay.
     options.update(_supply_nets_replay_options(echoed))
     options.update(finfet_bulk_replay_options(echoed))
+    options.update(stack_replay_options(echoed))  # Issue #8191
     if options:
         request["options"] = options
     # Issue #3014: replay the applied `hints.constant_nets` bindings; other
@@ -2711,10 +2732,11 @@ def _resolve_layout(
     dict[int, list[dict[str, Any]]],
     dict[str, Any] | None,
     list[dict[str, Any]],
+    dict[str, Any],
 ]:
     """Resolve ``request.layout`` to ``(netlist, echo, hash_source_path,
     extracted_netlist_path_or_none, net_label_positions, pin_renames,
-    abstracted_cells)``.
+    abstracted_cells, pin_options_echo)``.
     Original drawn labels are keyed by layout cluster for the
     supply-fragmentation check; pre-extracted SPICE has no such label map
     and returns an empty mapping. ``pin_renames`` (issue #2854) is `klt
@@ -2727,6 +2749,10 @@ def _resolve_layout(
     ``abstracted_cells`` (issue #2853) is inline extraction's
     ``--abstract-cells`` report (always ``[]`` for the ``layout.netlist``
     shape, and whenever ``abstraction`` carries no patterns).
+    ``pin_options_echo`` (issue #8203) records the pin restrictions inline
+    extraction applied -- see
+    :func:`klayout_tools.lvs_pin_options._layout_pin_options_echo`; ``{}``
+    for the ``layout.netlist`` shape, where none run.
 
     Two supported shapes (spike section 2b): ``{"file", "deck", "top"}`` runs
     inline extraction (composing ``extract.py``'s core function); ``{"netlist",
@@ -2810,72 +2836,9 @@ def _resolve_layout(
         if not deck_name:
             raise LvsError("request.layout.deck is required when layout.file is given")
 
-        # Issue #291: `top_cell_pins` keeps nets named only by a label inside an
-        # instanced sub-cell internal, instead of promoting them to top-level
-        # pins the reference netlist would then have to declare as ports. LVS is
-        # topological, so the emitted extraction warning is not surfaced here
-        # (the flag is the fix); the pin counts simply match without polluting
-        # the reference interface.
-        top_cell_pins_only = bool(layout_spec.get("top_cell_pins", False))
-
-        # Issue #514: `declared_pins` is the per-*net* analogue of
-        # `top_cell_pins` above -- every promoted pin not named in this set
-        # is demoted back to an internal net (it keeps its name). Naming an
-        # internal node of a lumped schematic device (e.g. one tap of a
-        # metal-option ladder) for documentation no longer promotes it to a
-        # pin `options.combine_devices` cannot fold through.
-        declared_pins_spec = layout_spec.get("declared_pins")
-        declared_pins: frozenset[str] | None = None
-        if declared_pins_spec is not None:
-            if not isinstance(declared_pins_spec, list) or not all(
-                isinstance(name, str) for name in declared_pins_spec
-            ):
-                raise LvsError(
-                    "request.layout.declared_pins must be a list of net name strings"
-                )
-            declared_pins = frozenset(declared_pins_spec)
-            if not declared_pins:
-                raise LvsError(
-                    "request.layout.declared_pins must not be empty when given "
-                    "-- omit the field entirely to keep every named net promoted"
-                )
-
-        # Issue #1513: `pin_source_cells` is the *positional* counterpart to
-        # `declared_pins` above -- a set of cell names whose own drawn
-        # pin-name labels (anywhere in the hierarchy, at any depth) are
-        # resolved to their real net by probing each label's own position,
-        # not by matching a promoted net's string. See `klt extract
-        # --pin-source-cells`'s own docstring (`extract.py`) for the full
-        # rationale (a `klt gen-compose`d assembly with no governing
-        # top-level DEF, where neither `top_cell_pins`/`declared_pins`'s
-        # per-cell-depth/per-net-string matching can cleanly isolate the
-        # design's own genuine top-level ports).
-        pin_source_cells_spec = layout_spec.get("pin_source_cells")
-        pin_source_cells: frozenset[str] | None = None
-        if pin_source_cells_spec is not None:
-            if not isinstance(pin_source_cells_spec, list) or not all(
-                isinstance(name, str) for name in pin_source_cells_spec
-            ):
-                raise LvsError(
-                    "request.layout.pin_source_cells must be a list of cell "
-                    "name strings"
-                )
-            pin_source_cells = frozenset(pin_source_cells_spec)
-            if not pin_source_cells:
-                raise LvsError(
-                    "request.layout.pin_source_cells must not be empty when "
-                    "given -- omit the field entirely to skip this "
-                    "reconciliation"
-                )
-
-        # Issue #2854: `request.layout.rename_declared_pins`
-        # renames each surviving promoted pin net to its declared name, so
-        # `options.anchor_top_level_pins` (#2692) can pair it with a
-        # same-named reference pin even when the boundary conductor carries
-        # extra drawn labels. Validated by its own helper (bool shape,
-        # requires `declared_pins`) to keep this function's
-        # complexity-baselined branch count unchanged.
-        rename_declared_pins = _parse_layout_rename_declared_pins(layout_spec)
+        # Issues #291/#514/#1513/#2854: the four pin restrictions, parsed
+        # in one place so the response can echo what was applied (#8203).
+        pin_options = parse_layout_pin_options(layout_spec)
         # Issue #4347: stderr stage/heartbeat narration for the (possibly
         # minutes-long) inline extraction, `klt extract`'s own mechanism.
         progress_scope = contextlib.ExitStack()
@@ -2939,14 +2902,14 @@ def _resolve_layout(
                 layout_coverage=coverage,
                 join_same_named_nets=join_same_named_nets,
                 top=layout_spec.get("top"),
-                top_cell_pins_only=top_cell_pins_only,
-                declared_pins=declared_pins,
+                top_cell_pins_only=pin_options.top_cell_pins_only,
+                declared_pins=pin_options.declared_pins,
                 # The source cells locate the declared pins in the layout (#1513);
                 # `None` when never given, unchanged from requests that predate it.
-                pin_source_cells=pin_source_cells,
+                pin_source_cells=pin_options.pin_source_cells,
                 # Issue #2854: validated above; `False` when the field was never
                 # given, unchanged from every request that predates it.
-                rename_declared_pins=rename_declared_pins,
+                rename_declared_pins=pin_options.rename_declared_pins,
                 # Issue #559: defer the resistor `fixed_offset_ohm`
                 # correction when `combine_devices` will run -- applying it
                 # here, before the fold, would have KLayout's native series
@@ -3016,6 +2979,7 @@ def _resolve_layout(
             _net_label_positions,
             _pin_renames,
             _abstracted_cells,
+            pin_options.echo,
         )
 
     layout_netlist_path = _require_path(layout_spec, "netlist", "layout", request_dir)
@@ -3079,7 +3043,7 @@ def _resolve_layout(
     # Issue #2854: no inline extraction ran for the pre-extracted
     # `layout.netlist` shape, so there is no `pin_renames` block to report
     # and (issue #2853) nothing was abstracted.
-    return netlist, layout_spec["netlist"], layout_netlist_path, None, {}, None, []
+    return netlist, layout_spec["netlist"], layout_netlist_path, None, {}, None, [], {}
 
 
 def _quote_includes_for_read(
@@ -3734,22 +3698,6 @@ def _resolve_gate_level_pin_orders(
 
     pin_orders, sources = _merge_pin_order_sources(plan)
     return _GateLevelPinOrders(pin_orders, pdk_info, sources)
-
-
-def _apply_finfet_bulk_policy(
-    layout_netlist: kdb.Netlist,
-    layout_spec: Mapping[str, Any],
-    finfet_layout: bool,
-    finfet_bulk: Mapping[str, str] | None,
-) -> list[dict[str, Any]]:
-    """Run ``options.finfet_bulk`` per circuit; a no-op (no top lookup) unless
-    the layout is FinFET and the policy is set."""
-    if not (finfet_layout and finfet_bulk):
-        return []
-    return apply_finfet_bulk_hierarchy(
-        select_circuit(layout_netlist, layout_spec.get("top"), "layout"),
-        finfet_bulk,
-    )
 
 
 def _select_resolve_and_combine(
@@ -4535,41 +4483,6 @@ def _parse_layout_def_pins(
             "this layout (its own response.def_path)"
         )
     return frozenset(names), raw
-
-
-def _parse_layout_rename_declared_pins(layout_spec: Mapping[str, Any]) -> bool:
-    """Resolve ``request.layout.rename_declared_pins`` (issue #2854);
-    default ``False``.
-
-    A non-boolean is a clean request error, the same convention
-    ``layout.top_cell_pins``'s bool coercion and every option parser in this
-    module follow. An explicit ``true`` with no ``layout.declared_pins`` is
-    rejected rather than silently ignored: there is no declared set to
-    rename *to* (this request shape has no ``--def-pins`` equivalent), and
-    silently extracting an unrenameable netlist would defeat the option's
-    whole purpose -- canonical pin names for
-    ``options.anchor_top_level_pins`` to anchor against a reference.
-
-    Called only for the inline-extraction (``layout.file``) shape; a
-    pre-extracted ``layout.netlist``'s pins are already fixed, so the field
-    is silently ignored there exactly as ``top_cell_pins``/
-    ``declared_pins`` are.
-    """
-    value = layout_spec.get("rename_declared_pins", False)
-    if not isinstance(value, bool):
-        raise LvsError(
-            "request.layout.rename_declared_pins must be a boolean -- true "
-            "to rename each promoted pin net whose component labels contain "
-            "exactly one declared_pins name to that name, false (the "
-            "default) to keep KLayout's joined multi-label net names"
-        )
-    if value and "declared_pins" not in layout_spec and "def_pins" not in layout_spec:
-        raise LvsError(
-            "request.layout.rename_declared_pins requires "
-            "request.layout.declared_pins or request.layout.def_pins -- there "
-            "is no declared pin set to rename to"
-        )
-    return value
 
 
 def _declared_pin_short_mismatches(
