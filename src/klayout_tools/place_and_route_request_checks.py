@@ -28,6 +28,7 @@ from ._power_activity import validate_power_activity
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_multicycle import validated_entries as validate_multicycle_entries
 from .place_and_route_pins import check_io_pin_constraints
+from .place_and_route_preplaced_pins import check_preplaced_pin_constraints
 from .place_and_route_request import (
     PlaceAndRouteError,
     _reject_unsupported_netlist_constructs,
@@ -191,6 +192,9 @@ def _validate_request_level(
     # Issue #3885: a pattern naming no real port is an error, never a silent
     # no-op.
     check_io_pin_constraints(io_spec, netlist_path, hdl_toplevel)
+    # Issue #8293: constraints on a DEF that already places every port could
+    # never take effect (that run emits no `place_pins`).
+    check_preplaced_pin_constraints(floorplan, io_spec, netlist_path, hdl_toplevel)
     macros = _validate_macros(request.get("macros"), request_dir, netlist_path)
     target_stage = _validate_target_stage(request.get("target_stage", "route"))
     groups = _validate_instance_groups(request.get("instance_groups"), target_stage)
