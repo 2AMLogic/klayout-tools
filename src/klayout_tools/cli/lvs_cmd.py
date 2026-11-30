@@ -235,6 +235,10 @@ def _print_excluded_pins(power: dict) -> None:
             f"  excluded_pin: {excluded['pin']} "
             f"({excluded['instance_count']} instance(s)) -- {excluded['reason']}"
         )
+    # Issue #8319: which method answered the n-well body pins it checked.
+    method = power.get("well_pin_method")
+    if method:
+        print(f"  well_pin_method: {method['method']} ({', '.join(method['pins'])})")
 
 
 def _print_text(report: dict) -> None:

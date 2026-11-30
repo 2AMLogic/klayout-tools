@@ -133,6 +133,59 @@ def _well_layer_lef_pins(lef_paths: tuple[str, ...]) -> frozenset[tuple[str, str
     return frozenset(found)
 
 
+def _nwell_layer_lef_pins(lef_paths: tuple[str, ...]) -> frozenset[tuple[str, str]]:
+    """The subset of :func:`_well_layer_lef_pins` whose every ``PORT`` box is
+    on an n-well layer (issue #8319): sky130 ``VPB``, gf180mcu ``VNW``.
+
+    Abstract-cell extraction binds these to the restored ``nwell`` conductor
+    under the instance (``LEF_NWELL_BODY_ROLE`` in ``extract_abstract``), a
+    deterministic wiring fact, so :func:`_power_connectivity_report` can check
+    them. Substrate-layer pins (``pwell``/``psub``/``subs``) are not in it:
+    they bind to the deck's synthesized substrate global instead."""
+    if not lef_paths:
+        return frozenset()
+    from .extract_abstract import lef_layer_is_nwell, load_abstract_cell_lefs
+
+    try:
+        macros = load_abstract_cell_lefs(tuple(lef_paths))
+    except ExtractError:
+        return frozenset()
+    found: set[tuple[str, str]] = set()
+    for macro, (_path, pins) in macros.items():
+        for pin, boxes in pins.items():
+            layers = [str(box.get("layer") or "") for box in boxes]
+            if layers and all(lef_layer_is_nwell(layer) for layer in layers):
+                found.add((macro.upper(), pin.upper()))
+    return frozenset(found)
+
+
+def netlist_has_nwell_body_binding(netlist_path: str) -> bool:
+    """``True`` when the SPICE netlist at ``netlist_path`` carries the header
+    comment ``klt extract`` writes for an abstracted netlist whose n-well
+    body pins were bound to the well conductor (issue #8319). An unreadable
+    file reads as ``False`` -- the pins then stay excluded, never trusted."""
+    from .extract_abstract import NWELL_BODY_BINDING_MARKER
+
+    try:
+        with open(netlist_path, encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                if not line.startswith("*"):
+                    if line.strip():
+                        return False
+                    continue
+                if NWELL_BODY_BINDING_MARKER in line:
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+#: ``power_connectivity.well_pin_method.method`` (issue #8319): the abstract
+#: extraction bound each instance's n-well body pin to the restored well
+#: conductor under it.
+WELL_PIN_METHOD_ABSTRACT_WELL_CONDUCTOR = "abstract-well-conductor"
+
+
 def _power_pin_connections(
     layout_netlist: Any,
     power_pin_names: frozenset[str],
@@ -184,10 +237,32 @@ def _power_pin_connections(
     return rows
 
 
-def _excluded_well_pins(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+_EXCLUDED_WELL_PIN_REASON = (
+    "well/substrate-layer LEF pin; its per-instance net comes from "
+    "probing whatever conductor crosses the well, and substrate "
+    "continuity through the cells' taps is not modelled in "
+    "abstract-cell extraction, so it is not checked"
+)
+
+#: Issue #8319: an n-well pin in a pre-extracted netlist without the
+#: ``NWELL_BODY_BINDING_MARKER`` header -- its net may be the old probe's.
+_EXCLUDED_UNMARKED_NWELL_PIN_REASON = (
+    "well/substrate-layer LEF pin on an n-well layer, in a layout netlist "
+    "not marked as extracted with the n-well body binding (issue #8319), so "
+    "its per-instance net may come "
+    "from probing whatever conductor crosses the well; re-extract it with "
+    "`klt extract --abstract-cells` from this klt to check it"
+)
+
+
+def _excluded_well_pins(
+    rows: list[dict[str, Any]],
+    nwell_pins: frozenset[tuple[str, str]] = frozenset(),
+) -> list[dict[str, Any]]:
     """``power_connectivity.excluded_pins[]`` (issue #4363): one entry per pin
     name whose rows were set aside because the LEF draws it on a well/substrate
-    layer."""
+    layer. A pin whose every row is an n-well pin (``nwell_pins``) carries the
+    issue #8319 re-extraction reason instead."""
     by_pin: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
         by_pin.setdefault(row["pin"], []).append(row)
@@ -199,10 +274,11 @@ def _excluded_well_pins(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 {(row["circuit"], row["instance"]) for row in members}
             ),
             "reason": (
-                "well/substrate-layer LEF pin; its per-instance net comes from "
-                "probing whatever conductor crosses the well, and substrate "
-                "continuity through the cells' taps is not modelled in "
-                "abstract-cell extraction, so it is not checked"
+                _EXCLUDED_UNMARKED_NWELL_PIN_REASON
+                if all(
+                    (row["cell"].upper(), row["pin"]) in nwell_pins for row in members
+                )
+                else _EXCLUDED_WELL_PIN_REASON
             ),
         }
         for pin, members in sorted(by_pin.items())
@@ -530,6 +606,7 @@ def _power_connectivity_unchecked(
         "expected_nets": None,
         "unchecked_expected_pins": [],
         "excluded_pins": [],
+        "well_pin_method": None,
         "findings": [],
         "finding_count": 0,
     }
@@ -617,6 +694,8 @@ def _power_connectivity_report(
     *,
     expected_nets: dict[str, str] | None,
     well_layer_pins: frozenset[tuple[str, str]] = frozenset(),
+    nwell_layer_pins: frozenset[tuple[str, str]] = frozenset(),
+    nwell_body_bound: bool = False,
 ) -> dict[str, Any]:
     """The ``power_connectivity`` block for a
     ``reference.form: "gate-level-verilog"`` compare (issue #1952).
@@ -671,6 +750,15 @@ def _power_connectivity_report(
     reference instantiates (the evidence it applied that rule to), and
     whether that evidence was corroborated by more than one master -- see
     :func:`_power_pins_derivation`.
+
+    **N-well body pins are checked when the extraction bound them (issue
+    #8319).** ``nwell_layer_pins`` (:func:`_nwell_layer_lef_pins`) are the
+    well-layer pins drawn on an n-well. When ``nwell_body_bound`` says the
+    layout netlist was extracted with the well-conductor binding, their rows
+    are checked like any metal pin, and ``well_pin_method`` names the method
+    and the pins it answered. Otherwise -- and always for substrate-layer
+    pins, which bind to the deck's synthesized substrate global -- they stay
+    in ``excluded_pins`` exactly as issue #4363 set out.
     """
 
     from .lvs import _gate_level_power_pin_evidence_detail
@@ -686,7 +774,10 @@ def _power_connectivity_report(
             "which of this design's pins are power/ground pins",
             derivation,
         )
-    all_rows = _power_pin_connections(layout_netlist, power_pin_names, well_layer_pins)
+    checkable_well_pins = nwell_layer_pins if nwell_body_bound else frozenset()
+    all_rows = _power_pin_connections(
+        layout_netlist, power_pin_names, well_layer_pins - checkable_well_pins
+    )
     if not all_rows:
         return _power_connectivity_unchecked(
             "no layout-side subcircuit instance declares any of the "
@@ -696,8 +787,25 @@ def _power_connectivity_report(
             derivation,
         )
     # Issue #4363: well/substrate-layer LEF pins are disclosed, not checked.
-    excluded = _excluded_well_pins([row for row in all_rows if row["well_layer"]])
+    excluded = _excluded_well_pins(
+        [row for row in all_rows if row["well_layer"]], nwell_layer_pins
+    )
     rows = [row for row in all_rows if not row["well_layer"]]
+    well_pins_checked = sorted(
+        {
+            row["pin"]
+            for row in rows
+            if (row["cell"].upper(), row["pin"]) in checkable_well_pins
+        }
+    )
+    well_pin_method = (
+        {
+            "method": WELL_PIN_METHOD_ABSTRACT_WELL_CONDUCTOR,
+            "pins": well_pins_checked,
+        }
+        if well_pins_checked
+        else None
+    )
     if not rows:
         block = _power_connectivity_unchecked(
             "every power/ground pin the layout's instances declare is a "
@@ -720,6 +828,7 @@ def _power_connectivity_report(
             sorted(set(expected_nets) - observed_pins) if expected_nets else []
         ),
         "excluded_pins": excluded,
+        "well_pin_method": well_pin_method,
         "findings": findings,
         "finding_count": len(findings),
     }

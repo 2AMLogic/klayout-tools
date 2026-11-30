@@ -119,6 +119,31 @@ _INSTANCE_NAME_UNSAFE_RE = re.compile(r"[^A-Za-z0-9_]")
 #: cross-layer fallback -- see :func:`_probe_single_abstract_pin_point`.
 _BODY_IDENTITY_PROBE_ROLES = frozenset({"nwell", "tap"})
 
+#: Probe role of a ``--abstract-cell-lef`` ``PORT`` box drawn on an n-well
+#: layer (issue #8319): a standard cell's n-well body pin (sky130 ``VPB``,
+#: gf180mcu ``VNW``). It is probed on the restored ``nwell`` conductor
+#: (#2082/#2434) and nowhere else -- never the cross-layer metal fallback,
+#: whose first conductor under the LEF box centre is whatever signal happens
+#: to cross the well there (the per-instance arbitrariness issue #4363
+#: excluded these pins over). A miss leaves the pin unconnected and warned.
+LEF_NWELL_BODY_ROLE = "nwell_body"
+
+
+#: SPICE header comment ``klt extract`` writes on a netlist whose abstracted
+#: cells were wired with :data:`LEF_NWELL_BODY_ROLE` (issue #8319), so a
+#: two-step ``klt lvs`` on the pre-extracted ``layout.netlist`` can tell such a
+#: netlist from one whose n-well body pins came from the older probe.
+NWELL_BODY_BINDING_MARKER = (
+    "klt: abstract-cell n-well body pins bound to the restored well conductor"
+)
+
+
+def lef_layer_is_nwell(layer: str) -> bool:
+    """``True`` for a LEF ``LAYER`` name that draws an n-well body
+    (``nwell``/``Nwell``; not deep n-well) -- issue #8319."""
+    name = layer.lower()
+    return "nwell" in name and "dnwell" not in name
+
 
 def _sanitize_instance_name(name: str) -> str:
     """Map every character outside ``[A-Za-z0-9_]`` in a parasitic *device
@@ -1052,7 +1077,12 @@ def _lef_port_access_points(
     points: list[tuple[kdb.Point, str | None]] = []
     for box in boxes:
         x0, y0, x1, y1 = box["bbox_um"]
-        role = roles.get(str(box.get("layer") or "").lower())
+        layer = str(box.get("layer") or "")
+        role = (
+            LEF_NWELL_BODY_ROLE
+            if lef_layer_is_nwell(layer)
+            else roles.get(layer.lower())
+        )
         centre = kdb.Point(round(((x0 + x1) / 2) / dbu), round(((y0 + y1) / 2) / dbu))
         points.append((centre, role))
     return points
@@ -1495,9 +1525,19 @@ def _probe_single_abstract_pin_point(
     reports as a per-instance "no conductor found at its resolved access
     point" warning rather than silently shorting the pin into a rail.
 
+    A :data:`LEF_NWELL_BODY_ROLE` point (a LEF n-well body pin, issue
+    #8319) probes the ``nwell`` conductor only and has no fallback at all.
+
     If every eligible layer misses, return ``(None, False)``.
     :func:`_probe_abstract_pin_net` ranks hits across the pin's points (#1181).
     """
+    if role == LEF_NWELL_BODY_ROLE:
+        for name, region in probe_layers:
+            if name == "nwell":
+                net = l2n.probe_net(region, point)
+                if net is not None:
+                    return net, True
+        return None, False
     if role is not None:
         for name, region in probe_layers:
             if name == role:

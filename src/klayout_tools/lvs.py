@@ -302,10 +302,12 @@ from .lvs_pin_options import (  # noqa: F401 -- _parse_layout_rename_declared_pi
     parse_layout_pin_options,
 )
 from .lvs_power import (
+    _nwell_layer_lef_pins,
     _power_connectivity_report,
     _power_connectivity_unchecked,
     _well_layer_lef_pins,
     _with_stub_power_connectivity_reason,
+    netlist_has_nwell_body_binding,
 )
 from .lvs_reference_stage import _read_reference_stage
 from .lvs_replay import (
@@ -3329,22 +3331,33 @@ def _stub_gate_level_power_connectivity(
     *,
     expected_nets: Any,
     layout_abstraction: Any,
+    layout_netlist_path: str | None = None,
 ) -> Any:
     """Issue #1952 power/ground report for a stub-form gate-level reference
-    (or the "disabled" disclosure)."""
+    (or the "disabled" disclosure).
+
+    ``layout_netlist_path`` is the pre-extracted ``layout.netlist`` file, or
+    ``None`` when this run extracted the layout itself (issue #8319): an
+    inline extraction always binds n-well body pins to the well conductor,
+    a pre-extracted netlist only when its header says so."""
     if not enabled:
         return _power_connectivity_unchecked(
             "disabled by options.power_connectivity: false"
         )
+    lef_paths = layout_abstraction.lef_paths if layout_abstraction is not None else ()
     return _power_connectivity_report(
         layout_netlist,
         reference_netlist,
         reference_pin_orders,
         expected_nets=expected_nets,
         # Issue #4363: LEF pins drawn on a pwell/nwell layer are
-        # disclosed in `excluded_pins`, not cross-checked.
-        well_layer_pins=_well_layer_lef_pins(
-            layout_abstraction.lef_paths if layout_abstraction is not None else ()
+        # disclosed in `excluded_pins`, not cross-checked -- except n-well
+        # pins the extraction bound to the well conductor (issue #8319).
+        well_layer_pins=_well_layer_lef_pins(lef_paths),
+        nwell_layer_pins=_nwell_layer_lef_pins(lef_paths),
+        nwell_body_bound=(
+            layout_netlist_path is None
+            or netlist_has_nwell_body_binding(layout_netlist_path)
         ),
     )
 

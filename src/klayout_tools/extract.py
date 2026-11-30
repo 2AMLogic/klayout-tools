@@ -2674,6 +2674,7 @@ def run_extract(
         pin_renames=pin_renames,
         warnings=warnings,
         pin_order=getattr(declared_pins, "order", ()),
+        abstracted=bool(abstracted_cells),
     )
 
     # `--subcircuit` (issue #2245): a *second*, independent deck carrying one

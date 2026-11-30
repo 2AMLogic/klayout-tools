@@ -274,6 +274,7 @@ def runset_power_connectivity(netlist: Any) -> dict[str, Any]:
         "expected_nets": None,
         "unchecked_expected_pins": [],
         "excluded_pins": [],
+        "well_pin_method": None,
         "findings": findings,
         "finding_count": len(findings),
     }
