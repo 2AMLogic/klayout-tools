@@ -135,7 +135,11 @@ def add_pex_parser(
             "only the model_mismatch device-set comparison -- the one signal "
             "that names a device family the resolved deck declares no class "
             "for, which extraction.unsupported_devices cannot see when the "
-            "family has no drawn marker layer. Rejected in testbench mode -- "
+            "family has no drawn marker layer -- and the "
+            "instance_params_not_carried disclosure (issue #8196): per shared "
+            "device model, the call-site parameters this netlist sets (a "
+            "symbol's nrd/nrs) that the extracted cards leave at the "
+            "subcircuit's own default. Rejected in testbench mode -- "
             "there the schematic DUT is whatever every "
             "testbench `.include`s, which is an observation rather than a "
             "caller's claim."
@@ -231,8 +235,10 @@ def add_pex_parser(
             "(issue #5477) to compute model_mismatch -- a device-set "
             "comparison over both netlists' text, which needs no measurement "
             "leg -- so an extraction missing a whole device family is named "
-            "rather than silently absent; status and the exit code are "
-            "unchanged by it. Off by default."
+            "rather than silently absent, and instance_params_not_carried "
+            "(issue #8196), naming per shared model the call-site parameters "
+            "the reference sets that the extracted cards do not; status and "
+            "the exit code are unchanged by either. Off by default."
         ),
     )
     pex_parser.add_argument(

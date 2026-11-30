@@ -215,6 +215,7 @@ A `--engine klayout` run, with the native deck's own script globals:
 | `allow_deck_errors` | boolean | `--allow-deck-errors` |
 | `allow_missing_host_tools` | boolean | `--allow-missing-host-tools` |
 | `min_klayout_version` | string | `--min-klayout-version` (dotted decimal, e.g. `"0.30.12"`) |
+| `keep_deck_artifacts` | string | `--keep-deck-artifacts DIR` (native KLayout only). A relative directory resolves against the request document’s directory. |
 | `klayout_binary` | string | `--klayout-binary` (a path, resolved relative to the request document's directory) |
 | `repeat` | integer | `--repeat` (1–50, `--engine klayout` only; a non-integer, `0`, a negative or an over-limit value is an application error, exit `1`, the same as the flag) |
 | `negative_control` | string | `--negative-control` (a path, resolved relative to the request document's directory) |
@@ -1082,6 +1083,17 @@ real open_pdks install never pays for the extra probe.
   reorder alone can appear as drift. The deck supplies these strings
   as evidence only. They have no effect on coverage, `coverage_unknown`,
   or the meaning of `--expect-rule-categories`.
+- **Keep the raw native deck artifacts.** Pass `--keep-deck-artifacts DIR`
+  with `--engine klayout` to keep the exact `report.lyrdb` that supplied
+  the violations and both full byte streams, `deck-stdout.log` and
+  `deck-stderr.log`. The JSON report records the directory, SHA-256 and
+  byte count for each file in `deck_artifacts`. For example,
+  `klt drc chip.gds --engine klayout --pdk sky130A --keep-deck-artifacts evidence`.
+  The run owns the directory through the `-o/--output` verdict write. An
+  overlapping run targeting the same directory fails with `outdir_locked`.
+  A later completed run replaces the files once its optional
+  `--expect-deck-hash` check passes. A mismatch preserves the previous
+  files and verdict. An aborted deck leaves its logs and any partial report.
 - **Deck stdout as additive evidence (issue #6613).** Every `--engine
   klayout` run that produced a report carries the deck's own captured
   stdout in the additive top-level `deck_output` field:
@@ -5369,6 +5381,26 @@ what acquires the recorded name; there is deliberately no `--top` override
 on `--check --rerun`, because the replay's scope must be the report's own
 recorded evidence, not the re-runner's independent memory of it.
 
+**Negative control on the rerun (issue #8217).** A report recorded with
+`--negative-control` replays that control first, exactly as a fresh run
+does, for either engine: `--rerun` reads `negative_control.file` and
+`expected_categories` from the committed report and runs the same deck over
+the control before the real layout, so the fresh report carries its own
+`negative_control` block and the two compare like-for-like. The curated
+engine used to drop the control on replay, so the fresh `negative_control`
+was `null` and every controlled report drifted on that field alone (exit
+`3`) -- the only way to make full mode pass was to record the report
+*without* the control, the opposite of what the flag is for. The file is
+resolved **as recorded**: a path given relative on the original run anchors
+to the current working directory, so re-verify from the directory the report
+was produced in (the same rule `--check` applies to a relative `file`). Two
+failure modes are reported as errors, never as a silent `match`: a control
+that no longer produces a recorded category (a deck change that stopped
+dispatching the rule) fails the rerun with the original run's ``negative
+control ... failed on the same deck`` message (exit `1`), and a control file
+absent on the checking host fails with an error naming that file as the
+recorded negative control (exit `1`) rather than a generic mismatch.
+
 ### `--check` on an `--engine both` (crosscheck) report
 
 A committed `klt drc --engine both` envelope (`mode: "crosscheck"`) carries no
@@ -5504,6 +5536,13 @@ carries `error.code` (exit stays `1`, so no contract break):
 Any other failure carries no code. Exit `1` is deliberate: an exit-0 "could
 not run" is what a CI script could mistake for clean.
 
+The same codes reach the envelope when the failure is raised by a
+`--check --rerun` replay (issue #8220): a rerun re-runs the deck, so any
+coded failure a fresh run can raise — a recorded negative control that no
+longer flags, say — surfaces with the same `error.code` and the same exit
+`1`, and an uncoded one (a missing report, an unresolvable deck) still
+carries no `code` key.
+
 #### Deck tree identity
 
 `provenance.deck.content_hash` pins the entry script. When that script pulls
@@ -5553,6 +5592,14 @@ is checked first with the same `--deck`, `--top`, `--rules` and `--pdk*`
 options, and the block has the same shape. `--waivers` is **not** applied to
 the fixture run, so a waiver cannot hide the control's violations. Without
 the flag the report carries no `negative_control` block.
+
+`--check --rerun` replays the recorded control for either engine (issue
+#8217) -- `negative_control.file`, resolved as recorded (a relative path
+anchors to the current working directory), and `expected_categories` -- so a
+controlled report re-verifies as `match` instead of drifting on a fresh
+`negative_control: null`. A control that no longer fires, or whose file is
+absent on the checking host, fails the rerun (exit `1`) rather than passing
+silently. See "Full mode (`--rerun`)".
 
 ## Seal-ring coverage
 

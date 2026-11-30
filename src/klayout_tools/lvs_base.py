@@ -226,6 +226,15 @@ CATEGORY_PIN_DECLARED_SHORT = "pin.declared_short"
 #: ``_unresolved_reference_subckt_calls``.
 CATEGORY_REFERENCE_UNRESOLVED_SUBCKT_CALL = "reference.unresolved_subckt_call"
 
+#: Issue #8191: `options.normalize_stacks` reordered series chains, permuted
+#: series stages or folded parallel series stacks in a circuit on this side
+#: before comparing -- the disclosure that a `"match"` verdict rests on that
+#: normalisation (the two sides drew the stack differently while the
+#: switch-level circuit is the same). Always `severity: "warning"`; one entry
+#: per (side, circuit, kind) that was changed. See
+#: `lvs_stack_normalise.stack_disclosures`.
+CATEGORY_TOPOLOGY_STACK_NORMALISED = "topology.stack_normalised"
+
 #: Issue #1952: ``power_connectivity.status`` values. Deliberately a
 #: *separate* verdict from the report's top-level ``status``, which stays
 #: exactly what it has always been -- ``NetlistComparer.compare()``'s own
