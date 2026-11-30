@@ -70,6 +70,24 @@ def test_cli_negative_control_json_error_stderr_parses_whole(
     assert envelope["error"]["message"]
 
 
+def test_cli_rerun_uncoded_error_envelope_has_no_code_key(tmp_path, capsys):
+    """Issue #8220: the ``--check --rerun`` wrapper forwards the exception's
+    fields, so a coded rerun failure carries the same ``error.code`` a fresh
+    run emits -- and an uncoded one (a missing report) still emits the
+    pre-existing envelope with no ``code`` key at all."""
+    missing = tmp_path / "absent.drc.json"
+
+    code = main(["drc", "--check", str(missing), "--rerun", "--format", "json"])
+
+    captured = capsys.readouterr()
+    assert code == 1
+    assert captured.out == ""
+    error = json.loads(captured.err)["error"]
+    assert error["command"] == "drc"
+    assert str(missing) in error["message"]
+    assert "code" not in error
+
+
 def test_cli_violations_report_with_drift_still_warns_on_stderr(
     tmp_path, monkeypatch, capsys
 ):
