@@ -68,6 +68,18 @@ def plan_batch_job(
         return _apply_job_split(job_ceiling, config, hosts)
 
 
+def plan_explicit_batch_fleet(
+    request: dict[str, Any], *, unit_count: int, timeout_s: float, hosts: int
+) -> tuple[BatchConfig, dict[str, Any], int]:
+    """Resolve the launch config once and assess the outstanding shards."""
+    refuse_hosts_over_units(hosts, unit_count)
+    config = resolve_batch_config(request, corner_count=unit_count, timeout_s=timeout_s)
+    assessment, effective_hosts = plan_batch_job(
+        config, unit_count=unit_count, timeout_s=timeout_s, hosts=hosts
+    )
+    return config, assessment, effective_hosts
+
+
 def dry_run_job_ceiling(
     request: dict[str, Any],
     *,
@@ -139,14 +151,14 @@ def preflight_batch_request(request_path: str, **overrides: Any) -> dict[str, An
     from . import sim_commands
     from .sim import (
         _prepare_sim_request,
-        _with_pdk_root_override,
         load_request,
+        with_pdk_root_override,
     )
 
     request = load_request(request_path)
     if "decks" in request:
         return _preflight_decks_request(
-            _with_pdk_root_override(request, overrides.get("pdk_root")), request_path
+            with_pdk_root_override(request, overrides.get("pdk_root")), request_path
         )
     if sim_commands.COMMANDS_FIELD in request:
         # Command-list members (issue #5317) carry no corner grid: one command

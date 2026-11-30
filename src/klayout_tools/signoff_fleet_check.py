@@ -10,13 +10,11 @@ exclusions the comparison applies (:data:`VOLATILE_REPORT_PATHS`,
 the committed-report loading and diffing both checks share
 (:func:`_load_committed_signoff_report`, :func:`_check_signoff_report`).
 
-``signoff_fleet.py`` re-imports all of these at its own top level; the
-one call back into it (:func:`check_fleet_report` re-rendering through
-:func:`build_fleet_report`) and everything needed from ``signoff.py``
-(:class:`SignoffError`, :func:`build_tier_report`) are deferred into the
-function bodies that need them -- ``signoff.py`` imports this subsystem
-at its own top level, so a module-level back-reference would be a
-circular import.
+``signoff_fleet.py`` re-exports the public checks, exclusion paths and
+:func:`_check_signoff_report`. :func:`check_fleet_report` imports
+:func:`build_fleet_report` inside the function. Imports from ``signoff.py``
+(:class:`SignoffError`, :func:`build_tier_report`) are also deferred
+because ``signoff.py`` imports this subsystem at its own top level.
 """
 
 from __future__ import annotations
