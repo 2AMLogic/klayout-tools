@@ -2185,7 +2185,18 @@ second, hardcoded pin-order table. `reference.pdk`/`reference.pdk_root`
 select the PDK install exactly like `klt extract`'s own `--pdk`/`--pdk-root`
 flags (omit both to fall back to `klt pdk find`'s usual `$PDK_ROOT`/store
 resolution). A cell type no named source defines is an application error
-(exit 1) naming the missing cell — never a silent skip.
+(exit 1) naming the missing cell — never a silent skip. The one exception
+is an instance with an **empty connection list** (`test_cell
+test_instance();`, issue #8291): it names no pin, so it needs no pin order —
+the conversion writes a pinless `.SUBCKT test_cell` / `.ENDS test_cell` stub
+and a call with no nets (`Xtest_instance test_cell`), keeping the instance
+in the compare (a layout without it mismatches) rather than aborting. The
+decision is per cell type across every instance: an unknown cell with any
+named pin, `.A()` and `.A(net)` alike, still errors. A `.subckt <name>`
+header with no pins is read as an explicit zero-pin order, which also
+converts — but, as an instantiated master with no supply pins, it then
+leaves `power_connectivity` `unchecked` (see "How the power-pin universe is
+derived"), so prefer not declaring such a cell at all.
 
 **More than one library, because a macro-backed design needs more than one**
 (issue #2693). A digital design containing a hard macro instantiates cells
