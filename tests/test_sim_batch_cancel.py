@@ -182,6 +182,93 @@ def test_cancel_nothing_to_cancel_is_a_distinct_code(tmp_path, monkeypatch, caps
     assert "nothing to cancel" in error["message"]
 
 
+def _queue_nothing_to_cancel(runner: _FakeRunner) -> None:
+    """The provisioner's refusal for a job with no pending or running
+    instance (the same stderr shape as the test above)."""
+    runner.queue(
+        "cancel",
+        fake_completed(
+            "",
+            returncode=1,
+            stderr=(
+                f"error: job {JOB} has no pending or running instance in "
+                "fleet eda-batch -- nothing to cancel, nothing written\n"
+            ),
+        ),
+    )
+
+
+def test_cancel_nothing_to_cancel_on_queued_job_adds_pending_hint(
+    tmp_path, monkeypatch, capsys
+):
+    """Issue #8359: a job the fleet accepted but never provisioned has no
+    instance for the cancel verb to terminate. The refusal keeps its code and
+    exit code and gains an additive ``hint`` -- read from one ``--job-status``
+    probe that sees the job ``pending`` -- saying the client cannot cancel it
+    and the fleet side must."""
+    runner = _FakeRunner()
+    _queue_nothing_to_cancel(runner)
+    runner.queue("status.json", fake_completed("", returncode=1))
+    _cancel_env(tmp_path, monkeypatch, runner)
+
+    assert main(["sim", "--cancel", JOB, "--format", "json"]) == 1
+
+    error = _stderr_json(capsys)["error"]
+    assert error["code"] == "batch_cancel_nothing_to_cancel"
+    assert "nothing to cancel" in error["message"]
+    assert "pending" in error["hint"]
+    assert "cannot cancel" in error["hint"]
+    assert "fleet" in error["hint"]
+    assert set(error) == {"command", "message", "code", "hint"}
+    assert len(runner.argvs_matching("status.json")) == 1
+    assert len(runner.argvs_matching("cancel")) == 1
+    assert runner.argvs_matching("launch") == []
+
+
+@pytest.mark.parametrize(
+    ("returncode", "stderr"),
+    [(254, "Not Found"), (1, "An error occurred (AccessDenied)")],
+    ids=["unknown-job", "transport-failure"],
+)
+def test_cancel_nothing_to_cancel_omits_hint_when_status_read_fails(
+    tmp_path, monkeypatch, capsys, returncode, stderr
+):
+    """The probe is best-effort: an unknown job or a failed transport read
+    leaves the refusal exactly as before (same code, no ``hint``)."""
+    runner = _FakeRunner()
+    _queue_nothing_to_cancel(runner)
+    runner.queue("status.json", fake_completed("", returncode=1))
+    runner.queue(
+        "head-object", fake_completed("", returncode=returncode, stderr=stderr)
+    )
+    _cancel_env(tmp_path, monkeypatch, runner)
+
+    assert main(["sim", "--cancel", JOB, "--format", "json"]) == 1
+
+    error = _stderr_json(capsys)["error"]
+    assert error["code"] == "batch_cancel_nothing_to_cancel"
+    assert "nothing to cancel" in error["message"]
+    assert "hint" not in error
+
+
+@pytest.mark.parametrize("state", ["done", "failed", "cancelled"])
+def test_cancel_nothing_to_cancel_finished_job_gets_no_hint(
+    tmp_path, monkeypatch, capsys, state
+):
+    """Only a ``pending`` job is the queued-job case; a job already in any
+    other state gets the plain refusal."""
+    runner = _FakeRunner()
+    _queue_nothing_to_cancel(runner)
+    runner.queue("status.json", fake_completed(_status(state)))
+    _cancel_env(tmp_path, monkeypatch, runner)
+
+    assert main(["sim", "--cancel", JOB, "--format", "json"]) == 1
+
+    error = _stderr_json(capsys)["error"]
+    assert error["code"] == "batch_cancel_nothing_to_cancel"
+    assert "hint" not in error
+
+
 @pytest.mark.parametrize("status", [1, 75])
 def test_cancel_other_failure_surfaces_redacted_stderr(
     tmp_path, monkeypatch, capsys, status
