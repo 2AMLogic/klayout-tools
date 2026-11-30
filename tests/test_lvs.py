@@ -10103,19 +10103,30 @@ def test_lvs_res_array_dummy_suppression_no_unmatched_device(tmp_path, monkeypat
     assert not any(m["category"] == "device.unmatched" for m in report["mismatches"])
 
 
-def test_lvs_mos_array_gf180mcu_dummy_suppression_no_unmatched_device(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize(
+    "variant, deck, geometry",
+    [
+        # Issue #2599: the generator's default geometry.
+        pytest.param("gf180mcuC", "gf180mcu", {}, id="gf180mcu"),
+        # Issue #2590: its own `klt gen` width and length.
+        pytest.param("ihp-sg13g2", "sg13g2", {"w_um": 1.6, "l_um": 0.13}, id="sg13g2"),
+    ],
+)
+def test_lvs_mos_array_dummy_suppression_no_unmatched_device(
+    variant, deck, geometry, tmp_path, monkeypatch
 ):
-    """Issue #2599's own reproduction: `klt gen mos_array` on `gf180mcuC`
-    with `"dummy": 1` used to extract each dummy column as a real `nfet`, so
-    a reference netlist declaring only the real devices saw
+    """The `mos_array` dummy-suppression reproduction from two processes:
+    issue #2599 on `gf180mcuC` and issue #2590 on `ihp-sg13g2`. `klt gen
+    mos_array` with `"dummy": 1` used to extract each dummy column as a real
+    `nfet`, so a reference netlist declaring only the real devices saw
     `2 * rows * dummy` `device.unmatched` errors (plus the supply rail those
-    dummies hang off dropping out of `net_correspondence`). gf180mcu's
+    dummies hang off dropping out of `net_correspondence`). Each process's
     curated deck now declares a `dummy` marker layer and `mos_array` draws
-    it, so the compare is clean -- the gf180mcu counterpart of sky130's own
-    #491 fix.
+    it, so the compare is clean -- each is the counterpart of sky130's own
+    #491 fix. gf180mcu exercises the generator's default geometry; sg13g2
+    sets its issue's own `w_um: 1.6` / `l_um: 0.13` explicitly.
 
-    `dummy: 0` output (the pre-#2599 workaround) stands in for the reference
+    `dummy: 0` output (the pre-fix workaround) stands in for the reference
     schematic's own real-cells-only topology; `dummy: 1` output is the
     physical layout with edge fill."""
     from klayout_tools import pdk
@@ -10128,9 +10139,10 @@ def test_lvs_mos_array_gf180mcu_dummy_suppression_no_unmatched_device(
     monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
 
     pdk_root = tmp_path / "pdk_install"
-    (pdk_root / "gf180mcuC" / "libs.tech").mkdir(parents=True)
+    (pdk_root / variant / "libs.tech").mkdir(parents=True)
 
     base_params = {
+        **geometry,
         "rows": 1,
         "cols": 4,
         "topology": "common_centroid",
@@ -10144,16 +10156,16 @@ def test_lvs_mos_array_gf180mcu_dummy_suppression_no_unmatched_device(
         generate(
             {
                 "generator": "mos_array",
-                "pdk": {"variant": "gf180mcuC", "root": str(pdk_root)},
+                "pdk": {"variant": variant, "root": str(pdk_root)},
                 "params": {**base_params, "dummy": dummy},
                 "options": {"output": str(gds)},
             }
         )
         spice = tmp_path / f"{name}.spice"
-        return spice, run_extract(str(gds), "gf180mcu", output=str(spice))
+        return spice, run_extract(str(gds), deck, output=str(spice))
 
-    reference_path, ref_extracted = _extract(0, "mos_array_gf180mcu_ref")
-    layout_extracted_path, layout_extracted = _extract(1, "mos_array_gf180mcu_dummy")
+    reference_path, ref_extracted = _extract(0, "mos_array_ref")
+    layout_extracted_path, layout_extracted = _extract(1, "mos_array_dummy")
 
     # The two dummy columns are suppressed at extraction, so both sides carry
     # only the four real devices.
@@ -10176,89 +10188,7 @@ def test_lvs_mos_array_gf180mcu_dummy_suppression_no_unmatched_device(
     assert report["counts"]["devices"] == {"layout": 4, "reference": 4, "matched": 4}
     assert not any(m["category"] == "device.unmatched" for m in report["mismatches"])
     # The array's body/substrate rail is paired, not dropped -- the knock-on
-    # symptom the issue reports alongside `device.unmatched`.
-    assert any(
-        entry["layout"] == "VSUBS" and entry["reference"] == "VSUBS"
-        for entry in report["net_correspondence"]
-    )
-
-
-def test_lvs_mos_array_sg13g2_dummy_suppression_no_unmatched_device(
-    tmp_path, monkeypatch
-):
-    """Issue #2590's own reproduction: `klt gen mos_array` on `ihp-sg13g2`
-    with `"dummy": 1` used to extract each dummy as a real `nfet`, so a
-    reference netlist declaring only the real devices saw N
-    `device.unmatched` errors (plus the supply nets those dummies hang off
-    dropping out of `net_correspondence`). sg13g2's curated deck now
-    declares a `dummy` marker layer and `mos_array` draws it, so the compare
-    is clean -- the sg13g2 counterpart of sky130's own #491 fix.
-
-    `dummy: 0` output (the pre-#2590 workaround) stands in for the reference
-    schematic's own real-cells-only topology; `dummy: 1` output is the
-    physical layout with edge fill."""
-    from klayout_tools import pdk
-    from klayout_tools.extract import run_extract
-    from klayout_tools.gen import generate
-
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
-
-    pdk_root = tmp_path / "pdk_install"
-    (pdk_root / "ihp-sg13g2" / "libs.tech").mkdir(parents=True)
-
-    # The issue's own `klt gen` params, minus `dummy` (varied below).
-    base_params = {
-        "w_um": 1.6,
-        "l_um": 0.13,
-        "rows": 1,
-        "cols": 4,
-        "topology": "common_centroid",
-        "flavor": "nfet",
-        "gate_contact": True,
-        "add_guard_ring": True,
-    }
-
-    def _extract(dummy: int, name: str):
-        gds = tmp_path / f"{name}.gds"
-        generate(
-            {
-                "generator": "mos_array",
-                "pdk": {"variant": "ihp-sg13g2", "root": str(pdk_root)},
-                "params": {**base_params, "dummy": dummy},
-                "options": {"output": str(gds)},
-            }
-        )
-        spice = tmp_path / f"{name}.spice"
-        return spice, run_extract(str(gds), "sg13g2", output=str(spice))
-
-    reference_path, ref_extracted = _extract(0, "mos_array_sg13g2_ref")
-    layout_extracted_path, layout_extracted = _extract(1, "mos_array_sg13g2_dummy")
-
-    # The two dummy columns are suppressed at extraction, so both sides
-    # carry only the four real devices.
-    assert layout_extracted["dummy_devices_dropped"] == 2
-    assert ref_extracted["dummy_devices_dropped"] == 0
-
-    path = _write_request(
-        tmp_path / "request.json",
-        {
-            "layout": {
-                "netlist": str(layout_extracted_path),
-                "top": layout_extracted["top"],
-            },
-            "reference": {"netlist": str(reference_path), "top": ref_extracted["top"]},
-        },
-    )
-    report = run_lvs(path)
-
-    assert report["status"] == "match"
-    assert report["counts"]["devices"] == {"layout": 4, "reference": 4, "matched": 4}
-    assert not any(m["category"] == "device.unmatched" for m in report["mismatches"])
-    # The array's body rail is paired, not dropped -- the knock-on symptom
-    # the issue reports alongside `device.unmatched`.
+    # symptom both issues report alongside `device.unmatched`.
     assert any(
         entry["layout"] == "VSUBS" and entry["reference"] == "VSUBS"
         for entry in report["net_correspondence"]
@@ -10277,7 +10207,7 @@ def test_lvs_res_array_sg13g2_dummy_suppression_no_unmatched_device(
     is clean -- the sg13g2 counterpart of
     `test_lvs_res_array_dummy_suppression_no_unmatched_device`'s own sky130
     (#491) coverage, and the `res_array` counterpart of
-    `test_lvs_mos_array_sg13g2_dummy_suppression_no_unmatched_device` above.
+    `test_lvs_mos_array_dummy_suppression_no_unmatched_device[sg13g2]` above.
 
     `dummy: 0` output (the pre-#2590 workaround) stands in for the reference
     schematic's own real-units-only topology; `dummy: 2` output is the
@@ -10366,7 +10296,7 @@ def test_lvs_res_array_sg13cmos5l_dummy_suppression_no_unmatched_device(
     curated deck now declares a `dummy` marker layer and `res_array` draws
     it, so the compare is clean -- the sg13cmos5l counterpart of sky130's
     own #491 fix and gf180mcu's own #2599 fix
-    (`test_lvs_mos_array_gf180mcu_dummy_suppression_no_unmatched_device`).
+    (`test_lvs_mos_array_dummy_suppression_no_unmatched_device[gf180mcu]`).
     `res_array` is the only dummy-drawing generator this family's
     `_GENERATOR_FAMILY_DEFERRED` table currently lets run on `sg13cmos5l`.
 

@@ -48,7 +48,9 @@ def tool_builds() -> dict[str, str]:
         if proc.returncode or not proc.stdout.strip():
             raise ValueError(f"could not identify {name} build")
         builds[name] = proc.stdout.strip().splitlines()[-1]
-    builds["abc_sha256"] = hashlib.sha256(abc.read_bytes()).hexdigest()
+    builds["abc"] = re.sub(r"\s*\(compiled [^)]*\)\s*$", "", builds["abc"]).strip()
+    if not builds["abc"]:
+        raise ValueError("could not identify abc build")
     return builds
 
 

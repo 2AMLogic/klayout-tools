@@ -2189,18 +2189,6 @@
   ],
   "shared_private_permissions": [
     {
-      "consumer": "klayout_tools.equiv",
-      "exporter": "klayout_tools._yosys_error_messages",
-      "symbol": "_yosys_error_message",
-      "reason": "Issue #6090: the yosys error-message formatter (with the WASI-sandbox and wasm-trap hints) moved to _yosys_error_messages so the hint detection cannot diverge between the equiv and synthesize verbs (#1755); equiv.py is at its file-size ratchet ceiling, so promote to public when it is next split."
-    },
-    {
-      "consumer": "klayout_tools.synthesize",
-      "exporter": "klayout_tools._yosys_error_messages",
-      "symbol": "_synthesis_error_message",
-      "reason": "Issue #6090: the yosys error-message formatter (with the WASI-sandbox and wasm-trap hints) moved to _yosys_error_messages so the hint detection cannot diverge between the equiv and synthesize verbs (#1755); synthesize.py is at its file-size ratchet ceiling, so promote to public when it is next split."
-    },
-    {
       "consumer": "klayout_tools.sim_osdi_pin",
       "exporter": "klayout_tools._paths",
       "symbol": "_resolve_relative",
@@ -2223,12 +2211,6 @@
       "exporter": "klayout_tools.netlist_construct_scan",
       "symbol": "_NETLIST_BEHAVIOURAL_LATCH_RE",
       "reason": "Issue #5792: reuses the exact behavioural-latch regex place_and_route's netlist pre-flight rejects on, so the synthesize-time warning and the P&R rejection cannot drift; lives in the shared netlist_construct_scan module (place_and_route group) alongside the other two scanner primitives."
-    },
-    {
-      "consumer": "klayout_tools.evidence_lint",
-      "exporter": "klayout_tools.sim",
-      "symbol": "_grade_corners",
-      "reason": "Issue #4043: verdict re-derivation must match `klt sim` grading by construction; make it public or move it to a shared module when sim is next split."
     },
     {
       "consumer": "klayout_tools.evidence_record",
@@ -2313,30 +2295,6 @@
       "exporter": "klayout_tools.sim_batch",
       "symbol": "_read_runner_identity",
       "reason": "Issue #3182: the netlist batch backend reuses sim_batch's job-contract helpers as they are (one transport, one config resolver, one preflight)."
-    },
-    {
-      "consumer": "klayout_tools.extract_resistance_graph",
-      "exporter": "klayout_tools.resistor_mesh",
-      "symbol": "_decompose_manhattan_polygon",
-      "reason": "Issue #2980: the Manhattan mesh-decomposition helpers moved unchanged from power.py into the shared resistor_mesh module (keeping their names) so klt power and the extraction resistance-graph builder reuse one implementation."
-    },
-    {
-      "consumer": "klayout_tools.extract_resistance_graph",
-      "exporter": "klayout_tools.resistor_mesh",
-      "symbol": "_rails_under_via",
-      "reason": "Issue #2980: the Manhattan mesh-decomposition helpers moved unchanged from power.py into the shared resistor_mesh module (keeping their names) so klt power and the extraction resistance-graph builder reuse one implementation."
-    },
-    {
-      "consumer": "klayout_tools.power",
-      "exporter": "klayout_tools.resistor_mesh",
-      "symbol": "_decompose_manhattan_polygon",
-      "reason": "Issue #2980: the Manhattan mesh-decomposition helpers moved unchanged from power.py into the shared resistor_mesh module (keeping their names) so klt power and the extraction resistance-graph builder reuse one implementation."
-    },
-    {
-      "consumer": "klayout_tools.power",
-      "exporter": "klayout_tools.resistor_mesh",
-      "symbol": "_rails_under_via",
-      "reason": "Issue #2980: the Manhattan mesh-decomposition helpers moved unchanged from power.py into the shared resistor_mesh module (keeping their names) so klt power and the extraction resistance-graph builder reuse one implementation."
     },
     {
       "consumer": "klayout_tools.erc_keepouts",
@@ -2461,43 +2419,7 @@
     {
       "consumer": "klayout_tools.route_labelled",
       "exporter": "klayout_tools.gen_compose_routing",
-      "symbol": "_min_width_um_for_layer",
-      "reason": "Issue #5205: `klt route` reuses the existing gen_compose helper rather than duplicating it; promote to a public/shared name when next reworked."
-    },
-    {
-      "consumer": "klayout_tools.route_labelled",
-      "exporter": "klayout_tools.gen_compose_routing",
       "symbol": "_pdk_family",
-      "reason": "Issue #5205: `klt route` reuses the existing gen_compose helper rather than duplicating it; promote to a public/shared name when next reworked."
-    },
-    {
-      "consumer": "klayout_tools.route_labelled",
-      "exporter": "klayout_tools.gen_compose_routing",
-      "symbol": "_resolve_label_layer",
-      "reason": "Issue #5205: `klt route` reuses the existing gen_compose helper rather than duplicating it; promote to a public/shared name when next reworked."
-    },
-    {
-      "consumer": "klayout_tools.route_labelled",
-      "exporter": "klayout_tools.gen_compose_routing",
-      "symbol": "_resolve_landing_pad_sizes",
-      "reason": "Issue #5205: `klt route` reuses the existing gen_compose helper rather than duplicating it; promote to a public/shared name when next reworked."
-    },
-    {
-      "consumer": "klayout_tools.route_labelled",
-      "exporter": "klayout_tools.gen_compose_routing",
-      "symbol": "_resolve_route_layer",
-      "reason": "Issue #5205: `klt route` reuses the existing gen_compose helper rather than duplicating it; promote to a public/shared name when next reworked."
-    },
-    {
-      "consumer": "klayout_tools.route_overlap",
-      "exporter": "klayout_tools.gen_compose_port_access",
-      "symbol": "_MacroNets",
-      "reason": "Issue #5205: `klt route` reuses the existing gen_compose helper rather than duplicating it; promote to a public/shared name when next reworked."
-    },
-    {
-      "consumer": "klayout_tools.route_overlap",
-      "exporter": "klayout_tools.gen_compose_routing",
-      "symbol": "_drawn_leg_footprint_region",
       "reason": "Issue #5205: `klt route` reuses the existing gen_compose helper rather than duplicating it; promote to a public/shared name when next reworked."
     },
     {
@@ -2543,12 +2465,6 @@
       "reason": "Issue #5711: the shared collect half of the batch lifecycle (`_batch_collect`) classifies a collected report / stderr envelope exactly as `sim_batch` does -- one classifier, not a copy per verb. Replaces the per-verb grants for `extract_batch` and `netlist_batch`."
     },
     {
-      "consumer": "klayout_tools.drc_klayout_app",
-      "exporter": "klayout_tools.build_identity",
-      "symbol": "_recorded_klayout_version_expected",
-      "reason": "Issue #5660: the binary-worded --engine klayout mismatch warning must quote the exact build-time expected KLayout version that _provenance (same shared-core group) used to compute klayout_version_mismatch, so the warning cannot name an expected version the envelope did not; both call sites read it via the build_identity attribute, exactly as _provenance does."
-    },
-    {
       "consumer": "klayout_tools.em",
       "exporter": "klayout_tools._paths",
       "symbol": "_load_request_json",
@@ -2585,12 +2501,6 @@
         "consumer": "klayout_tools.cli.yield_campaign_cmd",
         "exporter": "klayout_tools.cli.yield_cmd",
         "symbol": "_print_text",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.decks.history",
-        "exporter": "klayout_tools",
-        "symbol": "_build_info",
         "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
       },
       {
@@ -2720,12 +2630,6 @@
         "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
       },
       {
-        "consumer": "klayout_tools.layout_plan_execute",
-        "exporter": "klayout_tools.gen_compose",
-        "symbol": "_translate_bbox",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
         "consumer": "klayout_tools.lef_abstract",
         "exporter": "klayout_tools.socket_check",
         "symbol": "_load_descriptor",
@@ -2759,24 +2663,6 @@
         "consumer": "klayout_tools.mom",
         "exporter": "klayout_tools._paths",
         "symbol": "_reject_unknown_keys",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.op_sanity",
-        "exporter": "klayout_tools.sim",
-        "symbol": "_SIMULATION_ABORTED_RE",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.op_sanity",
-        "exporter": "klayout_tools.sim",
-        "symbol": "_classify_diagnostics",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.op_sanity",
-        "exporter": "klayout_tools.sim",
-        "symbol": "_extract_engine_version",
         "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
       },
       {

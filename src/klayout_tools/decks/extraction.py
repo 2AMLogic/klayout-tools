@@ -1097,42 +1097,32 @@ class ExtractionDeck:
         silent mis-extraction into a diagnostic (the extraction-side analogue
         of ``klt drc``'s ``coverage.layers_in_stream_without_rules``).
 
-        Includes the MOS-recognition layers (``active``/``poly``/``nwell``/
-        ``contact``, plus optional ``tap``/``tap_nplus``/``tap_pplus``/
-        ``tap_nplus_complement``), the
-        ``metals``/``vias`` stack
-        (:attr:`merge_layers`) and every label layer (``well_label``/
-        ``poly_label``/``metal_labels``), and each ``bipolars``/
-        ``capacitors``/``resistors``/``diodes`` entry's own recognition
-        layers (:attr:`device_recognition_layers`). ``None`` entries (an
-        absent optional layer) are skipped.
+        The union of the three role sets, so each role has one place to
+        maintain and this property cannot drift from
+        :attr:`device_recognition_only_layers`, which subtracts the same
+        sets:
+
+        * :attr:`_structural_recognition_layers` -- the MOS-core layers
+          (``active``/``poly``/``nwell``/``contact``, plus optional
+          ``tap``/``tap_nplus``/``tap_pplus``/``tap_nplus_complement``/
+          ``well_label``/``poly_label``/``dummy``) and every ``metal_labels``
+          entry. ``None`` entries (an absent optional layer) are skipped.
+        * :attr:`merge_layers` -- the ``metals``/``vias`` stack.
+        * :attr:`device_recognition_layers`` -- each ``bipolars``/
+          ``capacitors``/``resistors``/``diodes`` entry's own recognition
+          layers, resolved on ``self`` so a subclass override (the FinFET
+          deck's fin/implant/marker layers) is included here as well.
 
         Note this does *not* distinguish a ``metals``/``vias`` connectivity
         level from a layer read for device recognition only -- see
         :attr:`device_recognition_only_layers` for that distinction (issue
         #619).
         """
-        layers: set[tuple[int, int]] = {
-            self.active,
-            self.poly,
-            self.nwell,
-            self.contact,
-        }
-        for optional in (
-            self.tap,
-            self.tap_nplus,
-            self.tap_pplus,
-            self.tap_nplus_complement,
-            self.well_label,
-            self.poly_label,
-            self.dummy,
-        ):
-            if optional is not None:
-                layers.add(optional)
-        layers.update(self.merge_layers)
-        layers.update(label for label in self.metal_labels if label is not None)
-        layers.update(self.device_recognition_layers)
-        return frozenset(layers)
+        return (
+            self._structural_recognition_layers
+            | self.merge_layers
+            | self.device_recognition_layers
+        )
 
     @property
     def label_layer_roles(self) -> tuple[str, ...]:
