@@ -193,6 +193,44 @@ engine already made for `miter`/`sat`. Two stages:
    unbounded claim induction itself could not prove) — **never** silently
    upgraded to `"equivalent"`.
 
+**Register-transition check (issue #8185), between the two stages.** Stage
+1's correspondence is only as good as the wire *names*: a mapping step that
+renumbers instances leaves the registers under different auto-generated
+names (`xycontroller._34_` vs `xycontroller._50_` for the same flop), so
+`equiv_make` never pairs them, the cut-point refinement blacklists the true
+register pairs along with the false ones, and an equivalent pair ends
+`"inconclusive"`. Whenever stage 1 leaves cells unproven -- live or resumed --
+the engine therefore proves the pair from its **transition relation**
+instead (`src/klayout_tools/equiv_transition*.py`):
+
+1. *Analyze.* The same preparation as stage 1, then `simplemap` (every
+   flop a one-bit `$_DFF*`/`$_SDFF*`/`$_ALDFF*` cell), `check -assert` (no
+   combinational loop, conflicting driver or used-but-undriven wire) and a
+   Yosys JSON export, in which an alias is literally a shared bit id.
+2. *Map.* Two registers correspond when a **stable** public name -- one with
+   no auto-generated `_<n>_` hierarchy component -- aliases both Q nets. The
+   map must be total and one-to-one on both sides, each pair the same
+   flip-flop type with the same input ports and compatible `init` values,
+   and the primary interfaces identical. Anything else is `unsupported`.
+3. *Prove.* Every flip-flop is removed, each pair's Q becomes one shared
+   module *input*, and every primary output bit and every flip-flop input
+   bit (D, C, R, E, ...) of each pair becomes a case-equality assertion.
+   One `sat -set-def-inputs -prove-asserts` run then proves them equal for
+   *every* state and input. Matching types turn equal inputs into equal next
+   states, so by induction the designs are equivalent from every
+   corresponding initial state -- the claim stage 1 makes, without the names.
+
+Soundness: the map is only a *hint* and the SAT proof is the evidence, so a
+wrong or incomplete hint can only fail to prove. A found model is reported
+as `not_proven` naming the differing bits and is **not** a mismatch verdict --
+stage 2 then runs exactly as before. `unsupported`, a solver or process
+timeout and a Yosys error in this stage all fall through to stage 2 the
+same way; the stage never raises and never changes what stage 2 would have
+decided. Only `proven` ends the run, as `"equivalent"`. Latches, memories
+and formal cells make a pair unsupported rather than proven. The proof is
+two-valued like the rest of `klt equiv`, except that `x` constants are
+modelled, so two sides that resolve an `x` differently do not prove.
+
 A genuine stage-2 counterexample is independently confirmed by simulation
 exactly as the combinational engine's own counterexample is (see above),
 generalised to multi-cycle: the confirmation testbench replays the *entire*
@@ -408,6 +446,8 @@ stage 1, always run):
 | `induction_depth` | integer | Echo of the effective `induction_depth` used (request field, or the `4` default). |
 | `artifacts.stage2_script_path` / `artifacts.stage2_log_path` | string \| null | The stage-2 (bounded counterexample search) `.ys` script and raw Yosys log, when stage 2 ran (i.e. stage 1 alone did not reach `"equivalent"`) — `null` when stage 2 never ran. |
 | `artifacts.stage1_blacklist_path` | string \| null | The `equiv_make -blacklist` file stage 1's cut-point refinement loop wrote (issue #1353) — one internal wire name per line, the exact set of same-named `gold`/`gate` wires whose pairing was dropped. `null` when the run converged without refinement. Top-level ports are never listed here. |
+| `transition_check` | object \| null | **Issue #8185.** The register-transition check's record (shape below): `null` when it never ran, i.e. stage 1 alone reached `"equivalent"` (or the run ended in stage 1). Present for every run that went on to the check, whether it proved or fell back. |
+| `artifacts.transition_miter_path` / `artifacts.transition_script_path` / `artifacts.transition_log_path` | string \| null | The exact comparison circuit the check built (Yosys JSON), its `read_json` + `sat` `.ys` script and the raw Yosys log — each `null` when the check never wrote it (it did not run, or stopped at the analysis or at an unsupported map). The analysis script, log and design export sit beside them as `equiv_seq_transition_analysis.*` and `equiv_seq_transition_design.json`. |
 
 #### Stage 1 cut-point refinement (issue #1353)
 
@@ -454,6 +494,39 @@ are now recognised, never blacklisted, and reported by their plain
 (unescaped) name everywhere in the JSON report — in
 `counterexample.diverging_outputs` and in each cycle's `inputs` /
 `gold_outputs` / `gate_outputs` keys.
+
+#### Register-transition check (issue #8185)
+
+Present on every run that reached the check (see "Engine", the
+`"yosys-sequential"` section, "Register-transition check"):
+
+```json
+"transition_check": {
+  "status": "proven",
+  "registers": {"gold": 26, "gate": 26, "mapped": 26},
+  "register_types": {"$_DFF_P_": 20, "$_DFF_PN0_": 5, "$_DFF_PN1_": 1},
+  "compared": {"output_bits": 24, "register_input_bits": 58},
+  "mapping": [{"names": ["xycontroller.current_state[1]"], "type": "$_DFF_PN0_"}],
+  "violations": [],
+  "reason": null
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `status` | string | `"proven"` (the run is `"equivalent"` on this evidence), `"not_proven"` (the solver found a state and input where a compared bit differs — **not** a mismatch verdict; stage 2 decides), `"unsupported"` (the pair is outside the check's scope: an incomplete or ambiguous register map, a flip-flop type, port or `init` mismatch, differing primary interfaces, a latch, memory or formal cell, or a `check -assert` finding), or `"inconclusive"` (a process or solver timeout, an unreadable analysis, a Yosys error). Every status but `proven` falls through to stage 2 unchanged. |
+| `registers` | object \| null | `{"gold", "gate", "mapped"}` flip-flop counts once the map is established; `null` when the check stopped before mapping. `mapped` equals both counts, since only a total one-to-one map is used. |
+| `register_types` | object \| null | Flip-flop cell types of the mapped pairs with their counts (`null` as above). |
+| `compared` | object \| null | How many primary output bits and flip-flop input bits the one SAT run proved equal (`null` as above). |
+| `mapping` | array \| null | One entry per register pair: the stable RTL names that identify it (`name[index]`) and its cell type — the auditable one-to-one correspondence the proof rests on (`null` as above). |
+| `violations` | array \| null | `not_proven` only: the labels of the compared bits that differ in the solver's model — `out.<port>[<i>]` for a primary output bit, `reg.<name>[<i>].<PORT>` for a flip-flop input. `[]` when proven, `null` otherwise. A register-input label with no `out.` label is a pair whose present outputs agree but whose next state differs. |
+| `reason` | string \| null | `not_proven`, `unsupported` and `inconclusive` only: the differing bits, the map's defect, or the timeout/error. `null` when proven. |
+
+The check contributes exactly one `diagnostics` entry, placed after stage
+1's: `info` `equiv_transition_proven` when it proved; `info`
+`equiv_transition_not_proven` or `equiv_transition_unsupported` when it did
+not but stage 2 carries on; `warning` `equiv_transition_inconclusive` for a
+timeout or error. Stage 2's own diagnostics, when it runs, follow it.
 
 ### Sequential counterexample shape (`"yosys-sequential"` only)
 
@@ -532,11 +605,16 @@ host, retrieving the envelope, and the checkpoint-push convention — is in
 - `klt equiv <request> --resume` then re-enters from that record instead
   of restarting: an **`all_proven`** record produces the final
   `"equivalent"` envelope **without re-running Yosys at all**; an
-  **`unproven_cells`** record re-enters directly at stage 2 (the bounded
-  counterexample search). Stage 2 itself always re-runs when it is the
-  re-entry point — it runs at most once per run and is bounded by the
-  same `timeout_s`, and its result (including the counterexample's
-  independent simulation replay) is re-derived deterministically.
+  **`unproven_cells`** record re-enters at the register-transition check
+  (issue #8185), which proves the actual netlist pair again, and then at
+  stage 2 (the bounded counterexample search) when the check does not
+  prove. The check commits no record of its own — a resumed run never
+  inherits a `proven`, it re-derives it — so its block and artifacts are
+  byte-identical to the uninterrupted run's. Stage 2 itself always re-runs
+  when it is the re-entry point — it runs at most once per run and is
+  bounded by the same `timeout_s`, and its result (including the
+  counterexample's independent simulation replay) is re-derived
+  deterministically.
 - Anything else re-runs stage 1 from scratch. A discarded record is never
   silent: `diagnostics` carries a warning-severity
   `resume_stage_record_discarded` entry naming the reason, and `resume.
@@ -651,7 +729,11 @@ designs actually match). Yosys's own internal `sat -timeout` is also set
 to the same budget as a defense-in-depth inner bound (surfaces as
 `diagnostics[0].code: "solver_timeout"` when it fires first) — but the
 outer process-level timeout above is authoritative and is what every
-caller should rely on.
+caller should rely on. The one exception is the register-transition check
+(issue #8185), which has its own `timeout_s` budget shared by its two Yosys
+runs: a timeout there is not the run's verdict but a `warning`
+`equiv_transition_inconclusive` diagnostic, after which stage 2 runs as
+before — so a worst-case run may take up to 3x this budget.
 
 ## Exit codes
 

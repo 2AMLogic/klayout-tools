@@ -8,7 +8,42 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ## Entries
 
+### 2026-11-30
+
+- **PR #8164**: fix(gen): snap sky130 well_island cuts onto the manufacturing grid
+- **PR #8160**: test: parameterize the MOS-array dummy-suppression LVS regression by process
+- **PR #8078**: refactor: publish sim's diagnostic classifier, corner grader and abort trailer
+- **PR #8157**: fix(pex): resolve an explicit --reference-netlist in --dry-run --extract-only
+- **PR #8124**: refactor: move portable-artifact helpers into sim_portable.py
+- **PR #8154**: docs: fix Tiny Tapeout guide pin typo, attribution, tighten pin test
+- **Issue #8138** (closed): well_island still draws off-grid cuts on sky130/sg13g2 when ring_gap_offset_um is off-grid
+- **Issue #8158** (closed): Parameterize the GF180MCU and SG13G2 MOS-array dummy suppression tests
+- **Issue #8072** (closed): Expose simulator diagnostics, engine version and corner grading to their consumers
+- **Issue #8156** (closed): Use one reference-netlist resolver for PEX extraction and dry runs
+- **Issue #8120** (closed): Consolidate portable artifact handling in sim_portable.py
+- **Issue #8126** (closed): Two wording defects in docs/guides/tinytapeout-benchmark.md
+- **Issue #4891** (closed): batch fleet runner's ngspice cannot evaluate sky130A model-library expr() parameters (runner image gap), engine_version still null
+- **Issue #5511** (closed): klt pex --dry-run: validate a multi-top request instead of refusing it
+
 ### 2026-11-29
+
+- **PR #8155**: fix: pin ABC by version in the Tiny Tapeout baseline, not by binary hash
+- **PR #8150**: refactor: derive connectivity_layers from the deck's structural, merge and recognition role sets
+- **PR #8151**: refactor: make the seven cross-verb gen_compose helpers public
+- **PR #8153**: refactor(gen): share the ASAP7 box PCell factory and registry-callback helpers
+- **PR #8148**: fix(ci): retry a transiently failed klt artifact upload once
+- **PR #8145**: feat(drc): record the klayout binary digest and add --repeat N
+- **PR #8111**: refactor: make extract's shared cross-verb helpers public, retire 8 boundary grants
+- **Issue #8121** (closed): Tiny Tapeout Phase 2 pins tie byte-exact reproduction to one yosys-abc binary build
+- **Issue #520** (closed): Epic: the Tiny Tapeout corpus as a regression and optimization benchmark
+- **Issue #8119** (closed): [Epic #520] Publish the Tiny Tapeout harness, reproduce guide and upstream offers
+- **Issue #8149** (closed): Reuse the extraction deck’s structural layers in connectivity_layers
+- **Issue #6620** (closed): Judge dispatches are reaped (~30 min) before this repo's CI settles (~37 min), so a fresh-head Judge can never reach a verdict
+- **Issue #8144** (closed): Expose gen-compose layer, footprint, MacroNets, and bbox helpers to klt route and layout-plan
+- **Issue #8146** (closed): Share ASAP7 PCell factory, describe, PDK-gate, and box helpers between asap7_finfet and asap7_tap
+- **Issue #8147** (closed): test flake: klt verify Action smoke test fails on actions/upload-artifact CreateArtifact (ECONNRESET) — recurrence of #7678
+- **Issue #8141** (closed): drc --engine klayout: a separation check returns 0 or 3 markers on byte-identical input depending on the KLayout 0.30.12 build, and varies across repeated runs on macOS
+- **Issue #8102** (closed): Promote extract-group shared helpers to public and retire all 8 import-boundary grants
 
 - **PR #8140**: docs(lvs): derive the ASAP7 keep-out recipe's counts from the known-limit table
 - **PR #8136**: Select GF180MCU interconnect corners in extract and PEX
