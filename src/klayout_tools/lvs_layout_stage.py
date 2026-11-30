@@ -54,6 +54,7 @@ class _LayoutStage(NamedTuple):
     extracted_netlist_path: str | None
     layout_pin_renames: Any
     layout_abstracted_cells: Any
+    layout_pin_options_echo: dict[str, Any]
     supply_findings: list[dict[str, Any]]
     dimensions: list[dict[str, Any]]
     layout_input_role: str
@@ -95,6 +96,7 @@ def _resolve_layout_stage(
         layout_net_label_positions,
         layout_pin_renames,
         layout_abstracted_cells,
+        layout_pin_options_echo,
     ) = _resolve_layout(
         layout_spec,
         request_dir,
@@ -267,6 +269,7 @@ def _resolve_layout_stage(
         extracted_netlist_path,
         layout_pin_renames,
         layout_abstracted_cells,
+        layout_pin_options_echo,
         supply_findings,
         dimensions,
         layout_input_role,

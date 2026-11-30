@@ -212,7 +212,7 @@ def test_guide_headline_and_counts_match_the_published_results():
             assert [optimized_slack, slack_delta] == ["–"] * 2
             assert row["timing_exclusion_reason"]
     assert (
-        f"Two rows report candidate slack (`timing_reported` {len(timed)}, "
+        f"Three rows report candidate slack (`timing_reported` {len(timed)}, "
         f"`timing_excluded` {len(results['designs']) - len(timed)})."
     ) in GUIDE.read_text()
 

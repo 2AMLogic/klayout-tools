@@ -237,10 +237,14 @@
       "modules": [
         "klayout_tools.cli.equiv_cmd",
         "klayout_tools.equiv",
+        "klayout_tools.equiv_counterexample",
         "klayout_tools.equiv_errors",
         "klayout_tools.equiv_replay",
         "klayout_tools.equiv_sequential",
         "klayout_tools.equiv_stage",
+        "klayout_tools.equiv_transition",
+        "klayout_tools.equiv_transition_map",
+        "klayout_tools.equiv_transition_miter",
         "klayout_tools.equiv_verdict"
       ]
     },
@@ -268,7 +272,8 @@
       "description": "`klt eval` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.eval_cmd",
-        "klayout_tools.eval"
+        "klayout_tools.eval",
+        "klayout_tools.eval_status"
       ]
     },
     "evidence": {
@@ -310,6 +315,7 @@
         "klayout_tools.extract_parasitic_body",
         "klayout_tools.extract_parasitics",
         "klayout_tools.extract_parasitics_block",
+        "klayout_tools.extract_parasitics_coupling",
         "klayout_tools.extract_parasitics_slim",
         "klayout_tools.extract_netlist_write",
         "klayout_tools.extract_detect_block",
@@ -342,6 +348,7 @@
         "klayout_tools.extract_spef_rc",
         "klayout_tools.extract_split_terminal",
         "klayout_tools.extract_subcircuit",
+        "klayout_tools.extract_top_cell_pins",
         "klayout_tools.extract_warnings",
         "klayout_tools.parasitic_integrity",
         "klayout_tools.resistance_path",
@@ -464,6 +471,7 @@
         "klayout_tools.gen_compose_footprints",
         "klayout_tools.gen_compose_ladder_floors",
         "klayout_tools.gen_compose_landing_pads",
+        "klayout_tools.gen_compose_layer_override",
         "klayout_tools.gen_compose_layer_rules",
         "klayout_tools.gen_compose_pad_conflicts",
         "klayout_tools.gen_compose_pad_notch",
@@ -595,6 +603,7 @@
         "klayout_tools.lvs_netgen_branch",
         "klayout_tools.lvs_passive_pairing",
         "klayout_tools.lvs_pin_anchors",
+        "klayout_tools.lvs_pin_options",
         "klayout_tools.lvs_power",
         "klayout_tools.lvs_reference_stage",
         "klayout_tools.lvs_report",
@@ -641,6 +650,7 @@
       "description": "`klt netlist` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools._capacitor_mf",
+        "klayout_tools._device_map_fields",
         "klayout_tools._diode_card",
         "klayout_tools.cli.netlist_cmd",
         "klayout_tools.cli.parser_netlist",
@@ -725,6 +735,8 @@
         "klayout_tools.pdk_output_dbu",
         "klayout_tools.pdk_pcell",
         "klayout_tools.pdk_pcell_checks",
+        "klayout_tools.pdk_spice_cards",
+        "klayout_tools.pdk_spice_writer",
         "klayout_tools.pdk_stackup",
         "klayout_tools.pdk_store"
       ]
@@ -817,7 +829,9 @@
       "kind": "verb",
       "description": "`klt power` implementation: core modules plus CLI adapter.",
       "modules": [
+        "klayout_tools._ir_solver_pcg",
         "klayout_tools._power_em_sections",
+        "klayout_tools._power_ir_drop",
         "klayout_tools._power_mesh",
         "klayout_tools.cli.power_cmd",
         "klayout_tools.ir_solver",
@@ -995,6 +1009,7 @@
         "klayout_tools.signoff_attest_text",
         "klayout_tools.signoff_base",
         "klayout_tools.signoff_characterization",
+        "klayout_tools.signoff_classify",
         "klayout_tools.signoff_composition",
         "klayout_tools.signoff_coverage_disclosure",
         "klayout_tools.signoff_derived_bounds",
@@ -1129,6 +1144,7 @@
         "klayout_tools.sim_cycle_mean",
         "klayout_tools.sim_deck_expand",
         "klayout_tools.sim_decks",
+        "klayout_tools.sim_decks_pool",
         "klayout_tools.sim_decks_resume",
         "klayout_tools.sim_decks_split",
         "klayout_tools.sim_decks_staging",
@@ -2229,30 +2245,6 @@
       "reason": "Issue #5227: resolve_osdi_preload moved verbatim out of sim.py, which already imports this helper; promote to public with the other _paths importers."
     },
     {
-      "consumer": "klayout_tools.synthesize_x_scan",
-      "exporter": "klayout_tools.netlist_construct_scan",
-      "symbol": "_NETLIST_X_CONSTANT_RE",
-      "reason": "Issue #5074: reuses the exact scanner place_and_route's netlist pre-flight uses, so the synthesize-time warning and the P&R rejection cannot drift; the primitives live in the shared netlist_construct_scan module (place_and_route group, next to its only in-repo rejecter) -- grant retargeted there from place_and_route_request."
-    },
-    {
-      "consumer": "klayout_tools.synthesize_x_scan",
-      "exporter": "klayout_tools.netlist_construct_scan",
-      "symbol": "_blank_verilog_comments",
-      "reason": "Issue #5074: reuses the exact scanner place_and_route's netlist pre-flight uses, so the synthesize-time warning and the P&R rejection cannot drift; the primitives live in the shared netlist_construct_scan module (place_and_route group, next to its only in-repo rejecter) -- grant retargeted there from place_and_route_request."
-    },
-    {
-      "consumer": "klayout_tools.synthesize_x_scan",
-      "exporter": "klayout_tools.netlist_construct_scan",
-      "symbol": "_NETLIST_BEHAVIOURAL_LATCH_RE",
-      "reason": "Issue #5792: reuses the exact behavioural-latch regex place_and_route's netlist pre-flight rejects on, so the synthesize-time warning and the P&R rejection cannot drift; lives in the shared netlist_construct_scan module (place_and_route group) alongside the other two scanner primitives."
-    },
-    {
-      "consumer": "klayout_tools.evidence_record",
-      "exporter": "klayout_tools.env_provenance",
-      "symbol": "_assert_no_leaks",
-      "reason": "Issue #4044: the evidence-record wrapper leak scan must match the provenance scrub exactly rather than duplicating its absolute-path/secret scanner."
-    },
-    {
       "consumer": "klayout_tools.corner_matrix",
       "exporter": "klayout_tools._paths",
       "symbol": "_load_request_json",
@@ -2301,24 +2293,6 @@
       "reason": "Issue #5540: load_generator_report_arg's hand-rolled read omitted UnicodeDecodeError and tracebacked past the error envelope. Promote to a public name when _paths is next reworked."
     },
     {
-      "consumer": "klayout_tools.place_and_route_portable",
-      "exporter": "klayout_tools.env_provenance",
-      "symbol": "_absolute_paths_in",
-      "reason": "Issue #3820: portable_paths reuses env_provenance's absolute-path scanner so response rewriting matches the provenance scrub exactly rather than duplicating the regex."
-    },
-    {
-      "consumer": "klayout_tools.tap_distance",
-      "exporter": "klayout_tools.erc",
-      "symbol": "_match_net_clusters",
-      "reason": "Issue #3009: reuse ERC net-label matching for the tap net filter rather than duplicating it."
-    },
-    {
-      "consumer": "klayout_tools.tap_distance",
-      "exporter": "klayout_tools.erc",
-      "symbol": "_register_label_layer",
-      "reason": "Issue #3009: reuse ERC label-layer registration for the tap net filter rather than duplicating it."
-    },
-    {
       "consumer": "klayout_tools.netlist_batch",
       "exporter": "klayout_tools.sim_batch",
       "symbol": "_batch_environment",
@@ -2359,12 +2333,6 @@
       "exporter": "klayout_tools._paths",
       "symbol": "_reject_unknown_keys",
       "reason": "Issue #7721: the --from-def entry point rejects unknown request keys against the same allowed-key list as load_request; promote to a public name when _paths is next reworked."
-    },
-    {
-      "consumer": "klayout_tools.place_and_route_merge_only",
-      "exporter": "klayout_tools.pdk_cells",
-      "symbol": "_default_variant_shipping",
-      "reason": "Issue #7721: the --from-def entry point resolves its PDK install with the full flow's own issue-#4204 default-variant substitution (first installed variant shipping the cell library when no explicit variant was chosen), so both entry points always merge from the same install; promote to a public name when pdk_cells is next reworked."
     },
     {
       "consumer": "klayout_tools.synthesize",
@@ -2532,12 +2500,6 @@
         "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
       },
       {
-        "consumer": "klayout_tools.cli.yield_campaign_cmd",
-        "exporter": "klayout_tools.cli.yield_cmd",
-        "symbol": "_print_text",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
         "consumer": "klayout_tools.design_centering",
         "exporter": "klayout_tools._paths",
         "symbol": "_load_request_json",
@@ -2664,12 +2626,6 @@
         "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
       },
       {
-        "consumer": "klayout_tools.lef_abstract",
-        "exporter": "klayout_tools.socket_check",
-        "symbol": "_load_descriptor",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
         "consumer": "klayout_tools.lvs",
         "exporter": "klayout_tools._paths",
         "symbol": "_load_request_json",
@@ -2710,36 +2666,6 @@
         "exporter": "klayout_tools.lvs",
         "symbol": "_select_circuit",
         "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.op_sanity",
-        "exporter": "klayout_tools.sim",
-        "symbol": "_needs_models_lib",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.op_sanity",
-        "exporter": "klayout_tools.sim",
-        "symbol": "_resolve_corner_section_libs",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.op_sanity",
-        "exporter": "klayout_tools.sim",
-        "symbol": "_resolve_models_lib",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.op_sanity",
-        "exporter": "klayout_tools.sim",
-        "symbol": "_resolve_param_file",
-        "reason": "Reviewed (issue #4759): op-lint resolves models.param_file with the same models.lib rule as klt sim; sits beside the other grandfathered _resolve_* imports until they move to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.op_sanity",
-        "exporter": "klayout_tools.sim_request_overrides",
-        "symbol": "_with_pdk_root_override",
-        "reason": "Reviewed (issue #5751): op-lint folds a `--pdk-root` pin through the same helper the graded sim path uses so both paths resolve the pin by one rule and cannot drift; promote to a public name when sim_request_overrides is next reworked."
       },
       {
         "consumer": "klayout_tools.pdk_pcell",
@@ -2847,12 +2773,6 @@
         "consumer": "klayout_tools.size",
         "exporter": "klayout_tools._paths",
         "symbol": "_load_request_json",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.size",
-        "exporter": "klayout_tools.sim",
-        "symbol": "_resolve_models_lib",
         "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
       },
       {

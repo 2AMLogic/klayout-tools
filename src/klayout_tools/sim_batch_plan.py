@@ -68,6 +68,22 @@ def plan_batch_job(
         return _apply_job_split(job_ceiling, config, hosts)
 
 
+def plan_deck_job(
+    config: BatchConfig, serial_worst_s: float, *, quiet: bool = False
+) -> dict[str, Any]:
+    """Assess a deck list's **one** batch job against the fleet's whole-job
+    ceiling (issue #5337): :func:`plan_batch_job` with the job as a single
+    unit whose timeout is :func:`deck_serial_worst_s`. The one definition the
+    ``--batch-set`` preflight (:func:`_preflight_decks_request`) and the
+    submit path (:func:`~klayout_tools.sim_decks._prepare_decks_batch`,
+    issue #8243) share, so both refuse the same list; ``quiet`` only silences
+    the stderr notices, as the preflight needs."""
+    job_ceiling, _hosts = plan_batch_job(
+        config, unit_count=1, timeout_s=serial_worst_s, quiet=quiet
+    )
+    return job_ceiling
+
+
 def plan_explicit_batch_fleet(
     request: dict[str, Any], *, unit_count: int, timeout_s: float, hosts: int
 ) -> tuple[BatchConfig, dict[str, Any], int]:
@@ -153,14 +169,14 @@ def preflight_batch_request(request_path: str, **overrides: Any) -> dict[str, An
     from . import sim_commands
     from .sim import (
         _prepare_sim_request,
-        _with_pdk_root_override,
         load_request,
+        with_pdk_root_override,
     )
 
     request = load_request(request_path)
     if "decks" in request:
         return _preflight_decks_request(
-            _with_pdk_root_override(request, overrides.get("pdk_root")), request_path
+            with_pdk_root_override(request, overrides.get("pdk_root")), request_path
         )
     if sim_commands.COMMANDS_FIELD in request:
         # Command-list members (issue #5317) carry no corner grid: one command
@@ -226,7 +242,4 @@ def _preflight_decks_request(
         request, corner_count=1, timeout_s=serial_worst_s, check_runner=False
     )
     _assess_deck_support(request, config)
-    job_ceiling, _hosts = plan_batch_job(
-        config, unit_count=1, timeout_s=serial_worst_s, quiet=True
-    )
-    return job_ceiling
+    return plan_deck_job(config, serial_worst_s, quiet=True)

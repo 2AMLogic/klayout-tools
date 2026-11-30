@@ -41,7 +41,7 @@ These apply to the harness, its data and anything written about them.
 | `tests/corpus/tt06_sky130_sample.json` | Phase 2 sample: shuttle, repository, pinned commit and indexed `clock_hz` of the four `tt06` designs | `589b55afdb93b092c77fcd9e21159bfa2536cab34047f906314e0957c79d7682` |
 | `tests/corpus/tt06_sky130_attribution.json` | Title and author of each Phase 2 design, read from the pinned shuttle index | `28b3842360ac95327c515a636fe96831945697c39f14b90ab47c64dda3153483` |
 | `tests/corpus/tt_sky130_baseline.json` | Phase 2 baseline: per-design cell area, instance count, worst setup slack or its timing exclusion, source digest and license, and the tool pins | `b9ffab70ebc3aea73efc8398bc882b42dbd3e58347c56d77ba15ce6e0da8e64d` |
-| `tests/corpus/tt_sky130_optimized.json` | Phase 2 results: baseline and candidate cell areas, counts and setup slack, signed changes and formal verdict, or the exclusion reason | `9b415c58f7706581662bea6e7e0de96a9f2625e4182a30c617fff030918af7fa` |
+| `tests/corpus/tt_sky130_optimized.json` | Phase 2 results: baseline and candidate cell areas, counts and setup slack, signed changes and formal verdict, or the exclusion reason | `41c1c11f440b136507b086c1cd0abc09648dbd90bcf1a172529e9e1fe3ae2635` |
 | `tests/corpus/tt_gf180_slots.tsv` | Phase 1 catalogue: repository, commit, SPDX license and license blob of each of the 108 GF180 slots | `0ce96c2b0c925db05db25203ff95eb5f2722cdc22d5d1412562f7b87179f06e1` |
 | `tests/corpus/tt_gf0p2_drc_sample.json` | Phase 1 CI sample: the two pinned GF180 designs with title and author | `f2dbaf4bc66f5797c373d75fd0cacd77806da142e18cbbabde43970a232ec5e2` |
 
@@ -107,8 +107,8 @@ README records.
 
 Phase 2 applied one optimization configuration, `abc-area-map`, to the four
 pinned designs. It replaces the synthesis request's ABC script with
-`area.abc` (`strash`, `dch -f`, `map -a`). The gate proved three pairs
-equivalent and could not establish the fourth. Each mapped netlist was then
+`area.abc` (`strash`, `dch -f`, `map -a`). The gate proved all four pairs
+equivalent. Each mapped netlist was then
 timed on its own, after mapping: the synthesis requests carry no clock, so
 the mapping the slack describes is the one the counts and areas describe.
 
@@ -116,7 +116,7 @@ the mapping the slack describes is the one the counts and areas describe.
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | `tt_um_8bitALU` | 760.7296 | 683.1552 | -77.5744 | 110 | 118 | +8 | 999999.0000 | 999999.0000 | +0.0000 | equivalent |
 | `tt_um_ALU` | 639.3632 | 606.8320 | -32.5312 | 97 | 127 | +30 | – | – | – | equivalent |
-| `tt_um_CKPope_top` | 1493.9328 | – | – | 169 | – | – | 17.9453 | – | – | unestablished |
+| `tt_um_CKPope_top` | 1493.9328 | 1442.6336 | -51.2992 | 169 | 219 | +50 | 17.9453 | 17.3977 | -0.5476 | equivalent |
 | `tt_um_LFSR_shivam` | 352.8384 | 337.8240 | -15.0144 | 38 | 46 | +8 | 19.3867 | 19.3410 | -0.0457 | equivalent |
 
 Mapped area is the sum of Liberty cell areas in `sky130_fd_sc_hd` at
@@ -125,7 +125,7 @@ in the table subtract the baseline from the candidate. The headline gives
 each proven design equal weight and expresses savings relative to its baseline.
 
 ```text
-Mean area reduction 6.51358% (3 included, 1 excluded). Mean instance-count reduction -19.7511% (3 included, 1 excluded)
+Mean area reduction 5.74365% (4 included, 0 excluded). Mean instance-count reduction -22.2097% (4 included, 0 excluded)
 ```
 
 Setup slack is the worst setup slack `klt sta` reports for a mapped netlist
@@ -139,19 +139,21 @@ are unconstrained endpoints in every row (`constraint_completeness` in the
 misses its clock at this estimate; none did. `tt_um_ALU` has no indexed
 clock rate (`clock_hz` is `0`), so it has no slack value and
 `timing_exclusion_reason` says so. The candidate slack and the slack
-change, candidate minus baseline, are admitted only for a proven pair, so
-`tt_um_CKPope_top` carries its baseline slack and no candidate figure.
-Two rows report candidate slack (`timing_reported` 2, `timing_excluded` 2).
+change, candidate minus baseline, are admitted only for a proven pair.
+Three rows report candidate slack (`timing_reported` 3, `timing_excluded` 1).
+CKPope falls from 17.9453 to 17.3977 ns, and LFSR from 19.3867 to 19.3410 ns.
+The slow-clock 8-bit ALU is unchanged at the precision reported.
 
-The three proven candidates use less mapped area and more instances than
-the default klt flow. On the two proven pairs with a clock the candidate
-does not time better: the LFSR's worst setup slack falls from 19.3867 to
-19.3410 ns, and `tt_um_8bitALU` is unchanged at its slow clock. The
-sequential proof for `tt_um_CKPope_top` dropped
-400 internal wires it could not match. Replaying the counterexample
-reproduced no diverging output. The pair remains `unestablished` and is
-excluded from both means and from the candidate slack. Comparing klt with
-the authors' submitted layouts is tracked in #8181.
+All four proven candidates use less mapped area and more instances than
+the default klt flow. The numbers compare two klt mappings, measured on four
+designs; they say nothing about the designs, whose authors' own flows were
+not measured. Comparing klt with the authors' submitted layouts is tracked in
+#8181. The first published result excluded `tt_um_CKPope_top`: the
+sequential proof pairs wires by name, the two mappings number the instances
+differently, and the proof blacklisted 400 internal wires it could not match,
+which the gate reports as `unestablished`, never as a mismatch. `klt equiv`'s
+register-transition check now proves the pair ("How `tt_um_CKPope_top` is
+proved", below).
 
 ## Reproducing a Phase 2 number
 
@@ -322,6 +324,55 @@ carry slack names the cause instead in `timing_exclusion_reason`:
 different OpenROAD` when another build timed the netlist, and `baseline
 pins lack an OpenROAD identity` when the baseline file has no OpenROAD pin.
 
+### How `tt_um_CKPope_top` is proved
+
+`tt_corpus_equiv.py` runs the pair through the public `klt equiv` entry
+point with the `yosys-sequential` engine. Stage 1 pairs gold and gate wires
+by name (`equiv_make`), proves what it can and blacklists the internal wires
+it cannot. The two mappings number the standard-cell instances differently:
+the `xycontroller` state registers are `_34_` to `_39_` in the baseline and
+`_50_` to `_55_` in the candidate, and both counters move from `_48_` to
+`_51_` to `_68_` to `_71_`. Fourteen of the 26 registers therefore have no
+same-named counterpart. Stage 1 blacklists 400 names in two passes (206
+instance-pin wires such as `xycontroller._34_.IQ`, 87 hierarchical
+auto-named wires such as `x_comp._00_`, and 107 RTL-named wires such as
+`xycontroller.current_state`), among them the true register pairs, and ends
+with 99 of 107 obligations proven and `uo_out[7:0]` open. Its bounded search
+then reports a trace that simulation does not reproduce, so the first
+published result was `unestablished`.
+
+`klt equiv`'s register-transition check runs next
+([`docs/cli/equiv.md`](../cli/equiv.md), "Register-transition check"). It
+maps the 26 registers one-to-one through the RTL names that alias their Q
+nets (`xycontroller.current_state[1]` to `[5]`, `x_counter.count`,
+`buttons.chain0` and so on), confirms each pair is the same flip-flop type
+(20 `$_DFF_P_`, 5 `$_DFF_PN0_`, 1 `$_DFF_PN1_`) with no initial value on
+either side, removes the flip-flops and proves, in one SAT run, that all 24
+primary output bits and all 58 flip-flop input bits are equal for every
+state and input. The report records `transition_check.status: "proven"`
+beside an `equiv_transition_proven` diagnostic, and the benchmark admits the
+row with candidate 219 and delta +50.
+
+To read the proof record on the published netlists, write this request next
+to copies of the baseline and candidate netlists and the Liberty file:
+
+```json
+{"engine": "yosys-sequential",
+ "gold": {"top": "tt_um_CKPope_top", "sources": ["baseline.v"], "liberty": "cells.lib"},
+ "gate": {"top": "tt_um_CKPope_top", "sources": ["candidate.v"], "liberty": "cells.lib"}}
+```
+
+```sh
+klt equiv equiv.json --format json
+```
+
+The host that established the verdict (Yosys `0.67+post` `b8e7da6f` built
+with Clang, 2026-11-29) ran it in 6.7 seconds. That build prints its own
+compiler banner into every netlist, so its eight netlists differ from the
+published digests only in that first comment line. Replacing the banner
+reproduced all eight published digests, and the proof was run once more on
+the banner-replaced files, whose SHA-256 values are the published ones.
+
 ## Reproducing a Phase 1 number
 
 The Phase 1 number to reproduce is Dog Battle: `klt drc` reports zero
@@ -353,7 +404,9 @@ license.
 ## Limits of the published data
 
 - Phase 2 covers four designs of one shuttle on one library and corner, and
-  one optimization configuration. Three of the four carry a proven result.
+  one optimization configuration. All four carry a proven result; the
+  `tt_um_CKPope_top` proof is a register-transition proof, which depends on
+  every register being identifiable by an RTL name on both sides.
 - The measured areas and counts compare two klt mappings on that library. No external
   tool, no other library and no author's own flow was measured.
 - The setup slack is a `netlist_estimate` at one corner: OpenROAD linked the
@@ -362,7 +415,7 @@ license.
   placement. It describes the register-to-register paths of two mappings of
   the same RTL, not a routed design's timing, and it is not the authors'
   own timing. One of the four designs has no indexed clock rate, so three
-  of four carry a baseline slack and two a candidate slack.
+  of four carry both baseline and candidate slack.
 - Byte-exact regeneration of the Phase 2 files is confirmed for the pinned
   Yosys source and compiler, on two independently built `yosys-abc`
   binaries, and for OpenROAD `26Q3-1510-g6cb3f2b704`; no other Yosys, ABC

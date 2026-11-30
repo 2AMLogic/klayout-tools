@@ -2592,11 +2592,10 @@ def rerun_drc_report(
     ``report_path`` by actually re-running the DRC deck it names and
     diffing the fresh report against the committed one.
 
-    Replays the recorded file and deck using the original engine. Both engines
-    replay the recorded ``top`` cell. Reports without it use each engine's
-    default (all tops for curated, a single top required for KLayout).
-    Curated reruns also replay the recorded rule selectors and tile dimensions.
-    Native reruns replay the negative control and its expected categories.
+    Replays the recorded file and deck using the original engine: the recorded
+    ``top`` cell for both engines (default: all tops for curated, a single top
+    for KLayout), the negative control for both engines (issue #8217, its file
+    resolved as recorded), and rule selectors and tile for curated reruns.
 
     Diffs the fresh report against the committed one via
     :func:`klayout_tools.drc_report_check.drc_rerun_result`. Its
@@ -2695,6 +2694,7 @@ def rerun_drc_report(
             waivers_file=get_path(committed, ("provenance", "waivers", "file")),
             # Issue #4226: replay the abutment context the report was run in.
             tile=_recorded_tile(committed),
+            **recorded_negative_control_kwargs(committed),  # issue #8217
         )
 
     return drc_rerun_result(report_path=report_path, committed=committed, fresh=fresh)

@@ -1509,7 +1509,7 @@ class TestBatchAsync:
         assert result["status"] == "submitted"
         assert result["job_id"].startswith("klt-sim-")
         assert result["unit_count"] == 2
-        assert result["job_ceiling"] is None
+        assert result["job_ceiling"]["job_bound_s"] == 30 + 120 + 120
         assert len(result["request_sha256"]) == 64
         assert result["bucket"] == "fake-bucket"
         assert {"job_uri", "launched_at", "region"} <= set(result)
