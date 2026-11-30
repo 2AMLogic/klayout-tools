@@ -201,6 +201,123 @@ conductor/via stack with `and`/`not` qualifiers, and because this engine never
 purges, a floating island still has a `component_id` (the extractor would have
 removed that net and reported `found: false`).
 
+## Kelvin-tap verification (force vs. sense)
+
+A Kelvin (four-terminal) resistor draws its force and sense taps as
+**separate Metal1 islands, each with its own contacts, on the same poly
+head**. `klt lvs` / `klt extract` cannot verify that as four terminals, and
+this is by design: the gf180mcu deck's resistor extractor takes the whole
+`Poly2.not(RES_MK)` head as its contact layer and defines one terminal per
+contact polygon, so every contact on one end joins into one net carrying
+both labels (`F|S`). That join is the correct connectivity answer for a
+two-terminal device model — the deck models no head resistance, so force
+and sense *are* one node to it.
+
+The layout property Kelvin sensing actually needs is different: **the sense
+island is not strapped to the force island by metal.** That is what the two
+`klt components` stacks below check. The layer numbers are gf180mcu's
+(`src/klayout_tools/decks/gf180mcu.py`); the coordinates are those of the
+minimal macro `tests/test_components_kelvin_recipe.py` builds — a 20 × 2 µm
+Poly2 bar whose middle 8 µm is the `RES_MK` body, one force and one sense
+Metal1 pad on each head — which runs both commands verbatim, so the recipe
+cannot drift from the engine. Substitute your own tap coordinates.
+
+### Metal-only stack
+
+Metal1, Metal2 and Via1 only — no poly. Every tap is its own component
+unless metal strapped them. **Assert: the four taps land in four different
+`component_id`s** (`component_count` is `4`). `fl`/`sl` are the left end's
+force/sense taps, `sr`/`fr` the right end's; probe each tap at a point on
+its own pad.
+
+```bash
+klt components kelvin.gds \
+  --conductors '[{"name": "metal1", "layer": [34, 0]}, {"name": "metal2", "layer": [36, 0]}]' \
+  --vias '[{"name": "via1", "layer": [35, 0], "between": ["metal1", "metal2"]}]' \
+  --probe 'name=fl,layer=metal1,x=1.5,y=1.0' \
+  --probe 'name=sl,layer=metal1,x=4.5,y=1.0' \
+  --probe 'name=sr,layer=metal1,x=15.5,y=1.0' \
+  --probe 'name=fr,layer=metal1,x=18.5,y=1.0' \
+  --format json
+```
+
+Metal2 is in the stack so that a Metal2 bridge with a Via1 on each tap
+counts as a strap. Metal2 merely crossing overhead, with no via, does not
+([overlap is not connection](#overlap-vs-connection-what-this-engine-actually-asserts)).
+
+### Head-joined stack
+
+The metal-only stack plus the resistor **heads** — Poly2 with the `RES_MK`
+body removed, so the two ends stay separate — joined to Metal1 by Contact.
+Each sense now merges with exactly its own force, through the head. **Assert:
+`fl` and `sl` share a `component_id`, `sr` and `fr` share another, and the
+two differ** (`component_count` is `2`).
+
+```bash
+klt components kelvin.gds \
+  --conductors '[{"name": "metal1", "layer": [34, 0]}, {"name": "metal2", "layer": [36, 0]}, {"name": "head", "layer": [30, 0], "not": [[110, 5]]}]' \
+  --vias '[{"name": "via1", "layer": [35, 0], "between": ["metal1", "metal2"]}, {"name": "contact", "layer": [33, 0], "between": ["metal1", "head"]}]' \
+  --probe 'name=fl,layer=metal1,x=1.5,y=1.0' \
+  --probe 'name=sl,layer=metal1,x=4.5,y=1.0' \
+  --probe 'name=sr,layer=metal1,x=15.5,y=1.0' \
+  --probe 'name=fr,layer=metal1,x=18.5,y=1.0' \
+  --format json
+```
+
+This stack is what catches a **misplaced sense pad**. A sense pad whose
+contact lands on the body (`RES_MK`) instead of the head is outside the
+`not` mask, so its probe still returns `found: true` with a `component_id`
+— a caller asserting only `found` would accept it — but it shares no
+component with its force, so the assertion above fails. The metal-only stack
+alone calls that layout clean.
+
+### Negative control: a strap
+
+Draw a Metal1 bar over one end's force and sense pads and run the metal-only
+command again: those two taps collapse into one `component_id`
+(`component_count` drops to `3`) while the other end stays split. This is
+how a reader knows the probe can fail.
+
+```json
+{
+  "component_count": 3,
+  "probes": [
+    { "name": "fl", "found": true, "component_id": "TOP:0" },
+    { "name": "sl", "found": true, "component_id": "TOP:0" }
+  ]
+}
+```
+
+The head-joined command is unchanged by the strap — those two were already
+one through the head. Same-layer *touching* is a strap too: a sense island
+abutting its force island merges with it.
+
+### What this proves, and what it does not
+
+- **`klt lvs`** — with the reference naming each end by its force pin only
+  (`layout.declared_pins` + `layout.rename_declared_pins` fold the sense
+  label into it; see [`docs/cli/lvs.md`](lvs.md#declared-pin-set---pins-514))
+  — proves device count, `W`/`L` and end identity. It is blind to a
+  force–sense strap.
+- **The metal-only probe** proves force/sense isolation. The head-joined
+  probe proves each sense tap really lands on its own end's head.
+- **Neither proves a four-terminal device compare**: the deck's device is
+  two-terminal by construction, and no `klt lvs` request field reconciles a
+  four-terminal reference. A deck option splitting one head's metal islands
+  into distinct terminals was rejected in issue #8335 — they share one poly
+  head, so a connectivity extractor cannot separate them without a
+  head-resistance model.
+- **The metal-only stack detects Metal1/Via1/Metal2 straps, not a
+  contact-level bridge.** A single Contact spanning both islands is not in
+  that stack, so the probe still reports four components; a pass proves
+  *metal* isolation, never contact isolation, which is a `klt drc`
+  question.
+
+The same two-stack shape applies to gf180mcu's other resistor classes
+(`ppolyf_u_1k`, `rm1`–`rm3`, the dummy variants) and to other PDKs' marked
+resistors: substitute the deck's own body, marker, contact and metal layers.
+Only `ppolyf_u` is transcribed here.
+
 ## JSON schema (the contract)
 
 **JSON is the API.** Human-readable text output is a courtesy; the JSON
