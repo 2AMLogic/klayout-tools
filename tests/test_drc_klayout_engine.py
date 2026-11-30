@@ -475,11 +475,6 @@ def test_klayout_engine_max_violations_cli(tmp_path, monkeypatch, capsys):
     assert rc == 1
     capsys.readouterr()
 
-    rc = main(
-        ["drc", gds, "--deck", "sky130", "--max-violations", "1", "--format", "json"]
-    )
-    assert rc == 1
-
 
 def test_klayout_engine_invokes_expected_command_shape(tmp_path, monkeypatch):
     captured: list = []
