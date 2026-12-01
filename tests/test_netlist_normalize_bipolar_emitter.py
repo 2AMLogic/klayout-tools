@@ -166,10 +166,8 @@ def test_run_lvs_device_map_bipolar_stated_area_matches_default_compare(tmp_path
     )
     assert report["status"] == "match"
     assert not [
-        finding
-        for finding in report.get("findings", [])
-        if finding.get("kind") == "device.parameter_excluded"
-    ]
+        m for m in report["mismatches"] if m["category"] == "device.parameter_excluded"
+    ], "a 'match' must not lean on a device.parameter_excluded disclosure"
 
 
 def test_run_lvs_device_map_bipolar_unstated_area_still_differs(tmp_path):

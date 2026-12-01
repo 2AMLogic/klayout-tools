@@ -190,7 +190,8 @@
         "klayout_tools.drc_report_check",
         "klayout_tools.drc_rerun_replay",
         "klayout_tools.drc_sg13g2_implant",
-        "klayout_tools.drc_text_exempt"
+        "klayout_tools.drc_text_exempt",
+        "klayout_tools.drc_violation_cap"
       ]
     },
     "economy": {
@@ -391,6 +392,7 @@
         "klayout_tools.functional_verification_sdf_internal_bus",
         "klayout_tools.functional_verification_sdf_instance",
         "klayout_tools.functional_verification_sdf_output_concat",
+        "klayout_tools.functional_verification_sdf_pipeline",
         "klayout_tools.functional_verification_sdf_rename",
         "klayout_tools.functional_verification_sdf_steps",
         "klayout_tools.functional_verification_sdf_unit_syntax",
