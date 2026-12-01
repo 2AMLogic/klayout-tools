@@ -132,7 +132,10 @@ def adapt_extracted_netlist(spice_text: str) -> str:
     OSDI device, ``W`` is dropped (BSIM-CMG has no ``W``) and ``NFIN`` is
     passed through unchanged as the total fin count. A card without ``NFIN``
     is refused -- it is not a FinFET card and defaulting to one fin would
-    silently simulate the wrong device.
+    silently simulate the wrong device. A ``PARAMS:`` separator before the
+    assignments (any case, issue #8284) is accepted and dropped: input
+    compatibility this adapter provides, since ngspice itself rejects the
+    marker on a native ``M`` instance.
 
     ``*`` comment lines are copied through verbatim: only ``M`` cards are
     rewritten, and names are sanitized on non-comment lines alone. A
@@ -153,7 +156,7 @@ def adapt_extracted_netlist(spice_text: str) -> str:
         params = {
             k.upper(): v for k, v in (t.split("=", 1) for t in tokens if "=" in t)
         }
-        nodes = [t for t in tokens if "=" not in t]
+        nodes = [t for t in tokens if "=" not in t and t.lower() != "params:"]
         if len(nodes) != 5:
             raise ValueError(f"unexpected FinFET card shape: {raw.strip()!r}")
         if "NFIN" not in params:

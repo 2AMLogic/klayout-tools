@@ -35,7 +35,11 @@ this document (and the code) win.
 - `--max-workers` — worker-pool size for the `local-parallel` backend,
   overriding the request's own `options.max_workers` when given. Ignored by
   `local`. Capped by the host's `KLT_SIM_MAX_WORKERS`, when set (a larger
-  value is clamped, not refused). See "Execution backends" below.
+  value is clamped, not refused). On `batch` (one job, shards,
+  `--submit-only`, `--batch-set` members) the resolved width is written into
+  the staged request's `options.max_workers`, replacing the job's
+  physical-core default ([#8348](https://github.com/2AMLogic/klayout-tools/issues/8348)).
+  See "Execution backends" below.
 - `--max-units-per-job` — backend `batch`: split the expanded unit list into
   batch jobs of at most this many units so no job outruns the fleet's
   whole-job ceiling; overrides `batch.max_units_per_job`. The cap applies to
@@ -828,7 +832,32 @@ conservative estimate: `os.cpu_count() // 8`, floored to at least `1` — each
 `ngspice -b` process is itself internally multi-threaded (matrix
 solve/BLAS), so naive one-worker-per-corner oversubscribes a small box
 immediately. A non-positive or non-integer `max_workers` is an application
-error (exit 1).
+error (exit 1). A `batch` job without a staged `max_workers` runs
+`--max-workers "$EDA_PHYSICAL_CORES"` (eight on a 16-vCPU instance).
+
+**Memory cap: `options.mem_per_worker_mb`** ([#8348](https://github.com/2AMLogic/klayout-tools/issues/8348)).
+The pool is sized from cores alone, so a deck that peaks near 5 GB per
+`ngspice -b` can run eight-wide on a 32 GiB instance and be OOM-killed. Declare
+the per-worker footprint (MiB, positive number; for example one unit's
+`peak_rss_bytes`) and the host that runs the pool lowers it to
+`max(1, min(pool, floor((available - 2 GiB) / mem_per_worker)))`. Available
+memory is `MemAvailable` (fallback `MemTotal`) from `/proc/meminfo`; the
+2 GiB headroom covers the kernel, the `klt` process, page cache and
+overshoot past a measured peak. `hosts > 1` on `local-parallel` divides the
+fit among its concurrent pools. The cap applies after `KLT_SIM_MAX_WORKERS`,
+to an explicit `max_workers` and the CPU default alike, and only ever lowers
+the pool; when it does, one stderr notice names both widths, the option and
+the memory figure. An unreadable `/proc/meminfo` (non-Linux) leaves the pool
+unchanged with one notice. Unset, nothing changes: klt invents no default
+footprint. `remote`/`batch` forward the option unevaluated, so the job
+instance applies it to its own memory.
+
+**Reported pool.** A corner report's `environment.max_workers` is the pool
+width after every clamp (`1` on `local`); with the option it adds
+`mem_per_worker_mb` and `memory_cap` (`{"workers", "available_bytes"}`, absent
+when memory was unreadable). Off-host, the worker's own report carries it.
+`environment.remote.concurrency` is jobs per instance
+(`$EDA_JOB_CONCURRENCY`), not pool width.
 
 **Threads per worker (issue [#2970](https://github.com/2AMLogic/klayout-tools/issues/2970)).**
 When several workers share a host, klt gives each ngspice process `OMP_NUM_THREADS=1` and writes
@@ -3943,10 +3972,15 @@ report gains `environment.remote.pool_diagnostic` and a stderr warning:
 
 It is absent when the pools agree, when the request named no
 `options.max_workers`, and when the report carries no pool (a synthesized
-failure report). Evidence only: it never changes `status`. A split run keeps
-the first slice's diagnostic on the merged report. The remedy is the runner
-image's: a worker-side fix is outside this repository, so size the list's
-serial bound for the pool you actually got, or update the image.
+failure report). The comparison follows the report, not the job's state label:
+a job that finished `failed`/`timeout` but whose collected outputs hold a
+complete deck report (see "Failed jobs: output recovery and the diagnostic you
+get") carries the diagnostic and the warning too — a pool smaller than
+requested is a leading reason such a job overran its bound. Evidence only: it
+never changes `status`. A split run keeps the first slice's diagnostic on the
+merged report, on a blocking run and on `--attach <shard map>` alike. The
+remedy is the runner image's: a worker-side fix is outside this repository, so
+size the list's serial bound for the pool you actually got, or update the image.
 
 ### Exit codes (deck mode)
 
@@ -4675,6 +4709,68 @@ no checkable instance, or every checked pair agreeing — keeps
   ]
 }
 ```
+
+## XSPICE bridge cards: the 128-node bound (`xspice_bridge_width_exceeded`, [issue #8279](https://github.com/2AMLogic/klayout-tools/issues/8279))
+
+A gate-level deck co-simulated beside an analog macro instantiates the
+boundary through XSPICE bridge cards — `adc_bridge` / `dac_bridge` A-cards
+whose ports are node vectors (`adac [d0 d1 ... d127] [a0 a1 ... a127] d2a`).
+ngspice does not refuse an arbitrarily wide vector: on **ngspice-47** a
+`dac_bridge` card from 150 nodes on corrupts its own heap (`Error: realloc:
+can't allocate 18446744071562067968 bytes. Not enough memory or heap
+corruption`) and from 400+ nodes dies with `SIGSEGV`. The outcome depends on
+the allocation layout rather than on a clean limit (129- and 144-node cards
+ran), so no width reliably starts the failure — and a `batch` submission
+learns nothing until the job has been queued, run and fetched, then reports
+only `engine_killed`, naming neither the card nor its width.
+
+`klt sim` therefore refuses, at request validation, every `dac_bridge` /
+`adc_bridge` card whose widest bracketed node vector exceeds **128 nodes**
+(`MAX_XSPICE_BRIDGE_WIDTH`, a deliberately conservative constant established
+against ngspice-47), with exit code `1` and
+`error.code: "xspice_bridge_width_exceeded"`:
+
+```json
+{
+  "schema_version": 1,
+  "error": {
+    "command": "sim",
+    "message": "XSPICE bridge node vector exceeds the ngspice-47 bound of 128 nodes -- refused before dispatch:\n  body.spice: A-card 'adac' uses dac_bridge model 'd2a' with a 160-node vector\nngspice does not refuse a wider bridge card: ngspice-47 corrupts its own heap (a realloc failure from 150 nodes, SIGSEGV from 400+) and an off-host run then reports only `engine_killed`, naming neither the card nor its width. Split each offending card into several dac_bridge cards of at most 128 nodes each",
+    "code": "xspice_bridge_width_exceeded"
+  }
+}
+```
+
+The message names the file (and the deck unit `id` for a `decks[]` request:
+`deck unit 'tt_27c', deck.spice: ...`), the A-card instance, the bridge model
+and its kind, the observed width and the bound, and the remedy — **split the
+card into several bridge cards of at most 128 nodes each**, a purely
+mechanical transformation once the bound is known. Every offending card is
+listed (the first ten by name, then a count).
+
+The check is lexical, not a SPICE parser, and runs before anything local or
+billable. A corner request (`netlist`) is refused in
+`_prepare_sim_request`, so `--backend local`, `--dry-run`, `--submit-only`
+and the `--batch-set` preflight all refuse identically, before any engine
+launch, SSH push or S3 write; a `decks[]` request is refused in
+`plan_deck_units`, which every deck backend funnels through. The scan covers
+the netlist/deck and its locally readable
+`.include`/`.inc`/`.lib <file> <section>` closure, in either declaration
+order — the `.model` may sit in an included file and the card at the top
+level, or the reverse — including cards inside `.subckt` bodies and across
+`+` continuations, with `*` / `;` / `$` comments stripped and
+`.control` … `.endc` blocks ignored. `%v` / `%d` port-type modifiers are not
+counted as nodes; an A-card whose model is not a declared `dac_bridge` /
+`adc_bridge` (another XSPICE code model, say) is left alone; a deck unit's
+`.osdi` entries are not read.
+
+A target this host cannot read — `$PDK_ROOT/...`, any `$VAR` path, a missing
+file — is skipped rather than guessed at, and an inconclusive scan never
+raises: a bridge model declared only in a host-resolved library is not seen
+here, and such a card is **not** refused. `engine: "xyce"` skips the check
+(the bound is an ngspice measurement, not a language limit). There is no
+flag, request option or environment variable to raise or bypass the bound:
+a wider boundary is expressed as more cards.
 
 
 ## Replacing a subcircuit of the include closure (`netlist_overrides`, [#3919](https://github.com/2AMLogic/klayout-tools/issues/3919))
@@ -11659,6 +11755,7 @@ the *response* echoes back.
 | `options.keep_artifacts` | boolean           | Retain per-corner logs/rawfiles on disk under `--outdir` (or its default) and reference them from the response. Defaults to `false`.                                   |
 | `options.waveforms`      | boolean           | Capture the optional waveform artifact (see above). Defaults to `false`.                                                                                               |
 | `options.max_workers`    | integer           | Worker-pool size for the `local-parallel` backend; ignored by `local`. Must be a positive integer. Defaults to a conservative estimate derived from the local CPU count (see "Execution backends" above). Overridable with the `--max-workers` CLI flag, and capped by the host's `KLT_SIM_MAX_WORKERS` when set (a larger value is clamped, not refused). |
+| `options.mem_per_worker_mb` | number         | Per-worker memory footprint in MiB (positive). When set, the `local-parallel` pool is lowered to what fits the running host's available memory less 2 GiB headroom (never raised); unset changes nothing. Forwarded unevaluated to `remote`/`batch` workers. See "Memory cap" under "Execution backends". |
 | `options.threads_per_worker` | integer       | OpenMP threads each ngspice worker may use (`OMP_NUM_THREADS`). Positive integer. Defaults to `1` when more than one worker runs concurrently, otherwise the ambient environment. `engine: "ngspice"` only; validated but accepted-and-ignored for `"xyce"` (neither `OMP_NUM_THREADS` nor the `.spiceinit` pin is applied). See "Threads per worker" under "Execution backends". |
 | `options.wall_clock_budget_s` | number       | Overall wall-clock budget in seconds for the whole sweep. Must be a positive number. Defaults to unbounded (today's behaviour). Overridable with the `--budget-s` CLI flag. See "Wall-clock budget, orphan safety, and resume" above. |
 | `options.resume`         | boolean           | Resume from a matching on-disk checkpoint under `--outdir`, skipping corners already completed by a prior interrupted run of this same request. Defaults to `false`. Overridable with the `--resume` CLI flag. Not supported with `backend: "remote"` (application error, exit 1). See "Wall-clock budget, orphan safety, and resume" above. |
