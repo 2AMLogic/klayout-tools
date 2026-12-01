@@ -56,8 +56,11 @@ def _convert_layout_netlist(
     it)."""
     import tempfile
 
+    from .lvs_runset_top import resolve_relative_includes
     from .netlist_normalize import NormalizeError, convert_reference_netlist
 
+    # KLayout will read the converted text from a different directory.
+    text = resolve_relative_includes(text, os.path.dirname(os.path.realpath(path)))
     try:
         conversion = convert_reference_netlist(
             text,

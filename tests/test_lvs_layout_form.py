@@ -121,6 +121,30 @@ def test_subckt_call_form_catches_a_wiring_fault(tmp_path):
     assert report["error_count"] > 0
 
 
+@pytest.mark.parametrize(
+    "target", ["tech/parts.spice", "'tech/parts.spice'", '"tech/parts.spice"']
+)
+def test_subckt_call_form_resolves_relative_includes(tmp_path, target):
+    tech = tmp_path / "tech"
+    tech.mkdir()
+    (tech / "parts.spice").write_text(".include 'leaf.spice'\n")
+    leaf = tech / "leaf.spice"
+    leaf.write_text("Rload Y VGND 1.2k\n")
+    layout = MAGIC_LAYOUT.replace(".ends", f".include {target}\n.ends")
+    request = _request(tmp_path, layout, form="subckt-call", deck="sky130")
+    Path(request["reference"]["netlist"]).write_text(
+        REF_CELLS.replace(".ends", "Rload Y VGND 1.2k\n.ends")
+    )
+
+    report = run_lvs(json.dumps(request))
+    assert report["status"] == "match", report["mismatches"]
+
+    leaf.write_text("Rload A VGND 1.2k\n")
+    report = run_lvs(json.dumps(request))
+    assert report["status"] == "mismatch"
+    assert report["error_count"] > 0
+
+
 def test_a_width_difference_is_a_mismatch(tmp_path):
     wider = MAGIC_LAYOUT.replace("w=1.0", "w=2.0")
     report = run_lvs(
