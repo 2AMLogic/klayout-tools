@@ -2515,6 +2515,14 @@ device. `tests/test_extract_gf180mcu_sab_resistor.py` covers the
 compliant, exact-body, wide-lead and shared-halo (two SAB bodies at SB.2's
 0.42 µm minimum, in series through the gap) cases.
 
+A Kelvin tap pair — separate force and sense Metal1 islands, each with its
+own contacts, on one `ppolyf_u` head — extracts as **one** end net by
+design (both labels land on the same terminal of the two-terminal device),
+so `klt lvs` cannot see a force–sense metal strap; verify that property
+with the two-stack `klt components` recipe in
+[`docs/cli/components.md` → "Kelvin-tap verification (force vs. sense)"](components.md#kelvin-tap-verification-force-vs-sense)
+(issue #8335).
+
 sky130's `res_generic_m1`..`res_generic_m5` (issue #1621) have no `.subckt`
 in the real sky130 device library — only a bare `.model
 sky130_fd_pr__res_generic_mN r ...` card — so `--pdk` leaves them as the
