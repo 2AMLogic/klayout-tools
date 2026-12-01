@@ -2861,10 +2861,9 @@ def _resolve_layout(
             # --abstract-cells`'s own report; `klt lvs` forwards
             # `request.layout.abstract_cells` (issue #2853) and echoes this
             # report as the response's `abstracted_cells` (an empty list
-            # when no abstraction was requested). The 11th return
-            # (dead_metal, #676) is likewise a report-only structured view of
-            # `klt extract`'s own warnings -- routing geometry on no net
-            # cannot change which devices/nets the compare below sees. The
+            # when no abstraction was requested). The 11th return (dead_metal,
+            # #676) is always `[]`: routing on no net cannot change the compare,
+            # so `detect_dead_metal=False` skips that pass (#8453). The
             # 12th return (mom_crosscheck, #798) is `klt extract
             # --mom-net`'s own report; `klt lvs` never passes that flag (LVS
             # is topological, parasitics-free), so it is always `None` here.
@@ -2949,6 +2948,7 @@ def _resolve_layout(
                 # --def-net-names`/`--def-pins`. Defaults unchanged.
                 def_net_names=def_net_names,
                 def_pins=def_pins,
+                detect_dead_metal=False,
             )
         except ExtractError as exc:
             raise LvsError(str(exc)) from exc
