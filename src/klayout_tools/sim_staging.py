@@ -350,7 +350,6 @@ def stage_netlist(
     netlist_staged_name: str,
     reserved_names: Sequence[str] = (),
     roots: Sequence[str] = (),
-    local_identity: bool = False,
 ) -> StagedNetlist:
     """Resolve ``netlist_path``'s ``.include``/``.inc`` closure and return
     every file the job must carry, with each staged file's own directives
@@ -361,17 +360,11 @@ def stage_netlist(
     staged include. ``roots`` are the executing host's own directories (see
     :func:`host_resolved_roots`).
 
-    ``local_identity`` (issue #8395) drops every refusal that only an
-    off-host job needs (see :class:`_Stager`), so the result is the file set a
-    local run reads; the staged ``content`` is then not meant to be shipped.
-
     Raises :class:`IncludeStagingError` for a target that resolves nowhere
     on this host -- the "refuse what cannot be staged" half of issue #2485.
     """
     stager = _Stager(
-        reserved_names=(*reserved_names, netlist_staged_name),
-        roots=tuple(roots),
-        local_identity=local_identity,
+        reserved_names=(*reserved_names, netlist_staged_name), roots=tuple(roots)
     )
     return _stage_netlist_with(stager, netlist_path, netlist_staged_name)
 
@@ -813,20 +806,7 @@ class _Stager:
     terminates), and the running file/byte totals the caps are checked
     against."""
 
-    def __init__(
-        self,
-        *,
-        reserved_names: Sequence[str],
-        roots: Sequence[str],
-        local_identity: bool = False,
-    ) -> None:
-        # ``local_identity`` (issue #8395): walk the same closure to learn
-        # which files a *local* run reads, without the refusals that exist
-        # only because an off-host job must be shippable (file/byte caps, an
-        # absolute `.lib` the runner cannot read, a file that cannot be
-        # rewritten). A local run is unaffected by those, so they must not
-        # stop the walk and blank out the hashing of the `.include` chain.
-        self.local_identity = local_identity
+    def __init__(self, *, reserved_names: Sequence[str], roots: Sequence[str]) -> None:
         self.used_names: set[str] = set(reserved_names)
         self.roots = tuple(roots)
         self.name_by_key: dict[tuple[str, str], str] = {}
@@ -869,12 +849,6 @@ class _Stager:
             raise IncludeStagingError(
                 f"{where}: cannot stage '{local_path}': {exc}"
             ) from exc
-
-        if self.local_identity:
-            name = self._allocate_name(local_path)
-            self.name_by_key[key] = name
-            self.pending.append(_Pending(local_path, name, mode, field))
-            return name
 
         if mode == _MODE_NETLIST:
             if self.netlist_files >= MAX_STAGED_INCLUDES:
@@ -951,7 +925,6 @@ class _Stager:
                 source_path=local_path,
             )
         text, decodable = _read_text(local_path)
-        decodable = decodable or self.local_identity  # nothing is shipped
         lines = text.splitlines(keepends=True)
         rewritten: list[str] = []
         changed = False
@@ -1056,8 +1029,6 @@ class _Stager:
         becomes ``$PDK_ROOT/<rel>``; an absolute submitter-local path outside
         every PDK root is refused, since the runner cannot read it. One-token
         ``.lib <section>``, ``$VAR`` and relative targets stay verbatim."""
-        if self.local_identity:
-            return None  # `.lib` contents are out of scope for the resume key
         lib_match = _LIB_RE.match(body)
         if lib_match is None:
             return None

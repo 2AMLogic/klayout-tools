@@ -209,8 +209,8 @@ def netlist_closure_key(
     empty when the deck includes nothing (its fingerprint stays the
     pre-#8395 value, so existing checkpoints and shard maps still resume).
 
-    Resolved by the same stager the off-host backends use
-    (:func:`sim_staging.stage_netlist`), in its resolution order, skipping the
+    Resolved by the off-host stager's walk
+    (:func:`sim_local_closure.local_closure`), in its resolution order, skipping the
     top deck (``netlist_sha256`` already covers it) -- but in its
     ``local_identity`` mode: the off-host-only refusals (the 64-file/32 MiB
     caps, an absolute `.lib` outside ``$PDK_ROOT``) say nothing about what a
@@ -224,14 +224,11 @@ def netlist_closure_key(
     differs from every resolved key *and from itself on the next run*, so
     recorded measurements never stand in for a closure that was not verified.
     """
-    from . import sim_staging
+    from . import sim_local_closure, sim_staging
 
     try:
-        staged = sim_staging.stage_netlist(
-            netlist_path,
-            netlist_staged_name="netlist.cir",
-            roots=sim_staging.host_resolved_roots(request),
-            local_identity=True,
+        staged = sim_local_closure.local_closure(
+            netlist_path, roots=sim_staging.host_resolved_roots(request)
         )
     except sim_staging.IncludeStagingError as exc:
         return [{"unresolved": str(exc), "nonce": uuid.uuid4().hex}]
