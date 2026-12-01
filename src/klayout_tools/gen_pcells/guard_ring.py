@@ -55,9 +55,9 @@ def _build_guard_ring_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         :func:`_ring_layout`), optionally enclosed by a well tie on PDK
         families whose curated deck checks one (see ``well_present``)."""
 
-        # Declared via ``self.param(...)`` below (inline and through the
-        # shared helpers); annotated so mypy checks the real types instead
-        # of the mixin's ``Any`` fallback.
+        # Declared via ``self.param(...)`` below; annotated so mypy checks
+        # the real types (a misspelled attribute is an ``attr-defined``
+        # error).
         mfg_grid_um: float
         contact_fixed_size_um: float
         gap_contact_enclosure_um: float

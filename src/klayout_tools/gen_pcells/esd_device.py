@@ -173,8 +173,9 @@ def _build_esd_device_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         `_bjt_unit_layout` already documents for its own device).
         """
 
-        # Declared via ``self.param("mfg_grid_um", ...)`` below; annotated so
-        # mypy checks the real type instead of the mixin's ``Any`` fallback.
+        # Declared via ``self.param(...)`` below; annotated so mypy checks
+        # the real types (a misspelled attribute is an ``attr-defined``
+        # error).
         mfg_grid_um: float
         active_layer: kdb.LayerInfo
         add_guard_ring: bool

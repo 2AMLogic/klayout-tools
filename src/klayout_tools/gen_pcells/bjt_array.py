@@ -64,8 +64,9 @@ def _build_bjt_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         exact device) is recorded there too.
         """
 
-        # Declared via ``self.param("mfg_grid_um", ...)`` below; annotated so
-        # mypy checks the real type instead of the mixin's ``Any`` fallback.
+        # Declared via ``self.param(...)`` below; annotated so mypy checks
+        # the real types (a misspelled attribute is an ``attr-defined``
+        # error).
         mfg_grid_um: float
         active_layer: kdb.LayerInfo
         add_collector_ring: bool

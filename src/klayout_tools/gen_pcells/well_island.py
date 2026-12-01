@@ -82,8 +82,9 @@ def _build_well_island_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         :func:`_well_island_isolation`.
         """
 
-        # Declared via ``self.param("mfg_grid_um", ...)`` below; annotated so
-        # mypy checks the real type instead of the mixin's ``Any`` fallback.
+        # Declared via ``self.param(...)`` below; annotated so mypy checks
+        # the real types (a misspelled attribute is an ``attr-defined``
+        # error).
         mfg_grid_um: float
         contact_fixed_size_um: float
         contact_layer: kdb.LayerInfo

@@ -153,7 +153,8 @@ def _build_diff_pair_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         names each PDK family recognises."""
 
         # Declared via ``self.param(...)`` below; annotated so mypy checks
-        # the real types instead of the mixin's ``Any`` fallback.
+        # the real types (a misspelled attribute is an ``attr-defined``
+        # error).
         mfg_grid_um: float
         device_well_enclosure_um: float
         active_layer: kdb.LayerInfo
