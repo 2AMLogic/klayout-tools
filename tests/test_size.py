@@ -1408,6 +1408,14 @@ def test_run_size_corner_set_sizing_selects_declared_point(tmp_path, monkeypatch
     assert results_by_corner["tt/125C"]["is_sizing"] is True
     assert results_by_corner["tt/27C"]["is_sizing"] is False
 
+    # Issue #8316: `corners.results` keeps the declared corner order even
+    # when the sizing corner is last -- consumers index into this array.
+    assert [r["corner_id"] for r in report["corners"]["results"]] == [
+        "tt/27C",
+        "tt/125C",
+    ]
+    assert [r["is_sizing"] for r in report["corners"]["results"]] == [False, True]
+
 
 def test_cli_exit_code_error_status_from_non_sizing_corner(tmp_path, monkeypatch):
     _write_models_lib(tmp_path)
@@ -1523,6 +1531,37 @@ def test_run_size_worst_case_margin_reports_corners_block(tmp_path, monkeypatch)
     assert (
         report["inversion_level"] == worst_result["operating_point"]["inversion_level"]
     )
+
+
+def test_run_size_worst_case_margin_keeps_declared_order_sizing_last(
+    tmp_path, monkeypatch
+):
+    """Issue #8316: under `worst_case_margin`, `corners.results` keeps the
+    declared corner order even when the sizing corner is last."""
+    _write_models_lib(tmp_path)
+    request = _write_request(
+        tmp_path,
+        _base_request(
+            corner=None,
+            corners={
+                "process": ["tt"],
+                "temperature_c": [27, 125],
+                "vdd_v": 1.8,
+                "sizing": {"temperature_c": 125},
+                "objective": "worst_case_margin",
+            },
+        ),
+    )
+    _install_synthetic_ngspice_stub(monkeypatch)
+
+    report = size.run_size(str(request))
+
+    assert report["corners"]["objective"] == "worst_case_margin"
+    assert [r["corner_id"] for r in report["corners"]["results"]] == [
+        "tt/27C",
+        "tt/125C",
+    ]
+    assert [r["is_sizing"] for r in report["corners"]["results"]] == [False, True]
 
 
 def test_run_size_worst_case_margin_reduces_worst_case_error_vs_sizing_corner(
