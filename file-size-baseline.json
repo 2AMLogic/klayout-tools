@@ -293,7 +293,7 @@
     },
     {
       "path": "src/klayout_tools/extract_parasitics.py",
-      "lines": 2551
+      "lines": 2197
     },
     {
       "path": "src/klayout_tools/extract_passive_regions.py",
