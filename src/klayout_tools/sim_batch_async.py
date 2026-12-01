@@ -160,7 +160,12 @@ def submit_only(
         request, corner_count=len(corner_points), timeout_s=timeout_s
     )
     job_ceiling, hosts = plan_batch_job(
-        config, unit_count=len(corner_points), timeout_s=timeout_s, hosts=hosts or 1
+        config,
+        unit_count=len(corner_points),
+        timeout_s=timeout_s,
+        hosts=hosts or 1,
+        runner=runner,
+        request=request,
     )
     if hosts > 1:
         return _submit_sharded(

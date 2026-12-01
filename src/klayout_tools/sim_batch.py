@@ -3248,7 +3248,7 @@ def _run_batch(
     from .sim_batch_plan import plan_batch_job
 
     job_ceiling, effective_hosts = plan_batch_job(
-        config, unit_count=len(corner_points), timeout_s=timeout_s
+        config, unit_count=len(corner_points), timeout_s=timeout_s, request=request
     )
     if effective_hosts > 1:
         try:

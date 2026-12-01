@@ -1772,7 +1772,7 @@ def _prepare_decks_batch(
         request, corner_count=1, timeout_s=serial_worst_s
     )
     sim_batch._assess_deck_support(request, config)
-    job_ceiling = sim_batch_plan.plan_deck_job(config, serial_worst_s)
+    job_ceiling = sim_batch_plan.plan_deck_job(config, serial_worst_s, request=request)
     spec = sim_batch.BatchJobSpec(
         cmd=_deck_batch_command(
             config.runner_version_check,

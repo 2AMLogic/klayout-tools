@@ -206,6 +206,30 @@ int}`, omitted when the host's memory could not be read). A request without
 that option carries neither. No `schema_version` bump. See
 [`docs/cli/sim.md`](cli/sim.md)'s "Memory cap".
 
+On `backend: batch`, a request that sets `options.mem_per_worker_mb` also
+gains an additive `environment.remote.job_ceiling.instance_memory` object
+(issue #8457; the `--dry-run` report carries it under its top-level
+`job_ceiling`): the pre-submit assessment of the declared demand --
+`options.max_workers` × `mem_per_worker_mb`, pool `1` when `max_workers` is
+unset -- against the installed memory of every instance type the fleet's
+read-only `admission` preview says a launch would be admitted to request
+(2am#9011), looked up with one `aws ec2 describe-instance-types` call. Keys:
+`assessed`, `basis` (always `"installed_memory"`), `check` (the request's
+`batch.job_ceiling_check`; `split` behaves as `warn`), `mem_per_worker_mb`,
+`pool`, `pool_basis` (`"options.max_workers"` or `"default_one"`),
+`required_mib`, and -- only when `assessed` is `true` -- `candidates`
+(`[{type, memory_mib, fits}]`), `fits` (`"all"` / `"some"` / `"none"`),
+`observed_at` and `warning` (absent when every candidate fits); when
+`assessed` is `false`, `reason` names the read that could not be made and
+the submit proceeded. A demand exceeding *every* candidate is refused
+before any S3 write under `"enforce"` with
+`error.code: "batch_instance_memory_exceeded"`, and warned under `"warn"`
+and `"split"`; a demand fitting only some candidates is warned in every
+mode, never refused. Without the option the key is absent and no fleet
+read is made. The admitted set is the one at query time. No
+`schema_version` bump. See [`docs/cli/sim.md`](cli/sim.md)'s "Batch:
+pre-submit instance-memory assessment".
+
 `klt sim` also gains an additive `environment.device_multiplier` (issue
 #5779): the device-multiplier lint's findings for instances whose vendor
 `mult` parameter and SPICE `m=` drive multiplier disagree on a subcircuit
