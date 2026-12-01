@@ -190,17 +190,7 @@ REQUEST_FEATURE_MIN_RUNNER_VERSION: dict[str, str | None] = {
     # _RELEASED_FEATURE_DETECTORS) when a release contains it, so --dry-run
     # refuses an older runner pre-submit.
     "lossless supply_v corner_id spelling": None,
-    # options.mem_per_worker_mb (#8348 / PR #8367, d04612718; forwarded to
-    # remote/batch workers by #8373 / PR #8442), 2026-12-01, after v0.9.2: the
-    # memory-aware pool cap. Untagged (`git tag --contains d04612718` is
-    # empty), so this row gates nothing yet -- an older runner image accepts
-    # the option and runs its pool from cores alone, and only the post-run
-    # pool_mismatch_diagnostic warns. Pin the first tag containing d04612718
-    # here (with a _RELEASED_FEATURE_DETECTORS row
-    # _uses_option("mem_per_worker_mb")) when a release contains it, so
-    # --dry-run refuses an older runner pre-submit, and decide then whether
-    # it joins _MANDATORY_RUNNER_FEATURES (an older runner OOM-kills rather
-    # than merely running slower, which argues for mandatory).
+    # #8348, d04612718: untagged; pin-time steps are in docs/cli/sim.md (feature table)
     "options.mem_per_worker_mb": None,
 }
 
