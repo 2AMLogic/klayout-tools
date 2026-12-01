@@ -537,13 +537,20 @@ normalisation proposed in #6914 resolves both identically.
 extracts a `tm*` resistor (`tm6k`/`tm9k`/`tm11k`/`tm30k`) with its
 terminals on nets that never reach the metal below, so
 `"engine": "klayout-runset"` cannot verify a top-metal resistor's **named or
-lower-metal connections** — and a bank that also holds `rm4` fails the same
-way. It can still compare the resistor's internal topology and reject a real
-internal open, and it can return `status: match` (exit 0) with both external
-pins unmatched. That `match` is the hazard: it reads as a checked interface
-when none of the named terminals was checked.
+lower-metal connections**. The failure points in opposite directions for the
+two layouts measured. For a standalone `tm*` resistor on Metal5, with no
+connection down to Metal4, it can still compare the resistor's internal
+topology and reject a real internal open, but it can return `status: match`
+(exit 0) with both external pins unmatched — a false pass. That `match` is the
+hazard: it reads as a checked interface when none of the named terminals was
+checked. For a bank that also holds `rm4` and reaches the Metal5 resistor
+through Via4 the direction is reversed, a false failure: the stock runset
+rejected the intact three-resistor chain built on that bank
+([reporter's control](https://github.com/2AMLogic/klayout-tools/issues/8371#issuecomment-7296638536)),
+so a correct layout on such a bank can fail the compare.
 [Measured by the reporter](https://github.com/2AMLogic/klayout-tools/pull/8374#issuecomment-7297377464)
-on this note's head with the stock runset (LEFT/RIGHT labels on Metal5
+on klt at `6c8e121249b5` (a docs-only head over main `277db2309`) with the
+stock runset, for the standalone Metal5-only case (LEFT/RIGHT labels on Metal5
 `81/10`, conductor `81/0`, resistor marker `110/15`, no connection down to
 Metal4, a reference declaring LEFT and RIGHT; identical verdicts with
 `deck_vars.top_lvl_pins` false **and** true, so neither setting helps here):
@@ -598,7 +605,7 @@ table carries no `rm4` row — both as of that commit. The evidence below was
 measured on the #8362 branch (`a97feb10f`), not on main. When you use it,
 set **`options.anchor_top_level_pins: true`** — a requirement of this
 workaround, not an optional strengthening. `subckt-call` references default
-it to off ("Top-level pin anchoring" above), and under default pin matching
+it to off ("Top-level pin anchoring" below), and under default pin matching
 a deleted Via4 read `status: match` (exit 0): the correspondence left the
 physical RIGHT port unmatched and paired an anonymous internal net with
 the reference RIGHT. `options.strict_top_level_pin_count: true` alone also
