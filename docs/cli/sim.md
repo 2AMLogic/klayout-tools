@@ -1357,7 +1357,9 @@ submits and launches **every shard** and exits `0` with a different payload
 `klt sim request.json --backend batch --attach <manifest_path>` waits for all
 shards and merges them exactly as the blocking sharded run does. The request
 must be the one submitted (a `request_sha256` or fingerprint mismatch is
-`error.code: "resume_fingerprint_mismatch"`). `--attach` only re-attaches: a
+`error.code: "resume_fingerprint_mismatch"`, raised before any shard is read;
+the fingerprint covers Monte Carlo drawn seeds, so a changed `monte_carlo.seed`
+is refused even for a map with no `request_sha256`, #8390). `--attach` only re-attaches: a
 shard whose job is gone is reported as lost, other shards are still reported,
 and nothing is resubmitted. A map written by a `--hosts N` / `remote.hosts: N`
 run attaches the same way ([#5777](https://github.com/2AMLogic/klayout-tools/issues/5777)):
@@ -2491,7 +2493,15 @@ client tracked rounds from the first invocation.
 The fingerprint is the resume checkpoint's own, so a changed request (units,
 seed, netlist) or an unreadable `batch-shards.json` is refused with
 exit 1 and error code `resume_fingerprint_mismatch` before any S3 write; delete
-the file or drop `--resume`. Without `--resume` an existing map is ignored and
+the file or drop `--resume`. For Monte Carlo the seed part is a digest of
+every sample's drawn `process_seed`/`mismatch_seed`/`rndseed`
+([#8390](https://github.com/2AMLogic/klayout-tools/issues/8390)), so a changed
+`monte_carlo.seed`, `seed_mode`, `seed_scope` or `vary` is refused even when
+the map has no `request_sha256` (a blocking run's map). The same refusal covers
+the `--resume` harvest and `--attach <batch-shards.json>`, before any collect.
+A shard map or checkpoint written for a Monte Carlo request before #8390 no
+longer matches, so it cannot be resumed once: re-run without `--resume`.
+Non-Monte Carlo fingerprints did not change. Without `--resume` an existing map is ignored and
 overwritten. The map is removed when the sweep finishes with no unrun corner;
 a sharded `--attach` keeps it (a multi-leg caller such as `klt pex --attach`
 removes it once every leg has collected, so an interrupted attach can be re-run).
@@ -4351,7 +4361,14 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   analysis, measurement cards, per-corner timeout, engine, and the exact
   expanded corner-ID list; a checkpoint whose fingerprint no longer matches
   (netlist edited, corner matrix changed) is treated as if it did not exist
-  — never silently reused against a since-modified request. The checkpoint
+  — never silently reused against a since-modified request. For Monte Carlo
+  the fingerprint also covers each sample's drawn seeds
+  ([#8390](https://github.com/2AMLogic/klayout-tools/issues/8390)), so a
+  changed `monte_carlo.seed` reuses no checkpointed sample: the run starts
+  fresh. A retained batch shard map is stricter and refuses instead (see
+  `resume_fingerprint_mismatch` under the batch backend). A Monte Carlo
+  checkpoint written before #8390 no longer matches, so its samples are
+  re-run once. Non-Monte Carlo checkpoints stay valid. The checkpoint
   file is removed once a sweep finishes with nothing skipped. Implemented for
   `local`/`local-parallel` (including any `hosts > 1` shard on them) and
   `batch` (recorded after the job returns; corners that never ran --

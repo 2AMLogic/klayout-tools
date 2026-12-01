@@ -14,6 +14,21 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`klt sim --resume` / `--attach` no longer reuse Monte Carlo samples drawn
+  from another seed** (issue #8390, 2026-11-30, no JSON shape change — `klt
+  sim` `schema_version` unchanged): the resume fingerprint keyed the corner
+  ids and `seed_scope`/`seed_mode` but not the drawn seeds, so a request
+  differing only in `monte_carlo.seed` matched a checkpoint or shard map
+  written at the old seed. Then `checkpoint.json` reuse, the `--resume`
+  harvest of a retained `batch-shards.json` and `--attach <batch-shards.json>`
+  (on a blocking run's map, which has no `request_sha256`) returned the old
+  seed's samples. The fingerprint now also carries a digest of every MC
+  sample's drawn `process_seed`/`mismatch_seed`/`rndseed`. A changed seed makes
+  a local checkpoint count as absent (fresh run). A shard map is refused with
+  `resume_fingerprint_mismatch` before any collect. Non-MC fingerprints are
+  byte-identical. **One-time cost:** an MC checkpoint or shard map written
+  before this change no longer matches and cannot be resumed.
+
 - **`klt lvs` echoes the inline-extraction pin restrictions, so `--check
   --rerun` replays them** (issue #8203, 2026-11-30, additive — `klt lvs`
   `schema_version` unchanged): a request whose layout side needed
