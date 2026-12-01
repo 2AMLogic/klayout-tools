@@ -9,7 +9,8 @@
     "READ THIS FIRST: the `jobs` map below is a FALLBACK, not the gate.",
     "Since issue #2615 the primary comparison is a ROLLING WINDOW -- each",
     "job is compared against the median (and MAD) of that same job over the",
-    "last N completed runs on `rolling_window.baseline_branch`, scaled by a",
+    "last N completed `merge_group` runs (event, never branch: a covered push",
+    "to main skips the measured jobs, #8483), scaled by a",
     "pool-contention factor measured from runs that overlapped this one's",
     "window on other commits. Nothing in the `jobs` map is consulted for a",
     "job that has `rolling_window.min_samples` samples of real history.",
@@ -187,7 +188,6 @@
   ],
   "rolling_window": {
     "enabled": true,
-    "baseline_branch": "main",
     "baseline_runs": 15,
     "peer_window_runs": 40,
     "max_age_days": 14,

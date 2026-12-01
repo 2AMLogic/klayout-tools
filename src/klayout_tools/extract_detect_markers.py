@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 from ._layout import region as _region
 from .decks import ExtractionDeck
 from .extract_base import _bbox_um_rounded
-from .extract_flavour import _flavour_split_island
+from .extract_flavour import _flavour_split_island, surviving_flavour_devices
 from .extract_mos_capacitor import _resolve_mos_capacitors
 
 if TYPE_CHECKING:
@@ -287,6 +287,9 @@ def _flavour_recognised_islands(
         not_regions = [
             _region(layout, top_cell, m).merged() for m in flavour.not_markers
         ]
+        excluded = kdb.Region()
+        for layer in flavour.exclude_layers:
+            excluded += _region(layout, top_cell, layer)
         # A gate lies inside its island, so only islands interacting with
         # `marker_region` can yield a claimed part; on a digital block the
         # LDMOS/MVSD/MVPSD markers are near-empty and nearly all drop out.
@@ -303,6 +306,10 @@ def _flavour_recognised_islands(
                 not_regions,
                 nwell,
             )
+            if not excluded.is_empty():
+                claimed_part = surviving_flavour_devices(
+                    claimed_part - excluded, poly, flavour, layout, top_cell
+                )
             recognised += claimed_part
     return recognised
 

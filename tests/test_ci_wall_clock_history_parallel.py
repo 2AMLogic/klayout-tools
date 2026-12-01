@@ -52,10 +52,10 @@ def _listing_paths() -> list[str]:
     created = "&created=" + quote(">=2026-09-15T19:39:56Z")
     base = f"repos/{REPO}/actions/workflows/ci.yml/runs"
     return [
-        f"{base}?branch=main&status=completed&per_page=20{created}",
+        f"{base}?event=merge_group&status=completed&per_page=20{created}",
         f"{base}?per_page=40{created}",
-        f"{base}?branch=main&status=failure&per_page=20{created}",
-        f"{base}?branch=main&status=success&per_page=20{created}",
+        f"{base}?event=merge_group&status=failure&per_page=20{created}",
+        f"{base}?event=merge_group&status=success&per_page=20{created}",
     ]
 
 
@@ -169,6 +169,9 @@ def _scenario(tmp_path: Path, **behaviour: set[int]) -> tuple[Path, Path, Path]:
             500, "current", "feature/x", "2026-09-29T18:00:00Z", "2026-09-29T18:10:00Z"
         ),
     ]
+    for run in baselines:
+        run["event"] = "merge_group"
+        run["head_branch"] = f"gh-readonly-queue/main/pr-{run['id']}"
     peers = [
         _wf_run(
             700, "other", "feature/y", "2026-09-29T19:42:06Z", "2026-09-29T20:03:22Z"

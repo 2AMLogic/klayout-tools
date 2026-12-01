@@ -308,10 +308,6 @@
       "lines": 920
     },
     {
-      "path": "src/klayout_tools/extract_spef.py",
-      "lines": 972
-    },
-    {
       "path": "src/klayout_tools/extract_subcircuit.py",
       "lines": 697
     },
