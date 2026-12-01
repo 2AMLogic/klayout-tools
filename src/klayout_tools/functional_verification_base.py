@@ -29,6 +29,15 @@ SDF_WRAPPER_MODULE = "klt_sdf_dut_wrapper"
 
 SDF_WRAPPER_DUT_INSTANCE = "klt_sdf_dut"
 
+#: ``iverilog`` flags an SDF-annotated build requires, all three verified
+#: live (spike §3.1/§3.2/§2.1): without ``-gspecify`` Icarus omits every
+#: specify block *and* the ``$sdf_annotate`` call itself, then runs at zero
+#: delay and exits ``0``; without ``-ginterconnect`` every ``INTERCONNECT``
+#: entry -- which is exactly what a post-route SDF carries -- fails at run
+#: time; and ``-s <module>`` is what makes the generated shim a second
+#: elaboration root rather than dead code.
+SDF_BUILD_ARGS = ("-gspecify", "-ginterconnect", "-s", SDF_ANNOTATE_MODULE)
+
 #: ``options.sdf.corner`` values, mapping 1:1 onto ``iverilog -T``. Corner
 #: selection is a *compile-time* flag for Icarus, not an ``$sdf_annotate``
 #: argument: Icarus ignores every argument past the second ("$sdf_annotate
@@ -113,6 +122,60 @@ SDF_SPLICED_LOG_HEADER_RE = re.compile(
 #: (:func:`_drop_sdf_zero_delay_alias_port_interconnects`), so Icarus never
 #: emits a diagnostic for them at all.
 SDF_ALIAS_PORT_DROPPED_CLASS = "zero_delay_alias_port_interconnect"
+
+#: The ``environment.sdf.dropped`` class counting the zero-delay
+#: ``INTERCONNECT`` entries removed before annotation because they run from
+#: a bit-selected top-level input port onto a pin of a *physical-only*
+#: instance -- a router-inserted antenna diode (or any filler/tapcell whose
+#: model is timing-empty), whose Verilog has no ``specify`` block or output
+#: pin. Icarus can annotate only the last-declared load on the port bit's net
+#: (#5705). Zero delay at every corner makes the drop timing-neutral even
+#: when the physical-only load is the survivor. Issue #2363's exemption
+#: counts the entries removed from the SDF text up front
+#: (:func:`_drop_sdf_zero_delay_physical_only_interconnects`) separately from
+#: :data:`SDF_ALIAS_PORT_DROPPED_CLASS`.
+SDF_PHYSICAL_ONLY_DROPPED_CLASS = "zero_delay_physical_only_interconnect"
+
+#: The ``environment.sdf.dropped`` class counting the non-``INTERCONNECT``
+#: delay entries -- on a real ``write_sdf`` output, the ``IOPATH`` population
+#: -- removed before annotation because the request selected
+#: ``options.sdf.entries: "interconnect"`` (issue #2364's supported, counted
+#: exemption). Unlike the two zero-delay classes above this drop is
+#: *requested* rather than derived from an Icarus limitation: the caller
+#: asked for net-delay back-annotation only, so the count tells a consumer
+#: how many module-path delay entries that choice set aside. Like them it is
+#: not derived from a diagnostic substring -- the entries are dropped from
+#: the SDF text up front
+#: (:func:`_drop_sdf_non_interconnect_entries`), so Icarus never emits a
+#: diagnostic for them at all. Only present on a run that selected the mode
+#: *and* whose SDF carried at least one non-``INTERCONNECT`` delay entry.
+SDF_IOPATH_DROPPED_CLASS = "iopath_interconnect_only"
+
+#: The ``environment.sdf.dropped`` class counting the ``IOPATH`` entries
+#: removed before annotation because their arc's only module paths in the
+#: cell's own Verilog model are ``ifnone`` + edge-sensitive -- the gf180mcu
+#: models' XOR/XNOR/MUX-select shape, ``ifnone (posedge A1 => (Z:A1))``.
+#: Icarus discards every such path at elaboration (``sorry: ifnone with an
+#: edge-sensitive path is not supported``), so the arc has no modpath an
+#: ``IOPATH`` could match and each entry would otherwise fail with ``Unable
+#: to match ModPath`` (issue #2885). Like the zero-delay classes it is decided
+#: from the SDF text and the run's own sources up front
+#: (:func:`_drop_sdf_unsupported_edge_modpath_iopaths`), so Icarus never
+#: emits a diagnostic for these entries. Unlike them, the caller does lose
+#: real timing -- the arc simulates with no module-path delay -- so this
+#: class alone also carries an ``arcs`` list naming every dropped
+#: ``{celltype, from, to}`` arc.
+SDF_IFNONE_EDGE_MODPATH_DROPPED_CLASS = "iopath_ifnone_edge_modpath"
+
+#: The ``environment.sdf.dropped`` class counting the bit-selected ``IOPATH``
+#: entries removed before annotation because the cell's Verilog model reaches
+#: that bus output only through a whole-vector module path (a hard macro's
+#: ``(A_CLK *> A_DOUT)``), which registers no per-bit modpath for OpenSTA's
+#: per-bit ``IOPATH A_CLK A_DOUT[0]`` entries to match (issue #2958). Like
+#: :data:`SDF_IFNONE_EDGE_MODPATH_DROPPED_CLASS` it carries an ``arcs`` list
+#: naming every dropped ``{celltype, from, to}`` arc, since those arcs simulate
+#: without the SDF's delay.
+SDF_BUS_BIT_MODPATH_DROPPED_CLASS = "iopath_bus_bit_modpath"
 
 #: Not an ``SDF``-prefixed diagnostic at all, but the single most dangerous
 #: line on this path (spike §3.1): with ``-gspecify`` missing, Icarus drops
