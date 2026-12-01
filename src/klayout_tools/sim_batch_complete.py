@@ -83,8 +83,8 @@ def load(
     a different request (fingerprint) or different units (ids or seeds) or a
     different resolved netlist (an edit in a transitive ``.include`` changes
     none of the request, the top netlist or the fingerprint), or one with no
-    identity to compare, raises -- never a silent re-run that re-bills a finished member and never
-    a re-report of another request's results."""
+    identity to compare, raises -- never a silent re-run that re-bills a
+    finished member and never a re-report of another request's results."""
     if not os.path.isfile(path):
         return None
     try:
@@ -221,9 +221,7 @@ def reuse_or_harvest(
     if backend == "batch" and attach_job_id is None and not dry_run:
         path = record_path(artifacts_dir)
         if resume and checkpoint is not None and not submit_only:
-            loaded = load(
-                path, checkpoint.fingerprint, corner_points, netlist_sha
-            )
+            loaded = load(path, checkpoint.fingerprint, corner_points, netlist_sha)
             if loaded is not None:
                 corners, engine_version = loaded
                 pre_completed.update(corners)
