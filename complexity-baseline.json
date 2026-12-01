@@ -549,16 +549,6 @@
       "complexity": 11
     },
     {
-      "file": "src/klayout_tools/netlist_capacitor_recovery.py",
-      "function": "element",
-      "complexity": 13
-    },
-    {
-      "file": "src/klayout_tools/netlist_capacitor_recovery.py",
-      "function": "make_capacitor_class_recovery_reader",
-      "complexity": 16
-    },
-    {
       "file": "src/klayout_tools/netlist_normalize.py",
       "function": "tokenize",
       "complexity": 11

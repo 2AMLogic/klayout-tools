@@ -12,6 +12,7 @@ import pytest
         ("netlist_digest", ""),
         ("lvs_gate_level", ""),
         ("netlist_capacitor_recovery", "m._mom_feed_code(None)"),
+        ("netlist_resistor_recovery", "m.resistor_classes_for_deck(None)"),
         ("extract_batch", "m.argv_request({'file': '/tmp/a.gds', 'deck': 'sky130'})"),
         ("extract_report", "m._describe_devices(kdb.Circuit())"),
         (
