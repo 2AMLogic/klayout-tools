@@ -11485,29 +11485,37 @@ What the scan counts:
   one flat namespace in the scan, so a nested subcircuit does not see a
   model declared locally in its enclosing subcircuit. It sees only its own
   models and the top level's. ngspice binds the enclosing subcircuit's
-  model, so the scan can be wrong in **both** directions when a nested
-  `A` card's model name is also declared at the top level with a different
-  type:
-  - **Missed advisory.** The enclosing subcircuit declares an analog model
-    (e.g. `gain`), the top level declares a `d_*`/bridge model of the same
-    name, and the nested card uses it. The scan resolves the digital
-    top-level model, counts no analog element and stays silent, though
-    ngspice used the analog one.
-  - **Extra advisory.** The enclosing subcircuit declares a bridge, the top
-    level declares an analog model of the same name, and the nested card
-    uses it. The scan resolves the analog top-level model and warns, though
-    ngspice used the bridge.
+  model, so the scan can be wrong in **both** directions:
+  - **Missed advisory.** A nested `A` card uses a model declared as analog
+    (e.g. `gain`) in an enclosing subcircuit. The scan never sees that
+    declaration. It uses the top level's model of that name if there is
+    one, and otherwise treats the card as non-analog. Either way it can stay
+    silent while ngspice uses the analog model. This needs no name reuse:
+    a uniquely named model declared only in the enclosing subcircuit is
+    missed too.
+  - **Extra advisory.** The enclosing subcircuit declares a digital or
+    bridge model, the top level declares an analog model of the same name,
+    and the nested card uses it. The scan resolves the analog top-level
+    model and warns, though ngspice used the bridge. This direction needs
+    the name reuse.
 
-  Checked on ngspice 47 (IIC-OSIC-TOOLS 2026.11) with six decks: the same
-  clocked `d_dff`, reached `outer`, nested `inner`. All six measured 0 V
-  before and 1.8 V after the clock edge. A nested gain-×2 card measured
-  3.6 V and, with the enclosing model changed to gain-×3, 5.4 V, so ngspice
-  does use the enclosing model, while the scan stayed silent. A nested
-  `adc_bridge` followed by `dac_bridge` measured 1.8 V with the enclosing
-  bridge shadowing a top-level gain (extra warning). The same card with the
-  model declared in `inner` itself, or an analog model in `inner` or at the
-  top level, was classified correctly. Avoid reusing a model name across
-  nesting levels if you rely on this advisory.
+  Checked on ngspice 47 (IIC-OSIC-TOOLS 2026.11) with the same clocked
+  `d_dff`, reached `outer` and nested `inner`. Every run measured 0 V before
+  and 1.8 V after the clock edge. A nested gain-×2 card measured 3.6 V and,
+  with the enclosing model changed to gain-×3, 5.4 V, so ngspice uses the
+  enclosing model. The scan stayed silent both when the top level declared
+  a bridge of that name and when it declared nothing of that name. A nested
+  `adc_bridge` followed by `dac_bridge` measured 1.8 V and warned when the
+  enclosing bridge shadowed a top-level gain (extra warning). The controls
+  that were classified correctly declare the model in `inner` itself, or at
+  the top level (3.6 V, warned), or declare an enclosing bridge with no
+  same-named top-level model (1.8 V, silent). Removing the last declaration
+  of the model made ngspice report the model as not found, and the CLI
+  exited 4.
+
+  Avoiding name reuse prevents only the extra advisory. To keep the
+  advisory reliable, declare the model inside the nested subcircuit itself
+  or at the top level.
 - **Analog element:** a card instantiated outside every `.subckt`, other
   than:
   - an independent `V`/`I` source (an ordinary stimulus);

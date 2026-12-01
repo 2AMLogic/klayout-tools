@@ -30,8 +30,14 @@ local to it. Gate models count only at the top level or in a subcircuit
 reached from a top-level ``X`` call. Nested ``.subckt`` definitions are not
 scoped separately (all subcircuit names are one flat namespace), so a nested
 subcircuit does not see a model declared locally in its enclosing subcircuit.
-That can cause a missed advisory as well as an extra one; see
-``docs/cli/sim.md``.
+Two failure directions follow. A missed advisory happens whenever a nested
+``A`` card uses an analog model declared in an enclosing subcircuit: the scan
+uses the top-level model of that name, or treats the card as non-analog if
+there is none, so no name reuse is needed. An extra advisory needs name reuse:
+the enclosing model is digital or a bridge and the top level declares an
+analog model of the same name. Avoiding name reuse prevents only the extra
+one; declare the model in the nested subcircuit itself or at the top level to
+keep the advisory reliable. See ``docs/cli/sim.md``.
 
 The netlist's ``.include`` closure is scanned with the same resolver as
 ``environment.device_multiplier``. The request's ``models_lib`` is not
