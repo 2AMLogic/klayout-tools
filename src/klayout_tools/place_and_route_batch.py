@@ -121,22 +121,22 @@ def _tree_files(request_dir: str) -> list[tuple[str, str]]:
 
 
 def _declared_inputs(request: dict[str, Any], request_dir: str) -> list[str]:
-    """Absolute paths of the netlist and each macro LEF/GDS the request names."""
-    paths = [_resolve_netlist(request["netlist"], request_dir)]
-    for macro in request.get("macros") or []:
-        if not isinstance(macro, dict):
-            continue
-        for key in ("lef", "gds"):
-            value = macro.get(key)
-            if isinstance(value, str) and value:
-                paths.append(
-                    os.path.abspath(
-                        value
-                        if os.path.isabs(value)
-                        else os.path.join(request_dir, value)
-                    )
-                )
-    return paths
+    """Absolute paths of the netlist, macro LEF/GDS and ``method: def`` floorplan
+    DEF the request names (an absolute name survives ``os.path.join``)."""
+    named = [
+        macro.get(key)
+        for macro in request.get("macros") or []
+        if isinstance(macro, dict)
+        for key in ("lef", "gds")
+    ]
+    floorplan = request.get("floorplan")
+    if isinstance(floorplan, dict) and floorplan.get("method") == "def":
+        named.append(floorplan.get("def_path"))
+    return [_resolve_netlist(request["netlist"], request_dir)] + [
+        os.path.abspath(os.path.join(request_dir, value))
+        for value in named
+        if isinstance(value, str) and value
+    ]
 
 
 def package_tree(request: dict[str, Any], request_dir: str) -> list[tuple[str, str]]:

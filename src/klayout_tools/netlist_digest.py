@@ -2,7 +2,7 @@
 Phase A of ``docs/design/netlist-driven-layout-spike.md``).
 
 **The gap this closes.** ``klt lvs``'s ``lvs.py`` already has a real SPICE
-*parser* -- ``_read_reference_netlist`` constructs a ``kdb.Netlist`` via
+*parser* -- ``read_reference_netlist`` constructs a ``kdb.Netlist`` via
 ``kdb.NetlistSpiceReader``, handling both the plain-element form and, via
 :mod:`klayout_tools.netlist_normalize`, the subcircuit-call (simulation) form
 real open-PDK schematic flows emit. But every consumer of that parse today
@@ -15,14 +15,13 @@ of JSON-serialisable primitives, so nothing downstream of this module needs
 to import ``klayout.db`` at all to read a device/net list.
 
 **Reuses, never reimplements, the existing parse.** :func:`build_netlist_digest`
-calls ``lvs.py``'s own ``_read_reference_netlist``/``_select_circuit`` --
-the same private helpers ``klt lvs``'s reference-side request already
-resolves through (``path``/``form``/``deck``/``device_map``, the identical
-keyword shape) -- rather than opening a second, independent SPICE-reading
-code path. Importing a leading-underscore name from a sibling module in this
-package is an established convention here (see e.g. ``extract.py``'s
-``from .extract_abstract import _sanitize_instance_name``), not a layering
-violation.
+calls ``lvs.py``'s own ``read_reference_netlist``/``select_circuit`` -- the
+same helpers ``klt lvs``'s reference-side request already resolves through
+(``path``/``form``/``deck``/``device_map``, the identical keyword shape) --
+rather than opening a second, independent SPICE-reading code path. Both are
+public names, so this import rides the declared ``netlist -> lvs`` edge in
+``import-boundaries.json``'s ``allowed_group_edges`` and needs no
+private-symbol grant.
 
 **Shape.** ``devices[]``: ``{"name", "device_class", "terminals":
 {<terminal-name>: <net-name-or-None>}, "params": {<param-name>: <value>}}``.
@@ -139,13 +138,13 @@ def build_netlist_digest(
     empty list for that field, never an error; an unresolvable device name
     in a ``form="subckt-call"`` netlist raises the same
     :class:`~klayout_tools.netlist_normalize.NormalizeError`-wrapped
-    :class:`~klayout_tools.lvs.LvsError` ``_read_reference_netlist`` itself
+    :class:`~klayout_tools.lvs.LvsError` ``read_reference_netlist`` itself
     raises for that case -- no separate, weaker error handling here.
     """
-    from .lvs import _read_reference_netlist, _select_circuit
+    from .lvs import read_reference_netlist, select_circuit
 
-    netlist = _read_reference_netlist(path, form=form, deck=deck, device_map=device_map)
-    circuit = _select_circuit(netlist, top, "netlist")
+    netlist = read_reference_netlist(path, form=form, deck=deck, device_map=device_map)
+    circuit = select_circuit(netlist, top, "netlist")
 
     devices = sorted(
         (_device_digest(device) for device in circuit.each_device()),

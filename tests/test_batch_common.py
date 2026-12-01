@@ -403,3 +403,38 @@ def test_an_extra_tail_with_a_stdout_target_is_kept():
         extra_tail="; cp a b",
     )
     assert "; cp a b; exit $rc" in cmd
+
+
+def test_par_declared_inputs_includes_floorplan_def(tmp_path):
+    (tmp_path / "top.v").write_text("module top; endmodule\n")
+    abs_def = tmp_path / "abs.def"
+    base = {"netlist": "top.v"}
+    rel = par_batch._declared_inputs(
+        {**base, "floorplan": {"method": "def", "def_path": "fp.def"}},
+        str(tmp_path),
+    )
+    assert rel == [str(tmp_path / "top.v"), str(tmp_path / "fp.def")]
+    ab = par_batch._declared_inputs(
+        {**base, "floorplan": {"method": "def", "def_path": str(abs_def)}},
+        str(tmp_path),
+    )
+    assert ab[-1] == str(abs_def)
+
+
+@pytest.mark.parametrize(
+    "floorplan",
+    [
+        None,
+        "fp.def",
+        {"method": "auto", "def_path": "fp.def"},
+        {"method": "def"},
+        {"method": "def", "def_path": ""},
+        {"method": "def", "def_path": 3},
+    ],
+)
+def test_par_declared_inputs_ignores_non_def_floorplan(tmp_path, floorplan):
+    (tmp_path / "top.v").write_text("module top; endmodule\n")
+    request = {"netlist": "top.v", "floorplan": floorplan}
+    assert par_batch._declared_inputs(request, str(tmp_path)) == [
+        str(tmp_path / "top.v")
+    ]

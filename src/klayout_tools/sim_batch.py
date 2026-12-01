@@ -2521,11 +2521,11 @@ def _prepare_batch_job_spec(
         keep_artifacts=keep_artifacts,
         want_waveforms=want_waveforms,
         explicit_points=explicit_points,
+        # Issue #8348: `run_sim` folded any `--max-workers` into the options.
+        max_workers=(request.get("options") or {}).get("max_workers"),
     )
-    # The `batch` block is submit-side configuration (bucket, profile, the
-    # launch script's path on *this* host); it is meaningless on the job
-    # instance, which runs `local-parallel`. `_build_remote_request` drops
-    # `remote` for the same reason and is reused verbatim otherwise.
+    # `batch` is submit-side configuration (bucket, profile, this host's launch
+    # script), meaningless on the `local-parallel` job instance.
     remote_request.pop("batch", None)
 
     return _build_batch_job_spec(
