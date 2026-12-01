@@ -701,6 +701,7 @@
         "klayout_tools.decks.finfet",
         "klayout_tools.decks.gf180mcu",
         "klayout_tools.decks.gf180mcu_bond_pad",
+        "klayout_tools.decks.gf180mcu_lvs_provenance",
         "klayout_tools.decks.gf180mcu_parasitics",
         "klayout_tools.decks.gf180mcu_unmodeled",
         "klayout_tools.decks.gf180mcu_untranscribed",
@@ -844,6 +845,7 @@
         "klayout_tools._power_em_sections",
         "klayout_tools._power_ir_drop",
         "klayout_tools._power_mesh",
+        "klayout_tools._power_network",
         "klayout_tools.cli.power_cmd",
         "klayout_tools.ir_solver",
         "klayout_tools.power"
@@ -1202,6 +1204,7 @@
         "klayout_tools.sim_pdk_ambiguity",
         "klayout_tools.sim_pin_settle",
         "klayout_tools.sim_memory_cap",
+        "klayout_tools.sim_memory_kill",
         "klayout_tools.sim_peak_rss",
         "klayout_tools.sim_plan",
         "klayout_tools.sim_plot",

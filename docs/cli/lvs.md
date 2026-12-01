@@ -1832,6 +1832,12 @@ pass through explicit W/L. Both spellings resolve to `nfet__06v0` or
 `pfet__06v0` when `options.compare_mos_flavour` is enabled. Extraction
 continues to write `nfet_06v0` and `pfet_06v0` for Dualgate devices.
 
+The native-Vt NMOS `nfet_06v0_nvt` (issue #8334) is also recognised, with no
+`reference.device_map`. It converts to plain `nfet` by default, so a regular
+6 V NFET still matches it. With `options.compare_mos_flavour` it becomes
+`nfet__06v0_nvt`, and a layout drawn without `NAT` (5/0) is a
+`device.unmatched` mismatch.
+
 **Unit suffixes matter.** `NetlistSpiceReader` interprets a bare numeric
 literal for a MOS `W`/`L` parameter as plain SI (metres) per the SPICE
 standard, but an explicit `U` (or `UM`) suffix as micrometres — the

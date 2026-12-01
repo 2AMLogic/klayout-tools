@@ -846,11 +846,11 @@ def test_deck_devices_marks_markerless_classes_as_such():
     # `pfet` is honestly predicate-gated: a PMOS is not recognised outside
     # the well.
     assert _device_class("gf180mcu", "pfet")["predicate_gated"] is True
-    # gf180mcu's drain-extended LDMOS markers (`MVSD`/`MVPSD`, issue #4570) and
-    # its `Dualgate` MOS flavour marker are reported alongside.
+    # LDMOS `MVSD`/`MVPSD` (#4570), native-Vt `NAT` (#8334), then `Dualgate`.
     assert _layer_pairs([flavour["marker"] for flavour in nfet["flavours"]]) == [
         (210, 0),
         (11, 39),
+        (5, 0),
         (55, 0),
     ]
 
