@@ -3883,15 +3883,15 @@ def test_max_decomposition_cells_rejects_invalid_values(tmp_path, bad):
         run_power(str(gds), str(spec))
 
 
-def test_mesh_helpers_moved_to_resistor_mesh_and_power_reimports_them():
-    """Issue #2980: the decomposition helpers live in `resistor_mesh` and
-    `power` re-imports the very same objects, so `klt power` is unchanged."""
-    from klayout_tools import power, resistor_mesh
+def test_mesh_helpers_moved_to_resistor_mesh_and_power_network_reimports_them():
+    """Issue #2980: the decomposition helpers live in `resistor_mesh` and the
+    power extraction re-imports those very objects, so `klt power` is unchanged
+    (from `_power_network` since issue #8452 moved the builder out of `power`)."""
+    from klayout_tools import _power_network
+    from klayout_tools.resistor_mesh import decompose_manhattan_polygon, rails_under_via
 
-    assert (
-        power.decompose_manhattan_polygon is resistor_mesh.decompose_manhattan_polygon
-    )
-    assert power.rails_under_via is resistor_mesh.rails_under_via
+    assert _power_network.decompose_manhattan_polygon is decompose_manhattan_polygon
+    assert _power_network.rails_under_via is rails_under_via
 
 
 def test_decompose_manhattan_polygon_extra_cuts_default_to_none():
