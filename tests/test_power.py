@@ -1273,12 +1273,23 @@ def test_spec_requires_non_empty_power_nets(tmp_path):
         run_power(str(gds), str(spec))
 
 
-def test_spec_requires_non_empty_stackup(tmp_path):
+@pytest.mark.parametrize(
+    ("stackup", "message"),
+    [
+        ([], "non-empty 'stackup'"),
+        (["met1"], r"stackup\[0\] must be a JSON object"),
+        (
+            [{"name": "met1", "layer": "1/0"}],
+            r"stackup\[0\] missing 'sheet_resistance_ohm_per_sq'",
+        ),
+    ],
+)
+def test_spec_rejects_invalid_stackup(tmp_path, stackup, message):
     gds = tmp_path / "basic.gds"
     _basic_fixture(gds)
     spec = tmp_path / "spec.json"
-    _write_spec(spec, {"power_nets": ["VPWR"], "stackup": []})
-    with pytest.raises(PowerError, match="non-empty 'stackup'"):
+    _write_spec(spec, {"power_nets": ["VPWR"], "stackup": stackup})
+    with pytest.raises(PowerError, match=message):
         run_power(str(gds), str(spec))
 
 
@@ -1324,25 +1335,31 @@ def test_spec_rejects_duplicate_stackup_names(tmp_path):
         run_power(str(gds), str(spec))
 
 
-def test_spec_rejects_negative_sheet_resistance(tmp_path):
+@pytest.mark.parametrize(
+    ("section", "field"),
+    [
+        ("stackup", "sheet_resistance_ohm_per_sq"),
+        ("vias", "resistance_ohm"),
+        ("stackup", "current_limit_a_per_um"),
+        ("vias", "current_limit_a"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("value", "requirement"), [("invalid", "a number"), (-1.0, ">= 0")]
+)
+def test_spec_rejects_invalid_resistance_or_current_limit(
+    tmp_path, section, field, value, requirement
+):
     gds = tmp_path / "basic.gds"
     _basic_fixture(gds)
     spec = tmp_path / "spec.json"
-    _write_spec(
-        spec,
-        {
-            "power_nets": ["VPWR"],
-            "stackup": [
-                {
-                    "name": "met1",
-                    "layer": "1/0",
-                    "label_layer": "1/5",
-                    "sheet_resistance_ohm_per_sq": -1.0,
-                }
-            ],
-        },
-    )
-    with pytest.raises(PowerError, match="sheet_resistance_ohm_per_sq"):
+    _basic_spec(spec)
+    payload = json.loads(spec.read_text())
+    payload[section][0][field] = value
+    _write_spec(spec, payload)
+    with pytest.raises(
+        PowerError, match=rf"{section}\[0\]\.{field} must be {requirement}"
+    ):
         run_power(str(gds), str(spec))
 
 
@@ -1393,32 +1410,6 @@ def test_spec_rejects_via_between_same_name_twice(tmp_path):
         },
     )
     with pytest.raises(PowerError, match="must name two distinct 'stackup' entries"):
-        run_power(str(gds), str(spec))
-
-
-def test_spec_rejects_negative_via_resistance(tmp_path):
-    gds = tmp_path / "basic.gds"
-    _basic_fixture(gds)
-    spec = tmp_path / "spec.json"
-    _write_spec(
-        spec,
-        {
-            "power_nets": ["VPWR"],
-            "stackup": [
-                {
-                    "name": "met1",
-                    "layer": "1/0",
-                    "label_layer": "1/5",
-                    "sheet_resistance_ohm_per_sq": 0.1,
-                },
-                {"name": "met2", "layer": "2/0", "sheet_resistance_ohm_per_sq": 0.1},
-            ],
-            "vias": [
-                {"layer": "3/0", "between": ["met1", "met2"], "resistance_ohm": -2.0}
-            ],
-        },
-    )
-    with pytest.raises(PowerError, match="resistance_ohm"):
         run_power(str(gds), str(spec))
 
 
