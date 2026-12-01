@@ -53,7 +53,7 @@ default `pytest` run in CI.
 | | |
 | --- | --- |
 | Corpus pin | `b221000b404735ce46c2ad7665c5561e832f4a1e` (tip of `main` on 2026-11-30) |
-| klt | `c31c6d29722b` |
+| klt | `c31c6d29722b` (`005-bad-def` re-measured after [#8296](https://github.com/2AMLogic/klayout-tools/pull/8296) @ `e85b5416f0a4`) |
 | Standalone KLayout | 0.30.12 |
 | sky130A | open_pdks `f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7` (a `~/.ciel` install) |
 | Native deck | `libs.tech/klayout/drc/sky130A_mr.drc`, SHA-256 `caf4a6b08cb12f78d6bb2d120737424c786b3bae8d6489234b9b269e91107bfc` |
@@ -175,7 +175,7 @@ decks from Magic's and from each other. Only the class is compared.
 | `001-drc-gds` | GDS | `assert drc_count > 0` | 171 | 163 | 185 | yes: violations |
 | `002-drc-def` | DEF | `assert drc_count > 0` | 9 | 116 | 144 | yes: violations |
 | `003-no-drc` | GDS | `assert drc_count == 0` | 0 | 0 | 0 | yes: clean |
-| `005-bad-def` | DEF | a `StepError`: `"Encountered one or more fatal errors while running Magic"` | 47 input diagnostics | **merge `status: ok`, then 0** | 0 | **no**: LibreLane says bad input, klt says clean -- [#8289](https://github.com/2AMLogic/klayout-tools/issues/8289) |
+| `005-bad-def` | DEF | a `StepError`: `"Encountered one or more fatal errors while running Magic"` | 47 input diagnostics | exit 1, the error envelope before the GDS merge (`empty statement (stray ';') at line 33`; [#8289](https://github.com/2AMLogic/klayout-tools/issues/8289), fixed by [#8296](https://github.com/2AMLogic/klayout-tools/pull/8296)) | n/a | yes: bad input |
 | `006-bad-gds` | GDS | the same `StepError` | stream read error | exit 1, the error envelope (`Stream has unknown format`) | n/a | yes: bad input |
 | `007-bad-lef` | DEF + LEF | the same `StepError` | LEF read errors | exit 1, the error envelope, both when the LEF is given to `klt drc` directly and when it stands in for the cell LEF of the merge (`line=18` either way) | n/a | yes: bad input |
 | `ignored-004-no-drc-def` | DEF | `assert drc_count == 0`; the case is `ignored-` upstream | 7 | 0 | 0 | **listed, not asserted.** klt is clean under both engines, which matches the handler, but upstream skips the case because Magic's own count is 7 -- so the handler is no oracle for it; the row records both results and asserts only that klt's two engines agree |
@@ -186,12 +186,14 @@ two check different pictures of one routing; and klt's curated deck is a
 transcription of the sky130 rules at its own granularity, not Magic's.
 
 **`005-bad-def`** differs from `ignored-004-no-drc-def` by one statement
-terminator: `GCELLGRID Y 0 DO 8 STEP 6900 ; ;`, a doubled `;`.
-KLayout's DEF reader tolerates it, so `--from-def` merges the DEF, reports
-`ok`, and the stream is clean under both engines -- where Magic refuses it
-outright. The merged streams of the two cases are even equivalent under
-`klt diff --flattened`. The row asserts the upstream class under a strict
-`xfail` and flips to a failure once #8289 is fixed, so it cannot be forgotten.
+terminator on line 33: `GCELLGRID Y 0 DO 8 STEP 6900 ; ;`, a doubled `;`.
+KLayout's DEF reader tolerates it, which originally made `--from-def` merge the
+DEF as clean under both engines where Magic refuses it outright
+([#8289](https://github.com/2AMLogic/klayout-tools/issues/8289)). With
+[#8296](https://github.com/2AMLogic/klayout-tools/pull/8296) in the base,
+`--from-def` scans for empty statements before the GDS merge, exits 1 with the
+contract error envelope naming line 33, and emits no GDS -- while
+`ignored-004-no-drc-def` (single `;`) still exits 0 and merges to GDS.
 
 **`006-bad-gds`** is a JSON file named `.gds` (a symlink to another case's
 `state_in.json`). Handed to `klt drc` positionally, klt reads it as a request
@@ -231,7 +233,7 @@ three are filed here. Nothing was filed upstream.
 
 | Case | The disagreement | Issue |
 | ---- | ---------------- | ----- |
-| `magic.drc/005-bad-def` | `klt place-and-route --from-def` accepts a malformed DEF that Magic rejects, and the merged stream reads clean | [#8289](https://github.com/2AMLogic/klayout-tools/issues/8289); the test row is `xfail(strict=True)` |
+| `magic.drc/005-bad-def` | `klt place-and-route --from-def` accepted a malformed DEF (doubled `;` at line 33) that Magic rejects, and the merged stream read clean | [#8289](https://github.com/2AMLogic/klayout-tools/issues/8289), fixed by [#8296](https://github.com/2AMLogic/klayout-tools/pull/8296); the test row now asserts the error envelope directly |
 | `netgen.lvs/001-success-top-level-pins` | a Magic-extracted layout netlist in subcircuit-call form is refused; there is no `layout.form` conversion | [#8306](https://github.com/2AMLogic/klayout-tools/issues/8306) |
 | `netgen.lvs/002-success-flatten`, `003-fail-no-flatten` | a zero-port instantiated cell is refused for want of a pin order | [#8291](https://github.com/2AMLogic/klayout-tools/issues/8291) |
 

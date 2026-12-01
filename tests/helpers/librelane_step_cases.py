@@ -276,25 +276,9 @@ MAGIC_VALID = [row for row in MAGIC_DRC if row.verdict != "bad_input"]
 #: not match its handler's ``== 0``, so that handler is no oracle; the row
 #: asserts only that klt's two engines agree with each other.
 MAGIC_UNASSERTED = frozenset({"ignored-004-no-drc-def"})
-#: The malformed-input rows. ``005-bad-def`` is the one known disagreement:
-#: klt's DEF→GDS merge accepts a DEF Magic rejects (#8289), so its row asserts
-#: the upstream class under a strict xfail and flips when that is fixed.
-MAGIC_BAD = [
-    (
-        pytest.param(
-            row,
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="#8289: klt place-and-route --from-def accepts the DEF Magic "
-                "rejects",
-            ),
-        )
-        if row.case == "005-bad-def"
-        else row
-    )
-    for row in MAGIC_DRC
-    if row.verdict == "bad_input"
-]
+#: The malformed-input rows (``005-bad-def``'s stray statement terminator was
+#: #8289, fixed by #8296).
+MAGIC_BAD = [row for row in MAGIC_DRC if row.verdict == "bad_input"]
 
 
 def merge_def(capsys, tmp_path: Path, case_name: str, variant: Install) -> KltRun:

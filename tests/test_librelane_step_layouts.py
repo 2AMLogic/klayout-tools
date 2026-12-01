@@ -331,9 +331,9 @@ def test_magic_drc_bad_input_is_the_contract_error_envelope(
 ):
     """Malformed inputs must yield the error envelope, never a traceback.
 
-    ``005``: a DEF with a doubled statement terminator, which klt's merge
-    accepts today (filed as #8289; the strict xfail flips once it is fixed).
-    ``006``: a JSON file named ``.gds``. ``007``: a LEF with a stray token.
+    ``005``: a DEF with a doubled statement terminator at line 33, refused
+    before the GDS merge (#8289, fixed by #8296). ``006``: a JSON file named
+    ``.gds``. ``007``: a LEF with a stray token.
     """
     if row.case == "005-bad-def":
         run = cases.merge_def(
@@ -343,7 +343,9 @@ def test_magic_drc_bad_input_is_the_contract_error_envelope(
         record_property(
             "klt_from_def_status", run.payload and run.payload.get("status")
         )
-        cases.error_envelope(run, "place-and-route")
+        error = cases.error_envelope(run, "place-and-route")
+        assert "empty statement" in error["message"] and "line 33" in error["message"]
+        assert not list((tmp_path / "merged").glob("*.gds"))
     elif row.case == "006-bad-gds":
         _bad_gds_named_gds(
             capsys, tmp_path, cases.case_dir("magic.drc", row.case) / "inverter.gds"
