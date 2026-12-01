@@ -1025,7 +1025,8 @@ field existed, and gf180mcu's own existing (non-isolated) corpus fixtures
 are unaffected either way, since none of them draw `DNWELL`. Applies to a
 deck's NMOS device recognition, default class and `mos_flavours` alike (a
 flavoured NMOS such as gf180mcu's `Dualgate` 6 V device gets its island's
-body net since issue #8337), and to the `tap`/derived-tap substrate-tie
+body net since issue #8337; the `nfet_10v0_asym` N-LDMOS is never extracted
+inside `DNWELL`, issue #8438), and to the `tap`/derived-tap substrate-tie
 slice. A `bulk_to_substrate` resistor's `W` terminal, or a
 collector-less bipolar's collector, whose own geometry happens to sit
 inside an isolated region, still resolves to the single global
@@ -2465,6 +2466,7 @@ passes LVS silently.
 | `gf180mcu` | `rm1` | `gf180mcu_fd_pr__rm1` (drawn Metal1 resistor, issue #1640) | `Metal1` 34/0 | `metal1_res` 110/11 | — | **0.09 Ω/□** | — |
 | `gf180mcu` | `rm2` | `gf180mcu_fd_pr__rm2` | `Metal2` 36/0 | `metal2_res` 110/12 | — | **0.09 Ω/□** | — |
 | `gf180mcu` | `rm3` | `gf180mcu_fd_pr__rm3` | `Metal3` 42/0 | `metal3_res` 110/13 | — | **0.09 Ω/□** | — |
+| `gf180mcu` | `rm4` | `gf180mcu_fd_pr__rm4` (drawn Metal4 resistor, issue #8354; 5LM/6LM class, see the stack note below the table) | `Metal4` 46/0 | `metal4_res` 110/14 | — | **0.09 Ω/□** | — |
 | `gf180mcu` | `efuse` | `gf180mcu_fd_pr__efuse` (eFuse, issue #4312; link `Poly2 & plfuse` inside `efuse_mk`, anode = `Poly2 & lvs_source` 100/8, cathode = the rest of that shape; `A` is always the anode net and `B` the cathode net, whatever the orientation; `klt lvs` leaves `R` out of the compare by default, as the PDK does) | `Poly2` 30/0 | `plfuse` 125/5 | `efuse_mk` 80/5 (scope) | **28.5714 Ω/□** | — |
 | `gf180mcu` | `tm6k`/`tm9k`/`tm11k`/`tm30k` | `gf180mcu_fd_pr__tm{6k,9k,11k,30k}` (top-metal thickness flavour, `METAL_TOP` default `9K`, caller-selectable via `--deck-option metal_top=`) | `Metal5` 81/0 (this curated deck's own top-of-stack — see `decks/gf180mcu.py`'s module docstring for the 6LM/`MetalTop` approximation this makes) | `metal5_res` 110/15 | — | **0.06/0.04/0.04/0.0095 Ω/□** | — |
 
@@ -2527,11 +2529,34 @@ in the real sky130 device library — only a bare `.model
 sky130_fd_pr__res_generic_mN r ...` card — so `--pdk` leaves them as the
 bare `R`-card form, never a guessed `X` subcircuit call; see "SPICE model
 binding" below and the "no gen generator yet" note under "Resistor
-flavours beyond what's wired". gf180mcu's `rm1`/`rm2`/`rm3`/`tm6k`/`tm9k`/
-`tm11k`/`tm30k` (issue #1640) are the opposite case: all seven **do** have a
-real two-terminal `.subckt` in the vendored `sm141064.ngspice` device
+flavours beyond what's wired". gf180mcu's `rm1`..`rm4`/`tm6k`/`tm9k`/
+`tm11k`/`tm30k` (issues #1640, #8354) are the opposite case: all eight **do**
+have a real two-terminal `.subckt` in the vendored `sm141064.ngspice` device
 library, so `--pdk` binds each to a genuine `X` subcircuit call, the same as
 `ppolyf_u`/`ppolyf_u_1k` above — see "SPICE model binding" below.
+
+**gf180mcu `rm4` depends on the metal stack; this deck models 5LM.** The
+curated `gf180mcu` deck models the 5LM stack: Metal5 is its top metal (the
+`tm*` row above), and Metal4 is an ordinary routing level. So a Metal4 strip
+under `metal4_res` (110/14) is always extracted as `rm4` at 0.09 Ω/□, with no
+stack option. The PDK's own runset (`res_extraction.lvs` at open_pdks
+`f6eeac7d`) agrees on 5LM and 6LM, but on **4LM** Metal4 *is* the top metal,
+and the same strip is a top-metal `tm*` device. Measured on one 6 µm × 1 µm
+marked Metal4 strip with `metal_top=11K` (issue #8354):
+
+| Same GDS | This deck | Native 4LM | Native 5LM | Native 6LM |
+| --- | --- | --- | --- | --- |
+| Marked Metal4 | `rm4`, 0.54 Ω | `tm11k`, 0.24 Ω | `rm4`, 0.54 Ω | `rm4`, 0.54 Ω |
+
+The 4LM result is **not reproduced**: a 4LM design gets `rm4` at 0.54 Ω here
+where the foundry reports `tm11k` at 0.24 Ω, so compare such a design with
+`--engine klayout-runset`, or against a reference that uses `rm4`. Marked
+Metal5 (110/15) on a 6LM stack was not measured, and this deck still reports
+it as `tm*` only. The `metal_top` option selects among the Metal5 `tm*`
+flavours only, and does not change the `rm4` result. A marked Metal4 strip
+next to a MiM capacitor (whose bottom plate is also Metal4) extracts as one
+`rm4` and one cap. The deck still does not subtract `metal4_res` from the
+cap's bottom plate, so a marker drawn *over* a bottom plate is not modelled.
 
 KLayout computes `R = L / W * sheet_rho` from the recognised segment's own
 geometry, corrected by `klt extract` itself (issue #518) to
@@ -3382,6 +3407,15 @@ labels are unaffected either way (every MOS device, flavoured or not, still
 reports the deck's ordinary `"nfet"`/`"pfet"` class; only the *bound SPICE
 model name* differs).
 
+**Native-Vt NMOS (issue #8334).** gf180mcu also declares `06v0_nvt`, claimed
+ahead of `Dualgate`: an NMOS gate overlapping `NAT` (5/0) and `Dualgate` (55/0),
+outside `Nwell` (21/0) and `DNWELL` (12/0), binds `nfet_06v0_nvt` under
+`--pdk`. This mirrors the PDK runset's `ngate_nat = ngate_6v_n_dw.and(nat)`.
+Classification is per gate, so on shared diffusion only the gate under `NAT` is
+native. Two geometries differ from the runset, which emits no MOS card for
+them: `NAT` without `Dualgate` binds the default `nfet_03v3`, and `NAT` under
+`DNWELL` falls through to `nfet_06v0`.
+
 **Drain-extended LDMOS (issue #4570).** gf180mcu also declares two asymmetric
 flavours, claimed ahead of `Dualgate` because the device sits inside it:
 `nfet_10v0_asym` (islands interacting `MVSD` 210/0 and `LDMOS_XTOR` 226/0) and
@@ -3395,6 +3429,27 @@ the source/drain nets (and `AS`/`AD`/`PS`/`PD`) follow that side even in a
 mirrored layout. This is stricter than the PDK's own `gf180mcu.lvs`, whose
 KLayout MOS extractor orders S/D geometrically (`tests/test_lvs_native_extraction_cross_check_gf180mcu.py`
 compares the two on the unmirrored layout, where they agree on L, W and AS/AD/PS/PD).
+
+**N-LDMOS excludes `DNWELL` (issue #8438).** `nfet_10v0_asym` is derived from
+its claimed active *minus* `DNWELL` (12/0), as the foundry runset's
+`mos_derivations.lvs` derives `ngate_ldmos`/`ns_ldmos`/`nd_ldmos` (lines
+109-113); MDN.14 forbids `MVSD` on `DNWELL`, and the PDK has no deep-well
+`nfet_10v0_asym` model. `DNWELL` is subtracted from the device geometry, so a
+partial overlap narrows or splits a finger (the remaining slabs extract at
+their reduced `W`). Source/drain recognition follows the foundry's
+`nsd_ldmos`: the diffusion is closed by 0.37 um and takes per-polygon extents,
+so a finger left without a gate adjacent to two distinct source and drain
+regions yields no device (for example a `DNWELL` stripe of 0.74 um or less
+across the gate, which the close bridges), and the geometry never falls
+through to `nfet_06v0`/`nfet_03v3`. A surviving finger keeps the global `vsubs` body,
+like the foundry's `'W' => sub`, even where its cut diffusion touches the
+`DNWELL` island. When `DNWELL` removes every device under an `LDMOS_XTOR`
+shape, that shape is reported in `unsupported_devices[]` (below). This is
+overlap only: `DNWELL` closer than MDN.14's 6 um but not overlapping is a
+DRC violation (`mvsd.separation.dnwell.1`), and both extractors still find
+the device. `pfet_10v0_asym` (which lives in `DNWELL`) is unchanged.
+`tests/test_lvs_native_cross_check_gf180mcu_ldmos_dnwell.py` checks the
+counts against the native runset.
 
 The PDK's own `nfet_10v0_asym` PCell (`klt gen --pdk-pcell
 gf180mcu_klayoutapi/nfet_10v0_asym`) extracts as this flavour (issue #4949). It
@@ -3511,7 +3566,8 @@ gf180mcu also registers `LDMOS_XTOR` (226/0, issue #4568), the marker on the
 curated deck extracts recognised LDMOS devices through its `mos_flavours`
 (issue #4570), so a 226/0 component on a recognised LDMOS island is not
 reported. A 226/0 shape that is not part of a recognised LDMOS (for example a
-bare marker with no gate or drain marker) still yields an
+bare marker with no gate or drain marker, or an N-LDMOS whose every device
+`DNWELL` removed, issue #8438) still yields an
 `unsupported_devices[]` entry with `kind: "ldmos"` (and a `warnings[]` line)
 instead of dropping the device silently.
 
@@ -5573,8 +5629,8 @@ convention), so combining `--pdk` with a non-default flavour emits
 flavour changes *which* subcircuit is called; it never changes
 `devices[].class` handling or the extracted resistance, which the deck
 computes from that flavour's own sheet rho either way. The same is true of
-`rm1`/`rm2`/`rm3` and every value `--deck-option metal_top=` accepts
-(`tm6k`/`tm9k`/`tm11k`/`tm30k`, issue #1640) — all seven have a real,
+`rm1`..`rm4` and every value `--deck-option metal_top=` accepts
+(`tm6k`/`tm9k`/`tm11k`/`tm30k`, issues #1640, #8354) — all eight have a real,
 two-terminal `.subckt` in `sm141064.ngspice` (confirmed the same way), so
 none of them fall back to a bare `R` card under `--pdk` either.
 
@@ -9592,7 +9648,8 @@ above, issue #217). The following remain out of scope:
   high-sheet-rho variant (the `_2k`/`_3k` siblings are geometrically
   indistinguishable from `_1k` in a drawn layout — see `decks/gf180mcu.py`)
   and, since issue #1640, its drawn `Metal1`/`Metal2`/`Metal3` resistor
-  family (`rm1`/`rm2`/`rm3`) plus its top-metal thickness flavour set
+  family (`rm1`/`rm2`/`rm3`; `Metal4`'s `rm4` since issue #8354, 5LM
+  stack only — see "Drawn resistors") plus its top-metal thickness flavour set
   (`tm6k`/`tm9k`/`tm11k`/`tm30k`, `METAL_TOP` default `9K`), but not its
   salicided or N+ poly, diffusion, or well resistors. These remaining
   flavours are deliberately excluded rather than approximated — see "Drawn

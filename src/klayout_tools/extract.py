@@ -171,7 +171,6 @@ from .decks import (
     ExtractionDeck,
     InvalidDeckOptionError,
     MosCapacitorDevice,
-    MOSFlavour,
     ParasiticsDeck,
     UnknownExtractionDeckError,
     deck_content_hash,
@@ -260,6 +259,7 @@ from .extract_detect_substrate_label import (
 )
 from .extract_flavour import (
     _extract_flavour_devices,
+    _flavour_mos_regions,
     _flavour_split_island,
     apportion_shared_sd,
     connect_flavour_gates,
@@ -5485,50 +5485,6 @@ def _pfet_only_islands(
     return islands
 
 
-def _flavour_mos_regions(
-    layout: kdb.Layout,
-    top_cell: kdb.Cell,
-    flavour: MOSFlavour,
-    claimed: kdb.Region,
-    nwell: kdb.Region,
-    poly: kdb.Region,
-) -> tuple[
-    tuple[kdb.Region, kdb.Region],
-    tuple[kdb.Region, kdb.Region],
-    tuple[kdb.Region, kdb.Region] | None,
-]:
-    """Split one flavour's claimed active into ``((n_gate, p_gate), (n_sd,
-    p_sd), terminals)``. ``terminals`` is the ``(source, drain)`` region pair
-    for a ``drain_marker`` flavour (issue #4570), else ``None``.
-
-    The ordinary split is NMOS outside ``nwell`` / PMOS inside it; a
-    ``pfet_only`` flavour is all PMOS (the LDPMOS has no ``Nwell`` over it). A
-    ``drain_marker`` flavour cuts the gate back by the marker and hands the
-    marker-covered diffusion (including the part under the cut-away gate, so
-    the drain stays adjacent to the gate) to the drain terminal -- the same
-    ``tS``/``tD`` derivation the PDK's own ``ns_ldmos``/``nd_ldmos`` use.
-    """
-    import klayout.db as kdb
-
-    if flavour.pfet_only:
-        n_active, p_active = kdb.Region(), claimed
-    else:
-        n_active, p_active = claimed - nwell, claimed & nwell
-    n_gate, p_gate = n_active & poly, p_active & poly
-    n_sd, p_sd = n_active - poly, p_active - poly
-    if flavour.drain_marker is None:
-        return (n_gate, p_gate), (n_sd, p_sd), None
-    drain_marker = _region(layout, top_cell, flavour.drain_marker)
-    n_gate, p_gate = n_gate - drain_marker, p_gate - drain_marker
-    gate = n_gate + p_gate
-    sd = (claimed - gate).merged()
-    source = sd - drain_marker
-    drain = sd & drain_marker
-    if flavour.pfet_only:
-        return (n_gate, p_gate), (kdb.Region(), sd), (source, drain)
-    return (n_gate, p_gate), (sd, kdb.Region()), (source, drain)
-
-
 def _extract_connected_netlist(
     l2n: kdb.LayoutToNetlist, join_same_named_nets: bool
 ) -> None:
@@ -6158,8 +6114,9 @@ def _extract_netlist(
     # also carries distinct source/drain terminal regions, index-aligned here
     # (`None` for every ordinary flavour).
     flavour_terminals: list[tuple[kdb.Region, kdb.Region] | None] = []
+    flavour_recognition_sd: list[kdb.Region | None] = []
     for flavour, claimed in zip(deck.mos_flavours, flavour_active, strict=True):
-        f_gate, f_sd, terminals = _flavour_mos_regions(
+        f_gate, f_sd, terminals, recognition = _flavour_mos_regions(
             layout, top_cell, flavour, claimed, nwell, poly
         )
         flavour_nfet_gate.append(f_gate[0])
@@ -6167,6 +6124,7 @@ def _extract_netlist(
         flavour_nfet_sd.append(f_sd[0])
         flavour_pfet_sd.append(f_sd[1])
         flavour_terminals.append(terminals)
+        flavour_recognition_sd.append(recognition)
 
     # Unmodelled-device diagnostic (issue #288, split by marker presence in
     # #299, resistor-body/routing false positives narrowed in #324):
@@ -6500,13 +6458,22 @@ def _extract_netlist(
     # binds `nfet_body_isolated[i]`, any other `nfet_body`. The gate layers
     # registered for it are connected below (`flavour_isolated_gates`).
     flavour_isolated_gates: list[kdb.Region] = []
-    for flavour, f_nfet_sd, f_nfet_gate, f_pfet_sd, f_pfet_gate, terminals in zip(
+    for (
+        flavour,
+        f_nfet_sd,
+        f_nfet_gate,
+        f_pfet_sd,
+        f_pfet_gate,
+        terminals,
+        recognition,
+    ) in zip(
         deck.mos_flavours,
         flavour_nfet_sd,
         flavour_nfet_gate,
         flavour_pfet_sd,
         flavour_pfet_gate,
         flavour_terminals,
+        flavour_recognition_sd,
         strict=True,
     ):
         circuit = l2n.netlist().circuit_by_name(top_cell.name)
@@ -6520,6 +6487,7 @@ def _extract_netlist(
             nfet_body,
             flavour_body.get(flavour.flavour, nwell),
             (isolation_islands, nfet_body_isolated),
+            recognition,
         )
         for device in l2n.netlist().circuit_by_name(top_cell.name).each_device():
             if device.id() not in before_ids:

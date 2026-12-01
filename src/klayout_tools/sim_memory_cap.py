@@ -51,10 +51,10 @@ def validate_mem_per_worker_mb(value: Any) -> int | float | None:
     return value
 
 
-def read_available_bytes(path: str = MEMINFO_PATH) -> int | None:
-    """``MemAvailable`` (fallback ``MemTotal``) from ``path`` in bytes, or
-    ``None`` when the file is unreadable or carries neither field (non-Linux
-    hosts have no ``/proc/meminfo``)."""
+def read_meminfo_bytes(path: str = MEMINFO_PATH) -> dict[str, int]:
+    """Every ``/proc/meminfo`` field in ``path`` in bytes (kB -> bytes);
+    empty when the file is unreadable (non-Linux hosts have no
+    ``/proc/meminfo``)."""
     fields: dict[str, int] = {}
     try:
         with open(path, encoding="ascii", errors="replace") as handle:
@@ -64,7 +64,15 @@ def read_available_bytes(path: str = MEMINFO_PATH) -> int | None:
                 if parts and parts[0].isdigit():
                     fields[name.strip()] = int(parts[0]) * 1024  # kB -> bytes
     except OSError:
-        return None
+        return {}
+    return fields
+
+
+def read_available_bytes(path: str = MEMINFO_PATH) -> int | None:
+    """``MemAvailable`` (fallback ``MemTotal``) from ``path`` in bytes, or
+    ``None`` when the file is unreadable or carries neither field (non-Linux
+    hosts have no ``/proc/meminfo``)."""
+    fields = read_meminfo_bytes(path)
     return fields.get("MemAvailable", fields.get("MemTotal"))
 
 
@@ -138,3 +146,26 @@ def resolve_pool(
         f"{cap}."
     )
     return cap, {"max_workers": cap, **env}
+
+
+def resolve_deck_pool(
+    backend: str, max_workers: int | None, options: dict[str, Any]
+) -> tuple[int, dict[str, Any]]:
+    """The deck-list pool (issue #8373): :func:`resolve_pool` for the path
+    that runs its units in this process and so needs the width itself, not
+    only the cap. Returns the width to build the unit pool with -- ``1`` on
+    ``local``, otherwise the ``max_workers`` :func:`resolve_pool` reports
+    (the request or the CPU default, the ``$KLT_SIM_MAX_WORKERS`` clamp,
+    then the memory cap) -- and that same ``environment`` block for the deck
+    report. An off-host backend has no pool on the client -- the worker
+    resolves its own from the forwarded option -- and yields ``(0, {})``.
+
+    A deck run is one sweep, so the clamp notices are deduped per call
+    (``sim._reset_worker_cap_notices``, as ``run_sim`` does for corners)
+    rather than once per process.
+    """
+    from . import sim
+
+    sim._reset_worker_cap_notices()
+    _, environment = resolve_pool(backend, max_workers, options, None)
+    return environment.get("max_workers", 0), environment

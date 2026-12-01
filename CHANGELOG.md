@@ -25,6 +25,19 @@ not `klt --version`, if you need to detect this kind of drift. See
   patterns once per cell and lets KLayout's recursive iterator skip the
   matched subtrees, instead of walking every instance in Python. The
   resulting labels are unchanged.
+- **gf180mcu recognises the 6 V native-Vt NMOS `nfet_06v0_nvt`** (issue
+  #8334, 2026-11-30, additive, no `schema_version` change): the curated
+  deck ignored `NAT` (5/0), so a native device extracted as a regular
+  `nfet_06v0`, and a `subckt-call` reference naming `nfet_06v0_nvt` was
+  rejected as "not a known device". A new `06v0_nvt` MOS flavour, declared
+  ahead of `06v0`, claims an NMOS gate under `NAT` and `Dualgate` (55/0),
+  outside `Nwell` and `DNWELL` (12/0). It binds `nfet_06v0_nvt` under
+  `klt extract --pdk`, mirroring the PDK runset's `ngate_nat`. The
+  reference reader now accepts the model with no `reference.device_map`,
+  and `options.compare_mos_flavour: true` tells it apart from a regular
+  6 V NFET. `devices[].class` stays `"nfet"`. Known divergences from the
+  runset, which emits no MOS card here: `NAT` without `Dualgate` binds
+  `nfet_03v3`, and `NAT` under `DNWELL` binds `nfet_06v0`.
 - **`klt sta` no longer flags rounding-only worst-path/aggregate
   differences as `inconsistent`** (issue #8324, 2026-11-30, `klt sta`
   `schema_version` unchanged, no field added or removed): the engine's
