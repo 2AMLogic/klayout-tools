@@ -137,7 +137,7 @@
         },
         {
           "name": "route",
-          "summary": "route between labelled pins of an already-placed layout",
+          "summary": "route between the pins of an already-placed layout",
           "doc": "https://github.com/2AMLogic/klayout-tools/blob/main/docs/cli/route.md"
         },
         {

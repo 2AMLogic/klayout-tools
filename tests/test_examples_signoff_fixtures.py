@@ -267,6 +267,14 @@ def test_committed_lvs_envelope_carries_the_current_check_blocks():
         assert lvs[block]["reason"], f"{block} must say why it checked nothing"
         assert lvs[block]["findings"] == []
     assert "hints_applied" in lvs
+    # Issue #8197: the effective top-level pin anchoring state is a named
+    # block on every report -- here off, since the fixture's plain-element
+    # reference form defaults anchoring off and the request does not opt in.
+    assert lvs["top_level_pin_anchoring"] == {
+        "enabled": False,
+        "anchored_pin_count": 0,
+    }
+    assert lvs["options"]["anchor_top_level_pins"] is None
 
 
 def test_manifest_pin_still_matches_the_committed_drc_envelope():

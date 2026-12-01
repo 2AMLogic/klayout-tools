@@ -78,7 +78,7 @@ def _convert_layout_netlist(
 
 
 def _reject_subckt_call_layout_netlist(path: str, text: str) -> None:
-    """Issue #2972: the layout-side twin of `_read_reference_netlist`'s
+    """Issue #2972: the layout-side twin of `read_reference_netlist`'s
     simulation-form guard. `klt extract --pdk` writes PDK-bound MOS `X` cards;
     read back unguarded they are undefined-subcircuit instances (zero layout
     devices, a topology cascade) rather than a form-mismatch error."""
