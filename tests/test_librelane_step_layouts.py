@@ -15,13 +15,13 @@ Read the case names with care: at the pin ``klayout.drc/001-drc_clean``
 expects violations and ``002-drc_vios`` expects none. A row asserts what its
 handler says, not what its directory is called.
 
-Three gates, each a skip with a specific reason and never a failure:
+The test prerequisites depend on the row:
 
 - the corpus cache (``requires_corpus("step-unit-tests")``, issue #8207);
 - a real sky130A install, for the rows that need the PDK's own deck, its
   LEF/GDS views or its SPICE pin orders (CI ships Liberty data only);
-- the standalone ``klayout`` binary for ``--engine klayout`` rows, and the
-  ``netgen`` binary for the netgen-engine LVS rows.
+- standalone KLayout for native DRC (>= 0.30.12 for the two clean-GDS
+  assertions), and the ``netgen`` binary for netgen-engine LVS.
 
 Every row reads its case's ``config.json`` the way LibreLane's step does --
 the deck, its ``-rd`` switches, the top cell, the cell library, the pin-order
@@ -39,6 +39,7 @@ import pytest
 
 from helpers import librelane_step_cases as cases
 from helpers.librelane_corpus import corpus_provenance, requires_corpus
+from klayout_tools.drc_klayout_app import _klayout_app_version
 from klayout_tools.drc_klayout_list import list_klayout_deck_rule_categories
 
 pytestmark = requires_corpus(cases.CORPUS)
@@ -55,14 +56,33 @@ def attest_corpus(record_property):
 
 
 @pytest.fixture(scope="module")
-def native_manifest(tmp_path_factory) -> Path:
+def native_klayout_version() -> str | None:
+    if cases.KLAYOUT_BINARY is None:
+        pytest.skip(cases.NO_KLAYOUT)
+    return _klayout_app_version(cases.KLAYOUT_BINARY)
+
+
+@pytest.fixture
+def attest_native_klayout(row, native_klayout_version, record_property):
+    version = native_klayout_version
+    record_property("klt_native_klayout_version", version or "unknown")
+    if row.case in {"002-drc_vios", "003-no-drc"} and (
+        version is None or tuple(map(int, version.split("."))) < (0, 30, 12)
+    ):
+        pytest.skip(
+            f"Standalone KLayout {version or 'unknown'}: this clean GDS requires "
+            ">= 0.30.12 (0.30.10 reports four m3.4 enclosure findings; "
+            "https://github.com/2AMLogic/klayout-tools/issues/8394)"
+        )
+
+
+@pytest.fixture(scope="module")
+def native_manifest(tmp_path_factory, native_klayout_version) -> Path:
     """The deck's declared rule categories under LibreLane's switches, derived
     once by klt's empty-layout listing and written as an
     ``--expect-rule-categories-file`` manifest. The names come from the deck
     alone, never from an accepted run, so a coverage assertion made with them
     is not circular."""
-    if cases.KLAYOUT_BINARY is None:
-        pytest.skip(cases.NO_KLAYOUT)
     variant = cases.install(cases.NATIVE_DECK)
     native, deck_vars = cases.native_args(variant, top="inverter")
     deck_file = native[native.index("--deck-file") + 1]
@@ -105,6 +125,7 @@ def _assert_verdict(
 
 
 @pytest.mark.parametrize("row", cases.KLAYOUT_DRC, ids=lambda row: row.case)
+@pytest.mark.usefixtures("attest_native_klayout")
 def test_klayout_drc_verdict_is_the_class_the_handler_asserts(
     row, record_property, capsys, native_manifest
 ):
@@ -120,8 +141,6 @@ def test_klayout_drc_verdict_is_the_class_the_handler_asserts(
     config = cases.config_of("klayout.drc", row.case)
     assert config["PDK"] == cases.VARIANT
     gds = cases.case_dir("klayout.drc", row.case) / "inverter.gds"
-    if cases.KLAYOUT_BINARY is None:
-        pytest.skip(cases.NO_KLAYOUT)
     native, _ = cases.native_args(
         cases.install(cases.NATIVE_DECK), config["DESIGN_NAME"]
     )
@@ -261,6 +280,7 @@ def test_magic_drc_curated_verdict_is_the_class_the_handler_asserts(
 
 
 @pytest.mark.parametrize("row", cases.MAGIC_VALID, ids=lambda row: row.case)
+@pytest.mark.usefixtures("attest_native_klayout")
 def test_magic_drc_native_verdict_agrees_with_the_curated_one(
     row, record_property, capsys, tmp_path, native_manifest
 ):
@@ -268,8 +288,6 @@ def test_magic_drc_native_verdict_agrees_with_the_curated_one(
     switches and its rule coverage proven. Magic's handler is the oracle for
     the class; the curated deck is klt's own, so for a row with no trustworthy
     handler the two klt engines must at least agree with each other."""
-    if cases.KLAYOUT_BINARY is None:
-        pytest.skip(cases.NO_KLAYOUT)
     layout, _ = cases.magic_layout(capsys, tmp_path, row, record_property)
     top = cases.config_of("magic.drc", row.case)["DESIGN_NAME"]
     native, _ = cases.native_args(cases.install(cases.NATIVE_DECK), top)
@@ -465,8 +483,6 @@ def test_netgen_lvs_spm_reaches_the_comparison(
     """
     if engine == "netgen" and cases.NETGEN_BINARY is None:
         pytest.skip("netgen is not installed on this machine")
-    if engine == "klayout" and cases.KLAYOUT_BINARY is None:
-        pytest.skip(cases.NO_KLAYOUT)
     expected = row.compared[engine]
     request = _lvs_request(tmp_path, row, engine, ("spm.pnl.v",), _lvs_inputs(row))
     run = cases.klt(capsys, "lvs", str(request))

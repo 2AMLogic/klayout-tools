@@ -377,7 +377,7 @@ class LvsRow:
 
 
 #: ``spm.pnl.v`` still instantiates the zero-port ``test_cell test_instance();``
-#: (#8291 made klt accept that); the two engines then disagree about *why* the
+#: (#8298 made klt accept that); the two engines then disagree about *why* the
 #: design does not match, so each engine's outcome is pinned on its own.
 SPM_COMPARED = {
     "klayout": LvsOutcome(3, "mismatch", 2, {"topology": 2}),

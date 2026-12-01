@@ -35,14 +35,15 @@ scripts/fetch-librelane-corpora.sh
 uv run --extra dev pytest tests/test_librelane_step_layouts.py -rs
 ```
 
-About 40 s on the host the tables were measured on. Three gates, each a skip
-with a specific reason and never a failure:
+About 40 s on the host used for the tables. Each row checks the prerequisites
+it needs.
 
 | Gate | Rows it covers | Skip when |
 | ---- | -------------- | --------- |
 | `requires_corpus("step-unit-tests")` | every row | the corpus cache is absent (CI does not fetch it). A cache at the wrong commit is **not** skipped: the row runs and `corpus_root` refuses, naming the remedy |
 | a real sky130A install (`klt pdk find`) | the PDK-native deck, the DEF→GDS merge, the PDK pin-order files | no `~/.ciel`, `~/.volare`, `$PDK_ROOT` or `~/pdks` variant ships the file a row needs (CI stages Liberty data only) |
-| the `klayout` binary | every `--engine klayout` row | not on `$PATH` |
+| standalone `klayout` | native-deck DRC rows | binary absent from `$PATH`. KLayout LVS uses the Python module and can run without the binary |
+| standalone KLayout ≥ 0.30.12 | native-deck clean assertions for `klayout.drc/002-drc_vios` and `magic.drc/003-no-drc` | binary version below 0.30.12 or unreadable. On 0.30.10 the native deck reports four `m3.4` findings on these inputs. [#8394](https://github.com/2AMLogic/klayout-tools/issues/8394) |
 | the `netgen` binary | the netgen-engine LVS rows | not on `$PATH`; the `klayout`-engine rows still run |
 
 Without the cache every row skips with the helper's reason; that is the
@@ -59,8 +60,9 @@ default `pytest` run in CI.
 | Native deck | `libs.tech/klayout/drc/sky130A_mr.drc`, SHA-256 `caf4a6b08cb12f78d6bb2d120737424c786b3bae8d6489234b9b269e91107bfc` |
 | Magic / Netgen (operator) | Magic from LibreLane run 41607303564; Netgen 1.5.316 with LibreLane's own PDK revision and setup Tcl |
 
-Re-measure the tables on a deck bump or a pin bump; the row assertions are on
-classes and stay valid, the counts here do not.
+The two native clean assertions run on KLayout ≥ 0.30.12, the first version
+on which the zero count was verified. Counts in the results tables are from
+0.30.12. Re-measure them when the binary, deck or corpus pin changes.
 
 ## How a row reads its case
 
@@ -130,6 +132,18 @@ klt-generated **empty** layout, so the names come from the deck and not from
 the run being graded -- and asserts the manifest is what turns the verdict
 into `clean`. The negative control then proves the same deck flags `001`'s
 GDS.
+
+**The `m3.4` enclosure result depends on the binary.** The GDS inputs for
+`klayout.drc/002-drc_vios` and `magic.drc/003-no-drc` are byte-identical.
+With the same sky130A deck and switches on Ubuntu, 0.30.10 reported four
+`m3.4` findings on each, and 189 total findings on the known-bad `001`.
+On 0.30.12 the counts were zero on each clean input and 185 on `001`.
+The operator reproduced the difference with the single 65 nm enclosure rule
+in both flat and hierarchical modes. Expanding each of the 58 via2 polygons
+by 65 nm left zero area outside merged metal3. On a single-via control,
+both versions flagged a 50 nm enclosure on all four sides and accepted
+100 nm. Version 0.30.11 is unmeasured.
+[Operator measurements](https://github.com/2AMLogic/klayout-tools/pull/8294#issuecomment-7299546606)
 
 ### `klayout.xor` (6 cases, `klt diff --flattened`)
 
@@ -242,11 +256,11 @@ table records the pinned expectation and the measured replay separately.
 
 ## Disagreements filed
 
-Each was confirmed against the pin before filing; all three are klt's, so all
-three are filed here. Nothing was filed upstream.
+The project tracks the following disagreements against the pinned corpus.
 
 | Case | The disagreement | Issue |
 | ---- | ---------------- | ----- |
+| `klayout.drc/002-drc_vios`, `magic.drc/003-no-drc` | standalone KLayout 0.30.10 reports four `m3.4` violations on each clean layout, where 0.30.12 reports zero | [#8394](https://github.com/2AMLogic/klayout-tools/issues/8394) |
 | `magic.drc/005-bad-def` | `klt place-and-route --from-def` accepted a malformed DEF (doubled `;` at line 33) that Magic rejects, and the merged stream read clean | [#8289](https://github.com/2AMLogic/klayout-tools/issues/8289), fixed by [#8296](https://github.com/2AMLogic/klayout-tools/pull/8296); the test row now asserts the error envelope directly |
 | `netgen.lvs/001-success-top-level-pins` | a Magic-extracted layout netlist in subcircuit-call form is refused; there is no `layout.form` conversion | [#8306](https://github.com/2AMLogic/klayout-tools/issues/8306) |
 | `netgen.lvs/002-success-flatten`, `003-fail-no-flatten` | a zero-port instantiated cell was refused for want of a pin order; it is accepted now and both rows reach the comparison on both engines | [#8291](https://github.com/2AMLogic/klayout-tools/issues/8291), fixed by [#8298](https://github.com/2AMLogic/klayout-tools/pull/8298) |
@@ -260,8 +274,10 @@ Every test records a `librelane_corpus` property with the corpus, URL, the
 pin its cache was verified at (marker and real `HEAD`) and the path, plus
 `klt_*` properties with what the run observed -- exit code, `status`,
 `violation_count`, `rule_counts`, the deck's `content_hash`, the XOR polygons
-by layer, the label result, each LVS diagnostic. With `--junitxml` they are
-in the report; this document's tables were read off them.
+by layer, the label result, each LVS diagnostic. Every native-deck DRC row
+also records `klt_native_klayout_version` from the standalone binary,
+including the malformed GDS and the two version-gated skips. Pass
+`--junitxml` to include these properties in the report.
 
 ## Re-deriving these facts
 
