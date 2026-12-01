@@ -2712,9 +2712,9 @@ UNMODELED_VOLTAGE_MARKERS: dict[tuple[int, int], str] = {
 # distinguish -- there is no per-instance layer marking "this cap uses the
 # 1.5fF option" the way `requires`/`excludes` narrows other device classes
 # below). `topmin1_metal` for `5LM` is `Metal4` (46/0, `metal4.not(metal4_res)`
-# in the official deck; this curated deck does not model `metal4_res`, the
-# separately-marked-resistor exclusion -- an unmodelled, narrow gap, mirrors
-# the "curated starter subset" scope guard elsewhere in this file).
+# in the official deck; this curated deck does not subtract `metal4_res` from
+# the plate (it extracts `rm4` separately, #8354) -- an unmodelled, narrow gap,
+# mirrors the "curated starter subset" scope guard elsewhere in this file).
 #
 # `top_plate`/`bottom_plate` are `FuseTop`/`Metal4`. `Metal4` is part of this
 # deck's `metals` connectivity stack (#220) -- `extract.py`'s bottom-plate
@@ -2897,6 +2897,16 @@ UNMODELED_VOLTAGE_MARKERS: dict[tuple[int, int], str] = {
 # `+rsh_rm1=0.09` / `+rsh_tm6k=60e-3` etc. process-corner parameters (see
 # below), which agree bit-for-bit.
 #
+# `rm4` (issue #8354) is newer than that pin: at `f6eeac7` (this module's
+# `_GF180MCU_LVS_COMMIT`) `res_derivations.lvs` adds `rm4_res =
+# metal4.and(metal4_res)` (`metal4_res` 110/14) and `res_extraction.lvs`
+# extracts `resistor('rm4', 0.09, NResistor)` `unless METAL_LEVEL` is
+# `4LM`/`3LM`/`2LM`, and `sm141064.ngspice` declares `.subckt rm4` with
+# `rsh_rm4=0.09`. On 4LM, Metal4 is the top metal, so the PDK reports a
+# marked Metal4 strip as `tm*` there; this 5LM deck reports it as `rm4`
+# (measured: 6x1 um strip, `tm11k` 0.24 ohm native 4LM vs `rm4` 0.54 ohm
+# native 5LM/6LM and here). `rm5` (marked Metal5 on 6LM) is not modelled.
+#
 # Marker layers, from `layers_definitions.lvs`:
 #
 #     metal1_res  110/11  (`metal1_res = get_polygons(110, 11)`)
@@ -2926,13 +2936,13 @@ UNMODELED_VOLTAGE_MARKERS: dict[tuple[int, int], str] = {
 # here where upstream would cut it -- a narrow, undrawn-in-practice corner
 # (a resistor terminal and a MiM cap plate sharing the same Metal5 polygon).
 #
-# `rm1`/`rm2`/`rm3`/`tm6k`/`tm9k`/`tm11k`/`tm30k` open research item
+# `rm1`-`rm4`/`tm6k`/`tm9k`/`tm11k`/`tm30k` open research item
 # (resolves this issue's own open item 1, mirroring #1621's identical gate
 # for sky130): **unlike** sky130's `res_generic_mN` bare-`.model`-only
 # carve-out, gf180mcu's own vendored ngspice model tree
 # (`libs.tech/ngspice/sm141064.ngspice`, the same file
 # `pdk_models.py`'s module docstring already cites for `ppolyf_u`) declares a
-# real two-terminal `.subckt` for **every one** of these seven device names,
+# real two-terminal `.subckt` for **every one** of these eight device names,
 # confirmed by direct inspection of a real fetched `gf180mcuB` install:
 #
 #     .subckt rm1 1 2 r_length=l r_width=w dtemp=0 par=1 s=1
@@ -2940,7 +2950,7 @@ UNMODELED_VOLTAGE_MARKERS: dict[tuple[int, int], str] = {
 #       rb 1 2 r='r_temp*r_n*(r_rsh0+...)'
 #     .ends rm1
 #
-# (and identically-shaped `.subckt rm2`/`rm3`/`tm6k`/`tm9k`/`tm11k`/`tm30k`
+# (and identically-shaped `.subckt rm2`-`rm4`/`tm6k`/`tm9k`/`tm11k`/`tm30k`
 # blocks), each keyed by the same `r_length`/`r_width` call-site parameter
 # convention `ppolyf_u`/`ppolyf_u_1k` already use (`_RESISTOR_PARAM_STYLE`).
 # Further cross-checked against the same install's reference CDL testcases
@@ -2950,7 +2960,7 @@ UNMODELED_VOLTAGE_MARKERS: dict[tuple[int, int], str] = {
 # `+rsh_rm1=0.09` / `+rsh_tm6k=60e-3` process-corner parameters (in
 # `sm141064.ngspice`, same file) agree with `res_extraction.lvs`'s own
 # `0.09`/`0.06` literals above. So -- unlike sky130's five metal-resistor
-# classes -- all seven of these gf180mcu classes **do** get a
+# classes -- all eight of these gf180mcu classes **do** get a
 # `_RESISTOR_MODEL_TABLE` binding entry (see `pdk_models.py`).
 #
 # `tm6k`/`tm9k`/`tm11k`/`tm30k` share *identical* recognition geometry
@@ -3487,39 +3497,25 @@ EXTRACTION_DECK = ExtractionDeck(
                 "gf180mcu_fd_pr__efuse",
             ),
         ),
-        # Drawn metal resistors `rm1`/`rm2`/`rm3` (issue #1640, mirroring sky130's
-        # `res_generic_m1`..`m5`, #1621) -- see the module docstring's derivation
-        # note above. Plain 2-terminal `resistor(...)` each: no bulk terminal, so
-        # `bulk_to_substrate` stays `False`.
-        ResistorDevice(
-            name="rm1",  # gf180mcu_fd_pr__rm1 (subckt "rm1")
-            body=(34, 0),  # Metal1
-            marker=(110, 11),  # metal1_res
-            sheet_rho_ohm_sq=0.09,  # res_extraction.lvs: resistor('rm1', 0.09, ...)
-            provenance=_gf180mcu_lvs_provenance(
-                "libs.tech/klayout/tech/lvs/rule_decks/res_extraction.lvs",
-                "gf180mcu_fd_pr__rm1",
-            ),
-        ),
-        ResistorDevice(
-            name="rm2",  # gf180mcu_fd_pr__rm2 (subckt "rm2")
-            body=(36, 0),  # Metal2
-            marker=(110, 12),  # metal2_res
-            sheet_rho_ohm_sq=0.09,  # res_extraction.lvs: resistor('rm2', 0.09, ...)
-            provenance=_gf180mcu_lvs_provenance(
-                "libs.tech/klayout/tech/lvs/rule_decks/res_extraction.lvs",
-                "gf180mcu_fd_pr__rm2",
-            ),
-        ),
-        ResistorDevice(
-            name="rm3",  # gf180mcu_fd_pr__rm3 (subckt "rm3")
-            body=(42, 0),  # Metal3
-            marker=(110, 13),  # metal3_res
-            sheet_rho_ohm_sq=0.09,  # res_extraction.lvs: resistor('rm3', 0.09, ...)
-            provenance=_gf180mcu_lvs_provenance(
-                "libs.tech/klayout/tech/lvs/rule_decks/res_extraction.lvs",
-                "gf180mcu_fd_pr__rm3",
-            ),
+        # Drawn metal resistors `rm1`-`rm4` (issue #1640, mirroring sky130's
+        # `res_generic_m1`..`m5`, #1621; `rm4` issue #8354) -- see the module
+        # docstring's derivation note above. Plain 2-terminal `resistor(...)`
+        # each (`res_extraction.lvs`: `resistor('rmN', 0.09, NResistor)`): no
+        # bulk terminal, so `bulk_to_substrate` stays `False`. Metal4 is a
+        # routing level on this deck's 5LM stack, so `rm4` is unconditional
+        # like `rm1`-`rm3` (upstream gates it off only on 2LM/3LM/4LM).
+        *(
+            ResistorDevice(
+                name=f"rm{level}",  # gf180mcu_fd_pr__rmN (subckt "rmN")
+                body=(metal, 0),  # MetalN
+                marker=(110, 10 + level),  # metalN_res
+                sheet_rho_ohm_sq=0.09,
+                provenance=_gf180mcu_lvs_provenance(
+                    "libs.tech/klayout/tech/lvs/rule_decks/res_extraction.lvs",
+                    f"gf180mcu_fd_pr__rm{level}",
+                ),
+            )
+            for level, metal in ((1, 34), (2, 36), (3, 42), (4, 46))
         ),
         # Top-metal thickness flavour set `tm6k`/`tm9k`/`tm11k`/`tm30k`
         # (issue #1640, mirroring `ppolyf_u_1k`'s `flavour_option="poly_res"`

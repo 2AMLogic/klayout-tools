@@ -2465,6 +2465,7 @@ passes LVS silently.
 | `gf180mcu` | `rm1` | `gf180mcu_fd_pr__rm1` (drawn Metal1 resistor, issue #1640) | `Metal1` 34/0 | `metal1_res` 110/11 | — | **0.09 Ω/□** | — |
 | `gf180mcu` | `rm2` | `gf180mcu_fd_pr__rm2` | `Metal2` 36/0 | `metal2_res` 110/12 | — | **0.09 Ω/□** | — |
 | `gf180mcu` | `rm3` | `gf180mcu_fd_pr__rm3` | `Metal3` 42/0 | `metal3_res` 110/13 | — | **0.09 Ω/□** | — |
+| `gf180mcu` | `rm4` | `gf180mcu_fd_pr__rm4` (drawn Metal4 resistor, issue #8354; 5LM/6LM class, see the stack note below the table) | `Metal4` 46/0 | `metal4_res` 110/14 | — | **0.09 Ω/□** | — |
 | `gf180mcu` | `efuse` | `gf180mcu_fd_pr__efuse` (eFuse, issue #4312; link `Poly2 & plfuse` inside `efuse_mk`, anode = `Poly2 & lvs_source` 100/8, cathode = the rest of that shape; `A` is always the anode net and `B` the cathode net, whatever the orientation; `klt lvs` leaves `R` out of the compare by default, as the PDK does) | `Poly2` 30/0 | `plfuse` 125/5 | `efuse_mk` 80/5 (scope) | **28.5714 Ω/□** | — |
 | `gf180mcu` | `tm6k`/`tm9k`/`tm11k`/`tm30k` | `gf180mcu_fd_pr__tm{6k,9k,11k,30k}` (top-metal thickness flavour, `METAL_TOP` default `9K`, caller-selectable via `--deck-option metal_top=`) | `Metal5` 81/0 (this curated deck's own top-of-stack — see `decks/gf180mcu.py`'s module docstring for the 6LM/`MetalTop` approximation this makes) | `metal5_res` 110/15 | — | **0.06/0.04/0.04/0.0095 Ω/□** | — |
 
@@ -2527,11 +2528,34 @@ in the real sky130 device library — only a bare `.model
 sky130_fd_pr__res_generic_mN r ...` card — so `--pdk` leaves them as the
 bare `R`-card form, never a guessed `X` subcircuit call; see "SPICE model
 binding" below and the "no gen generator yet" note under "Resistor
-flavours beyond what's wired". gf180mcu's `rm1`/`rm2`/`rm3`/`tm6k`/`tm9k`/
-`tm11k`/`tm30k` (issue #1640) are the opposite case: all seven **do** have a
-real two-terminal `.subckt` in the vendored `sm141064.ngspice` device
+flavours beyond what's wired". gf180mcu's `rm1`..`rm4`/`tm6k`/`tm9k`/
+`tm11k`/`tm30k` (issues #1640, #8354) are the opposite case: all eight **do**
+have a real two-terminal `.subckt` in the vendored `sm141064.ngspice` device
 library, so `--pdk` binds each to a genuine `X` subcircuit call, the same as
 `ppolyf_u`/`ppolyf_u_1k` above — see "SPICE model binding" below.
+
+**gf180mcu `rm4` depends on the metal stack; this deck models 5LM.** The
+curated `gf180mcu` deck models the 5LM stack: Metal5 is its top metal (the
+`tm*` row above), and Metal4 is an ordinary routing level. So a Metal4 strip
+under `metal4_res` (110/14) is always extracted as `rm4` at 0.09 Ω/□, with no
+stack option. The PDK's own runset (`res_extraction.lvs` at open_pdks
+`f6eeac7d`) agrees on 5LM and 6LM, but on **4LM** Metal4 *is* the top metal,
+and the same strip is a top-metal `tm*` device. Measured on one 6 µm × 1 µm
+marked Metal4 strip with `metal_top=11K` (issue #8354):
+
+| Same GDS | This deck | Native 4LM | Native 5LM | Native 6LM |
+| --- | --- | --- | --- | --- |
+| Marked Metal4 | `rm4`, 0.54 Ω | `tm11k`, 0.24 Ω | `rm4`, 0.54 Ω | `rm4`, 0.54 Ω |
+
+The 4LM result is **not reproduced**: a 4LM design gets `rm4` at 0.54 Ω here
+where the foundry reports `tm11k` at 0.24 Ω, so compare such a design with
+`--engine klayout-runset`, or against a reference that uses `rm4`. Marked
+Metal5 (110/15) on a 6LM stack was not measured, and this deck still reports
+it as `tm*` only. The `metal_top` option selects among the Metal5 `tm*`
+flavours only, and does not change the `rm4` result. A marked Metal4 strip
+next to a MiM capacitor (whose bottom plate is also Metal4) extracts as one
+`rm4` and one cap. The deck still does not subtract `metal4_res` from the
+cap's bottom plate, so a marker drawn *over* a bottom plate is not modelled.
 
 KLayout computes `R = L / W * sheet_rho` from the recognised segment's own
 geometry, corrected by `klt extract` itself (issue #518) to
@@ -5573,8 +5597,8 @@ convention), so combining `--pdk` with a non-default flavour emits
 flavour changes *which* subcircuit is called; it never changes
 `devices[].class` handling or the extracted resistance, which the deck
 computes from that flavour's own sheet rho either way. The same is true of
-`rm1`/`rm2`/`rm3` and every value `--deck-option metal_top=` accepts
-(`tm6k`/`tm9k`/`tm11k`/`tm30k`, issue #1640) — all seven have a real,
+`rm1`..`rm4` and every value `--deck-option metal_top=` accepts
+(`tm6k`/`tm9k`/`tm11k`/`tm30k`, issues #1640, #8354) — all eight have a real,
 two-terminal `.subckt` in `sm141064.ngspice` (confirmed the same way), so
 none of them fall back to a bare `R` card under `--pdk` either.
 
@@ -9592,7 +9616,8 @@ above, issue #217). The following remain out of scope:
   high-sheet-rho variant (the `_2k`/`_3k` siblings are geometrically
   indistinguishable from `_1k` in a drawn layout — see `decks/gf180mcu.py`)
   and, since issue #1640, its drawn `Metal1`/`Metal2`/`Metal3` resistor
-  family (`rm1`/`rm2`/`rm3`) plus its top-metal thickness flavour set
+  family (`rm1`/`rm2`/`rm3`; `Metal4`'s `rm4` since issue #8354, 5LM
+  stack only — see "Drawn resistors") plus its top-metal thickness flavour set
   (`tm6k`/`tm9k`/`tm11k`/`tm30k`, `METAL_TOP` default `9K`), but not its
   salicided or N+ poly, diffusion, or well resistors. These remaining
   flavours are deliberately excluded rather than approximated — see "Drawn
