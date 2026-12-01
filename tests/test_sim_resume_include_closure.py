@@ -286,5 +286,84 @@ def test_unresolvable_closure_differs_from_every_resolved_one(tmp_path):
 
     unresolved = _key(tmp_path)
 
-    assert [set(entry) for entry in unresolved] == [{"unresolved"}]
+    assert [set(entry) for entry in unresolved] == [{"unresolved", "nonce"}]
     assert unresolved != resolved
+    # Fail closed: an unverified closure never matches itself on a later run.
+    assert _key(tmp_path) != unresolved
+
+
+def _write_wide_divider(directory: Path, files: int, load_ohms: int = 1000) -> None:
+    """``body.spice`` -> ``parts.inc`` -> ``files - 1`` one-comment files, then
+    ``load.inc``: ``files`` distinct include files in total (`parts.inc`
+    counted)."""
+    (directory / "body.spice").write_text(BODY)
+    fillers = [f"f{i}.inc" for i in range(files - 2)]
+    for name in fillers:
+        (directory / name).write_text("* empty\n")
+    lines = "".join(f'.include "{n}"\n' for n in (*fillers, "load.inc"))
+    (directory / "parts.inc").write_text(lines)
+    (directory / "load.inc").write_text(f"R2 out 0 {load_ohms}\n")
+
+
+@pytest.mark.parametrize("files", [64, 65, 70])
+def test_closure_key_follows_the_chain_past_the_staging_cap(tmp_path, files):
+    # Off-host staging refuses > MAX_STAGED_INCLUDES files; a local run reads
+    # them all, so the key must still see a nested edit (issue #8395 review).
+    _write_wide_divider(tmp_path, files)
+    key = _key(tmp_path)
+    assert len(key) == files and all(set(e) == {"sha256"} for e in key)
+    assert _key(tmp_path) == key
+    (tmp_path / "load.inc").write_text("R2 out 0 900\n")
+    assert _key(tmp_path) != key
+
+
+def test_closure_key_follows_the_chain_past_an_absolute_lib_outside_pdk_root(
+    tmp_path,
+):
+    _write_divider(tmp_path)
+    models = tmp_path / "models"
+    models.mkdir()
+    (models / "m.lib").write_text(".lib tt\n.endl tt\n")
+    body = tmp_path / "body.spice"
+    body.write_text(BODY + f'.lib "{models}/m.lib" tt\n')
+    key = _key(tmp_path)
+    assert key and all(set(e) == {"sha256"} for e in key)
+    assert _key(tmp_path) == key
+    (tmp_path / "load.inc").write_text("R2 out 0 900\n")
+    assert _key(tmp_path) != key
+
+
+def test_closure_key_follows_a_non_utf8_include_chain(tmp_path):
+    _write_divider(tmp_path)
+    (tmp_path / "parts.inc").write_bytes(b'* caf\xe9\n.include "load.inc"\n')
+    key = _key(tmp_path)
+    assert [set(e) for e in key] == [{"sha256"}, {"sha256"}]
+    (tmp_path / "load.inc").write_text("R2 out 0 900\n")
+    assert _key(tmp_path) != key
+
+
+@needs_ngspice
+@pytest.mark.parametrize("files", [64, 65])
+def test_edit_past_the_staging_cap_never_resumes_stale_corners(
+    tmp_path, monkeypatch, files
+):
+    _write_wide_divider(tmp_path, files)
+    request = _local_request(tmp_path)
+    artifacts = tmp_path / "results"
+    with monkeypatch.context() as patch:
+        _interrupt_after_first_record(patch)
+        with pytest.raises(_Interrupted):
+            sim.run_sim(str(request), artifacts_dir=str(artifacts), resume=True)
+    # Unchanged control: the saved corner is reused.
+    control = tmp_path / "control"
+    shutil.copytree(artifacts, control)
+    kept = sim.run_sim(str(request), artifacts_dir=str(control), resume=True)
+    assert kept["environment"]["resume"]["resumed_corners"] == 1
+    assert kept["status"] == "pass"
+
+    (tmp_path / "load.inc").write_text("R2 out 0 900\n")
+    resumed = sim.run_sim(str(request), artifacts_dir=str(artifacts), resume=True)
+    fresh = sim.run_sim(str(request), artifacts_dir=str(tmp_path / "fresh"))
+    assert resumed["environment"]["resume"]["resumed_corners"] == 0
+    assert _vout(resumed) == _vout(fresh)
+    assert resumed["status"] == fresh["status"] == "fail"

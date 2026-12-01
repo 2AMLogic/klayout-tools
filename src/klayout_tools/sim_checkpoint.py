@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import threading
+import uuid
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -210,13 +211,18 @@ def netlist_closure_key(
 
     Resolved by the same stager the off-host backends use
     (:func:`sim_staging.stage_netlist`), in its resolution order, skipping the
-    top deck (``netlist_sha256`` already covers it). A file read here is keyed
+    top deck (``netlist_sha256`` already covers it) -- but in its
+    ``local_identity`` mode: the off-host-only refusals (the 64-file/32 MiB
+    caps, an absolute `.lib` outside ``$PDK_ROOT``) say nothing about what a
+    local run reads, and letting them end the walk would blank out the hashing
+    of the whole ``.include`` chain. A file read here is keyed
     ``{"sha256"}`` -- verified bytes, no path, so moving the tree keeps the key.
     A directive left to the executing host is keyed ``{"host_resolved",
     "reason"}`` by its target string: its bytes were *not* verified, so it can
-    never pose as a hashed file. An unresolvable closure (e.g. a missing
-    include) is keyed ``[{"unresolved": <reason>}]``, which differs from every
-    resolved key, so recorded measurements never stand in for it.
+    never pose as a hashed file. A genuinely unreadable closure (a missing
+    include) is keyed ``[{"unresolved": <reason>, "nonce": <random>}]``: it
+    differs from every resolved key *and from itself on the next run*, so
+    recorded measurements never stand in for a closure that was not verified.
     """
     from . import sim_staging
 
@@ -225,9 +231,10 @@ def netlist_closure_key(
             netlist_path,
             netlist_staged_name="netlist.cir",
             roots=sim_staging.host_resolved_roots(request),
+            local_identity=True,
         )
     except sim_staging.IncludeStagingError as exc:
-        return [{"unresolved": str(exc)}]
+        return [{"unresolved": str(exc), "nonce": uuid.uuid4().hex}]
     key: list[dict[str, Any]] = [
         {"sha256": sha256_file(item.source_path or item.local_path)}
         for item in staged.includes

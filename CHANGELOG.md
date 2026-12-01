@@ -22,7 +22,10 @@ not `klt --version`, if you need to detect this kind of drift. See
   old samples into the report (a fresh run failing with exit 3 resumed to a
   pass). The fingerprint now keys the resolved include closure: included
   file bytes, host-resolved targets by target string, and an unresolvable
-  closure as never matching a resolved one. Decks without includes keep
+  closure as never matching anything, itself included. The closure is walked
+  with local semantics, so the off-host staging refusals (more than 64
+  include files or 32 MiB, an absolute `.lib` outside `$PDK_ROOT`) do not
+  stop it and a nested edit is still seen on such decks. Decks without includes keep
   their fingerprint. Checkpoints and shard maps written earlier for decks
   with includes no longer match: the checkpoint is ignored and the shard map
   is refused with `resume_fingerprint_mismatch`.

@@ -4355,7 +4355,10 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   `.include`s other files, the fingerprint also covers that closure (issue
   #8395): each included file's bytes, a host-resolved target
   (`models.pdk_root`, `$PDK_ROOT`) by its target string, and an unresolvable
-  closure (a missing include) as never matching a resolved one; the same key
+  closure (a missing include) as never matching anything, itself included
+  (such a deck does not resume). The closure is walked with local semantics:
+  the off-host staging limits (64 include files, 32 MiB, an absolute `.lib`
+  outside `$PDK_ROOT`) do not apply to this key. The same key
   guards the batch shard map (`--resume`, `--attach`). A deck without
   includes keeps its earlier fingerprint, while a checkpoint or shard map
   written before #8395 for a deck with includes no longer matches. The checkpoint
