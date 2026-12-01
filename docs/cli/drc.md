@@ -53,6 +53,9 @@ klt drc --check <report.json> [<file>] [--rerun] [--format text|json]
   unchanged (`violations` before `coverage`, the two cap fields directly
   ahead of `violations`), so an uncapped report stays byte-identical to
   before the flag applied to this engine.
+  Rejected with `--check` (cheap or `--rerun`, any `N` including `0`):
+  `--check --rerun` replays the committed report's own recorded cap
+  instead (issue #8226) — see "`--check` / `--rerun`" below.
 - `--deck` — the DRC deck to run for `--engine curated` (the default);
   required in that case, ignored for `--engine klayout`. Currently: `sky130`,
   `gf180mcu`, `sg13g2`, `sg13cmos5l`. Adding a new family's curated deck (registry wiring,
@@ -5397,6 +5400,28 @@ with the standard error envelope, exit `1`). Regenerating the report is
 what acquires the recorded name; there is deliberately no `--top` override
 on `--check --rerun`, because the replay's scope must be the report's own
 recorded evidence, not the re-runner's independent memory of it.
+
+**Violation cap on the rerun (issue #8226).** A report recorded with
+`--max-violations N` where the cap bit carries `violations_truncated: true`
+and `violations_serialized: N`, on either engine; `--rerun` replays
+`violations_serialized` as the fresh run's cap, so an unchanged layout and
+deck re-verify as `match` (exit `0`), `N = 0` (summary-only) included.
+Before, the replay ran uncapped and every truncated report drifted on
+`violations`, `violations_truncated` and `violations_serialized` alone
+(exit `3`). A report without the pair — an uncapped run, or one whose cap
+was at or above its own count, which is byte-identical to uncapped — still
+replays uncapped. Real drift is not masked: a changed total
+(`violation_count`, `rule_counts`) even when the first `N` markers are
+identical, a total that falls to `N` or below (so the fresh report drops the
+truncation fields), and a moved, renamed or re-celled serialized marker all
+report `drifted` (exit `3`). A half-present or mistyped pair
+(`violations_truncated` not the boolean `true`, or `violations_serialized`
+missing, a boolean, not an integer, or negative) fails with the standard
+error envelope (exit `1`) rather than replaying uncapped. The cap and the
+recorded negative control below replay together; the control run is never
+capped. `--max-violations` itself is rejected alongside `--check`, cheap or
+`--rerun` (exit `1`): the replay's cap must be the report's own recorded
+evidence, the same rule as `--rules`, `--waivers` and `--tile`.
 
 **Negative control on the rerun (issue #8217).** A report recorded with
 `--negative-control` replays that control first, exactly as a fresh run
