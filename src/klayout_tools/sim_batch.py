@@ -1378,6 +1378,14 @@ BATCH_SHARDS_FILENAME = "batch-shards.json"
 #: different request (or is unreadable): refused before any S3 write.
 BATCH_SHARD_MANIFEST_CODE = "resume_fingerprint_mismatch"
 
+#: ``SimError.code`` for ``--attach`` with a shard map whose basename is not
+#: :data:`BATCH_SHARDS_FILENAME`. The resume machinery re-opens the map as
+#: ``<artifacts_dir>/<fixed name>`` rather than carrying the attached path, so
+#: the name is a real requirement; it is refused before the file is opened,
+#: with a code of its own so a filename refusal is not reported as the
+#: fingerprint mismatch :data:`BATCH_SHARD_MANIFEST_CODE` names (issue #8503).
+BATCH_SHARD_FILENAME_CODE = "batch_shard_manifest_filename"
+
 
 def _heartbeat(job_id: str, state: str | None, elapsed_s: float) -> None:
     """One progress line on stderr (never stdout: ``--format json`` stdout
@@ -3991,6 +3999,7 @@ __all__ = [
     "BATCH_RECEIPT_FILENAME",
     "BATCH_SHARDS_FILENAME",
     "BATCH_SHARD_MANIFEST_CODE",
+    "BATCH_SHARD_FILENAME_CODE",
     "BATCH_REPORT_FILENAME",
     "BATCH_RUNNER_IDENTITY_FILENAME",
     "BATCH_RUNNER_FEATURE_CODE",
