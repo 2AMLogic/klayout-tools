@@ -1830,8 +1830,8 @@ def check_lvs_report(
     report pinned in ``environment.layout_netlist_closure`` (issue #8424, see
     :func:`~klayout_tools.lvs_include_closure.closure_check_result`, which also
     lists unpinned coverage under ``skipped``). Each mismatch names the input
-    that moved -- never a single pass/fail bit. ``--layout`` replaces only the
-    top-level file; recorded includes are checked at their recorded paths.
+    that moved -- never a single pass/fail bit. ``--layout`` re-walks the
+    includes from the selected file (relative from it, absolute as written).
 
     Repo-scoped layout and reference paths resolve against the report's repo root
     (#2659, #4984). Bare reference strings in legacy or ``klayout-runset`` reports
@@ -1896,7 +1896,7 @@ def check_lvs_report(
                 include_repo_root=True,
             )
         )
-    result = closure_check_result(committed, report_path, checks)
+    result = closure_check_result(committed, report_path, checks, layout_path)
     result["advisories"] = version_drift_advisories(committed)
     return result
 

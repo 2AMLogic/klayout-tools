@@ -373,3 +373,116 @@ def test_external_scope_include_is_skipped(tmp_path):
 def test_rerun_excludes_only_for_reports_predating_the_keys(environment, expected):
     committed = {"environment": environment}
     assert lvs_include_closure.closure_rerun_excludes(committed) == expected
+
+
+# --------------------------------------------------------------------------- #
+# Consumer: --check --layout re-walks the includes from the selected file
+# --------------------------------------------------------------------------- #
+
+
+def _two_trees(tmp_path: Path, *, absolute: bool = False):
+    """Identical top-level files in ``A`` and ``B``, each with its own
+    ``tech library/mid.spice`` -> ``leaf.spice``. With ``absolute``, B's
+    top-level (the report's own layout) includes A's mid by absolute path, so
+    B's own tree is unused."""
+    root = _repo(tmp_path)
+    dirs = {}
+    for name in ("A", "B"):
+        d = root / name
+        (d / "tech library").mkdir(parents=True)
+        (d / "top.spice").write_text('.include "tech library/mid.spice"\n')
+        (d / "tech library" / "mid.spice").write_text(".inc leaf.spice\n")
+        (d / "tech library" / "leaf.spice").write_text(LEAF)
+        dirs[name] = d
+    if absolute:
+        mid_a = dirs["A"] / "tech library" / "mid.spice"
+        (dirs["B"] / "top.spice").write_text(f'.include "{mid_a}"\n')
+    (root / "ref.spice").write_text(LEAF)
+    request = root / "req.json"
+    request.write_text(
+        json.dumps(
+            {
+                "layout": {
+                    "netlist": ("B" if absolute else "A") + "/top.spice",
+                    "top": "top",
+                },
+                "reference": {"netlist": "ref.spice", "top": "top"},
+            }
+        )
+    )
+    _, report_path = _report(request)
+    return dirs, report_path
+
+
+def _check_override(report_path: Path, layout: Path, capsys) -> tuple[int, dict]:
+    capsys.readouterr()
+    rc = main(
+        [
+            "lvs",
+            "--check",
+            str(report_path),
+            "--layout",
+            str(layout),
+            "--format",
+            "json",
+        ]
+    )
+    return rc, json.loads(capsys.readouterr().out)
+
+
+def _leaf(d: Path) -> Path:
+    return d / "tech library" / "leaf.spice"
+
+
+def test_override_b_short_a_intact_drifts(tmp_path, capsys):
+    dirs, report = _two_trees(tmp_path)
+    _leaf(dirs["B"]).write_text(LEAF_EDITED)
+    rc, out = _check_override(report, dirs["B"] / "top.spice", capsys)
+    assert (rc, out["status"]) == (3, "drifted")
+    moved = [c for c in out["checks"] if not c["match"]]
+    assert [c["field"] for c in moved] == [
+        "environment.layout_netlist_closure[2].sha256"
+    ]
+    assert moved[0]["file"] == "B/tech library/leaf.spice"
+
+
+def test_override_b_intact_a_short_matches(tmp_path, capsys):
+    dirs, report = _two_trees(tmp_path)
+    _leaf(dirs["A"]).write_text(LEAF_EDITED)
+    rc, out = _check_override(report, dirs["B"] / "top.spice", capsys)
+    assert (rc, out["status"]) == (0, "match")
+
+
+def test_override_missing_b_leaf_is_unverifiable(tmp_path, capsys):
+    dirs, report = _two_trees(tmp_path)
+    _leaf(dirs["B"]).unlink()
+    rc, out = _check_override(report, dirs["B"] / "top.spice", capsys)
+    assert (rc, out["status"]) == (4, "unverifiable")
+
+
+def test_override_changed_include_count_drifts(tmp_path, capsys):
+    dirs, report = _two_trees(tmp_path)
+    mid = dirs["B"] / "tech library" / "mid.spice"
+    mid.write_text(".inc leaf.spice\n.inc extra.spice\n")
+    (mid.parent / "extra.spice").write_text("* extra\n")
+    rc, out = _check_override(report, dirs["B"] / "top.spice", capsys)
+    assert (rc, out["status"]) == (3, "drifted")
+    assert "environment.layout_netlist_closure.count" in [
+        c["field"] for c in out["checks"] if not c["match"]
+    ]
+
+
+def test_override_absolute_include_keeps_absolute_semantics(tmp_path, capsys):
+    dirs, report = _two_trees(tmp_path, absolute=True)
+    top_b = dirs["B"] / "top.spice"
+    rc, out = _check_override(report, top_b, capsys)
+    assert (rc, out["status"]) == (0, "match")
+    # B's own (unused) leaf is not part of the closure.
+    _leaf(dirs["B"]).write_text(LEAF_EDITED)
+    assert _check_override(report, top_b, capsys)[0] == 0
+    _leaf(dirs["B"]).unlink()
+    assert _check_override(report, top_b, capsys)[0] == 0
+    # A's leaf, reached by the absolute path, is.
+    _leaf(dirs["A"]).write_text(LEAF_EDITED)
+    rc, out = _check_override(report, top_b, capsys)
+    assert (rc, out["status"]) == (3, "drifted")

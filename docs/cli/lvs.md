@@ -6120,8 +6120,13 @@ status: drifted
 ```
 
 A missing include is `unverifiable` (exit 4), like any other missing input.
-Recorded includes are checked at their recorded paths: `--layout` replaces
-only the top-level file. Coverage the report never pinned is listed under an
+Without `--layout`, recorded includes are checked at their recorded paths.
+With `--layout <B>`, the include directives are re-walked from `<B>` by the
+same resolver the report was produced with (relative includes resolve from
+`<B>`'s own directory, absolute ones as written), and the walked includes are
+compared to the recorded ones by position: a changed include moves the hash, a
+different include count drifts (`environment.layout_netlist_closure.count`),
+and an include that cannot be read leaves the report `unverifiable`. Coverage the report never pinned is listed under an
 additive `skipped` list (`{"field", "reason"}` entries, the shape `klt sim
 --check` uses) and does not change `status`, which is decided by the checks
 that ran, exactly the top-level-only check such a report always had. That

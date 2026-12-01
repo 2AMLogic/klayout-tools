@@ -88,8 +88,71 @@ def closure_environment(
         return {CLOSURE_ERROR_KEY: _coverage_message(exc)}
 
 
+def _unhashed_skip(field: str, entry: dict[str, Any]) -> dict[str, str]:
+    return {
+        "field": field,
+        "reason": f"include {entry.get('target')!r} was recorded "
+        f"unhashed ({entry.get('unhashed_reason')}); its content "
+        "was never pinned, so it cannot be verified",
+    }
+
+
+def _override_checks(
+    closure: list[Any], layout_path: str
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    """``--layout`` (issue #8424): re-walk the includes from the *selected*
+    file with the producer's own resolver (relative includes resolve from the
+    selected file, absolute ones as written), then compare the walked hashed
+    includes to the recorded ones by position. A differing include count is
+    drift; a closure that cannot be walked leaves every recorded include
+    ``unverifiable``."""
+    recorded = [(i, e) for i, e in enumerate(closure) if i > 0 and isinstance(e, dict)]
+    checks: list[dict[str, Any]] = []
+    skipped: list[dict[str, str]] = []
+    hashed = []
+    for index, entry in recorded:
+        if entry.get("sha256") is None:
+            field = f"environment.{CLOSURE_KEY}[{index}].sha256"
+            skipped.append(_unhashed_skip(field, entry))
+        else:
+            hashed.append((index, entry))
+    try:
+        walked = [
+            e
+            for e in netlist_closure({}, layout_path, repo_root=None)[1:]
+            if e.get("sha256") is not None
+        ]
+    except (IncludeStagingError, OSError, ValueError) as exc:
+        for index, entry in hashed:
+            check = hash_check(
+                f"environment.{CLOSURE_KEY}[{index}].sha256", entry["sha256"], None
+            )
+            check["reason"] = (
+                f"the include closure of {layout_path!r} could not be walked: {exc}"
+            )
+            checks.append(check)
+        return checks, skipped
+    if len(walked) != len(hashed):
+        checks.append(
+            hash_check(
+                f"environment.{CLOSURE_KEY}.count",
+                str(len(hashed)),
+                str(len(walked)),
+            )
+        )
+    for (index, entry), now in zip(hashed, walked, strict=False):
+        check = hash_check(
+            f"environment.{CLOSURE_KEY}[{index}].sha256",
+            entry["sha256"],
+            now["sha256"],
+        )
+        check["file"] = now.get("path")
+        checks.append(check)
+    return checks, skipped
+
+
 def _closure_checks(
-    environment: dict[str, Any], report_path: str
+    environment: dict[str, Any], report_path: str, layout_path: str | None = None
 ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
     """Hash checks for every recorded include (entry 0, the top-level file, is
     already ``environment.layout_sha256``'s check), plus ``skipped`` entries
@@ -102,18 +165,13 @@ def _closure_checks(
     closure = environment.get(CLOSURE_KEY)
     if not isinstance(closure, list):
         return checks, skipped
+    if layout_path is not None:
+        return _override_checks(closure, layout_path)
     for index, entry in enumerate(closure[1:], start=1):
         field = f"environment.{CLOSURE_KEY}[{index}].sha256"
         entry = entry if isinstance(entry, dict) else {}
         if entry.get("sha256") is None:
-            skipped.append(
-                {
-                    "field": field,
-                    "reason": f"include {entry.get('target')!r} was recorded "
-                    f"unhashed ({entry.get('unhashed_reason')}); its content "
-                    "was never pinned, so it cannot be verified",
-                }
-            )
+            skipped.append(_unhashed_skip(field, entry))
             continue
         path = entry_path(entry, report_path=report_path, root=None)
         if path is None:
@@ -132,7 +190,10 @@ def _closure_checks(
 
 
 def closure_check_result(
-    committed: dict[str, Any], report_path: str, checks: list[dict[str, Any]]
+    committed: dict[str, Any],
+    report_path: str,
+    checks: list[dict[str, Any]],
+    layout_path: str | None = None,
 ) -> dict[str, Any]:
     """``klt lvs --check``'s result: ``checks`` plus one check per recorded
     include, each naming its ``file``. An include that moved drifts the
@@ -143,10 +204,14 @@ def closure_check_result(
     convention) and leaves ``status`` to the checks that did run, which is
     exactly the top-level-only check such a report always had. A report with
     neither key (``layout.file``, or written before issue #8424) yields
-    the same payload as before, without a ``skipped`` key."""
+    the same payload as before, without a ``skipped`` key.
+
+    ``layout_path`` (``--layout``) replaces the whole closure's anchor, not just
+    the top-level file: the includes are re-walked from it
+    (:func:`_override_checks`), never read from the recorded paths."""
     environment = committed.get("environment")
     environment = environment if isinstance(environment, dict) else {}
-    include_checks, skipped = _closure_checks(environment, report_path)
+    include_checks, skipped = _closure_checks(environment, report_path, layout_path)
     result = build_input_check_result(
         report_path=report_path, checks=[*checks, *include_checks]
     )
