@@ -11462,16 +11462,52 @@ additive diagnostic code, so no `schema_version` bump):
 | `severity` | `"warning"` |
 | `code` | `"gate_level_mixed_signal_caveat"` |
 | `message` | The caveat, attributed to issue #8340's report |
-| `gate_model_types` | Sorted gate model types the deck declares (`"d_dff"`, `"d_genlut"`) |
+| `gate_model_types` | Sorted gate model types in scope at the top level or in a subcircuit reached from a top-level `X` call (`"d_dff"`, `"d_genlut"`). A type declared only in an unreached subcircuit is not listed |
 | `analog_element` | Name of the first analog element card found outside any subcircuit |
 | `analog_element_file` | Present only when that card sits in an `.include`d file: the file's repo-relative label |
 | `not_scanned` | Present only when part of the include closure could not be resolved or read: `{target, reason}` entries, as in `environment.device_multiplier` |
 
 What the scan counts:
 
-- **Gate model:** a `.model` card whose type token is `d_genlut` or `d_dff`.
-  A mention in a `*`/`;`/`$` comment, a `.control` block or a parameter
-  value does not count.
+- **Gate model:** a `.model` card whose type token is `d_genlut` or `d_dff`,
+  declared at the top level or inside a subcircuit that a top-level `X`
+  call reaches (directly or through other calls). A gate model declared
+  only inside a subcircuit that no top-level `X` call reaches does not
+  count. A mention in a `*`/`;`/`$` comment, a `.control` block or a
+  parameter value does not count either.
+- **Model scope and `A`-card lookup:** a `.model` inside a `.subckt` is
+  local to that subcircuit. An `A` card inside a subcircuit looks its model
+  up in that subcircuit first, then at the top level. A top-level `A` card
+  looks only at the top level. A local `.model` therefore shadows a
+  top-level model of the same name, and a model declared in an unused
+  subcircuit cannot change how a top-level card is classified.
+- **Known limitation: nested `.subckt` definitions.** Subcircuit names share
+  one flat namespace in the scan, so a nested subcircuit does not see a
+  model declared locally in its enclosing subcircuit. It sees only its own
+  models and the top level's. ngspice binds the enclosing subcircuit's
+  model, so the scan can be wrong in **both** directions when a nested
+  `A` card's model name is also declared at the top level with a different
+  type:
+  - **Missed advisory.** The enclosing subcircuit declares an analog model
+    (e.g. `gain`), the top level declares a `d_*`/bridge model of the same
+    name, and the nested card uses it. The scan resolves the digital
+    top-level model, counts no analog element and stays silent, though
+    ngspice used the analog one.
+  - **Extra advisory.** The enclosing subcircuit declares a bridge, the top
+    level declares an analog model of the same name, and the nested card
+    uses it. The scan resolves the analog top-level model and warns, though
+    ngspice used the bridge.
+
+  Checked on ngspice 47 (IIC-OSIC-TOOLS 2026.11) with six decks: the same
+  clocked `d_dff`, reached `outer`, nested `inner`. All six measured 0 V
+  before and 1.8 V after the clock edge. A nested gain-×2 card measured
+  3.6 V and, with the enclosing model changed to gain-×3, 5.4 V, so ngspice
+  does use the enclosing model, while the scan stayed silent. A nested
+  `adc_bridge` followed by `dac_bridge` measured 1.8 V with the enclosing
+  bridge shadowing a top-level gain (extra warning). The same card with the
+  model declared in `inner` itself, or an analog model in `inner` or at the
+  top level, was classified correctly. Avoid reusing a model name across
+  nesting levels if you rely on this advisory.
 - **Analog element:** a card instantiated outside every `.subckt`, other
   than:
   - an independent `V`/`I` source (an ordinary stimulus);
