@@ -73,15 +73,20 @@ def reinstallable(monkeypatch):
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.parametrize(
+    "drc_fields",
+    [{"violation_count": 0}, {"mode": "list_rule_categories", "rule_categories": []}],
+    ids=["violations", "rule-categories"],
+)
 @pytest.mark.parametrize("override", [False, True], ids=["path", "override"])
 def test_released_standalone_drc_keeps_unrecorded_application_version(
-    tmp_path, capsys, wheel, app, override
+    tmp_path, capsys, wheel, app, override, drc_fields
 ):
     wheel(RECORDED_WHEEL)
     app(RECORDED_APP)
     report = {
         "engine": "klayout",
-        "violation_count": 0,
+        **drc_fields,
         "provenance": {"klayout_version": RECORDED_WHEEL},
     }
     if override:
@@ -92,6 +97,9 @@ def test_released_standalone_drc_keeps_unrecorded_application_version(
     assert code == 3
     assert entry["engine"] == "binary"
     assert entry["recorded"] is None
+    assert "standalone application version" in entry["remedy"]
+    assert "Python wheel" in entry["remedy"]
+    assert "is missing" not in entry["remedy"]
     assert entry["status"] == "unrecorded"
     assert entry["wheel"] == {
         "recorded": RECORDED_WHEEL,

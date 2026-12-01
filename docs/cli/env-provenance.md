@@ -432,8 +432,8 @@ application a foundry deck runs on.
 Per file (`files[]`):
 
 - `engine` identifies the comparison target as `"binary"` or `"wheel"`.
-  A legacy standalone DRC report identifies the binary even when its
-  version is missing. A document with no engine identity or version yields `null`.
+  Legacy standalone DRC violation reports and rule-category listings
+  identify the binary and record only the Python wheel version. A document with no engine identity or version yields `null`.
 - `recorded` / `actual` — the engine versions compared. `actual` is `null`
   when the current engine could not be determined.
 - `status` — the engine comparison, and what the exit code follows:

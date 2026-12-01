@@ -51,7 +51,7 @@ import re
 import shutil
 import subprocess
 from collections.abc import Iterable, Mapping
-from typing import Any
+from typing import Any, NamedTuple
 
 from . import build_identity
 from ._paths import resolve_tool_binary
@@ -167,22 +167,31 @@ def _version(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
-def _recorded_engines(payload: Any) -> tuple[str | None, str | None, str | None]:
-    """``(engine kind, recorded engine version, recorded wheel version)``
-    for current and legacy report formats."""
+class _RecordedEngines(NamedTuple):
+    kind: str | None = None
+    engine: str | None = None
+    wheel: str | None = None
+    legacy_drc: bool = False
+
+
+def _recorded_engines(payload: Any) -> _RecordedEngines:
     provenance = payload.get("provenance") if isinstance(payload, Mapping) else None
     if not isinstance(provenance, Mapping):
-        return None, None, None
-    engine = _version(provenance.get("klayout_version"))
+        return _RecordedEngines()
+    version = _version(provenance.get("klayout_version"))
     if "klayout_module_version" in provenance:
-        return BINARY_ENGINE, engine, _version(provenance.get("klayout_module_version"))
-    # Before #5660, standalone DRC recorded only the wheel version.
-    # Wheel-backed LVS also reports engine="klayout", but has no DRC count.
-    if payload.get("engine") == "klayout" and "violation_count" in payload:
-        return BINARY_ENGINE, None, engine
+        return _RecordedEngines(
+            BINARY_ENGINE, version, _version(provenance.get("klayout_module_version"))
+        )
+    # Released standalone DRC emitted either a violation report or a rule listing.
+    # Wheel-backed LVS also says engine="klayout", but has neither DRC field.
+    if payload.get("engine") == "klayout" and (
+        "violation_count" in payload or payload.get("mode") == "list_rule_categories"
+    ):
+        return _RecordedEngines(BINARY_ENGINE, wheel=version, legacy_drc=True)
     if "klayout_version" in provenance:
-        return WHEEL_ENGINE, engine, None
-    return None, None, None
+        return _RecordedEngines(WHEEL_ENGINE, version)
+    return _RecordedEngines()
 
 
 def _verdict(recorded: str | None, actual: str | None) -> str:
@@ -262,9 +271,7 @@ def _engine_remedy(entry: Mapping[str, Any], binary: str | None) -> str | None:
 
 def _check_file(
     path: str,
-    kind: str | None,
-    recorded: str | None,
-    recorded_wheel: str | None,
+    versions: _RecordedEngines,
     *,
     wheel_version: str | None,
     binary: str | None,
@@ -273,28 +280,35 @@ def _check_file(
     """One ``files[]`` entry: the engine comparison decides ``status``; the
     wheel comparison of a binary-backed report rides along and only ever
     adds to ``remedy``."""
-    binary_backed = kind == BINARY_ENGINE
+    binary_backed = versions.kind == BINARY_ENGINE
     actual = binary_version if binary_backed else wheel_version
     entry: dict[str, Any] = {
         "file": str(path),
-        "engine": kind,
-        "recorded": recorded,
+        "engine": versions.kind,
+        "recorded": versions.engine,
         "actual": actual,
-        "status": _verdict(recorded, actual),
+        "status": _verdict(versions.engine, actual),
         "wheel": None,
     }
-    remedy = _engine_remedy(entry, binary)
+    if versions.legacy_drc:
+        remedy: str | None = (
+            "this DRC format records only the Python wheel version. Re-run the "
+            "check with a current klayout-tools build to record the standalone "
+            "application version"
+        )
+    else:
+        remedy = _engine_remedy(entry, binary)
     if binary_backed:
-        wheel_verdict = _verdict(recorded_wheel, wheel_version)
+        wheel_verdict = _verdict(versions.wheel, wheel_version)
         entry["wheel"] = {
-            "recorded": recorded_wheel,
+            "recorded": versions.wheel,
             "actual": wheel_version,
             "status": wheel_verdict,
         }
-        if wheel_verdict == MISMATCH and recorded_wheel is not None:
+        if wheel_verdict == MISMATCH and versions.wheel is not None:
             pin = (
                 "to run klt itself under the recorded wheel: "
-                f"{_wheel_pin(recorded_wheel)}"
+                f"{_wheel_pin(versions.wheel)}"
             )
             if remedy is None:
                 remedy = f"the application matches; the pip wheel differs: {pin}"
@@ -329,10 +343,8 @@ def check_engine_files(
     is not valid JSON -- never a silent verdict.
     """
     wheel_version = build_identity.klayout_version()
-    recorded = [(path, *_recorded_engines(_load_json_envelope(path))) for path in paths]
-    needs_binary = any(
-        kind == BINARY_ENGINE for _path, kind, _engine, _wheel in recorded
-    )
+    recorded = [(path, _recorded_engines(_load_json_envelope(path))) for path in paths]
+    needs_binary = any(versions.kind == BINARY_ENGINE for _, versions in recorded)
 
     binary: str | None = None
     binary_version: str | None = None
@@ -345,14 +357,12 @@ def check_engine_files(
     entries = [
         _check_file(
             path,
-            kind,
-            engine,
-            wheel,
+            versions,
             wheel_version=wheel_version,
             binary=binary,
             binary_version=binary_version,
         )
-        for path, kind, engine, wheel in recorded
+        for path, versions in recorded
     ]
     wheel_verdicts = [e["wheel"]["status"] for e in entries if e["wheel"] is not None]
     return {
