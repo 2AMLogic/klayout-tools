@@ -262,6 +262,7 @@ from .extract_flavour import (
     _extract_flavour_devices,
     _flavour_split_island,
     apportion_shared_sd,
+    connect_flavour_gates,
 )
 from .extract_inductors import connect_inductors, cut_inductor_windings
 from .extract_layer_coverage import capture_layout_coverage
@@ -6458,10 +6459,9 @@ def _extract_netlist(
     # class), so KLayout folds these devices into the same
     # `DeviceClassMOS4Transistor` the default pass above created --
     # `devices[].class`/`device_counts` are unaffected by isolation
-    # scoping, only each device's own "W"/body net identity is. Applies
-    # only to this deck's *default* (non-`mos_flavours`) NMOS recognition
-    # -- see `ExtractionDeck.substrate_isolation`'s docstring for the
-    # documented flavour/isolation interaction gap.
+    # scoping, only each device's own "W"/body net identity is. The
+    # `mos_flavours` passes below apply the same split to flavoured NMOS
+    # gates (issue #8337).
     for index, (sd_region, gate_region, body_region) in enumerate(
         zip(nfet_sd_isolated, nfet_gate_isolated, nfet_body_isolated, strict=True)
     ):
@@ -6494,14 +6494,11 @@ def _extract_netlist(
     # newly-added devices are identified without needing any geometric
     # correlation back to a device after the fact.
     #
-    # A flavoured NMOS device's own "W" terminal is always `nfet_body` (the
-    # deck-wide outside/global identity) below, never one of
-    # `nfet_body_isolated` -- issue #1128's per-isolated-region scoping is
-    # not applied to `mos_flavours` geometry. A flavoured transistor whose
-    # active island happens to sit inside an isolation region still resolves
-    # to `deck.substrate_net`, exactly as every NMOS device did before
-    # #1128 existed: a known, documented residual gap (see
-    # `ExtractionDeck.substrate_isolation`'s docstring), not a regression.
+    # A flavoured NMOS "W" terminal takes the default class's isolation
+    # split (issue #8337): a gate whose active touches `isolation_islands[i]`
+    # binds `nfet_body_isolated[i]`, any other `nfet_body`. The gate layers
+    # registered for it are connected below (`flavour_isolated_gates`).
+    flavour_isolated_gates: list[kdb.Region] = []
     for flavour, f_nfet_sd, f_nfet_gate, f_pfet_sd, f_pfet_gate, terminals in zip(
         deck.mos_flavours,
         flavour_nfet_sd,
@@ -6513,7 +6510,7 @@ def _extract_netlist(
     ):
         circuit = l2n.netlist().circuit_by_name(top_cell.name)
         before_ids = {device.id() for device in circuit.each_device()}
-        _extract_flavour_devices(
+        flavour_isolated_gates += _extract_flavour_devices(
             l2n,
             deck,
             flavour,
@@ -6521,6 +6518,7 @@ def _extract_netlist(
             terminals,
             nfet_body,
             flavour_body.get(flavour.flavour, nwell),
+            (isolation_islands, nfet_body_isolated),
         )
         for device in l2n.netlist().circuit_by_name(top_cell.name).each_device():
             if device.id() not in before_ids:
@@ -6968,6 +6966,8 @@ def _extract_netlist(
         l2n.connect(f_pfet_gate)
         l2n.connect(f_nfet_gate, poly)
         l2n.connect(f_pfet_gate, poly)
+    # Per-island flavoured NMOS gate layers (issue #8337); usually empty.
+    connect_flavour_gates(l2n, flavour_isolated_gates, poly)
     # Same connectivity again, this time against the isolation-split "SD"/
     # "G" regions actually passed to `extract_devices` above (issue #1128):
     # KLayout ties a device terminal's connectivity to the *exact*

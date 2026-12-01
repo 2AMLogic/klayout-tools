@@ -673,7 +673,11 @@ when a placement run produced them.
 
 **Errors** (exit 1, existing checks): a missing `--from-def` file, an
 unresolvable PDK/LEF pair, a missing standard-cell GDS view, or a DEF that
-does not define the request's `hdl_toplevel` top cell. `--from-def` is
+does not define the request's `hdl_toplevel` top cell. A DEF with an empty
+statement — a stray `;` with no tokens before it since the previous `;`,
+which the reference flow rejects — is refused before the merge with a
+message naming the DEF and the line, and no GDS is written; `;` inside a
+`#` comment or a `"…"` string does not count (issue #8289). `--from-def` is
 mutually exclusive with `--check`, `--rerun`, `--resume` and `--backend`.
 
 **Comparing the original and regenerated stream with the same deck** — the
@@ -702,7 +706,7 @@ survey section 2):
 | --- | --- | --- |
 | `"utilization"` (default) | `utilization_pct`, `site`, `core_margin_um` (optional: `aspect_ratio`) | `initialize_floorplan -utilization ...` |
 | `"explicit"` | `die_area_um`, `core_area_um` (each `[llx, lly, urx, ury]`), `site` | `initialize_floorplan -die_area ... -core_area ...` |
-| `"def"` | `def_path` | `read_def -floorplan_initialize <def_path>` |
+| `"def"` | `def_path` | `read_def -floorplan_initialize <def_path>`. If the DEF's `PINS` section places (`PLACED`/`FIXED`/`COVER`) **every** top-level port bit of the netlist (bus bits matched across DEF `\a[3]` escaping), the `place` stage emits no `place_pins` (OpenROAD rejects re-placing them, `PPL-0107`; issue #8293) and goes straight to `global_placement`. If any port is unplaced, or the DEF or netlist cannot be read, `place_pins` runs as before. In the skip case `io.pin_constraints` is a request error naming `io.pin_constraints` and `floorplan.def_path`. The generated `pnr_<hdl_toplevel>_place.tcl` shows which path was taken. |
 
 A request naming fields from more than one method is rejected (exit 1),
 mirroring ORFS's own `methods_defined > 1` check.
@@ -2635,7 +2639,7 @@ live re-measurement above.
 | `pdk.sweep_corners` | array\<string\> \| omitted | Additive field (issue #1092). Scopes the "Multi-corner setup/hold sweep" below to the named subset of `cell_library`'s shipped `.lib` corners. Omitting the field sweeps every descriptor corner for a mapped library, or every conventionally discovered corner otherwise. An explicit `[]` sweeps zero corners (`worst_setup_slack_ns`/`worst_hold_slack_ns`/`corners` all degrade to `null`/`[]`). Every named corner must actually be one of `cell_library`'s own shipped corners (`corners[].name` in the unfiltered sweep) — an unresolvable name raises a `PlaceAndRouteError` naming the corner(s) it could not find and every corner that *is* valid. |
 | `floorplan.method` | string | `"utilization"` \| `"explicit"` \| `"def"` — see "Floorplan methods" above. Required. |
 | `floorplan.tracks` | array\<object\> \| omitted | Additive field (issue #4088). Explicit `make_tracks` definitions (`layer`, `x_offset_um`, `x_pitch_um`, `y_offset_um`, `y_pitch_um`) replacing the bare `make_tracks`; needed for a tech LEF with a negative routing-layer `OFFSET`, which is otherwise rejected at request time. Repeated layers are allowed (issue #5671) and accumulate in list order — one `make_tracks` call per entry, exactly as listed; only a byte-identical repeated entry (same `layer` and all four numbers) is a request error. See "Explicit tracks" above. |
-| `io.layer_h` / `.layer_v` | string | Horizontal/vertical I/O routing layers for `place_pins`. Required once `target_stage` reaches `"place"` or later. |
+| `io.layer_h` / `.layer_v` | string | Horizontal/vertical I/O routing layers for `place_pins`. Required once `target_stage` reaches `"place"` or later. `place_pins` is skipped when a `floorplan.method: "def"` DEF already places every top-level port (issue #8293, see "Floorplan methods"). The layers are still required then, because `io.layer_v` also drives `set_wire_rc`. |
 | `io.pin_constraints` | array\<object\> \| omitted | Additive field (issue #3885). Pins top-level ports to a die edge so a block can abut or tile with a neighbour. Each entry: `pins` (non-empty array of port names or globs; bus bits are `a[3]`, `a[*]` matches a bus), `edge` (`"north"` \| `"east"` \| `"south"` \| `"west"`), `range_um` (optional `[lo, hi]` offset along that edge, `0 <= lo < hi`), `ordered` (optional boolean, default `false`; keeps the matched pins in listed order via `-group -order`). Each entry emits one `set_io_pin_constraint` before `place_pins`. A pattern matching no top-level port of `netlist`, or a port matched by two entries, is a request error. A `range_um` with fewer pin slots than the entry has pins fails `place`; the error names the `pin_constraints[i]` entry (or quotes OpenROAD's `PPL-0110` line) with its pin and slot counts. See "Pin placement" for slot pitch and range semantics. Omitted or `[]`, the Tcl is byte-identical to before. |
 | `pins` (response) | array\<object\> \| null | Additive field (issue #3885). Final placement of every top-level pin, read from the DEF this run wrote: `name`, `edge` (nearest die edge), `x_um`, `y_um`, `layer`. Present for every run that reaches `place` (constrained or not); `null` at `target_stage: "floorplan"`. Lets a caller verify abutment from the envelope without parsing the DEF. |
 | `pin_abutment` (response) | array\<object\> \| null | Additive field (issue #4156). Facing-pin abutment check over `pins[]`; see "Pin placement". `[]` without opposite-edge `io.pin_constraints` entries; `null` at `target_stage: "floorplan"`. |
@@ -4042,8 +4046,8 @@ concurrently. Per job:
 
 - The request's directory (minus `.klt/` and `.git/`) is uploaded as one tree,
   capped at 256 MiB, plus that unit's request (`pdk.rebuild_corners` replaced
-  by `pdk.corner`). The netlist and macro LEF/GDS must be under the request
-  directory; one outside it is refused before any upload
+  by `pdk.corner`). The netlist, macro LEF/GDS and a `floorplan.def_path` (method `def`) must be
+  under the request directory; one outside it is refused before any upload
   (`batch_input_outside_tree`, `batch_input_too_large`).
 - The runner executes `klt place-and-route` on the unit request with
   `--backend local`. This flag overrides a worker's `KLT_SIM_BACKEND=batch`

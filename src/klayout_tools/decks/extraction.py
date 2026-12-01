@@ -676,10 +676,10 @@ class ExtractionDeck:
     real silicon (an un-isolated p-substrate genuinely is one continuous
     node) -- this is a per-*isolated-region* split, not a full per-instance
     one. ``None`` (the default) disables this scoping entirely: every NMOS
-    body/substrate-tie shares one identity. Applies only to this deck's
-    *default* (non-``mos_flavours``) NMOS device recognition and the ``tap``/
-    derived-tap substrate-tie slice -- a flavoured NMOS device, a
-    ``bulk_to_substrate`` resistor's ``W`` terminal, or a collector-less
+    body/substrate-tie shares one identity. Applies to this deck's NMOS
+    device recognition, default class and ``mos_flavours`` alike (flavours
+    since issue #8337), and to the ``tap``/derived-tap substrate-tie slice.
+    A ``bulk_to_substrate`` resistor's ``W`` terminal or a collector-less
     :class:`BipolarDevice`'s collector inside an isolated region still
     resolves to the global ``substrate_net``: a known, documented gap.
 

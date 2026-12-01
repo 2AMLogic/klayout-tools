@@ -175,6 +175,7 @@
         "klayout_tools.drc_crosscheck",
         "klayout_tools.drc_deck_includes",
         "klayout_tools.drc_edge_band",
+        "klayout_tools.drc_implant_extension",
         "klayout_tools.drc_klayout_abort",
         "klayout_tools.drc_klayout_app",
         "klayout_tools.drc_klayout_artifacts",
@@ -190,7 +191,8 @@
         "klayout_tools.drc_report_check",
         "klayout_tools.drc_rerun_replay",
         "klayout_tools.drc_sg13g2_implant",
-        "klayout_tools.drc_text_exempt"
+        "klayout_tools.drc_text_exempt",
+        "klayout_tools.drc_violation_cap"
       ]
     },
     "economy": {
@@ -391,6 +393,7 @@
         "klayout_tools.functional_verification_sdf_internal_bus",
         "klayout_tools.functional_verification_sdf_instance",
         "klayout_tools.functional_verification_sdf_output_concat",
+        "klayout_tools.functional_verification_sdf_pipeline",
         "klayout_tools.functional_verification_sdf_rename",
         "klayout_tools.functional_verification_sdf_steps",
         "klayout_tools.functional_verification_sdf_unit_syntax",
@@ -569,6 +572,7 @@
         "klayout_tools.cli.lef_abstract_cmd",
         "klayout_tools.lef_abstract",
         "klayout_tools.lef_abstract_no_layout",
+        "klayout_tools.lef_abstract_pins",
         "klayout_tools.lef_abstract_resource"
       ]
     },
@@ -789,6 +793,7 @@
         "klayout_tools.place_and_route_batch_single",
         "klayout_tools.place_and_route_deck_warnings",
         "klayout_tools.place_and_route_def_drcfill",
+        "klayout_tools.place_and_route_def_syntax",
         "klayout_tools.place_and_route_gds_merge",
         "klayout_tools.place_and_route_fences",
         "klayout_tools.place_and_route_merge_only",
@@ -806,6 +811,7 @@
         "klayout_tools.place_and_route_pin_connectivity",
         "klayout_tools.place_and_route_power_stack",
         "klayout_tools.place_and_route_pins",
+        "klayout_tools.place_and_route_preplaced_pins",
         "klayout_tools.place_and_route_portable",
         "klayout_tools.place_and_route_rerun",
         "klayout_tools.place_and_route_power_audit",
@@ -1252,6 +1258,7 @@
       "modules": [
         "klayout_tools.cli.size_cmd",
         "klayout_tools.size",
+        "klayout_tools.size_sweep",
         "klayout_tools.size_topology"
       ]
     },
@@ -2213,36 +2220,6 @@
   ],
   "shared_private_permissions": [
     {
-      "consumer": "klayout_tools.lvs_runset_reference",
-      "exporter": "klayout_tools.netlist_normalize",
-      "symbol": "_binding_known",
-      "reason": "Issue #5402: passthrough-call protection must use the exact curated-binding test the netlist conversion uses so the two cannot drift; netlist_normalize is at its file-size ceiling, so promote to public when it is next split."
-    },
-    {
-      "consumer": "klayout_tools.lvs_runset_reference",
-      "exporter": "klayout_tools.netlist_normalize",
-      "symbol": "_build_subckt_map",
-      "reason": "Issue #5402: passthrough-call protection must use the exact curated-binding test the netlist conversion uses so the two cannot drift; netlist_normalize is at its file-size ceiling, so promote to public when it is next split."
-    },
-    {
-      "consumer": "klayout_tools.lvs_runset_reference",
-      "exporter": "klayout_tools.netlist_normalize",
-      "symbol": "_split_params",
-      "reason": "Issue #5402: passthrough-call protection must parse X cards exactly as the netlist conversion does; netlist_normalize is at its file-size ceiling, so promote to public when it is next split."
-    },
-    {
-      "consumer": "klayout_tools.lvs_runset_reference",
-      "exporter": "klayout_tools.netlist_normalize",
-      "symbol": "_tokenize",
-      "reason": "Issue #5402: passthrough-call protection must parse X cards exactly as the netlist conversion does; netlist_normalize is at its file-size ceiling, so promote to public when it is next split."
-    },
-    {
-      "consumer": "klayout_tools.lvs_reference_stage",
-      "exporter": "klayout_tools.netlist_normalize",
-      "symbol": "_sim_model_classes",
-      "reason": "Issue #5676: the plain-element sim-model guard must read the exact curated MOS model table the netlist conversion pairs against so the guard and the conversion cannot drift; netlist_normalize is at its file-size ceiling, so promote to public when it is next split."
-    },
-    {
       "consumer": "klayout_tools.netlist_batch",
       "exporter": "klayout_tools.sim_batch",
       "symbol": "_batch_environment",
@@ -2333,6 +2310,12 @@
       "reason": "Issue #5205: `klt route` reuses the existing gen_compose helper rather than duplicating it; promote to a public/shared name when next reworked."
     },
     {
+      "consumer": "klayout_tools.route_request",
+      "exporter": "klayout_tools.gen_compose_port_access",
+      "symbol": "_parse_layer_pair",
+      "reason": "Issue #8241: a `klt route` position pin's optional `layer` is validated exactly like a `ports_from_labels` `layers[]` item, so the two request shapes cannot drift on what a layer pair is; promote to a public/shared name when next reworked."
+    },
+    {
       "consumer": "klayout_tools._batch_common",
       "exporter": "klayout_tools.sim_batch",
       "symbol": "_resolve_batch_config",
@@ -2417,18 +2400,6 @@
         "consumer": "klayout_tools.layout_plan_execute",
         "exporter": "klayout_tools.gen",
         "symbol": "_resolve_expected_device_class",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.netlist_digest",
-        "exporter": "klayout_tools.lvs",
-        "symbol": "_read_reference_netlist",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.netlist_digest",
-        "exporter": "klayout_tools.lvs",
-        "symbol": "_select_circuit",
         "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
       },
       {
