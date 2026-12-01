@@ -93,6 +93,7 @@ from . import (
     sim_decks_pool,
     sim_decks_staging,
     sim_staging,
+    sim_xspice_bridge,
 )
 from ._jsonnum import is_int, is_number
 from .remote_launcher import ASSUMED_THREADS_PER_CORNER, RemoteLauncher
@@ -282,7 +283,6 @@ def plan_deck_units(
     # a malformed value is a named error before any unit runs or anything
     # is uploaded, never a silently dropped option.
     ngspice_init_lines = _validate_ngspice_init(options.get("ngspice_init"))
-
     roots = sim_staging.host_resolved_roots(request)
     seen_ids: set[str] = set()
     units: list[dict[str, Any]] = []
@@ -310,6 +310,7 @@ def plan_deck_units(
         )
     if ngspice_init_lines:
         _refuse_staged_spiceinit(units)
+    sim_xspice_bridge.validate_deck_units(units)
     return units
 
 
@@ -367,7 +368,6 @@ def _plan_one_unit(
         timeout_s = _validated_timeout(timeout_s, f"{where}.timeout_s")
     else:
         timeout_s = default_timeout
-
     if _is_worker_form(entry.get("deck")):
         if not allow_worker_form:
             raise _deck_error(
@@ -1844,26 +1844,25 @@ def _collect_decks_batch(
         sim_batch._status_exit_code(status)
         not in sim_batch._BATCH_SIM_SUCCESS_EXIT_CODES
     ):
-        recovered = _recover_failed_deck_job(
+        report = _recover_failed_deck_job(
             config, job_id, worker_request, status, outdir=outdir, runner=None
         )
-        recovered["outdir"] = os.path.abspath(outdir)
-        return recovered
-    with tempfile.TemporaryDirectory(prefix="klt-batch-outputs-") as collected:
-        sim_batch.collect_outputs(config, job_id, collected)
-        report = _read_deck_report(collected)
-        environment = {
-            **sim_batch._batch_environment(config, job_id, status),
-            **sim_batch._read_job_identity(collected, worker_request),
-        }
-        _install_unit_trees(
-            units,
-            outdir=outdir,
-            source_root=os.path.join(collected, sim_batch.BATCH_ARTIFACTS_DIRNAME),
-        )
+    else:
+        with tempfile.TemporaryDirectory(prefix="klt-batch-outputs-") as collected:
+            sim_batch.collect_outputs(config, job_id, collected)
+            report = _read_deck_report(collected)
+            environment = {
+                **sim_batch._batch_environment(config, job_id, status),
+                **sim_batch._read_job_identity(collected, worker_request),
+            }
+            _install_unit_trees(
+                units,
+                outdir=outdir,
+                source_root=os.path.join(collected, sim_batch.BATCH_ARTIFACTS_DIRNAME),
+            )
+        report["backend"] = "batch"
+        report.setdefault("environment", {})["remote"] = environment
     report["outdir"] = os.path.abspath(outdir)
-    report["backend"] = "batch"
-    report.setdefault("environment", {})["remote"] = environment
     sim_decks_pool.annotate_pool(report, worker_request)
     return report
 

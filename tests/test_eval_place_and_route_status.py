@@ -18,7 +18,8 @@ import pytest
 
 import klayout_tools.eval as eval_module
 from klayout_tools import digital_fleet as df
-from klayout_tools.eval import _derive_status, run_eval
+from klayout_tools.eval import run_eval
+from klayout_tools.eval_status import derive_status
 
 _OK = {"status": "ok", "stage_reached": "route", "worst_slack_ns": 0.4}
 # The shape `klt place-and-route` emits for a confirmed routed open: a
@@ -57,18 +58,18 @@ def _gate(**extra):
 )
 def test_default_derivation_mirrors_the_verbs_own_exit(report, expected):
     # No threshold: pass iff `status == "ok"`, citing the exit `klt
-    # place-and-route` itself returns (0 / 1) -- as `_status_drc`/`_status_lvs`.
-    assert _derive_status("place-and-route", report, _gate()) == expected
+    # place-and-route` itself returns (0 / 1) -- as `status_drc`/`status_lvs`.
+    assert derive_status("place-and-route", report, _gate()) == expected
 
 
 def test_explicit_threshold_still_overrides_the_default_derivation():
     # Documented: a `threshold` replaces the check's own derivation. A
     # `status` threshold is how a descriptor spells the same verdict.
     status_gate = _gate(threshold={"metric": "status", "equals": "ok"})
-    assert _derive_status("place-and-route", _OPEN, status_gate)[0] == "fail"
-    assert _derive_status("place-and-route", _OK, status_gate)[0] == "pass"
+    assert derive_status("place-and-route", _OPEN, status_gate)[0] == "fail"
+    assert derive_status("place-and-route", _OK, status_gate)[0] == "pass"
     slack_gate = _gate(threshold={"metric": "worst_slack_ns", "min": 0})
-    assert _derive_status("place-and-route", _OPEN, slack_gate)[0] == "pass"
+    assert derive_status("place-and-route", _OPEN, slack_gate)[0] == "pass"
 
 
 def _run(tmp_path, monkeypatch, report, gates):

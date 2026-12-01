@@ -673,7 +673,11 @@ when a placement run produced them.
 
 **Errors** (exit 1, existing checks): a missing `--from-def` file, an
 unresolvable PDK/LEF pair, a missing standard-cell GDS view, or a DEF that
-does not define the request's `hdl_toplevel` top cell. `--from-def` is
+does not define the request's `hdl_toplevel` top cell. A DEF with an empty
+statement — a stray `;` with no tokens before it since the previous `;`,
+which the reference flow rejects — is refused before the merge with a
+message naming the DEF and the line, and no GDS is written; `;` inside a
+`#` comment or a `"…"` string does not count (issue #8289). `--from-def` is
 mutually exclusive with `--check`, `--rerun`, `--resume` and `--backend`.
 
 **Comparing the original and regenerated stream with the same deck** — the
@@ -4042,8 +4046,8 @@ concurrently. Per job:
 
 - The request's directory (minus `.klt/` and `.git/`) is uploaded as one tree,
   capped at 256 MiB, plus that unit's request (`pdk.rebuild_corners` replaced
-  by `pdk.corner`). The netlist and macro LEF/GDS must be under the request
-  directory; one outside it is refused before any upload
+  by `pdk.corner`). The netlist, macro LEF/GDS and a `floorplan.def_path` (method `def`) must be
+  under the request directory; one outside it is refused before any upload
   (`batch_input_outside_tree`, `batch_input_too_large`).
 - The runner executes `klt place-and-route` on the unit request with
   `--backend local`. This flag overrides a worker's `KLT_SIM_BACKEND=batch`

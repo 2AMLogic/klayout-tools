@@ -189,11 +189,6 @@
       "complexity": 13
     },
     {
-      "file": "src/klayout_tools/eval.py",
-      "function": "run_eval",
-      "complexity": 22
-    },
-    {
       "file": "src/klayout_tools/extract.py",
       "function": "_extract_netlist",
       "complexity": 117
@@ -227,11 +222,6 @@
       "file": "src/klayout_tools/extract_detect_substrate_label.py",
       "function": "_detect_diode_substrate_label_divergence",
       "complexity": 19
-    },
-    {
-      "file": "src/klayout_tools/extract_parasitics.py",
-      "function": "_compute_parasitics",
-      "complexity": 59
     },
     {
       "file": "src/klayout_tools/extract_parasitics.py",
@@ -279,19 +269,9 @@
       "complexity": 17
     },
     {
-      "file": "src/klayout_tools/functional_verification.py",
-      "function": "_resolve_testbench",
-      "complexity": 12
-    },
-    {
       "file": "src/klayout_tools/functional_verification_mutation_proposals.py",
       "function": "load_mutation_proposals",
       "complexity": 17
-    },
-    {
-      "file": "src/klayout_tools/functional_verification.py",
-      "function": "run_functional_verification",
-      "complexity": 20
     },
     {
       "file": "src/klayout_tools/functional_verification_mutation.py",
@@ -351,7 +331,7 @@
     {
       "file": "src/klayout_tools/gen_compose.py",
       "function": "compose",
-      "complexity": 106
+      "complexity": 89
     },
     {
       "file": "src/klayout_tools/gen_compose_routing.py",
@@ -434,16 +414,6 @@
       "complexity": 12
     },
     {
-      "file": "src/klayout_tools/ir_solver.py",
-      "function": "_pcg",
-      "complexity": 11
-    },
-    {
-      "file": "src/klayout_tools/ir_solver.py",
-      "function": "solve_ir_drop",
-      "complexity": 42
-    },
-    {
       "file": "src/klayout_tools/kb.py",
       "function": "_recheck_measured_errors",
       "complexity": 12
@@ -509,11 +479,6 @@
       "complexity": 12
     },
     {
-      "file": "src/klayout_tools/lvs.py",
-      "function": "_apply_compare_parameters",
-      "complexity": 13
-    },
-    {
       "file": "src/klayout_tools/lvs_gate_level.py",
       "function": "_apply_gate_level_port_aliases",
       "complexity": 12
@@ -522,11 +487,6 @@
       "file": "src/klayout_tools/lvs.py",
       "function": "_apply_reference_device_bulk",
       "complexity": 11
-    },
-    {
-      "file": "src/klayout_tools/lvs.py",
-      "function": "_read_reference_netlist",
-      "complexity": 16
     },
     {
       "file": "src/klayout_tools/lvs.py",
@@ -547,6 +507,11 @@
       "file": "src/klayout_tools/lvs.py",
       "function": "_select_resolve_and_combine",
       "complexity": 12
+    },
+    {
+      "file": "src/klayout_tools/lvs.py",
+      "function": "read_reference_netlist",
+      "complexity": 16
     },
     {
       "file": "src/klayout_tools/lvs.py",
@@ -600,7 +565,7 @@
     },
     {
       "file": "src/klayout_tools/netlist_normalize.py",
-      "function": "_tokenize",
+      "function": "tokenize",
       "complexity": 11
     },
     {
@@ -612,11 +577,6 @@
       "file": "src/klayout_tools/pex.py",
       "function": "run_pex",
       "complexity": 17
-    },
-    {
-      "file": "src/klayout_tools/place_and_route.py",
-      "function": "_extract_stage_metrics",
-      "complexity": 23
     },
     {
       "file": "src/klayout_tools/place_and_route.py",
@@ -759,19 +719,9 @@
       "complexity": 13
     },
     {
-      "file": "src/klayout_tools/size.py",
-      "function": "_run_single_device_size",
-      "complexity": 26
-    },
-    {
       "file": "src/klayout_tools/size_topology.py",
       "function": "_run_topology_size",
       "complexity": 18
-    },
-    {
-      "file": "src/klayout_tools/size.py",
-      "function": "_run_worst_case_margin",
-      "complexity": 15
     },
     {
       "file": "src/klayout_tools/socket_check.py",
