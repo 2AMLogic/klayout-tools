@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from klayout_tools import kb, kb_recheck
+from klayout_tools import kb, kb_recheck, sim
 from klayout_tools.cli import main
 from klayout_tools.sim_errors import SimError
 from test_kb_cmd import _make_kb, _valid_entry
@@ -86,7 +86,7 @@ def test_recheck_measured_off_by_default_never_runs_sim(tmp_path, monkeypatch):
     def _boom(*_args, **_kwargs):
         raise AssertionError("run_sim must not run without --recheck-measured")
 
-    monkeypatch.setattr(kb_recheck, "run_sim", _boom)
+    monkeypatch.setattr(sim, "run_sim", _boom)
 
     report = kb.validate_entries(root=root)
 
@@ -97,7 +97,7 @@ def test_recheck_measured_passes_when_value_matches_fresh_sim(tmp_path, monkeypa
     rel_path = _write_testbench(tmp_path)
     root = _make_kb(tmp_path, {"entry-a": _entry_with_one_figure(rel_path, value=55.0)})
     monkeypatch.setattr(
-        kb_recheck, "run_sim", lambda *a, **k: _fake_sim_report({"av_db": 55.0})
+        sim, "run_sim", lambda *a, **k: _fake_sim_report({"av_db": 55.0})
     )
 
     report = kb.validate_entries(root=root, recheck_measured=True)
@@ -110,7 +110,7 @@ def test_recheck_measured_tolerates_small_relative_difference(tmp_path, monkeypa
     root = _make_kb(tmp_path, {"entry-a": _entry_with_one_figure(rel_path, value=55.0)})
     # 0.5% off -- within the 1% default tolerance.
     monkeypatch.setattr(
-        kb_recheck, "run_sim", lambda *a, **k: _fake_sim_report({"av_db": 55.25})
+        sim, "run_sim", lambda *a, **k: _fake_sim_report({"av_db": 55.25})
     )
 
     report = kb.validate_entries(root=root, recheck_measured=True)
@@ -122,7 +122,7 @@ def test_recheck_measured_fails_when_value_drifted(tmp_path, monkeypatch):
     rel_path = _write_testbench(tmp_path)
     root = _make_kb(tmp_path, {"entry-a": _entry_with_one_figure(rel_path, value=55.0)})
     monkeypatch.setattr(
-        kb_recheck, "run_sim", lambda *a, **k: _fake_sim_report({"av_db": 40.0})
+        sim, "run_sim", lambda *a, **k: _fake_sim_report({"av_db": 40.0})
     )
 
     report = kb.validate_entries(root=root, recheck_measured=True)
@@ -169,7 +169,7 @@ def test_recheck_measured_reports_corner_diagnostics_when_run_yields_no_values(
         ],
         "measurements": [{"name": "av_db", "worst_case": {"value": None}}],
     }
-    monkeypatch.setattr(kb_recheck, "run_sim", lambda *a, **k: errored_report)
+    monkeypatch.setattr(sim, "run_sim", lambda *a, **k: errored_report)
 
     report = kb.validate_entries(root=root, recheck_measured=True)
 
@@ -210,7 +210,7 @@ def test_recheck_measured_no_values_without_diagnostics_omits_detail(
 ):
     rel_path = _write_testbench(tmp_path)
     root = _make_kb(tmp_path, {"entry-a": _entry_with_one_figure(rel_path)})
-    monkeypatch.setattr(kb_recheck, "run_sim", lambda *a, **k: _fake_sim_report({}))
+    monkeypatch.setattr(sim, "run_sim", lambda *a, **k: _fake_sim_report({}))
 
     report = kb.validate_entries(root=root, recheck_measured=True)
 
@@ -231,7 +231,7 @@ def test_recheck_measured_matches_via_reciprocal_duality(tmp_path, monkeypatch):
         {"entry-a": _entry_with_one_figure(rel_path, name="freq_hz", value=2.0)},
     )
     monkeypatch.setattr(
-        kb_recheck, "run_sim", lambda *a, **k: _fake_sim_report({"period": 0.5})
+        sim, "run_sim", lambda *a, **k: _fake_sim_report({"period": 0.5})
     )
 
     report = kb.validate_entries(root=root, recheck_measured=True)
@@ -246,7 +246,7 @@ def test_recheck_measured_reports_sim_failure(tmp_path, monkeypatch):
     def _raise(*_args, **_kwargs):
         raise SimError("ngspice exited nonzero")
 
-    monkeypatch.setattr(kb_recheck, "run_sim", _raise)
+    monkeypatch.setattr(sim, "run_sim", _raise)
 
     report = kb.validate_entries(root=root, recheck_measured=True)
 
@@ -271,7 +271,7 @@ def test_recheck_measured_skips_when_testbench_path_already_missing(
     def _boom(*_args, **_kwargs):
         raise AssertionError("run_sim must not run for a missing testbench path")
 
-    monkeypatch.setattr(kb_recheck, "run_sim", _boom)
+    monkeypatch.setattr(sim, "run_sim", _boom)
 
     report = kb.validate_entries(root=root, recheck_measured=True)
 
@@ -311,7 +311,7 @@ def test_recheck_measured_caches_one_sim_run_per_testbench(tmp_path, monkeypatch
         calls.append((args, kwargs))
         return _fake_sim_report({"period": 0.5})
 
-    monkeypatch.setattr(kb_recheck, "run_sim", _fake_run_sim)
+    monkeypatch.setattr(sim, "run_sim", _fake_run_sim)
 
     report = kb.validate_entries(root=root, recheck_measured=True)
 
@@ -330,7 +330,7 @@ def test_recheck_measured_caches_sim_error_across_entries(tmp_path, monkeypatch)
         calls.append(path)
         raise SimError("testbench failed")
 
-    monkeypatch.setattr(kb_recheck, "run_sim", failed_run)
+    monkeypatch.setattr(sim, "run_sim", failed_run)
     report = kb.validate_entries(root=root, recheck_measured=True)
 
     assert calls == [str(tmp_path / rel_path)]
@@ -348,7 +348,7 @@ def test_cli_validate_recheck_measured_flag_reruns_testbench(
     root = _make_kb(tmp_path, {"entry-a": _entry_with_one_figure(rel_path)})
     monkeypatch.setattr(kb, "DEFAULT_KB_ROOT", root)
     monkeypatch.setattr(
-        kb_recheck, "run_sim", lambda *a, **k: _fake_sim_report({"av_db": 10.0})
+        sim, "run_sim", lambda *a, **k: _fake_sim_report({"av_db": 10.0})
     )
 
     exit_code = main(["kb", "validate", "--recheck-measured", "--format", "json"])
@@ -370,7 +370,7 @@ def test_cli_validate_without_recheck_measured_flag_never_runs_sim(
     def _boom(*_args, **_kwargs):
         raise AssertionError("run_sim must not run without --recheck-measured")
 
-    monkeypatch.setattr(kb_recheck, "run_sim", _boom)
+    monkeypatch.setattr(sim, "run_sim", _boom)
 
     exit_code = main(["kb", "validate", "--format", "json"])
 

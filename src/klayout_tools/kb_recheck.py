@@ -5,7 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from .sim import run_sim
 from .sim_errors import SimError
 
 #: Relative tolerance :func:`recheck_measured_errors` allows between a
@@ -145,6 +144,8 @@ def _recheck_figure(
     tolerance: float,
 ) -> str | None:
     if rel_path not in sim_cache:
+        from .sim import run_sim
+
         try:
             sim_cache[rel_path] = run_sim(str(abs_path))
         except SimError as exc:
