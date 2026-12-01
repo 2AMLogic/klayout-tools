@@ -612,10 +612,6 @@
       "lines": 4255
     },
     {
-      "path": "src/klayout_tools/synthesize_arithmetic.py",
-      "lines": 847
-    },
-    {
       "path": "src/klayout_tools/tap_distance.py",
       "lines": 589
     },

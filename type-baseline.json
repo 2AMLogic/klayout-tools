@@ -2685,18 +2685,6 @@
       "count": 1
     },
     {
-      "file": "src/klayout_tools/synthesize_arithmetic.py",
-      "code": "operator",
-      "message": "Unsupported operand types for >= (\"float\" and \"None\")",
-      "count": 1
-    },
-    {
-      "file": "src/klayout_tools/synthesize_arithmetic.py",
-      "code": "var-annotated",
-      "message": "Need type annotation for \"default_row\"",
-      "count": 1
-    },
-    {
       "file": "src/klayout_tools/verilog_netlist.py",
       "code": "arg-type",
       "message": "Argument 1 to \"join\" of \"str\" has incompatible type \"object\"; expected \"Iterable[str]\"",
