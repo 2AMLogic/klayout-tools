@@ -14,6 +14,19 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`klt sim --resume`/`--attach` no longer reuse partial results after a
+  transitive `.include` edit** (issue #8395, 2026-11-30, `klt sim`
+  `schema_version` unchanged, no field added or removed): the shared resume
+  fingerprint hashed only the top deck, so changing a second-level include
+  left a partial `checkpoint.json` or a blocking shard map valid and fed the
+  old samples into the report (a fresh run failing with exit 3 resumed to a
+  pass). The fingerprint now keys the resolved include closure: included
+  file bytes, host-resolved targets by target string, and an unresolvable
+  closure as never matching a resolved one. Decks without includes keep
+  their fingerprint. Checkpoints and shard maps written earlier for decks
+  with includes no longer match: the checkpoint is ignored and the shard map
+  is refused with `resume_fingerprint_mismatch`.
+
 - **`klt sta` no longer flags rounding-only worst-path/aggregate
   differences as `inconsistent`** (issue #8324, 2026-11-30, `klt sta`
   `schema_version` unchanged, no field added or removed): the engine's

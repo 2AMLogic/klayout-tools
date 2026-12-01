@@ -4351,7 +4351,14 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   analysis, measurement cards, per-corner timeout, engine, and the exact
   expanded corner-ID list; a checkpoint whose fingerprint no longer matches
   (netlist edited, corner matrix changed) is treated as if it did not exist
-  — never silently reused against a since-modified request. The checkpoint
+  — never silently reused against a since-modified request. When the deck
+  `.include`s other files, the fingerprint also covers that closure (issue
+  #8395): each included file's bytes, a host-resolved target
+  (`models.pdk_root`, `$PDK_ROOT`) by its target string, and an unresolvable
+  closure (a missing include) as never matching a resolved one; the same key
+  guards the batch shard map (`--resume`, `--attach`). A deck without
+  includes keeps its earlier fingerprint, while a checkpoint or shard map
+  written before #8395 for a deck with includes no longer matches. The checkpoint
   file is removed once a sweep finishes with nothing skipped. Implemented for
   `local`/`local-parallel` (including any `hosts > 1` shard on them) and
   `batch` (recorded after the job returns; corners that never ran --

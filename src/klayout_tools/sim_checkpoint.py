@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from . import sim_analysis_overrides as _sao
@@ -116,6 +117,7 @@ def _checkpoint_fingerprint(
     transient_noise_seed: int | None = None,
     stimulus_lines: tuple[str, ...] = (),
     pdk_requirement: dict[str, Any] | None = None,
+    netlist_closure: Sequence[dict[str, Any]] = (),
 ) -> str:
     """A SHA-256 fingerprint of everything that determines what a sweep's
     corners actually run -- the basis for deciding whether an on-disk
@@ -157,10 +159,13 @@ def _checkpoint_fingerprint(
         payload["save_mode"] = save_mode
     # These optional waveforms and stimuli affect the measurements a corner
     # returns. Omit empty sequences to preserve older checkpoint fingerprints.
+    # Issue #8395: so does the include closure (`netlist_sha256` covers the
+    # top deck only); it is empty for a deck without includes.
     for key, values in (
         ("save_vectors", save_vectors),
         ("complex_vectors", complex_vectors),
         ("stimulus", stimulus_lines),
+        ("netlist_closure", netlist_closure),
     ):
         if values:
             payload[key] = list(values)
@@ -194,6 +199,59 @@ def _checkpoint_fingerprint(
         ]
     blob = json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
     return hashlib.sha256(blob).hexdigest()
+
+
+def netlist_closure_key(
+    request: dict[str, Any], netlist_path: str
+) -> list[dict[str, Any]]:
+    """The resume identity of ``netlist_path``'s include closure (issue #8395),
+    empty when the deck includes nothing (its fingerprint stays the
+    pre-#8395 value, so existing checkpoints and shard maps still resume).
+
+    Resolved by the same stager the off-host backends use
+    (:func:`sim_staging.stage_netlist`), in its resolution order, skipping the
+    top deck (``netlist_sha256`` already covers it). A file read here is keyed
+    ``{"sha256"}`` -- verified bytes, no path, so moving the tree keeps the key.
+    A directive left to the executing host is keyed ``{"host_resolved",
+    "reason"}`` by its target string: its bytes were *not* verified, so it can
+    never pose as a hashed file. An unresolvable closure (e.g. a missing
+    include) is keyed ``[{"unresolved": <reason>}]``, which differs from every
+    resolved key, so recorded measurements never stand in for it.
+    """
+    from . import sim_staging
+
+    try:
+        staged = sim_staging.stage_netlist(
+            netlist_path,
+            netlist_staged_name="netlist.cir",
+            roots=sim_staging.host_resolved_roots(request),
+        )
+    except sim_staging.IncludeStagingError as exc:
+        return [{"unresolved": str(exc)}]
+    key: list[dict[str, Any]] = [
+        {"sha256": sha256_file(item.source_path or item.local_path)}
+        for item in staged.includes
+    ]
+    key += [
+        {"host_resolved": target, "reason": reason}
+        for target, reason in staged.host_resolved_detail
+    ]
+    return key
+
+
+def resume_fingerprint(
+    request: dict[str, Any], inputs: dict[str, Any]
+) -> Callable[[], str]:
+    """The run's one shared resume fingerprint (checkpoint, run history and
+    shard map), computed lazily and once: :func:`_checkpoint_fingerprint`
+    over ``inputs`` plus the netlist's include closure (issue #8395)."""
+
+    @functools.cache
+    def fingerprint() -> str:
+        closure = netlist_closure_key(request, inputs["netlist_path"])
+        return _checkpoint_fingerprint(**inputs, netlist_closure=closure)
+
+    return fingerprint
 
 
 def _load_checkpoint(

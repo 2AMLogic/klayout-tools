@@ -75,7 +75,6 @@ real failure.
 from __future__ import annotations
 
 import contextlib
-import functools
 import json
 import math
 import os
@@ -240,6 +239,7 @@ from .sim_checkpoint import (  # noqa: F401 -- keep runner checkpoint imports wo
     _checkpoint_path,
     _load_checkpoint,
     restore_checkpoint,
+    resume_fingerprint,
 )
 from .sim_convergence_retry import (
     DEFAULT_CONVERGENCE_RETRY as DEFAULT_CONVERGENCE_RETRY,
@@ -3161,9 +3161,7 @@ def _run_sim_corners(
         "stimulus_lines": stimulus_lines,
     }
     # The checkpoint, run history and shard map share one digest of these inputs.
-    shard_fingerprint = functools.cache(
-        functools.partial(_checkpoint_fingerprint, **fingerprint_inputs)
-    )
+    shard_fingerprint = resume_fingerprint(request, fingerprint_inputs)
     pre_completed, loaded_engine_version, checkpoint = _open_resume_checkpoint(
         checkpoint_path, resume=bool(resume), fingerprint=shard_fingerprint
     )
