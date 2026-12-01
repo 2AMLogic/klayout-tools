@@ -651,8 +651,7 @@ command runs anywhere that already runs in CI.
 
 A "deck" is our own declarative rule table (`DrcRule`: rule id, layer,
 check kind, threshold, optional second layer) that drives those check
-primitives — not the official sky130 `.lydrc` script executed verbatim. See
-"Coverage" below for what that means for rule fidelity.
+primitives — not the official sky130 `.lydrc` script executed verbatim.
 
 #### Cost on dense `li1` (issue #8312, measured 2026-11-30)
 
@@ -683,7 +682,7 @@ out other optimizations.
 both regions from one shared single-threaded `DeepShapeStore` brought the two
 rules to 5.16 s and 5.51 s with identical results on the macro, but it changes
 `li1.space.1` results on legal hierarchical inputs. An 824-byte layout (0.001
-um DBU, shapes on GDS 67/20, four cell definitions with rotated, mirrored and
+um DBU, four shape definitions on GDS 67/20, with rotated, mirrored and
 arrayed instances) reports **7** spacing violations through the flat path and
 **9** through the hierarchical one; across 40 generated mixed-hierarchy
 layouts, 39 gave different spacing edge-pair counts. The curated engine
@@ -691,6 +690,9 @@ therefore keeps the flat `merged()` + `space_check` path. The enclosure
 primitive and escape-geometry union agreed across the same 40 layouts, but
 full public enclosure equivalence was not established, so no enclosure-only
 change is shipped either.
+
+These measurements cover two rules in the curated SKY130 deck. See
+"Coverage" below for what that means for rule fidelity.
 
 ### `"klayout"` (issue #565 — opt-in, run the PDK's own native deck)
 
