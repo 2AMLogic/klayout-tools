@@ -92,6 +92,7 @@ from . import (
     sim_deck_expand,
     sim_decks_pool,
     sim_decks_staging,
+    sim_memory_cap,
     sim_staging,
     sim_xspice_bridge,
 )
@@ -797,15 +798,7 @@ def stage_deck_job(
             }
         )
     options = request.get("options") or {}
-    # Issue #5738: ngspice_init ships in the worker request so the worker's
-    # own local-parallel deck run materializes it -- and so the generic
-    # runner feature detector (`_uses_option("ngspice_init")`, min runner
-    # 0.7.0) sees it in the request document this job actually runs.
-    worker_options = {
-        key: options[key]
-        for key in ("timeout_s", "max_workers", "ngspice_binary", "ngspice_init")
-        if options.get(key) is not None
-    }
+    worker_options = sim_decks_staging.worker_options(options)
     worker_request = {
         "backend": "local-parallel",
         "engine": "ngspice",
@@ -2106,7 +2099,6 @@ def run_deck_request(
     """
     from . import sim_decks_resume
     from .sim import (
-        _resolve_max_workers,
         _resolve_ngspice_binary,
         _validate_ngspice_init,
         apply_engine_host,
@@ -2127,6 +2119,8 @@ def run_deck_request(
     max_workers = options.get("max_workers")
     if max_workers is not None and (not is_int(max_workers) or max_workers < 1):
         raise SimError("options.max_workers must be a positive integer")
+    # Issue #8373: refused before any upload or launch, on every backend.
+    sim_memory_cap.validate_mem_per_worker_mb(options.get("mem_per_worker_mb"))
     units = plan_deck_units(
         request,
         request_dir=request_dir,
@@ -2176,7 +2170,8 @@ def run_deck_request(
 
         return add_deck_init_hints(report, ngspice_init_lines)
 
-    workers = 1 if backend == "local" else _resolve_max_workers(max_workers)
+    # Issue #8373: the memory cap, applied where the deck pool is built.
+    workers, pool_env = sim_memory_cap.resolve_deck_pool(backend, max_workers, options)
     report = _run_decks_local(
         pending,
         staging_root=request_dir,
@@ -2186,6 +2181,7 @@ def run_deck_request(
         backend=backend,
         ngspice_init=ngspice_init_lines,
     )
+    report["environment"].update(pool_env)
     if resume:
         sim_decks_resume._apply_resume(report, units, resumed)
     apply_engine_host(

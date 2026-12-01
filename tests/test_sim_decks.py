@@ -28,7 +28,7 @@ from pathlib import Path
 
 import pytest
 
-from helpers.subprocess_fakes import read_job_contract
+from helpers.batch_memory_fakes import deck_fleet_read
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_decks as sd
@@ -1151,7 +1151,7 @@ class _FakeFleet:
 
 def install_fake_batch(monkeypatch, fleet: _FakeFleet) -> _FakeFleet:
     monkeypatch.setattr(
-        sb, "_run_subprocess", lambda argv, _: read_job_contract(argv, fleet.specs)
+        sb, "_run_subprocess", lambda argv, _: deck_fleet_read(argv, fleet.specs)
     )
     monkeypatch.setattr(sb, "submit_job", fleet.submit)
     monkeypatch.setattr(sb, "launch_job", fleet.launch)

@@ -31,6 +31,14 @@ import pytest
             "critical_nets=frozenset({'A'})) == ({}, [])\n"
             "assert 'klayout_tools.extract_parasitics' not in sys.modules",
         ),
+        (
+            "extract_spef_def",
+            "assert m._spef_name('a|b') == r'a\\|b'\n"
+            "assert m.DefName(r'a\\[0\\]').spef == r'a\\[0\\]'\n"
+            "assert [name for name in sys.modules "
+            "if name.startswith('klayout_tools.')] "
+            "== ['klayout_tools.extract_spef_def']",
+        ),
     ],
 )
 def test_consumer_runs_without_extract(module, call):

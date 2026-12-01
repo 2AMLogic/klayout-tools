@@ -440,3 +440,46 @@ def test_route_access_port_keeps_four_cuts_per_layer(tmp_path):
     for layer in ("via1", "via2"):
         cuts_at_a = [tuple(box) for box in geometry[layer] if box[2] < 10000]
         assert len(cuts_at_a) == len(set(cuts_at_a)) == 4
+
+
+@pytest.mark.parametrize("order", ["label_first", "position_first"])
+def test_access_landing_and_a_bare_position_pin_there_are_two_pins(tmp_path, order):
+    """A label with ``access`` lands on a pad of its own, so a bare position pin
+    at that landing point is a second pin, not a second spelling of the first:
+    the net writes the array's four corner cuts *and* the bare pin's one centre
+    cut on every via layer, whichever spelling comes first. The router may write
+    a cut both pins ask for twice, so the cuts are compared as a set."""
+    gds = _gf_layout(tmp_path / "pads.gds", CELLS_A_B, PLACED_A_B)
+    access = {
+        **_gf_label("A", "p1"),
+        "access": {"up_to": "metal3", "via_array": [2, 2]},
+    }
+    others = [_gf_label("B", "p2", 180)]
+
+    def run(name, pins_a):
+        output = str(tmp_path / f"routed_{name}.gds")
+        report = route(_gf_request(gds, [_gf_net(pins_a + others)], output))
+        assert report["status"] == "clean", name
+        return report["routes"][0], _routed_geometry(output)
+
+    def cuts_at_a(geometry, layer):
+        return {tuple(box) for box in geometry[layer] if box[2] < 10000}
+
+    array_row, array_only = run("array_only", [access])
+    landing = next(e for e in array_row["endpoints"] if e["cell"] == "A")
+    position = _gf_position("A", landing["x_um"], landing["y_um"])
+    _row, bare_only = run("bare_only", [position])
+
+    mixed = [access, position]
+    if order == "position_first":
+        mixed.reverse()
+    row, geometry = run(order, mixed)
+
+    for layer in ("via1", "via2"):
+        corners, centre = cuts_at_a(array_only, layer), cuts_at_a(bare_only, layer)
+        assert len(corners) == 4 and len(centre) == 1
+        assert cuts_at_a(geometry, layer) == corners | centre
+        assert len(cuts_at_a(geometry, layer)) == 5
+    assert [e["label"] for e in row["endpoints"]] == [
+        pin.get("label") for pin in mixed + others
+    ]

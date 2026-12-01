@@ -1,0 +1,1 @@
+- **Signoff attestation** shares a single command launch between adjacent checks with identical arguments, working directory and effective timeout. Each named check records the outcome, including failures (#8480).

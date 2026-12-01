@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 
-from helpers.subprocess_fakes import fake_completed
+from helpers.subprocess_fakes import fake_completed, read_job_contract
 
 OBSERVED_AT = "2026-12-01T14:00:00Z"
 BUCKET = "fake-batch-jobs-000000000000"
@@ -113,3 +113,12 @@ def read_kinds(runner):
 
 def s3_calls(runner):
     return [argv for argv in runner.calls if "s3" in argv]
+
+
+def deck_fleet_read(argv, specs):
+    """Answer admission and EC2 reads before the fake worker reads its job."""
+    if len(argv) > 1 and argv[1] == "admission":
+        return fake_completed(ADMITTED_DOCUMENT)
+    if "describe-instance-types" in argv:
+        return fake_completed(ALL_MEMORY_ROWS)
+    return read_job_contract(argv, specs)
