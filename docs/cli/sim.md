@@ -1502,15 +1502,14 @@ provisioned** (`--job-status` reads `state: "pending"` — for example after a
 ([#8359](https://github.com/2AMLogic/klayout-tools/issues/8359)): the fleet's
 cancel verb short-circuits before the `status.json` write that would keep
 `reconcile` from later launching it, so the client cannot withdraw a queued
-job, and `klt` never writes `status.json` itself. After that refusal klt reads
-the job's state once more and, finding it `pending`, adds an additive `hint`
-to the error envelope: the job is queued and not cancellable from the client,
-and a fleet-side cancel (2AMLogic/2am's `batch-fleet-provision.sh`) is needed
-to keep it from launching later. `error.code` and the exit code are unchanged;
-the `hint` is omitted for every other state and whenever that status read
-fails, and `--format text` keeps the plain message line. Before applying a
-cancellation, klt checks that
-the resolved bucket and jobs prefix match the provisioner's literal
+job, and `klt` never writes `status.json` itself. After that refusal, klt adds
+`error.hint` if `status.json` explicitly reports `pending`, or if S3 confirms
+that `status.json` is missing and `job.json` exists. The hint explains that
+only the fleet can keep the queued job from launching later. Other states and
+inconclusive reads (including access errors and malformed JSON) produce the
+plain refusal. It has the same `error.code` and exit code in either case.
+The text format prints the plain message line. Before applying a cancellation,
+klt checks that the resolved bucket and jobs prefix match the provisioner's literal
 `BATCH_JOB_BUCKET` and `BATCH_JOBS_PREFIX` in the adjacent `batch-fleet.env`.
 If it cannot confirm the match, it exits before invoking the provisioner.
 `--cancel` conflicts (exit `2`) with `--dry-run`, `--submit-only`, `--wait-for-capacity`, `--attach`, `--job-status`, a

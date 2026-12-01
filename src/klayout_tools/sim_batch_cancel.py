@@ -24,14 +24,16 @@ fleet-side fix (2am's ``cmd_cancel``).
 
 from __future__ import annotations
 
+import json
+import re
 from typing import Any
 
 from . import remote_transport, sim_batch
 from .sim_batch_async import (
     _JOB_ID_RE,
+    _MISSING_HEAD_CODES,
     BATCH_JOB_ID_INVALID_CODE,
     PENDING_STATE,
-    read_job_status,
 )
 from .sim_batch_contract import (
     BATCH_JOB_CANCELLED_CODE,
@@ -49,6 +51,11 @@ CANCEL_NOTHING_TO_CANCEL_CODE = "batch_cancel_nothing_to_cancel"
 #: same text-match approach :func:`sim_batch._classify_launch_failure` takes
 #: for ``launch`` refusals (the script exits ``1`` for every one of them).
 _NOTHING_TO_CANCEL_MARKER = "nothing to cancel"
+
+_S3_READ_ERROR = re.compile(
+    r"(?:aws: \[ERROR\]: )?An error occurred \(([^)]+)\)"
+    r"(?= when calling the (?:HeadObject|GetObject) operation\b|:|$)"
+)
 
 #: One cancel is an instance listing, one S3 write and one terminate call.
 _CANCEL_TIMEOUT_S = 900.0
@@ -166,7 +173,7 @@ def cancel_job(
         )
     except BatchError as exc:
         if exc.code == CANCEL_NOTHING_TO_CANCEL_CODE:
-            raise _nothing_to_cancel(request, job_id, run, exc) from exc
+            raise _nothing_to_cancel(config, job_id, run, exc) from exc
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
     payload: dict[str, Any] = {
         "schema_version": CANCEL_SCHEMA_VERSION,
@@ -186,23 +193,37 @@ def cancel_job(
     return payload
 
 
+def _status_object_missing(stderr: str, uri: str) -> bool:
+    """Recognize a missing key from the AWS CLI error code for this download."""
+    detail = stderr.strip().removeprefix(f"download failed: {uri} to - ")
+    detail = detail.removeprefix("fatal error: ")
+    error = _S3_READ_ERROR.match(detail)
+    return (error[1] if error else detail) in _MISSING_HEAD_CODES
+
+
 def _nothing_to_cancel(
-    request: dict[str, Any],
+    config: sim_batch.BatchConfig,
     job_id: str,
     run: remote_transport.CommandRunner,
     exc: BatchError,
 ) -> BatchCancelNothingToCancel:
-    """The refusal as :class:`BatchCancelNothingToCancel`, with its ``hint``
-    when one ``--job-status`` read (issue #8359) sees the job ``pending``.
-
-    The read is best-effort: it uses the cancel's own transport, and any
-    failure of it -- an unknown job, a failed S3 read -- leaves the refusal
-    exactly as it was, so the probe can never mask or replace it."""
+    """Add the hint for an explicit pending state or a confirmed missing
+    status object with an existing job.json. An inconclusive read leaves
+    the original fleet refusal intact."""
+    uri = f"{sim_batch.job_uri(config, job_id)}/status.json"
+    argv = sim_batch._aws_argv(config, "s3", "cp", uri, "-")
     try:
-        state = read_job_status(request, job_id, runner=run).get("state")
-    except Exception:
-        state = None
-    hint = QUEUED_JOB_HINT if state == PENDING_STATE else None
+        result = run(argv, sim_batch._BATCH_AWS_TIMEOUT_S)
+        if result.returncode == 0:
+            status = json.loads(result.stdout)
+            pending = isinstance(status, dict) and status.get("state") == PENDING_STATE
+        else:
+            pending = _status_object_missing(
+                result.stderr or "", uri
+            ) and sim_batch.job_exists(config, job_id, runner=run)
+    except Exception:  # A failed diagnostic must never mask the cancel refusal.
+        pending = False
+    hint = QUEUED_JOB_HINT if pending else None
     return BatchCancelNothingToCancel(f"batch backend failed: {exc}", hint=hint)
 
 

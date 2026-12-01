@@ -8,6 +8,7 @@ against 2am's ``cmd_cancel`` on 2am ``origin/main`` (PR 2AMLogic/2am#6508).
 from __future__ import annotations
 
 import json
+import subprocess
 
 import pytest
 
@@ -29,6 +30,11 @@ from test_sim_batch_async import _setup, _stderr_json
 from test_sim_job_status_requestless import _requestless_batch_env
 
 JOB = "klt-sim-deadbeef"
+
+_STATUS_NOT_FOUND = (
+    "fatal error: An error occurred (404) when calling the HeadObject operation: "
+    f'Key "jobs/{JOB}/status.json" does not exist'
+)
 
 _CANCELLED_STDOUT = (
     f"== cancel job {JOB} (us-east-1) ==\n"
@@ -198,17 +204,32 @@ def _queue_nothing_to_cancel(runner: _FakeRunner) -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("status_read", "job_lookups"),
+    [
+        (fake_completed('{"state":"pending"}'), 0),
+        (fake_completed(returncode=1, stderr=_STATUS_NOT_FOUND), 1),
+        (
+            fake_completed(
+                returncode=1,
+                stderr=(
+                    f"download failed: s3://{FAKE_BUCKET}/jobs/{JOB}/status.json to - "
+                    "An error occurred (NoSuchKey) when calling the GetObject "
+                    "operation: The specified key does not exist."
+                ),
+            ),
+            1,
+        ),
+    ],
+    ids=["explicit-pending", "missing-status-404", "missing-status-no-such-key"],
+)
 def test_cancel_nothing_to_cancel_on_queued_job_adds_pending_hint(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, status_read, job_lookups
 ):
-    """Issue #8359: a job the fleet accepted but never provisioned has no
-    instance for the cancel verb to terminate. The refusal keeps its code and
-    exit code and gains an additive ``hint`` -- read from one ``--job-status``
-    probe that sees the job ``pending`` -- saying the client cannot cancel it
-    and the fleet side must."""
     runner = _FakeRunner()
     _queue_nothing_to_cancel(runner)
-    runner.queue("status.json", fake_completed("", returncode=1))
+    runner.queue("status.json", status_read)
+    runner.queue("job.json", fake_completed('{"ContentLength": 128}'))
     _cancel_env(tmp_path, monkeypatch, runner)
 
     assert main(["sim", "--cancel", JOB, "--format", "json"]) == 1
@@ -221,6 +242,7 @@ def test_cancel_nothing_to_cancel_on_queued_job_adds_pending_hint(
     assert "fleet" in error["hint"]
     assert set(error) == {"command", "message", "code", "hint"}
     assert len(runner.argvs_matching("status.json")) == 1
+    assert len(runner.argvs_matching("job.json")) == job_lookups
     assert len(runner.argvs_matching("cancel")) == 1
     assert runner.argvs_matching("launch") == []
 
@@ -230,14 +252,14 @@ def test_cancel_nothing_to_cancel_on_queued_job_adds_pending_hint(
     [(254, "Not Found"), (1, "An error occurred (AccessDenied)")],
     ids=["unknown-job", "transport-failure"],
 )
-def test_cancel_nothing_to_cancel_omits_hint_when_status_read_fails(
+def test_cancel_nothing_to_cancel_omits_hint_when_missing_status_has_no_verified_job(
     tmp_path, monkeypatch, capsys, returncode, stderr
 ):
     """The probe is best-effort: an unknown job or a failed transport read
     leaves the refusal exactly as before (same code, no ``hint``)."""
     runner = _FakeRunner()
     _queue_nothing_to_cancel(runner)
-    runner.queue("status.json", fake_completed("", returncode=1))
+    runner.queue("status.json", fake_completed(returncode=1, stderr=_STATUS_NOT_FOUND))
     runner.queue(
         "head-object", fake_completed("", returncode=returncode, stderr=stderr)
     )
@@ -249,6 +271,53 @@ def test_cancel_nothing_to_cancel_omits_hint_when_status_read_fails(
     assert error["code"] == "batch_cancel_nothing_to_cancel"
     assert "nothing to cancel" in error["message"]
     assert "hint" not in error
+    assert len(runner.argvs_matching("job.json")) == 1
+
+
+@pytest.mark.parametrize(
+    "status_read",
+    [
+        fake_completed(
+            returncode=1,
+            stderr=(
+                "An error occurred (AccessDenied) when calling the GetObject "
+                "operation: Access Denied"
+            ),
+        ),
+        fake_completed(returncode=1, stderr="Connection timed out on job-404"),
+        fake_completed(returncode=1),
+        subprocess.TimeoutExpired(cmd="aws", timeout=60),
+        fake_completed("{"),
+        fake_completed("[]"),
+        fake_completed("{}"),
+    ],
+    ids=[
+        "denied",
+        "connection-error",
+        "empty-error",
+        "timeout",
+        "truncated",
+        "array",
+        "no-state",
+    ],
+)
+def test_cancel_unreadable_status_or_missing_state_omits_hint_even_if_job_exists(
+    tmp_path, monkeypatch, capsys, status_read
+):
+    runner = _FakeRunner()
+    _queue_nothing_to_cancel(runner)
+    runner.queue("status.json", status_read)
+    runner.queue("job.json", fake_completed('{"ContentLength": 128}'))
+    _cancel_env(tmp_path, monkeypatch, runner)
+
+    assert main(["sim", "--cancel", JOB, "--format", "json"]) == 1
+
+    error = _stderr_json(capsys)["error"]
+    assert error["code"] == "batch_cancel_nothing_to_cancel"
+    assert "nothing to cancel" in error["message"]
+    assert "hint" not in error
+    assert len(runner.argvs_matching("status.json")) == 1
+    assert runner.argvs_matching("job.json") == []
 
 
 @pytest.mark.parametrize("state", ["done", "failed", "cancelled"])
