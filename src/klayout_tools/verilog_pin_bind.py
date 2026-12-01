@@ -117,3 +117,61 @@ def _bind_connections(
                 )
             pin_nets[pin] = bit
     return pin_nets, unknown
+
+
+def _bind_all_instances(
+    modules: list[dict[str, object]],
+    real_orders: dict[str, list[str]],
+    *,
+    port_case_folds: list[dict[str, str]] | None = None,
+) -> tuple[list[list[dict[str, str]]], dict[str, list[str]]]:
+    """``(bound, stub_pin_order)``: every instance's ``{<pin>: <net>}``
+    binding (:func:`_bind_connections`), per module, in instance order; and
+    each library cell's black-box stub pin list -- the union of the pins
+    actually connected across every instance of that cell type, in the
+    real PDK declared order. A connection to a pin the library cell does
+    not declare is an error naming every such pin across the cell type."""
+    bound: list[list[dict[str, str]]] = []
+    used_pins: dict[str, set[str]] = {cell: set() for cell in real_orders}
+    unknown_pins: dict[str, set[str]] = {cell: set() for cell in real_orders}
+    for module in modules:
+        module_bound: list[dict[str, str]] = []
+        for instance in module["instances"]:  # type: ignore[attr-defined]
+            cell = instance["cell"]
+            library = cell in real_orders
+            pins: list[str] = (
+                real_orders[cell]
+                if library
+                else _sub_module_by_name(modules, cell)["ports"]  # type: ignore[assignment]
+            )
+            pin_nets, unknown = _bind_connections(
+                instance,
+                pins,
+                library=library,
+                port_case_folds=port_case_folds,
+            )
+            if library:
+                used_pins[cell].update(pin_nets)
+                unknown_pins[cell].update(unknown)
+            module_bound.append(pin_nets)
+        bound.append(module_bound)
+
+    stub_pin_order: dict[str, list[str]] = {}
+    for cell, real_order in real_orders.items():
+        if unknown_pins[cell]:
+            raise _error_cls()(
+                f"library cell '{cell}' is instantiated with connection(s) to "
+                f"pin(s) {sorted(unknown_pins[cell])!r} that are not in its "
+                f"resolved PDK pin list {real_order!r}"
+            )
+        stub_pin_order[cell] = [pin for pin in real_order if pin in used_pins[cell]]
+    return bound, stub_pin_order
+
+
+def _sub_module_by_name(
+    modules: list[dict[str, object]], name: str
+) -> dict[str, object]:
+    for module in modules:
+        if module["name"] == name:
+            return module
+    raise _error_cls()(f"module '{name}' is not defined")  # pragma: no cover
