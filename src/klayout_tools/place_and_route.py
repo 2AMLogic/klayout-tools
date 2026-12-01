@@ -863,21 +863,19 @@ def _validate_stage_prerequisites(
     stage_index: int,
     target_stage: str,
     cell_library: str,
-    clock_port: str | None,
     io_spec: dict[str, Any] | None,
     power: dict[str, Any] | None,
     library: dict[str, Any] | None = None,
     tech_lef: str | None = None,
-    clock_period_ns: float | None = None,
 ) -> None:
     """Fail with a clear request error when ``target_stage`` (or
     ``request.power``) needs inputs or per-library tables this request lacks
     (extracted from :func:`_run_single_corner`, issue #3507, to keep its
     cyclomatic complexity from growing)."""
-    # No clock is not an error (issue #5672): a missing `clock_period_ns` (and
-    # `clock_port`) is an unconstrained run -- the timing-driven passes are
-    # skipped and `timing_status` reads "unconstrained" -- so a timing-free
-    # (structural) Liberty can still reach place/route.
+    # No clock is not an error (issue #5672): a request without a clock is an
+    # unconstrained run -- the timing-driven passes are skipped and
+    # `timing_status` reads "unconstrained" -- so a timing-free (structural)
+    # Liberty can still reach place/route.
     if stage_index >= STAGE_ORDER.index("place") and io_spec is None:
         raise PlaceAndRouteError(
             f"request.io.layer_h/layer_v are required to reach target_stage "
@@ -1047,12 +1045,10 @@ def _run_single_corner(
         stage_index=stage_index,
         target_stage=target_stage,
         cell_library=cell_library,
-        clock_port=clocks.port,
         io_spec=io_spec,
         power=power,
         library=library,
         tech_lef=tech_lef,
-        clock_period_ns=clocks.period_ns,
     )
 
     output_dir = _stage_root(request_dir, request)
