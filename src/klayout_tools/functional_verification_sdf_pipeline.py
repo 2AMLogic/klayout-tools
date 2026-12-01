@@ -54,7 +54,10 @@ from .functional_verification_sdf import (
     _write_sdf_annotate_shim,
     _write_sdf_dut_wrapper,
 )
-from .functional_verification_sdf_instance import _reject_sdf_unresolvable_scopes
+from .functional_verification_sdf_instance import (
+    _reject_sdf_unresolvable_scopes,
+    _sdf_scope_and_ports,
+)
 from .functional_verification_sdf_internal_bus import (
     SDF_INTERNAL_BUS_NET_REASONS,
     _apply_sdf_internal_bus_net_drop,
@@ -288,7 +291,9 @@ def _write_annotation_shim(
     ports: list[tuple[str, str, str]],
 ) -> tuple[list[str], str]:
     """Write what ``$sdf_annotate`` reads and the module calling it; return
-    ``(sdf_paths, shim_path)``.
+    ``(sdf_paths, shim_path)``. ``ports`` are those of the SDF's root module
+    (the scope's module under ``hdl_toplevel``, issue #8380), which is what
+    its paths resolve against.
 
     Issue #1619: a bit-selected top-level-port ``INTERCONNECT`` entry can
     poison a sibling entry on its own net within one ``$sdf_annotate`` call,
@@ -358,6 +363,12 @@ def prepare_sdf_annotation(
     _check_sdf_engine_capability(engine_version)
     _reject_unannotatable_sdf(sdf, sources, hdl_toplevel, parameters)
     ports = _parse_toplevel_ports(sources, hdl_toplevel)
+    # SDF paths are relative to the annotation scope's module (the DUT when
+    # a bench wraps it), so the SDF-path passes read *its* ports; only the
+    # #1056 wrapper re-declares ``hdl_toplevel``'s own (issue #8380).
+    sdf_module, sdf_ports = _sdf_scope_and_ports(
+        sources, hdl_toplevel, sdf.get("scope"), ports
+    )
     wrapper_parameters = _parse_toplevel_parameters(sources, hdl_toplevel)
     wrapper_path = os.path.join(output_dir, f"{SDF_WRAPPER_MODULE}.v")
     annotate_source_path, sources, renamed = _apply_sdf_escaped_divider_rename(
@@ -410,8 +421,8 @@ def prepare_sdf_annotation(
     annotate_source_path = _write_sdf_drop_step(
         _drop_sdf_zero_delay_physical_only_interconnects(
             annotate_source_path,
-            _bus_input_port_names(ports),
-            _collect_sdf_physical_only_instances(sources, hdl_toplevel),
+            _bus_input_port_names(sdf_ports),
+            _collect_sdf_physical_only_instances(sources, sdf_module),
         ),
         annotate_source_path,
         output_dir,
@@ -420,13 +431,13 @@ def prepare_sdf_annotation(
         pre_dropped_counts,
     )
     annotate_source_path = _apply_sdf_bus_port_source_drop(
-        annotate_source_path, output_dir, ports, pre_dropped_counts
+        annotate_source_path, output_dir, sdf_ports, pre_dropped_counts
     )
     annotate_source_path = _apply_sdf_internal_bus_net_drop(
         annotate_source_path, output_dir, sources, hdl_toplevel, pre_dropped_counts
     )
     sdf_paths, shim_path = _write_annotation_shim(
-        output_dir, verilog_tb, sdf, annotate_source_path, ports
+        output_dir, verilog_tb, sdf, annotate_source_path, sdf_ports
     )
     sources, build_hdl_toplevel = _sdf_extend_sources(
         verilog_tb,

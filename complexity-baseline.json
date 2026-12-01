@@ -254,16 +254,6 @@
       "complexity": 11
     },
     {
-      "file": "src/klayout_tools/extract_spef.py",
-      "function": "_write_spef",
-      "complexity": 19
-    },
-    {
-      "file": "src/klayout_tools/extract_spef.py",
-      "function": "def_net_instance_pins",
-      "complexity": 12
-    },
-    {
       "file": "src/klayout_tools/extract_validate.py",
       "function": "validate_run_extract_args",
       "complexity": 17
