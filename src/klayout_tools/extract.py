@@ -171,7 +171,6 @@ from .decks import (
     ExtractionDeck,
     InvalidDeckOptionError,
     MosCapacitorDevice,
-    MOSFlavour,
     ParasiticsDeck,
     UnknownExtractionDeckError,
     deck_content_hash,
@@ -260,10 +259,10 @@ from .extract_detect_substrate_label import (
 )
 from .extract_flavour import (
     _extract_flavour_devices,
+    _flavour_mos_regions,
     _flavour_split_island,
     apportion_shared_sd,
     connect_flavour_gates,
-    ldmos_recognition_sd,
 )
 from .extract_inductors import connect_inductors, cut_inductor_windings
 from .extract_layer_coverage import capture_layout_coverage
@@ -5485,57 +5484,6 @@ def _pfet_only_islands(
     return islands
 
 
-def _flavour_mos_regions(
-    layout: kdb.Layout,
-    top_cell: kdb.Cell,
-    flavour: MOSFlavour,
-    claimed: kdb.Region,
-    nwell: kdb.Region,
-    poly: kdb.Region,
-) -> tuple[
-    tuple[kdb.Region, kdb.Region],
-    tuple[kdb.Region, kdb.Region],
-    tuple[kdb.Region, kdb.Region] | None,
-    kdb.Region | None,
-]:
-    """Split one flavour's claimed active into ``((n_gate, p_gate), (n_sd,
-    p_sd), terminals, recognition_sd)``. ``recognition_sd`` is the foundry's
-    closed-extents ``nsd_ldmos`` for an ``exclude_layers`` NMOS flavour
-    (issue #8438), else ``None``. ``terminals`` is the ``(source, drain)``
-    region pair
-    for a ``drain_marker`` flavour (issue #4570), else ``None``.
-
-    ``exclude_layers`` is cut out of ``claimed`` first (#8438). NMOS is
-    outside ``nwell``, PMOS inside; ``pfet_only`` is all PMOS. A
-    ``drain_marker`` flavour cuts the gate back by the marker and gives the
-    marker-covered diffusion to the drain (``ns_ldmos``/``nd_ldmos``).
-    """
-    import klayout.db as kdb
-
-    for layer in flavour.exclude_layers:
-        claimed = claimed - _region(layout, top_cell, layer)
-    if flavour.pfet_only:
-        n_active, p_active = kdb.Region(), claimed
-    else:
-        n_active, p_active = claimed - nwell, claimed & nwell
-    n_gate, p_gate = n_active & poly, p_active & poly
-    n_sd, p_sd = n_active - poly, p_active - poly
-    if flavour.drain_marker is None:
-        return (n_gate, p_gate), (n_sd, p_sd), None, None
-    drain_marker = _region(layout, top_cell, flavour.drain_marker)
-    n_gate, p_gate = n_gate - drain_marker, p_gate - drain_marker
-    gate = n_gate + p_gate
-    sd = (claimed - gate).merged()
-    source = sd - drain_marker
-    drain = sd & drain_marker
-    if flavour.pfet_only:
-        return (n_gate, p_gate), (kdb.Region(), sd), (source, drain), None
-    recognition = None
-    if flavour.exclude_layers:
-        recognition = ldmos_recognition_sd(claimed, n_gate, drain_marker, layout.dbu)
-    return (n_gate, p_gate), (sd, kdb.Region()), (source, drain), recognition
-
-
 def _extract_connected_netlist(
     l2n: kdb.LayoutToNetlist, join_same_named_nets: bool
 ) -> None:
@@ -6295,22 +6243,13 @@ def _extract_netlist(
     # split. `_compute_parasitics` folds these back into its diffusion/poly
     # roles alongside the default pair (see its own docstring).
     drain_bridges: dict[str, kdb.Region] = {}
-    for (
-        flavour,
-        f_nfet_sd,
-        f_nfet_gate,
-        f_pfet_sd,
-        f_pfet_gate,
-        terminals,
-        recognition,
-    ) in zip(
+    for flavour, f_nfet_sd, f_nfet_gate, f_pfet_sd, f_pfet_gate, terminals in zip(
         deck.mos_flavours,
         flavour_nfet_sd,
         flavour_nfet_gate,
         flavour_pfet_sd,
         flavour_pfet_gate,
         flavour_terminals,
-        flavour_recognition_sd,
         strict=True,
     ):
         for name, region in [
@@ -6320,8 +6259,6 @@ def _extract_netlist(
             (f"pfet_gate_{flavour.flavour}", f_pfet_gate),
         ]:
             layer_index[name] = l2n.register(region, name)
-        if recognition is not None:
-            l2n.register(recognition, f"nfet_sd_recognition_{flavour.flavour}")
         if terminals is not None:
             l2n.register(terminals[0], f"mos_source_{flavour.flavour}")
             l2n.register(terminals[1], f"mos_drain_{flavour.flavour}")
