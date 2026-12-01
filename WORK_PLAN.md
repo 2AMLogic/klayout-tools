@@ -6,10 +6,10 @@ Current work from GitHub labels. Long-term direction lives in [ROADMAP.md](ROADM
 _Generated: 2026-12-01T00:59:10Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
-Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — only a human merge decision is missing.
+Judge-approved PRs carrying `loom:blocked` or `loom:operator`. A hold is not always only a pending human merge decision: #7859 also waits on release-order prerequisites that no decision can satisfy.
 
-- **#6962**: chore(release): bump version to 0.10.0
-- **#7859**: feat: cadence-gated automatic patch releases via the fleet publisher
+- **#6962**: chore(release): bump version to 0.10.0 — v0.10.0 bridge release for #6897 that #7859 waits on
+- **#7859**: feat: cadence-gated automatic patch releases via the fleet publisher — waits for bridge PR #6962 to merge, the `v0.10.0` tag to exist and all release bump PRs to close. [Champion’s release-order decision](https://github.com/2AMLogic/klayout-tools/pull/7859#issuecomment-7153141884)
 - **#7908**: fix: point kept batch decks at the submitted netlist and note a missing engine log
 - **#7943**: Search for replayable per-net layer assignments in gen-compose
 - **#8057**: chore: resync installed Loom surfaces
@@ -109,7 +109,7 @@ Issues currently being built (`loom:building`).
 
 ## PRs Awaiting Review
 
-PRs waiting on Judge (`loom:review-requested`).
+PRs waiting on Judge (`loom:review-requested`). Rows marked *(held)* also carry `loom:blocked` or `loom:operator` and are not dispatchable until a human releases the hold.
 
 - **#4772**: fix: honor --dry-run and --wait-for-capacity under klt sim --batch-set *(held)*
 - **#5987**: test(signoff): preserve drift reporting for legacy item-1 attestations *(held)*
@@ -129,20 +129,20 @@ PRs waiting on Judge (`loom:review-requested`).
 
 ## Approved (Awaiting Merge)
 
-PRs that passed review and are queued for Champion auto-merge (`loom:pr`).
+PRs that passed review (`loom:pr`). Rows marked *(held)* carry `loom:blocked` or `loom:operator`. Champion evaluates the other approved PRs for merge.
 
-- **#6962**: chore(release): bump version to 0.10.0
-- **#7859**: feat: cadence-gated automatic patch releases via the fleet publisher — closes #5005
-- **#7908**: fix: point kept batch decks at the submitted netlist and note a missing engine log — closes #7905
-- **#7943**: Search for replayable per-net layer assignments in gen-compose — closes #1962
+- **#6962**: chore(release): bump version to 0.10.0 *(held)* — v0.10.0 bridge release for #6897
+- **#7859**: feat: cadence-gated automatic patch releases via the fleet publisher — closes #5005 *(held)* — release order: wait for bridge PR #6962 to merge, the v0.10.0 tag and closure of the release bump PR
+- **#7908**: fix: point kept batch decks at the submitted netlist and note a missing engine log — closes #7905 *(held)*
+- **#7943**: Search for replayable per-net layer assignments in gen-compose — closes #1962 *(held)*
 - **#7982**: fix: check gf180mcu Pplus enclosure per PCOMP edge portion — closes #7969
-- **#8057**: chore: resync installed Loom surfaces
+- **#8057**: chore: resync installed Loom surfaces *(held)*
 - **#8061**: refactor: make _paths helpers public, retire 61 boundary grants — closes #8056
 - **#8105**: refactor(gen): publicize the layer and param helpers and retire 12 import-boundary grants — closes #8101
 - **#8132**: Decouple saved simulation report merging from runner imports — closes #8131
 - **#8152**: refactor: publicize seven netlist/lvs helpers, retire 7 boundary grants — closes #8143
 - **#8161**: refactor(sim): move the Xyce log reader into sim_xyce_log — closes #8159
-- **#8172**: chore(loom): resync installed Loom to v0.20.59
+- **#8172**: chore(loom): resync installed Loom to v0.20.59 *(held)*
 - **#8245**: feat: route N-pin nets and position pins in klt route — closes #8241
 - **#8261**: feat: join the authors' submitted synthesis figures to the tt06 klt baseline — closes #8181
 - **#8263**: feat(benchmark): draw a seeded 40-design sky130A sample and publish its baseline — closes #8183
