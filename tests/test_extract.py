@@ -9559,10 +9559,10 @@ def test_gf180mcu_deck_declares_dualgate_mos_flavour():
     assert [f.flavour for f in deck.mos_flavours] == [
         "10v0_asym_n",
         "10v0_asym_p",
+        "06v0_nvt",
         "06v0",
     ]
-    flavour = deck.mos_flavours[-1]
-    assert flavour.marker == (55, 0)
+    assert deck.mos_flavours[-1].marker == (55, 0)
 
 
 def _make_gf180mcu_straddling_dualgate_mos_layout() -> kdb.Layout:
