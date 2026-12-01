@@ -971,13 +971,33 @@ report is an operator step. For klt users:
   sky130A deck on and the floor its LibreLane step rows use. Measured: with
   `KLT_KLAYOUT_BINARY` on the 0.30.10 build, the run fails with
   `klayout_version_too_old` (exit `1`, empty stdout) and the deck is never
-  launched. 0.30.11 also clears this rule, but klt has not measured the deck
-  on it — pair it with `--negative-control`.
+  launched. 0.30.11 also clears this rule, and the whole deck is measured
+  on it, not only this one rule: a 0.30.11 launcher on 0.30.11 libraries
+  gave 0 findings, and all 33 LibreLane step-layout and metrics cases pass
+  with the floor lowered to `0.30.11`
+  ([measured](https://github.com/2AMLogic/klayout-tools/pull/8294#issuecomment-7299932785)).
+  That zero is not a `clean` on its own: a zero-finding native run without
+  an independent category assertion is `coverage_unknown` (exit `4`), and a
+  negative control alone leaves it there (measured on 0.30.11:
+  `coverage_unknown`, exit `4`). The full procedure is
+  [`--list-rule-categories`](#--list-rule-categories) on the same deck and
+  `--deck-var` set to produce a manifest, then
+  `--expect-rule-categories-file <manifest>` together with
+  [`--negative-control`](#negative-control) on the real run — with the
+  independent 256-category manifest and the same control, 0.30.11 gave
+  `clean`, exit `0`.
 - **Without a floor,** the signature is unmistakable: only `m3.4` fires, and
   the same deck with `m3.merged` is clean. Check
-  `environment.klayout_binary_sha256` before trusting either verdict, and
-  read the next bullet before trusting a 0.30.10 `clean`: a launcher that
-  reports `clean` on this geometry is not running 0.30.10's engine.
+  `environment.klayout_binary_sha256` before trusting either verdict — the
+  digest identifies the launcher only, hashing the file the recorded path
+  names and no loaded library — and read the next bullet before trusting a
+  0.30.10 `clean`: a launcher that reports `clean` on this geometry is not
+  running 0.30.10's engine. The digest cannot tell that mixed run from a
+  genuine one: a 0.30.10 launcher on the installed 0.30.12 libraries gave
+  the same `-v` and the same recorded digest as genuine 0.30.10 and, with
+  the same manifest and control, reported `clean`. The library path is
+  what tells the two apart: the extracted tree's `usr/lib/klayout` in
+  `LD_LIBRARY_PATH`, per the next bullet.
 - **Reproducing without touching the host:** `dpkg-deb -x` the vendor
   package into a scratch directory and point `KLT_KLAYOUT_BINARY` at it
   (package SHA-256: 0.30.10
