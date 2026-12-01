@@ -1152,7 +1152,7 @@ def collect_gate_level_port_aliases(text: str) -> dict[str, dict[str, str]]:
     (no side effects, safe to call any number of times against the same
     text).
 
-    ``klayout_tools.lvs._read_reference_netlist`` calls this once, right
+    ``klayout_tools.lvs.read_reference_netlist`` calls this once, right
     after its own (already-successful) :func:`convert_gate_level_verilog`
     call, and hands the result to ``run_lvs`` as an *output* parameter
     (mirroring ``placeholder_value_classes``'s own pattern), which
