@@ -54,6 +54,7 @@ from .place_and_route_request import (
     _validate_target_stage,
 )
 from .place_and_route_threads import resolve_threads
+from .place_and_route_timing_repair import TimingRepairMargins, validate_margins
 
 
 class _RequestLevelChecks(NamedTuple):
@@ -97,6 +98,7 @@ class _RequestLevelChecks(NamedTuple):
     output_dbu_um: float | None
     post_route_sdf: bool
     multicycle: list[dict[str, Any]] | None
+    timing_margins: TimingRepairMargins
 
 
 def _validate_request_level(
@@ -214,6 +216,10 @@ def _validate_request_level(
     power_activity = validate_power_activity(
         request.get("constraints") or {}, PlaceAndRouteError
     )
+    # Issue #8464: `repair_timing -setup_margin`/`-hold_margin` margins.
+    timing_margins = validate_margins(
+        request.get("constraints") or {}, clocks.period_ns
+    )
     seed = _validate_seed(request["seed"])
     route_critical_nets_percentage = _validate_route_critical_nets_percentage(
         request.get("route_critical_nets_percentage")
@@ -271,6 +277,7 @@ def _validate_request_level(
         output_dbu_um=output_dbu_um,
         post_route_sdf=post_route_sdf,
         multicycle=multicycle,
+        timing_margins=timing_margins,
     )
 
 
