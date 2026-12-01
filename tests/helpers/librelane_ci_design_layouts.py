@@ -19,8 +19,8 @@ Two recipes turn a layout into the input a ``klt`` check needs:
   standard cell with the PDK's own LEF and reading pin order from the PDK's own
   CDL, so the compare needs a real sky130A install (``sky130a_libs_ref``).
 
-``klt drc`` and ``klt extract`` take the layout path as it ships; the tests
-build those argument lists themselves.
+``native_drc_args`` builds the pinned KLayout DRC command. The curated DRC
+and extraction checks take the layout path as it ships.
 """
 
 from __future__ import annotations
@@ -178,6 +178,34 @@ SPM_MACRO = "manual_macro_placement_test/macros/spm"
 SPM_LEF = SPM_MACRO + "/lef/spm.lef"
 SPM_NL = SPM_MACRO + "/nl/spm.nl.v"
 SUPPLY_PINS = ("VGND", "VPWR", "VPB", "VNB")
+
+
+def native_drc_args(gds: Path, libs_ref: Path, timeout_s: int) -> list[str]:
+    """Build the pinned native sky130A DRC command used by both corpus checks."""
+    deck = libs_ref.parent / "libs.tech/klayout/drc" / MR_DECK
+    args = [
+        "drc",
+        str(gds),
+        "--engine",
+        "klayout",
+        "--pdk",
+        "sky130A",
+        "--deck-file",
+        str(deck),
+    ]
+    for var in MR_DECK_VARS:
+        args += ["--deck-var", var]
+    args += [
+        "--expect-rule-categories",
+        str(MR_DECK_CATEGORIES),
+        "--expect-deck-hash",
+        f"sha256:{MR_DECK_SHA256}",
+        "--timeout-s",
+        str(timeout_s),
+        "--format",
+        "json",
+    ]
+    return args
 
 
 def corpus_path(root: Path, relative: str) -> Path:

@@ -190,33 +190,6 @@ def _assert_clean_drc(code: int, report: dict, deck: str) -> None:
     assert report["provenance"]["deck"]["name"] == deck
 
 
-def _native_drc_args(gds: Path, libs_ref: Path, timeout_s: int) -> list[str]:
-    deck = libs_ref.parent / "libs.tech/klayout/drc" / lcd.MR_DECK
-    args = [
-        "drc",
-        str(gds),
-        "--engine",
-        "klayout",
-        "--pdk",
-        "sky130A",
-        "--deck-file",
-        str(deck),
-    ]
-    for var in lcd.MR_DECK_VARS:
-        args += ["--deck-var", var]
-    args += [
-        "--expect-rule-categories",
-        str(lcd.MR_DECK_CATEGORIES),
-        "--expect-deck-hash",
-        f"sha256:{lcd.MR_DECK_SHA256}",
-        "--timeout-s",
-        str(timeout_s),
-        "--format",
-        "json",
-    ]
-    return args
-
-
 def _require_mr_deck(libs_ref: Path) -> None:
     deck = libs_ref.parent / "libs.tech/klayout/drc" / lcd.MR_DECK
     if not deck.is_file():
@@ -282,7 +255,7 @@ def test_drc_pdk_native_deck_is_clean(root, libs_ref, layout, capsys, record_pro
     _require_mr_deck(libs_ref)
     _require_mr_engine()
     timeout_s = 1800 if layout is lcd.AES else 600
-    code = main(_native_drc_args(root / layout.paths[0], libs_ref, timeout_s))
+    code = main(lcd.native_drc_args(root / layout.paths[0], libs_ref, timeout_s))
     report = _json(capsys)
     _assert_native_clean(code, report)
     assert report["provenance"]["klayout_version"] == lcd.MR_DECK_KLAYOUT_BINARY
@@ -400,11 +373,11 @@ def test_drc_pdk_native_a_rail_bridge_adds_one_m5_finding(
     _require_mr_deck(libs_ref)
     _require_mr_engine()
     gds = root / lcd.SPM.paths[0]
-    main(_native_drc_args(gds, libs_ref, 600))
+    main(lcd.native_drc_args(gds, libs_ref, 600))
     baseline = _json(capsys)["rule_counts"]
     bridged = tmp_path / "spm-bridged.gds"
     _with_rail_bridge(gds, bridged)
-    main(_native_drc_args(bridged, libs_ref, 600))
+    main(lcd.native_drc_args(bridged, libs_ref, 600))
     after = _json(capsys)["rule_counts"]
     assert {k: after.get(k, 0) - baseline.get(k, 0) for k in after | baseline} == {
         k: int(k == "m5.1") for k in after | baseline
