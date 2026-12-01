@@ -23,7 +23,10 @@ not `klt --version`, if you need to detect this kind of drift. See
   `--batch-set --resume` pass) rebuilds the report locally with nothing
   submitted and no remote read; a record for another request, another Monte
   Carlo seed, or a changed resolved netlist (including a transitive
-  `.include`) is refused with `resume_fingerprint_mismatch`; a run without
+  `.include`) is refused with `resume_fingerprint_mismatch`, as is one whose
+  netlist or `.include` closure cannot be resolved or fully hashed now (an
+  include only the executing host holds, recorded with `sha256: null`, is
+  never reused on an identity that cannot see an edit to it); a run without
   `--resume` discards it before dispatching.
 
 - **`klt lvs` echoes the inline-extraction pin restrictions, so `--check

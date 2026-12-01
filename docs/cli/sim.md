@@ -2521,8 +2521,11 @@ refused for `hosts != 1`; re-attach a sharded run (`--hosts N` or a
 map of a sharded run that finished with no unrun corner is removed, the client
 atomically writes `<artifacts-dir>/batch-complete.json` (schema_version 1):
 the resume `fingerprint`, a `units_sha256` digest of every unit's identity
-(corner id, Monte Carlo sample index and drawn seeds — the fingerprint does
-not carry seed values), the `engine_version`, `completed_at` and the final
+(corner id, Monte Carlo sample index and drawn seeds — checked on their own,
+so another seed is refused whichever of the two sees it first; the fingerprint
+carries drawn seeds only via
+[#8390](https://github.com/2AMLogic/klayout-tools/issues/8390)), the
+`engine_version`, `completed_at` and the final
 `corners[]` reports. A later `--resume` with the same `-o` reads it first,
 before any remote probe: the whole report is rebuilt locally (same `status`
 and exit code, `environment.resume.resumed_corners` equal to the unit count,
@@ -2531,10 +2534,14 @@ on the jobs' S3 objects still existing. A record whose fingerprint or units
 differ (an edited request, another Monte Carlo seed), whose resolved netlist
 differs (`netlist_sha256`: the top netlist plus its transitive `.include`
 closure, so an edit to a second-level include is caught), that predates or
-lacks that identity, or whose netlist/closure cannot be resolved now, or an
-unreadable one, is
+lacks that identity, or whose netlist/closure cannot be resolved or fully
+hashed now, or an unreadable one, is
 refused with `resume_fingerprint_mismatch` before any S3 write; delete it or
-drop `--resume`. A `batch` run without `--resume` deletes it before
+drop `--resume`. An include only the executing host holds (under
+`models.pdk_root`, recorded with `sha256: null`) cannot be verified here:
+the fresh run executes and writes its record, but that record is refused on
+reuse — the client cannot see an edit to a file it does not have.
+A `batch` run without `--resume` deletes it before
 dispatching; `--dry-run` and `--attach` leave it alone. The record is written
 before the map is removed, so a client killed in between leaves both and
 `--resume` uses the record; if the record cannot be written the map is kept

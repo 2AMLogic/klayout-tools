@@ -4,17 +4,20 @@ A sharded batch run that finishes with nothing outstanding used to delete its
 shard map and checkpoint, so a later ``--resume`` against the same ``-o`` (the
 loop a ``--batch-set`` campaign runs until every member is complete) found no
 state and re-submitted every unit. Re-harvesting a retained map instead would
-re-read the jobs' remote objects, which can expire, and the map's fingerprint
-does not key the Monte Carlo base seed (corner ids carry no seeds).
+re-read the jobs' remote objects, which can expire.
 
 Instead, before the map is removed, the run's final corner reports are written
 to ``<artifacts_dir>/batch-complete.json`` together with the resume
 fingerprint and a digest of every unit's identity -- corner id, sample index
-and drawn seeds. ``--resume`` reuses the record locally, before any remote
-probe and before the dispatch set is computed, so a finished member is
+and drawn seeds, checked on their own so a seed change is refused whichever
+of the two sees it first (corner ids carry no seeds; the fingerprint keys the
+drawn ones only via #8390). ``--resume`` reuses the record locally, before any
+remote probe and before the dispatch set is computed, so a finished member is
 re-reported and nothing is submitted. A record written for a different
-request or different units is refused with ``resume_fingerprint_mismatch``;
-a run without ``--resume`` discards it before it dispatches anything.
+request, different units or a different resolved circuit -- including one
+whose ``.include`` closure has a file only the executing host holds -- is
+refused with ``resume_fingerprint_mismatch``; a run without ``--resume``
+discards it before it dispatches anything.
 """
 
 from __future__ import annotations
@@ -40,9 +43,10 @@ def record_path(artifacts_dir: str) -> str:
 
 def units_sha256(corner_points: Sequence[Any]) -> str:
     """Digest of each unit's identity, in request order: its corner id plus
-    the Monte Carlo sample index and seeds it draws. The checkpoint
-    fingerprint keys the corner ids but not the seed values, so this is what
-    tells a seed-42 record from a seed-43 request."""
+    the Monte Carlo sample index and seeds it draws. The record's own seed
+    check: corner ids carry no seeds and the fingerprint carries the drawn
+    ones only via #8390, so this is what tells a seed-42 record from a
+    seed-43 request wherever the fingerprint alone does not."""
     units = [
         [point.corner_id, point.sample_index, point.mc_seed] for point in corner_points
     ]
@@ -52,13 +56,21 @@ def units_sha256(corner_points: Sequence[Any]) -> str:
 
 def netlist_identity(digests: Any) -> str | None:
     """Digest of the resolved circuit: the top netlist's bytes plus the
-    ``.include`` closure (every transitive file's path and bytes, and any
-    directive left to the executing host). ``None`` when either is
-    unavailable -- the identity then cannot prove a record still describes
-    this circuit, so :func:`load` refuses rather than guess."""
+    ``.include`` closure (every transitive file's path and bytes). ``None``
+    when either is unavailable, or when a closure entry is unhashed (a
+    directive left to the executing host: ``sha256`` ``None``) -- only that
+    host holds the file's bytes, so its descriptor reads the same whatever
+    the file holds now and an identity over it would match an edited file.
+    The identity then cannot prove a record still describes this circuit, so
+    :func:`load` refuses rather than guess."""
     closure = getattr(digests, "closure", {}).get("netlist_closure")
     top = getattr(digests, "sha256", None)
     if top is None or closure is None:
+        return None
+    if any(
+        not isinstance(entry, dict) or not isinstance(entry.get("sha256"), str)
+        for entry in closure
+    ):
         return None
     blob = json.dumps([top, closure], sort_keys=True, default=str).encode("utf-8")
     return hashlib.sha256(blob).hexdigest()
@@ -83,8 +95,10 @@ def load(
     a different request (fingerprint) or different units (ids or seeds) or a
     different resolved netlist (an edit in a transitive ``.include`` changes
     none of the request, the top netlist or the fingerprint), or one with no
-    identity to compare, raises -- never a silent re-run that re-bills a
-    finished member and never a re-report of another request's results."""
+    identity to compare (a record predating it, or a closure that cannot be
+    resolved or fully hashed now), raises -- never a silent re-run that
+    re-bills a finished member and never a re-report of another request's
+    results."""
     if not os.path.isfile(path):
         return None
     try:
@@ -105,14 +119,15 @@ def load(
             "was written for a different request "
             f"({sim_batch._manifest_difference(stored_fingerprint, fingerprint)})",
         )
-    if not isinstance(stored_netlist, str) or netlist_sha is None:
+    if netlist_sha is None or not isinstance(stored_netlist, str):
         raise _refuse(
             path,
             "cannot be matched to this circuit: "
             + (
-                "the record predates the netlist identity"
-                if not isinstance(stored_netlist, str)
-                else "the netlist or its .include closure cannot be resolved now"
+                "the netlist or its .include closure cannot be resolved or "
+                "fully hashed now"
+                if netlist_sha is None
+                else "the record predates or lacks the netlist identity"
             ),
         )
     if stored_netlist != netlist_sha:

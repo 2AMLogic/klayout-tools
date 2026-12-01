@@ -152,6 +152,8 @@ def test_completed_run_is_rereported_offline_with_nothing_submitted(
 
 def test_changed_seed_is_refused_before_any_submit(tmp_path, monkeypatch):
     fleet, path, artifacts, first = _complete_run(tmp_path, monkeypatch)
+    record = artifacts / sim_batch_complete.COMPLETE_FILENAME
+    before = record.read_bytes()
     request = json.loads(open(path).read())
     request["monte_carlo"]["seed"] = 43
     open(path, "w").write(json.dumps(request))
@@ -161,8 +163,11 @@ def test_changed_seed_is_refused_before_any_submit(tmp_path, monkeypatch):
     with pytest.raises(SimError) as exc:
         sim.run_sim(path, artifacts_dir=str(artifacts), resume=True)
 
+    # Refused before any write. Which check sees the seed first is not this
+    # test's to pin: the fingerprint once #8390 keys the drawn seeds in,
+    # the units digest before that.
     assert exc.value.code == MISMATCH
-    assert "seeds differ" in str(exc.value)
+    assert record.read_bytes() == before
     assert fleet.uploads == [] and fleet.launches() == launches
     # Dropping --resume runs the new seed fresh and replaces the record.
     fresh = sim.run_sim(path, artifacts_dir=str(artifacts))
@@ -251,6 +256,49 @@ def test_unresolvable_include_closure_refuses_reuse(tmp_path, monkeypatch):
     with pytest.raises(SimError) as exc:
         sim.run_sim(path, artifacts_dir=str(artifacts), resume=True)
     assert exc.value.code == MISMATCH and fleet.uploads == []
+
+
+def _host_resolved_include(tmp_path, runner_only="/runner/only/pdks"):
+    """Include a file under the request's ``models.pdk_root`` -- a root the
+    *executing* host resolves, so staging leaves the directive verbatim and
+    the closure records it unhashed (``sha256: null``): only the worker
+    holds that file's bytes."""
+
+    def stage():
+        body = tmp_path / "body.spice"
+        body.write_text(
+            body.read_text() + f'\n.include "{runner_only}/qualification.inc"\n'
+        )
+        request = json.loads((tmp_path / "req.json").read_text())
+        request["models"]["pdk_root"] = runner_only
+        (tmp_path / "req.json").write_text(json.dumps(request))
+
+    return stage
+
+
+def test_unhashed_include_closure_refuses_reuse(tmp_path, monkeypatch):
+    """A file only the executing host holds cannot be hashed here, so its
+    descriptor reads the same whatever that file holds: the record is
+    written (the fresh run executes) but refused on reuse, like an
+    unresolvable closure, rather than trusted on an identity that cannot
+    see an edit to it."""
+    fleet, path, artifacts, first = _complete_run(
+        tmp_path, monkeypatch, prepare=_host_resolved_include(tmp_path)
+    )
+    assert first["status"] == "pass"
+    closure = first["environment"]["netlist_closure"]
+    assert any(entry["sha256"] is None for entry in closure)
+    record = artifacts / sim_batch_complete.COMPLETE_FILENAME
+    assert json.loads(record.read_text())["netlist_sha256"] is None
+    before = record.read_bytes()
+    fleet.uploads.clear()
+    launches = fleet.launches()
+
+    with pytest.raises(SimError) as exc:
+        sim.run_sim(path, artifacts_dir=str(artifacts), resume=True)
+    assert exc.value.code == MISMATCH and "fully hashed" in str(exc.value)
+    assert record.read_bytes() == before
+    assert fleet.uploads == [] and fleet.launches() == launches
 
 
 def test_run_without_resume_discards_the_record_before_dispatch(tmp_path, monkeypatch):
