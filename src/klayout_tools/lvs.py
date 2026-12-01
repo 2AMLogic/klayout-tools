@@ -135,7 +135,6 @@ from ._provenance import (
 )
 from ._report_verify import (
     VOLATILE_PROVENANCE_PATHS,
-    build_input_check_result,
     get_path,
     hash_check,
     resolve_committed_path,
@@ -269,6 +268,7 @@ from .lvs_gate_level_preparation import (
     _read_reference_text,
 )
 from .lvs_hierarchy import _hierarchy_mismatch_warnings
+from .lvs_include_closure import closure_check_result, closure_rerun_excludes
 from .lvs_known_limits import note_known_limit
 from .lvs_label_coverage import REFERENCE_PORT_ALIAS_CATEGORY  # noqa: F401
 from .lvs_mismatch import (
@@ -1823,15 +1823,15 @@ def check_lvs_report(
     """Verify a committed ``klt lvs --format json`` report at ``report_path``
     without re-running the compare engine (``klt lvs --check``, issue #1106).
 
-    Reconciles all three hashes LVS's envelope carries (unlike ``klt drc``'s
-    single input hash -- see this module's ``environment``/``provenance.deck``
-    docstrings): re-hashes the echoed ``layout``/``reference`` paths via
-    :func:`klayout_tools._provenance.sha256_file` and compares each against
-    ``environment.layout_sha256``/``environment.reference_sha256``; when an
-    extraction deck was used (``provenance.deck`` non-``null``), also
-    re-hashes its identity (:func:`~klayout_tools.decks.deck_content_hash`) and
-    compares against ``provenance.deck.content_hash``. Each mismatch names
-    which of the (up to three) inputs moved -- never a single pass/fail bit.
+    Re-hashes the echoed ``layout``/``reference`` paths (``sha256_file``) against
+    ``environment.layout_sha256``/``.reference_sha256``; a used extraction deck's
+    identity (:func:`~klayout_tools.decks.deck_content_hash`) against
+    ``provenance.deck.content_hash``; and each include a ``layout.netlist``
+    report pinned in ``environment.layout_netlist_closure`` (issue #8424, see
+    :func:`~klayout_tools.lvs_include_closure.closure_check_result`, which also
+    lists unpinned coverage under ``skipped``). Each mismatch names the input
+    that moved -- never a single pass/fail bit. ``--layout`` replaces only the
+    top-level file; recorded includes are checked at their recorded paths.
 
     Repo-scoped layout and reference paths resolve against the report's repo root
     (#2659, #4984). Bare reference strings in legacy or ``klayout-runset`` reports
@@ -1896,7 +1896,7 @@ def check_lvs_report(
                 include_repo_root=True,
             )
         )
-    result = build_input_check_result(report_path=report_path, checks=checks)
+    result = closure_check_result(committed, report_path, checks)
     result["advisories"] = version_drift_advisories(committed)
     return result
 
@@ -2317,7 +2317,7 @@ def rerun_lvs_report(
     fresh = rerun_with_conversion_paths(
         request, committed, report_path, _run_reconstructed_lvs
     )
-    exclude = passthrough_rerun_excludes(committed)
+    exclude = passthrough_rerun_excludes(committed) | closure_rerun_excludes(committed)
     if isinstance(committed.get("reference"), str) and not isinstance(
         fresh.get("reference"), str
     ):
