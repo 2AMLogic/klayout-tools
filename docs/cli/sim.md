@@ -35,7 +35,11 @@ this document (and the code) win.
 - `--max-workers` — worker-pool size for the `local-parallel` backend,
   overriding the request's own `options.max_workers` when given. Ignored by
   `local`. Capped by the host's `KLT_SIM_MAX_WORKERS`, when set (a larger
-  value is clamped, not refused). See "Execution backends" below.
+  value is clamped, not refused). On `batch` (one job, shards,
+  `--submit-only`, `--batch-set` members) the resolved width is written into
+  the staged request's `options.max_workers`, replacing the job's
+  physical-core default ([#8348](https://github.com/2AMLogic/klayout-tools/issues/8348)).
+  See "Execution backends" below.
 - `--max-units-per-job` — backend `batch`: split the expanded unit list into
   batch jobs of at most this many units so no job outruns the fleet's
   whole-job ceiling; overrides `batch.max_units_per_job`. The cap applies to
@@ -828,7 +832,32 @@ conservative estimate: `os.cpu_count() // 8`, floored to at least `1` — each
 `ngspice -b` process is itself internally multi-threaded (matrix
 solve/BLAS), so naive one-worker-per-corner oversubscribes a small box
 immediately. A non-positive or non-integer `max_workers` is an application
-error (exit 1).
+error (exit 1). A `batch` job without a staged `max_workers` runs
+`--max-workers "$EDA_PHYSICAL_CORES"` (eight on a 16-vCPU instance).
+
+**Memory cap: `options.mem_per_worker_mb`** ([#8348](https://github.com/2AMLogic/klayout-tools/issues/8348)).
+The pool is sized from cores alone, so a deck that peaks near 5 GB per
+`ngspice -b` can run eight-wide on a 32 GiB instance and be OOM-killed. Declare
+the per-worker footprint (MiB, positive number; for example one unit's
+`peak_rss_bytes`) and the host that runs the pool lowers it to
+`max(1, min(pool, floor((available - 2 GiB) / mem_per_worker)))`. Available
+memory is `MemAvailable` (fallback `MemTotal`) from `/proc/meminfo`; the
+2 GiB headroom covers the kernel, the `klt` process, page cache and
+overshoot past a measured peak. `hosts > 1` on `local-parallel` divides the
+fit among its concurrent pools. The cap applies after `KLT_SIM_MAX_WORKERS`,
+to an explicit `max_workers` and the CPU default alike, and only ever lowers
+the pool; when it does, one stderr notice names both widths, the option and
+the memory figure. An unreadable `/proc/meminfo` (non-Linux) leaves the pool
+unchanged with one notice. Unset, nothing changes: klt invents no default
+footprint. `remote`/`batch` forward the option unevaluated, so the job
+instance applies it to its own memory.
+
+**Reported pool.** A corner report's `environment.max_workers` is the pool
+width after every clamp (`1` on `local`); with the option it adds
+`mem_per_worker_mb` and `memory_cap` (`{"workers", "available_bytes"}`, absent
+when memory was unreadable). Off-host, the worker's own report carries it.
+`environment.remote.concurrency` is jobs per instance
+(`$EDA_JOB_CONCURRENCY`), not pool width.
 
 **Threads per worker (issue [#2970](https://github.com/2AMLogic/klayout-tools/issues/2970)).**
 When several workers share a host, klt gives each ngspice process `OMP_NUM_THREADS=1` and writes
@@ -1496,8 +1525,20 @@ itself. The job's S3 prefix and partial results are left in place. Like
 A job with nothing live to terminate (already finished, already cancelled,
 or unknown to the fleet tag) fails with `error.code:
 "batch_cancel_nothing_to_cancel"`; any other script failure surfaces its
-bucket-redacted stderr. Before applying a cancellation, klt checks that
-the resolved bucket and jobs prefix match the provisioner's literal
+bucket-redacted stderr. A job that was **accepted into the queue but never
+provisioned** (`--job-status` reads `state: "pending"` — for example after a
+`--wait-for-capacity` budget ran out) is refused the same way
+([#8359](https://github.com/2AMLogic/klayout-tools/issues/8359)): the fleet's
+cancel verb short-circuits before the `status.json` write that would keep
+`reconcile` from later launching it, so the client cannot withdraw a queued
+job, and `klt` never writes `status.json` itself. After that refusal, klt adds
+`error.hint` if `status.json` explicitly reports `pending`, or if S3 confirms
+that `status.json` is missing and `job.json` exists. The hint explains that
+only the fleet can keep the queued job from launching later. Other states and
+inconclusive reads (including access errors and malformed JSON) produce the
+plain refusal. It has the same `error.code` and exit code in either case.
+The text format prints the plain message line. Before applying a cancellation,
+klt checks that the resolved bucket and jobs prefix match the provisioner's literal
 `BATCH_JOB_BUCKET` and `BATCH_JOBS_PREFIX` in the adjacent `batch-fleet.env`.
 If it cannot confirm the match, it exits before invoking the provisioner.
 `--cancel` conflicts (exit `2`) with `--dry-run`, `--submit-only`, `--wait-for-capacity`, `--attach`, `--job-status`, a
@@ -1842,8 +1883,12 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   request-level `batch.capacity_wait_s` does not bound the set), a member
   whose job was accepted but stays `pending` longer than that budget becomes an
   entry with `status: "error"`, `exit_code: 4` and `error.code: "not_launched"`;
-  its job id stays in `job_ids` and the manifest so it can be cancelled or
-  attached. Finished members keep their results.
+  its job id stays in `job_ids` and the manifest so it can be read with
+  `--job-status` and re-attached (`--attach <job id>`, or `--attach
+  <batch-shards.json>` for a sharded member). A job that is still `pending`
+  cannot be cancelled from the client — `--cancel` refuses it, see
+  [#8359](https://github.com/2AMLogic/klayout-tools/issues/8359) under
+  "`--cancel JOB_ID`". Finished members keep their results.
   Admission rule ([#5849](https://github.com/2AMLogic/klayout-tools/issues/5849)):
   a replacement member is admitted only while no abandoned member still holds a
   `pending` job, so the set never holds more fleet capacity than
@@ -3943,10 +3988,15 @@ report gains `environment.remote.pool_diagnostic` and a stderr warning:
 
 It is absent when the pools agree, when the request named no
 `options.max_workers`, and when the report carries no pool (a synthesized
-failure report). Evidence only: it never changes `status`. A split run keeps
-the first slice's diagnostic on the merged report. The remedy is the runner
-image's: a worker-side fix is outside this repository, so size the list's
-serial bound for the pool you actually got, or update the image.
+failure report). The comparison follows the report, not the job's state label:
+a job that finished `failed`/`timeout` but whose collected outputs hold a
+complete deck report (see "Failed jobs: output recovery and the diagnostic you
+get") carries the diagnostic and the warning too — a pool smaller than
+requested is a leading reason such a job overran its bound. Evidence only: it
+never changes `status`. A split run keeps the first slice's diagnostic on the
+merged report, on a blocking run and on `--attach <shard map>` alike. The
+remedy is the runner image's: a worker-side fix is outside this repository, so
+size the list's serial bound for the pool you actually got, or update the image.
 
 ### Exit codes (deck mode)
 
@@ -11846,6 +11896,7 @@ the *response* echoes back.
 | `options.keep_artifacts` | boolean           | Retain per-corner logs/rawfiles on disk under `--outdir` (or its default) and reference them from the response. Defaults to `false`.                                   |
 | `options.waveforms`      | boolean           | Capture the optional waveform artifact (see above). Defaults to `false`.                                                                                               |
 | `options.max_workers`    | integer           | Worker-pool size for the `local-parallel` backend; ignored by `local`. Must be a positive integer. Defaults to a conservative estimate derived from the local CPU count (see "Execution backends" above). Overridable with the `--max-workers` CLI flag, and capped by the host's `KLT_SIM_MAX_WORKERS` when set (a larger value is clamped, not refused). |
+| `options.mem_per_worker_mb` | number         | Per-worker memory footprint in MiB (positive). When set, the `local-parallel` pool is lowered to what fits the running host's available memory less 2 GiB headroom (never raised); unset changes nothing. Forwarded unevaluated to `remote`/`batch` workers. See "Memory cap" under "Execution backends". |
 | `options.threads_per_worker` | integer       | OpenMP threads each ngspice worker may use (`OMP_NUM_THREADS`). Positive integer. Defaults to `1` when more than one worker runs concurrently, otherwise the ambient environment. `engine: "ngspice"` only; validated but accepted-and-ignored for `"xyce"` (neither `OMP_NUM_THREADS` nor the `.spiceinit` pin is applied). See "Threads per worker" under "Execution backends". |
 | `options.wall_clock_budget_s` | number       | Overall wall-clock budget in seconds for the whole sweep. Must be a positive number. Defaults to unbounded (today's behaviour). Overridable with the `--budget-s` CLI flag. See "Wall-clock budget, orphan safety, and resume" above. |
 | `options.resume`         | boolean           | Resume from a matching on-disk checkpoint under `--outdir`, skipping corners already completed by a prior interrupted run of this same request. Defaults to `false`. Overridable with the `--resume` CLI flag. Not supported with `backend: "remote"` (application error, exit 1). See "Wall-clock budget, orphan safety, and resume" above. |

@@ -588,6 +588,9 @@ and counts, not vendored design source.
   tool pins.
 - `tt_sky130_optimized.json` records the proof-gated result of one ABC
   configuration per design, or the reason the design is excluded.
+- `tt_sky130_authors.json` records each design's authors' submitted
+  synthesis figures beside klt's default result, with the signed
+  differences, or the reason the design is excluded.
 
 [`docs/guides/tinytapeout-benchmark.md`](../../docs/guides/tinytapeout-benchmark.md)
 is the harness README: the exact commands, pins and tool versions that

@@ -31,17 +31,31 @@ klt drc --check <report.json> [<file>] [--rerun] [--format text|json]
   directory must be writable; a failed write preserves the previous file.
   Rejected with `--check` and `--list-rules`, which emit no run report.
   Mirrors `klt sim --report-out` (issue #4393).
-- `--max-violations N` — `--engine klayout` only (issue #4464): serialize at
-  most `N` entries in `violations[]`, the first `N` in the report's
-  deterministic sort order; `0` is summary-only (no polygons, `coverage`
-  kept). `violation_count`, `rule_counts` and `status` always carry the true
-  totals, so a capped run with violations is still `violations` (exit `3`).
-  When the cap bites the report gains `violations_truncated: true` and
-  `violations_serialized`; both are absent otherwise. Default unlimited
-  (output unchanged). Negative `N`, the curated engine and `--engine both`
-  are rejected. Request field: `max_violations`. The envelope emits
-  `coverage` before `violations`, so an interrupted write on a dense layout
-  still carries it.
+- `--max-violations N` — serialize at most `N` entries in `violations[]`, the
+  first `N` in the report's deterministic sort order; `0` is summary-only
+  (no polygons, `coverage` kept). Either engine (issue #4464 for
+  `--engine klayout`, #8215 for `--engine curated`): `violation_count`,
+  `rule_counts` and `status` always carry the true totals, so a capped run
+  with violations is still `violations` (exit `3`). When the cap bites the
+  report gains `violations_truncated: true` and `violations_serialized`;
+  both are absent otherwise (including `N` at or above the count). Default
+  unlimited (output unchanged). Negative `N` and `--engine both` are
+  rejected. Request field: `max_violations`. On `--engine klayout` the
+  envelope emits `coverage` before `violations`, so an interrupted write on
+  a dense layout still carries it.
+  On `--engine curated` the cap is applied *last* — after waivers — so the
+  counts are post-waiver, `coverage`, `source_cell_rollup` and
+  `runset_correspondence` are the uncapped run's, and the
+  `--negative-control` run is never capped. Markers are still built,
+  attributed and counted in full; only serialization shrinks. `waived[]` is
+  **not** capped (one full entry per waived marker), so a `--waivers` run on
+  a dense layout still writes that list in full. The curated key order is
+  unchanged (`violations` before `coverage`, the two cap fields directly
+  ahead of `violations`), so an uncapped report stays byte-identical to
+  before the flag applied to this engine.
+  Rejected with `--check` (cheap or `--rerun`, any `N` including `0`):
+  `--check --rerun` replays the committed report's own recorded cap
+  instead (issue #8226) — see "`--check` / `--rerun`" below.
 - `--deck` — the DRC deck to run for `--engine curated` (the default);
   required in that case, ignored for `--engine klayout`. Currently: `sky130`,
   `gf180mcu`, `sg13g2`, `sg13cmos5l`. Adding a new family's curated deck (registry wiring,
@@ -623,6 +637,69 @@ Rules:
 
 Pin the hash, not a deck version: the hash is the identity (see
 `docs/json-contract.md`).
+
+## Batch backend
+
+`--backend batch` runs one layout's DRC on the batch runner (issue #8360)
+through the same S3 job contract and transport as
+[`klt extract --backend batch`](extract.md#batch-backend) and `klt sim
+--backend batch`: the same `KLT_BATCH_PROVISION_SCRIPT` /
+`KLT_BATCH_JOB_BUCKET` / `KLT_BATCH_REGION` / `KLT_BATCH_PROFILE` /
+`batch-fleet.env` resolution and the same runner-version preflight.
+
+```bash
+klt drc layout/top.gds --deck sky130 --pdk sky130A --format json \
+    --backend batch --expect-deck-hash sha256:<the local run's hash>
+```
+
+- **Host default.** `--backend` > `$KLT_DRC_BACKEND` > `local`. A dedicated
+  variable, not `$KLT_SIM_BACKEND`. `--backend local`, or no backend set, is
+  byte-identical to a run before this flag existed.
+- **One layout per job.** A sweep over many layouts is still one invocation
+  per layout. `--check`, `--rerun`, `--list-rules` and
+  `--list-rule-categories` run on this host; with an explicit
+  `--backend batch` they are refused (exit `1`).
+- **What is uploaded.** The git-tracked files under the layout's checkout
+  (narrow with `--batch-root` / `--batch-include` / `--batch-exclude`, as for
+  `klt extract`; capped at 64 MiB uncompressed) plus a generated
+  `request.json`: the run's own [request document](#request-document), field
+  for field, executed on the runner as `klt drc request.json` with
+  `KLT_DRC_BACKEND=local` (no recursion). Both forms are forwarded: argv flags
+  become request fields. The layout and any `deck_file`, `waivers_file`,
+  `negative_control` or `expect_rule_categories_file` must be tracked files
+  under the root. `--pdk` is required (it selects the runner image and its
+  PDK).
+- **Refused before any S3 write.** `pdk_root`, `klayout_binary` and
+  `keep_deck_artifacts` name host paths the runner cannot see or return; each
+  is refused naming the field. The runner resolves its own PDK and KLayout.
+- **What comes back.** The runner's report becomes this run's report, with
+  runner scratch paths rewritten to your checkout and `environment.remote`
+  added (`job_id`, `state`, instance, `timeout_s`, `capacity_wait_s`,
+  `job_ceiling`, `stderr_tail`). The exit code is recomputed from the
+  report: `0` / `3` / `4` mean what they mean locally. `-o` writes the
+  collected report on this host.
+- **Deck pin and provenance.** `--expect-deck-hash` travels in the request,
+  so the runner asserts it against the deck it actually ran: a mismatch is
+  the usual deck-pin error, reported as the job's failure, never a clean
+  report. `provenance.klayout_version`, `provenance.pdk` and
+  `provenance.deck` are the runner's own. Pin the deck hash on every batch
+  run whose verdict you compare against a local one.
+- **Capacity wait.** `--wait-for-capacity SECONDS`, or the request
+  document's `batch.capacity_wait_s` (the flag wins), waits through a
+  `batch_no_capacity` / `batch_concurrency_cap` launch refusal exactly as
+  `klt sim` does, using the same launch loop. `batch` is accepted only on
+  the batch path; a local run refuses it as an unknown field, and
+  batch-only flags given to a local run are refused.
+- **Timeout and ceiling.** `--batch-timeout-s` (default 3000 s) bounds the
+  runner's `klt drc`; the job's `timeout_seconds` is that plus the batch
+  overhead. One above the fleet's `max_job_seconds` is warned about, or
+  refused with `batch_job_ceiling_exceeded` under
+  `job_ceiling_check: enforce`, before any S3 write. `--timeout-s` keeps its
+  local meaning (the klayout subprocess budget) on the runner.
+- **No fallback, ever.** Every batch failure is exit `1` with a `batch_*`
+  `error.code` where the transport assigns one, or the runner's own error,
+  and names the job id (`error.job_id`); DRC is never run on this host
+  instead.
 
 ## Engine
 
@@ -2701,11 +2778,8 @@ engine cannot evaluate (issue #2369's six implant rules:
 branches `NP.3b`/`PP.3b` at the stricter 0.16 µm;
 `nplus.enclosing.poly2.1`/`pplus.enclosing.poly2.1` measure every transistor
 gate rather than only the matching channel type, because the official
-`ngate`/`pgate` is a four-layer boolean; `pplus.enclosing.comp.1` applies
-the strict 0.16 µm to butted edges `PP.5b` excludes, with KLayout's default
-`euclidian` metric where the official rule uses `projection` -- issue
-#7969; the other implant rules now carry the foundry exclusions, see
-"Butted-diffusion exclusions" below). Each is called out explicitly in its
+`ngate`/`pgate` is a four-layer boolean. The implant rules select well and
+butted-diffusion edge portions as described below. Each is called out in its
 rule's docstring in `gf180mcu.py`; the threshold values used are always the
 real, unmodified DRM values, and every implant approximation errs strict
 (over-flagging), never permissive -- **with one exception, fixed in issue
@@ -2719,8 +2793,8 @@ substrate tap, confirmed a false positive against a real fetched
 the PDK's own deck. `pplus.enclosing.comp.1` now carries a
 `requires_any_layer` gate (`Nwell`, `Dnwell`): a layout drawing neither
 anywhere skips the rule entirely rather than misapplying the flat 0.16 µm,
-while a layout drawing either keeps the pre-#2634 behaviour (still subject
-to the butting-edge/`euclidian`-metric approximations above). Its mirror,
+while a layout drawing either is checked as "Edge-selected `PP.5`" below
+describes. Its mirror,
 `nplus.enclosing.comp.1`, needed no such gate: `NP.5b`'s own two
 sub-cases -- "(1) inside LVPWELL (2) outside Nwell and DNWELL" -- both
 resolve to the same 0.16 µm regardless of well context, verified the same
@@ -2730,20 +2804,13 @@ way.
 used to flag the substrate tap of every unmodified gf180mcu PDK
 `endcap`/`filltie` cell (`Pplus` 0.08 µm beyond the tap, `Nplus` 0.08 µm
 away, ~0.48 µm from the cell's `Nwell`), so a placed-and-routed digital macro
-could never reach a clean DRC. `nplus.space.pcomp.1` and
-`pplus.enclosing.comp.1` now cover only the *near-well* half of the official
-split -- a `PCOMP` (`Comp` AND `Pplus`) that comes within 0.429 µm of an
-`Nwell` or interacts with a `Dnwell` (guard band grown with
-`DerivedLayer.context`), at the strict 0.16 µm -- and two new rules,
-`nplus.space.pcomp.far.1` (`NP.3cii`, 0.08 µm) and
-`pplus.enclosing.comp.far.1` (`PP.5di`, 0.02 µm), cover the exact complement
-(including layouts that draw no well at all). The relaxation is applied only
-where the context is positively identified: selection is whole-polygon (a
-`PCOMP` only partly within reach stays strict), and the `DNWELL`/`LVPWELL`
-branches (`NP.3bii`, `PP.5ci`) are **not** relaxed -- anything within reach of
-a `Dnwell` stays on the strict near rule. The mirrored `pplus.space.ncomp.1`
-selects its threshold by well depth (issue #7970, below);
-`nplus.enclosing.comp.1` selects its threshold per edge (next paragraph).
+could never reach a clean DRC. `nplus.space.pcomp.1` still selects whole
+PCOMP polygons. A PCOMP within 0.429 µm of Nwell or DNWELL stays on the
+0.16 µm rule. Its complement, including layouts with no well, uses
+`nplus.space.pcomp.far.1` (`NP.3cii`, 0.08 µm). `NP.3bii` keeps the strict
+threshold. Pplus enclosure selects portions of a PCOMP edge under `PP.5`
+as described below. The mirrored `pplus.space.ncomp.1` selects its threshold
+by well depth (#7970).
 
 **Well-band split of `nplus.enclosing.comp.1` (issue #7955).** The same flat
 0.16 µm flagged an NCOMP tap sitting deep inside a large `Nwell`. The foundry
@@ -2887,9 +2954,12 @@ where the pinned tables report none. They now carry the foundry selections:
   edges of one operand that coincide with an edge of a mask. The rule identifies visible edge pairs with a shielded
   `Region.enclosed_check` using the declared metric. It cuts coincident
   stretches from their original edges and measures the remaining segments
-  by `projection`. The shielding stays,
-  so an implant behind the one enclosing a tap still adds no marker (issue
-  #7955). `NP.5b` masks the enclosing `Nplus` edges with `PCOMP`; `PP.5di`
+  by `projection`. The curated rule retains the shielding introduced in #7955.
+  For example, a PCOMP ending at x = 1000 nm with enclosing Pplus ending at
+  x = 1010 nm reports one pair on that side. Adding a Pplus sliver spanning
+  x = 1015–1019 nm leaves that pair in place. The pinned `PP.5di` table
+  also reports a pair from x = 1000 to x = 1019 nm on the same checked edge.
+  `NP.5b` masks the enclosing `Nplus` edges with `PCOMP` and `PP.5di` masks
   the checked `PCOMP` edges with `Nplus`. In the ordinary butted pair each
   implant runs past the `Comp` above and below, so 0.16 µm stubs of the
   coincident edge remain: `projection` does not pair them with the butted
@@ -2924,9 +2994,9 @@ spacing and far-enclosure categories now agree with the unmodified pinned
 tables. What does not: the 11 `nplus.enclosing.comp.1` markers left on the
 analog factory test (8) and LPCAS (3) are NCOMP edges butted to a PCOMP
 inside an Nwell, which `NP.5di`/`NP.5dii` drop and the #7955 band keeps --
-they equal those two statements run without their `.not(pplus.edges)` --
-issue #7987, above, drops them; and
-`pplus.enclosing.comp.1` keeps its 445 markers pending #7969. The four
+they equal those two statements run without their `.not(pplus.edges)`.
+Issue #7987 drops those 11 markers. The edge-selected `PP.5` measurement
+below removes the 445 `pplus.enclosing.comp.1` markers recorded before #7969. The four
 far-well bounds the ledger saw only with edge shielding off were
 butted-pair markers and are gone; on the Linux KLayout 0.30.12 binary the
 copy's ordinary shielded `NP.3cii` reported all 28 of them by itself.
@@ -2948,6 +3018,25 @@ Every marker these layouts lose matches its statement in the experimental
 copy, bounding box for bounding box and with multiplicity, and the 45
 `nplus.enclosing.comp.1` markers they keep (12 and 33) equal `NP.5dii`
 without its `.not(pplus.edges)`; issue #7987 drops them.
+
+**Edge-selected `PP.5` (issue #7969).** `pplus.enclosing.comp.1` and
+`pplus.enclosing.comp.far.1` no longer select whole `PCOMP` polygons: each
+`PCOMP` edge portion is held to 0.16 µm (`PP.5b`, `PP.5dii`) or 0.02 µm
+(`PP.5di`) by its own context, as the foundry `rule_decks/pplus.drc` selects
+it, and a marker is the one offending edge portion. A `PCOMP` wholly outside
+`DNWELL` is split by a 0.429 µm band around a *pure* `Nwell` (one touching no
+`Dnwell`): the edge portions inside the band are the strict rule's, the rest
+the far rule's, so a tap with one edge near a well is no longer flagged on
+its far side -- the 434 outside-well markers of the #5084 corpus ledger. A
+`Pplus` edge portion coincident with an `NCOMP` edge is not measured, and
+both 0.16 µm checks use the `projection` metric, which removes the ledger's
+other 11. A `PCOMP` not wholly outside `DNWELL` is the strict rule's. Still
+strict: a `PCOMP` inside both `DNWELL` and `LVPWELL` (the untranscribed
+`PP.5ci`/`PP.5cii` split) or straddling a `DNWELL` boundary keeps the flat
+0.16 µm with `euclidian` metrics, and so does a `PCOMP` edge portion inside
+the band that coincides with an `Nplus` edge. On the far portion,
+`PP.5di` excludes the Nplus-coincident segments and measures the remaining
+visible enclosure by projection at 0.02 µm (#7970).
 
 `DerivedLayer` also takes an optional **second context stage**
 (`context2_layers`, `context2_sized_by_um`, `context2`, issue #3682): the same
@@ -4469,6 +4558,12 @@ with the input and deck; `--check --rerun` replays the waiver file the
 committed report recorded (`--waivers` itself cannot be combined with
 `--check`, like `--rules`).
 
+`--max-violations` (issue #8215) composes with `--waivers`: the cap applies
+to the post-waiver `violations` list only, so `violation_count` and
+`rule_counts` are post-waiver and `waived_count`, `waived_rule_counts`,
+`waived` and `source_cell_rollup` are exactly an uncapped run's. `waived[]`
+is **not** capped — one full entry per waived marker.
+
 **The PDK's own `nfet_10v0_asym` PCell (issues #4949, #5719).**
 `klt gen --pdk-pcell gf180mcu_klayoutapi/nfet_10v0_asym` reports 16 markers under
 the curated gf180mcu deck, all 16x `comp.enclosing.contact.1` with
@@ -4659,7 +4754,7 @@ On a run with findings:
 | `violation_count` | integer                  | `len(violations)`, or the true total when `violations_truncated`.        |
 | `rule_counts`     | object\<string, int\>    | Per-rule-id violation counts; keys sorted for determinism.               |
 | `metrics`         | object                   | Declared-namespace re-keying of `violation_count` (issue #1847). See below. |
-| `violations_truncated`, `violations_serialized` | boolean, integer | Present only on an `--engine klayout --max-violations N` run where more than `N` violations were found (issue #4464): `violations` holds the first `N`, `violations_serialized` is its length. Absent otherwise. |
+| `violations_truncated`, `violations_serialized` | boolean, integer | Present only on a `--max-violations N` run (either engine: issue #4464 for `--engine klayout`, #8215 for `--engine curated`) where more than `N` violations were found — after waivers, on the curated engine: `violations` holds the first `N` in the report's sort order, `violations_serialized` is its length. Absent otherwise. |
 | `repeat` | object | Present only on an `--engine klayout --repeat N` run (issue #8141): `{"requested": N, "stable": <bool>, "distinct_marker_sets": <int>, "runs": [{"violation_count", "marker_set_sha256"}, …]}` — whether the deck's marker set was the same in every one of the `N` fresh KLayout processes (`stable` is `distinct_marker_sets == 1`). Everything else in the report is run 1's, unchanged, so `status` and the exit code never follow this block. Absent without the flag. See "Engine" → `"klayout"` → "Pinning the KLayout application" → "Reproducibility". |
 | `violations`      | array\<object\>          | One entry per violating geometry, see below.                             |
 | `coverage`        | object                   | What was actually checked vs. what's present in the input stream, see below. |
@@ -5380,6 +5475,28 @@ with the standard error envelope, exit `1`). Regenerating the report is
 what acquires the recorded name; there is deliberately no `--top` override
 on `--check --rerun`, because the replay's scope must be the report's own
 recorded evidence, not the re-runner's independent memory of it.
+
+**Violation cap on the rerun (issue #8226).** A report recorded with
+`--max-violations N` where the cap bit carries `violations_truncated: true`
+and `violations_serialized: N`, on either engine; `--rerun` replays
+`violations_serialized` as the fresh run's cap, so an unchanged layout and
+deck re-verify as `match` (exit `0`), `N = 0` (summary-only) included.
+Before, the replay ran uncapped and every truncated report drifted on
+`violations`, `violations_truncated` and `violations_serialized` alone
+(exit `3`). A report without the pair — an uncapped run, or one whose cap
+was at or above its own count, which is byte-identical to uncapped — still
+replays uncapped. Real drift is not masked: a changed total
+(`violation_count`, `rule_counts`) even when the first `N` markers are
+identical, a total that falls to `N` or below (so the fresh report drops the
+truncation fields), and a moved, renamed or re-celled serialized marker all
+report `drifted` (exit `3`). A half-present or mistyped pair
+(`violations_truncated` not the boolean `true`, or `violations_serialized`
+missing, a boolean, not an integer, or negative) fails with the standard
+error envelope (exit `1`) rather than replaying uncapped. The cap and the
+recorded negative control below replay together; the control run is never
+capped. `--max-violations` itself is rejected alongside `--check`, cheap or
+`--rerun` (exit `1`): the replay's cap must be the report's own recorded
+evidence, the same rule as `--rules`, `--waivers` and `--tile`.
 
 **Negative control on the rerun (issue #8217).** A report recorded with
 `--negative-control` replays that control first, exactly as a fresh run

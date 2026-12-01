@@ -14,17 +14,17 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
-- **`klt sim` warns when a gate-level XSPICE deck shares the solver with
-  analog elements** (issue #8340, 2026-11-30, additive — `klt sim`
-  `schema_version` unchanged): an ngspice run declaring
-  `netlist_source: "gate-level"` whose deck has a `d_genlut`/`d_dff`
-  model in scope beside an analog element gets one non-fatal top-level
-  `diagnostics[]` entry, `code: "gate_level_mixed_signal_caveat"`. It cites
-  a single reporter's unreproduced observation of a lost transition (cause
-  unconfirmed). Grades, `status` and exit codes are unchanged, and the
-  ngspice pin is untouched. `SUPPORTED_NETLIST_SOURCES` moved to
-  `klayout_tools.sim_netlist_source` and is still importable from
-  `klayout_tools.sim`.
+- **`klt sta` no longer flags rounding-only worst-path/aggregate
+  differences as `inconsistent`** (issue #8324, 2026-11-30, `klt sta`
+  `schema_version` unchanged, no field added or removed): the engine's
+  aggregate WNS keeps about six significant digits, so the fixed 1e-4 ns
+  comparison marked `worst_setup_path`/`worst_hold_path` as
+  `status: "inconsistent"`, `consistent_with_aggregate: false` once |WNS|
+  reached the hundreds of ns (e.g. path `-240.71360` vs aggregate
+  `-240.714`). The cross-check now allows half a unit in the aggregate's
+  last printed digit (1e-4 ns floor), so an adjacent printed value, a 1 ns
+  shift and the #4089 1000x unit mismatch are still reported. The
+  per-stage table's 1e-4 ns arrival/required gate is unchanged.
 - **`klt lvs` echoes the inline-extraction pin restrictions, so `--check
   --rerun` replays them** (issue #8203, 2026-11-30, additive — `klt lvs`
   `schema_version` unchanged): a request whose layout side needed

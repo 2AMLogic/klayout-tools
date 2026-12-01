@@ -104,7 +104,8 @@ def merge_reports(
 ) -> dict[str, Any]:
     """One deck report from the per-slice reports: units in slice order (the
     request order), recounted, with ``environment.remote`` describing the
-    shards."""
+    shards and keeping the first slice's pool diagnostic, when any slice
+    reported one."""
     units = [unit for report in reports for unit in report["units"]]
     errored = sum(1 for u in units if u.get("status") == "error")
     timed_out = sum(1 for u in units if u.get("status") == "timeout")
@@ -126,6 +127,7 @@ def merge_reports(
         "shard_count": len(shards),
         "shard_map": shard_map,
         "shards": shards,
+        **sim_decks_pool.split_pool_diagnostic(reports),
         **(extra_remote or {}),
     }
     return {
@@ -239,10 +241,7 @@ def run_split(
         [summary for _r, summary in results],
         outdir=outdir,
         shard_map=_batch_common.repo_relative_str(manifest.path),
-        extra_remote={
-            **config0.launch_environment(),
-            **sim_decks_pool.split_pool_diagnostic(reports),
-        },
+        extra_remote=config0.launch_environment(),
     )
 
 

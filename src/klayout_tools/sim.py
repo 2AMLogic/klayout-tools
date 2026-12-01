@@ -164,6 +164,7 @@ from . import sim_analysis_overrides as _sao
 from . import sim_bin_range as sim_bin_range
 from . import sim_cause as sim_cause
 from . import sim_environment_report as sim_env_report
+from . import sim_memory_cap as sim_memory_cap
 from . import sim_netlist_identity as sim_netlist_identity
 from . import sim_op_check as sim_op_check
 from . import sim_peak_rss as sim_peak_rss
@@ -469,7 +470,9 @@ from .sim_request_overrides import (
     _refuse_corner_only_deck_flags,
     _with_capacity_retries_override,
     _with_capacity_wait_override,
+    _with_forwarded_budget,
     refuse_corner_only_flags,
+    with_forwarded_max_workers,
 )
 from .sim_request_overrides import (
     _with_max_concurrent_override as _with_max_concurrent_override,
@@ -2221,24 +2224,6 @@ def _refuse_unsupported_submit_only(
         raise SimError(f"--submit-only {reason}", code=SUBMIT_ONLY_UNSUPPORTED_CODE)
 
 
-def _with_forwarded_budget(
-    request: dict[str, Any],
-    options: dict[str, Any],
-    backend: str,
-    budget_s: float,
-) -> dict[str, Any]:
-    """Return ``request`` with ``budget_s`` written into a copy of its options.
-
-    Issue #3167: `_build_remote_request` forwards ``request["options"]`` to the
-    worker, so a CLI ``--budget-s`` must be written into a copy of it (never
-    the caller's dict) or the off-host worker never sees it. On-host backends
-    consume ``budget_s`` directly and get ``request`` back unchanged.
-    """
-    if backend not in OFFHOST_BACKENDS:
-        return request
-    return {**request, "options": {**options, "wall_clock_budget_s": budget_s}}
-
-
 @dataclass(frozen=True)
 class _ResolvedSimRequest:
     """Everything :func:`_prepare_sim_request` validated and resolved, before any
@@ -2265,6 +2250,7 @@ class _ResolvedSimRequest:
     initial_ppid: Any
     keep_artifacts: Any
     max_workers: Any
+    pool_environment: Any
     measurements_spec: Any
     models_lib: Any
     monte_carlo_info: Any
@@ -2607,6 +2593,7 @@ def _prepare_sim_request(
                 "options.wall_clock_budget_s must be a positive number of seconds"
             )
         request = _with_forwarded_budget(request, options, backend, budget_s)
+    request = with_forwarded_max_workers(request, backend, max_workers)  # #8348
 
     resume = resume if resume is not None else bool(options.get("resume", False))
     fail_fast_probe = (
@@ -2932,7 +2919,12 @@ def _prepare_sim_request(
             "as 'local'/'local-parallel'/'batch' is tracked follow-up work; "
             "use resume with backend 'local', 'local-parallel' or 'batch'"
         )
+    # Issue #8348: the memory cap, applied once; `environment.max_workers`.
+    max_workers, pool_env = sim_memory_cap.resolve_pool(
+        backend, max_workers, options, hosts
+    )
     return _ResolvedSimRequest(
+        pool_environment=pool_env,
         analysis=analysis,
         artifacts_dir=artifacts_dir,
         backend=backend,
@@ -3762,6 +3754,7 @@ def _run_sim_corners(
         )
     )
     environment.update(_threads_environment(effective_threads))
+    environment.update(resolved.pool_environment)  # Issue #8348.
     environment.update(_corner_coverage_environment(request, corner_points))
     environment.update(netlist_digests.closure)
     # Additive/optional (issue #3111): the declared solver options, verbatim,

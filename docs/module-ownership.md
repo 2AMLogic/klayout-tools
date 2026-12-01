@@ -63,6 +63,7 @@ The `functional_verification` verb orchestrates cocotb-based testbench execution
 - **functional_verification_cmd** (`cli/functional_verification_cmd.py`): CLI interface, job orchestration, JSON output
 - **functional_verification** (`functional_verification.py`): Core testbench invocation, cocotb orchestration, result collection
 - **functional_verification_sdf** (`functional_verification_sdf.py`): SDF (Standard Delay Format) timing annotation subsystem (DEF→SDF mapping, annotation generation)
+- **functional_verification_sdf_pipeline** (`functional_verification_sdf_pipeline.py`): SDF back-annotation orchestration — pre-run SDF normalization pipeline and DUT wrapper/`$sdf_annotate` shim generation (`prepare_sdf_annotation`), and the post-run diagnostic gate (`verify_sdf_diagnostics`)
 
 ### gen
 
@@ -138,6 +139,15 @@ The `sim` verb runs SPICE simulations over generated netlists and produces struc
 - **sim_remote** (`sim_remote.py`): Remote simulation orchestration (AMI/cloud runner invocation and result retrieval)
 - **sim_remote_common** (`sim_remote_common.py`): Helpers shared by the remote backend's dispatch paths — request validation, launcher construction, SSH readiness wait, `environment.remote` metadata (issue #8127)
 
+### size
+
+The `size` verb solves a device's width from a gm/Id target and a current budget, with `ngspice` on the real PDK models as the evaluator.
+
+- **size_cmd** (`cli/size_cmd.py`): CLI interface, JSON envelope output, request document handling
+- **size** (`size.py`): Request/response envelope and the single-device solver — request parsing, the `sizing_corner` solve (`_solve_sizing_corner` plus its corner-verification and aggregate-status helpers), the `worst_case_margin` minimax search (`_run_worst_case_margin` and helpers), and the design-centering growth pass
+- **size_sweep** (`size_sweep.py`): The acyclic ngspice sweep leaf (issue #8283) — device sweep deck generation, the `ngspice -b` runner, the sweep-log parser, operating-point normalization, and the log-space curve math both solvers interpolate with; imports nothing from the other two
+- **size_topology** (`size_topology.py`): Coupled `diff_pair_mirror_tail` topology sizing (issue #768) — topology request parsing, the joint deck writer, the joint gm/Id solve, and per-instance reporting
+
 ### sta
 
 The `sta` verb runs gate-level static timing analysis over a routed DEF, backed by the native Rust `klt_statime_native` extension.
@@ -180,7 +190,7 @@ Both fit the single-implementation-module pattern (see "Single-File Verbs" below
 
 The following verbs have all their implementation in a single module (`src/klayout_tools/<verb>.py`) with a corresponding CLI module (`src/klayout_tools/cli/<verb>_cmd.py`):
 
-arith_gen, cells, clip, components, design_centering, draw, drc, economy, env_provenance, equiv, erc, eval, interface_check, kb, layers, layout_metrics, lef_abstract, mom, pex, power, power_intent, precheck, render, report, reset_coverage, ring_check, seam_check, size, socket_check, stats, tap_distance, techmap, trajectory, version, wave, yield_campaign, yield_sensitivity
+arith_gen, cells, clip, components, design_centering, draw, drc, economy, env_provenance, equiv, erc, eval, interface_check, kb, layers, layout_metrics, lef_abstract, mom, pex, power, power_intent, precheck, render, report, reset_coverage, ring_check, seam_check, socket_check, stats, tap_distance, techmap, trajectory, version, wave, yield_campaign, yield_sensitivity
 
 These verbs follow the simpler pattern: a single implementation module (e.g., `extract.py`) paired with a CLI command module (e.g., `cli/extract_cmd.py`).
 
