@@ -954,14 +954,36 @@ without merged first input produces separation violations that 0.30.9 does
 not report") and [KLayout
 #2423](https://github.com/KLayout/klayout/issues/2423) (fix
 [#2425](https://github.com/KLayout/klayout/pull/2425), "DRC regression
-(separation check)"), both closed against milestone 0.30.11. #2416 is about
-`separation`, but the #2423 thread also reports a deep-mode `enclosing`
-false positive on 0.30.10 (`DF.6_MV` on gf180mcu, [reported](https://github.com/KLayout/klayout/issues/2423#issuecomment-5329588450)),
-which the reporter [confirmed gone](https://github.com/KLayout/klayout/issues/2423#issuecomment-5355826571)
-once #2425 was applied. That the same change is also what produces the
-sky130A `m3.4` markers here, flat as well as deep, is inferred from the exact
-version boundary and from the merged-input control; upstream does not say
-so. klt does not patch the deck (it is open_pdks') and, as for #8141, an upstream
+(separation check)"), both closed against milestone 0.30.11.
+
+What upstream reports, and how it compares with what was observed here. Kept
+apart so the inference is not read as a finding:
+
+- **#2416 (reported):** `separation` checks on an unmerged first input, IHP
+  SG13G2 with net-property constraints; adding an explicit `.merged` to the first input
+  restores the 0.30.9 result. Its report ties that to the 0.30.10 change that
+  stopped merging the first input of two-layer checks.
+- **#2423, `enclosing` case (reported):** a `DF.6_MV` (`enclosing`) marker, with
+  `PL.5a_MV` / `PL.5b_MV` (`separation`), on a gf180mcu cell. Per [its
+  reporter](https://github.com/KLayout/klayout/issues/2423#issuecomment-5329588450)
+  flat mode is unchanged (7 / 7 on 0.30.9 / 0.30.10) and only deep mode
+  changes (7 to 10), and "adding `.merged` to the first input of all three
+  rules changes nothing, so this is not the #2416 path". The [#2423
+  author](https://github.com/KLayout/klayout/issues/2423#issuecomment-5355826571)
+  reports the three markers gone on their full-chip design with #2425.
+- **sky130A `m3.4` here (observed):** an `enclosing` check; the false markers
+  appear in flat and in deep mode on 0.30.10, and an explicit `m3.merged` gives
+  zero in both, the opposite of the #2423 `DF.6_MV` signature on both
+  measured axes (flat, merged control). The markers are sub-segments of raw
+  metal3 edges inside merged metal3.
+- **Inferred, not stated upstream:** that the sky130A `m3.4` markers come from
+  the #2416 / #2418 path (an unmerged first input in a two-layer check, split
+  markers) rather than the #2423 / #2425 deep-mode path. The merged-input
+  control and flat-and-deep behaviour point to #2416 / #2418, but both fixes
+  shipped in 0.30.11, so the measured version boundary cannot tell them apart.
+  Upstream does not mention this rule or deck.
+
+klt does not patch the deck (it is open_pdks') and, as for #8141, an upstream
 report is an operator step. For klt users:
 
 - **Which builds:** 0.30.10 is the only build measured to produce the false
