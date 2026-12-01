@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from klayout_tools.drc import DrcError
+from klayout_tools.pdk import PdkNotFoundError
 from klayout_tools.pdk_native_drc import native_drc_main_script
 from test_drc_gf180mcu_native_deck import _installed_gf180_script
 from test_drc_klayout_engine import _write_gds
@@ -162,7 +163,12 @@ def test_real_gf180d_exclusion_and_metal1_control(tmp_path):
     from klayout_tools.drc_klayout_engine import run_drc_klayout_engine
 
     binary = shutil.which("klayout")
-    deck = native_drc_main_script(variant="gf180mcuD", root=os.environ.get("PDK_ROOT"))
+    try:
+        deck = native_drc_main_script(
+            variant="gf180mcuD", root=os.environ.get("PDK_ROOT")
+        )
+    except PdkNotFoundError:
+        pytest.skip("gf180mcuD is not installed in the configured PDK root")
     if not binary or not deck:
         pytest.skip("needs KLayout and the gf180mcuD native deck")
     try:
