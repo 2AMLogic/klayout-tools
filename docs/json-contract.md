@@ -203,8 +203,12 @@ the message. No `schema_version` bump. See [`docs/cli/sim.md`](cli/sim.md)'s
 `options.mem_per_worker_mb`, the report adds `environment.mem_per_worker_mb`
 (echoed) and `environment.memory_cap` (`{"workers": int, "available_bytes":
 int}`, omitted when the host's memory could not be read). A request without
-that option carries neither. No `schema_version` bump. See
-[`docs/cli/sim.md`](cli/sim.md)'s "Memory cap".
+that option carries neither. Deck-list reports carry the same three fields
+under the same rule (issue #8373): the deck path resolves its pool through
+the same cap, and a `remote`/`batch` deck job's staged worker request
+forwards `options.mem_per_worker_mb` beside `options.max_workers`; an invalid
+value is the usual error envelope (exit 1) before any upload. No
+`schema_version` bump. See [`docs/cli/sim.md`](cli/sim.md)'s "Memory cap".
 
 `klt sim` also gains an additive `environment.device_multiplier` (issue
 #5779): the device-multiplier lint's findings for instances whose vendor
