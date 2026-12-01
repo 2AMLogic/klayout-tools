@@ -13,6 +13,11 @@ These tests pin the fix: a 502 that clears returns the payload, a 502 that
 persists raises `FetchError` after the bound (and the fetcher still exits 0
 with an empty history), and a 403/404 is never retried. All against fake `gh`
 executables -- never a live Actions API.
+
+Also pins the budget counter's thread-safety (#8490): the history fetcher
+now issues its per-run `/jobs` reads concurrently through `get_many`, so
+`GhClient.get`'s check-and-increment runs from several threads at once and
+must stay exact.
 """
 
 from __future__ import annotations
@@ -20,6 +25,8 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 from urllib.parse import quote
 
@@ -33,6 +40,7 @@ from ci_wall_clock_gh import (  # noqa: E402
     RETRY_ATTEMPTS,
     FetchError,
     GhClient,
+    get_many,
 )
 
 SERVER_ERROR_502 = "gh: Server Error (HTTP 502)"
@@ -282,3 +290,51 @@ def test_a_persistent_502_still_yields_an_empty_history_and_exit_zero(
     assert payload["runs"] == []
     assert "HTTP 502" in payload["error"]
     assert "history unavailable" in result.stdout
+
+
+# --------------------------------------------------------------------------
+# #8490: the budget counter under concurrent reads
+# --------------------------------------------------------------------------
+
+
+def test_concurrent_reads_keep_the_api_call_budget_exact() -> None:
+    """`get_many` runs `GhClient.get` from several threads at once, so the
+    budget check-and-increment must be atomic. Unlocked, two workers can
+    read the same `calls` and one increment is lost -- the fetch would then
+    make more `gh` calls than `--max-api-calls` allows. The window between
+    that read and write is too narrow for a test to hit by chance, so the
+    double widens it: incrementing its `calls` counter yields the GIL
+    between the read and the write, standing in for a preemption inside
+    the check, and every fake call waits for the other three workers so
+    all four land on it together, sixty rounds running. A budget four short
+    of the path count is spent to the last call in round 59, so round 60
+    must be refused whole."""
+    gate = threading.Barrier(4)
+
+    class _YieldingCounter(int):
+        def __add__(self, other: int) -> int:
+            time.sleep(0.001)
+            return int.__add__(self, other)
+
+    class _YieldingGh(GhClient):
+        def __init__(self, gh: str, timeout: int, max_calls: int) -> None:
+            super().__init__(gh, timeout, max_calls, retry_sleep=0)
+
+        @property
+        def calls(self) -> int:
+            return _YieldingCounter(self._calls)
+
+        @calls.setter
+        def calls(self, value: int) -> None:
+            self._calls = value
+
+        def _attempt(self, path: str) -> object:
+            gate.wait(timeout=10)
+            return {}
+
+    paths = [f"repos/o/n/actions/runs/{i}/jobs?per_page=100" for i in range(240)]
+    client = _YieldingGh("gh", 30, 236)
+    results = get_many(client, paths)
+    assert client.calls == 236
+    assert results[:236] == [{}] * 236
+    assert all(isinstance(r, FetchError) for r in results[236:])

@@ -57,11 +57,22 @@ jobs:
           printf '%s  %s\n' "$LOOM_SHA256" "$binary" | sha256sum --check -
           chmod 0755 "$binary"
 
+      # group-check exits 6 when it has posted the pending status (the first
+      # run of every merge group); the required check is the commit status it
+      # posts, not this job, so that is a green job with a notice. Every other
+      # non-zero code -- a posted failure, nothing confirmed, an unknown one --
+      # still fails the job.
       - name: Verify the merge-group commit
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           GROUP_SHA: ${{ github.event.merge_group.head_sha || github.event.workflow_run.head_sha }}
         run: |
+          rc=0
           "$RUNNER_TEMP/loom-daemon" forge merge-queue group-check \
-            --commit "$GROUP_SHA" --repo "$GH_REPO"
+            --commit "$GROUP_SHA" --repo "$GH_REPO" || rc=$?
+          if [ "$rc" -eq 6 ]; then
+            echo "::notice::merge authorization pending"
+            exit 0
+          fi
+          exit "$rc"

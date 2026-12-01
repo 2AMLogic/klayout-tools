@@ -21,6 +21,13 @@ bounded however often the API hiccups; a failure that survives its
 retries is still an ordinary `FetchError`, which the fetcher turns into
 an empty history and exit 0 -- never a red build.
 
+`get_many` (#8490) issues several of those reads at once: the fetcher's
+per-run `/jobs` reads are independent, and taken one after another they
+made the budget job's fetch step a 34 s one. It keeps the serial contract
+-- results in request order, a `FetchError` in its own slot -- and every
+attempt is still charged to the client's budget, which `GhClient.get`'s
+lock keeps exact however many threads are calling it.
+
 Standard library only, like the scripts it serves.
 """
 
@@ -29,7 +36,9 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 RETRY_ATTEMPTS = 3
 RETRY_BACKOFF = 2.5
@@ -59,6 +68,7 @@ class GhClient:
         self.max_calls = max_calls
         self.retry_sleep = retry_sleep
         self.calls = 0
+        self._budget_lock = threading.Lock()
 
     def get(self, path: str) -> object:
         """One logical read: up to `RETRY_ATTEMPTS` attempts when the
@@ -68,9 +78,10 @@ class GhClient:
         exhausting that budget mid-retry raises exactly like any other
         over-budget call."""
         for attempt in range(1, RETRY_ATTEMPTS + 1):
-            if self.calls >= self.max_calls:
-                raise FetchError(f"API call budget of {self.max_calls} exhausted")
-            self.calls += 1
+            with self._budget_lock:
+                if self.calls >= self.max_calls:
+                    raise FetchError(f"API call budget of {self.max_calls} exhausted")
+                self.calls += 1
             try:
                 return self._attempt(path)
             except TransientError:
@@ -103,3 +114,28 @@ class GhClient:
             raise FetchError(
                 f"`{self.gh} api {path}` returned non-JSON: {exc}"
             ) from exc
+
+
+def get_many(
+    client: GhClient, paths: list[str], workers: int = 4
+) -> list[object | FetchError]:
+    """`client.get` for every path at once, `workers` at a time, in `paths`
+    order.
+
+    Results come back in request order whatever order the calls complete in,
+    and a `FetchError` on one path is returned in that path's slot -- the
+    caller decides what a missing read means -- instead of failing the
+    batch, exactly as a serial loop with `except FetchError: continue`
+    behaved. Every attempt is still charged to `client`'s `max_calls`
+    budget, so an exhausted budget stops further calls mid-batch just as it
+    does serially (which reads get through is then up to scheduling).
+    """
+
+    def _get(path: str) -> object | FetchError:
+        try:
+            return client.get(path)
+        except FetchError as exc:
+            return exc
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(_get, paths))

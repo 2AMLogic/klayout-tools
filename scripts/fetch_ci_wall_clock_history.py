@@ -26,8 +26,8 @@ Why:
   its own run. This adds ~20 more reads of the same kind, bounded by
   `--max-api-calls`.
 * **The cost is bounded and small.** Two list calls plus one `/jobs` call per
-  selected run, on a job that deliberately runs on `ubuntu-latest` precisely
-  so it is not itself queued behind the pool it measures.
+  selected run, issued concurrently (#8490), on a job that deliberately runs
+  on `ubuntu-latest` so it is not queued behind the pool it measures.
 
 The trade-off accepted: the check now depends on the Actions API being
 reachable. That is why **this script never fails**. Any error -- missing `gh`,
@@ -114,7 +114,7 @@ from urllib.parse import quote
 # The step-measurement conventions (#2617 cache miss, #5964 checkout) have
 # exactly one definition: ci_wall_clock_steps's, which both importers share.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ci_wall_clock_gh import FetchError, GhClient
+from ci_wall_clock_gh import FetchError, GhClient, get_many
 from ci_wall_clock_steps import measure_cache_miss, measure_checkout
 
 HISTORY_SCHEMA_VERSION = 1
@@ -417,12 +417,12 @@ def collect(client: GhClient, repo: str, run_id: str, opts: dict) -> dict:
     selected = select_runs(current, baseline_list, peer_list, opts, now=now)
 
     entries = []
-    for run, roles in selected:
-        try:
-            payload = client.get(
-                f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100"
-            )
-        except FetchError:
+    paths = [
+        f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100"
+        for run, _ in selected
+    ]
+    for (run, roles), payload in zip(selected, get_many(client, paths), strict=True):
+        if isinstance(payload, FetchError):
             # One unreadable run is not a reason to abandon the whole window;
             # the model is robust to a smaller sample.
             continue
