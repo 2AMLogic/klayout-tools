@@ -6,8 +6,10 @@ DNWELL, and there is no deep-well ``nfet_10v0_asym`` model.
 Two separate boundaries are pinned here, matching the operator's foundry
 runs on the issue:
 
-- **Overlap** removes devices. Wherever DNWELL covers an N-LDMOS gate's
-  source or drain, no device is extracted and nothing falls through to
+- **Overlap** is subtracted from the device geometry: a partial overlap
+  narrows or splits a finger, and a finger left without a gate adjacent to two
+  distinct foundry-closed source/drain regions (a DNWELL stripe of 0.74 um or
+  less across the gate) yields no device, with nothing falling through to
   ``nfet_06v0``/``nfet_03v3``. If every device under an LDMOS_XTOR shape is
   removed, the marker is reported in ``unsupported_devices[]``.
 - **Spacing** under 6 um is a DRC violation (``mvsd.separation.dnwell.1``)
@@ -133,6 +135,58 @@ def test_partial_dnwell_overlap_matches_stock_device_count(tmp_path, case, mirro
     assert all(d["nets"]["b"] == "vsubs" for d in report["devices"])
     kinds = [e["kind"] for e in report["unsupported_devices"]]
     assert kinds == (["ldmos"] if expected == 0 else [])
+
+
+def _wide_ldmos(width_um: float, mirrored: bool) -> kdb.Layout:
+    """`make_ldmos_layout("n")` stretched to channel width ``width_um`` (the
+    helper draws W = 1 um): every shape reaching y >= 1 um moves up by the
+    difference, so the vendor cell's 4 um channel is reproduced."""
+    layout = make_ldmos_layout("n", mirrored=mirrored)
+    extra = round((width_um - 1.0) / layout.dbu)
+    one_um = round(1.0 / layout.dbu)
+    for layer in (22, 30, 32, 55, 226, 210):
+        shapes = layout.top_cell().shapes(layout.layer(layer, 0))
+        for shape in list(shapes.each()):
+            box = shape.box
+            if box.top >= one_um:
+                shapes.erase(shape)
+                shapes.insert(kdb.Box(box.left, box.bottom, box.right, box.top + extra))
+    return layout
+
+
+# A DNWELL stripe *crossing* the gate (issue #8438, the operator's vendor-cell
+# measurements): the foundry's `nsd_ldmos` closes the diffusion by +-0.37 um
+# before taking extents, so a stripe of 0.74 um or less is bridged, source and
+# drain become one polygon, and no device is derived. A wider stripe leaves two
+# slabs (4 um channel, stripe's lower edge 1.5 um up it).
+_CROSSING = {
+    "0.735": (0.735, 0),
+    "0.740": (0.74, 0),
+    "0.745": (0.745, 2),
+    "1.0": (1.0, 2),
+}
+
+
+@pytest.mark.parametrize("mirror", [False, True])
+@pytest.mark.parametrize("case", sorted(_CROSSING))
+def test_thin_dnwell_stripe_crossing_gate_matches_stock(tmp_path, case, mirror):
+    thickness, expected = _CROSSING[case]
+    layout = _add_dnwell(_wide_ldmos(4.0, mirror), -2.0, 1.5, 5.0, 1.5 + thickness)
+    report = _run(layout, tmp_path)
+    assert sum(report["device_counts"].values()) == expected
+    assert all(d["nets"]["b"] == "vsubs" for d in report["devices"])
+    kinds = [e["kind"] for e in report["unsupported_devices"]]
+    assert kinds == (["ldmos"] if expected == 0 else [])
+    if expected == 0:
+        assert report["unsupported_devices"][0]["marker"] == "226/0"
+
+
+@pytest.mark.parametrize("mirror", [False, True])
+def test_dnwell_over_bottom_two_um_narrows_the_finger(tmp_path, mirror):
+    layout = _add_dnwell(_wide_ldmos(4.0, mirror), -2.0, -1.0, 5.0, 2.0)
+    report = _run(layout, tmp_path)
+    assert sum(report["device_counts"].values()) == 1
+    assert report["unsupported_devices"] == []
 
 
 # The operator's five controls (issue comment): only DNWELL's position

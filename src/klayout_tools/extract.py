@@ -263,6 +263,7 @@ from .extract_flavour import (
     _flavour_split_island,
     apportion_shared_sd,
     connect_flavour_gates,
+    ldmos_recognition_sd,
 )
 from .extract_inductors import connect_inductors, cut_inductor_windings
 from .extract_layer_coverage import capture_layout_coverage
@@ -5495,9 +5496,13 @@ def _flavour_mos_regions(
     tuple[kdb.Region, kdb.Region],
     tuple[kdb.Region, kdb.Region],
     tuple[kdb.Region, kdb.Region] | None,
+    kdb.Region | None,
 ]:
     """Split one flavour's claimed active into ``((n_gate, p_gate), (n_sd,
-    p_sd), terminals)``. ``terminals`` is the ``(source, drain)`` region pair
+    p_sd), terminals, recognition_sd)``. ``recognition_sd`` is the foundry's
+    closed-extents ``nsd_ldmos`` for an ``exclude_layers`` NMOS flavour
+    (issue #8438), else ``None``. ``terminals`` is the ``(source, drain)``
+    region pair
     for a ``drain_marker`` flavour (issue #4570), else ``None``.
 
     ``exclude_layers`` is cut out of ``claimed`` first (#8438). NMOS is
@@ -5516,7 +5521,7 @@ def _flavour_mos_regions(
     n_gate, p_gate = n_active & poly, p_active & poly
     n_sd, p_sd = n_active - poly, p_active - poly
     if flavour.drain_marker is None:
-        return (n_gate, p_gate), (n_sd, p_sd), None
+        return (n_gate, p_gate), (n_sd, p_sd), None, None
     drain_marker = _region(layout, top_cell, flavour.drain_marker)
     n_gate, p_gate = n_gate - drain_marker, p_gate - drain_marker
     gate = n_gate + p_gate
@@ -5524,8 +5529,11 @@ def _flavour_mos_regions(
     source = sd - drain_marker
     drain = sd & drain_marker
     if flavour.pfet_only:
-        return (n_gate, p_gate), (kdb.Region(), sd), (source, drain)
-    return (n_gate, p_gate), (sd, kdb.Region()), (source, drain)
+        return (n_gate, p_gate), (kdb.Region(), sd), (source, drain), None
+    recognition = None
+    if flavour.exclude_layers:
+        recognition = ldmos_recognition_sd(claimed, n_gate, drain_marker, layout.dbu)
+    return (n_gate, p_gate), (sd, kdb.Region()), (source, drain), recognition
 
 
 def _extract_connected_netlist(
@@ -6157,8 +6165,9 @@ def _extract_netlist(
     # also carries distinct source/drain terminal regions, index-aligned here
     # (`None` for every ordinary flavour).
     flavour_terminals: list[tuple[kdb.Region, kdb.Region] | None] = []
+    flavour_recognition_sd: list[kdb.Region | None] = []
     for flavour, claimed in zip(deck.mos_flavours, flavour_active, strict=True):
-        f_gate, f_sd, terminals = _flavour_mos_regions(
+        f_gate, f_sd, terminals, recognition = _flavour_mos_regions(
             layout, top_cell, flavour, claimed, nwell, poly
         )
         flavour_nfet_gate.append(f_gate[0])
@@ -6166,6 +6175,7 @@ def _extract_netlist(
         flavour_nfet_sd.append(f_sd[0])
         flavour_pfet_sd.append(f_sd[1])
         flavour_terminals.append(terminals)
+        flavour_recognition_sd.append(recognition)
 
     # Unmodelled-device diagnostic (issue #288, split by marker presence in
     # #299, resistor-body/routing false positives narrowed in #324):
@@ -6285,13 +6295,22 @@ def _extract_netlist(
     # split. `_compute_parasitics` folds these back into its diffusion/poly
     # roles alongside the default pair (see its own docstring).
     drain_bridges: dict[str, kdb.Region] = {}
-    for flavour, f_nfet_sd, f_nfet_gate, f_pfet_sd, f_pfet_gate, terminals in zip(
+    for (
+        flavour,
+        f_nfet_sd,
+        f_nfet_gate,
+        f_pfet_sd,
+        f_pfet_gate,
+        terminals,
+        recognition,
+    ) in zip(
         deck.mos_flavours,
         flavour_nfet_sd,
         flavour_nfet_gate,
         flavour_pfet_sd,
         flavour_pfet_gate,
         flavour_terminals,
+        flavour_recognition_sd,
         strict=True,
     ):
         for name, region in [
@@ -6301,6 +6320,8 @@ def _extract_netlist(
             (f"pfet_gate_{flavour.flavour}", f_pfet_gate),
         ]:
             layer_index[name] = l2n.register(region, name)
+        if recognition is not None:
+            l2n.register(recognition, f"nfet_sd_recognition_{flavour.flavour}")
         if terminals is not None:
             l2n.register(terminals[0], f"mos_source_{flavour.flavour}")
             l2n.register(terminals[1], f"mos_drain_{flavour.flavour}")
@@ -6499,13 +6520,22 @@ def _extract_netlist(
     # binds `nfet_body_isolated[i]`, any other `nfet_body`. The gate layers
     # registered for it are connected below (`flavour_isolated_gates`).
     flavour_isolated_gates: list[kdb.Region] = []
-    for flavour, f_nfet_sd, f_nfet_gate, f_pfet_sd, f_pfet_gate, terminals in zip(
+    for (
+        flavour,
+        f_nfet_sd,
+        f_nfet_gate,
+        f_pfet_sd,
+        f_pfet_gate,
+        terminals,
+        recognition,
+    ) in zip(
         deck.mos_flavours,
         flavour_nfet_sd,
         flavour_nfet_gate,
         flavour_pfet_sd,
         flavour_pfet_gate,
         flavour_terminals,
+        flavour_recognition_sd,
         strict=True,
     ):
         circuit = l2n.netlist().circuit_by_name(top_cell.name)
@@ -6519,6 +6549,7 @@ def _extract_netlist(
             nfet_body,
             flavour_body.get(flavour.flavour, nwell),
             (isolation_islands, nfet_body_isolated),
+            recognition,
         )
         for device in l2n.netlist().circuit_by_name(top_cell.name).each_device():
             if device.id() not in before_ids:

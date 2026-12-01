@@ -20,7 +20,11 @@ import pytest
 
 from helpers.gf180mcu_ldmos import make_ldmos_layout
 from klayout_tools.extract import run_extract
-from test_extract_gf180mcu_ldmos_dnwell import _add_dnwell, _spacing_layout
+from test_extract_gf180mcu_ldmos_dnwell import (
+    _add_dnwell,
+    _spacing_layout,
+    _wide_ldmos,
+)
 from test_lvs_native_extraction_cross_check_gf180mcu import (
     _SKIP_NO_GF180MCU_LVS_CROSS_CHECK,
     _run_native,
@@ -55,3 +59,16 @@ def test_single_finger_ldnmos_dnwell_count_matches_native(tmp_path, mirrored, dn
 def test_two_finger_spacing_controls_match_native(tmp_path, gap, expected):
     """The operator's five controls: only overlap changes either count."""
     assert _counts(_spacing_layout(gap), tmp_path, "pcell") == (expected, expected)
+
+
+@pytest.mark.parametrize("mirrored", [False, True])
+@pytest.mark.parametrize(
+    ("thickness", "expected"),
+    [(0.735, 0), (0.74, 0), (0.745, 2), (1.0, 2)],
+)
+def test_dnwell_stripe_crossing_gate_matches_native(
+    tmp_path, thickness, expected, mirrored
+):
+    """The foundry's +-0.37 um close bridges a stripe of 0.74 um or less."""
+    layout = _add_dnwell(_wide_ldmos(4.0, mirrored), -2.0, 1.5, 5.0, 1.5 + thickness)
+    assert _counts(layout, tmp_path, "stripe") == (expected, expected)

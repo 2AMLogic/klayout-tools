@@ -3393,9 +3393,14 @@ compares the two on the unmirrored layout, where they agree on L, W and AS/AD/PS
 its claimed active *minus* `DNWELL` (12/0), as the foundry runset's
 `mos_derivations.lvs` derives `ngate_ldmos`/`ns_ldmos`/`nd_ldmos` (lines
 109-113); MDN.14 forbids `MVSD` on `DNWELL`, and the PDK has no deep-well
-`nfet_10v0_asym` model. Wherever `DNWELL` covers a finger's gate, source or
-drain, that finger yields no device, and the geometry never falls through to
-`nfet_06v0`/`nfet_03v3`. A surviving finger keeps the global `vsubs` body,
+`nfet_10v0_asym` model. `DNWELL` is subtracted from the device geometry, so a
+partial overlap narrows or splits a finger (the remaining slabs extract at
+their reduced `W`). Source/drain recognition follows the foundry's
+`nsd_ldmos`: the diffusion is closed by 0.37 um and takes per-polygon extents,
+so a finger left without a gate adjacent to two distinct source and drain
+regions yields no device (for example a `DNWELL` stripe of 0.74 um or less
+across the gate, which the close bridges), and the geometry never falls
+through to `nfet_06v0`/`nfet_03v3`. A surviving finger keeps the global `vsubs` body,
 like the foundry's `'W' => sub`, even where its cut diffusion touches the
 `DNWELL` island. When `DNWELL` removes every device under an `LDMOS_XTOR`
 shape, that shape is reported in `unsupported_devices[]` (below). This is
