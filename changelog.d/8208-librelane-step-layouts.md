@@ -8,6 +8,8 @@
   separate fact) agree with their handlers; `magic.drc` (7 cases: all six
   asserted rows agree, including `005-bad-def` after #8296 fixed #8289; the
   upstream-ignored seventh is listed and recorded, not asserted);
-  `netgen.lvs` (3 cases) stops at documented input errors (#8306, #8291).
+  `netgen.lvs`: the AES case stops at two documented input errors (#8306);
+  the two SPM cases reach the comparison on both engines since #8298 and
+  report a mismatch (asserted per engine; native Netgen counts kept separate).
   Malformed inputs yield the contract error envelope. Results tables:
   `docs/design/librelane-step-layouts.md` (#8208).

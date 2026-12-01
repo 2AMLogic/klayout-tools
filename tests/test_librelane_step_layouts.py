@@ -402,23 +402,9 @@ def _lvs_request(
     return request
 
 
-@pytest.mark.parametrize("engine", ["klayout", "netgen"])
-@pytest.mark.parametrize("row", cases.NETGEN_LVS, ids=lambda row: row.case)
-def test_netgen_lvs_stops_at_a_documented_input_error(
-    row, engine, record_property, capsys, tmp_path
-):
-    """``klt lvs`` on the case's extracted SPICE against its powered Verilog,
-    with the pin-order files its ``CELL_SPICE_MODELS`` names.
-
-    Upstream compares these netlists and asserts an error count; klt refuses
-    the input before any compare, on both engines, so these rows are not
-    verdict comparisons. They assert the exit code and the diagnostic family
-    of each refusal, so a klt that starts reading these inputs flips the row
-    and it is re-measured: the layout in subcircuit-call form (#8306) and the
-    zero-port ``test_cell`` (#8291).
-    """
-    if engine == "netgen" and cases.NETGEN_BINARY is None:
-        pytest.skip("netgen is not installed on this machine")
+def _lvs_inputs(row: cases.LvsRow) -> list[str]:
+    """The pin-order files the case's ``CELL_SPICE_MODELS`` names, resolved
+    against the installed sky130A variant."""
     models = cases.config_of("netgen.lvs", row.case)["CELL_SPICE_MODELS"]
     pdk_files = [
         entry[len(cases.PDK_DIR) :]
@@ -426,9 +412,32 @@ def test_netgen_lvs_stops_at_a_documented_input_error(
         if entry.startswith(cases.PDK_DIR)
     ]
     variant = cases.install(*pdk_files) if pdk_files else None
-    pin_orders = [
+    return [
         str(cases.resolve(entry, "netgen.lvs", row.case, variant)) for entry in models
     ]
+
+
+@pytest.mark.parametrize("engine", ["klayout", "netgen"])
+@pytest.mark.parametrize(
+    "row", [r for r in cases.NETGEN_LVS if r.probes], ids=lambda row: row.case
+)
+def test_netgen_lvs_stops_at_a_documented_input_error(
+    row, engine, record_property, capsys, tmp_path
+):
+    """``klt lvs`` on the AES case's extracted SPICE against its powered
+    Verilog, with the pin-order files its ``CELL_SPICE_MODELS`` names.
+
+    Upstream compares these netlists and asserts an error count; klt refuses
+    the input before any compare, on both engines, so this row is not a
+    verdict comparison. It asserts the exit code and the diagnostic family
+    of each of the two distinct refusals, so a klt that starts reading these
+    inputs flips the row and it is re-measured: the module held only in a
+    second file (no resolvable pin order) and the layout in subcircuit-call
+    form (#8306).
+    """
+    if engine == "netgen" and cases.NETGEN_BINARY is None:
+        pytest.skip("netgen is not installed on this machine")
+    pin_orders = _lvs_inputs(row)
     for probe, (verilog, diagnostics) in enumerate(row.probes):
         request = _lvs_request(tmp_path, row, engine, verilog, pin_orders)
         error = cases.error_envelope(cases.klt(capsys, "lvs", str(request)), "lvs")
@@ -436,3 +445,37 @@ def test_netgen_lvs_stops_at_a_documented_input_error(
             assert text in error["message"], error["message"]
         record_property(f"klt_{engine}_diagnostic_{probe}", "; ".join(diagnostics))
     record_property("klt_verdict", "documented_input_error")
+
+
+@pytest.mark.parametrize("engine", ["klayout", "netgen"])
+@pytest.mark.parametrize(
+    "row", [r for r in cases.NETGEN_LVS if r.compared], ids=lambda row: row.case
+)
+def test_netgen_lvs_spm_reaches_the_comparison(
+    row, engine, record_property, capsys, tmp_path
+):
+    """``klt lvs`` on the SPM case reaches the comparison on both engines
+    (the zero-port ``test_cell`` is accepted since #8291/#8298) and reports a
+    mismatch -- not an input refusal.
+
+    The expected exit code, status, error count and category are klt's own,
+    per engine; they are not the native Netgen replay's count, which the
+    guide records separately. A klt that starts matching, or refuses again,
+    flips the row and it is re-measured.
+    """
+    if engine == "netgen" and cases.NETGEN_BINARY is None:
+        pytest.skip("netgen is not installed on this machine")
+    if engine == "klayout" and cases.KLAYOUT_BINARY is None:
+        pytest.skip(cases.NO_KLAYOUT)
+    expected = row.compared[engine]
+    request = _lvs_request(tmp_path, row, engine, ("spm.pnl.v",), _lvs_inputs(row))
+    run = cases.klt(capsys, "lvs", str(request))
+    assert run.code == expected.exit_code, run.stderr
+    report = run.payload
+    assert report is not None and report["engine"] == engine
+    assert report["status"] == expected.status
+    assert report["error_count"] == expected.errors
+    assert report["category_error_counts"] == expected.categories
+    record_property(f"klt_{engine}_exit", run.code)
+    record_property(f"klt_{engine}_errors", report["error_count"])
+    record_property("klt_verdict", "mismatch")

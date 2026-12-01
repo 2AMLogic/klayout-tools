@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import json
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
@@ -347,16 +347,42 @@ def shadow_install(tmp_path: Path, variant: Install, bad_lef: Path) -> Install:
 
 
 @dataclass(frozen=True)
+class LvsOutcome:
+    """What ``klt lvs`` reports for a compared case on one engine: the exit
+    code, the report ``status``, the ``error_count`` and the per-category
+    ``category_error_counts``. A klt measurement, not Netgen's own count."""
+
+    exit_code: int
+    status: str
+    errors: int
+    categories: dict[str, int]
+
+
+@dataclass(frozen=True)
 class LvsRow:
     """One ``netgen.lvs`` case: the handler's assertion at the pin, the error
-    count the operator's Netgen replay gave, and the probes that show where klt
-    stops -- each the reference Verilog files to feed and the diagnostic
-    substrings the error envelope must carry."""
+    count the operator's native Netgen replay gave, and what klt does with it.
+
+    ``probes`` are the inputs klt still refuses before any compare -- each the
+    reference Verilog files to feed and the diagnostic substrings the error
+    envelope must carry. ``compared`` is the per-engine outcome of a case klt
+    now compares; the native replay count in ``netgen_replay`` is a separate
+    measurement and is never asserted against klt's counts."""
 
     case: str
     upstream: str
     netgen_replay: str
-    probes: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...]
+    probes: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = ()
+    compared: dict[str, LvsOutcome] = field(default_factory=dict)
+
+
+#: ``spm.pnl.v`` still instantiates the zero-port ``test_cell test_instance();``
+#: (#8291 made klt accept that); the two engines then disagree about *why* the
+#: design does not match, so each engine's outcome is pinned on its own.
+SPM_COMPARED = {
+    "klayout": LvsOutcome(3, "mismatch", 2, {"topology": 2}),
+    "netgen": LvsOutcome(3, "mismatch", 1, {"net.unmatched": 1}),
+}
 
 
 NETGEN_LVS = [
@@ -377,12 +403,12 @@ NETGEN_LVS = [
         "no handler.py: the default one, the step must finish "
         "(LVS_FLATTEN_CELLS = ['test_cell'])",
         "step finished, 2 errors",
-        ((("spm.pnl.v",), ("test_cell", NO_PIN_ORDER)),),
+        compared=SPM_COMPARED,
     ),
     LvsRow(
         "003-fail-no-flatten",
         "assert design__lvs_error__count == 4 (upstream later moved it to 2)",
         "2 errors",
-        ((("spm.pnl.v",), ("test_cell", NO_PIN_ORDER)),),
+        compared=SPM_COMPARED,
     ),
 ]

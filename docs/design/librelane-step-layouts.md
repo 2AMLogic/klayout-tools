@@ -210,16 +210,30 @@ cache and the install are left untouched.
 
 ### `netgen.lvs` (3 cases, `klt lvs`, both engines)
 
-These rows are **not verdict comparisons**. Upstream compares the netlists and
-asserts an error count; klt refuses each input before any compare, so the row
-asserts the exit code and the diagnostic family of the refusal, and flips when
-a klt that reads these inputs lands.
+`001` is **not a verdict comparison**: upstream compares the netlists and
+asserts an error count, but klt refuses that input before any compare, so its
+row asserts the exit code and the diagnostic family of each of the two distinct
+refusals, and flips when a klt that reads the input lands. `002` and `003` are
+comparisons since #8291 and #8298 (a zero-port instantiated cell is accepted):
+both reach the LVS comparison on both engines and report a mismatch, and each
+row asserts klt's exit code, status, error count and category per engine.
 
-| Case | Inputs (`state_in.json`) | Upstream expectation at the pin | Netgen replay (operator) | klt (both engines) | Tracked |
-| ---- | ------------------------ | ------------------------------- | ------------------------ | ------------------ | ------- |
-| `001-success-top-level-pins` | `aes_core.spice` vs `aes_core.pnl.v` (+ `aes_decipher_block.pnl.v`, the macro's Verilog that `LVS_INCLUDE_MARCO_NETLISTS` pulls in); pin orders from the five sky130 SPICE files the case ships | `assert design__lvs_error__count == 0` | 0 errors | exit 1. As shipped: `library cell 'aes_decipher_block' has no resolvable pin order` -- the converter reads modules from the one named file. With the two modules joined: `layout netlist … is in the simulation (subcircuit-call) form: it instantiates curated PDK device subcircuit(s) sky130_fd_pr__nfet_01v8` | [#8306](https://github.com/2AMLogic/klayout-tools/issues/8306) |
-| `002-success-flatten` | `spm.spice` vs `spm.pnl.v`; pin orders from the five sky130 SPICE files in the PDK | no `handler.py`: the step must finish (`LVS_FLATTEN_CELLS = ["test_cell"]`) | finished, 2 errors | exit 1: `library cell 'test_cell' has no resolvable pin order`. `spm.pnl.v` instantiates `test_cell test_instance();`, a module with no ports; an explicit zero-pin `.subckt test_cell` is refused the same way | [#8291](https://github.com/2AMLogic/klayout-tools/issues/8291) |
-| `003-fail-no-flatten` | byte-identical to `002` (symlinks) | `assert design__lvs_error__count == 4` (`LVS_FLATTEN_CELLS` unset) | 2 errors | the same exit 1 as `002` | [#8291](https://github.com/2AMLogic/klayout-tools/issues/8291) |
+The "Netgen replay" column is the operator's native Netgen run of the
+upstream step. It is a separate measurement from klt's counts and is never
+asserted against them: klt's two engines each report their own findings.
+
+| Case | Inputs (`state_in.json`) | Upstream expectation at the pin | Netgen replay (operator, native) | klt `klayout` engine | klt `netgen` engine | Tracked |
+| ---- | ------------------------ | ------------------------------- | -------------------------------- | -------------------- | ------------------- | ------- |
+| `001-success-top-level-pins` | `aes_core.spice` vs `aes_core.pnl.v` (+ `aes_decipher_block.pnl.v`, the macro's Verilog that `LVS_INCLUDE_MARCO_NETLISTS` pulls in); pin orders from the five sky130 SPICE files the case ships | `assert design__lvs_error__count == 0` | 0 errors | exit 1 on both engines (two refusals, no comparison). As shipped: `library cell 'aes_decipher_block' has no resolvable pin order` -- the converter reads modules from the one named file. With the two modules joined: `layout netlist … is in the simulation (subcircuit-call) form: it instantiates curated PDK device subcircuit(s) sky130_fd_pr__nfet_01v8` | (same as `klayout`) | [#8306](https://github.com/2AMLogic/klayout-tools/issues/8306) |
+| `002-success-flatten` | `spm.spice` vs `spm.pnl.v`; pin orders from the five sky130 SPICE files in the PDK | no `handler.py`: the step must finish (`LVS_FLATTEN_CELLS = ["test_cell"]`) | finished, 2 errors | exit 3, `mismatch`, 2 errors, both `topology` | exit 3, `mismatch`, 1 error, `net.unmatched` | [#8291](https://github.com/2AMLogic/klayout-tools/issues/8291), [#8298](https://github.com/2AMLogic/klayout-tools/pull/8298) |
+| `003-fail-no-flatten` | byte-identical to `002` (symlinks) | `assert design__lvs_error__count == 4` (`LVS_FLATTEN_CELLS` unset) | 2 errors | the same as `002` | the same as `002` | [#8291](https://github.com/2AMLogic/klayout-tools/issues/8291), [#8298](https://github.com/2AMLogic/klayout-tools/pull/8298) |
+
+Isolated control: removing only `test_cell test_instance();` from a private
+copy of `002`'s reference makes the `klayout` engine match with zero errors,
+so the zero-port instance is what its two `topology` findings report. The
+`netgen` engine still reports one unmatched net on that copy, so its finding
+is not about the instance. The upstream handler's expected count and the
+native Netgen replay are separate from both.
 
 The pin is 13 commits behind the submodule revision LibreLane's CI used
 (`8626ef86424e`); the only change under `netgen.lvs/` between the two is
@@ -235,7 +249,7 @@ three are filed here. Nothing was filed upstream.
 | ---- | ---------------- | ----- |
 | `magic.drc/005-bad-def` | `klt place-and-route --from-def` accepted a malformed DEF (doubled `;` at line 33) that Magic rejects, and the merged stream read clean | [#8289](https://github.com/2AMLogic/klayout-tools/issues/8289), fixed by [#8296](https://github.com/2AMLogic/klayout-tools/pull/8296); the test row now asserts the error envelope directly |
 | `netgen.lvs/001-success-top-level-pins` | a Magic-extracted layout netlist in subcircuit-call form is refused; there is no `layout.form` conversion | [#8306](https://github.com/2AMLogic/klayout-tools/issues/8306) |
-| `netgen.lvs/002-success-flatten`, `003-fail-no-flatten` | a zero-port instantiated cell is refused for want of a pin order | [#8291](https://github.com/2AMLogic/klayout-tools/issues/8291) |
+| `netgen.lvs/002-success-flatten`, `003-fail-no-flatten` | a zero-port instantiated cell was refused for want of a pin order; it is accepted now and both rows reach the comparison on both engines | [#8291](https://github.com/2AMLogic/klayout-tools/issues/8291), fixed by [#8298](https://github.com/2AMLogic/klayout-tools/pull/8298) |
 
 Not filed: the reversed `klayout.drc` case names (cosmetic; upstream), and
 the two XOR non-disagreements above.
