@@ -106,6 +106,10 @@ def _entry_unit_ids(
 _STATUS_READ_ATTEMPTS = 3
 _STATUS_READ_BACKOFF_S = 2.0
 
+#: Map states of a shard whose launch never started: `pending` (id minted,
+#: not even submitted) and `submitted`; neither has a `status.json` to read.
+_UNLAUNCHED_SHARD_STATES = frozenset({"pending", "submitted"})
+
 
 def _shard_status(config: sim_batch.BatchConfig, job_id: str) -> dict[str, Any] | None:
     """A shard job's remote ``status.json``, re-read a small fixed number of
@@ -149,18 +153,19 @@ def _collect_resume_entry(
     measurements_spec: list[dict[str, Any]],
     request_dir: str | None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None, int] | None:
-    """One entry's disposition and collection (issues #5775, #7115). ``None``
-    unless the entry is a terminal job whose units are genuinely
-    outstanding: an unrecoverable grouping, units the checkpoint already
-    holds, a never-launched (``submitted``) shard and a non-terminal status
-    all stay untouched for the dispatch, each skip but the deliberate
-    submitted/known ones announced on stderr. A terminal entry is collected
-    through the attach machinery: probe, never wait, never launch."""
-    if entry.get("state") == "submitted":
-        # Never launched: no results exist to harvest, and launching is the
-        # dispatch's decision (`launch_if_unlaunched`), never a harvest's (a
-        # shard the map says was submitted is launched, not re-minted, when
-        # the partition is unchanged).
+    """One entry's disposition and collection (#5775, #7115, #8441). ``None``
+    unless the entry is a terminal job whose units are genuinely outstanding:
+    an unrecoverable grouping, units the checkpoint already holds, a shard
+    never launched (``pending``/``submitted``) and a non-terminal status all
+    stay untouched for the dispatch, each skip but the deliberate
+    never-launched/known ones announced on stderr. A terminal entry is
+    collected through the attach machinery: probe, never wait, never launch."""
+    if entry.get("state") in _UNLAUNCHED_SHARD_STATES:
+        # Never launched, so there is no status to read (a `pending` shard
+        # has not even uploaded its job, #8441) and no results to harvest;
+        # launching is the dispatch's decision (`launch_if_unlaunched`), never
+        # a harvest's (a shard the map says was submitted is launched, not
+        # re-minted, when the partition is unchanged).
         return None
     unit_ids = _entry_unit_ids(entry, by_id, partition)
     if unit_ids is None:
@@ -263,11 +268,11 @@ def harvest_resume_shards(
 
     One entry at a time -- probe its remote ``status.json`` (an unreadable
     read is retried, #7115), never wait, never launch (a shard the map
-    records ``submitted`` stays for the dispatch, which launches it under
-    the recorded id when the partition is unchanged). A terminal entry is
-    collected through the plain attach
-    machinery (:func:`sim_batch._run_batch_job` with ``attach=True``) and
-    marked ``collected`` in the map; anything else is left alone. Returns
+    records ``pending``/``submitted`` is never probed and stays for the
+    dispatch, which launches a submitted one under the recorded id when the
+    partition is unchanged). A terminal entry is collected through the plain
+    attach machinery (:func:`sim_batch._run_batch_job` with ``attach=True``)
+    and marked ``collected`` in the map; anything else is left alone. Returns
     ``(corners, engine_version, remote_environment)`` -- the corners
     :func:`_record_batch_checkpoint` filters and records (a terminally
     *failed* shard returns unrun corners, which that filter leaves

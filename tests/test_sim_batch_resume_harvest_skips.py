@@ -5,9 +5,10 @@ those units. The tests here record which skip path each reproduction takes
 -- a transiently unreadable status read, a permanently unreadable one, an
 unrecoverable grouping -- and pin the notice contract: every skip of a
 launched, not-already-known entry says why on stderr, and a transiently
-unreadable status is re-read before it is trusted as `unknown`. Split out
-of test_sim_batch_resume_harvest.py to keep both under the per-file size
-ratchet."""
+unreadable status is re-read before it is trusted as `unknown`. A
+never-launched (`pending`/`submitted`) entry is skipped before any probe
+(#8441). Split out of test_sim_batch_resume_harvest.py to keep both under
+the per-file size ratchet."""
 
 from __future__ import annotations
 
@@ -18,11 +19,18 @@ import pytest
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_resume as sbr
-from test_sim_batch import _corner_points
+from test_sim_batch import _corner_points, _split_runner, job_id_of
+from test_sim_batch_async import _submit_shards
 from test_sim_batch_resume_harvest import _harvest, _harvest_fixture, _report_ids
 from test_sim_batch_shard_attach import _states
 
 pytestmark = pytest.mark.usefixtures("bare_name_ngspice_resolution")
+
+
+def _status_read_jobs(runner):
+    """Job ids whose ``status.json`` was read at all (harvest probe or the
+    attach's own read)."""
+    return {job_id_of(" ".join(argv)) for argv in runner.argvs_matching("status.json")}
 
 
 def _failing_status(monkeypatch, job_ids, *, failures):
@@ -172,3 +180,130 @@ def test_submitted_and_known_shards_stay_silent(
     assert _report_ids(corners) == {f"tt_1.800_{i}" for i in (4, 5, 6)}
     assert len(runner.argvs_matching("launch")) == launches
     assert "did not harvest" not in capsys.readouterr().err
+
+
+def test_pending_shards_are_not_probed_before_dispatch(tmp_path, monkeypatch, capsys):
+    """Issue #8441, the reporter's shape: a sharded run stopped with
+    unreached shards leaves them `pending` (id minted, never submitted, so
+    no `status.json` exists). The harvest must not walk each through the
+    unreadable-status retry loop -- about 12 idle minutes on the reporter's
+    83-pending map before the first launch: only the 15 launched shards get
+    a status read, and no notice names a never-launched one."""
+    runner, _ = _split_runner(monkeypatch)
+    monkeypatch.delenv(sb.MAX_JOB_SECONDS_ENV, raising=False)
+    request, payload = _submit_shards(tmp_path, units=490, cap=5)
+    path = payload["manifest_path"]
+    document = json.loads(open(path).read())
+    assert len(document["shards"]) == 98
+    pending = document["shards"][15:]
+    for entry in pending:  # the shape `_prerecord_shards` leaves them in
+        entry.update(
+            state="pending",
+            submitted_at=None,
+            launch_started_at=None,
+            launched_at=None,
+            collected_at=None,
+        )
+    open(path, "w").write(json.dumps(document))
+    monkeypatch.setattr(sbr, "_STATUS_READ_BACKOFF_S", 0.0)
+    failures = _failing_status(
+        monkeypatch, [entry["job_id"] for entry in pending], failures=99
+    )
+    probed: list[str] = []
+    real_probe = sbr._shard_status
+
+    def _counting_probe(config, job_id):
+        probed.append(job_id)
+        return real_probe(config, job_id)
+
+    monkeypatch.setattr(sbr, "_shard_status", _counting_probe)
+    launches = len(runner.argvs_matching("launch"))
+
+    corners, _, _ = _harvest(tmp_path, request, units=490)
+
+    assert _report_ids(corners) == {f"tt_1.800_{i}" for i in range(75)}
+    launched = [entry["job_id"] for entry in document["shards"][:15]]
+    assert sorted(probed) == sorted(launched)  # one probe per launched shard
+    assert not any(failures.values())  # ... which read `status.json` once each
+    assert len(runner.argvs_matching("launch")) == launches
+    assert "did not harvest" not in capsys.readouterr().err
+    after = json.loads(open(path).read())
+    assert [entry["state"] for entry in after["shards"][15:]] == ["pending"] * 83
+    assert all(entry["state"] == "collected" for entry in after["shards"][:15])
+
+
+def test_pending_shard_with_unrecoverable_grouping_stays_silent(
+    tmp_path, monkeypatch, capsys
+):
+    """A `pending` shard is never probed whatever its grouping: the skip
+    comes before the grouping is even recovered, so an unrecoverable one
+    draws no notice either -- its units simply stay outstanding."""
+    runner, request, payload = _harvest_fixture(tmp_path, monkeypatch)
+    jobs = [s["job_id"] for s in payload["shards"]]
+    document = json.loads(open(payload["manifest_path"]).read())
+    pending = document["shards"][0]
+    pending["state"] = "pending"
+    pending.pop("units")
+    pending["units_sha256"] = "0" * 64
+    open(payload["manifest_path"], "w").write(json.dumps(document))
+    launches = len(runner.argvs_matching("launch"))
+
+    corners, _, _ = _harvest(tmp_path, request)
+
+    assert _report_ids(corners) == {f"tt_1.800_{i}" for i in range(4, 10)}
+    assert _status_read_jobs(runner) == set(jobs[1:])  # shards 1, 2 only
+    assert len(runner.argvs_matching("launch")) == launches
+    assert "did not harvest" not in capsys.readouterr().err
+
+
+def test_capacity_refused_submitted_shard_is_not_probed(tmp_path, monkeypatch, capsys):
+    """A capacity refusal returns `launching` to `submitted` without
+    clearing `launch_started_at`: the skip keys on the state, never on the
+    timestamp, so such a shard is not probed either."""
+    runner, request, payload = _harvest_fixture(tmp_path, monkeypatch)
+    jobs = [s["job_id"] for s in payload["shards"]]
+    document = json.loads(open(payload["manifest_path"]).read())
+    refused = document["shards"][0]
+    refused.update(
+        state="submitted",
+        launch_started_at="2026-12-01T00:00:00+00:00",
+        launched_at=None,
+    )
+    open(payload["manifest_path"], "w").write(json.dumps(document))
+
+    corners, _, _ = _harvest(tmp_path, request)
+
+    assert _report_ids(corners) == {f"tt_1.800_{i}" for i in range(4, 10)}
+    assert _status_read_jobs(runner) == set(jobs[1:])  # shards 1, 2 only
+    assert "did not harvest" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("state", ["launching", "collected"])
+def test_launching_and_collected_shards_are_still_probed(
+    tmp_path, monkeypatch, capsys, state
+):
+    """`launching` means `launch` started and the outcome is unknown, and a
+    `collected` entry whose units the checkpoint does not hold may still be
+    re-read: both keep probing -- harvested when `done`, announced when
+    unreadable -- never carried forward unprobed like a never-launched one."""
+    runner, request, payload = _harvest_fixture(tmp_path, monkeypatch)
+    jobs = [s["job_id"] for s in payload["shards"]]
+    document = json.loads(open(payload["manifest_path"]).read())
+    for entry in document["shards"][:2]:
+        entry["state"] = state
+        entry["collected_at"] = "2026-12-01T00:00:00+00:00"
+    open(payload["manifest_path"], "w").write(json.dumps(document))
+    monkeypatch.setattr(sbr, "_STATUS_READ_BACKOFF_S", 0.0)
+    failures = _failing_status(monkeypatch, [jobs[0]], failures=99)
+    launches = len(runner.argvs_matching("launch"))
+
+    corners, _, _ = _harvest(tmp_path, request)
+
+    assert failures[jobs[0]] == sbr._STATUS_READ_ATTEMPTS
+    assert _report_ids(corners) == {f"tt_1.800_{i}" for i in range(4, 10)}
+    assert _status_read_jobs(runner) == set(jobs[1:])  # shard 0 never read OK
+    assert len(runner.argvs_matching("launch")) == launches
+    assert (
+        f"klt sim: notice: --resume did not harvest shard 0 (job {jobs[0]}): "
+        "status unreadable" in capsys.readouterr().err
+    )
