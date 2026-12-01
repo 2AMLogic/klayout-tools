@@ -998,8 +998,9 @@ jobs:
         # 3.14 is the current CPython release: `requires-python` declares no
         # upper bound, so this repo already claims to install and run there --
         # the leg exists so that claim is tested rather than asserted (issue
-        # #2593). On 2026-12-01 the five serial jobs in run 46656303304
-        # each took 33–55 minutes, including setup and the 3.12 coverage run.
+        # #2593). On 2026-12-01 the five serial jobs took 33–45 minutes
+        # including setup (run 46760128847). The 3.14 job with file-level
+        # xdist took 21 minutes in the next merge group (run 46760189277).
         # Add a leg when the package commits to supporting another interpreter.
         python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
     steps:
@@ -1434,7 +1435,8 @@ jobs:
           PDK: sky130A
           COV_ARGS: ${{ matrix.python-version == '3.12' && '--cov --cov-report=json:coverage.json --cov-report=term' || '' }}
           # The 3.14 pilot keeps each file's module-scoped fixtures on one worker.
-          XDIST_ARGS: ${{ matrix.python-version == '3.14' && '-n auto --dist=loadfile --durations=50' || '' }}
+          # Use that scheduling on the other four Python versions as well.
+          XDIST_ARGS: -n auto --dist=loadfile --durations=50
 
       - name: Assert the real sv2v synthesis tests ran (no silent skip)
         # The real frontend must run on the provisioned sv2v/Yosys/sky130
