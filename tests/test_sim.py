@@ -6275,8 +6275,8 @@ def _stripped_report(report: dict) -> dict:
     # chosen (flag/request/default), which differs by design between runs
     # that otherwise execute identically.
     clone["environment"].pop("backend", None)
-    # Issues #2970/#5648: thread pin + its `.spiceinit` differ by backend.
-    for key in ("engine_version", "threads_per_worker", "ngspice_init"):
+    # Issues #2970/#5648/#8348: thread pin, `.spiceinit`, pool differ by backend.
+    for key in ("engine_version", "threads_per_worker", "ngspice_init", "max_workers"):
         clone["environment"].pop(key, None)
     for corner in clone["corners"]:
         corner.pop("runtime_s", None)

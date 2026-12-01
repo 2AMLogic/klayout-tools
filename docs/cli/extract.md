@@ -1022,10 +1022,11 @@ names them separately.
 gf180mcu's own module sets it) disables this scoping entirely: a deck that
 declares no `substrate_isolation` extracts exactly as it did before this
 field existed, and gf180mcu's own existing (non-isolated) corpus fixtures
-are unaffected either way, since none of them draw `DNWELL`. Applies only
-to a deck's *default* (non-`mos_flavours`) NMOS device recognition and to
-the `tap`/derived-tap substrate-tie slice — a flavoured NMOS device
-(`mos_flavours`), a `bulk_to_substrate` resistor's `W` terminal, or a
+are unaffected either way, since none of them draw `DNWELL`. Applies to a
+deck's NMOS device recognition, default class and `mos_flavours` alike (a
+flavoured NMOS such as gf180mcu's `Dualgate` 6 V device gets its island's
+body net since issue #8337), and to the `tap`/derived-tap substrate-tie
+slice. A `bulk_to_substrate` resistor's `W` terminal, or a
 collector-less bipolar's collector, whose own geometry happens to sit
 inside an isolated region, still resolves to the single global
 `substrate_net` identity: a known, documented residual gap left for a
@@ -2512,6 +2513,14 @@ body) is genuinely shorted through its own conductor and still forms no
 device. `tests/test_extract_gf180mcu_sab_resistor.py` covers the
 compliant, exact-body, wide-lead and shared-halo (two SAB bodies at SB.2's
 0.42 µm minimum, in series through the gap) cases.
+
+A Kelvin tap pair — separate force and sense Metal1 islands, each with its
+own contacts, on one `ppolyf_u` head — extracts as **one** end net by
+design (both labels land on the same terminal of the two-terminal device),
+so `klt lvs` cannot see a force–sense metal strap; verify that property
+with the two-stack `klt components` recipe in
+[`docs/cli/components.md` → "Kelvin-tap verification (force vs. sense)"](components.md#kelvin-tap-verification-force-vs-sense)
+(issue #8335).
 
 sky130's `res_generic_m1`..`res_generic_m5` (issue #1621) have no `.subckt`
 in the real sky130 device library — only a bare `.model
