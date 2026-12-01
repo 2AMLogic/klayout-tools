@@ -10,6 +10,7 @@ from typing import Any
 
 from . import _warn, build_identity
 from ._digest import sha256_file
+from ._jsonnum import is_finite_number
 from ._paths import resolve_tool_binary
 from .drc import CODE_KLAYOUT_UNAVAILABLE, CODE_KLAYOUT_VERSION_TOO_OLD, DrcError
 
@@ -118,7 +119,20 @@ def _warn_binary_mismatch(provenance: dict[str, Any]) -> None:
 
 
 KLAYOUT_VERSION_PROBE_TIMEOUT_S = 15.0
-"""Wall-clock budget for the ``klayout -v`` version probe (issue #2689)."""
+"""Default wall-clock budget for the ``klayout -v`` version probe (issue
+#2689); :func:`_klayout_probe_timeout_s` resolves the budget actually used."""
+
+KLAYOUT_VERSION_PROBE_TIMEOUT_MAX_S = 600.0
+"""Upper bound on the probe budget (issue #8383): ten minutes is already far
+beyond any healthy ``klayout -v``, so a larger value only hides a hang."""
+
+KLAYOUT_PROBE_TIMEOUT_ENV_VAR = "KLT_KLAYOUT_PROBE_TIMEOUT_S"
+"""Host-level override of the probe budget (issue #8383): unset or blank
+keeps :data:`KLAYOUT_VERSION_PROBE_TIMEOUT_S`; otherwise a finite number
+``> 0`` and ``<=`` :data:`KLAYOUT_VERSION_PROBE_TIMEOUT_MAX_S` (seconds). A
+property of the *host*, not of the deck -- the budget is wall clock, so on
+a loaded shared box it is a scheduling stall, not the binary, that trips it
+-- hence an environment variable, the same shape as ``KLT_YOSYS_TIMEOUT_S``."""
 
 _REQUESTED_VERSION_RE = re.compile(r"^\d+(?:\.\d+)*$")
 _REPORTED_VERSION_RE = re.compile(r"\d+(?:\.\d+)+")
@@ -146,6 +160,71 @@ def _klayout_version_at_least(
     return pad(found) >= pad(required)
 
 
+def _klayout_probe_timeout_s() -> float:
+    """The wall-clock budget for one ``klayout -v`` probe, resolved afresh on
+    every call from ``$KLT_KLAYOUT_PROBE_TIMEOUT_S`` (issue #8383): unset or
+    blank -> :data:`KLAYOUT_VERSION_PROBE_TIMEOUT_S`; else a finite number
+    ``> 0`` and ``<=`` :data:`KLAYOUT_VERSION_PROBE_TIMEOUT_MAX_S`. An
+    invalid value raises :class:`DrcError` naming the variable, the accepted
+    range and the value -- never silently ignored.
+    """
+    raw = os.environ.get(KLAYOUT_PROBE_TIMEOUT_ENV_VAR, "").strip()
+    if not raw:
+        return KLAYOUT_VERSION_PROBE_TIMEOUT_S
+    value: Any = raw
+    try:
+        value = float(raw)
+    except ValueError:
+        pass
+    if (
+        not is_finite_number(value)
+        or value <= 0
+        or value > KLAYOUT_VERSION_PROBE_TIMEOUT_MAX_S
+    ):
+        raise DrcError(
+            f"{KLAYOUT_PROBE_TIMEOUT_ENV_VAR} must be a finite number > 0 and "
+            f"<= {KLAYOUT_VERSION_PROBE_TIMEOUT_MAX_S:g} (seconds), the "
+            "wall-clock budget for the 'klayout -v' version probe (default "
+            f"{KLAYOUT_VERSION_PROBE_TIMEOUT_S:g}); got {raw!r}"
+        )
+    return value
+
+
+def _soft_probe_timeout_s() -> float:
+    """:func:`_klayout_probe_timeout_s` for the soft probe (no declared
+    minimum): an invalid ``$KLT_KLAYOUT_PROBE_TIMEOUT_S`` falls back to the
+    default budget with a warning instead of failing a run that would
+    otherwise succeed. Emitted through :func:`klayout_tools._warn.warn`, so
+    a ``--format json`` invocation defers the line (issue #6935).
+    """
+    try:
+        return _klayout_probe_timeout_s()
+    except DrcError as exc:
+        _warn.warn(
+            f"klt: warning: {exc} -- ignored because this run declares no "
+            "--min-klayout-version; the 'klayout -v' probe uses the default "
+            f"{KLAYOUT_VERSION_PROBE_TIMEOUT_S:g}s budget."
+        )
+        return KLAYOUT_VERSION_PROBE_TIMEOUT_S
+
+
+def _host_load_clause() -> str:
+    """`` (host 1-minute load average 91.20 on 16 logical CPUs)`` -- what
+    tells a stalled host from a broken installation in a probe-timeout error
+    (issue #8383): a ``klayout -v`` that spends ~0.2 s of CPU yet misses a
+    wall-clock budget on a host whose load dwarfs its CPU count was starved,
+    not broken. Each part is omitted where the platform does not provide it.
+    """
+    try:
+        load = os.getloadavg()[0]
+    except (AttributeError, OSError):
+        return ""
+    cpus = os.cpu_count()
+    if cpus:
+        return f" (host 1-minute load average {load:.2f} on {cpus} logical CPUs)"
+    return f" (host 1-minute load average {load:.2f})"
+
+
 def _preflight_klayout_version(executable: str, min_version: str | None) -> str | None:
     """Refuse to run a deck on a standalone ``klayout`` application older than
     the caller-declared minimum (issue #2689), and return the version the
@@ -155,25 +234,28 @@ def _preflight_klayout_version(executable: str, min_version: str | None) -> str 
     The probe runs on every call -- exactly once per run, shared by the
     floor check and provenance. With ``min_version`` declared, every failure
     mode is fatal exactly as before: :class:`DrcError` for an invalid
-    minimum, a missing/failed/timed-out/unparseable probe, or a detected
-    version below the minimum. Never bypassed by ``allow_deck_errors`` or
+    minimum, an invalid ``$KLT_KLAYOUT_PROBE_TIMEOUT_S``, a
+    missing/failed/timed-out/unparseable probe, or a detected version below
+    the minimum. Never bypassed by ``allow_deck_errors`` or
     ``allow_missing_host_tools``; passing proves only the version, not that
     an arbitrary deck is compatible. Without a declared minimum the same
     probe fails *soft*: any failure returns ``None`` (recorded by the caller
     as ``klayout_version: null``) rather than failing a run that passed no
     floor and would otherwise succeed -- no new failure mode on the default
-    path.
+    path. Both probes spend the budget :func:`_klayout_probe_timeout_s`
+    resolves.
     """
     if min_version is None:
         return _klayout_app_version(executable)
     required = _parse_requested_klayout_version(min_version)
     required_text = ".".join(str(c) for c in required)
+    budget = _klayout_probe_timeout_s()
     try:
         probe = subprocess.run(
             [executable, "-v"],
             capture_output=True,
             text=True,
-            timeout=KLAYOUT_VERSION_PROBE_TIMEOUT_S,
+            timeout=budget,
         )
     except FileNotFoundError as exc:
         raise DrcError(
@@ -186,8 +268,14 @@ def _preflight_klayout_version(executable: str, min_version: str | None) -> str 
     except subprocess.TimeoutExpired as exc:
         raise DrcError(
             f"cannot verify the minimum KLayout version ({required_text}): "
-            f"'{executable} -v' did not complete within "
-            f"{KLAYOUT_VERSION_PROBE_TIMEOUT_S}s. Check the installation."
+            f"'{executable} -v' did not complete within {budget:g}s"
+            f"{_host_load_clause()}. The budget is wall-clock, so a loaded "
+            "host can stall the probe while the installation is fine: if "
+            f"'{executable} -v' answers quickly when run by hand, raise "
+            f"{KLAYOUT_PROBE_TIMEOUT_ENV_VAR} (default "
+            f"{KLAYOUT_VERSION_PROBE_TIMEOUT_S:g}, max "
+            f"{KLAYOUT_VERSION_PROBE_TIMEOUT_MAX_S:g}); otherwise check the "
+            "installation."
         ) from exc
     except OSError as exc:
         raise DrcError(
@@ -234,15 +322,18 @@ def _klayout_app_version(binary: str) -> str | None:
     wheel. Fails soft on every failure mode (missing, failed, timed-out,
     unparseable) because it runs even when no ``--min-klayout-version``
     floor was declared. Sits here rather than beside ``yosys_version`` so
-    it shares this module's regex and timeout instead of importing them
-    across the ``drc`` -> ``_provenance`` edge.
+    it shares this module's regex and budget instead of importing them
+    across the ``drc`` -> ``_provenance`` edge. The budget is the same
+    ``$KLT_KLAYOUT_PROBE_TIMEOUT_S`` the strict probe honours (issue #8383),
+    resolved by :func:`_soft_probe_timeout_s`.
     """
+    budget = _soft_probe_timeout_s()
     try:
         probe = subprocess.run(
             [binary, "-v"],
             capture_output=True,
             text=True,
-            timeout=KLAYOUT_VERSION_PROBE_TIMEOUT_S,
+            timeout=budget,
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
