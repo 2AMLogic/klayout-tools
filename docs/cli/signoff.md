@@ -2939,6 +2939,13 @@ item-1 `derived[].check`, an item-8 `envelope_checks` entry or an item-2/10
 a string, boolean, non-positive, non-finite or larger value is refused, exit
 `1`). It raises or lowers that one command's time limit; omitted, the command
 gets the default `1800` s, the same as command-backed manifest evidence.
+Within one attestation build, consecutive executed commands with identical
+`argv`, `cwd` and effective `timeout_s` share one launch. Each declaration
+keeps its own named check and receives the same exit status or error. An
+intervening command starts a new launch, including a generator that rewrites
+an input for the next measurement. A skipped or carried `local_only` check
+supplies no result. Each new mint or check starts with a fresh launch.
+
 `argv` is run directly, never through a shell, with stdin closed. A failing
 command's merged stdout+stderr is kept as a bounded tail (last 20 lines, at most
 2048 bytes) and emitted as the failing check's additive `output_tail` string in
