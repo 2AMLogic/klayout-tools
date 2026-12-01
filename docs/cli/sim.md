@@ -2631,6 +2631,7 @@ runner silently drops them ([#4212](https://github.com/2AMLogic/klayout-tools/is
 | `measurements[].limits.exclusive_min / exclusive_max` | unreleased |
 | `options.transient_noise_seed` | unreleased |
 | `lossless supply_v corner_id spelling` | unreleased |
+| `options.mem_per_worker_mb` | unreleased |
 
 Safe on an old runner: a plain `measurements[]` `{name, spice}` `.meas` card
 and the plain-string `sections[]` form. Prefer them over `expr` when the
