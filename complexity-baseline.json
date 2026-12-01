@@ -94,11 +94,6 @@
       "complexity": 14
     },
     {
-      "file": "src/klayout_tools/cli/kb_cmd.py",
-      "function": "_print_show_text",
-      "complexity": 14
-    },
-    {
       "file": "src/klayout_tools/cli/lvs_cmd.py",
       "function": "_print_text",
       "complexity": 12
@@ -416,11 +411,6 @@
     {
       "file": "src/klayout_tools/gen_pcells/res_array.py",
       "function": "_build_res_array_pcell",
-      "complexity": 12
-    },
-    {
-      "file": "src/klayout_tools/kb.py",
-      "function": "_recheck_measured_errors",
       "complexity": 12
     },
     {

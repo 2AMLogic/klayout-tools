@@ -356,10 +356,6 @@
       "lines": 642
     },
     {
-      "path": "src/klayout_tools/kb.py",
-      "lines": 597
-    },
-    {
       "path": "src/klayout_tools/layout_plan.py",
       "lines": 875
     },
@@ -849,7 +845,7 @@
     },
     {
       "path": "tests/test_kb_cmd.py",
-      "lines": 1352
+      "lines": 1019
     },
     {
       "path": "tests/test_layers.py",
