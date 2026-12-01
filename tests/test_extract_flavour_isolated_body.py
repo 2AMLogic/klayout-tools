@@ -206,21 +206,61 @@ def test_isolation_disabled_keeps_global_body_for_flavoured_nmos():
     assert _netlist_text(layout, disabled)[0] == text
 
 
-def test_isolated_ldnmos_keeps_distinct_source_and_drain(tmp_path):
-    """`10v0_asym_n` takes the same split: inside a DNWELL island its body
-    is the island net and its `tS`/`tD` terminals stay ordered D, G, S."""
-    layout = make_ldmos_layout("n")
+def _ldnmos_in_dnwell(mirrored: bool) -> kdb.Layout:
+    layout = make_ldmos_layout("n", mirrored=mirrored)
     top = layout.top_cell()
     _draw(top, (12, 0), kdb.Box(-2500, -2500, 5000, 3000))  # DNWELL
     _tie(top, -800, None)
-    report = _extract(layout, tmp_path, "ldnmos")
-    assert report["device_counts"] == {"nfet": 1}
-    device = report["devices"][0]
-    assert device["nets"]["b"] == "vsubs_iso0"
-    assert device["nets"]["s"] != device["nets"]["d"]
-    card = next(
-        line
-        for line in Path(report["netlist_path"]).read_text().splitlines()
-        if line.startswith("M")
+    return layout
+
+
+@pytest.mark.parametrize("mirrored", [False, True])
+def test_isolated_ldnmos_keeps_distinct_source_and_drain(tmp_path, mirrored):
+    """Issue #8438: the foundry runset derives no N-LDMOS inside DNWELL
+    (`mos_derivations.lvs` subtracts it; MDN.14 forbids MVSD on DNWELL), so
+    the real deck extracts no device (no fall-through to a 6 V or 3.3 V
+    NMOS either) and reports the LDMOS_XTOR marker instead of dropping it."""
+    report = _extract(_ldnmos_in_dnwell(mirrored), tmp_path, "ldnmos")
+    assert report["device_counts"] == {}
+    (entry,) = report["unsupported_devices"]
+    assert (entry["kind"], entry["marker"]) == ("ldmos", "226/0")
+
+
+@pytest.mark.parametrize("mirrored", [False, True])
+def test_isolated_drain_marker_flavour_keeps_island_body_and_terminals(mirrored):
+    """The #8337 split still holds for a `drain_marker` flavour that does not
+    exclude the isolation layer: with `exclude_layers` cleared, the LDNMOS
+    takes the island body and its `tS`/`tD` terminals stay D, G, S."""
+    deck = get_extraction_deck("gf180mcu")
+    flavours = tuple(
+        dataclasses.replace(f, exclude_layers=()) for f in deck.mos_flavours
     )
-    assert card.split()[1:4] == ["D", "G", "S"]
+    deck = dataclasses.replace(deck, mos_flavours=flavours)
+    _text, devices = _netlist_text(_ldnmos_in_dnwell(mirrored), deck)
+    (device,) = devices
+    # The drain is the MVSD side whichever physical side that is.
+    assert device["nets"] == {"s": "S", "g": "G", "d": "D", "b": "vsubs_iso0"}
+
+
+def test_excluded_isolation_layer_skips_the_island_split(tmp_path, monkeypatch):
+    """A flavour whose `exclude_layers` holds `substrate_isolation` has no
+    device left inside an island, so it never takes the per-island body
+    split (the foundry binds `nfet_10v0_asym` `'W' => sub`). Even a finger
+    whose cut diffusion only touches DNWELL is handed no island."""
+    from klayout_tools import extract_flavour
+
+    seen: dict[str, int] = {}
+    real = extract_flavour._isolated_nfet_passes
+
+    def spy(l2n, flavour, nfet, nfet_body, isolation):
+        seen[flavour.flavour] = len(isolation[0])
+        return real(l2n, flavour, nfet, nfet_body, isolation)
+
+    monkeypatch.setattr(extract_flavour, "_isolated_nfet_passes", spy)
+    layout = make_ldmos_layout("n")
+    # DNWELL up to the gate's source edge: the source diffusion is cut away,
+    # what is left of the device touches the island.
+    _draw(layout.top_cell(), (12, 0), kdb.Box(-2500, -2500, 800, 3000))
+    _extract(layout, tmp_path, "edge")
+    assert seen["10v0_asym_n"] == 0
+    assert seen["06v0"] == 1

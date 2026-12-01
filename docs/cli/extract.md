@@ -1025,7 +1025,8 @@ field existed, and gf180mcu's own existing (non-isolated) corpus fixtures
 are unaffected either way, since none of them draw `DNWELL`. Applies to a
 deck's NMOS device recognition, default class and `mos_flavours` alike (a
 flavoured NMOS such as gf180mcu's `Dualgate` 6 V device gets its island's
-body net since issue #8337), and to the `tap`/derived-tap substrate-tie
+body net since issue #8337; the `nfet_10v0_asym` N-LDMOS is never extracted
+inside `DNWELL`, issue #8438), and to the `tap`/derived-tap substrate-tie
 slice. A `bulk_to_substrate` resistor's `W` terminal, or a
 collector-less bipolar's collector, whose own geometry happens to sit
 inside an isolated region, still resolves to the single global
@@ -3429,6 +3430,27 @@ mirrored layout. This is stricter than the PDK's own `gf180mcu.lvs`, whose
 KLayout MOS extractor orders S/D geometrically (`tests/test_lvs_native_extraction_cross_check_gf180mcu.py`
 compares the two on the unmirrored layout, where they agree on L, W and AS/AD/PS/PD).
 
+**N-LDMOS excludes `DNWELL` (issue #8438).** `nfet_10v0_asym` is derived from
+its claimed active *minus* `DNWELL` (12/0), as the foundry runset's
+`mos_derivations.lvs` derives `ngate_ldmos`/`ns_ldmos`/`nd_ldmos` (lines
+109-113); MDN.14 forbids `MVSD` on `DNWELL`, and the PDK has no deep-well
+`nfet_10v0_asym` model. `DNWELL` is subtracted from the device geometry, so a
+partial overlap narrows or splits a finger (the remaining slabs extract at
+their reduced `W`). Source/drain recognition follows the foundry's
+`nsd_ldmos`: the diffusion is closed by 0.37 um and takes per-polygon extents,
+so a finger left without a gate adjacent to two distinct source and drain
+regions yields no device (for example a `DNWELL` stripe of 0.74 um or less
+across the gate, which the close bridges), and the geometry never falls
+through to `nfet_06v0`/`nfet_03v3`. A surviving finger keeps the global `vsubs` body,
+like the foundry's `'W' => sub`, even where its cut diffusion touches the
+`DNWELL` island. When `DNWELL` removes every device under an `LDMOS_XTOR`
+shape, that shape is reported in `unsupported_devices[]` (below). This is
+overlap only: `DNWELL` closer than MDN.14's 6 um but not overlapping is a
+DRC violation (`mvsd.separation.dnwell.1`), and both extractors still find
+the device. `pfet_10v0_asym` (which lives in `DNWELL`) is unchanged.
+`tests/test_lvs_native_cross_check_gf180mcu_ldmos_dnwell.py` checks the
+counts against the native runset.
+
 The PDK's own `nfet_10v0_asym` PCell (`klt gen --pdk-pcell
 gf180mcu_klayoutapi/nfet_10v0_asym`) extracts as this flavour (issue #4949). It
 draws two gate fingers whose drain is several separate `COMP` islands -- the
@@ -3544,7 +3566,8 @@ gf180mcu also registers `LDMOS_XTOR` (226/0, issue #4568), the marker on the
 curated deck extracts recognised LDMOS devices through its `mos_flavours`
 (issue #4570), so a 226/0 component on a recognised LDMOS island is not
 reported. A 226/0 shape that is not part of a recognised LDMOS (for example a
-bare marker with no gate or drain marker) still yields an
+bare marker with no gate or drain marker, or an N-LDMOS whose every device
+`DNWELL` removed, issue #8438) still yields an
 `unsupported_devices[]` entry with `kind: "ldmos"` (and a `warnings[]` line)
 instead of dropping the device silently.
 
