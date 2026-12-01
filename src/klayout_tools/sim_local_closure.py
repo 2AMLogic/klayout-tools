@@ -21,7 +21,7 @@ from typing import Any
 
 from . import sim_netlist_includes as _ni
 from . import sim_staging as _ss
-from ._provenance import sha256_file
+from ._provenance import sha256_file_required
 
 
 class _LocalIdentityStager(_ss._Stager):
@@ -79,6 +79,18 @@ def _expand_host_target(target: str) -> str:
     return expanded
 
 
+def _digest(path: str) -> str:
+    """SHA-256 of ``path``; a file that vanished between the include walk and
+    this read raises :class:`~klayout_tools.sim_staging.IncludeStagingError`
+    so the closure is keyed unresolved, never ``{"sha256": null}``."""
+    try:
+        return sha256_file_required(path)
+    except FileNotFoundError:
+        raise _ss.IncludeStagingError(
+            f"include '{path}' disappeared before it could be hashed"
+        ) from None
+
+
 def host_resolved_key(
     targets: Sequence[str], *, roots: Sequence[str] = ()
 ) -> list[dict[str, str]]:
@@ -101,9 +113,9 @@ def host_resolved_key(
                 f"host-resolved include '{path}' is not a readable file on this host"
             )
         staged = local_closure(path, roots=roots)
-        key.append({"sha256": sha256_file(path)})
+        key.append({"sha256": _digest(path)})
         key += [
-            {"sha256": sha256_file(item.source_path or item.local_path)}
+            {"sha256": _digest(item.source_path or item.local_path or "")}
             for item in staged.includes
         ]
         pending += [target for target, _ in staged.host_resolved_detail]

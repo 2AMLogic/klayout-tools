@@ -251,6 +251,23 @@ def test_no_include_netlist_has_no_closure_key(tmp_path):
     assert _key(tmp_path) == []
 
 
+def test_include_vanishing_before_the_digest_read_is_keyed_unresolved(
+    tmp_path, monkeypatch
+):
+    """A file found by the walk but gone at hash time must never become
+    ``{"sha256": null}`` (which two runs would share)."""
+    from klayout_tools import _digest
+
+    _write_divider(tmp_path)
+    monkeypatch.setattr(_digest, "sha256_file", lambda path: None)
+
+    first, second = _key(tmp_path), _key(tmp_path)
+
+    for key in (first, second):
+        assert [set(e) for e in key] == [{"unresolved", "nonce"}]
+    assert first != second
+
+
 def test_closure_key_hashes_verified_bytes_without_paths(tmp_path):
     _write_divider(tmp_path)
     moved = tmp_path / "moved"

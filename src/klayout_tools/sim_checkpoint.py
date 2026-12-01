@@ -13,7 +13,7 @@ from typing import Any
 
 from . import sim_analysis_overrides as _sao
 from . import sim_mismatch_scale
-from ._provenance import sha256_file
+from ._provenance import sha256_file, sha256_file_required
 from .sim_corner_point import CornerPoint
 from .sim_transient_noise import key_in_fingerprint
 
@@ -221,9 +221,10 @@ def netlist_closure_key(
     of the whole ``.include`` chain. A file read here is keyed
     ``{"sha256"}`` -- verified bytes, no path, so moving the tree keeps the key.
     A directive left to the executing host is read on *this* host when
-    ``local``: expanded as the deck writer does (the local runner
-    gets no pin, so ``$PDK_ROOT`` is this host's environment) and keyed ``{"sha256"}`` for the file and its transitive closure, so
-    editing or deleting it changes the key. Off-host its bytes cannot be
+    ``local``: expanded as the deck writer does (the local runner gets no
+    pin, so ``$PDK_ROOT`` is this host's environment) and keyed
+    ``{"sha256"}`` for the file and its transitive closure, so editing or
+    deleting it changes the key. Off-host its bytes cannot be
     verified: it is keyed ``{"host_resolved", "reason", "nonce"}``, which
     matches no earlier run, so a saved map or checkpoint is never reused on
     the strength of a target string. A genuinely unreadable closure (a missing
@@ -238,7 +239,7 @@ def netlist_closure_key(
             netlist_path, roots=sim_staging.host_resolved_roots(request)
         )
         key: list[dict[str, Any]] = [
-            {"sha256": sha256_file(item.source_path or item.local_path)}
+            {"sha256": sha256_file_required(item.source_path or item.local_path or "")}
             for item in staged.includes
         ]
         if local:
