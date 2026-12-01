@@ -21,8 +21,9 @@ not `klt --version`, if you need to detect this kind of drift. See
   per-unit id/sample/seed digest, final corner reports) before removing its shard
   map. A later `--resume` with the same `-o` (including every member of a
   `--batch-set --resume` pass) rebuilds the report locally with nothing
-  submitted and no remote read; a record for another request or another Monte
-  Carlo seed is refused with `resume_fingerprint_mismatch`; a run without
+  submitted and no remote read; a record for another request, another Monte
+  Carlo seed, or a changed resolved netlist (including a transitive
+  `.include`) is refused with `resume_fingerprint_mismatch`; a run without
   `--resume` discards it before dispatching.
 
 - **`klt lvs` echoes the inline-extraction pin restrictions, so `--check

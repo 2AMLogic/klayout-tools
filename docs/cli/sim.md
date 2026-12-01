@@ -2528,7 +2528,11 @@ before any remote probe: the whole report is rebuilt locally (same `status`
 and exit code, `environment.resume.resumed_corners` equal to the unit count,
 no `environment.remote` jobs) and nothing is submitted, so it does not depend
 on the jobs' S3 objects still existing. A record whose fingerprint or units
-differ (an edited request, another Monte Carlo seed), or an unreadable one, is
+differ (an edited request, another Monte Carlo seed), whose resolved netlist
+differs (`netlist_sha256`: the top netlist plus its transitive `.include`
+closure, so an edit to a second-level include is caught), that predates or
+lacks that identity, or whose netlist/closure cannot be resolved now, or an
+unreadable one, is
 refused with `resume_fingerprint_mismatch` before any S3 write; delete it or
 drop `--resume`. A `batch` run without `--resume` deletes it before
 dispatching; `--dry-run` and `--attach` leave it alone. The record is written

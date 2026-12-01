@@ -50,6 +50,20 @@ def units_sha256(corner_points: Sequence[Any]) -> str:
     return hashlib.sha256(blob).hexdigest()
 
 
+def netlist_identity(digests: Any) -> str | None:
+    """Digest of the resolved circuit: the top netlist's bytes plus the
+    ``.include`` closure (every transitive file's path and bytes, and any
+    directive left to the executing host). ``None`` when either is
+    unavailable -- the identity then cannot prove a record still describes
+    this circuit, so :func:`load` refuses rather than guess."""
+    closure = getattr(digests, "closure", {}).get("netlist_closure")
+    top = getattr(digests, "sha256", None)
+    if top is None or closure is None:
+        return None
+    blob = json.dumps([top, closure], sort_keys=True, default=str).encode("utf-8")
+    return hashlib.sha256(blob).hexdigest()
+
+
 def _refuse(path: str, reason: str) -> SimError:
     return SimError(
         f"--resume: completion record {path} {reason}; delete it or drop "
@@ -59,12 +73,17 @@ def _refuse(path: str, reason: str) -> SimError:
 
 
 def load(
-    path: str, fingerprint: str, corner_points: Sequence[Any]
+    path: str,
+    fingerprint: str,
+    corner_points: Sequence[Any],
+    netlist_sha: str | None,
 ) -> tuple[dict[str, dict[str, Any]], str | None] | None:
     """``({corner_id: report}, engine_version)`` from the record at ``path``,
     or ``None`` when there is none. An unreadable record, or one written for
-    a different request (fingerprint) or different units (ids or seeds),
-    raises -- never a silent re-run that re-bills a finished member and never
+    a different request (fingerprint) or different units (ids or seeds) or a
+    different resolved netlist (an edit in a transitive ``.include`` changes
+    none of the request, the top netlist or the fingerprint), or one with no
+    identity to compare, raises -- never a silent re-run that re-bills a finished member and never
     a re-report of another request's results."""
     if not os.path.isfile(path):
         return None
@@ -77,6 +96,7 @@ def load(
         stored_units = str(document["units_sha256"])
         corners = {str(c["corner_id"]): dict(c) for c in document["corners"]}
         engine_version = document.get("engine_version")
+        stored_netlist = document.get("netlist_sha256")
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise _refuse(path, f"is unreadable ({exc})") from exc
     if stored_fingerprint != fingerprint:
@@ -84,6 +104,23 @@ def load(
             path,
             "was written for a different request "
             f"({sim_batch._manifest_difference(stored_fingerprint, fingerprint)})",
+        )
+    if not isinstance(stored_netlist, str) or netlist_sha is None:
+        raise _refuse(
+            path,
+            "cannot be matched to this circuit: "
+            + (
+                "the record predates the netlist identity"
+                if not isinstance(stored_netlist, str)
+                else "the netlist or its .include closure cannot be resolved now"
+            ),
+        )
+    if stored_netlist != netlist_sha:
+        raise _refuse(
+            path,
+            "was written for a different netlist or .include closure "
+            f"(netlist_sha256: record {stored_netlist[:12]}, request "
+            f"{netlist_sha[:12]})",
         )
     wanted = units_sha256(corner_points)
     if stored_units != wanted or set(corners) != {
@@ -128,13 +165,16 @@ def finish(
     corner_points: Sequence[Any],
     corners: list[dict[str, Any]],
     engine_version: str | None,
+    netlist_sha: str | None,
 ) -> None:
     """A finished batch run's last state change, replacing the plain map
     removal. A sharded run (its map is present) or one re-reported from a
     record first writes the record, then removes the map: a client killed
     between the two leaves both, and ``--resume`` reads the record first.
     If the record cannot be written the map is kept, so ``--resume`` can
-    still harvest it rather than re-submit."""
+    still harvest it rather than re-submit. ``netlist_sha`` is the resolved
+    netlist identity captured before the run; with none, the record is still
+    written (it is refused, not reused, on resume)."""
     map_path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
     path = record_path(artifacts_dir)
     if os.path.isfile(map_path) or os.path.isfile(path):
@@ -142,6 +182,7 @@ def finish(
             "schema_version": _SCHEMA_VERSION,
             "fingerprint": fingerprint(),
             "units_sha256": units_sha256(corner_points),
+            "netlist_sha256": netlist_sha,
             "engine_version": engine_version,
             "completed_at": datetime.now(timezone.utc).isoformat(),
             "corners": corners,
@@ -169,6 +210,7 @@ def reuse_or_harvest(
     artifacts_dir: str,
     corner_points: list[Any],
     pre_completed: dict[str, dict[str, Any]],
+    netlist_sha: str | None,
     **harvest_kwargs: Any,
 ) -> tuple[str | None, dict[str, Any] | None]:
     """``_run_sim_corners``'s resume step: a matching completion record
@@ -179,7 +221,9 @@ def reuse_or_harvest(
     if backend == "batch" and attach_job_id is None and not dry_run:
         path = record_path(artifacts_dir)
         if resume and checkpoint is not None and not submit_only:
-            loaded = load(path, checkpoint.fingerprint, corner_points)
+            loaded = load(
+                path, checkpoint.fingerprint, corner_points, netlist_sha
+            )
             if loaded is not None:
                 corners, engine_version = loaded
                 pre_completed.update(corners)

@@ -112,10 +112,12 @@ def _job_ids(report):
     )
 
 
-def _complete_run(tmp_path, monkeypatch, *, fail=False):
+def _complete_run(tmp_path, monkeypatch, *, fail=False, prepare=None):
     fleet = _Fleet(monkeypatch)
     fleet.fail_status = fail
     path = _mc_request(tmp_path)
+    if prepare is not None:
+        prepare()  # after the request writes body.spice
     artifacts = tmp_path / "artifacts"
     first = sim.run_sim(path, artifacts_dir=str(artifacts), resume=True)
     assert len(fleet.uploads) == 6
@@ -181,6 +183,74 @@ def test_changed_request_is_refused(tmp_path, monkeypatch):
         sim.run_sim(path, artifacts_dir=str(artifacts), resume=True)
     assert exc.value.code == MISMATCH and "different request" in str(exc.value)
     assert fleet.uploads == []
+
+
+def _nest_includes(tmp_path, ohms=1000):
+    """body.spice -> inc_a.spice -> inc_b.spice; only inc_b holds the value,
+    so the request, the top netlist and the immediate include stay unchanged
+    when it is edited."""
+
+    def set_ohms(value):
+        body = tmp_path / "body.spice"
+        if '.include "inc_a.spice"' not in body.read_text():
+            body.write_text(body.read_text() + '\n.include "inc_a.spice"\n')
+            (tmp_path / "inc_a.spice").write_text('.include "inc_b.spice"\n')
+        (tmp_path / "inc_b.spice").write_text(f"Rnest nest_a nest_b {value}\n")
+
+    return set_ohms
+
+
+@pytest.mark.parametrize("fail", [False, True], ids=["pass", "fail"])
+def test_transitive_include_edit_is_refused_and_unchanged_reused(
+    tmp_path, monkeypatch, fail
+):
+    set_ohms = _nest_includes(tmp_path)
+    fleet, path, artifacts, first = _complete_run(
+        tmp_path, monkeypatch, fail=fail, prepare=lambda: set_ohms(1000)
+    )
+    fleet.uploads.clear()
+    launches = fleet.launches()
+
+    set_ohms(3000)  # only the second-level include changes
+    with pytest.raises(SimError) as exc:
+        sim.run_sim(path, artifacts_dir=str(artifacts), resume=True)
+    assert exc.value.code == MISMATCH and "netlist" in str(exc.value)
+    assert fleet.uploads == [] and fleet.launches() == launches
+
+    set_ohms(1000)  # restored: the original record is reusable again
+    fleet.offline = True
+    again = sim.run_sim(path, artifacts_dir=str(artifacts), resume=True)
+    assert fleet.uploads == [] and fleet.launches() == launches
+    assert again["status"] == first["status"]
+
+
+@pytest.mark.parametrize("stored", ["absent", "null"])
+def test_record_without_netlist_identity_is_refused(tmp_path, monkeypatch, stored):
+    fleet, path, artifacts, _ = _complete_run(tmp_path, monkeypatch)
+    record = artifacts / sim_batch_complete.COMPLETE_FILENAME
+    document = json.loads(record.read_text())
+    if stored == "absent":
+        del document["netlist_sha256"]
+    else:
+        document["netlist_sha256"] = None
+    record.write_text(json.dumps(document))
+    fleet.uploads.clear()
+    with pytest.raises(SimError) as exc:
+        sim.run_sim(path, artifacts_dir=str(artifacts), resume=True)
+    assert exc.value.code == MISMATCH and "netlist identity" in str(exc.value)
+    assert fleet.uploads == []
+
+
+def test_unresolvable_include_closure_refuses_reuse(tmp_path, monkeypatch):
+    set_ohms = _nest_includes(tmp_path)
+    fleet, path, artifacts, _ = _complete_run(
+        tmp_path, monkeypatch, prepare=lambda: set_ohms(1000)
+    )
+    (tmp_path / "inc_b.spice").unlink()  # the closure can no longer be resolved
+    fleet.uploads.clear()
+    with pytest.raises(SimError) as exc:
+        sim.run_sim(path, artifacts_dir=str(artifacts), resume=True)
+    assert exc.value.code == MISMATCH and fleet.uploads == []
 
 
 def test_run_without_resume_discards_the_record_before_dispatch(tmp_path, monkeypatch):

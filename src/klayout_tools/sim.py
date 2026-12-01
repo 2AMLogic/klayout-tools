@@ -3173,7 +3173,13 @@ def _run_sim_corners(
     # genuinely outstanding; a finished run's completion record (#8379)
     # covers it all locally. Skipped for `--attach`, `--submit-only`
     # (refused with `--resume` before any S3 write) and `--dry-run`.
+    # Frozen before the reuse step: a completion record is accepted only for
+    # the same resolved circuit (top netlist plus transitive `.include`s).
+    netlist_digests = sim_env_report.NetlistDigests.capture(
+        request, netlist_path, repo_root=repo_root
+    )
     harvested_version, harvested_env = sim_batch_complete.reuse_or_harvest(
+        netlist_sha=sim_batch_complete.netlist_identity(netlist_digests),
         resume=resume,
         backend=backend,
         checkpoint=checkpoint,
@@ -3229,9 +3235,6 @@ def _run_sim_corners(
     )
     # The final backend determines which OSDI files are local. Freeze all
     # input digests together before the probe or any corner can run.
-    netlist_digests = sim_env_report.NetlistDigests.capture(
-        request, netlist_path, repo_root=repo_root
-    )
     model_digests = sim_env_report.ModelInputDigests.capture(
         models_lib, osdi_preload, corner_section_libs
     )
@@ -3654,7 +3657,12 @@ def _run_sim_corners(
         # map (#3300). A sharded `--attach` keeps its map (#4721): `klt pex
         # --attach` removes the maps once its whole multi-leg run succeeded.
         sim_batch_complete.finish(
-            artifacts_dir, shard_fingerprint, corner_points, corners, engine_version
+            artifacts_dir,
+            shard_fingerprint,
+            corner_points,
+            corners,
+            engine_version,
+            sim_batch_complete.netlist_identity(netlist_digests),
         )
 
     if checkpoint is not None:
