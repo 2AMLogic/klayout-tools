@@ -377,7 +377,7 @@
     },
     {
       "path": "src/klayout_tools/lvs.py",
-      "lines": 5426
+      "lines": 5425
     },
     {
       "path": "src/klayout_tools/lvs_combine.py",
@@ -386,10 +386,6 @@
     {
       "path": "src/klayout_tools/lvs_finfet.py",
       "lines": 534
-    },
-    {
-      "path": "src/klayout_tools/lvs_gate_level.py",
-      "lines": 957
     },
     {
       "path": "src/klayout_tools/lvs_mismatch.py",
