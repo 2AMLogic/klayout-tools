@@ -944,10 +944,10 @@ switches: `violations` with 4 findings, all `m3.4`, on 0.30.10; 0 on 0.30.11
 and 0.30.12.
 
 The disposition is **fixed upstream, as measured: 0.30.11 is the first tested
-build with zero**. KLayout's `Changelog` records under 0.30.10 (2026-07-25)
-"DRC two-layer checks now do not necessarily require merging for the first
-input … the error markers may be split according to partial input polygons",
-and under 0.30.11 (2026-08-23) the two reversals: [KLayout
+build after 0.30.10 with zero**. KLayout's `Changelog` records under 0.30.10
+(2026-07-25) "DRC two-layer checks now do not necessarily require merging for
+the first input … the error markers may be split according to partial input
+polygons", and under 0.30.11 (2026-08-23) the two reversals: [KLayout
 #2416](https://github.com/KLayout/klayout/issues/2416) (fix
 [#2418](https://github.com/KLayout/klayout/pull/2418), "two-layer DRC check
 without merged first input produces separation violations that 0.30.9 does
@@ -962,10 +962,25 @@ does not patch the deck (it is open_pdks') and, as for #8141, an upstream
 report is an operator step. For klt users:
 
 - **Which builds:** 0.30.10 is the only build measured to produce the false
-  `m3.4` (Ubuntu above; also the macOS 0.30.10 build on the whole deck, per
-  the Doctor's record on PR #8294, which carries no binary digest). 0.30.9
-  and older were not measured here and, by upstream's account, predate the
-  change.
+  `m3.4`, and on this fixture the boundary is closed on both sides. Through
+  `klt drc` on the same pinned inverter, deck and variables, 0.30.9 gives 0
+  findings (exit `0`), 0.30.10 gives 4, all `m3.4` (exit `3`), and 0.30.11
+  gives 0 again, each application on the libraries of its own Ubuntu package
+  ([measured 2026-12-01](https://github.com/2AMLogic/klayout-tools/pull/8402#issuecomment-7301692329)).
+  The one-rule deck isolates the same 0 / 4 / 0 flat and deep, explicitly
+  merging metal3 gives zero in all six runs, and the 50 nm / 100 nm fault
+  control behaves identically on all three builds. The 0.30.9 package
+  SHA-256 is
+  `a5e50f194edc6893caa26b0b76764a9c2b3ab4a9f8fa5a9ca0fe471381d702eb`, which
+  matches the vendor's published checksum; the table above has no 0.30.9 row
+  because that run recorded the package digest, not the launcher's. A
+  KLayout 0.30.14 build (IIC-OSIC-TOOLS 2026.11) also gave 0 / 0 on the
+  one-rule deck
+  ([measured](https://github.com/2AMLogic/klayout-tools/issues/8394#issuecomment-7299919560)),
+  and the macOS 0.30.10 build reproduced the false marker on the whole deck,
+  per the Doctor's record on PR #8294, which carries no binary digest.
+  Builds older than 0.30.9 were not measured here and, by upstream's
+  account, predate the change.
 - **The guard is the existing floor:** `--min-klayout-version 0.30.12`
   (request field `min_klayout_version`) — the version this repo measures the
   sky130A deck on and the floor its LibreLane step rows use. Measured: with
