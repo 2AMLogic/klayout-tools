@@ -954,11 +954,14 @@ without merged first input produces separation violations that 0.30.9 does
 not report") and [KLayout
 #2423](https://github.com/KLayout/klayout/issues/2423) (fix
 [#2425](https://github.com/KLayout/klayout/pull/2425), "DRC regression
-(separation check)"), both closed against milestone 0.30.11. Both upstream
-reports are about `separation`; that the same change is what breaks
-`enclosing` here is inferred from the exact version boundary and from the
-merged-input control, not from an upstream statement about `enclosing`. klt
-does not patch the deck (it is open_pdks') and, as for #8141, an upstream
+(separation check)"), both closed against milestone 0.30.11. #2416 is about
+`separation`, but the #2423 thread also reports a deep-mode `enclosing`
+false positive on 0.30.10 (`DF.6_MV` on gf180mcu, [reported](https://github.com/KLayout/klayout/issues/2423#issuecomment-5329588450)),
+which the reporter [confirmed gone](https://github.com/KLayout/klayout/issues/2423#issuecomment-5355826571)
+once #2425 was applied. That the same change is also what produces the
+sky130A `m3.4` markers here, flat as well as deep, is inferred from the exact
+version boundary and from the merged-input control; upstream does not say
+so. klt does not patch the deck (it is open_pdks') and, as for #8141, an upstream
 report is an operator step. For klt users:
 
 - **Which builds:** 0.30.10 is the only build measured to produce the false
@@ -971,8 +974,9 @@ report is an operator step. For klt users:
   merging metal3 gives zero in all six runs, and the 50 nm / 100 nm fault
   control behaves identically on all three builds. The 0.30.9 package
   SHA-256 is
-  `a5e50f194edc6893caa26b0b76764a9c2b3ab4a9f8fa5a9ca0fe471381d702eb`, which
-  matches the vendor's published checksum; the table above has no 0.30.9 row
+  `a5e50f194edc6893caa26b0b76764a9c2b3ab4a9f8fa5a9ca0fe471381d702eb`; the
+  vendor's download page publishes MD5, not SHA-256, and this file's MD5
+  matches it. The table above has no 0.30.9 row
   because that run recorded the package digest, not the launcher's. A
   KLayout 0.30.14 build (IIC-OSIC-TOOLS 2026.11) also gave 0 / 0 on the
   one-rule deck
