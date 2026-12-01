@@ -186,10 +186,12 @@
         "klayout_tools.drc_klayout_list",
         "klayout_tools.drc_klayout_repeat",
         "klayout_tools.drc_klayout_rdb_values",
+        "klayout_tools.drc_negative_control",
         "klayout_tools.drc_report_check",
         "klayout_tools.drc_rerun_replay",
         "klayout_tools.drc_sg13g2_implant",
-        "klayout_tools.drc_text_exempt"
+        "klayout_tools.drc_text_exempt",
+        "klayout_tools.drc_violation_cap"
       ]
     },
     "economy": {
@@ -272,7 +274,8 @@
       "description": "`klt eval` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.eval_cmd",
-        "klayout_tools.eval"
+        "klayout_tools.eval",
+        "klayout_tools.eval_status"
       ]
     },
     "evidence": {
@@ -314,6 +317,7 @@
         "klayout_tools.extract_parasitic_body",
         "klayout_tools.extract_parasitics",
         "klayout_tools.extract_parasitics_block",
+        "klayout_tools.extract_parasitics_coupling",
         "klayout_tools.extract_parasitics_slim",
         "klayout_tools.extract_netlist_write",
         "klayout_tools.extract_detect_block",
@@ -388,6 +392,7 @@
         "klayout_tools.functional_verification_sdf_internal_bus",
         "klayout_tools.functional_verification_sdf_instance",
         "klayout_tools.functional_verification_sdf_output_concat",
+        "klayout_tools.functional_verification_sdf_pipeline",
         "klayout_tools.functional_verification_sdf_rename",
         "klayout_tools.functional_verification_sdf_steps",
         "klayout_tools.functional_verification_sdf_unit_syntax",
@@ -579,6 +584,7 @@
         "klayout_tools.lvs_base",
         "klayout_tools.lvs_body",
         "klayout_tools.lvs_combine",
+        "klayout_tools.lvs_compare_parameters",
         "klayout_tools.lvs_coverage",
         "klayout_tools.lvs_deck_defaults",
         "klayout_tools.lvs_finfet",
@@ -785,6 +791,7 @@
         "klayout_tools.place_and_route_batch_single",
         "klayout_tools.place_and_route_deck_warnings",
         "klayout_tools.place_and_route_def_drcfill",
+        "klayout_tools.place_and_route_def_syntax",
         "klayout_tools.place_and_route_gds_merge",
         "klayout_tools.place_and_route_fences",
         "klayout_tools.place_and_route_merge_only",
@@ -815,6 +822,7 @@
         "klayout_tools.place_and_route_route_overflow",
         "klayout_tools.place_and_route_script",
         "klayout_tools.place_and_route_sta",
+        "klayout_tools.place_and_route_stage_output",
         "klayout_tools.place_and_route_warnings",
         "klayout_tools.place_and_route_unconstrained",
         "klayout_tools.place_and_route_via_enclosure",
@@ -827,6 +835,7 @@
       "kind": "verb",
       "description": "`klt power` implementation: core modules plus CLI adapter.",
       "modules": [
+        "klayout_tools._ir_solver_pcg",
         "klayout_tools._power_em_sections",
         "klayout_tools._power_ir_drop",
         "klayout_tools._power_mesh",
@@ -1236,6 +1245,7 @@
         "klayout_tools.sim_waveform_opts",
         "klayout_tools.sim_window",
         "klayout_tools.sim_windowed",
+        "klayout_tools.sim_xspice_bridge",
         "klayout_tools.sim_xyce_refusals"
       ]
     },
@@ -1245,6 +1255,7 @@
       "modules": [
         "klayout_tools.cli.size_cmd",
         "klayout_tools.size",
+        "klayout_tools.size_sweep",
         "klayout_tools.size_topology"
       ]
     },
@@ -2206,36 +2217,6 @@
   ],
   "shared_private_permissions": [
     {
-      "consumer": "klayout_tools.lvs_runset_reference",
-      "exporter": "klayout_tools.netlist_normalize",
-      "symbol": "_binding_known",
-      "reason": "Issue #5402: passthrough-call protection must use the exact curated-binding test the netlist conversion uses so the two cannot drift; netlist_normalize is at its file-size ceiling, so promote to public when it is next split."
-    },
-    {
-      "consumer": "klayout_tools.lvs_runset_reference",
-      "exporter": "klayout_tools.netlist_normalize",
-      "symbol": "_build_subckt_map",
-      "reason": "Issue #5402: passthrough-call protection must use the exact curated-binding test the netlist conversion uses so the two cannot drift; netlist_normalize is at its file-size ceiling, so promote to public when it is next split."
-    },
-    {
-      "consumer": "klayout_tools.lvs_runset_reference",
-      "exporter": "klayout_tools.netlist_normalize",
-      "symbol": "_split_params",
-      "reason": "Issue #5402: passthrough-call protection must parse X cards exactly as the netlist conversion does; netlist_normalize is at its file-size ceiling, so promote to public when it is next split."
-    },
-    {
-      "consumer": "klayout_tools.lvs_runset_reference",
-      "exporter": "klayout_tools.netlist_normalize",
-      "symbol": "_tokenize",
-      "reason": "Issue #5402: passthrough-call protection must parse X cards exactly as the netlist conversion does; netlist_normalize is at its file-size ceiling, so promote to public when it is next split."
-    },
-    {
-      "consumer": "klayout_tools.lvs_reference_stage",
-      "exporter": "klayout_tools.netlist_normalize",
-      "symbol": "_sim_model_classes",
-      "reason": "Issue #5676: the plain-element sim-model guard must read the exact curated MOS model table the netlist conversion pairs against so the guard and the conversion cannot drift; netlist_normalize is at its file-size ceiling, so promote to public when it is next split."
-    },
-    {
       "consumer": "klayout_tools.sim_osdi_pin",
       "exporter": "klayout_tools._paths",
       "symbol": "_resolve_relative",
@@ -2426,6 +2407,12 @@
       "exporter": "klayout_tools._paths",
       "symbol": "_resolve_relative",
       "reason": "Issue #5205: `klt route` reuses the existing shared helper rather than duplicating it; promote to a public/shared name when next reworked."
+    },
+    {
+      "consumer": "klayout_tools.route_request",
+      "exporter": "klayout_tools.gen_compose_port_access",
+      "symbol": "_parse_layer_pair",
+      "reason": "Issue #8241: a `klt route` position pin's optional `layer` is validated exactly like a `ports_from_labels` `layers[]` item, so the two request shapes cannot drift on what a layer pair is; promote to a public/shared name when next reworked."
     },
     {
       "consumer": "klayout_tools._batch_common",
@@ -2650,18 +2637,6 @@
         "consumer": "klayout_tools.mom",
         "exporter": "klayout_tools._paths",
         "symbol": "_reject_unknown_keys",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.netlist_digest",
-        "exporter": "klayout_tools.lvs",
-        "symbol": "_read_reference_netlist",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.netlist_digest",
-        "exporter": "klayout_tools.lvs",
-        "symbol": "_select_circuit",
         "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
       },
       {

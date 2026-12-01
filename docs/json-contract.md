@@ -523,6 +523,16 @@ Issue #3815 likewise adds, with no `schema_version` bump, `klt drc`'s
 not model rule-switching for. Informational only; `status` and the exit code
 are unchanged. See `docs/cli/drc.md` and `docs/cli/deck.md`.
 
+Issue #8218 likewise adds, with no `schema_version` bump, an optional `top`
+key to `klt drc`'s `negative_control` block (both engines): present only
+when a `--negative-control` fixture without the recorded `--top` cell but
+with exactly one top cell of its own was checked on that cell, and naming
+it. A report whose fixture had the `--top` cell, or that ran without
+`--top`, carries no `top` in the block, exactly as before. Errors of the
+fixture run other than `negative_control_failed` keep their `error.code` and
+gain a `negative control '<path>': ` message prefix. `status` and the exit
+code are unchanged. See `docs/cli/drc.md`'s "Negative control".
+
 Issue #2952's `klt lvs` category `reference.unresolved_subckt_call` is
 likewise additive (no `schema_version` bump), but unlike the diagnostic-only
 `pin.declared_short` it **forces** `status: "mismatch"`, so a request whose
@@ -553,6 +563,27 @@ bodies" must now also read `inspected_count`, because a pre-#5749
 `docs/schemas/lvs-response.schema.json`'s `body_verification` definition
 describes the new field. See `docs/cli/lvs.md`'s `body_verification` field
 table.
+
+`klt lvs` gains an additive, always-present top-level
+`top_level_pin_anchoring` block (issue #8197),
+`{"enabled": <boolean>, "anchored_pin_count": <integer>}`: the *effective*
+top-level pin anchoring state of the compare, reported beside `status` like
+`power_connectivity`/`body_verification` and never folded into it.
+`options.anchor_top_level_pins` stays what it was — the request echo,
+`null` when the option was omitted, so a committed report round-trips into
+`--check --rerun` — which left "did anchoring run?" answerable only by
+pinning the informational `topology.top_level_pins_anchored` entry in
+`mismatches[]`, coupling a safety property to an entry's shape and to the
+engine's current default. `enabled` is the option as resolved (the
+form-dependent default when omitted; always `false` on the netgen engine,
+which cannot anchor), and `anchored_pin_count` is the number the entry's
+`details.pin_count` already carried, in a named place. The entry is
+unchanged, the block does not feed grading, and `--rerun` excludes the block
+from drift for a report committed before it existed. Omitted on the
+`klayout-runset` engine, which has no such option. No `schema_version` bump;
+`docs/schemas/lvs-response.schema.json` lists the block as required and
+describes its two fields. See `docs/cli/lvs.md`'s "Top-level pin anchoring"
+and its `top_level_pin_anchoring` field row.
 
 **A new key in a documented open map, and a new member on one class of that
 map's entries, are additive.** `klt functional-verification`'s
@@ -1043,8 +1074,10 @@ the `klayout` build resolved into the attesting `klt` process (`null` when
 declared `checks[].argv` command that imports `klayout.db` ran against (issue
 #8201): the command runs with the attesting venv's `bin` stripped from `PATH`,
 so it imports whatever `klayout` its own resolved interpreter has, and the two
-agree only outside a venv or when the caller pins that interpreter to the same
-`klayout` version
+agree only when that interpreter carries the same `klayout` version klt
+resolved — for a bare `python3`, whichever comes first on the caller's `PATH`
+after the strip; outside a venv that `PATH` is unchanged, which is no guarantee
+of agreement either
 ([cli/signoff.md](cli/signoff.md#item-2-declared-checks-optional---inventory-issue-4767),
 "Pinning `klayout` for item-2 regeneration"). Like `klt_version`, it is
 a version string in the `--check`/`--rerun` exclusion set, so committed
@@ -2768,9 +2801,12 @@ Two behaviours worth knowing when running `--attest` or grading a manifest:
   attesting `klt`.** Inventory commands run with the invoking environment,
   except that when `klt` itself runs inside a venv
   (`sys.prefix != sys.base_prefix`, as under `uvx`/pipx) that venv's `bin`
-  directory is removed from `PATH`, so a bare `python3` resolves to the
-  repo's interpreter, not the tool's. The one name the stripping must not
-  remove is restored: a run-scoped shim directory holding a single `klt`
+  directory is removed from `PATH`, so a bare `python3` is whichever
+  `python3` comes first on what remains — never klt's own interpreter, and
+  with klt in the repository's own `.venv` the *system* one unless the caller
+  puts another first (issue #8201; see
+  [cli/signoff.md](cli/signoff.md#item-2-declared-checks-optional---inventory-issue-4767)).
+  The one name the stripping must not remove is restored: a run-scoped shim directory holding a single `klt`
   symlink to the venv's entry point is **prepended** to the declared
   command's `PATH`, so `klt` on it is always the `klt` running the
   attestation — the venv's when attesting from a venv, the host's when not.
@@ -2878,7 +2914,7 @@ therefore still see that one hint line ahead of the envelope.
   | `pex` | `schematic_flatten_cycle`, `schematic_flatten_pin_count_mismatch`, `schematic_flatten_unsupported_card`, `schematic_flatten_wrapper_pin_unconnected`, `schematic_flatten_malformed` | `--flatten-schematic` (issue #2889): the schematic DUT could not be flattened faithfully — a subcircuit instantiation cycle, an `X` call whose node count differs from the subcircuit's pin count, a card the flattener cannot rename safely, unbalanced/duplicate `.subckt` definitions, or (issue #4625) a fragment DUT with no net for a pin of the synthesized `.subckt <top>` wrapper. Raised before anything simulates; no partial flatten is written. Not retryable without changing the DUT netlist. See [docs/cli/pex.md](cli/pex.md) "Flattening a hierarchical schematic DUT". |
   | `drc` | `klayout_unavailable` | `--engine klayout` (issue #3076): the standalone `klayout` application binary is missing or could not be launched (run or `--min-klayout-version` probe) — the second opinion could not run. Exit `1`, never a verdict; not a bad-input error. See [docs/cli/drc.md](cli/drc.md) "Machine-readable failure codes". |
   | `drc` | `klayout_version_too_old` | `--engine klayout`: the `klayout` application (`--klayout-binary`, `$KLT_KLAYOUT_BINARY` or `PATH`; the resolved binary is recorded as `environment.klayout_binary` on every run, issues #4950/#5844) is older than `--min-klayout-version`. Exit `1`; the deck is never launched. See [docs/cli/drc.md](cli/drc.md) "Machine-readable failure codes". |
-  | `drc` | `negative_control_failed` | `--engine klayout --negative-control`: the known-bad fixture produced no violations (or missed a `--negative-control-categories` entry) under the same deck, so a clean verdict cannot be trusted. See [docs/cli/drc.md](cli/drc.md) "Negative control". |
+  | `drc` | `negative_control_failed` | `--negative-control` (both engines): the known-bad fixture produced no violations (or missed a `--negative-control-categories` entry) under the same deck, so a clean verdict cannot be trusted. Any other error of the fixture run keeps its own code and is prefixed `negative control '<path>': ` (issue #8218). See [docs/cli/drc.md](cli/drc.md) "Negative control". |
   | `pex`, `sim`, `place-and-route`, `netlist --output-dir`, `drc --keep-deck-artifacts` | `outdir_locked` | Another cooperating `klt` run owns this run's persistent output directory (or an ancestor/descendant of it). Exit `1`, empty stdout. Transient: retry after the owner finishes. See "Output-directory ownership" below. |
   | `pex`, `sim`, `place-and-route`, `netlist --output-dir`, `drc --keep-deck-artifacts` | `outdir_lock_unavailable` | Ownership could not be established for a reason other than contention (unwritable lock registry, no `flock` on this platform or filesystem). Not retryable without changing the environment. Exit `1`, empty stdout. |
 
