@@ -29,6 +29,18 @@ not `klt --version`, if you need to detect this kind of drift. See
   never reused on an identity that cannot see an edit to it); a run without
   `--resume` discards it before dispatching.
 
+- **`klt sta` no longer flags rounding-only worst-path/aggregate
+  differences as `inconsistent`** (issue #8324, 2026-11-30, `klt sta`
+  `schema_version` unchanged, no field added or removed): the engine's
+  aggregate WNS keeps about six significant digits, so the fixed 1e-4 ns
+  comparison marked `worst_setup_path`/`worst_hold_path` as
+  `status: "inconsistent"`, `consistent_with_aggregate: false` once |WNS|
+  reached the hundreds of ns (e.g. path `-240.71360` vs aggregate
+  `-240.714`). The cross-check now allows half a unit in the aggregate's
+  last printed digit (1e-4 ns floor), so an adjacent printed value, a 1 ns
+  shift and the #4089 1000x unit mismatch are still reported. The
+  per-stage table's 1e-4 ns arrival/required gate is unchanged.
+
 - **`klt lvs` echoes the inline-extraction pin restrictions, so `--check
   --rerun` replays them** (issue #8203, 2026-11-30, additive — `klt lvs`
   `schema_version` unchanged): a request whose layout side needed
