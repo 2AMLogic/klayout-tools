@@ -4048,7 +4048,10 @@ concurrently. Per job:
   capped at 256 MiB, plus that unit's request (`pdk.rebuild_corners` replaced
   by `pdk.corner`). The netlist, macro LEF/GDS and a `floorplan.def_path` (method `def`) must be
   under the request directory; one outside it is refused before any upload
-  (`batch_input_outside_tree`, `batch_input_too_large`).
+  (`batch_input_outside_tree`, `batch_input_too_large`). An absolute path to
+  one of these inputs inside the tree is staged in the unit request as its
+  archive-relative name, so the worker finds it in its own extracted copy;
+  the request file and the caller's request are left unchanged.
 - The runner executes `klt place-and-route` on the unit request with
   `--backend local`. This flag overrides a worker's `KLT_SIM_BACKEND=batch`
   setting so the job cannot recursively submit another job. Its
