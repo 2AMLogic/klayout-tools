@@ -22,9 +22,8 @@ The three ``user_proj_example`` rows are byte-distinct files of one layout
 (``LayoutDiff``-identical up to the top cell name; they differ in header
 metadata), so they are one design measured three ways, not three results.
 
-``spm`` alone also has a matching netlist (``spm.nl.v``), so it is the one
-layout ``klt lvs`` runs on (signal ``match``, power ``match``), and it is the
-only layout under ~1 MB: its tests are the default tier. Every check on an
+``spm`` is the only completed LVS comparison. Both signal and power match its
+shipped ``spm.nl.v``. Its 761 KB GDS fits the default tier. Every check on an
 8-16 MB layout carries the ``slow`` marker. The PDK-native DRC deck
 (``sky130A_mr.drc``, the runset LibreLane's ``klayout.drc`` step runs) and the
 LVS compare need a sky130A install and, for DRC, a ``klayout`` binary; those
@@ -34,8 +33,8 @@ cache is absent (``helpers/librelane_corpus.py``).
 ``aes`` is not run through the curated deck: on 1.1 million top-level shapes
 that engine had not finished after 50 minutes on one core (the PDK-native deck
 takes about five), so its DRC verdict is the native deck's. ``klt extract``
-runs on ``spm`` and one ``user_proj_example`` file; ``klt lvs`` timed out on
-``aes`` during device extraction upstream.
+runs on ``spm`` and one ``user_proj_example`` file. The AES LVS attempt against
+the shipped ``gl/aes_example.v`` timed out during device extraction.
 
 Negative controls on ``spm`` prove each check ran on this layout: a met5
 rectangle bridging the two rails is an ``erc.supply_short`` and a power
@@ -62,18 +61,24 @@ from klayout_tools.cli import main
 pytestmark = requires_corpus(lcd.CORPUS)
 
 SLOW = pytest.mark.slow
+
+
+def _tier_marks(layout: lcd.Layout):
+    return [SLOW] if layout.size >= 1_000_000 else []
+
+
 TIERED_LAYOUTS = [
-    pytest.param(layout, id=layout.name, marks=() if layout is lcd.SPM else [SLOW])
+    pytest.param(layout, id=layout.name, marks=_tier_marks(layout))
     for layout in lcd.LAYOUTS
 ]
 EVERY_PATH = [
-    pytest.param(layout, path, id=f"{layout.name}-{i}")
+    pytest.param(layout, path, id=f"{layout.name}-{i}", marks=_tier_marks(layout))
     for layout in lcd.LAYOUTS
     for i, path in enumerate(layout.paths)
 ]
 #: The layouts the curated deck finishes on in minutes: everything but ``aes``.
 CURATED_DRC_LAYOUTS = [
-    pytest.param(layout, id=layout.name, marks=() if layout is lcd.SPM else [SLOW])
+    pytest.param(layout, id=layout.name, marks=_tier_marks(layout))
     for layout in lcd.LAYOUTS
     if layout is not lcd.AES
 ]
@@ -95,7 +100,7 @@ ERC_CASES = [
         layout,
         ERC_EXPECTED[layout.name],
         id=layout.name,
-        marks=() if layout is lcd.SPM else [SLOW],
+        marks=_tier_marks(layout),
     )
     for layout in lcd.LAYOUTS
 ]
@@ -379,9 +384,9 @@ def test_drc_pdk_native_a_rail_bridge_adds_one_m5_finding(
     _with_rail_bridge(gds, bridged)
     main(lcd.native_drc_args(bridged, libs_ref, 600))
     after = _json(capsys)["rule_counts"]
-    assert {k: after.get(k, 0) - baseline.get(k, 0) for k in after | baseline} == {
-        k: int(k == "m5.1") for k in after | baseline
-    }
+    expected = baseline.copy()
+    expected["m5.1"] = baseline.get("m5.1", 0) + 1
+    assert after == expected
 
 
 def test_erc_a_rail_bridge_is_a_supply_short(root, tmp_path, capsys):
@@ -401,7 +406,7 @@ def test_erc_a_rail_bridge_is_a_supply_short(root, tmp_path, capsys):
     ]
 
 
-# --- klt lvs (spm: the one layout with a matching netlist) -------------------
+# --- klt lvs (spm, the only completed comparison) ---------------------------
 
 
 def _run_lvs(request: dict, tmp_path: Path, capsys) -> tuple[int, dict]:

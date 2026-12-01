@@ -162,8 +162,7 @@ AES = Layout(
     supplies=("VGND", "VPWR"),
 )
 
-#: Every distinct shipped layout, smallest first. ``slow`` is False only for
-#: the layout under ~1 MB.
+#: One entry per distinct GDS file. These five files represent three layouts.
 LAYOUTS: tuple[Layout, ...] = (
     SPM,
     USER_PROJ_EXAMPLE,

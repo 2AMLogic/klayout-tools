@@ -469,7 +469,9 @@ corpora.
 
 | Test | Layouts | Tier | Also needs |
 | ---- | ------- | ---- | ---------- |
-| `test_every_shipped_gds_path_is_the_inspected_file` (7 cases), `test_the_table_covers_every_gds_in_the_corpus` | all paths | default | — |
+| `test_the_table_covers_every_gds_in_the_corpus` | directory listing for all seven paths | default | — |
+| `test_every_shipped_gds_path_is_the_inspected_file` | both `spm` paths (761 KB each) | default | — |
+| | four `user_proj_example*` paths and one `aes_example` path (8–16 MB each) | `slow` | — |
 | `test_shipped_layout_is_a_non_trivial_sky130_layout` | `spm` | default | — |
 | | the four large files | `slow` | — |
 | `test_drc_curated_sky130_deck_is_clean` | `spm` | default | — |
@@ -485,8 +487,9 @@ corpora.
 | `test_erc_a_rail_bridge_is_a_supply_short` | `spm` | default | — |
 | `test_spm_lvs_*` (3 tests) | `spm` | default | a sky130A install (else skips) |
 
-`pytest tests/test_librelane_ci_design_layouts.py -m "not slow"` runs 17
-tests in about 40 s on this worker; `-m slow` runs 16 in about 25 min.
+`pytest tests/test_librelane_ci_design_layouts.py -m "not slow"` selects
+14 tests. The other 21 are selected by `-m slow`. With an empty corpus cache,
+all 14 default tests skip.
 
 ### Not run, and why
 
@@ -567,21 +570,20 @@ selects.
 
 ## Which `klt` checks apply
 
-"Applies" means the corpus ships the input the check needs. The `ci-designs`
-column is now measured: its shipped layouts were run through `klt drc`,
-`klt extract`, `klt erc` and (for `spm`) `klt lvs` by #8210 (section "The
-shipped `ci-designs` layouts through `klt`"). Apart from that and the wrapper
-contract tests (#8211, "Step unit tests as wrapper contract tests" below)
-nothing has been run through `klt` yet (slices B–E of #8206: #8208 for the
-step unit tests, #8209 for the metrics). A check that compares one corpus's
-stored results with another corpus's inputs is subject to "Joining the
-corpora" below.
+"Applies" means the corpus ships the input the check needs. The
+[shipped-layout verdicts](#the-shipped-ci-designs-layouts-through-klt) (#8210)
+cover five `ci-designs` files. The step corpus supplies inputs for the
+[step-layout verdicts in PR #8294](https://github.com/2AMLogic/klayout-tools/pull/8294)
+(#8208) and the [wrapper contract tests](#step-unit-tests-as-wrapper-contract-tests)
+(#8211). The [metrics mapping](#mapping-to-the-klt-metric-namespace-8209)
+(#8209) checks the names and units against stored reports. To compare a stored
+result with another corpus's input, see "Joining the corpora" below.
 
 | `klt` check | `ci-designs` | `step-unit-tests` | `metrics` |
 | ----------- | ------------ | ----------------- | --------- |
-| `klt drc` | Applies to the 6 GDS + 1 GDS.gz macros; no upstream verdict beside them. Measured clean (curated deck on the four non-AES layouts, PDK-native deck on all five layouts; curated on `aes_example` not run) | Applies: `klayout.drc` (3 cases: clean, violations, bad GDS) and `magic.drc` (7 cases) with expectations | Expected values: `klayout__drc_error__count`, `magic__drc_error__count`, `magic__illegal_overlap__count` |
+| `klt drc` | Curated deck clean on four files (two layouts). PDK-native deck clean on all five files (three layouts). Only the native run completed on `aes_example`. No upstream DRC verdict ships with these files. | Applies: `klayout.drc` (3 cases: clean, violations, bad GDS) and `magic.drc` (7 cases) with expectations | Expected values: `klayout__drc_error__count`, `magic__drc_error__count`, `magic__illegal_overlap__count` |
 | `klt diff` (XOR) | No pair to compare | Applies: `klayout.xor` (6 cases, KLayout vs magic GDS of the same design) | `design__xor_difference__count` |
-| `klt lvs` | Applies to `spm` only (GDS + LEF + gate-level Verilog): measured `match` on signal and power. `aes_example` ships a netlist too but the compare exceeds 300 s; the other macros ship no gate-level netlist | Applies: `netgen.lvs` (3 cases with pass/fail expectations, 8 `.spice` files) | `design__lvs_*__count` (8 metrics) |
+| `klt lvs` | `spm` is the only completed LVS comparison. Signal and power both match its gate-level Verilog. The `aes_example` comparison against its shipped `gl/aes_example.v` timed out during extraction at 300 s. The other macros ship no gate-level netlist. | Applies: `netgen.lvs` (3 cases with pass/fail expectations, 8 `.spice` files) | `design__lvs_*__count` (8 metrics) |
 | `klt erc` | Measured: `clean_partial` on `spm` and the 4 `user_proj_example` paths, `violations` (4 antenna ratios over the li1 limit) on `aes_example`; no upstream expectation | Input only; no upstream expectation | None |
 | `klt extract` / `klt pex` | Measured on `spm` (4,512 devices) and `user_proj_example` (82,854); not run on `aes_example` | Applies: `magic.spiceextraction` (3 cases, GDS to SPICE) | None |
 | `klt sta` | Input: 9 `.sdc`, 3 `.spef` | Applies: `openroad.staprepnr` (2), `openroad.stapostpnr` (5), the `checker.*violations` cases (12), 16 `.sdc`, 23 `.spef` | `timing__*` per corner, `clock__skew__*` |
