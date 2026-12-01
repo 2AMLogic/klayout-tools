@@ -21,10 +21,11 @@ from test_sim_batch import _batch_request, _config, _FakeRunner
 
 _fleet, _read_kinds, _s3_calls = fakes.fleet, fakes.read_kinds, fakes.s3_calls
 MEMORY, TYPES, OBSERVED_AT = fakes.MEMORY, fakes.TYPES, fakes.OBSERVED_AT
-DEMAND_40960, DEMAND_70000, DEMAND_70000_LOWER_BOUND = (
+DEMAND_40960, DEMAND_70000, DEMAND_70000_LOWER_BOUND, DEMAND_80000 = (
     fakes.DEMAND_40960,
     fakes.DEMAND_70000,
     fakes.DEMAND_70000_LOWER_BOUND,
+    fakes.DEMAND_80000,
 )
 ADMITTED_SIX = fakes.ADMITTED_SIX
 
@@ -101,7 +102,11 @@ def test_fits_some_warns_in_every_mode_and_never_refuses(tmp_path, capsys, check
     warning = assessed["warning"]
     assert warning.startswith(DEMAND_40960 + " ")
     assert f"exceeds the installed memory of 2 of the {ADMITTED_SIX}" in warning
-    assert "the job may receive an undersized instance that OOM-kills it" in warning
+    assert (
+        "the job may receive an undersized instance that the requested pool "
+        "does not fit" in warning
+    )
+    assert "OOM-kill" not in warning
     assert "at query time, not a reservation" in warning
     assert "klt sim: warning: batch memory demand 40960 MiB" in capsys.readouterr().err
     # The ceiling's own fields are untouched beside the nested assessment.
@@ -125,11 +130,16 @@ def test_fits_none_under_enforce_refuses_before_any_s3_write(tmp_path, capsys):
         "backend 'batch' refused before submission: " + DEMAND_70000 + " "
     )
     assert f"exceeds the installed memory of every one of the {ADMITTED_SIX}" in message
-    assert "the job would be OOM-killed after launch however narrow the pool" in message
+    # One worker alone exceeds the largest type: the one certain kill.
     assert (
-        "lower options.mem_per_worker_mb or options.max_workers, or ask for "
-        "a memory-rich instance pool" in message
+        "even one worker (70000 MiB) exceeds the largest, so the job would be "
+        "OOM-killed after launch at any pool width" in message
     )
+    assert (
+        "lower options.mem_per_worker_mb or ask for a memory-rich instance pool"
+        in message
+    )
+    assert "however narrow" not in message
     assert message.endswith(
         ' (or set request.batch.job_ceiling_check to "warn" to submit anyway)'
     )
@@ -138,6 +148,67 @@ def test_fits_none_under_enforce_refuses_before_any_s3_write(tmp_path, capsys):
     assert _read_kinds(runner) == ["admission", "ec2"]
     assert len(runner.calls) == 2
     assert "klt sim: warning" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("check", ["warn", "enforce", "split"])
+def test_requested_width_that_fits_none_describes_that_width(tmp_path, check):
+    """4 x 20,000 MiB = 80,000 exceeds the largest type (65,536 MiB), but one
+    worker fits and the instance's worker can narrow the pool (#8348): the
+    refusal at the *requested* width stands (#8457), and the message says it
+    is the requested width, never that every narrower job is OOM-killed."""
+    runner = _FakeRunner()
+    _fleet(runner)
+
+    if check == "enforce":
+        with pytest.raises(sim.SimError) as excinfo:
+            _plan(tmp_path, runner, check=check, mem=20000, workers=4)
+        assert excinfo.value.code == memory.BATCH_INSTANCE_MEMORY_CODE
+        message = str(excinfo.value)
+    else:
+        assessed = _plan(tmp_path, runner, check=check, mem=20000, workers=4)[
+            "instance_memory"
+        ]
+        assert assessed["fits"] == "none"
+        assert assessed["required_mib"] == 80000
+        message = assessed["warning"]
+
+    assert DEMAND_80000 in message
+    assert f"exceeds the installed memory of every one of the {ADMITTED_SIX}" in message
+    assert (
+        "the requested pool of 4 workers fits none of them, though one worker "
+        "does and the instance may run a narrower pool than requested" in message
+    )
+    assert (
+        "lower options.max_workers or options.mem_per_worker_mb so the "
+        "requested width fits" in message
+    )
+    for overstated in ("however narrow", "at any pool width", "OOM-killed"):
+        assert overstated not in message
+
+
+@pytest.mark.parametrize(
+    ("mem", "workers", "certain_kill"),
+    [
+        # One worker exactly the largest type's memory fits; two do not.
+        (65536, 2, False),
+        # One MiB over the largest: even a single worker cannot fit.
+        (65537, 2, True),
+        (65537, 1, True),
+    ],
+)
+def test_a_certain_kill_is_only_a_single_worker_no_type_holds(
+    tmp_path, mem, workers, certain_kill
+):
+    runner = _FakeRunner()
+    _fleet(runner)
+
+    assessed = _plan(tmp_path, runner, mem=mem, workers=workers)["instance_memory"]
+
+    assert assessed["fits"] == "none"
+    warning = assessed["warning"]
+    assert ("even one worker" in warning) is certain_kill
+    assert ("at any pool width" in warning) is certain_kill
+    assert (f"the requested pool of {workers} workers" in warning) is not certain_kill
 
 
 @pytest.mark.parametrize("check", ["warn", "split"])

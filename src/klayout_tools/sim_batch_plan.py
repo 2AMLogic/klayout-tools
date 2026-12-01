@@ -199,13 +199,24 @@ def preflight_batch_request(request_path: str, **overrides: Any) -> dict[str, An
     from .sim import (
         _prepare_sim_request,
         load_request,
+        with_forwarded_max_workers,
         with_pdk_root_override,
     )
 
     request = load_request(request_path)
     if "decks" in request:
+        # The effective pool is assessed, as the submit path stages it:
+        # `run_deck_request` writes the CLI `--max-workers` into
+        # `options.max_workers` before `plan_deck_job` reads it (issue #8457).
+        # Without this the preflight assessed the JSON pool, so an override
+        # in either direction passed or refused a member the submit would not.
         return _preflight_decks_request(
-            with_pdk_root_override(request, overrides.get("pdk_root")), request_path
+            with_forwarded_max_workers(
+                with_pdk_root_override(request, overrides.get("pdk_root")),
+                "batch",
+                overrides.get("max_workers"),
+            ),
+            request_path,
         )
     if sim_commands.COMMANDS_FIELD in request:
         # Command-list members (issue #5317) carry no corner grid: one command

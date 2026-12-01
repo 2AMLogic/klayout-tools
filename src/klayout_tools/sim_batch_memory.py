@@ -30,6 +30,12 @@ units cannot change an instance's memory -- submit with a warning. A demand
 that fits some types but not others is a warning in every mode: the fleet
 may hand the job an undersized instance.
 
+The refusal is made at the **declared** width, and its message says which
+case it is: when even one worker exceeds every type, the kill is certain at
+any width; when one worker fits but the declared pool does not, the message
+names that requested pool and says the instance may run a narrower one --
+it never calls a narrower job doomed.
+
 **Every read fails open.** A capacity-refused preview (``launch`` says so
 itself), an unreadable inventory, a document that is not the contract, or
 a failed EC2 lookup records ``assessed: false`` with a short ``reason`` and
@@ -296,18 +302,37 @@ def _warning(assessment: dict[str, Any]) -> str:
         f"{top['type']} at {top['memory_mib']:g} MiB)"
     )
     if not fitting:
-        return (
+        exceeds = (
             f"batch memory demand {demand} exceeds the installed memory of "
-            f"every one of the {admitted}; the job would be OOM-killed after "
-            "launch however narrow the pool -- lower options.mem_per_worker_mb "
-            "or options.max_workers, or ask for a memory-rich instance pool"
+            f"every one of the {admitted}"
+        )
+        if assessment["mem_per_worker_mb"] > top["memory_mib"]:
+            # One worker alone does not fit, so no pool width can: the only
+            # case the assessment can call a certain kill.
+            return (
+                f"{exceeds}; even one worker "
+                f"({assessment['mem_per_worker_mb']:g} MiB) exceeds the "
+                "largest, so the job would be OOM-killed after launch at any "
+                "pool width -- lower options.mem_per_worker_mb or ask for a "
+                "memory-rich instance pool"
+            )
+        # One worker fits but the requested width does not. The pool the
+        # instance runs is its own to size (the memory cap lowers it to what
+        # the instance holds), so this is a statement about the *requested*
+        # width, never a promise that a narrower job is killed.
+        return (
+            f"{exceeds}; the requested pool of {assessment['pool']} workers "
+            "fits none of them, though one worker does and the instance may "
+            "run a narrower pool than requested -- lower options.max_workers "
+            "or options.mem_per_worker_mb so the requested width fits, or "
+            "ask for a memory-rich instance pool"
         )
     return (
         f"batch memory demand {demand} exceeds the installed memory of "
         f"{count - fitting} of the {admitted}: the job may receive an "
-        "undersized instance that OOM-kills it -- lower options.mem_per_worker_mb "
-        "or options.max_workers to fit every type; the admitted set is the one "
-        "at query time, not a reservation"
+        "undersized instance that the requested pool does not fit -- lower "
+        "options.mem_per_worker_mb or options.max_workers to fit every type; "
+        "the admitted set is the one at query time, not a reservation"
     )
 
 

@@ -863,7 +863,9 @@ describe-instance-types` call, and compares both with the declared demand:
 
 > demand = `options.max_workers` × `options.mem_per_worker_mb`
 
-The pool is the request's own `max_workers`, nothing else: on `batch` the
+The pool is the request's own `max_workers` (a `--max-workers` override
+included, on every path: a `--batch-set` preflight assesses the same pool its
+submit stages), nothing else: on `batch` the
 worker resolves the pool on the instance (`$EDA_PHYSICAL_CORES`, then the
 memory cap above), so an over-wide pool is a slowdown, not a kill -- only a
 footprint no instance holds at *any* width is doomed. With `max_workers`
@@ -880,7 +882,12 @@ with a `klt sim: warning:` under `"warn"` and `"split"` alike (splitting
 units cannot change an instance's memory). A demand that fits some types
 but not others is a warning in every mode -- the fleet may hand the job an
 undersized instance -- and never a refusal. A demand that fits every type
-draws no message. The result rides `environment.remote.job_ceiling` as a
+draws no message. The refusal is made at the **declared** width, and the
+message says which case it is: when even one worker exceeds every admitted
+type, the job would be OOM-killed at any pool width; when one worker fits but
+the declared `max_workers` × footprint does not, the message names that
+requested pool and notes the instance may run a narrower one (the memory cap
+above), so lower `options.max_workers` to make the requested width fit. The result rides `environment.remote.job_ceiling` as a
 nested `instance_memory` object (field table under "Three budgets, and the
 fleet's whole-job ceiling").
 

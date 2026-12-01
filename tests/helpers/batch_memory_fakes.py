@@ -35,6 +35,10 @@ DEMAND_70000 = (
     "batch memory demand 70000 MiB (options.mem_per_worker_mb 70000 MiB "
     "x 1 worker(s), from options.max_workers)"
 )
+DEMAND_80000 = (
+    "batch memory demand 80000 MiB (options.mem_per_worker_mb 20000 MiB "
+    "x 4 worker(s), from options.max_workers)"
+)
 DEMAND_70000_LOWER_BOUND = (
     "(options.mem_per_worker_mb 70000 MiB x 1 worker(s), options.max_workers "
     "unset: one worker, the lower bound)"

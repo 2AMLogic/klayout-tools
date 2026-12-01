@@ -9,6 +9,8 @@ nothing is uploaded or launched.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from helpers import batch_memory_fakes as fakes
@@ -279,3 +281,113 @@ def test_deck_list_under_enforce_is_refused_before_any_s3_write(tmp_path, monkey
     assert err.value.code == memory.BATCH_INSTANCE_MEMORY_CODE
     assert fleet.specs == {}  # nothing staged, uploaded or launched
     assert not (tmp_path / "out").exists()
+
+
+def _written_deck(tmp_path, name, **options) -> str:
+    """A deck-list request file under ``enforce``, named so a second member
+    can sit beside it (the deck files it names live in ``tmp_path``)."""
+    request = _deck_request(tmp_path, **options)
+    request["batch"]["job_ceiling_check"] = "enforce"
+    path = tmp_path / name
+    path.write_text(json.dumps(request))
+    return str(path)
+
+
+def _attempt(call):
+    """``(result, None)`` or ``(None, error)`` for a call that may refuse."""
+    try:
+        return call(), None
+    except sim.SimError as exc:
+        return None, exc
+
+
+@pytest.mark.parametrize(
+    ("json_pool", "override", "refused"),
+    [
+        # A pool of four the CLI narrows to one: 20,000 MiB fits every type.
+        (4, 1, False),
+        # A pool of one the CLI widens to four: 80,000 MiB fits none.
+        (1, 4, True),
+    ],
+)
+def test_deck_member_preflight_assesses_the_max_workers_override(
+    tmp_path, monkeypatch, json_pool, override, refused
+):
+    """``--batch-set`` preflights a deck-list member at the pool its submit
+    stages (``run_deck_request`` folds ``--max-workers`` in), so both override
+    directions agree with the single-request dry run (#8457)."""
+    runner = _FakeRunner()
+    _fleet(runner)
+    _install_fake_batch_transport(monkeypatch, runner=runner)
+    path = _written_deck(
+        tmp_path, "deck.json", mem_per_worker_mb=20000, max_workers=json_pool
+    )
+
+    ceiling, preflight_error = _attempt(
+        lambda: preflight_batch_request(path, max_workers=override)
+    )
+    # The control: the single request's dry run, which stages the same job.
+    _, single_error = _attempt(
+        lambda: sim.run_sim(path, dry_run=True, max_workers=override)
+    )
+
+    for error in (preflight_error, single_error):
+        assert (error is not None) is refused
+        if refused:
+            assert error.code == memory.BATCH_INSTANCE_MEMORY_CODE
+            # 20,000 MiB x 4 workers, though the JSON asked for one.
+            assert "batch memory demand 80000 MiB" in str(error)
+    if not refused:
+        assessed = ceiling["instance_memory"]
+        assert (assessed["pool"], assessed["required_mib"]) == (1, 20000)
+        assert assessed["fits"] == "all"
+    assert _s3_calls(runner) == []
+
+
+def test_batch_set_refuses_a_later_deck_member_before_uploading_the_first(
+    tmp_path, monkeypatch, capsys
+):
+    """A fitting first member and an oversized deck last, one job in flight:
+    the deck's JSON pool of one fits, ``--max-workers 4`` makes it 80,000 MiB.
+    The preflight must see that, so nothing is uploaded for either member."""
+    from klayout_tools.cli import main
+
+    runner = _submitting_runner()
+    _fleet(runner)  # one read per member: their fleet configurations differ
+    _fleet(runner)
+    _install_fake_batch_transport(monkeypatch, runner=runner)
+    _write_body(tmp_path)
+    fitting = tmp_path / "fitting.json"
+    fitting.write_text(
+        json.dumps(
+            _batch_request(
+                tmp_path, options={"mem_per_worker_mb": 1024, "max_workers": 1}
+            )
+        )
+    )
+    deck = _written_deck(
+        tmp_path, "oversized.json", mem_per_worker_mb=20000, max_workers=1
+    )
+
+    code = main(
+        [
+            "sim",
+            "--batch-set",
+            str(fitting),
+            deck,
+            "--max-in-flight",
+            "1",
+            "--max-workers",
+            "4",
+            "--format",
+            "json",
+        ]
+    )
+
+    assert code == 1
+    error = _error_envelope(capsys.readouterr().err)["error"]
+    assert error["code"] == "batch_set_preflight_failed"
+    assert "1 of 2 request(s) failed validation" in error["message"]
+    assert f"{deck}: batch_instance_memory_exceeded" in error["message"]
+    assert _s3_calls(runner) == []
+    assert runner.argvs_matching("launch", "--apply") == []
