@@ -2605,7 +2605,7 @@ class _ShardManifest:
         prior: dict[str, dict[str, Any]] | None = None,
         location: dict[str, Any] | None = None,
     ) -> None:
-        self._path = path
+        self.path = path
         self._fingerprint = fingerprint
         self._hosts = hosts
         self._location = location or {}
@@ -2660,10 +2660,6 @@ class _ShardManifest:
             raise sim_batch_shards.mismatch_error(path, data, fingerprint, submit_only)
         manifest.prior = shards
         return manifest
-
-    @property
-    def path(self) -> str:
-        return self._path
 
     def record(self, index: int, job_id: str, units_sha256: str, **extra: Any) -> None:
         with self._lock:
@@ -2724,25 +2720,29 @@ class _ShardManifest:
     def unlaunched(self) -> int:
         """Shards this run left submitted but never launched."""
         with self._lock:
-            entries = {**self.prior, **self._entries}
-            return sum(1 for e in entries.values() if e.get("state") == "submitted")
+            return sum(e.get("state") == "submitted" for e in self._merged_entries())
 
     def flush(self) -> None:
         with self._lock:
             self._flush_locked()
 
-    def _flush_locked(self) -> None:
-        # Entries of shards this run has not reached yet stay as the prior
-        # run left them, so a second interruption keeps their mapping.
+    def _merged_entries(self) -> list[dict[str, Any]]:
+        # A shard this run has not reached keeps the prior mapping (a second
+        # interruption needs it), but only below ``hosts``, which nothing
+        # dispatches at or beyond (#4821): a prior entry there is stale and
+        # dropped (#8440).
         entries = {**self.prior, **self._entries}
+        return [entries[k] for k in sorted(entries, key=int) if int(k) < self._hosts]
+
+    def _flush_locked(self) -> None:
         document = {
             "schema_version": 1,
             "fingerprint": self._fingerprint,
             "hosts": self._hosts,
             **self._location,
-            "shards": [entries[key] for key in sorted(entries, key=int)],
+            "shards": self._merged_entries(),
         }
-        _write_batch_receipt(self._path, document)
+        _write_batch_receipt(self.path, document)
 
 
 def _remove_shard_manifest(artifacts_dir: str) -> None:
