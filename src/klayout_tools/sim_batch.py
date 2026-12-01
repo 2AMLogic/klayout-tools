@@ -1369,21 +1369,11 @@ BATCH_HEARTBEAT_INTERVAL_S = 300.0
 #: the bucket (never submitted, wrong bucket/profile, or already expired).
 BATCH_UNKNOWN_JOB_CODE = "batch_unknown_job"
 
-#: Filename of the shard map a sharded batch run keeps under its artifacts
-#: directory (issue #3300): which job id each shard was submitted as, so a
-#: ``--resume`` re-run re-attaches instead of paying for the shard again.
+#: Resume reopens the submitted job map under this name in the artifacts directory.
 BATCH_SHARDS_FILENAME = "batch-shards.json"
-
-#: ``SimError.code`` for ``--resume`` against a shard map that belongs to a
-#: different request (or is unreadable): refused before any S3 write.
+#: An unreadable or mismatched shard map stops resume before any S3 write.
 BATCH_SHARD_MANIFEST_CODE = "resume_fingerprint_mismatch"
-
-#: ``SimError.code`` for ``--attach`` with a shard map whose basename is not
-#: :data:`BATCH_SHARDS_FILENAME`. The resume machinery re-opens the map as
-#: ``<artifacts_dir>/<fixed name>`` rather than carrying the attached path, so
-#: the name is a real requirement; it is refused before the file is opened,
-#: with a code of its own so a filename refusal is not reported as the
-#: fingerprint mismatch :data:`BATCH_SHARD_MANIFEST_CODE` names (issue #8503).
+#: Attach rejects any other basename before opening the map (issue #8503).
 BATCH_SHARD_FILENAME_CODE = "batch_shard_manifest_filename"
 
 
