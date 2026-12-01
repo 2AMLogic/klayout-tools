@@ -50,6 +50,7 @@ The `extract` verb extracts SPICE-compatible netlists from layout. Its implement
 - **extract** (`extract.py`): Core netlist extraction engine; main public API (`run_extract()`) and data structures
 - **extract_abstract** (`extract_abstract.py`): Black-box cell abstraction subsystem (cell-level abstractions with pins, per `--abstract-cells`)
 - **extract_parasitics** (`extract_parasitics.py`): RC-parasitics measurement and critical-net analysis (geometry-based R/C computation)
+- **extract_parasitics_coupling** (`extract_parasitics_coupling.py`): Net-to-net coupling capacitance for `--parasitics` — vertical-overlap coupling and critical-net-scoped lateral sidewall coupling; a leaf module split out of `extract_parasitics.py` (issue #8256)
 - **extract_progress** (`extract_progress.py`): Per-stage wall-clock timing (the response's additive `timing` object) and stderr progress/heartbeat for long runs
 - **extract_report** (`extract_report.py`): Netlist-report-description subsystem — shapes an already-resolved `kdb.Circuit`/`kdb.LayoutToNetlist` into the response's `devices[]`/`nets[]` arrays, `device_counts`, and the layer/net warning lists (`merged_net_labels`, `unbiased_pmos_body_nets`, `single_terminal_nets`, `ignored_layers`, `device_recognition_only_layers`, the `parasitics` deck-gap reports)
 - **extract_spef** (`extract_spef.py`): SPEF (Standard Parasitic Exchange Format) export subsystem (identifiers, netgen integration, RC-star node generation)
@@ -62,6 +63,7 @@ The `functional_verification` verb orchestrates cocotb-based testbench execution
 - **functional_verification_cmd** (`cli/functional_verification_cmd.py`): CLI interface, job orchestration, JSON output
 - **functional_verification** (`functional_verification.py`): Core testbench invocation, cocotb orchestration, result collection
 - **functional_verification_sdf** (`functional_verification_sdf.py`): SDF (Standard Delay Format) timing annotation subsystem (DEF→SDF mapping, annotation generation)
+- **functional_verification_sdf_pipeline** (`functional_verification_sdf_pipeline.py`): SDF back-annotation orchestration — pre-run SDF normalization pipeline and DUT wrapper/`$sdf_annotate` shim generation (`prepare_sdf_annotation`), and the post-run diagnostic gate (`verify_sdf_diagnostics`)
 
 ### gen
 
@@ -111,6 +113,7 @@ The `place_and_route` verb runs placement, global/detail routing, and post-PnR o
 - **place_and_route_gds_merge** (`place_and_route_gds_merge.py`): Post-PnR GDS file merging, port cleanup, and design finalization
 - **place_and_route_min_area** (`place_and_route_min_area.py`): Post-route minimum-**area** repair pass over the merged GDS — floors routed metal against the resolved PDK family's own `*.area.*` deck rules and reports what it could not repair safely (issue #2139); called only from `place_and_route_gds_merge._merge_def_to_gds`
 - **place_and_route_sta** (`place_and_route_sta.py`): Post-routing static timing analysis integration (timing closure, slew/delay annotation)
+- **place_and_route_stage_output** (`place_and_route_stage_output.py`): Per-stage OpenROAD output interpretation — engine-failure diagnosis and the multicycle request-error check, the antenna-violation count, and the `stages[]` entry built from each stage's `-metrics` dump (issue #8224); re-exported from `place_and_route`
 - **place_and_route_power_audit** (`place_and_route_power_audit.py`): Power-delivery audit of the produced DEF — measured tapcell/endcap/filler counts and PDN `SPECIALNETS` structure behind the response's `power.placed` block and `warnings` (issue #2086)
 
 ### signoff
@@ -119,7 +122,8 @@ The `signoff` verb grades digital RTL-flow blocks and coordinates multi-stage ve
 
 - **signoff_cmd** (`cli/signoff_cmd.py`): CLI interface, job orchestration, JSON output
 - **signoff** (`signoff.py`): Core digital RTL-flow grading, multi-stage verification coordination (STA/functional verification per kind)
-- **signoff_envelopes** (`signoff_envelopes.py`): Typed evidence-envelope shapes the ingestion boundary validates against — one `TypedDict` per `_classify` kind, the `_EvidenceEnvelope` union they narrow to, and the `_ENVELOPE_SHAPES`/`_SCALAR_CHECKS`/`_UNION_ORIGINS` lookup tables `signoff.py`'s validator walks them with (issue #2313). Pure declarations, no runtime logic
+- **signoff_envelopes** (`signoff_envelopes.py`): Typed evidence-envelope shapes the ingestion boundary validates against — one `TypedDict` per `_classify` kind, the `_EvidenceEnvelope` union they narrow to, and the `_ENVELOPE_SHAPES`/`_SCALAR_CHECKS`/`_UNION_ORIGINS` lookup tables `signoff_classify`'s validator walks them with (issue #2313). Pure declarations, no runtime logic
+- **signoff_classify** (`signoff_classify.py`): Envelope classification and typed validation — `_classify` detects an ingested envelope's kind through the ordered `_STRUCTURAL_KINDS` predicate table (one `_is_*_shape` per kind) and `_validate_envelope` checks it against that kind's declared shape; imported by `signoff.py`'s `--manifest` grading and by `signoff_attest_item8` so both recognise the same envelopes (issues #2033, #2198; moved out of `signoff.py` in #8165)
 - **signoff_power_delivery** (`signoff_power_delivery.py`): T1 item 11's ("Power delivery (structural)") grading subsystem — reading and hash-verifying a cited `klt erc` supply spec, the LVS and place-and-route halves of the item's two branches, and rendering the item's report entry (issue #2626)
 - **signoff_store_pin** (`signoff_store_pin.py`): Store-pinned evidence companions (issue #5963) — resolving a `yield` citation's samples-document hash offline from a committed artifact-store manifest, plus the report-relative companion-path resolvers shared by the yield/erc lookups (issues #2197, #2608; moved out of `signoff.py` for its size-ratchet ceiling)
 

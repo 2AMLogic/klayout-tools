@@ -21,6 +21,13 @@ one (i.e. an excepted cell appears in its ``source_path``); a violation
 without a ``source_cell`` (e.g. top-level geometry) is graded by counts
 alone. Paths resolve against the working directory, like every other
 evidence path.
+
+A report capped by ``--max-violations`` (``violations_truncated: true``,
+issue #4464) serializes only its first N violations, so the retained rows
+cannot prove that no dropped marker sits outside an excepted cell. Such a
+report lapses as ``violations_truncated`` (issue #8225) instead of being
+graded on the visible rows; re-run ``klt drc`` without the cap, or with
+``N`` at least ``violation_count``, for the evidence report.
 """
 
 from __future__ import annotations
@@ -41,6 +48,7 @@ LAPSE_BARE_REPORT_STALE = "bare_cell_report_stale"
 LAPSE_BARE_COUNT_MISMATCH = "bare_cell_counts_differ"
 LAPSE_COUNT_MISMATCH = "block_counts_differ"
 LAPSE_OUTSIDE_CELL = "violation_outside_excepted_cell"
+LAPSE_TRUNCATED_REPORT = "violations_truncated"
 
 
 def normalize_exceptions(raw: Any) -> list[dict[str, Any]] | None:
@@ -122,7 +130,13 @@ def evaluate(
     """Grade a ``klt drc`` ``violations`` envelope against ``exceptions``.
 
     Returns ``(applied, [])`` when every violation is covered, else
-    ``(None, lapse_tokens)`` -- the exception lapses."""
+    ``(None, lapse_tokens)`` -- the exception lapses.
+
+    A report carrying ``violations_truncated`` lapses as such without
+    grading the outside-cell question: only the first N violations are
+    serialized, so a retained row inside an excepted cell says nothing
+    about the dropped ones. Re-run ``klt drc`` without ``--max-violations``
+    (or with ``N >= violation_count``) for the evidence report."""
     lapses: list[str] = []
     for exc in exceptions:
         lapses.extend(_check_one(envelope, exc))
@@ -132,15 +146,20 @@ def evaluate(
     if dict(covered) != envelope.get("rule_counts"):
         lapses.append(LAPSE_COUNT_MISMATCH)
     cells = {exc["cell"] for exc in exceptions}
-    for violation in envelope.get("violations") or []:
-        source = violation.get("source_cell") if isinstance(violation, dict) else None
-        if source is None:
-            continue
-        path = violation.get("source_path")
-        chain = {source, *(path if isinstance(path, list) else [])}
-        if not any(isinstance(c, str) and c in cells for c in chain):
-            lapses.append(LAPSE_OUTSIDE_CELL)
-            break
+    if envelope.get("violations_truncated"):
+        lapses.append(LAPSE_TRUNCATED_REPORT)
+    else:
+        for violation in envelope.get("violations") or []:
+            source = (
+                violation.get("source_cell") if isinstance(violation, dict) else None
+            )
+            if source is None:
+                continue
+            path = violation.get("source_path")
+            chain = {source, *(path if isinstance(path, list) else [])}
+            if not any(isinstance(c, str) and c in cells for c in chain):
+                lapses.append(LAPSE_OUTSIDE_CELL)
+                break
     if lapses:
         return None, sorted(set(lapses))
     return [

@@ -23,6 +23,14 @@ import pytest
             "m.resolve_pdk_and_model_bindings(deck_name='sky130', deck_options=None, "
             "pdk_variant=None, pdk_root=None, device_models=None)",
         ),
+        (
+            "extract_parasitics_coupling",
+            "from klayout_tools.decks import sky130\n"
+            "assert m.compute_coupling(kdb.Circuit(), sky130.PARASITICS, 0.001, "
+            "[{} for _ in sky130.PARASITICS.metals], {}, "
+            "critical_nets=frozenset({'A'})) == ({}, [])\n"
+            "assert 'klayout_tools.extract_parasitics' not in sys.modules",
+        ),
     ],
 )
 def test_consumer_runs_without_extract(module, call):

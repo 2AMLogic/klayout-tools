@@ -375,11 +375,9 @@ from .sim_analysis_overrides import (  # isort: skip
 )
 
 #: Moved to `sim_validate.py` / `sim_errors.py` (issue #3689); re-exported self-aliased.
-from . import sim_errors, sim_population_limits, sim_regrade
+from . import sim_errors, sim_population_limits, sim_regrade, sim_xspice_bridge
 from .sim_errors import SimError as SimError
-from .sim_measurement_grading import (
-    _ABSENT_STATUS as _ABSENT_STATUS,
-)
+from .sim_measurement_grading import _ABSENT_STATUS as _ABSENT_STATUS
 from .sim_measurement_grading import (
     _INCONCLUSIVE_STATUS as _INCONCLUSIVE_STATUS,
 )
@@ -1796,9 +1794,9 @@ def run_sim(
     by 2am's fleet rather than by this process.
 
     ``max_units_per_job`` (the ``--max-units-per-job`` CLI flag) overrides
-    ``request.batch.max_units_per_job``: for backend ``batch`` with
-    ``hosts == 1`` it opts the request into splitting its units into jobs of
-    at most that many (issue #3446). Ignored by the other backends.
+    ``request.batch.max_units_per_job``: for backend ``batch`` it splits its units
+    into jobs of at most N (issue #3446), also for explicit ``remote.hosts > 1``:
+    ``max(hosts, ceil(units / N))`` jobs. Ignored by the other backends.
 
     ``budget_s`` bounds the **whole sweep's** wall-clock time, overriding the
     request's own ``options.wall_clock_budget_s`` when given (the
@@ -2841,6 +2839,8 @@ def _prepare_sim_request(
     _validate_supply_override_targets(netlist_path, corner_points)
     # Issue #3035: the same for a `corners.params` name no `.param` declares.
     _validate_param_targets(netlist_path, corner_points)
+    # Issue #8279: the same for an XSPICE bridge card wider than ngspice-47 survives.
+    sim_xspice_bridge.validate_netlist(dispatch_netlist_path, engine=engine)
     supply_maps = [point.supply_v for point in corner_points]
     sim_crossings.validate_supply_relative_levels(measurements_spec, supply_maps)
     sim_supply_relative.validate_limits(

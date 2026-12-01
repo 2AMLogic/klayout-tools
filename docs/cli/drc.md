@@ -31,17 +31,28 @@ klt drc --check <report.json> [<file>] [--rerun] [--format text|json]
   directory must be writable; a failed write preserves the previous file.
   Rejected with `--check` and `--list-rules`, which emit no run report.
   Mirrors `klt sim --report-out` (issue #4393).
-- `--max-violations N` — `--engine klayout` only (issue #4464): serialize at
-  most `N` entries in `violations[]`, the first `N` in the report's
-  deterministic sort order; `0` is summary-only (no polygons, `coverage`
-  kept). `violation_count`, `rule_counts` and `status` always carry the true
-  totals, so a capped run with violations is still `violations` (exit `3`).
-  When the cap bites the report gains `violations_truncated: true` and
-  `violations_serialized`; both are absent otherwise. Default unlimited
-  (output unchanged). Negative `N`, the curated engine and `--engine both`
-  are rejected. Request field: `max_violations`. The envelope emits
-  `coverage` before `violations`, so an interrupted write on a dense layout
-  still carries it.
+- `--max-violations N` — serialize at most `N` entries in `violations[]`, the
+  first `N` in the report's deterministic sort order; `0` is summary-only
+  (no polygons, `coverage` kept). Either engine (issue #4464 for
+  `--engine klayout`, #8215 for `--engine curated`): `violation_count`,
+  `rule_counts` and `status` always carry the true totals, so a capped run
+  with violations is still `violations` (exit `3`). When the cap bites the
+  report gains `violations_truncated: true` and `violations_serialized`;
+  both are absent otherwise (including `N` at or above the count). Default
+  unlimited (output unchanged). Negative `N` and `--engine both` are
+  rejected. Request field: `max_violations`. On `--engine klayout` the
+  envelope emits `coverage` before `violations`, so an interrupted write on
+  a dense layout still carries it.
+  On `--engine curated` the cap is applied *last* — after waivers — so the
+  counts are post-waiver, `coverage`, `source_cell_rollup` and
+  `runset_correspondence` are the uncapped run's, and the
+  `--negative-control` run is never capped. Markers are still built,
+  attributed and counted in full; only serialization shrinks. `waived[]` is
+  **not** capped (one full entry per waived marker), so a `--waivers` run on
+  a dense layout still writes that list in full. The curated key order is
+  unchanged (`violations` before `coverage`, the two cap fields directly
+  ahead of `violations`), so an uncapped report stays byte-identical to
+  before the flag applied to this engine.
 - `--deck` — the DRC deck to run for `--engine curated` (the default);
   required in that case, ignored for `--engine klayout`. Currently: `sky130`,
   `gf180mcu`, `sg13g2`, `sg13cmos5l`. Adding a new family's curated deck (registry wiring,
@@ -4469,6 +4480,12 @@ with the input and deck; `--check --rerun` replays the waiver file the
 committed report recorded (`--waivers` itself cannot be combined with
 `--check`, like `--rules`).
 
+`--max-violations` (issue #8215) composes with `--waivers`: the cap applies
+to the post-waiver `violations` list only, so `violation_count` and
+`rule_counts` are post-waiver and `waived_count`, `waived_rule_counts`,
+`waived` and `source_cell_rollup` are exactly an uncapped run's. `waived[]`
+is **not** capped — one full entry per waived marker.
+
 **The PDK's own `nfet_10v0_asym` PCell (issues #4949, #5719).**
 `klt gen --pdk-pcell gf180mcu_klayoutapi/nfet_10v0_asym` reports 16 markers under
 the curated gf180mcu deck, all 16x `comp.enclosing.contact.1` with
@@ -4659,7 +4676,7 @@ On a run with findings:
 | `violation_count` | integer                  | `len(violations)`, or the true total when `violations_truncated`.        |
 | `rule_counts`     | object\<string, int\>    | Per-rule-id violation counts; keys sorted for determinism.               |
 | `metrics`         | object                   | Declared-namespace re-keying of `violation_count` (issue #1847). See below. |
-| `violations_truncated`, `violations_serialized` | boolean, integer | Present only on an `--engine klayout --max-violations N` run where more than `N` violations were found (issue #4464): `violations` holds the first `N`, `violations_serialized` is its length. Absent otherwise. |
+| `violations_truncated`, `violations_serialized` | boolean, integer | Present only on a `--max-violations N` run (either engine: issue #4464 for `--engine klayout`, #8215 for `--engine curated`) where more than `N` violations were found — after waivers, on the curated engine: `violations` holds the first `N` in the report's sort order, `violations_serialized` is its length. Absent otherwise. |
 | `repeat` | object | Present only on an `--engine klayout --repeat N` run (issue #8141): `{"requested": N, "stable": <bool>, "distinct_marker_sets": <int>, "runs": [{"violation_count", "marker_set_sha256"}, …]}` — whether the deck's marker set was the same in every one of the `N` fresh KLayout processes (`stable` is `distinct_marker_sets == 1`). Everything else in the report is run 1's, unchanged, so `status` and the exit code never follow this block. Absent without the flag. See "Engine" → `"klayout"` → "Pinning the KLayout application" → "Reproducibility". |
 | `violations`      | array\<object\>          | One entry per violating geometry, see below.                             |
 | `coverage`        | object                   | What was actually checked vs. what's present in the input stream, see below. |
@@ -5585,13 +5602,27 @@ entry — fails the run with `error.code` `negative_control_failed` (exit `1`),
 because a deck that flags nothing on known-bad input may not have executed.
 On success the report carries `negative_control`:
 `{"file", "status": "passed", "violation_count", "rules_found",
-"expected_categories"}`.
+"expected_categories"}`, plus `"top"` when the fallback below fired.
+
+`--top` scopes the layout under test, not the fixture (issue #8218). When the
+fixture does not have that cell and has exactly one top cell of its own, both
+engines check it on that cell — so one generic known-bad fixture can be
+reused for every block — and the block records the cell actually checked as
+`"top": "<cell>"`. The key is absent when `--top` is not given or the fixture
+has that cell, so those reports are unchanged. A fixture with several top
+cells, or none, still fails, now as `negative control '<LAYOUT>': top cell
+not found in stream: <TOP>`; that `negative control '<LAYOUT>': ` prefix is
+applied to every other error of the fixture run too, with its `error.code`
+kept — only `negative_control_failed`, which already names the fixture, goes
+without it. The cell is resolved from the recorded `top` and the fixture file
+alone, so a replay of the control resolves the same `top` with no extra
+recorded input.
 
 The curated engine (`--deck`, issue #4320) behaves identically: the fixture
-is checked first with the same `--deck`, `--top`, `--rules` and `--pdk*`
-options, and the block has the same shape. `--waivers` is **not** applied to
-the fixture run, so a waiver cannot hide the control's violations. Without
-the flag the report carries no `negative_control` block.
+is checked first with the same `--deck`, `--rules` and `--pdk*` options, and
+the block has the same shape. `--waivers` is **not** applied to the fixture
+run, so a waiver cannot hide the control's violations. Without the flag the
+report carries no `negative_control` block.
 
 `--check --rerun` replays the recorded control for either engine (issue
 #8217) -- `negative_control.file`, resolved as recorded (a relative path

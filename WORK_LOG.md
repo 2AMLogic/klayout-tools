@@ -8,7 +8,84 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ## Entries
 
+### 2026-11-30
+
+- **PR #8216**: feat: fetch pinned LibreLane corpora into a gitignored test cache
+- **PR #8229**: fix(signoff): fail the foundry-cell DRC exception closed on a capped report
+- **PR #8233**: test: write power-stack no-op GDS via write_layout to drop wall-clock timestamps
+- **PR #8235**: refactor: split pdk_models' SPICE writer into two sibling modules
+- **PR #8213**: fix(lvs): echo and replay the inline-extraction pin restrictions under --rerun
+- **PR #8219**: fix(drc): replay the recorded negative control on a curated --check --rerun
+- **PR #8222**: fix(drc): forward DrcError.code in the --check --rerun error envelope
+- **PR #8083**: refactor: make sim model and param-file resolvers public
+- **PR #8199**: feat: klt pex names reference call-site parameters the extracted cards leave out
+- **PR #8202**: docs: say which interpreter an item-2 declared check gets and how to pin klayout
+- **PR #8198**: refactor: split bipolar BJT recognition out of extract.py into extract_bipolar
+- **PR #8193**: feat: lvs matches ASAP7 folded-stack and series-order cells under options.normalize_stacks
+- **PR #8167**: test: share one table-driven inverter builder and parameterize the derived-tap body-net tests
+- **PR #8186**: Report mapped area alongside cell count in the Tiny Tapeout benchmark
+- **PR #8139**: Retain the native KLayout DRC report and full deck logs
+- **PR #8188**: fix(sim): apply batch job ceilings to explicitly sharded runs
+- **PR #8178**: Use electrically discriminating faults in two analog benchmarks
+- **PR #8176**: Tighten differential-pair common-mode ceiling to -80 dB
+- **PR #8114**: refactor: publicize shared-core helpers, retire 8 boundary grants
+- **PR #8168**: Remove eight unused private bindings from KLayout tools and its benchmark
+- **Issue #8207** (closed): LibreLane corpora: pinned fetch script, inventory doc and skip-when-absent test helper
+- **Issue #8225** (closed): signoff_foundry_cell grades the outside-cell lapse over the capped violations[] list, so --max-violations weakens it
+- **Issue #8231** (closed): Separate pdk_models.py's NetlistSpiceWriterDelegate into pdk_spice_writer
+- **Issue #8232** (closed): flaky: test_non_asap7_pdk_is_a_byte_identical_no_op compares GDS bytes including the 1-second BGNLIB/BGNSTR timestamp
+- **Issue #8203** (closed): klt lvs --check --rerun cannot replay layout.top_cell_pins / declared_pins / pin_source_cells / rename_declared_pins, so a report needing a pin restriction always drifts in full mode
+- **Issue #8217** (closed): klt drc --check --rerun: a report recorded with --negative-control can never re-verify (fresh negative_control is None, graded drifted)
+- **Issue #8220** (closed): klt drc --check --rerun: the error envelope drops DrcError.code that a fresh run emits (e.g. negative_control_failed)
+- **Issue #8066** (closed): Promote sim and sim_request_overrides shared helpers to public and retire all 20 import-boundary grants
+- **Issue #8070** (closed): Expose the model and parameter file resolvers used by OP lint and sizing
+- **Issue #8196** (closed): klt pex: no disclosure that the extracted leg omits reference call-site parameters the extractor does not measure (e.g. nrd/nrs)
+- **Issue #8201** (closed): klt signoff --attest 2: a declared regeneration check cannot run under the klt venv's own interpreter
+- **Issue #8194** (closed): Extract bipolar device recognition out of extract.py into extract_bipolar
+- **Issue #8191** (closed): lvs: match ASAP7 folded-stack and series-order cells by series/parallel normalisation (28 cells; blocks asap7-riscv-core)
+- **Issue #8163** (closed): Parameterize the three derived-tap body-net test suites and share their inverter layout builder
+- **Issue #8180** (closed): [Epic #520] TT benchmark rows: carry cell area (not only instance count) and rank by it
+- **Issue #8137** (closed): klt drc --engine klayout: no way to keep the deck's raw .lyrdb and run log
+- **Issue #8187** (closed): klt sim batch: environment.remote.job_ceiling is absent from a sharded (remote.hosts > 1) fleet report, so an under-ceiling assessment cannot be confirmed
+- **Issue #8170** (closed): Source-follower and two-stage Miller OTA benchmarks accept their declared sizing faults
+- **Issue #8169** (closed): The differential-pair benchmark accepts its declared common-mode sizing fault
+- **Issue #8103** (closed): Promote remaining shared-core helpers to public and retire all 8 import-boundary grants
+- **Issue #8237** (closed): Sweep the GDS-write-timestamp flake class repo-wide instead of one test at a time
+- **Issue #8162** (closed): Remove eight unreferenced private leftovers orphaned by earlier refactors
+- **PR #8164**: fix(gen): snap sky130 well_island cuts onto the manufacturing grid
+- **PR #8160**: test: parameterize the MOS-array dummy-suppression LVS regression by process
+- **PR #8078**: refactor: publish sim's diagnostic classifier, corner grader and abort trailer
+- **PR #8157**: fix(pex): resolve an explicit --reference-netlist in --dry-run --extract-only
+- **PR #8124**: refactor: move portable-artifact helpers into sim_portable.py
+- **PR #8154**: docs: fix Tiny Tapeout guide pin typo, attribution, tighten pin test
+- **Issue #8138** (closed): well_island still draws off-grid cuts on sky130/sg13g2 when ring_gap_offset_um is off-grid
+- **Issue #8158** (closed): Parameterize the GF180MCU and SG13G2 MOS-array dummy suppression tests
+- **Issue #8072** (closed): Expose simulator diagnostics, engine version and corner grading to their consumers
+- **Issue #8156** (closed): Use one reference-netlist resolver for PEX extraction and dry runs
+- **Issue #8120** (closed): Consolidate portable artifact handling in sim_portable.py
+- **Issue #8126** (closed): Two wording defects in docs/guides/tinytapeout-benchmark.md
+- **Issue #4891** (closed): batch fleet runner's ngspice cannot evaluate sky130A model-library expr() parameters (runner image gap), engine_version still null
+- **Issue #5511** (closed): klt pex --dry-run: validate a multi-top request instead of refusing it
+
 ### 2026-11-29
+
+- **PR #8155**: fix: pin ABC by version in the Tiny Tapeout baseline, not by binary hash
+- **PR #8150**: refactor: derive connectivity_layers from the deck's structural, merge and recognition role sets
+- **PR #8151**: refactor: make the seven cross-verb gen_compose helpers public
+- **PR #8153**: refactor(gen): share the ASAP7 box PCell factory and registry-callback helpers
+- **PR #8148**: fix(ci): retry a transiently failed klt artifact upload once
+- **PR #8145**: feat(drc): record the klayout binary digest and add --repeat N
+- **PR #8111**: refactor: make extract's shared cross-verb helpers public, retire 8 boundary grants
+- **Issue #8121** (closed): Tiny Tapeout Phase 2 pins tie byte-exact reproduction to one yosys-abc binary build
+- **Issue #520** (closed): Epic: the Tiny Tapeout corpus as a regression and optimization benchmark
+- **Issue #8119** (closed): [Epic #520] Publish the Tiny Tapeout harness, reproduce guide and upstream offers
+- **Issue #8149** (closed): Reuse the extraction deck’s structural layers in connectivity_layers
+- **Issue #6620** (closed): Judge dispatches are reaped (~30 min) before this repo's CI settles (~37 min), so a fresh-head Judge can never reach a verdict
+- **Issue #8144** (closed): Expose gen-compose layer, footprint, MacroNets, and bbox helpers to klt route and layout-plan
+- **Issue #8146** (closed): Share ASAP7 PCell factory, describe, PDK-gate, and box helpers between asap7_finfet and asap7_tap
+- **Issue #8147** (closed): test flake: klt verify Action smoke test fails on actions/upload-artifact CreateArtifact (ECONNRESET) — recurrence of #7678
+- **Issue #8141** (closed): drc --engine klayout: a separation check returns 0 or 3 markers on byte-identical input depending on the KLayout 0.30.12 build, and varies across repeated runs on macOS
+- **Issue #8102** (closed): Promote extract-group shared helpers to public and retire all 8 import-boundary grants
 
 - **PR #8140**: docs(lvs): derive the ASAP7 keep-out recipe's counts from the known-limit table
 - **PR #8136**: Select GF180MCU interconnect corners in extract and PEX

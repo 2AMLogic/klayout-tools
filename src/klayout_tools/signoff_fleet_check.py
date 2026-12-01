@@ -12,9 +12,14 @@ the committed-report loading and diffing both checks share
 
 ``signoff_fleet.py`` re-exports the public checks, exclusion paths and
 :func:`_check_signoff_report`. :func:`check_fleet_report` imports
-:func:`build_fleet_report` inside the function. Imports from ``signoff.py``
-(:class:`SignoffError`, :func:`build_tier_report`) are also deferred
-because ``signoff.py`` imports this subsystem at its own top level.
+:func:`build_fleet_report` from ``signoff_fleet.py`` inside the
+function, and :func:`check_tier_report` similarly defers importing
+:func:`build_tier_report` from ``signoff.py`` into its body because
+``signoff.py`` imports this subsystem at its own top level, so a
+module-level back-reference would be a circular import. The error
+contract (:class:`SignoffError`) comes from the :mod:`.signoff_base`
+leaf (issue #7371), imported at module level -- that leaf sits below
+this module, so it creates no cycle.
 """
 
 from __future__ import annotations
