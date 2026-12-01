@@ -189,16 +189,17 @@ def _position_port(
 
 
 def _port_identity(port: dict[str, Any], direction: int, dbu: float) -> tuple[Any, ...]:
-    """One port per resolved, un-oriented DBU point, metal, landing pad and
-    ``direction_deg``, whether spelled as a label or a position (#8315)."""
+    """Key the resolved DBU point, metal, landing geometry and direction."""
     layer = port["layer"]
     via = port.get("via_array")
+    if via is not None:
+        via = (via["rows"], via["cols"], frozenset(via["pitch_um"].items()))
     return (
         round(port["x_um"] / dbu),
         round(port["y_um"] / dbu),
         (layer["layer"], layer["datatype"]),
         port.get("width_um"),
-        None if via is None else (via["rows"], via["cols"], via["pitch_um"]),
+        via,
         direction,
     )
 
@@ -219,9 +220,8 @@ def _attach_port(
 
     A position pin is resolved (validated) every time; a label pin once per
     spelling (one ``derive_label_ports`` call). Equal :func:`_port_identity`
-    shares one port. ``port_key`` is only the preferred name: a ``#<n>``
-    suffix keeps it apart from another port already named so. Positions are
-    child-local and escape directions are top-cell angles.
+    shares one port. A ``#<n>`` suffix distinguishes duplicate port names.
+    Positions are child-local and escape directions are top-cell angles.
     """
     direction = pin["direction_deg"] or 0  # omitted = the default, 0: same pin
     spelling: tuple[Any, ...] | None = None

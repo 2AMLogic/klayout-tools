@@ -424,3 +424,19 @@ def test_label_and_position_spellings_of_one_pad_are_one_pin(
     assert [e["label"] for e in row["endpoints"][:2]] == [
         pin.get("label") for pin in mixed
     ]
+
+
+def test_route_access_port_keeps_four_cuts_per_layer(tmp_path):
+    gds = _gf_layout(tmp_path / "pads.gds", CELLS_A_B, PLACED_A_B)
+    output = str(tmp_path / "routed.gds")
+    access = {
+        **_gf_label("A", "p1"),
+        "access": {"up_to": "metal3", "via_array": [2, 2]},
+    }
+    pins = [access, _gf_label("B", "p2", 180)]
+    report = route(_gf_request(gds, [_gf_net(pins)], output))
+    assert report["status"] == "clean"
+    geometry = _routed_geometry(output)
+    for layer in ("via1", "via2"):
+        cuts_at_a = [tuple(box) for box in geometry[layer] if box[2] < 10000]
+        assert len(cuts_at_a) == len(set(cuts_at_a)) == 4
