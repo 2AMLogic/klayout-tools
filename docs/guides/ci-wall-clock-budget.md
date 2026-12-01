@@ -26,11 +26,11 @@ measurements behind it, and what to do when it fires.
 
 Read the `basis` column in the job's step summary first, then:
 
-1. **`rolling`** — the job took longer than the median of recent `main` runs
-   allows, *and* no concurrent run was measurably slow at the same time. If the
+1. **`rolling`** — the job took longer than the median of recent `merge_group`
+   runs allows, *and* no concurrent run was measurably slow at the same time. If the
    slowdown is real, shrink it. If the new cost is justified, say so in the PR
-   and merge: the rolling baseline absorbs it by itself within a few `main`
-   runs. **Do not hand-edit `.github/ci-wall-clock-budget.json` — for a job on
+   and merge: the rolling baseline absorbs it by itself within a few
+   `merge_group` runs. **Do not hand-edit `.github/ci-wall-clock-budget.json` — for a job on
    the rolling basis, nothing in its `jobs` map is consulted.**
 2. **Believe the pool was busy?** — **re-run the whole run** (or push a fresh
    head); re-running only this job (`--failed`) re-reads the same timings. This is a real answer,
@@ -216,7 +216,11 @@ Three inputs, applied in this order, per job and for total compute.
 ### 1. A rolling baseline
 
 Each job is compared against the **median** of that same job's duration over
-the last `baseline_runs` completed runs on `baseline_branch` (`main`). The
+the last `baseline_runs` completed **`merge_group`** runs (listed by event,
+never by branch, since #8483: a push to `main` whose commit already passed its
+merge group skips the measured jobs, so a `branch=main` listing would hold
+skipped runs and the one daily scheduled run; the fetcher also re-checks each
+run's `event`, so a listing that ignored the filter cannot admit one). The
 allowance is
 
 ```
@@ -243,7 +247,7 @@ plain "latest `baseline_runs + 5` completed runs" listing therefore can hold
 fewer than `min_samples` usable runs (on 2026-10-16, 15 of the latest 20 were
 cancelled), the model never goes active and the check silently falls back to the
 fixed ceilings below ("no usable run history supplied"). The fetcher now also
-lists `main` runs with `status=success` and `status=failure` directly, merges
+lists `merge_group` runs with `status=success` and `status=failure` directly, merges
 them newest-first, and applies the same recency bounds, so the window is filled
 from usable runs however many cancelled ones sit between them. A failed extra
 listing only costs those samples. If a red run still reports `committed fixed
@@ -383,8 +387,8 @@ Everything above is in the budget file's `rolling_window` block; an unknown key
 there is a hard error (exit 2) rather than a silent fallback to defaults, so a
 typo cannot quietly disable the tuning it claims to apply. Set
 `"enabled": false` to fall back entirely to the committed ceilings.
-`max_age_days` and `history_not_before` (along with `baseline_branch`,
-`baseline_runs`, `peer_window_runs` and `min_peer_overlap_seconds`) are read by
+`max_age_days` and `history_not_before` (along with `baseline_runs`,
+`peer_window_runs` and `min_peer_overlap_seconds`) are read by
 the fetcher, which decides *which* runs are history; the check accepts them in
 the block without using them.
 
@@ -545,10 +549,10 @@ that it has no remaining reason to exist.
 
 **A pool change no longer requires re-deriving the *rolling* thresholds.**
 That was the second failure mode #2615 closed: every per-job and
-total-compute threshold on the rolling basis is derived from recent `main`
-runs, so moving jobs to another runner pool, or resizing the one they are on,
-is absorbed within `min_samples` `main` runs with nothing to hand-tune. The
-same goes for a deliberate, justified increase in a job's cost.
+total-compute threshold on the rolling basis is derived from recent
+`merge_group` runs, so moving jobs to another runner pool, or resizing the one
+they are on, is absorbed within `min_samples` `merge_group` runs with nothing
+to hand-tune. The same goes for a deliberate, justified increase in a job's cost.
 
 **It does still require two edits, and one of them is owed now.**
 
@@ -557,7 +561,7 @@ same goes for a deliberate, justified increase in a job's cost.
   pool's runs age out of it, and a listing that happens to return old runs
   compares hosted runs against the old pool (the false red described under
   [Where the history comes from](#where-the-history-comes-from)). For #2624 it
-  is `2026-09-30T15:06:07Z`. Until `min_samples` usable `main` runs exist
+  is `2026-09-30T15:06:07Z`. Until `min_samples` usable `merge_group` runs exist
   after the cutoff, jobs are judged on their fixed ceilings.
 - **Re-measure the fixed fallback.** The `jobs` ceilings,
   `total_job_budget_seconds` and the `baseline` block describe the pool they

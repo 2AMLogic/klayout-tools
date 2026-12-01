@@ -1,6 +1,6 @@
 - **`klt extract` gives a flavoured NMOS inside an isolation island that
   island's body net** (#8337, `klt extract` `schema_version` unchanged): a
-  gf180mcu `Dualgate` 6 V NMOS (or `10v0_asym_n` LDNMOS) inside a `DNWELL`
+  gf180mcu `Dualgate` 6 V NMOS inside a `DNWELL`
   island used to report its body as the deck-wide `vsubs`, while its own P+
   tie resolved to the island net. It now takes the island net,
   `vsubs_iso<n>` or the tie's label, as a default-class NMOS already did, so
