@@ -93,6 +93,7 @@ from . import (
     sim_decks_pool,
     sim_decks_staging,
     sim_staging,
+    sim_xspice_bridge,
 )
 from ._jsonnum import is_int, is_number
 from .remote_launcher import ASSUMED_THREADS_PER_CORNER, RemoteLauncher
@@ -282,7 +283,6 @@ def plan_deck_units(
     # a malformed value is a named error before any unit runs or anything
     # is uploaded, never a silently dropped option.
     ngspice_init_lines = _validate_ngspice_init(options.get("ngspice_init"))
-
     roots = sim_staging.host_resolved_roots(request)
     seen_ids: set[str] = set()
     units: list[dict[str, Any]] = []
@@ -310,6 +310,7 @@ def plan_deck_units(
         )
     if ngspice_init_lines:
         _refuse_staged_spiceinit(units)
+    sim_xspice_bridge.validate_deck_units(units)
     return units
 
 
@@ -367,7 +368,6 @@ def _plan_one_unit(
         timeout_s = _validated_timeout(timeout_s, f"{where}.timeout_s")
     else:
         timeout_s = default_timeout
-
     if _is_worker_form(entry.get("deck")):
         if not allow_worker_form:
             raise _deck_error(

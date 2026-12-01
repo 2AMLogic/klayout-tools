@@ -50,7 +50,7 @@ def _prepare_reference_stage(
     :func:`_read_reference_stage`, unchanged). For the gate-level form this
     resolves the pin-order sources, converts the Verilog to plain-element
     SPICE and collects the conversion's metadata (port aliases, case folds)
-    exactly as :func:`klayout_tools.lvs._read_reference_netlist` would --
+    exactly as :func:`klayout_tools.lvs.read_reference_netlist` would --
     same steps, same diagnostics -- so a reference the converter rejects
     names the failing input immediately rather than after extraction.
     """
