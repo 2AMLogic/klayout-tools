@@ -799,7 +799,9 @@ Pass `--min-klayout-version 0.30.12` (request field `min_klayout_version`;
 Python `run_drc_klayout_engine(..., min_klayout_version="0.30.12")`) to
 declare the application version your deck needs. Before the deck is
 launched, `klt drc` runs `klayout -v` — the same executable the deck will
-use, bounded by a 15 s timeout — and compares numeric components (`0.30.12`
+use, bounded by a 15 s wall-clock timeout (`$KLT_KLAYOUT_PROBE_TIMEOUT_S`
+raises it; see "Probe budget on a loaded host" below) — and compares numeric
+components (`0.30.12`
 is newer than `0.30.9`; decorations around the number such as `KLayout
 0.28.16` or a trailing `-1` are tolerated). A detected version below the
 minimum fails with exit `1`, naming the detected and required versions and
@@ -815,6 +817,41 @@ wheel's version moves to the additive `provenance.klayout_module_version`),
 and an unresolvable probe records `klayout_version: null` instead of
 failing a run that declared no floor and would otherwise succeed. No
 compatibility is claimed or checked when the option is omitted.
+
+#### Probe budget on a loaded host
+
+The probe's budget is wall clock, so on a loaded shared host a scheduling
+stall can trip it while the installation is fine (issue #8383: `klayout -v`
+spent 0.18 s of CPU over ~10 s of wall clock under a load average around 90
+on 16 vCPUs, and a deck making ~15 such calls in sequence had ~15 chances
+to fail that way). Set `KLT_KLAYOUT_PROBE_TIMEOUT_S` to a finite number of
+seconds `> 0` and `<= 600` to allow more time; unset or empty keeps the
+`15` s default. Both probes honor it — the strict `--min-klayout-version`
+check and the soft probe that runs without one — and `--list-rule-categories`
+resolves the binary through the same preflight.
+
+When the strict probe times out, the error names the budget it used, the
+host's 1-minute load average and logical CPU count (where the platform
+reports them) and the variable, so a stalled host reads differently from a
+broken install:
+
+```
+klt drc: cannot verify the minimum KLayout version (0.30.9): 'klayout -v'
+did not complete within 15s (host 1-minute load average 91.20 on 16 logical
+CPUs). The budget is wall-clock, so a loaded host can stall the probe while
+the installation is fine: if 'klayout -v' answers quickly when run by hand,
+raise KLT_KLAYOUT_PROBE_TIMEOUT_S (default 15, max 600); otherwise check
+the installation.
+```
+
+An invalid value (`abc`, `0`, a negative number, `nan`/`inf`, or more than
+`600`) is never ignored. With `--min-klayout-version` declared it is an
+error (exit `1`) naming the variable, the accepted range and the value, and
+KLayout is not started. Without a minimum the run still proceeds on the
+default budget and prints a `klt: warning:` line saying so (deferred under
+`--format json` like every other `klt` warning, and dropped if the run then
+fails) — the soft path gains no new failure mode. The JSON envelope is
+unchanged: only the `error.message` text differs.
 
 ### Pinning the KLayout application
 
