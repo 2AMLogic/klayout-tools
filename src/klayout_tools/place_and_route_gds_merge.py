@@ -9,15 +9,11 @@ measuring a merged cell library's own abutment-box overhang
 (:func:`_cell_library_max_overhang_um`), resolving a LEF layer name to its
 routed-net GDS ``(layer, datatype)`` pair (``_lef_net_layer_gds_map``, now in
 ``place_and_route_pin_conductor``), a region-based drawn-geometry coverage test
-(:func:`_box_is_inside_drawn_geometry`), stamping unrouted single-pin DEF
-nets with a recoverable name marker (:func:`_stamp_single_pin_def_net_names`,
-issue #1488), and the merge's own top-level orchestration
-(:func:`_merge_def_to_gds`). This mirrors the shape of the earlier
-``extract.py``/``extract_abstract.py`` (#1303), ``gen.py``/``gen_pcells``
-(#1698), ``gen_compose.py``/``gen_compose_routing.py`` (#1708), and this
-file's own STA split (#1808/#1819): a self-contained, single-purpose
-subsystem relocated verbatim out of a file that had outgrown holding stage
-orchestration *and* this.
+(:func:`_box_is_inside_drawn_geometry`), stamping single-pin DEF net names
+(:func:`_stamp_single_pin_def_net_names`, issue #1488), and validating the DEF
+before the GDS merge (:func:`_merge_def_to_gds`). Earlier splits include
+``extract_abstract`` (#1303), ``gen_pcells`` (#1698), ``gen_compose_routing``
+(#1708), and the STA subsystem (#1808/#1819).
 
 Only :func:`_merge_def_to_gds` crosses the boundary back into
 ``place_and_route.py`` -- called exactly once, from that module's own
@@ -57,6 +53,7 @@ from ._c_stdout import native_stdout_to_stderr
 from ._layout import write_layout
 from .lef_header import read_lef_macro_pin_ports
 from .place_and_route_base import PlaceAndRouteError
+from .place_and_route_def_syntax import _reject_def_empty_statements
 from .place_and_route_m4_grid import repair_m4_grid
 from .place_and_route_min_area import repair_min_area
 from .place_and_route_pin_conductor import (
@@ -495,6 +492,7 @@ def _merge_def_to_gds(
         lefdef_config.dbu = 1.0 / database_microns
 
     main_layout = kdb.Layout()
+    _reject_def_empty_statements(def_path)
     try:
         # Keep the PDK map unchanged; the derived map lives only for the read.
         with tempfile.TemporaryDirectory(prefix="klt-pin-conductor-") as tmp:

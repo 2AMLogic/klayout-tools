@@ -9,7 +9,10 @@ name: Live klt sta engine checks (every live_openroad-marked test)
 # applied by the shared `_LIVE_ONLY` decorator in
 # `tests/test_post_route_sta.py`, guarded by
 # `tests/test_live_sta_lane_registration.py`), so a new live test joins
-# this lane by construction. This manually-triggered job provisions both,
+# this lane by construction -- including the `klt place-and-route` replays of
+# LibreLane step cases in `tests/test_librelane_step_wrappers_live.py`
+# (issue #8211), which is why this lane also fetches the pinned LibreLane
+# corpora. This manually-triggered job provisions openroad and the PDK
 # exactly as `equiv-canary.yml` does (minus Yosys, which these tests do not
 # use), and fails if any test fails or is skipped. Trigger from the Actions
 # tab, or `gh workflow run post-route-sta-live.yml`, when `post_route_sta`'s
@@ -49,6 +52,17 @@ jobs:
           print('klayout', kdb.Layout().dbu)
           "
 
+      - name: Fetch the pinned LibreLane corpora
+        # tests/test_librelane_step_wrappers_live.py (issue #8211) replays
+        # `librelane-step-unit-tests` cases through `klt place-and-route`
+        # against the live openroad. Like every corpus-backed test it skips
+        # -- and so trips the SKIPPED gate below -- unless the pinned cache is
+        # present; CI otherwise never fetches it. The script is idempotent
+        # and verifies each checkout's HEAD against the pin
+        # (docs/design/librelane-corpora.md, "Pins, fetch, cache and the test
+        # helper").
+        timeout-minutes: 10
+        run: scripts/fetch-librelane-corpora.sh
       - name: Install ciel + restore/fetch the pinned sky130A PDK (device + std-cell libs)
         # Shared composite action (issue #5658): the library list is an input
         # folded into the cache key, so this std-cell consumer can no longer

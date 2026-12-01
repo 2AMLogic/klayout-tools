@@ -3943,10 +3943,15 @@ report gains `environment.remote.pool_diagnostic` and a stderr warning:
 
 It is absent when the pools agree, when the request named no
 `options.max_workers`, and when the report carries no pool (a synthesized
-failure report). Evidence only: it never changes `status`. A split run keeps
-the first slice's diagnostic on the merged report. The remedy is the runner
-image's: a worker-side fix is outside this repository, so size the list's
-serial bound for the pool you actually got, or update the image.
+failure report). The comparison follows the report, not the job's state label:
+a job that finished `failed`/`timeout` but whose collected outputs hold a
+complete deck report (see "Failed jobs: output recovery and the diagnostic you
+get") carries the diagnostic and the warning too — a pool smaller than
+requested is a leading reason such a job overran its bound. Evidence only: it
+never changes `status`. A split run keeps the first slice's diagnostic on the
+merged report, on a blocking run and on `--attach <shard map>` alike. The
+remedy is the runner image's: a worker-side fix is outside this repository, so
+size the list's serial bound for the pool you actually got, or update the image.
 
 ### Exit codes (deck mode)
 

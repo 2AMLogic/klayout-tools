@@ -39,7 +39,13 @@ type's real `.SUBCKT <cell> <pins...>` declaration from the PDK's own
 resolve is a hard error naming the missing cell, never a silent skip (the
 gluing/PDK-resolution side of this contract lives in `klt lvs`'s own
 `lvs.py`, not here, so this module stays PDK-install-free and unit-testable
-without a real PDK on disk).
+without a real PDK on disk). The one exception (issue #8291) is a cell
+type of which **every** instance is connectionless (`test_cell
+test_instance();`): an instance that names no pin binds none and needs no
+pin order, so it is written as a call to a pinless stub rather than
+aborting the conversion -- dropping it would hide the instance from the
+compare, which does verify its presence. An unknown cell with any named
+pin, `.A()` and `.A(net)` alike, still errors.
 
 **No power/ground pins carried, by design.** `docs/cli/place-and-route.md`'s
 "As-built netlist" section documents that `verilog_path` is written without
@@ -160,7 +166,7 @@ from typing import cast
 from ._verilog_text import split_top_level as _split_top_level
 from ._verilog_text import strip_verilog_comments as _strip_comments
 from .verilog_module_names import apply_module_names
-from .verilog_pin_bind import _bind_connections
+from .verilog_pin_bind import _bind_all_instances, _sub_module_by_name
 
 #: Splits the (comment-stripped) source on `endmodule` -- the one keyword in
 #: this grammar with no trailing `;`, so it cannot be handled by the
@@ -283,6 +289,11 @@ class _Instance:
     #: net for it at write time, once the stub's full declared pin list is
     #: known.
     connections: dict[str, str | list[str]] = field(default_factory=dict)
+    #: ``True`` when the instance's parenthesised connection list is empty
+    #: (`u();`): it names no pin at all, so it binds none and needs no pin
+    #: order (issue #8291). ``False`` for `u(.A())`, which names a pin even
+    #: though it leaves it open.
+    connectionless: bool = False
 
 
 @dataclass
@@ -522,7 +533,12 @@ def _parse_instance_statement(statement: str) -> _Instance:
                 # _convert_module supplies a fresh disconnected net for `.PORT()`.
                 continue
             expressions[port_name] = expr
-    return _Instance(cell=cell, name=inst_name, expressions=expressions)
+    return _Instance(
+        cell=cell,
+        name=inst_name,
+        expressions=expressions,
+        connectionless=not body,
+    )
 
 
 def _resolve_instance_connections(
@@ -1073,19 +1089,21 @@ def _parse_with_names(text: str) -> tuple[list[dict[str, object]], dict[str, str
 
     Each entry is ``{"name": str, "ports": list[str], "instances":
     list[{"cell": str, "name": str, "connections": dict[str, str |
-    list[str]]}], "port_aliases": dict[str, str]}`` -- plain
-    JSON-serialisable primitives, mirroring every other pure-library
-    function in this repo. ``ports`` is already bit-expanded (a ``[15:0]``
-    bus port becomes 16 individual entries); ``connections`` values are
-    already alias-resolved (a preceding ``assign`` is transparent to every
-    consumer of this data). A ``connections`` value is one net name for a
-    scalar connection, or -- for a multi-bit connection onto a vector port
-    (a concatenation, a range slice, a sized constant wider than one bit, or
-    a whole declared bus; issue #2657) -- the MSB-first list of per-bit net
-    names, bound to the port's real per-bit pins only later, by
+    list[str]], "connectionless": bool}], "port_aliases": dict[str, str]}``
+    -- plain JSON-serialisable primitives, mirroring every other
+    pure-library function in this repo. ``ports`` is already bit-expanded (a
+    ``[15:0]`` bus port becomes 16 individual entries); ``connections``
+    values are already alias-resolved (a preceding ``assign`` is transparent
+    to every consumer of this data). A ``connections`` value is one net name
+    for a scalar connection, or -- for a multi-bit connection onto a vector
+    port (a concatenation, a range slice, a sized constant wider than one
+    bit, or a whole declared bus; issue #2657) -- the MSB-first list of
+    per-bit net names, bound to the port's real per-bit pins only later, by
     :func:`convert_gate_level_verilog`. A plain ``assign`` between two
     declared buses aliases bit for bit, so ``port_aliases`` keys are then
-    the bit-expanded port names.
+    the bit-expanded port names. ``connectionless`` (issue #8291) is ``True``
+    for an instance with an empty connection list (``u();``), which leaves
+    ``connections`` empty exactly as ``u(.A())`` does.
     ``port_aliases`` (issue #2021, see :func:`_port_aliases`) is
     ``{<port>: <canonical net>}`` for every declared port whose only
     Verilog-level connection is an ``assign`` -- empty for every module that
@@ -1112,6 +1130,7 @@ def _parse_with_names(text: str) -> tuple[list[dict[str, object]], dict[str, str
             {
                 "cell": inst.cell,
                 "name": inst.name,
+                "connectionless": inst.connectionless,
                 "connections": {
                     port: (
                         [_resolve_alias(bit, module.aliases) for bit in net]
@@ -1152,7 +1171,7 @@ def collect_gate_level_port_aliases(text: str) -> dict[str, dict[str, str]]:
     (no side effects, safe to call any number of times against the same
     text).
 
-    ``klayout_tools.lvs._read_reference_netlist`` calls this once, right
+    ``klayout_tools.lvs.read_reference_netlist`` calls this once, right
     after its own (already-successful) :func:`convert_gate_level_verilog`
     call, and hands the result to ``run_lvs`` as an *output* parameter
     (mirroring ``placeholder_value_classes``'s own pattern), which
@@ -1171,15 +1190,19 @@ def collect_gate_level_port_aliases(text: str) -> dict[str, dict[str, str]]:
 
 #: Matches a `.subckt`/`.SUBCKT` header line (SPICE directives are
 #: case-insensitive), capturing the cell name and its declared pin list --
-#: used by :func:`parse_subckt_pin_orders` to read a real PDK library file's
-#: own pin order, never a second, hardcoded convention.
-_SUBCKT_HEADER_RE = re.compile(r"^\.subckt\s+(\S+)\s+(.*)$", re.IGNORECASE)
+#: empty for a zero-pin `.subckt <name>` header (issue #8291) -- used by
+#: :func:`parse_subckt_pin_orders` to read a real PDK library file's own pin
+#: order, never a second, hardcoded convention.
+_SUBCKT_HEADER_RE = re.compile(r"^\.subckt\s+(\S+)(?:\s+(.*))?$", re.IGNORECASE)
 
 
 def parse_subckt_pin_orders(text: str) -> dict[str, list[str]]:
     """Parse every ``.subckt <name> <pin> ...`` header in a PDK library's
     ``.spice``/``.cdl`` file ``text`` into ``{<name>: [<pin>, ...]}``, in
     the file's own declared order.
+
+    A zero-pin ``.subckt <name>`` header parses to ``[]`` (issue #8291) -- an
+    explicit declaration that the cell has no pins, not a header to skip.
 
     Ignores everything else in the file (the device-level body of each
     subcircuit, comments, ``.model`` cards) -- this reads pin order only,
@@ -1203,7 +1226,7 @@ def parse_subckt_pin_orders(text: str) -> dict[str, list[str]]:
         if match is None:
             continue
         cell_name = match.group(1)
-        pins = match.group(2).split()
+        pins = (match.group(2) or "").split()
         pin_orders[cell_name] = pins
     return pin_orders
 
@@ -1232,7 +1255,13 @@ def convert_gate_level_verilog(
     the module docstring's "Shape of the conversion" and "No power/ground
     pins carried" sections for exactly which pins that stub declares and
     why). A cell type that resolves as neither is :class:`VerilogNetlistError`,
-    naming the instance and cell type -- never a silent skip.
+    naming the instance and cell type -- never a silent skip. The one
+    exception (issue #8291) is such a cell type of which **every** instance
+    is connectionless (`u();`): it is written as a pinless stub
+    (``.SUBCKT <cell>`` / ``.ENDS <cell>``) and a call with no nets, since an
+    instance that names no pin needs no pin order and dropping it would hide
+    it from the compare. An unknown cell with any named pin -- `.A()` and
+    `.A(net)` alike -- still errors.
 
     A multi-bit connection (issue #2657) is bound here, where the real pin
     names are first known, by :func:`_bind_connections`: a library cell's
@@ -1265,11 +1294,11 @@ def convert_gate_level_verilog(
             nets = [
                 connections.get(pin, f"__NC_{instance['name']}_{pin}__") for pin in pins
             ]
-            out.append(f"X{_sanitize(instance['name'])} {' '.join(nets)} {cell}")
+            out.append(" ".join([f"X{_sanitize(instance['name'])}", *nets, cell]))
         out.append(f".ENDS {module['name']}")
 
     for cell, pins in stub_pin_order.items():
-        out.append(f".SUBCKT {cell} {' '.join(pins)}")
+        out.append(f".SUBCKT {cell} {' '.join(pins)}".rstrip())
         out.append(f".ENDS {cell}")
 
     return "\n".join(out) + "\n"
@@ -1368,7 +1397,7 @@ def convert_gate_level_verilog_expanded(
                     connections.get(pin, f"__NC_{instance['name']}_{pin}__")
                     for pin in pins
                 ]
-            out.append(f"X{_sanitize(instance['name'])} {' '.join(nets)} {cell}")
+            out.append(" ".join([f"X{_sanitize(instance['name'])}", *nets, cell]))
         out.append(f".ENDS {module['name']}")
 
     out.extend(body.rstrip("\n") for body in bodies.values())
@@ -1381,83 +1410,39 @@ def _library_pin_orders(
     """``{<library cell>: <real PDK pin order>}`` for every instantiated cell
     type that is not a call to another parsed module, in encounter order --
     all resolved before any connection is bound, since a multi-bit
-    connection (issue #2657) can only be bound against real pin names."""
+    connection (issue #2657) can only be bound against real pin names.
+
+    A cell type the lookup does not resolve is ``[]`` when every instance of
+    it, across all modules, is connectionless (issue #8291) -- an instance
+    that names no pin needs no pin order -- and an error otherwise, decided
+    per cell type only once every instance has been seen."""
     module_names = {module["name"] for module in modules}
-    real_orders: dict[str, list[str]] = {}
+    lookups: dict[str, list[str] | None] = {}
+    named_pins: set[str] = set()
     for module in modules:
         for instance in module["instances"]:  # type: ignore[attr-defined]
             cell = instance["cell"]
-            if cell in module_names or cell in real_orders:
+            if cell in module_names:
                 continue
-            real_order = pin_order_lookup(cell)
-            if real_order is None:
-                raise VerilogNetlistError(
-                    f"library cell '{cell}' has no resolvable pin order (no "
-                    "matching '.subckt' declaration in the resolved PDK "
-                    "library) -- pass the correct 'reference.library' (and "
-                    "'reference.pdk'/'reference.pdk_root' if needed), or "
-                    "confirm this cell type ships in that library"
-                )
+            if cell not in lookups:
+                lookups[cell] = pin_order_lookup(cell)
+            if not instance["connectionless"]:
+                named_pins.add(cell)
+    real_orders: dict[str, list[str]] = {}
+    for cell, real_order in lookups.items():
+        if real_order is not None:
             real_orders[cell] = list(real_order)
-    return real_orders
-
-
-def _bind_all_instances(
-    modules: list[dict[str, object]],
-    real_orders: dict[str, list[str]],
-    *,
-    port_case_folds: list[dict[str, str]] | None = None,
-) -> tuple[list[list[dict[str, str]]], dict[str, list[str]]]:
-    """``(bound, stub_pin_order)``: every instance's ``{<pin>: <net>}``
-    binding (:func:`_bind_connections`), per module, in instance order; and
-    each library cell's black-box stub pin list -- the union of the pins
-    actually connected across every instance of that cell type, in the
-    real PDK declared order. A connection to a pin the library cell does
-    not declare is an error naming every such pin across the cell type."""
-    bound: list[list[dict[str, str]]] = []
-    used_pins: dict[str, set[str]] = {cell: set() for cell in real_orders}
-    unknown_pins: dict[str, set[str]] = {cell: set() for cell in real_orders}
-    for module in modules:
-        module_bound: list[dict[str, str]] = []
-        for instance in module["instances"]:  # type: ignore[attr-defined]
-            cell = instance["cell"]
-            library = cell in real_orders
-            pins: list[str] = (
-                real_orders[cell]
-                if library
-                else _sub_module_by_name(modules, cell)["ports"]  # type: ignore[assignment]
-            )
-            pin_nets, unknown = _bind_connections(
-                instance,
-                pins,
-                library=library,
-                port_case_folds=port_case_folds,
-            )
-            if library:
-                used_pins[cell].update(pin_nets)
-                unknown_pins[cell].update(unknown)
-            module_bound.append(pin_nets)
-        bound.append(module_bound)
-
-    stub_pin_order: dict[str, list[str]] = {}
-    for cell, real_order in real_orders.items():
-        if unknown_pins[cell]:
+        elif cell not in named_pins:
+            real_orders[cell] = []
+        else:
             raise VerilogNetlistError(
-                f"library cell '{cell}' is instantiated with connection(s) to "
-                f"pin(s) {sorted(unknown_pins[cell])!r} that are not in its "
-                f"resolved PDK pin list {real_order!r}"
+                f"library cell '{cell}' has no resolvable pin order (no "
+                "matching '.subckt' declaration in the resolved PDK "
+                "library) -- pass the correct 'reference.library' (and "
+                "'reference.pdk'/'reference.pdk_root' if needed), or "
+                "confirm this cell type ships in that library"
             )
-        stub_pin_order[cell] = [pin for pin in real_order if pin in used_pins[cell]]
-    return bound, stub_pin_order
-
-
-def _sub_module_by_name(
-    modules: list[dict[str, object]], name: str
-) -> dict[str, object]:
-    for module in modules:
-        if module["name"] == name:
-            return module
-    raise VerilogNetlistError(f"module '{name}' is not defined")  # pragma: no cover
+    return real_orders
 
 
 #: Mirrors `klayout_tools.extract_abstract._sanitize_instance_name`'s

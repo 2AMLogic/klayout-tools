@@ -21,6 +21,7 @@ one.
 
 from __future__ import annotations
 
+import os
 from typing import Any, NamedTuple
 
 from ._power_activity import validate_power_activity
@@ -184,6 +185,7 @@ def _validate_request_level(
     sweep_corners = _validate_sweep_corners(pdk_spec.get("sweep_corners"))
 
     floorplan = _validate_floorplan(request["floorplan"])
+    floorplan = _resolve_floorplan_def_path(floorplan, request_dir)
     library = _validate_library(request.get("library"), cell_library)
     io_spec = _validate_io(request.get("io"), cell_library, library)
     # Issue #3885: a pattern naming no real port is an error, never a silent
@@ -266,3 +268,35 @@ def _validate_request_level(
         post_route_sdf=post_route_sdf,
         multicycle=multicycle,
     )
+
+
+def _resolve_floorplan_def_path(
+    floorplan: dict[str, Any], request_dir: str
+) -> dict[str, Any]:
+    """Issue #8295: anchor a relative ``floorplan.def_path`` on the request
+    file's own directory -- the rule ``netlist`` and ``macros[].lef`` follow
+    and ``docs/cli/place-and-route.md`` promises for it.
+
+    ``_floorplan_init_lines`` writes ``def_path`` into the floorplan Tcl
+    verbatim and OpenROAD runs in the caller's cwd, so a relative value used
+    to resolve against wherever ``klt place-and-route`` was invoked from:
+    ``ORD-0003`` from any directory but the request's own, or a same-named
+    DEF there read silently instead. Only a non-empty relative string under
+    the ``def`` method is rewritten; an absolute path and every other method
+    come back as-is, and nothing is judged here (a missing DEF stays
+    OpenROAD's own ``ORD-0003``). Returns a new dict and never touches the
+    request document: the batch backend uploads the raw request for a runner
+    that resolves it against its own staged request directory.
+    """
+    def_path = floorplan.get("def_path")
+    if (
+        floorplan.get("method") != "def"
+        or not isinstance(def_path, str)
+        or not def_path
+        or os.path.isabs(def_path)
+    ):
+        return floorplan
+    return {
+        **floorplan,
+        "def_path": os.path.abspath(os.path.join(request_dir, def_path)),
+    }
