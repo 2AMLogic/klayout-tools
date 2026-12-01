@@ -1,7 +1,8 @@
 """``klt route`` -- several pins on one cell, and ``direction_deg``'s frame
-(#8241 review): pins that name the same place with a different ``layer``,
-``direction_deg``, ``layers`` or ``access`` are distinct pins, each validated
-and routed on its own, and ``direction_deg`` is in the top-cell frame.
+(#8241 review): pins whose resolved ports differ in point, ``layer``, landing
+pad or ``direction_deg`` are distinct pins, each validated and routed on its
+own; one pad spelled as a label and as a position is one pin (#8315); and
+``direction_deg`` is in the top-cell frame.
 
 Shares the hand-built gf180mcuD layout helpers of ``test_route_multipin``.
 """
@@ -363,3 +364,79 @@ def test_off_layout_position_returns_json_error(tmp_path, capsys, x_um, y_um):
     error = json.loads(capsys.readouterr().err)["error"]
     assert error["code"] == "unknown_pin"
     assert {k: error[k] for k in pin} == pin
+
+
+@pytest.mark.parametrize(
+    "a_trans",
+    [
+        pytest.param(kdb.Trans(0, False, 0, 0), id="none"),
+        pytest.param(kdb.Trans(0, True, 0, 2000), id="mirror_y"),
+    ],
+)
+@pytest.mark.parametrize("order", ["label_first", "position_first"])
+@pytest.mark.parametrize(
+    "others",
+    [
+        pytest.param([], id="two_pin"),
+        pytest.param([_gf_label("B", "p2", 180)], id="three_pin"),
+        pytest.param(
+            [_gf_label("B", "p2", 180), _gf_label("B", "p3", 180)], id="four_pin"
+        ),
+    ],
+)
+def test_label_and_position_spellings_of_one_pad_are_one_pin(
+    tmp_path, a_trans, order, others
+):
+    """``A.p1`` named once by its label and once by its child-local point is
+    one pin, like the same spelling twice: no zero-length leg, no second via
+    stack, and the net label stays where the single-spelling net puts it.
+    Each endpoint still reports the spelling it was requested with."""
+    gds = _gf_layout(tmp_path / "top.gds", CELLS_A_B, [("A", a_trans), PLACED_A_B[1]])
+    by_label, by_position = _gf_label("A", "p1"), _gf_position("A", 1, 1)
+
+    def run(name, pins_a):
+        output = str(tmp_path / f"routed_{name}.gds")
+        report = route(_gf_request(gds, [_gf_net(pins_a + others)], output))
+        assert report["status"] == "clean", name
+        return report["routes"], _routed_geometry(output)
+
+    def without_labels(routes):
+        rows = json.loads(json.dumps(routes))
+        for row in rows:
+            for endpoint in row["endpoints"] + [
+                e for leg in row.get("legs", []) for e in leg["endpoints"]
+            ]:
+                del endpoint["label"]
+        return rows
+
+    mixed = [by_label, by_position]
+    if order == "position_first":
+        mixed.reverse()
+    baseline_routes, baseline_geometry = run("label_twice", [by_label, by_label])
+    routes, geometry = run(order, mixed)
+    assert geometry == baseline_geometry
+    assert without_labels(routes) == without_labels(baseline_routes)
+    row = routes[0]
+    if others:
+        assert len(row["legs"]) == len(others)
+        assert all(leg["length_um"] > 0 for leg in row["legs"])
+    assert len(geometry["labels"]) == 1
+    assert [e["label"] for e in row["endpoints"][:2]] == [
+        pin.get("label") for pin in mixed
+    ]
+
+
+def test_route_access_port_keeps_four_cuts_per_layer(tmp_path):
+    gds = _gf_layout(tmp_path / "pads.gds", CELLS_A_B, PLACED_A_B)
+    output = str(tmp_path / "routed.gds")
+    access = {
+        **_gf_label("A", "p1"),
+        "access": {"up_to": "metal3", "via_array": [2, 2]},
+    }
+    pins = [access, _gf_label("B", "p2", 180)]
+    report = route(_gf_request(gds, [_gf_net(pins)], output))
+    assert report["status"] == "clean"
+    geometry = _routed_geometry(output)
+    for layer in ("via1", "via2"):
+        cuts_at_a = [tuple(box) for box in geometry[layer] if box[2] < 10000]
+        assert len(cuts_at_a) == len(set(cuts_at_a)) == 4
