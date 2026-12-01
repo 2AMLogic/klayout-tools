@@ -3168,13 +3168,8 @@ def _run_sim_corners(
         checkpoint_path, resume=bool(resume), fingerprint=shard_fingerprint
     )
 
-    # Issue #5775: `--resume` harvests a retained shard map (#3896) *before*
-    # the dispatch set is computed, shrinking `dispatch_points` to what is
-    # genuinely outstanding; a finished run's completion record (#8379)
-    # covers it all locally. Skipped for `--attach`, `--submit-only`
-    # (refused with `--resume` before any S3 write) and `--dry-run`.
-    # Frozen before the reuse step: a completion record is accepted only for
-    # the same resolved circuit (top netlist plus transitive `.include`s).
+    # #5775/#8379: `--resume` harvests a retained map or reuses a completion record
+    # (sim_batch_complete) before dispatch; digests are frozen first for its identity.
     netlist_digests = sim_env_report.NetlistDigests.capture(
         request, netlist_path, repo_root=repo_root
     )
@@ -3653,9 +3648,7 @@ def _run_sim_corners(
         and corners_lost == 0
         and not sharded_attach
     ):
-        # Issue #8379: record the finished run for `--resume`, then drop the
-        # map (#3300). A sharded `--attach` keeps its map (#4721): `klt pex
-        # --attach` removes the maps once its whole multi-leg run succeeded.
+        # #8379: record for `--resume`, drop the map (#3300); sharded `--attach` keeps
         sim_batch_complete.finish(
             artifacts_dir,
             shard_fingerprint,
