@@ -998,10 +998,9 @@ jobs:
         # 3.14 is the current CPython release: `requires-python` declares no
         # upper bound, so this repo already claims to install and run there --
         # the leg exists so that claim is tested rather than asserted (issue
-        # #2593). Each new leg costs a real ~370-420s of CI compute against
-        # .github/ci-wall-clock-budget.json's total, so add one deliberately:
-        # a leg per interpreter this package actually claims to support, not
-        # one per interpreter that exists.
+        # #2593). On 2026-12-01 the five serial jobs in run 46656303304
+        # each took 33–55 minutes, including setup and the 3.12 coverage run.
+        # Add a leg when the package commits to supporting another interpreter.
         python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -1426,12 +1425,16 @@ jobs:
         # No --cov-fail-under: measure first, ratchet in a follow-up. Config
         # lives in pyproject.toml's [tool.coverage.*]; see
         # docs/guides/test-coverage.md.
-        run: uv run --frozen --extra dev --extra functional-verification pytest $COV_ARGS
+        run: |
+          read -r -a pytest_args <<< "$COV_ARGS $XDIST_ARGS"
+          uv run --frozen --extra dev --extra functional-verification pytest "${pytest_args[@]}"
         env:
           GH_TOKEN: ${{ github.token }}
           PDK_ROOT: ${{ github.workspace }}/pdks/sky130-liberty
           PDK: sky130A
           COV_ARGS: ${{ matrix.python-version == '3.12' && '--cov --cov-report=json:coverage.json --cov-report=term' || '' }}
+          # The 3.14 pilot keeps each file's module-scoped fixtures on one worker.
+          XDIST_ARGS: ${{ matrix.python-version == '3.14' && '-n auto --dist=loadfile --durations=50' || '' }}
 
       - name: Assert the real sv2v synthesis tests ran (no silent skip)
         # The real frontend must run on the provisioned sv2v/Yosys/sky130
