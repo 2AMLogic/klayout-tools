@@ -57,9 +57,10 @@ def attest_corpus(record_property):
 
 @pytest.fixture(scope="module")
 def native_klayout_version() -> str | None:
-    if cases.KLAYOUT_BINARY is None:
+    binary = cases.klayout_binary()
+    if binary is None:
         pytest.skip(cases.NO_KLAYOUT)
-    return _klayout_app_version(cases.KLAYOUT_BINARY)
+    return _klayout_app_version(binary)
 
 
 @pytest.fixture
@@ -200,13 +201,13 @@ def test_klayout_xor_polygon_count_is_the_metric_the_handler_asserts(
     streams the case names.
 
     LibreLane's XOR is polygons only and skips ``KLAYOUT_XOR_IGNORE_LAYERS``;
-    ``klt diff`` compares labels too and ignores no layer. So the row sums
-    ``xor_polygon_count`` over the layers outside the case's ignore list --
-    the count LibreLane's metric reports -- and asserts that against the
-    handler. The label result is recorded as its own fact: it is why a
-    zero-polygon case still exits ``3``. Where the whole-stream count exceeds
-    the ignore-aware one, the extra polygons must lie on ignored layers: the
-    explained disagreement of ``003-ignored_layer``, not a bug.
+    ``klt diff`` compares labels too and ignores no layer. So the row asserts
+    the exact nonzero polygon count per layer (the case table's ``layers``, so
+    an ignored layer's polygon that vanishes or moves is caught), the sum over
+    the layers outside the case's ignore list -- the count LibreLane's metric
+    reports -- against the handler, and the label result on its own: three
+    layers differ in every valid case, which is why a zero-polygon case still
+    exits ``3``.
     """
     config = cases.config_of("klayout.xor", row.case)
     case = cases.case_dir("klayout.xor", row.case)
@@ -239,13 +240,10 @@ def test_klayout_xor_polygon_count_is_the_metric_the_handler_asserts(
         for name in config["KLAYOUT_XOR_IGNORE_LAYERS"]
     }
     counted = sum(count for layer, count in by_layer.items() if layer not in ignore)
+    nonzero = {layer: count for layer, count in by_layer.items() if count}
     record_property(
         "klt_xor_polygons_by_layer",
-        json.dumps(
-            sorted(
-                f"{layer}/{datatype}" for (layer, datatype), n in by_layer.items() if n
-            )
-        ),
+        json.dumps(sorted(f"{layer}/{datatype}" for layer, datatype in nonzero)),
     )
     record_property(
         "klt_xor_ignore_layers", json.dumps(config["KLAYOUT_XOR_IGNORE_LAYERS"])
@@ -256,13 +254,16 @@ def test_klayout_xor_polygon_count_is_the_metric_the_handler_asserts(
         "klt_label_layers_differing", report["labels"]["different_layer_count"]
     )
     record_property("klt_exit", run.code)
+    # The exact polygons per layer, so a difference that moves to another layer
+    # or vanishes from an ignored one is caught, not only a changed sum.
+    assert nonzero == row.layers
     assert counted == row.expected
-    if sum(by_layer.values()) != counted:
-        assert {layer for layer, count in by_layer.items() if count} <= ignore, (
-            "klt found polygons outside the case's ignore list"
-        )
-    if counted == 0:
-        assert (run.code, report["labels"]["equal"]) == (3, False)
+    # Every valid case differs in labels on the same layers, so each exits 3
+    # whatever its polygon count.
+    assert report["labels"]["equal"] is False
+    assert report["labels"]["different_layer_count"] == cases.XOR_LABEL_LAYERS_DIFFERING
+    assert len(report["labels"]["layers"]) == cases.XOR_LABEL_LAYERS_DIFFERING
+    assert run.code == 3
 
 
 @pytest.mark.parametrize("row", cases.MAGIC_VALID, ids=lambda row: row.case)
@@ -453,8 +454,8 @@ def test_netgen_lvs_stops_at_a_documented_input_error(
     second file (no resolvable pin order) and the layout in subcircuit-call
     form (#8306).
     """
-    if engine == "netgen" and cases.NETGEN_BINARY is None:
-        pytest.skip("netgen is not installed on this machine")
+    if engine == "netgen" and cases.netgen_binary() is None:
+        pytest.skip(cases.NO_NETGEN)
     pin_orders = _lvs_inputs(row)
     for probe, (verilog, diagnostics) in enumerate(row.probes):
         request = _lvs_request(tmp_path, row, engine, verilog, pin_orders)
@@ -481,8 +482,8 @@ def test_netgen_lvs_spm_reaches_the_comparison(
     guide records separately. A klt that starts matching, or refuses again,
     flips the row and it is re-measured.
     """
-    if engine == "netgen" and cases.NETGEN_BINARY is None:
-        pytest.skip("netgen is not installed on this machine")
+    if engine == "netgen" and cases.netgen_binary() is None:
+        pytest.skip(cases.NO_NETGEN)
     expected = row.compared[engine]
     request = _lvs_request(tmp_path, row, engine, ("spm.pnl.v",), _lvs_inputs(row))
     run = cases.klt(capsys, "lvs", str(request))

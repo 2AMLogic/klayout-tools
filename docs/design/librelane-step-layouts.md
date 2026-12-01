@@ -42,9 +42,9 @@ it needs.
 | ---- | -------------- | --------- |
 | `requires_corpus("step-unit-tests")` | every row | the corpus cache is absent (CI does not fetch it). A cache at the wrong commit is **not** skipped: the row runs and `corpus_root` refuses, naming the remedy |
 | a real sky130A install (`klt pdk find`) | the PDK-native deck, the DEF→GDS merge, the PDK pin-order files | no `~/.ciel`, `~/.volare`, `$PDK_ROOT` or `~/pdks` variant ships the file a row needs (CI stages Liberty data only) |
-| standalone `klayout` | native-deck DRC rows | binary absent from `$PATH`. KLayout LVS uses the Python module and can run without the binary |
+| standalone `klayout` | native-deck DRC rows | no runnable binary under the DRC engine's resolution: `$KLT_KLAYOUT_BINARY` if set, else `klayout` on `$PATH` (a named but unrunnable override skips; it never falls back to `$PATH`). The version probe and recorded `klt_native_klayout_version` read that same executable. KLayout LVS uses the Python module and can run without the binary |
 | standalone KLayout ≥ 0.30.12 | native-deck clean assertions for `klayout.drc/002-drc_vios` and `magic.drc/003-no-drc` | binary version below 0.30.12 or unreadable. On 0.30.10 the native deck reports four `m3.4` findings on these inputs. [#8394](https://github.com/2AMLogic/klayout-tools/issues/8394) |
-| the `netgen` binary | the netgen-engine LVS rows | not on `$PATH`; the `klayout`-engine rows still run |
+| a Netgen binary | the netgen-engine LVS rows | none resolves under `klt lvs`'s order: `$KLT_NETGEN_BINARY`, then `netgen`, then `netgen-lvs` (Debian/Ubuntu) on `$PATH`; the `klayout`-engine rows still run |
 
 Without the cache every row skips with the helper's reason; that is the
 default `pytest` run in CI.
@@ -73,7 +73,7 @@ them. The correspondences, read from LibreLane at `8494d4fea0dd`:
 | LibreLane step | What it runs | The klt equivalent a row drives |
 | -------------- | ------------- | ------------------------------- |
 | `KLayout.DRC` (`run_sky130`) | `klayout -b -zz -r $KLAYOUT_DRC_RUNSET -rd input=… -rd topcell=$DESIGN_NAME -rd feol=… -rd beol=… -rd floating_metal=… -rd offgrid=… -rd seal=…`; the metric is the sum of every category's items in the `.lyrdb` (`xml_drc_report_to_json.py`) | `klt drc <gds> --engine klayout --pdk sky130A --deck-file <KLAYOUT_DRC_RUNSET> --top $DESIGN_NAME --deck-var <k>=<v>` for each `KLAYOUT_DRC_OPTIONS` entry, booleans rendered lowercase as `run_sky130` renders them |
-| `KLayout.XOR` | `ruby xor.drc --top $DESIGN_NAME --ignore "L1;L2" a.magic.gds b.klayout.gds`: a per-layer polygon XOR over every layer outside `KLAYOUT_XOR_IGNORE_LAYERS`, summed into `design__xor_difference__count` | `klt diff <mag_gds> <klayout_gds> --top $DESIGN_NAME --flattened`; the row sums `xor_polygon_count` over the layers outside the ignore list |
+| `KLayout.XOR` | `ruby xor.drc --top $DESIGN_NAME --ignore "L1;L2" a.magic.gds b.klayout.gds`: a per-layer polygon XOR over every layer outside `KLAYOUT_XOR_IGNORE_LAYERS`, summed into `design__xor_difference__count` | `klt diff <mag_gds> <klayout_gds> --top $DESIGN_NAME --flattened`; the row asserts the exact nonzero `xor_polygon_count` per layer, the sum outside the ignore list, and the label difference on three layers (exit 3) |
 | `Magic.DRC` | Magic on the GDS (`MAGIC_DRC_USE_GDS=true`) or on the DEF against the cell LEFs (`false`) | the GDS through `klt drc`; the DEF through `klt place-and-route --from-def` first (its `hdl_toplevel` and `pdk.cell_library` from `DESIGN_NAME` and `STD_CELL_LIBRARY`), then `klt drc` on the merged stream |
 | `Netgen.LVS` | Netgen on `state_in.spice` against `state_in.pnl.v`, with the pin orders of `CELL_SPICE_MODELS` | `klt lvs` with `layout.netlist`, `reference.form: gate-level-verilog` and `reference.pin_order_files` naming the same five SPICE files |
 
@@ -287,9 +287,9 @@ uv run --extra dev pytest tests/test_librelane_step_layouts.py \
   --junitxml=/tmp/step-layouts.xml -rs
 grep -o 'name="klt_[a-z_]*" value="[^"]*"' /tmp/step-layouts.xml | sort | uniq -c
 
-C=.cache/librelane-corpora/step-unit-tests/by_id
-for c in klayout.drc/*/ klayout.xor/*/ magic.drc/*/ netgen.lvs/*/; do
-  echo "== $c"; cat "$C/$c/handler.py" 2>/dev/null || echo "(no handler.py: the default one)"
+C="$PWD/.cache/librelane-corpora/step-unit-tests/by_id"
+for c in "$C"/klayout.drc/*/ "$C"/klayout.xor/*/ "$C"/magic.drc/*/ "$C"/netgen.lvs/*/; do
+  echo "== $c"; cat "$c/handler.py" 2>/dev/null || echo "(no handler.py: the default one)"
 done
 grep -n 'KLAYOUT_DRC_RUNSET\|"KLAYOUT_DRC_OPTIONS"' -A6 $C/klayout.drc/001-drc_clean/config.json
 diff $C/magic.drc/005-bad-def/inverter.def $C/magic.drc/ignored-004-no-drc-def/inverter.def

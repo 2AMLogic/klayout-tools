@@ -17,6 +17,7 @@ the PDK-native one, so counts legitimately differ where the class agrees.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,6 +27,10 @@ import pytest
 from helpers.librelane_corpus import corpus_root
 from klayout_tools import pdk as pdk_module
 from klayout_tools.cli import main
+from klayout_tools.drc import DrcError
+from klayout_tools.drc_klayout_app import _resolve_klayout_executable
+from klayout_tools.lvs_base import LvsError
+from klayout_tools.lvs_netgen import _resolve_netgen_binary
 
 #: The corpus every row reads; its pin is attested per row from the cache.
 CORPUS = "step-unit-tests"
@@ -60,9 +65,33 @@ SIMULATION_FORM = "simulation (subcircuit-call) form"
 #: whose rule coverage is unproven (``coverage_unknown``), never a clean one.
 VERDICT_EXIT = {"clean": 0, "violations": 3}
 
-KLAYOUT_BINARY = shutil.which("klayout")
-NETGEN_BINARY = shutil.which("netgen")
 NO_KLAYOUT = "klayout binary is not installed on this machine"
+NO_NETGEN = "netgen is not installed on this machine"
+#: The label difference of every valid XOR case: three label layers
+#: (68/5, 70/5, 72/5) hold labels only the Magic stream carries.
+XOR_LABEL_LAYERS_DIFFERING = 3
+
+
+def klayout_binary() -> str | None:
+    """The standalone KLayout executable ``klt drc --engine klayout`` will run:
+    the engine's own resolution (``$KLT_KLAYOUT_BINARY``, else ``klayout`` on
+    ``PATH``). ``None`` when none is runnable -- including a named override
+    that is not, where the engine errors rather than falling back."""
+    try:
+        executable, _ = _resolve_klayout_executable(None)
+    except DrcError:
+        return None
+    return shutil.which(executable)
+
+
+def netgen_binary() -> str | None:
+    """The Netgen executable ``klt lvs --engine netgen`` will launch: the
+    engine's own resolution (``$KLT_NETGEN_BINARY``, then ``netgen``, then
+    Debian/Ubuntu's ``netgen-lvs``). ``None`` when none resolves."""
+    try:
+        return _resolve_netgen_binary({}, os.getcwd())
+    except LvsError:
+        return None
 
 
 @dataclass(frozen=True)
@@ -226,12 +255,22 @@ class XorRow:
     case: str
     upstream: str
     expected: int | None
+    #: ``klt diff``'s nonzero ``xor_polygon_count`` per ``(layer, datatype)``,
+    #: whole stream and ignore list included, measured on the pinned inputs.
+    layers: dict[tuple[int, int], int] = field(default_factory=dict)
 
 
 KLAYOUT_XOR = [
     XorRow("001-success", "no handler.py: the default one, the step must finish", 0),
-    XorRow("002-failure", "assert design__xor_difference__count == 1", 1),
-    XorRow("003-ignored_layer", "assert design__xor_difference__count == 0", 0),
+    XorRow(
+        "002-failure", "assert design__xor_difference__count == 1", 1, {(69, 20): 1}
+    ),
+    XorRow(
+        "003-ignored_layer",
+        "assert design__xor_difference__count == 0",
+        0,
+        {(69, 20): 1},
+    ),
     XorRow(
         "004-bad_gds",
         "StepError raised and 'Stream has unknown format' in the log",
