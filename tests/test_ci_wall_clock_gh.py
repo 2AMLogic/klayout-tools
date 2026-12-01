@@ -27,6 +27,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import quote
 
@@ -36,12 +37,7 @@ REPO_ROOT = Path(__file__).parent.parent
 FETCH_SCRIPT = REPO_ROOT / "scripts" / "fetch_ci_wall_clock_history.py"
 
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
-from ci_wall_clock_gh import (  # noqa: E402
-    RETRY_ATTEMPTS,
-    FetchError,
-    GhClient,
-    get_many,
-)
+from ci_wall_clock_gh import RETRY_ATTEMPTS, FetchError, GhClient  # noqa: E402
 
 SERVER_ERROR_502 = "gh: Server Error (HTTP 502)"
 
@@ -308,7 +304,12 @@ def test_concurrent_reads_keep_the_api_call_budget_exact() -> None:
     the check, and every fake call waits for the other three workers so
     all four land on it together, sixty rounds running. A budget four short
     of the path count is spent to the last call in round 59, so round 60
-    must be refused whole."""
+    must be refused whole.
+
+    The four threads call `client.get` directly rather than going through
+    `get_many`: since #8499 `get_many` never starts a read its budget
+    cannot see through, so it would not put four reads on a nearly spent
+    budget -- which is exactly the contention the lock has to survive."""
     gate = threading.Barrier(4)
 
     class _YieldingCounter(int):
@@ -334,7 +335,15 @@ def test_concurrent_reads_keep_the_api_call_budget_exact() -> None:
 
     paths = [f"repos/o/n/actions/runs/{i}/jobs?per_page=100" for i in range(240)]
     client = _YieldingGh("gh", 30, 236)
-    results = get_many(client, paths)
+
+    def _get(path: str) -> object | FetchError:
+        try:
+            return client.get(path)
+        except FetchError as exc:
+            return exc
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(_get, paths))
     assert client.calls == 236
     assert results[:236] == [{}] * 236
     assert all(isinstance(r, FetchError) for r in results[236:])

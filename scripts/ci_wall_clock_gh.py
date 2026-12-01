@@ -26,7 +26,9 @@ per-run `/jobs` reads are independent, and taken one after another they
 made the budget job's fetch step a 34 s one. It keeps the serial contract
 -- results in request order, a `FetchError` in its own slot -- and every
 attempt is still charged to the client's budget, which `GhClient.get`'s
-lock keeps exact however many threads are calling it.
+lock keeps exact however many threads are calling it. It also keeps the
+serial *outcome* when that budget is short: it never lets a later read's
+attempt take the slot an earlier read's retry would have used (#8499).
 
 Standard library only, like the scripts it serves.
 """
@@ -38,7 +40,7 @@ import re
 import subprocess
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 
 RETRY_ATTEMPTS = 3
 RETRY_BACKOFF = 2.5
@@ -77,20 +79,36 @@ class GhClient:
         it is 0). Every attempt is charged to the API-call budget, so
         exhausting that budget mid-retry raises exactly like any other
         over-budget call."""
+        outcome, _ = self.read(path)
+        if isinstance(outcome, FetchError):
+            raise outcome
+        return outcome
+
+    def read(self, path: str) -> tuple[object | FetchError, int]:
+        """`get` as a value: the payload, or the `FetchError` `get` would
+        have raised, and how many attempts were charged to the budget for
+        it (0 when the budget was already spent). `get_many` needs the
+        count to know how much of the budget its reads still in flight can
+        take."""
         for attempt in range(1, RETRY_ATTEMPTS + 1):
             with self._budget_lock:
                 if self.calls >= self.max_calls:
-                    raise FetchError(f"API call budget of {self.max_calls} exhausted")
+                    exhausted = FetchError(
+                        f"API call budget of {self.max_calls} exhausted"
+                    )
+                    return exhausted, attempt - 1
                 self.calls += 1
             try:
-                return self._attempt(path)
-            except TransientError:
+                return self._attempt(path), attempt
+            except TransientError as exc:
                 if attempt == RETRY_ATTEMPTS:
-                    raise
+                    return exc, attempt
                 delay = self.retry_sleep * RETRY_BACKOFF ** (attempt - 1)
                 if delay > 0:
                     time.sleep(delay)
-        raise FetchError("retry loop finished without a verdict")
+            except FetchError as exc:
+                return exc, attempt
+        return FetchError("retry loop finished without a verdict"), RETRY_ATTEMPTS
 
     def _attempt(self, path: str) -> object:
         try:
@@ -119,23 +137,45 @@ class GhClient:
 def get_many(
     client: GhClient, paths: list[str], workers: int = 4
 ) -> list[object | FetchError]:
-    """`client.get` for every path at once, `workers` at a time, in `paths`
-    order.
+    """`client.get` for every path, `workers` at a time, in `paths` order.
 
     Results come back in request order whatever order the calls complete in,
     and a `FetchError` on one path is returned in that path's slot -- the
     caller decides what a missing read means -- instead of failing the
     batch, exactly as a serial loop with `except FetchError: continue`
-    behaved. Every attempt is still charged to `client`'s `max_calls`
-    budget, so an exhausted budget stops further calls mid-batch just as it
-    does serially (which reads get through is then up to scheduling).
+    behaved.
+
+    **The reads that survive a short budget are the serial loop's.** A
+    serial fetch spends the budget on earlier paths first, retries
+    included; issued naively at once, a later read's first attempt can take
+    the slot an earlier read's retry needed, so a different run is kept
+    (#8499). A read therefore starts only while every read in flight, and
+    this one, could still make all `RETRY_ATTEMPTS` of its attempts inside
+    what the budget has left when `get_many` began (`allowance`) -- so none
+    can be refused for budget, whatever order the calls land in. When the
+    allowance runs low the remaining reads go out one at a time, each
+    against exactly the budget the serial loop would have left it, and
+    the outcome (payloads, errors, `client.calls`) is the serial loop's.
+    With room to spare the window stays full. Assumes `client` is not read
+    from elsewhere while this runs.
     """
-
-    def _get(path: str) -> object | FetchError:
-        try:
-            return client.get(path)
-        except FetchError as exc:
-            return exc
-
+    allowance = client.max_calls - client.calls
+    results: list[object] = [None] * len(paths)
+    running: dict[Future[tuple[object | FetchError, int]], int] = {}
+    spent = 0  # attempts charged by the reads that have finished
+    queued = 0
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        return list(pool.map(_get, paths))
+        while queued < len(paths) or running:
+            covered = spent + RETRY_ATTEMPTS * (len(running) + 1) <= allowance
+            if queued < len(paths) and (
+                not running or (len(running) < workers and covered)
+            ):
+                running[pool.submit(client.read, paths[queued])] = queued
+                queued += 1
+                continue
+            finished, _ = wait(running, return_when=FIRST_COMPLETED)
+            for future in finished:
+                index = running.pop(future)
+                results[index], attempts = future.result()
+                spent += attempts
+    return results

@@ -15,6 +15,8 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
@@ -26,7 +28,12 @@ FETCH_SCRIPT = REPO_ROOT / "scripts" / "fetch_ci_wall_clock_history.py"
 
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 import fetch_ci_wall_clock_history as fetcher  # noqa: E402
-from ci_wall_clock_gh import FetchError, GhClient, get_many  # noqa: E402
+from ci_wall_clock_gh import (  # noqa: E402
+    FetchError,
+    GhClient,
+    TransientError,
+    get_many,
+)
 
 REPO = "owner/name"
 # The current run's `updated_at`, frozen as "now" so a still-running peer's
@@ -301,6 +308,110 @@ def test_collect_output_is_identical_to_a_serial_fetch(
     assert parallel["runs"][3]["jobs"] == {"Tests": 604}
     assert parallel["runs"][3]["partial_jobs"] == ["Tests"]
     assert client.calls == serial_client.calls == 12
+
+
+def test_tight_budget_retains_the_runs_a_serial_fetch_would(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#8499 review: when the budget cannot cover every read's retries, a
+    later read must not take the slot an earlier one's retry needs. Five
+    reads precede the `/jobs` loop, so a budget of 9 leaves four calls. A
+    502 on baseline 800 that clears on retry is slow, so it lands after the
+    other reads' first attempts: serially 500, 800 (two calls) and 801 spend
+    the four and peer 700 is refused; with every read issued at once 700's
+    first attempt took the slot 800's retry needed, and 800 was lost. The
+    run ids and roles kept -- not just their count -- must be the serial
+    fetch's, at the same call count."""
+    gh, _, _ = _scenario(tmp_path / "parallel", slow={800}, fail_once={800})
+    reference, _, _ = _scenario(tmp_path / "serial", fail_once={800})
+    _freeze_now(monkeypatch)
+
+    client = GhClient(str(gh), 30, 9, retry_sleep=0)
+    parallel = fetcher.collect(client, REPO, "900", OPTS)
+
+    monkeypatch.setattr(fetcher, "get_many", _serial_get_many)
+    serial_client = GhClient(str(reference), 30, 9, retry_sleep=0)
+    serial = fetcher.collect(serial_client, REPO, "900", OPTS)
+
+    assert _runs_of(serial) == [
+        (500, ("same-tree",)),
+        (800, ("baseline",)),
+        (801, ("baseline",)),
+    ]
+    assert _runs_of(parallel) == _runs_of(serial)
+    assert parallel == serial
+    assert client.calls == serial_client.calls == 9
+
+
+class _ScriptedGh(GhClient):
+    """The real retry and budget logic over scripted answers: each call to
+    a path pops that path's next outcome (`ok`, a transient `502`, a
+    permanent `404`; `ok` once the script runs out). Later paths answer
+    sooner, so reads finish in the reverse of the order they started and a
+    scheduler that favours whoever is ready first would show it. Records
+    how many calls were ever in flight at once."""
+
+    def __init__(self, script: dict[int, list[str]], max_calls: int) -> None:
+        super().__init__("gh", 30, max_calls, retry_sleep=0)
+        self.script = {n: list(outcomes) for n, outcomes in script.items()}
+        self.in_flight = self.peak = 0
+        self._tally = threading.Lock()
+
+    def _attempt(self, path: str) -> object:
+        index = int(path)
+        with self._tally:
+            self.in_flight += 1
+            self.peak = max(self.peak, self.in_flight)
+        try:
+            time.sleep(0.001 * (8 - index))
+            pending = self.script.get(index, [])
+            outcome = pending.pop(0) if pending else "ok"
+        finally:
+            with self._tally:
+                self.in_flight -= 1
+        if outcome == "502":
+            raise TransientError(f"{path}: HTTP 502")
+        if outcome == "404":
+            raise FetchError(f"{path}: HTTP 404")
+        return {"path": path}
+
+
+def _outcomes(results: list[object | FetchError]) -> list[tuple[str, object]]:
+    return [
+        (type(r).__name__, str(r)) if isinstance(r, FetchError) else ("ok", r)
+        for r in results
+    ]
+
+
+@pytest.mark.parametrize("budget", range(0, 19))
+def test_get_many_matches_the_serial_loop_at_every_budget(budget: int) -> None:
+    """The invariant behind the tight-budget regression, swept over every
+    budget from nothing to enough for all sixteen attempts the script
+    needs: payloads, errors (including which reads the budget refused) and
+    the call count are the serial loop's, whatever the retries do to the
+    order reads finish in."""
+    script = {
+        0: ["502", "ok"],
+        2: ["502", "502", "502"],
+        3: ["404"],
+        4: ["502", "502", "ok"],
+        6: ["502"],
+        7: ["502", "502", "502"],
+    }
+    paths = [str(n) for n in range(8)]
+    serial_client = _ScriptedGh(script, budget)
+    serial = _serial_get_many(serial_client, paths)
+    client = _ScriptedGh(script, budget)
+    assert _outcomes(get_many(client, paths)) == _outcomes(serial)
+    assert client.calls == serial_client.calls == min(budget, 16)
+
+
+def test_get_many_keeps_the_window_full_when_the_budget_has_room() -> None:
+    """Parity is not bought by going serial: with a budget that covers every
+    read's worst case four reads are in flight at once."""
+    client = _ScriptedGh({0: ["502", "ok"]}, 40)
+    get_many(client, [str(n) for n in range(8)])
+    assert client.peak == 4
 
 
 def test_budget_exhausted_mid_parallel_stops_further_calls(tmp_path: Path) -> None:
