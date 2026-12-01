@@ -8,11 +8,18 @@ including ``_validate_floorplan`` and ``_validate_io``. Stage rendering lives in
 
 :class:`PlaceAndRouteError` and the validation-only tables
 (``_MACRO_ORIENTATIONS``, ``_FLOORPLAN_METHOD_FIELDS``,
-``_ROUTING_LAYER_STACK``, ``_PDN_PRESETS``) live here, so this module has no
+``_ROUTING_LAYER_STACK``) live here, so this module has no
 module-scope dependency on ``place_and_route.py``. The few tables the Tcl
 emitter shares (``STAGE_ORDER``, ``_ROUTING_LAYER_RANGE``,
 ``_NO_TAPCELL_LIBRARIES``) stay in ``place_and_route.py`` and are imported
 inside the validators that read them.
+
+The power-delivery subsystem is split out the same way: the preset table
+(``_PDN_PRESETS``) lives in :mod:`klayout_tools.place_and_route_pdn_presets`
+and its validators (``_validate_power``, ``_validate_tapcell``,
+``_effective_tapcell_distance``) in
+:mod:`klayout_tools.place_and_route_power_request`; all four are
+re-exported here so existing imports resolve unchanged.
 """
 
 from __future__ import annotations
@@ -41,7 +48,6 @@ from .pdk_cells import resolve_liberty_for_cell_library
 from .place_and_route_asap7 import RVT_LIBRARIES, RVT_LIBRARY_DEFAULTS
 from .place_and_route_base import STAGE_ORDER
 from .place_and_route_base import PlaceAndRouteError as PlaceAndRouteError
-from .place_and_route_cell_libraries import _NO_TAPCELL_LIBRARIES
 from .place_and_route_clock import ClockConstraints, validate_clock_constraints
 from .place_and_route_hints import NETLIST_HINT
 from .place_and_route_layers import (
@@ -54,6 +60,18 @@ from .place_and_route_layers import (
     _signal_routing_layers as _signal_routing_layers,
 )
 from .place_and_route_macro_halo import validate_macro_margin
+from .place_and_route_pdn_presets import (
+    _PDN_PRESETS as _PDN_PRESETS,
+)
+from .place_and_route_power_request import (
+    _effective_tapcell_distance as _effective_tapcell_distance,
+)
+from .place_and_route_power_request import (
+    _validate_power as _validate_power,
+)
+from .place_and_route_power_request import (
+    _validate_tapcell as _validate_tapcell,
+)
 
 #: Valid ``request.macros[].orientation`` values -- OpenROAD's own
 #: orientation vocabulary (the same set ``place_macro``/``place_cell``
@@ -71,344 +89,6 @@ _FLOORPLAN_METHOD_FIELDS: dict[str, tuple[str, ...]] = {
     "utilization": ("utilization_pct",),
     "explicit": ("die_area_um", "core_area_um"),
     "def": ("def_path",),
-}
-
-
-#: Named, per-platform default PDN recipes selectable via
-#: ``request.power.preset`` (issue #2123, follow-up to #2086/#2122). Same
-#: "not derivable from the resolved PDK install itself, verified not
-#: guessed" posture as :data:`_TAPCELL_CELLS`/:data:`_FILLER_CELLS`/
-#: :data:`_ROUTING_LAYER_RANGE` above -- strap layers, widths, pitches and
-#: via-stack tuning are a *platform* PDN decision, recorded in each
-#: platform's own PDN config, not something a standard cell's LEF states.
-#:
-#: Why this table exists: before it, the only way to build a real PDN was
-#: to transcribe a platform's ``pdn_grid_strategy_*.cfg``/``pdn.tcl`` field
-#: for field into ``request.power.straps``/``.connects``. Issue #2086's
-#: measured audit (:mod:`klayout_tools.place_and_route_power_audit`) now
-#: *catches* a half-transcribed block (``power.placed.status`` becomes
-#: ``"partial"`` and names the failed checks), but catching a silent
-#: half-transcription after the fact is strictly worse than not needing the
-#: transcription at all. Each entry below is this repo's own transcription
-#: of the platform config, made once and cited, so a caller need not repeat
-#: it. The resolved ``straps``/``connects`` then run through exactly the
-#: same :func:`_validate_power` checks and are echoed in exactly the same
-#: response fields an explicit request produces -- a preset is a shorthand,
-#: never an opaque alternate code path.
-#:
-#: Values transcribed 2026-09-19 from ``The-OpenROAD-Project/
-#: OpenROAD-flow-scripts`` @ ``95ebc50a258390f4c7896e5f04db743f62279c2d``
-#: (the repo's own ``master`` head at that date):
-#:
-#: - ``"gf180mcu_7t_6M"`` -> ``flow/platforms/gf180/openROAD/pdn/
-#:   pdn_grid_strategy_7t_6M.cfg`` (``gf180mcu_fd_sc_mcu7t5v0``; the file
-#:   ``platforms/gf180/config.mk``'s own ``PDN_TCL ?= .../
-#:   pdn_grid_strategy_$(TRACK_OPTION)_6M.cfg`` selects for
-#:   ``TRACK_OPTION = 7t``), ``standard cell grid`` section verbatim::
-#:
-#:       add_pdn_stripe  -grid {block} -layer {Metal1} -width {0.600}
-#:           -pitch {3.92} -offset {0} -followpins
-#:       add_pdn_stripe  -grid {block} -layer {Metal4} -width {4.480}
-#:           -spacing {0.56} -pitch {44.8} -offset {22.4}
-#:       add_pdn_stripe  -grid {block} -layer {Metal5} -width {4.480}
-#:           -pitch {89.6} -offset {44.8}
-#:       add_pdn_connect -grid {block} -layers {Metal1 Metal4}
-#:           -max_columns {5} -ongrid {Metal2 Metal3 Metal4}
-#:           -split_cuts {Metal3 0.128}
-#:       add_pdn_connect -grid {block} -layers {Metal4 Metal5}
-#:
-#:   (line-wrapped here only to fit this file's 88-column limit; the config
-#:   itself writes each call on one line)
-#:
-#:   The preset deviates from that config in one place: it omits the
-#:   ``-split_cuts {Metal3 0.128}`` (issue #4301, reporter-observed DRC-dirty
-#:   vias under ``klt drc --deck gf180mcu``). ``"gf180mcu_9t_6M"`` omits it
-#:   too: a measured gcd run with it had 2624 metal2/3/4.ongrid.1,
-#:   via2/via3.ongrid.1 and via2/via3.width.1 hits.
-#:
-#: - ``"gf180mcu_9t_6M"`` -> the sibling ``pdn_grid_strategy_9t_6M.cfg``
-#:   (``gf180mcu_fd_sc_mcu9t5v0``, the platform's own ``TRACK_OPTION ?= 9t``
-#:   default). Byte-for-byte identical to the ``7t`` config above except its
-#:   ``Metal1`` row rail, which is the taller row's own
-#:   ``-width {0.900} -pitch {5.040}`` instead of ``{0.600}``/``{3.92}``.
-#: - ``"sky130hd"`` -> ``flow/platforms/sky130hd/pdn.tcl``
-#:   (``sky130_fd_sc_hd``), ``standard cell grid`` section verbatim::
-#:
-#:       add_pdn_stripe -grid {grid} -layer {met1} -width {0.48}
-#:           -pitch {5.44} -offset {0} -followpins
-#:       add_pdn_stripe -grid {grid} -layer {met4} -width {1.600}
-#:           -pitch {27.140} -offset {13.570}
-#:       add_pdn_stripe -grid {grid} -layer {met5} -width {1.600}
-#:           -pitch {27.200} -offset {13.600}
-#:       add_pdn_connect -grid {grid} -layers {met1 met4}
-#:       add_pdn_connect -grid {grid} -layers {met4 met5}
-#:
-#:   Both of that file's ``add_pdn_connect`` lines carry no via-stack flags
-#:   at all, so this entry's ``connects`` is deliberately empty rather than
-#:   listing two all-``None`` entries: an unnamed pair already emits exactly
-#:   the plain ``add_pdn_connect -grid {grid} -layers {lower upper}`` call
-#:   the config itself has (see :func:`_pdn_connect_spec`), and the response
-#:   still echoes one ``power.connects[]`` entry per consecutive pair
-#:   regardless (:func:`_pdn_connects_applied`).
-#:
-#: ``"sg13g2"`` (issue #2447) is the one entry that is **not** from ORFS:
-#: IHP-Open-PDK ships no ORFS platform at all, so its recipe comes from
-#: IHP's own LibreLane platform config instead --
-#: ``libs.tech/librelane/config.tcl`` @ IHP-Open-PDK v0.3.0, plus that
-#: file's per-library sibling ``libs.tech/librelane/sg13g2_stdcell/
-#: config.tcl`` for the rail width::
-#:
-#:       set ::env(PDN_RAIL_LAYER) Metal1         ;# PDN_RAIL_OFFSET 0
-#:       set ::env(PDN_VERTICAL_LAYER) TopMetal1
-#:       set ::env(PDN_HORIZONTAL_LAYER) TopMetal2
-#:       set ::env(PDN_VWIDTH) 2.2   ;# VSPACING 4.0 VPITCH 75.6 VOFFSET 13.6
-#:       set ::env(PDN_HWIDTH) 2.2   ;# HSPACING 4.0 HPITCH 75.6 HOFFSET 13.6
-#:       set ::env(PDN_RAIL_WIDTH) 0.44           ;# sg13g2_stdcell/config.tcl
-#:
-#: Exactly one number in that entry is **not** a transcription, and its
-#: ``source`` string says so rather than reading like the line-for-line
-#: citations the other three carry: the ``Metal1`` rail's ``pitch_um``
-#: (7.56). LibreLane states no rail pitch -- ``-followpins`` takes its
-#: placement from the rows themselves -- so 7.56 is this repo's own
-#: derivation, 2x the 3.78 um ``CoreSite`` row height (one VDD/VSS rail
-#: pair). LibreLane names no via-stack tuning for this platform either, so
-#: this entry's ``connects`` is empty for the same reason ``"sky130hd"``'s
-#: is. The whole block was driven through a real ``openroad`` + real
-#: IHP-Open-PDK v0.3.0 run under issue #2441 (as an explicit
-#: ``power.straps`` request) before being shipped here as a preset.
-#:
-#: Deliberately **not** carried over from those configs, because this
-#: module's PDN path does not emit the corresponding Tcl for *any* request,
-#: preset or explicit:
-#:
-#: - the ``global connections``/``voltage domains`` sections -- this module
-#:   builds those from :data:`_POWER_PIN_PATTERNS` plus the caller's own
-#:   ``power_net``/``ground_net`` (so a preset leaves both fields alone, and
-#:   they keep their ``"VDD"``/``"VSS"`` defaults -- the same net names all
-#:   three configs use);
-#: - ``define_pdn_grid``'s own ``-pins {Metal5}``/``-pins {met5}`` -- see
-#:   :func:`_row_rail_lines`' own docstring for why promoting PG nets into
-#:   the top-level DEF ``PINS``/Verilog port list is deliberately avoided
-#:   here;
-#: - ``pdn.tcl``'s ``macro grids`` section (``define_pdn_grid -macro``),
-#:   which is this module's already-documented v1 exclusion (see the module
-#:   docstring's own "Scope deliberately excluded" note).
-#:
-#: Each entry's ``cell_library`` is the standard-cell library the recipe was
-#: written for; a preset naming a different library than ``request.pdk.cell_library``
-#: is rejected by :func:`_resolve_pdn_preset` rather than handed to ``pdngen``,
-#: where a ``Metal4`` strap on a sky130 stack would surface as an obscure engine
-#: error (or, worse, an empty grid the audit then grades ``"partial"``).
-_PDN_PRESETS: dict[str, dict[str, Any]] = {
-    "gf180mcu_7t_6M": {
-        "cell_library": "gf180mcu_fd_sc_mcu7t5v0",
-        "source": (
-            "OpenROAD-flow-scripts@95ebc50a258390f4c7896e5f04db743f62279c2d:"
-            "flow/platforms/gf180/openROAD/pdn/pdn_grid_strategy_7t_6M.cfg"
-        ),
-        "straps": (
-            {
-                "layer": "Metal1",
-                "width_um": 0.600,
-                "pitch_um": 3.92,
-                "offset_um": 0.0,
-                "followpins": True,
-            },
-            {
-                "layer": "Metal4",
-                "width_um": 4.480,
-                "pitch_um": 44.8,
-                "offset_um": 22.4,
-                "spacing_um": 0.56,
-            },
-            {
-                "layer": "Metal5",
-                "width_um": 4.480,
-                "pitch_um": 89.6,
-                "offset_um": 44.8,
-            },
-        ),
-        "connects": (
-            {
-                "layers": ["Metal1", "Metal4"],
-                "max_columns": 5,
-                "ongrid": ["Metal2", "Metal3", "Metal4"],
-                # Deliberate deviation from the ORFS cfg (issue #4301): its
-                # `-split_cuts {Metal3 0.128}` produced negative CUTSPACING
-                # via cells and metal2/3/4.ongrid.1, via2/via3.ongrid.1 and
-                # via2/via3.width.1 hits under `klt drc --deck gf180mcu`.
-                "split_cuts": None,
-            },
-        ),
-    },
-    "gf180mcu_9t_6M": {
-        "cell_library": "gf180mcu_fd_sc_mcu9t5v0",
-        "source": (
-            "OpenROAD-flow-scripts@95ebc50a258390f4c7896e5f04db743f62279c2d:"
-            "flow/platforms/gf180/openROAD/pdn/pdn_grid_strategy_9t_6M.cfg"
-        ),
-        "straps": (
-            {
-                "layer": "Metal1",
-                "width_um": 0.900,
-                "pitch_um": 5.040,
-                "offset_um": 0.0,
-                "followpins": True,
-            },
-            {
-                "layer": "Metal4",
-                "width_um": 4.480,
-                "pitch_um": 44.8,
-                "offset_um": 22.4,
-                "spacing_um": 0.56,
-            },
-            {
-                "layer": "Metal5",
-                "width_um": 4.480,
-                "pitch_um": 89.6,
-                "offset_um": 44.8,
-            },
-        ),
-        "connects": (
-            {
-                "layers": ["Metal1", "Metal4"],
-                "max_columns": 5,
-                "ongrid": ["Metal2", "Metal3", "Metal4"],
-                # Same deliberate deviation as the 7t preset (issue #4301):
-                # measured on a routed gcd, the ORFS `-split_cuts` left 2624
-                # ongrid/width hits under `klt drc --deck gf180mcu`.
-                "split_cuts": None,
-            },
-        ),
-    },
-    "asap7sc7p5t": {
-        "cell_library": "asap7sc7p5t_28",
-        "also_cell_libraries": RVT_LIBRARIES,
-        "source": (
-            "OpenROAD-flow-scripts@95ebc50a258390f4c7896e5f04db743f62279c2d:"
-            "flow/platforms/asap7/openRoad/pdn/grid_strategy-M1-M2-M5-M6.tcl "
-            "(M1/M2 followpins rails verbatim; M5/M6 deliberately deviate, "
-            "issue #4494)"
-        ),
-        "straps": (
-            {
-                "layer": "M1",
-                "width_um": 0.018,
-                "pitch_um": 0.54,
-                "offset_um": 0.0,
-                "followpins": True,
-            },
-            {
-                "layer": "M2",
-                "width_um": 0.018,
-                "pitch_um": 0.54,
-                "offset_um": 0.0,
-                "followpins": True,
-            },
-            # ORFS: M5 w 0.12 / p 5.4 / off 0.300, M6 w 0.288 / p 5.4 / off
-            # 0.513. The packaged deck's V4.M5.AUX.2 wants a V4 exactly as
-            # wide as M5, and the tech LEF only ships a wide V4 bar for an M5
-            # strap of width 0.216 (VIARULE M5_M4widePWR0p864), so M5 is 0.216
-            # wide. pdngen measures offsets from the snapped core origin.
-            # The first M5 edge is core_x + 312 - 108 nm (24 nm grid).
-            # The first M6 edge is core_y + 344 - 144 nm (32 nm grid).
-            {
-                "layer": "M5",
-                "width_um": 0.216,
-                "pitch_um": 5.4,
-                "offset_um": 0.312,
-                "spacing_um": 0.312,
-            },
-            {
-                "layer": "M6",
-                "width_um": 0.288,
-                "pitch_um": 5.376,
-                "offset_um": 0.344,
-                "spacing_um": 0.096,
-            },
-        ),
-        "connects": (
-            {
-                # Snaps the M3/M4 stub of the M2 -> M5 stack onto the tracks
-                # (clears M4.AUX.1 / M4.AUX.2 / M4.W.3); one column keeps the
-                # M5 -> M6 cuts inside the straps (V5.M5.EN.1 / V5.M6.EN.2).
-                "layers": ["M2", "M5"],
-                "max_columns": 1,
-                "ongrid": ["M3", "M4"],
-                "split_cuts": None,
-            },
-            {
-                "layers": ["M5", "M6"],
-                "max_columns": 1,
-                "ongrid": None,
-                "split_cuts": None,
-            },
-        ),
-    },
-    "sg13g2": {
-        "cell_library": "sg13g2_stdcell",
-        "source": (
-            "IHP-Open-PDK@v0.3.0:libs.tech/librelane/config.tcl (+ "
-            "libs.tech/librelane/sg13g2_stdcell/config.tcl for "
-            "PDN_RAIL_WIDTH); the Metal1 rail's pitch of 7.56 is NOT from "
-            "that config -- it is this repo's own derivation, 2x the 3.78 "
-            "um CoreSite row height (one VDD/VSS rail pair), since "
-            "-followpins takes its placement from the rows themselves"
-        ),
-        "straps": (
-            {
-                "layer": "Metal1",
-                "width_um": 0.44,
-                "pitch_um": 7.56,
-                "offset_um": 0.0,
-                "followpins": True,
-            },
-            {
-                "layer": "TopMetal1",
-                "width_um": 2.2,
-                "pitch_um": 75.6,
-                "offset_um": 13.6,
-                "spacing_um": 4.0,
-            },
-            {
-                "layer": "TopMetal2",
-                "width_um": 2.2,
-                "pitch_um": 75.6,
-                "offset_um": 13.6,
-                "spacing_um": 4.0,
-            },
-        ),
-        "connects": (),
-    },
-    "sky130hd": {
-        "cell_library": "sky130_fd_sc_hd",
-        "source": (
-            "OpenROAD-flow-scripts@95ebc50a258390f4c7896e5f04db743f62279c2d:"
-            "flow/platforms/sky130hd/pdn.tcl"
-        ),
-        "straps": (
-            {
-                "layer": "met1",
-                "width_um": 0.48,
-                "pitch_um": 5.44,
-                "offset_um": 0.0,
-                "followpins": True,
-            },
-            {
-                "layer": "met4",
-                "width_um": 1.600,
-                "pitch_um": 27.140,
-                "offset_um": 13.570,
-            },
-            {
-                "layer": "met5",
-                "width_um": 1.600,
-                "pitch_um": 27.200,
-                "offset_um": 13.600,
-            },
-        ),
-        "connects": (),
-    },
 }
 
 
@@ -735,374 +415,6 @@ def _validate_pin_range(span: Any, where: str) -> list[Any]:
     return [span[0], span[1]]
 
 
-def _resolve_pdn_preset(
-    power: dict[str, Any], cell_library: str | None
-) -> tuple[str | None, Any, Any]:
-    """Resolve ``request.power.preset`` (issue #2123) into the raw
-    ``straps``/``connects`` values :func:`_validate_power` then validates
-    exactly as if the caller had written them out by hand.
-
-    Returns ``(preset_name, straps, connects)``. With no ``preset`` key the
-    caller's own ``straps``/``connects`` are passed straight through and
-    ``preset_name`` is ``None`` -- byte-for-byte the behaviour from before
-    this field existed.
-
-    **``preset`` and explicit ``straps`` are mutually exclusive**, not
-    merged per-field. An explicit ``connects`` (issue #4348) is the one
-    allowed override: it replaces the preset's connect entries wholesale
-    (``[]`` = no tuning) and the response flags it as
-    ``power.connects_overridden``. The rationale below applies to ``straps``.
-    That decision is deliberate and is
-    this issue's own open question resolved: a per-field override would
-    reintroduce exactly the failure mode presets exist to remove -- a
-    request that looks like it cites a platform config but silently carries
-    one hand-edited field, "half-working silently" (issue #2086). Mutual
-    exclusion makes the two modes distinguishable at a glance and makes any
-    deviation from the cited config an explicit, whole-recipe choice. A
-    caller wanting a tweaked variant copies the preset's straps out of the
-    documented table (``docs/cli/place-and-route.md``, "Power delivery")
-    and supplies them explicitly -- the response's own
-    ``power.preset: null`` then records that this run is *not* the
-    platform recipe.
-
-    The preset's own ``cell_library`` must match ``request.pdk.cell_library``
-    (when known): a ``gf180mcu_*`` recipe's ``Metal4``/``Metal5`` straps on a
-    sky130 stack would otherwise reach ``pdngen`` as an obscure engine error
-    or, worse, draw nothing at all and grade ``"partial"`` under issue
-    #2086's audit. ``also_cell_libraries`` (issues #6029, #4559) adds same-stack names.
-    """
-    preset_name = power.get("preset")
-    if preset_name is None:
-        return None, power.get("straps"), power.get("connects")
-    if not (isinstance(preset_name, str) and preset_name):
-        raise PlaceAndRouteError(
-            "request.power.preset must be a non-empty string when given"
-        )
-    if preset_name not in _PDN_PRESETS:
-        raise PlaceAndRouteError(
-            f"unknown request.power.preset '{preset_name}' "
-            f"(supported: {', '.join(sorted(_PDN_PRESETS))})"
-        )
-    if "straps" in power:
-        raise PlaceAndRouteError(
-            f"request.power.preset '{preset_name}' and explicit "
-            "request.power.straps are mutually exclusive "
-            "-- supply one or the other, not both"
-        )
-    preset = _PDN_PRESETS[preset_name]
-    accepted = (preset["cell_library"], *preset.get("also_cell_libraries", ()))
-    if cell_library not in (None, *accepted):
-        raise PlaceAndRouteError(
-            f"request.power.preset '{preset_name}' is a '{preset['cell_library']}'"
-            f" recipe ({preset['source']}), but request.pdk.cell_library is "
-            f"'{cell_library}' -- a preset may only be used with the transcribed "
-            f"standard-cell library (accepted: {', '.join(accepted)})"
-        )
-    if "connects" in power:
-        # Issue #4348: an explicit `connects` list replaces the preset's
-        # connect entries wholesale (no per-entry merge); `[]` = no tuning.
-        return (
-            preset_name,
-            [dict(strap) for strap in preset["straps"]],
-            power["connects"],
-        )
-    return (
-        preset_name,
-        [dict(strap) for strap in preset["straps"]],
-        [
-            {
-                **connect,
-                "layers": list(connect["layers"]),
-                "ongrid": (list(connect["ongrid"]) if connect.get("ongrid") else None),
-                "split_cuts": (
-                    dict(connect["split_cuts"]) if connect.get("split_cuts") else None
-                ),
-            }
-            for connect in preset["connects"]
-        ],
-    )
-
-
-def _validate_power(
-    power: Any,
-    cell_library: str | None = None,
-    library: dict[str, Any] | None = None,
-) -> dict[str, Any] | None:
-    """Validate the optional ``request.power`` block (issue #1091) -- power
-    delivery net names and PDN strap geometry, driving ``tapcell``/
-    ``add_global_connection``/``global_connect``/``pdngen``/
-    ``filler_placement``. See "Power delivery" in ``docs/cli/place-and-route.md``.
-    ``None`` (the default, field omitted) preserves this module's
-    original v1 behavior byte-for-byte: no power-delivery Tcl is ever
-    emitted, unchanged from before this field existed.
-
-    ``cell_library`` (issue #2123) is ``request.pdk.cell_library``, used
-    only to reject a ``preset`` transcribed for a different standard-cell
-    library -- see :func:`_resolve_pdn_preset`. ``None`` (the default)
-    skips that cross-check, for callers validating a power block in
-    isolation.
-    """
-    if power is None:
-        return None
-    if not isinstance(power, dict):
-        raise PlaceAndRouteError("request.power must be a JSON object")
-
-    power_net = power.get("power_net", "VDD")
-    if not isinstance(power_net, str) or not power_net:
-        raise PlaceAndRouteError(
-            "request.power.power_net must be a non-empty string when given"
-        )
-    ground_net = power.get("ground_net", "VSS")
-    if not isinstance(ground_net, str) or not ground_net:
-        raise PlaceAndRouteError(
-            "request.power.ground_net must be a non-empty string when given"
-        )
-    if power_net == ground_net:
-        raise PlaceAndRouteError(
-            "request.power.power_net and request.power.ground_net must differ"
-        )
-
-    preset_name, straps, connects = _resolve_pdn_preset(power, cell_library)
-    if not isinstance(straps, list) or not straps:
-        raise PlaceAndRouteError(
-            "request.power.straps is required and must be a non-empty list"
-        )
-
-    validated_straps: list[dict[str, Any]] = []
-    for i, strap in enumerate(straps):
-        if not isinstance(strap, dict):
-            raise PlaceAndRouteError(f"request.power.straps[{i}] must be an object")
-
-        layer = strap.get("layer")
-        if not isinstance(layer, str) or not layer:
-            raise PlaceAndRouteError(
-                f"request.power.straps[{i}].layer is required and must be a "
-                "non-empty string"
-            )
-
-        width_um = strap.get("width_um")
-        if not is_number(width_um) or width_um <= 0:
-            raise PlaceAndRouteError(
-                f"request.power.straps[{i}].width_um is required and must be a "
-                "positive number"
-            )
-
-        pitch_um = strap.get("pitch_um")
-        if not is_number(pitch_um) or pitch_um <= 0:
-            raise PlaceAndRouteError(
-                f"request.power.straps[{i}].pitch_um is required and must be a "
-                "positive number"
-            )
-
-        offset_um = strap.get("offset_um", 0.0)
-        if not is_number(offset_um):
-            raise PlaceAndRouteError(
-                f"request.power.straps[{i}].offset_um must be a number when given"
-            )
-
-        # `spacing_um` (issue #1133) -> `add_pdn_stripe -spacing` -- the
-        # paired power/ground stripe spacing on this strap's own layer, used
-        # when a grid draws power and ground as an adjacent pair on a single
-        # layer rather than on a single pitch (e.g. gf180's own
-        # `pdn_grid_strategy_9t_6M.cfg`: `add_pdn_stripe -layer {Metal4}
-        # -width {4.480} -spacing {0.56} -pitch {44.8} -offset {22.4}`).
-        # Optional, `None` by default -- omitted entirely from the emitted
-        # `add_pdn_stripe` call rather than defaulted, preserving this
-        # module's prior Tcl byte-for-byte when not given. Deliberately not
-        # required to have >= 2 straps: it describes this stripe's own
-        # power/ground pairing, independent of any other strap.
-        spacing_um = strap.get("spacing_um")
-        if spacing_um is not None and (not is_number(spacing_um) or spacing_um <= 0):
-            raise PlaceAndRouteError(
-                f"request.power.straps[{i}].spacing_um must be a positive "
-                "number when given"
-            )
-
-        followpins = strap.get("followpins", False)
-        if not isinstance(followpins, bool):
-            raise PlaceAndRouteError(
-                f"request.power.straps[{i}].followpins must be a boolean when given"
-            )
-
-        validated_straps.append(
-            {
-                "layer": layer,
-                "width_um": float(width_um),
-                "pitch_um": float(pitch_um),
-                "offset_um": float(offset_um),
-                "spacing_um": float(spacing_um) if spacing_um is not None else None,
-                "followpins": followpins,
-            }
-        )
-
-    # `connects[]` (issue #1133) -> per-pair `add_pdn_connect` via-stack
-    # tuning (`-max_columns`/`-ongrid`/`-split_cuts`) -- the platform's own
-    # answer to a DRC question (cut splitting, on-grid landing, column
-    # count) for the via stack between two strap layers. Optional; omitted
-    # (the default, `[]`) preserves this module's prior bare
-    # `add_pdn_connect -grid {grid} -layers {lower upper}` call for every
-    # consecutive strap pair, byte-for-byte. Each entry's `layers` must name
-    # one of `straps[]`'s own consecutive pairs, in that pair's own order --
-    # this rejects a typo'd/nonexistent layer pair at validation time rather
-    # than silently emitting a call this module never intended.
-    validated_connects: list[dict[str, Any]] = []
-    if connects is not None:
-        if not isinstance(connects, list):
-            raise PlaceAndRouteError("request.power.connects must be a list when given")
-
-        strap_pairs = {
-            (lower["layer"], upper["layer"])
-            for lower, upper in zip(
-                validated_straps, validated_straps[1:], strict=False
-            )
-        }
-        seen_pairs: set[tuple[str, str]] = set()
-
-        for i, connect in enumerate(connects):
-            if not isinstance(connect, dict):
-                raise PlaceAndRouteError(
-                    f"request.power.connects[{i}] must be an object"
-                )
-
-            layers = connect.get("layers")
-            if (
-                not isinstance(layers, list)
-                or len(layers) != 2
-                or not all(isinstance(entry, str) and entry for entry in layers)
-            ):
-                raise PlaceAndRouteError(
-                    f"request.power.connects[{i}].layers is required and must "
-                    "be a 2-element list of non-empty strings"
-                )
-            pair = (layers[0], layers[1])
-            if pair not in strap_pairs:
-                raise PlaceAndRouteError(
-                    f"request.power.connects[{i}].layers {list(pair)} does not "
-                    "match any consecutive pair in request.power.straps"
-                )
-            if pair in seen_pairs:
-                raise PlaceAndRouteError(
-                    f"request.power.connects[{i}].layers {list(pair)} "
-                    "duplicates an earlier request.power.connects entry"
-                )
-            seen_pairs.add(pair)
-
-            max_columns = connect.get("max_columns")
-            if max_columns is not None and (
-                not is_int(max_columns) or max_columns <= 0
-            ):
-                raise PlaceAndRouteError(
-                    f"request.power.connects[{i}].max_columns must be a "
-                    "positive integer when given"
-                )
-
-            ongrid = connect.get("ongrid")
-            if ongrid is not None and (
-                not isinstance(ongrid, list)
-                or not ongrid
-                or not all(isinstance(entry, str) and entry for entry in ongrid)
-            ):
-                raise PlaceAndRouteError(
-                    f"request.power.connects[{i}].ongrid must be a non-empty "
-                    "list of non-empty strings when given"
-                )
-
-            split_cuts = connect.get("split_cuts")
-            if split_cuts is not None:
-                if not isinstance(split_cuts, dict):
-                    raise PlaceAndRouteError(
-                        f"request.power.connects[{i}].split_cuts must be an "
-                        "object when given"
-                    )
-                sc_layer = split_cuts.get("layer")
-                if not isinstance(sc_layer, str) or not sc_layer:
-                    raise PlaceAndRouteError(
-                        f"request.power.connects[{i}].split_cuts.layer is "
-                        "required and must be a non-empty string"
-                    )
-                sc_width_um = split_cuts.get("width_um")
-                if not is_number(sc_width_um) or sc_width_um <= 0:
-                    raise PlaceAndRouteError(
-                        f"request.power.connects[{i}].split_cuts.width_um is "
-                        "required and must be a positive number"
-                    )
-                split_cuts = {"layer": sc_layer, "width_um": float(sc_width_um)}
-
-            validated_connects.append(
-                {
-                    "layers": [pair[0], pair[1]],
-                    "max_columns": max_columns,
-                    "ongrid": list(ongrid) if ongrid is not None else None,
-                    "split_cuts": split_cuts,
-                }
-            )
-
-    # `tapcell.distance_um` (issue #3051) -> `tapcell -distance` -- overrides
-    # the per-library pitch in `_TAPCELL_CELLS`. Optional; omitted (the
-    # default, `None`) falls back to the table value, so the emitted Tcl is
-    # byte-for-byte unchanged. It is a placement input, not evidence of any
-    # diffusion-to-tap distance. A `_NO_TAPCELL_LIBRARIES` library emits no
-    # `tapcell` line, so an override there is rejected rather than silently
-    # ignored.
-    tapcell_distance_um = _validate_tapcell(power.get("tapcell"), cell_library, library)
-
-    return {
-        "preset": preset_name,
-        "connects_overridden": preset_name is not None and "connects" in power,
-        "power_net": power_net,
-        "ground_net": ground_net,
-        "tapcell_distance_um": tapcell_distance_um,
-        "straps": validated_straps,
-        "connects": validated_connects,
-    }
-
-
-def _validate_tapcell(
-    tapcell: Any, cell_library: str | None, library: dict[str, Any] | None = None
-) -> int | float | None:
-    """Validate ``request.power.tapcell`` (issue #3051); return its
-    ``distance_um`` override, or ``None`` when ``tapcell`` is omitted."""
-    if tapcell is None:
-        return None
-    if not isinstance(tapcell, dict):
-        raise PlaceAndRouteError(
-            "request.power.tapcell must be a JSON object when given "
-            "(request.power.tapcell.distance_um is its only field)"
-        )
-    unknown = sorted(set(tapcell) - {"distance_um"})
-    if unknown:
-        raise PlaceAndRouteError(
-            f"request.power.tapcell has unknown key(s) {unknown}; "
-            "only distance_um is supported"
-        )
-    distance_um = tapcell.get("distance_um")
-    if not is_finite_number(distance_um) or distance_um <= 0:
-        raise PlaceAndRouteError(
-            "request.power.tapcell.distance_um is required and must be a "
-            "positive number"
-        )
-    if (
-        library["tapcell"][0] is None
-        if library is not None and "tapcell" in library
-        else cell_library in _NO_TAPCELL_LIBRARIES
-    ):
-        raise PlaceAndRouteError(
-            f"request.power.tapcell.distance_um cannot be honored: "
-            f"standard-cell library '{cell_library}' has no tap/endcap "
-            "cells, so no tapcell call is emitted"
-        )
-    return distance_um
-
-
-def _effective_tapcell_distance(
-    power: dict[str, Any], table_distance_um: int | float | None
-) -> int | float | None:
-    """The ``tapcell -distance`` pitch: the validated override, else the
-    per-library table value."""
-    override = power.get("tapcell_distance_um")
-    return table_distance_um if override is None else override
-
-
 def _validate_macros(
     macros: Any, request_dir: str, netlist_path: str | None = None
 ) -> list[dict[str, Any]]:
@@ -1161,103 +473,111 @@ def _validate_macros(
     if not isinstance(macros, list):
         raise PlaceAndRouteError("request.macros must be a list")
 
-    validated: list[dict[str, Any]] = []
-    for i, macro in enumerate(macros):
-        label = f"request.macros[{i}]"
-        if not isinstance(macro, dict):
-            raise PlaceAndRouteError(f"{label} must be an object")
-
-        instance = macro.get("instance")
-        if not isinstance(instance, str) or not instance:
-            raise PlaceAndRouteError(
-                f"{label}.instance is required and must be a non-empty string"
-            )
-
-        lef = macro["lef"] if isinstance(macro.get("lef"), str) else None
-        lef_path, macro_record = macro_spec.resolve_macro_lef(
-            macro,
-            label=label,
-            request_dir=request_dir,
-            error_cls=PlaceAndRouteError,
-        )
-        macro_cell_name = macro_spec.resolve_macro_cell_name(
-            macro,
-            label=label,
-            lef_cell_name=macro_record["name"],
-            error_cls=PlaceAndRouteError,
-        )
-
-        no_port_pin_names = sorted(
-            pin["name"] for pin in macro_record["pins"] if not pin["has_port"]
-        )
-        if no_port_pin_names and netlist_path is not None:
-            _reject_wired_port_less_pins(
-                index=i,
-                instance=instance,
-                lef=lef if lef is not None else lef_path,
-                macro_cell_name=macro_cell_name,
-                no_port_pin_names=no_port_pin_names,
-                netlist_path=netlist_path,
-            )
-
-        for key in ("x_um", "y_um"):
-            if not is_number(macro.get(key)):
-                raise PlaceAndRouteError(
-                    f"{label}.{key} is required and must be a number"
-                )
-
-        orientation = macro.get("orientation", "R0")
-        if orientation not in _MACRO_ORIENTATIONS:
-            raise PlaceAndRouteError(
-                f"{label}.orientation must be one of: "
-                + ", ".join(sorted(_MACRO_ORIENTATIONS))
-            )
-
-        validated.append(
-            {
-                "instance": instance,
-                "lef": lef_path,
-                "cell_name": macro_cell_name,
-                "x_um": float(macro["x_um"]),
-                "y_um": float(macro["y_um"]),
-                "orientation": orientation,
-                "gds": macro_spec.resolve_optional_macro_file(
-                    macro,
-                    "gds",
-                    label=label,
-                    request_dir=request_dir,
-                    error_cls=PlaceAndRouteError,
-                ),
-                # Issue #2635.
-                "lib": macro_spec.resolve_macro_lib(
-                    macro,
-                    label=label,
-                    request_dir=request_dir,
-                    error_cls=PlaceAndRouteError,
-                ),
-                "halo": validate_macro_margin(
-                    macro.get("halo"), label=label, error_cls=PlaceAndRouteError
-                ),
-                # Issue #5313: placement-only keep-out, independent of `halo`.
-                "keepout": validate_macro_margin(
-                    macro.get("keepout"),
-                    label=label,
-                    error_cls=PlaceAndRouteError,
-                    field="keepout",
-                ),
-                "width_um": macro_record.get("width_um"),
-                "height_um": macro_record.get("height_um"),
-                "power_ground_layers": _macro_power_ground_layers(
-                    lef_path, macro_cell_name, macro_record["pins"]
-                ),
-            }
-        )
+    validated = [
+        _validate_macro_entry(macro, i, request_dir, netlist_path)
+        for i, macro in enumerate(macros)
+    ]
 
     instances = [m["instance"] for m in validated]
     if len(instances) != len(set(instances)):
         raise PlaceAndRouteError("request.macros[].instance values must be unique")
 
     return validated
+
+
+def _validate_macro_entry(
+    macro: Any,
+    i: int,
+    request_dir: str,
+    netlist_path: str | None,
+) -> dict[str, Any]:
+    """Validate one ``request.macros[i]`` entry and return its validated
+    record; see :func:`_validate_macros` for the entry shape."""
+    label = f"request.macros[{i}]"
+    if not isinstance(macro, dict):
+        raise PlaceAndRouteError(f"{label} must be an object")
+
+    instance = macro.get("instance")
+    if not isinstance(instance, str) or not instance:
+        raise PlaceAndRouteError(
+            f"{label}.instance is required and must be a non-empty string"
+        )
+
+    lef = macro["lef"] if isinstance(macro.get("lef"), str) else None
+    lef_path, macro_record = macro_spec.resolve_macro_lef(
+        macro,
+        label=label,
+        request_dir=request_dir,
+        error_cls=PlaceAndRouteError,
+    )
+    macro_cell_name = macro_spec.resolve_macro_cell_name(
+        macro,
+        label=label,
+        lef_cell_name=macro_record["name"],
+        error_cls=PlaceAndRouteError,
+    )
+
+    no_port_pin_names = sorted(
+        pin["name"] for pin in macro_record["pins"] if not pin["has_port"]
+    )
+    if no_port_pin_names and netlist_path is not None:
+        _reject_wired_port_less_pins(
+            index=i,
+            instance=instance,
+            lef=lef if lef is not None else lef_path,
+            macro_cell_name=macro_cell_name,
+            no_port_pin_names=no_port_pin_names,
+            netlist_path=netlist_path,
+        )
+
+    for key in ("x_um", "y_um"):
+        if not is_number(macro.get(key)):
+            raise PlaceAndRouteError(f"{label}.{key} is required and must be a number")
+
+    orientation = macro.get("orientation", "R0")
+    if orientation not in _MACRO_ORIENTATIONS:
+        raise PlaceAndRouteError(
+            f"{label}.orientation must be one of: "
+            + ", ".join(sorted(_MACRO_ORIENTATIONS))
+        )
+
+    return {
+        "instance": instance,
+        "lef": lef_path,
+        "cell_name": macro_cell_name,
+        "x_um": float(macro["x_um"]),
+        "y_um": float(macro["y_um"]),
+        "orientation": orientation,
+        "gds": macro_spec.resolve_optional_macro_file(
+            macro,
+            "gds",
+            label=label,
+            request_dir=request_dir,
+            error_cls=PlaceAndRouteError,
+        ),
+        # Issue #2635.
+        "lib": macro_spec.resolve_macro_lib(
+            macro,
+            label=label,
+            request_dir=request_dir,
+            error_cls=PlaceAndRouteError,
+        ),
+        "halo": validate_macro_margin(
+            macro.get("halo"), label=label, error_cls=PlaceAndRouteError
+        ),
+        # Issue #5313: placement-only keep-out, independent of `halo`.
+        "keepout": validate_macro_margin(
+            macro.get("keepout"),
+            label=label,
+            error_cls=PlaceAndRouteError,
+            field="keepout",
+        ),
+        "width_um": macro_record.get("width_um"),
+        "height_um": macro_record.get("height_um"),
+        "power_ground_layers": _macro_power_ground_layers(
+            lef_path, macro_cell_name, macro_record["pins"]
+        ),
+    }
 
 
 def _macro_power_ground_layers(
@@ -1506,29 +826,11 @@ def _validate_constraints(
         )
     clocks = validate_clock_constraints(constraints)
 
-    max_transition_ns = constraints.get("max_transition_ns")
-    if max_transition_ns is not None:
-        if not (is_number(max_transition_ns) and max_transition_ns > 0):
-            raise PlaceAndRouteError(
-                "request.constraints.max_transition_ns must be a positive number"
-            )
-        max_transition_ns = float(max_transition_ns)
-
-    max_capacitance_pf = constraints.get("max_capacitance_pf")
-    if max_capacitance_pf is not None:
-        if not (is_number(max_capacitance_pf) and max_capacitance_pf > 0):
-            raise PlaceAndRouteError(
-                "request.constraints.max_capacitance_pf must be a positive number"
-            )
-        max_capacitance_pf = float(max_capacitance_pf)
-
-    max_fanout = constraints.get("max_fanout")
-    if max_fanout is not None:
-        if not (is_number(max_fanout) and max_fanout > 0):
-            raise PlaceAndRouteError(
-                "request.constraints.max_fanout must be a positive number"
-            )
-        max_fanout = float(max_fanout)
+    max_transition_ns = _optional_positive_constraint(constraints, "max_transition_ns")
+    max_capacitance_pf = _optional_positive_constraint(
+        constraints, "max_capacitance_pf"
+    )
+    max_fanout = _optional_positive_constraint(constraints, "max_fanout")
 
     # Both I/O delays are relative to the primary real or virtual clock.
     input_delay_ns = _validate_io_delay(constraints.get("input_delay_ns"), "input")
@@ -1551,6 +853,21 @@ def _validate_constraints(
         input_delay_ns,
         output_delay_ns,
     )
+
+
+def _optional_positive_constraint(
+    constraints: dict[str, Any], key: str
+) -> float | None:
+    """One optional ``request.constraints.<key>`` design-rule limit (issue
+    #1860): ``None`` when omitted, else a positive number, returned as ``float``."""
+    value = constraints.get(key)
+    if value is not None:
+        if not (is_number(value) and value > 0):
+            raise PlaceAndRouteError(
+                f"request.constraints.{key} must be a positive number"
+            )
+        value = float(value)
+    return value
 
 
 def _validate_io_delay(value: Any, which: str) -> float | None:

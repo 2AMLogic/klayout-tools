@@ -489,7 +489,7 @@
     },
     {
       "path": "src/klayout_tools/place_and_route_request.py",
-      "lines": 2114
+      "lines": 1386
     },
     {
       "path": "src/klayout_tools/place_and_route_script.py",
