@@ -1,28 +1,8 @@
-"""gf180mcu LVS: Metal4 ``rm4`` and Metal5 ``tm11k`` resistors in one curated-deck
-run (issue #8462).
+"""Regress mixed rm4/tm11k extraction and comparison on the GF180MCU D curated deck.
 
-A bank that mixes a drawn Metal4 resistor (``rm4``, #8354) with a top-metal one
-(``tm11k``) could not be compared by any single pinned deck: the PDK runset
-isolates every ``tm*`` terminal (#8371) and, before #8362, the curated deck
-could not read an ``rm4`` card. Since #8362 the curated deck carries
-``rm1``-``rm4`` and the ``tm*`` flavour set together, with
-``layout.deck_options.metal_top`` selecting the Metal5 flavour, so the mixed
-cell and an alternating Metal4 / Via4 / Metal5 chain (the consumer's
-``vdaisy_v4``) compare in one ``klt lvs`` run. This file pins that on ``main``
-and the two request options the comparison depends on:
-
-- ``options.anchor_top_level_pins: true`` -- without it the two 2-terminal
-  resistors are topologically interchangeable, so an ``rm4`` <-> ``tm11k``
-  class swap in the reference and a deleted Via4 under a port both read
-  ``match``;
-- ``options.compare_parameters`` naming ``L``/``W`` -- resistor geometry takes
-  no part in the default compare (``device.geometry_not_compared``), so a
-  doubled reference length reads ``match`` without it.
-
-Every fixture is the measured shape from #8362's tests (a 12x1 um bar marked
-over its middle 6 um, labelled at both ends) or the consumer's own
-``design/meanders/generate.py`` ``via_chain`` proportions (one minimum 0.26 um
-Via4 per turn, pads beyond the run ends), scaled to a test-sized run.
+The tests exercise named pin anchoring, resistor geometry comparison and
+the 11K top-metal selection. The Via4 chain uses the cryo-char generator's
+minimum via dimensions on a smaller run.
 """
 
 from __future__ import annotations
