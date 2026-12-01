@@ -26,6 +26,16 @@ NOT_LAUNCHED_CODE = "not_launched"
 SET_INTERRUPTED_CODE = "set_interrupted"
 
 
+def _pending_job_advice(job_id: str) -> str:
+    """Recovery text for a job that never launched (issue #8359). A queued
+    job has no instance, so the fleet's cancel verb refuses it and the client
+    cannot withdraw it; name the status read and the attach forms instead."""
+    return (
+        f"check it with klt sim --job-status {job_id}; re-attach it with "
+        f"--attach {job_id}, or --attach <batch-shards.json> for a sharded run"
+    )
+
+
 class _Manifest:
     """Thread-safe, atomically rewritten ``set-manifest.json``."""
 
@@ -206,7 +216,7 @@ def _unfinished_entry(
     message: str,
 ) -> dict[str, Any]:
     """An ``error`` entry for a member that never produced a report. Its job
-    ids come from the manifest so the caller can cancel or attach them."""
+    ids come from the manifest so the caller can check on or re-attach them."""
     member = manifest.finalize(index, status="error", error_code=code)
     job_ids = member["job_ids"]
     entry = {
@@ -338,7 +348,7 @@ class _MemberScheduler:
                 f"batch job {job_id} of abandoned member {index} is still "
                 f"pending past its {budget:g}s grace window; "
                 "not submitting the remaining members while it holds fleet "
-                "capacity -- cancel or attach it by job id"
+                f"capacity -- {_pending_job_advice(job_id)}"
             )
             while self.pending:
                 self._finish(self.pending.pop(0), NOT_LAUNCHED_CODE, message)
@@ -360,8 +370,8 @@ class _MemberScheduler:
                 index,
                 NOT_LAUNCHED_CODE,
                 f"batch job {job_id} was accepted but did not launch "
-                f"within {self.launch_budget:g}s (still pending); cancel or "
-                "attach it by job id",
+                f"within {self.launch_budget:g}s (still pending) -- "
+                f"{_pending_job_advice(job_id)}",
             )
             self.abandoned_at[index] = time.monotonic()
             self.replacement_debt += 1
