@@ -96,6 +96,7 @@ from .drc_check_kinds import (
     rule_threshold_fields,
 )
 from .drc_edge_band import edge_band_fields, run_edge_band_check, validate_edge_band
+from .drc_implant_extension import run_implant_extension, validate_implant_extension
 from .drc_layer_selection import (
     cell_other_region,
     cell_primary_region,
@@ -104,7 +105,6 @@ from .drc_layer_selection import (
 )
 from .drc_report_check import (
     drc_rerun_result,
-    recorded_negative_control_kwargs,
     report_checks,
     resolve_report_deck,
 )
@@ -137,8 +137,9 @@ _NET_SPACE_CHECKS = {"net_space"}
 
 def _spec_layers(rule: DrcRule) -> set[tuple[int, int]]:
     """Layers referenced by the rule's spec descriptors, if any."""
-    specs = [rule.region_spec, rule.net_spec, rule.text_exempt, rule.band_spec]
-    specs.append(rule.butted_spec)
+    region_specs = (rule.region_spec, rule.net_spec, rule.text_exempt)
+    edge_specs = (rule.band_spec, rule.butted_spec, rule.extension_spec)
+    specs = region_specs + edge_specs
     return {layer for spec in specs if spec is not None for layer in spec.layers()}
 
 
@@ -659,9 +660,8 @@ def _derived_region_unscoped(
         # is measured against the joined outline, not either layer's seam.
         return base_region + intersect_region
     if derived.mode in ("overlapping", "not_interacting"):
-        # Marker-scoped whole-polygon selection (#1110): here `sized_by_um`
-        # is a guard band around the *marker* (`intersect_with`), not around
-        # `base`.
+        # Marker-scoped whole-polygon selection (#1110): here `sized_by_um` is a guard
+        # band around the *marker* (`intersect_with`), not around `base`.
         marker_region = (
             intersect_region.sized(size_dbu) if size_dbu else intersect_region
         )
@@ -1698,17 +1698,15 @@ def _edge_pairs_for_rule(
     other_region: Any,
 ) -> tuple[Any, Any]:
     """``(edge_pairs, outside_region)`` for an edge-pair-reporting ``rule``."""
+    if rule.extension_spec is not None:
+        return run_implant_extension(cell, setup, rule, region, other_region)
     if rule.band_spec is not None or rule.butted_spec is not None:
         return run_edge_band_check(cell, setup, rule, region, other_region)
     if rule.check in _NET_SPACE_CHECKS:
         return _run_net_space_check(cell, setup.layout, rule, setup.dbu_scale), None
     if rule.check in _VERTEX_CHECKS:
-        # Vertex checks (issue #2642). Dispatched here rather than inside `_run_check`
-        # because neither reads `threshold_dbu` (and `"ongrid"` needs the layout's own
-        # `dbu`, which `_run_check`'s `dbu_scale` has already divided out) -- but both
-        # return the same `EdgePairs` shape, so everything downstream (bbox/polygon
-        # extraction, `rule_counts`, `violations[]`) is reused verbatim. Neither kind
-        # has an `outside_region` term.
+        # Vertex checks use the layout grid directly and return edge pairs
+        # without an outside region (#2642).
         return _run_vertex_check(region, rule, setup.layout.dbu), None
     return _run_check(region, other_region, rule, setup.dbu_scale)
 
@@ -1797,6 +1795,7 @@ def _evaluate_rule(rule: DrcRule, setup: _DrcSetup, state: _DrcState) -> None:
     _validate_other_layer_selection(rule)
     _validate_layer_selection(rule)
     validate_edge_band(rule)
+    validate_implant_extension(rule)
 
     # Gates that skip a rule before any layer resolution below -- see
     # `_rule_skipped_before_evaluation` for each one and why. Like a missing
@@ -2593,9 +2592,9 @@ def rerun_drc_report(
     from .drc_rerun_replay import (
         _recorded_rule_selectors,
         _recorded_tile,
-        _recorded_top,
         _rerun_pdk_selection,
         recorded_native_deck_vars,
+        shared_rerun_kwargs,
     )
 
     committed = _load_committed_report(report_path, DrcError)
@@ -2618,7 +2617,7 @@ def rerun_drc_report(
         raise DrcError(
             "--deck-file cannot be combined with --check --rerun on a curated report"
         )
-    top = _recorded_top(committed)
+    shared_kwargs = shared_rerun_kwargs(committed)
     eff_variant, eff_root = _rerun_pdk_selection(committed, pdk_variant, pdk_root)
     if committed.get("engine") == "klayout":
         # Issue #5709: same resolver as --check (override, recorded, packaged).
@@ -2642,13 +2641,12 @@ def rerun_drc_report(
         fresh = run_drc_klayout_engine(
             file_path,
             deck,
-            top=top,
             allow_deck_errors=bool(committed.get("engine_deck_errors")),
             pdk_variant=eff_variant,
             pdk_root=eff_root,
             **_rerun_assertion_kwargs(committed),
             **native_kwargs,
-            **recorded_negative_control_kwargs(committed),
+            **shared_kwargs,
         )
     else:
         # Issue #2768: a committed `--rules` subset replays its own recorded
@@ -2658,7 +2656,6 @@ def rerun_drc_report(
         fresh = run_drc(
             file_path,
             deck,
-            top=top,
             pdk_variant=eff_variant,
             pdk_root=eff_root,
             rules=_recorded_rule_selectors(committed),
@@ -2666,7 +2663,7 @@ def rerun_drc_report(
             waivers_file=get_path(committed, ("provenance", "waivers", "file")),
             # Issue #4226: replay the abutment context the report was run in.
             tile=_recorded_tile(committed),
-            **recorded_negative_control_kwargs(committed),  # issue #8217
+            **shared_kwargs,
         )
 
     return drc_rerun_result(report_path=report_path, committed=committed, fresh=fresh)

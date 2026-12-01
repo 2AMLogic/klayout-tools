@@ -165,7 +165,10 @@ def _gate_level_power_pin_evidence(
     2. **Every library cell the reference instantiates declares the name.**
        A genuine supply is declared by every standard cell in the library's
        logic set -- the conversion drops it on *all* of them, so it survives
-       the intersection. A signal pin is declared by only some of them.
+       the intersection. A signal pin is declared by only some of them. A
+       library cell that declares **zero** pins at all is no evidence and is
+       skipped rather than intersected (issue #8297 -- see
+       :func:`_gate_level_power_pin_evidence_detail`).
 
     Condition 1 alone is the pre-#2076 rule, and it does not hold when the
     design's **only carrier of a pin name leaves that pin dangling**: CTS
@@ -180,23 +183,13 @@ def _gate_level_power_pin_evidence(
     flip-flops declare ``Q``, the clock buffers ``X``, and neither declares
     ``Y``, while all three declare the four supplies.
 
-    Both conditions keep the universe free of any hardcoded per-PDK name
-    table (sky130's ``VPWR``/``VGND``/``VPB``/``VNB`` vs. gf180mcu's
-    ``VDD``/``VSS``/``VNW``/``VPW``) and of any cell-name glob
-    (``fill_*``/``tap*``, the superseded ``docs/cli/lvs.md`` workaround).
+    These rules need no PDK-specific pin lists or cell-name patterns, such
+    as the earlier fill and tap cell workaround in ``docs/cli/lvs.md``.
 
-    **Restricting the candidate set to cells the reference instantiates is
-    the whole point, not an optimisation.** The obvious wider version --
-    "every pin name anywhere in the library that is not in the reference's
-    signal-pin universe" -- is unsound in exactly the direction this
-    function exists to prevent: in a library containing ``dfxtp_1``
-    (``CLK D Q VGND VNB VPB VPWR``), a reference that only instantiates
-    inverters and buffers mentions ``CLK``/``D``/``Q`` nowhere, so they
-    would be admitted as "power" pins and a stray, genuinely
-    signal-bearing ``dfxtp_1`` master in the layout would be pruned as
-    power-only -- masking a real missing-cell defect. A cell the reference
-    never instantiates contributes nothing here, so its signal pins can
-    never be mistaken for power pins.
+    Only cells instantiated in the reference supply evidence. For example,
+    if the library has a flip-flop but the reference only uses buffers, treating
+    the flip-flop's unused CLK/D/Q pins as supplies could prune a stray
+    flip-flop from the layout and hide a missing-cell defect.
 
     **Where the evidence genuinely runs out, and why it is reported rather
     than guessed at.** Condition 2 is a cross-master corroboration, so it
@@ -230,8 +223,8 @@ def _gate_level_power_pin_evidence(
     ``power_pin_names`` is ``None`` when either input is missing/unusable,
     and an empty set when nothing qualifies; :func:`_is_power_only_circuit`
     treats both as "no evidence" and prunes nothing. ``masters`` is ``[]``
-    whenever the universe is ``None`` or the reference instantiates no cell
-    of this library at all.
+    whenever the universe is ``None``, the reference instantiates no cell of
+    this library at all, or every cell it instantiates declares zero pins.
     """
     return _gate_level_power_pin_evidence_detail(reference_netlist, library_pin_orders)[
         :3
@@ -268,6 +261,11 @@ def _gate_level_power_pin_evidence_detail(
     evidence is required; instead the per-library ``corroborated`` and the
     top-level ``reason`` name each uncorroborated library so a reader can
     discount it.
+
+    Skip masters with zero declared pins before counting masters or grouping by
+    library (issue #8297). Intersecting with an empty set would erase the supply
+    evidence from every other cell. If all masters are pinless, the check
+    reports that it has no evidence.
     """
     if not library_pin_orders:
         return None, [], False, None
@@ -291,8 +289,10 @@ def _gate_level_power_pin_evidence_detail(
         pins = by_upper_name.get(name)
         if pins is None or name in masters:
             continue
-        masters.add(name)
         declared = {pin.upper() for pin in pins if pin}
+        if not declared:
+            continue
+        masters.add(name)
         declared_per_master.append(declared)
         groups.setdefault(cell_libraries.get(name), []).append((name, declared))
     if not declared_per_master:

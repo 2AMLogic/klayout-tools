@@ -405,7 +405,7 @@
     },
     {
       "path": "src/klayout_tools/lvs_power.py",
-      "lines": 725
+      "lines": 724
     },
     {
       "path": "src/klayout_tools/lvs_runset.py",

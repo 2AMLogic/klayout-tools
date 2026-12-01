@@ -12,6 +12,7 @@ import pytest
 
 from klayout_tools import post_route_sta
 from klayout_tools.post_route_sta import run_sta
+from klayout_tools.post_route_sta_path_groups import _aggregate_tol_ns
 from test_post_route_sta import (
     _WORST_PATH_CAPTURES,
     _boundary_constraints,
@@ -262,3 +263,100 @@ def test_run_sta_corner_sweep_carries_worst_paths_by_group_per_corner(
     assert ss_entry["worst_paths_by_group"]["setup"][0]["slack_ns"] == 0.54129
     assert tt_entry["worst_paths_by_group"]["hold"][0]["slack_ns"] == -0.29559
     assert ss_entry["worst_paths_by_group"]["hold"][0]["slack_ns"] == -0.6148
+
+
+# Issue #8324: (aggregate WNS ns, worst-path slack ns) pairs measured live on
+# OpenROAD 26Q3-1510-g6cb3f2b704 (sky130 HD tt, one dfxtp_1, input delay
+# varied). The aggregate keeps ~6 significant digits; the path keeps full
+# precision, so the absolute difference grows with magnitude.
+_MEASURED_AGGREGATE_PAIRS = [
+    (-20.7136, -20.71359),
+    (-240.714, -240.71360),
+    (-1240.71, -1240.71357),
+]
+
+
+def _side_path(side: str, path_ns: float, aggregate_ns: float) -> dict:
+    """The ``side`` (``max``/``min``) worst-path record for one path whose
+    slack is ``path_ns``, cross-checked against ``aggregate_ns``."""
+    role = "setup" if side == "max" else "hold"
+    stdout = _path_block(f"PATH\t{side}\t{role}\t{path_ns * 1e-9!r}\ta\tff/D")
+    setup, hold = post_route_sta._worst_paths(
+        stdout,
+        aggregate_ns if side == "max" else None,
+        aggregate_ns if side == "min" else None,
+    )
+    return setup if side == "max" else hold
+
+
+@pytest.mark.parametrize("side", ["max", "min"])
+@pytest.mark.parametrize("sign", [1, -1])
+@pytest.mark.parametrize(("aggregate_ns", "path_ns"), _MEASURED_AGGREGATE_PAIRS)
+def test_worst_path_rounding_only_difference_is_consistent(
+    aggregate_ns, path_ns, sign, side
+):
+    """A path that agrees with the aggregate at the aggregate's own printed
+    precision is the same number, not an inconsistency (issue #8324)."""
+    record = _side_path(side, sign * path_ns, sign * aggregate_ns)
+    assert record["status"] == "ok"
+    assert record["consistent_with_aggregate"] is True
+    assert record["reason"] is None
+
+
+@pytest.mark.parametrize("side", ["max", "min"])
+@pytest.mark.parametrize("sign", [1, -1])
+def test_worst_path_adjacent_printed_value_stays_inconsistent(sign, side):
+    """A path one printed unit away from the aggregate is a real difference:
+    the tolerance is half a unit, not a broad relative band."""
+    record = _side_path(side, sign * -240.715, sign * -240.714)
+    assert record["status"] == "inconsistent"
+    assert record["consistent_with_aggregate"] is False
+    assert f"aggregate WNS {sign * -240.714}" in record["reason"]
+
+
+@pytest.mark.parametrize("side", ["max", "min"])
+@pytest.mark.parametrize("sign", [1, -1])
+@pytest.mark.parametrize(
+    "perturb", [lambda a: a + 1.0, lambda a: a * 1000.0], ids=["shift_1ns", "x1000"]
+)
+@pytest.mark.parametrize(("aggregate_ns", "path_ns"), _MEASURED_AGGREGATE_PAIRS)
+def test_worst_path_genuine_disagreement_still_fires(
+    aggregate_ns, path_ns, perturb, sign, side
+):
+    """A 1 ns shift or the #4089 1000x unit mismatch is still caught at every
+    measured magnitude, with both numbers in the reason."""
+    aggregate = perturb(sign * aggregate_ns)
+    record = _side_path(side, sign * path_ns, aggregate)
+    assert record["status"] == "inconsistent"
+    assert record["consistent_with_aggregate"] is False
+    assert f"worst path slack {record['slack_ns']} ns" in record["reason"]
+    assert f"aggregate WNS {aggregate}" in record["reason"]
+
+
+@pytest.mark.parametrize(
+    ("aggregate_ns", "tol_ns"),
+    [
+        (0.0, 1e-4),
+        (-0.15, 1e-4),
+        (-20.7136, 1e-4),
+        (-240.714, 5e-4),
+        (240.714, 5e-4),
+        (-1240.71, 5e-3),
+    ],
+)
+def test_aggregate_tolerance_is_half_unit_at_six_significant_digits(
+    aggregate_ns, tol_ns
+):
+    assert _aggregate_tol_ns(aggregate_ns) == pytest.approx(tol_ns)
+
+
+def test_worst_path_sentinel_aggregate_is_not_real():
+    """A >= 1e29 sentinel aggregate never reads as a real WNS: no path
+    agrees with it, and a found path against it is not matched by a huge
+    magnitude-scaled band."""
+    setup, hold = post_route_sta._worst_paths(_path_block(), 1e30, -1e30)
+    assert setup["status"] == "no_paths"
+    assert hold["status"] == "no_paths"
+    record = _side_path("max", -0.1, 1e30)
+    assert record["status"] == "inconsistent"
+    assert record["consistent_with_aggregate"] is False

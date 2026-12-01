@@ -1,0 +1,138 @@
+"""``klt drc --backend batch`` dispatch (issue #8360).
+
+Kept out of ``cli/drc_cmd.py`` (under a file-size ceiling), which calls
+:func:`maybe_run` once before its local path. Both input forms are normalized
+by ``drc_cmd``'s own request-document loader, then turned back into one
+``klt.drc.request/1`` body field for field, so the runner executes exactly
+the request a local run would have, and the request-document validation is
+shared rather than copied. The core is :mod:`klayout_tools.drc_batch`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from typing import Any
+
+from .. import drc_batch
+from .._paths import looks_like_request_document
+from ..drc import REQUEST_SCHEMA, DrcError, load_request_arg
+from .output import emit_error
+
+#: Batch-only flags and their parser defaults; set under ``--backend local``
+#: they are refused rather than silently ignored.
+BATCH_ONLY_DEFAULTS: dict[str, Any] = {
+    "wait_for_capacity": None,
+    "batch_timeout_s": drc_batch.DEFAULT_TIMEOUT_S,
+    "batch_root": None,
+    "batch_include": None,
+    "batch_exclude": None,
+}
+
+#: Request fields that hold a path, resolved against a request document's
+#: directory before it is re-read inline.
+_PATH_FIELDS = (
+    *drc_batch.INPUT_FILE_FIELDS,
+    *drc_batch.REFUSED_PATH_FIELDS,
+    *drc_batch.CALLER_SIDE_FIELDS,
+)
+
+
+def maybe_run(args: argparse.Namespace) -> int | None:
+    """The batch run's exit code, or ``None`` when DRC runs locally."""
+    from . import drc_cmd  # runtime import: drc_cmd imports this module
+
+    explicit = getattr(args, "backend", None)
+    try:
+        if (
+            args.check is not None
+            or args.rerun
+            or args.list_rules
+            or args.list_rule_categories
+        ):
+            if explicit == "batch":
+                raise DrcError(
+                    "--backend batch only runs a fresh DRC of one layout; --check, "
+                    "--rerun, --list-rules and --list-rule-categories run on this host"
+                )
+            _refuse_batch_only_flags(args)
+            return None
+        if drc_batch.resolve_backend(explicit) != "batch":
+            _refuse_batch_only_flags(args)
+            return None
+        batch_spec = None
+        if args.file is not None and looks_like_request_document(args.file):
+            request, base_dir = load_request_arg(args.file)
+            batch_spec = request.pop("batch", None)
+            for key in _PATH_FIELDS:
+                value = request.get(key)
+                if isinstance(value, str) and not os.path.isabs(value):
+                    request[key] = os.path.join(base_dir, value)
+            args = drc_cmd._apply_request(
+                argparse.Namespace(**{**vars(args), "file": json.dumps(request)})
+            )
+        report = drc_batch.run_drc_batch(
+            to_request(args, drc_cmd._REQUEST_FIELD_DESTS),
+            os.getcwd(),
+            timeout_s=args.batch_timeout_s,
+            capacity_wait_s=drc_batch.resolve_capacity_wait_s(
+                args.wait_for_capacity, batch_spec
+            ),
+            batch_root=args.batch_root,
+            batch_include=args.batch_include or (),
+            batch_exclude=args.batch_exclude or (),
+        )
+    except DrcError as exc:
+        return emit_error(
+            "drc",
+            str(exc),
+            args.format,
+            code=getattr(exc, "code", None),
+            details=getattr(exc, "details", None) or None,
+        )
+    return drc_cmd._emit_report(report, args)
+
+
+def _refuse_batch_only_flags(args: argparse.Namespace) -> None:
+    flags = getattr(args, "request_argv_flags", None) or {}
+    given = sorted(
+        flags.get(dest, (f"--{dest.replace('_', '-')}", None))[0]
+        for dest, default in BATCH_ONLY_DEFAULTS.items()
+        if getattr(args, dest, default) != default
+    )
+    if given:
+        raise DrcError(f"{', '.join(given)} requires --backend batch")
+
+
+def to_request(args: argparse.Namespace, field_dests: dict[str, str]) -> dict[str, Any]:
+    """A ``klt.drc.request/1`` body from a normalized ``klt drc`` namespace:
+    every field ``field_dests`` maps that is set (not ``None``/``False``)."""
+    request: dict[str, Any] = {"schema": REQUEST_SCHEMA}
+    for field, dest in field_dests.items():
+        value = getattr(args, dest, None)
+        if value is None or value is False:
+            continue
+        if field == "deck_vars":
+            value = _deck_var_map(value)
+        elif field == "repeat":
+            value = _repeat_int(value)
+        request[field] = value
+    return request
+
+
+def _deck_var_map(pairs: list[str]) -> dict[str, str]:
+    mapping: dict[str, str] = {}
+    for pair in pairs:
+        name, sep, value = pair.partition("=")
+        if not sep or not name:
+            raise DrcError(f"--deck-var must be NAME=VALUE (got {pair!r})")
+        mapping[name] = value
+    return mapping
+
+
+def _repeat_int(value: Any) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise DrcError(f"--repeat must be an integer (got {value!r})") from None
