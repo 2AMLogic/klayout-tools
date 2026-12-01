@@ -304,6 +304,30 @@ def test_crosscheck_envelope_agrees_with_its_native_side(tmp_path, family_instal
         assert native["native_deck"][key] == value
 
 
+def test_crosscheck_keeps_selected_deck_when_native_engine_cannot_start(tmp_path):
+    root = _install(tmp_path, "gf180mcuD", ("gf180mcu.drc",))
+    missing_binary = tmp_path / "missing-klayout"
+    report = _run(
+        tmp_path,
+        _layout(tmp_path),
+        "--deck",
+        "gf180mcu",
+        "--pdk",
+        "gf180mcuD",
+        "--pdk-root",
+        root,
+        "--klayout-binary",
+        str(missing_binary),
+        engine="both",
+    )
+
+    assert report["reports"]["native"] is None
+    assert report["reports"]["curated"]["deck"] == "gf180mcu"
+    assert str(missing_binary) in report["comparison"]["error"]["message"]
+    assert report["native_deck"]["variant"] == "gf180mcuD"
+    assert report["native_deck"]["deck_file"] == str(Path(root) / RELATIVE)
+
+
 def test_curated_report_is_unchanged(tmp_path, family_install):
     report = _run(
         tmp_path,
