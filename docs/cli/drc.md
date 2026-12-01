@@ -1038,7 +1038,11 @@ PDK README's note; KLayout 0.28.16 was observed aborting the deck with "Heap
 lost: the DeepShapeStore container no longer exists"), so an old application
 fails up front with `klayout_version_too_old`. The report gains an additive
 `native_deck` block (kind, variant, script path, defaulted globals, floor) and
-the usual `provenance.deck` hash/options. The report lists RDB category declarations in `coverage.rule_categories`.
+the usual `provenance.deck` hash/options. Both that block's `deck_file` and
+the report's `deck` are written as `"$PDK_ROOT/<relative>"` when the script is
+inside the resolved PDK root (issue #8493), whichever way the root was
+given; `--check --rerun` replays the whole `native_deck` block, with or
+without the 3LM macro. The report lists RDB category declarations in `coverage.rule_categories`.
 Use `--expect-rule-categories` to assert their count. An older gf180mcu layout (fragments under
 `drc/rule_decks/*.drc` plus `drc/run_drc.py`) is not driven: resolution
 returns nothing and you pass a `run_drc.py --macro_gen` output via
@@ -4745,7 +4749,7 @@ On a run with findings:
 | ----------------- | ------------------------ | ------------------------------------------------------------------------ |
 | `schema_version`  | integer                  | Version of this command's JSON shape (`3`; per-command).       |
 | `file`            | object                   | The input layout this run read and hashed, as the committable `{"path", "scope"}` envelope (issue #2659, `schema_version` 3 — it was the raw input path string through `schema_version` 2): `scope: "repo"` with a repo-relative POSIX `path` when the layout lives inside the repo the invocation resolved, `{"path": null, "scope": "external"}` when it does not. The producing host's absolute path is never echoed. This is the field `provenance.input.content_hash` covers, so it is also the one a consumer re-hashes to verify that hash against the artifact rather than against another claim — `klt signoff --manifest`'s `input_verified` gate resolves `scope: "repo"` against the repo root of the *evidence file's* own location, which is what lets a committed `klt drc` envelope be re-verified from any clone instead of only on the machine that wrote it. Same shape `klt sim`'s `netlist` and `klt pex`'s `layout` carry (issue #1261); see [`docs/json-contract.md`](../json-contract.md)'s "Path fields: envelope vs. plain string". |
-| `deck`            | string                   | `--engine curated`: the deck name used (`"sky130"` or `"gf180mcu"`). `--engine klayout`: the resolved/given deck script's own path (no separate short name exists for an arbitrary PDK-native script). |
+| `deck`            | string                   | `--engine curated`: the deck name used (`"sky130"` or `"gf180mcu"`). `--engine klayout`: the resolved/given deck script's own path (no separate short name exists for an arbitrary PDK-native script) -- since issue #8493 written as the `"$PDK_ROOT/<relative>"` token when the script sits inside the resolved PDK root (`--pdk-root`, `$PDK_ROOT`, or the install the deck was found in), so a committed report does not move with the PDK's mount point; `native_deck.deck_file` follows the same rule, and a script outside the root (a `--deck-file` elsewhere) stays absolute. Same field type, no `schema_version` bump; `--check` places the token again ("--check"). |
 | `top`             | string                   | Present only when `--top` named the cell to check (issue #7000): the exact requested top-cell name, recorded verbatim — including on a single-top stream — so `klt drc --check --rerun` replays the recorded scope for either engine. Absent on an unscoped run, so a default run's report is unchanged; a report without it reruns with the engine's default scope (see "Full mode (`--rerun`)" below). |
 | `engine`          | string                   | Present only for `--engine klayout` (always `"klayout"`) — purely additive; the curated engine's own output carries no `engine` key at all, unchanged since it was the sole engine until issue #565. |
 | `engine_deck_errors` | object                | Present only on an `--engine klayout` run that tolerated a failed deck run via `--allow-deck-errors` (issue #1941): `{"exit_status": <int>, "error_lines": [<klayout's own `ERROR` lines>]}`. Omitted entirely otherwise (including on every run that predates the flag being passed), so an ordinary payload is unchanged. Its presence means the deck may have aborted part-way through and the `status`/`violation_count` below cover only the rules that ran before the abort — see "Engine" → `"klayout"`. |
@@ -5236,7 +5240,8 @@ always read from `<report.json>` itself, and so is the input path unless you
 pass the positional `<file>` (below). `-o/--output`, `--waivers`, `--tile` and
 `--rules` are clean exit-1 errors (the report's own recorded values are
 replayed). The honoured overrides are the positional `<file>` (input),
-`--deck-file` (deck) and — full mode only — `--pdk`/`--pdk-root` (PDK
+`--deck-file` (deck), `--pdk-root` in either mode (it places a recorded
+`$PDK_ROOT/` deck token first, below) and — full mode only — `--pdk` (PDK
 selection, below).
 
 **Deck resolution order (issue #5709)**, shared by `--check`, `--check
@@ -5258,6 +5263,21 @@ check stays failed (`match: false`, `status:
 `resolved`, `name`, `packaged_dir`, `hint`); `--rerun` raises an exit-1 error
 instead. Pass `--deck-file` to verify a vendor runset that has no packaged
 counterpart. `--rerun` on a curated report rejects `--deck-file`.
+
+**Placing a `$PDK_ROOT/` deck token (issue #8493).** A `klayout`-engine
+report written since #8493 records `deck` (and `native_deck.deck_file`) as
+`"$PDK_ROOT/<relative>"` when the script sat inside the resolved PDK root, so
+step (2) first places that token on the verifying host, in order: against the
+`--pdk-root` this invocation passes; then against the install `klt pdk find`
+resolves for the variant the report's own `provenance.pdk.name` records
+(`$PDK_ROOT`, then the store search); then against the host's `$PDK_ROOT` and
+the store install of the variant the token's first path segment names. The
+first placement that exists is hashed, and the check carries it as an
+additive `resolved` key so a mismatch names the file that was actually read.
+A token no root can place is the `deck_not_found` case above with `recorded`
+holding the token; reports written before #8493 carry the producing host's
+absolute path and keep verifying exactly as before (a `--rerun` of one reports
+the two rewritten leaves as drift, since the fresh report writes the token).
 
 **A missing input is named, not a bare `actual: null` (issue #6466).** When
 the report's echoed `file` (or the positional `<file>` override) resolves to a
@@ -5452,7 +5472,11 @@ klt drc --check design.drc.json --rerun \
 
 A rerun with no flags still re-resolves the recorded variant when the
 install is discoverable (`$PDK_ROOT`/standard search locations), whatever
-`$PDK` is set to. Two rules
+`$PDK` is set to; that install places the report's `$PDK_ROOT/` deck token
+(issue #8493), and a run first given `--pdk-root` recovers from the token the
+very root it was written against, so the replay writes the same token -- a
+relocated PDK verifies with `PDK_ROOT` pointing at its new location, or with
+`--pdk-root`. Two rules
 keep the replay honest: a report produced with `provenance.pdk: null`
 re-runs with no PDK at all — even on a host with `$PDK` set, it stays
 `null` exactly as it was produced — and an explicit selection that
