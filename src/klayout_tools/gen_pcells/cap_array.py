@@ -15,6 +15,8 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     import klayout.db as kdb
 
+from ._common_params import DynamicPCellAttrs
+
 
 def _top_requires_layers(pcell: Any) -> list:
     """Layer params of every present ``cap_top_requires_<i>`` mask."""
@@ -175,7 +177,7 @@ def _build_cap_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         _insert_boxes,
     )
 
-    class _CapArrayPCell(kdb.PCellDeclarationHelper):
+    class _CapArrayPCell(DynamicPCellAttrs, kdb.PCellDeclarationHelper):
         """Unit MiM capacitor array: a row of ``num`` matched unit cells
         (see :func:`_cap_unit_layout`), each a top-plate-metal-over-
         bottom-plate-metal MiM stack with a top-plate via + local-metal

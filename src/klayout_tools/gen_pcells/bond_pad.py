@@ -15,6 +15,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     import klayout.db as kdb
 
+from ._common_params import DynamicPCellAttrs
+
 
 def _build_bond_pad_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
     """Build the ``bond_pad`` reference generator's PCell -- a top-metal bond pad.
@@ -34,7 +36,7 @@ def _build_bond_pad_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         _insert_boxes,
     )
 
-    class _BondPadPCell(kdb.PCellDeclarationHelper):
+    class _BondPadPCell(DynamicPCellAttrs, kdb.PCellDeclarationHelper):
         """Chip-boundary bond pad (issue #568): a passivation opening (``pad``
         role) enclosed by the resolved PDK family's own topmost routing metal
         (``top_metal`` role) overlapping it by ``enclosure_um`` on every side

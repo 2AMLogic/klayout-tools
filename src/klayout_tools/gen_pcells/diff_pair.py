@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     import klayout.db as kdb
 
 from ._common_params import (
+    DynamicPCellAttrs,
     declare_cut_and_metal_params,
     declare_device_well_enclosure,
     declare_mos_array_extra_params,
@@ -132,7 +133,7 @@ def _build_diff_pair_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
 
     from ._ring_shapes import _draw_composed_guard_ring
 
-    class _DiffPairPCell(kdb.PCellDeclarationHelper):
+    class _DiffPairPCell(DynamicPCellAttrs, kdb.PCellDeclarationHelper):
         """Differential pair / current mirror cell (spike section 4's
         family 4): two matched devices, each split into ``splits``
         sub-instances, interleaved in a true common-centroid cross-quad
@@ -151,8 +152,8 @@ def _build_diff_pair_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         docstring and :data:`_PDK_VOLTAGE_FLAVOR_LAYERS` for the flavour
         names each PDK family recognises."""
 
-        # Declared via ``self.param("mfg_grid_um", ...)`` below; the
-        # PCellDeclarationHelper stubs cannot see it, so annotate for mypy.
+        # Declared via ``self.param(...)`` below; annotated so mypy checks
+        # the real types instead of the mixin's ``Any`` fallback.
         mfg_grid_um: float
         device_well_enclosure_um: float
 
@@ -378,7 +379,7 @@ def _build_diff_pair_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                     self.cell,
                     li_sd_implant,
                     dbu,
-                    getattr(self, "sd_implant_min_space_um"),  # noqa: B009
+                    self.sd_implant_min_space_um,
                 )
 
             # Shared device-pair-footprint box (well margin), used by the

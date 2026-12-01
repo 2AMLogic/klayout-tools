@@ -15,6 +15,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     import klayout.db as kdb
 
+from ._common_params import DynamicPCellAttrs
+
 
 def _build_resistor_strip_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
     """Build the ``resistor_strip`` reference generator's PCell -- a row of
@@ -29,7 +31,7 @@ def _build_resistor_strip_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]
     """
     import klayout.db as kdb
 
-    class _ResistorStripPCell(kdb.PCellDeclarationHelper):
+    class _ResistorStripPCell(DynamicPCellAttrs, kdb.PCellDeclarationHelper):
         """Row of parametrized rectangles standing in for a unit-resistor
         string (spike section 4.2's family). Phase-1 skeleton only: no
         well/tap/contact logic, and not claimed to be DRC-clean on any PDK

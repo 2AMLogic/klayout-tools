@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     import klayout.db as kdb
 
 from ._common_params import (
+    DynamicPCellAttrs,
     declare_cut_and_metal_params,
     declare_dummy_marker_params,
 )
@@ -71,7 +72,7 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
     )
     from klayout_tools.gen_res_head import _res_flavor_mask_box_um
 
-    class _ResArrayPCell(kdb.PCellDeclarationHelper):
+    class _ResArrayPCell(DynamicPCellAttrs, kdb.PCellDeclarationHelper):
         """Unit resistor/capacitor array (spike section 4's family 2): a row
         of ``num`` matched unit elements (see :func:`_res_unit_layout`) with
         ``dummy`` dummy elements at each end, per the
@@ -323,7 +324,7 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             )
             self.param(
                 "res_poly_heads_only",
-                self.TypeBoolean,  # type: ignore[attr-defined]
+                self.TypeBoolean,
                 "Draw poly_layer as only the two end heads (the resistive "
                 "body is the res_mark_layer segment alone, abutting them) -- "
                 "the IHP sg13g2 PCell convention (issue #2679)",
@@ -355,9 +356,9 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 self.metal_res_via_space_min_um,
                 self.end_contact_w_um,
                 self.end_contact_h_um,
-                getattr(self, "res_contact_space_um"),  # noqa: B009
-                getattr(self, "res_head_len_um"),  # noqa: B009
-                self.res_poly_heads_only,  # type: ignore[attr-defined]
+                self.res_contact_space_um,
+                self.res_head_len_um,
+                self.res_poly_heads_only,
             )
             unit_boxes = info["unit"]["boxes_um"]
             all_cells = info["cells"] + info["dummy_cells"]

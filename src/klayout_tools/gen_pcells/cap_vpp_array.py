@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     import klayout.db as kdb
 
-from ._common_params import declare_vpp_gds_path
+from ._common_params import DynamicPCellAttrs, declare_vpp_gds_path
 
 
 def _build_fixed_cell_array_pcell(
@@ -31,11 +31,7 @@ def _build_fixed_cell_array_pcell(
     descriptions and defaults passed in are its ``klt gen --list`` contract."""
     import klayout.db as kdb
 
-    # PCellDeclarationHelper exposes its declared params and Type* constants
-    # dynamically, which the type checker cannot see; type the base as Any.
-    pcell_base: Any = kdb.PCellDeclarationHelper
-
-    class _FixedCellArrayPCell(pcell_base):
+    class _FixedCellArrayPCell(DynamicPCellAttrs, kdb.PCellDeclarationHelper):
         """Row of ``num`` instances of one PDK fixed GDS cell."""
 
         def __init__(self) -> None:

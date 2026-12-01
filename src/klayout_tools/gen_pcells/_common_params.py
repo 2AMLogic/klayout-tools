@@ -21,11 +21,49 @@ Helpers take the declaration object and the ``klayout.db`` module as plain
 factory's lazy-import discipline is preserved and the dynamic ``param`` /
 ``Type*`` attributes add no ``attr-defined`` diagnostics -- the same convention
 ``esd_device``'s own ``_declare_flavor_mark_params`` established.
+
+:class:`DynamicPCellAttrs` (issue #8418) is the static-typing half of that
+convention for a factory's own ``PCellDeclarationHelper`` subclass body, where
+``self.<param>`` and ``self.Type*`` are read directly: mix it in ahead of the
+KLayout base and every dynamic attribute resolves for ``mypy`` without a
+``type: ignore``, a ``getattr(self, ...)`` detour or a ``type-baseline.json``
+entry, at zero runtime cost.
 """
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+
+class DynamicPCellAttrs:
+    """Static-typing mixin for the factories' ``kdb.PCellDeclarationHelper``
+    subclasses (issue #8418); an empty class at runtime.
+
+    KLayout attaches the ``TypeInt``/``TypeDouble``/... constants onto
+    ``PCellDeclarationHelper`` with a runtime ``setattr`` loop, and every
+    ``self.param(name, ...)`` call installs its ``name`` descriptor onto
+    ``type(self)`` the same way. Neither is visible to ``mypy``, so each
+    direct ``self.<name>`` read in a subclass body was an ``attr-defined``
+    diagnostic that the factories worked around five different ways. A
+    ``__getattr__`` returning ``Any`` -- declared under ``TYPE_CHECKING``
+    only, so the class compiles to ``pass`` and nothing changes at runtime,
+    KLayout PCell registration and the ``kdb.PCellDeclarationHelper`` base
+    included -- resolves them all at once.
+
+    List it before the KLayout base so it precedes ``PCellDeclarationHelper``
+    in the MRO::
+
+        class _XPCell(DynamicPCellAttrs, kdb.PCellDeclarationHelper): ...
+
+    Coverage trade-off: a mistyped attribute name on such a class now
+    resolves to ``Any`` instead of failing the type ratchet. A class-body
+    annotation still wins over the fallback, so keep (or add) one where a
+    real type is worth checking, e.g. ``mfg_grid_um: float``.
+    """
+
+    if TYPE_CHECKING:
+
+        def __getattr__(self, name: str) -> Any: ...
 
 
 def declare_cut_and_metal_params(pcell: Any, kdb: Any) -> None:

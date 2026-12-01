@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     import klayout.db as kdb
 
 from ._common_params import (
+    DynamicPCellAttrs,
     declare_cut_and_metal_params,
     declare_mos_stack_params,
     declare_ring_implant_params,
@@ -140,7 +141,7 @@ def _build_esd_device_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
 
     from ._ring_shapes import _draw_composed_guard_ring
 
-    class _EsdDevicePCell(kdb.PCellDeclarationHelper):
+    class _EsdDevicePCell(DynamicPCellAttrs, kdb.PCellDeclarationHelper):
         """Grounded-gate multi-finger ESD protection MOS (issue #569): one
         multi-finger unit device (see :func:`_mos_unit_layout` -- ``fingers``
         gate stripes across a shared diffusion, the standard ggNMOS ESD-clamp
@@ -172,8 +173,8 @@ def _build_esd_device_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         `_bjt_unit_layout` already documents for its own device).
         """
 
-        # Declared via ``self.param("mfg_grid_um", ...)`` below; the
-        # PCellDeclarationHelper stubs cannot see it, so annotate for mypy.
+        # Declared via ``self.param("mfg_grid_um", ...)`` below; annotated so
+        # mypy checks the real type instead of the mixin's ``Any`` fallback.
         mfg_grid_um: float
 
         def __init__(self) -> None:

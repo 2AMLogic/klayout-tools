@@ -13,6 +13,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from ._common_params import (
+    DynamicPCellAttrs,
     declare_cut_and_metal_params,
     declare_dummy_marker_params,
     declare_metal_label_present,
@@ -66,7 +67,7 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
     )
     from klayout_tools.gen_voltage_flavor import _draw_voltage_flavor_marks
 
-    class _MosArrayPCell(kdb.PCellDeclarationHelper):
+    class _MosArrayPCell(DynamicPCellAttrs, kdb.PCellDeclarationHelper):
         """Matched MOS transistor array (spike section 4's family 1): a
         ``rows`` x ``cols`` grid of identical unit devices (see
         :func:`_mos_unit_layout`), with ``dummy`` extra unit-device columns
@@ -106,16 +107,16 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         :func:`_mos_array_layout`'s own docstring. ``False`` (the default)
         draws byte-for-byte unchanged geometry."""
 
-        # Declared via ``self.param("mfg_grid_um", ...)`` below; the
-        # PCellDeclarationHelper stubs cannot see it, so annotate for mypy.
+        # Declared via ``self.param(...)`` below (inline and through the
+        # shared helpers); annotated so mypy checks the real types instead
+        # of the mixin's ``Any`` fallback.
         mfg_grid_um: float
         voltage_flavor_mark_layer: kdb.LayerInfo
         voltage_flavor_mark_present: bool
         voltage_flavor_mark_margin_um: float
         voltage_flavor_extra_mark_layer: kdb.LayerInfo
         voltage_flavor_extra_mark_present: bool
-
-        device_well_enclosure_um: float  # Installed by KLayout as a PCell parameter.
+        device_well_enclosure_um: float
 
         def __init__(self) -> None:
             super().__init__()
@@ -175,7 +176,7 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             )
             self.param(
                 "mos_cap",
-                self.TypeBoolean,  # type: ignore[attr-defined]
+                self.TypeBoolean,
                 "Draw a MOS capacitor instead of a transistor: every "
                 "source/drain segment is strapped into one terminal and the "
                 "PDK's MOS-capacitor marker is drawn over the array (needs "
@@ -185,7 +186,7 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             )
             self.param(
                 "mos_cap_mark_layer",
-                self.TypeLayer,  # type: ignore[attr-defined]
+                self.TypeLayer,
                 "PDK MOS-capacitor marker drawing layer (only used when mos_cap)",
                 default=kdb.LayerInfo(0, 0),
                 hidden=True,
@@ -325,7 +326,7 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             )
             self.param(
                 "share_sd",
-                getattr(self, "TypeBoolean"),  # noqa: B009 -- see type baseline
+                self.TypeBoolean,
                 "Abut horizontally adjacent unit devices so each pair shares "
                 "one contacted S/D segment (U<i>_D and U<i+1>_S are the same "
                 "node); changes electrical topology (issue #3551). Requires "
@@ -336,7 +337,7 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             )
             self.param(
                 "dogbone_terminals",
-                getattr(self, "TypeBoolean"),  # noqa: B009 -- see type baseline
+                self.TypeBoolean,
                 "Allow w_um below the generator's enclosed-contact floor "
                 "(0.42um) down to the PDK's own active min width: each "
                 "source/drain terminal gets a locally widened active/contact "
@@ -347,7 +348,7 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             )
             self.param(
                 "mirror",
-                getattr(self, "TypeBoolean"),  # noqa: B009 -- see type baseline
+                self.TypeBoolean,
                 "Mirror every odd column about its vertical axis so facing "
                 "terminals alternate S|S / D|D (issue #3552); with share_sd "
                 "the abutted pairs share a like-terminal node. Unrelated to "
@@ -407,10 +408,9 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 top_endcap_um=self.top_endcap_um,
                 well_enclosure_um=self.device_well_enclosure_um,
                 tap_reach_um=_pcell_tap_reach_um(self),
-                # These PCell parameters are set dynamically.
-                share_sd=getattr(self, "share_sd"),  # noqa: B009
-                mirror=getattr(self, "mirror"),  # noqa: B009
-                dogbone_terminals=getattr(self, "dogbone_terminals"),  # noqa: B009
+                share_sd=self.share_sd,
+                mirror=self.mirror,
+                dogbone_terminals=self.dogbone_terminals,
             )
             unit_boxes = info["unit"]["boxes_um"]
             _insert_unit_shapes(
@@ -451,7 +451,7 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                     self.cell,
                     li_sd_implant,
                     dbu,
-                    getattr(self, "sd_implant_min_space_um"),  # noqa: B009
+                    self.sd_implant_min_space_um,
                 )
 
             if self.flavor == "pfet" and self.well_present:
@@ -578,15 +578,15 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 self.mfg_grid_um,
             )
 
-            if getattr(self, "npc_present"):  # noqa: B009
+            if self.npc_present:
                 _draw_npc_over_poly_contacts(
                     self.cell,
-                    self.layout.layer(getattr(self, "npc_layer")),  # noqa: B009
+                    self.layout.layer(self.npc_layer),
                     li_contact,
                     li_poly,
                     dbu,
-                    getattr(self, "npc_margin_um"),  # noqa: B009
-                    getattr(self, "npc_min_space_um"),  # noqa: B009
+                    self.npc_margin_um,
+                    self.npc_min_space_um,
                 )
 
     return {"mos_array": _MosArrayPCell}
