@@ -6854,9 +6854,14 @@ write <corner_dir>/crossings_<k>.raw __klt_xing_<k>
 ```
 
 to the generated `.control` block (plus `set filetype=ascii` before the
-analysis). `klt sim` reads those small rawfiles inside the corner run,
-extracts the series, and removes them with the corner's scratch directory
-when `options.keep_artifacts` is false. Because this happens in the corner
+analysis). `klt sim` reads those rawfiles inside the corner run and extracts
+the series; each rawfile is then removed once its series is extracted,
+whatever `options.keep_artifacts` is (issue #8412), so a kept corner does
+not carry a whole-waveform dump per `crossings` entry — the edge list is in
+the report. Only a rawfile whose measurement *failed* (unresolved signal,
+malformed or empty file) is left in place, as the evidence behind its
+`measurement` diagnostic, and with `keep_artifacts: false` the corner's
+whole scratch directory goes regardless. Because this happens in the corner
 code itself, a `remote` or `batch` worker (sharded or not) reports the series
 inline in its collected report: no waveform artifact, no artifact retrieval,
 no per-edge `.meas` card. Like every request-surface addition, the off-host
