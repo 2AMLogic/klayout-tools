@@ -1,1 +1,1 @@
-- Fixed scoped SDF annotation of separately assigned output bits with Icarus. Alias detection and whole-vector rewrites now follow the annotated DUT, preserving valid delays when the bench has a same-named output.
+- Fixed scoped SDF annotation of separately assigned output bits with Icarus. Alias detection and whole-vector rewrites now follow the annotated DUT, preserving valid delays when the bench has a same-named output. (#8482)
