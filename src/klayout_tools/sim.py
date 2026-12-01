@@ -3161,7 +3161,9 @@ def _run_sim_corners(
         "stimulus_lines": stimulus_lines,
     }
     # The checkpoint, run history and shard map share one digest of these inputs.
-    shard_fingerprint = resume_fingerprint(request, fingerprint_inputs)
+    shard_fingerprint = resume_fingerprint(
+        request, fingerprint_inputs, local=backend not in OFFHOST_BACKENDS
+    )
     pre_completed, loaded_engine_version, checkpoint = _open_resume_checkpoint(
         checkpoint_path, resume=bool(resume), fingerprint=shard_fingerprint
     )

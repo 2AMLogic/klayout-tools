@@ -19,7 +19,9 @@ import os
 from collections.abc import Sequence
 from typing import Any
 
+from . import sim_netlist_includes as _ni
 from . import sim_staging as _ss
+from ._provenance import sha256_file
 
 
 class _LocalIdentityStager(_ss._Stager):
@@ -55,3 +57,54 @@ def local_closure(netlist_path: str, *, roots: Sequence[str] = ()) -> _ss.Staged
     """``netlist_path``'s closure with local semantics (see the module doc)."""
     stager = _LocalIdentityStager(reserved_names=("netlist.cir",), roots=tuple(roots))
     return _ss._stage_netlist_with(stager, netlist_path, "netlist.cir")
+
+
+def _expand_host_target(target: str) -> str:
+    """Absolute path the local runner reads for a host-resolved ``target``:
+    the deck writer's own expansion
+    (:func:`sim_netlist_includes._expand_include_line`, no pinned PDK root). Raises
+    :class:`~klayout_tools.sim_staging.IncludeStagingError` when a variable is
+    unset or the result is not an absolute path."""
+    rewritten, diagnostic = _ni._expand_include_line(
+        f'.include "{target}"', 1, "", None
+    )
+    if diagnostic is not None:
+        raise _ss.IncludeStagingError(diagnostic["message"])
+    match = _ni._NETLIST_INCLUDE_RE.match(rewritten) if rewritten else None
+    expanded = _ni._split_include_target(match)[1] if match else target
+    if not os.path.isabs(expanded):
+        raise _ss.IncludeStagingError(
+            f"host-resolved include {target!r} does not expand to an absolute path"
+        )
+    return expanded
+
+
+def host_resolved_key(
+    targets: Sequence[str], *, roots: Sequence[str] = ()
+) -> list[dict[str, str]]:
+    """``{"sha256"}`` for every file a *local* run reads through the
+    host-resolved ``targets`` (expanded as the deck writer does), each file's
+    own include closure and any host-resolved targets that closure names,
+    transitively. A target that is missing, unreadable or does not expand
+    raises :class:`~klayout_tools.sim_staging.IncludeStagingError`."""
+    key: list[dict[str, str]] = []
+    seen: set[str] = set()
+    pending = list(targets)
+    while pending:
+        path = _expand_host_target(pending.pop(0))
+        real = os.path.realpath(path)
+        if real in seen:
+            continue
+        seen.add(real)
+        if not os.path.isfile(path):
+            raise _ss.IncludeStagingError(
+                f"host-resolved include '{path}' is not a readable file on this host"
+            )
+        staged = local_closure(path, roots=roots)
+        key.append({"sha256": sha256_file(path)})
+        key += [
+            {"sha256": sha256_file(item.source_path or item.local_path)}
+            for item in staged.includes
+        ]
+        pending += [target for target, _ in staged.host_resolved_detail]
+    return key

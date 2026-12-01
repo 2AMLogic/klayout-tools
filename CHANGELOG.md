@@ -21,8 +21,12 @@ not `klt --version`, if you need to detect this kind of drift. See
   left a partial `checkpoint.json` or a blocking shard map valid and fed the
   old samples into the report (a fresh run failing with exit 3 resumed to a
   pass). The fingerprint now keys the resolved include closure: included
-  file bytes, host-resolved targets by target string, and an unresolvable
-  closure as never matching anything, itself included. The closure is walked
+  file bytes (on the local backends a `models.pdk_root` / `$PDK_ROOT`
+  include is expanded as the deck writer does and its file and transitive
+  closure hashed, so editing or deleting it invalidates the key; off-host its
+  bytes cannot be verified, so an unverified target never matches a saved
+  checkpoint or shard map), and an unresolvable closure as never matching
+  anything, itself included. The closure is walked
   with local semantics, so the off-host staging refusals (more than 64
   include files or 32 MiB, an absolute `.lib` outside `$PDK_ROOT`) do not
   stop it and a nested edit is still seen on such decks. Decks without includes keep

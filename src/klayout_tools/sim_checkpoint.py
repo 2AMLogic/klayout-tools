@@ -203,7 +203,10 @@ def _checkpoint_fingerprint(
 
 
 def netlist_closure_key(
-    request: dict[str, Any], netlist_path: str
+    request: dict[str, Any],
+    netlist_path: str,
+    *,
+    local: bool = False,
 ) -> list[dict[str, Any]]:
     """The resume identity of ``netlist_path``'s include closure (issue #8395),
     empty when the deck includes nothing (its fingerprint stays the
@@ -217,9 +220,13 @@ def netlist_closure_key(
     local run reads, and letting them end the walk would blank out the hashing
     of the whole ``.include`` chain. A file read here is keyed
     ``{"sha256"}`` -- verified bytes, no path, so moving the tree keeps the key.
-    A directive left to the executing host is keyed ``{"host_resolved",
-    "reason"}`` by its target string: its bytes were *not* verified, so it can
-    never pose as a hashed file. A genuinely unreadable closure (a missing
+    A directive left to the executing host is read on *this* host when
+    ``local``: expanded as the deck writer does (the local runner
+    gets no pin, so ``$PDK_ROOT`` is this host's environment) and keyed ``{"sha256"}`` for the file and its transitive closure, so
+    editing or deleting it changes the key. Off-host its bytes cannot be
+    verified: it is keyed ``{"host_resolved", "reason", "nonce"}``, which
+    matches no earlier run, so a saved map or checkpoint is never reused on
+    the strength of a target string. A genuinely unreadable closure (a missing
     include) is keyed ``[{"unresolved": <reason>, "nonce": <random>}]``: it
     differs from every resolved key *and from itself on the next run*, so
     recorded measurements never stand in for a closure that was not verified.
@@ -230,21 +237,30 @@ def netlist_closure_key(
         staged = sim_local_closure.local_closure(
             netlist_path, roots=sim_staging.host_resolved_roots(request)
         )
-    except sim_staging.IncludeStagingError as exc:
+        key: list[dict[str, Any]] = [
+            {"sha256": sha256_file(item.source_path or item.local_path)}
+            for item in staged.includes
+        ]
+        if local:
+            key += sim_local_closure.host_resolved_key(
+                [target for target, _ in staged.host_resolved_detail],
+                roots=sim_staging.host_resolved_roots(request),
+            )
+        else:
+            key += [
+                {"host_resolved": target, "reason": reason, "nonce": uuid.uuid4().hex}
+                for target, reason in staged.host_resolved_detail
+            ]
+    except (sim_staging.IncludeStagingError, OSError) as exc:
         return [{"unresolved": str(exc), "nonce": uuid.uuid4().hex}]
-    key: list[dict[str, Any]] = [
-        {"sha256": sha256_file(item.source_path or item.local_path)}
-        for item in staged.includes
-    ]
-    key += [
-        {"host_resolved": target, "reason": reason}
-        for target, reason in staged.host_resolved_detail
-    ]
     return key
 
 
 def resume_fingerprint(
-    request: dict[str, Any], inputs: dict[str, Any]
+    request: dict[str, Any],
+    inputs: dict[str, Any],
+    *,
+    local: bool = False,
 ) -> Callable[[], str]:
     """The run's one shared resume fingerprint (checkpoint, run history and
     shard map), computed lazily and once: :func:`_checkpoint_fingerprint`
@@ -252,7 +268,7 @@ def resume_fingerprint(
 
     @functools.cache
     def fingerprint() -> str:
-        closure = netlist_closure_key(request, inputs["netlist_path"])
+        closure = netlist_closure_key(request, inputs["netlist_path"], local=local)
         return _checkpoint_fingerprint(**inputs, netlist_closure=closure)
 
     return fingerprint

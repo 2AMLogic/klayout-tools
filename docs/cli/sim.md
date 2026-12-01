@@ -4353,8 +4353,12 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   (netlist edited, corner matrix changed) is treated as if it did not exist
   — never silently reused against a since-modified request. When the deck
   `.include`s other files, the fingerprint also covers that closure (issue
-  #8395): each included file's bytes, a host-resolved target
-  (`models.pdk_root`, `$PDK_ROOT`) by its target string, and an unresolvable
+  #8395): each included file's bytes; a host-resolved target
+  (`models.pdk_root`, `$PDK_ROOT`) is expanded as the deck writer does on the
+  local backends and its file and transitive closure hashed (an edit or
+  deletion invalidates the key), while off-host its bytes cannot be verified,
+  so it never matches a saved checkpoint or shard map (`--resume` recomputes,
+  a shard map is refused with `resume_fingerprint_mismatch`); and an unresolvable
   closure (a missing include) as never matching anything, itself included
   (such a deck does not resume). The closure is walked with local semantics:
   the off-host staging limits (64 include files, 32 MiB, an absolute `.lib`
