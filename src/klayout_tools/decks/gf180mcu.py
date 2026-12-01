@@ -335,31 +335,22 @@ are always the real, unmodified DRM values:
   0.23um of the opposite implant is therefore flagged where the official rule
   would not look at it -- conservative (a false positive on geometry no
   ``NP.5a``/``PP.5a`` violation can hide in), never a missed violation.
-- ``nplus.enclosing.comp.1``/``pplus.enclosing.comp.1``: the official
-  ``NP.5b``/``PP.5b`` exclude butting edges (``nplus.edges.not
-  (nplus_butted_edges)``) and are relaxed to as little as 0.02um by the
-  ``NP.5c``/``NP.5d`` (``PP.5c``/``PP.5d``) well-context splits for a tap
-  further than 0.43um from an ``LVPWELL``/``Nwell`` edge. Both well-distance
-  splits are expressed: (issue #3484) ``pplus.enclosing.comp.1``'s PCOMP by
-  ``DerivedLayer.context`` -- strict within 0.429um of an ``Nwell`` or
-  touching a ``Dnwell``, otherwise ``pplus.enclosing.comp.far.1`` (0.02um);
-  (issue #7955) ``nplus.enclosing.comp.1``'s NCOMP edges, per edge by ``band_spec`` --
-  strict within 0.429um of the boundary of a pure ``Nwell`` (``NP.5di``; no ``DNWELL``
-  contact), 0.02um deeper inside (``NP.5dii``). (issue #7970) ``NP.5b`` and ``PP.5di``
-  measure with the deck's own edge selection and ``projection`` metric
-  (``butted_spec``): a ``Nplus`` edge coincident with a PCOMP edge, or a PCOMP edge
-  coincident with a ``Nplus`` edge, is not measured. (issue #7987)
-  ``NP.5di``/``NP.5dii`` also drop ``Pplus``-coincident NCOMP edges (``mask_layers``).
-  The ``DNWELL``/``LVPWELL`` splits (``NP.5c``, ``PP.5ci``) stay unexpressed (strict),
-  as do ``PP.5b``'s butted edges and ``euclidian``-for-``projection`` metric on
-  ``pplus.enclosing.comp.1`` (issue #7969). **Unlike ``NP.5b``, whose two sub-cases
-  both resolve to the same 0.16um, ``PP.5b`` only applies to a PCOMP shape "(1) Inside
-  NWELL (2) outside LVPWELL but inside DNWELL"** -- one with no such context anywhere
-  falls under ``PP.5di``/``PP.5dii`` instead and cannot be checked at a flat 0.16um
-  (issue #2634, a false positive on real ``ppolyf_u_*`` P+ substrate taps).
-  ``pplus.enclosing.comp.1`` therefore also carries ``requires_any_layer=((21, 0),
-  (12, 0))`` (``Nwell``, ``Dnwell``): a layout drawing neither anywhere skips the rule
-  rather than misapplying it. ``nplus.enclosing.comp.1`` needs no equivalent gate.
+- ``nplus.enclosing.comp.1`` checks NCOMP edges within 0.429um of a pure
+  Nwell boundary at 0.16um (``NP.5di``) and edges deeper inside at 0.02um
+  (``NP.5dii``). On the remaining edges, ``NP.5b`` measures projection
+  against Nplus segments that do not coincide with PCOMP. The Nwell band
+  excludes Pplus-coincident NCOMP edges (#7987). The DNWELL/LVPWELL split
+  (``NP.5c``) retains its strict threshold.
+- ``pplus.enclosing.comp.1`` measures ``PP.5b`` against Pplus edge portions
+  inside Nwell or inside DNWELL and outside LVPWELL. It excludes portions
+  coincident with NCOMP. For PCOMP wholly outside DNWELL, ``PP.5dii``
+  checks portions within 0.429um of a pure Nwell. Both expressions use
+  projection at 0.16um. In the remaining far portion,
+  ``pplus.enclosing.comp.far.1`` drops Nplus-coincident PCOMP edges and
+  measures visible Pplus enclosure by projection at 0.02um (``PP.5di``).
+  The strict fallback still covers in-band Nplus-coincident edges and
+  portions inside both DNWELL and LVPWELL or straddling the DNWELL boundary
+  (#7969). The strict rule requires Nwell or DNWELL somewhere in the layout.
 - ``comp.coverage.1`` (``DF.12``): evaluated flat (no deep/hierarchical
   mode) on merged regions, as the upstream ``comp.rb`` expression
   ``comp.not_interacting(schottky_diode).not(nplus).not(pplus)``. A COMP
@@ -525,6 +516,7 @@ import dataclasses
 
 from ..drc_butted_diffusion import ButtedEdgeSpec
 from ..drc_edge_band import EdgeBandSpec
+from ..drc_implant_extension import ImplantExtensionSpec
 from . import (
     BipolarDevice,
     CapacitorDevice,
@@ -1806,42 +1798,35 @@ DECK: list[DrcRule] = [
         other_layer=(31, 0),  # Pplus -- the enclosing side of the `enclosed` check
         check="enclosed",
         threshold_dbu=160,  # 0.16 um
-        # DRM 7.9 Pplus, rule "PP.5b": "Extension beyond COMP for COMP (1)
-        # Inside NWELL (2) outside LVPWELL but inside DNWELL" -> 0.16 (issue
-        # #2369), i.e. `pcomp.edges.enclosed(pplus_edges, 0.16.um,
-        # projection)` in `rule_decks/pplus.drc`. The `Pplus` mirror of
-        # `nplus.enclosing.comp.1` above, with PCOMP (`Comp` AND `Pplus`) as
-        # the derived checked region, and carrying the same two
-        # approximations (butting edges not excluded, `euclidian` rather
-        # than `projection` metric). Threshold value unmodified.
-        #
-        # UNLIKE `nplus.enclosing.comp.1` above, this rule's 0.16um
-        # threshold is NOT context-independent -- confirmed a false
-        # positive by issue #2634. The official `PP.5b` only covers `Pplus`
-        # "(1) Inside NWELL (2) outside LVPWELL but inside DNWELL"
-        # (`pp5b_pplus = pp5b_pplus_slct.and(nwell).join(
-        # pp5b_pplus_slct.not(lvpwell).and(dnwell))` in `pplus.drc`); a
-        # `PCOMP` shape with no `Nwell`/`Dnwell` context anywhere instead
-        # falls under `PP.5di`/`PP.5dii` ("outside DNWELL"), whose own
-        # threshold is only 0.02um unless the shape sits within 0.429um of
-        # a pure (non-`Dnwell`-overlapping) `Nwell` -- exactly the ordinary
-        # poly-resistor P+ substrate-tap case gf180-ldo's `divider`/
-        # `passives` cells hit, each already DRC-clean on the PDK's own
-        # deck -- `pplus.enclosing.comp.far.1` below (issue #3484).
-        # (`nplus.enclosing.comp.1`'s mirror, `NP.5b`, has no such split:
-        # see `DrcRule.requires_any_layer`'s docstring.) This rule keeps the
-        # near-well half, whole-polygon; `requires_any_layer` below skips it
-        # entirely on a layout that draws neither `Nwell` nor `Dnwell`
-        # anywhere, which has no PCOMP shape `PP.5b` can apply to, rather
-        # than misapply it at this flat, too-strict threshold.
+        # DRM 7.9 Pplus, rules "PP.5b" and "PP.5dii": "Extension beyond COMP"
+        # (issue #2369), i.e. `pcomp.edges.enclosed(pp5b_pplus, 0.16.um,
+        # projection)` and `pp_5d_background.enclosing(pp_5dii_foreground,
+        # 0.16.um, projection)` in `rule_decks/pplus.drc`. The `Pplus` mirror
+        # of `nplus.enclosing.comp.1` above, with PCOMP (`Comp` AND `Pplus`)
+        # as the derived checked region. `extension_spec` (issue #7969) measures
+        # both expressions on the *edges* of that region, one marker per
+        # offending edge portion: `PP.5dii` holds a PCOMP wholly outside DNWELL
+        # to this 0.16 only where its edges are not Nplus-coincident and lie
+        # within 0.429um of a pure Nwell -- the rest of the same tap is
+        # `pplus.enclosing.comp.far.1` below -- and `PP.5b` holds every PCOMP
+        # edge to this 0.16 against the Pplus edge portions that are not
+        # NCOMP-coincident and lie inside Nwell, or outside LVPWELL and inside
+        # DNWELL. The well-free gate and the approximations left are in this
+        # module's docstring.
         requires_any_layer=((21, 0), (12, 0)),  # Nwell, Dnwell
+        extension_spec=ImplantExtensionSpec(
+            nwell=(21, 0),  # Nwell
+            dnwell=(12, 0),  # Dnwell -- a well touching it is not "pure"
+            band_um=0.429,  # the PDK deck's own `sized(0.429.um)`
+            selection="near",
+            comp=(22, 0),  # Comp -- `ncomp = comp AND nplus` marks a butted edge
+            nplus=(32, 0),  # Nplus -- `PP.5dii` drops the PCOMP edges it coincides with
+            lvpwell=(204, 0),  # LVPWELL
+        ),
         derived_layer=DerivedLayer(
             base=(31, 0),  # Pplus, unsized -- `pcomp = comp AND pplus`
             sized_by_um=0.0,
             intersect_with=(22, 0),  # Comp
-            context_layers=((21, 0), (12, 0)),  # Nwell, Dnwell
-            context_sized_by_um=0.429,  # the PDK deck's own `sized(0.429.um)`
-            context="near",
         ),
         scope="7.9 Pplus",  # DRM section this rule is transcribed from (#566)
         provenance=_gf180mcu_klayout_deck_provenance("pplus", "PP.5b"),
@@ -1854,7 +1839,7 @@ DECK: list[DrcRule] = [
         id="pplus.enclosing.comp.far.1",
         description=(
             "minimum Pplus implant extension beyond PCOMP (p-type diffusion) "
-            "at least 0.429um from any Nwell/Dnwell"
+            "on the edges outside DNWELL and more than 0.429um from a Nwell"
         ),
         layer=(31, 0),  # Pplus -- reporting identity, shared with the rules above
         other_layer=(31, 0),  # Pplus -- the enclosing side of the `enclosed` check
@@ -1862,23 +1847,23 @@ DECK: list[DrcRule] = [
         threshold_dbu=20,  # 0.02 um
         # DRM 7.9 Pplus, rule "PP.5di": "Extension beyond COMP: For Outside
         # DNWELL (i) For Pplus to NWELL space >= 0.43um for Pfield or LVPWELL
-        # tap" -> 0.02 (issue #3484), i.e. `pcomp.outside(dnwell).edges.not(
-        # nplus_edges).not(nwell_n_dn.sized(0.429.um))` enclosed by Pplus
-        # edges at 0.02 in `rule_decks/pplus.drc`. The far half of the split
-        # whose near half is `pplus.enclosing.comp.1` above
-        # (`DerivedLayer.context`; the strict `PP.5dii`/`PP.5b` 0.16 stays
-        # there). Errs strict exactly like `nplus.space.pcomp.far.1`: PCOMP
-        # within reach of any `Dnwell` (the `PP.5ci`/`PP.5cii` branches) is
-        # not relaxed, and selection is whole-polygon. `butted_spec` (issue
-        # #7970) adds the deck's own edge selection and `projection` metric.
+        # tap" -> 0.02 (issue #3484), i.e. `pp_5d_background.enclosing(
+        # pp_5di_foreground, 0.02.um, projection)` in `rule_decks/pplus.drc`.
+        # The complement of `PP.5dii` on the same PCOMP edges (issue #7969):
+        # the edges of a PCOMP wholly outside DNWELL more than 0.429um from a
+        # pure Nwell. Portions inside the band use the strict rule. The far
+        # check drops Nplus-coincident PCOMP edges and measures by projection.
         butted_spec=ButtedEdgeSpec(side="checked", mask_layers=((32, 0),)),
+        extension_spec=ImplantExtensionSpec(
+            nwell=(21, 0),  # Nwell
+            dnwell=(12, 0),  # Dnwell
+            band_um=0.429,  # the PDK deck's own `sized(0.429.um)`
+            selection="far",
+        ),
         derived_layer=DerivedLayer(
             base=(31, 0),  # Pplus, unsized -- `pcomp = comp AND pplus`
             sized_by_um=0.0,
             intersect_with=(22, 0),  # Comp
-            context_layers=((21, 0), (12, 0)),  # Nwell, Dnwell
-            context_sized_by_um=0.429,
-            context="far",
         ),
         scope="7.9 Pplus",  # DRM section this rule is transcribed from (#566)
         provenance=_gf180mcu_klayout_deck_provenance("pplus", "PP.5di"),

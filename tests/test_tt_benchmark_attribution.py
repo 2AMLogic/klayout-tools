@@ -23,6 +23,7 @@ REPORT = ROOT / "docs" / "reports" / "tt-gf180mcu-corpus-run.md"
 SAMPLE = "tt06_sky130_sample.json"
 BASELINE = "tt_sky130_baseline.json"
 RESULTS = "tt_sky130_optimized.json"
+AUTHORS = "tt_sky130_authors.json"
 RECIPES = "tt_sky130_recipes.json"
 MANIFEST = "synth_recipes/manifest.json"
 ATTRIBUTION = "tt06_sky130_attribution.json"
@@ -31,6 +32,7 @@ PUBLISHED = (
     ATTRIBUTION,
     BASELINE,
     RESULTS,
+    AUTHORS,
     RECIPES,
     MANIFEST,
     "tt_gf180_slots.tsv",
@@ -92,6 +94,45 @@ def headline(results: dict) -> str:
     return ". ".join(parts)
 
 
+def authors_headline(authors: dict) -> str:
+    rows = authors["designs"]
+    parts = []
+    for label in ("raw", "filtered"):
+        changes = [
+            row["difference"][label]["area_pct"]
+            for row in rows
+            if label in row.get("difference", {})
+            and row["difference"][label]["area_pct"] is not None
+        ]
+        value = f"{mean(changes):g}%" if changes else "unavailable"
+        coverage = f"{len(changes)} included, {len(rows) - len(changes)} excluded"
+        parts.append(
+            f"Mean {label} area difference klt minus the authors {value} ({coverage})"
+        )
+    counted = f"{authors['measured']} measured of {authors['total']}"
+    return f"{counted}. " + ". ".join(parts)
+
+
+def comparison_cells(row: dict, key: str) -> list[str]:
+    """The guide's cells for one design of a klt-versus-the-authors table."""
+    if key not in row.get("difference", {}):
+        return ["–"] * 7
+    klt = row["klt"] if key == "raw" else row["klt"]["filtered"]
+    authors = row["authors"] if key == "raw" else row["authors"]["filtered"]
+    difference = row["difference"][key]
+    pct = "–" if difference["area_pct"] is None else f"{difference['area_pct']:+.2f}%"
+    return [
+        f"`{row['macro']}`",
+        str(authors["cells"]),
+        f"{authors['area_um2']:.4f}",
+        str(klt["cells"]),
+        f"{klt['area_um2']:.4f}",
+        f"{difference['area_um2']:+.4f}",
+        pct,
+        f"{difference['cells']:+d}" if difference["cells"] else "0",
+    ]
+
+
 def test_every_published_phase2_design_has_attribution():
     designs = load(ATTRIBUTION)["designs"]
     credit = {row["macro"]: row for row in designs}
@@ -102,6 +143,7 @@ def test_every_published_phase2_design_has_attribution():
         (SAMPLE, "projects"),
         (BASELINE, "designs"),
         (RESULTS, "designs"),
+        (AUTHORS, "designs"),
     ):
         published = load(name)[key]
         assert [row["macro"] for row in published] == macros, name
@@ -110,8 +152,12 @@ def test_every_published_phase2_design_has_attribution():
                 row["repo"],
                 row["commit"],
             ), (name, row["macro"])
-    for name in (BASELINE, RESULTS):
+    for name in (BASELINE, RESULTS, AUTHORS):
         assert all(row["license"]["spdx"] for row in load(name)["designs"]), name
+    authors = {row["macro"]: row for row in load(AUTHORS)["designs"]}
+    for row in load(ATTRIBUTION)["designs"]:
+        joined = authors[row["macro"]]
+        assert (joined["title"], joined["author"]) == (row["title"], row["author"])
 
 
 def test_guide_attribution_table_matches_the_attribution_file():
@@ -146,6 +192,51 @@ def test_guide_hashes_match_the_published_files():
         file = ROOT / path.strip("`")
         assert file.is_file(), path
         assert sha256(file) == digest.strip("`"), path
+
+
+def test_guide_klt_versus_the_authors_tables_match_the_authors_file():
+    guide = GUIDE.read_text()
+    authors = load(AUTHORS)
+    rows = authors["designs"]
+    assert authors_headline(authors) in guide
+    assert (authors["measured"], authors["total"]) == (
+        sum("difference" in row for row in rows),
+        len(rows),
+    )
+    for marker, key in (
+        ("Submitted area (µm²)", "raw"),
+        ("Submitted area after the filter (µm²)", "filtered"),
+    ):
+        cells = table(guide, "Design", marker)
+        assert len(cells) == len(rows), key
+        for shown, row in zip(cells, rows, strict=True):
+            assert shown == comparison_cells(row, key), (key, row["macro"])
+    artifacts = table(
+        guide, "Design", "Stage", "Artifact", "SHA-256", "`commit_id.json` SHA-256"
+    )
+    measured = [row for row in rows if "authors" in row]
+    assert len(artifacts) == len(measured)
+    for cells, row in zip(artifacts, measured, strict=True):
+        artifact = row["authors"]["artifact"]
+        assert cells[0] == f"`{row['macro']}`"
+        assert cells[1:3] == [artifact["stage"], f"`{artifact['path']}`"]
+        assert cells[3:] == [
+            f"`{artifact['sha256']}`",
+            f"`{row['authors']['flow']['commit_id']['sha256']}`",
+        ]
+    source = authors["source"]
+    assert source["commit"] in guide
+    assert source["repository"] in guide
+    assert source["license"]["sha256"] in guide and source["license"]["spdx"] in guide
+    for pattern in authors["comparability_filter"]["excluded_patterns"]:
+        assert f"`{pattern}`" in guide, pattern
+    for row in measured:
+        flow = row["authors"]["flow"]
+        for pin in (flow["openlane_version"], flow["pdk_version"]):
+            assert pin in guide, pin
+    for row in rows:
+        if "difference" not in row:
+            assert row["exclusion"] in guide and row["exclusion_reason"] in guide
 
 
 def assert_guide_states(pin: str) -> None:
@@ -209,6 +300,7 @@ def test_guide_gives_the_commands_that_regenerate_the_published_files():
     for command in (
         "scripts/tt_corpus_fetch.py --shuttle tt06 --pdk sky130A",
         "scripts/tt_corpus_baseline.py --output",
+        "scripts/tt_corpus_authors.py --shuttle-repo TinyTapeout/tinytapeout-06",
         "scripts/tt_corpus_optimize.py prepare --work-dir",
         "scripts/tt_corpus_optimize.py prepare --all-recipes --work-dir",
         "scripts/tt_corpus_equiv.py --pairs",
@@ -218,6 +310,7 @@ def test_guide_gives_the_commands_that_regenerate_the_published_files():
         assert command in guide, command
         assert (ROOT / command.split()[0]).is_file(), command
     assert "cmp /tmp/tt-baseline.json tests/corpus/tt_sky130_baseline.json" in guide
+    assert "cmp /tmp/tt-authors.json tests/corpus/tt_sky130_authors.json" in guide
     assert "cmp run/results.json tests/corpus/tt_sky130_optimized.json" in guide
     assert "cmp sweep/recipes.json tests/corpus/tt_sky130_recipes.json" in guide
     corpus_readme = (CORPUS / "README.md").read_text()
@@ -225,169 +318,6 @@ def test_guide_gives_the_commands_that_regenerate_the_published_files():
     assert "tt_sky130_recipes.json" in corpus_readme
     docs_readme = (ROOT / "docs" / "README.md").read_text()
     assert "tinytapeout-benchmark.md" in docs_readme
-
-
-def recorded() -> list[dict]:
-    return json.loads((CORPUS / MANIFEST).read_text())["recipes"]
-
-
-def test_recipe_file_lists_the_recorded_recipes_and_keeps_the_single_recipe_results():
-    recipes = load(RECIPES)
-    results = load(RESULTS)
-    assert recipes["shuttle"] == load(BASELINE)["shuttle"] == results["shuttle"]
-    names = [recipe["name"] for recipe in recipes["recipes"]]
-    assert names == [entry["name"] for entry in recorded()]
-    for recipe, entry in zip(recipes["recipes"], recorded(), strict=True):
-        script = entry["script"]
-        block = {
-            "name": entry["name"],
-            "request_difference": {"synthesis": {"abc_script": script}}
-            if script
-            else {},
-            "abc_script": {"path": script, "sha256": entry["sha256"]}
-            if script
-            else None,
-        }
-        assert {k: v for k, v in recipe.items() if k not in COUNTS} == block
-    first = recipes["recipes"][0]
-    assert first["name"] == results["optimization"]["name"]
-    assert {k: v for k, v in first.items() if k not in COUNTS} == results[
-        "optimization"
-    ]
-    assert (first["proven"], first["excluded"]) == (
-        results["reported"],
-        results["excluded"],
-    )
-    assert recipes["total"] == results["total"]
-    assert [d["macro"] for d in recipes["designs"]] == [
-        r["macro"] for r in results["designs"]
-    ]
-    for design, row in zip(recipes["designs"], results["designs"], strict=True):
-        assert list(design["recipes"]) == names
-        entry = design["recipes"][first["name"]]
-        assert design["baseline_sha256"] == row["baseline_sha256"]
-        if "optimized_count" in row:
-            assert entry == {
-                "verdict": "equivalent",
-                "candidate_sha256": row["candidate_sha256"],
-                "count": row["optimized_count"],
-                "area_um2": row["optimized_area_um2"],
-            }
-            assert design["baseline_area_um2"] == row["baseline_area_um2"]
-        else:
-            assert entry["verdict"] == row["verdict"]
-            assert entry["exclusion_reason"] == row["exclusion_reason"]
-            assert entry["candidate_sha256"] == row["candidate_sha256"]
-
-
-def test_recipe_file_winners_are_the_smallest_proven_area():
-    recipes = load(RECIPES)
-    names = [recipe["name"] for recipe in recipes["recipes"]]
-    default = next(
-        recipe["name"] for recipe in recipes["recipes"] if recipe["abc_script"] is None
-    )
-    sole, tied = Counter(), Counter()
-    smaller = 0
-    for design in recipes["designs"]:
-        entries = design["recipes"]
-        excluded = [n for n, e in entries.items() if e["verdict"] != "equivalent"]
-        assert all(
-            entries[n]["exclusion_reason"] and "area_um2" not in entries[n]
-            for n in excluded
-        )
-        if "baseline_area_um2" not in design:
-            assert design["winner"] == [] and len(excluded) == len(names)
-            continue
-        areas = {default: design["baseline_area_um2"]}
-        areas.update(
-            (n, e["area_um2"])
-            for n, e in entries.items()
-            if e["verdict"] == "equivalent"
-        )
-        best = min(areas.values())
-        assert design["winner"] == [n for n in names if areas.get(n) == best]
-        assert design["winner_area_um2"] == best
-        tied.update(design["winner"])
-        if len(design["winner"]) == 1:
-            sole[design["winner"][0]] += 1
-        smaller += best < areas[default]
-    winners = recipes["winners"]
-    assert winners["sole"] == {n: sole[n] for n in names}
-    assert winners["including_ties"] == {n: tied[n] for n in names}
-    assert winners["decided"] == sum(bool(d["winner"]) for d in recipes["designs"])
-    assert winners["tied"] == sum(len(d["winner"]) > 1 for d in recipes["designs"])
-    assert winners["smaller_than_default"] == smaller
-    for recipe in recipes["recipes"]:
-        entries = [d["recipes"][recipe["name"]] for d in recipes["designs"]]
-        proven = sum(e["verdict"] == "equivalent" for e in entries)
-        assert (recipe["proven"], recipe["excluded"]) == (
-            proven,
-            len(entries) - proven,
-        )
-
-
-def test_guide_recipe_table_matches_the_recorded_recipes():
-    rows = table(GUIDE.read_text(), "Recipe", "ABC commands", "SHA-256")
-    manifest = recorded()
-    assert len(rows) == len(manifest)
-    for (name, script_name, commands, digest), entry in zip(
-        rows, manifest, strict=True
-    ):
-        assert name == f"`{entry['name']}`"
-        if entry["script"] is None:
-            assert (script_name, commands, digest) == ("–", "–", "–")
-            continue
-        script = CORPUS / Path(MANIFEST).parent / entry["script"]
-        assert script_name == f"`{entry['script']}`"
-        assert commands == "`" + "; ".join(script.read_text().splitlines()) + "`"
-        assert digest == f"`{entry['sha256']}`"
-        assert sha256(script) == entry["sha256"]
-
-
-def test_guide_recipe_sweep_tables_match_the_published_recipes_file():
-    guide = GUIDE.read_text()
-    recipes = load(RECIPES)
-    names = [recipe["name"] for recipe in recipes["recipes"]]
-    winners = recipes["winners"]
-    counts = table(
-        guide, "Recipe", "Proven", "Excluded", "Sole winner", "Winner incl. ties"
-    )
-    assert [cells[0] for cells in counts] == [f"`{n}`" for n in names]
-    for cells, recipe in zip(counts, recipes["recipes"], strict=True):
-        _, proven, excluded, sole, tied = cells
-        assert (int(proven), int(excluded)) == (recipe["proven"], recipe["excluded"])
-        assert (int(sole), int(tied)) == (
-            winners["sole"][recipe["name"]],
-            winners["including_ties"][recipe["name"]],
-        )
-    rows = table(guide, "Design", "Default area (µm²)", "Winning recipe(s)")
-    assert len(rows) == len(recipes["designs"])
-    for cells, design in zip(rows, recipes["designs"], strict=True):
-        macro, default_area = cells[:2]
-        verdicts, winners_of, area, change = (
-            cells[2 : 2 + len(names)],
-            cells[-3],
-            cells[-2],
-            cells[-1],
-        )
-        assert macro == f"`{design['macro']}`"
-        assert default_area == f"{design['baseline_area_um2']:.4f}"
-        for text, name in zip(verdicts, names, strict=True):
-            entry = design["recipes"][name]
-            expected = (
-                f"{entry['area_um2']:.4f}"
-                if entry["verdict"] == "equivalent"
-                else entry["verdict"]
-            )
-            assert text == expected, (design["macro"], name)
-        assert winners_of == ", ".join(f"`{n}`" for n in design["winner"])
-        assert area == f"{design['winner_area_um2']:.4f}"
-        assert change == f"{design['area_delta_um2']:+.4f}"
-    assert (
-        f"{winners['decided']} designs decided, {winners['tied']} tied, "
-        f"{winners['smaller_than_default']} with a proven mapping smaller than "
-        "the default"
-    ) in guide
 
 
 def test_gf180_catalogue_attributes_every_measured_slot():

@@ -69,7 +69,7 @@ def count_unsupported_asap7_instances(netlist: Any, top: str | None) -> dict[str
     placed under the top) contributes nothing. Circuit names are matched
     case-insensitively and reported in the canonical library spelling.
 
-    ``top`` resolves like :func:`klayout_tools.lvs._select_circuit` (by name,
+    ``top`` resolves like :func:`klayout_tools.lvs.select_circuit` (by name,
     else the netlist's sole top circuit) but resolves to "no root" -- ``{}``
     -- instead of raising: the authoritative error for an unresolvable top
     comes from circuit selection itself, later, and this census must never

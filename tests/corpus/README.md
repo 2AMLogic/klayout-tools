@@ -588,6 +588,9 @@ and counts, not vendored design source.
   tool pins.
 - `tt_sky130_optimized.json` records the proof-gated result of one ABC
   configuration per design, or the reason the design is excluded.
+- `tt_sky130_authors.json` records each design's authors' submitted
+  synthesis figures beside klt's default result, with the signed
+  differences, or the reason the design is excluded.
 - `synth_recipes/` records the recipe set the sweep compares: a manifest
   with one ABC script file and its SHA-256 per recipe, plus the default
   flow, which carries no script. Recipe one is the configuration of
