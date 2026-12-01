@@ -2679,6 +2679,26 @@ runner silently drops them ([#4212](https://github.com/2AMLogic/klayout-tools/is
 | `measurements[].limits.exclusive_min / exclusive_max` | unreleased |
 | `options.transient_noise_seed` | unreleased |
 | `lossless supply_v corner_id spelling` | unreleased |
+| `options.mem_per_worker_mb` | unreleased |
+
+`options.mem_per_worker_mb` ([#8348](https://github.com/2AMLogic/klayout-tools/issues/8348),
+`d04612718`) landed on `main` on 2026-12-01, after v0.9.2, and no tag contains
+it yet (`git tag --contains d04612718` is empty), so its registry row is an
+untagged `None` placeholder that gates nothing: nothing refuses a submit to a
+runner image that predates the option. Today a corner job forwards the option
+to its `remote`/`batch` worker; a deck list does not yet (its worker request
+carries only `timeout_s`, `max_workers`, `ngspice_binary` and `ngspice_init`,
+tracked in [#8373](https://github.com/2AMLogic/klayout-tools/issues/8373)), so
+the deck-list pool on the fleet is not memory-capped. A cap an older runner
+ignores is not reported after the run: `pool_mismatch_diagnostic` compares only
+`options.max_workers` with the pool the worker reports. When a release first
+contains it: pin that tag in `REQUEST_FEATURE_MIN_RUNNER_VERSION`, add a
+`_RELEASED_FEATURE_DETECTORS` row (`_uses_option("mem_per_worker_mb")`) so the
+default `batch.runner_version_check: "enforce"` refuses an older runner before
+submission (`"warn"` only warns and submits anyway, unless the feature is also
+in `_MANDATORY_RUNNER_FEATURES`), and decide whether it joins
+`_MANDATORY_RUNNER_FEATURES` (an older runner OOM-kills rather than merely
+running slower, which argues for mandatory).
 
 Safe on an old runner: a plain `measurements[]` `{name, spice}` `.meas` card
 and the plain-string `sections[]` form. Prefer them over `expr` when the
