@@ -1993,13 +1993,16 @@ jobs:
     # Not in the `test` matrix: installing the binary there would switch on
     # every other real-binary tier across all five legs.
     #
-    # Measured 2026-12-01 on the exact apt 0.28.16 .deb (issue #8443): the
-    # three files run 274 passed / 0 skipped in 558-655 s of pytest alone
-    # (shared 8-vCPU host, load-dependent; 296 s on a quiet one), so the
-    # 600 s `default_job_budget_seconds` cannot hold this job -- it has its
-    # own row in .github/ci-wall-clock-budget.json.
+    # Measured on this job's first CI run (PR #8449, GitHub-hosted
+    # ubuntu-24.04, cold PDK cache, warm .deb/uv caches): 306 s total --
+    # 274 s of it the pytest step (274 passed, 0 skipped, KLayout 0.28.16),
+    # 11 s the offline .deb install, 5 s the cold ciel fetch + unpack. The
+    # same three files took 558-655 s of pytest on a shared 8-vCPU host
+    # under load (296 s quiet), so the step roughly doubles under
+    # contention; the job's row in .github/ci-wall-clock-budget.json is
+    # sized from the CI figure with that tail in mind.
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 20
     env:
       # The same pins .github/actions/setup-sky130a-pdk/action.yml carries
       # (ciel 2.6.1, open_pdks f6eeac7d...). A bump there is a bump here.
@@ -2165,7 +2168,7 @@ jobs:
         # without pipefail the step below the `| tee` would report tee's exit
         # status (always 0), letting a real deck disagreement go green.
         shell: bash
-        timeout-minutes: 25
+        timeout-minutes: 15
         run: |
           uv run --frozen --extra dev pytest \
             tests/test_lvs_native_extraction_cross_check.py \
