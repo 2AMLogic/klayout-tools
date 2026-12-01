@@ -61,8 +61,8 @@ def _parse_power_connectivity(
     The *echo* keeps the caller's own spelling, so a committed report still
     round-trips back into the request document it came from.
 
-    A wrong-shaped value is a clean request error, matching every other
-    option parser in this module (see :func:`_parse_compare_parameters`).
+    A wrong-shaped value is a clean request error, matching every other option
+    parser; see :func:`~klayout_tools.lvs_compare_parameters.parse_compare_parameters`.
     """
 
     if "power_connectivity" not in options:
@@ -310,11 +310,8 @@ def _power_pins_derivation(
     how this run decided which pin names are power/ground, and how strong
     the evidence behind that decision is.
 
-    ``power_pins`` is the field a consumer quotes to say what the check
-    covered, and before this block existed nothing in the report said where
-    that list came from -- a reader could not tell a genuine four-supply
-    library (``VPWR``/``VGND``/``VPB``/``VNB``) from three supplies plus a
-    misclassified signal pin without reverse-engineering the netlist.
+    The derivation identifies the masters behind ``power_pins`` and explains
+    when a disconnected signal pin could have been classified as a supply.
 
     ``corroborated`` is the honest-evidence flag, computed by
     :func:`_gate_level_power_pin_evidence` (not re-derived here from
@@ -365,7 +362,9 @@ def _power_pins_derivation(
     if not masters:
         reason = (
             "the reference instantiates no cell of the resolved standard-cell "
-            "library, so nothing establishes which pin names are power/ground"
+            "library that declares any pin (a library cell declaring zero "
+            "pins is no evidence and is skipped), so nothing establishes "
+            "which pin names are power/ground"
         )
     elif not corroborated:
         if len(masters) == 1:

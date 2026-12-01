@@ -124,7 +124,7 @@ def native_card(
     cannot be written faithfully.
 
     ``positional`` is the call's nodes plus the callee, and ``params`` its
-    ``key=value`` map with lower-cased keys (``_split_params``)."""
+    ``key=value`` map with lower-cased keys (``split_params``)."""
     nodes, callee = positional[:-1], positional[-1]
     key = callee.upper()
     if key in _PASSIVES:

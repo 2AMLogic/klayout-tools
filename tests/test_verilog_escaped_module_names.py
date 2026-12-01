@@ -81,7 +81,7 @@ def test_escaped_module_reference_reads_into_a_netlist(tmp_path):
 
     path = tmp_path / "ref.v"
     path.write_text(VERILOG)
-    netlist = lvs._read_reference_netlist(
+    netlist = lvs.read_reference_netlist(
         str(path),
         form="gate-level-verilog",
         pin_orders={"BUF": ["A", "X"]},
