@@ -81,6 +81,8 @@ def assemble_lvs_report(
     constant_bindings: Any,
     power_connectivity: Any,
     body_verification: Any,
+    anchor_top_level_pins: Any,
+    anchored_pins: Any,
     device_parameter_coverage: Any,
     counts: Any,
     device_classes: Any,
@@ -327,6 +329,7 @@ def assemble_lvs_report(
             # convention `power_connectivity` above follows, echoed unresolved
             # so a committed report round-trips back into the request document
             # it came from; what this run actually *did* is reported as the
+            # `top_level_pin_anchoring` block (issue #8197) and as the
             # `topology.top_level_pins_anchored` disclosure in `mismatches[]`.
             "anchor_top_level_pins": opts.anchor_top_level_pins_echo,
             # Issue #2845: the effective boolean (`false` when omitted).
@@ -395,6 +398,29 @@ def assemble_lvs_report(
         # layout with unverified bodies still reports `status: "match"` when
         # the compare matched. See `_body_verification_report`.
         "body_verification": body_verification,
+        # Issue #8197: the *effective* top-level pin anchoring state, a named
+        # block beside `status` like `power_connectivity`/`body_verification`
+        # above. `options.anchor_top_level_pins` stays the request echo
+        # (`null` when omitted) so a committed report round-trips into
+        # `--rerun`, which left "did anchoring run?" answerable only by
+        # pinning the `topology.top_level_pins_anchored` informational entry
+        # in `mismatches[]` -- a safety check coupled to an entry's shape and
+        # to the engine's current default rather than to a field.
+        # `enabled` is the setting `run_lvs` resolved (`anchor_top_level_pins`
+        # there, `ref_stage.anchor_top_level_pins`: the caller's boolean, else
+        # the form-dependent default), and `false` on the netgen engine, which
+        # has no `same_nets` hook to anchor through whatever the form
+        # resolved to. `anchored_pin_count` is how many pin names were
+        # asserted on the comparer for the reported pass -- the disclosure
+        # entry's own `details.pin_count` in a named place, `0` when enabled
+        # but the two sides share no anchorable pin name. The entry itself is
+        # unchanged; after a `compare.timeout` only the timeout is reported,
+        # so a nonzero count there states what was asserted before the
+        # compare ran out of time (`status: "inconclusive"`).
+        "top_level_pin_anchoring": {
+            "enabled": anchor_top_level_pins and engine == "klayout",
+            "anchored_pin_count": len(anchored_pins),
+        },
         # Issue #2461: per participating resistor/capacitor device class,
         # which of its declared parameters this compare actually covered and
         # why each of the others did not -- the gradeable form of the

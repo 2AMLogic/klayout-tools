@@ -276,10 +276,6 @@
       "lines": 1250
     },
     {
-      "path": "src/klayout_tools/eval.py",
-      "lines": 694
-    },
-    {
       "path": "src/klayout_tools/extract.py",
       "lines": 8794
     },
@@ -297,7 +293,7 @@
     },
     {
       "path": "src/klayout_tools/extract_parasitics.py",
-      "lines": 2621
+      "lines": 2551
     },
     {
       "path": "src/klayout_tools/extract_passive_regions.py",
@@ -325,7 +321,7 @@
     },
     {
       "path": "src/klayout_tools/functional_verification.py",
-      "lines": 2642
+      "lines": 2105
     },
     {
       "path": "src/klayout_tools/functional_verification_sdf.py",
@@ -385,7 +381,7 @@
     },
     {
       "path": "src/klayout_tools/lvs.py",
-      "lines": 5850
+      "lines": 5426
     },
     {
       "path": "src/klayout_tools/lvs_combine.py",
@@ -477,7 +473,7 @@
     },
     {
       "path": "src/klayout_tools/place_and_route.py",
-      "lines": 2443
+      "lines": 2115
     },
     {
       "path": "src/klayout_tools/place_and_route_batch.py",
@@ -605,7 +601,7 @@
     },
     {
       "path": "src/klayout_tools/size.py",
-      "lines": 2113
+      "lines": 1914
     },
     {
       "path": "src/klayout_tools/size_topology.py",
@@ -1077,7 +1073,7 @@
     },
     {
       "path": "tests/test_size.py",
-      "lines": 3427
+      "lines": 3276
     },
     {
       "path": "tests/test_socket_check.py",

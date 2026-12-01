@@ -139,6 +139,98 @@ def test_reseed_ceiling_above_comparison_tree_size_fails(repo):
     assert "must equal" in result.stderr
 
 
+@pytest.mark.parametrize("ledger", [549, 601], ids=["below-size", "above-trusted"])
+def test_inexact_ceiling_outside_the_trusted_range_fails(repo, ledger):
+    # An inexact entry is accepted only within (size, trusted]: 549 no
+    # longer covers the 550-line file; 601 raises the trusted 600 (#8287).
+    comparison = _commit(
+        repo,
+        {
+            "src/big.py": _big(600),
+            "file-size-baseline.json": _baseline_doc({"src/big.py": 600}),
+        },
+        "base",
+    )
+    _stage(
+        repo,
+        {
+            "src/big.py": _big(550),
+            "file-size-baseline.json": _baseline_doc({"src/big.py": ledger}),
+        },
+    )
+
+    result = _run(repo, "--comparison-rev", comparison)
+
+    assert result.returncode == 1
+    assert (
+        f"src/big.py: ledger ({ledger} lines) must equal file size (550 lines). "
+        "Compare the candidate file and ledger with the comparison revision."
+    ) in result.stderr.splitlines()
+
+
+def test_renamed_path_inexact_ceiling_fails(repo):
+    # The destination has no trusted entry of its own, so a permitted
+    # rename still records its exact size.
+    comparison = _commit(
+        repo,
+        {
+            "src/old.py": _big(600),
+            "file-size-baseline.json": _baseline_doc({"src/old.py": 600}),
+        },
+        "base",
+    )
+    _git(repo, "mv", "src/old.py", "src/new.py")
+    _stage(
+        repo,
+        {
+            "src/new.py": _big(550),
+            "file-size-baseline.json": _baseline_doc({"src/new.py": 575}),
+        },
+    )
+
+    result = _run(repo, "--comparison-rev", comparison)
+
+    assert result.returncode == 1
+    assert (
+        "src/new.py: ledger (575 lines) must equal file size (550 lines). "
+        "Compare the candidate file and ledger with the comparison revision."
+    ) in result.stderr.splitlines()
+
+
+def test_tightened_ceiling_survives_a_predecessor_shrink(repo):
+    # #8228 / #8132: the PR tightens the ledger to the size it measured
+    # (575), then a predecessor lands another shrink and the merge group
+    # measures 540. The comparison revision is the group's base SHA, whose
+    # ledger is still 600, so 575 stays within (size, trusted].
+    path = "src/big.py"
+    lines = _big(600).splitlines(keepends=True)
+    base = _commit(
+        repo,
+        {path: "".join(lines), "file-size-baseline.json": _baseline_doc({path: 600})},
+        "base",
+    )
+    _git(repo, "switch", "-c", "predecessor", base)
+    _commit(repo, {path: "".join(lines[:-35])}, "shrink the end")
+    _git(repo, "switch", "-c", "tighten", base)
+    tighten = _commit(
+        repo,
+        {
+            path: "".join(lines[25:]),
+            "file-size-baseline.json": _baseline_doc({path: 575}),
+        },
+        "shrink the start and tighten",
+    )
+    assert _run(repo, "--comparison-rev", base).returncode == 0
+
+    _git(repo, "switch", "tighten")
+    _git(repo, "merge", "--no-ff", "--no-edit", "predecessor")
+    assert _git(repo, "rev-parse", "HEAD^1") == tighten
+    assert len((repo / path).read_text().splitlines()) == 540
+    result = _run(repo, "--comparison-rev", base)
+
+    assert result.returncode == 0, result.stderr
+
+
 def test_growth_past_comparison_tree_size_fails_with_baseline_edit(repo):
     comparison = _lagging_baseline_repo(repo)
     _stage(

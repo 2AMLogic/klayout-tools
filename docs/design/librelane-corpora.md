@@ -241,6 +241,95 @@ Metrics named after our own checks are present per design:
 `timing__*`, `power__*`, `design__instance__*`, `antenna__*` and
 `design__power_grid_violation__count` families.
 
+#### Mapping to the `klt` metric namespace (#8209)
+
+[`metric-namespace.md`](metric-namespace.md)'s claim to follow LibreLane's
+METRICS2.1 naming is checked against these reports by
+`tests/test_librelane_metrics_crosscheck.py` (skip-gated on this cache,
+provenance recorded per test): the registry's names are partitioned into the
+one that is a real upstream key, the ones upstream never emits (each with its
+reason) and everything upstream emits that `klt` has no name for. The block
+below is rendered from the pinned cache by that module and asserted to equal
+its render, so it cannot drift from the data; after a pin bump, run
+`python tests/test_librelane_metrics_crosscheck.py` and paste its output over
+the block. Only names, units and value types are compared: these reports are
+run output, not layouts ("Joining the corpora" below), so no number here is
+compared with `klt` output.
+
+<!-- librelane-metrics-mapping:begin -->
+Generated from the pinned `metrics` cache (`008fcd759bfc`; 88 reports, 882 distinct keys) by `python tests/test_librelane_metrics_crosscheck.py`, whose test module asserts this block equals that render. Regenerate it after a pin bump; do not edit it.
+
+**Mapped: a `klt` registry name that is also a real LibreLane key**
+
+| `klt` registry name | Reports with the key | Value type |
+| --- | --- | --- |
+| `design__instance__count` | 88 / 88 | non-negative `int` |
+
+Adopted by name, unit and `sum` aggregator; the scope differs. LibreLane counts the design's top-level placed instances, `klt` sums the placement records of every cell definition in the layout stream (see `metric-namespace.md`, "Cross-checked against real LibreLane output").
+
+**Mapped, but absent from the real reports by design**
+
+| `klt` registry name | Reason |
+| --- | --- |
+| `design__cell__count` | `klt`'s own name: no key in the pinned reports counts cell definitions. |
+| `design__layer__count` | `klt`'s own name: no key in the pinned reports counts layers. |
+| `drc__error__count` | Follows the `magic__drc_error__count` / `klayout__drc_error__count` family shape rather than being adopted: upstream reports DRC per engine and routing violations as `route__drc_errors`, never as one total. |
+| `extract__capacitance__ff` | `klt extract`'s own name: no key in the pinned reports starts with `extract__`. |
+| `extract__capacitor__count` | `klt extract`'s own name: no key in the pinned reports starts with `extract__`. |
+| `extract__coupling__capacitance__ff` | `klt extract`'s own name: no key in the pinned reports starts with `extract__`. |
+| `extract__coupling__capacitor__count` | `klt extract`'s own name: no key in the pinned reports starts with `extract__`. |
+| `extract__device__count` | `klt extract`'s own name: no key in the pinned reports starts with `extract__`. |
+| `extract__inductance__nh` | `klt extract`'s own name: no key in the pinned reports starts with `extract__`. |
+| `extract__inductor__count` | `klt extract`'s own name: no key in the pinned reports starts with `extract__`. |
+| `extract__net__count` | `klt extract`'s own name: no key in the pinned reports starts with `extract__`. |
+| `extract__pin__count` | `klt extract`'s own name: no key in the pinned reports starts with `extract__`. |
+| `extract__resistance__ohm` | `klt extract`'s own name: no key in the pinned reports starts with `extract__`. |
+| `extract__resistor__count` | `klt extract`'s own name: no key in the pinned reports starts with `extract__`. |
+| `sim__corner__count` | `klt sim`'s own name: no key in the pinned reports starts with `sim__`. |
+| `sim__corner__errored_count` | `klt sim`'s own name: no key in the pinned reports starts with `sim__`. |
+| `sim__corner__failed_count` | `klt sim`'s own name: no key in the pinned reports starts with `sim__`. |
+| `sim__corner__inconclusive_count` | `klt sim`'s own name: no key in the pinned reports starts with `sim__`. |
+| `sim__corner__passed_count` | `klt sim`'s own name: no key in the pinned reports starts with `sim__`. |
+
+**Unmapped: the 881 LibreLane keys with no `klt` registry name, by prefix**
+
+| Prefix | Keys |
+| --- | --- |
+| `timing` | 436 |
+| `design` | 202 |
+| `design_powergrid` | 106 |
+| `clock` | 62 |
+| `flow` | 30 |
+| `route` | 26 |
+| `power` | 4 |
+| `ir` | 3 |
+| `klayout` | 3 |
+| `antenna` | 2 |
+| `global_route` | 2 |
+| `magic` | 2 |
+| `antenna_diodes_count` | 1 |
+| `floorplan` | 1 |
+| `synthesis` | 1 |
+
+**Checked upstream keys: presence out of 88 reports, and the value type asserted wherever present**
+
+| LibreLane key | Reports with the key | Value type |
+| --- | --- | --- |
+| `design__core__area` | 77 / 88 | number |
+| `design__core__bbox` | 77 / 88 | `str` |
+| `design__die__area` | 77 / 88 | number |
+| `design__die__bbox` | 77 / 88 | `str` |
+| `design__lint_error__count` | 72 / 88 | non-negative `int` |
+| `design__lvs_error__count` | 77 / 88 | non-negative `int` |
+| `klayout__antenna_error__count` | 1 / 88 | non-negative `int` |
+| `klayout__density_error__count` | 1 / 88 | non-negative `int` |
+| `klayout__drc_error__count` | 71 / 88 | non-negative `int` |
+| `magic__drc_error__count` | 75 / 88 | non-negative `int` |
+| `route__drc_errors` | 77 / 88 | non-negative `int` |
+| `synthesis__check_error__count` | 88 / 88 | non-negative `int` |
+| `timing__setup__ws` | 74 / 88 | number |
+<!-- librelane-metrics-mapping:end -->
+
 ### `librelane-signoff-regression` — not fetched
 
 `git ls-remote HEAD` returns no refs (2026-11-30): the repository has no
@@ -248,18 +337,18 @@ commits. There is nothing to pin, so the pin file has no entry for it.
 
 ## Which `klt` checks apply
 
-"Applies" means the corpus ships the input the check needs. Nothing had been
-run through `klt` when this table was written (slices B–E of #8206: #8210 for
-the ci-designs layouts, #8209 for the metrics, #8211 for the wrapper contract
-tests). The `step-unit-tests` column has since been run: its per-case results
-tables, the explained non-disagreements and the filed ones are in
-[`librelane-step-layouts.md`](librelane-step-layouts.md) (#8208). A check
-that compares one corpus's stored results with another corpus's inputs is
-subject to "Joining the corpora" below.
+"Applies" means the corpus ships the input the check needs. Of slices B–E of
+#8206, the `step-unit-tests` layout verdicts are in
+[`librelane-step-layouts.md`](librelane-step-layouts.md) (#8208), the wrapper
+contract tests are in "Step unit tests as wrapper contract tests" below
+(#8211), and the metrics namespace cross-check is in "Mapping to the `klt`
+metric namespace" above (#8209); the `ci-designs` layouts (#8210) have not been
+run through `klt` yet. A check that compares one corpus's stored results with
+another corpus's inputs is subject to "Joining the corpora" below.
 
 | `klt` check | `ci-designs` | `step-unit-tests` | `metrics` |
 | ----------- | ------------ | ----------------- | --------- |
-| `klt drc` | Applies to the 6 GDS + 1 GDS.gz macros; no upstream verdict beside them | Run: `klayout.drc` (3 cases; the names are reversed, `001-drc_clean` expects violations and `002-drc_vios` clean) and `magic.drc` (7 cases) -- the verdict class agrees on all but `magic.drc/005-bad-def` (#8289), see [`librelane-step-layouts.md`](librelane-step-layouts.md) | Expected values: `klayout__drc_error__count`, `magic__drc_error__count`, `magic__illegal_overlap__count` |
+| `klt drc` | Applies to the 6 GDS + 1 GDS.gz macros; no upstream verdict beside them | Run: `klayout.drc` (3 cases; the names are reversed, `001-drc_clean` expects violations and `002-drc_vios` clean) and `magic.drc` (7 cases) -- the verdict class agrees on every asserted case (`magic.drc/005-bad-def` was #8289, fixed by #8296), see [`librelane-step-layouts.md`](librelane-step-layouts.md) | Expected values: `klayout__drc_error__count`, `magic__drc_error__count`, `magic__illegal_overlap__count` |
 | `klt diff` (XOR) | No pair to compare | Run: `klayout.xor` (6 cases, KLayout vs magic GDS of the same design) -- the polygon count outside each case's ignore list matches the handler; labels are compared as a separate fact, see [`librelane-step-layouts.md`](librelane-step-layouts.md) | `design__xor_difference__count` |
 | `klt lvs` | Partial: macros ship GDS + LEF, mostly without a SPICE reference | Attempted: `netgen.lvs` (3 cases with pass/fail expectations, 8 `.spice` files) -- klt refuses all three inputs before any compare (#8306, #8291), see [`librelane-step-layouts.md`](librelane-step-layouts.md) | `design__lvs_*__count` (8 metrics) |
 | `klt erc` | Input only; no upstream expectation | Input only; no upstream expectation | None |
@@ -268,6 +357,116 @@ subject to "Joining the corpora" below.
 | `klt synthesize` | Applies to the 37 RTL + config designs (needs a PDK install) | Applies: `yosys.synthesis` (6), `verilator.lint` (2) | `design__instance__count`, `design__lint_*`, `synthesis__check_error__count` |
 | `klt place-and-route` | Applies to the configured designs (needs a PDK install) | Applies: `openroad.*` placement/routing/PDN cases and the `odb.*` cases as contract tests | `route__*`, `global_route__*`, `design__instance__displacement__*`, `antenna__*` |
 | Metrics mapping ([`metric-namespace.md`](metric-namespace.md)) | Design names match the metrics files | Not applicable | Applies: this is the corpus (#8209) |
+
+## Step unit tests as wrapper contract tests
+
+Implemented by #8211 (slice 5 of #8206):
+`tests/test_librelane_step_wrappers.py` (the default lane) and
+`tests/test_librelane_step_wrappers_live.py` (the real-tool tiers).
+
+`klt synthesize` and `klt place-and-route` never call LibreLane: the first
+runs `yosys -s <generated .ys>`, the second drives OpenROAD with its own
+stage Tcl. So a case cannot be "run through LibreLane's step"; what the two
+sides share is the **tool invocation**. Each case is therefore replayed at
+the request-translation boundary: its `config.json` keys are mapped by hand
+onto the `klt` request schema, the request runs with a stubbed engine, and
+the generated Yosys/OpenROAD script is compared with the invocation
+LibreLane's own step Tcl emits for the same keys. Where the real tool and a
+sky130A install are present the case also runs for real and its outcome is
+compared with what the case's `handler.py` asserts.
+
+**Upstream side, read not guessed.** The "LibreLane Tcl" column below was
+read from LibreLane's own step sources at the tags the cases' `meta`
+cite, fetched 2026-11-30 from `https://github.com/librelane/librelane`
+(`openlane/scripts/yosys/synthesize.tcl` and `openlane/scripts/openroad/*.tcl`
+at tags `2.0.0b14`, `2.0.0b15` and `2.0.0`; the corpus ships inputs and
+handlers only, no step scripts). The `klt` side was read from `src/` at
+`c31c6d29722b` and measured live on Yosys `0.67+post` (`b8e7da6f40ae`),
+OpenROAD `26Q3-1510-g6cb3f2b704` and sky130A. Re-check both against the pin
+and the tree before relying on a row.
+
+### Mapping table
+
+One row per step id under `by_id/` that a `klt` verb wraps or drives the
+same tool for. "Counterpart" lists the config keys a `klt` request can
+express; "no equivalent" lists the keys it cannot (and whether that is a
+finding). `odb.*` and `checker.*` are not wrapped and not traced (#8211's
+out-of-scope list).
+
+| Step id (cases) | `klt` verdict | LibreLane step Tcl | Counterpart in the `klt` request | No request-schema equivalent |
+| --- | --- | --- | --- | --- |
+| `yosys.synthesis` (5 source cases; `synlig/` is 5 symlinks back to them) | wrapped by `klt synthesize` (`yosys -s`, own pass sequence `read_verilog` -> `hierarchy` -> `synth` -> `dfflibmap` -> `abc -liberty`) | `read_verilog -sv`, `chparam -set`, `verilog_defines -D`, `tribuf`+`SYNTH_TRISTATE_MAP` when set, split `<synth>` with a `check` report, `abc -liberty <filtered lib> -D <ps> -constr <sdc>` (`synthesize.tcl`, b14 for 001/004, b15 for 002/003/005) | `VERILOG_FILES` -> `sources`; `DESIGN_NAME` -> `hdl_toplevel`; `SYNTH_PARAMETERS ["k=v"]` -> `parameters {"k": v}` (same `chparam -set k v <top>` line, same position); `VERILOG_DEFINES` (`SYNTH_DEFINES` before b15) -> `defines {"k": null}`; `EXTRA_EXCLUDED_CELLS` -> `constraints.dont_use` (see findings); `SYNTH_TIEHI_CELL`/`SYNTH_TIELO_CELL` -> `hilomap` from the built-in table (same `conb_1` cells); `CLOCK_PERIOD` -> `constraints.clock_period_ns` (`abc -D`, ps on both sides); `SYNTH_DRIVING_CELL`/`OUTPUT_CAP_LOAD` -> `abc -constr` via `constraints.abc_constr` (defaults differ, see findings) | `read_verilog -sv` for every file: `klt` picks the frontend by extension and offers `sv_frontend: "sv2v"` (finding); `SYNTH_STRATEGY` (10 named ABC scripts; `klt` has one default script, `synthesis.abc_script` takes a raw one); `MAX_FANOUT_CONSTRAINT`/`MAX_TRANSITION_CONSTRAINT` (upstream's `buffer,-N,<fanout>[,-S,<ps>]`); `SYNTH_ABC_BUFFERING`, `SYNTH_SIZING`, `SYNTH_SHARE_RESOURCES`, `SYNTH_SPLITNETS`, `SYNTH_DIRECT_WIRE_BUFFERING`, `SYNTH_AUTONAME`, `SYNTH_NO_FLAT`, `SYNTH_ELABORATE_*`, `SYNTH_READ_BLACKBOX_LIB`; `SYNTH_CHECKS_ALLOW_TRISTATE`, `TRISTATE_CELLS` (finding); `SYNTH_{MUX,MUX4,LATCH,TRISTATE,RCA,CSA,FA}_MAP` (`latch_map` covers latches, `arithmetic` covers adders with its own candidate set); `USE_SYNLIG`, `SYNLIG_DEFER`, `USE_LIGHTER`, `LIGHTER_DFF_MAP`, `VERILOG_POWER_DEFINE` |
+| `openroad.floorplan` (9 cases + `double-height/` 4) | wrapped: `floorplan` stage | `initialize_floorplan -site PLACE_SITE -die_area DIE_AREA -core_area CORE_AREA` (absolute; `CORE_AREA` = die inset by `{LEFT,RIGHT}_MARGIN_MULT` x site width and `{TOP,BOTTOM}_MARGIN_MULT` x site height) or `-utilization FP_CORE_UTIL -aspect_ratio FP_ASPECT_RATIO -core_space {bottom top left right}` (relative); `insert_tiecells`; tracks from `FP_TRACKS_INFO` (`floorplan.tcl`, b14) | `FP_SIZING=absolute` -> `floorplan.method: "explicit"`; `DIE_AREA` -> `floorplan.die_area_um` (upstream an `"x0 y0 x1 y1"` string, `klt` four numbers; µm on both sides); `CORE_AREA` -> `floorplan.core_area_um`; `FP_SIZING=relative` -> `method: "utilization"`: `FP_CORE_UTIL` -> `utilization_pct`, `FP_ASPECT_RATIO` -> `aspect_ratio`; `PLACE_SITE` -> `site`; `FP_TRACKS_INFO` -> `floorplan.tracks` (else the bare `make_tracks`) | the four `*_MARGIN_MULT` keys (`klt` has the caller compute `core_area_um`); asymmetric core space under `utilization` (`klt` takes one `core_margin_um` for all four sides); `FP_OBSTRUCTIONS` (2.0.0), `FP_CONTEXT_DEF`/`FP_CONTEXT_LEF`; `insert_tiecells` (`klt` maps constants at synthesis with `hilomap`). `klt`'s `floorplan.method: "def"` (`read_def -floorplan_initialize`) has no step counterpart: LibreLane feeds a netlist here, never a DEF |
+| `openroad.ioplacement` (3) | wrapped: `place` stage | `set_pin_length`/`set_pin_length_extension`/`set_pin_thick_multiplier`, `place_pins [-random] [-min_distance D] -random_seed 42 -hor_layers FP_IO_HLAYER -ver_layers FP_IO_VLAYER` (`ioplacer.tcl`, b15) | `FP_IO_HLAYER` -> `io.layer_h`, `FP_IO_VLAYER` -> `io.layer_v` (`place_pins -hor_layers ... -ver_layers ...`) | unconditional in `klt`'s `place` stage: on a DEF whose signal pins are already placed it stops with `PPL-0106`/`PPL-0107` (**finding, ours: #8293**); `FP_IO_MODE` (`-random`), `FP_IO_MIN_DISTANCE`, `FP_IO_{H,V}LENGTH`, `FP_IO_{H,V}EXTEND`, `FP_IO_{H,V}THICKNESS_MULT`; `klt` passes no `-random_seed` |
+| `openroad.globalplacement` (8) | wrapped: `place` stage | `global_placement -density PL_TARGET_DENSITY_PCT/100 [-timing_driven] [-routability_driven] [-skip_initial_place] -pad_right GPL_CELL_PADDING/2 -pad_left GPL_CELL_PADDING/2` (`gpl.tcl`, b15) | `PL_TARGET_DENSITY_PCT` -> `placement_density` (**unit**: percent upstream, fraction in `klt`; see findings); `PL_TIME_DRIVEN` -> `-timing_driven` when `constraints.clock_port`/`clock_period_ns` declare a clock; `PL_ROUTABILITY_DRIVEN` -> `-routability_driven`, always on | `GPL_CELL_PADDING` (`-pad_left`/`-pad_right`), `PL_SKIP_INITIAL_PLACEMENT`, `PL_MAX_DISPLACEMENT_{X,Y}`, `PL_OPTIMIZE_MIRRORING`, `CELL_PAD_EXCLUDE`; `klt`-only `-random_seed` (`seed`) |
+| `openroad.detailedplacement` (3) | wrapped: `place` and `cts` stages | `set_placement_padding -global`, `remove_fillers`, `detailed_placement -max_displacement {X Y}`, `check_placement -verbose` (`dpl.tcl`, `common/dpl.tcl`, b15) | bare `detailed_placement` | `DPL_CELL_PADDING`, `CELL_PAD_EXCLUDE`, `PL_MAX_DISPLACEMENT_{X,Y}`, `PL_OPTIMIZE_MIRRORING`; `klt` emits no `check_placement` |
+| `openroad.globalrouting` (1) | wrapped: `route` stage | `set_routing_layers -signal RT_MIN_LAYER-RT_MAX_LAYER -clock ...`, `set_global_routing_layer_adjustment ...`, `global_route -congestion_iterations GRT_OVERFLOW_ITERS -verbose [-allow_congestion]`, `write_guide` (`grt.tcl`, `common/grt.tcl`, 2.0.0) | `RT_MIN_LAYER`/`RT_MAX_LAYER` -> `library.route_layers {"low","high"}` (`set_routing_layers -signal low-high`; OpenROAD defaults the clock range to the signal range `klt` omits `-clock`); `GRT_OVERFLOW_ITERS` -> `route_congestion_iterations` (upstream always passes it, default 64; `klt` omits it unless requested, i.e. the engine's 64); `GRT_ALLOW_CONGESTION` -> `route_allow_congestion` | `GRT_LAYER_ADJUSTMENTS`, `GRT_ADJUSTMENT`, `GRT_MACRO_EXTENSION`, `GRT_OBS`, `RT_CLOCK_{MIN,MAX}_LAYER`, `GRT_REPAIR_ANTENNAS` (b15 repairs antennae here; `klt` repairs after the detailed route); the case's own input is DEF/ODB with no netlist, which `klt` cannot take (it links a netlist before `read_def`) |
+| `openroad.detailedrouting` (7) | wrapped: `route` stage | `set_thread_count DRT_THREADS`; `detailed_route -bottom_routing_layer RT_MIN_LAYER -top_routing_layer RT_MAX_LAYER -output_drc ... -droute_end_iter DRT_OPT_ITERS -or_seed 42 -verbose 1` (`drt.tcl`, b15) | `RT_MIN_LAYER`/`RT_MAX_LAYER` -> `library.route_layers` (`klt` relies on `set_routing_layers -signal`, passing no `-bottom/-top_routing_layer`); `DRT_THREADS` -> `threads`; `-or_seed` -> `seed` | `DRT_OPT_ITERS` (`-droute_end_iter`; `klt` uses the engine default), `DRT_{MIN,MAX}_LAYER` |
+| `openroad.generatepdn` (7) | wrapped: `floorplan` stage, `request.power` | `define_pdn_grid`/`add_pdn_stripe`/`add_pdn_connect` from `FP_PDN_CFG` or the default `pdn_cfg.tcl` (built from `FP_PDN_{VERTICAL,HORIZONTAL}_LAYER`, `*_WIDTH`, `*_PITCH`, `*_OFFSET`, `*_SPACING`), `pdngen [-skip_trim]`, `check_power_grid -net ...` (`pdn.tcl`, `common/pdn_cfg.tcl`, b15) | `power.straps[]` (layer, width, pitch, offset, spacing, followpins) and `power.connects[]` express the same `add_pdn_stripe`/`add_pdn_connect` calls; `power.preset: "sky130hd"` is ORFS's `pdn.tcl`, not LibreLane's defaults; `VDD_PIN`/`GND_PIN` -> `power.power_net`/`power.ground_net` | `FP_PDN_CFG` (raw pdngen Tcl), `FP_PDN_SKIPTRIM`, `FP_PDN_CHECK_NODES` (`check_power_grid`), `FP_PDN_CORE_RING`, `FP_PDN_ENABLE_RAIL`; `klt`'s own `-pins` is the topmost strap's layer where upstream names both strap layers |
+| `openroad.tapendcapinsertion` (3) | wrapped: `floorplan` stage, `request.power` | `tapcell -distance FP_TAPCELL_DIST -tapcell_master FP_WELLTAP_CELL -endcap_master FP_ENDCAP_CELL -halo_width_x ... -halo_width_y ...` (`tapcell.tcl`, b15) | `FP_TAPCELL_DIST` -> `power.tapcell_distance_um` (table default 14 µm vs upstream 13); `FP_WELLTAP_CELL`/`FP_ENDCAP_CELL` -> `library.tapcell [tap, endcap, distance]` (table: `sky130_fd_sc_hd__tapvpwrvgnd_1`, no endcap) | `FP_TAP_{HORIZONTAL,VERTICAL}_HALO`; `klt` emits `tapcell` only together with `request.power` |
+| `openroad.fillinsertion` (3) | wrapped: `route` stage | `filler_placement {DECAP_CELL... FILL_CELL...}` (`fill.tcl`, b15) | `FILL_CELL` -> `library.filler` (table default `sky130_fd_sc_hd__fill_{1,2,4,8}`) | `DECAP_CELL` as fill (`klt` inserts no decap fillers); upstream runs this as its own step after routing, `klt` inside `route` after antenna repair, and only with `request.power` or the row-rail fallback |
+| `openroad.checkantennas` (3) | wrapped: `route` stage | `check_antennas -verbose` (`check_antennas.tcl`, b15) | `check_antennas` -> `antenna_violation_count`; `DIODE_CELL` -> `library.antenna_diode` (table `sky130_fd_sc_hd__diode_2/DIODE`, the upstream cell) | upstream runs it as its own step on a DEF/ODB; `klt` only inside `route`, after `repair_antennas` |
+| `openroad.repairdesignpostgpl` (1) | wrapped: `place` stage | `buffer_ports -inputs/-outputs`, `repair_design -max_wire_length ... -slew_margin ... -cap_margin ...`, `repair_tie_fanout`, then `detailed_placement` (`repair_design.tcl`, b15) | bare `repair_design` | `DESIGN_REPAIR_BUFFER_{INPUT,OUTPUT}_PORTS`, `DESIGN_REPAIR_MAX_WIRE_LENGTH`, `DESIGN_REPAIR_MAX_{SLEW,CAP}_PCT`, `DESIGN_REPAIR_TIE_FANOUT`/`_SEPARATION`, `RSZ_DONT_USE_CELLS` |
+| `openroad.staprepnr` (2) | wrapped by `klt sta`, not by `place-and-route` | `read_liberty -corner`, `read_verilog` + `link_design`, `read_sdc`, `report_checks` family (`sta/corner.tcl`, `sta` binary) | `klt sta`'s own contract (`docs/cli/sta.md`) | not traced here: the cases assert OpenSTA report text, not a `place-and-route` key |
+| `openroad.stapostpnr` (5) | wrapped: `route`-stage corner sweep, `klt sta` with SPEF | `read_spef`, `report_checks` family, `write_sdf` (`sta/corner.tcl`, `common/io.tcl` `read_spefs`) | `pdk.sweep_corners` (multi-corner STA), `post_route_spef` (`read_spef`), `post_route_sdf` (`write_sdf`) | `STA_MAX_VIOLATOR_COUNT`, `STA_THREADS`, `SIGNAL_WIRE_RC_LAYERS`; not traced further |
+| `openroad.rcx` (4) | **not wrapped**: `klt extract` drives KLayout-based extraction decks, not OpenROAD's `extract_parasitics` | `read_def`, `define_process_corner -ext_model_index`, `extract_parasitics -ext_model_file RCX_RULESET -lef_res [-no_merge_via_res]` (`rcx.tcl`, b15) | none (`post_route_spef: true` produces the SPEF with `klt extract --deck <family>` instead) | `RCX_RULESET`, `RCX_MERGE_VIA_WIRE_RES`, `PDN_MACRO_CONNECTIONS` |
+
+### What was replayed, and what it showed
+
+Every measurement below was made on the pin (`b221000b4047`) against
+`c31c6d29722b`, 2026-11-30; the tests re-make the request-translation ones on
+every run and the live ones wherever the tools are installed.
+
+| Case | Upstream expectation (`handler.py`) | `klt` result | Agreement |
+| --- | --- | --- | --- |
+| `yosys.synthesis/001-success` | step succeeds | default reader: `nr_ff.v:6: ERROR: syntax error` (SystemVerilog `always_ff` under a `.v` name); `sv_frontend: "sv2v"`: success, one `sky130_fd_sc_hd__dfxtp_1` | outcome matches only with the SV frontend (finding 2) |
+| `yosys.synthesis/002-chparam` | port `A` is 16 bits after `chparam` | `chparam -set width 16 parameterized_mux` emitted; netlist `input [15:0] A`, 18 instances (control without the parameter: `[31:0]`, 35) | agrees |
+| `yosys.synthesis/003-defines` | the step raises (the define removes the only module) | `read_verilog -D REMOVER`, klt exits 1 (``Module `parameterized_mux' not found``); control without the define maps (35 instances) | agrees |
+| `yosys.synthesis/004-tristate` | step completes with `synthesis__check_error__count == 1` | klt exits 1: ``Cell $ternary$…mux.v:32$2 … already driven by $ternary$…mux.v:33$4`` (inside `synth`) | disagrees (finding 5) |
+| `yosys.synthesis/005-extra_excluded_cells` | no `sky130_fd_sc_hd__mux2_*` cell in the netlist | `abc … -dont_use sky130_fd_sc_hd__mux2_*`; 103 instances, none mux2 (control: 35 instances, 32 mux2) | agrees |
+| `openroad.floorplan/001-success` | `design__die__bbox == DIE_AREA` | `initialize_floorplan -die_area {0 0 34.5 57.12} -core_area {5.52 10.88 28.98 46.24} -site unithd`; die 1970.64 µm², core 829.546 µm², 13 rows, 663 `unithd` sites — the same rows the placement case's published `inverter.def` carries | agrees |
+| `openroad.globalplacement/001-success` | step succeeds (no handler) | `global_placement -density 0.75 -routability_driven -random_seed 1` is emitted, but the stage stops first at `place_pins`: `PPL-0106`/`PPL-0107`; the same Tcl without that one line places at `Placement target density: 0.7500` | disagrees (finding 1) |
+| `openroad.globalrouting/001-success` | step succeeds (no handler) | `set_routing_layers -signal met1-met4`, `global_route … -congestion_iterations 50 -allow_congestion`; on the inverter the `route` stage is reached with 0 detailed-route violations (the case's TinyQV DEF has no netlist to feed `klt`) | agrees |
+
+The margin arithmetic in the floorplan row is this test's transcription of
+LibreLane's `floorplan.tcl` (site size read from the tech LEF), not a `klt`
+feature: `klt` takes the core from the caller.
+
+### Findings
+
+| # | Finding | Whose | Disposition |
+| --- | --- | --- | --- |
+| 1 | `place_pins` is unconditional in the `place` stage, so a floorplan DEF whose signal pins are already placed (any DEF from after IO placement, e.g. LibreLane's `openroad.globalplacement/001-success/inverter.def`) fails with `PPL-0106`/`PPL-0107` before global placement | ours | filed as #8293; the live replay is `xfail(strict=True)` citing it |
+| 2 | Reader default: LibreLane reads every source with `read_verilog -sv`; `klt` chooses the frontend by extension (`.sv`/`.svh` -> `-sv`, everything else Verilog-2005) and offers `sv_frontend: "sv2v"`. `001-success` is SystemVerilog under a `.v` name | ours, by design | recorded, not filed (curation of #8211: the existing request key expresses it; the test passes `sv_frontend: "sv2v"`) |
+| 3 | `PL_TARGET_DENSITY_PCT` is a percentage that `gpl.tcl` divides by 100; `placement_density` is the fraction and rejects `75`. Defaults: upstream `min(FP_CORE_UTIL + 5·GPL_CELL_PADDING + 10, 100)` %, `klt` a constant `0.6` (equal for this case only) | unit and default difference | recorded, not a defect |
+| 4 | ABC constraints: upstream's sky130A platform sets `SYNTH_DRIVING_CELL = sky130_fd_sc_hd__inv_2/Y`, `OUTPUT_CAP_LOAD = 33.442`; `klt`'s built-in `_ABC_CONSTR_INPUTS` (from ORFS) is `sky130_fd_sc_hd__buf_1`, 5 fF. Upstream's `buffer` also takes the fanout/transition constraints (`MAX_FANOUT_CONSTRAINT`, `MAX_TRANSITION_CONSTRAINT`); `klt`'s does not | default difference | recorded; `constraints.abc_constr` overrides the pair |
+| 5 | `004-tristate`: LibreLane reports its pre-synthesis `check` warnings as a metric (`synthesis__check_error__count`, tristate ones filtered by `SYNTH_CHECKS_ALLOW_TRISTATE`) and infers tri-state buffers with `tribuf` + `SYNTH_TRISTATE_MAP`. `klt` has neither and the two `1'bz` ternary drivers of `k` fail inside `synth`. LibreLane's own b14 pass sequence, replayed on this Yosys build with `read_liberty -lib` first, fails at the same cell (`opt_muxtree`, "already driven") and its `check` reports 3 problems, not 1: the case's expectation is bound to an older Yosys | theirs (stale case) and no `klt` equivalent | recorded; not filed upstream (an external repository; an operator can file it). The test pins `klt`'s diagnostic |
+| 6 | `EXTRA_EXCLUDED_CELLS`: LibreLane ≥ 2.0.0 removes matching cells from the liberty before `abc -liberty`; `klt` passes `abc -dont_use <glob>`. The mapped netlist is the same | mechanism difference | recorded |
+| 7 | `FP_TAPCELL_DIST`: upstream 13 µm, `klt`'s table default 14 µm | default difference | recorded; `power.tapcell_distance_um` overrides |
+| 8 | A relative `floorplan.def_path` is written into the floorplan Tcl verbatim (`read_def -floorplan_initialize <def_path>`), so OpenROAD resolves it against the process cwd, not the request file's directory as `docs/cli/place-and-route.md` promises (and as `netlist` does); a same-named DEF in the cwd is read silently | ours | filed as #8295; the translation-level replay is `xfail(strict=True)` citing it, and the live replay passes an absolute `def_path` so its #8293 `xfail` fails for that issue alone |
+
+The `synlig/` group: its five symlinks point at the numbered cases above and
+add one handler assertion -- the Yosys log mentions `UHDM`, i.e. the step
+ran with Synlig's SystemVerilog frontend (`USE_SYNLIG`). `klt` has no Synlig
+frontend, so those rows are "no request-schema equivalent" and are not
+replayed.
+
+`read_def -floorplan_initialize` (the `def` floorplan method) reads rows,
+tracks and pins and skips the DEF's components with `ODB-0248` warnings
+("skipping undefined comp ... encountered in FLOORPLAN DEF"): a LibreLane DEF
+is a floorplan source for `klt`, not a design state. That is the reader's
+documented behaviour, not a finding.
+
+### Re-deriving these facts
+
+```bash
+scripts/fetch-librelane-corpora.sh
+uv run --extra dev pytest tests/test_librelane_step_wrappers.py -rs          # translation tier
+uv run --extra dev pytest tests/test_librelane_step_wrappers_live.py -rs     # live tiers (yosys, openroad)
+# the upstream Tcl a row cites, at the tag the case's `meta` names:
+#   https://github.com/librelane/librelane/blob/<tag>/openlane/scripts/yosys/synthesize.tcl
+#   https://github.com/librelane/librelane/blob/<tag>/openlane/scripts/openroad/<step>.tcl
+```
 
 ## Joining the corpora: the three pins are independent snapshots
 
