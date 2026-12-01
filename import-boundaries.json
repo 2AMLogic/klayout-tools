@@ -1278,7 +1278,8 @@
       "description": "`klt socket_check` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.socket_check_cmd",
-        "klayout_tools.socket_check"
+        "klayout_tools.socket_check",
+        "klayout_tools.socket_pin_match"
       ]
     },
     "sta": {
