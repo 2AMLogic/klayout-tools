@@ -5534,7 +5534,8 @@ def _extract_connected_netlist(
     """Apply any requested implicit top-level connections before extracting the nets."""
     if join_same_named_nets:
         l2n.join_net_names("*")
-    l2n.extract_netlist()
+    with stage("l2n_extract_netlist", note="no further output until it returns"):
+        l2n.extract_netlist()
 
 
 def _extract_netlist(
@@ -7150,13 +7151,12 @@ def _extract_netlist(
         # all -- e.g. a bipolar device-mark drawn exactly coincident with its
         # emitter (`base == emitter` geometrically): `DeviceExtractorBJT3Transistor`
         # then has no base-minus-emitter extension from which to derive a
-        # collector terminal, so the `bipolar.collector is None` branch above
-        # connects an empty region to `deck.substrate_net` -- nothing to
-        # connect, so the extracted device's `C` terminal reaches this point
-        # still unconnected (issue #432). Converted to `ExtractError` here so
-        # it reaches the CLI as the documented clean JSON error envelope
-        # (`docs/cli/extract.md`'s "No Python traceback is printed" contract)
-        # instead of an unhandled traceback.
+        # collector terminal, so the `bipolar.collector is None` branch above connects
+        # an empty region to `deck.substrate_net` -- nothing to connect, so the
+        # extracted device's `C` terminal reaches this point still unconnected
+        # (issue #432). Converted to `ExtractError` here so it reaches the CLI as the
+        # documented clean JSON error envelope (`docs/cli/extract.md`'s "No Python
+        # traceback is printed" contract) instead of an unhandled traceback.
         raise ExtractError(
             "device recognition produced a device with an unconnected "
             f"terminal ({exc}) -- this usually means a device-mark layer was "
