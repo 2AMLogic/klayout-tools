@@ -7,5 +7,7 @@
   `2 * _MAX_EXPANDED_INSTANCES` budget (20,033 observed at the default cap) and
   keeps a 10 s `time.process_time()` CPU backstop;
   `test_parse_netlist_fan_out_walk_budget_trips_when_the_cap_is_disabled` is the
-  negative control proving the budget trips when the cap stops working. No `klt`
-  behaviour changes; tests only.
+  negative control proving the budget trips when the cap stops working. Both
+  tests now live in `tests/test_op_sanity_fan_out.py`, split out of the
+  already-oversized `tests/test_op_sanity.py` so it stays within the file-size
+  ratchet. No `klt` behaviour changes; tests only.
