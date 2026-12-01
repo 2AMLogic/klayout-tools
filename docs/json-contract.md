@@ -211,7 +211,8 @@ that option carries neither. No `schema_version` bump. See
 (`engine_killed_by_signal`) whose `engine_killed` diagnostic names a memory
 kill on stated evidence. `{"basis": "kernel_oom_counter", "workers": int,
 "host_memory_bytes": int | null, "oom_kill_delta": int}` when the host
-cgroup's `oom_kill` counter rose during the run (reported); `{"basis":
+cgroup's `oom_kill` counter rose during the run, both samples read from the
+same counter file (reported); `{"basis":
 "declared_footprint_exceeds_host", "workers": int, "host_memory_bytes": int,
 "mem_per_worker_mb": number}` when `workers x options.mem_per_worker_mb`
 exceeds the host's available memory (inferred, "probable"). `workers` is the

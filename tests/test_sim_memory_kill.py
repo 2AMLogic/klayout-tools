@@ -56,7 +56,7 @@ def _events(oom_kill: int) -> str:
 def _cgroup(tmp_path, *, own="/app/job", events=None):
     """A fake cgroup v2 tree: ``/proc/self/cgroup`` names ``own`` and
     ``events`` maps a cgroup path to its ``memory.events`` text. Returns the
-    keyword arguments ``read_oom_kill_count`` takes."""
+    keyword arguments ``read_oom_counter`` takes."""
     mount = tmp_path / "cgroup"
     proc = tmp_path / "self-cgroup"
     proc.write_text(f"0::{own}\n")
@@ -168,7 +168,9 @@ def _engine_killed(corner):
 
 def test_reads_the_own_cgroup_counter(tmp_path):
     paths = _cgroup(tmp_path, events={"/app/job": _events(3)})
-    assert mk.read_oom_kill_count(**paths) == 3
+    counter = mk.read_oom_counter(**paths)
+    assert counter is not None and counter.kills == 3
+    assert counter.path.endswith("/app/job/" + mk.V2_EVENTS_NAME)
 
 
 def test_leaf_without_a_file_falls_back_to_the_nearest_ancestor(tmp_path):
@@ -177,14 +179,14 @@ def test_leaf_without_a_file_falls_back_to_the_nearest_ancestor(tmp_path):
     its descendants', so the nearest one that has the file is the counter --
     never the farther one's."""
     paths = _cgroup(tmp_path, events={"/app": _events(7), "/": _events(9)})
-    assert mk.read_oom_kill_count(**paths) == 7
+    assert mk.read_oom_counter(**paths) == (f"{tmp_path}/cgroup/app/memory.events", 7)
 
 
 def test_root_cgroup_and_the_v1_fallback(tmp_path):
     root = tmp_path / "root"
     root.mkdir()
     paths = _cgroup(root, own="/", events={"/": _events(4)})
-    assert mk.read_oom_kill_count(**paths) == 4
+    assert mk.read_oom_counter(**paths) == (f"{root}/cgroup/memory.events", 4)
     v1 = tmp_path / "v1"
     v1.mkdir()
     paths = _cgroup(v1)  # no v2 file anywhere in this tree
@@ -192,17 +194,15 @@ def test_root_cgroup_and_the_v1_fallback(tmp_path):
         "oom_kill_disable 0\nunder_oom 0\noom_kill 5\n"
     )
     paths["v1_path"] = str(tmp_path / "memory.oom_control")
-    assert mk.read_oom_kill_count(**paths) == 5
+    assert mk.read_oom_counter(**paths) == (paths["v1_path"], 5)
 
 
 def test_unreadable_or_malformed_counter_is_none(tmp_path):
-    assert mk.read_oom_kill_count(**_cgroup(tmp_path)) is None
+    assert mk.read_oom_counter(**_cgroup(tmp_path)) is None
     paths = _cgroup(tmp_path, events={"/app/job": "oom_kill many\n"})
-    assert mk.read_oom_kill_count(**paths) is None
+    assert mk.read_oom_counter(**paths) is None
     absent = str(tmp_path / "absent")
-    assert (
-        mk.read_oom_kill_count(cgroup_proc=absent, mount=absent, v1_path=absent) is None
-    )
+    assert mk.read_oom_counter(cgroup_proc=absent, mount=absent, v1_path=absent) is None
 
 
 def test_unified_path_is_read_from_proc_self_cgroup(tmp_path):
@@ -363,12 +363,12 @@ def test_memory_text_degrades_with_partial_or_unreadable_meminfo():
 def test_bind_context_reads_memory_once_and_echoes_the_option(tmp_path):
     path = _meminfo(tmp_path, available=30 * GIB)
     context = mk.bind_context(
-        workers=3, options={"mem_per_worker_mb": 100}, meminfo_path=path
+        3, {"options": {"mem_per_worker_mb": 100}}, meminfo_path=path
     )
     assert context == _context(workers=3, mem_per_worker_mb=100, available=30 * GIB)
-    bare = mk.bind_context(workers=3, options=None, meminfo_path=path)
+    bare = mk.bind_context(3, {}, meminfo_path=path)
     assert bare == _context(workers=3, available=30 * GIB)
-    gone = mk.bind_context(workers=3, options={}, meminfo_path=str(tmp_path / "no"))
+    gone = mk.bind_context(3, {"options": {}}, meminfo_path=str(tmp_path / "no"))
     assert gone == _context(workers=3, available=None, total=None)
 
 

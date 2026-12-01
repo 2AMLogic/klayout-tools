@@ -16,8 +16,14 @@ Two bases, tried in order; the first that applies wins:
     ``oom_kill`` (fallback v1 ``memory.oom_control``). Host/cgroup-wide, not
     per-unit: under a pool a sibling's kill reads the same, so the message
     says an OOM kill occurred on this host/cgroup during the run, never that
-    it was this unit. An unreadable counter (non-Linux, a cgroup without the
-    memory controller, an unverified fleet AMI) silently falls through.
+    it was this unit. Both samples come from the **same file**: the first
+    picks the nearest readable counter and the second re-reads that file
+    (:class:`Watch`), never whichever is nearest at that moment -- an
+    ancestor's count includes its descendants', so a leaf turning unreadable
+    mid-run must not hand the comparison its parent's larger count. An
+    unreadable counter (non-Linux, a cgroup without the memory controller, an
+    unverified fleet AMI, a file gone between the samples) silently falls
+    through.
 ``declared_footprint_exceeds_host`` (**inferred**, "probable")
     No kernel evidence, but ``workers x options.mem_per_worker_mb`` exceeds
     the host's available memory. Computable only when the request declared
@@ -35,7 +41,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
-from typing import Any
+from typing import Any, NamedTuple
 
 from . import sim_memory_cap as sim_memory_cap
 
@@ -158,42 +164,92 @@ class Report:
 
 
 def bind_context(
-    *,
     workers: int,
-    options: dict[str, Any] | None,
+    request: dict[str, Any],
+    *,
     meminfo_path: str | None = None,
 ) -> Context:
-    """Bind the per-sweep context where the pool width is known. Memory is
-    read here, once, when the pool is bound -- not per corner -- so every
-    corner of a sweep names the same host figures."""
+    """Bind the per-sweep context where the pool width is known; the request
+    supplies only ``options.mem_per_worker_mb``. Memory is read here, once,
+    when the pool is bound -- not per corner -- so every corner of a sweep
+    names the same host figures."""
     fields = sim_memory_cap.read_meminfo_bytes(
         meminfo_path or sim_memory_cap.MEMINFO_PATH
     )
     return Context(
         workers=workers,
         mem_per_worker_mb=sim_memory_cap.validate_mem_per_worker_mb(
-            (options or {}).get("mem_per_worker_mb")
+            (request.get("options") or {}).get("mem_per_worker_mb")
         ),
         mem_available_bytes=fields.get("MemAvailable"),
         mem_total_bytes=fields.get("MemTotal"),
     )
 
 
-def read_oom_kill_count(
+class Counter(NamedTuple):
+    """One ``oom_kill`` reading and the file it came from. Two readings are
+    comparable only when ``path`` is the same file."""
+
+    path: str
+    kills: int
+
+
+def read_oom_counter(
     *,
     cgroup_proc: str | None = None,
     mount: str | None = None,
     v1_path: str | None = None,
-) -> int | None:
-    """The cgroup's ``oom_kill`` count, or ``None`` when no readable counter
-    carries it (the caller then falls through to the next basis)."""
+) -> Counter | None:
+    """The nearest readable ``oom_kill`` counter, or ``None`` when no
+    readable file carries it (the caller then falls through to the next
+    basis)."""
     candidates = v2_events_paths(cgroup_proc or CGROUP_PROC_PATH, mount or CGROUP_MOUNT)
     candidates.append(v1_path or V1_OOM_CONTROL_PATH)
     for path in candidates:
         count = _read_counter(path)
         if count is not None:
-            return count
+            return Counter(path, count)
     return None
+
+
+class Watch:
+    """The ``oom_kill`` counter either side of one engine run, classified
+    when the run ends (the shape of :class:`sim_peak_rss.RunWatch`).
+
+    Construct it right before the engine launches; that reading fixes the
+    file. :meth:`stop` re-reads **that file**, never the nearest readable one
+    then, so the delta is always one counter's own.
+    """
+
+    def __init__(self, context: Context | None) -> None:
+        self._context = context
+        self._first = read_oom_counter()
+        self._signal: str | None = None
+        self.report: Report | None = None
+
+    def stop(self, killed_by_signal: str | None) -> None:
+        """Take the second reading and classify the run; ``report`` stays
+        ``None`` unless ``SIGKILL`` ended it and a basis applies."""
+        first = self._first
+        before, after = (
+            (None, None) if first is None else (first.kills, _read_counter(first.path))
+        )
+        self._signal = killed_by_signal
+        self.report = classify(
+            killed_by_signal, before=before, after=after, context=self._context
+        )
+
+    def engine_killed(self, engine_name: str, tail_suffix: str) -> dict[str, str]:
+        """The ``engine_killed`` diagnostic for the signal :meth:`stop` was
+        given (always a signal here)."""
+        message = diagnostic_message(
+            engine_name, str(self._signal), self.report, self._context
+        )
+        return {
+            "severity": "error",
+            "code": "engine_killed",
+            "message": message + tail_suffix,
+        }
 
 
 def classify(

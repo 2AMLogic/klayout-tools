@@ -865,6 +865,10 @@ evidence rather than guessing, and the corner record gains `memory_kill`.
 Two bases, first match wins. `kernel_oom_counter` (**reported**): the host's
 own cgroup `oom_kill` counter (v2 `memory.events`, fallback v1
 `memory.oom_control`) rose between the samples taken either side of the run.
+Both samples are read from the same counter file -- the nearest readable one
+when the run starts; if that file is unreadable at the second sample, no
+delta is taken (never against an ancestor's larger, descendant-inclusive
+count) and the next basis applies.
 The counter is host/cgroup-wide, so under a pool the message says an OOM kill
 occurred on this host/cgroup during the run, never that it was this unit.
 `declared_footprint_exceeds_host` (**probable**, inferred): no kernel
