@@ -64,9 +64,47 @@ BRANCH_UPDATE=$(loom-daemon branch-update strategy) || BRANCH_UPDATE=merge
 
 so a `loom-daemon` predating the subcommand also lands on `merge`.
 
+## `apply`: the update as one verb
+
+`strategy` answers *how*; `apply` does it (#15913). The Doctor's update
+recipes used to spell the update as three shell lines — fetch the base, check
+the fetched tip against the PR's recorded `baseRefOid`, merge or rebase — and
+every transcript read re-typed the first and the last while dropping the check
+between them. A check that lives only in a prompt is a check nothing enforces;
+one that lives in the verb runs every time.
+
+```bash
+BASE_TIP=$(loom-daemon branch-update apply --base "$PR_BASE" --base-sha "$PR_BASE_SHA" --mode merge --message "Merge origin/$PR_BASE into $BRANCH (Doctor: update before push)") || exit 1
+```
+
+In that order, stopping at the first failure: `git check-ref-format
+refs/heads/<BASE>` → `git fetch --no-tags origin refs/heads/<BASE>` → the
+fetched tip → `git merge-base --is-ancestor <BASE-SHA> <tip>`, the guard of
+#15878 / #15885 (the recorded base lags the live tip on a mergeable PR, so the
+requirement is ancestry, not equality) → `git merge --no-ff` (with
+`--message`, else git's default) or `git rebase`. A branch that already
+contains the tip is a no-op (exit `0`, the tip printed), so a run that was
+stopped by a conflict re-invokes the verb from the top of its block once the
+conflict is resolved.
+
+| Exit | Meaning | State left behind |
+|---|---|---|
+| `0` | Updated, or already up to date | the fetched tip on stdout |
+| `1` | The merge or rebase stopped on a conflict | git's own mid-merge / mid-rebase state, for the caller to resolve (`git commit --no-edit` / `git rebase --continue`); the tip is still printed |
+| `3` | The guard refused: the recorded base is not an ancestor of the fetched tip — rewound, diverged, or unknown to this checkout | nothing: `HEAD` and the tree untouched, no tip printed |
+| `4` | Anything else — a `--base` that is not a valid branch name, a `--base-sha` that is not a full object id, a failed fetch, git refusing to start the update | nothing merged, no tip printed |
+
+Stdout is the tip and nothing else, so `BASE_TIP=$(…)` captures it for the
+lines that follow (the workflow lint, `forge rebase-guard --base "$BASE_TIP"`);
+everything else, git's own output included, goes to stderr. `--mode` is
+required: pass the `strategy` answer, which the push that follows depends on
+too (plain for `merge`, a pinned lease for `rebase`).
+
 ## Who asks
 
-- Doctor: the conflict recipes and the step 9 pre-push update.
+- Doctor: the conflict recipe and the step 9 pre-push update — both bring the
+  branch onto the PR's base through `branch-update apply`, which carries the
+  base check inside the verb (#15913); `strategy` picks its mode and the push.
 - Judge: the automated DIRTY / BEHIND update and the simple-conflict path.
 - Builder: the pre-push sync (`builder-pr.md`) and worktree conflict handling.
 - `rebase-stacked-children.sh`: in merge mode a stale child is reported, never
@@ -92,6 +130,9 @@ so a `loom-daemon` predating the subcommand also lands on `merge`.
   [daemon-reference.md](daemon-reference.md) → "Orphaned stacked children".
 
 `loom-daemon/tests/branch_update_cli.rs` runs the Doctor's own push block in a
-merge-only fixture whose origin refuses non-fast-forward pushes, and scans the
-role prompts so an unguarded `git rebase origin/...` or an unpinned force push
-cannot come back.
+merge-only fixture whose origin refuses non-fast-forward pushes, runs `apply`
+itself against a fixture origin (a lagging recorded base passes, a rewound or
+diverged one is refused with nothing touched, and both conflict paths leave
+git's state behind with the tip still printed), and scans the role prompts so
+an unguarded `git rebase origin/...`, an unguarded `branch-update apply`, or
+an unpinned force push cannot come back.
