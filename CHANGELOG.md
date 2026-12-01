@@ -14,6 +14,17 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`klt sim --resume` re-reports a finished sharded `batch` run instead of
+  re-submitting it** (issue #8379, 2026-11-30, behavior fix — `klt sim`
+  `schema_version` unchanged, no JSON field added): a sharded run that finishes
+  with no unrun unit now writes `<artifacts-dir>/batch-complete.json` (fingerprint,
+  per-unit id/sample/seed digest, final corner reports) before removing its shard
+  map. A later `--resume` with the same `-o` (including every member of a
+  `--batch-set --resume` pass) rebuilds the report locally with nothing
+  submitted and no remote read; a record for another request or another Monte
+  Carlo seed is refused with `resume_fingerprint_mismatch`; a run without
+  `--resume` discards it before dispatching.
+
 - **`klt lvs` echoes the inline-extraction pin restrictions, so `--check
   --rerun` replays them** (issue #8203, 2026-11-30, additive — `klt lvs`
   `schema_version` unchanged): a request whose layout side needed

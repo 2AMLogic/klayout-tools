@@ -101,6 +101,7 @@ from . import (
     ngspice_build,
     output_lock,
     sim_ac_waveform,
+    sim_batch_complete,
     sim_batch_history,
     sim_batch_pdk,
     sim_batch_resume,
@@ -204,8 +205,8 @@ from .pdk_families import pdk_variant_family
 from .remote_launcher import RemoteLauncher as RemoteLauncher
 from .remote_launcher import RemoteLaunchError as RemoteLaunchError
 from .sim_attach import apply_attach as _apply_attach
+from .sim_batch import _resolve_batch_config as _resolve_batch_config
 from .sim_batch import (
-    _remove_shard_manifest,
     _run_batch,
     _run_batch_fleet,
     _validate_batch_models_lib,
@@ -213,7 +214,6 @@ from .sim_batch import (
     attach_engine_build_comparison,
     attach_staged_model_comparison,
 )
-from .sim_batch import _resolve_batch_config as _resolve_batch_config
 from .sim_batch_async import (
     SUBMIT_ONLY_UNSUPPORTED_CODE,
     refuse_hosts_over_units,
@@ -3168,14 +3168,12 @@ def _run_sim_corners(
         checkpoint_path, resume=bool(resume), fingerprint=shard_fingerprint
     )
 
-    # Issue #5775: a sharded batch run keeps its shard map even without
-    # `--resume` (issue #3896), so `--resume` harvests it *before* the
-    # dispatch set is computed -- collecting the shards whose remote jobs
-    # are already terminal and shrinking `dispatch_points` to what is
-    # genuinely outstanding. Skipped for `--attach` (the explicit re-attach
-    # form), `--submit-only` (refused with `--resume` before any S3 write)
-    # and `--dry-run` (which must not touch S3 at all).
-    harvested_version, harvested_env = sim_batch_resume.maybe_harvest_resume_shards(
+    # Issue #5775: `--resume` harvests a retained shard map (#3896) *before*
+    # the dispatch set is computed, shrinking `dispatch_points` to what is
+    # genuinely outstanding; a finished run's completion record (#8379)
+    # covers it all locally. Skipped for `--attach`, `--submit-only`
+    # (refused with `--resume` before any S3 write) and `--dry-run`.
+    harvested_version, harvested_env = sim_batch_complete.reuse_or_harvest(
         resume=resume,
         backend=backend,
         checkpoint=checkpoint,
@@ -3652,11 +3650,12 @@ def _run_sim_corners(
         and corners_lost == 0
         and not sharded_attach
     ):
-        # Issue #3300: nothing left to re-attach to. A sharded `--attach`
-        # keeps its map (issue #4721): a multi-leg caller (`klt pex --attach`)
-        # interrupted after this leg collected still needs it on the next
-        # attach, and removes the maps once its whole run succeeded.
-        _remove_shard_manifest(artifacts_dir)
+        # Issue #8379: record the finished run for `--resume`, then drop the
+        # map (#3300). A sharded `--attach` keeps its map (#4721): `klt pex
+        # --attach` removes the maps once its whole multi-leg run succeeded.
+        sim_batch_complete.finish(
+            artifacts_dir, shard_fingerprint, corner_points, corners, engine_version
+        )
 
     if checkpoint is not None:
         if corners_skipped == 0 and corners_lost == 0:

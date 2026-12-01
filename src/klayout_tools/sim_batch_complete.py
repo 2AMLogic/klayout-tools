@@ -1,0 +1,205 @@
+"""The completion record of a finished sharded ``batch`` run (issue #8379).
+
+A sharded batch run that finishes with nothing outstanding used to delete its
+shard map and checkpoint, so a later ``--resume`` against the same ``-o`` (the
+loop a ``--batch-set`` campaign runs until every member is complete) found no
+state and re-submitted every unit. Re-harvesting a retained map instead would
+re-read the jobs' remote objects, which can expire, and the map's fingerprint
+does not key the Monte Carlo base seed (corner ids carry no seeds).
+
+Instead, before the map is removed, the run's final corner reports are written
+to ``<artifacts_dir>/batch-complete.json`` together with the resume
+fingerprint and a digest of every unit's identity -- corner id, sample index
+and drawn seeds. ``--resume`` reuses the record locally, before any remote
+probe and before the dispatch set is computed, so a finished member is
+re-reported and nothing is submitted. A record written for a different
+request or different units is refused with ``resume_fingerprint_mismatch``;
+a run without ``--resume`` discards it before it dispatches anything.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sys
+from collections.abc import Callable, Sequence
+from datetime import datetime, timezone
+from typing import Any
+
+from . import sim_batch, sim_batch_resume
+from .sim_errors import SimError
+
+COMPLETE_FILENAME = "batch-complete.json"
+_SCHEMA_VERSION = 1
+
+
+def record_path(artifacts_dir: str) -> str:
+    return os.path.join(artifacts_dir, COMPLETE_FILENAME)
+
+
+def units_sha256(corner_points: Sequence[Any]) -> str:
+    """Digest of each unit's identity, in request order: its corner id plus
+    the Monte Carlo sample index and seeds it draws. The checkpoint
+    fingerprint keys the corner ids but not the seed values, so this is what
+    tells a seed-42 record from a seed-43 request."""
+    units = [
+        [point.corner_id, point.sample_index, point.mc_seed] for point in corner_points
+    ]
+    blob = json.dumps(units, sort_keys=True, default=str).encode("utf-8")
+    return hashlib.sha256(blob).hexdigest()
+
+
+def _refuse(path: str, reason: str) -> SimError:
+    return SimError(
+        f"--resume: completion record {path} {reason}; delete it or drop "
+        "--resume to run the request again",
+        code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+    )
+
+
+def load(
+    path: str, fingerprint: str, corner_points: Sequence[Any]
+) -> tuple[dict[str, dict[str, Any]], str | None] | None:
+    """``({corner_id: report}, engine_version)`` from the record at ``path``,
+    or ``None`` when there is none. An unreadable record, or one written for
+    a different request (fingerprint) or different units (ids or seeds),
+    raises -- never a silent re-run that re-bills a finished member and never
+    a re-report of another request's results."""
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, encoding="utf-8") as handle:
+            document = json.load(handle)
+        if document["schema_version"] != _SCHEMA_VERSION:
+            raise ValueError("unsupported schema_version")
+        stored_fingerprint = str(document["fingerprint"])
+        stored_units = str(document["units_sha256"])
+        corners = {str(c["corner_id"]): dict(c) for c in document["corners"]}
+        engine_version = document.get("engine_version")
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise _refuse(path, f"is unreadable ({exc})") from exc
+    if stored_fingerprint != fingerprint:
+        raise _refuse(
+            path,
+            "was written for a different request "
+            f"({sim_batch._manifest_difference(stored_fingerprint, fingerprint)})",
+        )
+    wanted = units_sha256(corner_points)
+    if stored_units != wanted or set(corners) != {
+        point.corner_id for point in corner_points
+    }:
+        raise _refuse(
+            path,
+            f"was written for different units (units_sha256: record "
+            f"{stored_units[:12]}, request {wanted[:12]} -- corner ids, Monte "
+            "Carlo sample indexes or seeds differ)",
+        )
+    return corners, engine_version if isinstance(engine_version, str) else None
+
+
+def _write(path: str, document: dict[str, Any]) -> bool:
+    """Atomic, durable write (temp + fsync + rename); ``False`` on failure."""
+    tmp_path = f"{path}.tmp.{os.getpid()}"
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as handle:
+            json.dump(document, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+    except OSError as exc:
+        print(
+            f"klt sim: warning: could not write completion record {path} "
+            f"({exc}); keeping the shard map for --resume",
+            file=sys.stderr,
+        )
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        return False
+    return True
+
+
+def finish(
+    artifacts_dir: str,
+    fingerprint: Callable[[], str],
+    corner_points: Sequence[Any],
+    corners: list[dict[str, Any]],
+    engine_version: str | None,
+) -> None:
+    """A finished batch run's last state change, replacing the plain map
+    removal. A sharded run (its map is present) or one re-reported from a
+    record first writes the record, then removes the map: a client killed
+    between the two leaves both, and ``--resume`` reads the record first.
+    If the record cannot be written the map is kept, so ``--resume`` can
+    still harvest it rather than re-submit."""
+    map_path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
+    path = record_path(artifacts_dir)
+    if os.path.isfile(map_path) or os.path.isfile(path):
+        document = {
+            "schema_version": _SCHEMA_VERSION,
+            "fingerprint": fingerprint(),
+            "units_sha256": units_sha256(corner_points),
+            "engine_version": engine_version,
+            "completed_at": datetime.now(timezone.utc).isoformat(),
+            "corners": corners,
+        }
+        if not _write(path, document):
+            return
+    sim_batch._remove_shard_manifest(artifacts_dir)
+
+
+def _discard(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def reuse_or_harvest(
+    *,
+    resume: bool | None,
+    backend: str,
+    checkpoint: Any,
+    dry_run: bool,
+    submit_only: bool,
+    attach_job_id: str | None,
+    artifacts_dir: str,
+    corner_points: list[Any],
+    pre_completed: dict[str, dict[str, Any]],
+    **harvest_kwargs: Any,
+) -> tuple[str | None, dict[str, Any] | None]:
+    """``_run_sim_corners``'s resume step: a matching completion record
+    covers the whole request locally (no remote probe, nothing dispatched);
+    otherwise :func:`sim_batch_resume.maybe_harvest_resume_shards` runs as
+    before. A batch run that is not resuming discards a stale record before
+    it dispatches. ``--attach`` and ``--dry-run`` leave the record alone."""
+    if backend == "batch" and attach_job_id is None and not dry_run:
+        path = record_path(artifacts_dir)
+        if resume and checkpoint is not None and not submit_only:
+            loaded = load(path, checkpoint.fingerprint, corner_points)
+            if loaded is not None:
+                corners, engine_version = loaded
+                pre_completed.update(corners)
+                print(
+                    f"klt sim: --resume reused all {len(corners)} unit(s) of a "
+                    f"completed run from {path}; nothing submitted",
+                    file=sys.stderr,
+                )
+                return engine_version, None
+        elif not resume:
+            _discard(path)
+    return sim_batch_resume.maybe_harvest_resume_shards(
+        resume=resume,
+        backend=backend,
+        checkpoint=checkpoint,
+        dry_run=dry_run,
+        submit_only=submit_only,
+        attach_job_id=attach_job_id,
+        artifacts_dir=artifacts_dir,
+        corner_points=corner_points,
+        pre_completed=pre_completed,
+        **harvest_kwargs,
+    )
