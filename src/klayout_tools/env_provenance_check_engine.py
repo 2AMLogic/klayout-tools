@@ -25,8 +25,9 @@ binary-engine contract of ``docs/cli/drc.md`` (issue #5660):
   very environment that wrote the report and accepts one in which both
   components changed, so the engine comparison reads the *application*, and
   the wheel comparison is reported apart, under ``wheel``.
-- Otherwise the report is *wheel-backed*: ``klayout_version`` is the wheel,
-  which is the engine there.
+- Older standalone DRC reports record only the wheel. Their application
+  version is unrecorded.
+- For other reports the checker compares ``klayout_version`` with the wheel.
 
 The application is selected and probed exactly as ``--engine klayout``
 selects and probes it (``--klayout-binary``, ``$KLT_KLAYOUT_BINARY``,
@@ -168,15 +169,17 @@ def _version(value: Any) -> str | None:
 
 def _recorded_engines(payload: Any) -> tuple[str | None, str | None, str | None]:
     """``(engine kind, recorded engine version, recorded wheel version)``
-    under the provenance contract: ``klayout_module_version`` marks a
-    binary-backed report, else ``klayout_version`` is the wheel, else no
-    engine version is recorded at all."""
+    for current and legacy report formats."""
     provenance = payload.get("provenance") if isinstance(payload, Mapping) else None
     if not isinstance(provenance, Mapping):
         return None, None, None
     engine = _version(provenance.get("klayout_version"))
     if "klayout_module_version" in provenance:
         return BINARY_ENGINE, engine, _version(provenance.get("klayout_module_version"))
+    # Before #5660, standalone DRC recorded only the wheel version.
+    # Wheel-backed LVS also reports engine="klayout", but has no DRC count.
+    if payload.get("engine") == "klayout" and "violation_count" in payload:
+        return BINARY_ENGINE, None, engine
     if "klayout_version" in provenance:
         return WHEEL_ENGINE, engine, None
     return None, None, None

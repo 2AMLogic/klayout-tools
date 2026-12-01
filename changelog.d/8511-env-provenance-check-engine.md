@@ -10,7 +10,9 @@
   present, i.e. `klt drc --engine klayout`) the standalone application's
   recorded `-v` against the selected application (`--klayout-binary`, then
   `$KLT_KLAYOUT_BINARY`, then `PATH`), with the pip wheel compared separately
-  and reported as `wheel`; for any other report the pip wheel. Exit `0` only
+  and reported as `wheel`. Older standalone DRC reports record only the
+  wheel, so the application version is reported as unrecorded. Wheel-backed
+  reports are compared to the pip wheel. Exit `0` only
   when every file matches; `3` on a mismatch, an unrecorded engine version or
   an undeterminable current engine; `1` on an unreadable file or an unrunnable
   named binary. README's Install section now documents pinning the engine axis

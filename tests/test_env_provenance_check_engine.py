@@ -73,6 +73,52 @@ def reinstallable(monkeypatch):
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.parametrize("override", [False, True], ids=["path", "override"])
+def test_released_standalone_drc_keeps_unrecorded_application_version(
+    tmp_path, capsys, wheel, app, override
+):
+    wheel(RECORDED_WHEEL)
+    app(RECORDED_APP)
+    report = {
+        "engine": "klayout",
+        "violation_count": 0,
+        "provenance": {"klayout_version": RECORDED_WHEEL},
+    }
+    if override:
+        report["environment"] = {"klayout_binary": "/opt/klayout"}
+    path = write_json(tmp_path / "drc.json", report)
+    code, payload = run_json(capsys, path)
+    (entry,) = payload["files"]
+    assert code == 3
+    assert entry["engine"] == "binary"
+    assert entry["recorded"] is None
+    assert entry["status"] == "unrecorded"
+    assert entry["wheel"] == {
+        "recorded": RECORDED_WHEEL,
+        "actual": RECORDED_WHEEL,
+        "status": "match",
+    }
+
+
+def test_released_lvs_with_klayout_engine_still_compares_wheel(tmp_path, capsys, wheel):
+    wheel(RECORDED_WHEEL)
+    path = write_json(
+        tmp_path / "lvs.json",
+        {
+            "engine": "klayout",
+            "status": "match",
+            "environment": {"engine": "klayout", "engine_version": RECORDED_WHEEL},
+            "provenance": {"klayout_version": RECORDED_WHEEL},
+        },
+    )
+    code, payload = run_json(capsys, path)
+    (entry,) = payload["files"]
+    assert code == 0
+    assert entry["engine"] == "wheel"
+    assert entry["status"] == "match"
+    assert entry["wheel"] is None
+
+
 def test_wheel_backed_match_exits_zero(tmp_path, capsys, wheel, reinstallable):
     wheel(RECORDED_WHEEL)
     path = wheel_report(tmp_path / "drc.json", RECORDED_WHEEL)

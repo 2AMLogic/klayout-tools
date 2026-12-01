@@ -398,8 +398,12 @@ issue #5660):
 | Report | `provenance.klayout_version` | `provenance.klayout_module_version` | Engine comparison | Wheel comparison |
 |---|---|---|---|---|
 | **Binary-backed** — carries `klayout_module_version` (`klt drc --engine klayout`) | the standalone application's own `-v` | the pip wheel | recorded `klayout_version` vs the **selected application's** own `-v` | recorded `klayout_module_version` vs the running wheel |
-| **Wheel-backed** — everything else | the pip wheel | absent | recorded `klayout_version` vs the **running wheel** | not applicable (`wheel` is `null`: the wheel already *is* the engine comparison) |
+| **Legacy standalone DRC** (including v0.9.2) | the pip wheel | absent | `unrecorded` (exit 3) | recorded `klayout_version` vs the running wheel |
+| **Wheel-backed**, including LVS with `engine: "klayout"` | the pip wheel | absent | recorded `klayout_version` vs the **running wheel** | not applicable (`wheel` is `null`: the wheel already *is* the engine comparison) |
 | Neither field | — | — | `unrecorded` | — |
+
+For LVS reports from `klayout-runset`, this command compares the Python wheel.
+The runset records its separate application version in `provenance.runset.klayout_application_version`.
 
 The application is selected exactly as `--engine klayout` selects it —
 `--klayout-binary PATH`, then `$KLT_KLAYOUT_BINARY`, then `klayout` on `PATH`
@@ -427,15 +431,15 @@ application a foundry deck runs on.
 
 Per file (`files[]`):
 
-- `engine` — `"binary"` or `"wheel"`: the kind of engine the report's
-  `provenance.klayout_version` names; `null` when the document records no
-  engine version at all.
+- `engine` identifies the comparison target as `"binary"` or `"wheel"`.
+  A legacy standalone DRC report identifies the binary even when its
+  version is missing. A document with no engine identity or version yields `null`.
 - `recorded` / `actual` — the engine versions compared. `actual` is `null`
   when the current engine could not be determined.
 - `status` — the engine comparison, and what the exit code follows:
-  `match`, `mismatch`, `unrecorded` (the report's `klayout_version` is absent,
-  `null` or not a string — an older report, a failed `-v` probe at write time,
-  or a document that is not a klt report) or `unresolved` (the report records
+  `match`, `mismatch`, `unrecorded` (the report lacks a usable version for
+  the comparison target, including standalone DRC reports that recorded only
+  the Python wheel) or `unresolved` (the report records
   a version but the current engine reported none — no `klayout` application
   resolves, or the probe failed).
 - `wheel` — `{recorded, actual, status}` for a binary-backed report, `null`
