@@ -407,14 +407,14 @@ def _normalize_layout(data: bytes, ignore_comments: bool = False) -> bytes:
 
 def _subckt_card(line: bytes) -> tuple[bytes, list[bytes], list[bytes]] | None:
     """``(name, ports, params)`` of a normalized ``.subckt`` card, else ``None``.
-    ``name=value`` tokens are parameters, not ports."""
+    ``name=value`` tokens are parameters, not ports; ``PARAMS:`` is neither (#8284)."""
     tokens = line.split()
     if len(tokens) < 2 or tokens[0].lower() != b".subckt":
         return None
     rest = tokens[2:]
     return (
         tokens[1],
-        [t for t in rest if b"=" not in t],
+        [t for t in rest if b"=" not in t and t.lower() != b"params:"],
         [t for t in rest if b"=" in t],
     )
 
@@ -451,8 +451,8 @@ def _subckt_port_order_drift(
         name_a, ports_a, params_a = card_a
         name_b, ports_b, params_b = card_b
         if (
-            name_a != name_b
-            or params_a != params_b
+            (name_a, params_a) != (name_b, params_b)
+            or ports_a == ports_b
             or sorted(ports_a) != sorted(ports_b)
         ):
             return []

@@ -232,6 +232,80 @@ def test_pool_diagnostic_is_reported_only_on_a_mismatch(
     )
 
 
+_FAILED_JOB = {"state": "failed", "exit_code": "1", "detail": "boom"}
+_TIMED_OUT_JOB = {"state": "timeout", "exit_code": "124"}
+
+
+@pytest.mark.parametrize(
+    ("failure", "cap", "observed"),
+    [
+        ("failed", "2", 2),
+        ("failed", "8", 8),
+        ("timeout", "2", 2),
+        ("unrecovered", "2", None),
+        ("poll_timeout", "2", None),
+    ],
+    ids=[
+        "failed-mismatch",
+        "failed-match",
+        "timeout-mismatch",
+        "unrecovered",
+        "poll-timeout",
+    ],
+)
+def test_failed_job_compares_the_pool_of_a_recovered_deck_report(
+    tmp_path, monkeypatch, capsys, failure, cap, observed
+):
+    """Issue #8251: a job that finished failed/timeout but whose collected
+    outputs hold a complete deck report carries the worker's real pool, so it
+    gets the success path's comparison and warning; a synthesized failure
+    report (no pool) stays without one even when a pool was requested."""
+    status = _TIMED_OUT_JOB if failure == "timeout" else _FAILED_JOB
+    install_fake_batch(
+        monkeypatch, _FakeFleet(dict(status), fail_collect=failure == "unrecovered")
+    )
+    if failure == "poll_timeout":
+
+        def poll_timeout(config, job_id, **kwargs):
+            raise sb.BatchPollTimeout("no terminal state", last_state="running")
+
+        monkeypatch.setattr(sb, "poll_status", poll_timeout)
+    request = _deck_batch(tmp_path)
+    request["options"]["max_workers"] = 8
+    monkeypatch.setenv(sim.MAX_WORKERS_ENV, cap)
+    report = run_local(tmp_path, request, outdir="out")
+    remote = report["environment"]["remote"]
+    stderr = capsys.readouterr().err
+    assert report["environment"]["max_workers"] == observed
+    if observed != 2:
+        assert pool.POOL_DIAGNOSTIC_KEY not in remote
+        assert "options.max_workers asked for" not in stderr
+        return
+    diagnostic = remote[pool.POOL_DIAGNOSTIC_KEY]
+    assert diagnostic["code"] == pool.BATCH_MAX_WORKERS_MISMATCH_CODE
+    assert (diagnostic["requested"], diagnostic["observed"]) == (8, 2)
+    assert f"klt sim: warning: {diagnostic['message']}" in stderr
+
+
+def test_cli_json_defers_a_recovered_reports_pool_warning_to_stderr(
+    tmp_path, monkeypatch, capsys
+):
+    from klayout_tools.cli import main
+
+    install_fake_batch(monkeypatch, _FakeFleet(dict(_FAILED_JOB)))
+    request = _deck_batch(tmp_path)
+    request["options"]["max_workers"] = 8
+    monkeypatch.setenv(sim.MAX_WORKERS_ENV, "2")
+    path = write_request(tmp_path, request)
+    argv = ["sim", str(path), "--backend", "batch", "--format", "json"]
+    assert main(argv) == 0
+    out, err = capsys.readouterr()
+    report = json.loads(out)
+    diagnostic = report["environment"]["remote"][pool.POOL_DIAGNOSTIC_KEY]
+    assert (diagnostic["requested"], diagnostic["observed"]) == (8, 2)
+    assert f"klt sim: warning: {diagnostic['message']}" in err
+
+
 @pytest.mark.parametrize(
     "report",
     [
@@ -328,6 +402,37 @@ def test_merged_split_report_keeps_the_pool_diagnostic(tmp_path, monkeypatch):
     assert remote[pool.POOL_DIAGNOSTIC_KEY]["observed"] == 2
     assert pool.split_pool_diagnostic([{"environment": {}}]) == {}
     assert pool.split_pool_diagnostic([]) == {}
+
+
+@pytest.mark.parametrize("shard_state", ["done", "failed"], ids=["done", "recovered"])
+def test_reattached_split_report_keeps_the_pool_diagnostic(
+    tmp_path, monkeypatch, shard_state
+):
+    """Issue #8251: ``--attach <shard map>`` merges through ``merge_reports``
+    like the blocking run, so the diagnostic survives whether the shards are
+    done or recovered from a failed job."""
+    fleet = split_tests._MultiFleet()
+    split_tests._install(monkeypatch, fleet)
+    request = split_tests._request(tmp_path, count=5, max_units_per_job=2)
+    request["options"]["max_workers"] = 8
+    monkeypatch.setenv(sim.MAX_WORKERS_ENV, "2")
+    run_local(tmp_path, request, outdir="out")
+    if shard_state == "failed":
+        for job_id in fleet.specs:
+            fleet.statuses[job_id] = dict(_FAILED_JOB)
+    path = write_request(tmp_path, request)
+    report = sim.run_sim(
+        str(path),
+        backend="batch",
+        artifacts_dir=str(tmp_path / "out"),
+        attach_job_id=str(tmp_path / "out" / sb.BATCH_SHARDS_FILENAME),
+        max_units_per_job=2,
+    )
+    remote = report["environment"]["remote"]
+    assert remote["split"] is True
+    assert remote["shard_count"] == 3
+    assert remote[pool.POOL_DIAGNOSTIC_KEY]["requested"] == 8
+    assert remote[pool.POOL_DIAGNOSTIC_KEY]["observed"] == 2
 
 
 def test_dry_run_refuses_what_the_submit_refuses(tmp_path, monkeypatch, capsys):

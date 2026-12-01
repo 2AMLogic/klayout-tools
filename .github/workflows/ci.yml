@@ -129,9 +129,9 @@ jobs:
         # scripts/check_file_size_baseline.py (issue #2766). It reads
         # file-size-baseline.json from the comparison revision to
         # identify allowed debt and caps growth at the sizes measured there.
-        # Existing oversized paths can carry forward a larger trusted entry
-        # after a shrink. Edited entries must match the candidate size. At
-        # or below the hard limit, or after deletion, remove the entry.
+        # Existing oversized paths record the exact candidate size (a #4748
+        # re-seed included) or any covering ceiling at or below the trusted
+        # entry. Remove the entry at or below the hard limit or after deletion.
         # Full policy and vendor-update path are in scripts/README.md.
         #
         # Comparison revision (see also fetch-depth: 0 on this job's

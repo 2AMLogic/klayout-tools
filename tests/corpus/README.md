@@ -595,6 +595,9 @@ and counts, not vendored design source.
 - `tt_sky130_wide_baseline.json` records the wide baseline: instance count,
   area, source digest and license per measured design, the exclusion reason
   per excluded design, the distribution of count and area, and the tool pins.
+- `tt_sky130_authors.json` records each design's authors' submitted
+  synthesis figures beside klt's default result, with the signed
+  differences, or the reason the design is excluded.
 
 [`docs/guides/tinytapeout-benchmark.md`](../../docs/guides/tinytapeout-benchmark.md)
 is the harness README: the exact commands, pins and tool versions that

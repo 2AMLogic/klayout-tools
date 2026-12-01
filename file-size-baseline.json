@@ -321,7 +321,7 @@
     },
     {
       "path": "src/klayout_tools/functional_verification.py",
-      "lines": 2642
+      "lines": 2105
     },
     {
       "path": "src/klayout_tools/functional_verification_sdf.py",
@@ -405,7 +405,7 @@
     },
     {
       "path": "src/klayout_tools/lvs_power.py",
-      "lines": 725
+      "lines": 724
     },
     {
       "path": "src/klayout_tools/lvs_runset.py",
@@ -601,7 +601,7 @@
     },
     {
       "path": "src/klayout_tools/size.py",
-      "lines": 2113
+      "lines": 1914
     },
     {
       "path": "src/klayout_tools/size_topology.py",
@@ -1073,7 +1073,7 @@
     },
     {
       "path": "tests/test_size.py",
-      "lines": 3427
+      "lines": 3276
     },
     {
       "path": "tests/test_socket_check.py",
