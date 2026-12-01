@@ -21,13 +21,11 @@ vector, ``time``, comes along automatically). So:
 - only the reduced array crosses an off-host boundary: a ``remote``/``batch``
   worker runs the same corner code, and its report carries the series inline,
   with ``options.keep_artifacts: false`` and no waveform artifact at all;
-- the rawfile lives in the corner's own working directory only for as long as
-  the extraction takes: once the series is read it is removed (issue #8412),
-  whatever ``options.keep_artifacts`` is, so a kept corner carries its deck,
-  log and waveform for provenance but not a whole-waveform dump per
-  ``crossings`` entry. Only a rawfile whose extraction failed is left in
-  place, as the evidence behind that measurement's diagnostic; with
-  ``keep_artifacts: false`` the corner's scratch directory goes regardless.
+- the rawfile lives in the corner's own working directory only until its
+  series is extracted (issue #8412), whatever ``options.keep_artifacts`` is,
+  so a kept corner carries no whole-waveform dump per ``crossings`` entry. A
+  rawfile whose extraction failed stays, as the evidence behind that
+  measurement's diagnostic.
 
 Crossing times are **linearly interpolated** between the two samples that
 bracket the level -- nearest-sample extraction would report the simulator's
@@ -51,6 +49,7 @@ extracted -- the same "new optional member, absent when not applicable" rule
 
 from __future__ import annotations
 
+import contextlib
 import os
 from dataclasses import dataclass, field
 from typing import Any
@@ -407,18 +406,16 @@ def extract_corner_crossings(
     of one finished corner (``supply_v``: its supply map, which a
     supply-relative ``level`` is resolved against), read from the rawfiles
     :func:`control_lines` asked ngspice to write. Never raises: an unreadable
-    or missing rawfile becomes that measurement's own ``error``.
-
-    Once a measurement's series is extracted its rawfile is removed
-    (best-effort, whatever ``options.keep_artifacts`` is -- issue #8412): the
-    series is in the report, and a kept corner should not carry a
-    whole-waveform dump per entry. A rawfile whose extraction *failed* stays
-    put, as the evidence behind that measurement's diagnostic."""
+    or missing rawfile becomes that measurement's own ``error``. An extracted
+    rawfile is removed (issue #8412); one whose extraction failed stays."""
 
     def extract(spec: dict[str, Any], raw_path: str) -> CrossingsOutcome:
         outcome = _extract_one(spec, raw_path, supply_v, kind)
         if outcome.error is None:
-            _discard_rawfile(raw_path)
+            # The series is in hand; a failed unlink is never the measurement's
+            # business (read-only corner directory, file already gone).
+            with contextlib.suppress(OSError):
+                os.remove(raw_path)
         return outcome
 
     return sim_measurement_kind.extract_indexed(
@@ -428,15 +425,6 @@ def extract_corner_crossings(
         predicate=is_crossings,
         extractor=extract,
     )
-
-
-def _discard_rawfile(raw_path: str) -> None:
-    """Remove an already-extracted rawfile; a failed unlink is never the
-    measurement's business (read-only corner directory, file already gone)."""
-    try:
-        os.remove(raw_path)
-    except OSError:
-        pass
 
 
 def _extract_one(
