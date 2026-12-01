@@ -51,10 +51,10 @@ def validate_mem_per_worker_mb(value: Any) -> int | float | None:
     return value
 
 
-def read_available_bytes(path: str = MEMINFO_PATH) -> int | None:
-    """``MemAvailable`` (fallback ``MemTotal``) from ``path`` in bytes, or
-    ``None`` when the file is unreadable or carries neither field (non-Linux
-    hosts have no ``/proc/meminfo``)."""
+def read_meminfo_bytes(path: str = MEMINFO_PATH) -> dict[str, int]:
+    """Every ``/proc/meminfo`` field in ``path`` in bytes (kB -> bytes);
+    empty when the file is unreadable (non-Linux hosts have no
+    ``/proc/meminfo``)."""
     fields: dict[str, int] = {}
     try:
         with open(path, encoding="ascii", errors="replace") as handle:
@@ -64,7 +64,15 @@ def read_available_bytes(path: str = MEMINFO_PATH) -> int | None:
                 if parts and parts[0].isdigit():
                     fields[name.strip()] = int(parts[0]) * 1024  # kB -> bytes
     except OSError:
-        return None
+        return {}
+    return fields
+
+
+def read_available_bytes(path: str = MEMINFO_PATH) -> int | None:
+    """``MemAvailable`` (fallback ``MemTotal``) from ``path`` in bytes, or
+    ``None`` when the file is unreadable or carries neither field (non-Linux
+    hosts have no ``/proc/meminfo``)."""
+    fields = read_meminfo_bytes(path)
     return fields.get("MemAvailable", fields.get("MemTotal"))
 
 

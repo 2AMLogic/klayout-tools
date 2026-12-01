@@ -165,6 +165,7 @@ from . import sim_bin_range as sim_bin_range
 from . import sim_cause as sim_cause
 from . import sim_environment_report as sim_env_report
 from . import sim_memory_cap as sim_memory_cap
+from . import sim_memory_kill as sim_memory_kill
 from . import sim_netlist_identity as sim_netlist_identity
 from . import sim_op_check as sim_op_check
 from . import sim_peak_rss as sim_peak_rss
@@ -4913,10 +4914,17 @@ def _run_local(
     probe can cancel the sweep before scheduling. In that case each pending
     corner receives the probe diagnostic in input order. Otherwise the scheduler
     tracks the engine version from the last corner that reports one.
+
+    ``request`` supplies one thing (issue #8357): ``options.mem_per_worker_mb``,
+    bound with the pool width into the per-sweep
+    :class:`sim_memory_kill.Context` a ``SIGKILL`` corner's diagnostic
+    classifies against. Neither scheduling strategy reads it otherwise.
     """
-    del request  # unused by either local scheduling strategy, see docstring
     workers = _resolve_max_workers(max_workers) if parallel else 1
     measure_peak_rss = not concurrent_shards and min(workers, len(corner_points)) <= 1
+    memory_kill_context = sim_memory_kill.bind_context(
+        workers=workers, options=request.get("options")
+    )
 
     if probe_abort is not None:
         if parallel:
@@ -4938,6 +4946,7 @@ def _run_local(
         return _run_corner_with_retry(
             point=point,
             measure_peak_rss=measure_peak_rss,
+            memory_kill_context=memory_kill_context,
             netlist_path=netlist_path,
             models_lib=models_lib,
             analysis=analysis,
@@ -6093,6 +6102,7 @@ def _run_corner(
     stimulus_lines: tuple[str, ...] = (),
     threads_per_worker: int | None = None,
     pdk_root: str | None = None,
+    memory_kill_context: sim_memory_kill.Context | None = None,
 ) -> tuple[dict[str, Any], str | None]:
     """Run one corner point through the selected engine's batch binary and
     classify the result.
@@ -6123,6 +6133,16 @@ def _run_corner(
     the ngspice corner's ``.spiceinit`` (#2520). The simulator runs with
     that directory as its cwd, so init and relative include paths resolve
     there for both retained artifacts and temporary runs.
+
+    ``memory_kill_context`` (issue #8357) is the pool width, the declared
+    per-worker footprint and the host memory the sweep was bound with
+    (:func:`_run_local`). With it, a ``SIGKILL`` corner's ``engine_killed``
+    diagnostic says whether a memory kill is the reported or the probable
+    cause -- the cgroup ``oom_kill`` count sampled either side of this run
+    is the kernel's evidence, ``workers x mem_per_worker_mb`` over host
+    memory the inferred one -- and the record gains ``memory_kill``; the
+    message names the pool width and host memory either way. ``None`` leaves
+    the diagnostic exactly as before.
     """
     measurements_spec, limit_echoes = sim_supply_relative.resolve_limits(
         measurements_spec, point.supply_v
@@ -6171,6 +6191,8 @@ def _run_corner(
         stderr_text = ""
         engine_exit_code: int | None = None
         engine_killed_by_signal: str | None = None
+        memory_kill: sim_memory_kill.Report | None = None
+        oom_kill_before = sim_memory_kill.read_oom_kill_count()  # issue #8357
         launched = False
         try:
             completed = subprocess.run(
@@ -6198,6 +6220,7 @@ def _run_corner(
                 }
             )
         runtime_s = round(started.elapsed(), 3)
+        oom_kill_after = sim_memory_kill.read_oom_kill_count()
 
         log_text = _read_log_file(log_path)
 
@@ -6223,15 +6246,23 @@ def _run_corner(
             output_tail = _prepend_engine_log_error(output_tail, log_text)
             tail_suffix = f"; last output:\n{output_tail}" if output_tail else ""
             if engine_killed_by_signal is not None:
+                memory_kill = sim_memory_kill.classify(
+                    engine_killed_by_signal,
+                    before=oom_kill_before,
+                    after=oom_kill_after,
+                    context=memory_kill_context,
+                )
                 diagnostics.append(
                     {
                         "severity": "error",
                         "code": "engine_killed",
-                        "message": (
-                            f"{engine_name} was killed by {engine_killed_by_signal} "
-                            "(not by the harness timeout) -- e.g. the OOM killer, "
-                            "a host reaper, or a reclaimed worker" + tail_suffix
-                        ),
+                        "message": sim_memory_kill.diagnostic_message(
+                            engine_name,
+                            engine_killed_by_signal,
+                            memory_kill,
+                            memory_kill_context,
+                        )
+                        + tail_suffix,
                     }
                 )
                 engine_aborted = True
@@ -6546,6 +6577,9 @@ def _run_corner(
         # never launched.
         "engine_exit_code": engine_exit_code,
         "engine_killed_by_signal": engine_killed_by_signal,
+        # Additive/optional (issue #8357): only on a SIGKILL corner whose
+        # diagnostic named a memory kill on stated evidence.
+        **sim_memory_kill.corner_field(memory_kill),
         "measurements": measurement_results,
         "diagnostics": diagnostics,
         "artifacts": artifacts,
