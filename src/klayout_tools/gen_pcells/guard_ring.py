@@ -65,6 +65,17 @@ def _build_guard_ring_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         voltage_flavor_mark_present: bool
         voltage_flavor_extra_mark_layer: kdb.LayerInfo
         voltage_flavor_extra_mark_present: bool
+        add_well: bool
+        contact_layer: kdb.LayerInfo
+        inner_height_um: float
+        inner_width_um: float
+        metal_layer: kdb.LayerInfo
+        ring_implant_layer: kdb.LayerInfo
+        ring_implant_present: bool
+        ring_well_margin_um: float
+        tap_layer: kdb.LayerInfo
+        well_layer: kdb.LayerInfo
+        well_present: bool
 
         def __init__(self) -> None:
             super().__init__()

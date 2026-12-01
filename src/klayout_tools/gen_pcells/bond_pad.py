@@ -57,6 +57,12 @@ def _build_bond_pad_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         :func:`_bond_pad_describe`), never silently ignored.
         """
 
+        bond_type: str
+        enclosure_um: float
+        opening_um: float
+        pad_layer: kdb.LayerInfo
+        top_metal_layer: kdb.LayerInfo
+
         def __init__(self) -> None:
             super().__init__()
             self.param(

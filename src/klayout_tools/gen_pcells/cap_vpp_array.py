@@ -34,6 +34,11 @@ def _build_fixed_cell_array_pcell(
     class _FixedCellArrayPCell(DynamicPCellAttrs, kdb.PCellDeclarationHelper):
         """Row of ``num`` instances of one PDK fixed GDS cell."""
 
+        num: int
+        pdk_cell: str
+        pitch_um: float
+        vpp_gds_path: str
+
         def __init__(self) -> None:
             super().__init__()
             if extra_params is not None:

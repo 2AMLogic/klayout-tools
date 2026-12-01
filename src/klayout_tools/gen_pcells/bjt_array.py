@@ -67,6 +67,29 @@ def _build_bjt_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         # Declared via ``self.param("mfg_grid_um", ...)`` below; annotated so
         # mypy checks the real type instead of the mixin's ``Any`` fallback.
         mfg_grid_um: float
+        active_layer: kdb.LayerInfo
+        add_collector_ring: bool
+        bjt_mark_layer: kdb.LayerInfo
+        bjt_mark_present: bool
+        cols: int
+        contact_fixed_size_um: float
+        contact_layer: kdb.LayerInfo
+        dummy: int
+        dummy_layer: kdb.LayerInfo
+        dummy_present: bool
+        emitter_um: float
+        metal_layer: kdb.LayerInfo
+        ring_gap_offset_um: float
+        ring_gap_side: str
+        ring_gap_um: float
+        rows: int
+        tap_layer: kdb.LayerInfo
+        topology: str
+        unit_base_implant_layer: kdb.LayerInfo
+        unit_emitter_implant_layer: kdb.LayerInfo
+        unit_implant_margin_um: float
+        well_layer: kdb.LayerInfo
+        well_present: bool
 
         def __init__(self) -> None:
             super().__init__()

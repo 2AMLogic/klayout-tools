@@ -184,6 +184,21 @@ def _build_cap_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         landing pad -- the capacitor sibling of ``res_array`` (issue
         #1117)."""
 
+        cap_bottom_plate_layer: kdb.LayerInfo
+        cap_bottom_plate_margin_min_um: float
+        cap_min_spacing_um: float
+        cap_top_plate_layer: kdb.LayerInfo
+        cap_top_via_layer: kdb.LayerInfo
+        cap_top_via_metal_layer: kdb.LayerInfo
+        cap_top_via_metal_min_w_um: float
+        cap_top_via_metal_present: bool
+        cap_top_via_min_w_um: float
+        cap_top_via_present: bool
+        num: int
+        plate_h_um: float
+        plate_w_um: float
+        spacing_um: float
+
         def __init__(self) -> None:
             super().__init__()
             self.param(

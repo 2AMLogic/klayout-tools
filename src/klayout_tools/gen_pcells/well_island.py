@@ -85,6 +85,18 @@ def _build_well_island_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         # Declared via ``self.param("mfg_grid_um", ...)`` below; annotated so
         # mypy checks the real type instead of the mixin's ``Any`` fallback.
         mfg_grid_um: float
+        contact_fixed_size_um: float
+        contact_layer: kdb.LayerInfo
+        metal_label_layer: kdb.LayerInfo
+        metal_label_present: bool
+        metal_layer: kdb.LayerInfo
+        net: str
+        tap_layer: kdb.LayerInfo
+        well_layer: kdb.LayerInfo
+        well_margin_resolved_um: float
+        well_present: bool
+        well_tap_implant_layer: kdb.LayerInfo
+        well_tap_implant_present: bool
 
         def __init__(self) -> None:
             super().__init__()

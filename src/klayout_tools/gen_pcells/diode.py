@@ -50,6 +50,11 @@ def _build_diode_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         ``hvi`` implant, gf180mcu ``06v0`` adds ``Dualgate``. Never draws
         sky130's ``areaid.ed`` (81/19)."""
 
+        kind: str
+        length_um: float
+        voltage_class: str
+        width_um: float
+
         def __init__(self) -> None:
             super().__init__()
             self.param(

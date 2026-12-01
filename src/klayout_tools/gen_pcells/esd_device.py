@@ -176,6 +176,32 @@ def _build_esd_device_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         # Declared via ``self.param("mfg_grid_um", ...)`` below; annotated so
         # mypy checks the real type instead of the mixin's ``Any`` fallback.
         mfg_grid_um: float
+        active_layer: kdb.LayerInfo
+        add_guard_ring: bool
+        bottom_endcap_um: float
+        contact_fixed_size_um: float
+        contact_gate_offset_um: float
+        contact_layer: kdb.LayerInfo
+        esd_mark_layer: kdb.LayerInfo
+        esd_mark_present: bool
+        finger_width_um: float
+        fingers: int
+        gate_contact: bool
+        l_um: float
+        metal_layer: kdb.LayerInfo
+        poly_layer: kdb.LayerInfo
+        ring_gap_offset_um: float
+        ring_gap_side: str
+        ring_gap_um: float
+        ring_padding_um: float
+        salicide_block: bool
+        salicide_block_layer: kdb.LayerInfo
+        salicide_block_present: bool
+        sd_implant_layer: kdb.LayerInfo
+        sd_implant_margin_um: float
+        sd_implant_present: bool
+        tap_layer: kdb.LayerInfo
+        top_endcap_um: float
 
         def __init__(self) -> None:
             super().__init__()

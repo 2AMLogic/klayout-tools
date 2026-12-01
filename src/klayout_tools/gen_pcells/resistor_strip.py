@@ -39,6 +39,11 @@ def _build_resistor_strip_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]
         end. Phase 2 replaces this with a real resistor-array generator.
         """
 
+        length_um: float
+        num: int
+        spacing_um: float
+        width_um: float
+
         def __init__(self) -> None:
             super().__init__()
             self.param(

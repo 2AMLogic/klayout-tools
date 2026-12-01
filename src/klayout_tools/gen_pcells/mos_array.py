@@ -117,6 +117,53 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         voltage_flavor_extra_mark_layer: kdb.LayerInfo
         voltage_flavor_extra_mark_present: bool
         device_well_enclosure_um: float
+        active_layer: kdb.LayerInfo
+        add_guard_ring: bool
+        bottom_endcap_um: float
+        cols: int
+        contact_fixed_size_um: float
+        contact_gate_offset_um: float
+        contact_layer: kdb.LayerInfo
+        dogbone_terminals: bool
+        dummy: int
+        dummy_layer: kdb.LayerInfo
+        dummy_present: bool
+        finger_topology: str
+        fingers: int
+        flavor: str
+        gate_contact: bool
+        gate_pad_clearance_um: float
+        interior_channel_um: float
+        l_um: float
+        metal_label_layer: kdb.LayerInfo
+        metal_label_present: bool
+        metal_layer: kdb.LayerInfo
+        mirror: bool
+        npc_layer: kdb.LayerInfo
+        npc_margin_um: float
+        npc_min_space_um: float
+        npc_present: bool
+        pitch_x_um: float
+        pitch_y_um: float
+        poly_layer: kdb.LayerInfo
+        ring_gap_offset_um: float
+        ring_gap_side: str
+        ring_gap_um: float
+        ring_padding_um: float
+        rows: int
+        sd_implant_layer: kdb.LayerInfo
+        sd_implant_margin_um: float
+        sd_implant_min_space_um: float
+        sd_implant_present: bool
+        share_sd: bool
+        tap_layer: kdb.LayerInfo
+        top_endcap_um: float
+        topology: str
+        w_um: float
+        well_layer: kdb.LayerInfo
+        well_present: bool
+        well_tap_implant_layer: kdb.LayerInfo
+        well_tap_implant_present: bool
 
         def __init__(self) -> None:
             super().__init__()

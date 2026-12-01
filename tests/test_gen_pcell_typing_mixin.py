@@ -9,12 +9,22 @@ compiles to an empty class: a ``__getattr__`` that escapes its
 on all 15 PCell classes into ``None`` instead of an ``AttributeError``, and a
 module-scope ``klayout.db`` import would break the package's lazy-import
 discipline.
+
+The mixin must also not weaken type-checking: it declares only the ``Type*``
+constants, never a blanket ``__getattr__ -> Any``, so a misspelled attribute
+(``self.layotu`` for ``self.layout``) is still an ``attr-defined`` error.
 """
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import sys
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).parent.parent
 
 _MIXIN_CONTRACT = """
 import sys
@@ -80,3 +90,56 @@ def test_common_params_does_not_load_klayout_db():
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+def _mypy_gen_pcells(tmp_path: Path, edits: dict[str, tuple[str, str]]) -> str:
+    """mypy a scratch copy of the package with ``edits`` applied; return stdout."""
+    pkg = tmp_path / "klayout_tools"
+    shutil.copytree(
+        REPO_ROOT / "src" / "klayout_tools",
+        pkg,
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    for name, (old, new) in edits.items():
+        target = pkg / "gen_pcells" / name
+        text = target.read_text()
+        assert old in text, (name, old)
+        target.write_text(text.replace(old, new))
+    result = subprocess.run(
+        [
+            sys.executable, "-m", "mypy",
+            "--config-file", str(REPO_ROOT / "pyproject.toml"),
+            "--follow-imports=silent",
+            "--cache-dir", str(tmp_path / "cache"),
+            str(pkg / "gen_pcells"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )  # fmt: skip
+    return result.stdout
+
+
+def test_misspelled_attribute_is_still_an_attr_defined_error(tmp_path):
+    """``self.layotu`` (a typo of KLayout's ``self.layout``) must fail mypy.
+
+    Pins the coverage the mixin must not give up: the clean scratch copy
+    passes, the same copy with one misspelled attribute reports it.
+    """
+    pytest.importorskip("mypy")
+    clean = _mypy_gen_pcells(tmp_path / "clean", {})
+    assert "Success: no issues found" in clean, clean
+
+    typo = _mypy_gen_pcells(
+        tmp_path / "typo", {"guard_ring.py": ("self.layout.dbu", "self.layotu.dbu")}
+    )
+    assert 'has no attribute "layotu"' in typo and "[attr-defined]" in typo, typo
+
+
+def test_misspelled_dynamic_param_is_still_an_attr_defined_error(tmp_path):
+    """A typo of a ``self.param`` name is caught; the spelled one is typed."""
+    pytest.importorskip("mypy")
+    typo = _mypy_gen_pcells(
+        tmp_path / "typo", {"mos_array.py": ("self.fingers", "self.fingerz")}
+    )
+    assert 'has no attribute "fingerz"' in typo and "[attr-defined]" in typo, typo

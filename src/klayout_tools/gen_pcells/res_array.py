@@ -78,6 +78,32 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         ``dummy`` dummy elements at each end, per the
         ``kb/entries/sky130-bandgap-reference.json`` resistor-array idiom."""
 
+        contact_fixed_size_um: float
+        contact_layer: kdb.LayerInfo
+        dummy: int
+        dummy_layer: kdb.LayerInfo
+        dummy_present: bool
+        end_contact_h_um: float
+        end_contact_w_um: float
+        flavor: str
+        length_um: float
+        metal_layer: kdb.LayerInfo
+        metal_level: int
+        metal_res_via_enclosure_min_um: float
+        metal_res_via_min_w_um: float
+        metal_res_via_space_min_um: float
+        mfg_grid_um: float
+        num: int
+        poly_layer: kdb.LayerInfo
+        res_contact_space_um: Any
+        res_head_len_um: Any
+        res_mark_layer: kdb.LayerInfo
+        res_mark_present: bool
+        res_poly_heads_only: bool
+        rows: int
+        spacing_um: float
+        width_um: float
+
         def __init__(self) -> None:
             super().__init__()
             self.param(

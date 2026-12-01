@@ -156,6 +156,26 @@ def _build_diff_pair_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         # the real types instead of the mixin's ``Any`` fallback.
         mfg_grid_um: float
         device_well_enclosure_um: float
+        active_layer: kdb.LayerInfo
+        add_guard_ring: bool
+        contact_fixed_size_um: float
+        contact_layer: kdb.LayerInfo
+        flavor: str
+        l_um: float
+        metal_layer: kdb.LayerInfo
+        poly_layer: kdb.LayerInfo
+        sd_implant_layer: kdb.LayerInfo
+        sd_implant_min_space_um: float
+        sd_implant_present: bool
+        splits: int
+        strap_metal_layer: kdb.LayerInfo
+        strap_via_layer: kdb.LayerInfo
+        tap_layer: kdb.LayerInfo
+        voltage_flavor_mark_margin_um: float
+        voltage_flavor_mark_present: bool
+        w_um: float
+        well_layer: kdb.LayerInfo
+        well_present: bool
 
         def __init__(self) -> None:
             super().__init__()
