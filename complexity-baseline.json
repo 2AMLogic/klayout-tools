@@ -459,21 +459,6 @@
       "complexity": 13
     },
     {
-      "file": "src/klayout_tools/liberty_compare.py",
-      "function": "_cell_data",
-      "complexity": 14
-    },
-    {
-      "file": "src/klayout_tools/liberty_compare.py",
-      "function": "_compare_leakage",
-      "complexity": 18
-    },
-    {
-      "file": "src/klayout_tools/liberty_compare.py",
-      "function": "group_body",
-      "complexity": 11
-    },
-    {
       "file": "src/klayout_tools/liberty_writer.py",
       "function": "_render_cell",
       "complexity": 11

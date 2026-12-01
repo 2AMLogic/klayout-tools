@@ -59,6 +59,7 @@
         "klayout_tools.characterize_stimulus",
         "klayout_tools.cli.characterize_cmd",
         "klayout_tools.cli.parser_characterize",
+        "klayout_tools.liberty_cells",
         "klayout_tools.liberty_compare",
         "klayout_tools.liberty_leakage",
         "klayout_tools.liberty_render_pin",
@@ -965,6 +966,7 @@
         "klayout_tools.evidence_canonicalize",
         "klayout_tools.evidence_record",
         "klayout_tools.lef_header",
+        "klayout_tools.liberty_parse",
         "klayout_tools.macro_blackbox",
         "klayout_tools.macros",
         "klayout_tools.metrics",
@@ -2185,11 +2187,6 @@
       "consumer": "signoff",
       "exporter": "sim",
       "reason": "Issue #3289: operator-approved generator execution reuses the existing Spot batch lifecycle (sim_batch submit/launch/poll/collect) and the netlist batch tree packaging rather than adding another runner."
-    },
-    {
-      "consumer": "synthesize",
-      "exporter": "characterize",
-      "reason": "Issue #3709: restructure and synthesize read Liberty pins through liberty_compare.parse_liberty_text (the one real Liberty parser) instead of a second regex scraper; the scraper found 0 cells on the sky130 library, the parser finds 428."
     },
     {
       "consumer": "extract",
