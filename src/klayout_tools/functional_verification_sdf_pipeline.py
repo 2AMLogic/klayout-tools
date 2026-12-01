@@ -55,8 +55,8 @@ from .functional_verification_sdf import (
     _write_sdf_dut_wrapper,
 )
 from .functional_verification_sdf_instance import (
-    _parse_sdf_scope_ports,
     _reject_sdf_unresolvable_scopes,
+    _sdf_scope_and_ports,
 )
 from .functional_verification_sdf_internal_bus import (
     SDF_INTERNAL_BUS_NET_REASONS,
@@ -366,7 +366,9 @@ def prepare_sdf_annotation(
     # SDF paths are relative to the annotation scope's module (the DUT when
     # a bench wraps it), so the SDF-path passes read *its* ports; only the
     # #1056 wrapper re-declares ``hdl_toplevel``'s own (issue #8380).
-    sdf_ports = _parse_sdf_scope_ports(sources, hdl_toplevel, sdf.get("scope"), ports)
+    sdf_module, sdf_ports = _sdf_scope_and_ports(
+        sources, hdl_toplevel, sdf.get("scope"), ports
+    )
     wrapper_parameters = _parse_toplevel_parameters(sources, hdl_toplevel)
     wrapper_path = os.path.join(output_dir, f"{SDF_WRAPPER_MODULE}.v")
     annotate_source_path, sources, renamed = _apply_sdf_escaped_divider_rename(
@@ -420,7 +422,7 @@ def prepare_sdf_annotation(
         _drop_sdf_zero_delay_physical_only_interconnects(
             annotate_source_path,
             _bus_input_port_names(sdf_ports),
-            _collect_sdf_physical_only_instances(sources, hdl_toplevel),
+            _collect_sdf_physical_only_instances(sources, sdf_module),
         ),
         annotate_source_path,
         output_dir,

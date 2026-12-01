@@ -168,15 +168,22 @@ def test_sdf_scope_ports_fall_back_to_the_toplevel_ports(tmp_path):
     _, sources = _stage(tmp_path)
     bench_ports = fvs._parse_toplevel_ports(sources, "tb")
 
-    assert fvsi._parse_sdf_scope_ports(sources, "tb", None, bench_ports) is bench_ports
-    assert (
-        fvsi._parse_sdf_scope_ports(sources, "tb", "nosuch", bench_ports) is bench_ports
+    assert fvsi._sdf_scope_and_ports(sources, "tb", None, bench_ports) == (
+        "tb",
+        bench_ports,
     )
-    assert fvsi._parse_sdf_scope_ports(sources, "tb", "u_dut", bench_ports) == [
-        ("input", "[4:0]", "sel"),
-        ("input", "[7:0]", "data"),
-        ("output", "", "y"),
-    ]
+    assert fvsi._sdf_scope_and_ports(sources, "tb", "nosuch", bench_ports) == (
+        "tb",
+        bench_ports,
+    )
+    assert fvsi._sdf_scope_and_ports(sources, "tb", "u_dut", bench_ports) == (
+        "dut",
+        [
+            ("input", "[4:0]", "sel"),
+            ("input", "[7:0]", "data"),
+            ("output", "", "y"),
+        ],
+    )
 
     (tmp_path / "mixed.v").write_text(
         "module mixed (input wire [1:0] a, b);\n  input b;\nendmodule\n",
@@ -193,9 +200,9 @@ def test_sdf_scope_ports_fall_back_to_the_toplevel_ports(tmp_path):
     mtb_ports = fvs._parse_toplevel_ports(mixed_sources, "mtb")
     with pytest.raises(FunctionalVerificationError, match="mixes ANSI"):
         fvs._parse_toplevel_ports(mixed_sources, "mixed")
-    assert (
-        fvsi._parse_sdf_scope_ports(mixed_sources, "mtb", "u_mixed", mtb_ports)
-        is mtb_ports
+    assert fvsi._sdf_scope_and_ports(mixed_sources, "mtb", "u_mixed", mtb_ports) == (
+        "mtb",
+        mtb_ports,
     )
 
 
@@ -360,3 +367,89 @@ def test_real_icarus_scoped_tied_off_bus_input_annotates_cleanly(tmp_path):
         tmp_path,
     )
     assert "Could not find intermodpath!" in transcript
+
+
+_COLLIDE_CELLS_V = """\
+module inv (a, y);
+  input a;
+  output y;
+  assign y = ~a;
+  specify
+    (a => y) = 0.1;
+  endspecify
+endmodule
+module diode (d);
+  input d;
+endmodule
+"""
+
+_COLLIDE_DUT_V = """\
+module dut (sel, y);
+  input [3:0] sel;
+  output y;
+  inv u1 (.a(sel[2]), .y(y));
+  diode u_d (.d(sel[2]));
+endmodule
+"""
+
+#: The bench reuses the instance name `u1` for a physical-only diode.
+_COLLIDE_BENCH_V = """\
+module tb (s, y);
+  input [3:0] s;
+  output y;
+  dut u_dut (.sel(s), .y(y));
+  diode u1 (.d(y));
+endmodule
+"""
+
+_COLLIDE_SDF = """\
+(DELAYFILE
+  (SDFVERSION "3.0")
+  (DESIGN "dut")
+  (DIVIDER .)
+  (TIMESCALE 1ns)
+  (CELL
+    (CELLTYPE "dut")
+    (INSTANCE)
+    (DELAY (ABSOLUTE
+      (INTERCONNECT sel[2] u1.a (0.000:0.000:0.000) (0.000:0.000:0.000))
+      (INTERCONNECT sel[2] u_d.d (0.000:0.000:0.000) (0.000:0.000:0.000))
+    ))
+  )
+)
+"""
+
+
+def test_physical_only_pass_attributes_arcs_to_the_scope_module_not_the_bench(tmp_path):
+    """The bench's physical-only `u1` must not make the DUT's active `u1`
+    inverter arc a physical-only drop: the physical-only set is read from the
+    same (scope) module as the ports. Matching counts would hide a swap, so
+    check which arc each class holds."""
+    for name, text in (
+        ("cells.v", _COLLIDE_CELLS_V),
+        ("dut.v", _COLLIDE_DUT_V),
+        ("tb.v", _COLLIDE_BENCH_V),
+        ("route.sdf", _COLLIDE_SDF),
+    ):
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    sdf = {
+        "file": str(tmp_path / "route.sdf"),
+        "corner": "typ",
+        "entries": "all",
+        "scope": "u_dut",
+    }
+    sources = [str(tmp_path / n) for n in ("tb.v", "dut.v", "cells.v")]
+    out = tmp_path / "out"
+    _, counts, annotated = _prepare(sdf, sources, out)
+
+    physical = (out / "klt_sdf_physical_only_dropped.sdf").read_text(encoding="utf-8")
+    # that file is the SDF *after* the pass: the DUT diode's arc is gone,
+    # the active DUT inverter's arc (bench-name collision) survives
+    assert "sel[2] u_d.d" not in physical
+    assert "sel[2] u1.a" in physical
+    assert counts == {
+        fv.SDF_PHYSICAL_ONLY_DROPPED_CLASS: 1,
+        fv.SDF_BUS_PORT_SOURCE_DROPPED_CLASS: 1,
+    }
+    assert "u_d.d" not in annotated
+    assert "u1.a" not in annotated  # then dropped as an ordinary bus-source arc
