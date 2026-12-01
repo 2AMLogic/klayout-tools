@@ -14,7 +14,7 @@ import time
 import pytest
 
 from helpers.subprocess_fakes import fake_completed
-from klayout_tools import sim
+from klayout_tools import sim, sim_batch
 from klayout_tools import sim_memory_cap as mc
 from klayout_tools.sim_errors import SimError
 from test_sim import _STUB_VERSION_BANNER, _threads_request
@@ -240,3 +240,22 @@ def test_host_cap_below_memory_cap_wins(tmp_path, monkeypatch, capsys):
     err = capsys.readouterr().err
     assert err.count(sim.MAX_WORKERS_ENV) == 1
     assert "capping the local-parallel worker pool" not in err
+
+
+# -- runner-feature registry -------------------------------------------------- #
+
+
+def test_mem_per_worker_mb_is_an_untagged_registry_row():
+    """#8445: the option (#8348 / PR #8367, d04612718) has no runner release
+    yet, so its row is a None placeholder that gates nothing. Pinning a
+    version here also needs a _RELEASED_FEATURE_DETECTORS row and a decision
+    on _MANDATORY_RUNNER_FEATURES membership."""
+    assert (
+        sim_batch.REQUEST_FEATURE_MIN_RUNNER_VERSION["options.mem_per_worker_mb"]
+        is None
+    )
+
+
+def test_mem_per_worker_mb_row_gates_nothing_until_pinned():
+    request = {"options": {"mem_per_worker_mb": 1024}}
+    assert sim_batch._request_features(request) == []

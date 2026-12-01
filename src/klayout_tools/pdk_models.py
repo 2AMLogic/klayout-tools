@@ -221,10 +221,9 @@ MOS_FLAVOUR_PROPERTY = "mos_flavour"
 #: `libs.tech/magic/sky130A.tech:3975` (`calma HVI 75 20`).
 _MOS_MODEL_FLAVOURS: dict[tuple[str, str], dict[str, dict[str, str]]] = {
     ("gf180mcu", "gf180mcu"): {
-        "06v0": {
-            "nfet": "nfet_06v0",
-            "pfet": "pfet_06v0",
-        },
+        "06v0": {"nfet": "nfet_06v0", "pfet": "pfet_06v0"},
+        # Native-Vt NMOS (#8334, `mos4('nfet_06v0_nvt')`); no native PMOS.
+        "06v0_nvt": {"nfet": "nfet_06v0_nvt"},
         # Drain-extended LDMOS (issue #4570); the PDK's own `mos_extraction.lvs`
         # extracts them as `mos4('nfet_10v0_asym')` / `mos4('pfet_10v0_asym')`.
         "10v0_asym_n": {
@@ -1014,15 +1013,15 @@ _RESISTOR_MODEL_TABLE: dict[tuple[str, str], dict[str, str]] = {
         "ppolyf_u_2k": "ppolyf_u_2k",
         "ppolyf_u_3k": "ppolyf_u_3k",
         # Drawn metal resistors (issue #1640, the gf180mcu counterpart of
-        # sky130's res_generic_m1..m5, #1621) -- **unlike** that sky130
-        # family, all seven of these classes have a real `.subckt` in the
-        # vendored `sm141064.ngspice` (verified against a real fetched
-        # `gf180mcuB` install; see the module docstring's own note above and
-        # `decks/gf180mcu.py`'s module-level derivation comment for the full
-        # citation), so every one gets a binding entry here.
+        # sky130's res_generic_m1..m5, #1621; `rm4` issue #8354) -- **unlike**
+        # that sky130 family, all eight of these classes have a real `.subckt`
+        # in the vendored `sm141064.ngspice` (verified against real fetched
+        # `gf180mcuB` installs; full citation in `decks/gf180mcu.py`'s
+        # module-level derivation comment), so every one is bound here.
         "rm1": "rm1",
         "rm2": "rm2",
         "rm3": "rm3",
+        "rm4": "rm4",
         # All four top-metal-thickness flavours (issue #1640, mirroring
         # poly_res's own all-flavours-bound discipline above): selected by
         # `--deck-option metal_top={6K,9K,11K,30K}`.
