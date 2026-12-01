@@ -6963,7 +6963,10 @@ to the generated `.control` block (plus `set filetype=ascii`). The reduction
 runs inside the corner run, so a `remote`/`batch` worker reports the scalar
 inline with `options.keep_artifacts: false` and no waveform artifact. As with
 `crossings`, the off-host runner must carry this implementation (see
-"Runner/client `klt` version skew").
+"Runner/client `klt` version skew"). Each rawfile is removed once it is reduced, whatever `options.keep_artifacts`
+is, so a kept corner does not carry it ([#8425](https://github.com/2AMLogic/klayout-tools/issues/8425));
+only a rawfile whose extraction failed stays, as the evidence behind its
+`measurement` diagnostic.
 
 ## AC return-ratio metrics (`measurements[].transfer`)
 
@@ -7410,7 +7413,10 @@ measurement, replacing a hand-built chain of ~40 `expr` entries (a windowed
   | `[eye_no_levels]` | the signal never crosses the level inside the window, or sits on one side of it at the sampling phase |
 - **Backends.** The signal is dumped to a corner-local rawfile (`eye_<k>.raw`)
   and reduced in Python on the worker, so `local`, `local-parallel`, `remote`
-  and `batch` return the same scalars. It is a mandatory runner feature (`eye`,
+  and `batch` return the same scalars. The rawfile is removed once reduced, so
+  a corner kept with `options.keep_artifacts: true` does not carry it; only one
+  whose extraction failed stays, as evidence ([#8425](https://github.com/2AMLogic/klayout-tools/issues/8425)).
+  It is a mandatory runner feature (`eye`,
   first `klt` release segment `0.8.1`): see "Mandatory features" under
   "Runner/client `klt` version skew".
   Step eyes and explicit phase require the `eye_step_or_phase` runner capability
@@ -7455,6 +7461,9 @@ step the solver took there. `step_resolution` is the verification half: a
   resolve or its rawfile was unreadable) or `[step_resolution_no_crossings]`.
 - **Backends.** Reduced in Python inside the corner run from a corner-local
   rawfile (`step_resolution_<k>.raw`), so `local`, `remote` and `batch` agree.
+  The rawfile is removed once reduced, so a corner kept with
+  `options.keep_artifacts: true` does not carry it; only one whose extraction
+  failed stays, as evidence ([#8425](https://github.com/2AMLogic/klayout-tools/issues/8425)).
   It is a mandatory runner feature (`step_resolution`, first `klt` release
   segment `0.8.1`).
 
@@ -7529,7 +7538,9 @@ hand-rolled post-processor over `waveform.raw.json`.
   rawfile was unreadable).
 - **Backends.** Reduced in Python inside the corner run from a corner-local
   rawfile (`settled_<k>.raw`), so `local`, `remote` and `batch` agree and no
-  waveform artifact is needed. The measurement is part of the checkpoint
+  waveform artifact is needed. The rawfile is removed once reduced, so a corner
+  kept with `options.keep_artifacts: true` does not carry it; only one whose
+  extraction failed stays, as evidence ([#8425](https://github.com/2AMLogic/klayout-tools/issues/8425)). The measurement is part of the checkpoint
   fingerprint, so `options.resume` covers it. It is a mandatory runner feature
   (`settled`, first `klt` release segment `0.8.1`).
 
@@ -7892,7 +7903,10 @@ write <corner_dir>/energy_<k>.raw __klt_en_<k>_v __klt_en_<k>_i
 to the generated `.control` block, and `klt sim` reduces those small rawfiles
 inside the corner run. So `options.keep_artifacts: false` and `remote`/`batch`
 workers work with no waveform artifact, and a request without `energy`
-generates a byte-identical deck.
+generates a byte-identical deck. Each rawfile is removed once it is reduced, whatever `options.keep_artifacts`
+is, so a kept corner does not carry it ([#8425](https://github.com/2AMLogic/klayout-tools/issues/8425));
+only a rawfile whose extraction failed stays, as the evidence behind its
+`measurement` diagnostic.
 
 > **Warning: do not scale a hand-written power node.** Hand-building a
 > behavioural power node scaled to keep femtowatt hold power above `vntol`
@@ -7980,7 +7994,10 @@ write <corner_dir>/stress_<k>.raw __klt_vs_<k>
 to the generated `.control` block, and `klt sim` reduces those small rawfiles
 inside the corner run, so `options.keep_artifacts: false` and `remote`/`batch`
 workers need no waveform artifact. A request without `stress` generates a
-byte-identical deck.
+byte-identical deck. Each rawfile is removed once it is reduced, whatever `options.keep_artifacts`
+is, so a kept corner does not carry it ([#8425](https://github.com/2AMLogic/klayout-tools/issues/8425));
+only a rawfile whose extraction failed stays, as the evidence behind its
+`measurement` diagnostic.
 
 ### Not supported
 

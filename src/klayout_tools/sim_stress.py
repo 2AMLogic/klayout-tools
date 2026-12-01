@@ -17,6 +17,10 @@ generated ``.control`` block writes right after the analysis::
     let __klt_vs_<k> = v(<a>) - v(<b>)
     write <corner_dir>/stress_<k>.raw __klt_vs_<k>
 
+The rawfile itself is removed once it is reduced, so a corner kept with
+``options.keep_artifacts: true`` does not carry it either (issue #8425);
+only a rawfile whose extraction failed stays, as diagnostic evidence.
+
 The difference is sampled at the simulator's timepoints and taken piecewise
 linear between them; ``|.|`` of a linear segment peaks at an end point, so the
 maximum over the window is the larger of the interior samples and the
@@ -217,13 +221,14 @@ def extract_corner_stress(
     """``{position in measurements_spec: outcome}`` for every stress entry of
     one finished corner, read from the rawfiles :func:`control_lines` asked
     ngspice to write. Never raises: an unreadable or missing rawfile becomes
-    that measurement's own ``error``."""
+    that measurement's own ``error``. An extracted
+    rawfile is removed (issue #8425); one whose extraction failed stays."""
     return sim_measurement_kind.extract_indexed(
         measurements_spec,
         corner_dir,
         prefix=_RAWFILE_PREFIX,
         predicate=is_stress,
-        extractor=_extract_one,
+        extractor=sim_measurement_kind.discard_on_success(_extract_one),
     )
 
 
