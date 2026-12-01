@@ -107,6 +107,41 @@ def _flavour_split_island(
     return island - unclaimed_gates, island - claimed_gates
 
 
+def surviving_flavour_devices(
+    claimed: kdb.Region,
+    poly: kdb.Region,
+    flavour: MOSFlavour,
+    layout: kdb.Layout,
+    top_cell: kdb.Cell,
+) -> kdb.Region:
+    """The part of a flavour's ``claimed`` active (already minus its
+    ``exclude_layers``, issue #8438) that still yields a device: the gate
+    components (cut back by ``drain_marker`` when set) that touch both a
+    source and a drain region, plus the diffusion they touch. Empty when the
+    exclusion removed every device, so the island's marker is reported as an
+    unsupported device instead of silently vanishing from the netlist."""
+    import klayout.db as kdb
+
+    from ._layout import region as _region
+
+    gates = claimed & poly
+    if flavour.drain_marker is None:
+        sd = claimed - poly
+        source = drain = sd
+    else:
+        marker = _region(layout, top_cell, flavour.drain_marker)
+        gates = gates - marker
+        sd = (claimed - gates).merged()
+        source, drain = sd - marker, sd & marker
+    surviving = kdb.Region()
+    for component in gates.merged().each():
+        gate = kdb.Region(component)
+        if source.interacting(gate).is_empty() or drain.interacting(gate).is_empty():
+            continue
+        surviving += gate + sd.interacting(gate)
+    return surviving
+
+
 def _extract_flavour_devices(
     l2n: kdb.LayoutToNetlist,
     deck: ExtractionDeck,
@@ -129,9 +164,17 @@ def _extract_flavour_devices(
     gate layers it registered for that split; the caller connects them
     with :func:`connect_flavour_gates`. Empty when no flavoured NMOS gate
     sits in an island. In that case the pass is the single unsplit one.
+
+    A flavour that lists the isolation layer in ``exclude_layers`` (gf180mcu
+    ``10v0_asym_n``, issue #8438) has no device left inside any island, so it
+    skips the split: a surviving finger whose diffusion was cut at an island
+    edge only *touches* the island and must keep the global body, as the
+    foundry's ``'W' => sub`` does (``mos_extraction.lvs``).
     """
     import klayout.db as kdb
 
+    if deck.substrate_isolation in flavour.exclude_layers:
+        isolation = ([], [])
     f_nfet_sd, f_nfet_gate, f_pfet_sd, f_pfet_gate = regions
     extra: dict[str, kdb.Region] = {}
     if terminals is not None:

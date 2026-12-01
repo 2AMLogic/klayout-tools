@@ -3625,13 +3625,11 @@ EXTRACTION_DECK = ExtractionDeck(
     # diode/resistor citations use, e.g. `gf180mcu_fd_io.spice`'s own
     # `X5 n56 IE VSS VSS nfet_06v0 ...` instantiation).
     mos_flavours=(
-        # Drain-extended LDMOS (issue #4570): declared *before* `Dualgate`
-        # because the LDMOS sits inside it, and an island is claimed by the
-        # first flavour that matches. Mirrors `mos_derivations.lvs`'s
-        # `ngate_ldmos`/`ps_ldmos`/`nd_ldmos` (NMOS: `mvsd` 210/0 drain side,
-        # `ldmos_xtor` 226/0) and `pgate_ldmos`/`pd_ldmos` (PMOS: `mvpsd`
-        # 11/39 drain side, inside DNWELL with no Nwell) -- `nfet_10v0_asym` /
-        # `pfet_10v0_asym` with distinct source/drain terminals.
+        # Drain-extended LDMOS (issue #4570), declared before `Dualgate` (it
+        # sits inside it). Mirrors `mos_derivations.lvs`'s `*_ldmos` NMOS
+        # (`mvsd` 210/0 drain, `ldmos_xtor` 226/0) and PMOS (`mvpsd` 11/39, in
+        # DNWELL, no Nwell) derivations. #8438: the NMOS ones subtract DNWELL
+        # (`mos_derivations.lvs:109-113`; MDN.14 forbids MVSD on DNWELL).
         MOSFlavour(
             marker=(210, 0),  # MVSD
             flavour="10v0_asym_n",
@@ -3640,6 +3638,7 @@ EXTRACTION_DECK = ExtractionDeck(
             not_markers=((11, 39),),  # MVPSD (ldnmos_exclude)
             nfet_only=True,
             drain_marker=(210, 0),
+            exclude_layers=((12, 0),),  # DNWELL
         ),
         MOSFlavour(
             marker=(11, 39),  # MVPSD

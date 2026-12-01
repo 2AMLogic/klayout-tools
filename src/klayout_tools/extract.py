@@ -5500,15 +5500,15 @@ def _flavour_mos_regions(
     p_sd), terminals)``. ``terminals`` is the ``(source, drain)`` region pair
     for a ``drain_marker`` flavour (issue #4570), else ``None``.
 
-    The ordinary split is NMOS outside ``nwell`` / PMOS inside it; a
-    ``pfet_only`` flavour is all PMOS (the LDPMOS has no ``Nwell`` over it). A
-    ``drain_marker`` flavour cuts the gate back by the marker and hands the
-    marker-covered diffusion (including the part under the cut-away gate, so
-    the drain stays adjacent to the gate) to the drain terminal -- the same
-    ``tS``/``tD`` derivation the PDK's own ``ns_ldmos``/``nd_ldmos`` use.
+    ``exclude_layers`` is cut out of ``claimed`` first (#8438). NMOS is
+    outside ``nwell``, PMOS inside; ``pfet_only`` is all PMOS. A
+    ``drain_marker`` flavour cuts the gate back by the marker and gives the
+    marker-covered diffusion to the drain (``ns_ldmos``/``nd_ldmos``).
     """
     import klayout.db as kdb
 
+    for layer in flavour.exclude_layers:
+        claimed = claimed - _region(layout, top_cell, layer)
     if flavour.pfet_only:
         n_active, p_active = kdb.Region(), claimed
     else:
