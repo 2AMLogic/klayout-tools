@@ -532,12 +532,31 @@ order, names and findings — and necessarily carries the same named limit;
 electrically the two are the same report, and the label-ordered
 normalisation proposed in #6914 resolves both identically.
 
-**gf180mcu 5LM: a top-metal resistor compares on isolated nets (issue
+**gf180mcu 5LM: a top-metal resistor's connections are not verified (issue
 #8371).** On a 5LM `METAL_LEVEL` the pinned open_pdks `f6eeac7` runset
 extracts a `tm*` resistor (`tm6k`/`tm9k`/`tm11k`/`tm30k`) with its
 terminals on nets that never reach the metal below, so
-`"engine": "klayout-runset"` cannot compare it against a schematic — alone,
-or in a bank that also holds `rm4`. The defect is in the upstream deck,
+`"engine": "klayout-runset"` cannot verify a top-metal resistor's **named or
+lower-metal connections** — and a bank that also holds `rm4` fails the same
+way. It can still compare the resistor's internal topology and reject a real
+internal open, and it can return `status: match` (exit 0) with both external
+pins unmatched. That `match` is the hazard: it reads as a checked interface
+when none of the named terminals was checked.
+[Measured by the reporter](https://github.com/2AMLogic/klayout-tools/pull/8374#issuecomment-7297377464)
+on this note's head with the stock runset (LEFT/RIGHT labels on Metal5
+`81/10`, conductor `81/0`, resistor marker `110/15`, no connection down to
+Metal4, a reference declaring LEFT and RIGHT; identical verdicts with
+`deck_vars.top_lvl_pins` false **and** true, so neither setting helps here):
+
+| Layout | Stock result | What the report compared |
+| --- | --- | --- |
+| One intact `tm11k` | match, exit 0 | 1 device, 2 nets matched; zero layout pins vs two reference pins, two `pin.unmatched` warnings |
+| Same, RIGHT label deleted | match, exit 0 | Same counts and warnings — the missing port label went undetected |
+| Same, marker deleted | mismatch, exit 3 | Missing device, two unmatched nets |
+| Two `tm11k` in series on Metal5 | match, exit 0 | Both devices and all three nets matched; 0 of 2 named pins matched |
+| Same pair, internal Metal5 wire cut | mismatch, exit 3 | Four layout nets vs three reference nets |
+
+The defect is in the upstream deck,
 which klt runs unmodified by design: no klt-side patch layer, option or
 warning is planned, and the real fix belongs in open_pdks / the gf180mcu
 LVS deck. Scoped to 5LM only; 4LM and 6LM were not examined.
@@ -557,15 +576,16 @@ while `:84` connects only `top_via` to `top_metal_con`. No `connect()` joins
 `top_via`/`top_metal_con` to `metal4_con`, and `res_extraction.lvs:362-374`
 takes every `tm*` contact from `top_metal_con` (`'C' => top_metal_con`;
 `rm4` at `:349` takes its own from `metal4_con`), so each `tm*` terminal
-sits on an island — KLayout's connection graph keys on region objects,
+is cut off from the metal below (two `tm*` resistors on Metal5 do reach each
+other) — KLayout's connection graph keys on region objects,
 which is why the overlapping but distinct `via4` / `via4_n_cap` regions do
 not join.
 [Measured by the reporter](https://github.com/2AMLogic/klayout-tools/issues/8371#issuecomment-7296484403)
 on a two-resistor 5LM/11K cell (a Metal4 `rm4` LEFT–MID and a Metal5
 `tm11k` MID–RIGHT, all three ports on Metal4) with the stock runset: `rm4`
 extracted normally (LEFT–MID) while the Metal5 resistor came out as
-`tm11k` on two anonymous nets. That is the reporter's observation, not
-something CI re-runs.
+`tm11k` on two anonymous nets. Both measurements are the reporter's
+observations, not something CI re-runs.
 
 *Workaround: the curated deck with named pin anchoring — once #8354 (PR
 #8362) lands.* A layout mixing `tm*` with `rm4` compares on the default
