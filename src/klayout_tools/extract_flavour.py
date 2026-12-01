@@ -115,26 +115,109 @@ def _extract_flavour_devices(
     terminals: tuple[kdb.Region, kdb.Region] | None,
     nfet_body: kdb.Region,
     pfet_body: kdb.Region,
-) -> None:
+    isolation: tuple[list[kdb.Region], list[kdb.Region]] = ([], []),
+) -> list[kdb.Region]:
     """One flavour's NMOS then PMOS extraction pass. A ``drain_marker``
     flavour (issue #4570) additionally hands KLayout its ``tS``/``tD`` layers
-    so source and drain are distinct, ordered terminals."""
+    so source and drain are distinct, ordered terminals.
+
+    ``isolation`` is the ``(isolation_islands, nfet_body_isolated)`` pair of
+    the deck's ``substrate_isolation`` split (issue #1128). A flavoured NMOS
+    gate whose active component touches island ``i`` gets that island's body
+    placeholder as its ``W`` terminal, the same as a default-class NMOS
+    (issue #8337), instead of the global ``nfet_body``. Returns the
+    gate layers it registered for that split; the caller connects them
+    with :func:`connect_flavour_gates`. Empty when no flavoured NMOS gate
+    sits in an island. In that case the pass is the single unsplit one.
+    """
     import klayout.db as kdb
 
     f_nfet_sd, f_nfet_gate, f_pfet_sd, f_pfet_gate = regions
     extra: dict[str, kdb.Region] = {}
     if terminals is not None:
         extra = {"tS": terminals[0], "tD": terminals[1]}
+    registered: list[kdb.Region] = []
     if not flavour.pfet_only:
-        l2n.extract_devices(
-            kdb.DeviceExtractorMOS4Transistor(deck.nfet_class),
-            {"SD": f_nfet_sd, "G": f_nfet_gate, "W": nfet_body, **extra},
+        passes, registered = _isolated_nfet_passes(
+            l2n, flavour, (f_nfet_sd, f_nfet_gate), nfet_body, isolation
         )
+        for gate, body in passes:
+            l2n.extract_devices(
+                kdb.DeviceExtractorMOS4Transistor(deck.nfet_class),
+                {"SD": f_nfet_sd, "G": gate, "W": body, **extra},
+            )
     if not (flavour.nfet_only and terminals is not None):
         l2n.extract_devices(
             kdb.DeviceExtractorMOS4Transistor(deck.pfet_class),
             {"SD": f_pfet_sd, "G": f_pfet_gate, "W": pfet_body, **extra},
         )
+    return registered
+
+
+def _isolated_nfet_passes(
+    l2n: kdb.LayoutToNetlist,
+    flavour: MOSFlavour,
+    nfet: tuple[kdb.Region, kdb.Region],
+    nfet_body: kdb.Region,
+    isolation: tuple[list[kdb.Region], list[kdb.Region]],
+) -> tuple[list[tuple[kdb.Region, kdb.Region]], list[kdb.Region]]:
+    """Split one flavour's NMOS gate by isolation island (issue #8337).
+
+    ``nfet`` is the flavour's ``(sd, gate)`` NMOS pair. Returns ``(passes,
+    registered)``: one ``(gate, W)`` pair per extraction pass, and the new
+    gate layers. The flavour's NMOS active (``sd + gate``) is partitioned
+    with :func:`~klayout_tools.erc_islands.partition_region_by_islands`, the
+    component test the default class uses, so a flavoured and a default
+    NMOS in one island share one body net. The source/drain layer is not
+    split: a diffusion polygon lies in one active component, so each pass
+    sees every gate that shares it and KLayout's AS/AD division is
+    unchanged.
+
+    With no island, or no flavoured NMOS touching one, the result is the
+    single pass ``(gate, nfet_body)`` on the already-registered layer, so
+    that path's output does not change.
+    """
+    import klayout.db as kdb
+
+    from .erc_islands import partition_region_by_islands
+
+    sd, gate = nfet
+    islands, bodies = isolation
+    all_islands = kdb.Region()
+    for island in islands:
+        all_islands += island
+    active = (sd + gate).merged().interacting(all_islands)
+    if active.is_empty() or gate.interacting(active).is_empty():
+        return [(gate, nfet_body)], []
+    _outside, isolated_active = partition_region_by_islands(active, islands)
+    name = f"nfet_gate_{flavour.flavour}"
+    outside = gate.not_interacting(active)
+    l2n.register(outside, f"{name}_substrate_outside")
+    passes = [(outside, nfet_body)]
+    registered = [outside]
+    for index, (island_active, body) in enumerate(
+        zip(isolated_active, bodies, strict=True)
+    ):
+        island_gate = gate.interacting(island_active)
+        if island_gate.is_empty():
+            continue
+        l2n.register(island_gate, f"{name}_iso{index}")
+        passes.append((island_gate, body))
+        registered.append(island_gate)
+    return passes, registered
+
+
+def connect_flavour_gates(
+    l2n: kdb.LayoutToNetlist, gates: list[kdb.Region], poly: kdb.Region
+) -> None:
+    """Connect the gate layers :func:`_extract_flavour_devices` registered
+    for the isolation split to ``poly``. KLayout ties a terminal to the
+    exact layer passed to ``extract_devices``, so each one needs its own
+    ``connect`` calls (issue #8337, the same reason as #1128's default-class
+    split)."""
+    for gate in gates:
+        l2n.connect(gate)
+        l2n.connect(gate, poly)
 
 
 def apportion_shared_sd(
