@@ -518,7 +518,7 @@ jobs:
         shell: bash
         run: |
           uv run --frozen --extra dev --group mom \
-            pytest tests/test_mom_capacitance_oracle.py -v --capture=tee-sys \
+            pytest tests/test_mom_capacitance_oracle.py -vv --capture=tee-sys \
             | tee pytest-fastcap-oracle.log
 
       - name: Assert the FastCap cross-check actually ran (no silent skip)
@@ -579,7 +579,7 @@ jobs:
         run: |
           uv sync --locked --extra dev --group mom --extra mom-pypeec-cross-validation
           uv run --frozen --extra dev --group mom --extra mom-pypeec-cross-validation \
-            pytest tests/test_mom_pypeec_cross_validation.py -v --capture=tee-sys \
+            pytest tests/test_mom_pypeec_cross_validation.py -vv --capture=tee-sys \
             | tee pytest-pypeec-oracle.log
 
       - name: Assert the PyPEEC cross-validation test actually ran (no silent skip)
@@ -1570,7 +1570,7 @@ jobs:
         run: |
           set -o pipefail
           uv run --frozen --extra dev --group numerical pytest \
-            tests/test_ir_solver_numpy_crosscheck.py -v --capture=tee-sys \
+            tests/test_ir_solver_numpy_crosscheck.py -vv --capture=tee-sys \
             | tee /tmp/numpy-crosscheck-pytest.log
 
       - name: Assert the cross-check suite actually ran (no silent skip)
