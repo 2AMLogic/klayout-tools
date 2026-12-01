@@ -852,12 +852,44 @@ unchanged with one notice. Unset, nothing changes: klt invents no default
 footprint. `remote`/`batch` forward the option unevaluated, so the job
 instance applies it to its own memory.
 
-**Reported pool.** A corner report's `environment.max_workers` is the pool
-width after every clamp (`1` on `local`); with the option it adds
+The option applies to **deck-list requests** too (see "Pre-composed decks",
+[#8373](https://github.com/2AMLogic/klayout-tools/issues/8373)): the list's
+`local-parallel` pool is lowered the same way, a deck report carries the same
+`environment` fields, and an off-host job forwards the option in its worker
+request beside `options.max_workers`. An invalid value is refused before any
+upload or launch, on every backend.
+
+**Reported pool.** A report's `environment.max_workers` (corner or deck list)
+is the pool width after every clamp (`1` on `local`); with the option it adds
 `mem_per_worker_mb` and `memory_cap` (`{"workers", "available_bytes"}`, absent
 when memory was unreadable). Off-host, the worker's own report carries it.
 `environment.remote.concurrency` is jobs per instance
 (`$EDA_JOB_CONCURRENCY`), not pool width.
+
+**Memory-kill classification** ([#8357](https://github.com/2AMLogic/klayout-tools/issues/8357)).
+When a unit is killed by `SIGKILL`, its `engine_killed` diagnostic names the
+evidence rather than guessing, and the corner record gains `memory_kill`.
+Two bases, first match wins. `kernel_oom_counter` (**reported**): the host's
+own cgroup `oom_kill` counter (v2 `memory.events`, fallback v1
+`memory.oom_control`) rose between the samples taken either side of the run.
+Both samples are read from the same counter file -- the nearest readable one
+when the run starts; if that file is unreadable at the second sample, no
+delta is taken (never against an ancestor's larger, descendant-inclusive
+count) and the next basis applies.
+The counter is host/cgroup-wide, so under a pool the message says an OOM kill
+occurred on this host/cgroup during the run, never that it was this unit.
+`declared_footprint_exceeds_host` (**probable**, inferred): no kernel
+evidence, but `workers x mem_per_worker_mb` exceeds the host's `MemAvailable`
+(fallback `MemTotal`). It needs the option -- klt invents no footprint -- and
+by the cap's construction it is reachable only when the cap's floor engaged
+(one declared worker larger than the host) or the cap was not applied. Any
+other `SIGKILL` keeps the generic cause list, and any other signal
+(`SIGSEGV`) is never a memory kill; every `engine_killed` message still names
+the pool width and host memory. Neither basis names a victim unit or an RSS:
+under a pool `RUSAGE_CHILDREN` is process-wide. An unreadable counter
+(non-Linux, a cgroup without the memory controller) falls through silently.
+Off-host, the job instance classifies against its own cgroup and memory and
+its report carries the field.
 
 **Threads per worker (issue [#2970](https://github.com/2AMLogic/klayout-tools/issues/2970)).**
 When several workers share a host, klt gives each ngspice process `OMP_NUM_THREADS=1` and writes
@@ -1525,8 +1557,20 @@ itself. The job's S3 prefix and partial results are left in place. Like
 A job with nothing live to terminate (already finished, already cancelled,
 or unknown to the fleet tag) fails with `error.code:
 "batch_cancel_nothing_to_cancel"`; any other script failure surfaces its
-bucket-redacted stderr. Before applying a cancellation, klt checks that
-the resolved bucket and jobs prefix match the provisioner's literal
+bucket-redacted stderr. A job that was **accepted into the queue but never
+provisioned** (`--job-status` reads `state: "pending"` — for example after a
+`--wait-for-capacity` budget ran out) is refused the same way
+([#8359](https://github.com/2AMLogic/klayout-tools/issues/8359)): the fleet's
+cancel verb short-circuits before the `status.json` write that would keep
+`reconcile` from later launching it, so the client cannot withdraw a queued
+job, and `klt` never writes `status.json` itself. After that refusal, klt adds
+`error.hint` if `status.json` explicitly reports `pending`, or if S3 confirms
+that `status.json` is missing and `job.json` exists. The hint explains that
+only the fleet can keep the queued job from launching later. Other states and
+inconclusive reads (including access errors and malformed JSON) produce the
+plain refusal. It has the same `error.code` and exit code in either case.
+The text format prints the plain message line. Before applying a cancellation,
+klt checks that the resolved bucket and jobs prefix match the provisioner's literal
 `BATCH_JOB_BUCKET` and `BATCH_JOBS_PREFIX` in the adjacent `batch-fleet.env`.
 If it cannot confirm the match, it exits before invoking the provisioner.
 `--cancel` conflicts (exit `2`) with `--dry-run`, `--submit-only`, `--wait-for-capacity`, `--attach`, `--job-status`, a
@@ -1871,8 +1915,12 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   request-level `batch.capacity_wait_s` does not bound the set), a member
   whose job was accepted but stays `pending` longer than that budget becomes an
   entry with `status: "error"`, `exit_code: 4` and `error.code: "not_launched"`;
-  its job id stays in `job_ids` and the manifest so it can be cancelled or
-  attached. Finished members keep their results.
+  its job id stays in `job_ids` and the manifest so it can be read with
+  `--job-status` and re-attached (`--attach <job id>`, or `--attach
+  <batch-shards.json>` for a sharded member). A job that is still `pending`
+  cannot be cancelled from the client — `--cancel` refuses it, see
+  [#8359](https://github.com/2AMLogic/klayout-tools/issues/8359) under
+  "`--cancel JOB_ID`". Finished members keep their results.
   Admission rule ([#5849](https://github.com/2AMLogic/klayout-tools/issues/5849)):
   a replacement member is admitted only while no abandoned member still holds a
   `pending` job, so the set never holds more fleet capacity than
@@ -2631,6 +2679,26 @@ runner silently drops them ([#4212](https://github.com/2AMLogic/klayout-tools/is
 | `measurements[].limits.exclusive_min / exclusive_max` | unreleased |
 | `options.transient_noise_seed` | unreleased |
 | `lossless supply_v corner_id spelling` | unreleased |
+| `options.mem_per_worker_mb` | unreleased |
+
+`options.mem_per_worker_mb` ([#8348](https://github.com/2AMLogic/klayout-tools/issues/8348),
+`d04612718`) landed on `main` on 2026-12-01, after v0.9.2, and no tag contains
+it yet (`git tag --contains d04612718` is empty), so its registry row is an
+untagged `None` placeholder that gates nothing: nothing refuses a submit to a
+runner image that predates the option. Today a corner job forwards the option
+to its `remote`/`batch` worker; a deck list does not yet (its worker request
+carries only `timeout_s`, `max_workers`, `ngspice_binary` and `ngspice_init`,
+tracked in [#8373](https://github.com/2AMLogic/klayout-tools/issues/8373)), so
+the deck-list pool on the fleet is not memory-capped. A cap an older runner
+ignores is not reported after the run: `pool_mismatch_diagnostic` compares only
+`options.max_workers` with the pool the worker reports. When a release first
+contains it: pin that tag in `REQUEST_FEATURE_MIN_RUNNER_VERSION`, add a
+`_RELEASED_FEATURE_DETECTORS` row (`_uses_option("mem_per_worker_mb")`) so the
+default `batch.runner_version_check: "enforce"` refuses an older runner before
+submission (`"warn"` only warns and submits anyway, unless the feature is also
+in `_MANDATORY_RUNNER_FEATURES`), and decide whether it joins
+`_MANDATORY_RUNNER_FEATURES` (an older runner OOM-kills rather than merely
+running slower, which argues for mandatory).
 
 Safe on an old runner: a plain `measurements[]` `{name, spice}` `.meas` card
 and the plain-string `sections[]` form. Prefer them over `expr` when the
@@ -3707,6 +3775,7 @@ in the deck path), exactly as corner jobs do.
 | `models.pdk` / `models.pdk_root` | string | Image selection for `remote`/`batch` — the same field, semantics, and validation as corner requests (`remote` refuses to provision without `models.pdk`; `batch` validates it against the published fleet images). Independent of any corner axis; PDK model files stay on the image. |
 | `options.timeout_s` | number | Default per-unit timeout (see `decks[].timeout_s`). |
 | `options.max_workers` | integer | Worker-pool size for `local-parallel`; overridable with `--max-workers`, capped by `$KLT_SIM_MAX_WORKERS`, same as corners. |
+| `options.mem_per_worker_mb` | number | Per-worker memory footprint in MiB (positive). Lowers the `local-parallel` pool to what the running host's available memory fits, same as corners (see "Memory cap"); forwarded in the worker request for `remote`/`batch`. An invalid value is an application error (exit 1) before any upload or launch. |
 | `options.ngspice_binary` | string | Same resolution rules as corners (issue #2423). Interpreted on the *executing* host. |
 | `options.ngspice_init` | array\<string\> | Same meaning as corners (issue #2520): each string becomes one line of the `.spiceinit` written into every unit's own directory before `ngspice -b` runs there (issue #5738), on every backend. Replaces the executing host's `$HOME/.spiceinit` — lines must be complete. A unit staging its own `.spiceinit` while this is set is rejected by name. |
 | `remote.*` / `batch.*` | object | The same backend blocks corner requests carry; only read for the matching backend. `remote.hosts` sharding is refused for deck requests — one off-host job runs the whole list across its own worker pool. |
@@ -3848,7 +3917,7 @@ directory of the request is left alone.
 | `units[].resumed` | Present only under `--resume` (additive): `true` for a unit skipped because a valid earlier result was found (its other fields are that earlier run's, verbatim), `false` for a unit that ran. |
 | `outdir` | Absolute path of the artifacts directory on the reporting host. |
 | `environment.resume` | Present only under `--resume` (additive): `{"resumed_units": <count skipped>, "resumed_ids": [...]}`. |
-| `environment` | `engine`, `engine_version`, `ngspice_binary`, `engine_host` (`"local"`/`"worker"`; off-host runs also `client_ngspice_binary`, and `ngspice_binary` is then the worker's, see "Which machine ran it"), `klt_version`, `max_workers` (the pool that actually ran the units); off-host runs add `remote` — the same block corner reports carry (`provider`, `instance_id`/`instance_type`, `job_id`/`region` for batch, `runner_klt_version` identity, ...). A batch run's `remote` also carries `job_ceiling` (the pre-submit whole-job-ceiling assessment, on the synthesized failure reports too; `--attach` does not assess one) and, only when the worker's pool differed from `options.max_workers`, `pool_diagnostic` — see "Deck-list jobs and the fleet's whole-job ceiling" below. |
+| `environment` | `engine`, `engine_version`, `ngspice_binary`, `engine_host` (`"local"`/`"worker"`; off-host runs also `client_ngspice_binary`, and `ngspice_binary` is then the worker's, see "Which machine ran it"), `klt_version`, `max_workers` (the pool that actually ran the units; with `options.mem_per_worker_mb`, plus `mem_per_worker_mb` and `memory_cap` as on a corner report); off-host runs add `remote` — the same block corner reports carry (`provider`, `instance_id`/`instance_type`, `job_id`/`region` for batch, `runner_klt_version` identity, ...). A batch run's `remote` also carries `job_ceiling` (the pre-submit whole-job-ceiling assessment, on the synthesized failure reports too; `--attach` does not assess one) and, only when the worker's pool differed from `options.max_workers`, `pool_diagnostic` — see "Deck-list jobs and the fleet's whole-job ceiling" below. |
 
 ### Resuming a deck run (`--resume`, [#3957](https://github.com/2AMLogic/klayout-tools/issues/3957))
 
@@ -3971,8 +4040,11 @@ report gains `environment.remote.pool_diagnostic` and a stderr warning:
 ```
 
 It is absent when the pools agree, when the request named no
-`options.max_workers`, and when the report carries no pool (a synthesized
-failure report). The comparison follows the report, not the job's state label:
+`options.max_workers`, when the report carries no pool (a synthesized
+failure report), and when the worker's own `environment.memory_cap` set the
+pool -- `options.mem_per_worker_mb` bounded it, as the request asked
+([#8373](https://github.com/2AMLogic/klayout-tools/issues/8373)). The
+comparison follows the report, not the job's state label:
 a job that finished `failed`/`timeout` but whose collected outputs hold a
 complete deck report (see "Failed jobs: output recovery and the diagnostic you
 get") carries the diagnostic and the warning too — a pool smaller than
@@ -6883,9 +6955,14 @@ write <corner_dir>/crossings_<k>.raw __klt_xing_<k>
 ```
 
 to the generated `.control` block (plus `set filetype=ascii` before the
-analysis). `klt sim` reads those small rawfiles inside the corner run,
-extracts the series, and removes them with the corner's scratch directory
-when `options.keep_artifacts` is false. Because this happens in the corner
+analysis). `klt sim` reads those rawfiles inside the corner run and extracts
+the series; each rawfile is then removed once its series is extracted,
+whatever `options.keep_artifacts` is (issue #8412), so a kept corner does
+not carry a whole-waveform dump per `crossings` entry — the edge list is in
+the report. Only a rawfile whose measurement *failed* (unresolved signal,
+malformed or empty file) is left in place, as the evidence behind its
+`measurement` diagnostic, and with `keep_artifacts: false` the corner's
+whole scratch directory goes regardless. Because this happens in the corner
 code itself, a `remote` or `batch` worker (sharded or not) reports the series
 inline in its collected report: no waveform artifact, no artifact retrieval,
 no per-edge `.meas` card. Like every request-surface addition, the off-host
@@ -10950,7 +11027,7 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `osdi_load_failed` | `Error: Library <x>.osdi couldn't be loaded!` — the module is unreadable or not loadable by this ngspice. |
 | `analysis_aborted` | The engine's own abort trailer (`... simulation(s) aborted`; Xyce: `Simulation aborted due to error`) is in the log: the analysis never completed. The message quotes the engine's error line(s) (e.g. `Error: TSTOP is invalid, must be greater than zero.`), and it is reported *in addition to* the per-measurement `measurement` diagnostics, so a harness can tell "the simulator never ran" from "the event never happened" (issue #2846). Always `severity: "error"`, even if some or all `measurements[]` values were parsed before the abort: the trailer means no trustworthy result. A corner whose singular-matrix/nonconvergence narration was recovered by stepping (issue #205) has no trailer and so never gets this code. |
 | `timeout`          | The per-corner `options.timeout_s` budget was exceeded; the process is killed. |
-| `engine_killed`    | The engine process died from a signal the harness did not send (OOM killer, host reaper, reclaimed worker). `corners[].engine_killed_by_signal` names it (issue #2848). Always `error`; accepted by `options.fail_on_diagnostic`. A harness `timeout` is never reported this way. The message quotes the last ~20 lines of engine output (issue #3067). |
+| `engine_killed`    | The engine process died from a signal the harness did not send (OOM killer, host reaper, reclaimed worker). `corners[].engine_killed_by_signal` names it (issue #2848). Always `error`; accepted by `options.fail_on_diagnostic`. A harness `timeout` is never reported this way. The message quotes the last ~20 lines of engine output (issue #3067) and names the pool width and host memory (`MemAvailable` of `MemTotal`); on a `SIGKILL` it says whether a memory kill is the reported or the probable cause, and the corner gains `memory_kill` -- see "Memory-kill classification" under "Execution backends" (issue #8357). |
 | `engine_aborted`   | The engine exited with a non-zero code (`corners[].engine_exit_code`) without a classifiable cause in its log. (A clean exit that wrote no log, or a non-zero exit with no log file at all, is reported as `unknown` with the exit status and output tail, issue #3016.) Always `error`; accepted by `options.fail_on_diagnostic`. The message carries the exit code and the last ~20 lines of engine stderr/stdout/log, also with `keep_artifacts: false` and on the batch backend. When a corner carries `engine_aborted` or `engine_killed`, its per-measurement `measurement ... produced no value` diagnostics are omitted (the measurement results stay `error`), so `diagnostics[0]` names the cause (issue #3067). |
 | `measurement`      | A declared `.meas` produced no value (missing, not a `"fail"` — see below). |
 | `measurement_absent` | Issue #2925. An `optional: true` measurement produced no value (`severity: "info"`; the measurement is `status: "absent"` and the corner is not graded `error` for it). Selectable in `options.fail_on_diagnostic` to grade a corner `inconclusive` when absence should not be accepted. See "Optional measurements". |
@@ -11755,7 +11832,7 @@ the *response* echoes back.
 | `options.keep_artifacts` | boolean           | Retain per-corner logs/rawfiles on disk under `--outdir` (or its default) and reference them from the response. Defaults to `false`.                                   |
 | `options.waveforms`      | boolean           | Capture the optional waveform artifact (see above). Defaults to `false`.                                                                                               |
 | `options.max_workers`    | integer           | Worker-pool size for the `local-parallel` backend; ignored by `local`. Must be a positive integer. Defaults to a conservative estimate derived from the local CPU count (see "Execution backends" above). Overridable with the `--max-workers` CLI flag, and capped by the host's `KLT_SIM_MAX_WORKERS` when set (a larger value is clamped, not refused). |
-| `options.mem_per_worker_mb` | number         | Per-worker memory footprint in MiB (positive). When set, the `local-parallel` pool is lowered to what fits the running host's available memory less 2 GiB headroom (never raised); unset changes nothing. Forwarded unevaluated to `remote`/`batch` workers. See "Memory cap" under "Execution backends". |
+| `options.mem_per_worker_mb` | number         | Per-worker memory footprint in MiB (positive). When set, the `local-parallel` pool is lowered to what fits the running host's available memory less 2 GiB headroom (never raised); unset changes nothing. Corner and deck-list requests alike. Forwarded unevaluated to `remote`/`batch` workers. See "Memory cap" under "Execution backends". |
 | `options.threads_per_worker` | integer       | OpenMP threads each ngspice worker may use (`OMP_NUM_THREADS`). Positive integer. Defaults to `1` when more than one worker runs concurrently, otherwise the ambient environment. `engine: "ngspice"` only; validated but accepted-and-ignored for `"xyce"` (neither `OMP_NUM_THREADS` nor the `.spiceinit` pin is applied). See "Threads per worker" under "Execution backends". |
 | `options.wall_clock_budget_s` | number       | Overall wall-clock budget in seconds for the whole sweep. Must be a positive number. Defaults to unbounded (today's behaviour). Overridable with the `--budget-s` CLI flag. See "Wall-clock budget, orphan safety, and resume" above. |
 | `options.resume`         | boolean           | Resume from a matching on-disk checkpoint under `--outdir`, skipping corners already completed by a prior interrupted run of this same request. Defaults to `false`. Overridable with the `--resume` CLI flag. Not supported with `backend: "remote"` (application error, exit 1). See "Wall-clock budget, orphan safety, and resume" above. |
@@ -11949,6 +12026,7 @@ corner-sweep rollup fields above are declared.
 | `engine_exit_code` | integer \| null | Additive (issue #2848): the simulator process's exit code (`0` or nonzero). `null` when the engine was killed by a signal, when the harness's own `timeout` ended it, when it never launched, and for corners that never ran (`budget_exceeded`, `orphaned`, `lost_shard`, …). A nonzero exit alone does not change `status`. Rides in `report.json` unchanged on `--backend batch`/`remote`. |
 | `noise_representation` | string | Additive (issue #3006), `noise` corners only: `"power"` when the rawfile's integrated-noise plot is squared (`Integrated Noise - V^2 or A^2`, `voltage^2` variables — ngspice `sqrnoise` set), else `"amplitude"`. Omitted for other analyses and when no rawfile was parsed (needs `options.waveforms`/`keep_artifacts`). No `schema_version` bump. |
 | `engine_killed_by_signal` | string \| null | Additive (issue #2848): the signal name (e.g. `"SIGKILL"`) when the engine process was killed by a signal the harness did not send; such a corner also carries an `engine_killed` error diagnostic. `null` otherwise, including on a harness `timeout`. |
+| `memory_kill`    | object           | Additive/optional (issue #8357): present only when `engine_killed_by_signal` is `"SIGKILL"` and a basis applied. `{basis, workers, host_memory_bytes}` plus `oom_kill_delta` (`basis: "kernel_oom_counter"`: the host cgroup's `oom_kill` count rose by that much during the run -- reported) or `mem_per_worker_mb` (`basis: "declared_footprint_exceeds_host"`: `workers x mem_per_worker_mb` exceeds `host_memory_bytes` -- inferred, "probable"). `workers` is the pool width (`environment.max_workers`); `host_memory_bytes` is `MemAvailable` (fallback `MemTotal`) as read when the pool was bound, `null` when unreadable. Neither basis names a victim unit or an RSS. See "Memory-kill classification" under "Execution backends". |
 | `measurements[]` | array\<object\>  | `name`, `value` (number, or `null` when unextractable), `unit`, `status` (`"pass"`/`"fail"`/`"error"`, plus `"absent"` for an `optional` measurement with no value — issue #2925, `value`/`margin` `null`, info diagnostic `measurement_absent` — and `"inconclusive"` when this value fell outside its declared plausibility bound — issue #2493), `margin` (`null` on that `"inconclusive"` path — `limits` never ran). An `options.fail_on_diagnostic` disqualification (issue #2492) leaves each measurement's own `status` alone — it applies to the whole corner — so a `pass` measurement inside an `inconclusive` corner is expected, and is exactly what the corner's marker diagnostic explains. Additive/optional (issue #2482, `analysis_steps[]` requests only): a step-scoped entry also carries `step` (its source step's name; its `name` is `<step>.<measurement>`), and any entry computed from other results carries `derived_from` (the `name`s of its inputs, in first-reference order). Absent for every scalar-`analysis` request. Additive/optional (issue #5731): a measurement expanded from a `{case}` template (`options.measurement_cases`) carries `case` (its scope string) on every result entry; absent for every request that declares neither the option nor a placeholder. Additive/optional (issue #2868): an entry declared with `crossings` carries `value` = the crossing count and a `crossings` object `{times, edges, truncated}` (see "Threshold-crossing time series" above); absent on every other entry and when no series was extracted. Additive/optional (issue #2947): an entry declared with `cycle_mean` carries `value` = the cycle-aligned mean and a `cycle_mean` object `{t_start, t_end, cycles_used}` (see "Cycle-aligned mean" above); absent on every other entry and when no mean was computed. Additive/optional (issue #3033): an entry declared with `energy` carries `value` = the net energy (J) and an `energy` object `{net, gross, recovered, charge, from, to}` (see "Source energy over a transient window" above); absent on every other entry and when nothing was extracted. |
 | `steps`          | array\<object\>  | Additive/optional (issue #2482): present only on a corner of an `analysis_steps[]` request that was dispatched to the engine — one `{name, kind, status}` per declared step, in declaration order, `status` `"ok"` when that step's analysis produced its own plot and `"error"` otherwise (it failed, or the run was killed before reaching it). Absent for scalar-`analysis` requests and for corners that never started (`budget_exceeded`, `orphaned`, …). |
 | `diagnostics`    | array\<object\>  | `{ "severity": "error"\|"warning"\|"info", "code": "...", "message": "..." }` — see the classification table above. `"warning"` occurs for a recovered `singular_matrix`/`nonconvergence` (does not affect `status`) and for the two grading markers, `inconclusive` and `implausible_solution` (issues #2492/#2493) — neither marker *causes* the status by itself; each records which of the two reasons graded this corner `inconclusive`. `waveform_too_large` (issue #3211) and `noise_mechanism_incomplete` (issue #5553) are also always warnings. `dc_homotopy_recovery` records a completed DC stepping method at `"info"` severity. A few codes carry additional code-specific fields beside these three (additive, no `schema_version` bump): `timeout_budget_unreachable`'s `reached_s`/`fraction`, `timestep_too_small`'s `time_s`/`timestep_s`/`node` (issue #2918). Empty for a clean run. |

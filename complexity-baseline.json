@@ -635,11 +635,6 @@
     },
     {
       "file": "src/klayout_tools/power.py",
-      "function": "_build_island_network",
-      "complexity": 12
-    },
-    {
-      "file": "src/klayout_tools/power.py",
       "function": "_compute_em_verdict",
       "complexity": 11
     },

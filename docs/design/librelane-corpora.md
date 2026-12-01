@@ -3,7 +3,10 @@
 **Status:** inventory, implemented. Issue
 [#8207](https://github.com/2AMLogic/klayout-tools/issues/8207), slice 1 of
 [#8206](https://github.com/2AMLogic/klayout-tools/issues/8206) ("use
-LibreLane's public corpora as klayout-tools test inputs"). Every fact below
+LibreLane's public corpora as klayout-tools test inputs"); the `ci-designs`
+shipped layouts are run through `klt` by
+[#8210](https://github.com/2AMLogic/klayout-tools/issues/8210) (slice 4,
+section "The shipped `ci-designs` layouts through `klt`"). Every fact below
 was read from the pinned trees on 2026-11-30; re-check against the tree before
 relying on a count (see "Re-deriving these facts").
 
@@ -140,7 +143,8 @@ bad", and are not references.
 The other **37 designs ship RTL and config only** (`spm`, `gcd`, `inverter`,
 `fsm`, `aes`, `aes_core`, `salsa20`, `picorv32a`, `regfile_2r1w`, `mem_1r1w`,
 `usb`, `xtea`, `zipdiv`, ...): a layout exists for them only after a
-LibreLane run. #8210 records them as RTL-only and decides their tiering.
+LibreLane run. "Designs that need a LibreLane run" below tabulates them with
+their PDKs.
 
 **Not fetched:** the tree has one gitlink, `caravel_user_project_example_full/src`
 (`efabless/caravel_user_project`, a submodule). The shallow fetch does not
@@ -335,22 +339,253 @@ Adopted by name, unit and `sum` aggregator; the scope differs. LibreLane counts 
 `git ls-remote HEAD` returns no refs (2026-11-30): the repository has no
 commits. There is nothing to pin, so the pin file has no entry for it.
 
+## The shipped `ci-designs` layouts through `klt`
+
+Issue [#8210](https://github.com/2AMLogic/klayout-tools/issues/8210), slice 4
+of #8206. The tests are `tests/test_librelane_ci_design_layouts.py`; the table
+they assert is `tests/helpers/librelane_ci_design_layouts.py`.
+
+### Inspection
+
+Seven GDS paths identify **five distinct files**. Two pairs of paths share
+bytes, as confirmed by Git blob IDs and SHA-256. Every
+file is a non-trivial sky130A layout -- dbu 1 nm, the sky130A layer numbers
+(`li1` 67/20 to `met5` 72/20, `mcon` 67/44, `via` 68/44 ...), and **no master
+but `sky130_fd_sc_hd__*` / `sky130_ef_sc_hd__*` cells** -- so **nothing is
+empty or a placeholder and nothing is dropped**. In particular the issue's
+"look like placeholder user-project blocks" is not supported: the
+`user_proj_example` macros are 53,229-placement standard-cell layouts. Read
+with KLayout 0.30.13 at the pin on 2026-11-30:
+
+| File | Also shipped at (same bytes) | Bytes | Cells | Top | Layer pairs | Top-level placements | Masters |
+| ---- | ---------------------------- | ----: | ----: | ---- | ----------: | -------------------: | ------: |
+| `manual_macro_placement_test/macros/spm/gds/spm.magic.gds` | `.../spm/mag_gds/spm.magic.gds` | 760,848 | 24 | `spm` | 40 | 1,084 | 23 |
+| `caravel_upw/macros/user_proj_example.gds` | `io_placer/macros/user_proj_example.gds` | 8,095,958 | 58 | `user_proj_example` | 35 | 53,229 | 57 |
+| `caravel_upw/macros/user_proj_example2.gds` | — | 7,940,144 | 58 | `user_proj_example2` | 35 | 53,229 | 57 |
+| `io_placer/macros/user_proj_example2.gds` | — | 7,940,130 | 58 | `user_proj_example2` | 35 | 53,229 | 57 |
+| `aes_user_project_wrapper/gds/aes_example.gds.gz` | — | 16,177,234 (81,736,718 expanded) | 203 | `aes_example` | 36 | 104,610 | 202 |
+
+"Top-level placements" counts the instances directly under the top cell;
+"masters" the distinct cell types among them. The two `user_proj_example2`
+files are different bytes but **one layout**: `LayoutDiff` finds them
+identical (cells, instances, shapes, texts), and the 14-byte difference is
+GDS header metadata (`BGNLIB`/`BGNSTR` timestamps and `LIBNAME`).
+`user_proj_example.gds` is the same layout again under another top cell name:
+`LayoutDiff` is `True` once the top cell is renamed, the flattened per-layer
+XOR is empty on every layer, and only the timestamps (and top name) differ. So
+the seven paths are five files but three distinct layouts (`spm`,
+`user_proj_example`, `aes_example`); the `user_proj_example` columns below are
+one design measured on its byte variants, not independent results.
+`spm.magic.gds` is the one file whose top cell is not its file stem, and
+`aes_example.gds.gz` the one gzipped input; `klt` reads both as they ship.
+`double_height/dummy_doubleheight.lef` is a LEF-only dummy macro: nothing to
+check.
+
+### Verdicts
+
+**No flow verdict ships beside these files, so there is no comparison to make
+and no disagreement to file.** LibreLane's `klayout.drc`, `magic.drc`,
+`magic.spiceextraction` and `netgen.lvs` steps run on the *final* layout a
+design produces with these macros as inputs, and the `metrics` corpus records
+those final layouts -- measured from another `ci-designs` commit ("Joining the
+corpora"). The stored metrics are therefore not shown next to these rows:
+#8210 reads `ci-designs` alone and joins nothing. What follows is klt's
+verdict alone, at klt `c31c6d29722b`, KLayout 0.30.13 (the standalone binary
+0.30.12), open_pdks sky130A `f6eeac7dad08`. Wall times are single runs on the
+shared dispatch worker while other sweeps ran (upper bounds); the
+maintainer's uncontended measurements are in the issue.
+
+| Check | `spm` | `user_proj_example` layout (three files, four paths) | `aes_example` |
+| ---- | ----- | ---------------------------------- | ------------- |
+| `klt drc --deck sky130` (curated) | **clean**, exit 0; 105 rules checked, 48 inapplicable; 7.8 s | **clean**, exit 0; 93 checked, 60 inapplicable; 143 s | not run -- see "Not run" |
+| `klt drc --engine klayout` on the PDK's `sky130A_mr.drc` (`feol=true beol=true floating_met=false offgrid=true`, 256 categories, deck SHA-256 `caf4a6b0…`, both asserted by the test) | **clean**, exit 0; 6.4 s | **clean**, exit 0; 94 s, 1.1 GiB | **clean**, exit 0; 282 s, 2.3 GiB |
+| `klt extract --deck sky130` | 2,256 NFET + 2,256 PFET; 1,733 nets, 376 pins; 4.3 s | 41,109 NFET + 41,109 PFET + 636 `diode_pw2nd_05v5`; 3,713 nets, 933 pins; 280 s, 1.1 GiB | not run |
+| `klt erc --pdk sky130` | **`clean_partial`**, exit 0; 938 gates, 0 findings; both rails one island; 1.8 s | **`clean_partial`**, exit 0; 2,364 gates, 0 findings; both rails one island; 21–25 s | **`violations`**, exit 3; 69,120 gates, `erc_status` `clean`; 112 s, 1.3 GiB |
+| `klt lvs` against the shipped gate-level Verilog | **`match`**, exit 0; 36/36 signal pins; `power_connectivity.status` **`match`** over 1,084 instances; 6.8 s | no gate-level netlist (the sibling `.v` is behavioural RTL) | verdict unknown -- see "Not run" |
+
+Three things a reader of the table needs:
+
+- **Which PDK a layout targets is read from its layers and cells, not its
+  config.** Only `caravel_upw`, `io_placer` and `manual_macro_placement_test`
+  fix `PDK: sky130A`; `aes_user_project_wrapper` does not, and its macro is
+  sky130A all the same.
+- **The `user_proj_example` macros label their rails where the stock sky130
+  ERC stack does not look.** Their 607 signal labels sit on 69/16 and the two
+  supply labels (`vccd1`, `vssd1`) on 71/16; with the stock `/5` text layers
+  ERC reports two `erc.unconnected_net` findings that are not there. The tests
+  declare those text layers (`met2` 69/16, `met4` 71/16) and the two rails.
+  `spm` and `aes_example` use the stock layers with `VGND`/`VPWR`.
+- **The `aes_example` antenna result is a klt finding with no flow
+  counterpart.** Four gates (`gate10696`, `gate13995`, `gate17036`,
+  `gate28783`) exceed klt's stock sky130 li1 limit of 75 (`.li.1`, "Max EA/A
+  w/o diode"): ratios 102.125, 143.750, 91.974 and 91.974. The corpus holds
+  no antenna verdict for this macro -- the flow's `checkantennas` runs on the
+  final layout -- so this is recorded, not filed. Connectivity is clean.
+
+**Negative controls (asserted by the tests, all on `spm`).** A met5
+(72/20) rectangle from (50.0, 17.5) to (50.5, 20.90) µm extends the lower
+rail until it touches the upper one: `klt erc` turns `violations` (exit 3)
+with one `erc.supply_short` for `VGND`/`VPWR`, and `klt lvs` keeps signal
+`match` (exit 0) while `power_connectivity.status` turns `mismatch` with one
+`power.unexpected_pin_net` per rail -- the two verdicts are reported
+separately for exactly this reason. Moving instance `_194_`'s `A1` from
+`net36` to `clk` in the Verilog only turns the signal compare `mismatch`
+(exit 3) and leaves power `match`.
+
+A met5 bridge is also a broken-layout control for both DRC decks (curated:
+exactly one `met5.width.1`; native: one `m5.1` added to the unbridged run on
+the same engine), so each DRC verdict is shown to read this layout's met5.
+
+**The native-deck verdict is pinned to the `klayout` binary 0.30.12, not only
+to the deck.** The deck bytes (SHA-256) and the 256-category count are
+asserted, but the engine that runs the deck is a third input, and the test
+skips unless `klayout -v` reports 0.30.12 (the Python module the other tests
+use is 0.30.13). **Measured counter-example:** on the same pinned deck and
+switches, KLayout **0.30.10** (which satisfies `klayout>=0.30` and is not
+flagged by `provenance.klayout_version_mismatch`) reports **37 violations** on
+`spm.magic.gds`: `li.5` x1 (in `sky130_fd_sc_hd__clkbuf_4`), `m2.4` x11,
+`m2.5` x11, `m3.4` x10, `via3.4` x4 (in `spm`). The PDK's own
+`sky130_fd_sc_hd__clkbuf_4`, copied alone out of `libs.ref`, fails `li.5`
+there too, so at least that hit is an engine effect, not a layout defect. The
+36 routing hits are **not separated** into engine versus design. A red native
+test on another binary is therefore a version question first; this module does
+not decide it.
+
+The LVS request: `layout.top=spm`, `deck=sky130`, `top_cell_pins=true`, the
+36 signal `PIN` names of `spm.lef` as `declared_pins`, every
+`sky130_fd_sc_hd__*` / `sky130_ef_sc_hd__*` cell abstracted with the two LEFs
+in `libs.ref/sky130_fd_sc_hd/lef/`; `reference.form=gate-level-verilog`,
+`pdk=sky130A`, `library=sky130_fd_sc_hd`, `pin_order_files` the library CDL
+plus `spice/sky130_ef_sc_hd__decap_12.spice` (the EF decap needs its own pin
+order); `options.strict_top_level_pin_count`, `anchor_top_level_pins`,
+`power_connectivity.expected_nets={"VGND":"VGND","VPWR":"VPWR"}`.
+
+### Tiers
+
+Default tier = reads the corpus, skips with the #8207 reason when the cache
+is absent; `slow` = the existing marker in `pyproject.toml`, for every check
+on an 8–16 MB layout. No CI workflow runs either: CI does not fetch the
+corpora.
+
+| Test | Layouts | Tier | Also needs |
+| ---- | ------- | ---- | ---------- |
+| `test_the_table_covers_every_gds_in_the_corpus` | directory listing for all seven paths | default | — |
+| `test_every_shipped_gds_path_is_the_inspected_file` | both `spm` paths (761 KB each) | default | — |
+| | four `user_proj_example*` paths and one `aes_example` path (8–16 MB each) | `slow` | — |
+| `test_shipped_layout_is_a_non_trivial_sky130_layout` | `spm` | default | — |
+| | the four large files | `slow` | — |
+| `test_drc_curated_sky130_deck_is_clean` | `spm` | default | — |
+| | `user_proj_example`, `user_proj_example2` ×2 | `slow` | — |
+| `test_drc_curated_a_rail_bridge_adds_one_met5_width_finding` | `spm` | default | — |
+| `test_drc_pdk_native_a_rail_bridge_adds_one_m5_finding` | `spm` | default | same as the native deck test below |
+| `test_drc_pdk_native_deck_is_clean` | `spm` | default | `klayout` on `PATH`, a sky130A install whose `sky130A_mr.drc` has the pinned SHA-256, and a `klayout` binary reporting 0.30.12 (else skips, saying which) |
+| | the four large files | `slow` | same |
+| `test_extract_counts_the_library_devices` | `spm` | default | — |
+| | `user_proj_example` | `slow` | — |
+| `test_erc_verdict` | `spm` | default | — |
+| | the four large files | `slow` | — |
+| `test_erc_a_rail_bridge_is_a_supply_short` | `spm` | default | — |
+| `test_spm_lvs_*` (3 tests) | `spm` | default | a sky130A install (else skips) |
+
+`pytest tests/test_librelane_ci_design_layouts.py -m "not slow"` selects
+14 tests. The other 21 are selected by `-m slow`. With an empty corpus cache,
+all 14 default tests skip.
+
+### Not run, and why
+
+- **`aes_example` through the curated deck.** With 1.1 million top-level
+  shapes the curated engine had not finished after 51 minutes on one core
+  (about 700 MiB) and was stopped; the PDK-native deck, which is hierarchical,
+  takes about five. Its DRC verdict is therefore the native deck's.
+- **`aes_example` extraction and LVS.** `user_proj_example`, with a twentieth
+  of the top-level shapes, took 280 s to extract; the maintainer's full LVS
+  attempt on `aes_example` timed out at 300 s inside device extraction (1.21
+  GiB). A gate-level Verilog ships beside it (`gl/aes_example.v`), so a
+  matching netlist exists -- the compare is just out of reach for a test today.
+- **`klt extract` on the two `user_proj_example2` files** (same cells,
+  placements and masters as `user_proj_example`; one file of the three was
+  extracted) and **`klt diff`** (no pair to compare).
+- **The enclosing designs' final layouts** (`spm`, `gcd`, `inverter` from
+  LibreLane's archived run) are not shipped files; the maintainer's
+  comparison of them is recorded in the issue, and joining them needs the
+  "Joining the corpora" check.
+
+### Designs that need a LibreLane run
+
+The 37 designs with neither a GDS nor a LEF. **The PDK is not fixed by these
+configs** (LibreLane's CI matrix picks it): the `pdk::*` column is the
+config's per-PDK override groups, `scl::*` the standard-cell libraries it
+names inside them, and the last column the PDK/library combinations the
+`metrics` corpus records for the design at its pin. "gf180mcuD" there means
+all three SCLs (`gf180mcu_fd_sc_mcu7t5v0`, `gf180mcu_fd_sc_mcu9t5v0`,
+`gf180mcu_as_sc_mcu7t3v3`), "sky130A" `sky130_fd_sc_hd`, "ihp"
+`ihp-sg13g2/sg13g2_stdcell`. Whether to run LibreLane to produce these
+layouts is not decided here.
+
+| Design | Config | `pdk::*` groups | `scl::*` libraries | In the metrics corpus |
+| ------ | ------ | --------------- | ------------------ | --------------------- |
+| `APU` | `config.json` | gf180mcu*, sky130* | — | gf180mcuD, ihp, sky130A |
+| `BM64` | `config.json` | sky130* | — | — |
+| `EF_GPIO` | `config.json` | — | — | ihp, sky130A |
+| `EF_PSRAM_CTRL_V2` | `config.json` | — | — | ihp, sky130A |
+| `EF_TCC32` | `config.json` | — | — | sky130A |
+| `EF_UART` | `config.json` | — | — | sky130A |
+| `MS_CLK_RST` | `config.json` | — | — | sky130A |
+| `MS_DMAC_AHBL` | `config.json` | — | — | sky130A |
+| `MS_SPI_XIP_CACHE` | `config.json` | — | — | sky130A |
+| `PPU` | `config.json` | gf180mcu*, sky130* | — | — |
+| `aes` | `config.json` | sky130* | hd, hdll, hs, ls, ms | — |
+| `aes_core` | `config.json` | sky130* | hd | — |
+| `barrel_sft` | `config.json` | — | — | — |
+| `blabla` | `config.json` | sky130* | hd | — |
+| `blink` | `config.json` | — | — | gf180mcuD, ihp, sky130A |
+| `caravel_user_project_example_full` | none in the cache (`harden.py`; the config is in the unfetched `src` submodule) | — | — | — |
+| `cell_inverter` | `config.json` | — | — | gf180mcuD (mcu7t5v0), ihp, sky130A |
+| `dual_spm` | none (`integrate.py`) | — | — | sky130A |
+| `fsm` | `config.json` | — | — | — |
+| `gcd` | `config.json` | asap7, sky130* | asap7sc7p5t, hd, hs | sky130A |
+| `inverter` | `config.json` | — | — | gf180mcuD (mcu7t5v0), ihp, sky130A |
+| `latch` | none (`config_good.json`, `config_bad.json`) | — | — | — |
+| `mem_1r1w` | `config.json` | — | — | — |
+| `non_const_async_reset` | `config.yaml` | — | — | ihp, sky130A |
+| `picorv32a` | `config.json` | sky130* | ms | — |
+| `regfile_2r1w` | none (`bb/`, `src/`) | — | — | — |
+| `s44` | `config.json` | — | — | ihp, sky130A |
+| `salsa20` | `config.json` | sky130* | hd | — |
+| `spm` | `config.json` | gf180mcu*, sky130* | hd, hdll, hs, ls, ms | gf180mcuD, ihp, sky130A |
+| `test_sram_macro` | `config.json` | — | — | sky130A |
+| `usb` | `config.json` | gf180mcu*, sky130* | hd | gf180mcuD, ihp, sky130A |
+| `usb_cdc_core` | `config.json` | gf180mcu*, sky130* | hd | gf180mcuD, ihp, sky130A |
+| `user_proj_timer` | `config.json` | gf180mcuC, sky130* | hd, hdll, hs, ls, ms | sky130A |
+| `wbqspiflash` | `config.json` | sky130* | hd | gf180mcuD, ihp, sky130A |
+| `xtea` | `config.tcl` + per-PDK `<PDK>_<SCL>_config.tcl` (gf180mcuC, sky130A hd/hdll/hs/ls/ms) | — | — | ihp, sky130A (hd, hdll, ls, ms) |
+| `y_huff` | `config.json` | gf180mcu*, sky130* | — | — |
+| `zipdiv` | `config.json` | gf180mcu*, sky130* | hd, hs, ms | gf180mcuD, ihp, sky130A |
+
+23 of the 37 have a stored metrics file; the other 14 (`BM64`, `PPU`, `aes`,
+`aes_core`, `barrel_sft`, `blabla`, `caravel_user_project_example_full`,
+`fsm`, `latch`, `mem_1r1w`, `picorv32a`, `regfile_2r1w`, `salsa20`, `y_huff`)
+were not in LibreLane's measured run, so their PDK is whatever a local run
+selects.
+
 ## Which `klt` checks apply
 
-"Applies" means the corpus ships the input the check needs; apart from the
-wrapper contract tests (#8211, "Step unit tests as wrapper contract tests"
-below) nothing has been run through `klt` yet (slices B–E of #8206: #8210 for
-the ci-designs layouts, #8208 for the step unit tests, #8209 for the
-metrics). A check that compares one corpus's stored results with another
-corpus's inputs is subject to "Joining the corpora" below.
+"Applies" means the corpus ships the input the check needs. The
+[shipped-layout verdicts](#the-shipped-ci-designs-layouts-through-klt) (#8210)
+cover five `ci-designs` files. The step corpus supplies inputs for the
+[step-layout verdicts in PR #8294](https://github.com/2AMLogic/klayout-tools/pull/8294)
+(#8208) and the [wrapper contract tests](#step-unit-tests-as-wrapper-contract-tests)
+(#8211). The [metrics mapping](#mapping-to-the-klt-metric-namespace-8209)
+(#8209) checks the names and units against stored reports. To compare a stored
+result with another corpus's input, see "Joining the corpora" below.
 
 | `klt` check | `ci-designs` | `step-unit-tests` | `metrics` |
 | ----------- | ------------ | ----------------- | --------- |
-| `klt drc` | Applies to the 6 GDS + 1 GDS.gz macros; no upstream verdict beside them | Applies: `klayout.drc` (3 cases: clean, violations, bad GDS) and `magic.drc` (7 cases) with expectations | Expected values: `klayout__drc_error__count`, `magic__drc_error__count`, `magic__illegal_overlap__count` |
+| `klt drc` | Curated deck clean on four files (two layouts). PDK-native deck clean on all five files (three layouts). Only the native run completed on `aes_example`. No upstream DRC verdict ships with these files. | Applies: `klayout.drc` (3 cases: clean, violations, bad GDS) and `magic.drc` (7 cases) with expectations | Expected values: `klayout__drc_error__count`, `magic__drc_error__count`, `magic__illegal_overlap__count` |
 | `klt diff` (XOR) | No pair to compare | Applies: `klayout.xor` (6 cases, KLayout vs magic GDS of the same design) | `design__xor_difference__count` |
-| `klt lvs` | Partial: macros ship GDS + LEF, mostly without a SPICE reference | Applies: `netgen.lvs` (3 cases with pass/fail expectations, 8 `.spice` files) | `design__lvs_*__count` (8 metrics) |
-| `klt erc` | Input only; no upstream expectation | Input only; no upstream expectation | None |
-| `klt extract` / `klt pex` | Input only | Applies: `magic.spiceextraction` (3 cases, GDS to SPICE) | None |
+| `klt lvs` | `spm` is the only completed LVS comparison. Signal and power both match its gate-level Verilog. The `aes_example` comparison against its shipped `gl/aes_example.v` timed out during extraction at 300 s. The other macros ship no gate-level netlist. | Applies: `netgen.lvs` (3 cases with pass/fail expectations, 8 `.spice` files) | `design__lvs_*__count` (8 metrics) |
+| `klt erc` | Measured: `clean_partial` on `spm` and the 4 `user_proj_example` paths, `violations` (4 antenna ratios over the li1 limit) on `aes_example`; no upstream expectation | Input only; no upstream expectation | None |
+| `klt extract` / `klt pex` | Measured on `spm` (4,512 devices) and `user_proj_example` (82,854); not run on `aes_example` | Applies: `magic.spiceextraction` (3 cases, GDS to SPICE) | None |
 | `klt sta` | Input: 9 `.sdc`, 3 `.spef` | Applies: `openroad.staprepnr` (2), `openroad.stapostpnr` (5), the `checker.*violations` cases (12), 16 `.sdc`, 23 `.spef` | `timing__*` per corner, `clock__skew__*` |
 | `klt synthesize` | Applies to the 37 RTL + config designs (needs a PDK install) | Applies: `yosys.synthesis` (6), `verilator.lint` (2) | `design__instance__count`, `design__lint_*`, `synthesis__check_error__count` |
 | `klt place-and-route` | Applies to the configured designs (needs a PDK install) | Applies: `openroad.*` placement/routing/PDN cases and the `odb.*` cases as contract tests | `route__*`, `global_route__*`, `design__instance__displacement__*`, `antenna__*` |
@@ -441,7 +676,7 @@ feature: `klt` takes the core from the caller.
 | 5 | `004-tristate`: LibreLane reports its pre-synthesis `check` warnings as a metric (`synthesis__check_error__count`, tristate ones filtered by `SYNTH_CHECKS_ALLOW_TRISTATE`) and infers tri-state buffers with `tribuf` + `SYNTH_TRISTATE_MAP`. `klt` has neither and the two `1'bz` ternary drivers of `k` fail inside `synth`. LibreLane's own b14 pass sequence, replayed on this Yosys build with `read_liberty -lib` first, fails at the same cell (`opt_muxtree`, "already driven") and its `check` reports 3 problems, not 1: the case's expectation is bound to an older Yosys | theirs (stale case) and no `klt` equivalent | recorded; not filed upstream (an external repository; an operator can file it). The test pins `klt`'s diagnostic |
 | 6 | `EXTRA_EXCLUDED_CELLS`: LibreLane ≥ 2.0.0 removes matching cells from the liberty before `abc -liberty`; `klt` passes `abc -dont_use <glob>`. The mapped netlist is the same | mechanism difference | recorded |
 | 7 | `FP_TAPCELL_DIST`: upstream 13 µm, `klt`'s table default 14 µm | default difference | recorded; `power.tapcell_distance_um` overrides |
-| 8 | A relative `floorplan.def_path` is written into the floorplan Tcl verbatim (`read_def -floorplan_initialize <def_path>`), so OpenROAD resolves it against the process cwd, not the request file's directory as `docs/cli/place-and-route.md` promises (and as `netlist` does); a same-named DEF in the cwd is read silently | ours | filed as #8295; the translation-level replay is `xfail(strict=True)` citing it, and the live replay passes an absolute `def_path` so its #8293 `xfail` fails for that issue alone |
+| 8 | A relative `floorplan.def_path` is written into the floorplan Tcl verbatim (`read_def -floorplan_initialize <def_path>`), so OpenROAD resolves it against the process cwd, not the request file's directory as `docs/cli/place-and-route.md` promises (and as `netlist` does); a same-named DEF in the cwd is read silently | ours | filed as #8295, fixed by #8301: a relative `def_path` now resolves against the request file's directory, and the translation-level replay is a plain passing test (no longer `xfail(strict=True)`); the live replay still passes an absolute `def_path` |
 
 The `synlig/` group: its five symlinks point at the numbered cases above and
 add one handler assertion -- the Yosys log mentions `UHDM`, i.e. the step
@@ -533,6 +768,17 @@ Unchanged: both commit pins; the ~6-GDS-file count (6 `.gds` plus 1
 `.gds.gz`); `inverter.gds` at 43,772 bytes; `librelane-signoff-regression`
 has no commits.
 
+For #8210 (read at the pin, 2026-11-30):
+
+- The seven GDS paths are **five** distinct files (`io_placer/macros/
+  user_proj_example.gds` is `caravel_upw`'s blob; the two `spm.magic.gds`
+  paths are one blob).
+- The `caravel_upw` / `io_placer` macros do **not** "look like placeholder
+  user-project blocks": each is a 53,229-placement layout of 57 sky130
+  standard cells. Nothing shipped is empty or a placeholder.
+- Only three of the five layout-bearing designs fix `PDK` in their config;
+  `aes_user_project_wrapper` does not, and its macro is sky130A all the same.
+
 ## Re-deriving these facts
 
 After `scripts/fetch-librelane-corpora.sh`, with the cache root at
@@ -546,6 +792,15 @@ done
 git -C .cache/librelane-corpora/ci-designs ls-files | grep -E '\.(gds|def|lef|mag)(\.gz)?$'
 ls .cache/librelane-corpora/step-unit-tests/by_id | wc -l
 ls .cache/librelane-corpora/metrics/*.metrics.json | wc -l
+```
+
+The shipped-layout facts and verdicts (section "The shipped `ci-designs`
+layouts through `klt`") are the test's own assertions:
+
+```bash
+uv run --extra dev pytest tests/test_librelane_ci_design_layouts.py -m "not slow" -v
+uv run --extra dev pytest tests/test_librelane_ci_design_layouts.py -m slow --durations=0
+git -C .cache/librelane-corpora/ci-designs ls-tree -r HEAD | grep -E '\.gds(\.gz)?$'   # blob ids: five distinct
 ```
 
 Licence and size come from upstream, not the cache: the GitHub repository API
