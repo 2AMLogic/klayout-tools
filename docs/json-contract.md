@@ -219,9 +219,12 @@ cgroup's `oom_kill` counter rose during the run, both samples read from the
 same counter file (reported); `{"basis":
 "declared_footprint_exceeds_host", "workers": int, "host_memory_bytes": int,
 "mem_per_worker_mb": number}` when `workers x options.mem_per_worker_mb`
-exceeds the host's available memory (inferred, "probable"). `workers` is the
-pool width (`environment.max_workers`); `host_memory_bytes` is the
-`MemAvailable` (fallback `MemTotal`) the pool was bound with. `code:
+exceeds the host's available memory (inferred, "probable"). On either basis,
+the record includes `mem_per_worker_mb` when the request declares
+`options.mem_per_worker_mb`. Only the kernel-counter record includes
+`oom_kill_delta`. `workers` is the pool width (`environment.max_workers`).
+`host_memory_bytes` is the `MemAvailable` (fallback `MemTotal`) the pool was
+bound with. `code:
 engine_killed` is unchanged; neither basis names a victim unit or an RSS. A
 kill that matches no basis carries no `memory_kill`. No `schema_version`
 bump. See [`docs/cli/sim.md`](cli/sim.md)'s "Memory-kill classification".
