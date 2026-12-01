@@ -22,7 +22,6 @@ def add_pex_parser(
     _add_pdk_args: Callable[..., Any],
     _add_format_arg: Callable[..., Any],
     _deck_names_str: Callable[[], str],
-    _parasitic_variant_arg: Callable[[str], str],
 ) -> None:
     """Register the ``pex`` verb for parasitic extraction and re-simulation.
 
@@ -429,6 +428,6 @@ def add_pex_parser(
     )
     # The `klt extract` passthrough flags live in their own module (size
     # ratchet): they are forwarded verbatim and shape no measurement leg.
-    add_pex_extraction_args(pex_parser, _parasitic_variant_arg)
+    add_pex_extraction_args(pex_parser)
     _add_format_arg(pex_parser)
     pex_parser.set_defaults(func=pex_cmd.run)
