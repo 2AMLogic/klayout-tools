@@ -2157,12 +2157,6 @@
       "count": 1
     },
     {
-      "file": "src/klayout_tools/lvs_gate_level.py",
-      "code": "union-attr",
-      "message": "Item \"None\" of \"Any | None\" has no attribute \"each_circuit\"",
-      "count": 1
-    },
-    {
       "file": "src/klayout_tools/lvs_mismatch.py",
       "code": "arg-type",
       "message": "Argument 1 to \"frozenset\" has incompatible type \"set[tuple[tuple[Any | None, str], tuple[Any | None, str]]]\"; expected \"Iterable[tuple[tuple[int, str], tuple[int, str]]]\"",

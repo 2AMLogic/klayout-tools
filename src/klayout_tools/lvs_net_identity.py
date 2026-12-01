@@ -26,24 +26,77 @@ This module gives every net reference a stable id that disambiguates them:
   stable across re-extractions or runs (cross-extraction structural net
   identity is issue #5735's scope, deliberately not this one).
 
-Split out of :mod:`klayout_tools.lvs_mismatch` for the same reason as the
-earlier ``lvs_mismatch_tolerance``/``lvs_supply_universe`` moves: a
-cohesive, low-coupling subsystem kept out of a file that sits at its
-per-file size ceiling. ``lvs_mismatch`` imports :func:`name_key`,
-:func:`new_registry`, :func:`pair`, :func:`lookup` and
-:func:`record_circuit_nets` from here; this module depends on nothing from
-``lvs`` at import time (``pair`` resolves ``_name_or_none`` lazily, the
-same deferred-import discipline that module uses).
+The display-name helpers are shared with gate-level LVS and mismatch reporting.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+from .extract_base import spice_safe_net_name
+
 #: The id registry a compare logger carries: ``(side, scope, raw expanded
 #: name)`` -> 0-based per-report id, plus its per-side next-id counters.
 #: ``side`` is ``"layout"`` or ``"reference"``.
 NetIdRegistry = dict[tuple[str, int, str], int]
+
+
+def _name_or_none(obj: Any) -> str | None:
+    """The reported name of a KLayout ``Net``/``Device`` (or a test double
+    implementing the same protocol), or ``None`` for a missing side.
+
+    A ``Net``'s ``expanded_name()`` (the branch every real net/device object
+    hits) is passed through :func:`spice_safe_net_name` (issue #696) so a
+    label-merged net's name matches the exact spelling `klt extract`'s
+    ``nets[]``/``merged_net_labels[]`` and the written SPICE netlist already
+    use (`|`-joined) -- not KLayout's own un-escaped, comma-joined
+    ``Net.expanded_name()`` string. A no-op for every other name (device
+    names, and the ``.name`` fallback below never carry a comma in
+    practice).
+    """
+    if obj is None:
+        return None
+    if hasattr(obj, "expanded_name"):
+        return spice_safe_net_name(obj.expanded_name())
+    if hasattr(obj, "name"):
+        name = obj.name
+        name = name() if callable(name) else name
+        return spice_safe_net_name(name) if name is not None else None
+    return None
+
+
+def _subcircuit_parent_name(obj: Any) -> str | None:
+    """The name of the ``kdb.Circuit`` that contains subcircuit instance
+    ``obj`` (a ``kdb.SubCircuit``, or ``None`` for a missing side), i.e.
+    ``obj.circuit()`` -- **not** the circuit ``obj`` refers to (that is
+    :func:`_subcircuit_ref_name`). Used to populate an unmatched-subcircuit
+    ``mismatches[]`` entry's ``circuit`` field (issue #1132) so the finding
+    names which module the missing instance lives in. ``getattr``-guarded so
+    a stand-in test double that only implements ``expanded_name()`` (like
+    the rest of this module's ``_FakeLogger`` fixtures) degrades to ``None``
+    rather than raising.
+    """
+    if obj is None:
+        return None
+    method = getattr(obj, "circuit", None)
+    if not callable(method):
+        return None
+    return _name_or_none(method())
+
+
+def _subcircuit_ref_name(obj: Any) -> str | None:
+    """The name of the ``kdb.Circuit`` subcircuit instance ``obj`` refers to
+    (``obj.circuit_ref()``) -- its "cell type", as opposed to
+    :func:`_subcircuit_parent_name`'s containing circuit. Populates an
+    unmatched-subcircuit ``mismatches[]`` entry's ``subcircuit`` field (issue
+    #1132). ``getattr``-guarded for the same reason as
+    :func:`_subcircuit_parent_name`."""
+    if obj is None:
+        return None
+    method = getattr(obj, "circuit_ref", None)
+    if not callable(method):
+        return None
+    return _name_or_none(method())
 
 
 def new_registry() -> tuple[NetIdRegistry, dict[str, int]]:
@@ -135,8 +188,6 @@ def pair(
     omits them (the same null-not-omitted convention ``_mismatch``'s own
     docstring pins for ``net`` itself).
     """
-    from .lvs import _name_or_none
-
     return {
         "layout": _name_or_none(a),
         "layout_id": lookup(registry, "layout", keys[0]),
