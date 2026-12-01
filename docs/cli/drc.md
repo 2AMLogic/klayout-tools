@@ -635,6 +635,69 @@ Rules:
 Pin the hash, not a deck version: the hash is the identity (see
 `docs/json-contract.md`).
 
+## Batch backend
+
+`--backend batch` runs one layout's DRC on the batch runner (issue #8360)
+through the same S3 job contract and transport as
+[`klt extract --backend batch`](extract.md#batch-backend) and `klt sim
+--backend batch`: the same `KLT_BATCH_PROVISION_SCRIPT` /
+`KLT_BATCH_JOB_BUCKET` / `KLT_BATCH_REGION` / `KLT_BATCH_PROFILE` /
+`batch-fleet.env` resolution and the same runner-version preflight.
+
+```bash
+klt drc layout/top.gds --deck sky130 --pdk sky130A --format json \
+    --backend batch --expect-deck-hash sha256:<the local run's hash>
+```
+
+- **Host default.** `--backend` > `$KLT_DRC_BACKEND` > `local`. A dedicated
+  variable, not `$KLT_SIM_BACKEND`. `--backend local`, or no backend set, is
+  byte-identical to a run before this flag existed.
+- **One layout per job.** A sweep over many layouts is still one invocation
+  per layout. `--check`, `--rerun`, `--list-rules` and
+  `--list-rule-categories` run on this host; with an explicit
+  `--backend batch` they are refused (exit `1`).
+- **What is uploaded.** The git-tracked files under the layout's checkout
+  (narrow with `--batch-root` / `--batch-include` / `--batch-exclude`, as for
+  `klt extract`; capped at 64 MiB uncompressed) plus a generated
+  `request.json`: the run's own [request document](#request-document), field
+  for field, executed on the runner as `klt drc request.json` with
+  `KLT_DRC_BACKEND=local` (no recursion). Both forms are forwarded: argv flags
+  become request fields. The layout and any `deck_file`, `waivers_file`,
+  `negative_control` or `expect_rule_categories_file` must be tracked files
+  under the root. `--pdk` is required (it selects the runner image and its
+  PDK).
+- **Refused before any S3 write.** `pdk_root`, `klayout_binary` and
+  `keep_deck_artifacts` name host paths the runner cannot see or return; each
+  is refused naming the field. The runner resolves its own PDK and KLayout.
+- **What comes back.** The runner's report becomes this run's report, with
+  runner scratch paths rewritten to your checkout and `environment.remote`
+  added (`job_id`, `state`, instance, `timeout_s`, `capacity_wait_s`,
+  `job_ceiling`, `stderr_tail`). The exit code is recomputed from the
+  report: `0` / `3` / `4` mean what they mean locally. `-o` writes the
+  collected report on this host.
+- **Deck pin and provenance.** `--expect-deck-hash` travels in the request,
+  so the runner asserts it against the deck it actually ran: a mismatch is
+  the usual deck-pin error, reported as the job's failure, never a clean
+  report. `provenance.klayout_version`, `provenance.pdk` and
+  `provenance.deck` are the runner's own. Pin the deck hash on every batch
+  run whose verdict you compare against a local one.
+- **Capacity wait.** `--wait-for-capacity SECONDS`, or the request
+  document's `batch.capacity_wait_s` (the flag wins), waits through a
+  `batch_no_capacity` / `batch_concurrency_cap` launch refusal exactly as
+  `klt sim` does, using the same launch loop. `batch` is accepted only on
+  the batch path; a local run refuses it as an unknown field, and
+  batch-only flags given to a local run are refused.
+- **Timeout and ceiling.** `--batch-timeout-s` (default 3000 s) bounds the
+  runner's `klt drc`; the job's `timeout_seconds` is that plus the batch
+  overhead. One above the fleet's `max_job_seconds` is warned about, or
+  refused with `batch_job_ceiling_exceeded` under
+  `job_ceiling_check: enforce`, before any S3 write. `--timeout-s` keeps its
+  local meaning (the klayout subprocess budget) on the runner.
+- **No fallback, ever.** Every batch failure is exit `1` with a `batch_*`
+  `error.code` where the transport assigns one, or the runner's own error,
+  and names the job id (`error.job_id`); DRC is never run on this host
+  instead.
+
 ## Engine
 
 ### `"curated"` (default)

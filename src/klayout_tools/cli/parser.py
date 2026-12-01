@@ -78,7 +78,12 @@ from ._argv_flags import _record_request_argv_flags as _record_request_argv_flag
 from ._argv_flags import _require_one_input as _require_one_input
 from ._deck_hash_parser_args import add_expect_deck_hash_arg
 from ._doc_paths import DocArgumentParser
-from ._drc_parser_args import add_klayout_app_args, add_rule_listing_args
+from ._drc_parser_args import (
+    DRC_ARGV_FLAG_EXCLUDE,
+    add_klayout_app_args,
+    add_rule_listing_args,
+    add_timeout_and_batch_args,
+)
 from ._lvs_parser_args import add_lvs_parser
 from .parser_artifact import add_artifact_parser
 from .parser_characterize import add_characterize_parser
@@ -3279,16 +3284,7 @@ def _add_drc_parser(subparsers: argparse._SubParsersAction) -> None:
             "provenance.pdk (issue #1901) when given. Overrides $PDK"
         ),
     )
-    drc_parser.add_argument(
-        "--timeout-s",
-        dest="timeout_s",
-        type=float,
-        default=300.0,
-        help=(
-            "wall-clock budget in seconds for the klayout subprocess "
-            "(--engine klayout only)"
-        ),
-    )
+    add_timeout_and_batch_args(drc_parser)
     drc_parser.add_argument(
         "--deck-var",
         dest="deck_var",
@@ -3520,7 +3516,7 @@ def _add_drc_parser(subparsers: argparse._SubParsersAction) -> None:
     _add_format_arg(drc_parser)
     _record_request_argv_flags(
         drc_parser,
-        exclude=(*_REQUEST_ARGV_FLAG_EXCLUDE, "list_rules", "list_rule_categories"),
+        exclude=(*_REQUEST_ARGV_FLAG_EXCLUDE, *DRC_ARGV_FLAG_EXCLUDE),
     )
     drc_parser.set_defaults(
         func=drc_cmd.run,
