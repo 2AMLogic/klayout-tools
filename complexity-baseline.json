@@ -754,11 +754,6 @@
       "complexity": 16
     },
     {
-      "file": "src/klayout_tools/synthesize_arithmetic.py",
-      "function": "_resolve_arithmetic",
-      "complexity": 15
-    },
-    {
       "file": "src/klayout_tools/trajectory.py",
       "function": "_validate_record",
       "complexity": 13
