@@ -210,6 +210,22 @@ forwards `options.mem_per_worker_mb` beside `options.max_workers`; an invalid
 value is the usual error envelope (exit 1) before any upload. No
 `schema_version` bump. See [`docs/cli/sim.md`](cli/sim.md)'s "Memory cap".
 
+`klt sim` corner reports also gain an additive `corners[].memory_kill`
+(issue #8357): present only on a corner killed by `SIGKILL`
+(`engine_killed_by_signal`) whose `engine_killed` diagnostic names a memory
+kill on stated evidence. `{"basis": "kernel_oom_counter", "workers": int,
+"host_memory_bytes": int | null, "oom_kill_delta": int}` when the host
+cgroup's `oom_kill` counter rose during the run, both samples read from the
+same counter file (reported); `{"basis":
+"declared_footprint_exceeds_host", "workers": int, "host_memory_bytes": int,
+"mem_per_worker_mb": number}` when `workers x options.mem_per_worker_mb`
+exceeds the host's available memory (inferred, "probable"). `workers` is the
+pool width (`environment.max_workers`); `host_memory_bytes` is the
+`MemAvailable` (fallback `MemTotal`) the pool was bound with. `code:
+engine_killed` is unchanged; neither basis names a victim unit or an RSS. A
+kill that matches no basis carries no `memory_kill`. No `schema_version`
+bump. See [`docs/cli/sim.md`](cli/sim.md)'s "Memory-kill classification".
+
 `klt sim` also gains an additive `environment.device_multiplier` (issue
 #5779): the device-multiplier lint's findings for instances whose vendor
 `mult` parameter and SPICE `m=` drive multiplier disagree on a subcircuit
@@ -2860,6 +2876,9 @@ human-readable warning lines for the duration of a `--format json`
 invocation; every emitter that can fire ahead of an application error
 routes through the one deferral (`klayout_tools._warn`): the engine-version
 mismatch warning (see [shared `provenance`](#shared-provenance-block)); the
+`klt drc --engine klayout` probe-budget fallback warning (an invalid
+`$KLT_KLAYOUT_PROBE_TIMEOUT_S` on a run that declared no
+`--min-klayout-version`, issue #8383); the
 `klt sim` advisories for ambiguous PDK installs and an ambient ngspice init
 file; the `klt sim` batch-planning warnings (runner-version,
 runner-feature and job-ceiling checks under `warn`, features the client

@@ -1860,6 +1860,14 @@ jobs:
     # in test_drc_asap7_deck.py still skips here: it needs
     # scripts/fetch-pdks.sh's lambdapdk payload, which CI does not fetch.
     #
+    # It also runs tests/test_drc_klayout_engine.py (issue #8451), in its own
+    # step under a no-skip guard: that module's six @_SKIP_NO_KLAYOUT_BINARY
+    # tests are the only real-binary check of `klt drc --engine klayout`'s
+    # preflight/subprocess behaviour, and before #8451 no job ran the file
+    # with the binary, so they skipped on every leg and read as a pass. The
+    # job keeps its ASAP7 name -- a required-check context may be keyed on it
+    # -- so the misnomer is accepted rather than risked.
+    #
     # Its own job rather than an apt step in `test`: installing the binary
     # there would also switch on every other real-binary tier of the suite
     # across the whole matrix.
@@ -1968,6 +1976,42 @@ jobs:
           # (test_packaged_deck_removes_only_the_routed_v1_marker) is its one
           # binary-gated test and likewise only executes here (#7798).
           uv run --frozen --extra dev pytest tests/test_drc_asap7_deck.py tests/test_place_and_route_via_tip.py tests/test_place_and_route_via_enclosure.py tests/test_place_and_route_m4_grid.py -q -rs
+
+      - name: Run the klayout-engine DRC tests against the real binary
+        # tests/test_drc_klayout_engine.py (issue #8451). Its six
+        # @_SKIP_NO_KLAYOUT_BINARY tests drive `klt drc --engine klayout`
+        # through the real binary (preflight, subprocess, CLI end-to-end)
+        # and skip silently -- pytest exits 0 -- on any leg without one.
+        # Before #8451 no job ran the file with the binary, so a provisioning
+        # regression read as a pass (.loom/docs/ci-principles.md, rule 6). A
+        # separate step with its own log, not a fifth file on the `ASAP7 deck
+        # fixtures` line: that step still legitimately skips the shipped-cell
+        # clean run (no lambdapdk payload), so a no-skip guard over ITS output
+        # would be permanently red. `-vv`, not `-v`: pyproject.toml's
+        # `addopts = "-q"` cancels a single `-v` back to dot output, and the
+        # per-test PASSED lines are the evidence the next step and a reviewer
+        # read. `shell: bash` is load-bearing for the reason spelled out at
+        # the FastCap oracle step: it selects `bash -eo pipefail`, so a real
+        # test failure is not masked by `tee`.
+        shell: bash
+        run: |
+          uv run --frozen --extra dev pytest tests/test_drc_klayout_engine.py -vv -rs \
+            | tee pytest-drc-klayout-engine.log
+
+      - name: Assert the klayout-engine binary tests actually ran (no silent skip)
+        # Reads only the log of the step above, never the `ASAP7 deck
+        # fixtures` step's output. pytest exits 0 on a skip, and this file's
+        # only skip gate is the binary this job installs -- so any skip here
+        # means provisioning silently regressed, the "green job that tested
+        # nothing" failure. Both forms are matched: a `-rs` entry
+        # (`SKIPPED [1] <file>:<line>: <reason>`) and the summary line
+        # (`N skipped`).
+        run: |
+          if grep -Eq "^SKIPPED \[|[0-9]+ skipped" pytest-drc-klayout-engine.log; then
+            echo "::error::tests/test_drc_klayout_engine.py reported SKIPPED tests -- the klayout binary was not on PATH or a test's gate was unmet; see pytest-drc-klayout-engine.log." >&2
+            exit 1
+          fi
+          echo "klayout-engine DRC tests ran to completion (not skipped)."
 
   wall-clock-budget:
     name: CI wall-clock budget
