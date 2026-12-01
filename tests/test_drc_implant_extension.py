@@ -344,6 +344,9 @@ def test_extension_spec_rejects_a_rule_it_cannot_apply():
         with pytest.raises(DrcError, match=message):
             validate_implant_extension(declaration(**changes))
     validate_implant_extension(declaration())
+    far = next(rule for rule in get_deck("gf180mcu") if rule.id == FAR)
+    with pytest.raises(DrcError, match=rf"rule '{FAR}': .*butted_spec"):
+        validate_implant_extension(dataclasses.replace(far, butted_spec=None))
     with pytest.raises(ValueError, match="selection"):
         ImplantExtensionSpec(NWELL, DWELL, 0.429, "middle")
     with pytest.raises(ValueError, match="requires comp, nplus and lvpwell"):
