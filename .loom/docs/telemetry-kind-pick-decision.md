@@ -48,6 +48,8 @@ no journal is created, when no OTLP exporter runs.
 | `skipped[]` | array | one `{repo, number, reason}` per skipped candidate listed in `candidates`, plus optional fields set only on work-finder rows. `detail`: a `deferred_file_overlap` row's shared `## Affected Files` paths (`file overlap: a, b`, one line, truncated at 160 chars, #9781), or a `workspace_halted` row's halt cause, only when it is a closed-vocabulary `work_finder::halt_cause` token (`main_red`, `drain`, `weight_zero`, ...; #11811), or an `already_landed` row's evidence (`forge_closed`, `forge_closed_not_planned`, `journal_landed`; #11858); no other disposition's detail (e.g. dispatch-error text) is carried. `disposition` (#11811): the row's own un-collapsed `QueueDisposition` wire name (e.g. `deferred_build_backoff` vs `recheck_interval`, both `reason = backoff`), so a reader can name which back-off or hold skipped it. `held_until` (#11811): RFC 3339 instant the row's time-boxed hold clears, as in `queue.snapshot` (#9311): set for the recheck, dispatch / open-PR back-off, cooldown and retry windows the work finder tracks. All additive (absent otherwise and on older daemons), so `schema_version` stays `2` |
 | `candidate_source` | string | `ready_queue` (work finder), `serving_queue` (the role's `pr-queue` result), `listing` (the issue/PR listings the role read, e.g. Curator), `gate_listing` (fallback: the daemon's gate listing), `none` (nothing observed) |
 | `decisions_observed` | boolean | `true` when the agent's writes were observed, so every candidate without an action is a real skip; `false` when only a ranking was seen, and an unexplained candidate is then in neither `acted` nor `skipped` |
+| `failure_class` | string, optional | role records only, and only when `outcome` is `failure` (#16179): the closed-vocabulary class of the failure, **exactly the value the tick's `role_tick.outcome` record carries** for the same `tick_id` — derived once per tick by `role_tick_telemetry::failure_class_of` (#12028: the class the tick's `role_attempt` span closed with, else the one its refusal site noted, else an explicit `unclassified:pre-launch`), so there is no second classifier and the two records cannot disagree. Absent on every non-failure record, on work-finder records and on older daemons' records. It repeats on every chunk. Additive, so `schema_version` stays `2`. A tick whose whole queue was held is **not** reclassified by this field: a held queue is not why a tick fails (the two traced Champion failures behind #16179 were an exhausted account and a runtime crash, both with the queue already observed), so `outcome` stays `failure` and this field names the fault while `skipped[].reason = operator_hold` names the hold |
+| `queue_unobserved` | object, optional | role records only, and only when `candidate_source` is `none` (#16179): `{paths[]}`, one `{path, status, error_class?, http_status?}` per read path in resolution order — `path` is `serving_queue` (the daemon's own `pr-queue` fetch at the agent's dispatch), `listing` (the listings the agent read through the `gh` front) or `gate_listing` (the daemon's gate listing); `status` is `not_attempted` (the tick made no such read: the role has none, or the tick never launched), `empty` (the read succeeded and held no row of the queue's kind) or `failed`, and a `failed` read carries `error_class` from the closed set `rate_limited`, `auth`, `forbidden`, `not_found`, `server_error`, `transport` (the `gh` call did not complete), `parse` (the response was not the shape the reader expected) or `other`, plus `http_status` when the error named one. The error text itself never leaves the process. Absent on every record with a queue and on older daemons' records, so "everything was held, nothing to do" (a queue, with holds) reads apart from "the queue could not be observed" (`none`, with the failed read named). It repeats on every chunk. Additive, so `schema_version` stays `2` |
 | `workspace_draw` | object, optional | work finder only (#11103), absent when nothing was drawn: `seed` (decimal string), `draws_total`, optional `seed_scheme` / `seed_minute` / `seed_host` (#11683; absent when the seed was pinned: `seed` = first 8 bytes, big-endian, of `sha256(seed_scheme + ":" + seed_minute + ":" + seed_host)` for `seed_scheme` `"loom-draw/v1"`, `seed_minute` a decimal string of `floor(unix_utc_secs/60)`), and `draws[]` (every draw, in order; `seed`, `draws_total` and the three `seed_*` fields repeat on each chunk), each `{candidates[{repo, weight, base_weight, bonus}], total_weight, roll, picked, number}`. Since #11742 `weight` = `base_weight` (the repo's roster weight) + `bonus` (points for a verified red-main fix, very-important or important work), and the draw picked the repo with probability `weight / total_weight`. Records from before #11742 also carry a per-tick `temperature` and per-draw `pool` / `p_min`, with softmax weights on a 1,000,000 scale and no `base_weight` / `bonus`; readers must tolerate both, so `schema_version` stays `2`. Replaying the draws from `seed` and the logged weights reproduces the dispatch order; see [`priority-model.md`](priority-model.md). Absent on every step-engine tick, the only live dispatch path since #11909 (2026-10-14): live draws are in `item_draw.draws[]`. Records written before #12877 keep only the first 50 draws, so `len(draws) < draws_total` on a busy tick is that truncation |
 | `item_draw` | object, optional | step engine only (#11896, one pool since #12185), absent elsewhere and on a tick that drew nothing: the item draws of a tick from one pool of every actionable item across the host's repos. Header (repeats on every chunk): `seed_scheme` (`loom-draw/v3`), `seed_minute`, `seed_host`, `tick_counter` (decimal strings), `draws_total`, `backlog_exponent` (α) and `busy_exponent` (β) (decimal strings that parse back to the same float), `repos[]` (one `{repo, weight, in_flight, items, pool_weight}` per repo in the starting pool, in pool order: `weight` = `w_repo`, `in_flight` = `in_flight_repo`, `items` = `n_items`, `pool_weight` = `S_r`), `closures[]` (`{repo, after_draw, steps}`: a repo the per-repo cap took out of the pool mid-tick is absent from every draw with `draw_index >= after_draw`; with `steps` (absent when empty), only that repo's rows of those steps are, e.g. a repo whose Champion merge the tick spawned loses its other `champion_merge` and `champion_hold_reevaluate` rows, #12494), `weight_overflow[]` (the repos in the pool when Σw overflowed `u64` and the tick's draws stopped), and `excluded[]`, one `{repo, reason, skip_reason, count}` per workspace and weight-0 reason (`reason` is the classifier's pass reason, e.g. `claimed`, `blocked`, `no_stage`, `draft`, or `pool_exhausted` (the step's role has no spawnable account) or `build_backoff`; `skip_reason` is its closed-set mapping, `PickSkipReason::from_exclusion`; a `refused_<reason>` row counts draws a gate or the claim refused; a `merge_in_flight` row counts the repo's merge steps held out of the pool because a Champion merge, this host's or a peer's, was in flight there, and a `deferred_merge_in_flight` row those a merge this tick spawned took out, #12494). `pools[]` (chunked in order): the pool before the first draw, repos in workspace order, each repo's items in item order, `{repo, index, number, issue, pr, step, weight, priority, age_permille, age_source}`; `index` counts across the whole pool and `weight` is the item weight `iw` = `priority × (divisor_min + min(age_minutes, cap_min))`. `draws[]` (chunked in order): `{repo, draw_index, seed, pool_size, total_weight, roll, picked_index, number, issue, pr, step, weight, draw_weight, repo_weight, repo_items, repo_pool_weight, in_flight_repo, actionable, priority, level, lane, age_permille, age_minutes, age_source}`. Draw `i` of the tick is seeded `sha256("loom-draw/v3:" + seed_minute + ":" + seed_host + ":" + tick_counter + ":" + draw_index)`, first 8 bytes big-endian (`v2` also keyed the repo). A pooled item's draw weight is `w_repo × iw × S_r^(α−1) × (1 + in_flight_repo)^(−β)`, computed in floating point over the items still in the pool, scaled so the heaviest weighs `2^40` and rounded to an integer (a positive weight never becomes 0); `draw_weight` is the drawn item's, `repo_items` and `repo_pool_weight` are its repo's `n_items` and `S_r` at that draw, and P = `draw_weight / total_weight`. Draws are without replacement. The roll is `PickRng(seed)` values with rejection of the low `2^64 mod total_weight` ones, then `% total_weight` (no modulo bias). Replay: start from `pools[]` and `repos[]`; for each draw, drop the repos (or, for a closure with `steps`, those rows of the repo) `closures[]` closed by then, weigh the pool left with the formula above, check `seed`, `total_weight`, `roll` and `draw_weight`, and select the first row whose cumulative weight exceeds the roll; that row's position is `picked_index` (`step_dispatch::item_draw::replay_record`). The tick counter is per process, so a restart within a minute reuses that minute's seeds; replay is unaffected. `age_source` is `mirror`, `events`, `created` or `none`. Additive (a `loom-draw/v2` record has no `repos[]`, exponents or `closures[]` and does not replay under v3), so `schema_version` stays `2` |
 | `very_important_demoted` | array, optional | work finder only (#11509), absent when empty: one `{repo, number, holder}` per `loom:very-important` issue the per-workspace cap ranked as important this tick (`holder` keeps the slot; every one, uncapped). Additive, so `schema_version` is unchanged; see [`priority-model.md`](priority-model.md) |
@@ -158,15 +160,17 @@ it, only a hold label names a reason; other candidates are undecided.
 *acted*. The mapping is a total match in
 `PickSkipReason::from_disposition`, so a new disposition must be classified
 there. The step engine's weight-0 exclusions map through the parallel total match
-`PickSkipReason::from_exclusion` (24 wire names: `Exclusion::as_str` and
+`PickSkipReason::from_exclusion` (27 wire names: `Exclusion::as_str` and
 `PassReason::as_str`): `pool_exhausted` → `quota`, `build_backoff` /
 `cooling_down` → `backoff`, `ci_pending` (a Judge step whose PR head has CI
 running, #12042) / `held_at_head` / `author_gate_held` / `conflicting` /
-`stacked` → `backoff`, `frozen` / `operator` / `hard_exclusion` →
-`operator_hold`, `claimed` / `queued` / `merge_in_flight` → `in_flight`,
-`shared_pr` → `pr_open_skip`, `sequenced` → `overlap_chain`, `blocked` →
-`blocked`, `capability_missing` / `host_skip_label` → `host_constraint`,
-`epic` / `tracker` / `proposal` / `no_stage` / `draft` → `no_step`.
+`stacked` / `backstop_held` / `operator_link_unverified` /
+`queue_membership_unknown` → `backoff`,
+`frozen` / `operator` / `hard_exclusion` → `operator_hold`, `claimed` / `queued`
+/ `merge_in_flight` → `in_flight`, `shared_pr` → `pr_open_skip`, `sequenced` →
+`overlap_chain`, `blocked` → `blocked`, `capability_missing` / `host_skip_label`
+→ `host_constraint`, `epic` / `tracker` / `proposal` / `no_stage` / `draft` →
+`no_step`.
 An `extraSkipLabels` match reads differently on the two paths: the step engine
 excludes it as `host_skip_label` → `host_constraint` (#13891), while the
 work-finder role tick skips the same item as disposition `parked` →
@@ -225,6 +229,74 @@ Service cadence and stalls per host: `max(tick_at) - lag(tick_at)` over the same
 filter grouped by `role, host`, restricted to `chunk_index = 0` so the chunks of
 one tick are not counted as multiple ticks.
 
+### Why a failed role tick failed (#16179)
+
+Every failed role tick's record carries a `failure_class`, and a record whose
+whole queue was held is countable apart from a fault, so the two questions the
+issue asks — *why did Champion fail*, and *how many of those were merely a held
+queue* — are one query each. Both read `chunk_index = 0` (the header repeats,
+so one chunk per tick is enough), and both are **not yet run against a live
+SigNoz or the pinned ClickHouse**.
+
+```sql
+-- Failed Champion ticks over a day, by the class of the failure; a row with
+-- no class is an older daemon's record (the field ships with #16179).
+SELECT
+  JSONExtractString(body, 'failure_class')                AS failure_class,
+  count()                                                AS ticks,
+  countIf(JSONExtractString(body, 'candidate_source') = 'none') AS queue_unobserved_ticks
+FROM signoz_logs.distributed_logs_v2
+WHERE attributes_string['loom.kind'] = 'pick.decision'
+  AND JSONExtractString(body, 'role') = 'champion'
+  AND JSONExtractString(body, 'outcome') = 'failure'
+  AND JSONExtractUInt(body, 'chunk_index') = 0
+  AND timestamp >= toUnixTimestamp64Nano(toDateTime64('2026-11-28 12:00:00', 9) - INTERVAL 1 DAY)
+  AND timestamp <  toUnixTimestamp64Nano(toDateTime64('2026-11-28 12:00:00', 9))
+GROUP BY failure_class
+ORDER BY ticks DESC
+```
+
+Held-queue ticks apart from faults: among the same failed ticks, the ones whose
+every candidate was skipped `operator_hold` are a held queue the tick observed
+and could not act on; the rest had work in front of them when they failed. For
+a tick that observed no queue at all (`candidate_source = none`), the per-read
+`queue_unobserved.paths[]` says whether a read failed and how:
+
+```sql
+-- Failed Champion ticks: held queue vs. work pending vs. no queue observed,
+-- with the read that failed for the last group.
+SELECT
+  multiIf(
+    JSONExtractString(body, 'candidate_source') = 'none', 'queue_unobserved',
+    length(JSONExtractArrayRaw(body, 'skipped')) > 0
+      AND length(JSONExtractArrayRaw(body, 'skipped')) = JSONExtractUInt(body, 'candidates_total')
+      AND arrayAll(s -> JSONExtractString(s, 'reason') = 'operator_hold',
+                   JSONExtractArrayRaw(body, 'skipped')), 'held_queue',
+    'work_pending')                                       AS shape,
+  JSONExtractString(body, 'failure_class')                AS failure_class,
+  arrayStringConcat(arrayMap(
+    p -> concat(JSONExtractString(p, 'path'), ':', JSONExtractString(p, 'status'),
+                if(JSONExtractString(p, 'error_class') = '', '',
+                   concat(':', JSONExtractString(p, 'error_class')))),
+    JSONExtractArrayRaw(body, 'queue_unobserved', 'paths')), ',') AS reads,
+  count()                                                AS ticks
+FROM signoz_logs.distributed_logs_v2
+WHERE attributes_string['loom.kind'] = 'pick.decision'
+  AND JSONExtractString(body, 'role') = 'champion'
+  AND JSONExtractString(body, 'outcome') = 'failure'
+  AND JSONExtractUInt(body, 'chunk_index') = 0
+  AND JSONExtractString(body, 'chunk_count') = '1'
+  AND timestamp >= toUnixTimestamp64Nano(toDateTime64('2026-11-28 12:00:00', 9) - INTERVAL 1 DAY)
+  AND timestamp <  toUnixTimestamp64Nano(toDateTime64('2026-11-28 12:00:00', 9))
+GROUP BY shape, failure_class, reads
+ORDER BY ticks DESC
+```
+
+(`held_queue` compares `len(skipped[])` with `candidates_total`, which is only
+the tick's own verdict on an unsplit record — a chunked one spreads its
+`skipped[]` across chunks — so the filter keeps `chunk_count = 1`; `reads` is
+`''` for a tick that did observe a queue.)
+
 ## Record volume
 
 > **Step dispatch (#11894, live since #11909).** Item roles have left the fixed role-runner cadences, so this table no longer holds for Curator, Judge and Doctor. Work-finder records carry `item_draw` (the step, the weight terms, `age_source`, and `weight_overflow`), and each work-finder row's `stage` names its step. See [`docs/design/work-finder-step-dispatch.md`](https://github.com/2AMLogic/loom/blob/main/docs/design/work-finder-step-dispatch.md) §12.
@@ -266,7 +338,7 @@ if volume proves unacceptable.
 (`chunk_index` 0 and `chunk_count` 1 when unsplit; additive, `schema_version`
 stays `2`). Chunks of one
 tick share `tick_id` and repeat the header (`role`, `host`, timestamps,
-`outcome`, `dispatch_result`, `candidates_total`, `candidate_source`, `decisions_observed`,
+`outcome`, `dispatch_result`, `failure_class`, `queue_unobserved`, `candidates_total`, `candidate_source`, `decisions_observed`,
 `workspace_draw.seed` / `draws_total` / `seed_scheme` /
 `seed_minute` / `seed_host`); the list entries are packed in order, so
 concatenating the chunks' lists in `chunk_index` order reproduces the original.

@@ -24,7 +24,7 @@ AI development workers using git worktrees and a forge (GitHub or Gitea) as the
 coordination layer, via manual roles, continuous autonomous orchestration (the
 Rust `loom-daemon` binary), and a local tmux agent pool.
 
-**Loom Repository**: https://github.com/rjwalters/loom
+**Loom Repository**: https://github.com/2AMLogic/loom
 
 > **Forge note**: The `gh` commands shown below are for GitHub. For Gitea
 > repositories, Loom's scripts handle API calls internally — the label-based
@@ -61,7 +61,7 @@ Spawn and manage a background pool of autonomous agents (tmux sessions) from
 ./.loom/bin/loom stop     # Graceful shutdown of the pool
 ```
 
-Full command reference (including `attach`/`logs`/`health`/`scale`) and the
+Full command reference (including `attach`/`logs`/`health`) and the
 legacy-wrapper/session-safety notes: [`.loom/docs/agent-pool-cli.md`](docs/agent-pool-cli.md).
 
 > For single-issue lifecycle orchestration prefer `/loom:sweep <issue>` (Tier 1),
@@ -233,6 +233,21 @@ Curator → Builder → Judge → Doctor (if needed) → Merge
 `loom:review-requested` is only the Builder stage. **`/loom:sweep` runs all
 stages automatically** — prefer it to avoid skipping any.
 
+**Spawning a role subagent with its configured model (attended path,
+#13956)**: before `Task(subagent_type="loom-<role>")`, resolve the role's
+model from the config chain — `./.loom/scripts/resolve-role-model.sh <role>
+--json` (explicit `--model` > `terminals[].roleConfig.model` >
+`.loom/roles/<role>.json` `suggestedModel` > inherit, with the supplying tier
+reported as `source`) — and pass the record's `task_model` field (the
+alias-only form of `model`; a pinned ID is rejected there) as the Task tool's
+`model` parameter. `task_model: null` / `"source": "inherit"` ⇒
+omit the parameter; the subagent inherits the parent session's model, so an
+unconfigured workspace behaves exactly as before. Per-role models are set in
+`.loom/config.json` or the per-host `.loom-local/local.json` (never in the
+shipped agent files — see [`.loom/docs/model-selection.md`](docs/model-selection.md)
+§ "Attended subagents"); the Task tool has no effort knob, so `roleEfforts`
+stays a daemon-path setting.
+
 **Operator-session lane (the one Curator-skip exemption)**: an operator driving
 the session tools may skip Curator and label a new issue `loom:building`
 at filing time — but **only** when *both* hold: (1) the acceptance criterion is
@@ -365,7 +380,7 @@ concurrency errors are covered in
 
 ## Resources
 
-- **Main Repository**: https://github.com/rjwalters/loom
+- **Main Repository**: https://github.com/2AMLogic/loom
 - **Role Definitions**: `.loom/roles/*.md`
 - **Configuration**: `.loom/config.json` (committed, team-shared) ·
   `.loom-local/local.json` (gitignored — settings true of THIS host only, e.g.
@@ -390,8 +405,8 @@ concurrency errors are covered in
 ## Support
 
 For issues with Loom itself:
-- **GitHub Issues**: https://github.com/rjwalters/loom/issues
-- **Documentation**: https://github.com/rjwalters/loom/blob/main/CLAUDE.md
+- **GitHub Issues**: https://github.com/2AMLogic/loom/issues
+- **Documentation**: https://github.com/2AMLogic/loom/blob/main/CLAUDE.md
 
 For issues specific to this repository, use the repository's normal issue
 tracker; tag issues with Loom-related labels when applicable.
