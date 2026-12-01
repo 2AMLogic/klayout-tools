@@ -63,12 +63,6 @@
       "count": 1
     },
     {
-      "file": "src/klayout_tools/cli/kb_cmd.py",
-      "code": "arg-type",
-      "message": "Argument 2 to \"render_table\" has incompatible type \"list[tuple[Any | str, Any | str, Any | str]]\"; expected \"list[tuple[str, ...]]\"",
-      "count": 1
-    },
-    {
       "file": "src/klayout_tools/cli/layers_cmd.py",
       "code": "assignment",
       "message": "Incompatible types in assignment (expression has type \"tuple[str, str, str, str, str, str, str, str]\", variable has type \"tuple[str, str, str, str, str]\")",

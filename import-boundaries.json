@@ -518,7 +518,8 @@
       "description": "`klt kb` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.kb_cmd",
-        "klayout_tools.kb"
+        "klayout_tools.kb",
+        "klayout_tools.kb_recheck"
       ]
     },
     "array_check": {
