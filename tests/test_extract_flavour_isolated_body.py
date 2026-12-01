@@ -17,6 +17,10 @@ D0 and D1 each sit in their own DNWELL island with drawn LVPWELL (204/0),
 Nplus over the device active (32/0) and a labelled P+ tie. D2 sits outside
 every island with no tie. The foundry runset names D2's body `SUB`; the
 curated deck's substrate global is `vsubs`.
+
+Issue #8364 adds the flavour x isolation combinations #8343 left untested:
+a dummy-suppressed gate in an island, a mirrored LDNMOS, and sky130's
+ring-gated `dnwell` islands with an `hvi` NMOS.
 """
 
 from __future__ import annotations
@@ -30,7 +34,12 @@ import pytest
 from helpers.gf180mcu_ldmos import make_ldmos_layout
 from klayout_tools.decks import get_extraction_deck
 from klayout_tools.extract import _describe_devices, _extract_netlist, run_extract
-from test_extract import _make_pdk_install, _nfet_by_drain, _write_gds
+from test_extract import (
+    _draw_sky130_nmos,
+    _make_pdk_install,
+    _nfet_by_drain,
+    _write_gds,
+)
 
 DUALGATE = (55, 0)
 
@@ -206,10 +215,12 @@ def test_isolation_disabled_keeps_global_body_for_flavoured_nmos():
     assert _netlist_text(layout, disabled)[0] == text
 
 
-def test_isolated_ldnmos_keeps_distinct_source_and_drain(tmp_path):
+@pytest.mark.parametrize("mirrored", [False, True], ids=["drain-right", "mirrored"])
+def test_isolated_ldnmos_keeps_distinct_source_and_drain(tmp_path, mirrored):
     """`10v0_asym_n` takes the same split: inside a DNWELL island its body
-    is the island net and its `tS`/`tD` terminals stay ordered D, G, S."""
-    layout = make_ldmos_layout("n")
+    is the island net and its `tS`/`tD` terminals stay ordered D, G, S,
+    whichever side of the gate the drain marker is drawn on."""
+    layout = make_ldmos_layout("n", mirrored=mirrored)
     top = layout.top_cell()
     _draw(top, (12, 0), kdb.Box(-2500, -2500, 5000, 3000))  # DNWELL
     _tie(top, -800, None)
@@ -224,3 +235,93 @@ def test_isolated_ldnmos_keeps_distinct_source_and_drain(tmp_path):
         if line.startswith("M")
     )
     assert card.split()[1:4] == ["D", "G", "S"]
+
+
+GF180_DUMMY = (100, 50)
+
+
+@pytest.mark.parametrize("island", [True, False], ids=["in-island", "no-island"])
+def test_dummy_marked_flavoured_nmos_in_island_stays_suppressed(tmp_path, island):
+    """A `dummy` marker over only D0's 6 V gate drops D0 alone, whether or
+    not D0 sits in a DNWELL island: the island split must not bring the
+    suppressed gate back, and the drop is counted once."""
+    layout = _three_unit_layout((True, True, True))
+    if not island:
+        layout.top_cell().shapes(layout.layer(12, 0)).clear()
+    _draw(layout.top_cell(), GF180_DUMMY, kdb.Box(700, -300, 1300, 1300))
+    report = _extract(layout, tmp_path, "dummy")
+    assert report["device_counts"] == {"nfet": 2}
+    assert report["dummy_devices_dropped"] == 1
+    drains = {_nfet_by_drain(report["devices"], f"D{i}")["nets"]["d"] for i in (1, 2)}
+    assert drains == {"D1", "D2"}
+    assert not any(d["nets"]["d"] == "D0" for d in report["devices"])
+    d1_body = _nfet_by_drain(report["devices"], "D1")["nets"]["b"]
+    assert d1_body == ("TIE1" if island else "TIE0|TIE1")
+
+
+def _sky130_ring_layout(ring: str, *, hvi: bool) -> kdb.Layout:
+    """D0 inside a sky130 `dnwell` (64/18) plate, D1 far outside it; neither
+    has a tap. `hvi` draws the 5 V marker (75/20) over D0 only. `ring`
+    ("closed" | "open" | "none") draws an n-well (64/20) ring round the
+    plate; "open" leaves a gap in its left side."""
+    layout = kdb.Layout()
+    top = layout.create_cell("TOP")
+    _draw_sky130_nmos(top, layout, 0, "S0", drain_label="D0")
+    _draw_sky130_nmos(top, layout, 20000, "S1", drain_label="D1")
+    if hvi:
+        _draw(top, (75, 20), kdb.Box(-500, -500, 2500, 1500))
+    _draw(top, (64, 18), kdb.Box(-1500, -1500, 3500, 2500))
+    sides = [
+        kdb.Box(-2500, -2500, 4500, -1000),
+        kdb.Box(-2500, 2000, 4500, 3500),
+        kdb.Box(3000, -2500, 4500, 3500),
+    ]
+    if ring == "closed":
+        sides.append(kdb.Box(-2500, -2500, -1000, 3500))
+    elif ring == "open":
+        sides += [kdb.Box(-2500, -2500, -1000, 0), kdb.Box(-2500, 1000, -1000, 3500)]
+    else:
+        sides = []
+    for box in sides:
+        _draw(top, (64, 20), box)
+    return layout
+
+
+@pytest.mark.parametrize("hvi", [True, False], ids=["hvi", "default-class"])
+@pytest.mark.parametrize(
+    ("ring", "expected"),
+    [
+        ("closed", ["vsubs_iso0", "vsubs"]),
+        ("open", ["vsubs", "vsubs"]),
+        ("none", ["vsubs", "vsubs"]),
+    ],
+    ids=["closed-ring", "open-ring", "no-ring"],
+)
+def test_sky130_flavoured_nmos_island_needs_closed_nwell_ring(
+    tmp_path, ring, expected, hvi
+):
+    """sky130 gates `dnwell` islands on a closed n-well ring
+    (`substrate_isolation_needs_nwell_ring`). An `hvi` NMOS follows the same
+    rule as a default-class one (the `default-class` rows): its own island
+    body only when the ring is closed, the shared `vsubs` otherwise. `--pdk`
+    shows D0 kept its `g5v0d10v5` binding in every case."""
+    root = _make_pdk_install(tmp_path, "sky130A")
+    path = _write_gds(_sky130_ring_layout(ring, hvi=hvi), tmp_path / "ring.gds")
+    report = run_extract(
+        path,
+        "sky130",
+        output=str(tmp_path / "ring.spice"),
+        pdk_variant="sky130A",
+        pdk_root=root,
+    )
+    assert report["device_counts"] == {"nfet": 2}
+    bodies = [_nfet_by_drain(report["devices"], f"D{i}")["nets"]["b"] for i in (0, 1)]
+    assert bodies == expected
+    cards = {
+        next(tok for tok in line.split() if tok.startswith("D")): line
+        for line in Path(report["netlist_path"]).read_text().splitlines()
+        if line.startswith("X")
+    }
+    d0_model = "nfet_g5v0d10v5" if hvi else "nfet_01v8"
+    assert f"sky130_fd_pr__{d0_model} " in cards["D0"]
+    assert "sky130_fd_pr__nfet_01v8 " in cards["D1"]
