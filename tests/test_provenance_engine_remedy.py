@@ -15,7 +15,7 @@ from klayout_tools import _provenance
 def _capture_mismatch_warning(monkeypatch, capsys, reinstall_spec):
     """Drive `build_provenance` into the mismatch-warning path with a forced
     reinstall spec, returning the captured stderr. Patches build identity
-    resolution (`build_version`/`_klt_build_handle`) so no git probe of the
+    resolution (`build_version`/`klt_build_handle`) so no git probe of the
     dev checkout runs -- mirroring
     `test_build_provenance_mismatch_check_does_not_shell_out`'s isolation --
     which keeps the no-subprocess guard below about the warning itself."""
@@ -26,9 +26,7 @@ def _capture_mismatch_warning(monkeypatch, capsys, reinstall_spec):
         build_identity, "recorded_klayout_version_expected", lambda: "0.30.10"
     )
     monkeypatch.setattr(build_identity, "build_version", lambda: "0.9.2")
-    monkeypatch.setattr(
-        _provenance, "_klt_build_handle", lambda: (None, reinstall_spec)
-    )
+    monkeypatch.setattr(_provenance, "klt_build_handle", lambda: (None, reinstall_spec))
     prov = _provenance.build_provenance(include_klayout_version_mismatch=True)
     assert prov["klayout_version_mismatch"] is True
     return capsys.readouterr()

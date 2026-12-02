@@ -1420,7 +1420,7 @@ def test_replay_each_quiet_main_run_against_its_own_peers_stays_green(
     tmp_path: Path,
 ) -> None:
     """The false-positive floor: leave-one-out over the fifteen measured
-    baseline-branch runs. Every one of them must pass when judged against the
+    historical main runs. Every one of them must pass when judged against the
     other fourteen -- a model that reddens ordinary green runs is no better
     than the fixed ceiling it replaces."""
     fixture = _measured()

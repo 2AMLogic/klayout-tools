@@ -231,6 +231,7 @@
       "modules": [
         "klayout_tools.cli.env_provenance_cmd",
         "klayout_tools.env_provenance",
+        "klayout_tools.env_provenance_check_engine",
         "klayout_tools.env_provenance_json_stream",
         "klayout_tools.env_provenance_scrub",
         "klayout_tools.env_provenance_walk"
@@ -517,7 +518,8 @@
       "description": "`klt kb` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.kb_cmd",
-        "klayout_tools.kb"
+        "klayout_tools.kb",
+        "klayout_tools.kb_recheck"
       ]
     },
     "array_check": {
@@ -599,6 +601,7 @@
         "klayout_tools.lvs_gate_level",
         "klayout_tools.lvs_gate_level_convert",
         "klayout_tools.lvs_gate_level_preparation",
+        "klayout_tools.lvs_gate_level_prune",
         "klayout_tools.lvs_hierarchy",
         "klayout_tools.lvs_known_limits",
         "klayout_tools.lvs_label_coverage",
@@ -746,6 +749,7 @@
         "klayout_tools.pdk_output_dbu",
         "klayout_tools.pdk_pcell",
         "klayout_tools.pdk_pcell_checks",
+        "klayout_tools.pdk_root_token",
         "klayout_tools.pdk_spice_cards",
         "klayout_tools.pdk_spice_writer",
         "klayout_tools.pdk_stackup",
