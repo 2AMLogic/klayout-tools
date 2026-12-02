@@ -274,6 +274,15 @@ _WRITER_BOUND_POLY = frozenset(
 )
 
 
+def _fake_pdk_install(tmp_path: Path) -> str:
+    """A fabricated gf180mcuD install root. Only `find_pdk`'s directory probe
+    is exercised by the writer (the curated binding table reads nothing off
+    disk), so these tests do not need the real PDK and run on a CI runner."""
+    root = tmp_path / "pdk_install"
+    (root / "gf180mcuD" / "libs.tech").mkdir(parents=True)
+    return str(root)
+
+
 def _pdk_spice(tmp_path: Path, poly_res: str) -> list[str]:
     """The `X` cards `klt extract --pdk gf180mcuD --deck-option poly_res=…`
     writes for one Dualgate 4x4 um body."""
@@ -283,6 +292,7 @@ def _pdk_spice(tmp_path: Path, poly_res: str) -> list[str]:
         "gf180mcu",
         output=str(output),
         pdk_variant="gf180mcuD",
+        pdk_root=_fake_pdk_install(tmp_path),
         deck_options={"poly_res": poly_res},
     )
     return [line.strip() for line in output.read_text().splitlines() if line[:1] == "X"]
