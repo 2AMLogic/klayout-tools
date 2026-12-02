@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 from collections.abc import Callable
 from typing import Any
 
@@ -308,6 +309,44 @@ def with_unfinished(
         "resumable": True,
         "shard_map": _batch_common.repo_relative_str(manifest.path),
     }
+
+
+def attach_shard(fleet: Any, shard_points: list[Any], index: int) -> Any:
+    """One shard of ``--attach <shard map>`` (issue #4620): re-attach the job
+    the map records for it, never submit one. A shard the map has no matching
+    job for is lost (``--collect-partial`` first reads its status once)."""
+    manifest = fleet.manifest
+    prior = manifest.prior.get(str(index)) if manifest is not None else None
+    if prior is None or prior["units_sha256"] != sim_batch._units_digest(shard_points):
+        raise sim_batch.BatchError(
+            f"--attach: the shard map has no job for shard {index} "
+            f"({len(shard_points)} unit(s); they differ from the submitted ones)",
+            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+        )
+    if fleet.collect_partial:
+        gate_partial_shard(fleet, index, prior)
+    attached = fleet._run_job(
+        shard_points,
+        str(prior["job_id"]),
+        attach=True,
+        index=index,
+        launch_if_unlaunched=prior.get("state") == "submitted",
+    )
+    sim_batch._mark_collected(manifest, index, attached)
+    return sim_batch._mark_resumed(attached, True)
+
+
+def warn_unlaunched(manifest: Any, hosts: int) -> None:
+    """Tell the caller about shards left submitted but never launched, and how
+    to launch them (issue #3896)."""
+    if manifest is None or not manifest.unlaunched():
+        return
+    print(
+        f"klt sim: {manifest.unlaunched()} of {hosts} batch job(s) were "
+        f"submitted but never launched; rerun with --resume and the "
+        f"same outdir to launch them (shard map: {manifest.path})",
+        file=sys.stderr,
+    )
 
 
 def attach_batch_shards(
