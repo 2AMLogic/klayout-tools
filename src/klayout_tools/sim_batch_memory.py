@@ -103,8 +103,12 @@ FITS_ALL, FITS_SOME, FITS_NONE = "all", "some", "none"
 #: call (preflight *and* submit, per member). A failed read is never cached,
 #: so one transient failure does not silence the check for the rest of the
 #: process. A cached ``observed_at`` is the original read's, so no report
-#: implies a fresher read than it got.
-_ADMISSION_CACHE: dict[tuple[str, ...], tuple[list[dict[str, Any]], str]] = {}
+#: implies a fresher read than it got. An entry holds immutable
+#: ``(type, memory_mib)`` pairs, never dicts: every assessment, on any
+#: ``--batch-set`` worker thread, builds its own candidate dicts from them, so
+#: one member's ``fits`` can never overwrite another's.
+_AdmittedMemory = tuple[tuple[str, int], ...]
+_ADMISSION_CACHE: dict[tuple[str, ...], tuple[_AdmittedMemory, str]] = {}
 
 
 class _Unavailable(Exception):
@@ -228,9 +232,9 @@ def _admission(
 
 def _memory_lookup(
     config: BatchConfig, run: remote_transport.CommandRunner, types: list[str]
-) -> list[dict[str, Any]]:
+) -> _AdmittedMemory:
     """One ``describe-instance-types`` for every admitted type:
-    ``[{"type", "memory_mib"}]`` in ``types`` order. A type the lookup does
+    ``((type, memory_mib), ...)`` in ``types`` order. A type the lookup does
     not answer for fails the whole read rather than shrinking the candidate
     set, which could turn a fitting demand into a refusal."""
     invalid = "invalid ec2 describe-instance-types output"
@@ -261,12 +265,12 @@ def _memory_lookup(
             "memory_lookup_failed",
             "ec2 describe-instance-types omitted an admitted type",
         )
-    return [{"type": entry, "memory_mib": memory[entry]} for entry in types]
+    return tuple((entry, memory[entry]) for entry in types)
 
 
 def _admitted_memory(
     config: BatchConfig, run: remote_transport.CommandRunner
-) -> tuple[list[dict[str, Any]], str]:
+) -> tuple[_AdmittedMemory, str]:
     key = _cache_key(config)
     cached = _ADMISSION_CACHE.get(key)
     if cached is not None:
@@ -377,7 +381,7 @@ def assess_instance_memory(
     }
     run = runner if runner is not None else sim_batch._run_subprocess
     try:
-        candidates, observed_at = _admitted_memory(config, run)
+        admitted, observed_at = _admitted_memory(config, run)
     except _Unavailable as exc:
         assessment["reason"] = exc.reason
         if not quiet:
@@ -389,8 +393,16 @@ def assess_instance_memory(
                 "instance-memory check"
             )
         return assessment
-    for candidate in candidates:
-        candidate["fits"] = assessment["required_mib"] <= candidate["memory_mib"]
+    # Fresh dicts per call: the cached pairs are shared across calls and
+    # threads, and a candidate's ``fits`` is this assessment's own verdict.
+    candidates = [
+        {
+            "type": entry_type,
+            "memory_mib": memory_mib,
+            "fits": assessment["required_mib"] <= memory_mib,
+        }
+        for entry_type, memory_mib in admitted
+    ]
     fitting = sum(candidate["fits"] for candidate in candidates)
     assessment.update(assessed=True, candidates=candidates, observed_at=observed_at)
     if fitting == len(candidates):

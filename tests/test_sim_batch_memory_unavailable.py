@@ -327,6 +327,55 @@ def test_read_is_made_once_per_fleet_configuration(tmp_path, check):
     assert second["instance_memory"]["observed_at"] == OBSERVED_AT
 
 
+def _fits(assessment):
+    return [candidate["fits"] for candidate in assessment["candidates"]]
+
+
+def test_assessments_sharing_a_cached_read_do_not_share_candidates(tmp_path):
+    """Two demands behind one cache hit each keep their own verdicts.
+
+    The first assessment is read back *after* the others have run: a cached
+    candidate dict mutated in place by a later call would rewrite its
+    ``fits`` and leave ``fits: "all"`` beside candidates that do not fit.
+    """
+    runner = _FakeRunner()
+    _fleet(runner)
+
+    first = _plan(tmp_path, runner, mem=1000, workers=1)["instance_memory"]
+    second = _plan(tmp_path, runner, mem=5120, workers=8)["instance_memory"]
+    third = _plan(tmp_path, runner, mem=70000, workers=1)["instance_memory"]
+
+    assert _read_kinds(runner) == ["admission", "ec2"]
+    assert (first["fits"], second["fits"], third["fits"]) == ("all", "some", "none")
+    assert _fits(first) == [True] * 6
+    assert _fits(second) == [m >= 40960 for m in MEMORY.values()]
+    assert _fits(third) == [False] * 6
+    candidate_lists = [a["candidates"] for a in (first, second, third)]
+    assert len({id(lst) for lst in candidate_lists}) == 3
+    candidates = [c for lst in candidate_lists for c in lst]
+    assert len({id(c) for c in candidates}) == len(candidates)
+    # Each assessment's report is self-consistent: its verdict is the one its
+    # own candidates give.
+    for assessment in (first, second, third):
+        fitting = sum(_fits(assessment))
+        expected = "all" if fitting == 6 else "some" if fitting else "none"
+        assert assessment["fits"] == expected
+    assert [c["type"] for c in first["candidates"]] == list(MEMORY)
+    assert [c["memory_mib"] for c in first["candidates"]] == list(MEMORY.values())
+
+
+def test_cached_read_holds_no_mutable_candidates(tmp_path):
+    runner = _FakeRunner()
+    _fleet(runner)
+
+    _plan(tmp_path, runner, mem=5120, workers=8)
+
+    (entry,) = memory._ADMISSION_CACHE.values()
+    admitted, observed_at = entry
+    assert admitted == tuple(MEMORY.items())
+    assert observed_at == OBSERVED_AT
+
+
 def test_cache_is_keyed_on_the_fleet_configuration(tmp_path):
     runner = _FakeRunner()
     for _ in range(3):
