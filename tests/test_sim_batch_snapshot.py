@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers.subprocess_fakes import uploaded_input_bytes, uploaded_request_of
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from test_sim_batch_receipt_closure import (
@@ -186,21 +187,35 @@ def test_receipt_key_keeps_a_rewritten_pdk_lib_outside_the_include_key(
 
 
 @pytest.mark.parametrize("client_ohms", [1000, 900], ids=["unchanged", "edited"])
-def test_shard_attach_reports_its_own_captured_closure(
-    tmp_path, monkeypatch, client_ohms
+@pytest.mark.parametrize("attach", [False, True], ids=["fresh", "attach"])
+def test_sharded_run_reports_its_own_captured_closure(
+    tmp_path, monkeypatch, client_ohms, attach
 ):
     runner, path, artifacts = _divider(tmp_path, monkeypatch, nested=True)
     request = json.loads(path.read_text())
     request["batch"]["max_units_per_job"] = 2
     path.write_text(json.dumps(request))
-    submission = sim.run_sim(str(path), artifacts_dir=artifacts, submit_only=True)
-    assert len(submission["shards"]) == 2
-    for shard in submission["shards"]:
-        worker = json.loads(_runner_report(1000, _staged(1000)))
-        start, count = shard["unit_start"], shard["unit_count"]
-        worker["corners"] = worker["corners"][start : start + count]
-        worker["corner_count"] = worker["passed"] = count
-        runner.outputs_by_job[shard["job_id"]] = {"report.json": json.dumps(worker)}
+
+    def supply_shard_report(argv, timeout_s):
+        uploaded = uploaded_request_of(argv)
+        if uploaded is not None:
+            document, job_id = uploaded
+            assert uploaded_input_bytes(argv)["load.inc"] == b"R2 out 0 1000\n"
+            supplies = {p["supply_v"]["vdd"] for p in document["_explicit_points"]}
+            worker = json.loads(_runner_report(1000, _staged(1000)))
+            worker["corners"] = [
+                c for c in worker["corners"] if c["supply_v"]["vdd"] in supplies
+            ]
+            worker["corner_count"] = worker["passed"] = len(supplies)
+            runner.outputs_by_job[job_id] = {"report.json": json.dumps(worker)}
+        return runner(argv, timeout_s)
+
+    monkeypatch.setattr(sb, "_run_subprocess", supply_shard_report)
+    manifest = None
+    if attach:
+        submission = sim.run_sim(str(path), artifacts_dir=artifacts, submit_only=True)
+        assert len(submission["shards"]) == 2
+        manifest = submission["manifest_path"]
 
     leaf = tmp_path / "sub/load.inc"
     leaf.write_text(f"R2 out 0 {client_ohms}\n")
@@ -212,12 +227,11 @@ def test_shard_attach_reports_its_own_captured_closure(
 
     monkeypatch.setitem(sim._BACKENDS, "batch", dispatch_after_edit)
     runner.calls.clear()
-    result = sim.run_sim(
-        str(path), artifacts_dir=artifacts, attach_job_id=submission["manifest_path"]
-    )
+    result = sim.run_sim(str(path), artifacts_dir=artifacts, attach_job_id=manifest)
+    assert result["status"] == "pass"
     env = result["environment"]
     assert _collections(runner) == 2
-    assert not runner.argvs_matching("launch")
+    assert len(runner.argvs_matching("launch")) == (0 if attach else 2)
     assert [e["sha256"] for e in env["netlist_closure"]] == _source(
         client_ohms, nested=True
     )
@@ -225,4 +239,7 @@ def test_shard_attach_reports_its_own_captured_closure(
     for job in env["remote"]["fleet"]:
         assert job["netlist_closure_verified_by"] == "worker"
         assert job["runner_netlist_closure"][-1]["sha256"] == _staged(1000)[-1]
-    assert env["netlist_closure_scope"] == "client-at-collection"
+    if attach:
+        assert env["netlist_closure_scope"] == "client-at-collection"
+    else:
+        assert "netlist_closure_scope" not in env

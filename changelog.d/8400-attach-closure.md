@@ -18,5 +18,6 @@
   with `batch_netlist_digest_mismatch` after one collection, and a legacy
   runner is checked against its top deck as before. A report whose closure is
   only the collecting client's scan says so with
-  `netlist_closure_scope: "client-at-collection"`; a fresh submission, a
-  matching receipt or a matching runner report reports `"staged"`.
+  `netlist_closure_scope: "client-at-collection"`; a fresh single-job submission, a
+  matching receipt or a matching runner report yields `"staged"`. A fresh
+  sharded, local or SSH run omits the scope for its pre-dispatch scan.

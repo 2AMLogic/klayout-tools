@@ -117,6 +117,7 @@ def test_netlist_digests_captured_before_dispatch_survive_midrun_edit(
     env = report["environment"]
     assert env["netlist_sha256"] == pre_edit["body.spice"]
     assert env["netlist_sha256_scope"] == "staged"
+    assert "netlist_closure_scope" not in env
     # Resolution order: the netlist first, then each include (issue #2799).
     assert [entry["sha256"] for entry in env["netlist_closure"]] == [
         pre_edit["body.spice"],

@@ -162,8 +162,8 @@ class NetlistDigests:
     sweep dispatches any corner (issue #5569).
 
     ``environment.netlist_sha256``, the ``.include`` closure and
-    ``provenance.input.content_hash`` all pin the bytes the job was staged
-    with. Re-reading the file at report assembly -- minutes to hours after a
+    ``provenance.input.content_hash`` describe the files this invocation captured
+    before dispatch. Re-reading the file at report assembly -- minutes to hours after a
     ``batch`` submit -- would let an edit in between change what the report
     claims to pin, or crash the epilogue on a file deleted meanwhile.
 

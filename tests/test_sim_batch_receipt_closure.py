@@ -183,9 +183,14 @@ def test_submit_only_receipt_records_the_include_closure(tmp_path, monkeypatch, 
     ]
 
 
-def test_blocking_receipt_records_the_include_closure(tmp_path, monkeypatch):
+@pytest.mark.parametrize("worker_closure", [True, False], ids=["worker", "legacy"])
+def test_blocking_receipt_records_the_include_closure(
+    tmp_path, monkeypatch, worker_closure
+):
     runner, path, artifacts = _divider(tmp_path, monkeypatch)
-    runner.outputs = {"report.json": _runner_report(1000, _staged(1000))}
+    runner.outputs = {
+        "report.json": _runner_report(1000, _staged(1000), closure=worker_closure)
+    }
 
     report = sim.run_sim(str(path), artifacts_dir=artifacts)
 
@@ -194,7 +199,9 @@ def test_blocking_receipt_records_the_include_closure(tmp_path, monkeypatch):
     ]
     assert report["environment"]["netlist_closure_scope"] == "staged"
     assert report["environment"]["netlist_sha256_scope"] == "staged"
-    assert report["environment"]["remote"]["netlist_closure_verified_by"] == "worker"
+    assert report["environment"]["remote"].get("netlist_closure_verified_by") == (
+        "worker" if worker_closure else None
+    )
 
 
 # --------------------------------------------------------------------------- #

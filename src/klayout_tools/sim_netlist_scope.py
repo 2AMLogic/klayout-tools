@@ -56,30 +56,26 @@ def netlist_environment(
     resume: bool,
     remote_environment: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    """``environment.netlist_sha256`` and ``netlist_sha256_scope`` (issue
-    #5569), then the captured ``netlist_closure``/``netlist_closure_error``
-    fragment, plus ``netlist_closure_scope`` when the closure resolved (issue
-    #8400).
+    """Describe the captured digests and, when known, their relation to dispatch.
 
-    Both scopes read ``client-at-collection`` for a run that only collected,
-    with one difference: the closure still reads ``staged`` when something
-    collected corroborated it -- the runner's reported include digests, or the
-    submit receipt's own closure key -- because then the entries do describe
-    the inputs the job was staged with. Only an uncorroborated scan of the
-    client's files is disclosed as such."""
+    A single batch job uploads its captured bytes. A collection can also
+    verify them through the worker or its receipt. Fresh sharded and other
+    backends read their inputs separately from this report's capture.
+    """
     only_collected = collection_only(attach_job_id, resume, remote_environment)
-    # Each shard verifies its own capture. Only a single job verifies the
-    # capture used to assemble this report.
-    corroborated = (remote_environment or {}).get(CLOSURE_VERIFIED_BY)
+    remote = remote_environment or {}
     environment: dict[str, Any] = {
         "netlist_sha256": netlist_sha256,
         "netlist_sha256_scope": _AT_COLLECTION if only_collected else _STAGED,
         **closure,
     }
     if "netlist_closure" in closure:
-        environment["netlist_closure_scope"] = (
-            _AT_COLLECTION if only_collected and not corroborated else _STAGED
-        )
+        # A submit timestamp at the top level belongs to a single batch job.
+        # Shards record their own submissions and checks under remote.fleet.
+        if remote.get("client_submitted_at") or remote.get(CLOSURE_VERIFIED_BY):
+            environment["netlist_closure_scope"] = _STAGED
+        elif only_collected:
+            environment["netlist_closure_scope"] = _AT_COLLECTION
     return environment
 
 
