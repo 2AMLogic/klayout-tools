@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from ._common_params import DynamicPCellAttrs
 
@@ -27,8 +27,8 @@ if TYPE_CHECKING:
         mfg_grid_um: float
         num: int
         poly_layer: kdb.LayerInfo
-        res_contact_space_um: Any
-        res_head_len_um: Any
+        res_contact_space_um: float
+        res_head_len_um: float
         res_mark_layer: kdb.LayerInfo
         res_mark_present: bool
         res_poly_heads_only: bool
