@@ -1411,6 +1411,29 @@ every occurrence of that type):
    no layer and is probed against the deck's **signal** conductor stack
    bottom-up (`metals[]`, then `poly`) instead, exactly as before.
 
+   **An n-well `PORT` box is probed on the well (issue #8319).** A box whose
+   LEF `LAYER` names an n-well (`nwell`/`Nwell`, not deep n-well) is a
+   standard cell's n-well body pin — sky130 `VPB`, gf180mcu `VNW`. It is
+   probed on the cell's restored `nwell` conductor (issues #2082/#2434) and
+   nowhere else, with no `--pdk` needed and no metal fallback: the bottom-up
+   fallback used to land on whatever conductor crossed the box centre (for
+   gf180mcu `VNW`, the cell's own `VDD` metal1 — an answer that did not
+   depend on whether the well was tied at all). The pin now reaches the net
+   the merged well reaches: the tied rail, a floating `$<n>` net for an
+   untied well, or the other net for a well tied elsewhere. When any cell is
+   abstracted, the netlist's header carries one comment per bound pin,
+   `* klt: abstract-cell n-well body pin bound to the restored well
+   conductor: <MASTER> <PIN>`, which a two-step `klt lvs` reads before it
+   checks those pins (see `klt lvs` `power_connectivity.well_pin_method`).
+   Only a pin whose every access point is a well one (a LEF n-well box or
+   text on the deck's `well_label` layer) and which landed on the `nwell`
+   conductor on every instance is listed (and reported as
+   `abstracted_cells[].nwell_body_pins`). A pin resolved from a label on
+   metal gets no line — even when the LEF also declares it on an n-well,
+   the label wins and the cross-layer fallback applies — and a listed
+   master never vouches for another one. Substrate-layer
+   ports (`pwell`/`psub`/`subs`) are unchanged: see "LEF merge" below.
+
    Passing `--pdk` matters for a **hard macro** here. Its ports sit on an
    upper metal, while a routed parent's power grid runs on a lower one
    straight under the macro's footprint — and the bottom-up fallback takes
