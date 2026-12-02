@@ -516,14 +516,10 @@ SCHEMA_VERSION = 3
 DEFAULT_TIMEOUT_S = 120
 
 
-#: Every ``diagnostics[].code`` this command can emit while a corner is
-#: graded -- the authoritative vocabulary ``options.fail_on_diagnostic`` is
-#: validated against (issue #2492), and the table ``docs/cli/sim.md``'s
-#: "Failure classification" section documents. An explicit literal, so the
-#: vocabulary is readable in one place; ``test_sim.py`` asserts it stays a
-#: superset of every code the emitting modules (classifier tables,
-#: unrun-report paths, report-level hints) can produce. Codes attached
-#: after grading are in :data:`_GRADING_MARKER_CODES`, outside this set.
+#: The selectable vocabulary for ``options.fail_on_diagnostic`` (issue #2492).
+#: The "Failure classification" table in ``docs/cli/sim.md`` documents these
+#: codes. The drift guard in ``test_sim.py`` checks the emission sites against
+#: this set and the emitted-only :data:`_GRADING_MARKER_CODES`.
 DIAGNOSTIC_CODES: frozenset[str] = frozenset(
     {
         # ngspice/Xyce log classifiers (`_DIAGNOSTIC_PATTERNS`,
@@ -616,10 +612,10 @@ WAVEFORM_TOO_LARGE_CODE = "waveform_too_large"
 #: The record ``_run_corner_with_retry`` attaches after a retry (#2973).
 CONVERGENCE_RETRY_DIAGNOSTIC_CODE = "convergence_retry"
 
-#: Codes attached *after* ``options.fail_on_diagnostic`` was sampled and
-#: :func:`_grade_corner` ran (issue #8552): emitted, never selectable, so
-#: naming one is a validation error. **Hand-declared** -- a new post-grading
-#: code must be added by hand; see :mod:`klayout_tools.sim_fail_on_diagnostic`.
+#: Emitted codes that callers cannot select (issue #8552). The grading markers
+#: describe an inconclusive corner or measurement. The remaining codes record
+#: recovery, retry or waveform information after the corner is graded.
+#: See :mod:`klayout_tools.sim_fail_on_diagnostic` for the drift guard.
 _GRADING_MARKER_CODES: frozenset[str] = frozenset(
     {
         INCONCLUSIVE_DIAGNOSTIC_CODE,

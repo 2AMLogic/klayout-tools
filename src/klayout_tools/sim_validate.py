@@ -505,7 +505,7 @@ def _validate_fail_on_diagnostic(value: Any) -> tuple[str, ...]:
     this run is fine and stays a no-op: that is a legitimate standing
     policy, not a mistake.
 
-    A code ``klt sim`` emits only after grading (``_GRADING_MARKER_CODES``,
+    An emitted code outside the selectable vocabulary (``_GRADING_MARKER_CODES``,
     issue #8552) is an application error too: see
     :func:`~klayout_tools.sim_fail_on_diagnostic.require_selectable_code`.
     """

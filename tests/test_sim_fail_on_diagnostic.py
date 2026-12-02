@@ -23,15 +23,15 @@ def test_validate_fail_on_diagnostic_names_post_grading_records(code):
 
 @pytest.mark.parametrize("code", sorted(sim._GRADING_MARKER_CODES))
 def test_validate_fail_on_diagnostic_rejects_every_grading_marker_code(code):
-    """Issue #8552: no code attached downstream of the `fail_on_diagnostic`
-    match may sit in the selectable vocabulary -- accepted-but-inert is the
-    silent-pass defect, so every marker is a loud application error."""
+    """Both grading markers and post-grading records produce an explicit error."""
     assert code not in sim.DIAGNOSTIC_CODES
     with pytest.raises(sim.SimError, match="emitted, never selectable") as excinfo:
         sim._validate_fail_on_diagnostic([code])
-    assert code in str(excinfo.value)
-    for other in sorted(sim._GRADING_MARKER_CODES):
-        assert other in str(excinfo.value)
+    markers = ", ".join(sorted(sim._GRADING_MARKER_CODES))
+    assert str(excinfo.value) == (
+        f"options.fail_on_diagnostic cannot select {code!r} "
+        f"(emitted, never selectable codes: {markers})"
+    )
 
 
 def test_require_selectable_code_accepts_every_graded_code():
