@@ -3,17 +3,18 @@
 Current work from GitHub labels. Long-term direction lives in [ROADMAP.md](ROADMAP.md).
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-01T00:59:10Z (snapshot; compare against live labels)_
+_Generated: 2026-12-02T12:12:06Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
-Judge-approved PRs carrying `loom:blocked` or `loom:operator`. A hold is not always only a pending human merge decision: #7859 also waits on release-order prerequisites that no decision can satisfy.
+Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-- **#6962**: chore(release): bump version to 0.10.0 — v0.10.0 bridge release for #6897 that #7859 waits on
-- **#7859**: feat: cadence-gated automatic patch releases via the fleet publisher — waits for bridge PR #6962 to merge, the `v0.10.0` tag to exist and all release bump PRs to close. [Champion’s release-order decision](https://github.com/2AMLogic/klayout-tools/pull/7859#issuecomment-7153141884)
-- **#7908**: fix: point kept batch decks at the submitted netlist and note a missing engine log
-- **#7943**: Search for replayable per-net layer assignments in gen-compose
-- **#8057**: chore: resync installed Loom surfaces
-- **#8172**: chore(loom): resync installed Loom to v0.20.59
+- **#6962**: chore(release): bump version to 0.10.0 *(held: Queued #7925 adds changelog.d/7918-lvs-runset-xschem-top.md. With nine predecessors the release check fails on six missing notes. Refresh on the actual queue b…)*
+- **#7859**: feat: cadence-gated automatic patch releases via the fleet publisher *(held: Champion merge-risk hold. After #6962 merges, the existing tag job creates v0.10.0, and no release-bump PR is open, return to the operator for release.)*
+- **#7908**: fix: point kept batch decks at the submitted netlist and note a missing engine log *(held: champion merge-risk hold)*
+- **#7943**: Search for replayable per-net layer assignments in gen-compose *(held: champion merge-risk hold: human evidence gate)*
+- **#8537**: chore: retire the interactive cloud-host command and document manual EC2 operation *(held: champion merge-risk hold)*
+- **#8599**: chore(loom): resync installed Loom to v0.20.70 *(held: champion merge-risk hold)*
+- **#8652**: chore(loom): resync installed Loom to v0.20.69 *(held: champion merge-risk hold)*
 
 ## Very Important
 
@@ -25,9 +26,17 @@ Judge-approved PRs carrying `loom:blocked` or `loom:operator`. A hold is not alw
 
 `loom:important`; taken before unlabelled work.
 
+- **#5160**: Extract compare-setup and klayout-engine branch from run_lvs (stage 4/6, after #4126) *(held)*
 - **#5322**: lvs: no working GDS-to-verdict route for hierarchical compare of a large regular array (stub flattened, abstract-cell pin labels promoted) *(held)*
+- **#5945**: klt signoff --attest: evidence records that git can merge (one line per covered file, no committed aggregate), so concurrent chip PRs stop conflicting
 - **#8179**: Synthesis quality: measure klt against the authors' Tiny Tapeout results, by area, on a real corpus, before any upstream offer *(held)*
-- **#8293**: klt place-and-route: place stage fails with PPL-0106/PPL-0107 when floorplan.def_path carries pre-placed signal pins
+- **#8184**: [Epic #520] TT benchmark: sweep a recorded set of ABC mapping recipes per design and report the per-design winner by area
+- **#8306**: klt lvs: a Magic-extracted layout netlist in simulation (subcircuit-call) form is refused, where Netgen compares it (librelane-step-unit-tests netgen.lvs/001-success-top-level-pins)
+- **#8355**: gf180mcu: correctly extract high-sheet-resistance poly resistors at DNWELL boundaries and inside DNWELL
+- **#8440**: klt sim --resume (sharded batch): the rewritten shard map keeps the prior map's entries beyond hosts, duplicating units the new shards cover
+- **#8605**: gen: no folded (serpentine) poly resistor generator for long high-value resistors
+- **#8614**: layout-plan execute: voltage_flavor is not derived for sky130 *_g5v0d10v5 devices (no hvi marker drawn, no warning), so a 5 V netlist yields a 1.8 V layout that a default klt lvs still calls match
+- **#8616**: gen-compose via-drop pad at cap_array C<i>_BOT protrudes past the met3 bottom plate: the PDK sky130A.lydrc reports m3.3ab where klt drc --deck sky130 is clean (no wide-metal spacing rule)
 
 ## Ready
 
@@ -39,6 +48,7 @@ _None._
 
 `loom:issue` issues an open linked PR already holds — native admission would refuse them (`OPEN_PR`); listed with the PR and its stage, not counted above.
 
+- **#1962**: gen-compose: no help assigning layers/tracks across many mutually-crossing nets in one composition — open PR #7943 (held)
 - **#5630**: lvs: SIGSEGV (exit 139, no output) on a routed ASAP7 block under the documented #4610 recipe; each half of the recipe completes — open PR #6122 (held)
 - **#5730**: klt signoff --check reports 'drifted' for a provenance schema change, indistinguishable from real evidence drift — open PR #5987 (held)
 - **#5829**: signoff attest envelopes: provenance.input shape changed incompatibly under an unchanged schema_version; no migration path or version-tolerant --check — open PR #6159 (held)
@@ -47,69 +57,67 @@ _None._
 - **#6526**: klt signoff --attest 9: 'dependency_binding' text line says '1 dependencies declared' — open PR #6733 (held)
 - **#6681**: klt lvs category CHANGELOG guard is blind to changelog.d/ fragments, so the documented changelog convention fails it — open PR #6739 (held)
 - **#6897**: Publish the v0.10.0 bridge release for consumers pinned to PyPI — open PR #6962 (held)
-- **#8311**: klt place-and-route batch backend: floorplan.def_path is not a declared input, so a DEF outside the request tree is silently not uploaded — open PR #8313 (approved)
+- **#7879**: CI: the live canary manifest gate reds every in-flight PR whose branch predates a manifest sync (third recurrence) — open PR #7880 (held)
+- **#7882**: CI: nothing surfaces a failure of the daily canary-inventory check — open PR #7884 (held)
+- **#7905**: klt sim/pex batch: keep_artifacts returns no per-corner ngspice log and a corner.cir that includes a non-retained job path — open PR #7908 (held)
+- **#8184**: [Epic #520] TT benchmark: sweep a recorded set of ABC mapping recipes per design and report the per-design winner by area — open PR #8266 (in review)
+- **#8327**: Tidy drc_implant_extension rounding, dead far branch, and the drc.py comment the size ratchet cost — open PR #8401 (held)
 
 ## In Progress
 
 Issues currently being built (`loom:building`).
 
-- **#1962**: gen-compose: no help assigning layers/tracks across many mutually-crossing nets in one composition
 - **#5005**: Release on the Loom model: cadence-gated 0.9.x patch bump via the fleet publisher, tag + PyPI on green main
-- **#7879**: CI: the live canary manifest gate reds every in-flight PR whose branch predates a manifest sync (third recurrence)
-- **#7882**: CI: nothing surfaces a failure of the daily canary-inventory check
-- **#7905**: klt sim/pex batch: keep_artifacts returns no per-corner ngspice log and a corner.cir that includes a non-retained job path
-- **#7969**: GF180 Pplus enclosure flags PCOMP edges that foundry PP.5dii and PP.5b pass
 - **#8056**: Promote _paths shared helpers to public and retire all 61 import-boundary grants
-- **#8096**: Promote sim_batch shared helpers to public and retire all 19 import-boundary grants
 - **#8101**: Publish klayout_tools.gen layer and param helpers and retire 12 import-boundary grants
-- **#8131**: Decouple saved simulation report merging from runner and backend imports
-- **#8143**: Promote netlist_normalize and lvs shared helpers to public and retire all 7 import-boundary grants
-- **#8159**: Move Xyce log parsing out of the simulation runner
-- **#8181**: [Epic #520] TT benchmark: compare klt's default mapping to the authors' own submitted cell count and area
-- **#8182**: [Epic #520] TT benchmark: worst slack beside area, only where it does not change the mapping
-- **#8183**: [Epic #520] TT benchmark: a seeded sample of at least 40 sky130A designs from two shuttles, with exclusions kept
-- **#8184**: [Epic #520] TT benchmark: sweep a recorded set of ABC mapping recipes per design and report the per-design winner by area
-- **#8195**: equiv: guard the register-transition miter against a vacuous zero-assertion proof
-- **#8204**: Give the sequential checker a bounded transition-proof attempt after a stage-1 timeout
-- **#8208**: LibreLane step unit tests as layout inputs: klt drc/diff/lvs verdicts vs LibreLane's expected outcomes
-- **#8210**: Run librelane-ci-designs' shipped layouts through klt checks; record tiering and RTL-only designs
-- **#8211**: LibreLane step unit tests as contract tests for the synthesize and place-and-route wrappers
-- **#8226**: klt drc --check --rerun does not replay --max-violations, so a capped report always reruns as drifted (both engines)
-- **#8241**: route: nets of three or more pins, and endpoints by position, are not routable (slice 1 is two-pin and label-only)
-- **#8251**: sim: deck-list pool_diagnostic is skipped when a complete deck report is recovered from a failed batch job
-- **#8272**: equiv transition map: union-find node keys share a namespace with stable net keys
-- **#8283**: Extract ngspice sweep leaf out of size.py and retire its complexity and type debt
-- **#8287**: file-size ratchet: a tightened-but-slack ledger entry should pass, so shrinking PRs stop bouncing out of the merge queue
-- **#8289**: klt place-and-route --from-def accepts a malformed DEF that Magic rejects (librelane-step-unit-tests magic.drc/005-bad-def)
-- **#8291**: klt lvs gate-level-verilog: a zero-port instantiated cell (test_cell test_instance();) is refused for want of a pin order (librelane-step-unit-tests netgen.lvs/002, 003)
-- **#8293**: klt place-and-route: place stage fails with PPL-0106/PPL-0107 when floorplan.def_path carries pre-placed signal pins
-- **#8297**: LVS power-pin derivation: a declared zero-pin master empties the every-instantiated-master universe
 - **#8306**: klt lvs: a Magic-extracted layout netlist in simulation (subcircuit-call) form is refused, where Netgen compares it (librelane-step-unit-tests netgen.lvs/001-success-top-level-pins)
-- **#8307**: klt drc (curated sky130 deck) does not finish on a 105k-placement macro in 51 min; the PDK-native deck takes 5
-- **#8312**: curated sky130 DRC: two li1 rules (li1.space.1, li1.enclosing.licon1.1) take 55% of a 53k-placement run
-- **#8317**: klt sim: under save_mode netlist the .meas coverage and the waveform export are one saved set, so a many-.meas deck loses its waveforms over waveform_max_bytes
-- **#8319**: lvs power_connectivity: check declared well/body pins on abstracted standard cells (today they stay in unchecked_expected_pins)
-- **#8324**: klt sta: worst_setup_path self-flags "inconsistent" on rounding alone (aggregate WNS printed to 3dp, worst-path slack to 5dp)
-- **#8332**: klt's own SDF exports (klt sta sdf, place-and-route post_route_sdf) are refused by klt functional-verification on a ps-Liberty PDK with ns Verilog models (public ASAP7): no producer-side time unit, and OpenSTA write_sdf has none
-- **#8334**: gf180mcu curated deck has no native-Vt NMOS class (nfet_06v0_nvt): NAT (5/0) ignored by extraction, model rejected by the LVS reference reader
-- **#8335**: lvs/extract: a Kelvin (four-terminal) resistor cannot be verified as four terminals — the deck's head-wide contact layer joins force and sense on one end
-- **#8336**: lef-abstract: two socket pins sharing a name (a net tied at two edges) write a duplicate LEF PIN block instead of one PIN with two PORTs; 0.9.3.dev exits 0 on the invalid abstract
-- **#8337**: gf180mcu curated extraction: mos_flavours NMOS ignores substrate_isolation, so an isolated 6V NMOS body collapses onto substrate_net
-- **#8338**: klt drc (klayout engine): an explicit decks=all,-<tag> selection always reports coverage_unknown, even on a clean run
-- **#8340**: klt sim: ngspice-47 XSPICE d_genlut loses a gate's response to the second of two input transitions within the gate's delay when an analog partition shares the solver; the unit grades pass with a silently wrong result
-- **#8341**: signoff: a citations_graded entry with input_verified=false / sim_closure stale still grades met, and --format text renders neither
-- **#8347**: klt signoff --attest: provenance carries no klt_git_commit / klt_reinstall_spec, so an attestation cannot be bound to the pinned commit the way every report envelope can
-- **#8348**: batch: default worker pool is sized from CPU count alone, so a memory-heavy deck is OOM-killed on the fleet with no pre-submit warning
-- **#8351**: gf180mcu curated LVS: reference converter rejects the PDK's ppolyf_u_*_6p0 (6.0 V-area poly resistor) subcircuit names
-- **#8354**: gf180mcu curated deck: no rm4 (Metal4 46/0 + 110/14) resistor class on the 5LM/6LM stacks
-- **#8359**: klt sim: a batch job accepted into the queue but not yet provisioned can be neither cancelled (--cancel: batch_cancel_nothing_to_cancel) nor re-attached when sharded
-- **#8360**: Friction: klt drc has no remote/batch backend, so a multi-layout DRC sweep can only run on the submitting host
-- **#8370**: socket-check: no way to declare that a pin is published under a name other than its layout label (contract-name vs internal-label sockets always report missing)
-- **#8371**: klt lvs --engine klayout-runset cannot compare a top-metal resistor on the 5LM stack
+- **#8325**: lvs power_connectivity: check abstracted standard cells' substrate body pins (VPW/VNB), follow-up to #8319
+- **#8352**: lvs: layout.form subckt-call temp netlist can leak when a check between conversion and read raises
+- **#8355**: gf180mcu: correctly extract high-sheet-resistance poly resistors at DNWELL boundaries and inside DNWELL
+- **#8363**: Generate gf180mcu rm4 resistors with res_array metal_level=4 on 5LM
+- **#8379**: klt sim --batch-set --resume: a member whose sharded run completed is re-run from scratch (shard map deleted on completion, no completion record for resume)
+- **#8418**: Retire 273 gen_pcells type-baseline entries and B009/type-ignore workarounds via a shared PCell typing mixin
+- **#8427**: lvs: klayout-runset engine has no abstract_cells / black-box support for foundry IO pad cells
+- **#8440**: klt sim --resume (sharded batch): the rewritten shard map keeps the prior map's entries beyond hosts, duplicating units the new shards cover
+- **#8481**: klt signoff --attest: accept a result already produced earlier in the same CI job (split from #8480)
+- **#8488**: CodeQL default setup: 455 s of Rust analysis on every PR push and main push
+- **#8532**: Deduplicate conductor/via loops and split LayoutToNetlist graph out of components.py
+- **#8534**: Retire remaining /repo:remote (repo-remote.sh) references; replace with runbook steps
+- **#8552**: klt sim: options.fail_on_diagnostic accepts waveform_too_large / waveform_vectors_missing but is inert on them (corner still grades pass)
+- **#8577**: Split gate-level Verilog parser out of verilog_netlist.py and clear its size, complexity, and type baselines
+- **#8578**: Gallery: 39 of 83 canary blocks show no layout (no GDS, no overview render)
+- **#8580**: klt verify action: publish the rendered layout and its commit/DRC state to a rolling release
+- **#8584**: Split socket_check.py into descriptor and power-port modules, retire size/complexity/type baselines
+- **#8585**: set-manifest.json keeps a stale scalar job_id for a two-shard member frozen between append_job and its scalar update
+- **#8586**: ingest-canary: reports/LATEST fall-through picks a sibling block's run when the first pointer names a GDS-less run
+- **#8591**: Split arith_gen.py into prefix-graph and Verilog-emitter modules, retire size/complexity/type baselines
+- **#8605**: gen: no folded (serpentine) poly resistor generator for long high-value resistors
+- **#8606**: Document placement, routing and well ties for mixed-device blocks with two PMOS body nets
+- **#8609**: gen diff_pair: support flanking dummy columns (dummy / dummy_ports)
+- **#8610**: gen diff_pair: strap_splits rejects moderate unit widths (w_um < 2.35 um on sky130)
+- **#8613**: layout-plan execute: rows[].spacing_um defaults to 0.0 um, so a row's groups touch (own drc_hints say 0.40 um) and the router fails on those gaps; the vertical rows[].margin_um has derived its default since #1170
+- **#8614**: layout-plan execute: voltage_flavor is not derived for sky130 *_g5v0d10v5 devices (no hvi marker drawn, no warning), so a 5 V netlist yields a 1.8 V layout that a default klt lvs still calls match
+- **#8616**: gen-compose via-drop pad at cap_array C<i>_BOT protrudes past the met3 bottom plate: the PDK sky130A.lydrc reports m3.3ab where klt drc --deck sky130 is clean (no wide-metal spacing rule)
+- **#8617**: Write layout-plan GDS labels using the declared subcircuit ports and report label presence accurately
+- **#8618**: Reuse netlist declarations across AC and DC alter checks in simulation steps and passes
+- **#8620**: gen --pdk-pcell: a PDK's own PCell library is unreachable when it imports gdsfactory (sky130A)
+- **#8621**: array-check: assert one pitch and orientation across a row of different unit cells
+- **#8622**: gen mos_array: an unknown voltage_flavor name is reported as 'no marker layer for the PDK family' and draws no marker
+- **#8625**: layout-plan execute: mixed sky130 block leaves VDD33 unrouted once the MIM cap is drawn at its netlist 9 x 9 um plate
+- **#8629**: No CI check validates in-repo Markdown cross-reference fragments
+- **#8630**: Break the equiv/equiv_sequential import cycle by splitting equiv.py into Yosys-runner and report modules
+- **#8636**: socket-check: unhashable direction/use and oversized integers crash with a raw traceback instead of the error envelope
+- **#8640**: Decouple simulation worker pool sizing from the simulation runner
+- **#8657**: socket-check: a non-finite outline bound (Infinity/NaN) still crashes with a raw traceback instead of the error envelope
+- **#8659**: Move diff_pair_mirror_tail solver/deck and reporting out of size_topology.py
+- **#8661**: Accept exact-width jog channels when placed bbox subtraction rounds down
+- **#8663**: sky130 DRC deck: n/psdm enclosure and overlap rules (5a-10b) are unmodeled
+- **#8670**: LVS replay drops internal same_nets hints needed to pair rounded resistor values
+- **#8672**: Test flake in gitless signoff fixture when maintenance.lock disappears during copy
 
 ## PRs Awaiting Review
 
-PRs waiting on Judge (`loom:review-requested`). Rows marked *(held)* also carry `loom:blocked` or `loom:operator` and are not dispatchable until a human releases the hold.
+PRs waiting on Judge (`loom:review-requested`).
 
 - **#4772**: fix: honor --dry-run and --wait-for-capacity under klt sim --batch-set *(held)*
 - **#5987**: test(signoff): preserve drift reporting for legacy item-1 attestations *(held)*
@@ -118,65 +126,60 @@ PRs waiting on Judge (`loom:review-requested`). Rows marked *(held)* also carry 
 - **#6473**: docs: record asap7 residual M5.W.3 as route-dependent router metal *(held)*
 - **#6733**: fix: pluralize the signoff dependency count correctly *(held)*
 - **#6739**: test: accept changelog.d fragments in the lvs CATEGORY_* changelog guard *(held)*
-- **#8099**: refactor: make sim_batch helpers public, retire 19 boundary grants
-- **#8308**: test: run librelane-ci-designs' shipped layouts through klt and record their tiers
-- **#8346**: feat(gf180mcu): recognise the native-Vt NMOS nfet_06v0_nvt
-- **#8349**: feat(sim): warn on gate-level XSPICE decks that share the solver with analog elements
-- **#8350**: fix(drc): gate coverage assertions on a measured narrowed GF180 selection
-- **#8362**: feat(extract): recognise gf180mcu Metal4 resistors as rm4
-- **#8372**: fix(drc): replay a truncated report's --max-violations cap on --check --rerun
-- **#8374**: docs(lvs): note the gf180mcu 5LM top-metal resistor runset limitation
+- **#8061**: refactor: make _paths helpers public, retire 61 boundary grants
+- **#8266**: feat(benchmark): sweep recorded ABC recipes and report the per-design winner by area
+- **#8588**: fix(ingest-canary): stop picking check-control GDS, print layout counts
+- **#8595**: fix(ingest-canary): stop at the first resolvable reports/LATEST pointer
+- **#8648**: feat(gen): draw gf180mcu rm4 resistors with res_array metal_level=4 on 5LM
+- **#8665**: fix(sim): keep harvested shards in the resumed shard map so --attach can read it
+- **#8676**: fix(lvs): echo hints.same_nets as same_nets_applied and replay it on --check --rerun
 
 ## Approved (Awaiting Merge)
 
-PRs that passed review (`loom:pr`). Rows marked *(held)* carry `loom:blocked` or `loom:operator`. Champion evaluates the other approved PRs for merge.
+PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#6962**: chore(release): bump version to 0.10.0 *(held)* — v0.10.0 bridge release for #6897
-- **#7859**: feat: cadence-gated automatic patch releases via the fleet publisher — closes #5005 *(held)* — release order: wait for bridge PR #6962 to merge, the v0.10.0 tag and closure of the release bump PR
-- **#7908**: fix: point kept batch decks at the submitted netlist and note a missing engine log — closes #7905 *(held)*
-- **#7943**: Search for replayable per-net layer assignments in gen-compose — closes #1962 *(held)*
-- **#7982**: fix: check gf180mcu Pplus enclosure per PCOMP edge portion — closes #7969
-- **#8057**: chore: resync installed Loom surfaces *(held)*
-- **#8061**: refactor: make _paths helpers public, retire 61 boundary grants — closes #8056
+- **#6962**: chore(release): bump version to 0.10.0 *(held: Queued #7925 adds changelog.d/7918-lvs-runset-xschem-top.md. With nine predecessors the release check fails on six missing notes. Refresh on the actual queue b…)*
+- **#7859**: feat: cadence-gated automatic patch releases via the fleet publisher — closes #5005 *(held: Champion merge-risk hold. After #6962 merges, the existing tag job creates v0.10.0, and no release-bump PR is open, return to the operator for release.)*
+- **#7908**: fix: point kept batch decks at the submitted netlist and note a missing engine log — closes #7905 *(held: champion merge-risk hold)*
+- **#7943**: Search for replayable per-net layer assignments in gen-compose — closes #1962 *(held: champion merge-risk hold: human evidence gate)*
 - **#8105**: refactor(gen): publicize the layer and param helpers and retire 12 import-boundary grants — closes #8101
-- **#8132**: Decouple saved simulation report merging from runner imports — closes #8131
-- **#8152**: refactor: publicize seven netlist/lvs helpers, retire 7 boundary grants — closes #8143
-- **#8161**: refactor(sim): move the Xyce log reader into sim_xyce_log — closes #8159
-- **#8172**: chore(loom): resync installed Loom to v0.20.59 *(held)*
-- **#8245**: feat: route N-pin nets and position pins in klt route — closes #8241
-- **#8261**: feat: join the authors' submitted synthesis figures to the tt06 klt baseline — closes #8181
-- **#8263**: feat(benchmark): draw a seeded 40-design sky130A sample and publish its baseline — closes #8183
-- **#8266**: feat(benchmark): sweep recorded ABC recipes and report the per-design winner by area — closes #8184
-- **#8275**: feat: publish worst setup slack beside area in the Tiny Tapeout benchmark — closes #8182
-- **#8276**: build(deps-dev): bump jsdom from 31.0.0 to 31.0.1 in /site in the npm-minor-patch group across 1 directory
-- **#8294**: test: check klt drc/diff/lvs verdicts against LibreLane step unit test handlers — closes #8208
-- **#8296**: fix: refuse a DEF with a stray statement terminator before the GDS merge — closes #8289
-- **#8298**: fix: accept connectionless instances of undeclared cells in lvs — closes #8291
-- **#8299**: fix: accept inexact covering ceilings in the file-size ratchet — closes #8287
-- **#8302**: fix: skip zero-pin masters in the LVS gate-level power-pin derivation — closes #8297
-- **#8303**: refactor: extract the ngspice sizing sweep and simplify corner evaluation — closes #8283
-- **#8304**: test: LibreLane step unit tests as wrapper contract tests (#8211) — closes #8211
-- **#8309**: fix(pnr): skip place_pins when the floorplan DEF already places every port — closes #8293
-- **#8310**: fix(sim): keep pool_diagnostic on recovered deck reports and reattached split merges — closes #8251
-- **#8313**: fix(place-and-route): declare floorplan.def_path as a batch input — closes #8311
-- **#8314**: feat(drc): log slow curated rules to stderr, document large layouts — closes #8307
-- **#8320**: feat(lvs): opt-in layout.form subckt-call (#8306)
-- **#8321**: docs(drc): dense li1 cost measurements and rejected hierarchical build (#8312) — closes #8312
-- **#8326**: feat(lvs): check abstracted standard cells' n-well body pins (VPB/VNW) — closes #8319
-- **#8328**: feat(sim): add options.waveform_vectors to export a waveform subset — closes #8317
-- **#8329**: fix(sta): compare worst-path slack to aggregate WNS at its 6-sig-digit precision — closes #8324
-- **#8331**: fix(equiv): refuse to prove an empty transition comparison circuit — closes #8195
-- **#8333**: fix(equiv): tag register-map union-find nodes apart from net-name keys — closes #8272
-- **#8339**: fix: run the transition proof after a sequential stage-1 timeout — closes #8204
-- **#8343**: fix(extract): bind flavoured NMOS bodies to their isolation island — closes #8337
-- **#8344**: fix(signoff): list input-changed list members in --format text — closes #8341
-- **#8345**: docs: add a Kelvin-tap force/sense verification recipe to klt components — closes #8335
-- **#8353**: feat: explicit, exact SDF output time unit for klt sta and place-and-route — closes #8332
-- **#8356**: feat(signoff): write klt_git_commit/klt_reinstall_spec into --attest provenance — closes #8347
-- **#8358**: fix: merge same-named socket pins into one LEF PIN with a PORT per entry — closes #8336
-- **#8361**: feat(gf180mcu): extract Dualgate poly resistors as ppolyf_u_<n>k_6p0 and bind the _6p0 names — closes #8351
-- **#8365**: feat(drc): run one layout's DRC on the batch runner with --backend batch — closes #8360
-- **#8367**: fix(sim): forward max_workers to staged batch jobs; add memory-aware pool cap — closes #8348
+- **#8391**: fix(sim): keep a completion record so --resume re-reports finished sharded batch runs — closes #8379
+- **#8423**: refactor(gen_pcells): type dynamic PCell attrs via a shared TYPE_CHECKING mixin — closes #8418
+- **#8533**: refactor(components): share conductor and via graph extraction — closes #8532
+- **#8537**: chore: retire the interactive cloud-host command and document manual EC2 operation — closes #8534 *(held: champion merge-risk hold)*
+- **#8557**: fix(sim): reject post-grading diagnostic codes in options.fail_on_diagnostic — closes #8552
+- **#8568**: feat(lvs): compare GF180 pad boundaries with the stock runset — closes #8427
+- **#8590**: feat(action): publish the rendered layout to a rolling release via publish-release-tag — closes #8580
+- **#8594**: feat(lvs): answer substrate body pins from a flat NMOS bulk-net analysis — closes #8325
+- **#8599**: chore(loom): resync installed Loom to v0.20.70 *(held: champion merge-risk hold)*
+- **#8600**: refactor: split the gate-level Verilog parser out of verilog_netlist.py — closes #8577
+- **#8603**: refactor(arith-gen): separate prefix graphs from Verilog emission — closes #8591
+- **#8627**: docs(layout-plan-execute): add mixed-block workflow with two PMOS body nets — closes #8606
+- **#8632**: feat: draw a single-body serpentine poly resistor with res_array params.runs — closes #8605
+- **#8634**: fix(gen-compose): report why an automatic plane climb lost on every plane — closes #8625
+- **#8635**: perf(sim): read the netlist once per step and pass alter validation — closes #8618
+- **#8637**: fix: derive omitted rows[].spacing_um from neighbours' declared clearance — closes #8613
+- **#8638**: refactor: split socket_check into descriptor and power-port modules — closes #8584
+- **#8639**: fix(lvs): remove the converted subckt-call layout netlist when a later check raises — closes #8352
+- **#8641**: feat: write layout-plan interface labels in the subckt's spelling and report labelled from the stream — closes #8617
+- **#8643**: refactor(equiv): split Yosys runner and report helpers into leaf modules — closes #8630
+- **#8644**: docs: document vendor PCell library availability per PDK family — closes #8620
+- **#8646**: fix: inset cap_array bottom-plate port and draw each gen-compose landing pad once — closes #8616
+- **#8647**: feat(layout-plan): derive sky130 voltage_flavor from netlist MOS models — closes #8614
+- **#8649**: fix: report unhashable pin enums and oversized integers as socket-check errors — closes #8636
+- **#8650**: feat(array-check): verify ordered rows of mixed unit cells — closes #8621
+- **#8652**: chore(loom): resync installed Loom to v0.20.69 *(held: champion merge-risk hold)*
+- **#8654**: fix(gen): reject unknown voltage_flavor names on tabled PDK families — closes #8622
+- **#8655**: ci: gate relative docs links on resolvable #fragments and repair 17 broken ones — closes #8629
+- **#8658**: Decouple simulation worker pool sizing from the runner — closes #8640
+- **#8662**: fix: refuse non-finite numbers in socket-check descriptors — closes #8636, #8657
+- **#8664**: fix: accept exact-width gen-compose jog channels despite bbox rounding — closes #8661
+- **#8666**: feat(gf180mcu): extract DNWELL high-sheet poly resistors as ppolyf_u_<n>k[_6p0]_dw — closes #8355
+- **#8667**: gen diff_pair: add flanking dummy columns (dummy / dummy_ports) — closes #8609
+- **#8668**: gen diff_pair: support strap_splits below 2.35 um via an S/D channel — closes #8610
+- **#8669**: feat(drc): state in sky130 reports that implant enclosure and overlap are unchecked — closes #8663
+- **#8673**: refactor: split size_topology into solver and reporting modules — closes #8659
+- **#8674**: test: exclude .git from copytree in gitless signoff fixtures — closes #8672
 
 ## Proposed
 
@@ -189,7 +192,6 @@ Issues carrying `loom:curated`.
 - **#4771**: Friction: klt sim --batch-set --dry-run submits real batch jobs; --wait-for-capacity is refused with --batch-set *(curated)* *(held)*
 - **#5005**: Release on the Loom model: cadence-gated 0.9.x patch bump via the fleet publisher, tag + PyPI on green main *(curated)*
 - **#5160**: Extract compare-setup and klayout-engine branch from run_lvs (stage 4/6, after #4126) *(curated)* *(held)*
-- **#5313**: place-and-route: macro-edge congestion control (keep-out independent of the PDN halo, per-channel overflow report) *(curated)* *(held)*
 - **#5630**: lvs: SIGSEGV (exit 139, no output) on a routed ASAP7 block under the documented #4610 recipe; each half of the recipe completes *(curated)*
 - **#5730**: klt signoff --check reports 'drifted' for a provenance schema change, indistinguishable from real evidence drift *(curated)*
 - **#5829**: signoff attest envelopes: provenance.input shape changed incompatibly under an unchanged schema_version; no migration path or version-tolerant --check *(curated)*
@@ -207,58 +209,57 @@ Issues carrying `loom:curated`.
 - **#7882**: CI: nothing surfaces a failure of the daily canary-inventory check *(curated)*
 - **#7898**: WORK_PLAN: installed Guide (v0.19.1302) lists issues that already have an open PR as Ready, and will overwrite hand-corrected plans *(curated)* *(held)*
 - **#7905**: klt sim/pex batch: keep_artifacts returns no per-corner ngspice log and a corner.cir that includes a non-retained job path *(curated)*
-- **#7969**: GF180 Pplus enclosure flags PCOMP edges that foundry PP.5dii and PP.5b pass *(curated)*
-- **#8181**: [Epic #520] TT benchmark: compare klt's default mapping to the authors' own submitted cell count and area *(curated)*
-- **#8182**: [Epic #520] TT benchmark: worst slack beside area, only where it does not change the mapping *(curated)*
-- **#8183**: [Epic #520] TT benchmark: a seeded sample of at least 40 sky130A designs from two shuttles, with exclusions kept *(curated)*
 - **#8184**: [Epic #520] TT benchmark: sweep a recorded set of ABC mapping recipes per design and report the per-design winner by area *(curated)*
-- **#8195**: equiv: guard the register-transition miter against a vacuous zero-assertion proof *(curated)*
-- **#8204**: Give the sequential checker a bounded transition-proof attempt after a stage-1 timeout *(curated)*
-- **#8208**: LibreLane step unit tests as layout inputs: klt drc/diff/lvs verdicts vs LibreLane's expected outcomes *(curated)*
-- **#8210**: Run librelane-ci-designs' shipped layouts through klt checks; record tiering and RTL-only designs *(curated)*
-- **#8211**: LibreLane step unit tests as contract tests for the synthesize and place-and-route wrappers *(curated)*
-- **#8226**: klt drc --check --rerun does not replay --max-violations, so a capped report always reruns as drifted (both engines) *(curated)*
-- **#8241**: route: nets of three or more pins, and endpoints by position, are not routable (slice 1 is two-pin and label-only) *(curated)*
-- **#8251**: sim: deck-list pool_diagnostic is skipped when a complete deck report is recovered from a failed batch job *(curated)*
-- **#8272**: equiv transition map: union-find node keys share a namespace with stable net keys *(curated)*
-- **#8287**: file-size ratchet: a tightened-but-slack ledger entry should pass, so shrinking PRs stop bouncing out of the merge queue *(curated)*
-- **#8289**: klt place-and-route --from-def accepts a malformed DEF that Magic rejects (librelane-step-unit-tests magic.drc/005-bad-def) *(curated)*
-- **#8291**: klt lvs gate-level-verilog: a zero-port instantiated cell (test_cell test_instance();) is refused for want of a pin order (librelane-step-unit-tests netgen.lvs/002, 003) *(curated)*
-- **#8293**: klt place-and-route: place stage fails with PPL-0106/PPL-0107 when floorplan.def_path carries pre-placed signal pins *(curated)*
-- **#8297**: LVS power-pin derivation: a declared zero-pin master empties the every-instantiated-master universe *(curated)*
 - **#8306**: klt lvs: a Magic-extracted layout netlist in simulation (subcircuit-call) form is refused, where Netgen compares it (librelane-step-unit-tests netgen.lvs/001-success-top-level-pins) *(curated)*
-- **#8307**: klt drc (curated sky130 deck) does not finish on a 105k-placement macro in 51 min; the PDK-native deck takes 5 *(curated)*
-- **#8311**: klt place-and-route batch backend: floorplan.def_path is not a declared input, so a DEF outside the request tree is silently not uploaded *(curated)*
-- **#8312**: curated sky130 DRC: two li1 rules (li1.space.1, li1.enclosing.licon1.1) take 55% of a 53k-placement run *(curated)*
-- **#8317**: klt sim: under save_mode netlist the .meas coverage and the waveform export are one saved set, so a many-.meas deck loses its waveforms over waveform_max_bytes *(curated)*
-- **#8319**: lvs power_connectivity: check declared well/body pins on abstracted standard cells (today they stay in unchecked_expected_pins) *(curated)*
-- **#8324**: klt sta: worst_setup_path self-flags "inconsistent" on rounding alone (aggregate WNS printed to 3dp, worst-path slack to 5dp) *(curated)*
+- **#8325**: lvs power_connectivity: check abstracted standard cells' substrate body pins (VPW/VNB), follow-up to #8319 *(curated)*
+- **#8327**: Tidy drc_implant_extension rounding, dead far branch, and the drc.py comment the size ratchet cost *(curated)*
 - **#8330**: gen-compose: release notes contradict themselves on off-stack pins with no via path *(curated)* *(held)*
-- **#8332**: klt's own SDF exports (klt sta sdf, place-and-route post_route_sdf) are refused by klt functional-verification on a ps-Liberty PDK with ns Verilog models (public ASAP7): no producer-side time unit, and OpenSTA write_sdf has none *(curated)*
-- **#8334**: gf180mcu curated deck has no native-Vt NMOS class (nfet_06v0_nvt): NAT (5/0) ignored by extraction, model rejected by the LVS reference reader *(curated)*
-- **#8335**: lvs/extract: a Kelvin (four-terminal) resistor cannot be verified as four terminals — the deck's head-wide contact layer joins force and sense on one end *(curated)*
-- **#8336**: lef-abstract: two socket pins sharing a name (a net tied at two edges) write a duplicate LEF PIN block instead of one PIN with two PORTs; 0.9.3.dev exits 0 on the invalid abstract *(curated)*
-- **#8337**: gf180mcu curated extraction: mos_flavours NMOS ignores substrate_isolation, so an isolated 6V NMOS body collapses onto substrate_net *(curated)*
-- **#8338**: klt drc (klayout engine): an explicit decks=all,-<tag> selection always reports coverage_unknown, even on a clean run *(curated)*
-- **#8340**: klt sim: ngspice-47 XSPICE d_genlut loses a gate's response to the second of two input transitions within the gate's delay when an analog partition shares the solver; the unit grades pass with a silently wrong result *(curated)*
-- **#8341**: signoff: a citations_graded entry with input_verified=false / sim_closure stale still grades met, and --format text renders neither *(curated)*
-- **#8347**: klt signoff --attest: provenance carries no klt_git_commit / klt_reinstall_spec, so an attestation cannot be bound to the pinned commit the way every report envelope can *(curated)*
-- **#8348**: batch: default worker pool is sized from CPU count alone, so a memory-heavy deck is OOM-killed on the fleet with no pre-submit warning *(curated)*
-- **#8351**: gf180mcu curated LVS: reference converter rejects the PDK's ppolyf_u_*_6p0 (6.0 V-area poly resistor) subcircuit names *(curated)*
-- **#8352**: lvs: layout.form subckt-call temp netlist can leak when a check between conversion and read raises *(curated)* *(held)*
-- **#8354**: gf180mcu curated deck: no rm4 (Metal4 46/0 + 110/14) resistor class on the 5LM/6LM stacks *(curated)*
-- **#8357**: batch: pre-submit memory assessment and memory-kill classification for engine_killed (split from #8348) *(curated)* *(held)*
-- **#8359**: klt sim: a batch job accepted into the queue but not yet provisioned can be neither cancelled (--cancel: batch_cancel_nothing_to_cancel) nor re-attached when sharded *(curated)*
-- **#8360**: Friction: klt drc has no remote/batch backend, so a multi-layout DRC sweep can only run on the submitting host *(curated)*
-- **#8370**: socket-check: no way to declare that a pin is published under a name other than its layout label (contract-name vs internal-label sockets always report missing) *(curated)*
-- **#8371**: klt lvs --engine klayout-runset cannot compare a top-metal resistor on the 5LM stack *(curated)*
+- **#8352**: lvs: layout.form subckt-call temp netlist can leak when a check between conversion and read raises *(curated)*
+- **#8355**: gf180mcu: correctly extract high-sheet-resistance poly resistors at DNWELL boundaries and inside DNWELL *(curated)*
+- **#8363**: Generate gf180mcu rm4 resistors with res_array metal_level=4 on 5LM *(curated)*
+- **#8379**: klt sim --batch-set --resume: a member whose sharded run completed is re-run from scratch (shard map deleted on completion, no completion record for resume) *(curated)*
+- **#8416**: Automated release blocked: "Push the release branch and open the PR" failed *(curated)*
+- **#8427**: lvs: klayout-runset engine has no abstract_cells / black-box support for foundry IO pad cells *(curated)*
+- **#8440**: klt sim --resume (sharded batch): the rewritten shard map keeps the prior map's entries beyond hosts, duplicating units the new shards cover *(curated)*
+- **#8475**: Guard the second PDK-provisioning site: Actions-cache headroom and the ci.yml/setup-sky130a-pdk pin link *(curated)* *(held)*
+- **#8481**: klt signoff --attest: accept a result already produced earlier in the same CI job (split from #8480) *(curated)*
+- **#8483**: ci.yml on push to main repeats the merge-queue run of the same commit *(curated)* *(held)*
+- **#8488**: CodeQL default setup: 455 s of Rust analysis on every PR push and main push *(curated)*
+- **#8534**: Retire remaining /repo:remote (repo-remote.sh) references; replace with runbook steps *(curated)*
+- **#8552**: klt sim: options.fail_on_diagnostic accepts waveform_too_large / waveform_vectors_missing but is inert on them (corner still grades pass) *(curated)*
+- **#8577**: Split gate-level Verilog parser out of verilog_netlist.py and clear its size, complexity, and type baselines *(curated)*
+- **#8578**: Gallery: 39 of 83 canary blocks show no layout (no GDS, no overview render) *(curated)*
+- **#8580**: klt verify action: publish the rendered layout and its commit/DRC state to a rolling release *(curated)*
+- **#8585**: set-manifest.json keeps a stale scalar job_id for a two-shard member frozen between append_job and its scalar update *(curated)*
+- **#8586**: ingest-canary: reports/LATEST fall-through picks a sibling block's run when the first pointer names a GDS-less run *(curated)*
+- **#8605**: gen: no folded (serpentine) poly resistor generator for long high-value resistors *(curated)*
+- **#8606**: Document placement, routing and well ties for mixed-device blocks with two PMOS body nets *(curated)*
+- **#8609**: gen diff_pair: support flanking dummy columns (dummy / dummy_ports) *(curated)*
+- **#8610**: gen diff_pair: strap_splits rejects moderate unit widths (w_um < 2.35 um on sky130) *(curated)*
+- **#8613**: layout-plan execute: rows[].spacing_um defaults to 0.0 um, so a row's groups touch (own drc_hints say 0.40 um) and the router fails on those gaps; the vertical rows[].margin_um has derived its default since #1170 *(curated)*
+- **#8614**: layout-plan execute: voltage_flavor is not derived for sky130 *_g5v0d10v5 devices (no hvi marker drawn, no warning), so a 5 V netlist yields a 1.8 V layout that a default klt lvs still calls match *(curated)*
+- **#8616**: gen-compose via-drop pad at cap_array C<i>_BOT protrudes past the met3 bottom plate: the PDK sky130A.lydrc reports m3.3ab where klt drc --deck sky130 is clean (no wide-metal spacing rule) *(curated)*
+- **#8617**: Write layout-plan GDS labels using the declared subcircuit ports and report label presence accurately *(curated)*
+- **#8620**: gen --pdk-pcell: a PDK's own PCell library is unreachable when it imports gdsfactory (sky130A) *(curated)*
+- **#8621**: array-check: assert one pitch and orientation across a row of different unit cells *(curated)*
+- **#8622**: gen mos_array: an unknown voltage_flavor name is reported as 'no marker layer for the PDK family' and draws no marker *(curated)*
+- **#8625**: layout-plan execute: mixed sky130 block leaves VDD33 unrouted once the MIM cap is drawn at its netlist 9 x 9 um plate *(curated)*
+- **#8629**: No CI check validates in-repo Markdown cross-reference fragments *(curated)*
+- **#8633**: layout-plan execute: route the mixed sky130 block at its netlist 9 x 9 um MIM plate (VDD33 loses to already-routed net RC on met1) *(curated)* *(held)*
+- **#8636**: socket-check: unhashable direction/use and oversized integers crash with a raw traceback instead of the error envelope *(curated)*
+- **#8657**: socket-check: a non-finite outline bound (Infinity/NaN) still crashes with a raw traceback instead of the error envelope *(curated)*
+- **#8661**: Accept exact-width jog channels when placed bbox subtraction rounds down *(curated)*
+- **#8663**: sky130 DRC deck: n/psdm enclosure and overlap rules (5a-10b) are unmodeled *(curated)*
+- **#8670**: LVS replay drops internal same_nets hints needed to pair rounded resistor values *(curated)*
+- **#8672**: Test flake in gitless signoff fixture when maintenance.lock disappears during copy *(curated)*
 
 ## Proposed (Architect / Hermit)
 
 - **#485**: Live digital fleet validation — measure T_o/t, derive the K-selection rule *(architect)* *(held)*
 - **#7810**: Extract duplicated Rust Liberty parser shared by native/statime and native/techmap *(hermit)* *(held)*
-- **#8018**: Remove the superseded layer-only landing-pad predictor from gen-compose *(hermit)* *(held)*
-- **#8159**: Move Xyce log parsing out of the simulation runner *(hermit)*
+- **#8677**: Move capacitor plate/top-via and MoM extractor logic out of extract_passive_regions.py *(hermit)*
+- **#8678**: Decompose netlist.py into its diff/diagnostics/export siblings and netlist_xschem, retire its file-size baseline *(hermit)*
+- **#8679**: Read Liberty once for synthesis leakage and missing-area reporting *(hermit)*
 
 ## Epics
 
@@ -268,15 +269,15 @@ Issues carrying `loom:curated`.
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 6 |
+| Operator merge-risk holds | 7 |
 | Very important | 1 |
-| Important | 3 |
+| Important | 11 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 53 |
-| Held, no other bucket | 46 |
-| PRs awaiting review | 15 |
-| Approved PRs awaiting merge | 46 |
-| Curated | 70 |
-| Architect / Hermit proposals | 4 |
+| In Progress (`loom:building`) | 47 |
+| Held, no other bucket | 42 |
+| PRs awaiting review | 14 |
+| Approved PRs awaiting merge | 42 |
+| Curated | 67 |
+| Architect / Hermit proposals | 5 |
 | Active epics | 1 |
 <!-- guide:plan-body:end -->
