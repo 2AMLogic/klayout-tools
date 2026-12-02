@@ -1,8 +1,9 @@
 """The git-tracked *input tree* stage of the batch lifecycle, shared by
-``netlist_batch``, ``extract_batch`` and ``signoff_generator_batch``:
-resolve the checkout root, list its git-tracked files, filter them with the
-``--batch-include`` / ``--batch-exclude`` globs, measure the selected set
-and write the deterministic ``tree.tar.gz`` the runner extracts.
+``netlist_batch``, ``extract_batch``, ``drc_batch`` and
+``signoff_generator_batch``: resolve the checkout root, list its git-tracked
+files, filter them with the ``--batch-include`` / ``--batch-exclude`` globs,
+measure the selected set against the size cap and write the deterministic
+``tree.tar.gz`` the runner extracts.
 
 The submit half lives in :mod:`._batch_common` and the collect half in
 :mod:`._batch_collect`; this module is their sibling rather than a part of
@@ -10,24 +11,27 @@ either because ``_batch_common`` sits at the file-size ratchet's hard limit.
 It imports no verb module, and every refusal is raised as the ``err_cls``
 the caller passes -- :class:`~klayout_tools.netlist.NetlistError` for ``klt
 netlist``, :class:`~klayout_tools.extract.ExtractError` for ``klt extract``,
+:class:`~klayout_tools.drc_batch.DrcBatchError` for ``klt drc``,
 :class:`~klayout_tools.signoff_generator_batch.GeneratorApprovalError` for
 ``klt signoff`` -- so no caller translates another verb's error, and the
 root refusal names the file *that* verb ships (``what``). The size-cap
-refusal stays with each caller, in its own words: its message and ``code``
-are part of the JSON contract (``docs/json-contract.md``), as are the error
-strings built here.
+refusal is :func:`measure_tree_within_cap`'s, worded for each caller (its
+``root_hint`` / ``select_hint``): its message and ``code`` are part of the
+JSON contract (``docs/json-contract.md``), as are the error strings built
+here.
 """
 
 from __future__ import annotations
 
 import fnmatch
 import io
+import json
 import os
 import subprocess
 import tarfile
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
-from typing import TypeVar
+from typing import Any, TypeVar
 
 from . import _batch_common
 
@@ -198,6 +202,36 @@ def measure_tree(root: str, selected: Collection[str]) -> TrackedTree:
     return TrackedTree(root=root, files=tuple(present), total_bytes=total)
 
 
+def measure_tree_within_cap(
+    root: str,
+    selected: Collection[str],
+    *,
+    err_cls: Callable[..., _E],
+    max_bytes: int | None = None,
+    root_hint: str = "",
+    select_hint: str = "the needed files",
+) -> TrackedTree:
+    """:func:`measure_tree` plus the size cap: the measured tree, or
+    ``err_cls`` with ``code`` :data:`BATCH_INPUT_TOO_LARGE_CODE` when its
+    uncompressed total is above ``max_bytes`` (default
+    :data:`MAX_BATCH_TREE_BYTES`, read at call time). The message is the
+    caller's wording (JSON contract): ``root_hint`` extends the
+    ``--batch-root`` advice and ``select_hint`` names the files the
+    ``--batch-include`` / ``--batch-exclude`` globs should keep."""
+    tree = measure_tree(root, selected)
+    cap = MAX_BATCH_TREE_BYTES if max_bytes is None else max_bytes
+    if tree.total_bytes > cap:
+        raise err_cls(
+            f"--backend batch input tree under {root} is {tree.total_bytes} bytes "
+            f"uncompressed across {len(tree.files)} git-tracked files, above the "
+            f"{cap}-byte cap; pass a narrower --batch-root{root_hint}, or "
+            f"select {select_hint} with --batch-include <glob> / "
+            "--batch-exclude <glob>",
+            code=BATCH_INPUT_TOO_LARGE_CODE,
+        )
+    return tree
+
+
 def write_tarball(
     root: str,
     files: Sequence[str],
@@ -225,3 +259,17 @@ def write_tarball(
             info.mode = 0o644
             _batch_common.scrub_tarinfo(info)
             archive.addfile(info, io.BytesIO(body))
+
+
+def write_request_tarball(
+    tree: TrackedTree,
+    runner_request: Mapping[str, Any],
+    path: str,
+    *,
+    filename: str = "request.json",
+) -> None:
+    """:func:`write_tarball` for a ``request.json``-backed job (``klt drc``
+    and ``klt extract``): the tree's files plus ``runner_request`` as one
+    generated member, ``filename``, serialized as sorted, indented JSON."""
+    body = json.dumps(runner_request, indent=2, sort_keys=True).encode("utf-8")
+    write_tarball(tree.root, tree.files, path, extra_members={filename: body})

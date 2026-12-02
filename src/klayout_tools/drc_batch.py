@@ -37,7 +37,6 @@ from __future__ import annotations
 
 import dataclasses
 import functools
-import json
 import math
 import os
 import sys
@@ -50,9 +49,9 @@ from . import (
     _batch_collect,
     _batch_common,
     _batch_tree,
-    _warn,
     remote_transport,
     sim_batch,
+    sim_batch_job_timeout,
 )
 from .drc import DrcError
 from .sim_errors import SimError
@@ -191,16 +190,9 @@ def package(
         _batch_tree.require_selected(rel, chosen, what=key, err_cls=DrcBatchError)
         runner_request[key] = rel
 
-    tree = _batch_tree.measure_tree(root, selected)
-    cap = max_bytes if max_bytes is not None else _batch_tree.MAX_BATCH_TREE_BYTES
-    if tree.total_bytes > cap:
-        raise DrcBatchError(
-            f"--backend batch input tree under {root} is {tree.total_bytes} bytes "
-            f"uncompressed across {len(tree.files)} git-tracked files, above the "
-            f"{cap}-byte cap; pass a narrower --batch-root, or select the "
-            "needed files with --batch-include <glob> / --batch-exclude <glob>",
-            code=_batch_tree.BATCH_INPUT_TOO_LARGE_CODE,
-        )
+    tree = _batch_tree.measure_tree_within_cap(
+        root, selected, err_cls=DrcBatchError, max_bytes=max_bytes
+    )
     return tree, runner_request
 
 
@@ -208,9 +200,8 @@ def build_tarball(
     tree: _batch_tree.TrackedTree, runner_request: dict[str, Any], path: str
 ) -> None:
     """The tracked files plus the generated ``request.json`` member."""
-    body = json.dumps(runner_request, indent=2, sort_keys=True).encode("utf-8")
-    _batch_tree.write_tarball(
-        tree.root, tree.files, path, extra_members={BATCH_REQUEST_FILENAME: body}
+    _batch_tree.write_request_tarball(
+        tree, runner_request, path, filename=BATCH_REQUEST_FILENAME
     )
 
 
@@ -252,38 +243,6 @@ def build_job_spec(
 
 
 # --------------------------------------------------------------------------- #
-# Config and ceiling
-# --------------------------------------------------------------------------- #
-
-
-def _check_ceiling(config: sim_batch.BatchConfig, timeout_s: float) -> dict[str, Any]:
-    """``sim_batch``'s pre-submit whole-job ceiling assessment, acted on before
-    any S3 write: refused under ``job_ceiling_check: enforce``, else warned."""
-    assessment = sim_batch._assess_job_ceiling(
-        unit_count=1, per_unit_timeout_s=timeout_s, config=config
-    )
-    if not assessment["exceeds_ceiling"]:
-        return assessment
-    ceiling = assessment["max_job_seconds"]
-    message = (
-        f"drc job bound {assessment['job_bound_s']:g}s (--batch-timeout-s "
-        f"{timeout_s:g} + {assessment['overhead_s']:g}s overhead) exceeds the "
-        f"fleet's whole-job ceiling of {ceiling:g}s (max_job_seconds from "
-        f"{assessment['max_job_seconds_source']}); a job still running at the "
-        f"ceiling is killed. Raise the fleet's max_job_seconds "
-        f"(${sim_batch.MAX_JOB_SECONDS_ENV}), or lower --batch-timeout-s to at "
-        f"most {max(0.0, ceiling - assessment['overhead_s']):g}"
-    )
-    if assessment["check"] == "enforce":
-        raise DrcBatchError(
-            f"backend 'batch' refused before submission: {message} {_NO_FALLBACK}",
-            code=sim_batch.BATCH_JOB_CEILING_CODE,
-        )
-    _warn.warn(f"klt drc: warning: {message}")
-    return assessment
-
-
-# --------------------------------------------------------------------------- #
 # Entry point
 # --------------------------------------------------------------------------- #
 
@@ -321,7 +280,14 @@ def run_drc_batch(
         pdk, timeout_s, DrcBatchError, _NO_FALLBACK
     )
     config = dataclasses.replace(config, capacity_wait_s=capacity_wait_s)
-    ceiling = _check_ceiling(config, timeout_s)
+    ceiling = sim_batch_job_timeout.check_single_unit_job_ceiling(
+        config,
+        timeout_s,
+        verb="drc",
+        timeout_flag="--batch-timeout-s",
+        err_cls=DrcBatchError,
+        no_fallback=_NO_FALLBACK,
+    )
     job_id = _batch_common.make_job_id("drc")
 
     with tempfile.TemporaryDirectory(prefix="klt-drc-batch-") as scratch:

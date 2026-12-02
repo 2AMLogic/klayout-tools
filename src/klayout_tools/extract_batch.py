@@ -27,8 +27,10 @@ extract-specific:
    the caller's root and ``environment.remote`` added.
 4. **The ceiling is honest.** ``timeout_seconds`` is the extract timeout plus
    the batch overhead, never capped client-side; one above the fleet's
-   ``max_job_seconds`` goes through ``sim_batch._assess_job_ceiling`` and is
-   refused (or warned about) before any S3 write, naming the setting to raise.
+   ``max_job_seconds`` goes through
+   :func:`klayout_tools.sim_batch_job_timeout.check_single_unit_job_ceiling`
+   (``klt drc``'s check too) and is refused (or warned about) before any S3
+   write, naming the setting to raise.
 5. **No fallback, ever.** Every batch failure is an :class:`ExtractError`
    (exit 1) naming the job id; nothing here runs the extraction on this host.
 """
@@ -36,7 +38,6 @@ extract-specific:
 from __future__ import annotations
 
 import functools
-import json
 import math
 import os
 import sys
@@ -49,9 +50,9 @@ from . import (
     _batch_collect,
     _batch_common,
     _batch_tree,
-    _warn,
     remote_transport,
     sim_batch,
+    sim_batch_job_timeout,
 )
 from .extract_base import REQUEST_SCHEMA
 from .extract_netlist_target import default_output_path
@@ -198,16 +199,9 @@ def package(
         runner_request["output"] = BATCH_NETLIST_FILENAME
     runner_request["progress"] = True
 
-    tree = _batch_tree.measure_tree(root, selected)
-    cap = max_bytes if max_bytes is not None else _batch_tree.MAX_BATCH_TREE_BYTES
-    if tree.total_bytes > cap:
-        raise ExtractError(
-            f"--backend batch input tree under {root} is {tree.total_bytes} bytes "
-            f"uncompressed across {len(tree.files)} git-tracked files, above the "
-            f"{cap}-byte cap; pass a narrower --batch-root, or select the "
-            "needed files with --batch-include <glob> / --batch-exclude <glob>",
-            code=_batch_tree.BATCH_INPUT_TOO_LARGE_CODE,
-        )
+    tree = _batch_tree.measure_tree_within_cap(
+        root, selected, err_cls=ExtractError, max_bytes=max_bytes
+    )
     return tree, runner_request
 
 
@@ -215,9 +209,8 @@ def build_tarball(
     tree: _batch_tree.TrackedTree, runner_request: dict[str, Any], path: str
 ) -> None:
     """The tracked files plus the generated ``request.json`` member."""
-    body = json.dumps(runner_request, indent=2, sort_keys=True).encode("utf-8")
-    _batch_tree.write_tarball(
-        tree.root, tree.files, path, extra_members={BATCH_REQUEST_FILENAME: body}
+    _batch_tree.write_request_tarball(
+        tree, runner_request, path, filename=BATCH_REQUEST_FILENAME
     )
 
 
@@ -281,35 +274,6 @@ def _resolve_config(pdk: str, timeout_s: float) -> sim_batch.BatchConfig:
     return _batch_common.resolve_batch_config(
         pdk, timeout_s, ExtractError, _NO_FALLBACK
     )
-
-
-def _check_ceiling(config: sim_batch.BatchConfig, timeout_s: float) -> dict[str, Any]:
-    """The pre-submit whole-job ceiling assessment (``sim_batch``'s own, one
-    unit), acted on before any S3 write: refused under
-    ``job_ceiling_check: enforce``, else a stderr warning, as for ``klt sim``.
-    The message names what to raise, not ``klt sim``'s ``remote.hosts``."""
-    assessment = sim_batch._assess_job_ceiling(
-        unit_count=1, per_unit_timeout_s=timeout_s, config=config
-    )
-    if not assessment["exceeds_ceiling"]:
-        return assessment
-    ceiling = assessment["max_job_seconds"]
-    message = (
-        f"extract job bound {assessment['job_bound_s']:g}s (--timeout-s "
-        f"{timeout_s:g} + {assessment['overhead_s']:g}s overhead) exceeds the "
-        f"fleet's whole-job ceiling of {ceiling:g}s (max_job_seconds from "
-        f"{assessment['max_job_seconds_source']}); a job still running at the "
-        f"ceiling is killed. Raise the fleet's max_job_seconds "
-        f"(${sim_batch.MAX_JOB_SECONDS_ENV}), or lower --timeout-s to at most "
-        f"{max(0.0, ceiling - assessment['overhead_s']):g}"
-    )
-    if assessment["check"] == "enforce":
-        raise ExtractError(
-            f"backend 'batch' refused before submission: {message} {_NO_FALLBACK}",
-            code=sim_batch.BATCH_JOB_CEILING_CODE,
-        )
-    _warn.warn(f"klt extract: warning: {message}")
-    return assessment
 
 
 def _transport_error(job_id: str, exc: sim_batch.BatchError) -> ExtractError:
@@ -425,7 +389,14 @@ def run_extract_batch(
     if output is None and not no_netlist:
         output = default_output_path(_abs(request["file"], base_dir))
     config = _resolve_config(pdk, timeout_s)
-    ceiling = _check_ceiling(config, timeout_s)
+    ceiling = sim_batch_job_timeout.check_single_unit_job_ceiling(
+        config,
+        timeout_s,
+        verb="extract",
+        timeout_flag="--timeout-s",
+        err_cls=ExtractError,
+        no_fallback=_NO_FALLBACK,
+    )
     job_id = _batch_common.make_job_id("extract")
 
     with tempfile.TemporaryDirectory(prefix="klt-extract-batch-") as scratch:
