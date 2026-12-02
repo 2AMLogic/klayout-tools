@@ -717,8 +717,93 @@ command runs anywhere that already runs in CI.
 
 A "deck" is our own declarative rule table (`DrcRule`: rule id, layer,
 check kind, threshold, optional second layer) that drives those check
-primitives — not the official sky130 `.lydrc` script executed verbatim. See
+primitives — not the official sky130 `.lydrc` script executed verbatim.
+
+#### Cost on dense `li1` (issue #8312, measured 2026-11-30)
+
+Measurements on one pinned layout, one low-priority worker thread, KLayout
+0.30.13, `klt` at `a2193e75f9d0`:
+`librelane-ci-designs` @ `eef8e18b03c4d5fadbaa48a6a72c2b9aee7e5372`,
+`caravel_upw/macros/user_proj_example.gds` (SHA-256 starts `0965cfe3c5e6`;
+53,229 top-level placements, 129,784 `li1` shapes, 0 violations for both
+rules below). The corpus is fetched by `scripts/fetch-librelane-corpora.sh`
+into a gitignored cache; none of it is committed.
+
+| Step (seconds) | `li1.space.1` | `li1.enclosing.licon1.1` |
+| --- | ---: | ---: |
+| Merge `li1` | 0.42 | 0.43 |
+| Merge `licon1` | n/a | 0.75 |
+| KLayout edge-pair check (`space_check` / `enclosing_check`) | 28.54 | 18.12 |
+| Escape pass (`licon1 - li1`) | n/a | 0.61 |
+| Whole rule | 28.97 | 19.96 |
+
+On this macro the flat edge-pair primitives account for 46.66 s of the
+48.93 s combined; merging and the containment subtraction are each under a
+second. (A full-deck run on a loaded host, load about 13, took 50.6 s and
+39.3 s for these two rules; those are upper bounds.) These figures describe
+this macro on this date. They are not a per-shape cost model and do not rule
+out other optimizations.
+
+**A hierarchical region build is not a safe speed-up for spacing.** Building
+both regions from one shared single-threaded `DeepShapeStore` brought the two
+rules to 5.16 s and 5.51 s with identical results on the macro, but it changes
+`li1.space.1` results on legal hierarchical inputs. An 824-byte layout (0.001
+um DBU, four shape definitions on GDS 67/20, with rotated, mirrored and
+arrayed instances) reports **7** spacing violations through the flat path and
+**9** through the hierarchical one; across 40 generated mixed-hierarchy
+layouts, 39 gave different spacing edge-pair counts. The curated engine
+therefore keeps the flat `merged()` + `space_check` path. The enclosure
+primitive and escape-geometry union agreed across the same 40 layouts, but
+full public enclosure equivalence was not established, so no enclosure-only
+change is shipped either.
+
+These measurements cover two rules in the curated SKY130 deck. See
 "Coverage" below for what that means for rule fidelity.
+
+#### Large layouts
+
+The curated engine writes nothing to stdout while it runs: stdout stays the
+report (whatever `--format`) and carries no progress indicator. Its one live
+signal is a **stderr** line per slow rule, printed as the rule finishes:
+
+```
+drc: rule li1.space.1 took 50.6s
+```
+
+"Slow" is 5 s or more (`klayout_tools.drc_rule_progress.SLOW_RULE_SECONDS`).
+The line never reaches stdout or the JSON report — elapsed times are not
+reproducible, and a committed report must still replay to `match` under
+`--check --rerun` — so a run with no slow rule is byte-for-byte what it was
+before. It is progress, not a warning: it prints live under `--format json`
+rather than being deferred (see [`docs/json-contract.md`](../json-contract.md)
+→ "Error shape"). A rule that never returns prints nothing; it is found by
+elimination — the last line printed plus the deck's fixed rule order
+(`--list-rules`). With `--negative-control` the control's run goes first and
+prints its own lines the same way.
+
+Every rule is checked against the whole layout flattened per top cell
+("Limitation: whole-layout, flattened" below), so cost scales with the
+geometry on each rule's layers, not with the hierarchy. Measured on the
+`librelane-ci-designs` layouts (2026-11-30; klt `c31c6d29722b`, KLayout
+0.30.13 `klayout` module / 0.30.12 standalone binary, open_pdks sky130A
+`f6eeac7dad08` for the native deck; one core of a shared Linux worker, so
+the times are upper bounds):
+
+| Layout | Top-level placements | Top-level shapes | Curated `--deck sky130` | `--engine klayout --deck-file sky130A_mr.drc` |
+| --- | ---: | ---: | --- | --- |
+| `spm.magic.gds` (761 KB) | 1,084 | 9,024 | clean, 7.8 s | clean, 6.4 s |
+| `user_proj_example.gds` (8.1 MB) | 53,229 | 54,877 | clean, 143 s | clean, 94 s |
+| `aes_example.gds.gz` (16.2 MB, 82 MB expanded) | 104,610 | 1,122,953 | **unfinished at 51 min** (stopped) | clean, 282 s |
+
+**Above roughly 50 k top-level placements prefer `--engine klayout` with the
+PDK deck (`--pdk <variant>`), which is hierarchical**: it needs a sky130A
+install and the standalone `klayout` binary, and finished the 105 k-placement
+macro in under five minutes where the curated engine had not finished in 51.
+The native row above is the PDK's own `sky130A_mr.drc`, whose default deck
+vars skip the `m*` rules ("Comparing `sky130A_mr.drc` with the curated sky130
+deck" below). `--tile` does not address size — it is the abutment-context
+feature ("Abutment context" below), not a performance tiler — and
+`--timeout-s` applies to `--engine klayout` only.
 
 ### `"klayout"` (issue #565 — opt-in, run the PDK's own native deck)
 
@@ -1013,6 +1098,146 @@ so:
 The cause is in the KLayout engine (`Region#drc(separation(...))` in 0.30.12
 builds), **is not diagnosed, and has not been reported upstream**. klt's part
 is detection and provenance; an upstream report is an operator step.
+
+<a name="sky130a-m3-enclosure"></a>
+
+**A diagnosed, fixed counterpart: false `m3.4` on clean sky130A geometry with
+KLayout 0.30.10 (issue #8394).** The native sky130A deck's `m3.4` is
+`m3.enclosing(via2, 0.065, euclidian)` on `m3 = polygons("70/20")` and
+`via2 = polygons("69/44")`, neither merged. On a clean inverter from the
+pinned LibreLane corpus (`klayout.drc/002-drc_vios` — the corpus's case names
+are reversed, `002` is the zero-violation case — top cell `inverter`, GDS
+SHA-256 `6cdba62a07b90be705b47160cefecf33a6b93cbde970aaa8a29532ca569f77fb`)
+the standalone application reported four `m3.4` markers on 0.30.10 and none on
+0.30.11 or 0.30.12. Measured 2026-12-01 on one Ubuntu 24.04 host with the
+one-rule deck alone, `threads(1)`, one fresh process per run, in both modes
+of the PDK deck (`deep`, and flat):
+
+| Build (`klayout -v`) | Binary SHA-256 | Raw `m3`, flat / deep | `m3.merged`, flat / deep |
+| -------------------- | -------------- | --------------------: | -----------------------: |
+| Ubuntu 24, `klayout 0.30.10-1 amd64` | `884889834e29683111aa22987d3ac7c740ed8c3fd046061061c6861a3cac0e3b` | 4 / 4 | 0 / 0 |
+| Ubuntu 24, `klayout 0.30.11-1 amd64` | `b942897c46b03cbcd5979a936041c4b882efb07b1ac5c3aa70e4ad3966d627f7` | 0 / 0 | 0 / 0 |
+| Ubuntu 24, `klayout 0.30.12-1 amd64` | `1e67b171e2582f584cff1e719244bc14a9f24dda04d3228cab1a1c0af4005395` | 0 / 0 | 0 / 0 |
+
+The geometry is clean and the markers are the engine's. Each of the four
+0.30.10 markers pairs a 200 nm via2 edge with the top or bottom edge of a
+*raw* metal3 polygon 50 nm away — a 284 nm sub-segment of a longer unmerged
+polygon edge. Every one of those metal edges has zero length in common with
+the boundary of `m3.merged`, and a 2 nm square centred on its midpoint lies
+entirely inside the merged metal3. Independently, sizing all 58 via2
+polygons by 65 nm leaves zero area outside merged metal3. The deck is not
+blind on any build: a one-via layout with a real 50 nm metal3 enclosure is
+flagged on all four sides (4 markers) and a 100 nm enclosure is accepted (0)
+on 0.30.10, 0.30.11 and 0.30.12 alike, raw or merged, flat or deep. The whole
+native deck agrees through `klt drc --engine klayout` with LibreLane's
+switches: `violations` with 4 findings, all `m3.4`, on 0.30.10; 0 on 0.30.11
+and 0.30.12.
+
+The disposition is **fixed upstream, as measured: 0.30.11 is the first tested
+build after 0.30.10 with zero**. KLayout's `Changelog` records under 0.30.10
+(2026-07-25) "DRC two-layer checks now do not necessarily require merging for
+the first input … the error markers may be split according to partial input
+polygons", and under 0.30.11 (2026-08-23) the two reversals: [KLayout
+#2416](https://github.com/KLayout/klayout/issues/2416) (fix
+[#2418](https://github.com/KLayout/klayout/pull/2418), "two-layer DRC check
+without merged first input produces separation violations that 0.30.9 does
+not report") and [KLayout
+#2423](https://github.com/KLayout/klayout/issues/2423) (fix
+[#2425](https://github.com/KLayout/klayout/pull/2425), "DRC regression
+(separation check)"), both closed against milestone 0.30.11.
+
+What upstream reports, and how it compares with what was observed here. Kept
+apart so the inference is not read as a finding:
+
+- **#2416 (reported):** `separation` checks on an unmerged first input, IHP
+  SG13G2 with net-property constraints; adding an explicit `.merged` to the first input
+  restores the 0.30.9 result. Its report ties that to the 0.30.10 change that
+  stopped merging the first input of two-layer checks.
+- **#2423, `enclosing` case (reported):** a `DF.6_MV` (`enclosing`) marker, with
+  `PL.5a_MV` / `PL.5b_MV` (`separation`), on a gf180mcu cell. Per [its
+  reporter](https://github.com/KLayout/klayout/issues/2423#issuecomment-5329588450)
+  flat mode is unchanged (7 / 7 on 0.30.9 / 0.30.10) and only deep mode
+  changes (7 to 10), and "adding `.merged` to the first input of all three
+  rules changes nothing, so this is not the #2416 path". The [#2423
+  author](https://github.com/KLayout/klayout/issues/2423#issuecomment-5355826571)
+  reports the three markers gone on their full-chip design with #2425.
+- **sky130A `m3.4` here (observed):** an `enclosing` check; the false markers
+  appear in flat and in deep mode on 0.30.10, and an explicit `m3.merged` gives
+  zero in both, the opposite of the #2423 `DF.6_MV` signature on both
+  measured axes (flat, merged control). The markers are sub-segments of raw
+  metal3 edges inside merged metal3.
+- **Inferred, not stated upstream:** that the sky130A `m3.4` markers come from
+  the #2416 / #2418 path (an unmerged first input in a two-layer check, split
+  markers) rather than the #2423 / #2425 deep-mode path. The merged-input
+  control and flat-and-deep behaviour point to #2416 / #2418, but both fixes
+  shipped in 0.30.11, so the measured version boundary cannot tell them apart.
+  Upstream does not mention this rule or deck.
+
+klt does not patch the deck (it is open_pdks') and, as for #8141, an upstream
+report is an operator step. For klt users:
+
+- **Which builds:** 0.30.10 is the only build measured to produce the false
+  `m3.4`, and on this fixture the boundary is closed on both sides. Through
+  `klt drc` on the same pinned inverter, deck and variables, 0.30.9 gives 0
+  findings (exit `0`), 0.30.10 gives 4, all `m3.4` (exit `3`), and 0.30.11
+  gives 0 again, each application on the libraries of its own Ubuntu package
+  ([measured 2026-12-01](https://github.com/2AMLogic/klayout-tools/pull/8402#issuecomment-7301692329)).
+  The one-rule deck isolates the same 0 / 4 / 0 flat and deep, explicitly
+  merging metal3 gives zero in all six runs, and the 50 nm / 100 nm fault
+  control behaves identically on all three builds. The 0.30.9 package
+  SHA-256 is
+  `a5e50f194edc6893caa26b0b76764a9c2b3ab4a9f8fa5a9ca0fe471381d702eb`; the
+  vendor's download page publishes MD5, not SHA-256, and this file's MD5
+  matches it. The table above has no 0.30.9 row
+  because that run recorded the package digest, not the launcher's. A
+  KLayout 0.30.14 build (IIC-OSIC-TOOLS 2026.11) also gave 0 / 0 on the
+  one-rule deck
+  ([measured](https://github.com/2AMLogic/klayout-tools/issues/8394#issuecomment-7299919560)),
+  and the macOS 0.30.10 build reproduced the false marker on the whole deck,
+  per the Doctor's record on PR #8294, which carries no binary digest.
+  Builds older than 0.30.9 were not measured here and, by upstream's
+  account, predate the change.
+- **The guard is the existing floor:** `--min-klayout-version 0.30.12`
+  (request field `min_klayout_version`) — the version this repo measures the
+  sky130A deck on and the floor its LibreLane step rows use. Measured: with
+  `KLT_KLAYOUT_BINARY` on the 0.30.10 build, the run fails with
+  `klayout_version_too_old` (exit `1`, empty stdout) and the deck is never
+  launched. 0.30.11 also clears this rule, and the whole deck is measured
+  on it, not only this one rule: a 0.30.11 launcher on 0.30.11 libraries
+  gave 0 findings, and all 33 LibreLane step-layout and metrics cases pass
+  with the floor lowered to `0.30.11`
+  ([measured](https://github.com/2AMLogic/klayout-tools/pull/8294#issuecomment-7299932785)).
+  That zero is not a `clean` on its own: a zero-finding native run without
+  an independent category assertion is `coverage_unknown` (exit `4`), and a
+  negative control alone leaves it there (measured on 0.30.11:
+  `coverage_unknown`, exit `4`). The full procedure is
+  [`--list-rule-categories`](#--list-rule-categories) on the same deck and
+  `--deck-var` set to produce a manifest, then
+  `--expect-rule-categories-file <manifest>` together with
+  [`--negative-control`](#negative-control) on the real run — with the
+  independent 256-category manifest and the same control, 0.30.11 gave
+  `clean`, exit `0`.
+- **Without a floor,** the signature is unmistakable: only `m3.4` fires, and
+  the same deck with `m3.merged` is clean. Check
+  `environment.klayout_binary_sha256` before trusting either verdict — the
+  digest identifies the launcher only, hashing the file the recorded path
+  names and no loaded library — and read the next bullet before trusting a
+  0.30.10 `clean`: a launcher that reports `clean` on this geometry is not
+  running 0.30.10's engine. The digest cannot tell that mixed run from a
+  genuine one: a 0.30.10 launcher on the installed 0.30.12 libraries gave
+  the same `-v` and the same recorded digest as genuine 0.30.10 and, with
+  the same manifest and control, reported `clean`. The library path is
+  what tells the two apart: the extracted tree's `usr/lib/klayout` in
+  `LD_LIBRARY_PATH`, per the next bullet.
+- **Reproducing without touching the host:** `dpkg-deb -x` the vendor
+  package into a scratch directory and point `KLT_KLAYOUT_BINARY` at it
+  (package SHA-256: 0.30.10
+  `558ea6d6729cd119041481d22099a5c080ef59e3ebc17da9aa301d11a7faf407`,
+  0.30.11 `772eb2c597dc8ec054800841246fcbf6f3440581caee53663dc93afd135027b3`).
+  Set `LD_LIBRARY_PATH` to the extracted tree's `usr/lib/klayout`: the
+  launcher's RUNPATH is the installed `/usr/lib/klayout`, so without it a
+  0.30.10 launcher silently runs on whatever libraries are installed — on
+  this host 0.30.12's, reporting 0 while `klayout -v` still says 0.30.10.
 
 **`--deck-var NAME=VALUE` (issue #1302, repeatable).** Passes an additional
 `-rd NAME=VALUE` script global to the `klayout` subprocess, beyond the

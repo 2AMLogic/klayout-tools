@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import klayout.db as kdb
+import pytest
 
 from ingest_canary_helpers import _entry, _write_manifest, ic
 
@@ -60,10 +61,8 @@ def test_find_layout_gds_erc_control_loses_to_library_gds(tmp_path):
 def test_find_layout_gds_skips_lvs_device_coverage_fixtures(tmp_path):
     """Regression for sg13g2-mixer (issue #8578): every stream under
     `layout/lvs-device-coverage/<device>/` is an LVS device-coverage fixture.
-    The exact-name exclusion let the tree through (`lvs-device-coverage` is
-    not `lvs`) and `cap_cmim.gds` -- one device, one cell -- was rendered as
-    "the mixer". A check's trees are named after the check, with or without
-    a `-<aspect>` suffix (`lvs-recheck`, `erc-records`, ...)."""
+    The old exclusion list missed this directory, so the gallery rendered
+    `cap_cmim.gds` (one device, one cell) as the mixer."""
     repo = tmp_path / "repo"
     for device in ("cap_cmim", "npn13G2", "rppd", "sg13_lv_nmos"):
         _write_gds(repo / f"layout/lvs-device-coverage/{device}/{device}.gds", device)
@@ -117,14 +116,53 @@ def _write_block(blocks: Path, slug: str, **fields: Any) -> None:
     (out / "layout.json").write_text(json.dumps({"slug": slug, **fields}))
 
 
+@pytest.mark.parametrize(
+    ("directory", "eligible"),
+    [
+        ("output-stage", True),
+        ("lvs-clean", True),
+        ("gds", True),
+        ("fixtures", False),
+        ("drc", False),
+        ("lvs", False),
+        ("erc", False),
+        ("controls", False),
+        ("renders", False),
+        ("output", False),
+        ("lvs-device-coverage", False),
+        ("lvs-recheck", False),
+        ("lvs-records", False),
+        ("erc-reports", False),
+        ("erc-records", False),
+    ],
+)
+def test_directory_names_in_discovery_and_inventory(tmp_path, directory, eligible):
+    repo = tmp_path / "repo"
+    relative = f"layout/{directory}/top.gds"
+    stream = _write_gds(repo / relative)
+    assert ic.find_layout_gds(repo) == (stream if eligible else None)
+
+    blocks = tmp_path / "blocks"
+    _write_block(blocks, "block", layout_file="top.gds", source={"path": relative})
+    assert ic.layout_counts(blocks, [_entry("block")]) == (
+        (1, 0) if eligible else (0, 1)
+    )
+
+
+@pytest.mark.parametrize("name", ["layout_smoke.gds.gz", "negative-control.oas"])
+def test_inventory_excludes_control_by_recorded_source_name(tmp_path, name):
+    source = {"path": f"layout/records/run/{name}"}
+    _write_block(tmp_path, "block", layout_file="staged.gds", source=source)
+    assert ic.layout_counts(tmp_path, [_entry("block")]) == (0, 1)
+
+
 def test_layout_counts_control_path_is_without_and_pointer_run_is_with(tmp_path):
     """The counts rule: `layout_file` set AND `source.path` not reached
     through an excluded directory -- so a block staged from a check-control
     tree before the selector fix counts as without, not with. The one
-    excluded name a real pick can contain is `reports/`: the recursive
-    search never enters it, so a `reports/<run>/` component can only have
-    come from the `LATEST` pointer (sky130-bandgap, sky130-ldo and
-    sky130-sar-adc ship that shape). Unreadable JSON is without."""
+    directory allowed in a staged source is `reports/` because pointed
+    layouts such as sky130-bandgap are staged from those runs. Unreadable
+    JSON is without."""
     blocks = tmp_path / "blocks"
     _write_block(
         blocks, "gf180-buck", layout_file="buck.gds", source={"path": "layout/buck.gds"}

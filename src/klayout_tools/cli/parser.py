@@ -72,7 +72,6 @@ from . import (
     yield_sensitivity_cmd,
     yield_threshold_cmd,
 )
-from ._arg_types import _parasitic_variant_arg
 from ._argv_flags import _REQUEST_ARGV_FLAG_EXCLUDE as _REQUEST_ARGV_FLAG_EXCLUDE
 from ._argv_flags import _record_request_argv_flags as _record_request_argv_flags
 from ._argv_flags import _require_one_input as _require_one_input
@@ -268,7 +267,6 @@ def create_parser() -> argparse.ArgumentParser:
         _record_request_argv_flags,
         _require_one_input,
         _deck_names_str,
-        _parasitic_variant_arg,
         _REQUEST_ARGV_FLAG_EXCLUDE,
     )
     add_lvs_parser(subparsers, _deck_names_str, _add_format_arg)
@@ -315,7 +313,6 @@ def create_parser() -> argparse.ArgumentParser:
         _add_pdk_args,
         _add_format_arg,
         _deck_names_str,
-        _parasitic_variant_arg,
     )
 
     _add_size_parser(subparsers)

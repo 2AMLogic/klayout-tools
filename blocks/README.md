@@ -199,28 +199,39 @@ each block's PDK exactly from the `tests/corpus/<pdk>/` directory it walks.
 See [`../docs/cli/layout-metrics.md`](../docs/cli/layout-metrics.md)'s
 `pdk` field section for the full contract.
 
-**GDS detection.** Canary repos don't share one fixed layout-output
-convention, so `find_layout_gds()` tries, under each of `layout/`, `gds/`,
-and the repo root: (1) a `reports/LATEST` pointer file naming the current
-timestamped run directory (`sky130-bandgap`'s convention — the run
-directory often holds several sub-block GDS exports alongside the
-assembled block, e.g. `amp_input_pair.gds`, so a `*_routed*.gds` match,
-excluding `*_inner*`, is preferred when present); (2) failing that, a
-bounded recursive search (3 levels deep, skipping `reports/`, `fixtures/`,
-`drc/`, `lvs/`, `erc/`, `controls/`, `renders/`, `output/` subtrees and
-their `<name>-<aspect>` variants such as `lvs-device-coverage/` -- a
-check's control and fixture trees are never the block's layout, issue
-#8578) for the flatter `layout/<block>/<block>.gds` shape `gf180-bandgap`
-uses. `ingest-canary.py --check-manifest` prints the resulting
-`with layout: N, without layout: M` counts over the manifest slugs using their
-`blocks/<slug>/output/layout.json`. An entry awaiting its first ingest counts
-as without layout. An entry with a layout file and an eligible source path
-counts as with layout. **Refreshing a
-canary's render as its layout advances is just re-running the same
-command** — no separate refresh mechanism exists or is needed; see
-`scripts/ingest-canary.py`'s module docstring for the full detection logic
-and `tests/test_ingest_canary.py::test_full_ingest_real_public_canary_with_layout`
-for the real-network regression coverage of both repos' current shapes.
+**GDS detection.** `find_layout_gds()` checks `layout/`, `gds/`, then the
+repository root. It accepts `.gds`, `.gds.gz`, and `.oas` streams and
+excludes the exact test-artifact stems `layout_smoke` and `negative-control`.
+Other streams in the same `records/` directory remain eligible.
+
+At each location the selector first follows a `reports/LATEST` pointer to its
+run directory. It prefers a routed stream and can use a lone stream, subject
+to the existing `_inner` exclusion. If several exports remain ambiguous, the
+run's `build.json` can designate one by naming it in `top.gds_path`. The
+file must resolve directly inside that run in the checkout. For example,
+`sky130-pll` designates its placed assembly, `pll_top.gds`. If the pointer
+yields no layout, a search bounded to three levels covers flatter layouts such as
+`gf180-bandgap`'s `layout/<block>/<block>.gds`. It skips `reports/`,
+`fixtures/`, `drc/`, `lvs/`, `erc/`, `controls/`, `renders/`, and `output/`,
+plus the check directories `lvs-device-coverage/`, `lvs-recheck/`, `lvs-records/`,
+`erc-reports/`, and `erc-records/`. The search matches whole directory names,
+so layouts under `output-stage/` and `lvs-clean/` remain eligible.
+
+If all three locations miss, the selector reads `manifests/evidence/layout-gds.json`.
+With `status` equal to `pass` and `provenance.input.path.scope` equal to
+`repo`, it checks the file named by `provenance.input.path.path` inside the
+checkout. Its bytes must match the `sha256:<digest>` in
+`provenance.input.content_hash`. The gallery records that exact path even
+when another archive contains identical bytes. Re-run the ingest command to
+refresh the render when a canary's layout advances. The live integration
+test exercises both the pointed and flat layouts with public canaries.
+[Ingest tests](../tests/test_ingest_canary.py)
+
+`ingest-canary.py --check-manifest` prints `with layout: N, without layout: M`
+over the manifest slugs. It counts staged layouts from each block's
+`output/layout.json`, using the recorded source path to exclude control
+streams and check fixtures. A source under `reports/<run>/` can count as
+a pointed layout. Entries awaiting their first ingest count as without layout.
 
 **Sim-evidence cards for pre-layout blocks.** A canary with no GDS
 findable this way (or a future wave-1+ canary that hasn't reached layout

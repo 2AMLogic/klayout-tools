@@ -149,7 +149,7 @@
     },
     {
       "path": "scripts/ingest-canary.py",
-      "lines": 1351
+      "lines": 1309
     },
     {
       "path": "scripts/research/sdf_annotate_spike.py",
@@ -340,10 +340,6 @@
       "lines": 642
     },
     {
-      "path": "src/klayout_tools/layout_plan.py",
-      "lines": 875
-    },
-    {
       "path": "src/klayout_tools/layout_plan_execute.py",
       "lines": 1195
     },
@@ -401,7 +397,7 @@
     },
     {
       "path": "src/klayout_tools/netlist_batch.py",
-      "lines": 652
+      "lines": 649
     },
     {
       "path": "src/klayout_tools/netlist_normalize.py",
@@ -453,7 +449,7 @@
     },
     {
       "path": "src/klayout_tools/place_and_route_request.py",
-      "lines": 2114
+      "lines": 1386
     },
     {
       "path": "src/klayout_tools/place_and_route_script.py",
@@ -517,7 +513,7 @@
     },
     {
       "path": "src/klayout_tools/sim.py",
-      "lines": 8820
+      "lines": 8343
     },
     {
       "path": "src/klayout_tools/sim_batch.py",
@@ -590,10 +586,6 @@
     {
       "path": "src/klayout_tools/tap_distance.py",
       "lines": 589
-    },
-    {
-      "path": "src/klayout_tools/trajectory.py",
-      "lines": 646
     },
     {
       "path": "src/klayout_tools/verilog_netlist.py",
@@ -769,7 +761,7 @@
     },
     {
       "path": "tests/test_extract.py",
-      "lines": 26719
+      "lines": 26689
     },
     {
       "path": "tests/test_extract_resistance_graph.py",
@@ -1054,10 +1046,6 @@
     {
       "path": "tests/test_synthesize_arithmetic.py",
       "lines": 566
-    },
-    {
-      "path": "tests/test_trajectory.py",
-      "lines": 555
     },
     {
       "path": "tests/test_yield.py",

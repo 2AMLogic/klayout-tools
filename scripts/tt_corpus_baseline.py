@@ -19,6 +19,14 @@ drawn and ingested by scripts/tt_corpus_draw.py.
 Both commands accept --cache-dir. The second reads only local inputs and uses
 a fresh synthesis directory for each design. Compare its output across runs
 with cmp. The shared pins apply to every row carrying an instance_count.
+
+A design whose sample entry records a positive clock_hz is also timed, after
+mapping and without touching the synthesis request: klt sta reads a
+digest-checked copy of the mapped netlist under one ideal clock on clk at
+that rate and needs OpenROAD on PATH. A constrained, finite worst setup slack
+is recorded as worst_slack_ns; anything else, including a clock_hz of zero,
+leaves a timing_exclusion_reason beside the area. The OpenROAD that produced
+the admitted slacks is pinned beside the synthesis tools.
 """
 
 from __future__ import annotations
@@ -33,36 +41,44 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
-from collections import Counter
-from decimal import Decimal
-from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
 import yaml
+from tt_corpus_baseline_summary import (
+    EXCLUSION_CATEGORIES as EXCLUSION_CATEGORIES,
+)
+from tt_corpus_baseline_summary import (
+    distribution as distribution,
+)
+from tt_corpus_baseline_summary import (
+    exclusion_category as exclusion_category,
+)
+from tt_corpus_baseline_summary import (
+    exclusions_by_reason as exclusions_by_reason,
+)
+from tt_corpus_baseline_summary import (
+    summarize,
+)
 from tt_corpus_triage import error_detail
 
 SAMPLE = Path(__file__).resolve().parents[1] / "tests/corpus/tt06_sky130_sample.json"
 PDK = "sky130A"
 IDENTITY = ("macro", "repo", "commit")
-# A reason is filed under the first category whose prefix it starts with.
-EXCLUSION_CATEGORIES: tuple[tuple[str, str], ...] = (
-    ("analog pins declared", "analog pins declared"),
-    ("source fetch failed", "pinned archive unavailable"),
-    ("no readable license", "no readable license"),
-    ("no license at the pinned commit", "no readable license"),
-    ("missing Phase 1 manifest", "manifest not ingested"),
-    ("manifest identity", "manifest mismatch"),
-    ("expected one project info.yaml", "no project info.yaml"),
-    ("info.yaml must contain a project mapping", "invalid project metadata"),
-    ("info.yaml must declare top_module", "no top module in project metadata"),
-    ("info.yaml must declare source_files", "no source files in project metadata"),
-    ("declared source missing from archive", "declared source missing from archive"),
-    ("incomplete area_um2", "mapped cell without Liberty area"),
-    ("klt synthesize exit", "synthesis failed"),
-)
 LIBRARY = "sky130_fd_sc_hd"
 CORNER = "tt_025C_1v80"
+CLOCK_PORT = "clk"
+STA_NETLIST = "unconstrained.v"
+EXCLUSIONS = (
+    OSError,
+    KeyError,
+    ValueError,
+    TypeError,
+    tarfile.TarError,
+    EOFError,
+    yaml.YAMLError,
+    subprocess.TimeoutExpired,
+)
 
 
 def tool_builds() -> dict[str, str]:
@@ -226,9 +242,117 @@ def report_pins(report: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def clock_period_ns(clock_hz: object) -> float | None:
+    """Period in ns of the indexed clock, or None when no positive rate is recorded."""
+    if isinstance(clock_hz, bool) or not isinstance(clock_hz, (int, float)):
+        return None
+    if not math.isfinite(clock_hz) or clock_hz <= 0:
+        return None
+    return 1e9 / clock_hz
+
+
+def mapped_netlist(work: Path, report: dict, top: str) -> Path:
+    """The mapped netlist a synthesis report describes, after hashing it."""
+    run_id = report.get("run_id")
+    if not isinstance(run_id, str) or not re.fullmatch(
+        r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", run_id
+    ):
+        raise ValueError("invalid synthesis run_id")
+    netlist = work / ".klt" / "synthesize" / run_id / f"{top}_synth.v"
+    if sha256(netlist) != report.get("netlist_sha256"):
+        raise ValueError("mapped netlist differs from its synthesis report")
+    return netlist
+
+
+def time_netlist(
+    netlist: Path, digest: str, top: str, period_ns: float, sta_dir: Path
+) -> dict:
+    """Time a digest-checked private copy of a mapped netlist with klt sta.
+
+    sta_dir must not exist; the copy, the request and klt's own artifacts stay
+    there. klt sta runs with cwd=sta_dir because a container-wrapped OpenROAD
+    mounts only the working directory.
+    """
+    sta_dir.mkdir()
+    copy = sta_dir / STA_NETLIST
+    shutil.copyfile(netlist, copy)
+    if sha256(copy) != digest:
+        raise ValueError("timing netlist differs from its synthesis digest")
+    request = {
+        "verilog": STA_NETLIST,
+        "hdl_toplevel": top,
+        "pdk": {"cell_library": LIBRARY, "corner": CORNER},
+        "constraints": {"clocks": [{"port": CLOCK_PORT, "period_ns": period_ns}]},
+    }
+    (sta_dir / "request.json").write_text(json.dumps(request))
+    cmd = ["klt", "sta", "request.json", "--pdk", PDK, "--format", "json"]
+    proc = subprocess.run(cmd, cwd=sta_dir, capture_output=True, text=True)
+    try:
+        sta_report = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        reason = (
+            error_detail(proc.stderr).replace(str(sta_dir) + "/", "")
+            or "no JSON report"
+        )
+        raise ValueError(f"klt sta exit {proc.returncode}: {reason}") from None
+    if not isinstance(sta_report, dict):
+        raise ValueError("klt sta report must be a JSON object")
+    return sta_report
+
+
+def check_sta_identity(sta_report: dict, top: str, digest: str, pins: dict) -> None:
+    """Whether one klt sta report timed ``digest`` under the synthesis pins."""
+    if sta_report.get("status") != "ok":
+        raise ValueError(f"klt sta status: {sta_report.get('status') or 'missing'}")
+    if sta_report.get("hdl_toplevel") != top:
+        raise ValueError("klt sta report has a different top module")
+    if sta_report.get("geometry_source") != "netlist_estimate":
+        raise ValueError("klt sta did not estimate timing from the netlist")
+    prov = sta_report["provenance"]
+    if prov["input"] != {"content_hash": "sha256:" + digest, "role": "netlist"}:
+        raise ValueError("klt sta timed a different netlist")
+    for key, label in (("pdk", "PDK"), ("deck", "Liberty")):
+        block = prov.get(key)
+        if not isinstance(block, dict) or any(
+            block.get(k) != v for k, v in pins[key].items()
+        ):
+            raise ValueError(f"klt sta used a different {label}")
+    if prov["klt_version"] != pins["klt_version"]:
+        raise ValueError("klt sta ran under a different klt")
+    warnings = sta_report["liberty_warnings"]["count"]
+    if warnings != 0:
+        raise ValueError(f"liberty model warnings: {warnings}")
+
+
+def admitted_slack(
+    sta_report: dict, top: str, digest: str, pins: dict, openroad: str | None
+) -> tuple[float, str]:
+    """The worst setup slack of one constrained klt sta report, and its OpenROAD.
+
+    openroad is the version every admitted report must carry; None accepts any.
+    A negative slack is a real violation and is returned like a positive one.
+    """
+    check_sta_identity(sta_report, top, digest, pins)
+    engine_version = sta_report.get("engine_version")
+    if sta_report.get("engine") != "openroad" or not engine_version:
+        raise ValueError("missing OpenROAD identity")
+    if openroad is not None and engine_version != openroad:
+        raise ValueError("klt sta ran under a different OpenROAD")
+    if sta_report.get("timing_status") != "constrained":
+        raise ValueError("unconstrained timing")
+    slack = sta_report.get("worst_slack_ns")
+    if type(slack) not in (float, int) or not math.isfinite(slack):
+        raise ValueError("missing or non-finite worst_slack_ns")
+    return float(slack), engine_version
+
+
 def measure(
-    cache: Path, shuttle: str, project: dict, row: dict
-) -> tuple[int, float, dict]:
+    cache: Path, shuttle: str, project: dict, row: dict, openroad: str | None = None
+) -> tuple[int, float, dict, dict]:
     manifest_path = cache / "manifests" / shuttle / (project["macro"] + ".json")
     if not manifest_path.is_file():
         raise ValueError("missing Phase 1 manifest")
@@ -258,98 +382,44 @@ def measure(
         work = Path(tmp)
         top = write_request(blob, work)
         report = synthesize(work, top)
-    return report["instance_count"], measured_area(report), report_pins(report)
-
-
-def distribution(values: list[float]) -> dict[str, float | int] | None:
-    """Min, quartiles, median and max of the measured values.
-
-    A quartile at probability p is read at position p x (N - 1) of the sorted
-    values, interpolated linearly over the decimal values as they are
-    published, so the result is the number a reader computes from the file
-    and carries no binary rounding noise. ``None`` when nothing was measured.
-    """
-    ordered = sorted(values)
-    if not ordered:
-        return None
-
-    def quantile(p: Fraction) -> float:
-        position = p * (len(ordered) - 1)
-        low = math.floor(position)
-        high = low + (position > low)
-        weight = position - low
-        lower, upper = Decimal(repr(ordered[low])), Decimal(repr(ordered[high]))
-        return float(lower + (upper - lower) * weight.numerator / weight.denominator)
-
-    return {
-        "n": len(ordered),
-        "min": ordered[0],
-        "q1": quantile(Fraction(1, 4)),
-        "median": quantile(Fraction(1, 2)),
-        "q3": quantile(Fraction(3, 4)),
-        "max": ordered[-1],
-    }
-
-
-def exclusion_category(reason: str) -> str:
-    for prefix, category in EXCLUSION_CATEGORIES:
-        if reason.startswith(prefix):
-            return category
-    return "other"
-
-
-def exclusions_by_reason(rows: list[dict]) -> dict[str, int]:
-    counts = Counter(
-        exclusion_category(row["exclusion_reason"])
-        for row in rows
-        if "exclusion_reason" in row
-    )
-    return dict(sorted(counts.items(), key=lambda item: (-item[1], item[0])))
-
-
-def summarize(sample: dict, rows: list[dict], pins: dict | None) -> dict:
-    """The report: the published Phase 2 shape, or the wide shape for a sample
-    that lists ``shuttles``."""
-    measured = sum("instance_count" in row for row in rows)
-    if "shuttles" not in sample:
-        return {
-            "schema_version": 1,
-            "shuttle": sample["id"],
-            "total": len(rows),
-            "measured": measured,
-            "excluded": len(rows) - measured,
-            "pins": pins,
-            "designs": rows,
-        }
-    proven = [row for row in rows if "instance_count" in row]
-    return {
-        "schema_version": 1,
-        "shuttles": list(
-            dict.fromkeys(row.get("shuttle", sample["id"]) for row in rows)
-        ),
-        "total": len(rows),
-        "measured": measured,
-        "excluded": len(rows) - measured,
-        "distribution": {
-            "instance_count": distribution([row["instance_count"] for row in proven]),
-            "area_um2": distribution([row["area_um2"] for row in proven]),
-        },
-        "exclusions_by_reason": exclusions_by_reason(rows),
-        "pins": pins,
-        "designs": rows,
-    }
+        measured = (
+            report["instance_count"],
+            measured_area(report),
+            report_pins(report),
+        )
+        period = clock_period_ns(project.get("clock_hz"))
+        if period is None:
+            return (
+                *measured,
+                {"timing_exclusion_reason": "no positive indexed clock_hz"},
+            )
+        try:
+            sta_report = time_netlist(
+                mapped_netlist(work, report, top),
+                report["netlist_sha256"],
+                top,
+                period,
+                work / "sta",
+            )
+            slack, version = admitted_slack(
+                sta_report, top, report["netlist_sha256"], measured[2], openroad
+            )
+        except EXCLUSIONS as exc:
+            return (*measured, {"timing_exclusion_reason": str(exc)})
+        return (*measured, {"worst_slack_ns": slack, "openroad": version})
 
 
 def run(cache: Path, sample_path: Path = SAMPLE) -> dict:
     sample = json.loads(sample_path.read_text())
     rows = []
     pins = None
+    openroad = None
     for project in sample["projects"]:
         row = {**project, "license": None}
         rows.append(row)
         try:
-            count, area, current = measure(
-                cache, project.get("shuttle", sample["id"]), project, row
+            count, area, current, timing = measure(
+                cache, project.get("shuttle", sample["id"]), project, row, openroad
             )
             if pins is not None and current != pins:
                 changed = ", ".join(key for key in current if current[key] != pins[key])
@@ -358,18 +428,15 @@ def run(cache: Path, sample_path: Path = SAMPLE) -> dict:
                 )
             pins = current
             row.update(instance_count=count, area_um2=area)
-        except (
-            OSError,
-            KeyError,
-            ValueError,
-            TypeError,
-            tarfile.TarError,
-            EOFError,
-            yaml.YAMLError,
-            subprocess.TimeoutExpired,
-        ) as exc:
+        except EXCLUSIONS as exc:
             row["exclusion_reason"] = str(exc)
-    return summarize(sample, rows, pins)
+            continue
+        version = timing.pop("openroad", None)
+        if version is not None:
+            openroad = version
+        if "shuttles" not in sample:
+            row.update(timing)
+    return summarize(sample, rows, pins, openroad)
 
 
 def main(argv: list[str] | None = None) -> int:
