@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from ._jsonnum import is_int, is_number
-from .yield_provenance import _yield_error
+from .yield_base import YieldError
 
 #: Which fields each `analytic_cross_check.kind` accepts, mirroring
 #: `native/yield/src/contract.rs`'s `AnalyticCrossCheckRequest` variants.
@@ -29,12 +29,12 @@ def _analytic_cross_check_from(
     if raw is None:
         return None
     if not isinstance(raw, dict):
-        raise _yield_error(
+        raise YieldError(
             f"{where}: measurement '{name}' has a non-object analytic_cross_check"
         )
     kind = raw.get("kind")
     if kind not in _ANALYTIC_CROSS_CHECK_FIELDS:
-        raise _yield_error(
+        raise YieldError(
             f"{where}: measurement '{name}' analytic_cross_check.kind must be one of "
             f"{sorted(_ANALYTIC_CROSS_CHECK_FIELDS)} (got {kind!r})"
         )
@@ -44,14 +44,14 @@ def _analytic_cross_check_from(
         if key == "kind":
             continue
         if key not in allowed:
-            raise _yield_error(
+            raise YieldError(
                 f"{where}: measurement '{name}' analytic_cross_check.{key} is not "
                 f"valid for kind '{kind}' (allowed: {sorted(allowed)})"
             )
         if value is None:
             continue
         if not is_number(value):
-            raise _yield_error(
+            raise YieldError(
                 f"{where}: measurement '{name}' analytic_cross_check.{key} must be "
                 "a number"
             )
@@ -69,6 +69,24 @@ _SAMPLING_STRATEGY_FIELDS = {
 }
 
 
+def _importance_weights(raw_weights: Any, name: str, where: str) -> list[float]:
+    """Validate an ``importance`` strategy's ``weights``: a non-empty array
+    of numbers, returned as ``float``\\ s."""
+    if not isinstance(raw_weights, list) or not raw_weights:
+        raise YieldError(
+            f"{where}: measurement '{name}' sampling.weights must be a non-empty array"
+        )
+    weights: list[float] = []
+    for value in raw_weights:
+        if not is_number(value):
+            raise YieldError(
+                f"{where}: measurement '{name}' sampling.weights entries must "
+                "be numbers"
+            )
+        weights.append(float(value))
+    return weights
+
+
 def _sampling_from(raw: Any, name: str, where: str) -> dict[str, Any] | None:
     """Normalise one measurement's ``sampling`` object (issue #907's
     variance-reduction sampling strategies), or ``None`` when absent -- in
@@ -78,17 +96,17 @@ def _sampling_from(raw: Any, name: str, where: str) -> dict[str, Any] | None:
     if raw is None:
         return None
     if not isinstance(raw, dict):
-        raise _yield_error(f"{where}: measurement '{name}' has a non-object sampling")
+        raise YieldError(f"{where}: measurement '{name}' has a non-object sampling")
     strategy = raw.get("strategy")
     if strategy not in _SAMPLING_STRATEGY_FIELDS:
-        raise _yield_error(
+        raise YieldError(
             f"{where}: measurement '{name}' sampling.strategy must be one of "
             f"{sorted(_SAMPLING_STRATEGY_FIELDS)} (got {strategy!r})"
         )
     allowed = _SAMPLING_STRATEGY_FIELDS[strategy]
     for key in raw:
         if key not in {"strategy", *allowed}:
-            raise _yield_error(
+            raise YieldError(
                 f"{where}: measurement '{name}' sampling.{key} is not valid for "
                 f"strategy '{strategy}' (allowed: {sorted(allowed)})"
             )
@@ -96,27 +114,16 @@ def _sampling_from(raw: Any, name: str, where: str) -> dict[str, Any] | None:
     if strategy == "latin_hypercube":
         replicates = raw.get("replicates")
         if not is_int(replicates) or replicates < 2:
-            raise _yield_error(
+            raise YieldError(
                 f"{where}: measurement '{name}' sampling.replicates must be an "
                 f"integer >= 2 (got {replicates!r})"
             )
         return {"strategy": strategy, "replicates": replicates}
 
     if strategy == "importance":
-        raw_weights = raw.get("weights")
-        if not isinstance(raw_weights, list) or not raw_weights:
-            raise _yield_error(
-                f"{where}: measurement '{name}' sampling.weights must be a "
-                "non-empty array"
-            )
-        weights: list[float] = []
-        for value in raw_weights:
-            if not is_number(value):
-                raise _yield_error(
-                    f"{where}: measurement '{name}' sampling.weights entries must "
-                    "be numbers"
-                )
-            weights.append(float(value))
-        return {"strategy": strategy, "weights": weights}
+        return {
+            "strategy": strategy,
+            "weights": _importance_weights(raw.get("weights"), name, where),
+        }
 
     return {"strategy": strategy}

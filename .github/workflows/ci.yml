@@ -351,7 +351,9 @@ jobs:
             scripts/install-fastcap.sh scripts/_install_common.sh
             scripts/patches/fastcap-2.0-modern-toolchain.patch
             src/klayout_tools/_native.py src/klayout_tools/mom.py
-            src/klayout_tools/yield_analysis.py src/klayout_tools/yield_sensitivity.py
+            src/klayout_tools/yield_analysis.py src/klayout_tools/yield_base.py
+            src/klayout_tools/yield_csv_control.py src/klayout_tools/yield_readers.py
+            src/klayout_tools/yield_samples.py src/klayout_tools/yield_sensitivity.py
             src/klayout_tools/sta.py src/klayout_tools/post_route_sta.py
             src/klayout_tools/synthesize.py src/klayout_tools/characterize.py
             src/klayout_tools/extract.py src/klayout_tools/cli/parsers/extract.py
