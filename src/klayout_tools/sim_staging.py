@@ -212,12 +212,10 @@ class StagedFile:
 
 @dataclass(frozen=True)
 class StagedNetlist:
-    """The full staged input set for one off-host `klt sim` job: the
-    netlist plus its resolved include closure.
+    """Netlist, staged includes and directives left for the worker to resolve.
 
-    ``host_resolved`` records the directives deliberately left verbatim
-    (environment-variable targets and PDK-rooted paths -- see this module's
-    docstring); it is informational, for error messages and tests.
+    Reports describe both include and library directives. The shared resume
+    key only uses the include directives.
     """
 
     netlist: StagedFile
@@ -226,6 +224,7 @@ class StagedNetlist:
     #: ``(target, reason)`` per verbatim directive, ``reason`` being
     #: ``"env_var"`` or ``"pdk_root"`` (issue #2799).
     host_resolved_detail: tuple[tuple[str, str], ...] = ()
+    host_resolved_includes: tuple[tuple[str, str], ...] = ()
 
     @property
     def files(self) -> tuple[StagedFile, ...]:
@@ -383,11 +382,17 @@ def _stage_netlist_with(
         stager.process(item, label=f"include {item.staged_name}")
         for item in stager.drain()
     ]
+    directives = stager.host_directives
     return StagedNetlist(
         netlist=netlist,
         includes=tuple(includes),
-        host_resolved=tuple(stager.host_resolved),
-        host_resolved_detail=tuple(stager.host_resolved_detail),
+        host_resolved=tuple(target for _, target, _ in directives),
+        host_resolved_detail=tuple(
+            (target, reason) for _, target, reason in directives
+        ),
+        host_resolved_includes=tuple(
+            (target, reason) for kind, target, reason in directives if kind == "include"
+        ),
     )
 
 
@@ -818,8 +823,7 @@ class _Stager:
         self.roots = tuple(roots)
         self.name_by_key: dict[tuple[str, str], str] = {}
         self.pending: list[_Pending] = []
-        self.host_resolved: list[str] = []
-        self.host_resolved_detail: list[tuple[str, str]] = []
+        self.host_directives: list[tuple[str, str, str]] = []
         self.netlist_files = 0
         self.netlist_bytes = 0
         self.total_files = 0
@@ -971,15 +975,12 @@ class _Stager:
                 env_form = self._client_pdk_root_form(target, origin=local_path)
                 if env_form is not None:
                     self._require_decodable(item, index, decodable)
-                    self.host_resolved.append(env_form)
-                    self.host_resolved_detail.append((env_form, "env_var"))
+                    self.host_directives.append(("include", env_form, "env_var"))
                     return f'{match.group("prefix")}"{env_form}"'
                 resolved = self._resolve(target, origin=local_path)
                 if resolved is None:
-                    self.host_resolved.append(target)
-                    self.host_resolved_detail.append(
-                        (target, "env_var" if "$" in target else "pdk_root")
-                    )
+                    reason = "env_var" if "$" in target else "pdk_root"
+                    self.host_directives.append(("include", target, reason))
                     return None
                 if not os.path.isfile(resolved):
                     raise IncludeStagingError(
@@ -1044,8 +1045,7 @@ class _Stager:
         env_form = self._client_pdk_root_form(target, origin=item.local_path)
         if env_form is not None:
             self._require_decodable(item, index, decodable)
-            self.host_resolved.append(env_form)
-            self.host_resolved_detail.append((env_form, "env_var"))
+            self.host_directives.append(("lib", env_form, "env_var"))
             return f'{lib_match.group("prefix")} "{env_form}" {section}'
         if _PDK_ROOT_VAR_RE.search(target):
             raise IncludeStagingError(

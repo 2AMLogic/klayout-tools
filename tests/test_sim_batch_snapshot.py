@@ -162,3 +162,24 @@ def test_captured_netlist_keeps_raw_bytes_and_reserves_names_for_model_files(tmp
     model_name = worker_request["models"]["lib"]
     assert model_name != "shared.lib"
     assert (output / model_name).read_bytes() == (tmp_path / "shared.lib").read_bytes()
+
+
+def test_receipt_key_keeps_a_rewritten_pdk_lib_outside_the_include_key(
+    tmp_path, monkeypatch
+):
+    from klayout_tools import sim_checkpoint
+    from klayout_tools.sim_batch_netlist import BatchNetlist
+
+    pdk = tmp_path / "pdk"
+    pdk.mkdir()
+    monkeypatch.setenv("PDK_ROOT", str(pdk))
+    deck = tmp_path / "body.spice"
+    deck.write_text(f'.lib "{pdk}/device.lib" tt\n')
+    captured = BatchNetlist.capture({}, str(deck))
+
+    assert captured.closure["netlist_closure"][-1]["target"] == "$PDK_ROOT/device.lib"
+    assert (
+        captured.closure_key()
+        == sim_checkpoint.netlist_closure_key({}, str(deck))
+        == []
+    )

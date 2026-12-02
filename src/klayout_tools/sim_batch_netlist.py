@@ -64,7 +64,7 @@ class BatchNetlist(NetlistDigests):
         entries = self.closure["netlist_closure"]
         return sim_checkpoint.offhost_closure_key(
             (entry["sha256"] for entry in entries[1 : 1 + len(self.staged.includes)]),
-            self.staged.host_resolved_detail,
+            self.staged.host_resolved_includes,
         )
 
 
