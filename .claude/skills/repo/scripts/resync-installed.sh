@@ -33,7 +33,6 @@
 #     at install time never had this file, and a resync must not start adding it
 #     — and never when the operator opted out with `install.sh --no-guard`,
 #     recorded as "guardHook": "disabled" and preserved on every re-stamp, repo#557)
-#   .claude/skills/repo/scripts/repo-remote.sh          <- scripts/repo/repo-remote.sh
 #   .claude/skills/repo/scripts/repo-scrub-forks.sh     <- scripts/repo/repo-scrub-forks.sh
 #   .claude/skills/repo/scripts/resync-installed.sh     <- scripts/repo/resync-installed.sh
 #   .claude/commands/repo/<cmd>.md                      <- commands/repo/<cmd>.md
@@ -419,7 +418,6 @@ if [[ "$GUARD_HOOK_INSTALLED" == true ]]; then
   plan "hooks/repo/guard-destructive.sh"      ".claude/skills/repo/hooks/guard-destructive.sh"  1
 fi
 plan "hooks/repo/session-start-handoff.sh"  ".claude/skills/repo/hooks/session-start-handoff.sh" 1
-plan "scripts/repo/repo-remote.sh"          ".claude/skills/repo/scripts/repo-remote.sh"      1
 plan "scripts/repo/repo-scrub-forks.sh"     ".claude/skills/repo/scripts/repo-scrub-forks.sh" 1
 plan "scripts/repo/repo-org-policy.py"      ".claude/skills/repo/scripts/repo-org-policy.py" 1
 plan "scripts/repo/repo-optimize-ci.py"     ".claude/skills/repo/scripts/repo-optimize-ci.py" 1
@@ -440,7 +438,8 @@ else
     COMMANDS+="$(basename "$f" .md)"$'\n'
   done
 fi
-COMMANDS="$(printf '%s' "$COMMANDS" | sed '/^$/d' | sort -u)"
+# Older source trees still advertise the retired remote command (#8534).
+COMMANDS="$(printf '%s' "$COMMANDS" | sed -e '/^$/d' -e '/^remote$/d' | sort -u)"
 [[ -n "$COMMANDS" ]] || die "No commands resolved for this install (metadata 'commands' empty and no commands/repo/*.md in $SOURCE_ROOT)."
 
 while IFS= read -r cmd; do

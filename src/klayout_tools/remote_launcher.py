@@ -4,13 +4,8 @@ Implements the Phase 2 decisions from
 ``docs/design/remote-sim-backend-spike.md`` (decisions 1-4, "Minimal-
 credential host profile and IAM shape", and "Guardrail mechanics" SS2-3):
 
-- A **direct EC2 API launcher** (``run-instances``/``terminate-instances``),
-  not a call into ``repo:remote``'s ``up``/``down`` (that tool provisions a
-  named, reused, persistent dev box -- the opposite shape from "one
-  disposable instance per job"; see decision 1). The AWS CLI subprocess
-  pattern and the cost-gate/idle-shutdown-guard *design* are reused from
-  ``.claude/skills/repo/scripts/repo-remote.sh``, but no code here calls that
-  script.
+- A **direct EC2 API launcher** uses the AWS CLI to create and terminate
+  a disposable instance for each job (decision 1).
 - **One instance sized for the whole requested corner matrix** (decision 2),
   via :func:`select_instance_type`.
 - **Cold, per-job instances** (decision 3) -- :class:`RemoteLauncher` has no
@@ -26,12 +21,9 @@ credential host profile and IAM shape", and "Guardrail mechanics" SS2-3):
   :func:`build_run_instances_args`, which never emits
   ``--iam-instance-profile`` unless one is explicitly passed in (the
   documented S3-fallback escape hatch, owned by a future issue).
-- **Idle-shutdown baked into the AMI**, a materially shorter window than
-  ``repo:remote``'s 120-minute default -- see :data:`DEFAULT_IDLE_MINUTES`
-  and :func:`idle_guard_install_script` (installed at AMI-build time by
-  ``scripts/aws/build-remote-sim-ami.sh``, not injected as launch-time
-  user-data -- "baked into the AMI" per the design note, not
-  "re-derived per launch").
+- **Idle-shutdown baked into the AMI** by ``scripts/aws/build-remote-sim-ami.sh``
+  at image-build time. See :data:`DEFAULT_IDLE_MINUTES` and
+  :func:`idle_guard_install_script`.
 - **Teardown guaranteed on all failure paths, two independent mechanisms**:
   (a) :class:`RemoteLauncher` is a context manager whose ``__exit__`` always
   calls :meth:`RemoteLauncher.terminate`, covering normal completion and any
@@ -165,15 +157,8 @@ _C7I_LADDER: tuple[tuple[str, int], ...] = (
     ("c7i.48xlarge", 192),
 )
 
-#: Approximate on-demand USD/hour by instance type, curated the same way
-#: ``repo-remote.sh``'s ``estimate_cost`` is (a hand-maintained table with an
-#: approximate fallback, never a silent zero) -- extended here with the
-#: ``c7i`` family entries that table lacks (see the design note's guardrail
-#: mechanics SS1 and "Open questions for Phase 2" -> "Instance-type table
-#: maintenance"). Values are ballpark us-east-1 on-demand list prices at
-#: time of writing; a caller that needs a tighter number should treat
-#: ``estimated_hourly_cost_usd``'s pairing with ``approximate`` in
-#: :func:`estimate_cost`'s return value as authoritative about precision.
+#: Approximate us-east-1 on-demand USD/hour at the time the table was
+#: compiled. :func:`estimate_cost` flags estimates derived from a fallback.
 _ON_DEMAND_HOURLY_USD: dict[str, float] = {
     "c7i.large": 0.1071,
     "c7i.xlarge": 0.1785,
@@ -207,9 +192,7 @@ ASSUMED_THREADS_PER_CORNER = 8
 #: note's sizing recipe.
 SIZING_HEADROOM = 1.2
 
-#: Guardrail mechanics SS2: "materially shorter [than repo:remote's 120-minute
-#: default] ... recommend on the order of 10-15 minutes". 12 sits in that
-#: range with slack on both sides.
+#: The design note recommends a 10–15 minute idle window for per-job hosts.
 DEFAULT_IDLE_MINUTES = 12
 
 #: ``InstanceMarketOptions.MarketType`` spot-capacity failure codes the AWS
@@ -433,8 +416,7 @@ def estimate_cost(instance_type: str, spot: bool = True) -> tuple[float, bool]:
     A curated on-demand price is looked up in :data:`_ON_DEMAND_HOURLY_USD`;
     an unknown instance type falls back to the largest known ``c7i`` entry's
     price scaled by its own vCPU ratio (a deliberately approximate estimate,
-    flagged as such, never a silent zero -- mirroring ``repo-remote.sh``'s
-    ``estimate_cost``). Spot pricing has no curated table yet (see this
+    flagged as approximate). Spot pricing has no curated table yet (see this
     module's docstring on the deferred Spot Price History API question) --
     it is always derived as :data:`_SPOT_FRACTION_OF_ON_DEMAND` of the
     resolved on-demand price and therefore always reported ``approximate``.
@@ -488,12 +470,7 @@ def require_cost_config(
     enforce ``max_hourly_cost_usd`` (if given) *before* any billable AWS API
     call. Returns the resolved estimate on success.
 
-    Missing config fails loudly, never a silent default -- mirroring
-    ``repo-remote.sh``'s ``require_cost_config`` verbatim ("Missing config
-    fails loudly (exit 2), never a silent default"). Region is the one
-    genuinely required, non-cost-relevant-but-mandatory field per the design
-    note's request-field table ("No default -- an unset region is a usage
-    error, not an inferred one").
+    The caller must select the launch region explicitly.
     """
     if not region:
         raise RemoteLaunchError(
@@ -918,15 +895,8 @@ def idle_guard_install_script(idle_minutes: int = DEFAULT_IDLE_MINUTES) -> str:
     literally, not injected as launch-time user-data (see this module's
     docstring).
 
-    Adapted from ``repo-remote.sh``'s ``idle_guard_userdata`` (same
-    who/load-average activity signal, same once-a-minute cron cadence), with
-    two deliberate differences: ``idle_minutes`` defaults to
-    :data:`DEFAULT_IDLE_MINUTES` (12, materially shorter than
-    ``repo:remote``'s 120-minute dev-session default -- this is a job host,
-    not a "come back to this later" box), and the idle-exit-marker override
-    ``repo-remote.sh`` supports for a daemon-managed host is omitted -- a
-    ``remote`` sim job runs no long-lived daemon to hand the guard a precise
-    idle-start, so that extra complexity has no caller here.
+    The watchdog checks SSH sessions and CPU load every minute. The idle
+    window defaults to :data:`DEFAULT_IDLE_MINUTES` (12 minutes).
     """
     return f"""#!/bin/bash
 # klt remote-sim idle-shutdown guard (idle window: {idle_minutes} min)
@@ -936,9 +906,7 @@ cat >/usr/local/bin/klt-remote-sim-idle-check <<'GUARD'
 #!/bin/bash
 IDLE_MIN={idle_minutes}
 STAMP=/var/run/klt-remote-sim-idle.stamp
-# An active SSH session or non-trivial CPU load is real activity: reset the
-# idle timer and veto shutdown. No process-name check (see repo-remote.sh's
-# own note on this) -- a running process alone never keeps this host alive.
+# An active SSH session or non-trivial CPU load resets the idle timer.
 if who | grep -q . || [ "$(awk '{{print ($1 > 0.2)}}' /proc/loadavg)" = "1" ]; then
   date +%s > "$STAMP"; exit 0
 fi
@@ -1031,8 +999,7 @@ def build_run_instances_args(
     ``klt-remote-sim=<job_id>`` for :meth:`RemoteLauncher.terminate` and any
     operator audit. ``run-instances`` is built to be invoked exactly once per
     job -- a retry-to-read-the-error would risk launching a second billable
-    instance, the same discipline ``repo-remote.sh``'s own ``aws_create``
-    comment documents.
+    instance.
 
     Never emits ``--iam-instance-profile`` unless ``iam_instance_profile_arn``
     is explicitly given -- the default is **no instance profile at all**
@@ -1102,12 +1069,9 @@ AwsRunner = Callable[[list[str]], str]
 
 
 def _run_aws_cli(args: list[str]) -> str:
-    """Default :data:`AwsRunner`: shells out to the ``aws`` CLI exactly like
-    ``repo-remote.sh`` does, so both tools share one authentication/config
-    surface (``aws configure`` / env vars / ``~/.aws``) rather than this
-    module inventing a second one. Never retried -- see
-    :func:`build_run_instances_args`'s docstring on why a `run-instances`
-    retry is unsafe.
+    """Run the AWS CLI using its standard credential and configuration chain.
+
+    See :func:`build_run_instances_args` for the single-attempt launch policy.
     """
     if shutil.which("aws") is None:
         raise RemoteLaunchError(

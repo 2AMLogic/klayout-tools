@@ -1034,7 +1034,7 @@ implements against.
 | Field | Type | Description |
 | ----- | ---- | ----------- |
 | `models.pdk` | string, required for `remote` | Selects which baked-AMI PDK to provision (`remote_launcher.SUPPORTED_PDKS`: `sky130A`, `gf180mcu`, `sg13g2`). The remote host resolves its own baked model library from this field the same way a local run resolves one (`pdk.find_pdk`, via the AMI's own `$PDK_ROOT`) — do not pair it with an operator-local absolute `models.pdk_root`, which only exists on the caller's own machine. Validated up front by `remote_launcher.ami_pdk_key`; the `batch` backend has its own, wider published set (`sim_batch.BATCH_PUBLISHED_PDKS`), see "Both off-host backends validate `models.pdk` up front" below. `sg13g2` is registered (#2573) but no AMI has been built/published for it yet (#2574) — a request will fail at `resolve_ami` with a "no published AMI" error until an operator runs `scripts/aws/build-remote-sim-ami.sh --pdk sg13g2` for the target region. |
-| `remote.region` | string, required | AWS region to provision in. No default — an unset region is a usage error, not an inferred one (`RemoteLaunchError` from `remote_launcher.require_cost_config`, mirroring `repo:remote`'s "no silent defaults for cost-relevant fields" discipline). |
+| `remote.region` | string, required | AWS region to provision in. An unset region raises `RemoteLaunchError` before provisioning. |
 | `remote.key_name` | string, required | AWS EC2 keypair name attached to the provisioned instance, so `remote.ssh_key_path`'s private key can authenticate. |
 | `remote.ssh_key_path` | string, required | Local path to the private key matching `remote.key_name`, used for every SSH/SCP call the transport makes. |
 | `remote.launcher_cidr` | string | Source CIDR (typically the launcher's own public IP, e.g. `"203.0.113.4/32"`) allowed inbound SSH — the design note's SSH-inbound-only network posture. Required unless `remote.security_group_id` names an existing group or `remote.launcher_cidrs` is given. |
@@ -1129,9 +1129,8 @@ the guest by default (baked AMI + SSH/SCP transport means the guest never
 calls an AWS API); network posture is SSH-inbound-only from the launcher's
 own IP/CIDR, with outbound egress revoked once the security group is
 created. `options.keep_artifacts`/`waveforms` are collected back the same
-way, over `scp -r`. An idle-shutdown guard (~12 minutes, materially shorter
-than `repo:remote`'s 120-minute dev-session default) is baked into the AMI
-itself. `remote_launcher.RemoteLauncher` is a context manager that
+way, over `scp -r`. The AMI’s idle guard shuts down a job host after approximately
+12 minutes of inactivity. `remote_launcher.RemoteLauncher` is a context manager that
 guarantees `terminate-instances` runs on normal completion, any exception
 raised inside the block (including a transport failure), or a caught
 SIGINT/SIGTERM — plus `InstanceInitiatedShutdownBehavior=terminate` at

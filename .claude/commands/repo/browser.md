@@ -1,6 +1,6 @@
 ---
 name: "browser"
-description: "Check the environment's browser-automation stack (Browser Use CLI, official agent skill, auth, cloud credits) and offer confirm-gated installs; report-first, like remote/sudo"
+description: "Check the environment's browser-automation stack (Browser Use CLI, official agent skill, auth, cloud credits) and offer confirm-gated installs; report-first, like sudo"
 domain: repo
 type: command
 user-invocable: true
@@ -19,7 +19,7 @@ execution, URL policy, and what may enter a browser session belong to the
 adopting org's browser-automation policy (wherever that org keeps it),
 not to this command.
 
-Shaped like [[remote]] and [[sudo]]: the report is read-only and safe to run
+Like [[sudo]], the report is read-only and safe to run
 anywhere; every install is an environment change and is confirmed before it
 runs.
 

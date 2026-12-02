@@ -162,8 +162,7 @@ native/*/target/
 .loom/account-ranking.*
 .loom/.ranking
 
-# repo-remote per-repo config (issue #2277): instance sizing + pinned instance id.
-# Contains no credentials; kept out of git because it is machine-local state.
+# Local environment files can contain credentials or machine-specific settings.
 .env
 
 # pytest-cov output (issue #3223)
