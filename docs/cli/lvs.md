@@ -1521,11 +1521,65 @@ cascade.
 The same guard applies to a pre-extracted `layout.netlist` (issue #2972): a
 netlist written by `klt extract --pdk` carries PDK-bound `X` cards (e.g.
 `X$1 d g s b nfet_06v0 L=0.6U W=0.82U`) and is rejected with a layout-specific
-form-mismatch error naming the offending MOS subcircuits. There is no
-`layout.form` conversion; re-extract the layout without `--pdk` to get the
-plain-element form. `X` cards naming a deck's custom device classes (MoM
+form-mismatch error naming the offending MOS subcircuits. By default
+there is no conversion: re-extract the layout without `--pdk` to get the
+plain-element form, or, for a netlist written by another extractor (Magic's,
+say) that has no GDS to re-extract, opt in with `layout.form` below. `X` cards naming a deck's custom device classes (MoM
 capacitors, drawn resistors), non-MOS devices and subcircuits the file itself
 defines are not flagged (only a curated MOS subcircuit call is).
+
+### Conversion (opt-in): `layout.form = "subckt-call"` (issue #8306)
+
+`layout.form` accepts `"plain-element"` (today's behaviour, the refusal above
+for simulation-form input) and `"subckt-call"`, which converts a pre-extracted
+`layout.netlist` with the same converter as `reference.form: "subckt-call"`
+(`layout.deck`, `layout.device_map` and `layout.deck_options` as for
+`reference.*`). Any other value is an error naming the two allowed ones.
+`layout.form` is for `layout.netlist` only: with `layout.file` (inline
+extraction, which never writes the simulation form) it is an error. Without
+`layout.deck`, bare micrometre geometry (Magic's `w=0.87 l=2.89`) has no unit
+convention and the conversion fails saying so. The conversion is echoed as
+`layout_conversion` (`form`/`deck`/`device_map`/`deck_options`) and replayed by
+`--check --rerun`; a report without it replays as before.
+
+What is compared for a converted MOS card: the four terminals (D G S B), the
+device class (`nfet`/`pfet`; sky130's `sky130_fd_pr__pfet_01v8_hvt` is a
+curated model since #8306 and maps to `pfet`, so a high-Vt PMOS is not told
+from a regular one: `options.compare_mos_flavour` needs inline extraction) and
+`L`/`W`. `AS`/`AD`/`PS`/`PD` are dropped by the converter on **both** sides
+(a converted reference and a converted layout alike), reported per class in
+`device_parameter_coverage[].not_compared`, never kept on one side only. On the
+pinned AES case (997 NFETs, 997 hvt PFETs) the junction parameters are not the
+cause of the earlier 4,564 errors: see below.
+
+**Measured on LibreLane `netgen.lvs/001-success-top-level-pins`** (pin
+`b221000b404735ce46c2ad7665c5561e832f4a1e`, the two Verilog modules joined,
+five pin-order libraries, `reference.form: "gate-level-verilog"`, default
+options). Native Netgen 1.5.316: 0 errors clean, 1 error with the A input of
+`X_19987_` tied to `VGND`.
+
+| Engine | Input | Exit | Verdict | Wall |
+| --- | --- | ---: | --- | ---: |
+| klayout | clean | 3 | mismatch, 4,564 errors | 8 s |
+| klayout | fault | 3 | mismatch, 4,564 errors | 18 s |
+| netgen | clean | 3 | mismatch (1 device + 1 net class fragment) | 281 s |
+| netgen | fault | 1 | no verdict: netgen did not complete within the default 300 s | 316 s |
+| klayout, `flatten_layout`+`flatten_reference` | clean | 3 | mismatch, 404,531 errors | 60 s |
+| klayout, same flatten options | fault | 3 | mismatch, 404,531 errors | 58 s |
+
+**The clean netlist does not match, so the converter alone does not reproduce
+Netgen's verdict.** The layout converts completely (997 NFET + 997 PFET
+devices, no model unresolved). The mismatch comes from the reference: the
+planar `gate-level-verilog` conversion writes each library cell as a pin-only
+stub (no devices), while Magic's netlist defines every standard cell with its
+real transistors, so every cell body is `device.unmatched`. Flattening both
+sides leaves 302,114 layout devices against none. Replacing the layout's
+`sky130_fd_pr__*` cards with nothing (scratch copy) and flattening both sides
+reports `match` in 8 s, which isolates the cause to the cell bodies and rules
+out class naming and the dropped junction parameters. Clean and faulted
+netlists produce identical error counts, so the fault is not caught. Closing
+this needs the reference to carry the library cell bodies (as the FinFET
+`gate-level-verilog` route already does), which is a separate change.
 
 The mirror image — a plain-element reference whose `M` cards carry the PDK's
 own MOS **model** names (`M1 d g s b sg13_lv_nmos L=... W=...`, the form a
@@ -3432,6 +3486,7 @@ each resolves relative paths inside the document.
 | `layout.join_same_named_nets` | boolean | Optional, default `false`. With `layout.file` and `layout.deck`, `true` connects disjoint nets carrying the same label before inline extraction. See [Implicit connections by label](#implicit-connections-by-label). |
 | `layout.label_layers` | object\<string, [int, int] \| null\> | Optional, issue #2686. The request-document counterpart of `klt extract --label-layer <role>=<layer>/<datatype>` — the same `{"<role>": [layer, datatype] \| null}` shape as `klt extract`'s own `label_layers` request field (issue #2656). Re-points each named label role (`well`, `poly`, `metal<i>` — 0-based, index-aligned with the deck's metal stack) at the GDS purpose this layout actually wrote its net/pin name text on, *replacing* the deck's own pair for that role; `null` reads no label layer for that role. **Inline extraction only**: a non-empty value requires `layout.file` + `layout.deck` and is an application error (exit 1) on the pre-extracted `layout.netlist` shape, whose net names were fixed when it was extracted (unlike `layout.deck_options`, which that shape does honor). Omitting it, `null`, or `{}` extracts exactly as before this field existed. A value that is not an object, a role value that is neither `null` nor a `[layer, datatype]` pair of non-negative integers (no coercion — `true`, `8.0`, `"8/25"` are all rejected), and a role the deck has no slot for are all application errors. An applied override is echoed as the response's top-level `label_layers` field and replayed by `--check --rerun` — see "Reading names off a different label purpose" below. |
 | `layout.rename_declared_pins` | boolean | Optional, issue #2854, default `false`. The request-document counterpart of `klt extract --rename-declared-pins`: renames each surviving promoted pin net whose comma-joined component labels contain **exactly one** `layout.declared_pins` name to that name, so the layout side's pin names are the canonical interface names — which is what lets `options.anchor_top_level_pins` pair a boundary pin with a same-named reference pin even when the boundary conductor carries extra drawn labels (a macro's internal node label plus the parent's boundary label, extracted as one joined `Y\|dout`-style name). A net matching 2+ declared names is reported as a `pin.declared_short` `mismatches[]` entry (a short between interface pins — reported, never repaired); a rename colliding with an existing net name is skipped and stays extract-report-only. **Inline extraction only** — like `top_cell_pins`/`declared_pins` it has no effect on a pre-extracted `layout.netlist`, whose pins are already fixed. A non-boolean value, and `true` without `layout.declared_pins` or `layout.def_pins`, are request errors (exit 1). `false` (the default) is byte-identical to before this field existed. An applied `true` is echoed as the response's top-level `rename_declared_pins` and replayed by `--check --rerun` (issue #8203). See `klt extract`'s "Renaming promoted pins to their declared name" section ([`docs/cli/extract.md`](extract.md)) for the full mechanism. |
+| `layout.form` | string | Optional, issue #8306. `"plain-element"` (default behaviour) or `"subckt-call"`; see "Conversion (opt-in): `layout.form`". `layout.netlist` only. Echoed as `layout_conversion` and replayed by `--check --rerun`. Also accepts `layout.device_map` with the same shape as `reference.device_map`. |
 | `layout.def_net_names` | boolean | Optional, issue #4347, default `false`. The request-document counterpart of `klt extract --def-net-names`: recovers the design's real net names from the DEF-merged GDS that `klt place-and-route` writes (property 1 on routed shapes). **Inline extraction only**: `true` on the pre-extracted `layout.netlist` shape, or a non-boolean, is a request error (exit 1). Echoed as the response's top-level `def_net_names` (only when `true`) and replayed by `--check --rerun`. `false` is byte-identical to before this field existed. |
 | `layout.def_pins` | string | Optional, issue #4347. The request-document counterpart of `klt extract --def-pins`: a DEF path (relative paths resolve against the request document's directory) whose `PINS` section supplies the declared top-level port net names, reconciling promoted pins against the design's real interface. Also satisfies `layout.rename_declared_pins` without `layout.declared_pins`. A DEF with no parseable `PINS` section, a non-string value, or use on the pre-extracted `layout.netlist` shape is a request error (exit 1). Echoed as given as the response's top-level `def_pins` and replayed by `--check --rerun` (a relative path then resolves against the current directory). |
 | `layout.abstract_cells` | string \| array\<string\> | Optional, issue #2853. The request-document counterpart of `klt extract --abstract-cells <glob>` (issue #620): the same shape `klt extract`'s own `abstract_cells` request field takes (a bare string is a one-element list). Every instantiated cell whose name matches one of these `fnmatch` globs is extracted as a pin-only black box: its devices are erased, and its pins are resolved from in-cell labels or `layout.abstract_cell_lef`. It does not contribute devices to the flat top circuit. One request can then compare a transistor-level region next to placed cells against a reference carrying pin-only stubs for those cells (see "Mixed-level LVS" below). **Inline extraction only**: a non-empty value on the pre-extracted `layout.netlist` shape is an application error (exit 1). Abstract with `klt extract --abstract-cells` instead, or give `layout.file`. Omitting it, or giving `null` or `[]`, extracts exactly as before this field existed. A value that is neither a string nor an array of strings is an application error. Echoed as the response's top-level `abstract_cells`, with the per-cell report as `abstracted_cells`, and replayed by `--check --rerun`. |
@@ -3742,7 +3797,7 @@ section this engine buckets rather than fully structures:
 | `category_error_counts` | object\<string, int\> | Issue #1132: `category_counts`, but counting only `severity: "error"` entries per category — lets a caller gate on "does category X have any real defect" without re-reading `mismatches[]` and re-filtering by `severity` itself. Same sorted-keys convention as `category_counts`; a category with zero `error` entries (all `warning`, e.g. an all-`warning` `topology.flattened` run) is simply absent from this object rather than reported as `0`, matching `category_counts`'s own "no entries of this category" convention. `sum(category_error_counts.values()) == error_count`. For what determines each count — the per-category granularity and the documented rules that change it — see the `category_counts` row above. |
 | `counts` | object | Side-by-side `layout`/`reference`/`matched` tallies for `nets`, `devices`, `pins`. `matched` counts only a **strictly successful** pairing (e.g. a device paired with identical parameters and class) — a device paired despite a `device.property`/`device.class` mismatch is *not* counted as matched. **Scope mismatch for `"engine": "klayout"` (issue #1887):** `layout`/`reference` are scoped to the **top circuit only** (`layout_circuit.each_net()`/`pin_count()` and the reference-side equivalents — one circuit's own declared nets/pins), while `matched` is scoped to the **entire compared hierarchy** (every matched circuit, top and subcircuits alike — the same accumulators that back `net_correspondence`, see below). These are genuinely different scopes reported side by side under names that read as three comparable numbers for the same quantity, so `matched` can — and, once any subcircuit below top also matches, routinely does — numerically **exceed both** `layout` and `reference`. That is not a bug in the compare; it is a fact about what each field counts, and a caller comparing `matched` against `layout`/`reference` as if they shared a denominator will misread it. For `"engine": "netgen"`, this scope split does **not** apply: `layout`, `reference`, and `matched` are all top-circuit-scoped, and `matched` is exact on a `"match"` verdict and `0` on a `"mismatch"` verdict (a separate, netgen-only known limitation — see "Engine" -> `"netgen"` above). |
 | `device_classes` | array\<string\> \| `null` | The layout-side deck's `ExtractionDeck.device_classes` (see `klt extract`'s own field of the same name) — what that deck is structurally capable of recognising, not what this compare found. Deck-dependent, not MOS-only (issue #1130 added resistor/capacitor/bipolar/diode extraction to both registered decks) — as of 2026-08-21, sky130 reports `["nfet", "pfet", "pnp", "sky130_fd_pr__model__cap_mim", "sky130_fd_pr__model__cap_mim_m4", "resistor"]` and gf180mcu reports `["nfet", "pfet", "bjt", "cap_mim_2f0_m4m5_noshield", "resistor", "diode_nd2ps_06v0", "diode_pd2nw_06v0"]` — re-check the installed deck's own `device_classes` rather than treating either list as a value this doc pins for future decks/versions. Present whenever a `layout.deck` is given — always for `layout.file` (inline extraction, where the deck is required), and also for the pre-extracted `layout.netlist` shape when a `layout.deck` is supplied alongside it (issue #585). `null` only when no `layout.deck` was given (the bare `{"netlist": ..., "top": ...}` shape). |
-| `environment` | object | Reproducibility block: `engine`, `engine_version` (the installed `klayout` package version for `"engine": "klayout"`; netgen's own reported version, parsed from its startup banner, for `"engine": "netgen"` — `null` if unparseable), `netgen_binary` (issue #2373 — the absolute path of the netgen executable that produced the verdict, as resolved from `options.netgen_binary` / `$KLT_NETGEN_BINARY` / `netgen` / `netgen-lvs` on `$PATH`; always `null` for `"engine": "klayout"`, which launches no subprocess. A host-local path, so it is excluded from `klt lvs --check --rerun`'s drift diff — the comparator's semantic identity is `engine_version`, which is not excluded), `layout_sha256` (of `layout.file`, or of `layout.netlist` when no extraction ran), `reference_sha256` (of `reference.netlist`), `extracted_netlist` (path to the retained intermediate netlist when `options.keep_extracted` is set and `layout.file` was given; `null` otherwise — excluded from `klt lvs --check --rerun`'s drift diff, see "Full mode (`--rerun`)" below). |
+| `environment` | object | Reproducibility block: `engine`, `engine_version` (the installed `klayout` package version for `"engine": "klayout"`; netgen's own reported version, parsed from its startup banner, for `"engine": "netgen"` — `null` if unparseable), `netgen_binary` (issue #2373 — the absolute path of the netgen executable that produced the verdict, as resolved from `options.netgen_binary` / `$KLT_NETGEN_BINARY` / `netgen` / `netgen-lvs` on `$PATH`; always `null` for `"engine": "klayout"`, which launches no subprocess. A host-local path, so it is excluded from `klt lvs --check --rerun`'s drift diff — the comparator's semantic identity is `engine_version`, which is not excluded), `layout_sha256` (of `layout.file`, or of `layout.netlist` when no extraction ran — the top-level file only), `layout_netlist_closure` / `layout_netlist_closure_error` (issue #8424 — exactly one of the two for a pre-extracted `layout.netlist`, neither for `layout.file`, so a `layout.file` report is unchanged. `layout_netlist_closure` is that file's resolved `.include`/`.inc` closure in resolution order: entry 0 is the top-level file (its `sha256` equals `layout_sha256`), then each include, as `{"path", "scope", "sha256"}` (the committable shape `layout` uses), or `{"target", "sha256": null, "unhashed_reason"}` for a `$VAR` target or an absolute path under this host's `$PDK_ROOT`; the same entries and the same resolver as `klt sim`'s `environment.netlist_closure`. `layout_netlist_closure_error` says why the closure could not be recorded — for example a closure past the shared resolver's limit of 64 included files or 32 MiB of included bytes, which a large pre-extracted layout split across includes can reach — and that `layout_sha256` then pins only the top-level file. Recording the closure never changes the compare; `klt lvs --check` re-hashes it, see "Cheap mode" below), `reference_sha256` (of `reference.netlist`), `extracted_netlist` (path to the retained intermediate netlist when `options.keep_extracted` is set and `layout.file` was given; `null` otherwise — excluded from `klt lvs --check --rerun`'s drift diff, see "Full mode (`--rerun`)" below). |
 | `provenance` | object | Shared reproducibility block (`klt_version`, `klayout_version`, `pdk`, `deck`, `input`) defined once in [`docs/json-contract.md`](../json-contract.md). `input` (issue #1969) is `{"content_hash": "sha256:<hex>", "role": ...}` for both engines, pinning the layout side of the compare. `role` (issue #2027) says *which kind* of artifact that hash covers, because this verb's two `request.layout` shapes pin different things: `"layout"` for the `layout.file` (inline-extraction) shape, whose hash is of the original GDS/OASIS stream — byte-identical to what `klt drc` hashes for the same file — and `"netlist"` for the pre-extracted `layout.netlist` shape, whose hash is of the supplied SPICE file. A consumer comparing `input.content_hash` across reports must compare only within one role; `klt signoff`'s `provenance_consistency` gate does, which is what stops a pre-extracted LVS report and a DRC report of the same design from being refused as if they described two layout revisions (see [`signoff.md`](signoff.md) and [`../json-contract.md`](../json-contract.md)). The hash itself pins the layout side of the compare — the same file `environment.layout_sha256` hashes, in the `sha256:`-prefixed form the shared block uses (`environment.layout_sha256` itself is unchanged, still a bare hex digest). It was `null` before #1969 on the reasoning that `environment.layout_sha256`/`reference_sha256` already covered it; `klt signoff --manifest`'s staleness gate reads `provenance.input.content_hash` generically and cannot see an LVS-only field, so every `content_hash`-pinned "LVS clean" citation graded `stale_evidence`. `pdk` (issue #1901) is `{"name": ..., "source": ..., "version": ...}` when `reference.form` is `"gate-level-verilog"` and `reference.pdk`/`reference.pdk_root` resolve a PDK (the same resolution the `"gate-level-verilog"` form already performs to read each standard cell's real pin order — see "Netlist form" above), else `null` — a plain SPICE-vs-SPICE (or `"subckt-call"`) reference genuinely resolves no PDK. An unresolvable `reference.pdk`/`reference.pdk_root` fails the run the same as any other application error (exit 1). `pin_order_sources` (issue #2693) is present **only** for `reference.form: "gate-level-verilog"` and is one `{"library": <name>\|null, "path": ..., "cells": <count>}` record per pin-order file actually read, in read order — `library` is `null` for a `reference.pin_order_files` entry, which belongs to no named library. It exists because `pdk` alone cannot answer "where did this cell's pin order come from" once a macro-backed design resolves several libraries (the standard cells' aggregate file plus one file per instantiated macro); the key is omitted entirely for every other form, which reads no pin-order source at all. `deck` pins the layout-side extraction deck by name and `sha256:` content hash whenever a `layout.deck` is given (both the `layout.file` and the pre-extracted `layout.netlist` shapes), and is `null` only when no `layout.deck` was given (matching `device_classes`). `deck.released` (issue #1193) is a non-fatal tri-state signal for whether that content hash ships in any released `klayout-tools` version — `false` flags an unreleased/dev-edited deck, `null` when unresolvable (e.g. the generated deck history table is missing). `deck.options`/`deck.options_explicit`/`deck.options_hash` (issues #600, #2394) record the *fully resolved* deck-option set for this run — every key the deck declares, with the values it applied by default for the ones `layout.deck_options` did not pin, which of the values the caller pinned, and a digest over the resolved values — matching `klt extract`'s own `provenance.deck` shape exactly, and omitted together for a deck that declares no selectable option (e.g. sky130). `--rerun` replays only the caller-pinned keys, so a changed deck default surfaces as drift rather than being replayed over. `klayout_version` is populated the same way for both engines (it is this process's own `klayout` package build, used for netlist parsing/writing either way, not the comparator). `klayout_version_mismatch` (issue #1490, `true`\|`false`) flags whether that `klayout_version` differs from the version this `klayout-tools` build/commit was tested against (`klt version --format json`'s `klayout_version_expected`) — see [`../json-contract.md`](../json-contract.md)'s "Pinning the KLayout engine version". |
 | `mismatches` | array\<object\> | One entry per structured mismatch — see below. Empty on a clean match; always present. |
 | `net_correspondence` | array\<object\> | The layout↔reference net pairing `NetlistComparer` produced — see "`net_correspondence[]` entries" below. `len(net_correspondence) == counts.nets.matched` (the example above is illustrative, not exhaustive, for a 7-net compare). Always `[]` for `"engine": "netgen"` (see "Engine" -> `"netgen"` above). For `"engine": "klayout-runset"` it lists the nets the runset's compare paired successfully (issue #2870), which is what lets `klt signoff` use the report as the LVS half of T1 item 11. |
@@ -4110,6 +4165,19 @@ Scope and non-triggers:
   and the `Resistor`-marked `ppolyf_u_1k` are separate deck entries told apart
   by drawn layers, not by an option, so a reference naming both is satisfiable
   and silent here.
+- Voltage area is one of those drawn layers (issue #8351). Like the foundry
+  runset, the deck splits the `Resistor`-marked body on Dualgate (55/0): outside
+  Dualgate it extracts as `ppolyf_u_{1k,2k,3k}`, inside as the 6.0 V-area
+  `ppolyf_u_{1k,2k,3k}_6p0`, each set its own `poly_res` family. A reference
+  naming `ppolyf_u_2k` and `ppolyf_u_2k_6p0` is therefore satisfiable. A 6 V
+  name against a 3.3 V body (or the reverse) is an ordinary class mismatch,
+  never a match. The `subckt-call` converter (`reference.deck: "gf180mcu"`)
+  accepts all six names with no `device_map`.
+- The two name inventories differ. LVS follows the foundry runset, which names
+  all three `_6p0` classes; the installed `sm141064.ngspice` declares
+  `ppolyf_u_1k_6p0` and `ppolyf_u_2k_6p0` but no `ppolyf_u_3k_6p0`, so a
+  simulation-derived reference can only name those two. Bodies inside DNWELL
+  (`_dw`, `_6p0_dw`) are not extracted at all yet (issue #8355).
 
 #### `device.bulk_ignored`: `options.ignore_mos_bulk` disconnected MOS bulks before comparing
 
@@ -6281,6 +6349,45 @@ the original run used an extraction deck.) `status` is `"match"` only when
 every `checks[]` entry's `match` is `true` — a report with no recorded hash
 to compare against always renders that check `match: false`, never a false
 pass.
+
+**Included files of a pre-extracted `layout.netlist` (issue #8424).**
+`environment.layout_sha256` pins only the top-level file, but the reader
+follows its `.include`/`.inc` directives, so on its own it cannot see an edit
+inside an included file. When the report records
+`environment.layout_netlist_closure`, `--check` also re-hashes every include
+in it (entry 0, the top-level file, is already the `layout_sha256` check):
+one `environment.layout_netlist_closure[<i>].sha256` entry per include,
+appended to `checks[]`, carrying the include's recorded `file` path. A moved
+include drifts the report (exit 3) and the text output names it:
+
+```text
+status: drifted
+  [OK] environment.layout_sha256
+  [OK] environment.reference_sha256
+  [OK] environment.layout_netlist_closure[1].sha256
+  [DRIFTED] environment.layout_netlist_closure[2].sha256
+      file:     tech library/leaf.spice
+      expected: d786…
+      actual:   9595…
+```
+
+A missing include is `unverifiable` (exit 4), like any other missing input.
+Without `--layout`, recorded includes are checked at their recorded paths.
+With `--layout <B>`, the include directives are re-walked from `<B>` by the
+same resolver the report was produced with (relative includes resolve from
+`<B>`'s own directory, absolute ones as written), and the walked includes are
+compared to the recorded ones by position: a changed include moves the hash, a
+different include count drifts (`environment.layout_netlist_closure.count`),
+and an include that cannot be read leaves the report `unverifiable`. Coverage the report never pinned is listed under an
+additive `skipped` list (`{"field", "reason"}` entries, the shape `klt sim
+--check` uses) and does not change `status`, which is decided by the checks
+that ran, exactly the top-level-only check such a report always had. That
+covers a recorded `layout_netlist_closure_error`, an include recorded unhashed
+(a `$VAR` or `$PDK_ROOT` target), and a `scope: "external"` include with no
+path in this checkout. A report with neither key (a `layout.file` report, or
+one written before #8424) checks exactly as before and has no `skipped` key.
+`--rerun` does not count a fresh report's added closure as drift against such
+a report.
 
 **`advisories` (issue #1373):** a list, always present (possibly empty), of
 non-fatal notices that the *engine itself* differs between the committed

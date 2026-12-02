@@ -376,3 +376,42 @@ def test_reference_cell_and_invalid_patterns(tmp_path):
     req["layout"]["abstract_cells"] = [1]
     with pytest.raises(LvsError, match="string"):
         run_lvs(json.dumps(req))
+
+
+@pytest.mark.parametrize("missing", [None, "DVDD"])
+def test_prepare_gf180_pad_boundary_without_runset(tmp_path, missing):
+    from klayout_tools.lvs_runset_abstract import prepare_abstract_inputs
+
+    request = _request(tmp_path, multi=True, omit=missing)
+    gds, spice, echo = prepare_abstract_inputs(
+        request["layout"]["file"],
+        request["reference"]["netlist"],
+        "DIE",
+        [CELL],
+        request["deck_file"],
+        tmp_path,
+        metal_level="5LM",
+    )
+    pad_info = echo["abstracted_cells"][0]
+    assert pad_info["instance_count"] == 3
+    assert pad_info["ports"] == [*PINS, "SUB"]
+    assert pad_info["missing_layout_labels"] == ([missing] if missing else [])
+
+    layout = kdb.Layout()
+    layout.read(gds)
+    pad = layout.cell(CELL)
+    labels = {
+        shape.text.string
+        for shape in pad.shapes(layout.layer(METALS[0], 10)).each()
+        if shape.is_text()
+    }
+    assert labels == set(PINS) - {missing}
+    assert pad.shapes(layout.layer(30, 0)).size() == len(labels)
+    assert sum(1 for _ in layout.top_cell().each_inst()) == 3
+
+    reference = Path(spice).read_text()
+    assert ".include" not in reference.lower()
+    assert "Rignored" not in reference
+    assert f".SUBCKT {CELL} {' '.join(PINS)} SUB" in reference
+    for i, pin in enumerate(PINS):
+        assert f"MA{i} {pin} {pin} {pin} SUB nfet_03v3" in reference

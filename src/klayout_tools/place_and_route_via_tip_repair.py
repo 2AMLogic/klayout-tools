@@ -74,7 +74,7 @@ def _m1_spacing_clear(kdb, region, dbu, around):
     return True
 
 
-def _wire_end(kdb, edge, depth):
+def _wire_end(edge, depth):
     """The minimum-width strip inside a Manhattan polygon's facing edge.
 
     KLayout orients polygon boundaries with metal to their right.
@@ -112,13 +112,13 @@ def _notch_wire(kdb, pair, partial_sides, pad_sides, nearby, dbu):
         return None
     if not (kdb.Edges(wire) & pad_sides).is_empty():
         return None
-    strip = _wire_end(kdb, wire, _nm_to_dbu_ceil(18, dbu))
+    strip = _wire_end(wire, _nm_to_dbu_ceil(18, dbu))
     conductor = nearby.interacting(kdb.Region(strip))
     if conductor.count() != 1 or not (kdb.Region(strip) - conductor).is_empty():
         return None
     # The pad and routed lip must bound the same conductor. A marker box
     # merely touching a pad, or a second wire across a gap, is insufficient.
-    if not (kdb.Region(_wire_end(kdb, narrow, 1)) - conductor).is_empty():
+    if not (kdb.Region(_wire_end(narrow, 1)) - conductor).is_empty():
         return None
     for shape in partial_sides.each_touching(narrow.bbox()):
         side = shape.edge
@@ -150,7 +150,7 @@ def _trial_sources(kdb, pair, landings, pad_sides, nearby, dbu, mode):
         # The S.2 neighbour is already a long edge; no wire-end strip can
         # change its class, so only the landing grows.
         return
-    wire = _wire_end(kdb, wire_edge, _nm_to_dbu_ceil(18, dbu))
+    wire = _wire_end(wire_edge, _nm_to_dbu_ceil(18, dbu))
     if (kdb.Region(wire) - nearby).is_empty():
         yield (landing[0], wire), True
 

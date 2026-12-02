@@ -34,6 +34,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from .extract_terminal_topology import _terminal_star_weights
+
 #: ``*`` wildcard of the ``drop-r:``/``drop-r-body:``/``drop-c-ground:``
 #: variant verbs.
 ALL_NETS = "*"
@@ -183,8 +185,6 @@ def body_adjusted_star_weights(
     total, the same invariant :func:`_terminal_star_weights` guarantees for
     the unmodified star. Empty ``hub_only`` returns the plain weights,
     byte-identical to the pre-#7317 star split."""
-    from .extract_parasitics import _terminal_star_weights
-
     if not hub_only:
         return _terminal_star_weights(positions)
     signal_weights = iter(

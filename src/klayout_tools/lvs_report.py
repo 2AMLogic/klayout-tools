@@ -117,6 +117,7 @@ def assemble_lvs_report(
         _reference_conversion_echo,
     )
     from .lvs_finfet_power import derive_finfet_gate_level_power
+    from .lvs_include_closure import closure_environment
     from .lvs_label_coverage import pin_set_difference
     from .verilog_module_names import reference_module_names
 
@@ -239,6 +240,8 @@ def assemble_lvs_report(
         # `pin_source_cells`/`rename_declared_pins` pin restrictions. Absent
         # when none was requested, so those reports stay byte-identical.
         **(layout_pin_options_echo or {}),
+        # Issue #8306: the applied `layout.form` conversion context, for replay.
+        **opts.layout_conversion_echo,
         "reference": env_provenance.repo_relative_path(
             reference_netlist_path, repo_root=repo_root
         ),
@@ -461,6 +464,10 @@ def assemble_lvs_report(
             # launches no subprocess.
             "netgen_binary": netgen_binary,
             "layout_sha256": sha256_file(layout_hash_source),
+            # Issue #8424: a `layout.netlist`'s `.include` closure (or why not).
+            **closure_environment(
+                layout_hash_source, layout_input_role, repo_root=repo_root
+            ),
             "reference_sha256": (
                 prepared_reference.source_sha256
                 if prepared_reference is not None

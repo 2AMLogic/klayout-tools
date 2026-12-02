@@ -655,28 +655,28 @@ def _texts_excluding_abstract_cells(
     to a different routing net. Stripping them keeps the un-abstracted
     portion's net naming exactly what it would be if the cell were a hard
     macro with no drawn labels at all.
+
+    The pattern match runs once per *cell* under ``top_cell`` (issue #8453),
+    and KLayout's own recursive iterator walks the instances, skipping each
+    matched cell's subtree (``top_cell`` itself is never skipped). A Python
+    walk per instance made this cost scale with the instance count.
     """
     import klayout.db as kdb
 
-    texts = kdb.Texts()
     if layer is None:
-        return texts
+        return kdb.Texts()
     layer_index = layout.find_layer(*layer)
     if layer_index is None:
-        return texts
-
-    def walk(cell: kdb.Cell, trans: kdb.ICplxTrans) -> None:
-        for text in kdb.Texts(cell.shapes(layer_index)).each():
-            texts.insert(text.transformed(trans))
-        for inst in cell.each_inst():
-            target = layout.cell(inst.cell_index)
-            if _matches_abstract_pattern(target.name, patterns):
-                continue
-            for element in inst.cell_inst.each_cplx_trans():
-                walk(target, trans * element)
-
-    walk(top_cell, kdb.ICplxTrans())
-    return texts
+        return kdb.Texts()
+    shapes = top_cell.begin_shapes_rec(layer_index)
+    shapes.shape_flags = kdb.Shapes.STexts
+    abstracted = [
+        index
+        for index in top_cell.called_cells()
+        if _matches_abstract_pattern(layout.cell(index).name, patterns)
+    ]
+    shapes.unselect_cells(abstracted)
+    return kdb.Texts(shapes)
 
 
 def load_abstract_cell_lefs(
