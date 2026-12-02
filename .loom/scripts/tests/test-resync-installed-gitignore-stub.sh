@@ -22,6 +22,12 @@
 # sourced, so the functions under test are eval'd in isolation (same pattern
 # as tests/install/test-pnpm-runnable-check.sh).
 #
+# Source-tree-only by design (#15761): the source-pattern extractors read the
+# REAL loom-daemon/src/init/post_init.rs, which does not ship into an
+# installed consumer repo -- without it _gitignore_warn_if_stale returns
+# before emitting the stand-down note and group 3 reports a false FAIL -- so
+# the suite SKIPs (exit 0) outside Loom's own checkout.
+#
 # Usage:
 #   bash defaults/scripts/tests/test-resync-installed-gitignore-stub.sh
 
@@ -31,6 +37,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HELPERS_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 SCRIPT="$HELPERS_DIR/resync-installed.sh"
 REPO_ROOT="$(cd "$HELPERS_DIR/../.." && pwd)"
+
+POST_INIT="$REPO_ROOT/loom-daemon/src/init/post_init.rs"
+if [[ ! -f "$POST_INIT" ]]; then
+    echo "SKIP: source-tree-only test, $POST_INIT not found (not shipped into an installed repo)" >&2
+    exit 0
+fi
 
 source "$SCRIPT_DIR/lib/assert.sh"
 
@@ -149,8 +161,11 @@ assert_not_contains "$NOTES" "stub detection needs jq" "pre-#14586 ambiguous not
 
 # Fixture sanity: the real post_init.rs must yield at least one base pattern,
 # or (b)'s exact-match block below would be vacuous.
-[[ -n "$(_gitignore_source_ephemeral_patterns)" ]]
-pass "fixture sanity: post_init.rs yields base patterns"
+if [[ -z "$(_gitignore_source_ephemeral_patterns)" ]]; then
+    fail "fixture sanity: post_init.rs yields no base patterns"
+else
+    pass "fixture sanity: post_init.rs yields base patterns"
+fi
 
 # (b) jq present + unparseable package.json: NO stand-down. The managed block
 #     carries exactly the base list (stub_state is "no"), so the check runs to

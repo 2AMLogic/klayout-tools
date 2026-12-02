@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from klayout_tools.lvs import _read_reference_netlist
+from klayout_tools.lvs import read_reference_netlist
 from klayout_tools.netlist_normalize import quote_spice_includes
 
 CELL = ".subckt foo a b\nR1 a b 1k\n.ends\n"
@@ -40,7 +40,7 @@ def test_default_form_hyphenated_absolute_include(tmp_path):
     ref = tmp_path / "ref.spice"
     original = f".include {inc_dir / 'c.spice'}\n.subckt t a b\nX1 a b foo\n.ends\n"
     ref.write_text(original)
-    netlist = _read_reference_netlist(str(ref))
+    netlist = read_reference_netlist(str(ref))
     assert {"FOO", "T"} <= {n.upper() for n in _circuit_names(netlist)}
     assert ref.read_text() == original
 
@@ -52,5 +52,5 @@ def test_relative_include_resolves_against_reference_dir(tmp_path, form):
     (d / "c.spice").write_text(CELL)
     ref = d / "ref.spice"
     ref.write_text(".include c.spice\n.subckt t a b\nX1 a b foo\n.ends\n")
-    netlist = _read_reference_netlist(str(ref), form=form)
+    netlist = read_reference_netlist(str(ref), form=form)
     assert "FOO" in {n.upper() for n in _circuit_names(netlist)}

@@ -532,6 +532,150 @@ order, names and findings — and necessarily carries the same named limit;
 electrically the two are the same report, and the label-ordered
 normalisation proposed in #6914 resolves both identically.
 
+**gf180mcu 5LM: a top-metal resistor's connections are not verified (issue
+#8371).** On a 5LM `METAL_LEVEL` the pinned open_pdks `f6eeac7` runset
+extracts a `tm*` resistor (`tm6k`/`tm9k`/`tm11k`/`tm30k`) with its
+terminals on nets that never reach the metal below, so
+`"engine": "klayout-runset"` cannot verify a top-metal resistor's **named or
+lower-metal connections**. The failure points in opposite directions for the
+two layouts measured. For a standalone `tm*` resistor on Metal5, with no
+connection down to Metal4, it can still compare the resistor's internal
+topology and reject a real internal open, but it can return `status: match`
+(exit 0) with both external pins unmatched — a false pass. That `match` is the
+hazard: it reads as a checked interface when none of the named terminals was
+checked. For a bank that also holds `rm4` and reaches the Metal5 resistor
+through Via4 the direction is reversed, a false failure: the stock runset
+rejected the intact three-resistor chain built on that bank
+([reporter's control](https://github.com/2AMLogic/klayout-tools/issues/8371#issuecomment-7296638536)),
+so a correct layout on such a bank can fail the compare.
+[Measured by the reporter](https://github.com/2AMLogic/klayout-tools/pull/8374#issuecomment-7297377464)
+on klt at `6c8e121249b5` (a docs-only head over main `277db2309`) with the
+stock runset, for the standalone Metal5-only case (LEFT/RIGHT labels on Metal5
+`81/10`, conductor `81/0`, resistor marker `110/15`, no connection down to
+Metal4, a reference declaring LEFT and RIGHT; identical verdicts with
+`deck_vars.top_lvl_pins` false **and** true, so neither setting helps here):
+
+| Layout | Stock result | What the report compared |
+| --- | --- | --- |
+| One intact `tm11k` | match, exit 0 | 1 device, 2 nets matched; zero layout pins vs two reference pins, two `pin.unmatched` warnings |
+| Same, RIGHT label deleted | match, exit 0 | Same counts and warnings — the missing port label went undetected |
+| Same, marker deleted | mismatch, exit 3 | Missing device, two unmatched nets |
+| Two `tm11k` in series on Metal5 | match, exit 0 | Both devices and all three nets matched; 0 of 2 named pins matched |
+| Same pair, internal Metal5 wire cut | mismatch, exit 3 | Four layout nets vs three reference nets |
+
+The defect is in the upstream deck,
+which klt runs unmodified by design: no klt-side patch layer, option or
+warning is planned, and the real fix belongs in open_pdks / the gf180mcu
+LVS deck. Scoped to 5LM only; 4LM and 6LM were not examined.
+
+*The mechanism — read, not executed* — against the pinned install's
+`libs.tech/klayout/tech/lvs/rule_decks/` (`~/.ciel/gf180mcuB`, `SOURCES` =
+open_pdks `f6eeac7dad08`; its `gf180mcu.lvs` and `general_connections.lvs`
+hash to the same `sha256` values the reporter's run recorded, so the lines
+below are the files that were measured). `layers_definitions.lvs:570-572`
+sets `top_via = via4` and `top_metal = metal5` for 5LM;
+`general_derivations.lvs:114` derives
+`top_metal_con = metal5_con.not(fusetop)`, a new region object.
+`general_connections.lvs:56-57` (the `5LM, 6LM` case) connects
+`via4_n_cap` — `via4.not(fusetop)`, `general_derivations.lvs:87`, a
+different region object from `top_via` — to `metal4_con` and `metal5_con`,
+while `:84` connects only `top_via` to `top_metal_con`. No `connect()` joins
+`top_via`/`top_metal_con` to `metal4_con`, and `res_extraction.lvs:362-374`
+takes every `tm*` contact from `top_metal_con` (`'C' => top_metal_con`;
+`rm4` at `:349` takes its own from `metal4_con`), so each `tm*` terminal
+is cut off from the metal below (two `tm*` resistors on Metal5 do reach each
+other) — KLayout's connection graph keys on region objects,
+which is why the overlapping but distinct `via4` / `via4_n_cap` regions do
+not join.
+[Measured by the reporter](https://github.com/2AMLogic/klayout-tools/issues/8371#issuecomment-7296484403)
+on a two-resistor 5LM/11K cell (a Metal4 `rm4` LEFT–MID and a Metal5
+`tm11k` MID–RIGHT, all three ports on Metal4) with the stock runset: `rm4`
+extracted normally (LEFT–MID) while the Metal5 resistor came out as
+`tm11k` on two anonymous nets. Both measurements are the reporter's
+observations, not something CI re-runs.
+
+*The supported route: the curated deck with named pin anchoring (issue
+#8462).* A layout mixing `tm*` with `rm4` compares on the default
+`"klayout"` engine (`--deck gf180mcu`, plus `layout.deck_options.metal_top`
+for a non-default top metal such as `11K`), whose deck binds the `tm*`
+flavour set to Metal5/`metal5_res` (`decks/gf180mcu.py`) and, since #8362
+(`c417cb7bf`), carries `rm4` beside `rm1`-`rm3`. It is the only engine that
+reads both classes in one run: `"klayout-runset"` cannot verify the Metal5
+terminals (above), and no klt-side patch of the runset is planned. The
+recorded request, measured on `main` at `9554cb80d` and enforced by
+`tests/test_lvs_gf180mcu_rm4_tm.py`:
+
+```json
+{
+  "layout": {"file": "res.gds", "deck": "gf180mcu", "top": "RES",
+             "deck_options": {"metal_top": "11K"}},
+  "reference": {"netlist": "ref.spice", "top": "RES",
+                "form": "subckt-call", "deck": "gf180mcu"},
+  "options": {"anchor_top_level_pins": true,
+              "compare_parameters": {"rm4": ["L", "W"], "tm11k": ["L", "W"]}}
+}
+```
+
+Run as `klt lvs REQUEST.json --format json -o report.json`, with `ref.spice`
+holding one card per class (`.subckt RES M4LEFT M4RIGHT M5LEFT M5RIGHT`,
+`R1 M4LEFT M4RIGHT rm4 l=6u w=1u`, `R2 M5LEFT M5RIGHT tm11k l=6u w=1u`).
+The same marked Metal4 strip and marked Metal5 strip, each labelled at both
+ends, read `status: match` with 2/2 devices, 4/4 nets and 4/4 named pins. An
+alternating Metal4 / Via4 / Metal5 chain of four marked runs joined by single
+minimum Via4 cuts (the `vdaisy_v4` shape) matches four series cards
+alternating the two classes (4/4 devices, 5/5 nets, 2/2 pins), and so does
+the two-resistor series cell whose shared MID net and RIGHT port each cross
+one Via4.
+
+Both options are requirements of this path, not optional strengthenings —
+each one left out is a measured false pass:
+
+- **`options.anchor_top_level_pins: true`.** `subckt-call` references
+  default it to off ("Top-level pin anchoring" below), and the two
+  resistors are topologically interchangeable 2-terminal devices. With it
+  off, a reference that swaps the classes (`tm11k` on the Metal4 nets, `rm4`
+  on the Metal5 nets) read `status: match` (exit 0) with every pin paired by
+  permutation, and so did a deleted Via4 under the series cell's RIGHT port:
+  the correspondence left the physical port unmatched and paired an
+  anonymous internal net with the reference RIGHT.
+  `options.strict_top_level_pin_count: true` alone also exited 0, since both
+  interfaces still name three pins. With anchoring on, the class swap, the
+  deleted via (an unmatched device and an unmatched net — in the chain and
+  under the RIGHT port alike), an open Metal4 body and a missing Metal5
+  resistor marker all exit 3.
+- **`options.compare_parameters` naming `L` and `W` for the resistor
+  classes.** Resistor geometry takes no part in the default compare
+  (`device.geometry_not_compared`, below), so a `tm11k` card at `l=12u`
+  against a 6 um body read `status: match` without it; with it the same
+  card is a `device.property` mismatch on `l_um` (exit 3). Name only classes
+  present on at least one side — a class found in neither netlist is a
+  request error.
+
+The Metal5 flavour is selected by `metal_top`, never guessed: with
+`deck_options` unset the deck default is `9K`, so the same strip extracts as
+`tm9k` — a `tm9k` reference matches and a `tm11k` one is a
+`device.flavour_mismatch` and a `device.class` mismatch (exit 3) although
+both flavours share 0.04 Ω/□. The anchoring option belongs to this path
+only: the runset engine refuses `anchor_top_level_pins`.
+
+*A patched runset copy is an experiment, not a supported fix.* `deck_file`
+accepts any runset script, so a caller may point it at a patched copy of
+the install. Two cautions. (1) `provenance.runset.content_hash` is the
+SHA-256 of the entry script alone, so a change to a `rule_decks/*.lvs`
+include leaves it unchanged: stock and patched trees both reported
+`sha256:09a4f1f1…` while their `general_connections.lvs` differed. Record
+the copy's revision, or the hash of every include you changed, alongside
+the report. (2) The reporter's copy, with one additional 5LM connection
+(`connect(via4_n_cap, top_metal_con)`), extracted the intact bank
+correctly (MID–RIGHT, `tm11k`) but accepted a disconnected terminal at a
+top-level port: with the right Via4 deleted it reported 2 of 3 pins matched
+and exit 0, even with `deck_vars.top_lvl_pins=true`. Only after a third
+resistor on RIGHT made that via an internal connection did it reject the
+missing via (exit 3, two net and one device error) and match the intact
+chain (3 devices, 4 nets, 4 pins) that the stock runset rejects. The
+installed runset was untouched. For the two-terminal fault the curated
+deck with anchoring is the verified workaround.
+
 **An empty extraction is graded, not an error (issue #4081).** When the runset
 extracts zero devices from the layout its compare step never runs, so the
 `.lvsdb` has no cross-reference. If the extracted netlist is also device-free,
@@ -1271,6 +1415,30 @@ Every run that anchors at least one pin discloses it as a single
 entry, so a `"match"` that rests on name-anchored boundary pins is never
 silently indistinguishable from one reached by topology alone.
 
+**Reading the outcome from the report (issue #8197).** `options.anchor_top_level_pins`
+in the response is the *request* echo — `null` when the option was omitted — so that a
+committed report round-trips back into the request it came from on `--check --rerun`; it
+cannot answer "did anchoring run?". The top-level **`top_level_pin_anchoring`** block
+does, from a named field rather than from `mismatches[]`:
+
+```json
+"top_level_pin_anchoring": {"enabled": true, "anchored_pin_count": 5}
+```
+
+- `enabled` — the effective setting: your boolean, else the form-dependent default
+  above (`true` for a `gate-level-verilog` reference that omitted the option). Always
+  `false` on `"engine": "netgen"`, which has no anchoring to apply.
+- `anchored_pin_count` — how many top-level pin names were asserted as anchors for the
+  reported compare: the same number as the disclosure entry's `details.pin_count`, and
+  `0` when `enabled` is `true` but no pin name is declared on both sides (a boolean
+  alone could not tell that from a run that anchored).
+
+Gate a sign-off check on `top_level_pin_anchoring.enabled == true` (and, if you know the
+interface, on `anchored_pin_count`), not on the presence or shape of the informational
+entry. The entry itself is unchanged, and `--check --rerun` does not report drift for a
+report committed before the block existed. The block is omitted on `"engine":
+"klayout-runset"`, whose `options` refuse `anchor_top_level_pins`.
+
 ## Netlist form: the schematic-equivalent, plain-element form
 
 A reference netlist's `.include`/`.inc` lines are read as written, with one
@@ -1706,6 +1874,12 @@ These PDK wrappers connect the same four terminals to the 6 V models and
 pass through explicit W/L. Both spellings resolve to `nfet__06v0` or
 `pfet__06v0` when `options.compare_mos_flavour` is enabled. Extraction
 continues to write `nfet_06v0` and `pfet_06v0` for Dualgate devices.
+
+The native-Vt NMOS `nfet_06v0_nvt` (issue #8334) is also recognised, with no
+`reference.device_map`. It converts to plain `nfet` by default, so a regular
+6 V NFET still matches it. With `options.compare_mos_flavour` it becomes
+`nfet__06v0_nvt`, and a layout drawn without `NAT` (5/0) is a
+`device.unmatched` mismatch.
 
 **Unit suffixes matter.** `NetlistSpiceReader` interprets a bare numeric
 literal for a MOS `W`/`L` parameter as plain SI (metres) per the SPICE
@@ -2161,7 +2335,18 @@ second, hardcoded pin-order table. `reference.pdk`/`reference.pdk_root`
 select the PDK install exactly like `klt extract`'s own `--pdk`/`--pdk-root`
 flags (omit both to fall back to `klt pdk find`'s usual `$PDK_ROOT`/store
 resolution). A cell type no named source defines is an application error
-(exit 1) naming the missing cell — never a silent skip.
+(exit 1) naming the missing cell — never a silent skip. The one exception
+is an instance with an **empty connection list** (`test_cell
+test_instance();`, issue #8291): it names no pin, so it needs no pin order —
+the conversion writes a pinless `.SUBCKT test_cell` / `.ENDS test_cell` stub
+and a call with no nets (`Xtest_instance test_cell`), keeping the instance
+in the compare (a layout without it mismatches) rather than aborting. The
+decision is per cell type across every instance: an unknown cell with any
+named pin, `.A()` and `.A(net)` alike, still errors. A `.subckt <name>`
+header with no pins is read as an explicit zero-pin order, which also
+converts — but, as an instantiated master with no supply pins, it then
+leaves `power_connectivity` `unchecked` (see "How the power-pin universe is
+derived"), so prefer not declaring such a cell at all.
 
 **More than one library, because a macro-backed design needs more than one**
 (issue #2693). A digital design containing a hard macro instantiates cells
@@ -2545,6 +2730,29 @@ the single-library single-master case already discloses. The top-level
 corroborated, and `reason` names each library that is not, so a reader can
 discount that library's names.
 
+**A library cell that declares zero pins is no evidence, and is skipped**
+(issue #8297). Condition 2 intersects the declared pin set of every
+instantiated master, and a master whose library declaration lists no pins
+contributes an empty set — which would empty the intersection, and with it the
+whole universe, however many well-formed masters share it. Read literally,
+that lets a declaration carrying no information about supplies switch the
+power check off: *declaring* such a cell (the natural workaround when a
+reference instantiates a cell the library does not list) would turn
+`power_connectivity` `unchecked` for the whole design, while *not* declaring
+it leaves the check on. A pin-less cell declares no pin that could be mistaken
+for a supply — condition 2's whole purpose — and has no layout-side pin
+connection to compare, so skipping it loses no guard; it is the same "zero
+declared pins is no evidence" discipline the filler/tap pruning already
+applies. The skip happens before the evidence is gathered, so such a cell is
+absent from `power_pins_derivation.masters` (and, under the per-library rule,
+from `libraries[]` — its own library's intersection is therefore never emptied
+by it either), from `master_count`, and from the distinct-shape count behind
+`corroborated`: the derivation is exactly what it would have been had the
+reference not instantiated that cell. When *every* instantiated library cell
+declares zero pins the result is the same "no evidence" as a reference that
+instantiates no library cell at all — an empty universe, `masters: []`, and
+`power_connectivity.status: "unchecked"`, never a `match`.
+
 Narrowing further — requiring a supply to be declared by every cell in the
 *whole* library, not just the instantiated ones — was measured against both
 supported PDKs and rejected: 9 of sky130's 437 `sky130_fd_sc_hd` cells and 2
@@ -2652,7 +2860,7 @@ would silently exempt them.
 | `status` | `"match"` \| `"mismatch"` \| `"unchecked"` | The power/ground verdict, **independent of the report's top-level `status`** (which stays exactly `NetlistComparer.compare()`'s own signal-connectivity result). `"match"` when the check ran and found nothing; `"mismatch"` when it produced findings; `"unchecked"` when it did not run — never a clean verdict on absent evidence. |
 | `reason` | string \| `null` | Why the check did not run, for `status: "unchecked"`; the derivation note on the FinFET `gate-level-verilog` route's derived `"match"` (issue #5757 — the expanded-cell compare matched and a requested supply net (`options.supply_nets`) paired in `net_correspondence`, the reason naming which); `null` otherwise. The `unchecked` reasons, one of: a `reference.form` other than `"gate-level-verilog"` (that form's reference carries its own power pins and nets, which the ordinary compare already checks; when the layout instantiates pin-only black-box cells (issue #2853), the reason also names them and says their pins, power/ground included, were compared by name as ordinary subcircuit-pin connectivity); `options.power_connectivity: false`; a `gate-level-verilog` reference on a FinFET deck whose compare did not match, which ran with `options.power_connectivity: false`, or whose requested supply nets (`options.supply_nets`, an empty list included) did not pair in `net_correspondence` (issue #5757 — the route grades a matched compare with at least one proven requested supply as a derived `"match"` and leaves this stub reason only when one of those inputs does not hold); no power-pin universe derivable from the reference library's pin-order data; or a layout netlist whose instances declare none of those pins (e.g. an `--abstract-cell-lef` that never declared PG pins). |
 | `power_pins` | array\<string\> | The power/ground pin names actually found on layout-side instances, upper-cased and sorted — what was checked, not what the library declares. `[]` when `status` is `"unchecked"`. |
-| `power_pins_derivation` | object \| `null` | Issue #2076. Where `power_pins` came from: `rule` (a stable identifier for the derivation — `"declared-by-every-instantiated-master"` for a single-library reference, or — issue #2707 — `"declared-by-every-instantiated-master-per-library"` when the masters span several pin-order libraries; a future rule would be a new value, never a silent change of meaning for an existing one), `masters` (the library cells the reference instantiates, upper-cased and sorted — the evidence the rule was applied to), `master_count`, `corroborated` (`true` only when the instantiated masters include at least two genuinely distinct declared-pin shapes — not merely more than one master *name*; two drive-strength variants of one logical cell declare the same shape and corroborate nothing), and `reason` (`null` when corroborated; otherwise what the evidence could not establish, including a same-shape-only multi-master case). Populated — never `null` — whenever `reference.form` is `"gate-level-verilog"` and `power_connectivity` was not disabled, even when the reference instantiates no cell of the resolved library at all (`masters: []`, `reason` naming that). `null` only when the check never attempted a derivation: a non-gate-level `reference.form`, or the `power_connectivity: false` opt-out. Under the per-library rule the object additionally carries `libraries` (additive; absent under the original rule): one `{library, masters, master_count, corroborated, power_pins}` record per library, `library` being `null` for cells from `reference.pin_order_files`. **Read `corroborated` before quoting `power_pins` as a coverage claim**: a `false` means this design gave the derivation nothing to cross-check against (see "How the power-pin universe is derived" above). |
+| `power_pins_derivation` | object \| `null` | Issue #2076. Where `power_pins` came from: `rule` (a stable identifier for the derivation — `"declared-by-every-instantiated-master"` for a single-library reference, or — issue #2707 — `"declared-by-every-instantiated-master-per-library"` when the masters span several pin-order libraries; a future rule would be a new value, never a silent change of meaning for an existing one), `masters` (the library cells the reference instantiates, upper-cased and sorted — the evidence the rule was applied to; a library cell declaring zero pins is no evidence, is skipped, and is absent — issue #8297, see "How the power-pin universe is derived" above), `master_count`, `corroborated` (`true` only when the instantiated masters include at least two genuinely distinct declared-pin shapes — not merely more than one master *name*; two drive-strength variants of one logical cell declare the same shape and corroborate nothing), and `reason` (`null` when corroborated; otherwise what the evidence could not establish, including a same-shape-only multi-master case). Populated — never `null` — whenever `reference.form` is `"gate-level-verilog"` and `power_connectivity` was not disabled, even when the reference instantiates no cell of the resolved library at all (`masters: []`, `reason` naming that). `null` only when the check never attempted a derivation: a non-gate-level `reference.form`, or the `power_connectivity: false` opt-out. Under the per-library rule the object additionally carries `libraries` (additive; absent under the original rule): one `{library, masters, master_count, corroborated, power_pins}` record per library, `library` being `null` for cells from `reference.pin_order_files`. **Read `corroborated` before quoting `power_pins` as a coverage claim**: a `false` means this design gave the derivation nothing to cross-check against (see "How the power-pin universe is derived" above). |
 | `instance_count` | integer | How many distinct layout-side instances carried at least one of those pins. `0` when `status` is `"unchecked"`. |
 | `expected_nets` | object\<string, string\> \| `null` | The resolved `options.power_connectivity.expected_nets` mapping (upper-cased, key-sorted), or `null` when none was declared. |
 | `unchecked_expected_pins` | array\<string\> | Issue #1978. `expected_nets` keys that named a power/ground pin no layout-side instance was actually observed to carry — a typo, or a PDK standard cell whose tie pin has no in-cell label/LEF port at all. Such a pin matches zero rows in `_power_pin_connections` and so produces zero findings, which reads identically to "checked and found correct" unless this field is consulted; a non-empty list means at least one declared expectation was never exercised by this run. `[]` on a clean check, and always `[]` when `status` is `"unchecked"`. |
@@ -3217,7 +3425,7 @@ each resolves relative paths inside the document.
 | `options.power_connectivity` | boolean \| object | Issue #1952. Controls the **power/ground connectivity check** that pairs with a signal-only `reference.form: "gate-level-verilog"` compare — see "Power/ground connectivity" below for what it verifies and why it can be verified at all when the reference carries no power connectivity. Three accepted shapes: omitted (the default — the cross-instance consistency check runs), `false` (opt out entirely; the intended setting for a genuinely multi-domain design, recorded in the response's `power_connectivity.reason` rather than silently producing nothing), `true` (identical to omitting it, stated explicitly so a committed request document records that the check was wanted), or `{"expected_nets": {"<PIN>": "<NET>", ...}}` (declare which net each power/ground pin name must reach, which upgrades the *relative* consistency check to an *absolute* one — see `power.unexpected_pin_net` below). Declaring a subset of pins is fine: every pin the mapping does not name still gets the consistency check. Pin and net names are matched case-insensitively (`NetlistSpiceReader` upper-cases what it reads; a netlist handed over in-process from `klt extract` does not). Honored only for `reference.form: "gate-level-verilog"` — every other form's reference is arbitrary SPICE that carries its own power pins and nets, which the ordinary compare already checks, so there is no signal-only gap for this option to fill (the response's `power_connectivity.reason` says so explicitly rather than leaving the field absent). A wrong-shaped value is a clean application error (exit 1), never a silent no-op. Echoed back verbatim under `options.power_connectivity` in the response (`null` when the option was omitted) and reconstructed verbatim by `--check --rerun`, the same always-present-but-nullable convention `options.compare_parameters` follows. |
 | `options.compare_mos_flavour` | boolean | Issue #3650. Default `false`: every flavour of a MOS model (sky130 `nvt`/`hvi`, gf180mcu `06v0`, sg13g2 `hv`, ...) is compared as the base `nfet`/`pfet` class, so a wrong-flavour reference of matching topology still matches. `true` compares flavour too: each flavoured layout device (the flavour inline extraction tagged it with) and each flavoured reference `X` card is put in a flavour-specific device class (`nfet__nvt`), so a flavour mismatch surfaces as an ordinary `device.unmatched` pair, and those class names appear in `mismatches[].device.class`. Requires `engine: "klayout"`, an inline-extracted `layout.file` (a pre-extracted `layout.netlist` carries no flavour) and `reference.form: "subckt-call"` (the flavour is the model name of the `X` card); any other combination is an application error (exit 1) rather than a silent unchecked match. Options that name a device class (`combine_devices` list, `compare_parameters`) see the flavoured class names `nfet__nvt` etc. Resistor, capacitor and bipolar flavours are not covered. Echoed under `options.compare_mos_flavour` and replayed by `--check --rerun`. A non-boolean value is an application error (exit 1). |
 | `options.strict_top_level_pin_count` | boolean | Issue #2845. Default `false`: a difference between the two top circuits' pin counts is informational only (visible in `counts.pins`) and never changes `status` — layout-only supply pins against a gate-level reference stay a `match`. `true` makes unequal counts a `status: "mismatch"` with one `pin.count` error finding whose `details` carry `layout_pin_count` and `reference_pin_count`. Pin **names and order are not compared**; equal counts with renamed/reordered pins pass this check, and the ordinary topology comparison (and any anchoring) still runs, its findings preserved alongside. Equal counts do not prove equal connectivity, so this is not a detector for every split net. **Count timing:** counts are taken from the circuits actually compared — after `flatten_layout`/`flatten_reference`, `combine_devices*` and the power-only layout prune — i.e. exactly `counts.pins.layout`/`.reference`. Supported on both engines (the count is read from the parsed circuits, independent of the engine). **With `combine_devices`:** a `pin.count` error is never downgraded to `status: "inconclusive"` by an exhausted `combine_devices` retry (`device.combine_incomplete`) — device combining cannot change a circuit's declared pins, so the pin-count difference is a real mismatch either way and `status` stays `"mismatch"`. `counts.pins.matched` follows the engine's own matching semantics (netgen: the layout count on a match, `0` otherwise) and under permissive comparison can exceed the smaller declared pin count; it is neither clamped nor used to invent pin correspondences. A non-boolean value is an application error (exit 1). Echoed under `options.strict_top_level_pin_count`. |
-| `options.anchor_top_level_pins` | boolean | Issue #2692. Whether every top-level pin name declared on **both** sides is used as a compare **anchor** — for each such name, the layout net that pin lands on is asserted to be the same node as the reference net of the same-named pin (`NetlistComparer.same_nets(..., must_match=True)`, the mechanism `hints.same_nets` exposes by hand). Omitted (the default) means **on for `reference.form: "gate-level-verilog"`** — whose reference is generated from the same DEF/Verilog the layout's pin names come from, so a shared pin name names the same boundary node by construction — and **off for every other form**, whose reference is arbitrary SPICE only conventionally related to the layout; `true` opts any form in, `false` compares on topology alone. Without it, two boundary nets with identical topology (every bit of a black-box macro's bus wired straight through) are interchangeable and a bit-reversed bus compares clean — see "Top-level pin anchoring" above for the full rationale, the disclosure it emits, and what it deliberately does not reach. Names are matched case-insensitively; a name present on only one side, or declared by more than one pin on one side, is skipped rather than treated as an error. `"engine": "klayout"` only — an explicit `true` on the netgen engine is an application error (exit 1), the same boundary `request.hints` has; an explicit `false` is accepted on both. A non-boolean value is an application error (exit 1), never a silent no-op. Echoed back verbatim under `options.anchor_top_level_pins` in the response (`null` when the option was omitted, which means the form-dependent default applied — read the `topology.top_level_pins_anchored` entry to see whether anchoring actually ran) and reconstructed verbatim by `--check --rerun`, including `false`. |
+| `options.anchor_top_level_pins` | boolean | Issue #2692. Whether every top-level pin name declared on **both** sides is used as a compare **anchor** — for each such name, the layout net that pin lands on is asserted to be the same node as the reference net of the same-named pin (`NetlistComparer.same_nets(..., must_match=True)`, the mechanism `hints.same_nets` exposes by hand). Omitted (the default) means **on for `reference.form: "gate-level-verilog"`** — whose reference is generated from the same DEF/Verilog the layout's pin names come from, so a shared pin name names the same boundary node by construction — and **off for every other form**, whose reference is arbitrary SPICE only conventionally related to the layout; `true` opts any form in, `false` compares on topology alone. Without it, two boundary nets with identical topology (every bit of a black-box macro's bus wired straight through) are interchangeable and a bit-reversed bus compares clean — see "Top-level pin anchoring" above for the full rationale, the disclosure it emits, and what it deliberately does not reach. Names are matched case-insensitively; a name present on only one side, or declared by more than one pin on one side, is skipped rather than treated as an error. `"engine": "klayout"` only — an explicit `true` on the netgen engine is an application error (exit 1), the same boundary `request.hints` has; an explicit `false` is accepted on both. A non-boolean value is an application error (exit 1), never a silent no-op. Echoed back verbatim under `options.anchor_top_level_pins` in the response (`null` when the option was omitted, which means the form-dependent default applied — read the top-level `top_level_pin_anchoring` block for the effective setting and the anchored-pin count, and the `topology.top_level_pins_anchored` entry for *which* pins) and reconstructed verbatim by `--check --rerun`, including `false`. |
 | `options.supply_nets` | array<string> | Exact supply names for the additive `net.supply_fragmented` finding. Defaults to `["GND", "VCC", "VDD", "VGND", "VPWR", "VSS"]`; a supplied list replaces the defaults, and `[]` disables this finding. Names are trimmed, upper-cased and deduplicated; matching is case-insensitive. Independent of `options.power_connectivity` and supported with either comparator/reference form. On the FinFET `gate-level-verilog` route the same resolved allowlist also scopes the derived `power_connectivity` verdict (issue #5757 — a candidate allowlist graded by intersection: the derivation fires only when at least one of these names is proven on a matched `net_correspondence` row, so `[]` there means no supply is ever proven, not "all supplies proven"). See "Supply fragmentation" below. |
 | `options.ignore_mos_bulk` | boolean | Issue #5125. Default `false`. `true` disconnects the bulk (`B`) terminal of every MOS device on **both** netlists before comparing, so a tap-less planar layout (bulks on deck-synthesized or anonymous nets) can still have its gate/drain/source topology graded against a rail-bulk reference. Each affected device class and side adds a `device.bulk_ignored` warning; `body_verification` is unchanged. `engine: "klayout"` only; a non-boolean or `engine: "netgen"` is an application error. Echoed and replayed by `--check --rerun`. See "`device.bulk_ignored`". |
 | `options.finfet_bulk` | object | Issue #2813. FinFET decks only (e.g. `asap7`): `{"nmos": "<layout net>", "pmos": "<layout net>"}` (either key optional) — opt-in tie of each polarity's bulk net to the named layout net before comparing, disclosed as `device.finfet_bulk_tied` warnings. Default off. A non-FinFET deck, an absent/ambiguous net or ambiguous bulk is an application error. See "FinFET decks" above. |
@@ -3485,12 +3693,13 @@ section this engine buckets rather than fully structures:
 | `reference_top` | string | The **reference** side's resolved top circuit name (issue #1205). Equal to `top` for the ordinary compare, but different by construction for an LVS negative control — a deliberately-broken `<cell>_shorted` layout compared against the *intact* `<cell>`'s reference netlist. Recording only one top made such a report unreconstructable by `--check --rerun` (it applied the single `top` to both sides and failed with "top cell/subcircuit not found in reference netlist"). |
 | `reference_conversion` | object | Issue #2673. Present **only** for `reference.form: "subckt-call"` or `"gate-level-verilog"` (omitted for every other form). `subckt-call`: `{"form": "subckt-call", "deck": <string\|null>, "device_map": <object\|null>}`; `gate-level-verilog` (issue #4353): `{"form": "gate-level-verilog", "library": <string\|null>, "pdk": <string\|null>, "pdk_root": <string\|null>, "pin_order_files": <array of resolved absolute paths\|null>}`. The request-side context the reference conversion depends on, echoed as given. It lets `--check --rerun` re-convert the reference (and, for `subckt-call`, rebuild its placeholder-value exclusions); a report without it replays the reference as plain-element SPICE, as before. |
 | `parameter_tolerance` | number \| `null` | Echo of the effective `options.parameter_tolerance` (issue #589) — `null` when the option was omitted (the default exact compare). Always present, never omitted, so a consumer reading only the response can always tell whether a `"match"` was reached under a caller-supplied design tolerance at all. |
-| `options` | object | Echo of every request option that shapes *what was compared*, as resolved (issue #1205): `combine_devices` (boolean, or the normalised array of device-class names when the array shape was used — issue #1370), `combine_devices_max_attempts` (positive integer, issue #2682 — the resolved retry budget, the default `5` when the option was omitted), `combine_devices_per_circuit` (object \| `null`, issue #1552 — the resolved `{"<circuit-name-glob>": <boolean>}` mapping, or `null` when the option was omitted), `flatten_layout`, `flatten_reference` (booleans), `netgen_setup` (string \| `null`, echoed exactly as given, not resolved against the request file's directory), `parameter_tolerance` (number \| `null`, the same value as the top-level field above, repeated here so this block is a complete request-side view), `compare_parameters` (object \| `null`, issue #1928 — the resolved `{"<device-class>": [<parameter>, ...]}` mapping, or `null` when the option was omitted), and `power_connectivity` (boolean \| object \| `null`, issue #1952 — the caller's own `options.power_connectivity` value verbatim, or `null` when the option was omitted; note that `null` here means the check ran under its default-on setting, *not* that it was skipped — read `power_connectivity.status` for that), and `anchor_top_level_pins` (boolean \| `null`, issue #2692 — the caller's own value verbatim, or `null` when the option was omitted, which means the form-dependent default applied: on for `reference.form: "gate-level-verilog"`, off for every other form; read the `topology.top_level_pins_anchored` entry in `mismatches[]` to see whether anchoring actually ran, and which pins it anchored). Every key is always present, never omitted — so a consumer reading only the response can tell which compare the verdict belongs to, and `--check --rerun` can re-run *that* compare rather than a differently-shaped one whose difference it would then report as drift. `options.keep_extracted` is deliberately not echoed here (it is an output-side flag that cannot change a verdict, and is already visible as `environment.extracted_netlist`), nor is `options.netgen_timeout_s` (a runtime guard, not a compare input), nor `options.netgen_binary` (issue #2373 — host-side binary selection, already visible in its *resolved* form as `environment.netgen_binary`, which is strictly more informative than an echo of the raw request value; `--rerun` re-resolves it on the verifying host rather than replaying a path that may not exist there, and `environment.netgen_binary` is excluded from that mode's drift diff for the same reason — see "Full mode (`--rerun`)" below).  Also echoes the resolved `supply_nets` list, including `[]`, so `--rerun` preserves the chosen supply-name policy, and `finfet_bulk` (object \| `null`, issue #2813 — the resolved FinFET bulk-tie policy), and `normalize_stacks` (boolean, issue #8191 — the effective value, `false` when omitted). |
+| `options` | object | Echo of every request option that shapes *what was compared*, as resolved (issue #1205): `combine_devices` (boolean, or the normalised array of device-class names when the array shape was used — issue #1370), `combine_devices_max_attempts` (positive integer, issue #2682 — the resolved retry budget, the default `5` when the option was omitted), `combine_devices_per_circuit` (object \| `null`, issue #1552 — the resolved `{"<circuit-name-glob>": <boolean>}` mapping, or `null` when the option was omitted), `flatten_layout`, `flatten_reference` (booleans), `netgen_setup` (string \| `null`, echoed exactly as given, not resolved against the request file's directory), `parameter_tolerance` (number \| `null`, the same value as the top-level field above, repeated here so this block is a complete request-side view), `compare_parameters` (object \| `null`, issue #1928 — the resolved `{"<device-class>": [<parameter>, ...]}` mapping, or `null` when the option was omitted), and `power_connectivity` (boolean \| object \| `null`, issue #1952 — the caller's own `options.power_connectivity` value verbatim, or `null` when the option was omitted; note that `null` here means the check ran under its default-on setting, *not* that it was skipped — read `power_connectivity.status` for that), and `anchor_top_level_pins` (boolean \| `null`, issue #2692 — the caller's own value verbatim, or `null` when the option was omitted, which means the form-dependent default applied: on for `reference.form: "gate-level-verilog"`, off for every other form). That key is the request echo, **not** the effective value: read the top-level `top_level_pin_anchoring` block (issue #8197) for whether anchoring ran and how many pins it asserted, and the `topology.top_level_pins_anchored` entry in `mismatches[]` for which pins it anchored. Every key is always present, never omitted — so a consumer reading only the response can tell which compare the verdict belongs to, and `--check --rerun` can re-run *that* compare rather than a differently-shaped one whose difference it would then report as drift. `options.keep_extracted` is deliberately not echoed here (it is an output-side flag that cannot change a verdict, and is already visible as `environment.extracted_netlist`), nor is `options.netgen_timeout_s` (a runtime guard, not a compare input), nor `options.netgen_binary` (issue #2373 — host-side binary selection, already visible in its *resolved* form as `environment.netgen_binary`, which is strictly more informative than an echo of the raw request value; `--rerun` re-resolves it on the verifying host rather than replaying a path that may not exist there, and `environment.netgen_binary` is excluded from that mode's drift diff for the same reason — see "Full mode (`--rerun`)" below).  Also echoes the resolved `supply_nets` list, including `[]`, so `--rerun` preserves the chosen supply-name policy, and `finfet_bulk` (object \| `null`, issue #2813 — the resolved FinFET bulk-tie policy), and `normalize_stacks` (boolean, issue #8191 — the effective value, `false` when omitted). |
 | `constant_nets_applied` | object\<string, string\> \| `null` | Issue #3014. The `hints.constant_nets` bindings this run applied, as `{"<reference constant net>": "<layout net>"}`; `null` when none were declared. The echo `--check --rerun` replays the bindings from. |
 | `hints_applied` | object\<string, array\<array\<string\>\>\> \| `null` | Issue #1998. Every `hints.equivalent_pins` grouping actually passed to `NetlistComparer.equivalent_pins()` for this run, keyed by the (reference-side) subcircuit name it was declared against, with each group echoed verbatim as the caller wrote it — e.g. `{"ota_5t": [["inp", "inn"]]}`. `null` when the request supplied no `hints.equivalent_pins` (including a request with only a `hints.same_nets` hint, or no `hints` at all) — the same always-present-but-nullable convention `options.compare_parameters` follows for an optional dict-shaped echo, never a spuriously present empty `{}`. This is the only visibility a report gives into an applied `equivalent_pins` hint: unlike `hints.same_nets` (a hard assertion the comparer can refuse, surfaced as a `hints.rejected` mismatch entry — see below), a swappable-pin group has no "rejected" outcome, so without this field a reader could not tell whether — or how broadly — an `equivalent_pins` hint reshaped the verdict. Does not itself change `status`, `mismatch_count`, or any other verdict field; it only discloses that the hint was applied. A request naming an unknown subcircuit or pin fails the run outright (`LvsError`, exit 1, per `hints.equivalent_pins`'s own field description above) before any report is produced, so this field is never populated with a partial or invalid entry from a failed application. |
 | `status` | `"match"` \| `"mismatch"` \| `"inconclusive"` | `"match"` when `NetlistComparer.compare()` reports the netlists equivalent; `"mismatch"` otherwise. `"inconclusive"` (issue #1370) is the third outcome: the compare the request asked for could **not** be performed, so this run reached no verdict about the design. It has exactly one cause today — `options.combine_devices` was requested and `combine_devices()` exhausted its retry budget on at least one side, so both sides were rolled back to their uncombined state (the symmetric degrade described under `options.combine_devices`) and the resulting engine `"mismatch"` was downgraded. A `"match"` is never downgraded, and neither is a run carrying a `pin.count` error (`options.strict_top_level_pin_count`, issue #2845): device combining cannot change declared pins, so that mismatch is real regardless. A run carrying a `reference.unresolved_subckt_call` error (issue #2952) is always `"mismatch"`, whatever the engine concluded (and never downgraded to `"inconclusive"`): a reference instance the reader could only satisfy with an empty placeholder circuit means the compare did not see the whole reference. This mirrors `klt equiv`'s own `"inconclusive"` vocabulary and gets its own exit code (`4`, the same value `klt equiv` uses) so an automation gate can tell "the design differs" from "the comparison could not be performed". Never `"error"` in-band — a failed run does not emit this envelope at all (see "Exit codes"). This is always the engine's own verdict, including when `options.parameter_tolerance` is in force — that option is implemented by re-running a real `compare()` on values snapped into agreement, never by re-deriving the verdict from this command's own findings (see "`device.parameter_tolerated`" below). |
 | `power_connectivity` | object | Issue #1952. The **power/ground half** of the verdict, reported beside `status` rather than folded into it — see "Power/ground connectivity" above for the full field table, what the check verifies, and the invariant it rests on. Always present, for every `reference.form`: `status` is `"match"`/`"mismatch"` when the check ran, and `"unchecked"` (with a human-readable `reason`) when it did not, so "was power connectivity verified by this run?" is answerable from any `klt lvs` report on its own. **A caller wanting full LVS on a digital block gates on both `status == "match"` and `power_connectivity.status == "match"`** — this field never changes `status`, `mismatch_count`, `error_count`, `category_counts` or `category_error_counts`, all of which stay exactly the signal-connectivity compare's own results. |
 | `body_verification` | object | Issue #1983. Whether this layout's MOS **body terminals** were resolved from real drawn/derived tap geometry or from a deck-synthesized net — the machine-checkable form of the `device.body_unverified` warning, reported beside `status` rather than folded into it. See "The same condition, machine-checkable" below for the full field table. Always present: `status` is `"verified"`/`"unverified"` when a `layout.deck` was given and at least one MOS device was eligible for the check, and `"unchecked"` (with a human-readable `reason`) for the pre-extracted `layout.netlist` form or when no MOS device was eligible at all (issue #5749 — a vacuous run no longer reads `"verified"`), so "were the device bodies verified by this run?" is answerable from any `klt lvs` report on its own rather than being inferred from the *absence* of a warning. `inspected_count` (issue #5749) states how many devices the check examined in every branch. The block does not feed grading: `status`, `error_count` and `category_error_counts` are unchanged. With `compare_mos_flavour: true`, previously skipped `device.body_unverified` warnings now fire for untied flavoured bodies, increasing `mismatch_count` by one per newly inspected unverified class and adding to `category_counts["device.body_unverified"]`. |
+| `top_level_pin_anchoring` | object | Issue #8197. The **effective** top-level pin anchoring state, `{"enabled": <boolean>, "anchored_pin_count": <integer>}`, so "did anchoring run?" is answerable from a named field rather than by pinning the informational [`topology.top_level_pins_anchored`](#topologytop_level_pins_anchored-top-level-pin-names-were-used-as-compare-anchors) entry in `mismatches[]`. `enabled` is `options.anchor_top_level_pins` *as resolved*: the caller's boolean, else the form-dependent default (on for `reference.form: "gate-level-verilog"`, off for every other form); always `false` on `"engine": "netgen"`, which has no `same_nets` hook to anchor through whatever the form resolved to. `anchored_pin_count` is how many top-level pin names were asserted on the comparer for the reported compare — the same number as the disclosure entry's `details.pin_count` whenever that entry is present, and `0` when `enabled` is `true` but no pin name is declared on both sides (no entry is emitted then, so a boolean alone could not tell it from a run that anchored). After a `compare.timeout` only the timeout is reported, so there a nonzero count states what was asserted before the compare ran out of time (`status` is `"inconclusive"`). The block never feeds grading: `status`, `error_count` and `category_error_counts` are unchanged. `options.anchor_top_level_pins` (the `options` row above) stays the **request echo** — `null` when omitted — so a committed report round-trips into `--check --rerun`, which never reports drift for a report committed before this block existed. Omitted on `"engine": "klayout-runset"`, whose `options` refuse `anchor_top_level_pins`. See "Top-level pin anchoring" above. |
 | `device_parameter_coverage` | array \| `null` | Issue #2461; MOS added by issue #5653. Per participating **resistor/capacitor/MOS** device class, which of its declared parameters this compare actually covered — reported beside `status` rather than folded into it. For a resistor/capacitor class this is the machine-checkable form of the `device.geometry_not_compared` warning (see below); a MOS class's `L`/`W` *are* compared, so its entry never raises that warning — the entry exists so the block positively says its sizing took part instead of leaving an empty array ambiguous. One object per class, sorted by class name: `class` (the device class's own name), `device_kind` (`"resistor"` \| `"capacitor"` \| `"mos"`), `layout_devices` / `reference_devices` (how many instances each side contributed), `compared` (the parameters `NetlistComparer` compared, in the class's own declaration order), and `not_compared` (one `{"parameter": <string>, "reason": <string>}` object per parameter that took no part, with `reason` identifying the source. `"secondary"` means KLayout declares the parameter non-primary. `"placeholder_value"` identifies a placeholder in the reference, `"deck"` identifies a parameter excluded by the layout deck, and `"compare_parameters"` identifies a parameter excluded by the caller’s option. Each of the latter three has its own `mismatches[]` disclosure). `"compare_parameters"` is reserved for a parameter that was **primary, and therefore actually being compared, until that option scoped its class to a subset that does not name it** (issue #2654): since the option can only narrow, it also disables every sibling the caller did not name, and a sibling the class itself declares secondary reads `"secondary"` — the honest reason — rather than crediting the caller's option with an exclusion that was KLayout's own class default. So a resistor class scoped to `["R", "L", "W"]` reports `compared: ["R", "L", "W"]` with the derived `A`/`P` as `"secondary"`, not as `"compare_parameters"`. Issue #5653: a participating **MOS** class (`device_kind: "mos"`) is reported too, so the block positively says its `L`/`W` took part (`compared: ["L", "W"]`, with `AS`/`AD`/`PS`/`PD` as `"secondary"`; `options.compare_parameters: {"nfet": ["W"]}` narrows it to `compared: ["W"]` with `L` as `"compare_parameters"`). The `device.geometry_not_compared` *warning* stays resistor/capacitor-only — a MOS class's `L`/`W` are compared, so a per-run warning would be noise. This is an additive JSON-contract change: a caller asserting `device_parameter_coverage == []` on a MOS design now sees entries. `[]` means no resistor, capacitor or MOS class participated, and `null` for `"engine": "netgen"`, which builds no KLayout device classes to read this from. This field never changes `status`, `mismatch_count`, `error_count`, `category_counts` or `category_error_counts` — answering "was this class's sizing verified?" is exactly its purpose, and the answer is routinely "no" on a perfectly good `"match"`. |
 | `mismatch_count` | integer | `len(mismatches)`. Can be nonzero even when `status` is `"match"` — a `severity: "warning"` entry (e.g. an ambiguity the comparer resolved on its own) does not change the verdict. |
 | `mismatches_omitted` | boolean | Issue #5610. Always present; `true` when this run was produced with `--omit-mismatches` / `request.omit_mismatches` — `mismatches` below is then emitted as `[]` (the key stays present, schema-required) while `mismatch_count`/`error_count`/`category_counts`/`category_error_counts` above keep their full-run values, all tallied over the complete list before it was blanked. `false` otherwise: the list is complete. `klt lvs --check` verifies a compacted report as-is (cheap mode never reads `mismatches[]`), and `--check --rerun` replays the omission from this echo. |
@@ -5297,6 +5506,12 @@ entry reports `status: "match"` with `error_count: 0` and a nonzero
 `topology.reference_port_alias_joined` follow. A pin pairing the comparer
 actually **refuses** is reported separately, as `hints.rejected` (see
 below).
+
+For a sign-off gate on *whether* anchoring ran, read the named
+`top_level_pin_anchoring` block (issue #8197) rather than this entry's
+presence or shape: its `anchored_pin_count` is this entry's `pin_count`, and
+its `enabled` says whether anchoring was on even when no entry was emitted
+(anchoring enabled, no pin name declared on both sides).
 
 #### `pin.declared_short`: one conductor carries two declared interface pins
 

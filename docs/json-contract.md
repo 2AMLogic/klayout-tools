@@ -197,6 +197,35 @@ refused before simulating (exit 1, usual error envelope) with both stamps in
 the message. No `schema_version` bump. See [`docs/cli/sim.md`](cli/sim.md)'s
 "`environment.netlist_identity`".
 
+`klt sim` corner reports also gain an additive `environment.max_workers`
+(issue #8348): the `local-parallel` pool width after every clamp (`1` on
+`local`; off-host, the worker's own report carries it). When the request sets
+`options.mem_per_worker_mb`, the report adds `environment.mem_per_worker_mb`
+(echoed) and `environment.memory_cap` (`{"workers": int, "available_bytes":
+int}`, omitted when the host's memory could not be read). A request without
+that option carries neither. Deck-list reports carry the same three fields
+under the same rule (issue #8373): the deck path resolves its pool through
+the same cap, and a `remote`/`batch` deck job's staged worker request
+forwards `options.mem_per_worker_mb` beside `options.max_workers`; an invalid
+value is the usual error envelope (exit 1) before any upload. No
+`schema_version` bump. See [`docs/cli/sim.md`](cli/sim.md)'s "Memory cap".
+
+`klt sim` corner reports also gain an additive `corners[].memory_kill`
+(issue #8357): present only on a corner killed by `SIGKILL`
+(`engine_killed_by_signal`) whose `engine_killed` diagnostic names a memory
+kill on stated evidence. `{"basis": "kernel_oom_counter", "workers": int,
+"host_memory_bytes": int | null, "oom_kill_delta": int}` when the host
+cgroup's `oom_kill` counter rose during the run, both samples read from the
+same counter file (reported); `{"basis":
+"declared_footprint_exceeds_host", "workers": int, "host_memory_bytes": int,
+"mem_per_worker_mb": number}` when `workers x options.mem_per_worker_mb`
+exceeds the host's available memory (inferred, "probable"). `workers` is the
+pool width (`environment.max_workers`); `host_memory_bytes` is the
+`MemAvailable` (fallback `MemTotal`) the pool was bound with. `code:
+engine_killed` is unchanged; neither basis names a victim unit or an RSS. A
+kill that matches no basis carries no `memory_kill`. No `schema_version`
+bump. See [`docs/cli/sim.md`](cli/sim.md)'s "Memory-kill classification".
+
 `klt sim` also gains an additive `environment.device_multiplier` (issue
 #5779): the device-multiplier lint's findings for instances whose vendor
 `mult` parameter and SPICE `m=` drive multiplier disagree on a subcircuit
@@ -523,6 +552,16 @@ Issue #3815 likewise adds, with no `schema_version` bump, `klt drc`'s
 not model rule-switching for. Informational only; `status` and the exit code
 are unchanged. See `docs/cli/drc.md` and `docs/cli/deck.md`.
 
+Issue #8218 likewise adds, with no `schema_version` bump, an optional `top`
+key to `klt drc`'s `negative_control` block (both engines): present only
+when a `--negative-control` fixture without the recorded `--top` cell but
+with exactly one top cell of its own was checked on that cell, and naming
+it. A report whose fixture had the `--top` cell, or that ran without
+`--top`, carries no `top` in the block, exactly as before. Errors of the
+fixture run other than `negative_control_failed` keep their `error.code` and
+gain a `negative control '<path>': ` message prefix. `status` and the exit
+code are unchanged. See `docs/cli/drc.md`'s "Negative control".
+
 Issue #2952's `klt lvs` category `reference.unresolved_subckt_call` is
 likewise additive (no `schema_version` bump), but unlike the diagnostic-only
 `pin.declared_short` it **forces** `status: "mismatch"`, so a request whose
@@ -553,6 +592,27 @@ bodies" must now also read `inspected_count`, because a pre-#5749
 `docs/schemas/lvs-response.schema.json`'s `body_verification` definition
 describes the new field. See `docs/cli/lvs.md`'s `body_verification` field
 table.
+
+`klt lvs` gains an additive, always-present top-level
+`top_level_pin_anchoring` block (issue #8197),
+`{"enabled": <boolean>, "anchored_pin_count": <integer>}`: the *effective*
+top-level pin anchoring state of the compare, reported beside `status` like
+`power_connectivity`/`body_verification` and never folded into it.
+`options.anchor_top_level_pins` stays what it was — the request echo,
+`null` when the option was omitted, so a committed report round-trips into
+`--check --rerun` — which left "did anchoring run?" answerable only by
+pinning the informational `topology.top_level_pins_anchored` entry in
+`mismatches[]`, coupling a safety property to an entry's shape and to the
+engine's current default. `enabled` is the option as resolved (the
+form-dependent default when omitted; always `false` on the netgen engine,
+which cannot anchor), and `anchored_pin_count` is the number the entry's
+`details.pin_count` already carried, in a named place. The entry is
+unchanged, the block does not feed grading, and `--rerun` excludes the block
+from drift for a report committed before it existed. Omitted on the
+`klayout-runset` engine, which has no such option. No `schema_version` bump;
+`docs/schemas/lvs-response.schema.json` lists the block as required and
+describes its two fields. See `docs/cli/lvs.md`'s "Top-level pin anchoring"
+and its `top_level_pin_anchoring` field row.
 
 **A new key in a documented open map, and a new member on one class of that
 map's entries, are additive.** `klt functional-verification`'s
@@ -1043,12 +1103,22 @@ the `klayout` build resolved into the attesting `klt` process (`null` when
 declared `checks[].argv` command that imports `klayout.db` ran against (issue
 #8201): the command runs with the attesting venv's `bin` stripped from `PATH`,
 so it imports whatever `klayout` its own resolved interpreter has, and the two
-agree only outside a venv or when the caller pins that interpreter to the same
-`klayout` version
+agree only when that interpreter carries the same `klayout` version klt
+resolved — for a bare `python3`, whichever comes first on the caller's `PATH`
+after the strip; outside a venv that `PATH` is unchanged, which is no guarantee
+of agreement either
 ([cli/signoff.md](cli/signoff.md#item-2-declared-checks-optional---inventory-issue-4767),
 "Pinning `klayout` for item-2 regeneration"). Like `klt_version`, it is
 a version string in the `--check`/`--rerun` exclusion set, so committed
-evidence re-checked across a klayout upgrade still reports `match`. The inventory `--attest` reads is its own versioned contract —
+evidence re-checked across a klayout upgrade still reports `match`. Both
+producers also write `provenance.klt_git_commit` and
+`provenance.klt_reinstall_spec` (issue #8347; additive, no `schema_version`
+bump) from the same helper and with the same semantics as every other
+envelope (see the `provenance` field list below): `null` when the build
+identity is unknown, never fabricated. Both are in the same exclusion set, so
+evidence committed before #8347 (without them), or minted under a different
+commit, still reports `match`; `build_drift` and `--require-build-match`
+still compare `klt_version` only. The inventory `--attest` reads is its own versioned contract —
 see "A versioned *input* contract" below.
 
 Issue #3044 adds an optional `provenance.input.paths` set form to that
@@ -2768,9 +2838,12 @@ Two behaviours worth knowing when running `--attest` or grading a manifest:
   attesting `klt`.** Inventory commands run with the invoking environment,
   except that when `klt` itself runs inside a venv
   (`sys.prefix != sys.base_prefix`, as under `uvx`/pipx) that venv's `bin`
-  directory is removed from `PATH`, so a bare `python3` resolves to the
-  repo's interpreter, not the tool's. The one name the stripping must not
-  remove is restored: a run-scoped shim directory holding a single `klt`
+  directory is removed from `PATH`, so a bare `python3` is whichever
+  `python3` comes first on what remains — never klt's own interpreter, and
+  with klt in the repository's own `.venv` the *system* one unless the caller
+  puts another first (issue #8201; see
+  [cli/signoff.md](cli/signoff.md#item-2-declared-checks-optional---inventory-issue-4767)).
+  The one name the stripping must not remove is restored: a run-scoped shim directory holding a single `klt`
   symlink to the venv's entry point is **prepended** to the declared
   command's `PATH`, so `klt` on it is always the `klt` running the
   attestation — the venv's when attesting from a venv, the host's when not.
@@ -2797,6 +2870,9 @@ human-readable warning lines for the duration of a `--format json`
 invocation; every emitter that can fire ahead of an application error
 routes through the one deferral (`klayout_tools._warn`): the engine-version
 mismatch warning (see [shared `provenance`](#shared-provenance-block)); the
+`klt drc --engine klayout` probe-budget fallback warning (an invalid
+`$KLT_KLAYOUT_PROBE_TIMEOUT_S` on a run that declared no
+`--min-klayout-version`, issue #8383); the
 `klt sim` advisories for ambiguous PDK installs and an ambient ngspice init
 file; the `klt sim` batch-planning warnings (runner-version,
 runner-feature and job-ceiling checks under `warn`, features the client
@@ -2855,7 +2931,7 @@ therefore still see that one hint line ahead of the envelope.
   | `sim` | `batch_no_capacity` | `--backend batch`: 2am's fleet launcher refused the job for a Spot pool shortage or a temporary capacity limit. Exit `75` covers the shared vCPU budget (`BATCH_MAX_VCPU`) and profile-specific vCPU slices. The fleet instance cap has its own code below. Returned after any configured `batch.capacity_wait_s` budget is spent. See [docs/cli/sim.md](cli/sim.md) "Batch backend". |
   | `sim` | `batch_concurrency_cap` | `--backend batch`: 2am's fleet launcher refused the job because the shared fleet is at `BATCH_MAX_CONCURRENT_INSTANCES` (after any `batch.capacity_wait_s` budget was spent). Transient slot contention, distinct from a Spot shortage; retrying later is reasonable. See [docs/cli/sim.md](cli/sim.md) "Batch backend". |
   | `sim` | `batch_fleet_status_unreadable` | `klt sim --list-jobs` could not obtain a valid inventory from the fleet provisioner. A successful empty inventory returns `jobs: []` and the fleet capacity figures. |
-  | `sim` | `batch_cancel_nothing_to_cancel` | `klt sim --cancel JOB_ID`: the fleet's cancel verb found no pending or running instance for that job (already finished or cancelled, or unknown to the fleet tag) and wrote nothing (issue #4351). Not an infrastructure failure. See [docs/cli/sim.md](cli/sim.md) "Asynchronous submit, status and cancel". |
+  | `sim` | `batch_cancel_nothing_to_cancel` | `klt sim --cancel JOB_ID`: the fleet's cancel verb found no pending or running instance for that job (already finished or cancelled, or unknown to the fleet tag) and wrote nothing (issue #4351). Not an infrastructure failure. The optional string `error.hint` explains that a queued job needs fleet-side cancellation (issue #8359). It appears only if `status.json` explicitly reports `pending`, or if S3 confirms that `status.json` is missing and `job.json` exists. Other states and inconclusive reads omit the hint. Exit code and `error.code` unchanged. See [docs/cli/sim.md](cli/sim.md) "Asynchronous submit, status and cancel". |
   | `sim` | `batch_job_cancelled` | `--backend batch`: polling (a blocking run or `--attach`) observed `status.json` state `cancelled` — the job was cancelled through the fleet; nothing is re-launched and no results are coming (issue #4351). See [docs/cli/sim.md](cli/sim.md) "Asynchronous submit, status and cancel". |
   | `sim` | `batch_runner_version_mismatch` | `--backend batch` under `batch.runner_version_check: "enforce"` (the default): the AMI manifest publishes a runner `klt` whose major.minor differs from this client's, for every image the request could boot. Refused once, before any upload or launch, so no report and no per-corner diagnostics exist (issue #2851). Not retryable without a matching runner image or client. A mismatch found only on the runner (refused with exit `87`) keeps reporting through per-corner `batch_job_failed` diagnostics with `runner_code` and, additively, one top-level `diagnostics[]` entry with this code (severity `error`, `accepted_client_release`, remedy in `message`; issue #5061). See [docs/cli/sim.md](cli/sim.md) "Pre-launch check from the AMI manifest". |
   | `netlist` | `batch_no_capacity` | `--backend batch`: the fleet launcher refused the job for a temporary capacity limit, including Spot availability, the shared vCPU budget, or a profile’s vCPU slice. Usually transient; retrying later is reasonable. Nothing ran locally. See [docs/cli/netlist.md](cli/netlist.md#batch-backend). |
@@ -2878,7 +2954,7 @@ therefore still see that one hint line ahead of the envelope.
   | `pex` | `schematic_flatten_cycle`, `schematic_flatten_pin_count_mismatch`, `schematic_flatten_unsupported_card`, `schematic_flatten_wrapper_pin_unconnected`, `schematic_flatten_malformed` | `--flatten-schematic` (issue #2889): the schematic DUT could not be flattened faithfully — a subcircuit instantiation cycle, an `X` call whose node count differs from the subcircuit's pin count, a card the flattener cannot rename safely, unbalanced/duplicate `.subckt` definitions, or (issue #4625) a fragment DUT with no net for a pin of the synthesized `.subckt <top>` wrapper. Raised before anything simulates; no partial flatten is written. Not retryable without changing the DUT netlist. See [docs/cli/pex.md](cli/pex.md) "Flattening a hierarchical schematic DUT". |
   | `drc` | `klayout_unavailable` | `--engine klayout` (issue #3076): the standalone `klayout` application binary is missing or could not be launched (run or `--min-klayout-version` probe) — the second opinion could not run. Exit `1`, never a verdict; not a bad-input error. See [docs/cli/drc.md](cli/drc.md) "Machine-readable failure codes". |
   | `drc` | `klayout_version_too_old` | `--engine klayout`: the `klayout` application (`--klayout-binary`, `$KLT_KLAYOUT_BINARY` or `PATH`; the resolved binary is recorded as `environment.klayout_binary` on every run, issues #4950/#5844) is older than `--min-klayout-version`. Exit `1`; the deck is never launched. See [docs/cli/drc.md](cli/drc.md) "Machine-readable failure codes". |
-  | `drc` | `negative_control_failed` | `--engine klayout --negative-control`: the known-bad fixture produced no violations (or missed a `--negative-control-categories` entry) under the same deck, so a clean verdict cannot be trusted. See [docs/cli/drc.md](cli/drc.md) "Negative control". |
+  | `drc` | `negative_control_failed` | `--negative-control` (both engines): the known-bad fixture produced no violations (or missed a `--negative-control-categories` entry) under the same deck, so a clean verdict cannot be trusted. Any other error of the fixture run keeps its own code and is prefixed `negative control '<path>': ` (issue #8218). See [docs/cli/drc.md](cli/drc.md) "Negative control". |
   | `pex`, `sim`, `place-and-route`, `netlist --output-dir`, `drc --keep-deck-artifacts` | `outdir_locked` | Another cooperating `klt` run owns this run's persistent output directory (or an ancestor/descendant of it). Exit `1`, empty stdout. Transient: retry after the owner finishes. See "Output-directory ownership" below. |
   | `pex`, `sim`, `place-and-route`, `netlist --output-dir`, `drc --keep-deck-artifacts` | `outdir_lock_unavailable` | Ownership could not be established for a reason other than contention (unwritable lock registry, no `flock` on this platform or filesystem). Not retryable without changing the environment. Exit `1`, empty stdout. |
 

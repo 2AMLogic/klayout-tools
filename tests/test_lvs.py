@@ -484,7 +484,7 @@ def test_unknown_deck_raises(tmp_path):
 def test_malformed_reference_netlist_reports_no_top_circuit(tmp_path):
     """Some garbage input is silently tolerated by `NetlistSpiceReader` --
     it prints a warning and returns an empty netlist (zero circuits), rather
-    than raising (see `lvs._read_reference_netlist`'s docstring). That
+    than raising (see `lvs.read_reference_netlist`'s docstring). That
     surfaces as a clean, structured `LvsError` a moment later via the "no
     top circuit" check, not a parser exception."""
     layout_path = _write(tmp_path / "layout.spice", _INVERTER_SPICE)
@@ -769,9 +769,9 @@ def test_deviceless_labelled_layout_compares_instead_of_erroring(
     """Issue #539's exact repro, on both curated decks: a layout with zero
     recognised devices but two distinct, labelled metal1 nets (e.g. a bond
     pad, seal ring, or RDL segment) used to purge to an entirely empty
-    netlist inside `_extract_netlist`, so `_select_circuit` (`lvs.py`) hit
+    netlist inside `_extract_netlist`, so `select_circuit` (`lvs.py`) hit
     its "no top circuit" `LvsError` instead of ever reaching
-    `NetlistComparer` -- see `lvs._select_circuit`. After the fix, `klt
+    `NetlistComparer` -- see `lvs.select_circuit`. After the fix, `klt
     lvs` performs a real topology comparison against a reference netlist
     for exactly this circuit (matching nets/pins, zero devices on both
     sides) rather than erroring."""
@@ -8461,7 +8461,7 @@ def test_rerun_reconstructs_compare_parameters(tmp_path):
     assert request["options"]["compare_parameters"] == {"NFET": ["W"]}
 
     # `null`/omitted stays omitted, not reconstructed as `{}` (which
-    # `_parse_compare_parameters` would itself reject as invalid).
+    # `parse_compare_parameters` would itself reject as invalid).
     committed["options"]["compare_parameters"] = None
     request = lvs._reconstruct_lvs_request(committed)
     assert "compare_parameters" not in request.get("options", {})
@@ -12596,18 +12596,16 @@ def test_build_device_binding_map_derived_fallback_shape():
         "pfet_05v0",
         "nfet_06v0",
         "pfet_06v0",
-        # Drain-extended LDMOS (issue #4570) -- curated in `pdk_models.py`.
-        "nfet_10v0_asym",
+        "nfet_06v0_nvt",
+        "nfet_10v0_asym",  # Drain-extended LDMOS (#4570), curated in pdk_models.py.
         "pfet_10v0_asym",
         "ppolyf_u",
         "ppolyf_u_1k",
         "ppolyf_u_2k",
         "ppolyf_u_3k",
-        # Drawn metal resistors (issue #1640) -- curated, not derived, same
-        # as the poly flavours above (see `_RESISTOR_MODEL_TABLE`).
-        "rm1",
-        "rm2",
-        "rm3",
+        # Drawn metal resistors (issues #1640, #8354) -- curated, not derived,
+        # same as the poly flavours above (see `_RESISTOR_MODEL_TABLE`).
+        *(f"rm{level}" for level in range(1, 5)),
         "tm6k",
         "tm9k",
         "tm11k",
@@ -16138,7 +16136,7 @@ def test_run_lvs_echoes_reference_top_and_options(tmp_path):
     report = run_lvs(json.dumps(request))
 
     # `NetlistSpiceReader` upper-cases circuit names; the request's own
-    # lower-case `top` still selects them (see `_select_circuit`).
+    # lower-case `top` still selects them (see `select_circuit`).
     assert report["top"] == "INV_SHORTED"
     assert report["reference_top"] == "INV"
     assert report["options"] == {
@@ -18516,8 +18514,7 @@ def test_run_lvs_macro_bus_anchoring_discloses_the_anchored_pins(tmp_path):
         "pin_count": 5,
         "pins_truncated": False,
     }
-    # The option was not named in the request: the disclosure is how a reader
-    # of a committed report learns the default-on anchoring ran at all.
+    # Not in the request, so the echo is `null`; see `top_level_pin_anchoring`.
     assert report["options"]["anchor_top_level_pins"] is None
 
 
@@ -21893,7 +21890,7 @@ C1 n1 n2 {capacitance_f:.9e} {device_class}
 
 
 def test_reference_netlist_bare_capacitor_card_also_recovers_class(tmp_path):
-    """The reference-side read path (`_read_reference_netlist`) needs the
+    """The reference-side read path (`read_reference_netlist`) needs the
     identical recovery, not just the layout-side pre-extracted shape: a
     reference netlist that itself was produced by a prior `klt extract`
     round trip (bare `C` card + comment, issue #1876's own "symmetric"
@@ -25274,6 +25271,7 @@ _LVS_ALWAYS_REQUIRED = [
     "status",
     "power_connectivity",
     "body_verification",
+    "top_level_pin_anchoring",
     "device_parameter_coverage",
     "mismatch_count",
     "mismatches_omitted",

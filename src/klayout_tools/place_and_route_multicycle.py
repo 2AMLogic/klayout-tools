@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from ._sta_multicycle import validate_multicycle_paths
-from .place_and_route_request import PlaceAndRouteError
+from .place_and_route_base import PlaceAndRouteError
 from .post_route_sta_errors import PostRouteStaError
 
 

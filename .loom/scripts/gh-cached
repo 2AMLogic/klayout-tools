@@ -30,11 +30,12 @@ Environment:
                         (default: 120; `0` disables the bound, restoring the
                         unbounded pre-#13930 behavior; a non-numeric or
                         negative value falls back to the default). A timed-out
-                        READ is retried once after ~2s; mutations are never
-                        retried (a timed-out write may have landed). Final
-                        expiry exits 124 (timeout(1) parity) with a
-                        distinguishable stderr diagnostic — never an
-                        unbounded hang (#13930).
+                        invocation that is positively classified as a READ is
+                        retried once after ~2s; everything else — mutations
+                        and any unrecognized shape alike — is never retried
+                        (a timed-out write may have landed). Final expiry
+                        exits 124 (timeout(1) parity) with a distinguishable
+                        stderr diagnostic — never an unbounded hang (#13930).
     GH_CACHE_OUTCOME_LOG  Optional path; each invocation appends one JSON
                         record carrying `x-loom-cache: hit|miss|revalidated|
                         bypass` so downstream views can tell client-cache
@@ -128,10 +129,15 @@ TTL_BY_COMMAND = {
     ("api",):            DEFAULT_TTL,
 }
 
-# Commands that are read-only and safe to cache
+# Commands that are read-only: the subcommand allow-list is_read_invocation
+# and parse_gh_args share. Anything else is NOT a read, so it is neither
+# cached nor retried after a timeout (#16049).
 CACHEABLE_SUBCOMMANDS = frozenset({"view", "list", "search", "status"})
 
-# Commands that mutate state — bypass cache and invalidate
+# Commands whose SUCCESSFUL completion invalidates cached reads of the
+# resource (main()). Not the cache/retry decision: that is the read
+# allow-list above, so a subcommand missing from this set is still never
+# treated as a read.
 MUTATION_SUBCOMMANDS = frozenset({
     "edit", "create", "delete", "close", "reopen",
     "merge", "review", "comment", "label",
@@ -378,22 +384,10 @@ def parse_gh_args(args: list[str]) -> dict:
     if resource_type in PASSTHROUGH_COMMANDS:
         return result
 
-    # Special case: `gh api` — cache GET requests
+    # Special case: `gh api` — cache GET-shaped requests only
     if resource_type == "api":
         result["subcommand"] = "api"
-        # Check for method flags that indicate mutation
-        is_mutation = False
-        for i, arg in enumerate(args):
-            if arg in ("-X", "--method") and i + 1 < len(args):
-                method = args[i + 1].upper()
-                if method != "GET":
-                    is_mutation = True
-                    break
-            if arg in ("-f", "--field", "-F", "--raw-field"):
-                # Treat literal -f/--raw-field and typed -F/--field as writes (#14011).
-                is_mutation = True
-                break
-        if not is_mutation:
+        if is_read_invocation(args):
             result["cacheable"] = True
             result["ttl"] = TTL_BY_COMMAND.get(("api",), DEFAULT_TTL)
         return result
@@ -415,11 +409,11 @@ def parse_gh_args(args: list[str]) -> dict:
     ttl_key = (resource_type, subcommand)
     result["ttl"] = TTL_BY_COMMAND.get(ttl_key, DEFAULT_TTL)
 
-    # Determine cacheability
-    if subcommand in CACHEABLE_SUBCOMMANDS:
+    # Determine cacheability: the SAME allow-list that decides the timeout
+    # retry (is_read_invocation, run_gh). What is not positively a read is
+    # never cached, so no write shape can be served from the cache.
+    if is_read_invocation(args):
         result["cacheable"] = True
-    elif subcommand in MUTATION_SUBCOMMANDS:
-        result["cacheable"] = False
 
     return result
 
@@ -446,39 +440,70 @@ def resolve_gh_timeout_s() -> float | None:
     return value
 
 
-def is_write_invocation(args: list[str]) -> bool:
-    """True when this invocation may mutate state (#13930 retry policy):
-    a mutation subcommand (`pr edit`, `issue comment`, …) or a `gh api` call
-    with a non-GET `-X`/`--method` or form fields, either literal
-    `-f`/`--raw-field` or typed `-F`/`--field` (#14011). Typed values
-    expand `@<path>` or `@-` to file or stdin input. These are the same
-    shapes parse_gh_args classifies as uncacheable. A timed-out write
-    is never retried: it may already have landed, and a retry could
-    double-post."""
+def api_is_read(args: list[str]) -> bool:
+    """`gh api` is a read only when nothing on its argv can carry a write.
+
+    Not a read: a method flag other than GET in either form — separated
+    (`-X POST`, `--method POST`) or joined (`-XPOST`, `--method=POST`) — any
+    field flag (literal `-f`/`--raw-field`, typed `-F`/`--field`, #14011) in
+    every spelling gh accepts, separated (`-f k=v`), joined (`--field=k=v`) or
+    shorthand-joined (`-fk=v`, `-Fk=@-`; #16059), an `--input` body, or a
+    method flag with no value. Either flag is still seen when bundled behind
+    the boolean `-i` (`-iXPOST`, `-ifbody=x`; #16061). Real `gh` switches to
+    POST when fields or `--input` are present even without a method flag."""
+    for i, arg in enumerate(args):
+        while arg.startswith("-i") and len(arg) > 2:
+            arg = "-" + arg[2:]
+        if arg in ("-X", "--method"):
+            if i + 1 >= len(args) or args[i + 1].upper() != "GET":
+                return False
+        elif arg.startswith("--method="):
+            if arg[len("--method="):].upper() != "GET":
+                return False
+        elif arg.startswith("-X"):
+            if arg[2:].upper() != "GET":
+                return False
+        if arg.split("=", 1)[0] in ("-f", "--field", "-F", "--raw-field", "--input") or arg.startswith(("-f", "-F")):
+            return False
+    return True
+
+
+def is_read_invocation(args: list[str]) -> bool:
+    """True only when this invocation is positively classified as a read.
+
+    An allow-list, deliberately: anything not recognised is NOT a read, so
+    it is neither cached nor retried after a timeout (#13930, #16049). The
+    deny-list this replaced enumerated the known write shapes, and every
+    shape it did not know — `gh api --method=POST`, `--input`, `workflow
+    run`, `pr ready`, … — was silently treated as a read, so a timed-out
+    one was retried and could land twice.
+
+      * `gh api`: a read only per api_is_read.
+      * anything else: a read only when the subcommand is in
+        CACHEABLE_SUBCOMMANDS. Which top-level command it sits under does
+        not matter here; the PASSTHROUGH_COMMANDS carve-out applies to
+        cacheability only (parse_gh_args) — `gh repo view` is a read, so it
+        is retried, but it is never cached.
+    """
     if not args:
         return False
     if args[0] == "api":
-        for i, arg in enumerate(args):
-            if arg in ("-X", "--method") and i + 1 < len(args) and args[i + 1].upper() != "GET":
-                return True
-            if arg in ("-f", "--field", "-F", "--raw-field"):
-                return True
-        return False
-    return len(args) > 1 and args[1] in MUTATION_SUBCOMMANDS
+        return api_is_read(args)
+    return len(args) > 1 and args[1] in CACHEABLE_SUBCOMMANDS
 
 
 def run_gh(args: list[str]) -> tuple[str, str, int]:
     """Execute the real gh command and return (stdout, stderr, returncode).
 
     Bounded (#13930): every attempt gets LOOM_GH_TIMEOUT_S seconds (default
-    120; `0` disables the bound). A timed-out read — not a mutation
-    subcommand, not a non-GET `gh api` — is retried once after a short
-    backoff; mutations are never retried. Final expiry surfaces a
+    120; `0` disables the bound). A timed-out read — positively classified
+    by is_read_invocation — is retried once after a short backoff; nothing
+    else is, mutations and unrecognized shapes alike. Final expiry surfaces a
     distinguishable one-line diagnostic on stderr and returns rc 124
     (timeout(1) parity) with no partial stdout, so callers' existing
     rc != 0 handling applies unchanged (failed reads are never cached)."""
     timeout = resolve_gh_timeout_s()
-    attempts = 1 if is_write_invocation(args) else 2
+    attempts = 2 if is_read_invocation(args) else 1
     cmd = [os.environ.get("LOOM_GH_BIN") or "gh"] + args
     # The diagnostic names only the identifying argv prefix — full argv can
     # carry bodies and tokens.

@@ -428,20 +428,19 @@ class MOSFlavour:
 
     ``drain_marker``/``pfet_only``/``body`` (issue #4570) express an
     *asymmetric* device -- gf180mcu's drain-extended LDMOS
-    (``nfet_10v0_asym``/``pfet_10v0_asym``), whose source and drain are
-    distinct terminals. All default to off, leaving every other flavour
-    unchanged:
+    (``nfet_10v0_asym``/``pfet_10v0_asym``) with distinct source and drain.
+    All default to off, leaving every other flavour unchanged:
 
     - ``drain_marker``: a layer (``mvsd``/``mvpsd``) marking the drain side.
-      The gate is cut back by it, the diffusion it covers becomes the drain
-      terminal (``tD``) and the rest the source terminal (``tS``), so the
-      extracted ``D``/``S`` terminals are stable rather than interchangeable.
+      The gate is cut back by it; the diffusion it covers is the drain
+      (``tD``) and the rest the source (``tS``), so ``D``/``S`` are stable.
     - ``pfet_only``: the claimed island is a PMOS regardless of ``nwell``
-      (the LDPMOS sits in ``DNWELL`` with no ``Nwell`` over it); the mirror of
-      ``nfet_only``.
-    - ``body``: the layer used as the PMOS body ("W") terminal instead of
-      ``nwell`` (``DNWELL`` for the LDPMOS); it is joined to ``nwell`` so a
-      drawn ``Nwell`` tap ring ties it to its supply.
+      (the LDPMOS has no ``Nwell``); the mirror of ``nfet_only``.
+    - ``body``: the PMOS "W" layer instead of ``nwell`` (``DNWELL`` for the
+      LDPMOS), joined to ``nwell`` so a drawn ``Nwell`` tap ring ties it.
+    - ``exclude_layers`` (issue #8438): layers subtracted from the claimed
+      geometry, so gate/S/D inside them yield no device and no fall-through
+      (gf180mcu LDNMOS minus ``DNWELL``, as ``mos_derivations.lvs`` does).
     """
 
     marker: tuple[int, int]
@@ -455,6 +454,7 @@ class MOSFlavour:
     drain_marker: tuple[int, int] | None = None
     pfet_only: bool = False
     body: tuple[int, int] | None = None
+    exclude_layers: tuple[tuple[int, int], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -676,10 +676,10 @@ class ExtractionDeck:
     real silicon (an un-isolated p-substrate genuinely is one continuous
     node) -- this is a per-*isolated-region* split, not a full per-instance
     one. ``None`` (the default) disables this scoping entirely: every NMOS
-    body/substrate-tie shares one identity. Applies only to this deck's
-    *default* (non-``mos_flavours``) NMOS device recognition and the ``tap``/
-    derived-tap substrate-tie slice -- a flavoured NMOS device, a
-    ``bulk_to_substrate`` resistor's ``W`` terminal, or a collector-less
+    body/substrate-tie shares one identity. Applies to this deck's NMOS
+    device recognition, default class and ``mos_flavours`` alike (flavours
+    since issue #8337), and to the ``tap``/derived-tap substrate-tie slice.
+    A ``bulk_to_substrate`` resistor's ``W`` terminal or a collector-less
     :class:`BipolarDevice`'s collector inside an isolated region still
     resolves to the global ``substrate_net``: a known, documented gap.
 

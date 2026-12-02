@@ -684,6 +684,36 @@ a later pass to sort out.
 
 ### Unblocking Logic
 
+For the **issue dependency check** (#15528), run `parse_dependencies "$body"`
+even when working by hand. It reads ordinary declarations such as
+`Depends on #962` and unchecked dependency boxes. For park records it uses
+`loom-daemon park-record parse`. Pass only the printed dependencies to
+`resolve_dep_states`. Proceed through the remaining gates only when the resolver
+reports all dependencies resolved and `deps_fully_resolved` confirms every ref.
+
+If `parse_dependencies` prints nothing, skip the dependency-based label edit
+and “Unblocked” comment for that issue. On #8698, a checked box and two park
+reasons cited closed issue #8674, but neither park declared it as a blocker.
+Never fill an empty result from a checked box, `reason="..."` or other prose.
+Continue the PR evidence check, awaiting-revision conversion and due transient
+park release under their own rules below.
+
+A **newer reason-only park record is the current hold (#16111)**. Resolved
+`Blocked by` records are not the whole park when the body also carries a record
+naming no blocker (`blocker == null`, not `transient`) with a **later** `at=`:
+that later record is what the park is for now — a step only a role or a human
+can finish — and `check_and_unblock` leaves `loom:blocked` in place, with a
+kept-parked line and no comment. On 2am#8896, `reason="attended: telemetry
+store"` (14:08) was written over blockers that closed at 10:09; the sweep read
+only the closed blockers, restored `loom:issue` and dispatched a Builder about
+hourly. The comparison is newest-`at=`-wins over parsed timestamps (the
+daemon's `2026-11-30T14:08:39Z` shape), never line order. A record that is
+undated, unparseable, or `--transient` (its own release path) counts for
+nothing, so an **older** leftover `(unstated)` record — a released daemon hold,
+a superseded Curator park (#14683) — never holds: the newer `Blocked by` record
+wins and the sweep lifts when those blockers close. The PR side reads the same
+signal through `pr_has_superseding_block` (`additional-park-record-*`).
+
 Permanent block (#8742): `<!-- loom:permanent-block -->` (own line; quoted prose
 doesn't count) counts from a trusted comment, or the body **only if its author is trusted** (`--with-body`). Champion
 and `check_and_unblock_prs` check the same. Removing `loom:blocked` ⇒ audit comment.
@@ -781,6 +811,28 @@ check_and_unblock() {
     deps_fully_resolved "$deps" "$resolved_deps" || continue
 
     if [ "$all_resolved" = true ]; then
+      # Reason-only park gate (#16111): resolved `Blocked by` records are not
+      # the whole park when a record naming no blocker (`blocker == null`,
+      # not `transient`) was written AFTER them. That later record is what the
+      # park is for now, and only a role or a human lifts it (2am#8896:
+      # `attended: telemetry store`, parked 14:08 over blockers closed at
+      # 10:09, was re-released hourly). Newest `at=` wins, compared as parsed
+      # timestamps in the daemon's own `2026-11-30T14:08:39Z` shape, never
+      # line order. An undated or unparseable `at` counts for nothing, so an
+      # older leftover `(unstated)` record never holds (#14683); a
+      # `--transient` record keeps its own release path. Unreadable or
+      # non-JSON => no hold signal (the gates below still apply).
+      local reason_park
+      reason_park=$(loom-daemon park-record parse --json <<<"$body" 2>/dev/null | jq -r '
+        def ts: .at // "" | try fromdateiso8601 catch empty;
+        ([.records[]? | select(.blocker == null and .transient == null) | ts] | max) as $r
+        | ([.records[]? | select(.blocker != null) | ts] | max) as $b
+        | if $r != null and ($b == null or $r > $b) then "hold" else "clear" end') || reason_park=''
+      if [ "$reason_park" = hold ]; then
+        echo "Skipped #$number (body dependency resolved, but a newer reason-only park record remains — leaving loom:blocked): $title"
+        continue
+      fi
+
       # Superseding-block gate (#4634): a resolved body dependency is NOT
       # sufficient on its own — check whether a linked implementation PR is
       # still open with a blocking review state before trusting it.
@@ -823,6 +875,7 @@ check_and_unblock() {
   # Pull requests (#8925): a SEPARATE enumeration (`gh issue list` never
   # surfaces a PR) — see "Problem: Stuck Blocked Issues".
   check_and_unblock_prs
+  guide_stack_roots                # #15970: a stack whose root cannot progress -> the root gets an owner
   convert_awaiting_revision_parks  # #10936: unnamed awaiting-revision parks -> revise path
   release_due_transient_parks      # #13606: expired `--transient` parks release by `until`
 }
@@ -834,6 +887,153 @@ Load the full PR sweep, including its reason-only evidence helper, from
 `.loom/docs/park-record.md#the-unblock-sweeps-pr-side-functions`. Run
 `check_and_unblock_prs` to restore the review lane or hand a cleared conflict
 to Doctor. Verify any reported reason-only candidate through that section.
+
+### Stack Roots: a chain whose root cannot progress (#15970)
+
+**This is the one place the root-ownership rule is written.** Champion's
+`champion-pr-merge.md` → "Part 1c" points here and does only its own half: it
+never merges a stack member, and it posts one notice per chain on the root.
+
+A stack is a chain of open PRs, each targeting the previous one's branch.
+Nothing in it can merge until its **root** — the PR based on the default
+branch, or on a branch no open PR heads — lands. When the root is a draft,
+carries no label any role's queue reads, or conflicts with its base, the
+whole chain waits forever while the repo reads as quiet: zero ready issues,
+a set of Champion holds, nobody's item. On 2026-11-29 two repos sat three
+days like that (twelve and eight PRs). The landing mechanics already exist
+(`merge-pr.sh` retargets each child as its parent merges); what was missing
+is an owner for the root. **Guide is that owner.** Run this once per triage
+cycle, right after `check_and_unblock_prs`.
+
+`loom-daemon forge pr-stack --roots` finds every such chain in one read and
+prints one line per stack: the root and its head sha, the members, the lines
+off the default branch, and the root's `root_state` (`draft`, `unlabelled`,
+`conflicting`; `ok` when none) with its `lane`. **Guide acts once per chain
+per root head sha**; a second pass is a silent skip.
+
+| Root `lane=` | Meaning | Guide |
+|---|---|---|
+| `unowned` | No label gives the root an owner — `draft` / `unlabelled` / `conflicting` are its only obstacles | **Act**, below |
+| `frozen`, `external` | Hard exclusion (`hard-exclusion-labels.sh`) | Nothing — never comment, never relabel |
+| `held` | `loom:blocked` / `loom:operator` (or a retired name): a decision is pending | Nothing — the unblock sweep or the operator owns it |
+| `review`, `approved`, `changes-requested`, `claimed` | Already in a lane | Nothing — it is moving — **unless the root is a draft**: no lane owner un-drafts it, so Guide runs `gh pr ready` and comments once, and writes **no label** (the lane stays) |
+
+Acting on an `unowned` root, in order: mark a draft ready (`gh pr ready`),
+then route it — to **Doctor** (`loom:changes-requested` + `loom:merge-conflict`,
+the existing conflict-handoff pair, only where `loom-daemon park-record
+guide-conflict-route` answers `enabled`) when it is `conflicting`, otherwise
+to **review** (`loom:review-requested`, so Judge takes the chain root-first).
+When Guide must not or cannot do one of those steps — the root is a fork's
+branch (`fork=1`), a write fails, or conflict routing answers anything but
+`enabled` — the chain becomes **one ranked decision on the root**
+(`loom-daemon operator-decision apply`, per `label-state-machine.md` →
+"Routing to a human"): never a bare `loom:operator`, never one per member.
+
+```bash
+# pr_stack_field <LINE> <KEY> — one `key=value` field of a LOOM-PR-STACK
+# line (every value is one shell word). The same parser as champion-pr-merge.md.
+pr_stack_field() {
+  printf '%s\n' "$1" | tr ' ' '\n' | sed -n "s/^$2=//p" | head -n 1
+}
+
+# stack_root_body_has <ROOT> <NEEDLE> — does the root's description contain
+# NEEDLE? Asks after the operator-decision start marker (one hold per decision).
+stack_root_body_has() {
+  "$GH_READ" pr view "$1" --json body --jq .body | grep -qF -- "$2"
+}
+
+# stack_root_has_marker <ROOT> <MARKER> — does the root carry a comment that
+# STARTS with MARKER? A raw comment grep, like Champion's: it only suppresses
+# a repeat, it grants nothing (#5371: startswith, not a quote).
+stack_root_has_marker() {
+  [ "$("$GH_READ" pr view "$1" --json comments --jq "[.comments[].body] | any(startswith(\"$2\"))")" = "true" ]
+}
+
+# guide_stack_root_decide <ROOT> <MEMBERS> <WHY> <STEP> — the ONE operator ask
+# per chain: a ranked decision on the root (label-state-machine.md → "Routing
+# to a human"; apply writes the decision block, then loom:operator). A root
+# that already carries a decision is left alone: never a second hold on it.
+guide_stack_root_decide() {
+  local root="$1" members="$2" why="$3" step="$4"
+  if stack_root_body_has "$root" "loom:operator-decision:start"; then
+    echo "stack root #$root already carries an operator decision — no second ask"; return 0
+  fi
+  jq -n --arg root "$root" --arg members "$members" --arg why "$why" --arg step "$step" \
+    '{question: ("Should #" + $root + ", the root of a " + $members + "-PR stack, be moved forward by hand?"),
+      context: ("#" + $root + " is " + $why + ". Guide could not " + $step + ", and nothing in the stack can merge until this root lands."),
+      options: [
+        {id: "a", label: "Fix the root by hand and send it to review",
+         why: "Unblocks every member at once; costs the operator the one step Guide could not do."},
+        {id: "b", label: "Close the root and its stack",
+         why: "Ends the wait if the work is abandoned; worst when the work is wanted, since every member leaves the queue."}],
+      recommended: "a",
+      context_links: ["#" + $root]}' \
+    | loom-daemon operator-decision apply "$root" --input - >/dev/null \
+    && echo "stack root #$root: operator decision filed — $step"
+}
+
+# guide_stack_root <LINE> — act ONCE per chain per root head sha on one
+# LOOM-PR-STACK line. Idempotent: an act marker on the root stops a re-act
+# after someone undid the labels; a decision block stops a second ask; and a
+# root that has left the `unowned` lane (the usual result of acting) is
+# skipped by the lane check alone. Prints what it did; silent on a repeat.
+guide_stack_root() {
+  local line="$1" root head lane state members base fork route marker where
+  root=$(pr_stack_field "$line" root); head=$(pr_stack_field "$line" root_head)
+  lane=$(pr_stack_field "$line" lane); state=$(pr_stack_field "$line" root_state)
+  members=$(pr_stack_field "$line" members); base=$(pr_stack_field "$line" root_base)
+  fork=$(pr_stack_field "$line" fork)
+  [ -n "$root" ] && [ -n "$head" ] && [ -n "$state" ] || { echo "stack-root line unreadable — skipping"; return 0; }
+  # Who may act: an unowned root with any obstacle; a root already in a lane
+  # only for a draft (nobody in that lane un-drafts it). Anything else is
+  # held / frozen / external, or moving — and Champion's notice uses this same gate.
+  case "$lane" in
+    unowned) [ "$state" != ok ] || return 0 ;;
+    review|approved|changes-requested|claimed) case "$state" in *draft*) ;; *) return 0 ;; esac ;;
+    *) return 0 ;;
+  esac
+  marker="<!-- loom:guide-stack-root root=$root head=$head -->"
+  stack_root_has_marker "$root" "$marker" && { echo "stack root #$root already handled at this head"; return 0; }
+  [ "$fork" = 1 ] && { guide_stack_root_decide "$root" "$members" "$state" "act on a fork's branch ($base)"; return 0; }
+  case "$state" in
+    *draft*) gh pr ready "$root" 2>/dev/null || { guide_stack_root_decide "$root" "$members" "$state" "mark it ready (gh pr ready failed)"; return 0; } ;;
+  esac
+  if [ "$lane" != unowned ]; then
+    # Un-drafted; the lane already has its owner, so no label is written.
+    ./.loom/scripts/post-comment.sh "$root" --pr --body "$marker
+**Guide: stack root marked ready** — $members open PRs are stacked on #$root, which was still a draft in its \`$lane\` lane. It is ready for review now; the lane's owner continues from here and no label was changed."
+    "$GH_READ" --clear-cache
+    echo "stack root #$root: draft -> ready (lane $lane kept)"
+    return 0
+  fi
+  case "$state" in
+    *conflicting*)
+      route=$(loom-daemon park-record guide-conflict-route --base-ref "$base" 2>/dev/null)
+      if [ "$route" != enabled ]; then
+        guide_stack_root_decide "$root" "$members" "$state" "route it to Doctor (conflict routing answered: ${route:-nothing})"
+        return 0
+      fi
+      gh pr edit "$root" --add-label "loom:changes-requested" --add-label "loom:merge-conflict" \
+        || { guide_stack_root_decide "$root" "$members" "$state" "route it to Doctor (the label write failed)"; return 0; }
+      where="Doctor, with the conflict" ;;
+    *)
+      gh pr edit "$root" --add-label "loom:review-requested" \
+        || { guide_stack_root_decide "$root" "$members" "$state" "send it to review (the label write failed)"; return 0; }
+      where="review, root-first" ;;
+  esac
+  ./.loom/scripts/post-comment.sh "$root" --pr --body "$marker
+**Guide: stack root moved forward** — $members open PRs are stacked on #$root, which could not progress ($state). It is ready for review and goes to $where now; the chain lands bottom-up as \`merge-pr.sh\` retargets each base after its parent merges. Members need no action while the root is in review."
+  "$GH_READ" --clear-cache   # your own write must not be masked by your own cache
+  echo "stack root #$root: $state -> $where"
+}
+
+# The sweep: one resolver read, then one act per stranded chain. An
+# unanswered resolver (exit 5) prints nothing, so the cycle simply skips.
+guide_stack_roots() {
+  local line
+  loom-daemon forge pr-stack --roots 2>/dev/null | while IFS= read -r line; do guide_stack_root "$line"; done
+}
+```
 
 ### Awaiting-Revision Parks → Revise Path (#10936)
 
@@ -950,16 +1150,21 @@ convert_awaiting_revision_parks() {
 ### Example Unblocking Flow
 
 ```bash
-# 1. Issue #963 has loom:blocked, body contains "Depends on #962"
-gh issue view 963 --json labels,body
+# 1. Blocked issue #963 has an ordinary dependency declaration, "Depends on #962".
+body=$(gh issue view 963 --json body --jq .body)
+deps=$(parse_dependencies "$body")  # deps is 962
 
-# 2. Check if #962 is closed
-gh issue view 962 --json state
-# → state: CLOSED ✓
+# 2. The dependency check in check_and_unblock verifies that all parsed refs resolved.
+resolve_dep_states "$deps"
+# → true on line 1, #962 on line 2
 
 # 3. Superseding-block gate (#4634): any linked PR still open and blocked?
 has_superseding_block 963
 # → false (no linked PR, or linked PR is merged/closed/not blocked)
+
+# 3b. Reason-only park gate (#16111): the body's newest park record is a
+#     `Blocked by: (unstated)` one (not `transient`) written AFTER the blocker
+#     records → hold; stay blocked, no label edit, no comment.
 
 # 4. Check whether #963 was approved before it was blocked
 was_previously_approved 963
@@ -982,6 +1187,13 @@ gh issue edit 963 --remove-label "loom:blocked" --add-label "loom:issue"
 # Counter-example (#7267: #6925 vs PR #7246): deps CLOSED, but #7246 is OPEN
 # with loom:operator and DIRTY → true → stay blocked, same as above.
 
+# Counter-example (#16111: 2am#8896): deps #8894/#8895 CLOSED, but the body's
+# newest park record is `Blocked by: (unstated) ... at=2026-11-30T14:08:37Z
+# reason="attended: telemetry store"`, written after the two blocker records
+# (10:09) → that reason-only record is the current hold → stay blocked, no
+# label edit, no comment; only a role or a human lifts it. Reverse the two
+# times and the older `(unstated)` record is a leftover (#14683): unblock.
+
 # A PR-side worked example (#8925's own #8314 shape) is in park-record.md's
 # "The unblock sweep's PR-side functions" section, alongside the three
 # functions it exercises.
@@ -999,7 +1211,8 @@ pr_state=$(gh pr view "$pr_number" --json state,mergedAt --jq '.state')
 
 ### When NOT to Unblock
 
-- If no parseable dependencies found → Skip (may need manual review)
+- If `parse_dependencies` prints nothing for an issue, skip only its
+  dependency-based unblock (#15528). Continue the other sweep checks above.
 - If any dependency is still OPEN → Keep blocked
 - **If a linked implementation PR is still OPEN with `loom:changes-requested`,
   `loom:blocked`, or `loom:operator` → Keep blocked, even if every
@@ -1010,6 +1223,10 @@ pr_state=$(gh pr view "$pr_number" --json state,mergedAt --jq '.state')
   "CONFLICTING"` or `mergeStateStatus` in (`DIRTY`, `CONFLICTING`) → Keep
   blocked**, regardless of its labels (`has_superseding_block`, #7267) — a PR
   in that state cannot currently land no matter what
+- **If the body's newest park record is a non-transient `Blocked by:
+  (unstated)` one written after the resolved blocker records → Keep blocked**
+  (#16111) — that reason-only record is the current hold; the closed blockers
+  under it are history
 - If issue was blocked for non-dependency reasons → Check comments for context
 - **PR-side (#10937)**: a standing Champion hold (`loom-daemon champion-hold
   classify` → `state=champion-hold`) is a human evidence gate: never unblock it
@@ -1314,17 +1531,25 @@ work_log_has_pr() {
 
 # Whether "Issue #<N>" is already literally recorded in WORK_LOG.md as its
 # own bullet entry (#5539, mirroring work_log_has_pr()/#5516 above; anchoring
-# fixed by #6087). Same bullet-lead-in anchoring: `^- \*\*Issue #N\*\* `, not
-# a bare `Issue #[0-9]+` scan of the whole file — an unanchored scan can
-# false-match an issue number that only appears inside ANOTHER entry's title
-# text (e.g. issue #6058's own title containing the literal text
-# "Issue #5895"), permanently and silently suppressing that issue's own
-# entry. This is the presence check update_work_log() uses INSTEAD of a pure
-# `.number > $last_issue` comparison — see the #5539 comment at its call
-# site for why issue-close order cannot be trusted as a proxy for "already
-# recorded" any more than PR-merge order could.
+# fixed by #6087). Same bullet-lead-in anchoring, not a bare `Issue #[0-9]+`
+# scan of the whole file — an unanchored scan can false-match an issue number
+# that only appears inside ANOTHER entry's title text (e.g. issue #6058's own
+# title containing the literal text "Issue #5895"), permanently and silently
+# suppressing that issue's own entry. The pattern anchors on whichever text
+# follows the number (#15820), because a closed-issue bullet is written in
+# two spellings and this check used to recognise only the first:
+#   - **Issue #N** (closed): Title    (the write format documented below)
+#   - **Issue #N (closed)**: Title    (also written by real ticks)
+# Recognising only the first read every second-spelling bullet as "absent",
+# so the next tick re-appended it as a duplicate. Either alternative must
+# start immediately after `$1`, which still rules out a longer recorded
+# number (asking for `1302` cannot match `#13021`) and keeps the title-text
+# protection above. This is the presence check update_work_log() uses
+# INSTEAD of a pure `.number > $last_issue` comparison — see the #5539
+# comment at its call site for why issue-close order cannot be trusted as a
+# proxy for "already recorded" any more than PR-merge order could.
 work_log_has_issue() {
-  grep -qE "^- \*\*Issue #${1}\*\* " "$DOCS_WT/WORK_LOG.md" 2>/dev/null
+  grep -qE "^- \*\*Issue #${1}(\*\* | \(closed\)\*\*:)" "$DOCS_WT/WORK_LOG.md" 2>/dev/null
 }
 
 # Lookback-versus-rotation-floor invariant (#12634, slice 2 of #12589). The two
@@ -1417,19 +1642,65 @@ fi
 # eventually-consistent — it can (and, per #7352/#7353, does) return a stale
 # "no open PR" result for several minutes after another host's PR actually
 # landed, which is exactly the byte-identical-duplicate-PR race this guard
-# exists to prevent. Filtering client-side on `headRefName` against a plain
-# `pr list --state open` reads the same non-search-indexed Pulls List API
+# exists to prevent. Filtering client-side on the head branch against a plain
+# open-pulls listing (`gh api repos/{owner}/{repo}/pulls?state=open`, the
+# primary Pulls List API) reads the same non-search-indexed store
 # `gh pr create`/`gh pr merge` write to, so a just-created PR is visible
-# immediately with no index-propagation delay. `--limit 100` is deliberately
-# generous relative to this repo's typical open-PR count (~20-30) so a
-# transient backlog spike can't push the docs PR below the page size and
-# reintroduce a different kind of false-empty result.
+# immediately with no index-propagation delay.
+#
+# #15841 BUG, DO NOT REINTRODUCE: both guards used to read that listing with
+# a hard-coded `--limit 100`, i.e. PAGE ONE ONLY. A docs branch sitting at
+# rank 101 or lower (a busy repo carries hundreds of open PRs) was invisible
+# to Step 1 AND to Step 5's recheck, so both answered "no docs PR open" and a
+# second host's tick opened a duplicate. Never go back to a fixed `--limit`
+# here: it can only ever prove absence for the first N rows.
+#
+# find_open_docs_pr <gh-command>
+#   Prints the number of the first open PR whose head branch starts with
+#   `docs/guide-update`, and stops paging the moment it finds one. Prints
+#   nothing and exits 0 ONLY after a match-free read of the last page (a page
+#   shorter than the page size) — that, and only that, is "no docs PR open".
+#   Exits 1 with nothing printed when ANY page fails to read: an unread page
+#   is "unknown", never "absent", and callers must defer rather than risk a
+#   duplicate. One helper for BOTH steps, so Step 5's recheck is literally the
+#   check Step 1 ran: Step 5's fence re-states this very definition, byte
+#   for byte (#15863 -- the steps run in separate shells, so neither call
+#   site may depend on the other's), and test-guide-docs-pr-race.sh extracts
+#   both copies and fails if they drift. `<gh-command>` is `$GH_READ` here
+#   (a cached read is fine: the lock still serializes concurrent ticks, and
+#   each page is its own request, so the cache keys per page) and a bare
+#   `gh` at Step 5 — see the #5615 note there for why that one must be
+#   uncached.
+find_open_docs_pr() {
+  local gh_cmd="$1" page=1 page_json match count
+  while :; do
+    if ! page_json="$("$gh_cmd" api "repos/{owner}/{repo}/pulls?state=open&per_page=100&page=$page")"; then
+      return 1
+    fi
+    match="$(jq -r '[.[] | select(.head.ref | startswith("docs/guide-update")) | .number][0] // empty' <<<"$page_json" 2>/dev/null)" || return 1
+    if [ -n "$match" ]; then
+      echo "$match"
+      return 0
+    fi
+    count="$(jq 'length' <<<"$page_json" 2>/dev/null)" || return 1
+    case "$count" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$count" -lt 100 ] && return 0
+    page=$((page + 1))
+  done
+}
 # This check runs INSIDE the lock now, but it is not redundant with it: the
 # lock closes the race between two CONCURRENT ticks, while this check is what
 # makes a docs PR left open from a PRIOR (non-racing) tick — whose lock was
 # already released once its `gh pr create` succeeded — still cause the next
 # tick to skip.
-OPEN_DOCS_PR=$("$GH_READ" pr list --state open --limit 100 --json number,headRefName --jq '[.[] | select(.headRefName | startswith("docs/guide-update"))][0].number // empty')
+# A read that did not complete is NOT "no docs PR open": defer the phase
+# (and release the lock — there is nothing left for this tick to do) rather
+# than let a page that failed to load stand in for an empty listing.
+if ! OPEN_DOCS_PR="$(find_open_docs_pr "$GH_READ")"; then
+  echo "Could not read the whole open-PR listing to check for an existing docs PR (a page failed). Deferring document maintenance this tick rather than risk a duplicate docs PR."
+  ./.loom/scripts/docs-guide-lock.sh release
+  return
+fi
 
 if [ -n "$OPEN_DOCS_PR" ]; then
   # #13897: this skip used to be unconditional-AND-silent — one red or
@@ -1464,6 +1735,8 @@ fi
 ```
 
 If a docs PR is already open, **skip the entire document maintenance phase** to prevent PR accumulation (and release the lock — there is nothing left for this tick to do). The skip is unconditional — even an unmergeable PR keeps the phase skipped (#5615: one docs PR at a time) — but #13897 makes it **mergeability-aware in what it prints**: when the open PR reports `CONFLICTING`/`DIRTY` (git-conflicted on either forge), `mergeable=false`, or `UNSTABLE` (checks failing), the skip is announced with a loud per-tick `WARNING` naming the PR number and its merge state, so a wedged docs PR cannot stall document maintenance *silently*. `UNKNOWN`, a blocked-but-mergeable PR (the normal awaiting-Judge-review state), or a failed state read all yield the plain one-line skip: missing data is never a warning, and never a second PR.
+
+**The listing read itself is paged and fail-closed (#15841).** `find_open_docs_pr()` walks the open-pulls listing 100 rows at a time until it meets a `docs/guide-update` head or a last page shorter than that — only a match-free read of the last page is "no docs PR open". It used to stop at `--limit 100`, so a docs PR at rank 101 or lower was invisible to both this check and Step 5's recheck, and a busy repo collected duplicate docs PRs. If **any** page fails to load, the helper prints nothing and returns 1, and this step **defers the phase and releases the lock** — an unread page is "unknown", never "absent", and never license to open a PR.
 
 **#6327 CORRECTED UNDERSTANDING, DO NOT RE-LITIGATE:** issue #6327 was filed
 observing N-host duplicate `docs: Guide document maintenance update` PRs and
@@ -1523,7 +1796,7 @@ writes) and names the offending entry on stderr — a Guide backfill once wrote
 another repository's merged history into a consumer repo's WORK_LOG.md
 (sg13g2-vco#311), and Judge's docs-only fast path approved the file-name shape
 without reading the content. Judge re-checks the same records independently
-from the PR diff (see "Docs-Only Fast Path" in judge.md, #13760); this gate
+from the PR diff (see `judge-docs-only-fast-path.md`, #13760); this gate
 stops the bad delta one step earlier, before the PR exists. Zero new entries
 skips the gate trivially (a no-op tick stays a no-op).
 
@@ -2503,6 +2776,44 @@ open_pr_annotation() {
       end'
 }
 
+# #15325: the hold suffix an Approved / Operator Attention PR row carries.
+# Reads ONE PR object (needs `.labels` and `.body`) on stdin. Empty output when
+# the PR carries neither `loom:operator` nor `loom:blocked` — an unheld row is
+# byte-identical to what it always was, and a park record on an unheld PR is
+# stale and ignored. A held PR gets ` *(held)*`, or ` *(held: <reason>)*` when
+# `loom-daemon park-record parse --json` (the daemon parser, which already
+# ignores markers demoted to code spans, #13895) yields a live record: the LAST
+# record's `reason`, else ` blocked by #N` from its blocker. The reason is PR
+# body free text, so it is flattened to one line, stripped of Markdown/HTML
+# metacharacters and capped at 160 characters. Nothing is inferred from the
+# title or other prose, and any parse failure degrades to bare ` *(held)*`.
+# No clock reads: output depends on the PR object alone (#6993).
+# Called by BOTH render_plan_body() and verify_plan_provenance() — one
+# definition, so the gate cannot drift from the render (#14785 pattern).
+approved_hold_suffix() {
+  local pr recs out
+  pr="$(cat)"
+  printf '%s' "$pr" | jq -e 'any(.labels[]?.name; . == "loom:operator" or . == "loom:blocked")' >/dev/null 2>&1 || return 0
+  recs="$(printf '%s' "$pr" | jq -r '.body // ""' | loom-daemon park-record parse --json 2>/dev/null)" || recs=""
+  [ -n "$recs" ] || recs='{}'
+  out="$(printf '%s' "$recs" | jq -r '
+    def clean: tostring
+      | gsub("[\\r\\n\\t]+"; " ") | gsub("`"; "\u0027") | gsub("\\|"; "/") | gsub("_"; "-")
+      | gsub("[*<>\\[\\]\\\\]"; "") | gsub("\\s+"; " ") | sub("^ "; "") | sub(" $"; "");
+    (.records // [] | last // {}) as $r
+    | (($r.reason // "") | if type == "string" then clean else "" end) as $why
+    | (if ($r.blocker | type) == "number" and $r.blocker > 0
+       then "blocked by "
+            + (if ($r.blocker_repo | type) == "string" and ($r.blocker_repo | test("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$"))
+               then $r.blocker_repo else "" end)
+            + "#" + ($r.blocker | tostring)
+       else "" end) as $blk
+    | (if $why != "" then $why else $blk end)
+    | if length > 160 then .[0:159] + "…" else . end
+    | if . == "" then " *(held)*" else " *(held: " + (sub(" $"; "")) + ")*" end' 2>/dev/null)" || out=""
+  printf '%s' "${out:- *(held)*}"
+}
+
 # Render the plan body EXACTLY as it will be written between the markers —
 # headings, blurbs, blank lines and all. `render_plan_body` is the single
 # source of truth for that region's shape.
@@ -2570,8 +2881,6 @@ render_plan_body() {
     --jq 'sort_by(.number)')
   building=$("$GH_READ" issue list --label "loom:building" --search "$(sed 's/^/-label:/' <<<"$op_q" | tr '\n' ' ') -label:loom:frozen" --state open --limit 200 --json number,title \
     --jq 'sort_by(.number) | .[] | "- **#\(.number)**: \(.title)"')
-  review=$("$GH_READ" pr list --label "loom:review-requested" --state open --limit 200 --json number,title,labels \
-    --jq 'sort_by(.number) | .[] | select(any(.labels[]?.name; . == "loom:frozen") | not) | "- **#\(.number)**: \(.title)"'"$held_sfx")
   # #5930/#6457: PRs carrying `loom:operator` are Judge-approved work stuck on
   # a human merge-risk-hold decision — folded into the generated region (see
   # the "#5930, DO NOT put a hand-written narrative section outside the
@@ -2615,6 +2924,9 @@ render_plan_body() {
   pr_inventory=$("$GH_READ" pr list --state open --limit 200 \
     --json number,title,labels,isDraft,headRefName,isCrossRepository,body,closingIssuesReferences \
     --jq 'sort_by(.number)') || { pr_inventory="[]"; inventory_ok=""; }
+  if [ -n "$inventory_ok" ] && ! printf '%s' "$pr_inventory" | jq -e -s 'length == 1 and (.[0] | type == "array")' >/dev/null 2>&1; then
+    pr_inventory="[]"; inventory_ok=""
+  fi
   local inventory_note=""
   if [ -z "$inventory_ok" ]; then
     inventory_note="_Open-PR inventory unreadable — Ready is NOT net of open-PR admission this tick (native admission still applies at claim time)._ <!-- loom:inventory-unreadable -->"
@@ -2624,15 +2936,54 @@ render_plan_body() {
   local approved_json
   approved_json=$(printf '%s' "$pr_inventory" | jq -c \
     '[.[] | select(any(.labels[]?.name; . == "loom:pr")) | select(any(.labels[]?.name; . == "loom:frozen") | not)]')
+  # #16147: `review` — the "PRs Awaiting Review" section AND its
+  # `| PRs awaiting review | N |` count — is the third jq filter of this one
+  # inventory, not its own search-backed labelled `gh pr list` query. That
+  # query resolves through GitHub's search index, which was measured missing
+  # an open PR entirely (the unlabelled listing returned 4 open PRs, the
+  # labelled search 3, seconds apart), so a live, labelled PR silently
+  # vanished from the section and from the count meant to disclose it — and
+  # a hand-restored row was erased again by the next byte-for-byte
+  # regeneration. Same guarantees as before (#14099): the label select, the
+  # frozen exclusion and the `$held_sfx` suffix; the inventory's one
+  # number-sort (#6993) is inherited, not repeated. An unreadable inventory
+  # renders it empty behind the inventory-unreadable note, which already
+  # makes update_work_plan() refuse to write.
+  review=$(printf '%s' "$pr_inventory" | jq -r \
+    '.[] | select(any(.labels[]?.name; . == "loom:review-requested")) | select(any(.labels[]?.name; . == "loom:frozen") | not) | "- **#\(.number)**: \(.title)"'"$held_sfx")
   # #13928: surface the closes-graph this query already fetched — a
   # merge-pending PR bullet annotates the issues it closes ("— closes #N"),
   # the single fact that explains why those issues are absent from "Ready"
   # below. Derived from $approved_json alone (no new forge query, the #6457
   # discipline); a PR with empty closingIssuesReferences renders exactly as
   # before. `held` bullets stay unchanged.
+  #
+  # #15325: a held approval (`loom:operator`/`loom:blocked`) is not queued for
+  # Champion auto-merge, so its row — under Approved AND Operator Attention —
+  # carries approved_hold_suffix() (` *(held)*` / ` *(held: <reason>)*`, the
+  # reason from the PR's live park record). The suffixes are computed once per
+  # held PR into `hold_sfx_json` ({"<number>": "<suffix>"}; unheld PRs have no
+  # entry, so their rows are unchanged) and both lists below stay jq pipelines
+  # over the one `$approved_json`. verify_plan_provenance() calls the same helper.
+  local hold_sfx_json='{}' hp_json hp_sfx
+  while IFS= read -r hp_json; do
+    [ -n "$hp_json" ] || continue
+    hp_sfx="$(approved_hold_suffix <<<"$hp_json")"
+    hold_sfx_json="$(jq -c --arg n "$(jq -r '.number' <<<"$hp_json")" --arg s "$hp_sfx" '. + {($n): $s}' <<<"$hold_sfx_json")"
+  done <<<"$(printf '%s' "$approved_json" | jq -c '.[] | select([(.labels // [])[].name] | index("loom:operator") or index("loom:blocked"))')"
   approved=$(printf '%s' "$approved_json" | \
-    jq -r '.[] | ([(.closingIssuesReferences // [])[].number] | sort) as $closes | "- **#\(.number)**: \(.title)" + (if ($closes | length) > 0 then " — closes " + ($closes | map("#" + tostring) | join(", ")) else "" end)')
+    jq -r --argjson sfx "$hold_sfx_json" '.[] | ([(.closingIssuesReferences // [])[].number] | sort) as $closes | "- **#\(.number)**: \(.title)" + (if ($closes | length) > 0 then " — closes " + ($closes | map("#" + tostring) | join(", ")) else "" end) + ($sfx[(.number | tostring)] // "")')
   held=$(printf '%s' "$approved_json" | jq -r '.[] | select([(.labels // [])[].name] | index("loom:operator") or index("loom:blocked")) | "- **#\(.number)**: \(.title)"')
+  # #15325: the held rows keep the plain jq derivation above (a standalone,
+  # self-contained filter); each row then gains the same suffix its Approved
+  # row carries, looked up by PR number in `hold_sfx_json`.
+  local held_row held_n held_out=""
+  while IFS= read -r held_row; do
+    [ -n "$held_row" ] || continue
+    held_n="${held_row#- **#}"; held_n="${held_n%%\**}"
+    held_out+="${held_row}$(jq -r --arg n "$held_n" '.[$n] // ""' <<<"$hold_sfx_json")"$'\n'
+  done <<<"$held"
+  held="${held_out%$'\n'}"
   # #14785: the linked-issue set now comes from the full inventory via
   # open_pr_linkage_rows() — the same closes-graph ∪ #6216-phrase ∪
   # exact-branch union the native OPEN_PR admission leg uses — instead of
@@ -2703,7 +3054,7 @@ render_plan_body() {
       ((any(.labels[]?.name; . == "loom:building") | not) or any(.labels[]?.name; . as $n | $op | index($n))))] | length')
 
   section "Operator Attention: Merge-Risk-Hold Pileup" \
-    "Judge-approved PRs under a hold (\`loom:blocked\` or \`loom:operator\`) — only a human merge decision is missing." \
+    "Judge-approved PRs under a hold (\`loom:blocked\` or \`loom:operator\`) — a human merge decision, or the prerequisite shown, is missing." \
     "$held"
   echo
   section "Very Important" "\`loom:very-important\` (one counts per workspace); every stage takes these first." "$vimp"
@@ -2720,7 +3071,7 @@ render_plan_body() {
   echo
   section "PRs Awaiting Review" "PRs waiting on Judge (\`loom:review-requested\`)." "$review"
   echo
-  section "Approved (Awaiting Merge)" "PRs that passed review and are queued for Champion auto-merge (\`loom:pr\`)." "$approved"
+  section "Approved (Awaiting Merge)" "PRs that passed review (\`loom:pr\`); unmarked PRs are queued for Champion auto-merge, PRs marked \`*(held …)*\` are not (the hold decides)." "$approved"
   echo
   section "Proposed" "Issues carrying \`loom:curated\`." "$curated"
   echo
@@ -2946,7 +3297,8 @@ update_work_plan() {
 # unrelated titles. Zero bullets passes; a failed lookup fails closed.
 #
 # SUFFIX LOCKSTEP: Approved rows append ` — closes #A, #B` for the PR's
-# sorted closing refs. "Issues with Open PRs (Not Dispatchable)" rows
+# sorted closing refs, then the approved_hold_suffix() hold marker (#15325;
+# Operator Attention rows are title + that marker alone). "Issues with Open PRs (Not Dispatchable)" rows
 # (#14785) append the open_pr_annotation() suffix, verified against a fresh
 # inventory read through the SAME helper the render used. Other sections may
 # append one section tag (` *(curated)*` / ` *(architect)*` / ` *(hermit)*`)
@@ -2954,12 +3306,13 @@ update_work_plan() {
 # can be title text.
 # Keep these rules paired with the render in test-guide-work-plan-provenance.sh.
 verify_plan_provenance() {
-  local body="$1" line num rest got tag ok bad=0 approved=0 openpr=0 approved_json="" openpr_inv="" ann refs
+  local body="$1" line num rest got tag ok bad=0 approved=0 openpr=0 opatt=0 approved_json="" openpr_inv="" ann refs hsfx
   while IFS= read -r line; do
     case "$line" in
-      '## Approved (Awaiting Merge)') approved=1; openpr=0; continue ;;
-      '## Issues with Open PRs (Not Dispatchable)') openpr=1; approved=0; continue ;;
-      '## '*) approved=0; openpr=0; continue ;;
+      '## Approved (Awaiting Merge)') approved=1; openpr=0; opatt=0; continue ;;
+      '## Issues with Open PRs (Not Dispatchable)') openpr=1; approved=0; opatt=0; continue ;;
+      '## Operator Attention: Merge-Risk-Hold Pileup') opatt=1; approved=0; openpr=0; continue ;;
+      '## '*) approved=0; openpr=0; opatt=0; continue ;;
     esac
     num="${line#- **#}"; num="${num%%\**}"
     rest="${line#*\*\*: }"
@@ -2977,7 +3330,7 @@ verify_plan_provenance() {
         openpr_inv=$("$GH_READ" pr list --state open --limit 200 \
           --json number,title,labels,isDraft,headRefName,isCrossRepository,body,closingIssuesReferences \
           --jq 'sort_by(.number)') || return 1
-        [ -n "${openpr_inv//[[:space:]]/}" ] || {
+        [[ "$openpr_inv" =~ [^[:space:]] ]] || {
           echo "provenance: cannot verify open-PR linkage of #$num in $GUIDE_REPO" >&2; return 1; }
       fi
       ann="$(printf '%s' "$openpr_inv" | open_pr_linkage_rows | open_pr_annotation "$num")"
@@ -2986,25 +3339,36 @@ verify_plan_provenance() {
       fi
       continue
     fi
-    if [ "$approved" -eq 1 ]; then
-      # Fetch once on the first Approved row, even a plain one: omitting
-      # every ref must fail just as changing a single number does.
+    if [ "$approved" -eq 1 ] || [ "$opatt" -eq 1 ]; then
+      # Fetch once on the first Approved / Operator Attention row, even a
+      # plain one: omitting every ref must fail just as changing a single
+      # number does. `body` rides along for approved_hold_suffix() (#15325).
       if [ -z "$approved_json" ]; then
-        approved_json=$("$GH_READ" pr list --label "loom:pr" --state open --limit 200 --json number,labels,closingIssuesReferences \
+        approved_json=$("$GH_READ" pr list --label "loom:pr" --state open --limit 200 --json number,labels,body,closingIssuesReferences \
           --jq '[.[] | select(any(.labels[]?.name; . == "loom:frozen") | not)]') || return 1
       fi
       # jq 1.6 exits 0 on zero-byte or whitespace-only input without consuming
       # a JSON value, which would leave refs empty and accept a bare title:
       # require an actual JSON value for the matching PR first (#14575).
-      [ -n "${approved_json//[[:space:]]/}" ] || {
+      [[ "$approved_json" =~ [^[:space:]] ]] || {
         echo "provenance: cannot verify closing refs of #$num in $GUIDE_REPO" >&2; return 1
       }
       refs=$(jq -er --argjson n "$num" '.[] | select(.number == $n) | .closingIssuesReferences
         | arrays | select(all(.[]; .number | type == "number")) | map(.number) | sort | map("#" + tostring) | join(", ")' <<<"$approved_json") || {
         echo "provenance: cannot verify closing refs of #$num in $GUIDE_REPO" >&2; return 1
       }
-      if [ "$rest" != "$got${refs:+ — closes $refs}" ]; then
-        echo "provenance: #$num Approved title or closing refs differ from $GUIDE_REPO" >&2; bad=1
+      # #15325: the hold suffix is re-derived through the SAME helper the
+      # render used, from the fresh PR object (labels + body), so a tampered
+      # or dropped ` *(held…)*` fails like a wrong closes list does. The
+      # Operator Attention section carries the suffix but never the closes
+      # list (held rows stay `title` + suffix).
+      hsfx="$(jq -c --argjson n "$num" '.[] | select(.number == $n)' <<<"$approved_json" | approved_hold_suffix)" || return 1
+      if [ "$opatt" -eq 1 ]; then
+        if [ -z "$hsfx" ] || [ "$rest" != "$got$hsfx" ]; then
+          echo "provenance: #$num Operator Attention row does not match a held approval in $GUIDE_REPO" >&2; bad=1
+        fi
+      elif [ "$rest" != "$got${refs:+ — closes $refs}$hsfx" ]; then
+        echo "provenance: #$num Approved title, closing refs or hold suffix differ from $GUIDE_REPO" >&2; bad=1
       fi
       continue
     fi
@@ -3092,7 +3456,7 @@ check_readme_staleness() {
   fi
 
   # Check recently merged PRs for architectural file changes
-  local arch_patterns="Cargo.toml|package.json|loom-daemon/|loom-api/|install.sh|scripts/install"
+  local arch_patterns="Cargo.toml|package.json|loom-daemon/|install.sh|scripts/install"
 
   # Get last 10 merged PRs and check their changed files
   local recent_prs=$("$GH_READ" pr list --state merged --limit 10 --json number,files \
@@ -3277,6 +3641,35 @@ main checkout: that mutates the shared primary clone that concurrent sweeps,
 branch.
 
 ```bash
+# find_open_docs_pr <gh-command> -- Step 5's OWN copy (#15863).
+# Byte-identical to the definition in Step 1's fence; edit one, edit both.
+# test-guide-docs-pr-race.sh extracts the two copies and fails on any drift.
+# Why a second copy rather than relying on Step 1's: Steps 1-5 run as
+# separate Bash invocations (Step 1's lock note), so a function defined only
+# in Step 1's fence may simply not exist in the shell that runs
+# create_docs_pr(). Until #15863 that was the only copy, and the recheck in
+# create_docs_pr() depended on it crossing four steps. With its own, this
+# fence stands alone. The full contract -- paging, early stop, and exit 1
+# on any unread page -- is documented above Step 1's definition; the call
+# site in create_docs_pr() carries the #5615 / #7354 / #15841 rationale.
+find_open_docs_pr() {
+  local gh_cmd="$1" page=1 page_json match count
+  while :; do
+    if ! page_json="$("$gh_cmd" api "repos/{owner}/{repo}/pulls?state=open&per_page=100&page=$page")"; then
+      return 1
+    fi
+    match="$(jq -r '[.[] | select(.head.ref | startswith("docs/guide-update")) | .number][0] // empty' <<<"$page_json" 2>/dev/null)" || return 1
+    if [ -n "$match" ]; then
+      echo "$match"
+      return 0
+    fi
+    count="$(jq 'length' <<<"$page_json" 2>/dev/null)" || return 1
+    case "$count" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$count" -lt 100 ] && return 0
+    page=$((page + 1))
+  done
+}
+
 # #13897 evidence pinning: some repos pin tracked files into committed
 # evidence records — the file's content hash is recorded in a committed
 # attestation/report, and CI re-derives the hash on every PR and fails if it
@@ -3461,10 +3854,36 @@ Automated document maintenance by Guide triage agent."
   # subject to GitHub's own index-propagation lag" (#7352/#7353 recurred with
   # exactly this shape: two PRs, ~2m28s apart, each recheck presumably
   # querying the search index before it had caught up). Filtering
-  # client-side on `headRefName` against a plain `pr list --state open`
+  # client-side on the head branch against a plain open-pulls listing
   # avoids the search index entirely — same rationale as Step 1's check
   # above, restated here because bare `gh` alone was never sufficient.
-  OPEN_DOCS_PR_RECHECK=$(gh pr list --state open --limit 100 --json number,headRefName --jq '[.[] | select(.headRefName | startswith("docs/guide-update"))][0].number // empty')
+  #
+  # #15841: this is the SAME helper Step 1 calls (`find_open_docs_pr` — this
+  # fence's own byte-identical copy, defined at its top), so the recheck pages
+  # through the WHOLE open listing too and stops at the first match — a docs
+  # PR at rank 101+ is no longer invisible to either guard. Its exit status
+  # matters as much as its output: exit 1 means a page could not be read,
+  # i.e. "unknown", and an unknown recheck must stop this tick BEFORE the push
+  # below exactly like a found PR does — never fall through to push and create
+  # on a check that did not complete.
+  #
+  # #15863: confirm the helper actually exists in THIS shell before the call.
+  # Steps 1-5 run as separate Bash invocations (Step 1's lock note), and until
+  # #15863 the only definition lived in Step 1's fence, four steps away. Had
+  # it not carried this far, the call below exited 127 and the `if !` fired
+  # anyway — fail-closed (lock released, nothing pushed), but the message
+  # blamed "a page failed", i.e. the forge, and document maintenance silently
+  # never filed a PR again. Name the real cause instead.
+  if ! declare -F find_open_docs_pr >/dev/null; then
+    echo "find_open_docs_pr() is not defined in this shell — Step 5's fence carries its own copy at its top, and this block ran without it (#15863). Discarding this tick's local commit instead of pushing or opening a PR: the open-PR listing was never checked, and an unchecked listing is not 'no docs PR open'."
+    ./.loom/scripts/docs-guide-lock.sh release
+    return
+  fi
+  if ! OPEN_DOCS_PR_RECHECK="$(find_open_docs_pr gh)"; then
+    echo "Could not re-read the whole open-PR listing before pushing (a page failed). Discarding this tick's local commit instead of pushing or opening a PR on an unverified check."
+    ./.loom/scripts/docs-guide-lock.sh release
+    return
+  fi
   if [ -n "$OPEN_DOCS_PR_RECHECK" ]; then
     echo "Docs PR #$OPEN_DOCS_PR_RECHECK appeared (likely another fleet host's tick) since Step 1's check. Discarding this tick's local commit instead of opening a duplicate PR."
     ./.loom/scripts/docs-guide-lock.sh release
@@ -3663,7 +4082,9 @@ The full document maintenance flow runs at the end of each triage cycle:
 Document Maintenance Phase
   ├─ Acquire the docs-guide lock (non-blocking) → skip if another tick holds it
   ├─ Check for open docs PR → skip (and release the lock) if one exists —
-  │    with a loud WARNING if it is unmergeable (#13897)
+  │    with a loud WARNING if it is unmergeable (#13897); the listing is
+  │    PAGED to the end (#15841), and a page that fails to read defers the
+  │    phase and releases the lock too
   ├─ DOCS_WT=$(./.loom/scripts/docs-worktree.sh | tail -1)
   │    └─ managed worktree on docs/guide-update-<timestamp>; the ONLY place
   │       this phase may write (guards deny the main checkout)
@@ -3687,10 +4108,10 @@ Document Maintenance Phase
   │    │    AND the max-defer ceiling has not elapsed, discard the local diff,
   │    │    release the lock, and defer to a later tick instead of filing
   │    ├─ Commit all document changes (git -C "$DOCS_WT", NOT pushed yet)
-  │    ├─ Cross-host recheck: re-run the open-docs-PR search with an
-  │    │    UNCACHED `gh` call — if a PR now exists (another fleet host's
-  │    │    tick), discard the local commit and release the lock instead of
-  │    │    pushing/creating (#5615)
+  │    ├─ Cross-host recheck: re-run the same PAGED open-docs-PR check with
+  │    │    an UNCACHED `gh` call (#15841) — if a PR now exists (another
+  │    │    fleet host's tick) OR a page fails to read, discard the local
+  │    │    commit and release the lock instead of pushing/creating (#5615)
   │    ├─ Push and create PR with loom:review-requested
   │    ├─ Record doc-maintenance telemetry (guide-docs-telemetry.sh record,
   │    │    best-effort — issue #6136) BEFORE releasing the lock, so
