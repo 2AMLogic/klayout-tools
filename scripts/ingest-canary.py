@@ -88,7 +88,6 @@ Clones are cached (fetched, not re-cloned) under `.cache/canary-repos/`
 from __future__ import annotations
 
 import argparse
-import fnmatch
 import json
 import os
 import re
@@ -132,6 +131,7 @@ from _gallery_common import (  # noqa: E402
     infer_pdk,
 )
 
+from klayout_tools._provenance import content_hash  # noqa: E402
 from klayout_tools.cells import CellsError, cells_report  # noqa: E402
 from klayout_tools.decks import deck_names  # noqa: E402
 from klayout_tools.layers import LayersError, layers_report  # noqa: E402
@@ -145,7 +145,12 @@ from klayout_tools.render import RenderError, render_report  # noqa: E402,F401
 SCHEMA_VERSION = 1
 IN_DESIGN_STATUS = "in design — simulation evidence"
 
-_GDS_GLOBS = ("*.gds", "*.gds.gz", "*.oas")
+_STREAM_SUFFIXES = (".gds", ".gds.gz", ".oas")
+_CONTROL_STREAMS = {
+    stem + suffix
+    for stem in ("layout_smoke", "negative-control")
+    for suffix in _STREAM_SUFFIXES
+}
 _LAYOUT_SEARCH_DIRS = ("layout", "gds", ".")
 
 # Directory names never worth descending into while hunting for the block's
@@ -758,15 +763,60 @@ def _select_best_gds(candidates: list[Path], *, strict: bool = False) -> Path | 
     return sorted(candidates)[0]
 
 
-def _gds_candidates_in_dir(d: Path) -> list[Path]:
-    """Non-recursive GDS glob directly inside `d`."""
-    candidates: list[Path] = []
-    for pattern in _GDS_GLOBS:
-        candidates.extend(p for p in d.glob(pattern) if p.is_file())
-    return candidates
+def _is_layout_name(name: str) -> bool:
+    return name.endswith(_STREAM_SUFFIXES) and name not in _CONTROL_STREAMS
 
 
-def _find_via_latest_pointer(d: Path) -> Path | None:
+def _file_within(path: Path, directory: Path, *, direct: bool = False) -> bool:
+    """Check the resolved target while keeping the named path for source.path."""
+    try:
+        target = path.resolve(strict=True)
+        root = directory.resolve()
+        inside = target.parent == root if direct else target.is_relative_to(root)
+        return inside and target.is_file()
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _read_layout_record(path: Path, directory: Path) -> Any:
+    if _file_within(path, directory):
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, RecursionError):
+            pass
+    return None
+
+
+def _pointed_run_layout(pointer: Path, repo_dir: Path) -> Path | None:
+    if not _file_within(pointer, repo_dir):
+        return None
+    try:
+        run = Path(pointer.read_text(encoding="utf-8").strip())
+        if not run.parts or run.is_absolute() or ".." in run.parts:
+            return None
+        run_dir = pointer.parent / run
+        if not run_dir.resolve(strict=True).is_relative_to(repo_dir.resolve()):
+            return None
+        candidates = [
+            path
+            for path in run_dir.iterdir()
+            if _is_layout_name(path.name) and _file_within(path, run_dir, direct=True)
+        ]
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+    best = _select_best_gds(candidates, strict=True)
+    if best is not None or len(candidates) < 2:
+        return best
+    match _read_layout_record(run_dir / "build.json", run_dir):
+        case {"top": {"gds_path": str(name)}} if not Path(name).is_absolute():
+            declared = run_dir / name
+            if declared in candidates:
+                return declared
+    return None
+
+
+def _find_via_latest_pointer(d: Path, repo_dir: Path) -> Path | None:
     """Follow a `<block>/reports/LATEST` pointer file when present (sky130-
     bandgap's convention: `layout/bandgap-core/reports/LATEST` is a plain-
     text file -- not a symlink -- naming the current timestamped run
@@ -782,21 +832,13 @@ def _find_via_latest_pointer(d: Path) -> Path | None:
     for pointer in sorted(d.glob("reports/" + _LATEST_POINTER_NAME)) + sorted(
         d.glob("*/reports/" + _LATEST_POINTER_NAME)
     ):
-        if not pointer.is_file():
-            continue
-        run_name = pointer.read_text().strip()
-        if not run_name:
-            continue
-        run_dir = pointer.parent / run_name
-        if not run_dir.is_dir():
-            continue
-        best = _select_best_gds(_gds_candidates_in_dir(run_dir), strict=True)
+        best = _pointed_run_layout(pointer, repo_dir)
         if best is not None:
             return best
     return None
 
 
-def _find_via_recursive_search(d: Path) -> Path | None:
+def _find_via_recursive_search(d: Path, repo_dir: Path) -> Path | None:
     """Bounded recursive fallback: walk up to `_MAX_SEARCH_DEPTH` directory
     levels below `d`, skipping `_EXCLUDED_SEARCH_DIR_NAMES` subtrees (report
     archives, DRC/LVS fixture/report trees, this pipeline's own render
@@ -813,9 +855,42 @@ def _find_via_recursive_search(d: Path) -> Path | None:
             continue
         dirnames[:] = [n for n in dirnames if n not in _EXCLUDED_SEARCH_DIR_NAMES]
         for name in filenames:
-            if any(fnmatch.fnmatch(name, pat) for pat in _GDS_GLOBS):
-                candidates.append(Path(dirpath) / name)
+            if _is_layout_name(name):
+                path = Path(dirpath) / name
+                if _file_within(path, repo_dir):
+                    candidates.append(path)
     return _select_best_gds(candidates)
+
+
+def _find_via_layout_evidence(repo_dir: Path) -> Path | None:
+    record = _read_layout_record(
+        repo_dir / "manifests/evidence/layout-gds.json", repo_dir
+    )
+    match record:
+        case {
+            "status": "pass",
+            "provenance": {
+                "input": {
+                    "path": {"scope": "repo", "path": str(name)},
+                    "content_hash": str(expected),
+                }
+            },
+        }:
+            path = repo_dir / name
+        case _:
+            return None
+    if (
+        Path(name).is_absolute()
+        or not _is_layout_name(path.name)
+        or not _file_within(path, repo_dir)
+    ):
+        return None
+    try:
+        if content_hash(str(path)) == expected:
+            return path
+    except OSError:
+        pass
+    return None
 
 
 def find_layout_gds(repo_dir: Path) -> Path | None:
@@ -831,19 +906,21 @@ def find_layout_gds(repo_dir: Path) -> Path | None:
        (covers gf180-bandgap's flatter shape, and the original flat
        `layout/*.gds` case this function always supported).
 
-    Either way, when a directory holds multiple GDS candidates, a
-    `*_routed*.gds` (non-`_inner`) match is preferred over alphabetical
-    first (see `_select_best_gds`) -- otherwise a sub-block export like
-    `amp_input_pair.gds` could sort ahead of the fully assembled block.
+    Both searches prefer a routed stream (see `_select_best_gds`). If strict
+    selection leaves a pointed run ambiguous, its build.json can designate
+    the top. If all locations miss, try the exact path and digest in the
+    repository's passing layout evidence.
     """
     for sub in _LAYOUT_SEARCH_DIRS:
         d = repo_dir if sub == "." else repo_dir / sub
         if not d.is_dir():
             continue
-        found = _find_via_latest_pointer(d) or _find_via_recursive_search(d)
+        found = _find_via_latest_pointer(d, repo_dir) or _find_via_recursive_search(
+            d, repo_dir
+        )
         if found is not None:
             return found
-    return None
+    return _find_via_layout_evidence(repo_dir)
 
 
 def _stage_gds(gds_path: Path, block_dir: Path) -> Path:
