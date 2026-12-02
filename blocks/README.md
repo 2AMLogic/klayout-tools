@@ -207,8 +207,14 @@ directory often holds several sub-block GDS exports alongside the
 assembled block, e.g. `amp_input_pair.gds`, so a `*_routed*.gds` match,
 excluding `*_inner*`, is preferred when present); (2) failing that, a
 bounded recursive search (3 levels deep, skipping `reports/`, `fixtures/`,
-`drc/`, `lvs/`, `renders/`, `output/` subtrees) for the flatter
-`layout/<block>/<block>.gds` shape `gf180-bandgap` uses. **Refreshing a
+`drc/`, `lvs/`, `erc/`, `controls/`, `renders/`, `output/` subtrees and
+their `<name>-<aspect>` variants such as `lvs-device-coverage/` -- a
+check's control and fixture trees are never the block's layout, issue
+#8578) for the flatter `layout/<block>/<block>.gds` shape `gf180-bandgap`
+uses. `ingest-canary.py --check-manifest` prints the resulting
+`with layout: N, without layout: M` counts over `blocks/*/output/
+layout.json` (a block counts as with layout only when its recorded
+`source.path` passes that same rule). **Refreshing a
 canary's render as its layout advances is just re-running the same
 command** — no separate refresh mechanism exists or is needed; see
 `scripts/ingest-canary.py`'s module docstring for the full detection logic
