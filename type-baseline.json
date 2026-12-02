@@ -177,12 +177,6 @@
       "count": 1
     },
     {
-      "file": "src/klayout_tools/drc_klayout_engine.py",
-      "code": "assignment",
-      "message": "Incompatible types in assignment (expression has type \"Element[str] | None\", variable has type \"Element[str]\")",
-      "count": 1
-    },
-    {
       "file": "src/klayout_tools/erc.py",
       "code": "index",
       "message": "Invalid index type \"str | None\" for \"dict[str, str]\"; expected type \"str\"",
@@ -2082,12 +2076,6 @@
       "file": "src/klayout_tools/netlist_normalize.py",
       "code": "operator",
       "message": "Unsupported operand types for + (\"float\" and \"None\")",
-      "count": 1
-    },
-    {
-      "file": "src/klayout_tools/parasitic_integrity.py",
-      "code": "arg-type",
-      "message": "Argument 1 to \"_cap_details\" has incompatible type \"list[str]\"; expected \"list[dict[str, Any]]\"",
       "count": 1
     },
     {
