@@ -34,7 +34,7 @@ klt gen --pdk-pcell <library>/<cell> [--params <path-or-inline>] [--pdk <variant
 - `--list` — enumerate available generators and their `params` schema, then exit.
 - `--list-pdk-pcells` — enumerate the PCell libraries the **resolved PDK
   itself** ships (issue #1535), then exit. See
-  [PDK-shipped PCells](#pdk-shipped-pcells-list-pdk-pcells--pdk-pcell).
+  [PDK-shipped PCells](#pdk-shipped-pcells---list-pdk-pcells----pdk-pcell).
 - `--pdk-pcell <library>/<cell>` — instantiate a PCell from the resolved PDK's
   own library instead of a klt built-in generator. Mutually exclusive with
   `--list`, `--list-pdk-pcells`, and a positional `<generator>`.

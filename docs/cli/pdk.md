@@ -848,7 +848,7 @@ gf180mcuD, which ships no `python/` at all, is `false`.
 It reports only that a *package is present on disk*, never that it can be
 imported here — a PDK's PyCell package routinely needs a third-party module
 klt has no dependency on (sky130A's `cells` needs `gdsfactory`; ihp-sg13g2's
-chain reaches `cni`). Use [`klt gen --list-pdk-pcells`](gen.md#pdk-shipped-pcells-list-pdk-pcells--pdk-pcell)
+chain reaches `cni`). Use [`klt gen --list-pdk-pcells`](gen.md#pdk-shipped-pcells---list-pdk-pcells----pdk-pcell)
 to find out which packages actually load and what cells/parameters they
 expose, and `klt gen --pdk-pcell <library>/<cell>` to instantiate one.
 
@@ -1839,7 +1839,7 @@ unavailable:
 ```
 
 This is the exact JSON shape `klt gen --list-pdk-pcells` emits (see
-[`docs/cli/gen.md`](gen.md#pdk-shipped-pcells---list-pdk-pcells---pdk-pcell))
+[`docs/cli/gen.md`](gen.md#pdk-shipped-pcells---list-pdk-pcells----pdk-pcell))
 — `pcell-check` is a thin `klt pdk` alias onto the same library function
 (`list_pdk_pcells`), not a second implementation. `pcell_lib_dir` is `null`
 with both `libraries`/`unavailable` empty, and exit `0`, for a PDK shipping

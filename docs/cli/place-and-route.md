@@ -40,7 +40,7 @@ Like `klt synthesize`/`klt lvs`/`klt sim`, `klt place-and-route` takes a
   `local` or `batch` (the Spot batch fleet). See "Backend selection".
 - `--from-def <DEF>` — run *only* the DEF→GDS merge on an existing routed
   DEF (no OpenROAD stage). See
-  [Merging a committed routed DEF (`--from-def`)](#merging-a-committed-routed-def---from-def).
+  [Merging a committed routed DEF (`--from-def`)](#merging-a-committed-routed-def---from-def-issue-7721).
 - `--format` — `text` (default, a human-readable summary) or `json`.
 
 ## Engine
