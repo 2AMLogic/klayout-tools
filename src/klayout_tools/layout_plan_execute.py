@@ -189,6 +189,7 @@ from .gen_compose import GenComposeError, compose, translate_bbox
 from .layout_plan_clearance import group_clearance_um
 from .layout_plan_diff_pair import apply_diff_pair_unit_w_um, apply_strap_splits
 from .layout_plan_fields import ingest_netlist, parse_netlist
+from .layout_plan_flavors import _resolve_family
 from .layout_plan_ports import (
     apply_derived_flavors,
     apply_gate_contact,
@@ -357,6 +358,7 @@ def _resolve_group_params(
     digest_devices_by_key: dict[tuple[str, str], dict[str, Any]],
     overrides: dict[str, Any],
     digest: dict[str, Any] | None = None,
+    family: str | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
     """Resolve one ``device_groups[]`` entry's ``klt gen`` ``params`` --
     netlist-derived sizing first (from every device the group declares, per
@@ -379,10 +381,7 @@ def _resolve_group_params(
     warnings.extend(
         apply_gate_contact(resolved, group, digest, digest_devices_by_key, overrides)
     )
-    # strap_splits (#5557): derived for diff_pair groups resolving splits > 1;
-    # recorded in `derived` so a diverging explicit override still gets the
-    # generic divergence warning from the loop below.
-    warnings.extend(apply_strap_splits(resolved, derived, group, overrides))
+    warnings.extend(apply_strap_splits(resolved, derived, group, overrides, family))
     # `device_groups[].topology` is a top-level plan field (Phase B's own
     # matching-pattern concept, already validated against the named
     # generator's own support table) but only `mos_array`/`bjt_array` accept
@@ -994,21 +993,22 @@ def execute_layout_plan(
             )
             if leg_error:
                 raise LayoutPlanExecuteError(leg_error)
-            params, param_warnings = _resolve_group_params(
-                group, digest_devices_by_key, raw_params, digest
-            )
-            warnings.extend(param_warnings)
-            resolved_params_by_id[group["id"]] = params
-            gen_request = {
-                "generator": group["generator"],
-                "pdk": pdk_spec,
-                "params": params,
-                "options": {
-                    "cell_name": f"{group['id']}_0",
-                    "output": os.path.join(work_directory, f"{group['id']}.gds"),
-                },
-            }
             try:
+                family = _resolve_family(pdk_spec, family)
+                params, param_warnings = _resolve_group_params(
+                    group, digest_devices_by_key, raw_params, digest, family
+                )
+                warnings.extend(param_warnings)
+                resolved_params_by_id[group["id"]] = params
+                gen_request = {
+                    "generator": group["generator"],
+                    "pdk": pdk_spec,
+                    "params": params,
+                    "options": {
+                        "cell_name": f"{group['id']}_0",
+                        "output": os.path.join(work_directory, f"{group['id']}.gds"),
+                    },
+                }
                 derived = apply_derived_flavors(
                     group, params, pdk_spec, family, digest_devices_by_key
                 )
