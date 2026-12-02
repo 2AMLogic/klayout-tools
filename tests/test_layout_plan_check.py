@@ -219,3 +219,63 @@ def test_row_stack_violation(plan):
     bad = _mutate(gds, str(tmp / "stack_bad.gds"), _move_y(("c__", "ring__"), -50.0))
     response = check_layout_plan_document(request, bad, request_dir=str(tmp))
     assert [v["check"] for v in response["violations"]] == ["row_stack"]
+
+
+# --- auto spacing_um (issue #8613) -----------------------------------------
+#
+# An omitted `rows[].spacing_um` lets `execute` derive each pair's gap from
+# the neighbours' declared clearance, so `check` cannot hold the finished
+# layout to one number: it only requires that adjacent groups do not overlap.
+
+
+@pytest.fixture()
+def auto_spacing_plan(tmp_path):
+    root = tmp_path / "pdk_install"
+    (root / "sky130A" / "libs.tech").mkdir(parents=True)
+    (tmp_path / "empty.spice").write_text(".subckt empty\n.ends\n")
+    request = {
+        "netlist": {"path": "empty.spice", "top": "empty"},
+        "pdk": {"variant": "sky130A", "root": str(root)},
+        "device_groups": [
+            _strip("a", 2.0, 1.0),
+            _strip("b", 2.0, 1.0),
+            _strip("c", 2.0, 1.0),
+        ],
+        "rows": [{"order": ["a", "b", "c"], "align": "bottom"}],
+        "options": {"output": str(tmp_path / "auto.gds")},
+    }
+    response = execute_layout_plan_document(request, request_dir=str(tmp_path))
+    return request, response["gds_path"], tmp_path
+
+
+def test_auto_spacing_executed_layout_is_compliant(auto_spacing_plan):
+    request, gds, tmp = auto_spacing_plan
+    response = check_layout_plan_document(request, gds, request_dir=str(tmp))
+    assert response["compliant"], response["violations"]
+    assert response["status"] == "pass"
+    spacing = [c for c in response["checks"] if c["check"] == "row_spacing"]
+    assert [(c["status"], c["expected"]) for c in spacing] == [
+        ("pass", ">= 0 (auto spacing_um)"),
+        ("pass", ">= 0 (auto spacing_um)"),
+    ]
+
+
+def test_auto_spacing_widened_gap_is_still_compliant(auto_spacing_plan):
+    # Only non-overlap is required: a hand-widened gap (every later group
+    # shifted right with it) still honours an auto-spaced row.
+    request, gds, tmp = auto_spacing_plan
+    bad = _mutate(gds, str(tmp / "wider.gds"), _move(("b__", "c__"), 0.5))
+    response = check_layout_plan_document(request, bad, request_dir=str(tmp))
+    assert response["compliant"], response["violations"]
+
+
+def test_auto_spacing_overlap_is_row_spacing_violation(auto_spacing_plan):
+    request, gds, tmp = auto_spacing_plan
+    # Both strips are 2um wide with no declared clearance, so the derived gap
+    # is 0.0um; shifting "b" back onto "a"'s right edge overlaps the pair.
+    bad = _mutate(gds, str(tmp / "overlap.gds"), _move(("b__",), -0.5))
+    response = check_layout_plan_document(request, bad, request_dir=str(tmp))
+    assert [v["check"] for v in response["violations"]] == ["row_spacing"]
+    assert response["status"] == "fail"
+    assert response["violations"][0]["pair"] == ["a", "b"]
+    assert response["violations"][0]["observed"] == -0.5
