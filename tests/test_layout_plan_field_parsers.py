@@ -218,11 +218,14 @@ def test_parse_rows_normalises_numbers_and_defaults():
     assert parse_rows(
         [{"order": ["a", "b"], "spacing_um": 2, "margin_um": 0}], GROUP_IDS
     ) == [{"order": ["a", "b"], "spacing_um": 2.0, "align": "bottom", "margin_um": 0.0}]
-    # An absent *and* an explicit-null margin both mean "derive it later".
+    # An absent *and* an explicit-null margin both mean "derive it later",
+    # and an absent spacing_um means the same for the intra-row gap (#8613).
     for row in ({"order": ["a"]}, {"order": ["a"], "margin_um": None}):
         (parsed,) = parse_rows([row], GROUP_IDS)
         assert parsed["margin_um"] is None
-        assert parsed["spacing_um"] == 0.0
+        assert parsed["spacing_um"] is None
+    (parsed,) = parse_rows([{"order": ["a"], "spacing_um": 0}], GROUP_IDS)
+    assert parsed["spacing_um"] == 0.0  # explicit flush row, not "derive"
 
 
 # --- abutment ---------------------------------------------------------------

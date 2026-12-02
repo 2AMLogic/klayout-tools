@@ -24,6 +24,7 @@ from klayout_tools.gen_compose import (
     GenComposeError,
     _apply_orientation_um,
     _cleanup_points,
+    _explicit_placement_clearance_warnings,
     _orient_bbox_um,
     _orient_port,
     _parse_array_placement,
