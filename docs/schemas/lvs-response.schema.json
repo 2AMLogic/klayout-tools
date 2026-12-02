@@ -94,6 +94,17 @@
         "items": {"type": "array", "items": {"type": "string"}}
       }
     },
+    "same_nets_applied": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Issue #8670. Present only when the request declared hints.same_nets pairs: the declared [layout_net, reference_net] pairs in declaration order, by resolved net name, whether the comparer confirmed or refused each one (a refusal is a hints.rejected entry in mismatches[]). Omitted when no pair was declared, and on the netgen and klayout-runset engines. Replayed by --check --rerun.",
+      "items": {
+        "type": "array",
+        "items": {"type": "string"},
+        "minItems": 2,
+        "maxItems": 2
+      }
+    },
     "status": {"$ref": "#/$defs/status"},
     "power_connectivity": {"$ref": "#/$defs/power_connectivity"},
     "body_verification": {"$ref": "#/$defs/body_verification"},
