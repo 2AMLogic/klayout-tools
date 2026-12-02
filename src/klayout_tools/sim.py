@@ -3409,27 +3409,30 @@ def _run_sim_corners(
         bool(pre_completed),
         attach_job_id,
     )
+    backend_kwargs: dict[str, Any] = {
+        "netlist_path": dispatch_netlist_path,
+        "models_lib": models_lib,
+        "analysis": analysis,
+        "measurements_spec": per_corner_specs,
+        "timeout_s": timeout_s,
+        "keep_artifacts": keep_artifacts,
+        "want_waveforms": want_waveforms,
+        "artifacts_dir": artifacts_dir,
+        "max_workers": max_workers,
+        "request": request,
+        "deadline": deadline,
+        "initial_ppid": initial_ppid,
+        "checkpoint": checkpoint,
+        "probe_abort": probe_abort,
+        **local_engine_kwargs,
+    }
     if not dispatch_points and backend in OFFHOST_BACKENDS and attach_job_id is None:
         # An all-covered resume dispatches nothing (#5775).
         corners_new, backend_engine_version, remote_environment = [], None, None
     elif hosts == 1 or attach_job_id is not None:  # #5777: attach never fans out
         corners_new, backend_engine_version, remote_environment = _BACKENDS[backend](
             corner_points=dispatch_points,
-            netlist_path=dispatch_netlist_path,
-            models_lib=models_lib,
-            analysis=analysis,
-            measurements_spec=per_corner_specs,
-            timeout_s=timeout_s,
-            keep_artifacts=keep_artifacts,
-            want_waveforms=want_waveforms,
-            artifacts_dir=artifacts_dir,
-            max_workers=max_workers,
-            request=request,
-            deadline=deadline,
-            initial_ppid=initial_ppid,
-            checkpoint=checkpoint,
-            probe_abort=probe_abort,
-            **local_engine_kwargs,
+            **backend_kwargs,
             **(
                 {
                     "shard_fingerprint": shard_fingerprint,
@@ -3484,21 +3487,7 @@ def _run_sim_corners(
             return _BACKENDS[backend](
                 corner_points=shard_points,
                 concurrent_shards=len(dispatch_points) > 1,
-                netlist_path=dispatch_netlist_path,
-                models_lib=models_lib,
-                analysis=analysis,
-                measurements_spec=per_corner_specs,
-                timeout_s=timeout_s,
-                keep_artifacts=keep_artifacts,
-                want_waveforms=want_waveforms,
-                artifacts_dir=artifacts_dir,
-                max_workers=max_workers,
-                request=request,
-                deadline=deadline,
-                initial_ppid=initial_ppid,
-                checkpoint=checkpoint,
-                probe_abort=probe_abort,
-                **local_engine_kwargs,
+                **backend_kwargs,
             )
 
         corners_new, backend_engine_version, remote_environment = _run_sharded(
