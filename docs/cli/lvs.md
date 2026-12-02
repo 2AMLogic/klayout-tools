@@ -1498,11 +1498,65 @@ cascade.
 The same guard applies to a pre-extracted `layout.netlist` (issue #2972): a
 netlist written by `klt extract --pdk` carries PDK-bound `X` cards (e.g.
 `X$1 d g s b nfet_06v0 L=0.6U W=0.82U`) and is rejected with a layout-specific
-form-mismatch error naming the offending MOS subcircuits. There is no
-`layout.form` conversion; re-extract the layout without `--pdk` to get the
-plain-element form. `X` cards naming a deck's custom device classes (MoM
+form-mismatch error naming the offending MOS subcircuits. By default
+there is no conversion: re-extract the layout without `--pdk` to get the
+plain-element form, or, for a netlist written by another extractor (Magic's,
+say) that has no GDS to re-extract, opt in with `layout.form` below. `X` cards naming a deck's custom device classes (MoM
 capacitors, drawn resistors), non-MOS devices and subcircuits the file itself
 defines are not flagged (only a curated MOS subcircuit call is).
+
+### Conversion (opt-in): `layout.form = "subckt-call"` (issue #8306)
+
+`layout.form` accepts `"plain-element"` (today's behaviour, the refusal above
+for simulation-form input) and `"subckt-call"`, which converts a pre-extracted
+`layout.netlist` with the same converter as `reference.form: "subckt-call"`
+(`layout.deck`, `layout.device_map` and `layout.deck_options` as for
+`reference.*`). Any other value is an error naming the two allowed ones.
+`layout.form` is for `layout.netlist` only: with `layout.file` (inline
+extraction, which never writes the simulation form) it is an error. Without
+`layout.deck`, bare micrometre geometry (Magic's `w=0.87 l=2.89`) has no unit
+convention and the conversion fails saying so. The conversion is echoed as
+`layout_conversion` (`form`/`deck`/`device_map`/`deck_options`) and replayed by
+`--check --rerun`; a report without it replays as before.
+
+What is compared for a converted MOS card: the four terminals (D G S B), the
+device class (`nfet`/`pfet`; sky130's `sky130_fd_pr__pfet_01v8_hvt` is a
+curated model since #8306 and maps to `pfet`, so a high-Vt PMOS is not told
+from a regular one: `options.compare_mos_flavour` needs inline extraction) and
+`L`/`W`. `AS`/`AD`/`PS`/`PD` are dropped by the converter on **both** sides
+(a converted reference and a converted layout alike), reported per class in
+`device_parameter_coverage[].not_compared`, never kept on one side only. On the
+pinned AES case (997 NFETs, 997 hvt PFETs) the junction parameters are not the
+cause of the earlier 4,564 errors: see below.
+
+**Measured on LibreLane `netgen.lvs/001-success-top-level-pins`** (pin
+`b221000b404735ce46c2ad7665c5561e832f4a1e`, the two Verilog modules joined,
+five pin-order libraries, `reference.form: "gate-level-verilog"`, default
+options). Native Netgen 1.5.316: 0 errors clean, 1 error with the A input of
+`X_19987_` tied to `VGND`.
+
+| Engine | Input | Exit | Verdict | Wall |
+| --- | --- | ---: | --- | ---: |
+| klayout | clean | 3 | mismatch, 4,564 errors | 8 s |
+| klayout | fault | 3 | mismatch, 4,564 errors | 18 s |
+| netgen | clean | 3 | mismatch (1 device + 1 net class fragment) | 281 s |
+| netgen | fault | 1 | no verdict: netgen did not complete within the default 300 s | 316 s |
+| klayout, `flatten_layout`+`flatten_reference` | clean | 3 | mismatch, 404,531 errors | 60 s |
+| klayout, same flatten options | fault | 3 | mismatch, 404,531 errors | 58 s |
+
+**The clean netlist does not match, so the converter alone does not reproduce
+Netgen's verdict.** The layout converts completely (997 NFET + 997 PFET
+devices, no model unresolved). The mismatch comes from the reference: the
+planar `gate-level-verilog` conversion writes each library cell as a pin-only
+stub (no devices), while Magic's netlist defines every standard cell with its
+real transistors, so every cell body is `device.unmatched`. Flattening both
+sides leaves 302,114 layout devices against none. Replacing the layout's
+`sky130_fd_pr__*` cards with nothing (scratch copy) and flattening both sides
+reports `match` in 8 s, which isolates the cause to the cell bodies and rules
+out class naming and the dropped junction parameters. Clean and faulted
+netlists produce identical error counts, so the fault is not caught. Closing
+this needs the reference to carry the library cell bodies (as the FinFET
+`gate-level-verilog` route already does), which is a separate change.
 
 The mirror image — a plain-element reference whose `M` cards carry the PDK's
 own MOS **model** names (`M1 d g s b sg13_lv_nmos L=... W=...`, the form a
@@ -3409,6 +3463,7 @@ each resolves relative paths inside the document.
 | `layout.join_same_named_nets` | boolean | Optional, default `false`. With `layout.file` and `layout.deck`, `true` connects disjoint nets carrying the same label before inline extraction. See [Implicit connections by label](#implicit-connections-by-label). |
 | `layout.label_layers` | object\<string, [int, int] \| null\> | Optional, issue #2686. The request-document counterpart of `klt extract --label-layer <role>=<layer>/<datatype>` — the same `{"<role>": [layer, datatype] \| null}` shape as `klt extract`'s own `label_layers` request field (issue #2656). Re-points each named label role (`well`, `poly`, `metal<i>` — 0-based, index-aligned with the deck's metal stack) at the GDS purpose this layout actually wrote its net/pin name text on, *replacing* the deck's own pair for that role; `null` reads no label layer for that role. **Inline extraction only**: a non-empty value requires `layout.file` + `layout.deck` and is an application error (exit 1) on the pre-extracted `layout.netlist` shape, whose net names were fixed when it was extracted (unlike `layout.deck_options`, which that shape does honor). Omitting it, `null`, or `{}` extracts exactly as before this field existed. A value that is not an object, a role value that is neither `null` nor a `[layer, datatype]` pair of non-negative integers (no coercion — `true`, `8.0`, `"8/25"` are all rejected), and a role the deck has no slot for are all application errors. An applied override is echoed as the response's top-level `label_layers` field and replayed by `--check --rerun` — see "Reading names off a different label purpose" below. |
 | `layout.rename_declared_pins` | boolean | Optional, issue #2854, default `false`. The request-document counterpart of `klt extract --rename-declared-pins`: renames each surviving promoted pin net whose comma-joined component labels contain **exactly one** `layout.declared_pins` name to that name, so the layout side's pin names are the canonical interface names — which is what lets `options.anchor_top_level_pins` pair a boundary pin with a same-named reference pin even when the boundary conductor carries extra drawn labels (a macro's internal node label plus the parent's boundary label, extracted as one joined `Y\|dout`-style name). A net matching 2+ declared names is reported as a `pin.declared_short` `mismatches[]` entry (a short between interface pins — reported, never repaired); a rename colliding with an existing net name is skipped and stays extract-report-only. **Inline extraction only** — like `top_cell_pins`/`declared_pins` it has no effect on a pre-extracted `layout.netlist`, whose pins are already fixed. A non-boolean value, and `true` without `layout.declared_pins` or `layout.def_pins`, are request errors (exit 1). `false` (the default) is byte-identical to before this field existed. An applied `true` is echoed as the response's top-level `rename_declared_pins` and replayed by `--check --rerun` (issue #8203). See `klt extract`'s "Renaming promoted pins to their declared name" section ([`docs/cli/extract.md`](extract.md)) for the full mechanism. |
+| `layout.form` | string | Optional, issue #8306. `"plain-element"` (default behaviour) or `"subckt-call"`; see "Conversion (opt-in): `layout.form`". `layout.netlist` only. Echoed as `layout_conversion` and replayed by `--check --rerun`. Also accepts `layout.device_map` with the same shape as `reference.device_map`. |
 | `layout.def_net_names` | boolean | Optional, issue #4347, default `false`. The request-document counterpart of `klt extract --def-net-names`: recovers the design's real net names from the DEF-merged GDS that `klt place-and-route` writes (property 1 on routed shapes). **Inline extraction only**: `true` on the pre-extracted `layout.netlist` shape, or a non-boolean, is a request error (exit 1). Echoed as the response's top-level `def_net_names` (only when `true`) and replayed by `--check --rerun`. `false` is byte-identical to before this field existed. |
 | `layout.def_pins` | string | Optional, issue #4347. The request-document counterpart of `klt extract --def-pins`: a DEF path (relative paths resolve against the request document's directory) whose `PINS` section supplies the declared top-level port net names, reconciling promoted pins against the design's real interface. Also satisfies `layout.rename_declared_pins` without `layout.declared_pins`. A DEF with no parseable `PINS` section, a non-string value, or use on the pre-extracted `layout.netlist` shape is a request error (exit 1). Echoed as given as the response's top-level `def_pins` and replayed by `--check --rerun` (a relative path then resolves against the current directory). |
 | `layout.abstract_cells` | string \| array\<string\> | Optional, issue #2853. The request-document counterpart of `klt extract --abstract-cells <glob>` (issue #620): the same shape `klt extract`'s own `abstract_cells` request field takes (a bare string is a one-element list). Every instantiated cell whose name matches one of these `fnmatch` globs is extracted as a pin-only black box: its devices are erased, and its pins are resolved from in-cell labels or `layout.abstract_cell_lef`. It does not contribute devices to the flat top circuit. One request can then compare a transistor-level region next to placed cells against a reference carrying pin-only stubs for those cells (see "Mixed-level LVS" below). **Inline extraction only**: a non-empty value on the pre-extracted `layout.netlist` shape is an application error (exit 1). Abstract with `klt extract --abstract-cells` instead, or give `layout.file`. Omitting it, or giving `null` or `[]`, extracts exactly as before this field existed. A value that is neither a string nor an array of strings is an application error. Echoed as the response's top-level `abstract_cells`, with the per-cell report as `abstracted_cells`, and replayed by `--check --rerun`. |
@@ -4087,6 +4142,19 @@ Scope and non-triggers:
   and the `Resistor`-marked `ppolyf_u_1k` are separate deck entries told apart
   by drawn layers, not by an option, so a reference naming both is satisfiable
   and silent here.
+- Voltage area is one of those drawn layers (issue #8351). Like the foundry
+  runset, the deck splits the `Resistor`-marked body on Dualgate (55/0): outside
+  Dualgate it extracts as `ppolyf_u_{1k,2k,3k}`, inside as the 6.0 V-area
+  `ppolyf_u_{1k,2k,3k}_6p0`, each set its own `poly_res` family. A reference
+  naming `ppolyf_u_2k` and `ppolyf_u_2k_6p0` is therefore satisfiable. A 6 V
+  name against a 3.3 V body (or the reverse) is an ordinary class mismatch,
+  never a match. The `subckt-call` converter (`reference.deck: "gf180mcu"`)
+  accepts all six names with no `device_map`.
+- The two name inventories differ. LVS follows the foundry runset, which names
+  all three `_6p0` classes; the installed `sm141064.ngspice` declares
+  `ppolyf_u_1k_6p0` and `ppolyf_u_2k_6p0` but no `ppolyf_u_3k_6p0`, so a
+  simulation-derived reference can only name those two. Bodies inside DNWELL
+  (`_dw`, `_6p0_dw`) are not extracted at all yet (issue #8355).
 
 #### `device.bulk_ignored`: `options.ignore_mos_bulk` disconnected MOS bulks before comparing
 

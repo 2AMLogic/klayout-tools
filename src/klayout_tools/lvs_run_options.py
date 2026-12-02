@@ -32,6 +32,7 @@ from .lvs_layout_short_nets import parse_layout_short_nets
 from .lvs_mismatch import _parse_parameter_tolerance
 from .lvs_mos_options import parse_ignore_mos_bulk
 from .lvs_power import _parse_power_connectivity
+from .lvs_replay import _layout_conversion_echo
 from .lvs_supply import parse_supply_nets
 from .lvs_timeout import parse_compare_timeout
 
@@ -77,6 +78,7 @@ class _LvsRunOptions:
     flatten_layout: Any
     netgen_setup_echo: Any
     layout_short_nets: Any
+    layout_conversion_echo: Any
 
 
 def _parse_flatten_reference(
@@ -302,4 +304,5 @@ def _parse_lvs_run_options(
         flatten_layout=flatten_layout,
         netgen_setup_echo=netgen_setup_echo,
         layout_short_nets=layout_short_nets,
+        layout_conversion_echo=_layout_conversion_echo(layout_spec),
     )

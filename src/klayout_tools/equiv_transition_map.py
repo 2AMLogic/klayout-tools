@@ -103,8 +103,13 @@ def _registers(module: dict[str, Any]) -> tuple[list[Register], str | None]:
 def _grouped(
     gold: list[Register], gate: list[Register]
 ) -> dict[object, dict[str, list[int]]]:
-    """Union-find over ``("gold"|"gate", index)`` nodes joined through every
-    shared stable key: ``{root: {"gold": [...], "gate": [...]}}``."""
+    """Union-find over ``("reg", "gold"|"gate", index)`` nodes joined through
+    every shared stable key: ``{root: {"gold": [...], "gate": [...]}}``.
+
+    The ``"reg"`` tag keeps a register node from ever equalling a
+    ``(net name, bit index)`` stable key in the shared ``parent`` dict;
+    untagged, a public net named ``gold`` or ``gate`` aliased a register
+    node and unioned unrelated registers (issue #8272)."""
 
     parent: dict[object, object] = {}
 
@@ -117,11 +122,11 @@ def _grouped(
     for side, registers in (("gold", gold), ("gate", gate)):
         for index, register in enumerate(registers):
             for key in register.keys:
-                parent[find((side, index))] = find(key)
+                parent[find(("reg", side, index))] = find(key)
     groups: dict[object, dict[str, list[int]]] = {}
     for side, registers in (("gold", gold), ("gate", gate)):
         for index in range(len(registers)):
-            root = find((side, index))
+            root = find(("reg", side, index))
             groups.setdefault(root, {"gold": [], "gate": []})[side].append(index)
     return groups
 
