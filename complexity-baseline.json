@@ -234,16 +234,6 @@
       "complexity": 15
     },
     {
-      "file": "src/klayout_tools/extract_report.py",
-      "function": "_describe_devices",
-      "complexity": 14
-    },
-    {
-      "file": "src/klayout_tools/extract_report.py",
-      "function": "_describe_matched_device_groups",
-      "complexity": 11
-    },
-    {
       "file": "src/klayout_tools/extract_validate.py",
       "function": "validate_run_extract_args",
       "complexity": 17

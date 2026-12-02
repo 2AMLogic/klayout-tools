@@ -60,6 +60,8 @@ from typing import Any
 
 from .drc_butted_diffusion import (
     ButtedEdgeSelection,
+    _joined_region,
+    _layer_str,
     butted_edge_selection,
     rest_pairs,
     run_butted_edge_check,
@@ -408,20 +410,3 @@ def _separation_pairs(
             )
         )
     return pairs
-
-
-def _joined_region(cell: Any, layout: Any, layers: tuple[tuple[int, int], ...]) -> Any:
-    """Merged union of ``layers``' recursive shapes in ``cell``; a layer absent
-    from the stream contributes nothing."""
-    import klayout.db as kdb
-
-    region = kdb.Region()
-    for layer in layers:
-        index = layout.find_layer(*layer)
-        if index is not None:
-            region += kdb.Region(cell.begin_shapes_rec(index))
-    return region.merged()
-
-
-def _layer_str(layer: tuple[int, int]) -> str:
-    return f"{layer[0]}/{layer[1]}"
