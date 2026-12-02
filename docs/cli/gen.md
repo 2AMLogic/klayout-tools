@@ -157,14 +157,12 @@ dimension is now independently checkable — see the note itself.)
 | `pdk_cell` | yes | yes | yes | yes (family-agnostic, reads `libs.ref`) |
 
 **Vendor PCell library (`--pdk-pcell`) availability, per family (issue
-#8620).** Every "yes" above is about klt's *built-in* generators. A PDK's
-*own* PCell library — the authoritative drawing of that PDK's devices, reached
-with `klt gen --pdk-pcell` / `--list-pdk-pcells` and probed by
-[`klt pdk pcell-check`](pdk.md#klt-pdk-pcell-check) — is a separate thing, and
-whether it is reachable here depends on the family *and* on the install. The
-built-in generators draw klt's own geometry, which is not the vendor cell's
-(and "yes" means curated-deck-clean, as above), so a design that needs the
-vendor cell must check reachability first rather than assume it:
+#8620).** The table covers klt's built-in generators.
+[`pdk_cell`](#pdk_cell-any-pdk-fixed-gds-cell-issue-5290) places fixed vendor
+GDS, and on `sg13g2`, `bjt_array` instantiates a PDK HBT. Both work
+independently of the vendor Python PCell library. For `klt gen --pdk-pcell`,
+use [`klt pdk pcell-check`](pdk.md#klt-pdk-pcell-check) to check library
+availability on your install and `--list-pdk-pcells` to list the cells.
 
 - **`sky130` (sky130A): not reachable in a stock klt environment.** The
   vendor `cells` package imports `gdsfactory` (and `kfactory`), which klt does
@@ -172,8 +170,8 @@ vendor cell must check reachability first rather than assume it:
   exit `0`), `klt pdk pcell-check` exits `5`, and `--pdk-pcell` fails with an
   application error (exit `1`) naming the missing module. The Phase-1 table
   below records this for the volare install; it was also reported on open_pdks
-  `f6eeac7dad08`. **Fallback: `mos_array` / `res_array`** (and the other
-  built-in generators). Installing the named modules into the environment is
+  `f6eeac7dad08`. The built-in fallbacks `mos_array` and `res_array` draw
+  klt's own device geometry. Installing the named modules into the environment is
   the documented route to the vendor library; it has not been verified end to
   end here.
 - **`gf180mcu`: depends on the install and on the package.** open_pdks builds
@@ -194,16 +192,13 @@ vendor cell must check reachability first rather than assume it:
   here — run `klt pdk pcell-check --pdk ihp-sg13cmos5l` on the install in
   hand.
 
-**`pcell-check` exit `5` is not "no usable vendor PCells".** Exit `5` and a
-non-empty `unavailable` list mean *at least one* PCell package failed to
-import. Read `libraries[]` (see [`--list-pdk-pcells`
-JSON](#--list-pdk-pcells-json)) for what did load, as the `gf180mcuD` case
-above shows. Fixed, pre-drawn PDK cells do not need a PCell import at all:
-see [`pdk_cell`](#pdk_cell-any-pdk-fixed-gds-cell-issue-5290). Mechanics of
-the `unavailable[].reason` strings and why klt does not vendor or shim
-`gdsfactory` are in [Phase 1
-scope](#phase-1-scope-packages-that-import-with-no-extra-compat-layer), not
-repeated here.
+**Reading `pcell-check` exit `5`.** The probe reported at least one
+unavailable PCell package or library. In the JSON output, check
+`unavailable[].reason` for the cause and `libraries[]` for the libraries you
+can use. Both lists can contain entries, as in the open_pdks `gf180mcuD`
+example above. See the [JSON fields](#--list-pdk-pcells-json) and
+[Phase 1 scope](#phase-1-scope-packages-that-import-with-no-extra-compat-layer)
+for details on probe results and vendor dependencies.
 
 **gf180mcu — `mos_array`'s unit-device geometry was margined against the
 six-rule signoff gap (issue #1577), but this remains an *unverified*
