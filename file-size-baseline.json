@@ -448,10 +448,6 @@
       "lines": 568
     },
     {
-      "path": "src/klayout_tools/precheck.py",
-      "lines": 515
-    },
-    {
       "path": "src/klayout_tools/probit.py",
       "lines": 837
     },

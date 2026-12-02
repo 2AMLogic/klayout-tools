@@ -509,11 +509,6 @@
       "complexity": 14
     },
     {
-      "file": "src/klayout_tools/precheck.py",
-      "function": "_check_pin_labels_over_drawing",
-      "complexity": 14
-    },
-    {
       "file": "src/klayout_tools/render.py",
       "function": "render_report",
       "complexity": 21
@@ -577,11 +572,6 @@
       "file": "src/klayout_tools/size_topology.py",
       "function": "_run_topology_size",
       "complexity": 18
-    },
-    {
-      "file": "src/klayout_tools/stats.py",
-      "function": "_instance_weights",
-      "complexity": 14
     },
     {
       "file": "src/klayout_tools/synthesize.py",

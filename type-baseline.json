@@ -2505,12 +2505,6 @@
       "count": 1
     },
     {
-      "file": "src/klayout_tools/stats.py",
-      "code": "assignment",
-      "message": "Incompatible types in assignment (expression has type \"Cell | None\", variable has type \"Cell\")",
-      "count": 1
-    },
-    {
       "file": "src/klayout_tools/synthesize.py",
       "code": "arg-type",
       "message": "Argument 1 to \"isabs\" has incompatible type \"str | None\"; expected \"str | bytes | PathLike[str] | PathLike[bytes]\"",

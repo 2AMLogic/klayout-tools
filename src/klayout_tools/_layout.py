@@ -210,6 +210,26 @@ def cells_in_hierarchy(layout: kdb.Layout, top_cell: kdb.Cell) -> list[kdb.Cell]
     return [top_cell] + [layout.cell(idx) for idx in top_cell.called_cells()]
 
 
+def cell_placement_weights(
+    layout: kdb.Layout, scope_cell_indices: set[int] | None = None
+) -> dict[int, int]:
+    """How many times each cell definition is placed: each ``Instance.size()`` (``na
+    * nb`` for an array) compounds the parent's weight down a chain and adds across
+    diamond paths, in ``each_cell_top_down()`` order (every parent first); a cell
+    still unweighted when visited is a root (1). ``scope_cell_indices`` limits the walk.
+    """
+    weights: dict[int, int] = {}
+    for cell_index in layout.each_cell_top_down():
+        if scope_cell_indices is not None and cell_index not in scope_cell_indices:
+            continue
+        weight = weights.setdefault(cell_index, 1)
+        for inst in layout.cell(cell_index).each_inst():
+            child = inst.cell_index
+            if scope_cell_indices is None or child in scope_cell_indices:
+                weights[child] = weights.get(child, 0) + weight * inst.size()
+    return weights
+
+
 def bbox_um_dict(box: kdb.Box, dbu: float) -> dict[str, float]:
     """Convert a ``kdb.Box`` to a JSON-serialisable ``left``/``bottom``/
     ``right``/``top``/``width``/``height`` dict, scaled from database units
