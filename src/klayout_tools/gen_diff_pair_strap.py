@@ -357,11 +357,14 @@ def _strap_layout_um(
     opposite rows -- still reports one port per device terminal, anchored
     on the single rail the device actually has.
     """
-    sd_window = (
-        (0.0, unit["height_um"]) if sd_channel_um <= 0.0 else (-sd_channel_um, 0.0)
-    )
+    sd_window_lo_um: float
+    sd_window_hi_um: float
+    if sd_channel_um <= 0.0:
+        sd_window_lo_um, sd_window_hi_um = 0.0, unit["height_um"]
+    else:
+        sd_window_lo_um, sd_window_hi_um = -sd_channel_um, 0.0
     row_tracks = {
-        row: _strap_track_centers_um(*sd_window, 4, grid_um)
+        row: _strap_track_centers_um(sd_window_lo_um, sd_window_hi_um, 4, grid_um)
         + _strap_track_centers_um(pad_metal_lo_um, pad_metal_hi_um, 2, grid_um)
         for row in (0, 1)
     }
