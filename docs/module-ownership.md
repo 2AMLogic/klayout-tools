@@ -30,7 +30,7 @@ The `characterize` verb turns one standard cell's SPICE netlist — or a batch o
 - **characterize_cmd** (`cli/characterize_cmd.py`): CLI interface, JSON envelope output, request document handling
 - **characterize** (`characterize.py`): Core extraction engine — request resolution, single-deck grid stimulus generation, `klt sim` driving, `.meas` reshape into NLDM tables, and the `native/statime` round-trip check
 - **characterize_arcs** (`characterize_arcs.py`): Liberty boolean-`function` parsing and combinational timing-arc derivation — which arcs exist, each arc's `timing_sense`, and the side-input state it must be measured under. Pure logic, no simulation
-- **liberty_writer** (`liberty_writer.py`): Liberty **write** path — the NLDM data model (`Library`/`Cell`/`Pin`/`TimingArc`/`InternalPower`/`LeakagePower`/`Table2D`) and its renderer. The counterpart to `native/statime/src/liberty.rs`'s reader; deliberately Python rather than Rust (see that module's docstring for the rationale)
+- **liberty_writer** (`liberty_writer.py`) renders Liberty text and re-exports the NLDM data model from `liberty_writer_model.py`, including `Library`, `Cell`, `Pin`, `TimingArc`, `ConstraintArc`, `InternalPower`, `LeakagePower`, and `Table2D`. The writer's docstring explains how it complements the reader in `native/statime/src/liberty.rs`.
 - **liberty_compare** (`liberty_compare.py`): arc-by-arc comparison of two Liberty files (delay, transition, internal power, leakage) under per-field `max(rel * |ref|, abs)` tolerances — the `--compare-to` accuracy harness. Pure: two paths in, a JSON-serialisable report out
 
 ### deck
@@ -148,8 +148,10 @@ The `size` verb solves a device's width from a gm/Id target and a current budget
 
 - **size_cmd** (`cli/size_cmd.py`): CLI interface, JSON envelope output, request document handling
 - **size** (`size.py`): Request/response envelope and the single-device solver — request parsing, the `sizing_corner` solve (`_solve_sizing_corner` plus its corner-verification and aggregate-status helpers), the `worst_case_margin` minimax search (`_run_worst_case_margin` and helpers), and the design-centering growth pass
-- **size_sweep** (`size_sweep.py`): The acyclic ngspice sweep leaf (issue #8283) — device sweep deck generation, the `ngspice -b` runner, the sweep-log parser, operating-point normalization, and the log-space curve math both solvers interpolate with; imports nothing from the other two
-- **size_topology** (`size_topology.py`): Coupled `diff_pair_mirror_tail` topology sizing (issue #768) — topology request parsing, the joint deck writer, the joint gm/Id solve, and per-instance reporting
+- **size_sweep** (`size_sweep.py`): The acyclic ngspice sweep leaf (issue #8283) — device sweep deck generation, the `ngspice -b` runner, the sweep-log parser, operating-point normalization, and the log-space curve math both solvers interpolate with; imports nothing from the solver or reporting modules
+- **size_topology** (`size_topology.py`): Coupled `diff_pair_mirror_tail` topology sizing orchestration (issue #768, split in #8659) — topology request parsing, Phase A per-role curve characterization (`_characterize_topology_roles`), and Phase B orchestration (`_run_topology_size`)
+- **size_topology_solve** (`size_topology_solve.py`): Coupled `diff_pair_mirror_tail` joint solver and SPICE deck/log helpers (issue #8659) — topology instance/role metadata, single-role curve inversion (`_invert_curve`), the coupled fixed-point iteration (`_run_joint_solve`), the `diff_pair_mirror_tail` deck writer (`_write_topology_deck`), and its log parser (`_parse_topology_log`)
+- **size_topology_report** (`size_topology_report.py`): Coupled `diff_pair_mirror_tail` reporting (issue #8659) — measured coupled-bias summary (`_measured_bias`), per-instance operating-point and rationale assembly (`_build_topology_device_results`, `_instance_rationale`), and method/error envelope builders (`_topology_method`, `_topology_error_payload`)
 
 ### sta
 

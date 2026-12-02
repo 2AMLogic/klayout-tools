@@ -14,6 +14,20 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`klt layout-plan` accepts an explicit `null` for `rows[].spacing_um`**
+  (issue #8660, 2026-12-02, additive — no `schema_version` change): the
+  normalized plan has echoed an omitted `spacing_um` as `null` since #8613,
+  but the request parser refused that `null` (`request.rows[N].spacing_um
+  must be a number`, exit 2) while the same row's `margin_um: null` was
+  accepted, so a response's `rows[]` could not be copied back into a
+  request. Omission and `null` now mean the same thing for both fields —
+  derive the gap at execute time — and a number, including `0.0`, still
+  overrides it. `docs/schemas/layout-plan-request.schema.json` admits
+  `number | null` for both `spacing_um` and `margin_um` (the latter was
+  already accepted by the parser but rejected by the published schema),
+  keeping `minimum: 0`. Strings, booleans and negative numbers remain usage
+  errors.
+
 - **`klt layout-plan execute` derives a `cap_array` group's plate from the
   netlist capacitor** (issue #8615, 2026-12-02, no JSON shape change —
   `resolved_params` and `warnings[]` gain values, no new fields): the digest
@@ -27,6 +41,20 @@ not `klt --version`, if you need to detect this kind of drift. See
   rectangle keeps the generator default with a `warnings[]` entry naming it,
   as does a `connect: "parallel"`/`stack: 2` bank (its netlist device is the
   whole bank, not a unit).
+
+- **`klt sim --resume` leaves a shard map `--attach` can read** (issue #8440,
+  2026-12-02, no JSON shape change — `batch-shards.json` `schema_version`
+  unchanged): a resumed sharded `batch` run re-split the outstanding units into
+  replacement shards that took indices `0..hosts-1` and overwrote the entries of
+  the shards it had just harvested. The map then described part of the request,
+  so `--attach <batch-shards.json> --collect-partial` given the original request
+  recovered none of the completed units (all `lost_shard`), and a second
+  interruption lost the record of the shards that had finished. The map now
+  keeps the harvested shards after the replacement ones, and `--attach` groups
+  shards by each entry's recorded `units` (checked against `units_sha256`)
+  instead of slicing the request by `hosts`, so contiguous and scattered
+  completed shards are both recovered, in request order, with nothing submitted.
+  `hosts` counts every listed shard; an unresumed map reads exactly as before.
 
 - **`klt sim --resume` / `--attach` no longer reuse Monte Carlo samples drawn
   from another seed** (issue #8390, 2026-11-30, no JSON shape change — `klt

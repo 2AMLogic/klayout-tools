@@ -1293,7 +1293,20 @@ unchanged is launched under its recorded job id instead), and
 each such skip of a launched shard prints one stderr notice —
 `klt sim: notice: --resume did not harvest shard <i> (job <id>): <reason>`
 with the reason `status unreadable`, `remote state <state>`, or
-`shard grouping not recoverable`. A map
+`shard grouping not recoverable`. Before dispatch, resume writes all replacement shards and the
+harvested shards together in one atomic update. Each harvested shard keeps
+its original job ID, unit list and collection state. The map covers every unit
+once, and `hosts` counts all listed shards. An interrupted resume leaves the
+previous map or the complete replacement map on disk.
+([#8440](https://github.com/2AMLogic/klayout-tools/issues/8440))
+
+Given the original request, `--attach <batch-shards.json> [--collect-partial]`
+uses only entries with an index below `hosts`. It checks each recorded
+`units` list against its `units_sha256` and rejects entries with unknown or
+repeated units. For a legacy entry without `units`, the client recovers the
+original partition slice whose digest matches the job. Attach reports any
+uncovered units as `lost_shard`. A further `--resume` can use the same map,
+which retains `schema_version: 1`. A map
 written for a different request refuses with
 `error.code: "resume_fingerprint_mismatch"` rather than attaching stale
 results. `--attach <batch-shards.json> --collect-partial` remains the

@@ -1061,7 +1061,8 @@ the same choice `klt lvs` made for its own second input
 
 `klt lvs` carries its own extra key on the same footing (issue #2693):
 `provenance.pin_order_sources`, present **only** when `reference.form` is
-`"gate-level-verilog"`, is one `{library, path, cells}` record per
+`"gate-level-verilog"`, is one `{library, path, cells, sha256}` record (plus
+`includes` when the library `.include`s other files) per
 `.spice`/`.cdl` pin-order file the run actually read, in read order
 (`library: null` for a `reference.pin_order_files` entry, which belongs to no
 named library). That form resolves each instantiated cell's pin order from a

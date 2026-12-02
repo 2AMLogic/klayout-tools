@@ -1,0 +1,204 @@
+{
+  "schema_version": 3,
+  "engine": "netgen",
+  "layout": {
+    "path": "layout.spice",
+    "scope": "repo"
+  },
+  "layout_conversion": {
+    "form": "subckt-call",
+    "deck": "sky130",
+    "device_map": null,
+    "deck_options": null
+  },
+  "reference": {
+    "path": "ref.v",
+    "scope": "repo"
+  },
+  "top": "TOP",
+  "reference_top": "TOP",
+  "reference_conversion": {
+    "form": "gate-level-verilog",
+    "library": null,
+    "pdk": null,
+    "pdk_root": null,
+    "pin_order_files": [
+      "@DIR@/buf_lib.spice"
+    ]
+  },
+  "parameter_tolerance": null,
+  "options": {
+    "combine_devices": false,
+    "combine_devices_per_circuit": null,
+    "combine_devices_max_attempts": 5,
+    "flatten_layout": false,
+    "flatten_reference": false,
+    "netgen_setup": "@DIR@/setup.tcl",
+    "parameter_tolerance": null,
+    "compare_parameters": null,
+    "power_connectivity": null,
+    "anchor_top_level_pins": null,
+    "strict_top_level_pin_count": false,
+    "compare_mos_flavour": false,
+    "ignore_mos_bulk": false,
+    "supply_nets": [
+      "GND",
+      "VCC",
+      "VDD",
+      "VGND",
+      "VPWR",
+      "VSS"
+    ],
+    "finfet_bulk": null,
+    "normalize_stacks": false
+  },
+  "hints_applied": null,
+  "constant_nets_applied": null,
+  "status": "mismatch",
+  "power_connectivity": {
+    "status": "unchecked",
+    "reason": "no power/ground pin universe could be derived from the reference library's own pin-order data -- nothing establishes which of this design's pins are power/ground pins",
+    "power_pins": [],
+    "power_pins_derivation": {
+      "rule": "declared-by-every-instantiated-master",
+      "masters": [
+        "SKY130_FD_SC_HD__BUF_1"
+      ],
+      "master_count": 1,
+      "corroborated": false,
+      "reason": "the reference instantiates a single standard-cell master (SKY130_FD_SC_HD__BUF_1), so no second master can corroborate which of its declared-but-unconnected pins are supplies -- a signal pin left dangling on that master is indistinguishable here from a power/ground pin (see docs/cli/lvs.md, \"power_pins_derivation\")"
+    },
+    "instance_count": 0,
+    "expected_nets": null,
+    "unchecked_expected_pins": [],
+    "excluded_pins": [],
+    "well_pin_method": null,
+    "substrate_pin_method": null,
+    "findings": [],
+    "finding_count": 0
+  },
+  "body_verification": {
+    "status": "unchecked",
+    "reason": "no MOS device was eligible for the body check: the layout's top circuit extracted no 'nfet' or 'pfet' device, under either the deck's generic class names or their compare_mos_flavour-suffixed variants (e.g. 'nfet__<flavour>'), so there was no body terminal to inspect and this run verified nothing about the device bodies",
+    "device_classes": [],
+    "device_count": 0,
+    "inspected_count": 0,
+    "findings": [],
+    "finding_count": 0
+  },
+  "top_level_pin_anchoring": {
+    "enabled": false,
+    "anchored_pin_count": 0
+  },
+  "device_parameter_coverage": null,
+  "mismatches_omitted": false,
+  "mismatch_count": 1,
+  "error_count": 1,
+  "category_counts": {
+    "net.unmatched": 1
+  },
+  "category_error_counts": {
+    "net.unmatched": 1
+  },
+  "counts": {
+    "nets": {
+      "layout": 4,
+      "reference": 4,
+      "matched": 0
+    },
+    "devices": {
+      "layout": 0,
+      "reference": 0,
+      "matched": 0
+    },
+    "pins": {
+      "layout": 4,
+      "reference": 4,
+      "matched": 0
+    }
+  },
+  "pin_set_difference": {
+    "deck_synthesized_layout_pins": [],
+    "layout_only_pins": [],
+    "layout_only_pins_count": 0,
+    "layout_only_pins_truncated": false,
+    "reference_only_pins": [],
+    "reference_only_pins_count": 0,
+    "reference_only_pins_truncated": false
+  },
+  "ignored_layers": [],
+  "warnings": [],
+  "device_classes": [
+    "nfet",
+    "pfet",
+    "pnp",
+    "sky130_fd_pr__model__cap_mim",
+    "sky130_fd_pr__model__cap_mim_m4",
+    "resistor",
+    "diode_pw2nd_05v5",
+    "diode_pw2nd_05v5_lvt",
+    "diode_pw2nd_05v5_nvt",
+    "diode_pw2nd_11v0",
+    "diode_pd2nw_05v5",
+    "diode_pd2nw_05v5_lvt",
+    "diode_pd2nw_05v5_hvt",
+    "diode_pd2nw_11v0"
+  ],
+  "environment": {
+    "engine": "netgen",
+    "engine_version": "1.5.133",
+    "netgen_binary": "netgen",
+    "layout_sha256": "0602368ba60e2ea43f67f6a5fe358e5e1ebb4aa4dbdda381c72114844d094a74",
+    "layout_netlist_closure": [
+      {
+        "path": "layout.spice",
+        "scope": "repo",
+        "sha256": "0602368ba60e2ea43f67f6a5fe358e5e1ebb4aa4dbdda381c72114844d094a74"
+      }
+    ],
+    "reference_sha256": "d2656e4bb1c69fd44d1b1127118815ee858093c45c34dd551bb96b6005a5fb9e",
+    "extracted_netlist": null
+  },
+  "provenance": {
+    "klt_version": "0.9.3.dev6955+g18a0d0d36285",
+    "klt_git_commit": null,
+    "klt_reinstall_spec": null,
+    "klayout_version": "0.30.13",
+    "pdk": null,
+    "deck": {
+      "name": "sky130",
+      "content_hash": "sha256:a12234d5571813c9f89b3dc0ff8d2a42600ea72276c29cef92b4985e4ab0f20b",
+      "released": false
+    },
+    "input": {
+      "content_hash": "sha256:0602368ba60e2ea43f67f6a5fe358e5e1ebb4aa4dbdda381c72114844d094a74",
+      "role": "netlist"
+    },
+    "klayout_version_mismatch": false,
+    "pin_order_sources": [
+      {
+        "library": null,
+        "path": "@DIR@/buf_lib.spice",
+        "cells": 1
+      }
+    ]
+  },
+  "mismatches": [
+    {
+      "category": "net.unmatched",
+      "severity": "error",
+      "description": "netgen reported one or more net mismatch(es) -- see the 'details.raw' field for netgen's own side-by-side report",
+      "side": "both",
+      "net": null,
+      "device": null,
+      "property": null,
+      "details": {
+        "raw": "NET mismatches: Class fragments follow (with fanout counts):\nCircuit 1: TOP                             |Circuit 2: TOP                             \n\n---------------------------------------------------------------------------------------\nNet: A                                     |Net: X                                     \n  SKY130_FD_SC_HD__BUF_1/A = 1             |  SKY130_FD_SC_HD__BUF_1/X = 1             \n                                           |                                           \nNet: X                                     |Net: A                                     \n  SKY130_FD_SC_HD__BUF_1/X = 1             |  SKY130_FD_SC_HD__BUF_1/A = 1             \n---------------------------------------------------------------------------------------\n\n---------------------------------------------------------------------------------------\nNet: VPWR                                  |Net: VPWR                                  \n  SKY130_FD_SC_HD__BUF_1/VPWR = 1          |  SKY130_FD_SC_HD__BUF_1/VPB = 1           \n  SKY130_FD_SC_HD__BUF_1/VPB = 1           |  SKY130_FD_SC_HD__BUF_1/VPWR = 1          \n                                           |                                           \nNet: VGND                                  |Net: VGND                                  \n  SKY130_FD_SC_HD__BUF_1/VGND = 1          |  SKY130_FD_SC_HD__BUF_1/VGND = 1          \n  SKY130_FD_SC_HD__BUF_1/VNB = 1           |  SKY130_FD_SC_HD__BUF_1/VNB = 1           \n---------------------------------------------------------------------------------------\nNetlists do not match.\nNetlists do not match."
+      },
+      "circuit": null,
+      "instance": null,
+      "subcircuit": null
+    }
+  ],
+  "net_correspondence": []
+}

@@ -1830,9 +1830,9 @@ def _deck_resistor_values(
 ) -> dict[str, Callable[[float, float], float]]:
     """``{<lower-cased class>: (L_um, W_um) -> R}`` for each requested class
     ``deck`` models with a sheet resistance (issue #2905), built on
-    ``extract.resistor_r_ohm_for_geometry`` so the reference side can never
-    drift from ``klt extract``'s ``r_ohm``. Best-effort: an unresolvable deck
-    yields ``{}`` (:func:`build_subckt_map` owns the authoritative error)."""
+    ``extract_device_corrections.resistor_r_ohm_for_geometry`` so the reference
+    side can never drift from ``klt extract``'s ``r_ohm``. Best-effort: an unresolvable
+    deck yields ``{}`` (:func:`build_subckt_map` owns the authoritative error)."""
     if not deck or not classes:
         return {}
     from .decks import (
@@ -1840,7 +1840,7 @@ def _deck_resistor_values(
         UnknownExtractionDeckError,
         get_extraction_deck,
     )
-    from .extract import resistor_r_ohm_for_geometry
+    from .extract_device_corrections import resistor_r_ohm_for_geometry
 
     try:
         resolved = get_extraction_deck(deck, deck_options)
