@@ -416,7 +416,7 @@ def prepare_sdf_annotation(
     # pass runs before the bus-port-source pass so entries it claimed keep
     # their class and are not double counted.
     annotate_source_path, sources, output_concat = _apply_sdf_alias_port_drop(
-        annotate_source_path, output_dir, sources, hdl_toplevel, pre_dropped_counts
+        annotate_source_path, output_dir, sources, sdf_module, pre_dropped_counts
     )
     annotate_source_path = _write_sdf_drop_step(
         _drop_sdf_zero_delay_physical_only_interconnects(
@@ -434,7 +434,7 @@ def prepare_sdf_annotation(
         annotate_source_path, output_dir, sdf_ports, pre_dropped_counts
     )
     annotate_source_path = _apply_sdf_internal_bus_net_drop(
-        annotate_source_path, output_dir, sources, hdl_toplevel, pre_dropped_counts
+        annotate_source_path, output_dir, sources, sdf_module, pre_dropped_counts
     )
     sdf_paths, shim_path = _write_annotation_shim(
         output_dir, verilog_tb, sdf, annotate_source_path, sdf_ports
