@@ -3,12 +3,6 @@
   "generated_by": "scripts/check_type_baseline.py --update-baseline (mypy 2.4.0 (compiled: yes))",
   "diagnostics": [
     {
-      "file": "src/klayout_tools/arith_gen.py",
-      "code": "index",
-      "message": "Value of type \"tuple[tuple[int, int], tuple[int, int]] | None\" is not indexable",
-      "count": 2
-    },
-    {
       "file": "src/klayout_tools/characterize.py",
       "code": "arg-type",
       "message": "Argument \"output_pin\" to \"DerivedArc\" has incompatible type \"Any | None\"; expected \"str\"",
