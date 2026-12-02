@@ -31,14 +31,14 @@ each side. A runset that recognizes no device on either side yields
 ``status: "inconclusive"`` (exit 4) with ``coverage.nothing_checked`` set --
 a clean-looking empty compare is not evidence.
 
-Runset validation uses the shared errors and categories from ``lvs_base``.
-The compare path imports runner helpers when it needs them.
+Validation uses ``lvs_base`` errors and categories. The comparer imports helpers lazily.
 """
 
 from __future__ import annotations
 
 import os
 import re
+import shutil
 import tempfile
 from typing import TYPE_CHECKING, Any
 
@@ -55,6 +55,7 @@ from .lvs_runset_census import _attach_reference_source, _build_coverage, _class
 from .lvs_runset_findings import _circuit_findings, _device_label, _paired_ok
 from .lvs_runset_passthrough import passthrough_finding, reference_conversion_echo
 from .lvs_runset_ports import augment_verdict, strict_top_port_mode
+from .pdk_root_token import install_root_of, tokenise_pdk_path
 from .runset_deck_vars import (
     RESERVED_RUNSET_VARS as RESERVED_RUNSET_VARS,
 )
@@ -85,7 +86,6 @@ CATEGORY_RUNSET_INCOMPLETE = "runset.incomplete"
 
 
 def _existing_file(raw: Any, request_dir: str, label: str) -> str:
-
     if not isinstance(raw, str) or not raw:
         raise LvsError(f"engine '{RUNSET_ENGINE}' requires {label}")
     path = runset_launch.resolve_path(raw, request_dir)
@@ -95,7 +95,6 @@ def _existing_file(raw: Any, request_dir: str, label: str) -> str:
 
 
 def _parse_deck_vars(raw_vars: Any) -> dict[str, str]:
-
     return normalize_deck_vars(
         raw_vars,
         error_cls=LvsError,
@@ -274,6 +273,7 @@ def runset_power_connectivity(netlist: Any) -> dict[str, Any]:
         "expected_nets": None,
         "unchecked_expected_pins": [],
         "excluded_pins": [],
+        "well_pin_method": None,
         "findings": findings,
         "finding_count": len(findings),
     }
@@ -483,10 +483,12 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
     )
 
     # Issue #5795: the caller's own --deck-file form, stashed by _merge_deck_flags.
-    deck_file_echo = request.pop(_DECK_FILE_GIVEN_KEY, None) or request.get("deck_file")
+    echo = request.pop(_DECK_FILE_GIVEN_KEY, None) or request.get("deck_file")
     layout, reference, deck_file, deck_vars, options = _validate_request(
         request, request_dir
     )
+    # Tokenised like the DRC deck when the runset sits inside a PDK (#8493).
+    deck_file_echo = tokenise_pdk_path(echo, install_root_of(deck_file))
     top = request["layout"].get("top")
     timeout_s = float(options.get("runset_timeout_s", RUNSET_DEFAULT_TIMEOUT_S))
     binary = runset_launch.resolve_klayout_binary(
@@ -536,8 +538,6 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
             _unresolved_reference_subckt_calls,
         ) + passthrough_finding(passthrough, verdict)
     finally:
-        import shutil
-
         shutil.rmtree(work_dir, ignore_errors=True)
 
     mismatches = verdict["mismatches"] + unresolved

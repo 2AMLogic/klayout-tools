@@ -60,6 +60,7 @@ def _read_reference_stage(
     power_only_pruning_warnings: list[dict[str, Any]],
     combine_per_circuit_warnings: list[dict[str, Any]],
     preparation: _GateLevelPreparation | None = None,
+    layout_abstracted_cells: list[dict[str, Any]] | None = None,
 ) -> _ReferenceStage:
     """Read the reference netlist and apply its pre-compare conversions
 
@@ -242,6 +243,12 @@ def _read_reference_stage(
             reference_pin_orders,
             expected_nets=opts.power_connectivity_expected_nets,
             layout_abstraction=opts.layout_abstraction,
+            layout_netlist_path=(
+                _lvs._resolve_relative(layout_spec["netlist"], request_dir)
+                if "netlist" in layout_spec
+                else None
+            ),
+            layout_abstracted_cells=layout_abstracted_cells,
         )
         # Issue #1622 (layout side) / #2244 (reference side, symmetric): a
         # `klt place-and-route` `verilog_path` reference never instantiates a

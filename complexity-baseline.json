@@ -144,11 +144,6 @@
       "complexity": 13
     },
     {
-      "file": "src/klayout_tools/economy.py",
-      "function": "_row_utilization",
-      "complexity": 14
-    },
-    {
       "file": "src/klayout_tools/equiv_replay.py",
       "function": "run_counterexample_confirmation",
       "complexity": 11
