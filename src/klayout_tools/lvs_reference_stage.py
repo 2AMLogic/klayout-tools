@@ -15,6 +15,7 @@ from .lvs_coverage import _implausible_dimensions
 from .lvs_flatten import root_selected_circuit
 from .lvs_gate_level_preparation import _GateLevelPreparation, _prepare_reference_stage
 from .lvs_known_limits import count_unsupported_asap7_instances
+from .lvs_substrate import layout_substrate_bulk
 from .netlist_normalize import sim_model_classes
 
 
@@ -249,6 +250,11 @@ def _read_reference_stage(
                 else None
             ),
             layout_abstracted_cells=layout_abstracted_cells,
+            # Issue #8325: called only when `expected_nets` names a
+            # substrate-layer LEF pin -- a flat extraction of the same GDS.
+            substrate_bulk=lambda: layout_substrate_bulk(
+                layout_spec, request_dir, opts
+            ),
         )
         # Issue #1622 (layout side) / #2244 (reference side, symmetric): a
         # `klt place-and-route` `verilog_path` reference never instantiates a
