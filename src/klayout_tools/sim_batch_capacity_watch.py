@@ -202,12 +202,17 @@ class _CapacityWatch:
 
         The progress view's final line only prints once nothing is pending,
         so a run whose shards were refused ended on whatever line was last,
-        and the shards it lost were not in it. Printed once at the end of a
+        and the shards it lost were not in it. That line can also print
+        *before* a refusal lands: a resumed run seeds a re-attached shard as
+        ``launched``, so collecting the others reads as nothing pending, and
+        only then is its expired job's replacement launch refused. The
+        summary therefore reads the shards' states at the end of the run, not
+        whether the final line already printed. Printed once at the end of a
         run that leaves shards unlaunched; a run with none prints nothing
         new (the progress view's lines stand, and a shard still ``launching``
         at the end -- its outcome unknown -- is not one of these)."""
         with self._lock:
-            if self._total <= 1 or self._final_emitted:
+            if self._total <= 1:
                 return
             never_launched = list(self._states.values()).count("submitted")
             if not never_launched:

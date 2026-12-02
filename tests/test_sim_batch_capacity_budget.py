@@ -27,15 +27,18 @@ from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from test_sim_batch import (
+    FAKE_BUCKET,
     _config,
     _corner_points,
     _FakeClock,
     _FakeRunner,
     _grade_shard_reports,
     _measurements_spec,
+    _provision_script,
     _SbTime,
     _shard_resume_fixture,
     _sharded_set_request,
+    _unlaunch,
     _write_body,
 )
 from test_sim_batch_capacity_retry import (
@@ -355,3 +358,85 @@ def test_a_run_that_leaves_a_shard_unlaunched_exits_non_zero_naming_the_shard(
     ((index, job_id, code, _),) = _refusal_lines(captured.err.splitlines())
     assert index in {"0", "1"} and code == "batch_no_capacity" and job_id
     assert "1 of 2 batch job(s) were submitted but never launched" in captured.err
+
+
+# --------------------------------------------------------------------------- #
+# A resumed run: the progress view can finish before a refusal lands
+# --------------------------------------------------------------------------- #
+
+_FINAL_PROGRESS = "klt sim: shards 2/2 launched, 0 launching, 0 pending, 1 collected"
+_NEVER_LAUNCHED = (
+    "klt sim: shards 1/2 launched, 0 launching, 0 pending, 1 never launched, "
+    "1 collected"
+)
+
+
+def _resume_two_launched_shards(tmp_path, monkeypatch, *, expire_shard_1, refuse):
+    """Both shards of a finished two-shard run reset to ``launched`` and
+    resumed under a cap of one, so shard 0 re-attaches and collects before
+    shard 1 starts. ``expire_shard_1`` takes shard 1's job out of the bucket
+    (resume submits a replacement); ``refuse`` makes the fleet refuse that
+    launch for capacity. Returns ``(lines, environment)`` of the resume."""
+    runner, fleet, manifest_path = _shard_resume_fixture(tmp_path, monkeypatch)
+    fleet()
+    _unlaunch(manifest_path, 0, "launched")
+    old_job = _unlaunch(manifest_path, 1, "launched")
+    if expire_shard_1:
+        runner.queue(
+            f"{old_job}/job.json", fake_completed(returncode=1, stderr="NoSuchKey")
+        )
+    if refuse:
+        runner.queue("launch", fake_completed(returncode=1, stderr=_NO_CAPACITY))
+    lines, _ = _watch_lines(monkeypatch, _FakeClock())
+    request = {
+        "netlist": "body.spice",
+        "batch": {
+            "bucket": FAKE_BUCKET,
+            "provision_script_path": str(_provision_script(tmp_path)),
+            "poll_interval_s": 0.0,
+            "max_concurrent_jobs": 1,
+        },
+    }
+    _, _, environment = fleet(resume=True, request=request)
+    return lines, environment
+
+
+def test_the_summary_counts_a_replacement_refused_after_the_progress_view_finished(
+    tmp_path, monkeypatch
+):
+    lines, environment = _resume_two_launched_shards(
+        tmp_path, monkeypatch, expire_shard_1=True, refuse=True
+    )
+
+    assert environment["unlaunched_shards"] == 1
+    # Shard 0's collect read as "nothing pending" -- shard 1 was still seeded
+    # ``launched`` -- so the final progress line printed before the refusal.
+    final = [i for i, line in enumerate(lines) if line.startswith(_FINAL_PROGRESS)]
+    assert len(final) == 1
+    assert [line for line in lines if "never launched" in line] == [_NEVER_LAUNCHED]
+    assert final[0] < lines.index(_NEVER_LAUNCHED)
+
+
+def test_a_healthy_resume_prints_no_never_launched_summary(tmp_path, monkeypatch):
+    lines, environment = _resume_two_launched_shards(
+        tmp_path, monkeypatch, expire_shard_1=False, refuse=False
+    )
+
+    assert not environment.get("unlaunched_shards")
+    assert not [line for line in lines if "never launched" in line]
+
+
+def test_the_watch_summary_reads_the_end_states_not_whether_the_final_line_printed():
+    lines: list[str] = []
+    watch = sb._CapacityWatch(2, emit=lines.append)
+    watch.seed(0, "launched")
+    watch.seed(1, "launched")
+    watch.finished(0)  # shard 0 collected: nothing pending, the final line prints
+    assert lines[-1].startswith(_FINAL_PROGRESS)
+    watch.phase(1, "launching")  # shard 1's replacement ...
+    watch.phase(1, "launch_refused")  # ... is refused: back to ``submitted``
+    watch.finished(1)
+
+    watch.summary()
+
+    assert lines[-1] == _NEVER_LAUNCHED
