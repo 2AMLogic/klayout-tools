@@ -655,7 +655,7 @@ def _explicit_placement_clearance_warnings(
             if other_id == owner_id:
                 continue
             clearance_um = _bbox_clearance_um(owner_bbox, placed_bboxes_um[other_id])
-            if clearance_um >= min_spacing_um:
+            if clearance_um >= min_spacing_um - 1e-9:  # #8613: float noise
                 continue
             if other_id in blocks[owner_id].get("abuts", ()) or owner_id in blocks[
                 other_id
@@ -4120,8 +4120,8 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
     # #2074 adds each pair's enclosure floor using the resolved via size
     # above, independently on both sides of each hop. Missing area or
     # enclosure rules leave the other floors intact. The loop itself lives in
-    # `resolve_landing_pad_sizes` (beside `_landing_pad_side_um_for_layer`,
-    # which was likewise extracted rather than inlined) instead of inline
+    # `resolve_landing_pad_sizes` (beside `_landing_pad_floor_um`, which was
+    # likewise extracted rather than inlined) instead of inline
     # here, so this function -- already the worst entry in the repo's `C901`
     # ratchet baseline -- does not grow by drawing DRC-clean landing pads
     # (PR #2075 review).

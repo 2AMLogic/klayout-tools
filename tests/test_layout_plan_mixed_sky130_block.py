@@ -62,7 +62,13 @@ def _request(tmp_path, pdk_root):
             "id": "c1",
             "devices": [{"name": "1", "device_class": "SKY130_FD_PR__MODEL__CAP_MIM"}],
             "generator": "cap_array",
-            "params": {"num": 1},
+            # Pinned to the 5 x 5 default: the netlist sizes this capacitor
+            # 9 x 9 (W=9 L=9), which #8615 now derives -- and at that size
+            # the router leaves VDD33 unrouted at every row spacing tried
+            # (#8625). The pin keeps this file's routing/LVS/DRC acceptance
+            # on the case it was written for; the divergence warning it
+            # produces is asserted in the routes test below.
+            "params": {"num": 1, "plate_w_um": 5.0, "plate_h_um": 5.0},
         },
     ]
     for gid, cls, num, w in (
@@ -140,6 +146,14 @@ def test_mixed_six_device_block_routes_under_default_routing(tmp_path, pdk_root)
     assert exit_code_for(response) == 0
     assert response["unrouted_nets"] == []
     assert response["unmapped_netlist_nets"] == []
+    # The pinned 5 x 5 plate diverges from the netlist-derived 9 x 9 (#8615)
+    # -- reported, never silent.
+    assert [w for w in response["warnings"] if "plate_" in w] == [
+        "device_groups (id 'c1').params.plate_w_um override (5.0) diverges from "
+        "the netlist-derived value (9.0)",
+        "device_groups (id 'c1').params.plate_h_um override (5.0) diverges from "
+        "the netlist-derived value (9.0)",
+    ], response["warnings"]
 
 
 def test_mixed_block_rows_reordered_still_routes(tmp_path, pdk_root):

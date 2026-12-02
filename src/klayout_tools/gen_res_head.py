@@ -124,7 +124,20 @@ def _res_flavor_mask_box_um(
     or across a row fold) the box grows to half the gap when that is larger,
     so neighbouring masks abut and merge instead of leaving a sliver gap
     below ``rpm.2``'s 0.84um / ``psdm``'s 0.38um spacing floor.
+
+    A serpentine body (``params.runs`` > 1, issue #8605) is one unit with no
+    neighbour to merge with: its ``mask_bbox_um`` (the whole body, heads
+    included) is simply grown by ``enclosure_um``.
     """
+    bbox = info.get("mask_bbox_um")
+    if bbox is not None:
+        x0, y0, x1, y1 = bbox
+        return (
+            x0 - enclosure_um,
+            y0 - enclosure_um,
+            x1 + enclosure_um,
+            y1 + enclosure_um,
+        )
     unit = info["unit"]
     pad_y0 = unit["pad_y0_um"]
     pad_y1 = pad_y0 + unit["pad_height_um"]

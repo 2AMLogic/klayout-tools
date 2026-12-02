@@ -39,7 +39,8 @@
     "deck": {
       "name": "sky130_fd_sc_hd__tt_025C_1v80",
       "content_hash": "sha256:8e78e14442062dba34d414fca6490b2f6b96038d4510d1438ca44fee31487135"
-    }
+    },
+    "openroad": "26Q3-1510-g6cb3f2b704"
   },
   "total": 4,
   "measured": 4,

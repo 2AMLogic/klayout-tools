@@ -262,8 +262,8 @@ def _build_diff_pair_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "(default, no marker drawn) or a name the resolved PDK family's "
                 "role-layer table recognises (e.g. 'medium_voltage' on gf180mcu, "
                 "drawing its Dualgate marker; 'lvt' on sky130, drawing lvtn.drawing "
-                "for the low-Vt device). A name the family doesn't recognise draws "
-                "nothing and is reported via drc_hints.notes, never silently dropped",
+                "for the low-Vt device). An unrecognised name on a family with a "
+                "flavour table fails with GenError listing the accepted names",
                 default="",
             )
             self.param(

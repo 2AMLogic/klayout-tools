@@ -1281,10 +1281,12 @@ its units are recorded into the run's checkpoint — counted in the
 The reused unit count appears in `environment.resume.resumed_corners`. The
 invocation's `environment.remote.fleet[]` lists harvested jobs first, followed
 by dispatch observations. A job seen in both appears once. Shards the map records
-`submitted` (never launched), still `running`/`interrupted`,
-or terminally failed are *not* waited on or launched by the harvest; their
-units are re-dispatched as new jobs (an unlaunched recorded shard whose
-grouping is unchanged is launched under its recorded job id instead), and
+`pending` or `submitted` (never launched) are skipped without probing —
+their `status.json` is not read and no notice is printed for them — and,
+like shards still `running`/`interrupted` or terminally failed, are *not*
+waited on or launched by the harvest; their
+units are re-dispatched as new jobs (a `submitted` shard whose grouping is
+unchanged is launched under its recorded job id instead), and
 each such skip of a launched shard prints one stderr notice —
 `klt sim: notice: --resume did not harvest shard <i> (job <id>): <reason>`
 with the reason `status unreadable`, `remote state <state>`, or
@@ -4581,12 +4583,25 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   (netlist edited, corner matrix changed) is treated as if it did not exist
   — never silently reused against a since-modified request. For Monte Carlo
   the fingerprint also covers each sample's drawn seeds
-  ([#8390](https://github.com/2AMLogic/klayout-tools/issues/8390)), so a
-  changed `monte_carlo.seed` reuses no checkpointed sample: the run starts
-  fresh. A retained batch shard map is stricter and refuses instead (see
-  `resume_fingerprint_mismatch` under the batch backend). A Monte Carlo
-  checkpoint written before #8390 no longer matches, so its samples are
-  re-run once. Non-Monte Carlo checkpoints stay valid. The checkpoint
+  ([#8390](https://github.com/2AMLogic/klayout-tools/issues/8390)). Changing
+  `monte_carlo.seed` starts the local run fresh and makes a retained batch
+  shard map fail with `resume_fingerprint_mismatch`. Monte Carlo samples
+  checkpointed before #8390 run again once.
+
+  When the deck uses `.include`, the fingerprint covers the bytes of its
+  included files recursively (#8395). Local runs resolve targets under
+  `models.pdk_root` or `$PDK_ROOT` the same way as the deck writer. An edit
+  or deletion invalidates the key. A missing include, or a host-resolved
+  target whose bytes cannot be verified off-host, prevents reuse:
+  `--resume` recomputes and a retained shard map is refused with
+  `resume_fingerprint_mismatch`. The closure uses local semantics for
+  fingerprinting, including for `--attach`. The off-host staging limits
+  (64 include files, 32 MiB, an absolute `.lib` outside `$PDK_ROOT`) do
+  not apply to the key.
+
+  Checkpoints and shard maps written before #8395 for decks with includes
+  no longer match. Earlier fingerprints stay valid for non-Monte Carlo
+  decks without includes. The checkpoint
   file is removed once a sweep finishes with nothing skipped. Implemented for
   `local`/`local-parallel` (including any `hosts > 1` shard on them) and
   `batch` (recorded after the job returns; corners that never ran --
