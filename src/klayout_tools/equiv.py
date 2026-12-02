@@ -61,8 +61,8 @@ from typing import Any
 
 from . import equiv_sequential
 from ._jsonnum import is_int, is_number
-from ._paths import _load_request_json, validate_request_shape
 from ._paths import load_request_arg as _shared_load_request_arg
+from ._paths import load_request_json, validate_request_shape
 from ._provenance import yosys_version
 from ._yosys_error_messages import yosys_error_message
 from .equiv_errors import EquivError
@@ -130,7 +130,7 @@ def load_request(request_path: str) -> dict[str, Any]:
     not require a ``schema`` field, matching ``klt lvs``/``klt sim``'s
     ``load_request`` (user-authored input, never emitted by this tool).
     """
-    request = _load_request_json(request_path, EquivError)
+    request = load_request_json(request_path, EquivError)
     return validate_request_shape(
         request,
         "request file",

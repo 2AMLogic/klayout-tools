@@ -32,6 +32,7 @@ if TYPE_CHECKING:
         res_mark_layer: kdb.LayerInfo
         res_mark_present: bool
         res_poly_heads_only: bool
+        res_poly_min_space_um: float
         res_run_grid_um: float
         rows: int
         runs: int

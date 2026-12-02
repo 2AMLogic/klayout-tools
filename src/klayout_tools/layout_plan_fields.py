@@ -152,18 +152,17 @@ def _parse_row(raw_row: Any, where: str, group_ids: set[str]) -> dict[str, Any]:
         )
 
     # ``spacing_um`` (issue #8613): the horizontal gap between adjacent
-    # groups in this row. An *absent* key (the default -- distinct from
-    # ``0.0``, which forces a flush row) parses to ``None``, asking Phase C
-    # to derive each pair's gap from the two groups' own declared clearance,
-    # the horizontal twin of the ``margin_um`` default below -- see
-    # ``layout_plan_execute._resolve_placement``. Unlike ``margin_um``, an
-    # explicit ``null`` is still a usage error: that has always been refused
-    # for ``spacing_um`` and this change only gives *omission* a new meaning.
-    spacing_um = (
-        _parse_nonneg_number(raw_row["spacing_um"], f"{where}.spacing_um")
-        if "spacing_um" in raw_row
-        else None
-    )
+    # groups in this row. An *absent* key or an explicit ``null`` (the
+    # default -- distinct from ``0.0``, which forces a flush row) parses to
+    # ``None``, asking Phase C to derive each pair's gap from the two groups'
+    # own declared clearance, the horizontal twin of the ``margin_um``
+    # default below -- see ``layout_plan_execute._resolve_placement``. The
+    # normalized plan echoes that default as ``spacing_um: null`` (#8660), so
+    # accepting ``null`` here keeps a response's ``rows`` re-submittable as a
+    # request, exactly as ``margin_um`` already is.
+    spacing_um = raw_row.get("spacing_um")
+    if spacing_um is not None:
+        spacing_um = _parse_nonneg_number(spacing_um, f"{where}.spacing_um")
 
     align = raw_row.get("align", "bottom")
     if align not in _ROW_ALIGN_VALUES:

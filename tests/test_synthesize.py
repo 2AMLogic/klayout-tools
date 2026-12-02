@@ -1488,9 +1488,9 @@ def test_run_synthesize_leakage_power_nw_partial_coverage(tmp_path, monkeypatch)
 
 
 # --------------------------------------------------------------------------- #
-# Liberty leakage parsing -- direct unit tests for `_compute_leakage`'s own
-# helpers (issue #1626), mirroring `tests/test_restructure.py`'s own
-# `_parse_liberty_pins` unit-test tier.
+# Liberty cell facts -- the one walk behind `_compute_leakage` (issue #1626)
+# and `_cells_without_area` (issue #2635), one read since issue #8679: a
+# unit-test tier mirroring `tests/test_restructure.py`'s `_parse_liberty_pins`.
 # --------------------------------------------------------------------------- #
 
 
@@ -1514,7 +1514,7 @@ def test_leakage_unit_scale_to_nw_defaults_to_one_when_unrecognised():
     assert synthesize._leakage_unit_scale_to_nw("1Zw") == 1.0
 
 
-def test_parse_liberty_leakage_nw_multiple_cells():
+def test_parse_liberty_cell_facts_leakage_multiple_cells():
     liberty_text = (
         '    leakage_power_unit : "1nW";\n'
         "    cell (buf_1) {\n"
@@ -1524,14 +1524,14 @@ def test_parse_liberty_leakage_nw_multiple_cells():
         "        cell_leakage_power : 0.002;\n"
         "    }\n"
     )
-    leakage_by_cell = synthesize._parse_liberty_leakage_nw(_in_library(liberty_text))
-    assert leakage_by_cell == {
+    cell_facts = synthesize._parse_liberty_cell_facts(_in_library(liberty_text))
+    assert cell_facts.leakage_by_cell == {
         "buf_1": pytest.approx(0.001),
         "buf_2": pytest.approx(0.002),
     }
 
 
-def test_parse_liberty_leakage_nw_cell_without_scalar_is_absent():
+def test_parse_liberty_cell_facts_leakage_cell_without_scalar_is_absent():
     """A cell with only conditional `leakage_power () { when: ...; }` groups
     (gf180mcu's own shape) has no `cell_leakage_power` scalar -- it must be
     absent from the result, never assigned a guessed/averaged value."""
@@ -1547,12 +1547,12 @@ def test_parse_liberty_leakage_nw_cell_without_scalar_is_absent():
         "        }\n"
         "    }\n"
     )
-    leakage_by_cell = synthesize._parse_liberty_leakage_nw(_in_library(liberty_text))
-    assert leakage_by_cell == {"buf_1": pytest.approx(0.001)}
-    assert "buf_2" not in leakage_by_cell
+    cell_facts = synthesize._parse_liberty_cell_facts(_in_library(liberty_text))
+    assert cell_facts.leakage_by_cell == {"buf_1": pytest.approx(0.001)}
+    assert "buf_2" not in cell_facts.leakage_by_cell
 
 
-def test_parse_liberty_leakage_nw_last_definition_wins():
+def test_parse_liberty_cell_facts_leakage_last_definition_wins():
     liberty_text = (
         '    leakage_power_unit : "1nW";\n'
         "    cell (buf_1) {\n"
@@ -1562,11 +1562,11 @@ def test_parse_liberty_leakage_nw_last_definition_wins():
         "        cell_leakage_power : 0.005;\n"
         "    }\n"
     )
-    leakage_by_cell = synthesize._parse_liberty_leakage_nw(_in_library(liberty_text))
-    assert leakage_by_cell == {"buf_1": pytest.approx(0.005)}
+    cell_facts = synthesize._parse_liberty_cell_facts(_in_library(liberty_text))
+    assert cell_facts.leakage_by_cell == {"buf_1": pytest.approx(0.005)}
 
 
-def test_parse_liberty_leakage_nw_reads_unit_from_library_attribute():
+def test_parse_liberty_cell_facts_leakage_reads_unit_from_library_attribute():
     """The unit comes from the library's own `leakage_power_unit` (quoted or
     bare), converted to nW -- not from some later nested occurrence."""
     liberty_text = _in_library(
@@ -1575,12 +1575,12 @@ def test_parse_liberty_leakage_nw_reads_unit_from_library_attribute():
         "        cell_leakage_power : 0.5;\n"
         "    }\n"
     )
-    assert synthesize._parse_liberty_leakage_nw(liberty_text) == {
+    assert synthesize._parse_liberty_cell_facts(liberty_text).leakage_by_cell == {
         "buf_1": pytest.approx(500.0)
     }
 
 
-def test_parse_liberty_leakage_nw_quoted_cell_names():
+def test_parse_liberty_cell_facts_leakage_quoted_cell_names():
     """A real volare sky130 liberty quotes cell names."""
     liberty_text = _in_library(
         '    leakage_power_unit : "1nW";\n'
@@ -1588,17 +1588,17 @@ def test_parse_liberty_leakage_nw_quoted_cell_names():
         "        cell_leakage_power : 0.001;\n"
         "    }\n"
     )
-    assert synthesize._parse_liberty_leakage_nw(liberty_text) == {
+    assert synthesize._parse_liberty_cell_facts(liberty_text).leakage_by_cell == {
         "sky130_fd_sc_hd__buf_1": pytest.approx(0.001)
     }
 
 
-def test_parse_liberty_leakage_nw_later_cell_without_scalar_keeps_earlier_value():
+def test_parse_liberty_cell_facts_leakage_later_cell_without_scalar_keeps_value():
     liberty_text = _in_library(
         "    cell (buf_1) {\n        cell_leakage_power : 0.001;\n    }\n"
         "    cell (buf_1) {\n        area : 1.0;\n    }\n"
     )
-    assert synthesize._parse_liberty_leakage_nw(liberty_text) == {
+    assert synthesize._parse_liberty_cell_facts(liberty_text).leakage_by_cell == {
         "buf_1": pytest.approx(0.001)
     }
 
@@ -1611,10 +1611,9 @@ def test_parse_liberty_leakage_nw_later_cell_without_scalar_keeps_earlier_value(
         "library (t) {\n cell (buf_1) {\n cell_leakage_power : 0.001;\n }\n",
     ],
 )
-def test_parse_liberty_leakage_nw_malformed_is_empty_not_zero(malformed):
-    """Unparseable liberty yields no entries (so `_compute_leakage` reports
-    `None`), never a fabricated zero."""
-    assert synthesize._parse_liberty_leakage_nw(malformed) == {}
+def test_parse_liberty_cell_facts_malformed_is_none_not_empty(malformed):
+    """Unparseable liberty establishes nothing, so both callers report `None`."""
+    assert synthesize._parse_liberty_cell_facts(malformed) is None
 
 
 def test_liberty_cell_names_quoted_and_malformed(tmp_path):
@@ -1639,10 +1638,9 @@ def test_liberty_cell_names_survives_missing_semicolon_before_group(tmp_path):
 
 
 def test_compute_leakage_unreadable_liberty_degrades_to_none(tmp_path):
-    total, by_type = synthesize._compute_leakage(
-        str(tmp_path / "nope.lib"), {"buf_1": 1}
-    )
-    assert (total, by_type) == (None, None)
+    counts = {"buf_1": 1}
+    cell_facts = synthesize._read_liberty_cell_facts(str(tmp_path / "nope.lib"), counts)
+    assert synthesize._compute_leakage(cell_facts, counts) == (None, None)
 
 
 def test_compute_leakage_no_entries_at_all_degrades_to_none(tmp_path):
@@ -1650,8 +1648,8 @@ def test_compute_leakage_no_entries_at_all_degrades_to_none(tmp_path):
     liberty_path.write_text(
         _in_library('    leakage_power_unit : "1nW";\n'), encoding="utf-8"
     )
-    total, by_type = synthesize._compute_leakage(str(liberty_path), {"buf_1": 3})
-    assert (total, by_type) == (None, None)
+    cell_facts = synthesize._read_liberty_cell_facts(str(liberty_path), {"buf_1": 3})
+    assert synthesize._compute_leakage(cell_facts, {"buf_1": 3}) == (None, None)
 
 
 def test_compute_leakage_empty_instance_counts_is_zero_not_none(tmp_path):
@@ -1669,8 +1667,8 @@ def test_compute_leakage_empty_instance_counts_is_zero_not_none(tmp_path):
         ),
         encoding="utf-8",
     )
-    total, by_type = synthesize._compute_leakage(str(liberty_path), {})
-    assert (total, by_type) == (0.0, {})
+    cell_facts = synthesize._read_liberty_cell_facts(str(liberty_path), {})
+    assert synthesize._compute_leakage(cell_facts, {}) == (0.0, {})
 
 
 def test_run_synthesize_stubbed_success_default_corner(tmp_path, monkeypatch):
@@ -6583,7 +6581,8 @@ def test_cells_without_area_reports_types_when_every_parsed_cell_lacks_area(
         "library(test) { cell(BUF) { pin(A) { direction : input; } } }\n",
         encoding="utf-8",
     )
-    missing = synthesize._cells_without_area(str(liberty), {"BUF": 1, "sram": 1})
+    facts = synthesize._read_liberty_cell_facts(str(liberty), {"BUF": 1, "sram": 1})
+    missing = synthesize._cells_without_area(facts, {"BUF": 1, "sram": 1})
 
     assert missing == ["BUF", "sram"]
     warning = synthesize._macro_area_warning(missing, frozenset({"sram"}))

@@ -175,8 +175,8 @@ from . import sim_stepping_narration as sim_stepping_narration
 from . import sim_transient_noise as sim_tn
 from ._jsonnum import is_int, is_number
 from ._paths import (
-    _load_request_json,
-    _resolve_relative,
+    load_request_json,
+    resolve_relative,
     resolve_tool_binary,
     validate_request_shape,
 )
@@ -276,6 +276,7 @@ from .sim_echo_checks import (  # noqa: F401 -- codes stay public on ``sim``
     OPTIONS_UNSUPPORTED_WORKER_CODE,
     PARAMS_UNSUPPORTED_WORKER_CODE,
     SUPPLY_PRECISION_UNSUPPORTED_WORKER_CODE,
+    WAVEFORM_VECTORS_UNSUPPORTED_WORKER_CODE,
     _require_nodeset_echo,
     _require_options_echo,
     _require_params_echo,
@@ -516,14 +517,10 @@ SCHEMA_VERSION = 3
 DEFAULT_TIMEOUT_S = 120
 
 
-#: Every ``diagnostics[].code`` this command can emit -- the authoritative
-#: vocabulary ``options.fail_on_diagnostic`` is validated against (issue
-#: #2492), and the table ``docs/cli/sim.md``'s "Failure classification"
-#: section documents. An explicit literal, so the vocabulary is readable in
-#: one place; ``test_sim.py`` asserts it stays a superset of every code the
-#: emitting modules (classifier tables, unrun-report paths, report-level
-#: hints) can produce, resolving codes emitted through a named constant or
-#: ``_unrun_corner_report`` (see :data:`_GRADING_MARKER_CODES`).
+#: The selectable vocabulary for ``options.fail_on_diagnostic`` (issue #2492).
+#: The "Failure classification" table in ``docs/cli/sim.md`` documents these
+#: codes. The drift guard in ``test_sim.py`` checks the emission sites against
+#: this set and the emitted-only :data:`_GRADING_MARKER_CODES`.
 DIAGNOSTIC_CODES: frozenset[str] = frozenset(
     {
         # ngspice/Xyce log classifiers (`_DIAGNOSTIC_PATTERNS`,
@@ -560,16 +557,6 @@ DIAGNOSTIC_CODES: frozenset[str] = frozenset(
         "measurement_absent",
         "unknown",
         "op_metastable",  # `analysis.op_check` (issue #5077); a warning
-        # Opt-in convergence retry record (`options.retry_on_convergence_error`,
-        # issue #2973), attached by `_run_corner_with_retry` after the retry ran.
-        "convergence_retry",
-        # Waveform JSON conversion skipped over options.waveform_max_bytes
-        # (issue #3211); always a warning.
-        "waveform_too_large",
-        # `options.waveform_vectors` (#8317): an unknown selected vector, and
-        # an off-host worker that ignored the option; both warnings.
-        sim_waveform_artifact.VECTORS_MISSING_CODE,
-        "waveform_vectors_unsupported_worker",
         # Incomplete `noise.mechanism` decomposition (#5553); warning.
         "noise_mechanism_incomplete",
         # Step-sequence outcomes (`analysis_steps[]`, issue #2482), synthesized
@@ -623,15 +610,23 @@ INCONCLUSIVE_DIAGNOSTIC_CODE = "inconclusive"
 #: ``options.waveform_max_bytes`` and the JSON conversion is skipped (#3211).
 WAVEFORM_TOO_LARGE_CODE = "waveform_too_large"
 
-#: Grading markers and post-grading information are emitted downstream of
-#: ``options.fail_on_diagnostic`` matching. Keep these codes outside the
-#: selectable vocabulary. The drift guard derives them from emission sites.
+#: The record ``_run_corner_with_retry`` attaches after a retry (#2973).
+CONVERGENCE_RETRY_DIAGNOSTIC_CODE = "convergence_retry"
+
+#: Emitted codes that callers cannot select (issue #8552). The grading markers
+#: describe an inconclusive corner or measurement. The remaining codes record
+#: recovery, retry or waveform information after the corner is graded.
+#: See :mod:`klayout_tools.sim_fail_on_diagnostic` for the drift guard.
 _GRADING_MARKER_CODES: frozenset[str] = frozenset(
     {
         INCONCLUSIVE_DIAGNOSTIC_CODE,
         IMPLAUSIBLE_DIAGNOSTIC_CODE,
         MARGIN_AMBIGUOUS_DIAGNOSTIC_CODE,
         sim_homotopy.DC_HOMOTOPY_RECOVERY_CODE,
+        WAVEFORM_TOO_LARGE_CODE,
+        sim_waveform_artifact.VECTORS_MISSING_CODE,
+        WAVEFORM_VECTORS_UNSUPPORTED_WORKER_CODE,
+        CONVERGENCE_RETRY_DIAGNOSTIC_CODE,
     }
 )
 
@@ -1181,7 +1176,7 @@ def load_request(request_path: str) -> dict[str, Any]:
     validated in :func:`run_sim`, only for a ``corners.process`` axis (see
     ``resolve_models_lib``). No ``schema`` field is required.
     """
-    request = _load_request_json(request_path, SimError)
+    request = load_request_json(request_path, SimError)
     if not isinstance(request, dict):  # #7720: guard before membership tests
         raise SimError("request file must contain a JSON object")
     if sim_commands.COMMANDS_FIELD in request or "decks" in request:
@@ -2335,11 +2330,11 @@ def _prepare_sim_request(
         engine,
         backend,
         backend_from_host_default,
-        _resolve_relative,
+        resolve_relative,
     )
 
     netlist_ref = request["netlist"]
-    netlist_path = _resolve_relative(netlist_ref, request_dir)
+    netlist_path = resolve_relative(netlist_ref, request_dir)
     if not os.path.isfile(netlist_path):
         raise SimError(f"netlist not found: {netlist_path}")
 
@@ -5690,7 +5685,7 @@ def _run_corner_with_retry(
         retried["diagnostics"].append(
             {
                 "severity": "warning",
-                "code": "convergence_retry",
+                "code": CONVERGENCE_RETRY_DIAGNOSTIC_CODE,
                 "message": (
                     f"nonconvergence on the first attempt; retry {attempt}/"
                     f"{max_attempts} with `{card}` "
