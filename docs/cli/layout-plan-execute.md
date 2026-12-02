@@ -185,7 +185,7 @@ For every `device_groups[]` entry, this module resolves the `params` a
    it (`_TOPOLOGY_PARAM_GENERATORS` in `layout_plan_execute.py`). A
    generator outside that set can still carry a declared topology past
    Phase B — today, only `diff_pair`/`common_centroid`, the one
-   generator/value pair `layout_plan._GENERATOR_TOPOLOGY_SUPPORT` allows for
+   generator/value pair `layout_plan_groups._GENERATOR_TOPOLOGY_SUPPORT` allows for
    a generator with no `params.topology` of its own — and it is left as a
    plan-level assertion only: `diff_pair` always draws a common-centroid
    cross-quad pattern, so `common_centroid` already matches what it draws

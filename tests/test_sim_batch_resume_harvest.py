@@ -37,11 +37,11 @@ pytestmark = pytest.mark.usefixtures("bare_name_ngspice_resolution")
 # --- `--resume`'s harvest of a retained shard map (issue #5775) ---------------
 
 
-def _harvest(tmp_path, request, *, fingerprint="fp-async", known=()):
+def _harvest(tmp_path, request, *, fingerprint="fp-async", known=(), units=10):
     return sbr.harvest_resume_shards(
         artifacts_dir=str(tmp_path / "artifacts"),
-        config=sb.resolve_batch_config(request, corner_count=10, timeout_s=120.0),
-        corner_points=_corner_points(10),
+        config=sb.resolve_batch_config(request, corner_count=units, timeout_s=120.0),
+        corner_points=_corner_points(units),
         request=request,
         netlist_path=str(_write_body(tmp_path)),
         timeout_s=120.0,

@@ -7885,9 +7885,9 @@ def test_fleet_capacity_wait_retries_a_refused_shard(tmp_path, monkeypatch, caps
     assert "batch_concurrency_cap" in err
 
 
-def test_fleet_capacity_wait_budget_is_shared_across_shards(tmp_path, monkeypatch):
-    # Every launch is refused. With a per-shard budget two shards would sleep
-    # ~100s each (200s); one run-wide budget caps the total at ~100s.
+def test_fleet_capacity_wait_budget_is_per_shard_under_a_cap(tmp_path, monkeypatch):
+    # One worker, every launch refused, 100 s of wait: under a cap each shard
+    # waits its own budget (#8558), ~200 s in all -- not one run-wide ~100 s.
     runner, clock, (corners, _, environment) = _capacity_fleet(
         tmp_path, monkeypatch, hosts=2, refusals=50, wait_s=100
     )
@@ -7898,7 +7898,7 @@ def test_fleet_capacity_wait_budget_is_shared_across_shards(tmp_path, monkeypatc
         assert "batch_concurrency_cap" in message
         assert "capacity wait budget" in message
     assert environment["unlaunched_shards"] == 2  # issue #4856: resumable signal
-    assert sum(clock.sleeps) == pytest.approx(100.0, abs=1.0)
+    assert sum(clock.sleeps) == pytest.approx(200.0, abs=1.0)
 
 
 def test_fleet_without_capacity_wait_is_one_attempt(tmp_path, monkeypatch, capsys):

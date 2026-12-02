@@ -95,15 +95,28 @@ def _retention_error(record: dict[str, Any], artifact: str, exc: OSError) -> Non
 def _write_log_artifact(
     directory: Path, name: str, content: str | bytes | None, record: dict[str, Any]
 ) -> Path | None:
-    """Create a retained artifact exclusively (never overwrite)."""
+    """Create a retained artifact exclusively (never overwrite).
+
+    The bytes land in a temp file first and are published with
+    ``os.link``, which fails if the destination exists. An exclusive
+    ``open("xb")`` on the destination itself would expose it empty before
+    the first byte lands, so a concurrent reader of ``invocation.json``
+    could find the file and read zero bytes from it (issue #8565)."""
     path = directory / name
+    tmp = directory / f"{name}.tmp"
     data = content.encode("utf-8") if isinstance(content, str) else content or b""
     try:
-        with path.open("xb") as handle:
+        with tmp.open("wb") as handle:
             handle.write(data)
+        os.link(tmp, path)
     except OSError as exc:
         _retention_error(record, name, exc)
         return None
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
     return path
 
 
@@ -234,9 +247,10 @@ class _LiveLogs:
         than as a gap, and the surviving container is identifiable -- and
         precisely reapable -- from the record.
 
-        The first write creates the file exclusively; a later call in the
-        same invocation (the container id arriving mid-poll) atomically
-        replaces it."""
+        The first write publishes the file exclusively and atomically, so a
+        concurrent reader finds it absent or complete, never empty (issue
+        #8565); a later call in the same invocation (the container id
+        arriving mid-poll) atomically replaces it."""
         if self.directory is None:
             return
         self.record["outcome"] = "running"

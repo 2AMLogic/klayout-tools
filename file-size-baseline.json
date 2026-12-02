@@ -285,7 +285,7 @@
     },
     {
       "path": "src/klayout_tools/extract_parasitics.py",
-      "lines": 2551
+      "lines": 2197
     },
     {
       "path": "src/klayout_tools/extract_passive_regions.py",
@@ -340,20 +340,12 @@
       "lines": 642
     },
     {
-      "path": "src/klayout_tools/layout_plan.py",
-      "lines": 875
-    },
-    {
       "path": "src/klayout_tools/layout_plan_execute.py",
       "lines": 1195
     },
     {
       "path": "src/klayout_tools/lef_abstract.py",
       "lines": 1421
-    },
-    {
-      "path": "src/klayout_tools/liberty_compare.py",
-      "lines": 755
     },
     {
       "path": "src/klayout_tools/liberty_writer.py",
@@ -405,7 +397,7 @@
     },
     {
       "path": "src/klayout_tools/netlist_batch.py",
-      "lines": 652
+      "lines": 649
     },
     {
       "path": "src/klayout_tools/netlist_normalize.py",
@@ -457,7 +449,7 @@
     },
     {
       "path": "src/klayout_tools/place_and_route_request.py",
-      "lines": 2114
+      "lines": 1386
     },
     {
       "path": "src/klayout_tools/place_and_route_script.py",
@@ -521,7 +513,7 @@
     },
     {
       "path": "src/klayout_tools/sim.py",
-      "lines": 8820
+      "lines": 8343
     },
     {
       "path": "src/klayout_tools/sim_batch.py",
@@ -773,7 +765,7 @@
     },
     {
       "path": "tests/test_extract.py",
-      "lines": 26719
+      "lines": 26689
     },
     {
       "path": "tests/test_extract_resistance_graph.py",

@@ -119,7 +119,7 @@ from .remote_launcher import (
     _signal_handlers_install,
     _signal_handlers_restore,
 )
-from .sim_batch_capacity_watch import _CapacityWatch
+from .sim_batch_capacity_watch import _CapacityWatch, refusal_reason
 from .sim_batch_features import (
     annotate_gap,
     annotate_unrecovered_failure,
@@ -1373,14 +1373,12 @@ BATCH_HEARTBEAT_INTERVAL_S = 300.0
 #: the bucket (never submitted, wrong bucket/profile, or already expired).
 BATCH_UNKNOWN_JOB_CODE = "batch_unknown_job"
 
-#: Filename of the shard map a sharded batch run keeps under its artifacts
-#: directory (issue #3300): which job id each shard was submitted as, so a
-#: ``--resume`` re-run re-attaches instead of paying for the shard again.
+#: Resume reopens the submitted job map under this name in the artifacts directory.
 BATCH_SHARDS_FILENAME = "batch-shards.json"
-
-#: ``SimError.code`` for ``--resume`` against a shard map that belongs to a
-#: different request (or is unreadable): refused before any S3 write.
+#: An unreadable or mismatched shard map stops resume before any S3 write.
 BATCH_SHARD_MANIFEST_CODE = "resume_fingerprint_mismatch"
+#: Attach rejects any other basename before opening the map (issue #8503).
+BATCH_SHARD_FILENAME_CODE = "batch_shard_manifest_filename"
 
 
 def _heartbeat(job_id: str, state: str | None, elapsed_s: float) -> None:
@@ -2577,7 +2575,7 @@ class _ShardManifest:
         prior: dict[str, dict[str, Any]] | None = None,
         location: dict[str, Any] | None = None,
     ) -> None:
-        self._path = path
+        self.path = path
         self._fingerprint = fingerprint
         self._hosts = hosts
         self._location = location or {}
@@ -2632,10 +2630,6 @@ class _ShardManifest:
             raise sim_batch_shards.mismatch_error(path, data, fingerprint, submit_only)
         manifest.prior = shards
         return manifest
-
-    @property
-    def path(self) -> str:
-        return self._path
 
     def record(self, index: int, job_id: str, units_sha256: str, **extra: Any) -> None:
         with self._lock:
@@ -2712,25 +2706,29 @@ class _ShardManifest:
     def unlaunched(self) -> int:
         """Shards this run left submitted but never launched."""
         with self._lock:
-            entries = {**self.prior, **self._entries}
-            return sum(1 for e in entries.values() if e.get("state") == "submitted")
+            return sum(e.get("state") == "submitted" for e in self._merged_entries())
 
     def flush(self) -> None:
         with self._lock:
             self._flush_locked()
 
-    def _flush_locked(self) -> None:
-        # Entries of shards this run has not reached yet stay as the prior
-        # run left them, so a second interruption keeps their mapping.
+    def _merged_entries(self) -> list[dict[str, Any]]:
+        # A shard this run has not reached keeps the prior mapping (a second
+        # interruption needs it), but only below ``hosts``, which nothing
+        # dispatches at or beyond (#4821): a prior entry there is stale and
+        # dropped (#8440).
         entries = {**self.prior, **self._entries}
+        return [entries[k] for k in sorted(entries, key=int) if int(k) < self._hosts]
+
+    def _flush_locked(self) -> None:
         document = {
             "schema_version": 1,
             "fingerprint": self._fingerprint,
             "hosts": self._hosts,
             **self._location,
-            "shards": [entries[key] for key in sorted(entries, key=int)],
+            "shards": self._merged_entries(),
         }
-        _write_batch_receipt(self._path, document)
+        _write_batch_receipt(self.path, document)
 
 
 def _remove_shard_manifest(artifacts_dir: str) -> None:
@@ -3243,7 +3241,7 @@ def _run_batch(
     from .sim_batch_plan import plan_batch_job
 
     job_ceiling, effective_hosts = plan_batch_job(
-        config, unit_count=len(corner_points), timeout_s=timeout_s
+        config, unit_count=len(corner_points), timeout_s=timeout_s, request=request
     )
     if effective_hosts > 1:
         try:
@@ -3428,12 +3426,10 @@ def _require_shard_environment(result: _ShardResult) -> _ShardResult:
 class _BatchFleetRun:
     """The per-shard half of :func:`_run_batch_fleet`: runs one shard's job
     (submit, or re-attach under ``--resume``) and carries the run-wide state
-    the shards share -- the capacity-wait deadline, the abort flag, and the
-    "waiting for capacity" progress line.
-
-    Issue #4018: ``capacity_wait_s`` bounds the whole sharded run -- the fleet
-    caps are shared, so every shard competes for the same slots -- not each
-    shard's launch separately.
+    the shards share -- the capacity-wait budget, the abort flag, and the
+    "waiting for capacity" progress line. ``capacity_wait_s`` is one run-wide
+    deadline while every shard is in flight at once (#4018); under a cap that
+    queues shards each shard's budget starts with its own launch (#8558).
     """
 
     def __init__(
@@ -3485,7 +3481,9 @@ class _BatchFleetRun:
     def shard_config(self) -> BatchConfig:
         if self.config.capacity_wait_s <= 0:
             return self.config
-        remaining = self.config.capacity_wait_s - (time.monotonic() - self.started)
+        remaining = self.config.capacity_wait_s
+        if not self.watch.per_shard_budget(self.config.max_concurrent_jobs):
+            remaining -= time.monotonic() - self.started
         if remaining <= 0:
             self.budget_spent.set()  # one attempt, no waiting
         return replace(self.config, capacity_wait_s=max(remaining, 0.0))
@@ -3565,6 +3563,8 @@ class _BatchFleetRun:
             if type(exc) is not BatchError:
                 # Poll timeout / interruption already say where the job is.
                 raise
+            if index is not None and exc.code in _RETRYABLE_LAUNCH_CODES:
+                self.watch.launch_abandoned(index, job_id, exc, self.config)
             raise BatchError(
                 f"shard {index}: {exc}{_remote_state_note(shard_config, job_id)}",
                 code=exc.code,
@@ -3626,10 +3626,7 @@ class _BatchFleetRun:
 
     def _budget_note(self, exc: BatchError) -> str:
         if self.budget_spent.is_set() and "exhausted" not in str(exc):
-            return (
-                f" (run-wide capacity wait budget of "
-                f"{self.config.capacity_wait_s:g}s exhausted)"
-            )
+            return f" ({refusal_reason(exc, self.config.capacity_wait_s)})"
         return ""
 
     def _run_one_shard(
@@ -3832,6 +3829,7 @@ def _run_batch_fleet(
     finally:
         if in_main:
             _signal_handlers_restore(prev_handlers)
+        fleet.watch.summary()
         _warn_unlaunched(manifest, hosts)
 
 
@@ -3987,6 +3985,7 @@ __all__ = [
     "BATCH_RECEIPT_FILENAME",
     "BATCH_SHARDS_FILENAME",
     "BATCH_SHARD_MANIFEST_CODE",
+    "BATCH_SHARD_FILENAME_CODE",
     "BATCH_REPORT_FILENAME",
     "BATCH_RUNNER_IDENTITY_FILENAME",
     "BATCH_RUNNER_FEATURE_CODE",
