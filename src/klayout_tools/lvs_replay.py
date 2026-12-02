@@ -9,6 +9,7 @@ Portable conversion inputs are resolved on the verifying host.
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -293,3 +294,49 @@ def _layout_conversion_replay(
         if isinstance(echoed.get(key), dict):
             spec[key] = dict(echoed[key])
     return spec
+
+
+#: The two categories whose ``device.layout`` may carry KLayout's anonymous
+#: per-run device counter (issue #8736). Every other mismatch category keeps
+#: its existing comparison rule.
+_ANONYMOUS_HANDLE_CATEGORIES = frozenset(
+    {"device.parameter_tolerated", "device.parameter_excluded"}
+)
+#: KLayout's anonymous device handle: ``$<n>`` raw, or ``\\$<n>`` once passed
+#: through ``spice_safe_net_name`` (the spelling LVS reports carry).
+_ANONYMOUS_HANDLE = re.compile(r"\\?\$\d+")
+#: What an anonymous handle reads as in the comparison view only.
+ANONYMOUS_LAYOUT_DEVICE = "$<anonymous>"
+
+
+def _canonicalize_lvs_report_for_rerun_diff(report: dict[str, Any]) -> dict[str, Any]:
+    """The ``--rerun`` / ``klt evidence canonicalize --kind lvs`` view of an LVS
+    report (issue #8736): ``device.layout`` of every
+    ``device.parameter_tolerated`` / ``device.parameter_excluded`` disclosure
+    that holds an anonymous handle (``\\$70``) reads as
+    :data:`ANONYMOUS_LAYOUT_DEVICE`. KLayout allocates those handles per run, so
+    an unchanged replay could renumber them and report ``drifted``.
+
+    Only that one field changes: list length and order, the reference device,
+    class, parameter and values stay compared, and a named layout device is
+    untouched. ``report`` itself is not modified -- the raw report keeps the
+    handle for diagnosis. Idempotent. A report that is not shaped like an LVS
+    report is returned unchanged.
+    """
+    mismatches = report.get("mismatches")
+    if not isinstance(mismatches, list):
+        return report
+    normalized: list[Any] = []
+    changed = False
+    for entry in mismatches:
+        device = entry.get("device") if isinstance(entry, dict) else None
+        if (
+            isinstance(device, dict)
+            and entry.get("category") in _ANONYMOUS_HANDLE_CATEGORIES
+            and isinstance(device.get("layout"), str)
+            and _ANONYMOUS_HANDLE.fullmatch(device["layout"])
+        ):
+            entry = {**entry, "device": {**device, "layout": ANONYMOUS_LAYOUT_DEVICE}}
+            changed = True
+        normalized.append(entry)
+    return {**report, "mismatches": normalized} if changed else report

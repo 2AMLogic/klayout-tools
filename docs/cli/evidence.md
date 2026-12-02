@@ -250,7 +250,9 @@ full shared list is `docs/json-contract.md` "Run-specific fields") and, for
 the kinds that have one, the kind's canonicalizer (bookkeeping keys dropped
 by name *at every depth* — `run_id`, `script_path`, `blackbox_path`,
 `engine_logs`, `elapsed_s`, … — plus `extract`'s `net_id` strip and
-anonymous-`$N` net renaming). Verdict-bearing fields are untouched.
+anonymous-`$N` net renaming, and `lvs`'s anonymous layout-device handle in
+`device.parameter_tolerated`/`device.parameter_excluded` entries read as
+`$<anonymous>`, issue #8736). Verdict-bearing fields are untouched.
 
 Guarantees:
 

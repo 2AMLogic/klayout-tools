@@ -6588,7 +6588,18 @@ host-local paths:
   before #2373, which carries no `netgen_binary` key at all.
 
 Both exclusions are scoped to `klt lvs --rerun` only; `klt drc --rerun` has
-no analogous host-local path field. (A report committed before issue #1205
+no analogous host-local path field.
+
+One field is normalized rather than excluded (issue #8736): in a
+`device.parameter_tolerated` or `device.parameter_excluded` entry,
+`device.layout` holding KLayout's anonymous device handle (`\$70`, `$4`) is
+compared as the placeholder `$<anonymous>`. KLayout allocates those handles
+per run, so an unchanged replay could renumber them and report `drifted`.
+Only the comparison view changes: the report itself (and the embedded
+`fresh` report) keeps the real handle for diagnosis, and a named layout
+device, the reference device, class, parameter, values, the entry count, and
+every other mismatch category are still compared as before. `klt evidence
+canonicalize --kind lvs` applies the same normalization. (A report committed before issue #1205
 also has `reference_top`/`options` excluded — see below.) Response shape
 mirrors `klt drc --rerun`'s:
 
