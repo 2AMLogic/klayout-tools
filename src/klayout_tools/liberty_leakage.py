@@ -6,7 +6,7 @@ covers and the reference group whose own ``when`` holds under that assignment
 is found. A vendor ``when`` may also name output pins (e.g. IHP's
 ``"A&!Y"``), so output values are computed from the reference cell's own
 ``function``. Pure: works on the ``CellData`` records of
-:mod:`klayout_tools.liberty_compare` by attribute only.
+:mod:`klayout_tools.liberty_cells` by attribute only.
 """
 
 from __future__ import annotations

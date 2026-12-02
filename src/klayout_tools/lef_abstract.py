@@ -217,7 +217,6 @@ def run_lef_abstract(
         origin_y_dbu=origin_y_dbu,
         width_dbu=round(width_um / dbu_um),
         height_dbu=round(height_um / dbu_um),
-        dbu_um=dbu_um,
         obs_mode=obs_mode,
     )
     obs_report = [
