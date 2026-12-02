@@ -144,19 +144,9 @@
       "complexity": 11
     },
     {
-      "file": "src/klayout_tools/equiv.py",
-      "function": "_resolve_side",
-      "complexity": 11
-    },
-    {
       "file": "src/klayout_tools/equiv_sequential.py",
       "function": "_run_sequential",
       "complexity": 14
-    },
-    {
-      "file": "src/klayout_tools/equiv.py",
-      "function": "run_equiv",
-      "complexity": 15
     },
     {
       "file": "src/klayout_tools/erc.py",
