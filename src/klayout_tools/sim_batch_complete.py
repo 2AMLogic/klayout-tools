@@ -113,12 +113,6 @@ def load(
         stored_netlist = document.get("netlist_sha256")
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise _refuse(path, f"is unreadable ({exc})") from exc
-    if stored_fingerprint != fingerprint:
-        raise _refuse(
-            path,
-            "was written for a different request "
-            f"({sim_batch._manifest_difference(stored_fingerprint, fingerprint)})",
-        )
     if netlist_sha is None or not isinstance(stored_netlist, str):
         raise _refuse(
             path,
@@ -129,6 +123,12 @@ def load(
                 if netlist_sha is None
                 else "the record predates or lacks the netlist identity"
             ),
+        )
+    if stored_fingerprint != fingerprint:
+        raise _refuse(
+            path,
+            "was written for a different request "
+            f"({sim_batch._manifest_difference(stored_fingerprint, fingerprint)})",
         )
     if stored_netlist != netlist_sha:
         raise _refuse(

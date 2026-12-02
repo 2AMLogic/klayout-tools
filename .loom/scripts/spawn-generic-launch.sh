@@ -97,7 +97,7 @@ if [[ -n "$BIN" ]]; then
 fi
 
 if [[ "$LAUNCH_RC" -ne 0 && -z "${LOOM_GENERIC_CLI_BIN:-}" ]]; then
-    MIN_VER="$(sed -n 's|^# requires-daemon: runtime-launch-env >= \([0-9][0-9.]*\).*|\1|p;/^set -euo/q' "${BASH_SOURCE[0]}")"
+    MIN_VER="$(_loom_daemon_declared_floor "${BASH_SOURCE[0]}" runtime-launch-env)"
     printf 'spawn-generic-launch(%s): could not resolve a launch shape, and LOOM_GENERIC_CLI_BIN is not set.\n  Resolved loom-daemon: %s (runtime-launch-env exit %s)\n  REMEDIATION: the launch shape for this runtime lives in its capability manifest (defaults/runtimes/%s.json, key "launch"),\n  which needs loom-daemon >= %s to read. Roll this host (.loom/scripts/cli/loom-daemon-update.sh --fetch), or build it\n  (cargo build --release -p loom-daemon) and export LOOM_DAEMON_BIN. To bypass the manifest entirely, set LOOM_GENERIC_CLI_BIN\n  (and LOOM_GENERIC_PROMPT_FLAG) yourself -- an already-set env var always wins over the manifest.\n' \
         "$RUNTIME_NAME" "${BIN:-<none found>}" "$LAUNCH_RC" "$RUNTIME_NAME" "${MIN_VER:-<undeclared>}" >&2
     exit 78

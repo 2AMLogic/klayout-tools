@@ -12596,18 +12596,16 @@ def test_build_device_binding_map_derived_fallback_shape():
         "pfet_05v0",
         "nfet_06v0",
         "pfet_06v0",
-        # Drain-extended LDMOS (issue #4570) -- curated in `pdk_models.py`.
-        "nfet_10v0_asym",
+        "nfet_06v0_nvt",
+        "nfet_10v0_asym",  # Drain-extended LDMOS (#4570), curated in pdk_models.py.
         "pfet_10v0_asym",
         "ppolyf_u",
         "ppolyf_u_1k",
         "ppolyf_u_2k",
         "ppolyf_u_3k",
-        # Drawn metal resistors (issue #1640) -- curated, not derived, same
-        # as the poly flavours above (see `_RESISTOR_MODEL_TABLE`).
-        "rm1",
-        "rm2",
-        "rm3",
+        # Drawn metal resistors (issues #1640, #8354) -- curated, not derived,
+        # same as the poly flavours above (see `_RESISTOR_MODEL_TABLE`).
+        *(f"rm{level}" for level in range(1, 5)),
         "tm6k",
         "tm9k",
         "tm11k",

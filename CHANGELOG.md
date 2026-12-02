@@ -14,21 +14,29 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
-- **`klt sim --resume` re-reports a finished sharded `batch` run instead of
-  re-submitting it** (issue #8379, 2026-11-30, behavior fix — `klt sim`
-  `schema_version` unchanged, no JSON field added): a sharded run that finishes
-  with no unrun unit now writes `<artifacts-dir>/batch-complete.json` (fingerprint,
-  per-unit id/sample/seed digest, final corner reports) before removing its shard
-  map. A later `--resume` with the same `-o` (including every member of a
-  `--batch-set --resume` pass) rebuilds the report locally with nothing
-  submitted and no remote read; a record for another request, another Monte
-  Carlo seed, or a changed resolved netlist (including a transitive
-  `.include`) is refused with `resume_fingerprint_mismatch`, as is one whose
-  netlist or `.include` closure cannot be resolved or fully hashed now (an
-  include only the executing host holds, recorded with `sha256: null`, is
-  never reused on an identity that cannot see an edit to it); a run without
-  `--resume` discards it before dispatching.
-
+- **`klt signoff --attest` provenance names the build by commit** (issue
+  #8347, 2026-11-30, additive — `schema_version` unchanged): both attest
+  producers (item 2 `--input STREAM` and the inventory-driven items 1/8/9/10)
+  now write `provenance.klt_git_commit` and `provenance.klt_reinstall_spec`
+  from the same helper every other `klt` report envelope uses, so an
+  attestation can be bound to a commit-pinned klt like a `drc`/`lvs` report.
+  Both are `null` when the build identity is unknown, never fabricated. They
+  are already in the `--check` exclusion set, so evidence committed without
+  them still reports `match`; `build_drift`/`--require-build-match` are
+  unchanged.
+- **gf180mcu recognises the 6 V native-Vt NMOS `nfet_06v0_nvt`** (issue
+  #8334, 2026-11-30, additive, no `schema_version` change): the curated
+  deck ignored `NAT` (5/0), so a native device extracted as a regular
+  `nfet_06v0`, and a `subckt-call` reference naming `nfet_06v0_nvt` was
+  rejected as "not a known device". A new `06v0_nvt` MOS flavour, declared
+  ahead of `06v0`, claims an NMOS gate under `NAT` and `Dualgate` (55/0),
+  outside `Nwell` and `DNWELL` (12/0). It binds `nfet_06v0_nvt` under
+  `klt extract --pdk`, mirroring the PDK runset's `ngate_nat`. The
+  reference reader now accepts the model with no `reference.device_map`,
+  and `options.compare_mos_flavour: true` tells it apart from a regular
+  6 V NFET. `devices[].class` stays `"nfet"`. Known divergences from the
+  runset, which emits no MOS card here: `NAT` without `Dualgate` binds
+  `nfet_03v3`, and `NAT` under `DNWELL` binds `nfet_06v0`.
 - **`klt sta` no longer flags rounding-only worst-path/aggregate
   differences as `inconsistent`** (issue #8324, 2026-11-30, `klt sta`
   `schema_version` unchanged, no field added or removed): the engine's
@@ -40,7 +48,6 @@ not `klt --version`, if you need to detect this kind of drift. See
   last printed digit (1e-4 ns floor), so an adjacent printed value, a 1 ns
   shift and the #4089 1000x unit mismatch are still reported. The
   per-stage table's 1e-4 ns arrival/required gate is unchanged.
-
 - **`klt lvs` echoes the inline-extraction pin restrictions, so `--check
   --rerun` replays them** (issue #8203, 2026-11-30, additive — `klt lvs`
   `schema_version` unchanged): a request whose layout side needed
