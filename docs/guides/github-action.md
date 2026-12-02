@@ -132,6 +132,7 @@ Replace `<owner>`, `<repo>` and `layout/<chip>.gds` with your values.
 
 Work in progress. The [layout release](https://github.com/<owner>/<repo>/releases/tag/layout-latest)
 records the rendered commit, the layout digest and the DRC status.
+To include a DRC result in the release notes, set `verbs: drc,render` in the publishing workflow.
 
 ![Latest layout overview](https://github.com/<owner>/<repo>/releases/download/layout-latest/overview.png)
 
