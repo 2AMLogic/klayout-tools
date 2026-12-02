@@ -88,6 +88,7 @@ def _region(gds, role):
 _CASES = [
     pytest.param("xhigh", 1.41, 600.0, 2, id="xhigh-2runs"),
     pytest.param("xhigh", 1.41, 600.0, 4, id="xhigh-4runs"),
+    pytest.param("xhigh", 0.35, 120.0, 2, id="xhigh-narrowest-width"),
     pytest.param("high", 1.41, 600.0, 2, id="high-2runs"),
     pytest.param("generic", 1.0, 300.0, 2, id="generic-2runs"),
     pytest.param("generic", 1.0, 300.0, 6, id="generic-6runs"),
