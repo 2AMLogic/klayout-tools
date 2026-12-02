@@ -156,7 +156,12 @@ def _closure_checks(
 ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
     """Hash checks for every recorded include (entry 0, the top-level file, is
     already ``environment.layout_sha256``'s check), plus ``skipped`` entries
-    for coverage the report could not pin."""
+    for coverage the report could not pin.
+
+    A hashed include whose recorded path does not resolve here (``scope:
+    "external"``, issue #8547) is a check with ``actual: None`` -- the reader
+    marks it ``unverifiable`` -- never a ``skipped`` entry: its content *was*
+    pinned, so ``--check`` must not report the report as covered."""
     checks: list[dict[str, Any]] = []
     skipped: list[dict[str, str]] = []
     error = environment.get(CLOSURE_ERROR_KEY)
@@ -175,13 +180,12 @@ def _closure_checks(
             continue
         path = entry_path(entry, report_path=report_path, root=None)
         if path is None:
-            skipped.append(
-                {
-                    "field": field,
-                    "reason": f"include recorded with scope {entry.get('scope')!r} "
-                    "names no path resolvable from this checkout; cannot verify it",
-                }
+            check = hash_check(field, entry["sha256"], None)
+            check["reason"] = (
+                f"include recorded with scope {entry.get('scope')!r} "
+                "names no path resolvable from this checkout; cannot verify it"
             )
+            checks.append(check)
             continue
         check = hash_check(field, entry["sha256"], sha256_file(path))
         check["file"] = entry.get("path")
@@ -197,14 +201,16 @@ def closure_check_result(
 ) -> dict[str, Any]:
     """``klt lvs --check``'s result: ``checks`` plus one check per recorded
     include, each naming its ``file``. An include that moved drifts the
-    report; one that is missing is ``unverifiable`` (like any other missing
-    input). Coverage the report never pinned -- a recorded
-    ``layout_netlist_closure_error``, an unhashed ``$VAR`` include, a scope
-    with no path here -- is listed under ``skipped`` (the issue #4315
-    convention) and leaves ``status`` to the checks that did run, which is
-    exactly the top-level-only check such a report always had. A report with
-    neither key (``layout.file``, or written before issue #8424) yields
-    the same payload as before, without a ``skipped`` key.
+    report; one that is missing, or that was hashed but recorded with no
+    path resolvable here (``scope: "external"``, issue #8547), is
+    ``unverifiable`` (like any other missing input, with a ``reason``).
+    Coverage the report never pinned -- a recorded
+    ``layout_netlist_closure_error``, an unhashed ``$VAR`` include -- is
+    listed under ``skipped`` (the issue #4315 convention) and leaves
+    ``status`` to the checks that did run, which is exactly the top-level-only
+    check such a report always had. A report with neither key
+    (``layout.file``, or written before issue #8424) yields the same payload
+    as before, without a ``skipped`` key.
 
     ``layout_path`` (``--layout``) replaces the whole closure's anchor, not just
     the top-level file: the includes are re-walked from it

@@ -1059,8 +1059,8 @@ reimplemented for `remote`; they are the literal `_run_local_parallel`/
 `_run_corner` functions, executing unmodified on the remote host.
 
 `remote_launcher.py`/`remote_transport.py` themselves are job-type-neutral:
-`sim.py`'s `_build_remote_job_description` supplies what gets pushed, the
-remote command, and what gets collected back as a
+`sim_remote.py`'s `_build_remote_job_description` supplies what gets
+pushed, the remote command, and what gets collected back as a
 `remote_transport.JobDescription`, rather than either module hard-coding
 `klt sim`'s own shape (Epic #253 Phase 3, #278) — see
 [`docs/design/remote-job-description.md`](../design/remote-job-description.md)
@@ -1281,10 +1281,12 @@ its units are recorded into the run's checkpoint — counted in the
 The reused unit count appears in `environment.resume.resumed_corners`. The
 invocation's `environment.remote.fleet[]` lists harvested jobs first, followed
 by dispatch observations. A job seen in both appears once. Shards the map records
-`submitted` (never launched), still `running`/`interrupted`,
-or terminally failed are *not* waited on or launched by the harvest; their
-units are re-dispatched as new jobs (an unlaunched recorded shard whose
-grouping is unchanged is launched under its recorded job id instead), and
+`pending` or `submitted` (never launched) are skipped without probing —
+their `status.json` is not read and no notice is printed for them — and,
+like shards still `running`/`interrupted` or terminally failed, are *not*
+waited on or launched by the harvest; their
+units are re-dispatched as new jobs (a `submitted` shard whose grouping is
+unchanged is launched under its recorded job id instead), and
 each such skip of a launched shard prints one stderr notice —
 `klt sim: notice: --resume did not harvest shard <i> (job <id>): <reason>`
 with the reason `status unreadable`, `remote state <state>`, or
