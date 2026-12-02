@@ -847,6 +847,11 @@ entry from the same source still fails. Without a scope, or with one that cannot
 be resolved, the set is `hdl_toplevel`'s own as before, and the generated wrapper
 always declares `hdl_toplevel`'s ports.
 
+The output-alias rewrite and drop also read the scope module's assignments.
+A same-named alias in the bench leaves a valid DUT timing arc intact. The
+internal-bus drop checks the connecting net between pins in that same module.
+An internal bus in the bench cannot cause a scalar DUT connection to be dropped.
+
 **The SDF's `TIMESCALE` must match the HDL unit Icarus uses for each
 delay (issue #7983).** Icarus ignores an SDF file's `(TIMESCALE ...)` header.
 An `IOPATH` uses the annotated cell's time unit. An `INTERCONNECT` uses the
