@@ -183,3 +183,46 @@ def test_receipt_key_keeps_a_rewritten_pdk_lib_outside_the_include_key(
         == sim_checkpoint.netlist_closure_key({}, str(deck))
         == []
     )
+
+
+@pytest.mark.parametrize("client_ohms", [1000, 900], ids=["unchanged", "edited"])
+def test_shard_attach_reports_its_own_captured_closure(
+    tmp_path, monkeypatch, client_ohms
+):
+    runner, path, artifacts = _divider(tmp_path, monkeypatch, nested=True)
+    request = json.loads(path.read_text())
+    request["batch"]["max_units_per_job"] = 2
+    path.write_text(json.dumps(request))
+    submission = sim.run_sim(str(path), artifacts_dir=artifacts, submit_only=True)
+    assert len(submission["shards"]) == 2
+    for shard in submission["shards"]:
+        worker = json.loads(_runner_report(1000, _staged(1000)))
+        start, count = shard["unit_start"], shard["unit_count"]
+        worker["corners"] = worker["corners"][start : start + count]
+        worker["corner_count"] = worker["passed"] = count
+        runner.outputs_by_job[shard["job_id"]] = {"report.json": json.dumps(worker)}
+
+    leaf = tmp_path / "sub/load.inc"
+    leaf.write_text(f"R2 out 0 {client_ohms}\n")
+    dispatch = sim._BACKENDS["batch"]
+
+    def dispatch_after_edit(**kwargs):
+        leaf.write_text("R2 out 0 1000\n")
+        return dispatch(**kwargs)
+
+    monkeypatch.setitem(sim._BACKENDS, "batch", dispatch_after_edit)
+    runner.calls.clear()
+    result = sim.run_sim(
+        str(path), artifacts_dir=artifacts, attach_job_id=submission["manifest_path"]
+    )
+    env = result["environment"]
+    assert _collections(runner) == 2
+    assert not runner.argvs_matching("launch")
+    assert [e["sha256"] for e in env["netlist_closure"]] == _source(
+        client_ohms, nested=True
+    )
+    assert len(env["remote"]["fleet"]) == 2
+    for job in env["remote"]["fleet"]:
+        assert job["netlist_closure_verified_by"] == "worker"
+        assert job["runner_netlist_closure"][-1]["sha256"] == _staged(1000)[-1]
+    assert env["netlist_closure_scope"] == "client-at-collection"

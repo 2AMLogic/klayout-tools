@@ -12719,7 +12719,9 @@ entries in *this* report were bound to the job that produced it:
 - `"client-at-collection"` -- only the collecting client's own scan describes
   the closure: an `--attach` or collection-only `--resume` with no receipt
   key and a runner that reported no closure. The entries are what the client
-  found on disk, which is all it can know.
+  found on disk. A collected shard map also uses this scope for the combined
+  report. Each shard verifies its own input capture and records its evidence
+  under `environment.remote.fleet[]`.
 
 `netlist_sha256_scope` keeps its own meaning unchanged (an `--attach` is
 still `client-at-collection` for the top deck even when the closure is

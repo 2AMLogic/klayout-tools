@@ -68,10 +68,9 @@ def netlist_environment(
     the inputs the job was staged with. Only an uncorroborated scan of the
     client's files is disclosed as such."""
     only_collected = collection_only(attach_job_id, resume, remote_environment)
-    jobs = (remote_environment or {}).get("fleet", [remote_environment])
-    corroborated = any(
-        isinstance(job, dict) and job.get(CLOSURE_VERIFIED_BY) for job in jobs
-    )
+    # Each shard verifies its own capture. Only a single job verifies the
+    # capture used to assemble this report.
+    corroborated = (remote_environment or {}).get(CLOSURE_VERIFIED_BY)
     environment: dict[str, Any] = {
         "netlist_sha256": netlist_sha256,
         "netlist_sha256_scope": _AT_COLLECTION if only_collected else _STAGED,
