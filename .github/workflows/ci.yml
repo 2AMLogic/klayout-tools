@@ -1495,11 +1495,14 @@ jobs:
         # pinning/echo tests (issue #423 AC #4) -- including that two runs of
         # the same seeded request reproduce identical `tests[]` content.
         #
-        # Report-only coverage (issue #3223): COV_ARGS is non-empty on the
-        # 3.12 leg only (one leg, to respect the wall-clock budget), where it
-        # adds --cov and a JSON report that the two steps below publish.
-        # No --cov-fail-under: measure first, ratchet in a follow-up. Config
-        # lives in pyproject.toml's [tool.coverage.*]; see
+        # Coverage (issue #3223): COV_ARGS is non-empty on the 3.12 leg only
+        # (one leg, to respect the wall-clock budget), and only on merge_group
+        # and push-to-main runs -- not on pull_request (issue #8489: --cov made
+        # this the slowest leg of every PR push). It adds --cov and a JSON
+        # report that the three steps below publish and gate. A PR run writes
+        # no coverage.json, so those steps skip, and a floor breach surfaces in
+        # the merge queue (the group is ejected), not on the PR. Config lives
+        # in pyproject.toml's [tool.coverage.*]; see
         # docs/guides/test-coverage.md.
         run: |
           read -r -a pytest_args <<< "$COV_ARGS $XDIST_ARGS"
@@ -1508,7 +1511,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PDK_ROOT: ${{ github.workspace }}/pdks/sky130-liberty
           PDK: sky130A
-          COV_ARGS: ${{ matrix.python-version == '3.12' && '--cov --cov-report=json:coverage.json --cov-report=term' || '' }}
+          COV_ARGS: ${{ matrix.python-version == '3.12' && github.event_name != 'pull_request' && '--cov --cov-report=json:coverage.json --cov-report=term' || '' }}
           # The 3.14 pilot keeps each file's module-scoped fixtures on one worker.
           # Use that scheduling on the other four Python versions as well.
           XDIST_ARGS: -n auto --dist=loadfile --durations=50
