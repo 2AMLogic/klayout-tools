@@ -180,3 +180,110 @@ def test_digest_ambiguous_top_raises(tmp_path):
     )
     with pytest.raises(LvsError, match="top circuits"):
         build_netlist_digest(path)
+
+
+# --- Port spelling (#8617) ---------------------------------------------------
+# KLayout's SPICE reader upper-cases every net name, so the digest's own
+# ``name`` is the canonical (upper-case) key. A pin net also carries the
+# spelling its ``.subckt`` header wrote, so a consumer can emit a block's
+# interface exactly as the netlist declares it.
+
+_MIXED_CASE_HEADER = """
+* a leading comment, then a different subckt ahead of the selected one
+.subckt Other_Block a b
+.ends
+.subckt Mixed_Case Flag_In vdd33 GND
++ Flag_F
+M1 Flag_F Flag_In GND GND nfet L=0.5U W=1U
+M2 Flag_F Flag_In vdd33 vdd33 pfet L=0.5U W=2U
+M3 rc Flag_In GND GND nfet L=0.5U W=1U
+.ends
+"""
+
+
+def test_pin_nets_carry_the_header_port_spelling(tmp_path):
+    # A mixed-case header with a port continued onto a second line: the
+    # selected circuit's own tokens, not the first header in the file's.
+    path = _write(tmp_path / "mixed.spice", _MIXED_CASE_HEADER)
+    digest = build_netlist_digest(path, top="mixed_case")
+
+    spelled = {n["name"]: n.get("port_name") for n in digest["nets"] if n["is_pin"]}
+    assert spelled == {
+        "FLAG_IN": "Flag_In",
+        "VDD33": "vdd33",
+        "GND": "GND",
+        "FLAG_F": "Flag_F",
+    }
+    # An internal net is not an interface: no spelling to carry.
+    internal = next(n for n in digest["nets"] if n["name"] == "RC")
+    assert internal["is_pin"] is False
+    assert "port_name" not in internal
+
+
+def test_port_spelling_follows_the_selected_circuit_when_top_is_omitted(tmp_path):
+    # Without `top`, ingest picks the sole top circuit; the spelling comes from
+    # that circuit's header, never from another one's.
+    path = _write(
+        tmp_path / "wrapped.spice",
+        ".subckt Leaf In Out\n"
+        "M1 Out In 0 0 nfet L=0.5U W=1U\n"
+        ".ends\n"
+        ".subckt Wrapper Sig_A Sig_B\n"
+        "X1 Sig_A Sig_B Leaf\n"
+        ".ends\n",
+    )
+    digest = build_netlist_digest(path)
+    assert digest["circuit"] == "WRAPPER"
+    assert {n["name"]: n.get("port_name") for n in digest["nets"] if n["is_pin"]} == {
+        "SIG_A": "Sig_A",
+        "SIG_B": "Sig_B",
+    }
+
+
+def test_port_spelling_is_absent_when_the_header_cannot_be_read(tmp_path):
+    # The circuit is defined in an included file, so its header is not in the
+    # file read for spelling: the digest still builds and simply carries no
+    # spelling (consumers fall back to the canonical name).
+    _write(
+        tmp_path / "inner.spice",
+        ".subckt Inner In_A Out_B\nM1 Out_B In_A 0 0 nfet L=0.5U W=1U\n.ends\n",
+    )
+    outer = _write(tmp_path / "outer.spice", '.include "inner.spice"\n')
+    digest = build_netlist_digest(outer, top="inner")
+    pins = [n for n in digest["nets"] if n["is_pin"]]
+    assert {n["name"] for n in pins} == {"IN_A", "OUT_B"}
+    assert all("port_name" not in n for n in pins)
+
+
+def test_port_spelling_ignores_a_trailing_parameter_tail(tmp_path):
+    # KLayout names a header that carries parameters `NAME(PARAMS)`; the
+    # spelling still comes from that header, and the parameters are no port.
+    path = _write(
+        tmp_path / "param.spice",
+        ".subckt Param_Block In_A out_b w=1u\n"
+        "M1 out_b In_A 0 0 nfet L=0.5U W=1U\n"
+        ".ends\n",
+    )
+    digest = build_netlist_digest(path)
+    assert {n["name"]: n.get("port_name") for n in digest["nets"] if n["is_pin"]} == {
+        "IN_A": "In_A",
+        "OUT_B": "out_b",
+    }
+
+
+def test_port_spelling_is_dropped_when_header_and_reader_disagree(tmp_path):
+    # KLayout drops a `+` continuation that follows an inline `;` comment, so
+    # it sees three ports where the header text lists four. When the token
+    # count and the circuit's pin count differ, no token can be tied to a pin
+    # with confidence: carry no spelling rather than a misattributed one.
+    path = _write(
+        tmp_path / "skewed.spice",
+        ".subckt Skewed In_A out_b GND ; comment\n"
+        "+ Flag_F\n"
+        "M1 out_b In_A GND GND nfet L=0.5U W=1U\n"
+        ".ends\n",
+    )
+    digest = build_netlist_digest(path, top="skewed")
+    pins = [n for n in digest["nets"] if n["is_pin"]]
+    assert {n["name"] for n in pins} == {"IN_A", "OUT_B", "GND"}
+    assert all("port_name" not in n for n in pins)

@@ -182,7 +182,7 @@ from . import layout_plan_routing as nr
 from ._jsonnum import is_number
 from ._paths import _resolve_relative
 from .gen import GenError, _pdk_family, _resolve_expected_device_class, generate
-from .gen_compose import GenComposeError, compose, translate_bbox
+from .gen_compose import translate_bbox
 from .layout_plan_diff_pair import apply_diff_pair_unit_w_um, apply_strap_splits
 from .layout_plan_fields import ingest_netlist, parse_netlist
 from .layout_plan_ports import (
@@ -1089,10 +1089,9 @@ def execute_layout_plan(
         if connectivity:
             compose_request["routing"] = routing_spec
 
-        try:
-            composed = compose(compose_request, request_dir=request_dir)
-        except GenComposeError as exc:
-            raise LayoutPlanExecuteError(f"composition failed: {exc}") from exc
+        composed = layout_plan_ports.compose_with_ports(
+            compose_request, digest, request_dir, LayoutPlanExecuteError
+        )
 
         blocks_by_id = {block["id"]: block for block in composed["blocks"]}
         device_groups_response = [

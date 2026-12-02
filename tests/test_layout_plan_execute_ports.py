@@ -5,10 +5,17 @@
 
 from __future__ import annotations
 
+import collections
+
+import klayout.db as kdb
 import pytest
 
 from klayout_tools import pdk
-from klayout_tools.layout_plan_execute import execute_layout_plan_document
+from klayout_tools.layout_plan_execute import (
+    execute_layout_plan,
+    execute_layout_plan_document,
+)
+from klayout_tools.netlist_digest import build_netlist_digest
 from test_layout_plan_execute import (
     _GATE_RAIL_NETLIST,
     _gate_rail_request,
@@ -81,3 +88,128 @@ M3 D3 VBIAS S3 VX nfet L=0.28U W=0.42U
 
     assert any("netlist port 'VX'" in w for w in response["warnings"])
     assert "VX" not in {pin["net"] for pin in response["pins"]}
+
+
+# ---------------------------------------------------------------------------
+# GDS interface labels (#8617): the block's top-cell text is its `.subckt`
+# port list, in the netlist's own spelling -- not the digest's upper-cased
+# keys, and not every routed net.
+# ---------------------------------------------------------------------------
+
+#: A mixed-case header. `Vbias` is a three-gate bundle and `mid` (M1's drain
+#: to M2's source) a routed *internal* net; `d1`/`D2`/`d3` are single-terminal
+#: ports. Canonical (digest) names: VBIAS, MID, D1, D2, D3.
+_MIXED_CASE_NETLIST = """
+.subckt gate_rail Vbias d1 D2 d3
+M1 mid Vbias d1 d1 nfet L=0.28U W=0.42U
+M2 D2 Vbias mid mid nfet L=0.28U W=0.42U
+M3 d3 Vbias S3 S3 nfet L=0.28U W=0.42U
+.ends
+"""
+
+_DECLARED_PORTS = {"Vbias", "d1", "D2", "d3"}
+_SPELLING = {"VBIAS": "Vbias", "D1": "d1", "D2": "D2", "D3": "d3"}
+
+
+def _top_texts(gds_path: str) -> collections.Counter:
+    """Every text on the written top cell itself, with multiplicity."""
+    layout = kdb.Layout()
+    layout.read(gds_path)
+    top = layout.top_cell()
+    texts: collections.Counter = collections.Counter()
+    for index in layout.layer_indexes():
+        for shape in top.shapes(index).each():
+            if shape.is_text():
+                texts[shape.text_string] += 1
+    return texts
+
+
+def test_execute_labels_exactly_the_declared_ports_in_source_spelling(
+    tmp_path, pdk_root
+):
+    request = _gate_rail_request(tmp_path, pdk_root, _MIXED_CASE_NETLIST)
+    response = execute_layout_plan_document(request, request_dir=str(tmp_path))
+
+    assert response["unrouted_nets"] == []
+    # One text per declared port, spelled as the header spells it; the routed
+    # internal net MID is no interface and writes none.
+    assert _top_texts(response["gds_path"]) == dict.fromkeys(_DECLARED_PORTS, 1)
+    # Internal connections still route, and every JSON identifier stays the
+    # canonical (upper-case) digest name.
+    assert {net["net"] for net in response["nets"]} == {"MID", "VBIAS"}
+    assert all(net["routed"] for net in response["nets"])
+    assert {pin["net"] for pin in response["pins"]} == set(_SPELLING)
+    assert all(pin["labelled"] for pin in response["pins"])
+
+
+def test_canonical_routing_overrides_still_resolve_mixed_case_ports(tmp_path, pdk_root):
+    request = _gate_rail_request(tmp_path, pdk_root, _MIXED_CASE_NETLIST)
+    request["routing"]["nets"] = {
+        "VBIAS": {"layer_role": "metal"},
+        "MID": {"layer_role": "metal"},
+    }
+    response = execute_layout_plan_document(request, request_dir=str(tmp_path))
+
+    assert response["unrouted_nets"] == []
+    assert _top_texts(response["gds_path"]) == dict.fromkeys(_DECLARED_PORTS, 1)
+
+
+def test_an_older_digest_without_port_spelling_still_executes(tmp_path, pdk_root):
+    # A caller handing in a prebuilt digest that predates `port_name` gets the
+    # available (canonical) names on its ports -- and still no internal label.
+    request = _gate_rail_request(tmp_path, pdk_root, _MIXED_CASE_NETLIST)
+    digest = build_netlist_digest(request["netlist"]["path"], top="gate_rail")
+    for net in digest["nets"]:
+        net.pop("port_name", None)
+    response = execute_layout_plan(request, digest, request_dir=str(tmp_path))
+
+    assert response["unrouted_nets"] == []
+    assert _top_texts(response["gds_path"]) == dict.fromkeys(_SPELLING, 1)
+    assert all(pin["labelled"] for pin in response["pins"])
+
+
+def test_labelled_follows_the_text_written_for_an_unrouted_port(tmp_path, pdk_root):
+    # `Vss` is a port whose every route leg is rejected (its plane is pinned
+    # to one that cannot reach the pins): no text exists for it, so `labelled`
+    # must say so, while every other port stays labelled under its own
+    # spelling. The failure is pinned by `routing.nets`, not by row spacing.
+    netlist = """
+.subckt gate_rail Vbias d1 D2 d3 Vss
+M1 d1 Vbias Vss Vss nfet L=0.28U W=0.42U
+M2 D2 Vbias Vss Vss nfet L=0.28U W=0.42U
+M3 d3 Vbias Vss Vss nfet L=0.28U W=0.42U
+.ends
+"""
+    request = _gate_rail_request(tmp_path, pdk_root, netlist)
+    request["routing"]["nets"] = {"VSS": {"layer_role": "metal"}}
+    response = execute_layout_plan_document(request, request_dir=str(tmp_path))
+
+    assert response["unrouted_nets"] == ["VSS"]
+    texts = _top_texts(response["gds_path"])
+    assert texts == dict.fromkeys(_DECLARED_PORTS, 1)
+    labelled = {pin["net"]: pin["labelled"] for pin in response["pins"]}
+    assert labelled == {"VBIAS": True, "D1": True, "D2": True, "D3": True, "VSS": False}
+    # The report agrees with the stream, port by port.
+    spelling = {**_SPELLING, "VSS": "Vss"}
+    assert {net: texts[spelling[net]] == 1 for net in labelled} == labelled
+    assert any(
+        "VSS" in note and "not labelled" in note
+        for note in response["drc_hints"]["notes"]
+    )
+
+
+def test_a_netlist_without_ports_keeps_labelling_its_routed_nets(tmp_path, pdk_root):
+    # With no declared interface there is nothing to restrict labels to: a flat
+    # netlist keeps its pre-#8617 labels, so its routed nets stay nameable.
+    netlist = """
+M1 d1 Vbias S1 S1 nfet L=0.28U W=0.42U
+M2 D2 Vbias d1 d1 nfet L=0.28U W=0.42U
+M3 d3 Vbias S3 S3 nfet L=0.28U W=0.42U
+"""
+    request = _gate_rail_request(tmp_path, pdk_root, netlist)
+    del request["netlist"]["top"]
+    response = execute_layout_plan_document(request, request_dir=str(tmp_path))
+
+    routed = {net["net"] for net in response["nets"] if net["routed"]}
+    assert routed
+    assert routed <= set(_top_texts(response["gds_path"]))

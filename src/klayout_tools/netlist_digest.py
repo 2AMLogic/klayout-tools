@@ -25,7 +25,13 @@ private-symbol grant.
 
 **Shape.** ``devices[]``: ``{"name", "device_class", "terminals":
 {<terminal-name>: <net-name-or-None>}, "params": {<param-name>: <value>}}``.
-``nets[]``: ``{"name", "is_pin", "terminals": [{"device", "terminal"}, ...]}``.
+``nets[]``: ``{"name", "is_pin", "terminals": [{"device", "terminal"}, ...]}``,
+plus ``"port_name"`` on a port net whose ``.subckt`` header spelling could be
+read (issue #8617): ``name`` is KLayout's upper-cased canonical key, ``port_name``
+is the token the header wrote (``flag_in`` for ``FLAG_IN``). It is absent for
+an internal net and whenever the header cannot be read from the file itself
+(a circuit pulled in through ``.include``) or its tokens do not line up with
+the circuit's pins, so a consumer falls back to ``name``.
 Both lists are sorted (devices by name, nets by name, and each net's own
 ``terminals[]`` by ``(device, terminal)``) so the digest is deterministic --
 diffable and directly comparable across runs, per this issue's acceptance
@@ -56,16 +62,76 @@ No CLI subcommand is added by this module (deliberately -- see the issue);
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Any
 
+from ._spice_text import logical_lines
+from ._spice_tokens import spice_nodes, split_spice_tokens
+from ._text import read_text
 from .extract_base import spice_safe_net_name
 
 if TYPE_CHECKING:
     import klayout.db as kdb
 
+#: A ``.subckt`` header card (comments already stripped, ``+`` folded).
+_SUBCKT_HEADER = re.compile(r"^\.subckt\s+(?P<body>\S.*)$", re.IGNORECASE)
+
 
 def _net_digest_name(net: kdb.Net) -> str:
     return spice_safe_net_name(net.expanded_name())
+
+
+def _header_port_tokens(path: str, circuit_name: str) -> list[str] | None:
+    """The port tokens ``circuit_name``'s ``.subckt`` header spells in the
+    file at ``path``, in header order; ``None`` when no such header is there.
+
+    ``NetlistSpiceReader`` upper-cases every name it reads, so the reader's
+    own circuit and net names cannot say how the netlist spelled a port. The
+    header text can. The circuit is matched case-insensitively, and ignoring
+    the ``(PARAMS)`` suffix KLayout appends to a header that carries
+    parameters. Ports end at the first ``name=value`` or ``params:`` token.
+    A circuit defined in an ``.include``d file has no header in ``path``;
+    that is ``None`` here, not an error.
+    """
+    text = read_text(path)
+    if text is None:
+        return None
+    wanted = circuit_name.split("(", 1)[0].lower()
+    for line in logical_lines(text):
+        match = _SUBCKT_HEADER.match(line)
+        if match is None:
+            continue
+        tokens = split_spice_tokens(match.group("body"))
+        if tokens and tokens[0].lower() == wanted:
+            ports: list[str] = []
+            for token in tokens[1:]:
+                if "=" in token or token.lower() in ("params:", "param:"):
+                    break
+                ports.append(token)
+            return spice_nodes(ports)
+    return None
+
+
+def _port_spellings(circuit: kdb.Circuit, path: str) -> dict[str, str]:
+    """``{digest net name: the header's own spelling}`` for the circuit's ports.
+
+    Pins are numbered in header order, so the n-th token spells the n-th
+    pin's net. When the token count and the pin count disagree (a header
+    shape the reader and this scan read differently) nothing is attributed:
+    no spelling is better than a misattributed one.
+    """
+    pins = list(circuit.each_pin())
+    if not pins:
+        return {}
+    tokens = _header_port_tokens(path, circuit.name)
+    if tokens is None or len(tokens) != len(pins):
+        return {}
+    spellings: dict[str, str] = {}
+    for pin, token in zip(pins, tokens, strict=True):
+        net = circuit.net_for_pin(pin.id())
+        if net is not None:
+            spellings.setdefault(_net_digest_name(net), token)
+    return spellings
 
 
 def _device_digest(device: kdb.Device) -> dict[str, Any]:
@@ -90,7 +156,7 @@ def _device_digest(device: kdb.Device) -> dict[str, Any]:
     }
 
 
-def _net_digest(net: kdb.Net) -> dict[str, Any]:
+def _net_digest(net: kdb.Net, port_spellings: dict[str, str]) -> dict[str, Any]:
     terminals = [
         {
             "device": terminal_ref.device().expanded_name(),
@@ -100,11 +166,16 @@ def _net_digest(net: kdb.Net) -> dict[str, Any]:
     ]
     terminals.sort(key=lambda entry: (entry["device"], entry["terminal"]))
 
-    return {
-        "name": _net_digest_name(net),
+    name = _net_digest_name(net)
+    entry: dict[str, Any] = {
+        "name": name,
         "is_pin": net.pin_count() > 0,
         "terminals": terminals,
     }
+    # Additive (#8617): only a port whose header spelling was recovered.
+    if entry["is_pin"] and name in port_spellings:
+        entry["port_name"] = port_spellings[name]
+    return entry
 
 
 def build_netlist_digest(
@@ -155,8 +226,9 @@ def build_netlist_digest(
         # when two different-class devices share a name.
         key=lambda entry: (entry["name"], entry["device_class"]),
     )
+    port_spellings = _port_spellings(circuit, path)
     nets = sorted(
-        (_net_digest(net) for net in circuit.each_net()),
+        (_net_digest(net, port_spellings) for net in circuit.each_net()),
         key=lambda entry: entry["name"],
     )
 
