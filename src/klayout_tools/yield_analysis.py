@@ -52,6 +52,11 @@ import os
 from typing import Any
 
 from ._jsongz import READ_ERRORS, open_text
+from ._jsonnum import (  # noqa: F401 -- re-exports for existing Python callers
+    is_finite_number,
+    is_int,
+    is_number,
+)
 from ._native import load_native_extension, native_provenance
 from .yield_base import (
     _SIM_INCONCLUSIVE_STATUS as _SIM_INCONCLUSIVE_STATUS,
@@ -60,26 +65,54 @@ from .yield_base import (
     SAMPLE_SET_SCHEMA_VERSION as SAMPLE_SET_SCHEMA_VERSION,
 )
 from .yield_base import YieldError
+from .yield_csv_control import (  # noqa: F401 -- re-exports for existing Python callers
+    _csv_reader,
+    _csv_row_group,
+    _csv_row_sample,
+    _read_csv_bytes,
+    draw_csv_rows,
+)
 from .yield_csv_control import (
     derive_sample_set_from_csv as derive_sample_set_from_csv,
 )
-from .yield_provenance import (
+from .yield_provenance import (  # noqa: F401 -- re-exports for existing Python callers
     _attach_spec_rows,
     _provenance_from,
     _request_without_spec_rows,
+    _spec_row_from,
     _spec_rows_for,
+    nominal_provenance,
     spec_rows_from_limits,
 )
-from .yield_readers import (
+from .yield_readers import (  # noqa: F401 -- re-exports for existing Python callers
     _apply_qualification_defaults,
+    _count_from,
+    _draw_from_mc_corners,
+    _is_distrusted,
     _limits_from,
     _measurements_from_sample_set,
+    _negative_control_from,
+    _not_applicable_control_from,
     _read_qualification_keys,
 )
 from .yield_readers import (
     _measurements_from_sim_report as _measurements_from_sim_report,
 )
+from .yield_samples import (  # noqa: F401 -- re-exports for existing Python callers
+    _derived_entry,
+    _draw_count,
+    _index_by_name,
+    _load_sim_report_bytes,
+    _matched_pair,
+    _selected_names,
+    _sim_report_entries,
+    _unique_match,
+)
 from .yield_samples import derive_sample_set as derive_sample_set
+from .yield_sampling_fields import (  # noqa: F401 -- re-exports for existing Python callers
+    _analytic_cross_check_from,
+    _sampling_from,
+)
 
 #: Mirrors ``native/yield/src/contract.rs``'s ``SCHEMA_VERSION`` -- kept in
 #: sync manually, the same convention ``mom.py`` uses for the constants it

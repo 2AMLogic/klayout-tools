@@ -87,6 +87,15 @@ def _importance_weights(raw_weights: Any, name: str, where: str) -> list[float]:
     return weights
 
 
+def _latin_hypercube_replicates(raw: Any, name: str, where: str) -> int:
+    if not is_int(raw) or raw < 2:
+        raise YieldError(
+            f"{where}: measurement '{name}' sampling.replicates must be an "
+            f"integer >= 2 (got {raw!r})"
+        )
+    return raw
+
+
 def _sampling_from(raw: Any, name: str, where: str) -> dict[str, Any] | None:
     """Normalise one measurement's ``sampling`` object (issue #907's
     variance-reduction sampling strategies), or ``None`` when absent -- in
@@ -112,12 +121,7 @@ def _sampling_from(raw: Any, name: str, where: str) -> dict[str, Any] | None:
             )
 
     if strategy == "latin_hypercube":
-        replicates = raw.get("replicates")
-        if not is_int(replicates) or replicates < 2:
-            raise YieldError(
-                f"{where}: measurement '{name}' sampling.replicates must be an "
-                f"integer >= 2 (got {replicates!r})"
-            )
+        replicates = _latin_hypercube_replicates(raw.get("replicates"), name, where)
         return {"strategy": strategy, "replicates": replicates}
 
     if strategy == "importance":

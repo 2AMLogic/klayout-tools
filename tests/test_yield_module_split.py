@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from klayout_tools import (
+    _jsonnum,
     yield_analysis,
     yield_base,
     yield_csv_control,
@@ -53,6 +54,52 @@ def test_moved_names_are_re_exported_from_yield_analysis():
         yield_analysis.derive_sample_set_from_csv
         is yield_csv_control.derive_sample_set_from_csv
     )
+
+
+@pytest.mark.parametrize(
+    ("owner", "names"),
+    [
+        (_jsonnum, ("is_finite_number", "is_int", "is_number")),
+        (
+            yield_csv_control,
+            (
+                "_csv_reader",
+                "_csv_row_group",
+                "_csv_row_sample",
+                "_read_csv_bytes",
+                "draw_csv_rows",
+            ),
+        ),
+        (yield_provenance, ("_spec_row_from", "nominal_provenance")),
+        (
+            yield_readers,
+            (
+                "_count_from",
+                "_draw_from_mc_corners",
+                "_is_distrusted",
+                "_negative_control_from",
+                "_not_applicable_control_from",
+            ),
+        ),
+        (
+            yield_samples,
+            (
+                "_derived_entry",
+                "_draw_count",
+                "_index_by_name",
+                "_load_sim_report_bytes",
+                "_matched_pair",
+                "_selected_names",
+                "_sim_report_entries",
+                "_unique_match",
+            ),
+        ),
+        (yield_sampling_fields, ("_analytic_cross_check_from", "_sampling_from")),
+    ],
+)
+def test_legacy_helpers_are_importable_from_yield_analysis(owner, names):
+    for name in names:
+        assert getattr(yield_analysis, name) is getattr(owner, name)
 
 
 def test_lazy_import_shim_is_gone_and_siblings_raise_the_leaf_error():
