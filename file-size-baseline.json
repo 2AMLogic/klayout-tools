@@ -149,7 +149,7 @@
     },
     {
       "path": "scripts/ingest-canary.py",
-      "lines": 1309
+      "lines": 1290
     },
     {
       "path": "scripts/research/sdf_annotate_spike.py",
