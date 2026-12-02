@@ -186,8 +186,8 @@ Found a total of 1 unproven $equiv cells.
 
 HAVE_YOSYS = shutil.which("yosys") is not None
 
-#: Exclude elapsed time at any nesting depth and the optional resume block.
-#: All other fields in the control report must match the resumed report.
+#: Issue #2280's identity criterion: only elapsed time at any nesting depth and
+#: the optional resume block may differ between a control and a resumed run.
 _DECLARED_RUN_SCOPED_FIELDS = ("elapsed_s", "resume")
 
 

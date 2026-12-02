@@ -428,7 +428,22 @@
             "properties": {
               "library": {"type": ["string", "array", "null"], "items": {"type": "string"}},
               "path": {"$ref": "#/$defs/path_value"},
-              "cells": {"type": "integer", "minimum": 0}
+              "cells": {"type": "integer", "minimum": 0},
+              "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+              "includes": {
+                "type": "array",
+                "description": "Files the library pulls in through .include/.inc, found by the rules Netgen reads them with (issue #8306): the first token after the directive, relative to the including file, nested files too; omitted when it includes nothing. A hashed entry carries path and sha256; an include that cannot be pinned carries target, sha256 null and unhashed_reason (env_var for a $VAR target, not_found, unreadable).",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "path": {"$ref": "#/$defs/path_value"},
+                    "target": {"type": "string"},
+                    "sha256": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"},
+                    "unhashed_reason": {"type": "string"}
+                  },
+                  "additionalProperties": true
+                }
+              }
             },
             "additionalProperties": true
           }

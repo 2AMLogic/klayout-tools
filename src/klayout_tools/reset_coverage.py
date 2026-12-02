@@ -37,6 +37,7 @@ spellings; headless, no PDK data is vendored.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from typing import Any
 
 from .verilog_cell_models import (
@@ -193,7 +194,7 @@ def load_waivers(path: str) -> list[dict[str, str]]:
 
 
 def _classify_elements(
-    module: dict,
+    module: Mapping[str, Any],
     models: dict[str, CellModel],
     reset_port: str,
     asserted: int,

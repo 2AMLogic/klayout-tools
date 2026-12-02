@@ -352,10 +352,12 @@ FAULT_ORDER = [
     ({"height_um": "h", "direction": "BAD"}, "pins[0].height_um"),
     ({"direction": "BAD", "use": "BAD"}, "pins[0].direction"),
     ({"use": "BAD", "metal_layer": "bad"}, "pins[0].use"),
-    # A valid integer too large for float(): the conversion happens only after
-    # every field has passed, so the later, ordinary fault is what is reported.
-    ({"x": 10**400, "direction": "BAD"}, "pins[0].direction"),
-    ({"tolerance_um": 10**400, "use": "BAD"}, "pins[0].use"),
+    # An integer too large for float() is refused at its own field (issue
+    # #8657: the guard is ``is_finite_number``), in descriptor order, so it is
+    # reported ahead of the later, ordinary fault rather than crashing at the
+    # float() conversion.
+    ({"x": 10**400, "direction": "BAD"}, "pins[0].x"),
+    ({"tolerance_um": 10**400, "use": "BAD"}, "pins[0].tolerance_um"),
 ]
 
 
