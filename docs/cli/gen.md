@@ -1322,7 +1322,7 @@ the resistor body keeps the requested `width_um` (including 0.42µm), and
 widens the request; `drc_hints.foreign_clearance_um` reports 0.46µm too.
 Reported ports sit at the centre of each pad on `Metal4` with the pad's width.
 The values are shared with `klt gen-compose`'s own top-metal landing floors
-(`gen_compose_top_metal_floors`). Verify a level-4 array against the native
+(`pdk_top_metal_floors`). Verify a level-4 array against the native
 runset (`klt drc --engine klayout --pdk gf180mcuC --deck-var
 decks=all,-density`), not the curated deck alone: a standalone cell also
 draws native die-density findings, which `decks=all,-density` omits — and

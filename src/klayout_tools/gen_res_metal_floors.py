@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import math
 
-from . import gen_compose_top_metal_floors as _top_metal_floors
+from . import pdk_top_metal_floors as _top_metal_floors
 from .gen_base import GenError
 
 #: Per-PDK-family, per-``metal_level`` geometry floors (um) for the end
@@ -216,7 +216,7 @@ def _metal_res_landing_floors_um(
     ``MT.4`` (minimum area, so a square pad needs ``sqrt(area)``), whichever
     is larger. ``space_um`` is ``MT.2a``, the same-layer edge spacing between
     neighbouring pads. All three values are read from
-    :mod:`.gen_compose_top_metal_floors` -- the values ``klt gen-compose``
+    :mod:`.pdk_top_metal_floors` -- the values ``klt gen-compose``
     already floors its own top-metal landing pads at -- never restated here.
 
     Applying only when *all three* tables key the variant and plane keeps
@@ -224,9 +224,9 @@ def _metal_res_landing_floors_um(
     level 3 lands on Metal4, which is not their top metal; ``gf180mcuB`` has a
     space entry (its Metal4 is the 4LM top metal) but no width/area entry and
     cannot draw level 4 at all."""
-    width = _top_metal_floors._TOP_METAL_LANDING_WIDTH_FLOOR_UM.get(variant)
-    area = _top_metal_floors._TOP_METAL_LANDING_AREA_FLOOR_UM2.get(variant)
-    space = _top_metal_floors._TOP_METAL_LANDING_SPACE_FLOOR_UM.get((variant, landing))
+    width = _top_metal_floors.TOP_METAL_LANDING_WIDTH_FLOOR_UM.get(variant)
+    area = _top_metal_floors.TOP_METAL_LANDING_AREA_FLOOR_UM2.get(variant)
+    space = _top_metal_floors.TOP_METAL_LANDING_SPACE_FLOOR_UM.get((variant, landing))
     if width is None or area is None or space is None:
         return 0.0, 0.0
     return round(max(width, math.sqrt(area)), 9), space

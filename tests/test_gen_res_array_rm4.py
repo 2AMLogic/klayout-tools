@@ -7,7 +7,7 @@ Via4 cuts up to Metal5 landings, on the 5LM variants (``gf180mcuC`` 9K and
 (3LM) and ``gf180mcuB`` (4LM) are refused before any output exists.
 
 Metal5 is the 5LM top metal, whose native ``MT.1``/``MT.4``/``MT.2a`` rules the
-curated deck cannot express -- see ``gen_compose_top_metal_floors`` -- so the
+curated deck cannot express -- see ``pdk_top_metal_floors`` -- so the
 last test drives the real native runset when one is installed.
 
 PDK resolution uses a **fabricated** install (mirrors ``test_gen.py``) except

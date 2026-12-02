@@ -448,6 +448,7 @@
         "klayout_tools.gen_pitch",
         "klayout_tools.gen_layer_tables",
         "klayout_tools.gen_res_head",
+        "klayout_tools.gen_res_metal_floors",
         "klayout_tools.gen_pcells",
         "klayout_tools.gen_pcells.asap7_finfet",
         "klayout_tools.gen_pcells.asap7_tap",
@@ -501,7 +502,6 @@
         "klayout_tools.gen_compose_port_request",
         "klayout_tools.gen_compose_port_search",
         "klayout_tools.gen_compose_routing",
-        "klayout_tools.gen_compose_top_metal_floors",
         "klayout_tools.gen_compose_via_cuts"
       ]
     },
@@ -769,7 +769,8 @@
         "klayout_tools.pdk_spice_cards",
         "klayout_tools.pdk_spice_writer",
         "klayout_tools.pdk_stackup",
-        "klayout_tools.pdk_store"
+        "klayout_tools.pdk_store",
+        "klayout_tools.pdk_top_metal_floors"
       ]
     },
     "pex": {
