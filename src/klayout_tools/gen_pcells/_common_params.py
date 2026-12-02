@@ -21,11 +21,55 @@ Helpers take the declaration object and the ``klayout.db`` module as plain
 factory's lazy-import discipline is preserved and the dynamic ``param`` /
 ``Type*`` attributes add no ``attr-defined`` diagnostics -- the same convention
 ``esd_device``'s own ``_declare_flavor_mark_params`` established.
+
+:class:`DynamicPCellAttrs` (issue #8418) is the static-typing half of that
+convention for a factory's own ``PCellDeclarationHelper`` subclass body, where
+``self.<param>`` and ``self.Type*`` are read directly: mix it in ahead of the
+KLayout base and declare each param as a class-body annotation, so ``mypy``
+resolves them without a ``type: ignore`` or ``getattr(self, ...)`` detour while
+still rejecting misspelled attributes, at zero runtime cost.
 """
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any, ClassVar
+
+
+class DynamicPCellAttrs:
+    """Static-typing mixin for the factories' ``kdb.PCellDeclarationHelper``
+    subclasses (issue #8418); an empty class at runtime.
+
+    KLayout attaches the ``TypeInt``/``TypeDouble``/... constants onto
+    ``PCellDeclarationHelper`` with a runtime ``setattr`` loop, and every
+    ``self.param(name, ...)`` call installs its ``name`` descriptor onto
+    ``type(self)`` the same way. Neither is visible to ``mypy``. This mixin
+    declares the eight ``Type*`` constants once, under ``TYPE_CHECKING``
+    only, so the class compiles to ``pass`` and nothing changes at runtime,
+    KLayout PCell registration and the ``kdb.PCellDeclarationHelper`` base
+    included. Each factory declares its own dynamic params as class-body
+    annotations (``rows: int``).
+
+    List it before the KLayout base::
+
+        class _XPCell(DynamicPCellAttrs, kdb.PCellDeclarationHelper): ...
+
+    There is deliberately **no** ``__getattr__`` fallback: a misspelled
+    attribute (``self.layotu``, ``self.rowz``) is still an ``attr-defined``
+    error. A new ``self.param("x", ...)`` therefore needs a matching
+    ``x: <type>`` annotation before ``self.x`` can be read.
+    """
+
+    if TYPE_CHECKING:
+        # The ``Type*`` constants KLayout installs onto the base at import
+        # time (``PCellDeclarationHelper.TypeInt`` etc.); the stubs omit them.
+        TypeInt: ClassVar[Any]
+        TypeDouble: ClassVar[Any]
+        TypeString: ClassVar[Any]
+        TypeBoolean: ClassVar[Any]
+        TypeList: ClassVar[Any]
+        TypeLayer: ClassVar[Any]
+        TypeShape: ClassVar[Any]
+        TypeNone: ClassVar[Any]
 
 
 def declare_cut_and_metal_params(pcell: Any, kdb: Any) -> None:
