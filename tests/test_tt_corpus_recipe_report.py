@@ -8,7 +8,7 @@ import json
 import pytest
 
 from test_tt_corpus_baseline import DECK
-from test_tt_corpus_recipes import ROOT
+from test_tt_corpus_recipes import CORPUS, ROOT
 
 PROVEN = {}
 
@@ -289,6 +289,72 @@ def test_report_names_the_smallest_proven_area_per_design(sweep, tmp_path, recip
         n: (e["verdict"], e["exclusion_reason"]) for n, e in ingest["recipes"].items()
     }
     assert reasons == {r.name: ("unestablished", UPSTREAM) for r in recipes}
+
+
+@pytest.fixture
+def empty_cache_reports(sweep, tmp_path, recipes):
+    work = tmp_path / "sweep"
+    sweep.main(
+        [
+            "prepare",
+            "--all-recipes",
+            "--cache-dir",
+            str(tmp_path / "empty-cache"),
+            "--work-dir",
+            str(work),
+        ]
+    )
+    reports = {}
+    for recipe in recipes:
+        directory = work / recipe.name
+        report = sweep.results(directory / "pairs.json", None)
+        for row in report["designs"]:
+            assert "baseline_area_um2" in row and "baseline_sha256" not in row
+            assert row["source_sha256"] in row["exclusion_reason"]
+        reports[recipe.name] = directory / "results.json"
+        sweep.write_json(reports[recipe.name], report)
+    return reports
+
+
+def test_no_winner_when_no_recipe_reproduces_the_baseline(sweep, empty_cache_reports):
+    report = sweep.recipe_report(list(empty_cache_reports.values()))
+    assert report["winners"]["decided"] == 0
+    assert all(
+        r["proven"] == 0 and r["excluded"] == report["total"] for r in report["recipes"]
+    )
+    for row in report["designs"]:
+        assert row["winner"] == []
+        assert "baseline_area_um2" not in row and "winner_area_um2" not in row
+        for entry in row["recipes"].values():
+            assert entry["verdict"] == "unestablished"
+            assert row["source_sha256"] in entry["exclusion_reason"]
+
+
+def test_measured_recipe_still_competes_after_other_baselines_fail(
+    sweep, empty_cache_reports
+):
+    measured = CORPUS / "tt_sky130_optimized.json"
+    empty_cache_reports["abc-area-map"] = measured
+    report = sweep.recipe_report(list(empty_cache_reports.values()))
+    for row, proven in zip(
+        report["designs"], json.loads(measured.read_text())["designs"], strict=True
+    ):
+        assert row["baseline_sha256"] == proven["baseline_sha256"]
+        assert row["winner"] == ["abc-area-map"]
+        assert row["winner_area_um2"] == proven["optimized_area_um2"]
+        assert row["source_sha256"] in row["recipes"]["default"]["exclusion_reason"]
+
+
+@pytest.mark.parametrize(
+    ("key", "value"), [("top", "other"), ("baseline_sha256", "0" * 64)]
+)
+def test_completed_baselines_must_agree(sweep, tmp_path, recipes, key, value):
+    paths = sweep_paths(sweep, tmp_path, recipes)
+    changed = json.loads(paths[1].read_text())
+    changed["designs"][0][key] = value
+    sweep.write_json(paths[1], changed)
+    with pytest.raises(ValueError, match=f"disagree on {key} for sole"):
+        sweep.recipe_report(paths)
 
 
 @pytest.mark.parametrize(

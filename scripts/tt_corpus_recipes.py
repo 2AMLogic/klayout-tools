@@ -12,10 +12,10 @@ recipe one. Their results then compose:
         run/*/results.json --output recipes.json
 
 reads one single-recipe results.json per recorded recipe and names, for every
-design, the recipe with the smallest proven mapped area. The default flow is
-also the baseline side, so its area is the baseline area and it is always a
-candidate; another recipe counts only with an equivalent verdict, and every
-recipe tied at the smallest area is named.
+design, the recipe with the smallest proven mapped area. A completed baseline
+mapping supplies the default flow's area. Other recipes compete with an
+equivalent verdict, and every recipe tied at the smallest area is named.
+A design with no completed baseline mapping has no winner.
 """
 
 from __future__ import annotations
@@ -184,7 +184,10 @@ def design_row(macro: str, results: list[tuple[Recipe, dict]], default: Recipe) 
     design.update((key, agree(macro, key, rows)) for key in IDENTITY)
     design["recipes"] = {recipe.name: candidate(row) for recipe, row in results}
     design["winner"] = []
-    measured = [row for row in rows if "baseline_area_um2" in row]
+    # prepare copies the pinned count and area before attempting synthesis.
+    measured = [
+        row for row in rows if all(row.get(key) is not None for key in BASELINE)
+    ]
     if measured:
         design.update((key, agree(macro, key, measured)) for key in BASELINE)
         design.update(winning(design, results, default))
