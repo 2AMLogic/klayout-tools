@@ -18,6 +18,7 @@ import re
 from typing import Any
 
 from .layers import LayersError, layers_report
+from .render_fit import geometry_dbox
 
 #: Default render dimensions in pixels, chosen for gallery-thumbnail use.
 DEFAULT_WIDTH = 1024
@@ -374,121 +375,11 @@ def _set_viewport(
         # existing whole-layout behaviour.
         view.zoom_box(kdb.DBox(bbox_left, bbox_bottom, bbox_right, bbox_top))
     else:
-        geometry = _geometry_dbox(view.cellview(0)) if fit == FIT_GEOMETRY else None
+        geometry = geometry_dbox(view.cellview(0)) if fit == FIT_GEOMETRY else None
         if geometry is not None:
             view.zoom_box(geometry)
         else:
             view.zoom_fit()
-
-
-def _geometry_dbox(cellview: Any) -> Any:
-    """The micrometre bounding box of the non-text shapes reachable from
-    ``cellview``'s cell, or ``None`` when there are none (issue #8729).
-
-    KLayout's cell bounding box counts every text anchor, so a label placed
-    far from the drawn geometry stretches ``zoom_fit()`` even with labels
-    hidden. This walks the hierarchy bottom-up over cell *definitions* (not
-    the flattened shapes), so a pad-ring die costs one pass over its shape
-    tables rather than one per placement.
-    """
-    import klayout.db as kdb
-
-    layout = cellview.layout()
-    cell = cellview.cell
-    if cell is None:
-        return None
-    reachable = set(cell.called_cells())
-    reachable.add(cell.cell_index())
-    layer_indexes = list(layout.layer_indexes())
-    flags = kdb.Shapes.SAll - kdb.Shapes.STexts
-
-    boxes: dict[int, Any] = {}
-    for index in layout.each_cell_bottom_up():
-        if index not in reachable:
-            continue
-        current = layout.cell(index)
-        box = kdb.Box()
-        for layer_index in layer_indexes:
-            for shape in current.shapes(layer_index).each(flags):
-                box += shape.bbox()
-        for inst in current.each_inst():
-            child = boxes.get(inst.cell_index)
-            if child is None or child.empty():
-                continue
-            box += _instance_box(
-                inst.cell_inst,
-                child,
-                lambda trans, ci=inst.cell_index: _shapes_box(
-                    layout, ci, layer_indexes, flags, trans
-                ),
-            )
-        boxes[index] = box
-
-    extent = boxes.get(cell.cell_index())
-    if extent is None or extent.empty():
-        return None
-    return extent.to_dtype(layout.dbu)
-
-
-def _instance_box(array: Any, child: Any, exact: Any) -> Any:
-    """The bounding box of every placement of ``child`` in ``array``.
-
-    ``child`` is the child cell's non-text bounding box; ``exact(trans)``
-    returns the bounding box of the child's non-text shapes under ``trans``
-    measured shape by shape. Rotating ``child`` itself is exact only for
-    orthogonal placements (multiples of 90 degrees, any magnification): at
-    any other angle the rotated box's empty corners would inflate the extent,
-    so those placements are measured with ``exact`` instead.
-    """
-    import klayout.db as kdb
-
-    def single(trans: Any) -> Any:
-        if trans.is_ortho():
-            return child.transformed(trans)
-        return exact(trans)
-
-    if array.is_regular_array():
-        # The extreme placements of a regular array are its four corners;
-        # the extent is their union, without iterating na * nb placements.
-        placed = single(array.cplx_trans)
-        a = array.a * max(array.na - 1, 0)
-        b = array.b * max(array.nb - 1, 0)
-        box = placed.dup()
-        for offset in (a, b, a + b):
-            box += placed.moved(offset)
-        return box
-    box = kdb.Box()
-    for trans in array.each_cplx_trans():
-        box += single(trans)
-    return box
-
-
-def _shapes_box(
-    layout: Any, cell_index: int, layer_indexes: list[int], flags: int, trans: Any
-) -> Any:
-    """The exact bounding box of ``cell_index``'s non-text shapes (flattened)
-    under ``trans``: each shape is transformed as a polygon/edge before its
-    box is taken, so a non-orthogonal rotation does not over-estimate."""
-    import klayout.db as kdb
-
-    box = kdb.Box()
-    it = kdb.RecursiveShapeIterator(layout, layout.cell(cell_index), layer_indexes)
-    it.shape_flags = flags
-    while not it.at_end():
-        shape = it.shape()
-        full = trans * it.trans()
-        if shape.is_edge():
-            box += shape.edge.transformed(full).bbox()
-        elif shape.is_edge_pair():
-            box += shape.edge_pair.transformed(full).bbox()
-        else:
-            polygon = shape.polygon
-            if polygon is not None:
-                box += polygon.transformed(full).bbox()
-            else:
-                box += shape.bbox().transformed(full)
-        it.next()
-    return box
 
 
 def _clear_owned_files(output_dir: str) -> None:
