@@ -91,14 +91,20 @@ application error (exit `1`), matching `klt place-and-route`'s own posture.
 | Socket descriptor field | LEF translation |
 | --- | --- |
 | `outline` | The macro's `ORIGIN 0 0` + `SIZE` (`x1 - x0` BY `y1 - y0`). Every emitted coordinate is shifted by `(-x0, -y0)` into this macro-local frame — verified against a real sky130 standard-cell LEF and a real sky130 SRAM hard-macro LEF, both of which declare `ORIGIN 0.000 0.000` with already-macro-local coordinates. |
-| `pins[]` | One `PIN <name> ... END <name>` per declared pin — see "Pins" below. |
+| `pins[]` | One `PIN <name> ... END <name>` per distinct pin name — see "Pins" below. |
 | `reserved_layers[]` | **Not translated.** Describes layers reserved *for the integrator* (forbidden to this block) — the opposite concept from a macro's own `OBS` (this block's own obstruction geometry a router must avoid). |
 | `budgets[]` | **Not translated.** Unverified interface budgets (resistance/capacitance/current) have no LEF representation. |
 | (everything else drawn) | `OBS`, per routing-type LEF layer — see "Obstructions" below. |
 
 ### Pins
 
-Each declared pin becomes a `PIN <name>` block:
+Each declared pin name becomes one `PIN <name>` block. A name declared more
+than once — a net tied at two edges of the macro, one socket entry per pad
+position — becomes a single `PIN` holding one `PORT` per entry (each with its
+own `LAYER` and `RECT`s), in socket order; an entry with no PORT geometry
+(`geometry_source: "none"`) adds no `PORT` (issue #8336). Same-named entries
+must agree on `DIRECTION` and `USE`; if they do not, the run fails with an
+application error (exit 1) and writes no file.
 
 - **`DIRECTION`/`USE`** — taken verbatim from the descriptor's own
   `pins[].direction`/`pins[].use` fields (added to
@@ -263,8 +269,8 @@ missing one) plus a `warnings[]` entry — never a guessed grid.
 | `size_um` | object | `{width, height}` — the outline's own extent. |
 | `cell_library` | string | Echo of `--cell-library`. |
 | `tech_lef` | string | The resolved tech LEF path this run's routing-layer/`SITE` header came from. |
-| `pins` | array\<object\> | One entry per descriptor pin, in name-sorted order: `{name, direction, use, layer, gds_layer, geometry_source, rects_um}`. `layer` is the resolved LEF layer name, or `null` when unresolvable. `gds_layer` (issue #2839, additive) is the descriptor's declared `[layer, datatype]` for the pin, so a consumer can match the PIN to the same pin's `klt socket-check` port facts. `rects_um` is `[]` for `geometry_source: "none"`. |
-| `pin_count` | integer | `len(pins)`. |
+| `pins` | array\<object\> | One entry per descriptor pin, in name-sorted order: `{name, direction, use, layer, gds_layer, geometry_source, rects_um}`. `layer` is the resolved LEF layer name, or `null` when unresolvable. `gds_layer` (issue #2839, additive) is the descriptor's declared `[layer, datatype]` for the pin, so a consumer can match the PIN to the same pin's `klt socket-check` port facts. `rects_um` is `[]` for `geometry_source: "none"`. A name declared more than once keeps one entry per socket entry here, even though the LEF merges them into one `PIN` (issue #8336). |
+| `pin_count` | integer | `len(pins)` — one per socket entry, so it can exceed the number of `PIN` blocks in the LEF when a name is repeated. |
 | `unroutable_pins` | array\<object\> | `{name, layer: [gds_layer, gds_datatype]}` for every pin with `geometry_source: "none"` — a programmatically-checkable echo of the same condition (issue #464), so a caller composing this command's output into `klt place-and-route`'s `request.macros` can check it directly instead of grepping `warnings[]`. `[]` on a run with no such pins. |
 | `obs_mode` | string | `"detailed"` or `"coarse"` — echo of `--obs-mode` (issue #4283, additive). |
 | `obs` | array\<object\> | `{layer, shape_count}` per LEF layer with obstruction geometry, layer-name sorted. |

@@ -30,7 +30,6 @@ are :mod:`klayout_tools.place_and_route_batch`'s, called as they are.
 from __future__ import annotations
 
 import contextlib
-import copy
 import os
 import tempfile
 import time
@@ -42,14 +41,12 @@ from . import remote_transport, sim_batch
 from .place_and_route import PlaceAndRouteError
 
 
-def _single_unit_request(request: dict[str, Any], corner: str | None) -> dict[str, Any]:
-    """``request`` as the one job's request: ``backend`` dropped, and a
-    one-element ``pdk.rebuild_corners`` replaced by ``pdk.corner``."""
-    if corner is not None and "rebuild_corners" in request["pdk"]:
-        return _par_batch.unit_request(request, corner)
-    unit = copy.deepcopy(request)
-    unit.pop("backend", None)
-    return unit
+def _single_unit_request(
+    request: dict[str, Any], corner: str | None, request_dir: str | None = None
+) -> dict[str, Any]:
+    """Stage the single job, replacing a one-element rebuild list with its corner."""
+    selected = corner if "rebuild_corners" in request["pdk"] else None
+    return _par_batch.unit_request(request, selected, request_dir)
 
 
 def _check_deck(
@@ -102,7 +99,7 @@ def run_single_batch(
         _par_batch._build_tarball(files, tarball)
         spec = _par_batch.build_job_spec(
             request_name=os.path.basename(request_path),
-            unit=_single_unit_request(request, corner),
+            unit=_single_unit_request(request, corner, request_dir),
             tarball_path=tarball,
             pdk_variant=pdk_variant,
             timeout_s=timeout_s,

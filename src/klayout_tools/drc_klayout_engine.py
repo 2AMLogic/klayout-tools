@@ -34,11 +34,7 @@ from .coverage import (
     work_id,
 )
 from .deck_global_defaults import _record_deck_default
-from .drc import (
-    CODE_MULTIPLE_TOP_CELLS,
-    SCHEMA_VERSION,
-    DrcError,
-)
+from .drc import CODE_MULTIPLE_TOP_CELLS, SCHEMA_VERSION, DrcError
 from .drc_deck_includes import _deck_script_files
 from .drc_klayout_abort import (
     _KLAYOUT_DECK_ERROR_DETAIL_MAX_LINES,
@@ -65,6 +61,7 @@ from .drc_klayout_selection import (
 from .drc_negative_control import run_negative_control
 from .pdk import PdkNotFoundError, find_pdk_for_deck
 from .pdk_native_drc import gf180_main_path
+from .pdk_root_token import deck_token_root, tokenise_pdk_path
 
 # --------------------------------------------------------------------------- #
 # "klayout" engine (issue #565): opt-in subprocess wrapper around the
@@ -1233,8 +1230,10 @@ def run_drc_klayout_engine(
     Every native report carries ``deck_output`` with scrubbed stdout, its line
     count and truncation flag. With ``keep_deck_artifacts``, the report also
     records the original file and full logs under ``deck_artifacts``.
-    The ``deck`` field identifies the native script by path. A completed run
-    must satisfy ``expect_deck_hash`` before it publishes retained files.
+    The ``deck`` field identifies the native script by path -- the
+    ``$PDK_ROOT/<relative>`` token when the script sits inside the resolved
+    PDK root (issue #8493; likewise ``native_deck.deck_file``). A completed
+    run must satisfy ``expect_deck_hash`` before it publishes retained files.
 
     Unlike the curated engine, most of ``coverage`` cannot be meaningfully
     populated for an externally-run script this module has no declarative
@@ -1327,10 +1326,11 @@ def run_drc_klayout_engine(
     # Resolved only when `--pdk`/`--pdk-root` was given -- purely for
     # `provenance.pdk` (issue #1901); this engine's own rules come from
     # `deck_file`, resolved separately (possibly using the same flags, one
-    # layer up in `cli/drc_cmd.py`'s `drc_deck_file` call). Mirrors
-    # `run_drc`'s identical guard so an omitted `--pdk` still yields
-    # `provenance.pdk: null`.
+    # layer up in `cli/drc_cmd.py`'s `drc_deck_file` call), mirroring
+    # `run_drc`'s guard so an omitted `--pdk` still yields `provenance.pdk:
+    # null`. The report's deck paths tokenise against `deck_root` (#8493).
     pdk_info = _resolve_provenance_pdk(pdk_variant, pdk_root, deck_name)
+    deck_root = deck_token_root(pdk_info, deck_file)
 
     if not os.path.isfile(deck_file):
         raise DrcError(f"deck file not found: {deck_file}")
@@ -1486,7 +1486,7 @@ def run_drc_klayout_engine(
         "file": env_provenance.repo_relative_path(
             path, repo_root=env_provenance.repo_root_for(path)
         ),
-        "deck": deck_file,
+        "deck": tokenise_pdk_path(deck_file, deck_root),
         "engine": "klayout",
         **({} if top is None else {"top": top}),  # issue #7000: replayed on --rerun
         "environment": environment,
@@ -1508,7 +1508,7 @@ def run_drc_klayout_engine(
         ),
         # The captured deck log is evidence only (#6613).
         "deck_output": deck_output,
-        **selection_fields(selection, native_deck),
+        **selection_fields(selection, native_deck, deck_root),
         "dbu_um": dbu,
         "status": rollup_status(rollup, success="clean", failure="violations"),
         "violation_count": violation_count,

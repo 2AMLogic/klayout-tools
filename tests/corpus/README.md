@@ -591,6 +591,13 @@ and counts, not vendored design source.
 - `tt_sky130_optimized.json` records the proof-gated result of one ABC
   configuration per design, or the reason the design is excluded, with
   the setup slack beside the area.
+- `tt_sky130_wide_sample.json` is the wide sample of issue #8183: the 40
+  designs a seeded draw (`klt-tt-wide-v1`) takes from the pinned `tt06` and
+  `tt07` indexes, each with its shuttle, repository, pinned commit, title,
+  author, tiles and analog pins, plus the draw rule and index hashes.
+- `tt_sky130_wide_baseline.json` records the wide baseline: instance count,
+  area, source digest and license per measured design, the exclusion reason
+  per excluded design, the distribution of count and area, and the tool pins.
 - `tt_sky130_authors.json` records each design's authors' submitted
   synthesis figures beside klt's default result, with the signed
   differences, or the reason the design is excluded.

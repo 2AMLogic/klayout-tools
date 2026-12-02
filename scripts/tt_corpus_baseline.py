@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure the pinned tt06 sample using the Phase 1 cache and klt synthesize.
+"""Measure a pinned Tiny Tapeout sample using the Phase 1 cache and klt synthesize.
 
 From the repository root, with the snapshot's klt, Yosys (bundled yosys-abc)
 and sky130A open_pdks revision installed and klt/yosys on PATH:
@@ -7,6 +7,14 @@ and sky130A open_pdks revision installed and klt/yosys on PATH:
     python scripts/tt_corpus_fetch.py --shuttle tt06 --pdk sky130A \
         --index-file tests/corpus/tt06_sky130_sample.json
     python scripts/tt_corpus_baseline.py --output tests/corpus/tt_sky130_baseline.json
+
+Without --sample the four-design Phase 2 sample is measured and the report
+has its published shape. --sample names another sample file in the same
+schema; a sample that lists ``shuttles`` may carry a ``shuttle`` per project,
+and its report lists the shuttles, the distribution of count and area over
+the measured designs, and the exclusions by reason instead of one shuttle.
+Rows with analog pins are excluded before synthesis. The wide sample is
+drawn and ingested by scripts/tt_corpus_draw.py.
 
 Both commands accept --cache-dir. The second reads only local inputs and uses
 a fresh synthesis directory for each design. Compare its output across runs
@@ -37,10 +45,26 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from tt_corpus_baseline_summary import (
+    EXCLUSION_CATEGORIES as EXCLUSION_CATEGORIES,
+)
+from tt_corpus_baseline_summary import (
+    distribution as distribution,
+)
+from tt_corpus_baseline_summary import (
+    exclusion_category as exclusion_category,
+)
+from tt_corpus_baseline_summary import (
+    exclusions_by_reason as exclusions_by_reason,
+)
+from tt_corpus_baseline_summary import (
+    summarize,
+)
 from tt_corpus_triage import error_detail
 
 SAMPLE = Path(__file__).resolve().parents[1] / "tests/corpus/tt06_sky130_sample.json"
 PDK = "sky130A"
+IDENTITY = ("macro", "repo", "commit")
 LIBRARY = "sky130_fd_sc_hd"
 CORNER = "tt_025C_1v80"
 CLOCK_PORT = "clk"
@@ -86,6 +110,20 @@ def read_member(archive: tarfile.TarFile, name: str) -> bytes:
         return stream.read()
 
 
+def project_inputs(metadata: bytes) -> tuple[str, list[Any]]:
+    info = yaml.safe_load(metadata)
+    project = info.get("project") if isinstance(info, dict) else None
+    if not isinstance(project, dict):
+        raise ValueError("info.yaml must contain a project mapping")
+    top = project.get("top_module")
+    if not isinstance(top, str) or not top.strip():
+        raise ValueError("info.yaml must declare top_module")
+    names = project.get("source_files")
+    if not isinstance(names, list) or not names:
+        raise ValueError("info.yaml must declare source_files")
+    return top, names
+
+
 def write_request(blob: Path, work: Path) -> str:
     """Read only the regular files named by the pinned project's info.yaml."""
     raw = blob.read_bytes()
@@ -101,11 +139,7 @@ def write_request(blob: Path, work: Path) -> str:
             raise ValueError("expected one project info.yaml")
         info = infos[0]
         root = info.split("/")[0]
-        project = yaml.safe_load(read_member(archive, info))["project"]
-        top = project["top_module"]
-        names = project["source_files"]
-        if not isinstance(top, str) or not isinstance(names, list) or not names:
-            raise ValueError("info.yaml must declare top_module and source_files")
+        top, names = project_inputs(read_member(archive, info))
         sources = []
         for name in names:
             if (
@@ -115,7 +149,12 @@ def write_request(blob: Path, work: Path) -> str:
             ):
                 raise ValueError(f"invalid source path: {name!r}")
             source = Path("src") / name
-            contents = read_member(archive, f"{root}/{source.as_posix()}")
+            try:
+                contents = read_member(archive, f"{root}/{source.as_posix()}")
+            except KeyError as exc:
+                raise ValueError(
+                    f"declared source missing from archive: {source.as_posix()}"
+                ) from exc
             destination = work / source
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(contents)
@@ -318,9 +357,11 @@ def measure(
     if not manifest_path.is_file():
         raise ValueError("missing Phase 1 manifest")
     manifest = json.loads(manifest_path.read_text())
-    # Cached manifests predate sample-only fields such as clock_hz.
-    expected = {key: project[key] for key in ("macro", "repo", "commit")}
-    expected.update(shuttle=shuttle, pdk=PDK)
+    expected = {
+        **{key: project[key] for key in IDENTITY},
+        "shuttle": shuttle,
+        "pdk": PDK,
+    }
     if any(manifest[key] != value for key, value in expected.items()):
         raise ValueError("manifest identity does not match the pinned sample")
     row["license"] = manifest["license"]
@@ -328,6 +369,8 @@ def measure(
         raise ValueError(manifest["exclusion_reason"] or "excluded at ingest")
     if not row["license"]["spdx"]:
         raise ValueError("no license at the pinned commit")
+    if project.get("analog_pins"):
+        raise ValueError(f"analog pins declared: {project['analog_pins']}")
     digest = manifest["artifacts"]["sources"]["sha256"]
     if not re.fullmatch(r"[a-f0-9]{64}", digest):
         raise ValueError("invalid source archive sha256")
@@ -366,8 +409,8 @@ def measure(
         return (*measured, {"worst_slack_ns": slack, "openroad": version})
 
 
-def run(cache: Path) -> dict:
-    sample = json.loads(SAMPLE.read_text())
+def run(cache: Path, sample_path: Path = SAMPLE) -> dict:
+    sample = json.loads(sample_path.read_text())
     rows = []
     pins = None
     openroad = None
@@ -376,7 +419,7 @@ def run(cache: Path) -> dict:
         rows.append(row)
         try:
             count, area, current, timing = measure(
-                cache, sample["id"], project, row, openroad
+                cache, project.get("shuttle", sample["id"]), project, row, openroad
             )
             if pins is not None and current != pins:
                 changed = ", ".join(key for key in current if current[key] != pins[key])
@@ -391,28 +434,25 @@ def run(cache: Path) -> dict:
         version = timing.pop("openroad", None)
         if version is not None:
             openroad = version
-        row.update(timing)
-    measured = sum("instance_count" in row for row in rows)
-    timed = sum("worst_slack_ns" in row for row in rows)
-    return {
-        "schema_version": 1,
-        "shuttle": sample["id"],
-        "total": len(rows),
-        "measured": measured,
-        "excluded": len(rows) - measured,
-        "timing_measured": timed,
-        "timing_excluded": measured - timed,
-        "pins": {**pins, "openroad": openroad} if openroad else pins,
-        "designs": rows,
-    }
+        if "shuttles" not in sample:
+            row.update(timing)
+    return summarize(sample, rows, pins, openroad)
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--cache-dir", type=Path, default=Path(".cache/tt-corpus"))
+    parser.add_argument(
+        "--sample",
+        type=Path,
+        default=SAMPLE,
+        help="sample file to measure (default: the Phase 2 tt06 sample)",
+    )
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
-    args.output.write_text(json.dumps(run(args.cache_dir), indent=2) + "\n")
+    args.output.write_text(
+        json.dumps(run(args.cache_dir, args.sample), indent=2) + "\n"
+    )
     return 0
 
 

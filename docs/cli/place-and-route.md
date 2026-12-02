@@ -1399,6 +1399,61 @@ carries its own echo. Omitted or empty entries leave the Tcl and response
 unchanged. All checks run in the existing engine sessions. For selector syntax
 and path-specific timing measurements, see [standalone STA multicycle paths](sta.md#multicycle-paths-constraintsmulticycle_paths-issue-6921).
 
+### Timing-repair margins
+
+`repair_timing` runs twice in this flow — in `place` (setup + hold) and in
+`cts` (`repair_timing -hold`) — each right after `estimate_parasitics
+-placement`. That placement-stage estimate is optimistic: a small gf180mcu
+block whose in-flow `corners[]` read `+0.97 … +1.39 ns` setup slack at the
+slow 1.62 V corner read `−0.13 … −0.51 ns` under `klt sta` on its own
+`klt extract --parasitics` SPEF (issue #8464), and no placement seed moved
+the worst path because the resizer, timing it against the optimistic
+estimate, had no reason to touch it. `constraints.setup_margin_ns` and
+`constraints.hold_margin_ns` ask OpenROAD's own `repair_timing
+-setup_margin`/`-hold_margin` to leave that much slack at the repair corner
+instead. Given
+
+```json
+"constraints": {
+  "clock_port": "clk",
+  "clock_period_ns": 10.0,
+  "setup_margin_ns": 0.5,
+  "hold_margin_ns": 0.1
+}
+```
+
+the stage scripts gain, in place of the bare calls,
+
+```tcl
+repair_design
+repair_timing -setup_margin 0.5 -hold_margin 0.1      ; place
+repair_timing -hold -setup_margin 0.5 -hold_margin 0.1 ; cts
+```
+
+Three details are deliberate:
+
+- **The margin is a repair target, not a clock change.** `clock_period_ns`
+  still defines the slack every report measures, so `worst_slack_ns`,
+  `corners[]`, `spef_sta` and `fmax_mhz` keep their meaning and stay
+  comparable across requests; only what the optimiser aims at moves. A
+  longer period would instead shift every corner and the CTS/hold target.
+- **Both flags reach `cts`.** `repair_timing -hold` inserts hold buffers;
+  its `-setup_margin` protects the setup slack `place` just built from that
+  insertion, and its `-hold_margin` sets the hold target, so post-CTS hold
+  repair cannot spend the margin again.
+- **Nothing is repaired after `place`/`cts` estimates.** The route stage
+  and the `post_route_spef` pass report only, so a margin large enough to
+  cover the estimate-to-SPEF gap is the caller's call; `timing_repair.
+  parasitic_basis` states `"placement"` beside the echoed margins so a
+  consumer can cite what the repair was enforced against. Sizing the margin
+  is design-specific: the issue's own measurement is a 1.4–1.9 ns gap on one
+  ~400-instance block, not a rule.
+
+Omitting both fields emits the bare `repair_timing` / `repair_timing -hold`
+lines and leaves the generated Tcl byte-identical to before these fields
+existed. Either field on an unconstrained run is an error: no repair runs
+to carry a margin.
+
 ### Detect the sentinel mechanically: `timing_status`
 
 Independent of whether a caller sets any I/O constraint, this command now never
@@ -2667,6 +2722,7 @@ live re-measurement above.
 | `constraints.power_activity` | object \| omitted | Additive field (issue #4914). `{"activity"?: number >= 0, "duty"?: number in [0, 1]}`, at least one key; validation, errors and semantics are `klt sta`'s (issue #3744). Emitted as `set_power_activity -global ...` before the power report in each stage that reports power, so `estimated_power_mw` is computed under it; echoed in `power_basis`. Global activity/duty only (no VCD/SAIF). Omitted, the generated Tcl and every number are unchanged. |
 | `constraints.input_delay_ns` | number \| omitted | Additive field (issue #1865) → `set_input_delay <ns> -clock <clock_port>` on every **non-clock** input port. Non-negative number when given (`0` is valid and meaningful — "the port is valid exactly at the clock edge"); **requires** a real or virtual clock, since `set_input_delay` is defined relative to a named clock. Omitted (the default) emits no `set_input_delay` line, byte-identical to this command's behavior before this field existed. Without it, a design whose only timing paths run *input port → register* has no constrained startpoint and every slack field degrades to the unconstrained sentinel — see "I/O timing constraints" below. |
 | `constraints.output_delay_ns` | number \| omitted | Additive field (issue #1865) → `set_output_delay <ns> -clock <clock_port> [all_outputs]`. Same validation, same clock requirement, and same omitted-default behavior as `input_delay_ns` above; the two are independently optional (either alone is valid). Covers the *register → output port* half of the same gap. |
+| `constraints.setup_margin_ns` / `.hold_margin_ns` | number \| omitted | Additive field (issue #8464) → `repair_timing -setup_margin <ns>` / `-hold_margin <ns>`, appended to the `place` stage's `repair_timing` and the `cts` stage's `repair_timing -hold`. Each is independently optional; a finite number `>= 0` when given (`0` is valid and explicit — the flag is still emitted). Booleans, negative numbers, NaN/infinity and non-numbers are request errors naming the field. **Requires** a real or virtual clock: on an unconstrained run `repair_timing` is skipped, so a margin there is an error. The margin is the slack `repair_timing` *targets* at the repair corner (`pdk.corner`), against that stage's `estimate_parasitics -placement` basis — the lever for the in-flow → extracted-SPEF slack gap, without distorting `clock_period_ns` (which shifts every reported slack, `fmax_mhz`, `corners[]` and `spef_sta`). Reported slack is unchanged by it: the corner sweep and `post_route_spef` STA still measure true slack against `clock_period_ns`. Omitted, the generated Tcl is byte-identical to before this field existed. Echoed in `timing_repair`. See [Timing-repair margins](#timing-repair-margins). |
 | `seed` | integer | Placement/routing seed. **Required** — P&R is genuinely stochastic; a stored result must be reproducible. Echoed unchanged in the response. |
 | `target_stage` | string | One of `"floorplan"`, `"place"`, `"cts"`, `"route"` (default) — how far this run is asked to go. See "Partial completion" below. |
 | `route_critical_nets_percentage` | integer \| omitted | 0–100, default `0` (no flag emitted). Percentage of worst-slack nets `global_route` treats as timing-critical during congestion-removal iterations (`-critical_nets_percentage`, issue #939). `0` reproduces this command's prior behaviour exactly — the A/B disable path. Not evaluated with a real OpenROAD A/B run as of this field's introduction; see "Timing-driven/repair-iteration routing flags" for the audit methodology and its limitations. |
@@ -3068,6 +3124,7 @@ uncapped.
 | `netlist` | `{path, scope}` | Additive field (issue #3751). The gate-level netlist the run placed — the file `request.netlist` names — as the `{path, scope}` envelope (`docs/json-contract.md`): `{"path": "<repo-relative POSIX path>", "scope": "repo"}`, or `{"path": null, "scope": "external"}` when it lies outside the repo (an absolute path is never emitted). `provenance.input.content_hash` is the `sha256:` digest of the **raw bytes of this file**, with no transform, concatenation or temp copy, so `sha256sum <path>` reproduces it offline. In a `--backend batch` report each `corner_runs[]` entry carries the field as the runner emitted it (that unit's own netlist). |
 | `interconnect_corner` | string | Additive field (issue #1100). The tech-LEF parasitic-extraction corner actually resolved (`"min"`/`"nom"`/`"max"`) — echo of `request.pdk.interconnect_corner`, or `"nom"` when omitted. Distinct from the liberty (device) corner, which `provenance.deck.name` encodes; the two can differ in the same response (e.g. `interconnect_corner: "max"` alongside a `deck.name` ending in `__ss_125C_3v00`). |
 | `applied` | object | Additive field (issue #4716). The resolved global-placement / global-route knobs actually applied, defaults included: `placement_density` (number), `route_congestion_iterations` (integer or `null` when no flag was emitted), `route_allow_congestion` (boolean), `signal_layers` (string `"<low>-<high>"`, additive, issue #4802: the range passed to `set_routing_layers -signal`, i.e. `library.route_layers` if supplied, else the built-in per-library range; `null` only for a library with neither). |
+| `timing_repair` | object | Additive field (issue #8464); no `schema_version` bump. `{"setup_margin_ns": number\|null, "hold_margin_ns": number\|null, "parasitic_basis": "placement"\|null}` — the `constraints.setup_margin_ns`/`hold_margin_ns` actually passed to `repair_timing` (`null` when omitted), next to the parasitic basis that repair decision was made against. `parasitic_basis` is `"placement"` whenever `repair_timing` ran — a constrained run whose `stage_reached` is `place` or later, where every repair pass runs right after `estimate_parasitics -placement` — and `null` when no repair ran (`target_stage: "floorplan"`, or an unconstrained run). It names the basis, never a different one: no repair runs at `route` or against the `post_route_spef` SPEF, so `corners[]` and `spef_sta` slacks can read worse than this basis by the estimate's own optimism. Each rebuilt corner carries its own block. See [Timing-repair margins](#timing-repair-margins). |
 | `die_area_um2` / `core_area_um2` / `utilization_pct` | number | From `initialize_floorplan`/`report_design_area_metrics`, at `stage_reached`. |
 | `wirelength_um` | number \| null | HPWL at `stage_reached`; `null` before placement. |
 | `worst_slack_ns` / `total_negative_slack_ns` | number | WNS/TNS at `stage_reached`. Negative values are expected, not an error — a caller wanting a pass/fail gate on timing composes this contract into `klt eval`. A `target_stage: "floorplan"` request with no `constraints` (a clock is not required until `"place"`, see below) reports OpenROAD's own unconstrained-design sentinel (`1e+39`/`0`) rather than a real number — a `constraints`-less floorplan-only run has no clock to measure slack against, and this field is never fabricated to hide that. **That sentinel is not the only way to reach it** — a fully-constrained, fully-routed run of a design with no register-to-register path reports the identical `1e+39`/`0`. Check `timing_status` below before treating this number as a measurement. |
@@ -4048,7 +4105,10 @@ concurrently. Per job:
   capped at 256 MiB, plus that unit's request (`pdk.rebuild_corners` replaced
   by `pdk.corner`). The netlist, macro LEF/GDS and a `floorplan.def_path` (method `def`) must be
   under the request directory; one outside it is refused before any upload
-  (`batch_input_outside_tree`, `batch_input_too_large`).
+  (`batch_input_outside_tree`, `batch_input_too_large`). An absolute path to
+  one of these inputs inside the tree is staged in the unit request as its
+  archive-relative name, so the worker finds it in its own extracted copy;
+  the request file and the caller's request are left unchanged.
 - The runner executes `klt place-and-route` on the unit request with
   `--backend local`. This flag overrides a worker's `KLT_SIM_BACKEND=batch`
   setting so the job cannot recursively submit another job. Its

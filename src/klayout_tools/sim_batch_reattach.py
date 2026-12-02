@@ -1,5 +1,6 @@
-"""Re-attach policy for ``klt sim --resume`` (issues #3300, #5371, #5459);
-split out of :mod:`sim_batch` to keep it under its file-size ceiling."""
+"""Interrupted-job and re-attach policy for ``klt sim`` (issues #2992, #3300,
+#5371, #5459, #8518); split out of :mod:`sim_batch` to keep it under its
+file-size ceiling."""
 
 from __future__ import annotations
 
@@ -8,15 +9,29 @@ from collections.abc import Callable
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from .sim_batch_contract import BatchClientInterrupted, BatchError
+from .sim_batch_contract import (
+    BatchClientInterrupted,
+    BatchError,
+    BatchJobInterrupted,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
-    from .sim_batch import BatchConfig
+    from .sim_batch import BatchConfig, _ShardManifest
 
 #: Grace applied to a resumed re-attach (issue #5371): the prior run already
 #: waited out ``interrupted_grace_s``, so a job still ``interrupted`` is
 #: reported after about one poll interval instead of another full window.
 _RESUME_INTERRUPTED_GRACE_S = 1.0
+
+#: Default interrupted grace for a shard of a run capped by
+#: ``batch.max_concurrent_jobs`` (issue #8518, a recurrence of #5010). Under
+#: a cap a Spot-interrupted shard holds its member's dispatch slot for the
+#: whole grace while its unlaunched shards wait, so the client reports it
+#: sooner and moves on; the fleet's own relaunch is harvested by id by a later
+#: ``--resume``. A starting point, not a measurement of the fleet's
+#: ``reconcile`` latency; an explicit ``batch.interrupted_grace_s`` (including
+#: ``0``) is never overridden.
+_CAPPED_INTERRUPTED_GRACE_S = 300.0
 
 _ConfigT = TypeVar("_ConfigT", bound="BatchConfig")
 
@@ -35,6 +50,88 @@ def _resume_attach_config(config: _ConfigT, grace_s: float) -> _ConfigT:
     if config.interrupted_grace_s <= 0:
         return config
     return replace(config, interrupted_grace_s=grace_s)
+
+
+def _capped_config(
+    config: _ConfigT, request: dict[str, Any], attach_only: bool
+) -> _ConfigT:
+    """``config`` for a run capped by ``batch.max_concurrent_jobs`` (issue
+    #8518): the *default* interrupted grace of its shards becomes
+    :data:`_CAPPED_INTERRUPTED_GRACE_S`, since under a cap a Spot-interrupted
+    shard otherwise holds its member's dispatch slot for the whole 1800 s
+    while its unlaunched shards wait. Only the default moves: an explicit
+    ``batch.interrupted_grace_s`` (including ``0``) is read as written -- the
+    resolved config cannot tell it from the default, so the request is
+    inspected. A run with no cap, and ``--attach <batch-shards.json>``
+    (``attach_only``, which dispatches nothing), get their config back as is."""
+    batch_spec = request.get("batch")
+    if (
+        config.max_concurrent_jobs is None
+        or attach_only
+        or (isinstance(batch_spec, dict) and "interrupted_grace_s" in batch_spec)
+    ):
+        return config
+    return replace(config, interrupted_grace_s=_CAPPED_INTERRUPTED_GRACE_S)
+
+
+def _advance_interrupted_clock(
+    state: str, interrupted_since: float | None, now: float
+) -> float | None:
+    """Start the continuous-``interrupted`` clock on entry, reset it on any
+    other state."""
+    if state != "interrupted":
+        return None
+    return now if interrupted_since is None else interrupted_since
+
+
+def _check_interrupted_grace(
+    config: BatchConfig,
+    job_id: str,
+    interrupted_since: float | None,
+    now: float,
+) -> None:
+    """Raise :class:`BatchJobInterrupted` after ``interrupted_grace_s`` (0 = off).
+
+    Moved from :mod:`klayout_tools.sim_batch` (issue #8518) so its size
+    ratchet stays green; re-imported there under the same name, unchanged."""
+    if (
+        interrupted_since is None
+        or config.interrupted_grace_s <= 0
+        or now - interrupted_since < config.interrupted_grace_s
+    ):
+        return
+    from .sim_batch import report_job_uri  # deferred: it imports this module
+
+    interrupted_s = now - interrupted_since
+    raise BatchJobInterrupted(
+        f"job {job_id} stayed 'interrupted' (Spot reclaimed) for {interrupted_s:.0f}s, "
+        f"past batch.interrupted_grace_s={config.interrupted_grace_s:g}s, with no "
+        "re-launch observed; it may still be recoverable on the fleet (check "
+        f"{report_job_uri(config, job_id)}/status.json) -- the client does not "
+        "re-launch it itself; to recover, re-run the same request/set with the same "
+        "-o and --resume (shard map: --attach <batch-shards.json> --collect-partial, "
+        "then --resume)",
+        interrupted_s=interrupted_s,
+    )
+
+
+def _interrupted_state_hook(
+    manifest: _ShardManifest | None, index: int | None
+) -> Callable[[str], None] | None:
+    """The poller's ``on_state`` for shard ``index``: stamp ``interrupted_at``
+    into the shard map the first time the job is seen ``interrupted`` (issue
+    #8518), so the stall is visible in the map without reading stderr.
+    ``state`` is not advanced -- the shard stays ``launched`` under its job id
+    until its outputs collect, and ``--resume`` harvests it as before.
+    ``None`` when there is no shard map to stamp."""
+    if manifest is None or index is None:
+        return None
+
+    def _on_state(state: str) -> None:
+        if state == "interrupted":
+            manifest.mark_interrupted(index)
+
+    return _on_state
 
 
 def _try_reattach_job(

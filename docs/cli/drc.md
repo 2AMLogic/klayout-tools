@@ -53,6 +53,9 @@ klt drc --check <report.json> [<file>] [--rerun] [--format text|json]
   unchanged (`violations` before `coverage`, the two cap fields directly
   ahead of `violations`), so an uncapped report stays byte-identical to
   before the flag applied to this engine.
+  Rejected with `--check` (cheap or `--rerun`, any `N` including `0`):
+  `--check --rerun` replays the committed report's own recorded cap
+  instead (issue #8226) — see "`--check` / `--rerun`" below.
 - `--deck` — the DRC deck to run for `--engine curated` (the default);
   required in that case, ignored for `--engine klayout`. Currently: `sky130`,
   `gf180mcu`, `sg13g2`, `sg13cmos5l`. Adding a new family's curated deck (registry wiring,
@@ -635,6 +638,69 @@ Rules:
 Pin the hash, not a deck version: the hash is the identity (see
 `docs/json-contract.md`).
 
+## Batch backend
+
+`--backend batch` runs one layout's DRC on the batch runner (issue #8360)
+through the same S3 job contract and transport as
+[`klt extract --backend batch`](extract.md#batch-backend) and `klt sim
+--backend batch`: the same `KLT_BATCH_PROVISION_SCRIPT` /
+`KLT_BATCH_JOB_BUCKET` / `KLT_BATCH_REGION` / `KLT_BATCH_PROFILE` /
+`batch-fleet.env` resolution and the same runner-version preflight.
+
+```bash
+klt drc layout/top.gds --deck sky130 --pdk sky130A --format json \
+    --backend batch --expect-deck-hash sha256:<the local run's hash>
+```
+
+- **Host default.** `--backend` > `$KLT_DRC_BACKEND` > `local`. A dedicated
+  variable, not `$KLT_SIM_BACKEND`. `--backend local`, or no backend set, is
+  byte-identical to a run before this flag existed.
+- **One layout per job.** A sweep over many layouts is still one invocation
+  per layout. `--check`, `--rerun`, `--list-rules` and
+  `--list-rule-categories` run on this host; with an explicit
+  `--backend batch` they are refused (exit `1`).
+- **What is uploaded.** The git-tracked files under the layout's checkout
+  (narrow with `--batch-root` / `--batch-include` / `--batch-exclude`, as for
+  `klt extract`; capped at 64 MiB uncompressed) plus a generated
+  `request.json`: the run's own [request document](#request-document), field
+  for field, executed on the runner as `klt drc request.json` with
+  `KLT_DRC_BACKEND=local` (no recursion). Both forms are forwarded: argv flags
+  become request fields. The layout and any `deck_file`, `waivers_file`,
+  `negative_control` or `expect_rule_categories_file` must be tracked files
+  under the root. `--pdk` is required (it selects the runner image and its
+  PDK).
+- **Refused before any S3 write.** `pdk_root`, `klayout_binary` and
+  `keep_deck_artifacts` name host paths the runner cannot see or return; each
+  is refused naming the field. The runner resolves its own PDK and KLayout.
+- **What comes back.** The runner's report becomes this run's report, with
+  runner scratch paths rewritten to your checkout and `environment.remote`
+  added (`job_id`, `state`, instance, `timeout_s`, `capacity_wait_s`,
+  `job_ceiling`, `stderr_tail`). The exit code is recomputed from the
+  report: `0` / `3` / `4` mean what they mean locally. `-o` writes the
+  collected report on this host.
+- **Deck pin and provenance.** `--expect-deck-hash` travels in the request,
+  so the runner asserts it against the deck it actually ran: a mismatch is
+  the usual deck-pin error, reported as the job's failure, never a clean
+  report. `provenance.klayout_version`, `provenance.pdk` and
+  `provenance.deck` are the runner's own. Pin the deck hash on every batch
+  run whose verdict you compare against a local one.
+- **Capacity wait.** `--wait-for-capacity SECONDS`, or the request
+  document's `batch.capacity_wait_s` (the flag wins), waits through a
+  `batch_no_capacity` / `batch_concurrency_cap` launch refusal exactly as
+  `klt sim` does, using the same launch loop. `batch` is accepted only on
+  the batch path; a local run refuses it as an unknown field, and
+  batch-only flags given to a local run are refused.
+- **Timeout and ceiling.** `--batch-timeout-s` (default 3000 s) bounds the
+  runner's `klt drc`; the job's `timeout_seconds` is that plus the batch
+  overhead. One above the fleet's `max_job_seconds` is warned about, or
+  refused with `batch_job_ceiling_exceeded` under
+  `job_ceiling_check: enforce`, before any S3 write. `--timeout-s` keeps its
+  local meaning (the klayout subprocess budget) on the runner.
+- **No fallback, ever.** Every batch failure is exit `1` with a `batch_*`
+  `error.code` where the transport assigns one, or the runner's own error,
+  and names the job id (`error.job_id`); DRC is never run on this host
+  instead.
+
 ## Engine
 
 ### `"curated"` (default)
@@ -799,7 +865,9 @@ Pass `--min-klayout-version 0.30.12` (request field `min_klayout_version`;
 Python `run_drc_klayout_engine(..., min_klayout_version="0.30.12")`) to
 declare the application version your deck needs. Before the deck is
 launched, `klt drc` runs `klayout -v` — the same executable the deck will
-use, bounded by a 15 s timeout — and compares numeric components (`0.30.12`
+use, bounded by a 15 s wall-clock timeout (`$KLT_KLAYOUT_PROBE_TIMEOUT_S`
+raises it; see "Probe budget on a loaded host" below) — and compares numeric
+components (`0.30.12`
 is newer than `0.30.9`; decorations around the number such as `KLayout
 0.28.16` or a trailing `-1` are tolerated). A detected version below the
 minimum fails with exit `1`, naming the detected and required versions and
@@ -815,6 +883,41 @@ wheel's version moves to the additive `provenance.klayout_module_version`),
 and an unresolvable probe records `klayout_version: null` instead of
 failing a run that declared no floor and would otherwise succeed. No
 compatibility is claimed or checked when the option is omitted.
+
+#### Probe budget on a loaded host
+
+The probe's budget is wall clock, so on a loaded shared host a scheduling
+stall can trip it while the installation is fine (issue #8383: `klayout -v`
+spent 0.18 s of CPU over ~10 s of wall clock under a load average around 90
+on 16 vCPUs, and a deck making ~15 such calls in sequence had ~15 chances
+to fail that way). Set `KLT_KLAYOUT_PROBE_TIMEOUT_S` to a finite number of
+seconds `> 0` and `<= 600` to allow more time; unset or empty keeps the
+`15` s default. Both probes honor it — the strict `--min-klayout-version`
+check and the soft probe that runs without one — and `--list-rule-categories`
+resolves the binary through the same preflight.
+
+When the strict probe times out, the error names the budget it used, the
+host's 1-minute load average and logical CPU count (where the platform
+reports them) and the variable, so a stalled host reads differently from a
+broken install:
+
+```
+klt drc: cannot verify the minimum KLayout version (0.30.9): 'klayout -v'
+did not complete within 15s (host 1-minute load average 91.20 on 16 logical
+CPUs). The budget is wall-clock, so a loaded host can stall the probe while
+the installation is fine: if 'klayout -v' answers quickly when run by hand,
+raise KLT_KLAYOUT_PROBE_TIMEOUT_S (default 15, max 600); otherwise check
+the installation.
+```
+
+An invalid value (`abc`, `0`, a negative number, `nan`/`inf`, or more than
+`600`) is never ignored. With `--min-klayout-version` declared it is an
+error (exit `1`) naming the variable, the accepted range and the value, and
+KLayout is not started. Without a minimum the run still proceeds on the
+default budget and prints a `klt: warning:` line saying so (deferred under
+`--format json` like every other `klt` warning, and dropped if the run then
+fails) — the soft path gains no new failure mode. The JSON envelope is
+unchanged: only the `error.message` text differs.
 
 ### Pinning the KLayout application
 
@@ -972,7 +1075,11 @@ PDK README's note; KLayout 0.28.16 was observed aborting the deck with "Heap
 lost: the DeepShapeStore container no longer exists"), so an old application
 fails up front with `klayout_version_too_old`. The report gains an additive
 `native_deck` block (kind, variant, script path, defaulted globals, floor) and
-the usual `provenance.deck` hash/options. The report lists RDB category declarations in `coverage.rule_categories`.
+the usual `provenance.deck` hash/options. Both that block's `deck_file` and
+the report's `deck` are written as `"$PDK_ROOT/<relative>"` when the script is
+inside the resolved PDK root (issue #8493), whichever way the root was
+given; `--check --rerun` replays the whole `native_deck` block, with or
+without the 3LM macro. The report lists RDB category declarations in `coverage.rule_categories`.
 Use `--expect-rule-categories` to assert their count. An older gf180mcu layout (fragments under
 `drc/rule_decks/*.drc` plus `drc/run_drc.py`) is not driven: resolution
 returns nothing and you pass a `run_drc.py --macro_gen` output via
@@ -4679,7 +4786,7 @@ On a run with findings:
 | ----------------- | ------------------------ | ------------------------------------------------------------------------ |
 | `schema_version`  | integer                  | Version of this command's JSON shape (`3`; per-command).       |
 | `file`            | object                   | The input layout this run read and hashed, as the committable `{"path", "scope"}` envelope (issue #2659, `schema_version` 3 — it was the raw input path string through `schema_version` 2): `scope: "repo"` with a repo-relative POSIX `path` when the layout lives inside the repo the invocation resolved, `{"path": null, "scope": "external"}` when it does not. The producing host's absolute path is never echoed. This is the field `provenance.input.content_hash` covers, so it is also the one a consumer re-hashes to verify that hash against the artifact rather than against another claim — `klt signoff --manifest`'s `input_verified` gate resolves `scope: "repo"` against the repo root of the *evidence file's* own location, which is what lets a committed `klt drc` envelope be re-verified from any clone instead of only on the machine that wrote it. Same shape `klt sim`'s `netlist` and `klt pex`'s `layout` carry (issue #1261); see [`docs/json-contract.md`](../json-contract.md)'s "Path fields: envelope vs. plain string". |
-| `deck`            | string                   | `--engine curated`: the deck name used (`"sky130"` or `"gf180mcu"`). `--engine klayout`: the resolved/given deck script's own path (no separate short name exists for an arbitrary PDK-native script). |
+| `deck`            | string                   | `--engine curated`: the deck name used (`"sky130"` or `"gf180mcu"`). `--engine klayout`: the resolved/given deck script's own path (no separate short name exists for an arbitrary PDK-native script) -- since issue #8493 written as the `"$PDK_ROOT/<relative>"` token when the script sits inside the resolved PDK root (`--pdk-root`, `$PDK_ROOT`, or the install the deck was found in), so a committed report does not move with the PDK's mount point; `native_deck.deck_file` follows the same rule, and a script outside the root (a `--deck-file` elsewhere) stays absolute. Same field type, no `schema_version` bump; `--check` places the token again ("--check"). |
 | `top`             | string                   | Present only when `--top` named the cell to check (issue #7000): the exact requested top-cell name, recorded verbatim — including on a single-top stream — so `klt drc --check --rerun` replays the recorded scope for either engine. Absent on an unscoped run, so a default run's report is unchanged; a report without it reruns with the engine's default scope (see "Full mode (`--rerun`)" below). |
 | `engine`          | string                   | Present only for `--engine klayout` (always `"klayout"`) — purely additive; the curated engine's own output carries no `engine` key at all, unchanged since it was the sole engine until issue #565. |
 | `engine_deck_errors` | object                | Present only on an `--engine klayout` run that tolerated a failed deck run via `--allow-deck-errors` (issue #1941): `{"exit_status": <int>, "error_lines": [<klayout's own `ERROR` lines>]}`. Omitted entirely otherwise (including on every run that predates the flag being passed), so an ordinary payload is unchanged. Its presence means the deck may have aborted part-way through and the `status`/`violation_count` below cover only the rules that ran before the abort — see "Engine" → `"klayout"`. |
@@ -5170,7 +5277,8 @@ always read from `<report.json>` itself, and so is the input path unless you
 pass the positional `<file>` (below). `-o/--output`, `--waivers`, `--tile` and
 `--rules` are clean exit-1 errors (the report's own recorded values are
 replayed). The honoured overrides are the positional `<file>` (input),
-`--deck-file` (deck) and — full mode only — `--pdk`/`--pdk-root` (PDK
+`--deck-file` (deck), `--pdk-root` in either mode (it places a recorded
+`$PDK_ROOT/` deck token first, below) and — full mode only — `--pdk` (PDK
 selection, below).
 
 **Deck resolution order (issue #5709)**, shared by `--check`, `--check
@@ -5192,6 +5300,21 @@ check stays failed (`match: false`, `status:
 `resolved`, `name`, `packaged_dir`, `hint`); `--rerun` raises an exit-1 error
 instead. Pass `--deck-file` to verify a vendor runset that has no packaged
 counterpart. `--rerun` on a curated report rejects `--deck-file`.
+
+**Placing a `$PDK_ROOT/` deck token (issue #8493).** A `klayout`-engine
+report written since #8493 records `deck` (and `native_deck.deck_file`) as
+`"$PDK_ROOT/<relative>"` when the script sat inside the resolved PDK root, so
+step (2) first places that token on the verifying host, in order: against the
+`--pdk-root` this invocation passes; then against the install `klt pdk find`
+resolves for the variant the report's own `provenance.pdk.name` records
+(`$PDK_ROOT`, then the store search); then against the host's `$PDK_ROOT` and
+the store install of the variant the token's first path segment names. The
+first placement that exists is hashed, and the check carries it as an
+additive `resolved` key so a mismatch names the file that was actually read.
+A token no root can place is the `deck_not_found` case above with `recorded`
+holding the token; reports written before #8493 carry the producing host's
+absolute path and keep verifying exactly as before (a `--rerun` of one reports
+the two rewritten leaves as drift, since the fresh report writes the token).
 
 **A missing input is named, not a bare `actual: null` (issue #6466).** When
 the report's echoed `file` (or the positional `<file>` override) resolves to a
@@ -5386,7 +5509,11 @@ klt drc --check design.drc.json --rerun \
 
 A rerun with no flags still re-resolves the recorded variant when the
 install is discoverable (`$PDK_ROOT`/standard search locations), whatever
-`$PDK` is set to. Two rules
+`$PDK` is set to; that install places the report's `$PDK_ROOT/` deck token
+(issue #8493), and a run first given `--pdk-root` recovers from the token the
+very root it was written against, so the replay writes the same token -- a
+relocated PDK verifies with `PDK_ROOT` pointing at its new location, or with
+`--pdk-root`. Two rules
 keep the replay honest: a report produced with `provenance.pdk: null`
 re-runs with no PDK at all — even on a host with `$PDK` set, it stays
 `null` exactly as it was produced — and an explicit selection that
@@ -5409,6 +5536,28 @@ with the standard error envelope, exit `1`). Regenerating the report is
 what acquires the recorded name; there is deliberately no `--top` override
 on `--check --rerun`, because the replay's scope must be the report's own
 recorded evidence, not the re-runner's independent memory of it.
+
+**Violation cap on the rerun (issue #8226).** A report recorded with
+`--max-violations N` where the cap bit carries `violations_truncated: true`
+and `violations_serialized: N`, on either engine; `--rerun` replays
+`violations_serialized` as the fresh run's cap, so an unchanged layout and
+deck re-verify as `match` (exit `0`), `N = 0` (summary-only) included.
+Before, the replay ran uncapped and every truncated report drifted on
+`violations`, `violations_truncated` and `violations_serialized` alone
+(exit `3`). A report without the pair — an uncapped run, or one whose cap
+was at or above its own count, which is byte-identical to uncapped — still
+replays uncapped. Real drift is not masked: a changed total
+(`violation_count`, `rule_counts`) even when the first `N` markers are
+identical, a total that falls to `N` or below (so the fresh report drops the
+truncation fields), and a moved, renamed or re-celled serialized marker all
+report `drifted` (exit `3`). A half-present or mistyped pair
+(`violations_truncated` not the boolean `true`, or `violations_serialized`
+missing, a boolean, not an integer, or negative) fails with the standard
+error envelope (exit `1`) rather than replaying uncapped. The cap and the
+recorded negative control below replay together; the control run is never
+capped. `--max-violations` itself is rejected alongside `--check`, cheap or
+`--rerun` (exit `1`): the replay's cap must be the report's own recorded
+evidence, the same rule as `--rules`, `--waivers` and `--tile`.
 
 **Negative control on the rerun (issue #8217).** A report recorded with
 `--negative-control` replays that control first, exactly as a fresh run

@@ -44,6 +44,9 @@ small ASCII rawfile the ``.control`` block writes after the analysis::
     write <corner_dir>/settled_<k>.raw <the three vectors>
 
 so ``local`` and ``remote``/``batch`` workers return the same numbers.
+The rawfile itself is removed once it is reduced, so a corner kept with
+``options.keep_artifacts: true`` does not carry it either (issue #8425);
+only a rawfile whose extraction failed stays, as diagnostic evidence.
 
 Response shape (additive, no ``schema_version`` bump)
 -----------------------------------------------------
@@ -385,13 +388,14 @@ def extract_corner_settleds(
 ) -> dict[int, SettledOutcome]:
     """``{position in measurements_spec: outcome}`` for every settled entry of
     one finished corner. Never raises: any rawfile problem becomes that
-    measurement's own ``error``."""
+    measurement's own ``error``. An extracted
+    rawfile is removed (issue #8425); one whose extraction failed stays."""
     return sim_measurement_kind.extract_indexed(
         measurements_spec,
         corner_dir,
         prefix=_RAWFILE_PREFIX,
         predicate=is_settled,
-        extractor=_extract_one,
+        extractor=sim_measurement_kind.discard_on_success(_extract_one),
     )
 
 
