@@ -24,6 +24,7 @@ import json
 import os
 from typing import Any
 
+from ._report_verify import get_path
 from .lvs_base import LvsError
 from .lvs_mismatch import _mismatch
 
@@ -139,7 +140,7 @@ def name_binding_script(
             % {
                 "input": json.dumps(NAME_BINDING_INPUT),
                 "record": json.dumps(NAME_BINDING_RECORD),
-                "deck": json.dumps(os.path.abspath(deck_file)),
+                "deck": json.dumps(os.path.abspath(deck_file), ensure_ascii=False),
             }
         )
     return path
@@ -195,6 +196,21 @@ def name_binding_findings(record: NameBinding | None) -> list[dict[str, Any]]:
         )
         for row in record["unbound"]
     ]
+
+
+def legacy_stock_mode_excludes(
+    committed: dict[str, Any], fresh: dict[str, Any]
+) -> set[tuple[str, ...]]:
+    """A runset report written before name binding used the stock deck."""
+    path = ("provenance", "runset", "comparison_mode")
+    runset = get_path(committed, path[:-1])
+    if (
+        isinstance(runset, dict)
+        and "comparison_mode" not in runset
+        and get_path(fresh, path) == COMPARISON_MODE_FOUNDRY
+    ):
+        return {path}
+    return set()
 
 
 def record_name_binding(

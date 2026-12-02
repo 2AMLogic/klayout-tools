@@ -317,6 +317,43 @@ def test_name_binding_replays_through_rerun(tmp_path, binding):
     assert result["fresh"]["provenance"]["runset"] == report["provenance"]["runset"]
 
 
+def test_legacy_stock_replay_and_mode_change(tmp_path):
+    if not shutil.which("klayout"):
+        pytest.skip("KLayout batch binary absent")
+    (tmp_path / ".git").mkdir()
+    report = run_lvs(json.dumps(_request(tmp_path, "intact", equal=True)))
+    assert report["provenance"]["runset"].pop("comparison_mode") == "foundry_runset"
+    path = tmp_path / "legacy.json"
+    path.write_text(json.dumps(report))
+    stock = lvs.rerun_lvs_report(str(path))
+    assert stock["drift"] == []
+    assert stock["fresh"]["provenance"]["runset"]["comparison_mode"] == "foundry_runset"
+
+    report["options"][OPTION] = True
+    path.write_text(json.dumps(report))
+    overlay = lvs.rerun_lvs_report(str(path))
+    mode = next(
+        d for d in overlay["drift"] if d["field"] == "provenance.runset.comparison_mode"
+    )
+    assert mode["fresh"] == "foundry_runset_plus_overlay"
+
+
+def test_name_binding_opens_unicode_foundry_deck(tmp_path):
+    request = _request(tmp_path, "intact", equal=True, foundry=True)
+    deck = Path(request["deck_file"])
+    link = tmp_path / "café foundry"
+    link.symlink_to(deck.parent, target_is_directory=True)
+    request["deck_file"] = str(link / deck.name)
+    stock = run_lvs(json.dumps(request))
+    request["options"] = {OPTION: True}
+    overlay = run_lvs(json.dumps(request))
+    assert (stock["status"], overlay["status"]) == ("match", "match")
+    assert (
+        overlay["provenance"]["runset"]["content_hash"]
+        == (stock["provenance"]["runset"]["content_hash"])
+    )
+
+
 def test_name_binding_request_is_validated(tmp_path):
     """#8560: the opt-in must be `true` or `false`, never coerced, and it
     binds the labelled parent nets of abstracted cells, so without
