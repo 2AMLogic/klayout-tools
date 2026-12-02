@@ -149,7 +149,7 @@
     },
     {
       "path": "scripts/ingest-canary.py",
-      "lines": 1351
+      "lines": 1309
     },
     {
       "path": "scripts/research/sdf_annotate_spike.py",
@@ -257,7 +257,7 @@
     },
     {
       "path": "src/klayout_tools/equiv_sequential.py",
-      "lines": 1413
+      "lines": 1185
     },
     {
       "path": "src/klayout_tools/erc.py",
@@ -397,7 +397,7 @@
     },
     {
       "path": "src/klayout_tools/netlist_batch.py",
-      "lines": 652
+      "lines": 649
     },
     {
       "path": "src/klayout_tools/netlist_normalize.py",
@@ -449,7 +449,7 @@
     },
     {
       "path": "src/klayout_tools/place_and_route_request.py",
-      "lines": 2114
+      "lines": 1386
     },
     {
       "path": "src/klayout_tools/place_and_route_script.py",
@@ -586,10 +586,6 @@
     {
       "path": "src/klayout_tools/tap_distance.py",
       "lines": 589
-    },
-    {
-      "path": "src/klayout_tools/trajectory.py",
-      "lines": 646
     },
     {
       "path": "src/klayout_tools/verilog_netlist.py",
@@ -753,7 +749,7 @@
     },
     {
       "path": "tests/test_equiv_resume.py",
-      "lines": 1093
+      "lines": 1089
     },
     {
       "path": "tests/test_erc.py",
@@ -1050,10 +1046,6 @@
     {
       "path": "tests/test_synthesize_arithmetic.py",
       "lines": 566
-    },
-    {
-      "path": "tests/test_trajectory.py",
-      "lines": 555
     },
     {
       "path": "tests/test_yield.py",

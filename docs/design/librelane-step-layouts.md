@@ -143,7 +143,7 @@ in both flat and hierarchical modes. Expanding each of the 58 via2 polygons
 by 65 nm left zero area outside merged metal3. On a single-via control,
 both versions flagged a 50 nm enclosure on all four sides and accepted
 100 nm. Version 0.30.11 is unmeasured.
-[Operator measurements](https://github.com/2AMLogic/klayout-tools/pull/8294#issuecomment-7299546606)
+[Operator measurements](https://github.com/2AMLogic/klayout-tools/pull/8294#issuecomment-7299546606) · [Diagnosis of the 0.30.10 `m3.4` findings](../cli/drc.md#sky130a-m3-enclosure)
 
 ### `klayout.xor` (6 cases, `klt diff --flattened`)
 

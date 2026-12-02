@@ -352,7 +352,7 @@ def parse_baseline(data: bytes, source: str) -> Baseline:
     return Baseline(debts=debts, vendor_hashes=vendor)
 
 
-def load_proposed_baseline(repo_root: Path, baseline_path: Path) -> Baseline:
+def load_proposed_baseline(baseline_path: Path) -> Baseline:
     if not baseline_path.exists():
         raise BaselineError(
             [
@@ -688,7 +688,7 @@ def _fail(problems: list[str]) -> None:
 def _cmd_check(repo_root: Path, baseline_path: Path, comparison_rev: str) -> int:
     rev = resolve_revision(repo_root, comparison_rev)
     candidate = measure_candidate(repo_root)
-    proposed = load_proposed_baseline(repo_root, baseline_path)
+    proposed = load_proposed_baseline(baseline_path)
     baseline_name = DEFAULT_BASELINE_NAME
     try:
         baseline_name = baseline_path.relative_to(repo_root).as_posix()

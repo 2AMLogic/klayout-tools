@@ -110,12 +110,12 @@ _INSTANCE_NAME_UNSAFE_RE = re.compile(r"[^A-Za-z0-9_]")
 
 
 #: SPICE header comment prefix ``klt extract`` writes, one line per
-#: ``<MASTER> <PIN>`` whose **every** access point was a
-#: :data:`LEF_NWELL_BODY_ROLE` point (issue #8319), so a two-step ``klt lvs``
-#: on the pre-extracted ``layout.netlist`` can tell exactly which masters' pins
-#: were bound to the well conductor. A master whose pin was resolved from an
-#: in-cell label (the cross-layer-fallback path) gets no line, and a verified
-#: master never vouches for another one.
+#: ``<MASTER> <PIN>`` whose **every** access point is a well-role point (a
+#: :data:`LEF_NWELL_BODY_ROLE` box or ``well_label`` text) **and** whose every
+#: instance's winning probe hit the declared ``nwell`` conductor (issue #8319),
+#: so a two-step ``klt lvs`` on the pre-extracted ``layout.netlist`` knows the
+#: well-bound pins. A pin that reached only the cross-layer fallback is unbound
+#: and gets no line (#8369); a verified master never vouches for another one.
 NWELL_BODY_BINDING_MARKER = (
     "klt: abstract-cell n-well body pin bound to the restored well conductor:"
 )

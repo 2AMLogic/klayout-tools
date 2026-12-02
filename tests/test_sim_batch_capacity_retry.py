@@ -371,16 +371,16 @@ def test_retry_passes_report_the_retried_shard_pending_once(tmp_path, monkeypatc
 
 
 def test_a_shard_recovered_on_retry_is_pending_until_it_finishes(tmp_path, monkeypatch):
-    # Shards 0 and 1 are refused until t=700s: shard 0 waits out pass 1, shard
-    # 1 gets its single no-wait attempt. In the retry pass shard 1 is queued
-    # behind shard 0 (one worker) and both still count as pending; shards 2
-    # and 3 finished in pass 1 and never do.
+    # Shards 0 and 1 are refused until t=900s. Each waits out its own 400s
+    # budget on pass 1 (issue #8558) and is lost there. In the retry pass
+    # shard 1 is queued behind shard 0 (one worker) and both still count as
+    # pending; shards 2 and 3 finished in pass 1 and never do.
     clock = _FakeClock()
     lines, watches = _watch_lines(monkeypatch, clock)
 
     def _flaky(runner):
         runner.flaky_count = 2
-        runner.refuse_while = lambda: clock.now < 700.0
+        runner.refuse_while = lambda: clock.now < 900.0
 
     _, _, (corners, _, environment) = _fleet(
         tmp_path,

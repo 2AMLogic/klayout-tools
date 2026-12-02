@@ -327,7 +327,11 @@ def test_unhashed_pdk_root_include_is_skipped_not_drift(tmp_path, monkeypatch):
     assert "$PDK_ROOT/extra.spice" in skipped["reason"]
 
 
-def test_external_scope_include_is_skipped(tmp_path):
+def test_external_scope_include_is_unverifiable(tmp_path):
+    """Issue #8547: a hashed include recorded ``scope: "external"`` was pinned,
+    so ``--check`` cannot file it under ``skipped`` as never covered. Like any
+    other recorded digest whose input cannot be read here, it is an
+    ``unverifiable`` check."""
     report_path = tmp_path / "lvs.json"
     report_path.write_text(
         json.dumps(
@@ -344,11 +348,14 @@ def test_external_scope_include_is_skipped(tmp_path):
     result = lvs_include_closure.closure_check_result(
         json.loads(report_path.read_text()), str(report_path), []
     )
-    assert result["checks"] == []
-    assert (
-        result["skipped"][0]["field"] == "environment.layout_netlist_closure[1].sha256"
-    )
-    assert "'external'" in result["skipped"][0]["reason"]
+    assert result["status"] == "unverifiable"
+    assert "skipped" not in result
+    (check,) = result["checks"]
+    assert check["field"] == "environment.layout_netlist_closure[1].sha256"
+    assert check["expected"] == "b" * 64
+    assert check["actual"] is None and check["match"] is False
+    assert check["status"] == "unverifiable"
+    assert "'external'" in check["reason"]
 
 
 # --------------------------------------------------------------------------- #
