@@ -1,5 +1,7 @@
-"""Regressions for the ``voltage_flavor`` derivation of #8614 (PR #8647 review).
+"""Regressions for the ``voltage_flavor`` derivation of #8614.
 
+* The mixed sky130 block routes and passes flavour-aware LVS with either
+  explicit or netlist-derived high-voltage markers.
 * The derived marker comes from the same device's model, never from another
   device that merely shares its bare name and a class-name prefix.
 * A non-string ``params.voltage_flavor`` keeps the generator's structured
@@ -19,6 +21,9 @@ from klayout_tools.layout_plan_execute import (
     execute_layout_plan_document,
     exit_code_for,
 )
+from klayout_tools.lvs import run_lvs
+from test_layout_plan_mixed_sky130_block import _NETLIST
+from test_layout_plan_mixed_sky130_block import _request as mixed_block_request
 
 _HVI = (75, 20)
 
@@ -149,3 +154,92 @@ def test_cli_reports_a_non_string_voltage_flavor_as_a_structured_error(
     assert error["command"] == "layout-plan"
     assert f"generator '{generator}'" in error["message"]
     assert "params.voltage_flavor must be a string" in error["message"]
+
+
+_MOS_IDS = ("p1", "n2", "p3", "n4")
+
+
+def _without_voltage_flavor(request: dict) -> dict:
+    """The mixed request with every group's hand-written ``voltage_flavor``
+    deleted -- the netlist's `*_g5v0d10v5` models are the only 5 V evidence."""
+    for group in request["device_groups"]:
+        group.get("params", {}).pop("voltage_flavor", None)
+    return request
+
+
+def _flavour_aware_lvs(gds: str) -> dict:
+    return run_lvs(
+        json.dumps(
+            {
+                "layout": {"file": gds, "deck": "sky130", "top": "glitch_filter_0"},
+                "reference": {
+                    "netlist": str(_NETLIST),
+                    "top": "glitch_filter",
+                    "form": "subckt-call",
+                    "deck": "sky130",
+                },
+                "options": {"compare_mos_flavour": True},
+            }
+        )
+    )
+
+
+def test_mixed_block_derives_hvi_when_voltage_flavor_is_omitted(tmp_path, pdk_root):
+    """#8614: with the four hand-written `voltage_flavor: hvi` values gone, the
+    plan reads each `*_g5v0d10v5` model off the netlist, draws the same hvi
+    marker, and a flavour-aware LVS of the written GDS matches 6/6 -- where it
+    reported 18 errors before the derivation existed."""
+    explicit = mixed_block_request(tmp_path, pdk_root)
+    explicit["options"]["output"] = str(tmp_path / "explicit.gds")
+    explicit_response = execute_layout_plan_document(
+        explicit, request_dir=str(tmp_path)
+    )
+    assert exit_code_for(explicit_response) == 0
+    explicit_area = _cell_layer_area_um2(
+        explicit_response["gds_path"], explicit["options"]["cell_name"], _HVI
+    )
+    assert explicit_area > 0.0
+
+    request = _without_voltage_flavor(mixed_block_request(tmp_path, pdk_root))
+    response = execute_layout_plan_document(request, request_dir=str(tmp_path))
+    assert exit_code_for(response) == 0
+    assert response["unrouted_nets"] == []
+    assert response["unmapped_netlist_nets"] == []
+
+    resolved = {g["id"]: g["resolved_params"] for g in response["device_groups"]}
+    for gid in _MOS_IDS:
+        assert resolved[gid]["voltage_flavor"] == "hvi", gid
+    # No other group gains a voltage marker (resistor, capacitor, rings).
+    assert {gid for gid, p in resolved.items() if "voltage_flavor" in p} == set(
+        _MOS_IDS
+    )
+    assert [w for w in response["warnings"] if "voltage_flavor" in w] == [
+        f"device_groups (id '{gid}'): derived params.voltage_flavor='hvi' "
+        "from the declared MOS model flavour"
+        for gid in _MOS_IDS
+    ]
+
+    # Layer 75/20 is populated and identical to the hand-marked layout's.
+    assert _cell_layer_area_um2(
+        response["gds_path"], request["options"]["cell_name"], _HVI
+    ) == pytest.approx(explicit_area)
+
+    report = _flavour_aware_lvs(response["gds_path"])
+    assert report["status"] == "match", report["mismatches"]
+    assert report["error_count"] == 0
+    counts = report["counts"]["devices"]
+    assert (counts["layout"], counts["reference"], counts["matched"]) == (6, 6, 6)
+
+
+def test_mixed_block_with_explicit_voltage_flavor_adds_no_voltage_warning(
+    tmp_path, pdk_root
+):
+    # Restoring the explicit values (what the fixture ships) is the same
+    # layout, and an explicit value that agrees with the model is silent.
+    request = mixed_block_request(tmp_path, pdk_root)
+    response = execute_layout_plan_document(request, request_dir=str(tmp_path))
+    assert exit_code_for(response) == 0
+    assert [w for w in response["warnings"] if "voltage_flavor" in w] == []
+    report = _flavour_aware_lvs(response["gds_path"])
+    assert report["status"] == "match", report["mismatches"]
+    assert report["error_count"] == 0
