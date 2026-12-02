@@ -75,7 +75,7 @@ def test_deck_cli_selects_the_actual_pool(
     if requested is not None:
         request["options"]["max_workers"] = requested
     monkeypatch.setenv(sim.MAX_WORKERS_ENV, str(cap))
-    monkeypatch.setattr(sim, "_default_max_workers", lambda: 3)
+    monkeypatch.setattr(mc, "_default_max_workers", lambda: 3)
     args = ["sim", str(write_request(tmp_path, request)), "--format", "json"]
     if flag is not None:
         args += ["--max-workers", str(flag)]
@@ -114,7 +114,7 @@ def test_staged_worker_consumes_the_effective_count(
     request = batch_deck_request(tmp_path)
     request["options"]["max_workers"] = 8
     monkeypatch.setenv(sim.MAX_WORKERS_ENV, "8")
-    monkeypatch.setattr(sim, "_default_max_workers", lambda: 2)
+    monkeypatch.setattr(mc, "_default_max_workers", lambda: 2)
     report = sim.run_sim(str(write_request(tmp_path, request)), max_workers=flag)
     staged = json.loads(
         next(item.content for item in fleet.spec.inputs if item.name == "request.json")

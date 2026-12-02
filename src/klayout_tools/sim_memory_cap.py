@@ -2,7 +2,7 @@
 (issue #8348).
 
 The ``local-parallel`` pool is otherwise sized from cores alone
-(``sim._default_max_workers``, or the batch command's
+(``_default_max_workers``, or the batch command's
 ``--max-workers "$EDA_PHYSICAL_CORES"``). A deck whose ``ngspice -b`` peaks
 near 5 GB RSS then runs eight-wide on a 32 GiB instance and is OOM-killed.
 klt cannot know a deck's footprint, so the bound is opt-in: the request
@@ -18,9 +18,12 @@ CPU-derived default alike. Unset, nothing here changes the pool.
 
 from __future__ import annotations
 
+import os
+import threading
 from collections.abc import Callable
 from typing import Any
 
+from . import _warn
 from ._jsonnum import is_finite_number
 from .sim_errors import SimError
 
@@ -39,6 +42,142 @@ MB = 1024 * 1024
 #: 32 GiB instance at six 4.84 GB workers, where the observed failure ran
 #: eight.
 HEADROOM_BYTES = 2 * 1024 * MB
+
+
+#: Assumed ngspice worker-thread count used to derive the ``local-parallel``
+#: backend's conservative default ``max_workers`` -- see :func:`_default_max_workers`.
+#: Each ``ngspice -b`` process is itself internally multi-threaded (BLAS/matrix
+#: solve), so a naive one-worker-per-corner pool oversubscribes a small box
+#: immediately (see #253/#168's design note); this factor is a deliberately
+#: conservative estimate, not a measured value.
+_ASSUMED_THREADS_PER_NGSPICE = 8
+
+#: Host-level upper bound on the ``local-parallel`` worker pool (issue #2286),
+#: read from the environment rather than from any request document: the box a
+#: sweep happens to land on is a property of the *host*, not of the design
+#: being simulated, and the callers that oversubscribe a shared box (this
+#: package's own test suite, agent-driven runs) are exactly the ones that never
+#: pass ``--max-workers``. Set it once in the shared box's environment and
+#: every entry point -- CLI, library call, ``pytest`` -- is bounded by it. See
+#: :func:`host_max_workers_cap` and docs/cli/sim.md's "Useful on a
+#: workstation, harmful on a shared worker" section.
+MAX_WORKERS_ENV = "KLT_SIM_MAX_WORKERS"
+
+#: Clamp notices already printed for the sweep in progress, plus its guard --
+#: see :func:`_worker_cap_notice`/:func:`reset_worker_cap_notices`.
+_WORKER_CAP_NOTICES_EMITTED: set[str] = set()
+_WORKER_CAP_NOTICE_LOCK = threading.Lock()
+
+
+def host_max_workers_cap() -> int | None:
+    """The host-level ``local-parallel`` worker cap, or ``None`` when unset.
+
+    Read from ``$KLT_SIM_MAX_WORKERS`` (:data:`MAX_WORKERS_ENV`) on every
+    call -- never cached at import time -- so a library caller that sets the
+    variable between two sweeps gets the new cap,
+    and so a test can set/clear it (``monkeypatch.setenv``/``delenv``)
+    without any reset hook. Unset (or set to the empty/whitespace-only
+    string, which is what ``KLT_SIM_MAX_WORKERS=`` in a shell env file
+    produces) means "no cap": behaviour is then byte-identical to before
+    issue #2286.
+
+    Applies to whichever box is actually running the worker pool: the
+    ``remote``/``batch`` backends re-invoke ``klt sim --backend
+    local-parallel`` on the provisioned instance, where *that* host's own
+    environment decides the cap -- the caller's cap describes the caller's
+    box and deliberately does not travel with the job.
+
+    A value that is not a positive integer is an **application error**
+    (:class:`SimError`, exit 1), deliberately matching how ``run_sim``
+    validates an explicit ``options.max_workers``/``--max-workers`` -- a
+    typo'd cap that silently degraded to "uncapped" would defeat the entire
+    point of setting it on a shared box.
+    """
+    raw = os.environ.get(MAX_WORKERS_ENV)
+    if raw is None or not raw.strip():
+        return None
+    try:
+        cap = int(raw.strip(), 10)
+    except ValueError:
+        cap = 0
+    if cap < 1:
+        raise SimError(f"{MAX_WORKERS_ENV} must be a positive integer (got {raw!r})")
+    return cap
+
+
+def _worker_cap_notice(message: str) -> None:
+    """Print a clamp notice to stderr at most once per sweep.
+
+    Deduplicated on the message itself (reset per sweep by
+    :func:`reset_worker_cap_notices`) because ``hosts > 1`` re-enters
+    the local-parallel runner once per shard, from several threads at
+    once -- the caller asked for one oversized pool, so they get one notice,
+    not one per shard. stderr rather than the report body so a caller piping
+    ``--format json`` to a file still sees it on the terminal, the same
+    convention ``_provenance._warn_klayout_version_mismatch`` follows.
+    """
+    with _WORKER_CAP_NOTICE_LOCK:
+        if message in _WORKER_CAP_NOTICES_EMITTED:
+            return
+        _WORKER_CAP_NOTICES_EMITTED.add(message)
+    _warn.warn(message)
+
+
+def reset_worker_cap_notices() -> None:
+    """Clear the per-sweep clamp-notice dedupe set (see
+    :func:`_worker_cap_notice`). Called once at the start of each sweep, so
+    a long-lived process running several sweeps is told about the clamp once
+    per sweep rather than once per process."""
+    with _WORKER_CAP_NOTICE_LOCK:
+        _WORKER_CAP_NOTICES_EMITTED.clear()
+
+
+def _default_max_workers() -> int:
+    """Conservative default worker count for the ``local-parallel`` backend.
+
+    Each ``ngspice -b`` process is itself internally multi-threaded (matrix
+    solve/BLAS), so naive one-worker-per-corner on a small box oversubscribes
+    immediately (see #253/#168's design note). The default divides the local
+    CPU count by :data:`_ASSUMED_THREADS_PER_NGSPICE`, floored to at least 1
+    worker -- useful headroom on a workstation, but callers running on a
+    shared/CI box should still set ``options.max_workers``/``--max-workers``
+    explicitly (see docs/cli/sim.md's shared-worker warning); ``local``
+    remains the default backend everywhere for exactly that reason.
+
+    A host-level ``$KLT_SIM_MAX_WORKERS`` cap (issue #2286), when set, bounds
+    this derived default too -- silently, since nobody asked for a specific
+    number here. The clamp notice is reserved for the case where a caller
+    *did* ask (:func:`resolve_max_workers`).
+    """
+    cpu_count = os.cpu_count() or 1
+    default = max(1, cpu_count // _ASSUMED_THREADS_PER_NGSPICE)
+    cap = host_max_workers_cap()
+    return default if cap is None else min(default, cap)
+
+
+def resolve_max_workers(max_workers: int | None) -> int:
+    """Final ``local-parallel`` pool size: ``min(requested_or_default, cap)``.
+
+    The single place both worker-count paths converge (issue #2286): the
+    "nothing given" default from :func:`_default_max_workers` (already capped
+    there) and an explicit ``options.max_workers``/``--max-workers``, which
+    is clamped **here**. An over-cap request is clamped rather than refused --
+    the caller's number is a preference about this sweep, the cap is a fact
+    about the box, and failing a sweep outright over a preference would be a
+    worse outcome than running it slightly slower -- but the clamp is never
+    silent: see :func:`_worker_cap_notice`.
+    """
+    if max_workers is None:
+        return _default_max_workers()
+    cap = host_max_workers_cap()
+    if cap is not None and max_workers > cap:
+        _worker_cap_notice(
+            f"klt: notice: max_workers={max_workers} exceeds this host's "
+            f"{MAX_WORKERS_ENV}={cap} cap; clamping the local-parallel worker "
+            f"pool to {cap}."
+        )
+        return cap
+    return max_workers
 
 
 def validate_mem_per_worker_mb(value: Any) -> int | float | None:
@@ -108,15 +247,13 @@ def resolve_pool(
     ``mem_per_worker_mb``/``memory_cap`` when the option was given; empty for
     the off-host backends, whose worker reports its own pool.
 
-    ``resolve`` defaults to ``sim._resolve_max_workers`` (default + host
-    clamp) and ``notice`` to the per-sweep deduped ``sim._worker_cap_notice``.
+    ``resolve`` defaults to ``resolve_max_workers`` (default + host
+    clamp) and ``notice`` to the per-sweep deduped ``_worker_cap_notice``.
     ``hosts`` > 1 on ``local-parallel`` runs that many pools at once on this
     box, so the memory is shared among them.
     """
-    from . import sim
-
-    resolve = resolve or sim._resolve_max_workers
-    notice = notice or sim._worker_cap_notice
+    resolve = resolve or resolve_max_workers
+    notice = notice or _worker_cap_notice
     meminfo_path = meminfo_path or MEMINFO_PATH
     mem_per_worker_mb = validate_mem_per_worker_mb(options.get("mem_per_worker_mb"))
     if backend not in ("local", "local-parallel"):
@@ -161,11 +298,9 @@ def resolve_deck_pool(
     resolves its own from the forwarded option -- and yields ``(0, {})``.
 
     A deck run is one sweep, so the clamp notices are deduped per call
-    (``sim._reset_worker_cap_notices``, as ``run_sim`` does for corners)
+    (``reset_worker_cap_notices``, as ``run_sim`` does for corners)
     rather than once per process.
     """
-    from . import sim
-
-    sim._reset_worker_cap_notices()
+    reset_worker_cap_notices()
     _, environment = resolve_pool(backend, max_workers, options, None)
     return environment.get("max_workers", 0), environment

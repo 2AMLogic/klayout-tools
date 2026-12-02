@@ -25,6 +25,7 @@ from klayout_tools import (
     sim_batch,
     sim_batch_features,
     sim_batch_warn,
+    sim_memory_cap,
     sim_transient_noise,
 )
 from klayout_tools import sim_environment_report as sim_env_report
@@ -43,8 +44,8 @@ def _fire_sim_meas_at_lint(tmp_path, monkeypatch) -> None:
 
 
 def _fire_sim_worker_cap_notice(tmp_path, monkeypatch) -> None:
-    sim._reset_worker_cap_notices()
-    sim._worker_cap_notice(
+    sim_memory_cap.reset_worker_cap_notices()
+    sim_memory_cap._worker_cap_notice(
         "klt: notice: max_workers=16 exceeds this host's "
         f"{sim.MAX_WORKERS_ENV}=2 cap; clamping the local-parallel worker "
         "pool to 2."

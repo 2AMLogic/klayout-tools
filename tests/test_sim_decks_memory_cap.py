@@ -144,7 +144,7 @@ def test_unset_option_is_the_origin_main_report(tmp_path, monkeypatch, capsys):
 
 def test_cpu_default_is_capped_too(tmp_path, monkeypatch):
     monkeypatch.setattr(mc, "MEMINFO_PATH", _meminfo(tmp_path))
-    monkeypatch.setattr(sim, "_default_max_workers", lambda: 8)
+    monkeypatch.setattr(mc, "_default_max_workers", lambda: 8)
     state = _peak_overlap(monkeypatch)
     request = _twelve_decks(tmp_path, mem_per_worker_mb=CONSTRAINED_MB)
     del request["options"]["max_workers"]

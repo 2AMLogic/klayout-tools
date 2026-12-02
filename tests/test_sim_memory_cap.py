@@ -8,6 +8,8 @@ Every memory reading here is a synthetic ``/proc/meminfo`` written to
 
 from __future__ import annotations
 
+import subprocess
+import sys
 import threading
 import time
 
@@ -22,6 +24,38 @@ from test_sim import _STUB_VERSION_BANNER, _threads_request
 GIB = 1024**3
 #: The reporter's measured per-unit peak, 4.84 GB, in the option's MiB unit.
 PER_WORKER_MB = 4.84e9 / mc.MB
+
+
+def test_default_max_workers_derives_from_cpu_count(monkeypatch):
+    # Pinned to "no host cap" (issue #2286) so the derived-default contract is
+    # asserted on its own terms even when the box running pytest exports
+    # `KLT_SIM_MAX_WORKERS` -- which is exactly what that feature asks a
+    # shared box to do.
+    monkeypatch.delenv(mc.MAX_WORKERS_ENV, raising=False)
+    monkeypatch.setattr(mc.os, "cpu_count", lambda: 32)
+    assert mc._default_max_workers() == 4
+
+    monkeypatch.setattr(mc.os, "cpu_count", lambda: 1)
+    assert mc._default_max_workers() == 1
+
+    monkeypatch.setattr(mc.os, "cpu_count", lambda: None)
+    assert mc._default_max_workers() == 1
+
+
+def test_pool_helpers_run_without_importing_sim(monkeypatch):
+    monkeypatch.setenv(sim.MAX_WORKERS_ENV, "2")
+    probe = """
+import sys
+from klayout_tools import sim_memory_cap as mc
+
+assert mc.resolve_pool("local-parallel", None, {}, None, resolve=lambda _: 3,
+                       notice=print) == (None, {"max_workers": 3})
+assert "klayout_tools.sim" not in sys.modules
+assert mc.resolve_pool("local-parallel", 4, {}, None) == (4, {"max_workers": 2})
+assert mc.resolve_deck_pool("local-parallel", 4, {}) == (2, {"max_workers": 2})
+assert "klayout_tools.sim" not in sys.modules
+"""
+    subprocess.run([sys.executable, "-c", probe], check=True)
 
 
 def _meminfo(tmp_path, *, total_kib, available_kib=None):
