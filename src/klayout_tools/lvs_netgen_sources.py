@@ -8,8 +8,14 @@ declared order, and the reference Verilog directly instead of KLayout's
 pin-only stub conversion.
 
 For saved reports, ``provenance.pin_order_sources`` records each read library's
-raw SHA-256 digest, and ``klt lvs --check`` verifies those digests alongside
-the layout, reference, and deck hashes.
+raw SHA-256 digest and the ``.include``/``.inc`` files Netgen follows from it,
+and ``klt lvs --check`` verifies those digests alongside the layout,
+reference, and deck hashes.
+
+Netgen reads those original files, so the in-memory preparation of the
+gate-level path (power-only pruning, ``assign`` port-alias joins) never
+reaches it: :func:`discard_unseen_preparation` drops those disclosures on this
+path rather than claim a transform the compare did not see.
 """
 
 from __future__ import annotations
@@ -23,7 +29,9 @@ from ._report_verify import get_path, hash_check, resolve_committed_path
 from ._report_verify_hints import input_not_found_entry
 from .extract_netlist_write import write_spice_netlist
 from .lvs_base import LvsError
+from .lvs_include_closure import closure_failure_reason
 from .pdk_root_token import expand_pdk_root_token, is_pdk_root_token
+from .sim_staging import IncludeStagingError, host_resolved_roots, stage_netlist
 
 _FIND_CELL_PROC = """\
 proc klt_find_cell {fnum target side} {
@@ -60,8 +68,10 @@ def netgen_source_inputs(
     reference_circuit: Any,
 ) -> NetgenSourceInputs | None:
     """Return direct source inputs for Netgen when opted into ``subckt-call``
-    layout + ``gate-level-verilog`` reference without KLayout-side flattening
-    or combining; otherwise ``None`` (the existing serialized-SPICE path)."""
+    layout + ``gate-level-verilog`` reference without a requested KLayout-side
+    transform (flattening, combining, stack normalisation); otherwise ``None``
+    (the existing serialized-SPICE path, which carries the transformed
+    netlists)."""
     layout_spec = request.get("layout")
     reference_spec = request.get("reference")
     if not isinstance(layout_spec, Mapping) or not isinstance(reference_spec, Mapping):
@@ -75,6 +85,7 @@ def netgen_source_inputs(
         or opts.flatten_reference
         or opts.combine_devices_enabled
         or opts.combine_devices_per_circuit is not None
+        or opts.normalize_stacks
     ):
         return None
     return NetgenSourceInputs(
@@ -160,6 +171,65 @@ def prepare_netgen_command(
     ]
 
 
+def discard_unseen_preparation(
+    source_inputs: NetgenSourceInputs | None, *disclosures: list[Any]
+) -> None:
+    """Empty each ``disclosures`` list in place when Netgen reads the original
+    files (``source_inputs`` given).
+
+    They describe in-memory transforms of KLayout's netlists
+    (``topology.power_only_pruned``, ``topology.reference_port_alias_joined``).
+    Netgen compared the files before any of them ran, so reporting one would
+    claim a prune or join the compare never saw -- the very instance it names
+    was compared. A serialized-SPICE run hands Netgen the transformed
+    netlists, and keeps its disclosures."""
+    if source_inputs is not None:
+        for entries in disclosures:
+            entries.clear()
+
+
+def library_hash_record(path: str) -> dict[str, Any]:
+    """The digest keys of one ``provenance.pin_order_sources`` entry.
+
+    Netgen follows a library's ``.include``/``.inc`` directives, so the
+    library's own ``sha256`` does not pin what it compared. ``includes`` lists
+    every file the closure reaches, found by the shared ``klt sim`` resolver
+    (:func:`~klayout_tools.sim_staging.stage_netlist`, the rule
+    ``environment.layout_netlist_closure`` already uses), as ``{"path",
+    "sha256"}`` -- or ``{"target", "sha256": null, "unhashed_reason"}`` for a
+    ``$VAR`` target left to the host. It is omitted for a library that includes
+    nothing, so that entry keeps its shape. A closure that cannot be resolved
+    never fails the compare: ``includes_error`` says why those includes are
+    unpinned, and ``--check`` lists it under ``skipped``."""
+    record: dict[str, Any] = {"sha256": sha256_file(path)}
+    includes: list[dict[str, Any]] = []
+    try:
+        staged = stage_netlist(
+            path, netlist_staged_name="library.spice", roots=host_resolved_roots({})
+        )
+        for item in staged.includes:
+            source = item.source_path or item.local_path
+            if source is None:  # pragma: no cover - the stager records the source
+                raise ValueError("a staged include has no source path")
+            includes.append(
+                {"path": os.path.abspath(source), "sha256": sha256_file(source)}
+            )
+    except (IncludeStagingError, OSError, ValueError) as exc:
+        record["includes_error"] = (
+            f"include closure not recorded: {closure_failure_reason(exc)}. "
+            "The library digest covers only the library file itself, so "
+            "`klt lvs --check` cannot detect a change inside a file it includes"
+        )
+        return record
+    includes.extend(
+        {"target": target, "sha256": None, "unhashed_reason": reason}
+        for target, reason in staged.host_resolved_detail
+    )
+    if includes:
+        record["includes"] = includes
+    return record
+
+
 def _file_label(echoed: Any) -> str | None:
     if isinstance(echoed, str):
         return echoed
@@ -204,15 +274,45 @@ def _attach_missing_source_hint(
     )
 
 
+def _source_check(
+    field: str,
+    expected: Any,
+    echoed: Any,
+    report_path: str,
+    resolved_root: str | None,
+) -> dict[str, Any]:
+    """One digest check for a recorded library or included file, naming it in
+    ``file``: ``drifted`` when edited, ``unverifiable`` when missing or when
+    its recorded path resolves nowhere here."""
+    label = _file_label(echoed)
+    path = _resolve_pin_order_source_path(echoed, report_path, resolved_root)
+    if path is None:
+        check = hash_check(field, expected, None)
+        check["reason"] = (
+            "pin-order source names no path resolvable from this checkout; "
+            "cannot verify it"
+        )
+    else:
+        check = hash_check(field, expected, sha256_file(path))
+        if not os.path.isfile(path):
+            _attach_missing_source_hint(check, path, report_path, echoed)
+    if label:
+        check["file"] = label
+    return check
+
+
 def pin_order_source_checks(
     committed: dict[str, Any], report_path: str
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
     """Cheap-mode ``--check`` entries for ``provenance.pin_order_sources[].sha256``
-    (issue #8306). Legacy reports whose entries carry no ``sha256`` key add no
-    checks and therefore replay identically to before."""
+    (issue #8306) and for each file those libraries include, plus ``skipped``
+    entries for includes the report never pinned (an unhashed ``$VAR`` target,
+    or a closure that could not be resolved), the layout closure's convention.
+    Legacy reports whose entries carry no ``sha256`` key add nothing and
+    therefore replay identically to before."""
     sources = get_path(committed, ("provenance", "pin_order_sources"))
     if not isinstance(sources, list):
-        return []
+        return [], []
     raw_root = get_path(committed, ("reference_conversion", "pdk_root"))
     resolved_root = (
         resolve_committed_path(raw_root, report_path=report_path)
@@ -220,41 +320,62 @@ def pin_order_source_checks(
         else None
     )
     checks: list[dict[str, Any]] = []
+    skipped: list[dict[str, str]] = []
     for index, entry in enumerate(sources):
         if not isinstance(entry, dict) or "sha256" not in entry:
             continue
-        expected = entry.get("sha256")
-        echoed = entry.get("path")
-        field = f"provenance.pin_order_sources[{index}].sha256"
-        label = _file_label(echoed)
-        path = _resolve_pin_order_source_path(echoed, report_path, resolved_root)
-        if path is None:
-            check = hash_check(field, expected, None)
-            if label:
-                check["file"] = label
-            check["reason"] = (
-                "pin-order source names no path resolvable from this checkout; "
-                "cannot verify it"
+        base = f"provenance.pin_order_sources[{index}]"
+        checks.append(
+            _source_check(
+                f"{base}.sha256",
+                entry.get("sha256"),
+                entry.get("path"),
+                report_path,
+                resolved_root,
             )
-            checks.append(check)
-            continue
-        check = hash_check(field, expected, sha256_file(path))
-        if label:
-            check["file"] = label
-        if not os.path.isfile(path):
-            _attach_missing_source_hint(check, path, report_path, echoed)
-        checks.append(check)
-    return checks
+        )
+        if isinstance(entry.get("includes_error"), str):
+            skipped.append(
+                {"field": f"{base}.includes", "reason": entry["includes_error"]}
+            )
+        includes = entry.get("includes")
+        for position, include in enumerate(
+            includes if isinstance(includes, list) else []
+        ):
+            include = include if isinstance(include, dict) else {}
+            field = f"{base}.includes[{position}].sha256"
+            if include.get("sha256") is None:
+                skipped.append(
+                    {
+                        "field": field,
+                        "reason": f"include {include.get('target')!r} was recorded "
+                        f"unhashed ({include.get('unhashed_reason')}); its content "
+                        "was never pinned, so it cannot be verified",
+                    }
+                )
+                continue
+            checks.append(
+                _source_check(
+                    field,
+                    include["sha256"],
+                    include.get("path"),
+                    report_path,
+                    resolved_root,
+                )
+            )
+    return checks, skipped
 
 
 def pin_order_rerun_excludes(committed: dict[str, Any]) -> set[tuple[str, ...]]:
     """``--rerun`` drift paths to ignore for reports written before issue #8306
-    added ``sha256`` to ``provenance.pin_order_sources``."""
+    added ``sha256`` (and its ``includes`` closure) to
+    ``provenance.pin_order_sources``."""
     sources = get_path(committed, ("provenance", "pin_order_sources"))
     if not isinstance(sources, list):
         return set()
     return {
-        ("provenance", "pin_order_sources", str(index), "sha256")
+        ("provenance", "pin_order_sources", str(index), key)
         for index, entry in enumerate(sources)
         if isinstance(entry, dict) and "sha256" not in entry
+        for key in ("sha256", "includes", "includes_error")
     }

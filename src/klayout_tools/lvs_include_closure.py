@@ -58,15 +58,23 @@ _SIM_REMEDY = re.compile(r"(?:\s+--\s|\.?\s+An off-host backend\b).*\Z", re.DOTA
 _SIM_LIMIT_PREFIX = "netlist include closure exceeds "
 
 
-def _coverage_message(exc: Exception) -> str:
-    """``layout_netlist_closure_error``: why the closure is missing, and what
-    that leaves unpinned."""
+def closure_failure_reason(exc: Exception) -> str:
+    """Why the shared include resolver could not resolve a closure, without
+    the off-host upload remedy it appends (shared with the pin-order library
+    records of :mod:`~klayout_tools.lvs_netgen_sources`)."""
     reason = _SIM_REMEDY.sub("", str(exc)).rstrip(".")
     if reason.startswith(_SIM_LIMIT_PREFIX):
         reason = (
             "it exceeds the shared include resolver's limit of "
             + reason[len(_SIM_LIMIT_PREFIX) :]
         )
+    return reason
+
+
+def _coverage_message(exc: Exception) -> str:
+    """``layout_netlist_closure_error``: why the closure is missing, and what
+    that leaves unpinned."""
+    reason = closure_failure_reason(exc)
     return (
         f"include closure not recorded: {reason}. The compare read the layout "
         "netlist and its includes as usual, but environment.layout_sha256 covers "
@@ -198,6 +206,7 @@ def closure_check_result(
     report_path: str,
     checks: list[dict[str, Any]],
     layout_path: str | None = None,
+    extra_skipped: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """``klt lvs --check``'s result: ``checks`` plus one check per recorded
     include, each naming its ``file``. An include that moved drifts the
@@ -214,10 +223,13 @@ def closure_check_result(
 
     ``layout_path`` (``--layout``) replaces the whole closure's anchor, not just
     the top-level file: the includes are re-walked from it
-    (:func:`_override_checks`), never read from the recorded paths."""
+    (:func:`_override_checks`), never read from the recorded paths.
+    ``extra_skipped`` appends coverage a caller's own checks never pinned (the
+    pin-order libraries' unhashed includes, issue #8306)."""
     environment = committed.get("environment")
     environment = environment if isinstance(environment, dict) else {}
     include_checks, skipped = _closure_checks(environment, report_path, layout_path)
+    skipped = [*skipped, *(extra_skipped or [])]
     result = build_input_check_result(
         report_path=report_path, checks=[*checks, *include_checks]
     )

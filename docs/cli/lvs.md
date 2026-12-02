@@ -1554,14 +1554,15 @@ cause of the earlier 4,564 errors: see below.
 
 **Netgen source-reading route (`engine: "netgen"`).** When `layout.form` is
 `"subckt-call"`, `reference.form` is `"gate-level-verilog"` and `engine` is
-`"netgen"` with neither KLayout-side flattening (`flatten_layout` /
-`flatten_reference`) nor device combining (`combine_devices` /
-`combine_devices_per_circuit`) enabled, `klt lvs` hands native Netgen the
+`"netgen"` with none of KLayout-side flattening (`flatten_layout` /
+`flatten_reference`), device combining (`combine_devices` /
+`combine_devices_per_circuit`) or stack normalisation (`normalize_stacks`)
+enabled, `klt lvs` hands native Netgen the
 original `layout.netlist`, every SPICE/CDL cell library resolved by
 `reference.library` / `reference.pin_order_files` in declared order, and the
 original `reference.netlist` Verilog (`netgen -batch source <run.tcl>`,
 hierarchical comparison on both sides, no `-blackbox` flag), rather than
-KLayout's pin-only stub conversion. Setting flattening or combining falls back
+KLayout's pin-only stub conversion. Setting any of those options falls back
 to the KLayout-serialized SPICE inputs so those in-memory transforms take
 effect. Every `provenance.pin_order_sources` entry records the raw 64-hex
 `sha256` of the library file read, and `klt lvs --check` verifies those
@@ -1570,6 +1571,31 @@ digests alongside the layout, reference and deck hashes: intact → `match`
 `checks[].file`, missing or unresolvable library → `unverifiable` (exit 4),
 restored → `match` (exit 0); reports written before the `sha256` key existed
 replay unchanged under both `--check` and `--check --rerun`.
+
+Netgen follows a library's own `.include` / `.inc` directives, so the library's
+digest alone does not pin what it compared. An entry whose library includes
+other files therefore also carries `includes`: one `{"path", "sha256"}` record
+per file the include closure reaches, found by the resolver `klt sim` and
+`environment.layout_netlist_closure` already use (relative includes resolve
+from the including file; a path under the resolved PDK root is the
+`"$PDK_ROOT/<relative>"` string). `--check` verifies each one like the library
+itself: an edit inside an included file is `drifted` (exit 3) naming that file
+in `checks[].file`, a deleted one is `unverifiable` (exit 4). An include that
+could not be pinned is never silent: a `$VAR` target left to the host is
+recorded `{"target", "sha256": null, "unhashed_reason"}`, and a closure the
+resolver could not walk is recorded as `includes_error`; `--check` lists
+either under `skipped` and leaves `status` to the checks that did run. A
+library that includes nothing keeps its entry shape, and a report written
+before `includes` existed replays unchanged.
+
+Netgen reads those original files, so the in-memory preparation of the
+gate-level path never reaches it: `klt lvs` neither applies nor discloses
+`topology.power_only_pruned` or `topology.reference_port_alias_joined` on this
+route. A power-only filler instance present on the layout alone is compared,
+and Netgen's own `device.unmatched` reports it; handle filler or tap cells with
+`options.netgen_setup` as native Netgen does (e.g. `ignore class`). A route
+that does hand Netgen the transformed netlists (the serialized-SPICE fallback
+above) keeps those disclosures.
 
 **Measured on LibreLane `netgen.lvs/001-success-top-level-pins`** (pin
 `b221000b404735ce46c2ad7665c5561e832f4a1e`, the two Verilog modules joined,
@@ -5413,6 +5439,10 @@ Only possible when `reference.form: "gate-level-verilog"` (issue #1622), and
 only emitted when at least one circuit — layout-side, reference-side, or
 both (issue #2244) — declares nothing but power/ground pins.
 
+Never emitted on the Netgen source-reading route (see "Netgen source-reading
+route"): Netgen compares the original files, so nothing was pruned from what it
+saw.
+
 A `klt place-and-route` `verilog_path` reference conversion never
 instantiates a cell with no logic function — a filler cell
 (`sky130_fd_sc_hd__fill_*`, inserted unconditionally whenever issue #1442's
@@ -5540,6 +5570,9 @@ connection is a plain `assign <port> = <net>;` alias — routine output of
 synthesis whenever a module port is driven directly by another net or port,
 e.g. `assign dbg_uart_byte[i] = rx_byte[i];` (a debug/monitor tap port
 carrying the same node as a "real" signal port).
+
+Never emitted on the Netgen source-reading route (see "Netgen source-reading
+route"): Netgen reads the original Verilog, so no join was applied to it.
 
 **The gap this closes.** The gate-level-Verilog-to-SPICE conversion resolves
 an `assign` alias transparently for every *instance* connection — a net

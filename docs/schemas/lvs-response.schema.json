@@ -374,7 +374,22 @@
               "library": {"type": ["string", "array", "null"], "items": {"type": "string"}},
               "path": {"$ref": "#/$defs/path_value"},
               "cells": {"type": "integer", "minimum": 0},
-              "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+              "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+              "includes": {
+                "type": "array",
+                "description": "Files the library pulls in through .include/.inc (issue #8306); omitted when it includes nothing. A hashed entry carries path and sha256; a target left to the host ($VAR) carries target, sha256 null and unhashed_reason.",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "path": {"$ref": "#/$defs/path_value"},
+                    "target": {"type": "string"},
+                    "sha256": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"},
+                    "unhashed_reason": {"type": "string"}
+                  },
+                  "additionalProperties": true
+                }
+              },
+              "includes_error": {"type": "string", "description": "Why the library's include closure could not be recorded (issue #8306); its includes are then unpinned."}
             },
             "additionalProperties": true
           }

@@ -128,12 +128,7 @@ from ._jsonnum import is_int
 from ._paths import _load_request_json, _resolve_relative
 from ._paths import load_request_arg as _shared_load_request_arg
 from ._paths import validate_request_shape as _shared_validate_request_shape
-from ._provenance import (
-    content_hash,
-    explicit_deck_options,
-    sha256_file,
-    version_drift_advisories,
-)
+from ._provenance import content_hash, explicit_deck_options, version_drift_advisories
 from ._report_verify import (
     VOLATILE_PROVENANCE_PATHS,
     get_path,
@@ -293,7 +288,11 @@ from .lvs_net_identity import (
     _subcircuit_ref_name,  # noqa: F401
 )
 from .lvs_netgen_branch import _run_netgen_engine_branch
-from .lvs_netgen_sources import pin_order_rerun_excludes, pin_order_source_checks
+from .lvs_netgen_sources import (
+    library_hash_record,
+    pin_order_rerun_excludes,
+    pin_order_source_checks,
+)
 from .lvs_pin_anchors import (
     _apply_top_level_pin_anchors,
     _retry_with_neutral_family_names,
@@ -1684,6 +1683,7 @@ def run_lvs(
             reference_placeholder_classes=reference_placeholder_classes,
             layout_hash_source=layout_hash_source,
             ref_stage=ref_stage,
+            unseen=(power_only_pruning_warnings, gate_level_port_alias_warnings),
         )
 
     (
@@ -1833,14 +1833,15 @@ def check_lvs_report(
     the compare engine (``klt lvs --check``, issue #1106).
 
     Re-hashes ``layout``/``reference`` against ``environment.*_sha256``,
-    ``provenance.pin_order_sources[].sha256`` (#8306), ``provenance.deck`` or
-    ``provenance.runset``, and ``environment.layout_netlist_closure`` (#8424,
+    ``provenance.pin_order_sources[]`` digests/includes (#8306), ``provenance.deck``
+    or ``provenance.runset``, and ``environment.layout_netlist_closure`` (#8424,
     :func:`~klayout_tools.lvs_include_closure.closure_check_result`).
     ``--layout`` (#2699) and ``--reference`` (#5845) override recorded paths.
     Raises :class:`LvsError` for a missing/unparseable report; ``advisories``
     (#1373) carries informational version skew without affecting ``status``.
     """
     committed = _load_committed_report(report_path, LvsError)
+    pin_checks, skipped = pin_order_source_checks(committed, report_path)
     checks = [
         input_hash_check(
             "environment.layout_sha256",
@@ -1859,7 +1860,7 @@ def check_lvs_report(
             override_hint="--reference/an absolute path",
             include_repo_root=True,
         ),
-        *pin_order_source_checks(committed, report_path),
+        *pin_checks,
     ]
     deck = get_path(committed, ("provenance", "deck"))
     if (
@@ -1888,7 +1889,7 @@ def check_lvs_report(
                 include_repo_root=True,
             )
         )
-    result = closure_check_result(committed, report_path, checks, layout_path)
+    result = closure_check_result(committed, report_path, checks, layout_path, skipped)
     result["advisories"] = version_drift_advisories(committed)
     return result
 
@@ -3582,7 +3583,7 @@ def _merge_pin_order_sources(
                 "library": library,
                 "path": path,
                 "cells": len(parsed),
-                "sha256": sha256_file(path),
+                **library_hash_record(path),
             }
         )
     return merged, records
