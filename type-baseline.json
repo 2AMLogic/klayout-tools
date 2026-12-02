@@ -2175,12 +2175,6 @@
       "count": 1
     },
     {
-      "file": "src/klayout_tools/netlist_capacitor_recovery.py",
-      "code": "override",
-      "message": "Argument 6 of \"element\" is incompatible with supertype \"klayout.dbcore.NetlistSpiceReaderDelegate\"; supertype defines the argument type as \"Sequence[Net]\"",
-      "count": 1
-    },
-    {
       "file": "src/klayout_tools/netlist_normalize.py",
       "code": "arg-type",
       "message": "Argument 1 to \"_format_um\" has incompatible type \"float | None\"; expected \"float\"",

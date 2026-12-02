@@ -308,10 +308,6 @@
       "lines": 920
     },
     {
-      "path": "src/klayout_tools/extract_spef.py",
-      "lines": 972
-    },
-    {
       "path": "src/klayout_tools/extract_subcircuit.py",
       "lines": 697
     },
@@ -430,10 +426,6 @@
     {
       "path": "src/klayout_tools/netlist_batch.py",
       "lines": 652
-    },
-    {
-      "path": "src/klayout_tools/netlist_capacitor_recovery.py",
-      "lines": 628
     },
     {
       "path": "src/klayout_tools/netlist_normalize.py",
