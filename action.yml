@@ -119,6 +119,21 @@ inputs:
       output / step summary / JSON artifacts instead.
     required: false
     default: "true"
+  publish-release-tag:
+    description: >-
+      Opt-in: publish the `render` verb's overview.png as the `overview.png`
+      asset of a single rolling GitHub release tagged with this value in the
+      calling repo (e.g. `layout-latest`), replacing the asset and rewriting
+      the release notes on every run, so a README can link
+      https://github.com/<owner>/<repo>/releases/download/<tag>/overview.png
+      without committing a PNG. The notes name the commit, the layout path,
+      the layout's SHA-256 and the DRC verdict read from drc.json (never an
+      LVS verdict). Needs `render` in `verbs` and `permissions: contents:
+      write` on the calling job; skips with a notice on a fork's
+      pull_request (read-only token). Empty (default) = off. See
+      docs/guides/github-action.md.
+    required: false
+    default: ""
 
 outputs:
   status:
@@ -372,6 +387,169 @@ runs:
         path: ${{ inputs.output-dir }}/renders/**
         if-no-files-found: ignore
         overwrite: true
+
+    # Opt-in rolling release (issue #8580): the `render` verb's overview.png
+    # becomes the `overview.png` asset of one fixed-tag release in the caller's
+    # repo, replaced in place on every run, with notes naming the commit, the
+    # layout path, the layout's SHA-256 and the DRC verdict -- so a README can
+    # link a stable URL instead of an expiring artifact. Gated `always()` so a
+    # DRC-violation run still publishes ("Evaluate klt results" below is what
+    # fails the action), plus `!cancelled()` so a cancelled job never
+    # publishes. Two things are read from the JSON this run's verbs wrote,
+    # never from a weaker signal: the verdict from drc.json, not the aggregate
+    # `overall-status` (that is 1 whenever *any* verb failed, DRC clean or
+    # not), and the image path from render.json, not `overview.png` merely
+    # existing -- a failed `klt render` writes nothing to stdout (its error
+    # envelope goes to stderr) and leaves the previous run's PNG on disk.
+    # Concurrent runs are last-writer-wins; the docs recommend a caller-side
+    # `concurrency:` group rather than locking here. Pinned by
+    # tests/test_action_release_publish.py.
+    - name: Publish layout overview to rolling release
+      id: publish-release
+      if: always() && !cancelled() && inputs.publish-release-tag != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ inputs.publish-release-tag }}
+        REPO: ${{ github.repository }}
+        SHA: ${{ github.sha }}
+        EVENT_NAME: ${{ github.event_name }}
+        FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+        SERVER_URL: ${{ github.server_url }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        LAYOUT: ${{ inputs.layout }}
+        VERBS: ${{ inputs.verbs }}
+        OUTPUT_DIR: ${{ inputs.output-dir }}
+      run: |
+        set -uo pipefail
+
+        # A fork's pull_request gets a read-only GITHUB_TOKEN, so publishing
+        # cannot succeed there: skip with a notice rather than fail the job.
+        if [[ "$FORK_PR" == "true" ]]; then
+          echo "::notice::klt-action: publish-release-tag is set, but a fork's pull_request has a read-only GITHUB_TOKEN -- skipping the rolling release publish (use this input on a push)."
+          exit 0
+        fi
+
+        # Resolve what THIS run produced and write the release notes; prints
+        # the path of this run's overview image, or exits non-zero with a
+        # clear message when there is nothing fresh to publish.
+        overview="$(python3 - <<'PY'
+        import hashlib
+        import json
+        import os
+        import subprocess
+        import sys
+        from datetime import datetime, timezone
+
+        def fail(message):
+            sys.exit(f"::error::klt-action: publish-release-tag is set, but {message}")
+
+        verbs = {verb.strip() for verb in os.environ["VERBS"].split(",")}
+        out, layout = os.environ["OUTPUT_DIR"], os.environ["LAYOUT"]
+
+        # The image: this run's render only -- never a leftover PNG.
+        if "render" not in verbs:
+            fail(f"`render` is not in `verbs` ({os.environ['VERBS']!r}), so there is "
+                 "no overview.png to publish; add it, or unset publish-release-tag.")
+        try:
+            with open(os.path.join(out, "render.json")) as handle:
+                overview = json.load(handle)["overview"]
+        except (OSError, ValueError, KeyError, TypeError):
+            fail(f"{out}/render.json is missing, empty or names no `overview` -- "
+                 "`klt render` did not succeed this run, so any overview.png on disk "
+                 "is a previous run's; see the 'Run klt verbs' log.")
+        if not os.path.isfile(overview) or os.path.getsize(overview) == 0:
+            fail(f"this run's overview image {overview!r} is missing or empty.")
+
+        # The verdict: drc.json's own status, never the aggregate output.
+        drc = "not run"
+        if "drc" in verbs:
+            try:
+                with open(os.path.join(out, "drc.json")) as handle:
+                    report = json.load(handle)
+                deck = f" ({report['deck']})" if report.get("deck") else ""
+                status, count = report["status"], report.get("violation_count")
+            except (OSError, ValueError, KeyError, TypeError):
+                drc = ("**failed to run** (no valid drc.json this run; see the "
+                       "'Run klt verbs' log)")
+            else:
+                if status == "violations":
+                    drc = f"**{count} violation{'s' if count != 1 else ''}**{deck}"
+                elif status == "clean":
+                    drc = f"clean{deck}"
+                elif status == "clean_partial":
+                    drc = (f"partial coverage -- clean on the rules that ran, but "
+                           f"some rules that could have found something did not "
+                           f"run{deck}")
+                else:
+                    drc = f"`{status}` (violation_count={count}){deck}"
+
+        # What bytes were actually rendered: the measured digest, and whether
+        # the checkout still matches the commit the run is for.
+        with open(layout, "rb") as handle:
+            digest = "sha256:" + hashlib.sha256(handle.read()).hexdigest()
+        sha, event = os.environ["SHA"], os.environ["EVENT_NAME"]
+        try:
+            blob = subprocess.run(["git", "show", f"{sha}:{layout}"], check=True,
+                                  capture_output=True).stdout
+        except (OSError, subprocess.CalledProcessError):
+            committed = None
+        else:
+            committed = "sha256:" + hashlib.sha256(blob).hexdigest()
+        where = f"`{sha}` (`{event}`" + (", the merge commit)" if event == "pull_request" else ")")
+        if committed is None:
+            commit = f"{where}; the layout is not tracked at this commit, so the digest below is the identity of what was rendered"
+        elif committed == digest:
+            commit = f"{where}; the checked-out layout matches this commit"
+        else:
+            commit = f"{where}; **the checked-out layout differs from this commit** (modified or generated), so the digest below is the identity of what was rendered"
+
+        repo, tag = os.environ["REPO"], os.environ["TAG"]
+        url = (f"{os.environ['SERVER_URL']}/{repo}/releases/download/{tag}/"
+               f"{os.path.basename(overview)}")
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        notes = f"""# Rolling layout overview
+
+        ![layout overview]({url})
+
+        Published by the `klt verify` action on {now} from [the publishing run]({os.environ['RUN_URL']}).
+
+        - **Layout:** `{layout}`
+        - **Commit:** {commit}
+        - **Layout SHA-256:** `{digest}`
+        - **DRC:** {drc}
+        - **LVS:** not run
+
+        The `overview.png` asset and these notes are replaced in place on every run, so the image URL above always serves the latest render.
+        """
+        with open(os.path.join(out, "release-notes.md"), "w") as handle:
+            handle.write(notes)
+        print(overview)
+        PY
+        )"
+
+        notes="$OUTPUT_DIR/release-notes.md"
+        url="$SERVER_URL/$REPO/releases/download/$TAG/$(basename "$overview")"
+        hint="publishing release '$TAG' failed -- the calling job needs a token with 'contents: write' (grant 'permissions: contents: write'); see the gh error above"
+
+        # First run: no release for the tag yet. A concurrent run may create
+        # it first; the release then exists now and the replace-in-place path
+        # below applies (last writer wins), so that is not an error.
+        if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+          gh release create "$TAG" --repo "$REPO" --target "$SHA" \
+            --title "Rolling layout overview" --notes-file "$notes" --latest=false \
+            || gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1 \
+            || { echo "::error::klt-action: $hint" >&2; exit 1; }
+        fi
+        gh release upload "$TAG" "$overview" --repo "$REPO" --clobber \
+          || { echo "::error::klt-action: $hint" >&2; exit 1; }
+        gh release edit "$TAG" --repo "$REPO" --notes-file "$notes" \
+          || { echo "::error::klt-action: $hint" >&2; exit 1; }
+
+        echo "klt-action: published $overview to $url"
+        if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+          echo "- Published the layout overview to the rolling release: [$TAG]($url)" >> "$GITHUB_STEP_SUMMARY"
+        fi
 
     - name: Evaluate klt results
       id: evaluate
