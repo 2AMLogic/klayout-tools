@@ -972,8 +972,10 @@ cadence. Two more per-account gauges ride the same pass:
 `reason` ∈ `operator_stop`, `other`), `hook_trust` (`state` ∈ `recorded`,
 `sealed`, `missing`), and the latest rate limits (`quota_used` as a 0-1
 fraction and `quota_resets_at` by `kind` ∈ `5h`, `7d`, `quota_observed_at`,
-`reset_credits`). Login and live limits come from one bounded in-container
-`codex app-server` round trip per running seat; hold, hook trust and the local
+`reset_credits`, and `reset_credit_expires_at`: when the earliest `available`
+reset credit lapses, #16308). Login, live limits and the reset-credit reading
+come from one bounded in-container `codex app-server` round trip per running
+seat; hold, hook trust and the local
 rollout snapshot are files and still export while docker is down. A source that
 cannot be read emits nothing for its field, never a false value, so a held or
 signed-out seat with weekly quota left is a join of `record{kind=hold}` or
@@ -1021,8 +1023,12 @@ override for a stopped daemon or an opted-out reconciler.
 **Uncovered `gh` callers (#10343, tracked in #10618).** Spend from `safehouse.rs`,
 `auto_update`/`release_resolve`, `credential_preflight`, `sweep-lease-renew.sh`,
 and `main_health_gate` bypasses the `invoke github` span, so it
-reads as shadow spend. The span-vs-`/rate_limit` hourly reconciliation is an
-operational check on a fleet host (shadow recipe above), not a CI check.
+reads as shadow spend. Since #16167 clean successful reads are also
+exported for only ~1 in 10 executions by design, so the span-vs-`/rate_limit`
+hourly reconciliation must scale span-derived read counts by 10 (or use the
+unsampled ledger, `forge calls --by caller|bucket`) before reading a gap as
+shadow spend. It is an operational check on a fleet host (shadow recipe
+above), not a CI check.
 
 **Long-running task liveness and self-update decisions (#10414).** Each
 long-running daemon loop beats a process-global liveness registry

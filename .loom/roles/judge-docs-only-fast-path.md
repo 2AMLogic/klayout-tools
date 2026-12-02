@@ -149,6 +149,17 @@ approval, the records the diff **adds** must be verified mechanically against
 the PR's **base repository**, independently of Guide's own provenance gate,
 its receipts, or anything the PR body claims:
 
+The one substitute for a recorded title is the withheld-title literal
+`- **Issue #N** (closed): [title redacted]` (#16151): when a closed issue's
+title must not be published (the host-identifier redaction rule, #8589),
+Guide records the issue under that fixed row instead of dropping it, so the
+closure is recorded and later ticks stop re-deciding it. The check accepts
+exactly that literal for an issue record, under exactly the same conditions
+as a verbatim one — the number exists in the base repository, is an issue,
+and is closed — and refuses it otherwise, as it refuses the literal with any
+other text in or after it, a free-text description in its place, or a PR row
+carrying it (a title mismatch, every one of them).
+
 ```bash
 # #13760: verify the canonical WORK_LOG records a docs-only diff ADDS against
 # the PR's base repository before the fast path may approve it. Echoes
@@ -172,6 +183,14 @@ its receipts, or anything the PR body claims:
 # archives (WORK_PLAN/README prose, `- **#N**: …` backlog rows included) and
 # anything not a canonical `- **PR #N**` / `- **Issue #N**` bullet are never
 # read.
+# WITHHELD TITLES (#16151): the one text accepted in place of a CLOSED
+# ISSUE's title is the fixed literal `[title redacted]` — Guide writes
+# `- **Issue #N** (closed): [title redacted]` when a title must not be
+# published (#8589), instead of dropping the row. The record is still
+# verified here exactly like a verbatim one, minus the title comparison: the
+# number must exist in the base repository, be an issue, and be closed. The
+# literal with any trailing text, a paraphrase, or a free-text description is
+# not the literal and is refused as a title mismatch; a PR row never takes it.
 docs_only_fast_path_worklog_check() {
   # $1 = PR number. The target is the PR's BASE repository (read from the
   # forge, never the cwd's remote and never a receipt). A PR's own URL is
@@ -275,6 +294,12 @@ docs_only_fast_path_worklog_check() {
         echo "NOT ELIGIBLE: WORK_LOG record #$num is not a closed issue in $repo: $line"
         return 0
       fi
+    fi
+    # #16151: the withheld-title literal replaces a closed issue's title; the
+    # number/kind/state checks above already ran for this record. Anything
+    # else falls through to the verbatim title comparison.
+    if [ "$kind" = issue ] && [ "$rest" = '[title redacted]' ]; then
+      continue
     fi
     if [ "$rest" != "$got_title" ]; then
       echo "NOT ELIGIBLE: WORK_LOG record #$num title mismatch in $repo (record '$rest', forge '$got_title')"

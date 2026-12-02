@@ -314,9 +314,15 @@ assert_doc_contains "$JUDGE_MD" \
 
 echo
 echo "--- Load gate (#15236): role prompts keep the decision point, the siblings hold the bodies ---"
+# A column-0 definition, not any mention: #16205's absent-sibling rule (pinned
+# at the end of this suite) names `docs_only_fast_path_check() {` as the
+# needle to grep for in a pre-#15236 consumer's installed copy, so a
+# fixed-string lack here would reject the very rule that pin requires. Every
+# extraction helper in this suite anchors on `^fn() {`, so that is the shape
+# an inlined body has.
 for fn in docs_only_fast_path_check docs_only_fast_path_closing_check docs_only_fast_path_plan_check; do
-    assert_doc_lacks "$JUDGE_PROMPT_MD" "${fn}() {" "judge.md no longer carries ${fn}() inline"
-    assert_doc_lacks "$CHAMPION_PROMPT_MD" "${fn}() {" "champion-pr-merge.md no longer carries ${fn}() inline"
+    assert_no_grep "^${fn}\(\) \{" "$JUDGE_PROMPT_MD" "judge.md no longer defines ${fn}() inline"
+    assert_no_grep "^${fn}\(\) \{" "$CHAMPION_PROMPT_MD" "champion-pr-merge.md no longer defines ${fn}() inline"
 done
 assert_doc_lacks "$JUDGE_PROMPT_MD" "docs_only_fast_path_worklog_check() {" \
     "judge.md no longer carries docs_only_fast_path_worklog_check() inline"
@@ -664,6 +670,89 @@ OPEN_ISSUE_DIFF='diff --git a/WORK_LOG.md b/WORK_LOG.md
 +
 +- **Issue #11** (closed): Open thing'
 
+# Withheld-title rows (#16151): a closed issue whose title must not be
+# published is recorded as the ONE fixed literal
+# `- **Issue #N** (closed): [title redacted]` instead of being dropped. The
+# literal stands in for the TITLE only — number, kind and state are still
+# verified against the base repository — and nothing else is accepted in its
+# place: not a PR row, not the literal with trailing text, not a paraphrase.
+REDACTED_ISSUE_DIFF='diff --git a/WORK_LOG.md b/WORK_LOG.md
+--- a/WORK_LOG.md
++++ b/WORK_LOG.md
+@@ -1,2 +1,5 @@
++### 2026-11-19
++
++- **PR #5**: Add widget
++- **Issue #7** (closed): [title redacted]'
+
+REDACTED_ABSENT_DIFF='diff --git a/WORK_LOG.md b/WORK_LOG.md
+--- a/WORK_LOG.md
++++ b/WORK_LOG.md
+@@ -1,2 +1,4 @@
++### 2026-11-19
++
++- **Issue #99** (closed): [title redacted]'
+
+REDACTED_OPEN_ISSUE_DIFF='diff --git a/WORK_LOG.md b/WORK_LOG.md
+--- a/WORK_LOG.md
++++ b/WORK_LOG.md
+@@ -1,2 +1,4 @@
++### 2026-11-19
++
++- **Issue #11** (closed): [title redacted]'
+
+REDACTED_ISSUE_IS_PR_DIFF='diff --git a/WORK_LOG.md b/WORK_LOG.md
+--- a/WORK_LOG.md
++++ b/WORK_LOG.md
+@@ -1,2 +1,4 @@
++### 2026-11-19
++
++- **Issue #5** (closed): [title redacted]'
+
+REDACTED_PR_ROW_DIFF='diff --git a/WORK_LOG.md b/WORK_LOG.md
+--- a/WORK_LOG.md
++++ b/WORK_LOG.md
+@@ -1,2 +1,4 @@
++### 2026-11-19
++
++- **PR #5**: [title redacted]'
+
+REDACTED_TRAILING_DIFF='diff --git a/WORK_LOG.md b/WORK_LOG.md
+--- a/WORK_LOG.md
++++ b/WORK_LOG.md
+@@ -1,2 +1,4 @@
++### 2026-11-19
++
++- **Issue #7** (closed): [title redacted] (host identifier)'
+
+REDACTED_PARAPHRASE_DIFF='diff --git a/WORK_LOG.md b/WORK_LOG.md
+--- a/WORK_LOG.md
++++ b/WORK_LOG.md
+@@ -1,2 +1,4 @@
++### 2026-11-19
++
++- **Issue #7** (closed): title withheld, see the issue'
+
+REDACTED_FOREIGN_DIFF='diff --git a/WORK_LOG.md b/WORK_LOG.md
+--- a/WORK_LOG.md
++++ b/WORK_LOG.md
+@@ -1,2 +1,4 @@
++### 2026-11-19
++
++- **Issue owner/other#7** (closed): [title redacted]'
+
+# One number recorded both verbatim and redacted: each record is verified on
+# its own (the verbatim row against the forge title, the redacted row against
+# the literal, both against number/kind/state) — neither is skipped (#14532).
+REDACTED_PAIR_DIFF='diff --git a/WORK_LOG.md b/WORK_LOG.md
+--- a/WORK_LOG.md
++++ b/WORK_LOG.md
+@@ -1,2 +1,5 @@
++### 2026-11-19
++
++- **Issue #7** (closed): Fix gizmo
++- **Issue #7** (closed): [title redacted]'
+
 # Realistic no-op diffs (#14532 review): WORK_PLAN.md's generated region
 # renders backlog bullets as `- **#N**: Title` and README prose carries
 # plain bold bullets — the same bold-bullet SHAPE as WORK_LOG records but in
@@ -810,6 +899,55 @@ out="$(WL_DIFF="$OPEN_ISSUE_DIFF" docs_only_fast_path_worklog_check 1)"
 assert_eq "NOT ELIGIBLE: WORK_LOG record #11 is not a closed issue in owner/mine: - **Issue #11** (closed): Open thing" "$out" \
     "an open issue recorded as a closed-issue record is not eligible"
 
+echo
+echo "--- withheld-title rows: the literal stands in for the title only (#16151) ---"
+
+# The one fixed literal is accepted for a real closed issue of the base
+# repository — and still verified there: one read, number + kind + state.
+: >"$WL_CALL_LOG"
+out="$(WL_DIFF="$REDACTED_ISSUE_DIFF" docs_only_fast_path_worklog_check 1)"
+assert_eq "ELIGIBLE" "$out" \
+    "a closed issue recorded with the [title redacted] literal is eligible"
+assert_eq "repos/owner/mine/issues/5
+repos/owner/mine/issues/7" "$(cat "$WL_CALL_LOG")" \
+    "the redacted row was still verified against the base repository (number, kind, state)"
+
+out="$(WL_DIFF="$REDACTED_PAIR_DIFF" docs_only_fast_path_worklog_check 1)"
+assert_eq "ELIGIBLE" "$out" \
+    "a verbatim row and a redacted row for one closed issue are each verified, not skipped"
+
+out="$(WL_DIFF="$REDACTED_ABSENT_DIFF" docs_only_fast_path_worklog_check 1)"
+assert_eq "NOT ELIGIBLE: WORK_LOG record #99 does not exist in owner/mine, or the read failed — if the record does not exist this IS a content verdict (#13760); if the read failed it is an environment failure. Either way, do NOT treat this as a passed or waived #13760 content check" "$out" \
+    "the literal for a number absent from the base repository is not eligible"
+
+out="$(WL_DIFF="$REDACTED_OPEN_ISSUE_DIFF" docs_only_fast_path_worklog_check 1)"
+assert_eq "NOT ELIGIBLE: WORK_LOG record #11 is not a closed issue in owner/mine: - **Issue #11** (closed): [title redacted]" "$out" \
+    "the literal for an open issue is not eligible (state is still checked)"
+
+out="$(WL_DIFF="$REDACTED_ISSUE_IS_PR_DIFF" docs_only_fast_path_worklog_check 1)"
+assert_eq "NOT ELIGIBLE: WORK_LOG record #5 is not an issue in owner/mine: - **Issue #5** (closed): [title redacted]" "$out" \
+    "the literal recorded as an issue for a PR number is not eligible (kind is still checked)"
+
+out="$(WL_DIFF="$REDACTED_PR_ROW_DIFF" docs_only_fast_path_worklog_check 1)"
+assert_eq "NOT ELIGIBLE: WORK_LOG record #5 title mismatch in owner/mine (record '[title redacted]', forge 'Add widget')" "$out" \
+    "a PR row carrying the literal is not eligible (PR rows never take it)"
+
+out="$(WL_DIFF="$REDACTED_TRAILING_DIFF" docs_only_fast_path_worklog_check 1)"
+assert_eq "NOT ELIGIBLE: WORK_LOG record #7 title mismatch in owner/mine (record '[title redacted] (host identifier)', forge 'Fix gizmo')" "$out" \
+    "the literal with trailing text is not the literal — title mismatch"
+
+out="$(WL_DIFF="$REDACTED_PARAPHRASE_DIFF" docs_only_fast_path_worklog_check 1)"
+assert_eq "NOT ELIGIBLE: WORK_LOG record #7 title mismatch in owner/mine (record 'title withheld, see the issue', forge 'Fix gizmo')" "$out" \
+    "a free-text description in place of the title is not eligible (not mechanically verifiable)"
+
+out="$(WL_DIFF="$REDACTED_FOREIGN_DIFF" docs_only_fast_path_worklog_check 1)"
+assert_eq "NOT ELIGIBLE: WORK_LOG record claims repository owner/other, not the base owner/mine: - **Issue owner/other#7** (closed): [title redacted]" "$out" \
+    "a foreign-repo-identified redacted row is refused before any read"
+
+out="$(FAIL_LOOKUP=1 WL_DIFF="$REDACTED_ISSUE_DIFF" docs_only_fast_path_worklog_check 1)"
+assert_eq "NOT ELIGIBLE: WORK_LOG record #5 does not exist in owner/mine, or the read failed — if the record does not exist this IS a content verdict (#13760); if the read failed it is an environment failure. Either way, do NOT treat this as a passed or waived #13760 content check" "$out" \
+    "an unreadable lookup fails closed with a redacted row in the diff too"
+
 # Reads that fail must not read as eligible — and must say ENVIRONMENT so a
 # tooling failure can never read as, or be waved through as, a content-check
 # outcome (#15048): the target and the diff.
@@ -856,6 +994,17 @@ assert_doc_contains "$JUDGE_MD" \
 assert_doc_contains "$JUDGE_MD" \
     "#13760" \
     "judge.md documents the #13760 record gate"
+# #16151: the record gate names the one withheld-title literal it accepts in
+# place of a closed issue's title — in the shipped function, in its header,
+# and in the Step 4 prose the Judge reads.
+assert_contains "$WL_FN" "'[title redacted]'" \
+    "judge.md's record gate accepts exactly the [title redacted] literal (#16151)"
+assert_doc_contains "$JUDGE_MD" \
+    '# WITHHELD TITLES (#16151)' \
+    "judge.md's record gate header documents the withheld-title rule (#16151)"
+assert_doc_contains "$JUDGE_MD" \
+    'The one substitute for a recorded title is the withheld-title literal' \
+    "judge.md Step 4 names the withheld-title literal as the only substitute for a title (#16151)"
 assert_doc_contains "$JUDGE_PROMPT_MD" \
     "and every WORK_LOG record the diff adds verifies against the base repository" \
     "judge.md Primary Queue step 4b states the record-verification condition"
@@ -1248,6 +1397,99 @@ assert_eq "$(plan_fn_block "$JUDGE_MD" | grep -v '^[[:space:]]*#')" \
 # above).
 assert_eq "$(plan_fn_block "$JUDGE_MD")" "$(plan_fn_block "$JUDGE_SKILL_MD")" \
     "judge-docs-only-fast-path.md and its SKILL.md ship a byte-identical plan-body gate (#15220)"
+
+echo
+echo "--- Absent sibling (#16205): a pre-#15236 consumer gets a version-aware reason, never ELIGIBLE ---"
+
+# The rule lives at the LOAD SITE (the role prompts), not in the sibling. A
+# Judge dispatched from a post-#15307 judge.md onto a consumer whose installed
+# tree still inlines the checks never reaches the sibling, so a reason placed
+# there (#15766's stale-Guide text) cannot be seen; the prompt must say what
+# an absent sibling means. Pin the probe needle, the version-aware reason with
+# its resync remedy, the plain wording kept for a genuinely missing file, and
+# the fail-closed continuation — in both prompts.
+ABSENT_SIBLING_REASON="installed surfaces predate #15236 (fast path still inlined in this repo's prompt)"
+ABSENT_SIBLING_RESYNC='./.loom/scripts/resync-installed.sh'
+
+absent_sibling_block() {
+    # The "**Sibling absent (#16205).**" paragraph through its closing line
+    # ("... only.") — the region the role prompts own.
+    awk '/^\*\*Sibling absent \(#16205\)\.\*\*/{p=1} p{print} p && /only\.$/{exit}' "$1"
+}
+
+# The region must exist before any block-scoped pin runs — otherwise the
+# `assert_not_contains` pins below pass vacuously on an empty string.
+JUDGE_ABSENT_BLOCK="$(absent_sibling_block "$JUDGE_PROMPT_MD")"
+CHAMPION_ABSENT_BLOCK="$(absent_sibling_block "$CHAMPION_PROMPT_MD")"
+[[ -n "$JUDGE_ABSENT_BLOCK" ]] || { echo "FATAL: judge.md carries no '**Sibling absent (#16205).**' rule"; exit 1; }
+[[ -n "$CHAMPION_ABSENT_BLOCK" ]] || { echo "FATAL: champion-pr-merge.md carries no '**Sibling absent (#16205).**' rule"; exit 1; }
+
+for prompt in "$JUDGE_PROMPT_MD" "$CHAMPION_PROMPT_MD"; do
+    name="$(basename "$prompt")"
+    assert_doc_contains "$prompt" 'docs_only_fast_path_check() {' \
+        "$name absent-sibling rule names the pre-#15236 probe needle"
+    assert_doc_contains "$prompt" "$ABSENT_SIBLING_REASON" \
+        "$name absent-sibling rule reports the version skew by name"
+    assert_doc_contains "$prompt" "$ABSENT_SIBLING_RESYNC" \
+        "$name absent-sibling reason names the resync remedy"
+    assert_doc_contains "$prompt" 'genuinely missing file' \
+        "$name absent-sibling rule keeps the plain wording when nothing is inlined either"
+done
+
+# Reason and remedy as ONE quotable string on one line, per surface: prose
+# with a backticked path for Judge, a bash assignment (no backticks inside
+# the value) for Champion.
+assert_doc_contains "$JUDGE_PROMPT_MD" \
+    "$ABSENT_SIBLING_REASON; run \`$ABSENT_SIBLING_RESYNC\`" \
+    "judge.md states the version-aware reason and remedy as one quotable string"
+assert_doc_contains "$CHAMPION_PROMPT_MD" \
+    "FAST_PATH_RESULT=\"NOT ELIGIBLE: $ABSENT_SIBLING_REASON; run $ABSENT_SIBLING_RESYNC\"" \
+    "champion-pr-merge.md states the version-aware reason and remedy as one FAST_PATH_RESULT value"
+
+# The "absent too" branch keeps today's wording, scoped to the rule's region.
+assert_contains "$JUDGE_ABSENT_BLOCK" \
+    '`judge-docs-only-fast-path.md` isn'"'"'t installed in this repo' \
+    "judge.md absent-sibling rule keeps the not-installed wording for a genuinely missing sibling"
+assert_contains "$CHAMPION_ABSENT_BLOCK" 'keep the default' \
+    "champion-pr-merge.md absent-sibling rule keeps the fail-closed default for a genuinely missing sibling"
+
+# Each branch ends in the fail-closed continuation, never an approval.
+assert_doc_contains "$JUDGE_PROMPT_MD" 'and continue with the full evaluation' \
+    "judge.md absent-sibling branch ends in the full evaluation, never an approval"
+assert_doc_contains "$JUDGE_PROMPT_MD" 'there is no fast path in this pass' \
+    "judge.md absent-sibling branch states there is no fast path"
+assert_doc_contains "$CHAMPION_PROMPT_MD" 'fall through to the standing-authorization check below' \
+    "champion-pr-merge.md absent-sibling branch falls through, never approves"
+
+# No path from an absent sibling to ELIGIBLE: the probe changes the reason
+# text only, so the rule's region must never carry an ELIGIBLE assignment.
+assert_not_contains "$JUDGE_ABSENT_BLOCK" 'ELIGIBILITY="ELIGIBLE"' \
+    "judge.md absent-sibling rule never assigns ELIGIBILITY=ELIGIBLE"
+assert_not_contains "$CHAMPION_ABSENT_BLOCK" 'FAST_PATH_RESULT="ELIGIBLE"' \
+    "champion-pr-merge.md absent-sibling rule never assigns FAST_PATH_RESULT=ELIGIBLE"
+
+# The judge SKILL copy (Codex runtime) ships the same rule byte-identical —
+# the lockstep the gated sibling already keeps (#15048). Mirror of the
+# PROMPT_DIR probe above (#6725).
+if [[ -d "$SCRIPTS_DIR/../../.claude/commands/loom" ]]; then
+    JUDGE_SKILL_PROMPT_MD="$SCRIPTS_DIR/../../.agents/skills/loom-judge/SKILL.md"
+    CHAMPION_SKILL_PROMPT_MD="$SCRIPTS_DIR/../../.agents/skills/loom-champion/SKILL.md"
+else
+    JUDGE_SKILL_PROMPT_MD="$SCRIPTS_DIR/../.agents/skills/loom-judge/SKILL.md"
+    CHAMPION_SKILL_PROMPT_MD="$SCRIPTS_DIR/../.agents/skills/loom-champion/SKILL.md"
+fi
+assert_doc_contains "$JUDGE_SKILL_PROMPT_MD" "$ABSENT_SIBLING_REASON" \
+    "loom-judge/SKILL.md absent-sibling rule reports the version skew by name"
+assert_eq "$(absent_sibling_block "$JUDGE_PROMPT_MD")" "$(absent_sibling_block "$JUDGE_SKILL_PROMPT_MD")" \
+    "judge.md and loom-judge/SKILL.md ship a byte-identical absent-sibling rule (#16205)"
+
+# The champion SKILL carries no load-gate table today, so champion-pr-merge.md
+# is the rule's only Champion surface. Should it ever name the sibling, it
+# becomes a load site too and must carry the rule (forward-compatible mirror).
+if grep -qF 'champion-docs-only-fast-path' "$CHAMPION_SKILL_PROMPT_MD"; then
+    assert_doc_contains "$CHAMPION_SKILL_PROMPT_MD" "$ABSENT_SIBLING_REASON" \
+        "loom-champion/SKILL.md names the sibling, so it carries the absent-sibling rule too"
+fi
 
 echo
 echo "Results: $TESTS_PASSED/$TESTS_RUN passed, $TESTS_FAILED failed"

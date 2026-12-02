@@ -14,6 +14,9 @@
 #   4. Unknown/missing role file and unknown/missing runtime file -> non-zero
 #      exit with a message DISTINCT from the mismatch message, so callers can
 #      tell "misconfigured" apart from "mismatched".
+#   8. The shipped agy manifest admits Builder, Doctor and Judge (#16158: both
+#      capability flips on the worker policy), keeps mcp "no", and still
+#      admits a requirement-free role.
 #
 # Style matches test-config-resolver.sh / test-disk-headroom.sh: throwaway
 # `mktemp -d` fixture roots (via --dir), hand-rolled assertions, no bats.
@@ -241,6 +244,49 @@ plain_out="$("$CHECK_SCRIPT" --role jsonrole --runtime jsonrt --dir "$dir" 2>/de
 set -e
 assert_eq "$plain_out" "" "omitting --json leaves stdout byte-for-byte unchanged (empty)"
 rm -rf "$dir"
+
+# --- Test 8: the real agy manifest admits Builder, Doctor and Judge (#16158) ---
+# The pooled tier-3 pilot used to declare worktreeIsolation/loomControl "no",
+# which refused every role that declares runtimeRequirements. #16158 flips
+# both to "yes" on the strength of the worker policy spawn-agy.sh writes, so
+# the checker must ADMIT those roles on the shipped manifest — and still admit
+# a requirement-free role without reading the capabilities. This is the
+# standalone checker half of the same admission runtime_admission pins.
+echo "Test 8: real defaults/ fixtures -- agy admits builder, doctor and judge (#16158)"
+if [[ -f "$DEFAULTS_DIR/runtimes/agy.json" ]]; then
+    for role in builder doctor judge; do
+        set +e
+        output=$("$CHECK_SCRIPT" --role "$role" --runtime agy --dir "$DEFAULTS_DIR" 2>&1)
+        code=$?
+        json_out=$("$CHECK_SCRIPT" --role "$role" --runtime agy --dir "$DEFAULTS_DIR" --json 2>/dev/null)
+        json_code=$?
+        set -e
+        assert_eq "$code" "0" "real agy.json admits $role (exit 0, was 78 before #16158)"
+        assert_contains "is compatible with runtime 'agy'" "$output" "the admit line names agy for $role"
+        assert_eq "$json_code" "0" "--json preserves exit 0 for $role on agy"
+        assert_eq "admit" "$(jq -r '.decision' <<<"$json_out")" "--json reports decision=admit for $role on agy"
+        assert_eq "[]" "$(jq -rc '.unmet' <<<"$json_out")" "--json reports no unmet capability for $role on agy"
+    done
+    set +e
+    output=$("$CHECK_SCRIPT" --role curator --runtime agy --dir "$DEFAULTS_DIR" 2>&1)
+    code=$?
+    set -e
+    assert_eq "$code" "0" "real agy.json still admits curator, which declares no runtimeRequirements"
+    assert_contains "declares no runtimeRequirements" "$output" "the curator admit is the no-requirements path"
+    # The flip is exactly two capabilities: mcp stays "no" (it declares Loom's
+    # operator MCP servers, none wired for agy), and the pool declaration the
+    # launch refuses without is untouched.
+    assert_eq "yes" "$(jq -r '.capabilities.worktreeIsolation' "$DEFAULTS_DIR/runtimes/agy.json")" \
+        "agy.json declares worktreeIsolation yes"
+    assert_eq "yes" "$(jq -r '.capabilities.loomControl' "$DEFAULTS_DIR/runtimes/agy.json")" \
+        "agy.json declares loomControl yes"
+    assert_eq "no" "$(jq -r '.capabilities.mcp' "$DEFAULTS_DIR/runtimes/agy.json")" \
+        "agy.json keeps mcp no"
+    assert_eq "gemini" "$(jq -r '.credentialPool' "$DEFAULTS_DIR/runtimes/agy.json")" \
+        "agy.json keeps the mandatory gemini credentialPool"
+else
+    fail "defaults/runtimes/agy.json not found -- cannot verify the #16158 admission flip"
+fi
 
 # --- Summary ---
 echo ""
