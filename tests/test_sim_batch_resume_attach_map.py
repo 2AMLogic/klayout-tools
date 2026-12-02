@@ -242,8 +242,7 @@ def _resume_10_with_3_collected(tmp_path):
     points = _prior_map(path, ["collected"] * 3 + ["pending"] * 7)
     manifest = sb._ShardManifest.open(str(tmp_path), FINGERPRINT, 7, resume=True)
     shards = [[point] for point in points[3:]]
-    manifest.retain_completed(shards)
-    sb._prerecord_shards(manifest, shards)
+    sb._prerecord_shards(manifest, shards, retain=True)
     return path, points, manifest
 
 
@@ -268,8 +267,11 @@ def test_a_10_shard_map_with_3_collected_resumed_as_7_lists_all_10(tmp_path):
 
 
 def test_the_unlaunched_count_ignores_the_retained_entries(tmp_path):
-    _, _, manifest = _resume_10_with_3_collected(tmp_path)
-    manifest.prior["0"]["state"] = "submitted"  # a retained entry, never counted
+    path = tmp_path / sb.BATCH_SHARDS_FILENAME
+    points = _prior_map(path, ["submitted", "collected", "pending"])
+    manifest = sb._ShardManifest.open(str(tmp_path), FINGERPRINT, 1, resume=True)
+    sb._prerecord_shards(manifest, [[points[2]]], retain=True)
+    assert _read(path)["shards"][1]["state"] == "submitted"
 
     assert manifest.unlaunched() == 0
 
@@ -280,8 +282,7 @@ def test_a_second_resume_of_the_written_map_rewrites_it_unchanged(tmp_path):
     manifest = sb._ShardManifest.open(str(tmp_path), FINGERPRINT, 7, resume=True)
     shards = [[point] for point in points[3:]]
 
-    manifest.retain_completed(shards)
-    sb._prerecord_shards(manifest, shards)
+    sb._prerecord_shards(manifest, shards, retain=True)
     manifest.flush()
 
     assert _read(path) == before
@@ -296,8 +297,7 @@ def test_a_prior_entry_whose_units_fail_their_digest_is_not_retained(tmp_path):
     manifest = sb._ShardManifest.open(str(tmp_path), FINGERPRINT, 7, resume=True)
     shards = [[point] for point in points[3:]]
 
-    manifest.retain_completed(shards)
-    sb._prerecord_shards(manifest, shards)
+    sb._prerecord_shards(manifest, shards, retain=True)
 
     kept = _read(path)
     assert kept["hosts"] == 9
@@ -310,8 +310,7 @@ def test_a_prior_entry_sharing_a_unit_with_a_dispatched_shard_is_dropped(tmp_pat
     manifest = sb._ShardManifest.open(str(tmp_path), FINGERPRINT, 8, resume=True)
     shards = [[point] for point in points[2:]]  # re-dispatches a collected unit
 
-    manifest.retain_completed(shards)
-    sb._prerecord_shards(manifest, shards)
+    sb._prerecord_shards(manifest, shards, retain=True)
 
     document = _read(path)
     units = [u for e in document["shards"] for u in e["units"]]
@@ -337,7 +336,7 @@ def test_attach_slices_a_map_without_recorded_units_by_hosts(tmp_path):
     for entry in prior.values():
         del entry["units"]
 
-    assert sbm.recorded_shards(prior, points, 4) is None
+    assert sbm.recorded_shards(prior, points, 4) == [[p] for p in points]
 
 
 def test_attach_ignores_an_entry_at_or_beyond_hosts(tmp_path):

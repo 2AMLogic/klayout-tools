@@ -10,10 +10,15 @@ its ``units_sha256``) say what its job ran. Split out of
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import Any
 
 from . import sim_batch
+
+
+def active_entries(document: dict[str, Any], hosts: int) -> list[dict[str, Any]]:
+    """Ignore the stale tail older clients left beyond the stored host count."""
+    return [entry for entry in document["shards"] if 0 <= int(entry["index"]) < hosts]
 
 
 def recorded_units(entry: dict[str, Any]) -> list[str] | None:
@@ -26,9 +31,75 @@ def recorded_units(entry: dict[str, Any]) -> list[str] | None:
         isinstance(units, list)
         and units
         and all(isinstance(unit, str) for unit in units)
+        and len(set(units)) == len(units)
     ):
         return None
     return units if sim_batch._ids_digest(units) == entry.get("units_sha256") else None
+
+
+def recover_legacy_units(
+    entries: Collection[dict[str, Any]], corner_points: list[Any], hosts: int
+) -> bool:
+    """Fill missing unit lists from digest-matched slices of the original request."""
+    missing = [entry for entry in entries if "units" not in entry]
+    if not missing:
+        return False
+    partition = sim_batch._shard_corner_points(corner_points, hosts)
+    by_digest = {
+        sim_batch._units_digest(points): [point.corner_id for point in points]
+        for points in partition
+        if points
+    }
+    recovered = False
+    for entry in missing:
+        digest = entry.get("units_sha256")
+        units = by_digest.get(digest) if isinstance(digest, str) else None
+        if units is not None:
+            entry["units"] = units
+            recovered = True
+    return recovered
+
+
+def pending_entry(index: int, job_id: str, digest: str, **extra: Any) -> dict[str, Any]:
+    """A minted job before its first submission."""
+    return {
+        "index": index,
+        "job_id": job_id,
+        "units_sha256": digest,
+        "state": "pending",
+        "submitted_at": None,
+        "launch_started_at": None,
+        "launched_at": None,
+        "collected_at": None,
+        "interrupted_at": None,
+        **{k: v for k, v in extra.items() if v is not None},
+    }
+
+
+def dispatch_entries(
+    prior: dict[str, dict[str, Any]], shards: Sequence[Sequence[Any]]
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Plan the whole dispatch, separating reusable jobs from new pending jobs."""
+    reusable: dict[str, dict[str, Any]] = {}
+    pending: dict[str, dict[str, Any]] = {}
+    for index, points in enumerate(shards):
+        if not points:
+            continue
+        key = str(index)
+        units = [p.corner_id for p in points]
+        digest = sim_batch._ids_digest(units)
+        entry = prior.get(key)
+        if (
+            entry is not None
+            and entry["units_sha256"] == digest
+            and entry.get("units", units) == units
+        ):
+            reusable[key] = {**entry, "units": units}
+        else:
+            pending[key] = pending_entry(
+                index, sim_batch.new_job_id(), digest, units=units
+            )
+    return reusable, pending
 
 
 def completed_entries(
@@ -61,26 +132,14 @@ def in_place_entries(
     prior: dict[str, dict[str, Any]],
     entries: dict[str, dict[str, Any]],
     hosts: int,
-    retained: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """The map entries a dispatch of ``hosts`` shards writes at their own
-    index: ``entries`` (this run's records) over ``prior``. A shard this run
-    has not reached keeps the prior mapping (a second interruption needs it),
-    but only below ``hosts``, which nothing dispatches at or beyond (#4821): a
-    prior entry there is stale and dropped (#8440). A ``retained`` entry is
-    written after these instead (:func:`written_map`)."""
+    """The active dispatch entries in index order, including prior job states."""
     merged = {**prior, **entries}
-    gone = {entry["job_id"] for entry in retained}
-    return [
-        merged[key]
-        for key in sorted(merged, key=int)
-        if int(key) < hosts and merged[key]["job_id"] not in gone
-    ]
+    return [merged[key] for key in sorted(merged, key=int) if int(key) < hosts]
 
 
 def written_map(
-    prior: dict[str, dict[str, Any]],
-    entries: dict[str, dict[str, Any]],
+    in_place: list[dict[str, Any]],
     hosts: int,
     retained: list[dict[str, Any]],
 ) -> dict[str, Any]:
@@ -91,7 +150,7 @@ def written_map(
     kept = [{**e, "index": hosts + offset} for offset, e in enumerate(retained)]
     return {
         "hosts": hosts + len(kept),
-        "shards": [*in_place_entries(prior, entries, hosts, retained), *kept],
+        "shards": [*in_place, *kept],
     }
 
 
@@ -124,7 +183,7 @@ def _recorded_groups(
 
 def recorded_shards(
     prior: dict[str, dict[str, Any]], corner_points: list[Any], hosts: int
-) -> list[list[Any]] | None:
+) -> list[list[Any]]:
     """The shard grouping ``--attach`` reads from the map's own recorded unit
     lists rather than by slicing the request ``hosts`` ways (issue #8440).
 
@@ -134,11 +193,9 @@ def recorded_shards(
     ``units_sha256``) say what each job ran. Entries at an index ``>= hosts``
     are ignored, as the map writer ignores them (#8446). A unit no usable
     entry covers is returned as one trailing group, which the attach reports
-    lost. ``None`` for a map that records no unit lists (written before
-    #5775), which is sliced by ``hosts`` as before."""
-    entries = {int(key): entry for key, entry in prior.items() if int(key) < hosts}
-    if any("units" not in entry for entry in entries.values()):
-        return None
+    lost. Legacy entries are recovered independently by digest."""
+    entries = {int(key): entry for key, entry in prior.items() if 0 <= int(key) < hosts}
+    recover_legacy_units(entries.values(), corner_points, hosts)
     by_id = {point.corner_id: point for point in corner_points}
     shards, seen = _recorded_groups(entries, by_id, hosts)
     leftover = [point for point in corner_points if point.corner_id not in seen]
@@ -154,9 +211,7 @@ def fleet_shards(
     """The shards a batch fleet run dispatches -- or, for ``--attach``, reads
     from the shard map (:func:`recorded_shards`)."""
     if attach_only and manifest is not None:
-        recorded = recorded_shards(manifest.prior, corner_points, hosts)
-        if recorded is not None:
-            return recorded
+        return recorded_shards(manifest.prior, corner_points, hosts)
     return sim_batch._shard_corner_points(corner_points, hosts)
 
 

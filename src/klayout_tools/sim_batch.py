@@ -2577,7 +2577,7 @@ class _ShardManifest:
     ) -> None:
         self.path = path
         self._fingerprint = fingerprint
-        self._hosts = hosts
+        self.hosts = hosts
         self._location = location or {}
         self._lock = threading.Lock()
         self.prior: dict[str, dict[str, Any]] = prior or {}
@@ -2602,6 +2602,8 @@ class _ShardManifest:
         never a silent restart that would re-bill every shard (the shard
         count is not compared, issue #4821: resume re-splits under the new
         count)."""
+        from . import sim_batch_shard_map
+
         path = os.path.join(artifacts_dir, BATCH_SHARDS_FILENAME)
         manifest = cls(path, fingerprint, hosts, location=location)
         if not resume or not os.path.isfile(path):
@@ -2609,9 +2611,12 @@ class _ShardManifest:
         try:
             with open(path, encoding="utf-8") as handle:
                 data = json.load(handle)
-            shards = {str(entry["index"]): dict(entry) for entry in data["shards"]}
+            stored_hosts = int(data["hosts"])
+            shards = {
+                str(entry["index"]): entry
+                for entry in sim_batch_shard_map.active_entries(data, stored_hosts)
+            }
             stored_fingerprint = data["fingerprint"]
-            str(data["hosts"])
             if data.get("schema_version") != 1:
                 raise ValueError("unsupported schema_version")
             for entry in shards.values():
@@ -2633,19 +2638,12 @@ class _ShardManifest:
         return manifest
 
     def record(self, index: int, job_id: str, units_sha256: str, **extra: Any) -> None:
+        from . import sim_batch_shard_map
+
         with self._lock:
-            self._entries[str(index)] = {
-                "index": index,
-                "job_id": job_id,
-                "units_sha256": units_sha256,
-                "state": "pending",
-                "submitted_at": None,
-                "launch_started_at": None,
-                "launched_at": None,
-                "collected_at": None,
-                "interrupted_at": None,
-                **{k: v for k, v in extra.items() if v is not None},
-            }
+            self._entries[str(index)] = sim_batch_shard_map.pending_entry(
+                index, job_id, units_sha256, **extra
+            )
             self._flush_locked()
 
     def planned_job_id(self, index: int) -> str | None:
@@ -2713,20 +2711,29 @@ class _ShardManifest:
         with self._lock:
             self._flush_locked()
 
-    def retain_completed(self, shards: Sequence[Sequence[CornerPoint]]) -> None:
-        """Carry the prior shards this run does not dispatch into the map it
-        writes (issue #8440; see ``sim_batch_shard_map.completed_entries``)."""
+    def prerecord(
+        self, shards: Sequence[Sequence[CornerPoint]], *, retain: bool
+    ) -> None:
+        """Publish the complete dispatch plan before a worker can submit a shard."""
         from . import sim_batch_shard_map
 
-        kept = sim_batch_shard_map.completed_entries(self.prior, shards)
         with self._lock:
+            kept = (
+                sim_batch_shard_map.completed_entries(self.prior, shards)
+                if retain
+                else []
+            )
+            self.prior, self._entries = sim_batch_shard_map.dispatch_entries(
+                self.prior, shards
+            )
             self._retained = kept
+            self._flush_locked()
 
     def _merged_entries(self) -> list[dict[str, Any]]:
         from . import sim_batch_shard_map
 
         return sim_batch_shard_map.in_place_entries(
-            self.prior, self._entries, self._hosts, self._retained
+            self.prior, self._entries, self.hosts
         )
 
     def _flush_locked(self) -> None:
@@ -2737,7 +2744,7 @@ class _ShardManifest:
             "fingerprint": self._fingerprint,
             **self._location,
             **sim_batch_shard_map.written_map(
-                self.prior, self._entries, self._hosts, self._retained
+                self._merged_entries(), self.hosts, self._retained
             ),
         }
         _write_batch_receipt(self.path, document)
@@ -3373,19 +3380,8 @@ def _prerecord_shards(
 ) -> None:
     """Pre-record every non-empty shard's entry and ``units`` ids (#3896/#5775);
     ``retain`` (a resumed fleet dispatch) keeps the prior shards it leaves out."""
-    if manifest is None:
-        return
-    if retain:
-        manifest.retain_completed(shards)
-    for index, points in enumerate(shards):
-        if not points:
-            continue
-        digest = _units_digest(points)
-        prior = manifest.prior.get(str(index))
-        if prior is None or prior["units_sha256"] != digest:
-            manifest.record(
-                index, new_job_id(), digest, units=[p.corner_id for p in points]
-            )
+    if manifest is not None:
+        manifest.prerecord(shards, retain=retain)
 
 
 def _abortable_sleep(abort: threading.Event) -> Callable[[float], None]:
@@ -3639,14 +3635,14 @@ class _BatchFleetRun:
     def _run_one_shard(
         self, shard_points: list[CornerPoint], index: int
     ) -> _ShardResult:
-        manifest = self.manifest
-        digest = _units_digest(shard_points)
-        prior = manifest.prior.get(str(index)) if manifest is not None else None
-        job_id = None if manifest is None else manifest.planned_job_id(index)
         if self.attach_only:
             from . import sim_batch_shards
 
             return sim_batch_shards.attach_shard(self, shard_points, index)
+        manifest = self.manifest
+        digest = _units_digest(shard_points)
+        prior = manifest.prior.get(str(index)) if manifest is not None else None
+        job_id = None if manifest is None else manifest.planned_job_id(index)
         if prior is not None and prior["units_sha256"] == digest:
             result = _try_reattach_shard(
                 lambda: self._run_job(

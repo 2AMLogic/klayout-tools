@@ -10,7 +10,7 @@ import sys
 from collections.abc import Callable
 from typing import Any
 
-from . import _batch_common, sim_batch
+from . import _batch_common, sim_batch, sim_batch_shard_map
 from .sim_errors import SimError
 
 #: ``request.batch`` fields that steer submission only (how long to wait for
@@ -236,8 +236,8 @@ def load_resume_shard_map(
     try:
         with open(path, encoding="utf-8") as handle:
             document = json.load(handle)
-        entries = [dict(entry) for entry in document["shards"]]
         hosts = int(document["hosts"])
+        entries = sim_batch_shard_map.active_entries(document, hosts)
         map_fingerprint = str(document["fingerprint"])
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise SimError(
@@ -245,7 +245,7 @@ def load_resume_shard_map(
             "or drop --resume",
             code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
         ) from exc
-    if not entries:
+    if not document["shards"]:
         return None
     if map_fingerprint != fingerprint:
         raise mismatch_error(path, document, fingerprint, False)
@@ -257,6 +257,7 @@ def load_resume_shard_map(
             "shards were submitted from",
             code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
         )
+    document["shards"] = entries
     return document, entries, hosts
 
 
@@ -316,7 +317,12 @@ def attach_shard(fleet: Any, shard_points: list[Any], index: int) -> Any:
     the map records for it, never submit one. A shard the map has no matching
     job for is lost (``--collect-partial`` first reads its status once)."""
     manifest = fleet.manifest
-    prior = manifest.prior.get(str(index)) if manifest is not None else None
+    # Uncovered units form a trailing group with no corresponding job.
+    prior = (
+        manifest.prior.get(str(index))
+        if manifest is not None and index < manifest.hosts
+        else None
+    )
     if prior is None or prior["units_sha256"] != sim_batch._units_digest(shard_points):
         raise sim_batch.BatchError(
             f"--attach: the shard map has no job for shard {index} "
