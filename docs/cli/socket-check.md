@@ -15,7 +15,10 @@ klt socket-check <file> --socket <descriptor.json> [--top <cell>]
 - `--socket` -- required. Path to a socket descriptor JSON file (see
   [Descriptor schema](#descriptor-schema) below). Not validated by argparse --
   a missing, unreadable, or malformed descriptor exits `1` with a clean error
-  rather than argparse's usage-error exit `2`.
+  rather than argparse's usage-error exit `2`. A numeric field carrying a
+  non-finite value (`Infinity`, `-Infinity` or `NaN`, which Python's JSON
+  reader accepts but strict JSON does not) is refused the same way, naming
+  the field (issue #8657).
 - `--top` -- top cell to check when the stream has more than one; omit to
   check every top cell (today's default, unchanged). Every check is scoped
   to that cell's own hierarchy -- itself plus every cell it calls, directly
@@ -25,7 +28,8 @@ klt socket-check <file> --socket <descriptor.json> [--top <cell>]
 - `--require-power-ports` -- run the [`power_ports`](#power_ports) check
   even when the descriptor declares no `power_ports` object (issue #2839).
 - `--edge-band-um` -- the `power_ports` edge band in micrometres,
-  overriding the descriptor's `power_ports.edge_band_um`.
+  overriding the descriptor's `power_ports.edge_band_um`. Must be finite and
+  non-negative; `inf`, `-inf` and `nan` exit `1` with a clean error.
 - `--format` -- `text` (default, a human-readable summary) or `json`.
 
 ## Why this is a separate verb from `klt precheck`

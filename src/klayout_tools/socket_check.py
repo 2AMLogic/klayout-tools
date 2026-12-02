@@ -52,7 +52,6 @@ from typing import Any
 from ._check_result import finish as _finish
 from ._check_result import fmt_layer as _fmt_layer
 from ._check_result import skipped as _skipped
-from ._jsonnum import is_number
 from ._layout import cells_in_hierarchy, load_layout
 from ._layout import select_top_cells as _select_top_cells
 from ._paths import _load_request_json
@@ -61,6 +60,7 @@ from .socket_descriptor import (
     SOCKET_SCHEMA,
     SocketCheckError,
     _budgets_report,
+    _require_non_negative,
     validate_socket_descriptor,
 )
 from .socket_pin_match import (
@@ -216,8 +216,7 @@ def run_socket_check(
         }
 
     descriptor = load_socket_descriptor(descriptor_path)
-    if edge_band_um is not None and (not is_number(edge_band_um) or edge_band_um < 0):
-        raise SocketCheckError("edge_band_um must be a non-negative number")
+    _require_non_negative(edge_band_um, "edge_band_um")
 
     # One walk of the layout's text shapes serves both consumers (issue
     # #8584): the `pins` check and the `power_ports` facts look labels up in
