@@ -273,9 +273,8 @@ def test_port_spelling_ignores_a_trailing_parameter_tail(tmp_path):
 
 def test_port_spelling_is_dropped_when_header_and_reader_disagree(tmp_path):
     # KLayout drops a `+` continuation that follows an inline `;` comment, so
-    # it sees three ports where the header text lists four. When the token
-    # count and the circuit's pin count differ, no token can be tied to a pin
-    # with confidence: carry no spelling rather than a misattributed one.
+    # it sees three ports where the header scan lists four. The scanned
+    # interface can't be resolved because Flag_F has no matching pin.
     path = _write(
         tmp_path / "skewed.spice",
         ".subckt Skewed In_A out_b GND ; comment\n"
@@ -306,4 +305,4 @@ def test_port_spellings_skip_disconnected_pins_and_handle_unreadable_header(tmp_
 
     assert _port_spellings(circuit, str(path)) == {"SIGNAL": "Signal"}
     path.unlink()
-    assert _port_spellings(circuit, str(path)) == {}
+    assert _port_spellings(circuit, str(path)) is None

@@ -32,6 +32,9 @@ is the token the header wrote (``flag_in`` for ``FLAG_IN``). It is absent for
 an internal net and whenever the header cannot be read from the file itself
 (a circuit pulled in through ``.include``) or its tokens do not line up with
 the circuit's pins, so a consumer falls back to ``name``.
+``has_declared_interface`` records whether the header could be resolved, even
+when it declared zero ports. With a resolved header, only nets with a
+``port_name`` are interface ports. KLayout also sets ``is_pin`` on implicit globals.
 Both lists are sorted (devices by name, nets by name, and each net's own
 ``terminals[]`` by ``(device, terminal)``) so the digest is deterministic --
 diffable and directly comparable across runs, per this issue's acceptance
@@ -112,22 +115,22 @@ def _header_port_tokens(path: str, circuit_name: str) -> list[str] | None:
     return None
 
 
-def _port_spellings(circuit: kdb.Circuit, path: str) -> dict[str, str]:
-    """``{digest net name: the header's own spelling}`` for the circuit's ports.
-
-    Pins are numbered in header order, so the n-th token spells the n-th
-    pin's net. When the token count and the pin count disagree (a header
-    shape the reader and this scan read differently) nothing is attributed:
-    no spelling is better than a misattributed one.
+def _port_spellings(circuit: kdb.Circuit, path: str) -> dict[str, str] | None:
+    """Map declared pins to their nets. None means the header was unavailable
+    or could not be reconciled with the reader. An empty mapping is a known
+    interface with no connected ports.
     """
-    pins = list(circuit.each_pin())
-    if not pins:
-        return {}
     tokens = _header_port_tokens(path, circuit.name)
-    if tokens is None or len(tokens) != len(pins):
-        return {}
+    if tokens is None:
+        return None
+    # A .global can add pins in KLayout. Resolve the declared tokens by pin
+    # name, then follow each pin to its net (the digest's connectivity key).
+    pins = {pin.name(): pin for pin in circuit.each_pin()}
     spellings: dict[str, str] = {}
-    for pin, token in zip(pins, tokens, strict=True):
+    for token in tokens:
+        pin = pins.get(token.upper())
+        if pin is None:
+            return None
         net = circuit.net_for_pin(pin.id())
         if net is not None:
             spellings.setdefault(_net_digest_name(net), token)
@@ -203,7 +206,7 @@ def build_netlist_digest(
     raises for this case -- this module reuses that check rather than
     reimplementing it).
 
-    Returns ``{"circuit": <name>, "devices": [...], "nets": [...]}`` -- see
+    Returns the circuit name, devices, nets and ``has_declared_interface``. See
     the module docstring for the exact per-entry shape. A circuit with zero
     devices of a given family (or zero devices/nets at all) digests to an
     empty list for that field, never an error; an unresolvable device name
@@ -227,9 +230,15 @@ def build_netlist_digest(
         key=lambda entry: (entry["name"], entry["device_class"]),
     )
     port_spellings = _port_spellings(circuit, path)
+    spellings = port_spellings or {}
     nets = sorted(
-        (_net_digest(net, port_spellings) for net in circuit.each_net()),
+        (_net_digest(net, spellings) for net in circuit.each_net()),
         key=lambda entry: entry["name"],
     )
 
-    return {"circuit": circuit.name, "devices": devices, "nets": nets}
+    return {
+        "circuit": circuit.name,
+        "devices": devices,
+        "nets": nets,
+        "has_declared_interface": port_spellings is not None,
+    }

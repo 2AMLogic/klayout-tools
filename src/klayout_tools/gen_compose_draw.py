@@ -17,6 +17,7 @@ Drawing uses the dimensions and cut geometry shared with the route planner.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from itertools import chain
 from typing import Any
 
 from .gen_compose_base import _VIA_DROP_SIZE_UM, _VIA_LANDING_SIZE_UM
@@ -76,16 +77,12 @@ def apply_interface_labels(
     set is :func:`emitted_label_nets` of the result, for ``pins[].labelled``.
     """
     if interface_labels is not None:
-        for route in routed_geometry:
-            text = interface_labels.get(route["net"])
+        for entry in chain(routed_geometry, promoted_pins):
+            text = interface_labels.get(entry["net"])
             if text is None:
-                route["label"] = False
+                entry["label"] = False
             else:
-                route["label_text"] = text
-        for pin in promoted_pins:
-            text = interface_labels.get(pin["net"])
-            if text is not None:
-                pin["label_text"] = text
+                entry["label_text"] = text
     return emitted_label_nets(routed_geometry, default_label_layer)
 
 

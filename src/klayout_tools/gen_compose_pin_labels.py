@@ -27,8 +27,8 @@ def plan_pin_label(
 
     Returns ``(labelled, placement)``: ``placement`` is the composed-frame
     ``{net, x_um, y_um, layer}`` label to write as a ``kdb.Text``, or ``None``
-    when no label is written. Three cases write no label, each appending a
-    ``notes`` entry: a ``router_labelled`` pin (a connectivity[] net of the
+    when no label is written. Cases that skip placement include a pin outside
+    the declared interface, a ``router_labelled`` pin (a connectivity[] net of the
     same name -- ``labelled`` is ``True`` when the router wrote that net's
     label, i.e. ``net`` is in ``labelled_nets``, and ``False`` when its route
     drew none, #8617), a port with no reported geometry, and a port whose
@@ -38,6 +38,11 @@ def plan_pin_label(
     """
     net_label = entry["net"]
     where = f"pin '{net_label}' (block '{entry['block']}' port '{entry['port']}')"
+    if not entry.get("label", True):
+        notes.append(
+            f"{where} is outside the declared interface -- no label was written"
+        )
+        return False, None
     if entry.get("router_labelled"):
         # #2881: promotion of a connectivity[]-wired net -- the router
         # already labels it; a second kdb.Text would be a duplicate.

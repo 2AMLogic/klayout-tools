@@ -92,6 +92,23 @@ def test_a_routed_net_outside_the_interface_gets_no_label(tmp_path, pdk_root):
     assert any("N1" in n and "no label" in n for n in report["drc_hints"]["notes"])
 
 
+@pytest.mark.parametrize(
+    ("interface_labels", "expected_texts"),
+    [(None, {"N1": 1}), ({}, {}), ({"N1": "n1_port"}, {"n1_port": 1})],
+)
+def test_direct_pin_placement_obeys_the_interface(
+    tmp_path, pdk_root, interface_labels, expected_texts
+):
+    request = _request(tmp_path, pdk_root, "direct.gds")
+    del request["connectivity"]
+    report = compose(request, interface_labels=interface_labels)
+
+    assert _top_texts(report["gds_path"]) == expected_texts
+    assert report["pins"] == [
+        {"net": "N1", "block": "b1", "port": "P2", "labelled": bool(expected_texts)}
+    ]
+
+
 # --- the evidence helpers, on routed geometry that compose() cannot easily
 # --- produce on demand (partial and layer-less nets) ------------------------
 

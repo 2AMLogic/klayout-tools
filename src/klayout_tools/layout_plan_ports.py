@@ -341,24 +341,22 @@ def port_pins(
     digest: dict[str, Any],
     net_pins: dict[str, list[dict[str, str]]],
 ) -> tuple[list[dict[str, str]], list[str]]:
-    """Promote each subckt port net (``is_pin``) to a labelled top-level pin
+    """Promote each interface port net to a labelled top-level pin
     on its first resolved device port (#4966); returns ``(pins, warnings)``.
     A port net with no resolved device port gets a warning and no label."""
     pins: list[dict[str, str]] = []
     warnings: list[str] = []
-    for net in digest["nets"]:
-        if not net.get("is_pin"):
-            continue
-        resolved = net_pins.get(net["name"])
+    for name in port_label_texts(digest) or {}:
+        resolved = net_pins.get(name)
         if not resolved:
             warnings.append(
-                f"netlist port '{net['name']}' has no mapped device port -- "
+                f"netlist port '{name}' has no mapped device port -- "
                 "no pin label is written for it"
             )
             continue
         pins.append(
             {
-                "net": net["name"],
+                "net": name,
                 "block": resolved[0]["block"],
                 "port": resolved[0]["port"],
             }
@@ -368,16 +366,22 @@ def port_pins(
 
 def port_label_texts(digest: dict[str, Any]) -> dict[str, str] | None:
     """``{port net: text its GDS label carries}`` for the selected circuit
-    (#8617), or ``None`` when it declares no ports.
+    (#8617), or ``None`` when no interface information is available.
 
     The key is the digest's canonical net name -- what connectivity, routing
     overrides and every JSON field use. The value is the spelling the
     ``.subckt`` header wrote (``port_name``), so the written block reads like
     its own netlist; a digest that predates ``port_name`` falls back to the
     canonical name. Only these nets are labelled in the stream: an internal
-    net is routed but not named. A circuit with no ports (a flat netlist) has
-    no interface to restrict to, so ``None`` leaves every routed net labelled.
+    net is routed but not named. A resolved zero-port header gives an empty
+    mapping. A flat netlist with no pin information keeps its route labels.
     """
+    if digest.get("has_declared_interface"):
+        return {
+            net["name"]: net["port_name"]
+            for net in digest["nets"]
+            if "port_name" in net
+        }
     texts = {
         net["name"]: net.get("port_name") or net["name"]
         for net in digest["nets"]

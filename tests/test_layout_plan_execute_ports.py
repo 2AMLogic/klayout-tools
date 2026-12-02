@@ -124,10 +124,13 @@ def _top_texts(gds_path: str) -> collections.Counter:
     return texts
 
 
+@pytest.mark.parametrize("globals_card", ["", ".global S3 MID Vbias\n"])
 def test_execute_labels_exactly_the_declared_ports_in_source_spelling(
-    tmp_path, pdk_root
+    tmp_path, pdk_root, globals_card
 ):
-    request = _gate_rail_request(tmp_path, pdk_root, _MIXED_CASE_NETLIST)
+    # MID must still route as an implicit global. Vbias is both global and
+    # explicitly declared, so it still gets its one mixed-case port label.
+    request = _gate_rail_request(tmp_path, pdk_root, globals_card + _MIXED_CASE_NETLIST)
     response = execute_layout_plan_document(request, request_dir=str(tmp_path))
 
     assert response["unrouted_nets"] == []
@@ -154,11 +157,26 @@ def test_canonical_routing_overrides_still_resolve_mixed_case_ports(tmp_path, pd
     assert _top_texts(response["gds_path"]) == dict.fromkeys(_DECLARED_PORTS, 1)
 
 
+def test_explicitly_empty_subckt_routes_internal_nets_without_labels(
+    tmp_path, pdk_root
+):
+    netlist = _MIXED_CASE_NETLIST.replace(
+        ".subckt gate_rail Vbias d1 D2 d3", ".subckt gate_rail"
+    )
+    request = _gate_rail_request(tmp_path, pdk_root, netlist)
+    response = execute_layout_plan_document(request, request_dir=str(tmp_path))
+
+    assert response["pins"] == []
+    assert {net["net"] for net in response["nets"] if net["routed"]} == {"VBIAS", "MID"}
+    assert _top_texts(response["gds_path"]) == {}
+
+
 def test_an_older_digest_without_port_spelling_still_executes(tmp_path, pdk_root):
     # A caller handing in a prebuilt digest that predates `port_name` gets the
     # available (canonical) names on its ports -- and still no internal label.
     request = _gate_rail_request(tmp_path, pdk_root, _MIXED_CASE_NETLIST)
     digest = build_netlist_digest(request["netlist"]["path"], top="gate_rail")
+    del digest["has_declared_interface"]
     for net in digest["nets"]:
         net.pop("port_name", None)
     response = execute_layout_plan(request, digest, request_dir=str(tmp_path))

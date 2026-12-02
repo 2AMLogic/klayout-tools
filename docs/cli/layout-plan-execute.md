@@ -481,8 +481,8 @@ execution's terminal step *is* a composition:
 
 ## Pin labels and supported scope (mixed-device sky130 blocks)
 
-**Port labels (#4966, #8617).** Each netlist subckt port (a digest net with
-`is_pin`) is promoted through `compose()`'s `pins[]` to a top-level label on its
+**Port labels (#4966, #8617).** Each declared subcircuit port
+is promoted through `compose()`'s `pins[]` to a top-level label on its
 first resolved device port, so the output GDS carries one label per port for
 `klt lvs`. A port the router already wires (`connectivity[]`) is promoted
 without a duplicate label: the router's own label is the port's. A port that
@@ -505,9 +505,11 @@ The top cell's text is the block's interface and nothing else:
   glitch-filter fixture) is still routed, and still appears in `nets[]`, but is
   not labelled: it extracts as an anonymous net and `klt lvs` matches it by
   topology (`net_correspondence[].pin` is `false`), so `counts.pins.layout`
-  equals the subcircuit's port count with an empty `pin_set_difference`. A
-  netlist that declares no ports at all (a flat netlist) has no interface to
-  restrict to, and keeps labelling every routed net.
+  equals the subcircuit's port count with an empty `pin_set_difference`.
+  A `.global` net remains available for routing and gets a port label only
+  when the selected header also lists it. A `.subckt` header with zero ports
+  produces zero interface labels. A flat netlist with no interface declaration
+  keeps its route labels.
 - **Identifiers stay canonical.** Every JSON field, `connectivity` derivation and
   `routing.nets` override key uses the digest's upper-case net name (`VBIAS`,
   `VDD33`); only the text written into the stream follows the header. A

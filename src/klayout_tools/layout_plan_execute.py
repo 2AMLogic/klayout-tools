@@ -529,8 +529,8 @@ def _build_connectivity(
     digest's own device-to-net map (the module docstring's core job) --
     returns ``(connectivity, unmapped_netlist_nets, warnings, pins)``.
 
-    ``pins`` is the ``gen_compose`` ``pins[]`` list promoting each subckt
-    port net (``is_pin``) to a labelled top-level pin on its first resolved
+    ``pins`` is the ``gen_compose`` ``pins[]`` list promoting each declared
+    subcircuit port to a labelled top-level pin on its first resolved
     device port (#4966), so the GDS carries a label per netlist port for
     ``klt lvs``; a port net with no resolved device port gets a
     ``warnings[]`` entry and no label.
