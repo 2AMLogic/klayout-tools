@@ -421,6 +421,16 @@
           },
           "additionalProperties": true
         },
+        "substrate_pin_method": {
+          "type": ["object", "null"],
+          "description": "Issue #8325, additive: the method that checked substrate-layer LEF pins (null when none was checked).",
+          "required": ["method", "pins"],
+          "properties": {
+            "method": {"enum": ["flat-device-bulk"]},
+            "pins": {"type": "array", "items": {"type": "string"}}
+          },
+          "additionalProperties": true
+        },
         "findings": {
           "type": "array",
           "items": {"$ref": "#/$defs/power_finding"}

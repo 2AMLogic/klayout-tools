@@ -124,6 +124,26 @@ def layout_nwell_body_bindings(
 #: conductor under it.
 WELL_PIN_METHOD_ABSTRACT_WELL_CONDUCTOR = "abstract-well-conductor"
 
+#: ``power_connectivity.substrate_pin_method.method`` (issue #8325): a flat
+#: transistor-level extraction of the same GDS answered the substrate-layer
+#: pin from every NMOS device's bulk net -- the abstract extraction binds it
+#: to the deck's synthesized substrate global, which cannot tell a tied
+#: substrate from an untied one.
+SUBSTRATE_PIN_METHOD_FLAT_DEVICE_BULK = "flat-device-bulk"
+
+
+def _expected_substrate_pins(
+    expected_nets: dict[str, str] | None,
+    substrate_layer_pins: frozenset[tuple[str, str]],
+) -> list[str]:
+    """Sorted ``expected_nets`` keys naming a substrate-layer LEF pin (issue
+    #8325): the pins the flat bulk-net analysis is run for. Empty when
+    ``expected_nets`` is ``None`` or names none of them -- which is what keeps
+    the flat extraction from running on every other ``klt lvs``."""
+    return sorted(
+        {pin for _cell, pin in substrate_layer_pins if pin in (expected_nets or {})}
+    )
+
 
 def _power_pin_connections(
     layout_netlist: Any,
@@ -204,6 +224,30 @@ _EXCLUDED_UNRECORDED_NWELL_PIN_REASON = (
     "extracted it and bound none of its n-well pins, and a re-extract gives "
     "the same result (see the extraction warnings); the two cannot be told "
     "apart from the netlist"
+)
+
+#: Issue #8325: a substrate-layer pin ``expected_nets`` named, in a run that
+#: compares a pre-extracted ``layout.netlist`` -- no GDS to analyse.
+_EXCLUDED_SUBSTRATE_NO_GDS_REASON = (
+    "substrate-layer LEF pin named in options.power_connectivity.expected_nets, "
+    "but this run compares a pre-extracted layout.netlist, which carries no GDS "
+    "to analyse: abstract-cell extraction binds the pin to the synthesized "
+    "substrate global, so the tie cannot be established (issue #8325) -- run "
+    "klt lvs on the layout GDS (layout.file) to check it"
+)
+
+#: Issue #8325: the flat extraction that reads the NMOS bulk nets failed.
+_EXCLUDED_SUBSTRATE_EXTRACTION_FAILED_REASON = (
+    "substrate-layer LEF pin named in options.power_connectivity.expected_nets, "
+    "but the flat extraction that reads the NMOS bulk nets failed (issue "
+    "#8325): {error}"
+)
+
+#: Issue #8325: the flat extraction recognized no NMOS device.
+_EXCLUDED_SUBSTRATE_NO_NMOS_REASON = (
+    "substrate-layer LEF pin named in options.power_connectivity.expected_nets, "
+    "but the flat extraction found no NMOS device with a body terminal, so no "
+    "bulk net evidences whether the substrate is tied (issue #8325)"
 )
 
 
