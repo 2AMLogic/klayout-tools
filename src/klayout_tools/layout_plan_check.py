@@ -179,7 +179,7 @@ def _row_spacing_checks(
             # -- the same relaxation `_row_stack_checks` makes for an omitted
             # `margin_um`.
             ok = gap >= -tol
-            expected = ">= 0 (auto spacing_um)"
+            expected: str | float = ">= 0 (auto spacing_um)"
         else:
             ok = abs(gap - row["spacing_um"]) <= tol
             expected = _num(row["spacing_um"])
