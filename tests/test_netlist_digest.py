@@ -287,3 +287,23 @@ def test_port_spelling_is_dropped_when_header_and_reader_disagree(tmp_path):
     pins = [n for n in digest["nets"] if n["is_pin"]]
     assert {n["name"] for n in pins} == {"IN_A", "OUT_B", "GND"}
     assert all("port_name" not in n for n in pins)
+
+
+def test_port_spellings_skip_disconnected_pins_and_handle_unreadable_header(tmp_path):
+    import klayout.db as kdb
+
+    from klayout_tools.netlist_digest import _port_spellings
+
+    netlist = kdb.Netlist()
+    circuit = kdb.Circuit()
+    circuit.name = "BLOCK"
+    netlist.add(circuit)
+    signal = circuit.create_pin("SIGNAL")
+    circuit.create_pin("SPARE")
+    circuit.connect_pin(signal, circuit.create_net("SIGNAL"))
+    path = tmp_path / "block.spice"
+    path.write_text(".subckt Block Signal Spare\n.ends\n")
+
+    assert _port_spellings(circuit, str(path)) == {"SIGNAL": "Signal"}
+    path.unlink()
+    assert _port_spellings(circuit, str(path)) == {}
