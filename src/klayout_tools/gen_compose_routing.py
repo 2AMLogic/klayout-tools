@@ -87,9 +87,6 @@ from .gen_compose_landing_pads import (
     _marked_via_drop_entry as _marked_via_drop_entry,
 )
 from .gen_compose_layer_rules import (
-    _landing_pad_side_um_for_layer as _landing_pad_side_um_for_layer,
-)
-from .gen_compose_layer_rules import (
     _min_area_um2_for_layer as _min_area_um2_for_layer,
 )
 from .gen_compose_layer_rules import (

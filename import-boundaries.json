@@ -105,6 +105,7 @@
         "klayout_tools.cli.parsers.components",
         "klayout_tools.components",
         "klayout_tools.components_errors",
+        "klayout_tools.components_graph",
         "klayout_tools.components_probe",
         "klayout_tools.components_specs"
       ]
@@ -448,6 +449,7 @@
         "klayout_tools.gen_pitch",
         "klayout_tools.gen_layer_tables",
         "klayout_tools.gen_res_head",
+        "klayout_tools.gen_res_serpentine",
         "klayout_tools.gen_pcells",
         "klayout_tools.gen_pcells.asap7_finfet",
         "klayout_tools.gen_pcells.asap7_tap",
@@ -637,6 +639,7 @@
         "klayout_tools.lvs_replay",
         "klayout_tools.lvs_run_options",
         "klayout_tools.lvs_runset",
+        "klayout_tools.lvs_runset_abstract",
         "klayout_tools.lvs_runset_passthrough",
         "klayout_tools.lvs_runset_reference",
         "klayout_tools.lvs_runset_sg13g2_cards",
@@ -1130,6 +1133,7 @@
         "klayout_tools.remote_transport",
         "klayout_tools.sim",
         "klayout_tools.sim_adapt",
+        "klayout_tools.sim_alter_scan",
         "klayout_tools.sim_analysis_overrides",
         "klayout_tools.sim_attach",
         "klayout_tools.sim_batch",
@@ -1209,6 +1213,7 @@
         "klayout_tools.sim_homotopy",
         "klayout_tools.sim_form_signals",
         "klayout_tools.sim_injected",
+        "klayout_tools.sim_local_closure",
         "klayout_tools.sim_merge",
         "klayout_tools.sim_mismatch_activity",
         "klayout_tools.sim_mismatch_declarations",
@@ -1327,7 +1332,9 @@
       "modules": [
         "klayout_tools.cli.socket_check_cmd",
         "klayout_tools.socket_check",
-        "klayout_tools.socket_pin_match"
+        "klayout_tools.socket_descriptor",
+        "klayout_tools.socket_pin_match",
+        "klayout_tools.socket_power_ports"
       ]
     },
     "sta": {
@@ -1406,7 +1413,8 @@
       "description": "`klt trajectory` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.trajectory_cmd",
-        "klayout_tools.trajectory"
+        "klayout_tools.trajectory",
+        "klayout_tools.trajectory_render"
       ]
     },
     "version": {

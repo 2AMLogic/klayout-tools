@@ -137,12 +137,8 @@ from .gen_layer_params import (
 # above): `gen_pcells/res_array.py`/`cap_array.py` import them through
 # `klayout_tools.gen` for their generated `res_flavor_<i>_*`/
 # `cap_top_requires_<i>_*` slot loops.
-from .gen_layer_params import (
-    _MAX_CAP_TOP_PLATE_REQUIRES as _MAX_CAP_TOP_PLATE_REQUIRES,
-)
-from .gen_layer_params import (
-    _MAX_RES_FLAVOR_LAYERS as _MAX_RES_FLAVOR_LAYERS,
-)
+from .gen_layer_params import _MAX_CAP_TOP_PLATE_REQUIRES as _MAX_CAP_TOP_PLATE_REQUIRES
+from .gen_layer_params import _MAX_RES_FLAVOR_LAYERS as _MAX_RES_FLAVOR_LAYERS
 from .gen_layer_params import (
     _MOS_ARRAY_WELL_TAP_FAMILIES as _MOS_ARRAY_WELL_TAP_FAMILIES,
 )
@@ -181,7 +177,6 @@ from .gen_layer_params import (
     _diode_layer_params,
     _esd_device_layer_params,
     _mos_array_layer_params,
-    _resistor_layer_params,
     _resistor_strip_layer_params,
 )
 from .gen_layer_params import (
@@ -271,6 +266,7 @@ from .gen_pcells import (
 )
 from .gen_pdk_cell import _PDK_CELL_SPEC
 from .gen_pitch import _clamp_pitch_override
+from .gen_res_serpentine import _res_array_layer_params, _res_runs_defaults
 from .gen_ring_layout import (
     _guard_ring_layer_params,
     _ring_layout,
@@ -3363,6 +3359,8 @@ def _resolve_params(
             resolved[name] = pdecl.default
     if spec.name == "esd_device":
         _esd_device_resolve_total_width(raw_params, resolved)
+    if spec.name == "res_array":
+        _res_runs_defaults(raw_params, resolved)  # issue #8605
     if spec.name in ("guard_ring", "well_island"):
         _validate_standalone_ring_implant_gap(spec.name, resolved, pdk_info, spec.dbu)
     if spec.name == "diode":
@@ -3593,7 +3591,7 @@ GENERATOR_SPECS: dict[str, _GeneratorSpec] = {
         dbu=0.001,
         validate=_res_array_validate,
         describe=_res_array_describe,
-        layer_params=_resistor_layer_params,
+        layer_params=_res_array_layer_params,
     ),
     "cap_array": _GeneratorSpec(
         name="cap_array",

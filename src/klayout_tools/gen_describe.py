@@ -96,6 +96,11 @@ from .gen_layer_params import (
 )
 from .gen_pitch import _pitch_hints_and_warnings
 from .gen_res_head import _res_end_contact_um, _res_head_len_um, _res_head_note
+from .gen_res_serpentine import (
+    _res_array_series_note,
+    _res_serpentine_describe,
+    _res_serpentine_validate,
+)
 from .gen_ring_layout import standalone_ring_cut_params, standalone_ring_layout
 from .gen_ring_ports import _ring_ports
 from .gen_snap import _GRID_DBU_UM, _grid_snapped, _mfg_grid_neighbours
@@ -879,6 +884,7 @@ def _res_array_validate(params: dict[str, Any]) -> None:
             "family the request eventually resolves to (see "
             "_metal_res_layers for the per-family/level support check)"
         )
+    _res_serpentine_validate(params)
 
 
 def _res_array_ports(
@@ -925,25 +931,6 @@ def _res_array_ports(
                 }
             )
     return ports
-
-
-def _res_array_series_note(joints: list[dict[str, Any]], num: int) -> str:
-    """The ``series=true`` advisory: joint count and per-joint jumper overhead."""
-    in_row = [j["length_um"] for j in joints if j["kind"] == "row"]
-    folds = [j["length_um"] for j in joints if j["kind"] == "fold"]
-    overhead = []
-    if in_row:
-        overhead.append(f"{in_row[0]}um in-row (effective spacing_um)")
-    if folds:
-        overhead.append(f"{folds[0]}um at a row fold (row_pitch_um - pad_height_um)")
-    return (
-        f"series=true: {len(joints)} joint jumper(s) (num - 1) join the "
-        f"units end to end; only R0_A and R{num - 1}_B are reported as ports. "
-        "Per-joint overhead (jumper length): "
-        + (", ".join(overhead) if overhead else "none (num is 1)")
-        + ". Compare against the schematic's single resistor with `klt lvs` "
-        "options.combine_devices: true (default false: one device per unit)"
-    )
 
 
 def _res_min_length_floor_um(
@@ -1059,6 +1046,8 @@ def _res_array_describe(
 ) -> dict[str, Any]:
     from .gen import _res_array_layout
 
+    if params.get("runs", 1) > 1:
+        return _res_serpentine_describe(params, dbu, pdk_info)
     family = pdk_family(pdk_info["variant"])
     metal_level = params.get("metal_level", 0)
     floors = (

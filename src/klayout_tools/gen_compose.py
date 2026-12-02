@@ -4119,8 +4119,8 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
     # #2074 adds each pair's enclosure floor using the resolved via size
     # above, independently on both sides of each hop. Missing area or
     # enclosure rules leave the other floors intact. The loop itself lives in
-    # `resolve_landing_pad_sizes` (beside `_landing_pad_side_um_for_layer`,
-    # which was likewise extracted rather than inlined) instead of inline
+    # `resolve_landing_pad_sizes` (beside `_landing_pad_floor_um`, which was
+    # likewise extracted rather than inlined) instead of inline
     # here, so this function -- already the worst entry in the repo's `C901`
     # ratchet baseline -- does not grow by drawing DRC-clean landing pads
     # (PR #2075 review).
