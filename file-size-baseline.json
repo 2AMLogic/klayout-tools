@@ -164,10 +164,6 @@
       "lines": 964
     },
     {
-      "path": "src/klayout_tools/arith_gen.py",
-      "lines": 1003
-    },
-    {
       "path": "src/klayout_tools/artifact_verify.py",
       "lines": 745
     },
