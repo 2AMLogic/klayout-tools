@@ -7,14 +7,8 @@ cells unproven, and -- before that fallback -- the register-transition
 correspondence proof of :mod:`klayout_tools.equiv_transition` (#8185), which
 decides a pair whose registers the name-based pairing cannot match. See
 :mod:`klayout_tools.equiv`'s own docstring, "Engine: yosys-sequential", for
-the full rationale. Split out of ``equiv.py`` (#3694);
-behaviour and JSON output are unchanged. The replay and stage-record helpers
-live in ``equiv_replay.py`` / ``equiv_stage.py`` (#4032); the shared Yosys
-runner and report helpers live in the leaf modules ``equiv_yosys.py`` /
-``equiv_report.py`` (#8630), so this module never imports ``equiv.py``. The
-stage-1 and stage-2 trace helpers live in the leaf modules
-``equiv_seq_stage1.py`` / ``equiv_seq_trace.py`` (#8734) and are re-exported
-here, so ``equiv_counterexample.py`` no longer imports this module.
+the full rationale. This module re-exports the replay, report, stage, trace,
+and Yosys helpers at their historical import paths.
 """
 
 from __future__ import annotations
@@ -31,6 +25,11 @@ from .equiv_counterexample import (  # noqa: F401  (re-exported)
 )
 from .equiv_errors import EquivError
 from .equiv_replay import DEFAULT_SIM_BACKEND
+from .equiv_replay import diverging_names as diverging_names
+from .equiv_replay import (
+    run_counterexample_confirmation as run_counterexample_confirmation,
+)
+from .equiv_report import _build_report as _build_report
 from .equiv_seq_stage1 import (  # noqa: F401  (re-exported)
     _parse_unproven_equiv_signals,
     _resume_report_from_committed_stage1,
@@ -65,8 +64,11 @@ from .equiv_stage import (
     write_partial_stage_record,
     write_stage_record,
 )
+from .equiv_stage import UNPROVEN_EQUIV_RE as UNPROVEN_EQUIV_RE
 from .equiv_transition import TransitionOutcome, run_transition_check
+from .equiv_yosys import _decode_bin as _decode_bin
 from .equiv_yosys import _run_yosys_subprocess, _write_yosys_log
+from .equiv_yosys import _side_prep_lines as _side_prep_lines
 
 #: `equiv_make`'s own degenerate-case line: zero `$equiv` cells were even
 #: created (no matching gold/gate wire names found at all) -- a request-

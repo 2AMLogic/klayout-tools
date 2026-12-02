@@ -16,6 +16,8 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+from ._paths import resolve_tool_binary as resolve_tool_binary
+from .equiv_errors import EquivError as EquivError
 from .equiv_replay_backends import (  # noqa: F401  (re-exported)
     _IVERILOG_BINARY_ENV_VAR,
     _IVERILOG_BINARY_NAMES,
