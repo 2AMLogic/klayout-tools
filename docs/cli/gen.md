@@ -1442,15 +1442,18 @@ the resistor body keeps the requested `width_um` (including 0.42µm), every pad
 edge is drawn on the 0.005µm manufacturing grid (the pad is centred on the body
 when the grid allows, otherwise its low edge rounds down — a 0.505µm body gets
 a 0.75µm pad from −0.125µm to 0.625µm — so a half step never leaves an edge off
-the grid or a pad under `MT.4`'s area), and `spacing_um` — and the row pitch of
-a `rows` fold, built from that realised pad — is floored at `MT.2a`'s 0.46µm
-between neighbouring landings, with a `drc_hints.notes` entry when it widens
-the request; `drc_hints.foreign_clearance_um` reports 0.46µm too. The two
-landings of one unit end exactly at the marked body, so they sit `length_um`
-apart: a `length_um` below 0.46µm is refused with an error naming `MT.2a`,
-before any output file is written (`short_length` does not apply to metal
-resistors). Reported ports sit at the centre of each pad on `Metal4` with the
-pad's width.
+the grid or a pad under `MT.4`'s area). Neighbouring pads and folded rows
+keep at least 0.46µm clearance (`MT.2a`). Within a row, `spacing_um` rounds up
+to the next grid point when needed. For example, 0.5035µm draws a 0.505µm
+gap between units, including dummies. `drc_hints.min_spacing_um` reports the
+drawn gap, `drc_hints.notes` records any widening, and
+`drc_hints.foreign_clearance_um` reports 0.46µm.
+
+The Metal4 body must retain its requested dimensions on the 0.005µm grid.
+An off-grid `length_um` or `width_um` raises an error before writing GDS.
+The two pads of one unit also sit exactly `length_um` apart, so a length
+below 0.46µm raises an `MT.2a` error. Reported ports sit at the centre of
+each pad on `Metal4` and have the pad's drawn width.
 The values are shared with `klt gen-compose`'s own top-metal landing floors
 (`pdk_top_metal_floors`). Verify a level-4 array against the native
 runset (`klt drc --engine klayout --pdk gf180mcuC --deck-var

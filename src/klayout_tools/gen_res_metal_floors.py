@@ -17,6 +17,7 @@ import math
 
 from . import pdk_top_metal_floors as _top_metal_floors
 from .gen_base import GenError
+from .gen_snap import _mfg_grid_neighbours
 
 #: Per-PDK-family, per-``metal_level`` geometry floors (um) for the end
 #: via/landing-pad stack :func:`_res_unit_layout` draws when ``metal_level``
@@ -272,22 +273,40 @@ def _landing_pad_um(
     )
 
 
-def _check_metal_res_length(
-    length_um: float, landing_min_um: float, space_um: float
-) -> None:
-    """Raise :class:`GenError` when a landing-floored metal resistor is too
-    short to draw (issue #8363), before any output exists.
+def _res_column_pitch_um(
+    unit_length_um: float, gap_um: float, grid_um: float
+) -> tuple[float, float]:
+    """Column pitch and realised gap, shared by placements and port reporting."""
+    if grid_um <= 0.0:
+        return unit_length_um + gap_um, gap_um
+    # The validated body and both end heads span whole grid steps.
+    # Round the gap up once so that even distant columns translate intact pads.
+    unit_steps = round(unit_length_um / grid_um)
+    gap_steps = math.ceil(gap_um / grid_um - _GRID_EPS)
+    return round((unit_steps + gap_steps) * grid_um, 9), round(gap_steps * grid_um, 9)
 
-    The two landings of one unit end at the body's marked segment, so their
-    inner edges are exactly ``length_um`` apart -- below the landing layer's
-    same-layer spacing (``MT.2a``) the pads would violate it against each
-    other. No spacing floor, no refusal."""
-    if landing_min_um <= 0.0 or length_um >= space_um - _GRID_EPS:
+
+def _check_metal_res_body(
+    length_um: float, width_um: float, floors: dict[str, float]
+) -> None:
+    """Check the marked body's exact dimensions before the PCell writes any GDS."""
+    if not floors["landing_min_um"]:
         return
-    raise GenError(
-        f"generator 'res_array': params.length_um {length_um} is below "
-        f"{space_um}um -- the native "
-        f"{_top_metal_floors.TOP_METAL_LANDING_SPACE_FLOOR_RULE_ID} spacing "
-        "between the two landing pads of one resistor, whose inner edges are "
-        f"length_um apart; raise length_um to at least {space_um}"
-    )
+    space_um = floors["via_space_min_um"]
+    if length_um < space_um - _GRID_EPS:
+        raise GenError(
+            f"generator 'res_array': params.length_um {length_um} is below "
+            f"{space_um}um -- the native "
+            f"{_top_metal_floors.TOP_METAL_LANDING_SPACE_FLOOR_RULE_ID} spacing "
+            "between the two landing pads of one resistor, whose inner edges are "
+            f"length_um apart; raise length_um to at least {space_um}"
+        )
+    grid_um = floors["landing_grid_um"]
+    for name, value in (("length_um", length_um), ("width_um", width_um)):
+        neighbours = _mfg_grid_neighbours(grid_um, value)
+        if neighbours is not None:
+            raise GenError(
+                f"generator 'res_array': params.{name} {value}um cannot be drawn "
+                f"on the {grid_um}um manufacturing grid for rm4. "
+                f"Choose an on-grid {name}, such as {neighbours[1]}um."
+            )

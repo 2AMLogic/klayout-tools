@@ -1093,15 +1093,20 @@ def _res_array_describe(
     ports = _res_array_ports(info, metal_layer, series, params["num"])
 
     notes = []
-    # The effective spacing drawn: `spacing_um` floored under `metal_level`'s
-    # own end-via/landing spacing (sky130 met5/via4, gf180mcu Metal5 landing).
     effective_spacing_um = info["spacing_um"]
+    spacing_snapped = effective_spacing_um > max(
+        params["spacing_um"], floors["via_space_min_um"]
+    )
     if effective_spacing_um > params["spacing_um"]:
+        reason = (
+            f"to align landings to the {floors['landing_grid_um']}um manufacturing grid"
+            if spacing_snapped
+            else f"metal_level {metal_level}'s own end-via/landing spacing floor "
+            "(sky130 met5.space.1, gf180mcu MT.2a) binds above the requested value"
+        )
         notes.append(
             f"spacing_um was widened from {params['spacing_um']}um to "
-            f"{effective_spacing_um}um -- metal_level {metal_level}'s own "
-            "end-via/landing spacing floor (sky130 met5.space.1, gf180mcu "
-            "MT.2a) binds above the requested value"
+            f"{effective_spacing_um}um -- {reason}"
         )
     elif 0 <= effective_spacing_um < MIN_SAME_LAYER_SPACING_UM:
         notes.append(
@@ -1135,20 +1140,12 @@ def _res_array_describe(
             + _res_head_note(head_len_um)
         )
 
-    snapped = _grid_snapped(
+    snapped = spacing_snapped or _grid_snapped(
         dbu, params["length_um"], params["width_um"], effective_spacing_um
     )
 
-    # #2638: `min_spacing_um` above is this array's own *intra-array* pitch --
-    # the inter-unit spacing actually drawn, which the caller chooses and may
-    # deliberately widen far past any DRC rule (e.g. `num: 2` with a wide
-    # pitch, to open a span for other blocks to sit in). That is a different
-    # quantity from the clearance this block needs from *foreign* geometry,
-    # which is bounded by the real rules: `metal_level`'s own minimum
-    # body/end-via spacing, floored under the generic same-layer margin every
-    # other generator reports (`mos_array`, `guard_ring`). Reported
-    # separately so `klt gen-compose`'s "explicit" clearance advisory can read
-    # the clearance rather than misreading the pitch as a keep-out radius.
+    # #2638: gen-compose needs the rule clearance from foreign geometry.
+    # min_spacing_um reports the actual intra-array gap, which may be wider.
     foreign_clearance_um = max(MIN_SAME_LAYER_SPACING_UM, floors["via_space_min_um"])
 
     return {

@@ -1,17 +1,9 @@
-"""``rm4`` landing geometry on the manufacturing grid, and the short-body refusal.
+"""GF180 rm4 landing geometry, column pitch, and body dimension validation.
 
-Review of #8648 found two ways the Metal5 landings of gf180mcu ``res_array``
-``metal_level=4`` broke the native top-metal rules the curated deck cannot see:
-
-* centring the 0.75um landing floor on a body whose width differs from it by an
-  odd number of 0.005um grid steps put the pad edges (Metal5 *and* the Metal4
-  head) off the grid -- drawn 0.750 x 0.749um (``MT.4``, 0.5625um^2), ``*_OFFGRID``
-  -- and the folded row pitch built from that pad missed ``MT.2a``;
-* the two landings of one unit end at the marked body, so they are exactly
-  ``length_um`` apart: below 0.46um (``MT.2a``) they violate each other.
-
-The first group re-states the native rules on the drawn geometry (so it runs
-without a PDK); the last group drives the real native runset.
+The GDS regressions measure Metal4 and Metal5 edges after placement, including
+folds and dummies. Fractional offsets can shrink a 0.75um pad below MT.4 or a
+folded-row gap below MT.2a. The native tests run the same cases against the
+installed PDK.
 """
 
 # ruff: noqa: F811  (fixtures imported from the sibling test module)
@@ -32,6 +24,7 @@ from test_gen_res_array_rm4 import (  # noqa: F401
     MARKER,
     MT2A_UM,
     VARIANTS_5LM,
+    VIA,
     _boxes,
     _gen,
     _isolate,
@@ -133,6 +126,69 @@ def test_rm4_pads_stay_on_grid_and_meet_the_native_rules(
 
 
 @pytest.mark.parametrize("variant", VARIANTS_5LM)
+@pytest.mark.parametrize(
+    ("length", "width", "spacing", "gap", "dummy"),
+    ((1, 0.42, 0.5035, 0.505, 0), (4, 1, 0.461, 0.465, 1), (1, 0.42, 0.505, 0.505, 0)),
+)
+def test_rm4_column_pitch_preserves_landing_edges_and_port_centres(
+    tmp_path, pdk_root, variant, length, width, spacing, gap, dummy
+):
+    output = tmp_path / "pitch.gds"
+    report = _gen(
+        pdk_root,
+        variant,
+        output,
+        length_um=length,
+        width_um=width,
+        spacing_um=spacing,
+        num=2,
+        dummy=dummy,
+    )
+    assert _off_grid(output, (BODY, MARKER, VIA, LANDING)) == []
+    pads = _boxes(output, LANDING)
+    assert len(pads) == 2 * (2 + 2 * dummy)
+    for x0, y0, x1, y1 in pads:
+        assert x1 - x0 == pytest.approx(LANDING_SIDE_UM)
+        assert y1 - y0 == pytest.approx(max(width, LANDING_SIDE_UM))
+    assert [
+        right[0] - left[2] for left, right in zip(pads[1:-1:2], pads[2::2], strict=True)
+    ] == pytest.approx([gap] * (1 + 2 * dummy))
+    active_pads = pads[2 * dummy : 2 * dummy + 4]
+    for port, (x0, y0, x1, y1) in zip(report["ports"], active_pads, strict=True):
+        assert (port["x_um"], port["y_um"]) == pytest.approx(
+            ((x0 + x1) / 2, (y0 + y1) / 2)
+        )
+    hints = report["drc_hints"]
+    assert hints["min_spacing_um"] == pytest.approx(gap)
+    assert hints["snapped_to_grid"] == (gap != spacing)
+    if gap != spacing:
+        assert any(
+            f"widened from {spacing}um to {gap}um" in note and "grid" in note
+            for note in hints["notes"]
+        )
+
+
+@pytest.mark.parametrize("variant", VARIANTS_5LM)
+@pytest.mark.parametrize(
+    ("dimension", "value"), (("length_um", 0.5525), ("width_um", 0.421))
+)
+def test_rm4_refuses_unrepresentable_body_dimensions_before_writing(
+    tmp_path, pdk_root, variant, dimension, value
+):
+    output = tmp_path / "offgrid_body.gds"
+    params = {
+        "length_um": 1,
+        "width_um": 0.42,
+        "spacing_um": 0.46,
+        "num": 1,
+        dimension: value,
+    }
+    with pytest.raises(GenError, match=rf"{dimension}.*{value}.*0\.005um.*grid"):
+        _gen(pdk_root, variant, output, **params)
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("variant", VARIANTS_5LM)
 @pytest.mark.parametrize("length_um", (0.46, 0.5, 1.0))
 def test_rm4_landings_of_one_resistor_are_length_um_apart_and_clear_mt2a(
     tmp_path, pdk_root, variant, length_um
@@ -146,7 +202,7 @@ def test_rm4_landings_of_one_resistor_are_length_um_apart_and_clear_mt2a(
 
 
 @pytest.mark.parametrize("variant", VARIANTS_5LM)
-@pytest.mark.parametrize("length_um", (0.45, 0.3, 0.1))
+@pytest.mark.parametrize("length_um", (0.4599, 0.45, 0.3, 0.1))
 def test_rm4_shorter_than_mt2a_is_refused_before_any_output(
     tmp_path, pdk_root, variant, length_um
 ):
@@ -156,18 +212,13 @@ def test_rm4_shorter_than_mt2a_is_refused_before_any_output(
     assert not output.exists()
 
 
-def test_the_short_body_refusal_is_scoped_to_the_floored_landing():
-    """Levels without a landing floor draw any length, as before."""
-    assert gen_layer_params._check_metal_res_length(0.1, 0.0, 0.0) is None
-    assert gen_layer_params._check_metal_res_length(0.46, 0.75, 0.46) is None
-    with pytest.raises(GenError, match="MT.2a"):
-        gen_layer_params._check_metal_res_length(0.4599, 0.75, 0.46)
-
-
-def test_levels_1_to_3_are_not_subject_to_the_rm4_length_refusal(tmp_path, pdk_root):
+@pytest.mark.parametrize("length", (0.3, 0.5525))
+def test_levels_1_to_3_accept_short_and_off_grid_bodies(tmp_path, pdk_root, length):
     for level in (1, 2, 3):
         output = tmp_path / f"rm{level}.gds"
-        _gen(pdk_root, "gf180mcuD", output, level=level, width_um=1.0, length_um=0.3)
+        _gen(
+            pdk_root, "gf180mcuD", output, level=level, width_um=0.421, length_um=length
+        )
         assert output.exists()
 
 
@@ -177,12 +228,15 @@ NATIVE_CASES = (
     {"width_um": 0.505, "num": 1},  # pad edges off the grid, MT.4 at 0.749um
     {"width_um": 0.425, "num": 3, "rows": 2, "spacing_um": 0.46},  # fold row gap
     {"width_um": 1.0, "num": 1, "length_um": 0.46},  # the shortest legal body
+    {"length_um": 1, "width_um": 0.42, "spacing_um": 0.5035, "num": 2},
 )
 
 
 @pytest.mark.slow
 @pytest.mark.parametrize("variant", VARIANTS_5LM)
-@pytest.mark.parametrize("params", NATIVE_CASES, ids=("w0.505", "fold0.425", "l0.46"))
+@pytest.mark.parametrize(
+    "params", NATIVE_CASES, ids=("w0.505", "fold0.425", "l0.46", "gap0.5035")
+)
 def test_native_runset_is_clean_on_the_reviewed_cases(
     tmp_path, native_runset, variant, params
 ):
@@ -213,7 +267,7 @@ def test_native_runset_flags_a_body_shorter_than_mt2a(
     tmp_path, native_runset, monkeypatch
 ):
     """Negative control: without the refusal, 0.45um draws one MT.2a finding."""
-    monkeypatch.setattr(gen_layer_params, "_check_metal_res_length", lambda *a: None)
+    monkeypatch.setattr(gen_layer_params, "_check_metal_res_body", lambda *a: None)
     gds = tmp_path / "rm4_short.gds"
     _gen(_HOST_PDK_ROOT, "gf180mcuD", gds, width_um=1.0, num=1, length_um=0.45)
     report = _native_drc(tmp_path, "gf180mcuD", gds)

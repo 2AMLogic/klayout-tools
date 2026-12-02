@@ -304,7 +304,7 @@ _PCELL_LIBRARY_NAME = "klt_gen_reference"
 #: deliberately not re-derived per-request from the resolved dbu -- doing so
 #: would move geometry (a finer snap grid moves a contact's centre) on the
 #: very PDKs this constant was validated against.
-from .gen_res_metal_floors import _landing_pad_um  # noqa: E402
+from .gen_res_metal_floors import _landing_pad_um, _res_column_pitch_um  # noqa: E402
 from .gen_snap import (  # noqa: E402 -- re-exported
     _GRID_DBU_UM,
     _grid_snapped,  # noqa: F401 -- re-exported
@@ -1723,16 +1723,12 @@ def _res_array_layout(
         landing_min_um,
         landing_grid_um,
     )
-    effective_spacing_um = max(spacing_um, min_spacing_um)
-    pitch = unit["total_len_um"] + effective_spacing_um
-    # Row-to-row pitch (issue #1639): the same `min_spacing_um` floor applies
-    # here too -- it is the *same* same-layer same-metal spacing rule
-    # (sky130's `met5.space.1`) that binds between two body shapes whether
-    # they are adjacent within one row or across a row transition, so using
-    # the generic `MIN_SAME_LAYER_SPACING_UM` unconditionally here (while
-    # `pitch` above already floors under `min_spacing_um`) would leave a
-    # folded (`rows > 1`) met5 request DRC-dirty even though the unfolded
-    # case is clean.
+    pitch, effective_spacing_um = _res_column_pitch_um(
+        unit["total_len_um"],
+        max(spacing_um, min_spacing_um),
+        landing_grid_um if landing_min_um else 0.0,
+    )
+    # The same-layer clearance also applies between pads in folded rows.
     row_pitch = unit["pad_height_um"] + max(MIN_SAME_LAYER_SPACING_UM, min_spacing_um)
     cols_per_row = -(-num // rows) if rows > 0 else num  # ceil(num / rows)
 

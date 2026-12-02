@@ -9,8 +9,9 @@
   and `MT.4`, which the curated deck cannot check) and spaced at least 0.46 µm
   apart (`MT.2a`), widening a smaller `spacing_um` and its row pitch with a
   `drc_hints.notes` entry. Every landing edge sits on the 0.005 µm
-  manufacturing grid, and a `length_um` below 0.46 µm is refused before any
-  output file is written, because the two landings of one resistor are exactly
+  manufacturing grid. Column spacing rounds up to that grid. An off-grid
+  body length or width raises an error before writing GDS, as does a length
+  below 0.46 µm, because the two landings of one resistor are exactly
   `length_um` apart. Who is affected: `res_array` requests with
   `metal_level=4` on `gf180mcuA` (3LM) or `gf180mcuB` (4LM) now fail with a
   message naming the variant and the 5LM requirement, before any output file
