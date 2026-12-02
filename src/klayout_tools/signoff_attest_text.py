@@ -73,7 +73,9 @@ def _what_command(c: dict) -> str:
     argv = " ".join(c["argv"])
     duration = c.get("duration_s")
     ran = f" in {duration:.1f}s" if duration is not None else ""
-    return f"{c['role']} {label}: {argv} ({status}){ran}{documented_suffix(c)}"
+    # Live-only (issue #8481): the check was served from the ledger, not run.
+    reused = " [reused earlier in this job]" if c.get("reused") else ""
+    return f"{c['role']} {label}: {argv} ({status}){ran}{reused}{documented_suffix(c)}"
 
 
 def _what_unbenched(c: dict) -> str:
