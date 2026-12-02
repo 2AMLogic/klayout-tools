@@ -771,23 +771,33 @@ import klayout.db as kdb
 
 layout = kdb.Layout()
 layout.read("glitch_filter_0.gds")
-top = layout.top_cell()                      # options.cell_name
-group = layout.cell("p1__p1_0")              # sub-cell of device_groups[].id "p1"
-li1, li1_pin = layout.layer(67, 20), layout.layer(67, 5)   # sky130 li1 / li1.pin
+top = layout.top_cell()  # options.cell_name
+group = layout.cell("p1__p1_0")  # sub-cell of device_groups[].id "p1"
+li1, li1_pin = layout.layer(67, 20), layout.layer(67, 5)  # sky130 li1 / li1.pin
+
 
 # A label on a port: klt gen's ports[].x_um/y_um for the group + its offset_um.
 def at(port_x, port_y, offset):
-    return kdb.Trans(kdb.Vector(round((port_x + offset["x"]) / layout.dbu),
-                                round((port_y + offset["y"]) / layout.dbu)))
+    return kdb.Trans(
+        kdb.Vector(
+            round((port_x + offset["x"]) / layout.dbu),
+            round((port_y + offset["y"]) / layout.dbu),
+        )
+    )
+
+
 top.shapes(li1_pin).insert(kdb.Text("RC", at(0.67, 2.76, {"x": 20.97, "y": 1.40})))
 
 # A well island from its own klt gen output, at a keep-out-derived offset.
 island = kdb.Layout()
-island.read("island_b.gds")                 # klt gen well_island -o island_b.gds
+island.read("island_b.gds")  # klt gen well_island -o island_b.gds
 cell = layout.create_cell("island_b")
 cell.copy_tree(island.top_cell())
-top.insert(kdb.CellInstArray(cell.cell_index(),
-                             kdb.Trans(kdb.Vector(round(14.41 / layout.dbu), 0))))
+top.insert(
+    kdb.CellInstArray(
+        cell.cell_index(), kdb.Trans(kdb.Vector(round(14.41 / layout.dbu), 0))
+    )
+)
 layout.write("block_routed.gds")
 ```
 
