@@ -67,7 +67,7 @@ def _failing_record(tmp_path, capsys, monkeypatch) -> tuple:
     capsys.readouterr()
     monkeypatch.setenv("LEDGER_EXIT", "0")
     [entry] = list(ledger.iterdir())
-    _clear_trace(repo)
+    # The ledger fingerprints the trace along with the rest of the checkout.
     return repo, inventory, out, entry
 
 
@@ -209,6 +209,18 @@ def test_a_recorded_timeout_or_launch_failure_is_served_as_that(
     assert len(_entries(ledger)) == 1  # served, not re-recorded
 
 
+def test_undamaged_entry_reuses_the_recorded_failure(tmp_path, capsys, monkeypatch):
+    repo, inventory, out, _entry = _failing_record(tmp_path, capsys, monkeypatch)
+    before = _trace(repo)
+
+    code, live = _checked(inventory, out, capsys)
+
+    assert (code, live["fresh_status"]) == (3, "fail")
+    assert _trace(repo) == before
+    assert [check["exit_status"] for check in _commands(live["fresh"])] == [7, 7]
+    assert all("reused" in check for check in _commands(live["fresh"]))
+
+
 @pytest.mark.parametrize("damage", _DAMAGES)
 def test_a_damaged_entry_means_rerun_never_a_pass(
     tmp_path, capsys, monkeypatch, damage
@@ -217,23 +229,25 @@ def test_a_damaged_entry_means_rerun_never_a_pass(
     entry must fall through to a launch (whose own verdict stands), never to
     a result read from the broken record."""
     repo, inventory, out, entry = _failing_record(tmp_path, capsys, monkeypatch)
+    before = _trace(repo)
     entry.write_text(damage(entry.read_text()))
 
     code, live = _checked(inventory, out, capsys)
 
     assert (code, live["fresh_status"]) == (0, "pass")
-    assert _trace(repo) == ["x"]  # a launch, not a read
+    assert _trace(repo) == [*before, "x"]
     assert all("reused" not in c for c in _commands(live["fresh"]))
 
 
 def test_an_unreadable_entry_means_rerun(tmp_path, capsys, monkeypatch):
     repo, inventory, out, entry = _failing_record(tmp_path, capsys, monkeypatch)
+    before = _trace(repo)
     entry.unlink()
     entry.mkdir()  # nothing can read an entry here
 
     code, live = _checked(inventory, out, capsys)
 
-    assert (code, _trace(repo)) == (0, ["x"])
+    assert (code, _trace(repo)) == (0, [*before, "x"])
     assert all("reused" not in c for c in _commands(live["fresh"]))
 
 

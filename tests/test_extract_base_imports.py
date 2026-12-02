@@ -41,6 +41,16 @@ import pytest
             "if name.startswith('klayout_tools.')] "
             "== ['klayout_tools.extract_spef_def']",
         ),
+        (
+            "extract_terminal_topology",
+            "assert m._unique_net_name('A', {'A__par'}) == 'A__par2'\n"
+            "assert 'klayout_tools.extract_parasitics' not in sys.modules",
+        ),
+        (
+            "extract_parasitics_emit",
+            "assert m.emit_coupling_capacitors(None, (), {}, {}) == (0.0, 0)\n"
+            "assert 'klayout_tools.extract_parasitics' not in sys.modules",
+        ),
     ],
 )
 def test_consumer_runs_without_extract(module, call):

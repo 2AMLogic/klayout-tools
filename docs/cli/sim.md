@@ -97,8 +97,12 @@ this document (and the code) win.
 - `--attach JOB_ID` — re-attach to an already-submitted `batch` job (the id
   `klt sim` prints on stderr at launch) instead of submitting a new one.
   Waits for it, bounded by `batch.poll_timeout_s`, and reports it without
-  uploading or launching anything. See "Waiting, job id, and re-attaching"
-  below.
+  uploading or launching anything. A sharded run is re-attached through its
+  shard map, `--attach <dir>/batch-shards.json`: the basename must be exactly
+  `batch-shards.json` — a map under any other name is refused with
+  `error.code: "batch_shard_manifest_filename"` before it is opened (see
+  "Asynchronous submit, status and cancel"). See "Waiting, job id, and
+  re-attaching" below.
 - `--collect-partial` — with `--attach <batch-shards.json>`: read each shard's
   `status.json` once instead of waiting. Finished shards merge as in a plain
   attach; every other shard's units come back `lost_shard` and are listed in
@@ -1416,7 +1420,13 @@ submits and launches **every shard** and exits `0` with a different payload
 | `request_sha256`, `unit_count`, `job_ceiling`, `bucket`, `region`, `jobs_prefix`, `launched_at` | As above; there is no single `job_id` |
 
 `klt sim request.json --backend batch --attach <manifest_path>` waits for all
-shards and merges them exactly as the blocking sharded run does. The request
+shards and merges them exactly as the blocking sharded run does. The shard
+map's basename must be exactly `batch-shards.json` — the fixed name the
+`--submit-only` writes — so a map archived under another name
+(`<member>.batch-shards.json`) must first be copied or renamed into a
+directory of its own as `batch-shards.json`; any other basename is refused
+with `error.code: "batch_shard_manifest_filename"` before the file is opened
+([#8503](https://github.com/2AMLogic/klayout-tools/issues/8503)). The request
 must be the one submitted (a `request_sha256` or fingerprint mismatch is
 `error.code: "resume_fingerprint_mismatch"`). `--attach` only re-attaches: a
 shard whose job is gone is reported as lost, other shards are still reported,

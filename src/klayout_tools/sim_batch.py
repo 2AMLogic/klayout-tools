@@ -1373,14 +1373,12 @@ BATCH_HEARTBEAT_INTERVAL_S = 300.0
 #: the bucket (never submitted, wrong bucket/profile, or already expired).
 BATCH_UNKNOWN_JOB_CODE = "batch_unknown_job"
 
-#: Filename of the shard map a sharded batch run keeps under its artifacts
-#: directory (issue #3300): which job id each shard was submitted as, so a
-#: ``--resume`` re-run re-attaches instead of paying for the shard again.
+#: Resume reopens the submitted job map under this name in the artifacts directory.
 BATCH_SHARDS_FILENAME = "batch-shards.json"
-
-#: ``SimError.code`` for ``--resume`` against a shard map that belongs to a
-#: different request (or is unreadable): refused before any S3 write.
+#: An unreadable or mismatched shard map stops resume before any S3 write.
 BATCH_SHARD_MANIFEST_CODE = "resume_fingerprint_mismatch"
+#: Attach rejects any other basename before opening the map (issue #8503).
+BATCH_SHARD_FILENAME_CODE = "batch_shard_manifest_filename"
 
 
 def _heartbeat(job_id: str, state: str | None, elapsed_s: float) -> None:
@@ -3987,6 +3985,7 @@ __all__ = [
     "BATCH_RECEIPT_FILENAME",
     "BATCH_SHARDS_FILENAME",
     "BATCH_SHARD_MANIFEST_CODE",
+    "BATCH_SHARD_FILENAME_CODE",
     "BATCH_REPORT_FILENAME",
     "BATCH_RUNNER_IDENTITY_FILENAME",
     "BATCH_RUNNER_FEATURE_CODE",
