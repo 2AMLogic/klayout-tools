@@ -1073,8 +1073,9 @@ jobs:
         # 3.14 is the current CPython release: `requires-python` declares no
         # upper bound, so this repo already claims to install and run there --
         # the leg exists so that claim is tested rather than asserted (issue
-        # #2593). On 2026-12-01 the five serial jobs in run 46656303304
-        # each took 33–55 minutes, including setup and the 3.12 coverage run.
+        # #2593). On 2026-12-01 the five serial jobs took 33–45 minutes
+        # including setup (run 46760128847). The 3.14 job with file-level
+        # xdist took 21 minutes in the next merge group (run 46760189277).
         # Add a leg when the package commits to supporting another interpreter.
         python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
     steps:
@@ -1494,11 +1495,14 @@ jobs:
         # pinning/echo tests (issue #423 AC #4) -- including that two runs of
         # the same seeded request reproduce identical `tests[]` content.
         #
-        # Report-only coverage (issue #3223): COV_ARGS is non-empty on the
-        # 3.12 leg only (one leg, to respect the wall-clock budget), where it
-        # adds --cov and a JSON report that the two steps below publish.
-        # No --cov-fail-under: measure first, ratchet in a follow-up. Config
-        # lives in pyproject.toml's [tool.coverage.*]; see
+        # Coverage (issue #3223): COV_ARGS is non-empty on the 3.12 leg only
+        # (one leg, to respect the wall-clock budget), and only on merge_group
+        # and push-to-main runs -- not on pull_request (issue #8489: --cov made
+        # this the slowest leg of every PR push). It adds --cov and a JSON
+        # report that the three steps below publish and gate. A PR run writes
+        # no coverage.json, so those steps skip, and a floor breach surfaces in
+        # the merge queue (the group is ejected), not on the PR. Config lives
+        # in pyproject.toml's [tool.coverage.*]; see
         # docs/guides/test-coverage.md.
         run: |
           read -r -a pytest_args <<< "$COV_ARGS $XDIST_ARGS"
@@ -1507,9 +1511,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PDK_ROOT: ${{ github.workspace }}/pdks/sky130-liberty
           PDK: sky130A
-          COV_ARGS: ${{ matrix.python-version == '3.12' && '--cov --cov-report=json:coverage.json --cov-report=term' || '' }}
+          COV_ARGS: ${{ matrix.python-version == '3.12' && github.event_name != 'pull_request' && '--cov --cov-report=json:coverage.json --cov-report=term' || '' }}
           # The 3.14 pilot keeps each file's module-scoped fixtures on one worker.
-          XDIST_ARGS: ${{ matrix.python-version == '3.14' && '-n auto --dist=loadfile --durations=50' || '' }}
+          # Use that scheduling on the other four Python versions as well.
+          XDIST_ARGS: -n auto --dist=loadfile --durations=50
 
       - name: Assert the real sv2v synthesis tests ran (no silent skip)
         # The real frontend must run on the provisioned sv2v/Yosys/sky130
