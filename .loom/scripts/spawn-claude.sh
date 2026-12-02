@@ -452,7 +452,7 @@ if [[ "${LOOM_SWEEP_CPU_QUOTA:-1}" != "0" ]]; then
         # retries while the daemon has already released the sweep as dead. With
         # `continue` only the offending command fails and the agent can react.
         _cpu_quota_props=(-p "CPUQuota=${_cpu_quota_pct}%" -p "OOMPolicy=continue")
-        # MemoryMax from the daemon's observed per-repo peak (issue #11094):
+        # MemoryMax sized by `loom-daemon ram-scope-limit` (issues #11094, #16271):
         # an over-budget build fails inside its own cgroup rather than the
         # kernel's global OOM killer choosing a victim. The policy and the
         # systemd probe live in `loom-daemon ram-scope-limit` (exit 0 apply,
@@ -470,6 +470,34 @@ if [[ "${LOOM_SWEEP_CPU_QUOTA:-1}" != "0" ]]; then
                 log_info "spawn-claude: scope MemoryMax=${_mem_max_mb}M (autonomous.agentMemoryMax=off or LOOM_SWEEP_MEMORY_MAX=0 disables; issue #11094)" ;;
             3:[0-9]*) log_warn "spawn-claude: MemoryMax=${_mem_max_mb}M rejected by systemd (memory controller not delegated?); scope runs without a memory limit (issue #11094)" ;;
         esac
+        # MemorySwapMax=0 (#16271): a scope that runs into its MemoryMax must
+        # be killed, not swapped out — on a host with swap an unbounded scope
+        # would otherwise push everyone else's pages into swap first. Probed on
+        # its own: both quota probes below share this props array, so an
+        # unprobed property a host rejects (cgroup v1 without swap accounting,
+        # a memory controller that is not delegated) would fail BOTH probes and
+        # cost that host its CPUQuota and OOMPolicy=continue as well.
+        if systemd-run --user --scope --quiet -p "MemorySwapMax=0" -- true >/dev/null 2>&1; then
+            _cpu_quota_props+=(-p "MemorySwapMax=0")
+        else
+            log_warn "spawn-claude: systemd rejected MemorySwapMax=0 (no swap accounting, or the memory controller is not delegated); the scope may use swap (issue #16271)"
+        fi
+        # oom_score_adj (#16271): the kernel's OOM killer adds it to a
+        # process's badness, so the higher a process's value the sooner it
+        # dies. The daemon's unit holds 100 (daemon_start::render); this puts
+        # the agent at 200 so a starved host kills the agent before the daemon
+        # that would relaunch it. An unprivileged process may only RAISE its
+        # own value, and a child inherits its parent's, so the raise belongs
+        # here: an agent spawned by a daemon at 100 would otherwise sit level
+        # with it.
+        _oom_adj="$(cat /proc/self/oom_score_adj 2>/dev/null || echo 200)"
+        if [[ "$_oom_adj" =~ ^-?[0-9]+$ ]] && (( _oom_adj < 200 )); then
+            if echo 200 >/proc/self/oom_score_adj 2>/dev/null; then
+                log_info "spawn-claude: scope oom_score_adj=200 (daemon at 100; a starved host kills the agent first; issue #16271)"
+            else
+                log_warn "spawn-claude: could not raise oom_score_adj to 200; under memory pressure the agent is not preferred over the daemon (issue #16271)"
+            fi
+        fi
         if [[ "$_cpu_wallclock" != "0" ]]; then
             _cpu_quota_props+=(-p "RuntimeMaxSec=${_cpu_wallclock}")
         fi
