@@ -409,6 +409,10 @@ The application is selected exactly as `--engine klayout` selects it —
 `--klayout-binary PATH`, then `$KLT_KLAYOUT_BINARY`, then `klayout` on `PATH`
 — and probed once per invocation, and only when a binary-backed report is in
 the batch: a wheel-backed check never needs a `klayout` application installed.
+The `-v` probe is the one `--engine klayout` runs, so it honors the same
+`$KLT_KLAYOUT_PROBE_TIMEOUT_S` budget (default `15` s, see
+[`klt drc`](drc.md); an invalid value falls back to the default with a
+warning).
 
 Comparing `klayout_version` with the running wheel on a binary-backed report
 gets the wrong answer at both ends. With one report recorded under application

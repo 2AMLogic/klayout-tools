@@ -1056,6 +1056,28 @@ than only in a PR description:
   `esd_device` is excluded: it has no `flavor` param (it is always an
   NMOS-style device), so nothing is derived or injected for it, whatever
   its declared class.
+- **MOS `voltage_flavor` derivation (#8614).** With `form: "subckt-call"`
+  a `mos_array`/`diff_pair` group on **sky130** whose `params` do not name a
+  `voltage_flavor` derives the voltage marker from the subcircuit *model* each
+  device was called as: `sky130_fd_pr__{nfet,pfet}_g5v0d10v5` draws `hvi`
+  (75/20), `…_01v8_lvt` draws `lvt`, `sky130_fd_pr__nfet_05v0_nvt` draws
+  `nvt`; an ordinary `…_01v8` model keeps the unmarked default. A wrapper
+  mapped to a MOS class such as `nfet__hvi` in `netlist.device_map` supplies
+  the same voltage marker as its corresponding model. A custom class with
+  no recognised voltage flavour contributes no evidence to the group. Pre-derivation
+  a 5 V netlist silently produced a 1.8 V layout — no `hvi` marker, a clean
+  exit 0 and a default `klt lvs` `match`, failing only once the caller asked
+  for `options.compare_mos_flavour`. The value lands in `resolved_params` and
+  one `warnings[]` entry names the group and the derived value. It is
+  independent of polarity (an explicit `params.flavor` does not suppress it)
+  and looks each device up by `(name, device_class)`, so the `1` that names a
+  PFET, a resistor and a capacitor at once resolves correctly. An explicit
+  `params.voltage_flavor` always wins and is never rewritten, but one that
+  contradicts the model (`native` is the same marker as `nvt`) warns, and a
+  group whose devices want different markers warns and uses the first
+  device's. A `plain-element` netlist names no model, so nothing is derived
+  for it. Other PDK families and sky130's read-only `hvt` model have no
+  derived marker.
 
 ## See also
 
