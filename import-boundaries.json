@@ -348,6 +348,7 @@
         "klayout_tools.extract_detect_diode_near_miss",
         "klayout_tools.extract_detect_markers",
         "klayout_tools.extract_detect_substrate_label",
+        "klayout_tools.extract_device_corrections",
         "klayout_tools.extract_runset",
         "klayout_tools.extract_runset_flags",
         "klayout_tools.extract_runset_labels",
@@ -723,7 +724,8 @@
         "klayout_tools.netlist_pdk",
         "klayout_tools.netlist_diff",
         "klayout_tools.netlist_port_order",
-        "klayout_tools.netlist_resistor_recovery"
+        "klayout_tools.netlist_resistor_recovery",
+        "klayout_tools.netlist_xschem"
       ]
     },
     "pdk": {
@@ -2306,102 +2308,6 @@
   ],
   "shared_private_permissions": [
     {
-      "consumer": "klayout_tools.sim_osdi_pin",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_resolve_relative",
-      "reason": "Issue #5227: resolve_osdi_preload moved verbatim out of sim.py, which already imports this helper; promote to public with the other _paths importers."
-    },
-    {
-      "consumer": "klayout_tools.corner_matrix",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_load_request_json",
-      "reason": "Issue #4045: loads the request JSON with the same error handling as sim/characterize; promote to a public name when _paths is next reworked."
-    },
-    {
-      "consumer": "klayout_tools.eval",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_load_request_json",
-      "reason": "Issue #5485: the descriptor/candidate file branch must handle unreadable and non-UTF-8 files exactly as every other verb does; its hand-rolled copy dropped both and tracebacked past the error envelope. Promote to a public name when _paths is next reworked."
-    },
-    {
-      "consumer": "klayout_tools.yield_sensitivity",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_load_request_json",
-      "reason": "Issue #5485: reads the samples document with the shared error handling; its hand-rolled copy omitted UnicodeDecodeError and tracebacked past the error envelope. Promote to a public name when _paths is next reworked."
-    },
-    {
-      "consumer": "klayout_tools.cli._request_file",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_load_request_json",
-      "reason": "Issue #5540: load_request_file delegates to the shared loader so the route/gen-compose/layout-plan request reads cannot drift from it again; all four hand-rolled copies omitted UnicodeDecodeError. Promote to a public name when _paths is next reworked."
-    },
-    {
-      "consumer": "klayout_tools.socket_check",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_load_request_json",
-      "reason": "Issue #5540: _load_descriptor's hand-rolled read omitted UnicodeDecodeError and tracebacked past the error envelope. Promote to a public name when _paths is next reworked."
-    },
-    {
-      "consumer": "klayout_tools.tap_distance",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_load_request_json",
-      "reason": "Issue #5540: _load_net_spec's hand-rolled read omitted UnicodeDecodeError and tracebacked past the error envelope. Promote to a public name when _paths is next reworked."
-    },
-    {
-      "consumer": "klayout_tools.arith_gen",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_load_request_json",
-      "reason": "Issue #5540: _load_cell_map's hand-rolled read omitted UnicodeDecodeError and tracebacked past the error envelope. Promote to a public name when _paths is next reworked."
-    },
-    {
-      "consumer": "klayout_tools.gen_compose",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_load_request_json",
-      "reason": "Issue #5540: load_generator_report_arg's hand-rolled read omitted UnicodeDecodeError and tracebacked past the error envelope. Promote to a public name when _paths is next reworked."
-    },
-    {
-      "consumer": "klayout_tools.erc_keepouts",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_reject_unknown_keys",
-      "reason": "Keepout declarations use the same indexed key validation and _comment convention as the other ERC spec objects."
-    },
-    {
-      "consumer": "klayout_tools.erc_disclosure",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_reject_unknown_keys",
-      "reason": "Issue #4820: floating_gate_allowed spec validation split out of erc.py, which already imports this helper; promote to a public name when _paths is next reworked."
-    },
-    {
-      "consumer": "klayout_tools.place_and_route",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_reject_unknown_keys",
-      "reason": "Request-shape validation of the outputs object, mirroring klt synthesize (issue #4231); promote to a public name when _paths is next reworked."
-    },
-    {
-      "consumer": "klayout_tools.place_and_route_merge_only",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_load_request_json",
-      "reason": "Issue #7721: the --from-def entry point loads the same request envelope (same error handling) as load_request; promote to a public name when _paths is next reworked."
-    },
-    {
-      "consumer": "klayout_tools.place_and_route_merge_only",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_reject_unknown_keys",
-      "reason": "Issue #7721: the --from-def entry point rejects unknown request keys against the same allowed-key list as load_request; promote to a public name when _paths is next reworked."
-    },
-    {
-      "consumer": "klayout_tools.synthesize",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_reject_unknown_keys",
-      "reason": "Request-shape validation helper shared with _devices (issue #3466); promote to a public name when _paths is next reworked."
-    },
-    {
-      "consumer": "klayout_tools.synthesize_abc",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_reject_unknown_keys",
-      "reason": "Validate the synthesis subobject with the same request-key rules as its parent (issue #6915)."
-    },
-    {
       "consumer": "klayout_tools.route_labelled",
       "exporter": "klayout_tools.gen_compose_routing",
       "symbol": "_pdk_family",
@@ -2409,33 +2315,9 @@
     },
     {
       "consumer": "klayout_tools.route_request",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_resolve_relative",
-      "reason": "Issue #5205: `klt route` reuses the existing shared helper rather than duplicating it; promote to a public/shared name when next reworked."
-    },
-    {
-      "consumer": "klayout_tools.route_request",
       "exporter": "klayout_tools.gen_compose_port_access",
       "symbol": "_parse_layer_pair",
       "reason": "Issue #8241: a `klt route` position pin's optional `layer` is validated exactly like a `ports_from_labels` `layers[]` item, so the two request shapes cannot drift on what a layer pair is; promote to a public/shared name when next reworked."
-    },
-    {
-      "consumer": "klayout_tools.pex_dry_run",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_resolve_relative",
-      "reason": "Issue #5464: `klt pex --dry-run` resolves a testbench's `netlist` field against its request directory with the same helper `pex.py`'s own first pass uses, so the dry run cannot resolve it differently; promote to public with the other _paths importers."
-    },
-    {
-      "consumer": "klayout_tools.em",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_load_request_json",
-      "reason": "Issue #5616: loads the em request with the same error handling as sim/corner_matrix; promote to a public name when _paths is next reworked."
-    },
-    {
-      "consumer": "klayout_tools.sim_regrade_run",
-      "exporter": "klayout_tools._paths",
-      "symbol": "_resolve_relative",
-      "reason": "Issue #6778: the derived regrade request rewrites its path-bearing refs absolute against the original request's directory, the same helper sim.py itself imports; promote to a public name with the other _paths importers."
     },
     {
       "consumer": "klayout_tools.lvs_substrate",
@@ -2446,84 +2328,6 @@
   ],
   "legacy_exceptions": {
     "private_symbols": [
-      {
-        "consumer": "klayout_tools.characterize",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_load_request_json",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.characterize",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_resolve_relative",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.cli._request_document",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_resolve_relative",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.design_centering",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_load_request_json",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.drc",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_load_request_json",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.equiv",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_load_request_json",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.erc",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_load_spec_json",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.erc",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_reject_unknown_keys",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.erc_spec",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_reject_unknown_keys",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.erc_spec",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_validate_via_entries",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.extract",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_load_request_json",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.functional_verification",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_load_request_json",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.gen_compose",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_resolve_relative",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
       {
         "consumer": "klayout_tools.gen_compose_via_cuts",
         "exporter": "klayout_tools.gen",
@@ -2562,20 +2366,8 @@
       },
       {
         "consumer": "klayout_tools.layout_plan",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_resolve_relative",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.layout_plan",
         "exporter": "klayout_tools.gen",
         "symbol": "_GENERATOR_SPECS",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.layout_plan_execute",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_resolve_relative",
         "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
       },
       {
@@ -2591,36 +2383,6 @@
         "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
       },
       {
-        "consumer": "klayout_tools.lvs",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_load_request_json",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.lvs",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_resolve_relative",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.lvs_netgen",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_resolve_relative",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.mom",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_load_spec_json",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.mom",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_reject_unknown_keys",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
         "consumer": "klayout_tools.pdk_pcell",
         "exporter": "klayout_tools.gen",
         "symbol": "_PARAM_TYPE_NAMES",
@@ -2630,132 +2392,6 @@
         "consumer": "klayout_tools.pdk_pcell",
         "exporter": "klayout_tools.gen",
         "symbol": "_coerce_param",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.pex",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_resolve_relative",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.place_and_route",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_count_spef_nets_annotated",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.place_and_route",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_load_request_json",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.place_and_route",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_tcl_net_list",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.place_and_route_sta",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_count_spef_nets_annotated",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.place_and_route_sta",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_tcl_net_list",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.post_route_sta",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_count_spef_nets_annotated",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.post_route_sta",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_load_request_json",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.post_route_sta",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_tcl_net_list",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.power",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_load_spec_json",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.power",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_reject_unknown_keys",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.power",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_validate_via_entries",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.sim",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_load_request_json",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.sim",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_resolve_relative",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.sim_staging",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_resolve_relative",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.size",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_load_request_json",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.synthesize",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_load_request_json",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.techmap",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_load_request_json",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.techmap",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_resolve_relative",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.yield_campaign",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_load_request_json",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.yield_campaign",
-        "exporter": "klayout_tools._paths",
-        "symbol": "_resolve_relative",
         "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
       }
     ],

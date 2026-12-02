@@ -14,6 +14,20 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`klt layout-plan` accepts an explicit `null` for `rows[].spacing_um`**
+  (issue #8660, 2026-12-02, additive — no `schema_version` change): the
+  normalized plan has echoed an omitted `spacing_um` as `null` since #8613,
+  but the request parser refused that `null` (`request.rows[N].spacing_um
+  must be a number`, exit 2) while the same row's `margin_um: null` was
+  accepted, so a response's `rows[]` could not be copied back into a
+  request. Omission and `null` now mean the same thing for both fields —
+  derive the gap at execute time — and a number, including `0.0`, still
+  overrides it. `docs/schemas/layout-plan-request.schema.json` admits
+  `number | null` for both `spacing_um` and `margin_um` (the latter was
+  already accepted by the parser but rejected by the published schema),
+  keeping `minimum: 0`. Strings, booleans and negative numbers remain usage
+  errors.
+
 - **`klt layout-plan execute` derives a `cap_array` group's plate from the
   netlist capacitor** (issue #8615, 2026-12-02, no JSON shape change —
   `resolved_params` and `warnings[]` gain values, no new fields): the digest

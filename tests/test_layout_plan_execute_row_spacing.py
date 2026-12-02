@@ -70,15 +70,21 @@ def _offsets(response):
         ([0.2, 0.2, 0.8], [0.2, 0.8]),
     ],
 )
+@pytest.mark.parametrize("explicit_null", [False, True], ids=["omitted", "null"])
 def test_row_omitted_spacing_um_derives_each_pair_gap(
-    tmp_path, pdk_root, empty_netlist, clearances, expected_gaps
+    tmp_path, pdk_root, empty_netlist, clearances, expected_gaps, explicit_null
 ):
     ids = ["a", "b", "c"]
     groups = [
         _strip_group(gid, 2.0, 1.0, spacing_um=clearance)
         for gid, clearance in zip(ids, clearances, strict=True)
     ]
-    rows = [{"order": ids, "align": "bottom"}]
+    row = {"order": ids, "align": "bottom"}
+    if explicit_null:
+        # issue #8660: an explicit JSON null is the same request as omitting
+        # the key, so it must select the same per-pair derivation.
+        row["spacing_um"] = None
+    rows = [row]
     request = _geometry_request(tmp_path, pdk_root, empty_netlist, groups, rows)
     response = execute_layout_plan_document(request, request_dir=str(tmp_path))
     assert exit_code_for(response) == 0
