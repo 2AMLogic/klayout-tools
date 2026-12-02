@@ -61,6 +61,12 @@ def _run_render(tmp_path: Path, labels: str | None) -> dict:
         DECK="sky130",
         VERBS="render",
         OUTPUT_DIR=str(out),
+        DRC_ENGINE="",
+        DRC_DECK_FILE="",
+        DRC_PDK="",
+        DRC_PDK_ROOT="",
+        DRC_DECK_VARS="",
+        DRC_TIMEOUT_S="",
         GITHUB_OUTPUT=str(tmp_path / "github-output"),
     )
     if labels is not None:

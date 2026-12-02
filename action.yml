@@ -71,10 +71,59 @@ inputs:
     default: "drc,layout-metrics"
   deck:
     description: >-
-      DRC/precheck rule deck (the `--deck` value passed to `klt drc` /
-      `klt precheck` / `klt layout-metrics`): sky130 or gf180mcu.
+      Curated deck for DRC, precheck and layout-metrics (sky130 or gf180mcu).
+      Native-only DRC selects its deck using drc-deck-file or the PDK.
     required: false
     default: "sky130"
+  drc-engine:
+    description: >-
+      `klt drc --engine` for the `drc` verb only: `klayout` runs a
+      PDK-native deck through the standalone KLayout application (the
+      engine docs/cli/drc.md's "Large layouts" recommends beyond ~50 k
+      placements), `both` runs it beside the curated `deck`. Empty (default)
+      = the curated `deck`, as before. The action installs neither the
+      `klayout` binary nor a PDK -- the prerequisites are listed in
+      docs/guides/github-action.md's "Large layouts" section.
+    required: false
+    default: ""
+  drc-deck-file:
+    description: >-
+      `klt drc --deck-file` for the `drc` verb: an explicit KLayout DRC-DSL
+      deck (.lydrc/.drc), overriding `drc-pdk`/`drc-pdk-root`. Empty = the
+      CLI's own deck discovery.
+    required: false
+    default: ""
+  drc-pdk:
+    description: >-
+      `klt drc --pdk` for the `drc` verb: the PDK variant (e.g. `sky130A`)
+      whose native deck the CLI resolves for `drc-engine: klayout`. Empty =
+      none.
+    required: false
+    default: ""
+  drc-pdk-root:
+    description: >-
+      `klt drc --pdk-root` for the `drc` verb: the installed PDK root the
+      variant is resolved from, overriding $PDK_ROOT. Empty = the CLI's
+      search order.
+    required: false
+    default: ""
+  drc-deck-vars:
+    description: >-
+      Extra deck globals for the `drc` verb: one `NAME=VALUE` per nonempty
+      line, each passed as its own `--deck-var` (a value may contain
+      spaces). Empty = none.
+    required: false
+    default: ""
+  drc-timeout-s:
+    description: >-
+      Wall-clock budget in seconds for the native DRC subprocess (`klt drc
+      --timeout-s`; applies to `drc-engine: klayout` and `both`, never to
+      the curated deck). A native-only timeout produces a DRC error. In both
+      mode the cross-check report records the native failure. Remaining
+      verbs still run. Empty = the CLI default (300 s). Leave room for the later steps in the job's own
+      `timeout-minutes`: a job-level timeout cancels them instead.
+    required: false
+    default: ""
   fetch-pdk:
     description: >-
       Fetch the pinned lambdapdk data set via this action's own
@@ -239,6 +288,12 @@ runs:
         VERBS: ${{ inputs.verbs }}
         DECK: ${{ inputs.deck }}
         OUTPUT_DIR: ${{ inputs.output-dir }}
+        DRC_ENGINE: ${{ inputs.drc-engine }}
+        DRC_DECK_FILE: ${{ inputs.drc-deck-file }}
+        DRC_PDK: ${{ inputs.drc-pdk }}
+        DRC_PDK_ROOT: ${{ inputs.drc-pdk-root }}
+        DRC_DECK_VARS: ${{ inputs.drc-deck-vars }}
+        DRC_TIMEOUT_S: ${{ inputs.drc-timeout-s }}
         RENDER_LABELS: ${{ inputs.render-labels }}
       run: |
         # GitHub Actions always invokes composite `shell: bash` steps as
@@ -281,6 +336,24 @@ runs:
         drc_report_current=false
         : > "$OUTPUT_DIR/.report-files"
 
+        # Native-deck options for the `drc` verb only (issue #8707), appended
+        # only when set so an omitted input keeps its CLI default; with none
+        # set DRC runs the curated deck as before. The CLI validates the
+        # NAME=VALUE pairs and enforces the native timeout.
+        drc_deck=(--deck "$DECK")
+        if [[ "$DRC_ENGINE" == klayout ]]; then
+          drc_deck=()
+        fi
+        drc_args=()
+        [[ -n "$DRC_ENGINE" ]] && drc_args+=(--engine "$DRC_ENGINE")
+        [[ -n "$DRC_DECK_FILE" ]] && drc_args+=(--deck-file "$DRC_DECK_FILE")
+        [[ -n "$DRC_PDK" ]] && drc_args+=(--pdk "$DRC_PDK")
+        [[ -n "$DRC_PDK_ROOT" ]] && drc_args+=(--pdk-root "$DRC_PDK_ROOT")
+        while IFS= read -r deck_var; do
+          [[ "$deck_var" =~ ^[[:space:]]*$ ]] || drc_args+=(--deck-var "$deck_var")
+        done <<< "$DRC_DECK_VARS"
+        [[ -n "$DRC_TIMEOUT_S" ]] && drc_args+=(--timeout-s "$DRC_TIMEOUT_S")
+
         IFS=',' read -ra verb_list <<< "$VERBS"
         for raw_verb in "${verb_list[@]}"; do
           verb="$(echo "$raw_verb" | xargs)"
@@ -296,7 +369,11 @@ runs:
               opened_report=false
               {
                 opened_report=true
-                klt "$verb" "$LAYOUT" --deck "$DECK" --format json
+                if [[ "$verb" == drc ]]; then
+                  klt drc "$LAYOUT" "${drc_deck[@]}" --format json "${drc_args[@]}"
+                else
+                  klt "$verb" "$LAYOUT" --deck "$DECK" --format json
+                fi
               } > "$out"
               exit_code=$?
               if [[ "$verb" == drc ]]; then drc_report_current=$opened_report; fi
