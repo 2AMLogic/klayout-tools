@@ -22,7 +22,7 @@ loads). This doc carries the reasoning, the outcome vocabulary, and the audit.
 | Curator | `gh api rate_limit`, min(core, graphql) under ~500 or unreadable → refuse `pool_gate` | one live REST read of `issues/<N>`: `pull_request != null` → refuse `target_is_pr` | same read: `closed`, `loom:frozen`, any `loom:operator*` label, a hard-exclusion label → refuse | `loom:curating`; **no lease yet** (see "Gaps") | `claim-staleness.sh check --label loom:curating` |
 | Judge | none (the role runner's pool gate runs before spawn) | one live REST read of `issues/<N>`: `pull_request == null` → refuse `target_is_issue` | same read: `closed` (also merged), `loom:frozen`, any `loom:operator*` label → refuse; verdict label without `loom:review-requested` → `noop already_judged`; no stage label (`loom:review-requested`, `loom:reviewing`, a verdict label; a priority label alone does not count) → Fallback Queue rules (review only, never claim) | `lease pr claim --role judge`, then `loom:reviewing` | `claim-staleness.sh check --label loom:reviewing` |
 | Doctor | none (as Judge) | one live read of `forge pr view <N>` (#14939): its non-zero exit names an issue number or a failed read | same read: `CLOSED` or `MERGED`, `loom:frozen`, any `loom:operator*` label → refuse; `.headRefOid` is the claim's head | `lease pr claim --role doctor`, then `loom:treating` | `claim-staleness.sh check --label loom:treating` |
-| Builder | none (as Judge) | `forge check-claim <N>` → `TARGET_IS_PR` | same probe → `CLOSED`, `FROZEN`, `OPERATOR`, `OPEN_PR`, `MERGED_PR`, `TRIAGE`; a hard-exclusion label → refuse | `loom:issue` → `loom:building`; `worktree.sh` runs `lease ensure` | `check-claim`'s `BUILDING` / `LEASE_ALREADY_HELD` / `BRANCH_EXISTS`, unless the invoker holds the claim |
+| Builder | none (as Judge) | `forge check-claim <N>` → `TARGET_IS_PR` | same probe → `CLOSED`, `FROZEN`, `OPERATOR`, `TRACKER`, `OPEN_PR`, `MERGED_PR`, `TRIAGE`; a hard-exclusion label → refuse | `loom:issue` → `loom:building`; `worktree.sh` runs `lease ensure` | `check-claim`'s `BUILDING` / `LEASE_ALREADY_HELD` / `BRANCH_EXISTS`, unless the invoker holds the claim |
 
 Why each gate sits where it does:
 
@@ -39,7 +39,8 @@ Why each gate sits where it does:
   `pull_request` (kind), `state` and `labels` together. It is REST (the core
   pool, not GraphQL) and live, never cached, because it gates a claim.
   Builder gets the same three answers from `forge check-claim`, whose label
-  leg requests `labels,state,url` (the `CLOSED` token was added here).
+  leg requests `labels,state,url` (the `CLOSED` token was added here) — and,
+  since #16137, `body`, for the tracker answer below.
 - **On Gitea the read is `loom-daemon forge pr view <N>` (#14939).** `gh`
   cannot resolve a Gitea remote (`none of the git remotes point to a known
   GitHub host`) and refuses the `host:port` of its origin as a hostname, so
@@ -52,7 +53,13 @@ Why each gate sits where it does:
   missing credential, an unreadable answer — is itself the kind probe.
 - **Skip labels refuse without a write.** `loom:frozen` means only a human
   removes it, so a targeted role must not comment on it, relabel it or claim
-  it. The same holds for a hard-exclusion label (`hard-exclusion-labels.sh`).
+  it. The same holds for a hard-exclusion label (`hard-exclusion-labels.sh`)
+  and for the tracker marker (`label-state-machine.md` § "Tracker marker",
+  #10886): a body with `<!-- loom:tracker -->` alone on a line is a living
+  tracker, and Builder's `forge check-claim` refuses it with `TRACKER` —
+  `worktree.sh`'s `--force-claim` create path included, since the token is
+  never overridable (#16137). The step classifier already skips it (#13244);
+  this closes the hand-claim and finding-work paths.
 - **A dispatcher-held claim is the invoker's, not a peer's.** A daemon sweep
   flips `loom:issue → loom:building` and publishes a lease before it spawns
   the session, and says so through `LOOM_SWEEP_CLAIM_OWNED=<N>`. An in-session
@@ -79,7 +86,7 @@ Why each gate sits where it does:
     claim and lease.`
 
   The never-overridable tokens (`TARGET_IS_PR`, `CLOSED`, `FROZEN`,
-  `OPERATOR`, `OPEN_PR`, `MERGED_PR`, `TRIAGE`) refuse whoever claimed. A step engine that pre-claims a Builder
+  `OPERATOR`, `TRACKER`, `OPEN_PR`, `MERGED_PR`, `TRIAGE`) refuse whoever claimed. A step engine that pre-claims a Builder
   step must export the same `LOOM_SWEEP_CLAIM_OWNED=<N>`, or not pre-claim.
 - **The step engine pre-takes only the lease for every other role (#11906).**
   Judge, Doctor, Curator and Champion read a fresh claim label as another
@@ -95,7 +102,7 @@ Why each gate sits where it does:
   attended `/loom:builder <N>` told to resume or force a claim (the
   operator's own crashed run, say) passes `BUILDING` / `LEASE_ALREADY_HELD` /
   `BRANCH_EXISTS`, exactly as `check-claim --force-claim` does. It never
-  passes the seven never-overridable tokens.
+  passes the eight never-overridable tokens.
 
 ### The `loom:operator` skip (#11861)
 
@@ -180,7 +187,7 @@ spelling of the Judge's `--skip-reason`, is the `ci_pending` token below.
 | `noop` | `no_changes_needed` | Builder | the `.no-changes-needed` marker |
 | `noop` | `nothing_to_add` | Curator | the issue already meets the Quality Checklist and was curated before |
 | `refused` | `target_is_pr`, `target_is_issue` | issue roles, PR roles | gate 2 |
-| `refused` | `closed`, `frozen`, `hard_excluded`, `open_pr`, `merged_pr`, `triage`, `branch_exists` | as gate 3 applies | gate 3; `check-claim` tokens |
+| `refused` | `closed`, `frozen`, `hard_excluded`, `open_pr`, `merged_pr`, `triage`, `tracker`, `branch_exists` | as gate 3 applies | gate 3; `check-claim` tokens |
 | `refused` | `claimed`, `claim_lost`, `head_moved` | all | a fresh peer claim or lease; Judge's verdict-time CAS recheck |
 | `refused` | `pool_gate` | Curator | gate 1 |
 | `failed` | `probe_failed`, `crashed`, `unclassified` | all | a gate read that could not answer (`check-claim` exit 5, a failed REST read); everything else |

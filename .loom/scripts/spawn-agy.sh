@@ -16,22 +16,42 @@
 #      the credential MUST come from the gemini API-key pool the worker
 #      process selected (manifest credentialPool), never from a stored
 #      session, or the pilot's shared maxConcurrent cap is bypassable.
-#   2. An explicit read-only PERMISSION POLICY (issue #15474). `--sandbox` is
-#      terminal containment, not a permission policy: since v1.5.7 a headless
-#      run starts in `auto` mode wherever that mode is available, where
-#      workspace file edits and sandboxed commands run without approval, and
-#      an approval headless mode cannot give is a soft denial that still
-#      exits 0. So the policy is pinned in the per-launch settings file — the
-#      default execution mode, `toolPermission: request-review`, and explicit
-#      rules the vendor documents as taking precedence over every mode: the
-#      workspace readable through the file-read tool, file writes, shell
-#      commands and MCP tools denied. The file is written both to the path
-#      the `--settings` argument names and to the CLI's documented default
+#   2. An explicit PERMISSION POLICY (issue #15474), in one of two profiles
+#      (#16158). `--sandbox` is terminal containment, not a permission policy:
+#      since v1.5.7 a headless run starts in `auto` mode wherever that mode is
+#      available, where workspace file edits and sandboxed commands run
+#      without approval, and an approval headless mode cannot give is a soft
+#      denial that still exits 0. So the policy is pinned in the per-launch
+#      settings file — the default execution mode, `toolPermission:
+#      request-review`, and explicit rules the vendor documents as taking
+#      precedence over every mode. The file is written both to the path the
+#      `--settings` argument names and to the CLI's documented default
 #      settings location under the isolated HOME, so it holds whether or not
 #      the binary honours `--settings`. `--sandbox` stays on the argv for
 #      containment only. Whether the pinned binary honours these keys and
 #      rules is verified live, not trusted (see the agy section of
 #      defaults/docs/runtime-adapters.md).
+#
+#      READ-ONLY, the default for every launch that is not a worker-role
+#      launch: the workspace readable through the file-read tool; file writes,
+#      shell commands and MCP tools denied.
+#
+#      WORKER, for a launch whose LOOM_ROLE names a role whose manifest
+#      declares a non-empty `runtimeRequirements` (Builder, Doctor, Judge):
+#      native file writes and shell commands STAY denied, and every write and
+#      command goes through Loom's guarded MCP server (`loom-daemon
+#      native-mcp`: loom_read/loom_write/loom_edit/loom_bash, the surface the
+#      native harnesses use, behind the same worktree policy,
+#      destructive-command policy and mutation lock). The server is
+#      registered per launch under the isolated HOME at
+#      `.gemini/config/mcp_config.json` — never through `--settings`, which
+#      rejects `mcpServers` — and admitted by `mcp(<server>/*)` with NO
+#      `mcp(*)` deny, which would beat that allow. No allow rule names a
+#      native write: a path-scoped one is not enforceable on this CLI (#16157).
+#      The launch must name the directory those tools run in through
+#      LOOM_WORKTREE_PATH — absolute, existing, and free of a character the
+#      read rule cannot quote — or it REFUSES at 78 before anything is created
+#      or run.
 #   3. The self-update kill switch (issue #15474). An enabled updater
 #      replaces the binary in place, which silently moves a version pin, so
 #      the child gets AGY_CLI_DISABLE_AUTO_UPDATE=true unless the environment
@@ -203,6 +223,175 @@ if [[ "$AGY_WORKSPACE" =~ [[:cntrl:]] ]]; then
         'launch from a workspace whose path has no control characters'
 fi
 
+# ---- The policy profile (#16158) ------------------------------------------
+# A worker-role launch is one whose LOOM_ROLE names a role whose manifest
+# declares a non-empty `runtimeRequirements` — the fact admission reads
+# (`check-runtime-capabilities.sh`, `runtime_admission`), so the policy follows
+# the role's own declaration rather than a second list of role names here.
+# Every other launch — no role, a name that is not a role, a role with no
+# requirements — gets the read-only policy. The manifest is read the way
+# `guard-worktree-paths.sh` and `spawn-claude.sh` read one: next to this
+# script's directory, `.loom/roles/` in an installed tree and
+# `defaults/roles/` in a source checkout. Everything below refuses BEFORE the
+# per-launch HOME exists, so a refused launch leaves nothing behind.
+
+# _agy_canonical_role <name> — the role's canonical key on stdout, or status 1
+# when the name is not a role. Mirrors `runtime_admission::canonical_role`:
+# case-insensitive, `_` reads as `-`, and every alias resolves to the manifest
+# the daemon admits it against. `sweep-lifecycle` is admitted against Builder's
+# manifest and reads Builder's here too.
+_agy_canonical_role() {
+    local role
+    role="$(printf '%s' "$1" | tr -d '[:space:]' | tr '[:upper:]_' '[:lower:]-')"
+    case "$role" in
+        curator|issue-curator) printf 'curator\n' ;;
+        judge|code-review-specialist|ratification-ee|ratification-market) printf 'judge\n' ;;
+        builder|development-worker) printf 'builder\n' ;;
+        doctor|pr-fixer) printf 'doctor\n' ;;
+        champion|auditor|guide|architect|hermit|driver) printf '%s\n' "$role" ;;
+        loom|sweep-lifecycle|sweep) printf 'sweep-lifecycle\n' ;;
+        *) return 1 ;;
+    esac
+}
+
+# _agy_role_manifest <canonical> — the role manifest admission reads.
+_agy_role_manifest() {
+    local lookup="$1"
+    if [[ "$lookup" == sweep-lifecycle ]]; then
+        lookup=builder
+    fi
+    printf '%s\n' "$_SCRIPT_DIR/../roles/$lookup.json"
+}
+
+# _agy_has_rule_metachar <path> — status 0 when the path holds a character the
+# `read_file(<path>)` rule cannot quote: the glob and brace metacharacters,
+# and the parenthesis that delimits the rule's own argument. No escape form
+# for any of them is verified on the pinned build, so none is attempted.
+_agy_has_rule_metachar() {
+    local path="$1" i char
+    for ((i = 0; i < ${#path}; i++)); do
+        char="${path:i:1}"
+        case "$char" in
+            '*'|'?'|'['|']'|'{'|'}'|'('|')') return 0 ;;
+        esac
+    done
+    return 1
+}
+
+# _agy_workspace_root — the root the guarded server is anchored to: where
+# `.loom/` lives, so its policy hooks, roles and config resolve. The
+# dispatcher's LOOM_WORKSPACE when it named one (the daemon's own first
+# choice), else the checkout the launch directory belongs to, else the launch
+# directory itself.
+_agy_workspace_root() {
+    if [[ -n "${LOOM_WORKSPACE:-}" ]]; then
+        printf '%s\n' "$LOOM_WORKSPACE"
+        return 0
+    fi
+    local common
+    common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || true
+    if [[ "$common" == /* ]]; then
+        common="$(cd "$common" 2>/dev/null && pwd -P)" || true
+        if [[ -n "$common" ]]; then
+            printf '%s\n' "$(dirname "$common")"
+            return 0
+        fi
+    fi
+    printf '%s\n' "$AGY_WORKSPACE"
+}
+
+_AGY_PROFILE=read-only
+_AGY_ROLE=""
+_AGY_NAMED_ROLE="${LOOM_ROLE:-}"
+if [[ -n "${_AGY_NAMED_ROLE//[[:space:]]/}" ]]; then
+    if _AGY_ROLE="$(_agy_canonical_role "$_AGY_NAMED_ROLE")"; then
+        if ! command -v jq >/dev/null 2>&1; then
+            _agy_refuse "the permission policy" "role '$_AGY_NAMED_ROLE'" \
+                'names a role whose worker or read-only policy is read from its manifest, and jq is not on PATH to read it' \
+                'install jq, or launch without LOOM_ROLE for the read-only policy'
+        fi
+        _agy_manifest="$(_agy_role_manifest "$_AGY_ROLE")"
+        _agy_declares=""
+        # `true` / `false` for a manifest admission would read; `malformed`
+        # for a `runtimeRequirements` that is not an array of capability
+        # names, which admission rejects as a malformed manifest.
+        if ! _agy_declares="$(jq -r '
+                if has("runtimeRequirements") | not then false
+                elif (.runtimeRequirements | type) != "array" then "malformed"
+                elif (.runtimeRequirements | all(.[]; type == "string")) | not then "malformed"
+                else (.runtimeRequirements | length > 0)
+                end' "$_agy_manifest" 2>/dev/null)"; then
+            _agy_refuse "the permission policy" "role manifest '$_agy_manifest'" \
+                "could not be read as JSON, so the policy for role '$_AGY_NAMED_ROLE' cannot be determined and a guess could hand a worker a read-only run that exits 0" \
+                'restore the role manifest (.loom/roles/<role>.json; .loom/scripts/resync-installed.sh), or launch without LOOM_ROLE for the read-only policy'
+        fi
+        if [[ "$_agy_declares" != true && "$_agy_declares" != false ]]; then
+            _agy_refuse "the permission policy" "role manifest '$_agy_manifest'" \
+                "declares runtimeRequirements in a shape the policy cannot be determined from (expected an array of capability names) for role '$_AGY_NAMED_ROLE'" \
+                'repair the role manifest runtimeRequirements, or launch without LOOM_ROLE for the read-only policy'
+        fi
+        if [[ "$_agy_declares" == true ]]; then
+            _AGY_PROFILE=worker
+        fi
+    fi
+fi
+
+_AGY_WORKTREE=""
+_AGY_ROOT=""
+if [[ "$_AGY_PROFILE" == worker ]]; then
+    # The directory the guarded tools run in, which the read rule names and
+    # the worktree guard confines writes to. It has to be named: a
+    # role-tagged launch that reaches this adapter without one would
+    # otherwise lean on the sentinel-derived fallback in guard-worktree-paths.sh
+    # for a runtime whose terminal sandbox is unavailable on the measured
+    # hosts (#16157), so the launch refuses instead.
+    _AGY_WORKTREE="${LOOM_WORKTREE_PATH:-}"
+    if [[ -z "$_AGY_WORKTREE" ]]; then
+        _agy_refuse "the worktree path" "LOOM_WORKTREE_PATH is unset" \
+            "and a role '$_AGY_NAMED_ROLE' launch runs its writes and commands through the guarded MCP server in that directory alone" \
+            'set LOOM_WORKTREE_PATH to the absolute path of the worktree this worker owns (.loom/scripts/worktree.sh <issue> creates it)'
+    fi
+    if [[ "$_AGY_WORKTREE" != /* ]]; then
+        _agy_refuse "the worktree path" "'$_AGY_WORKTREE'" \
+            'is relative, so the CLI, the guarded server and the worktree guard would each resolve it against a different directory' \
+            'set LOOM_WORKTREE_PATH to the absolute path of the worktree this worker owns'
+    fi
+    _AGY_WORKTREE="$(cd "$_AGY_WORKTREE" 2>/dev/null && pwd -P)" || true
+    if [[ -z "$_AGY_WORKTREE" || ! -d "$_AGY_WORKTREE" ]]; then
+        _agy_refuse "the worktree path" "'${LOOM_WORKTREE_PATH:-}'" \
+            'is not an existing directory the guarded tools can run in' \
+            'create the worktree first (.loom/scripts/worktree.sh <issue>), then set LOOM_WORKTREE_PATH to its absolute path'
+    fi
+    if [[ "$_AGY_WORKTREE" =~ [[:cntrl:]] ]]; then
+        _agy_refuse "the worktree path" "'$_AGY_WORKTREE'" \
+            'contains a control character and cannot be written into the permission policy' \
+            'use a worktree whose path has no control characters'
+    fi
+    if _agy_has_rule_metachar "$_AGY_WORKTREE"; then
+        _agy_refuse "the worktree path" "'$_AGY_WORKTREE'" \
+            'holds a character the read_file(<path>) rule cannot quote (* ? [ ] { } or a parenthesis), so the rule would not name this directory' \
+            'use a worktree whose path has none of those characters'
+    fi
+    _AGY_ROOT="$(_agy_workspace_root)"
+    if [[ "$_AGY_ROOT" != /* ]]; then
+        _agy_refuse "the workspace root" "LOOM_WORKSPACE='$_AGY_ROOT'" \
+            'is relative, so the guarded server could not anchor its policy hooks, roles and config' \
+            'set LOOM_WORKSPACE to the absolute path of the workspace, or launch from inside it with LOOM_WORKSPACE unset'
+    fi
+    _AGY_ROOT="$(cd "$_AGY_ROOT" 2>/dev/null && pwd -P)" || true
+    if [[ -z "$_AGY_ROOT" || ! -d "$_AGY_ROOT" ]]; then
+        _agy_refuse "the workspace root" "'${LOOM_WORKSPACE:-}'" \
+            'is not an existing directory the guarded server can be anchored to' \
+            'set LOOM_WORKSPACE to the workspace root, or launch from inside it with LOOM_WORKSPACE unset'
+    fi
+    if [[ "$_AGY_ROOT" =~ [[:cntrl:]] || "$_AGY_WORKER_BIN" =~ [[:cntrl:]] \
+        || "${LOOM_NATIVE_GUARD_DIR:-}" =~ [[:cntrl:]] || "${LOOM_DAEMON_SELF_BIN:-}" =~ [[:cntrl:]] ]]; then
+        _agy_refuse "the server registration" "the workspace, daemon or guard path of this launch" \
+            'contains a control character and cannot be written into mcp_config.json' \
+            'launch with paths that have no control characters'
+    fi
+fi
+
 # Minutes a per-launch HOME must have been abandoned before the launch-time
 # sweep below will reclaim it.
 AGY_HOME_MAX_AGE_MIN=1440
@@ -266,12 +455,53 @@ _agy_json_string() {
     printf '%s' "$s"
 }
 
-# The permission policy. Explicit rules beat every execution mode (deny >
-# ask > allow), so the denials hold even if the binary resolves `auto` mode;
-# `write_file(*)` and `command(*)` cover workspace and non-workspace targets,
-# inside and outside the terminal sandbox.
-printf '{"modelProvider": "gemini", "agentMode": "", "toolPermission": "request-review", "permissions": {"allow": ["read_file(%s)"], "deny": ["write_file(*)", "command(*)", "mcp(*)"]}}\n' \
-    "$(_agy_json_string "$AGY_WORKSPACE")" >"$AGY_SETTINGS"
+# _agy_json_array <item>... — a JSON array of the items, each a quoted string.
+_agy_json_array() {
+    local out="[" item
+    for item in "$@"; do
+        [[ "$out" == "[" ]] || out+=", "
+        out+="\"$(_agy_json_string "$item")\""
+    done
+    printf '%s' "$out]"
+}
+
+# _agy_json_object <key=value>... — a JSON object of string values.
+_agy_json_object() {
+    local out="{" pair
+    for pair in "$@"; do
+        [[ "$out" == "{" ]] || out+=", "
+        out+="\"$(_agy_json_string "${pair%%=*}")\": \"$(_agy_json_string "${pair#*=}")\""
+    done
+    printf '%s' "$out}"
+}
+
+# The permission policy, by profile. Explicit rules beat every execution mode
+# (deny > ask > allow), so the denials hold even if the binary resolves `auto`
+# mode. Both profiles deny `write_file(*)` and `command(*)`, which cover
+# workspace and non-workspace targets, inside and outside the terminal
+# sandbox. The read-only profile adds `mcp(*)`; the worker profile instead
+# allows exactly this launch's guarded server (`mcp(<server>/*)`), so no
+# other MCP tool is admitted — and MUST NOT carry `mcp(*)`, which would beat
+# that allow (#16157).
+_AGY_MCP_SERVER=""
+if [[ "$_AGY_PROFILE" == worker ]]; then
+    # Per-launch, like Kimi's server name: repository content that named a
+    # fixed server in a workspace-level config could shadow it for the next
+    # launch, but cannot match this launch's random HOME directory.
+    _AGY_MCP_SERVER="$(basename "$AGY_HOME")"
+    if [[ ! "$_AGY_MCP_SERVER" =~ ^[A-Za-z0-9-]+$ ]]; then
+        _agy_refuse "the MCP server name" "'$_AGY_MCP_SERVER'" \
+            'is the per-launch HOME directory name, and is not a plain identifier the mcp(<server>/*) rule can name' \
+            'launch with a TMPDIR under which mktemp -d gives plain directory names'
+    fi
+    _AGY_ALLOW=("read_file($_AGY_WORKTREE)" "mcp($_AGY_MCP_SERVER/*)")
+    _AGY_DENY=("write_file(*)" "command(*)")
+else
+    _AGY_ALLOW=("read_file($AGY_WORKSPACE)")
+    _AGY_DENY=("write_file(*)" "command(*)" "mcp(*)")
+fi
+printf '{"modelProvider": "gemini", "agentMode": "", "toolPermission": "request-review", "permissions": {"allow": %s, "deny": %s}}\n' \
+    "$(_agy_json_array "${_AGY_ALLOW[@]}")" "$(_agy_json_array "${_AGY_DENY[@]}")" >"$AGY_SETTINGS"
 chmod 600 "$AGY_SETTINGS"
 
 # The same policy at the CLI's documented default settings location, so it
@@ -280,6 +510,41 @@ mkdir -p "$AGY_HOME/.gemini/antigravity-cli"
 chmod 700 "$AGY_HOME/.gemini" "$AGY_HOME/.gemini/antigravity-cli"
 cp "$AGY_SETTINGS" "$AGY_HOME/.gemini/antigravity-cli/settings.json"
 chmod 600 "$AGY_HOME/.gemini/antigravity-cli/settings.json"
+
+# The guarded server of a worker-role launch, at the location `agy mcp add`
+# records a server in (#16157): under the per-launch HOME, where the CLI
+# reads it and repository content cannot reach it. `--settings` cannot carry
+# it (the CLI rejects the key), and the file is never written for a read-only
+# launch. The entry is the Kimi binding's shape: the daemon binary whose
+# floor this launch already verified, `native-mcp --workspace <root> --cwd
+# <worktree>`, the worktree as the server's own cwd, and the environment the
+# server and its guard hooks read (the same values they would derive from
+# --workspace, named so they hold even if the CLI hands its servers a
+# scrubbed environment). No credential value is in it.
+if [[ "$_AGY_PROFILE" == worker ]]; then
+    _AGY_GUARD_DIR="${LOOM_NATIVE_GUARD_DIR:-}"
+    if [[ -z "$_AGY_GUARD_DIR" ]]; then
+        if [[ -d "$_AGY_ROOT/.loom/hooks" ]]; then
+            _AGY_GUARD_DIR="$_AGY_ROOT/.loom/hooks"
+        else
+            _AGY_GUARD_DIR="$_AGY_ROOT/defaults/hooks"
+        fi
+    fi
+    AGY_MCP_CONFIG="$AGY_HOME/.gemini/config/mcp_config.json"
+    mkdir -p "$AGY_HOME/.gemini/config"
+    chmod 700 "$AGY_HOME/.gemini/config"
+    printf '{"mcpServers": {"%s": {"command": "%s", "args": %s, "cwd": "%s", "env": %s, "disabled": false}}}\n' \
+        "$(_agy_json_string "$_AGY_MCP_SERVER")" \
+        "$(_agy_json_string "$_AGY_WORKER_BIN")" \
+        "$(_agy_json_array native-mcp --workspace "$_AGY_ROOT" --cwd "$_AGY_WORKTREE")" \
+        "$(_agy_json_string "$_AGY_WORKTREE")" \
+        "$(_agy_json_object \
+            "LOOM_WORKSPACE=$_AGY_ROOT" \
+            "LOOM_NATIVE_TOOL_BIN=$_AGY_WORKER_BIN" \
+            "LOOM_NATIVE_GUARD_DIR=$_AGY_GUARD_DIR" \
+            "LOOM_DAEMON_SELF_BIN=${LOOM_DAEMON_SELF_BIN:-$_AGY_WORKER_BIN}")" >"$AGY_MCP_CONFIG"
+    chmod 600 "$AGY_MCP_CONFIG"
+fi
 
 # Guarded argv: the policy file, then containment (never agy's auto-approve
 # flag), then whatever survived screening, then the worker's own arguments.

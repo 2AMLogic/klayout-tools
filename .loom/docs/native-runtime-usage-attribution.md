@@ -227,7 +227,11 @@ and its `pi-ai` dependency (no fleet host had a captured run to survey):
 Each dispatch is selected by the caller's window over each message's own
 timestamp; each row keeps the exact session `id` from the stream's `session`
 header. Verify or backfill with `loom-daemon pi-usage --directory <root> --issue
-<N> [--messages] [--json]` (or `--role <role>`).
+<N> [--messages] [--json]` (or `--role <role>`). A step-dispatched session's own
+log (the "Pi step" source above) is read with `--role <step-role> --step <item>`
+— `--role builder --step 16164` reads `step-builder-16164.log` — where
+`<step-role>` is one of `curator`, `champion_promote`, `builder`, `judge`,
+`doctor`, `champion_merge` (#16265).
 
 **`tap_usage` reads the same shape (#8934).** It used to look for the counters on
 the `message_end` event itself rather than at `message.usage`, so a real Pi run
