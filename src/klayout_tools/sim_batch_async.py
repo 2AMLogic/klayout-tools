@@ -142,7 +142,8 @@ def submit_only(
 
     When ``artifacts_dir`` is given, the same ``batch-receipt.json`` the
     blocking path writes (issue #3065) is written after ``launch`` with
-    ``state: null``, so the job id survives the caller. The receipt is
+    ``state: null``, so the job id survives the caller; like the blocking
+    path's, it records the include-closure key (issue #8400). The receipt is
     best-effort: a write failure is a stderr warning, never a failed submit.
 
     A request the batch config splits (``max_units_per_job`` / ``split``
@@ -201,7 +202,9 @@ def submit_only(
         config=config,
         spec=spec,
         receipt_identity=sim_batch_receipt.corner_receipt_identity(
-            request, netlist_sha256
+            request,
+            netlist_sha256,
+            sim_batch_receipt.closure_identity(request, netlist_path),
         ),
         unit_count=len(corner_points),
         job_ceiling=job_ceiling,
@@ -285,7 +288,7 @@ def launch_prepared_job(
     spec: Any,
     unit_count: int,
     job_ceiling: dict[str, Any] | None,
-    receipt_identity: dict[str, str] | None = None,
+    receipt_identity: dict[str, Any] | None = None,
     artifacts_dir: str | None = None,
     runner: remote_transport.CommandRunner | None = None,
 ) -> dict[str, Any]:

@@ -7,16 +7,27 @@ import hashlib
 import json
 import os
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 from typing import Any
 
 from . import sim_staging
+from ._digest import normalize_sha256
 from .sim_batch_contract import BATCH_NETLIST_FILENAME, BATCH_REQUEST_FILENAME
 from .sim_batch_contract_spec import BatchJobSpec
+from .sim_batch_contract_worker import _bounded_str
 from .sim_errors import SimError
+from .sim_netlist_scope import CLOSURE_VERIFIED_BY, RUNNER_CLOSURE
 
 COLLECTED_NETLIST_MISMATCH = "batch_netlist_digest_mismatch"
+
+#: How a job spec labels its staged include inputs (:func:`sim_staging.
+#: _stage_netlist_with`); the deck is ``"netlist"``, model files ``"model ..."``.
+_INCLUDE_LABEL_PREFIX = "include "
+
+
+def _staged_digest(item: sim_staging.StagedFile) -> str:
+    return sim_staging.staged_input_sha256(item.content, item.local_path)
 
 
 def submitted_netlist_sha256(spec: BatchJobSpec, source_digest: str | None) -> str:
@@ -27,33 +38,113 @@ def submitted_netlist_sha256(spec: BatchJobSpec, source_digest: str | None) -> s
     return sim_staging.staged_input_sha256(deck.content, deck.local_path)
 
 
-def attached_netlist_sha256(request: dict[str, Any], netlist_path: str) -> str:
-    """Reconstruct the submitted netlist's flat include names for a collected job."""
+def submitted_include_digests(spec: BatchJobSpec) -> list[str]:
+    """The prepared spec's staged include digests, in resolution order (issue
+    #8400): what the runner hashes for the files the deck staged, rewritten
+    directives and all -- the include counterpart of
+    :func:`submitted_netlist_sha256`."""
+    return [
+        sim_staging.staged_input_sha256(item.content, item.local_path)
+        for item in spec.inputs
+        if item.label.startswith(_INCLUDE_LABEL_PREFIX)
+    ]
+
+
+def attached_staged_digests(
+    request: dict[str, Any], netlist_path: str
+) -> tuple[str, list[str]]:
+    """Reconstruct a collected job's staged inputs from the request's current
+    netlist: the staged top deck's digest and each staged include's, in
+    resolution order -- what the runner would hash, had this job staged these
+    very files. Staging errors are the collection-time ``SimError`` they
+    always were."""
     try:
-        deck = sim_staging.stage_netlist(
+        staged = sim_staging.stage_netlist(
             netlist_path,
             netlist_staged_name=BATCH_NETLIST_FILENAME,
             reserved_names=(BATCH_REQUEST_FILENAME,),
             roots=sim_staging.host_resolved_roots(request),
-        ).netlist
-        return sim_staging.staged_input_sha256(deck.content, deck.local_path)
+        )
     except (OSError, sim_staging.IncludeStagingError) as exc:
         raise SimError(f"cannot verify staged batch netlist: {exc}") from exc
+    return _staged_digest(staged.netlist), [
+        _staged_digest(item) for item in staged.includes
+    ]
+
+
+def runner_netlist_closure(
+    report: dict[str, Any] | None,
+) -> list[dict[str, Any]] | None:
+    """The include closure the runner's own ``klt sim`` reported (issue
+    #8400): the collected report's ``environment.netlist_closure``, bounded
+    (the report is untrusted input) and with the worker's ``path``/``scope``
+    dropped -- those name the *staged* files on the worker and carry no
+    comparable identity; the digests do. ``None`` when the runner reported
+    none (a runner predating #2799, an error envelope, ``netlist_closure_error``,
+    a malformed value), so "unreported" stays distinguishable from a value."""
+    env = report.get("environment") if isinstance(report, dict) else None
+    entries = env.get("netlist_closure") if isinstance(env, dict) else None
+    if not isinstance(entries, list):
+        return None
+    lifted: list[dict[str, Any]] = []
+    for entry in entries[: sim_staging.MAX_STAGED_INCLUDES + 1]:
+        if not isinstance(entry, dict):
+            continue
+        if "target" in entry:
+            lifted.append(
+                {
+                    "target": _bounded_str(entry.get("target")),
+                    "sha256": None,
+                    "unhashed_reason": _bounded_str(entry.get("unhashed_reason"), 40),
+                }
+            )
+        else:
+            lifted.append({"sha256": normalize_sha256(entry.get("sha256"))})
+    return lifted
 
 
 def check_collected_netlist(
-    job_id: str, report: dict[str, Any], expected_digest: Callable[[], str]
-) -> None:
-    reported = (report.get("environment") or {}).get("netlist_sha256")
+    job_id: str,
+    report: dict[str, Any],
+    expected_inputs: Callable[[], tuple[str, list[str]]],
+) -> dict[str, Any]:
+    """Refuse a collected report whose runner-hashed inputs are not the ones
+    this job staged: the top deck (issue #4971) and, since issue #8400, the
+    include closure -- compared as the *staged* bytes the runner hashed, never
+    the source files on this host. A runner that reported no digest, or no
+    closure, is checked only as far as its evidence goes.
+
+    Returns the ``environment.remote`` fragment carrying the runner's closure
+    evidence (:data:`~klayout_tools.sim_netlist_scope.RUNNER_CLOSURE`), with
+    :data:`~klayout_tools.sim_netlist_scope.CLOSURE_VERIFIED_BY` set once the
+    reported include digests matched the staged inputs."""
+    env = report.get("environment") or {}
+    closure = runner_netlist_closure(report)
+    reported = env.get("netlist_sha256")
     if reported is None:
-        return
-    expected = expected_digest()
-    if not isinstance(reported, str) or reported.lower() != expected.lower():
+        return {RUNNER_CLOSURE: closure}
+    expected_deck, expected_includes = expected_inputs()
+    if not isinstance(reported, str) or reported.lower() != expected_deck.lower():
         raise SimError(
-            f"batch job {job_id}: expected staged netlist sha256 {expected}, "
+            f"batch job {job_id}: expected staged netlist sha256 {expected_deck}, "
             f"runner reported {reported!r}",
             code=COLLECTED_NETLIST_MISMATCH,
         )
+    hashed = [entry["sha256"] for entry in closure or () if entry["sha256"]]
+    if not hashed:
+        return {RUNNER_CLOSURE: closure}
+    expected = [
+        expected_deck.lower(),
+        *(digest.lower() for digest in expected_includes),
+    ]
+    if hashed != expected:
+        raise SimError(
+            f"batch job {job_id}: the runner's include closure differs from the "
+            f"staged inputs (expected sha256 {expected}, runner reported {hashed}); "
+            "an include file changed since the job was submitted",
+            code=COLLECTED_NETLIST_MISMATCH,
+        )
+    return {RUNNER_CLOSURE: closure, CLOSURE_VERIFIED_BY: "worker"}
 
 
 def request_sha256(request: dict[str, Any]) -> str:
@@ -72,12 +163,29 @@ def receipt_request_sha256(request: dict[str, Any]) -> str:
     return sim_batch_shards.receipt_request_sha256(request)
 
 
+def closure_identity(
+    request: dict[str, Any], netlist_path: str
+) -> list[dict[str, Any]]:
+    """The include-closure key a corner receipt records (issue #8400): the
+    shared resume key (:func:`klayout_tools.sim_checkpoint.netlist_closure_key`)
+    over the inputs about to be submitted -- ordered source include digests,
+    ``[]`` for a deck without includes, and entries that match no later run
+    for a closure this host cannot verify."""
+    from . import sim_checkpoint
+
+    return sim_checkpoint.netlist_closure_key(request, netlist_path)
+
+
 def corner_receipt_identity(
-    request: dict[str, Any], netlist_sha256: str | None
-) -> dict[str, str]:
-    identity = {"request_sha256": receipt_request_sha256(request)}
+    request: dict[str, Any],
+    netlist_sha256: str | None,
+    netlist_closure: Sequence[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    identity: dict[str, Any] = {"request_sha256": receipt_request_sha256(request)}
     if netlist_sha256 is not None:
         identity["netlist_sha256"] = netlist_sha256
+    if netlist_closure is not None:
+        identity["netlist_closure"] = list(netlist_closure)
     return identity
 
 
@@ -91,15 +199,9 @@ def _legacy_digests(request: dict[str, Any]) -> set[str]:
     return accepted
 
 
-def check_attach_receipt(
-    artifacts_dir: str,
-    job_id: str,
-    request: dict[str, Any],
-    netlist_sha256: str | None = None,
-) -> None:
-    """Refuse ``--attach`` with a request other than the one the job was
-    submitted from, when the local submit receipt says so. No receipt, an
-    unreadable one, or one for a different job id -> proceed unchanged."""
+def _read_receipt(artifacts_dir: str) -> dict[str, Any] | None:
+    """The local submit receipt, or ``None`` when there is none, it cannot be
+    read or parsed, or it is not a JSON object."""
     from . import sim_batch
 
     path = os.path.join(artifacts_dir, sim_batch.BATCH_RECEIPT_FILENAME)
@@ -107,9 +209,39 @@ def check_attach_receipt(
         with open(path, encoding="utf-8") as handle:
             receipt = json.load(handle)
     except (OSError, ValueError):
-        return
-    if not isinstance(receipt, dict) or receipt.get("job_id") != job_id:
-        return
+        return None
+    return receipt if isinstance(receipt, dict) else None
+
+
+def _records_closure(
+    receipt: dict[str, Any], netlist_closure: Sequence[dict[str, Any]] | None
+) -> bool:
+    """Whether ``receipt`` records the very ``netlist_closure`` key (issue
+    #8400). ``False`` for a receipt without the field or when no key was
+    supplied: neither is evidence, and each caller decides what that means."""
+    recorded = receipt.get("netlist_closure")
+    return netlist_closure is not None and recorded == list(netlist_closure)
+
+
+def check_attach_receipt(
+    artifacts_dir: str,
+    job_id: str,
+    request: dict[str, Any],
+    netlist_sha256: str | None = None,
+    netlist_closure: Sequence[dict[str, Any]] | None = None,
+) -> bool:
+    """Refuse ``--attach`` with a request other than the one the job was
+    submitted from, when the local submit receipt says so. No receipt, an
+    unreadable one, or one for a different job id -> proceed unchanged.
+
+    Returns whether the receipt recorded the supplied include-closure key
+    (issue #8400) -- ``False`` whenever it records nothing this run can vouch for."""
+    from . import sim_batch
+
+    receipt = _read_receipt(artifacts_dir)
+    if receipt is None or receipt.get("job_id") != job_id:
+        return False
+    path = os.path.join(artifacts_dir, sim_batch.BATCH_RECEIPT_FILENAME)
     recorded = receipt.get("request_sha256")
     supplied = receipt_request_sha256(request)
     accepted = {supplied}
@@ -130,6 +262,14 @@ def check_attach_receipt(
             f"netlist_sha256 {recorded_netlist}); supply the original netlist",
             code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
         )
+    if "netlist_closure" in receipt and not _records_closure(receipt, netlist_closure):
+        raise SimError(
+            f"--attach {job_id}: the netlist's include closure differs from the "
+            f"submitted one (receipt {path} records netlist_closure "
+            f"{receipt['netlist_closure']}); supply the original include files",
+            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+        )
+    return _records_closure(receipt, netlist_closure)
 
 
 def units_digest(corner_points: list[Any]) -> str | None:
@@ -147,12 +287,16 @@ def new_receipt(
     request: dict[str, Any],
     corner_points: list[Any],
     netlist_sha256: str | None = None,
+    netlist_closure: Sequence[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """The submit receipt a fresh launch writes. ``getattr``: it is
     best-effort and must never break a run; no bucket (its name carries the
     cloud account id, issue #4079). ``unit_count`` (issue #5350) lets
     ``--resume`` re-attach only to a job that covered exactly the units it is
-    about to dispatch. The digest distinguishes equal-sized subsets."""
+    about to dispatch. The digest distinguishes equal-sized subsets.
+    ``netlist_closure`` (issue #8400) is the include-closure key the job was
+    submitted with, so a later ``--attach``/``--resume`` can tell whether an
+    included file changed since."""
     digest = units_digest(corner_points)
     return {
         "job_id": job_id,
@@ -160,7 +304,7 @@ def new_receipt(
         "region": getattr(config, "region", None),
         "profile": getattr(config, "profile", None),
         "launched_at": datetime.now(timezone.utc).isoformat(),
-        **corner_receipt_identity(request, netlist_sha256),
+        **corner_receipt_identity(request, netlist_sha256, netlist_closure),
         "unit_count": len(corner_points),
         **({"units_sha256": digest} if digest is not None else {}),
         "state": None,
@@ -176,23 +320,19 @@ def resumable_job_id(
     *,
     units_sha256: str | None = None,
     require_units_digest: bool = False,
+    netlist_closure: Sequence[dict[str, Any]] | None = None,
 ) -> str | None:
     """The job id ``--resume`` should re-attach to instead of resubmitting
     (issue #5350): the one a prior unsharded submit recorded in the local
     receipt, when that receipt's request digest and unit count match this
     run's. No receipt, an unreadable or older one (no ``unit_count``), or any
-    mismatch -> ``None`` (submit afresh; never attach stale results)."""
+    mismatch -> ``None`` (submit afresh; never attach stale results). A
+    recorded ``netlist_closure`` (issue #8400) that differs from the supplied
+    key is such a mismatch; a receipt without the field is an older one."""
     if not resume:
         return None
-    from . import sim_batch
-
-    path = os.path.join(artifacts_dir, sim_batch.BATCH_RECEIPT_FILENAME)
-    try:
-        with open(path, encoding="utf-8") as handle:
-            receipt = json.load(handle)
-    except (OSError, ValueError):
-        return None
-    if not isinstance(receipt, dict):
+    receipt = _read_receipt(artifacts_dir)
+    if receipt is None:
         return None
     job_id = receipt.get("job_id")
     if not isinstance(job_id, str) or not job_id:
@@ -206,6 +346,8 @@ def resumable_job_id(
     legacy_units = None if require_units_digest else units_sha256
     if receipt.get("units_sha256", legacy_units) != units_sha256:
         return None
+    if "netlist_closure" in receipt and not _records_closure(receipt, netlist_closure):
+        return None
     accepted = {receipt_request_sha256(request)}
     if "netlist_sha256" not in receipt:
         accepted.update(_legacy_digests(request))
@@ -216,3 +358,21 @@ def resumable_job_id(
         "resubmitting\n"
     )
     return job_id
+
+
+def receipt_closure_verified(
+    artifacts_dir: str, netlist_closure: Sequence[dict[str, Any]] | None
+) -> bool:
+    """Whether the local submit receipt records the very ``netlist_closure``
+    (issue #8400) -- the receipt ``--resume`` just re-attached to, whose
+    matching key is otherwise invisible once a job id is all that returns."""
+    receipt = _read_receipt(artifacts_dir)
+    return receipt is not None and _records_closure(receipt, netlist_closure)
+
+
+def note_closure_verification(environment: dict[str, Any] | None, basis: str) -> None:
+    """Record on a collected job's environment what bound its include closure
+    to the submitted inputs (issue #8400). An earlier basis stays: the
+    runner's own digests outrank a receipt."""
+    if environment is not None:
+        environment.setdefault(CLOSURE_VERIFIED_BY, basis)

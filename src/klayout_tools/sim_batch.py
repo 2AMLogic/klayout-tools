@@ -147,7 +147,9 @@ from .sim_batch_reattach import (
     _resume_attach_config,
     _resume_or_submit_one_job,
     _try_reattach_shard,
+    attach_recorded_job,
 )
+from .sim_batch_receipt import attached_staged_digests, check_collected_netlist
 from .sim_batch_transport import (
     _RETRYABLE_LAUNCH_CODES,
     LAUNCH_LIMIT_EXHAUSTED,
@@ -2852,6 +2854,7 @@ def _run_batch_job(
     now: Callable[[], str] = _utc_now,
     receipt_name: str | None = None,
     netlist_sha256: str | None = None,
+    netlist_closure: Sequence[dict[str, Any]] | None = None,
     on_phase: Callable[[str], None] | None = None,
     launch_if_unlaunched: bool = False,
     launch_kwargs: dict[str, Any] | None = None,
@@ -2913,9 +2916,7 @@ def _run_batch_job(
             measurements_spec=measurements_spec,
             runner=runner,
             sleep=sleep,
-            expected_netlist=lambda: sim_batch_receipt.attached_netlist_sha256(
-                request, netlist_path
-            ),
+            expected_inputs=lambda: attached_staged_digests(request, netlist_path),
             timestamps=attach_timestamps,
             now=now,
             attach=True,
@@ -2939,6 +2940,7 @@ def _run_batch_job(
         "client_collected_at": None,
     }
     staged_digest = sim_batch_receipt.submitted_netlist_sha256(spec, netlist_sha256)
+    staged_includes = sim_batch_receipt.submitted_include_digests(spec)
     submit_job(config, job_id, spec, runner=runner)
     notify("submitted")
     sim_batch_observer.report_submitted(job_id)
@@ -2956,7 +2958,7 @@ def _run_batch_job(
         BATCH_RECEIPT_FILENAME if receipt_name is None else receipt_name,
     )
     receipt = sim_batch_receipt.new_receipt(
-        config, job_id, request, corner_points, netlist_sha256
+        config, job_id, request, corner_points, netlist_sha256, netlist_closure
     )
     _write_batch_receipt(receipt_path, receipt)
     return _poll_and_collect(
@@ -2971,7 +2973,7 @@ def _run_batch_job(
         sleep=sleep,
         timestamps=timestamps,
         now=now,
-        expected_netlist=lambda: staged_digest,
+        expected_inputs=lambda: (staged_digest, staged_includes),
         receipt_path=receipt_path,
         receipt=receipt,
         on_state=on_state,
@@ -2990,7 +2992,7 @@ def _poll_and_collect(
     runner: remote_transport.CommandRunner | None,
     sleep: Any,
     timestamps: dict[str, str | None],
-    expected_netlist: Callable[[], str],
+    expected_inputs: Callable[[], tuple[str, list[str]]],
     now: Callable[[], str],
     receipt_path: str | None = None,
     receipt: dict[str, Any] | None = None,
@@ -3070,7 +3072,7 @@ def _poll_and_collect(
         environment["client_collected_at"] = now()
         report = read_collected_report(collected)
         check_runner_option_echoes(request, report)
-        sim_batch_receipt.check_collected_netlist(job_id, report, expected_netlist)
+        environment.update(check_collected_netlist(job_id, report, expected_inputs))
         identity = _read_job_identity(collected, request, report=report)
         environment = {**environment, **identity}
         environment.update(collected_report_env(status, report))
@@ -3216,26 +3218,20 @@ def _run_batch(
             collect_partial=collect_partial,
         )
     if attach_job_id is not None:
-        sim_batch_receipt.check_attach_receipt(
-            artifacts_dir, attach_job_id, request, netlist_sha256
+        return attach_recorded_job(
+            config=config,
+            job_id=attach_job_id,
+            corner_points=corner_points,
+            netlist_path=netlist_path,
+            netlist_sha256=netlist_sha256,
+            timeout_s=timeout_s,
+            keep_artifacts=keep_artifacts,
+            want_waveforms=want_waveforms,
+            artifacts_dir=artifacts_dir,
+            request=request,
+            measurements_spec=measurements_spec,
+            request_dir=request_dir,
         )
-        try:
-            return _run_batch_job(
-                config=config,
-                job_id=attach_job_id,
-                corner_points=corner_points,
-                netlist_path=netlist_path,
-                timeout_s=timeout_s,
-                keep_artifacts=keep_artifacts,
-                want_waveforms=want_waveforms,
-                artifacts_dir=artifacts_dir,
-                request=request,
-                measurements_spec=measurements_spec,
-                request_dir=request_dir,
-                attach=True,
-            )
-        except BatchError as exc:
-            raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
     # Issue #2833: assess the job against the fleet's whole-job ceiling before
     # `submit_job`'s first S3 write (an "enforce" refusal leaves no partial contract).
     from .sim_batch_plan import plan_batch_job
@@ -3271,6 +3267,8 @@ def _run_batch(
                 **_feature_diagnostic_field(config),
             }
         return corners, engine_version, environment
+    # Issue #8400: the receipt's closure key decides whether --resume may re-attach.
+    netlist_closure = sim_batch_receipt.closure_identity(request, netlist_path)
     try:
         corners, engine_version, environment = _resume_or_submit_one_job(
             config=config,
@@ -3284,7 +3282,9 @@ def _run_batch(
                 netlist_sha256,
                 units_sha256=sim_batch_receipt.units_digest(corner_points),
                 require_units_digest=explicit_points is not None,
+                netlist_closure=netlist_closure,
             ),
+            netlist_closure=netlist_closure,
             corner_points=corner_points,
             explicit_points=explicit_points,
             netlist_path=netlist_path,

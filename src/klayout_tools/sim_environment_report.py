@@ -40,6 +40,7 @@ from ._batch_common import apply_unrun_signal
 from ._provenance import sha256_file
 from .pdk import PdkNotFoundError, list_corners
 from .sim_model_digests import ModelInputDigests
+from .sim_netlist_scope import netlist_environment
 
 __all__ = [
     "ModelInputDigests",
@@ -168,8 +169,9 @@ class NetlistDigests:
 
     ``closure`` is the :func:`netlist_closure_environment` fragment, so the
     ``netlist_closure``/``netlist_closure_error`` disclosure is unchanged;
-    only the moment of capture moved. ``sha256`` is ``None`` when the file
-    could not be hashed at capture time.
+    only the moment of capture moved -- :meth:`environment` emits it beside
+    the digest, with its ``netlist_closure_scope`` (issue #8400). ``sha256``
+    is ``None`` when the file could not be hashed at capture time.
     """
 
     sha256: str | None
@@ -195,24 +197,15 @@ class NetlistDigests:
         """``environment.netlist_sha256`` and ``netlist_sha256_scope``.
 
         ``client-at-collection`` describes the request resolved by an attach
-        or a batch resume that only collected previously dispatched jobs.
+        or a batch resume that only collected previously dispatched jobs
+        (:func:`klayout_tools.sim_netlist_scope.collection_only`). The
+        captured closure follows with its own ``netlist_closure_scope``
+        (issue #8400), decided by
+        :func:`klayout_tools.sim_netlist_scope.netlist_environment`.
         """
-        collection_only = attach_job_id is not None
-        if not collection_only and resume and remote_environment is not None:
-            jobs = remote_environment.get("fleet", [remote_environment])
-            # A missing shard report or timestamp leaves dispatch unknown.
-            collection_only = bool(jobs) and all(
-                job is not None
-                and job.get("client_submitted_at", False) is None
-                and job.get("client_launched_at", False) is None
-                for job in jobs
-            )
-        return {
-            "netlist_sha256": self.sha256,
-            "netlist_sha256_scope": (
-                "client-at-collection" if collection_only else "staged"
-            ),
-        }
+        return netlist_environment(
+            self.sha256, self.closure, attach_job_id, resume, remote_environment
+        )
 
     def pin_provenance_input(self, provenance: dict[str, Any]) -> None:
         """Re-pin ``provenance.input.content_hash`` to the captured digest.
