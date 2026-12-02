@@ -564,10 +564,6 @@
       "lines": 1914
     },
     {
-      "path": "src/klayout_tools/size_topology.py",
-      "lines": 1193
-    },
-    {
       "path": "src/klayout_tools/socket_check.py",
       "lines": 1117
     },

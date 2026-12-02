@@ -1302,7 +1302,9 @@
         "klayout_tools.cli.size_cmd",
         "klayout_tools.size",
         "klayout_tools.size_sweep",
-        "klayout_tools.size_topology"
+        "klayout_tools.size_topology",
+        "klayout_tools.size_topology_report",
+        "klayout_tools.size_topology_solve"
       ]
     },
     "power_intent": {
