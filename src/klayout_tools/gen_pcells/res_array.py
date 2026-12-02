@@ -284,6 +284,16 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 default=0.0,
                 hidden=True,
             )
+            self.param(
+                "metal_res_landing_min_um",
+                self.TypeDouble,
+                "Minimum drawn side (um), in both dimensions, of metal_level's "
+                "end landing pad on the resolved PDK variant (issue #8363: "
+                "the native top-metal MT.1/MT.4 floor on gf180mcu's Metal5) "
+                "-- 0.0 leaves the generic end head unchanged",
+                default=0.0,
+                hidden=True,
+            )
             # Issue #2449: rectangular precision-poly end contact (sky130
             # high/xhigh licon.1b/c = 0.19um x 2.0um); 0.0 = square cut.
             self.param(
@@ -358,6 +368,7 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 getattr(self, "res_contact_space_um"),  # noqa: B009
                 getattr(self, "res_head_len_um"),  # noqa: B009
                 self.res_poly_heads_only,  # type: ignore[attr-defined]
+                self.metal_res_landing_min_um,  # type: ignore[attr-defined]
             )
             unit_boxes = info["unit"]["boxes_um"]
             all_cells = info["cells"] + info["dummy_cells"]

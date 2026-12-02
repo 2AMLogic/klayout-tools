@@ -2,8 +2,9 @@
 (issues #6612, #6645).
 
 Relocated verbatim out of ``gen_compose_layer_rules.py`` (which the #6645
-MT.4 area floor pushed past the 500-line per-file size limit): the two
-variant-keyed floor tables and the rule identities they report under. They
+MT.4 area floor pushed past the 500-line per-file size limit): the
+variant-keyed floor tables and the rule identities they report under (the
+``MT.2a`` space table joined them in #8363). They
 are pure data -- no imports, so no load-time dependency on any other
 module -- and ``gen_compose_layer_rules`` reads them *through this module's
 attributes* (``_top_metal_floors._TOP_METAL_LANDING_..``) rather than
@@ -63,3 +64,23 @@ _TOP_METAL_LANDING_AREA_FLOOR_UM2: dict[str, float] = {
 #: The rule identity the area floor reports itself under -- same shape
 #: as :data:`_TOP_METAL_LANDING_WIDTH_FLOOR_RULE_ID` above.
 _TOP_METAL_LANDING_AREA_FLOOR_RULE_ID = "MT.4 (native runset, 9K/11K)"
+
+#: The ``(variant, layer)`` planes the native GF180 ``metaltop.rb`` selects
+#: the 9K/11K ``MT.*`` rules on, valued with the ``MT.2a`` same-layer *space*
+#: floor in um (issue #8363) -- keyed by plane because the same rules land on
+#: a different physical layer per stack: ``gf180mcuB``'s top metal is Metal4
+#: ``(46, 0)`` (4LM), ``gf180mcuC``/``gf180mcuD``'s is Metal5 ``(81, 0)``
+#: (5LM); ``gf180mcuA`` selects a separate 30K rule table instead.
+#: ``gen_compose_layer_rules._route_spacing_rule`` reads its routing-space
+#: floor through this table (a member plane is exactly where ``MT.2a`` binds),
+#: and ``gen_res_metal_floors`` reuses the 5LM entries -- with the width and
+#: area floors above -- as ``res_array`` ``metal_level=4``'s landing-pad floors.
+_TOP_METAL_LANDING_SPACE_FLOOR_UM: dict[tuple[str, tuple[int, int]], float] = {
+    ("gf180mcuB", (46, 0)): 0.46,
+    ("gf180mcuC", (81, 0)): 0.46,
+    ("gf180mcuD", (81, 0)): 0.46,
+}
+
+#: The rule identity the space floor reports itself under -- same shape as
+#: the two rule ids above.
+_TOP_METAL_LANDING_SPACE_FLOOR_RULE_ID = "MT.2a"

@@ -59,21 +59,21 @@ def resolve_route_layer(variant: str, layer_role: str) -> tuple[int, int]:
 
 
 # Native GF180 metaltop.rb selects the 9K/11K MT.1 and MT.2a rules on
-# these physical planes. Variant A uses a separate 30K rule table.
+# these physical planes (see the table's own docstring). Variant A uses a
+# separate 30K rule table.
 def _is_gf180_9k_11k_top(variant: str | None, layer: tuple[int, int] | None) -> bool:
-    return (variant, layer) in {
-        ("gf180mcuB", (46, 0)),
-        ("gf180mcuC", (81, 0)),
-        ("gf180mcuD", (81, 0)),
-    }
+    return (variant, layer) in _top_metal_floors._TOP_METAL_LANDING_SPACE_FLOOR_UM
 
 
 @lru_cache(maxsize=256)
 def _route_spacing_rule(
     variant: str, layer: tuple[int, int] | None
 ) -> tuple[float, str] | None:
-    if _is_gf180_9k_11k_top(variant, layer):
-        return (0.46, "MT.2a")
+    if layer is not None and _is_gf180_9k_11k_top(variant, layer):
+        return (
+            _top_metal_floors._TOP_METAL_LANDING_SPACE_FLOOR_UM[(variant, layer)],
+            _top_metal_floors._TOP_METAL_LANDING_SPACE_FLOOR_RULE_ID,
+        )
     return _min_rule_um_for_layer(variant, layer, "space")
 
 

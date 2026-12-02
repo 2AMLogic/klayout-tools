@@ -1062,7 +1062,7 @@ def _res_array_describe(
     family = _pdk_family(pdk_info["variant"])
     metal_level = params.get("metal_level", 0)
     floors = (
-        _metal_res_geometry_min_um(family, metal_level)
+        _metal_res_geometry_min_um(family, metal_level, pdk_info["variant"])
         if metal_level
         else {key: 0.0 for key in _METAL_RES_GEOMETRY_MIN_KEYS}
     )
@@ -1083,6 +1083,7 @@ def _res_array_describe(
         *end_contact,
         _res_sab_geometry_um(family, flavor, metal_level)[0],
         head_len_um,
+        landing_min_um=floors["landing_min_um"],
     )
     unit = info["unit"]
     # A metal-level resistor's own body layer (metN) is already a routing
@@ -1102,18 +1103,17 @@ def _res_array_describe(
     ports = _res_array_ports(info, metal_layer, series, params["num"])
 
     notes = []
-    # The effective spacing actually drawn -- the requested `spacing_um`,
-    # floored under `metal_level`'s own minimum body/end-via spacing (issue
-    # #1639; only sky130's met5/via4 sets one today, so every other
-    # level/family's effective spacing is exactly what was asked for --
-    # mirrors `_cap_array_describe`'s own `cap_min_spacing_um` handling).
+    # The effective spacing actually drawn: `spacing_um` floored under
+    # `metal_level`'s own end-via/landing spacing (issues #1639, #8363 --
+    # sky130's met5/via4, gf180mcu's Metal5 landing; any other level draws
+    # exactly what was asked for, like `_cap_array_describe`'s own floor).
     effective_spacing_um = info["spacing_um"]
     if effective_spacing_um > params["spacing_um"]:
         notes.append(
             f"spacing_um was widened from {params['spacing_um']}um to "
             f"{effective_spacing_um}um -- metal_level {metal_level}'s own "
-            "minimum body/end-via spacing rule (sky130's met5.space.1) "
-            "binds above the requested value"
+            "end-via/landing spacing floor (sky130 met5.space.1, gf180mcu "
+            "MT.2a) binds above the requested value"
         )
     elif 0 <= effective_spacing_um < MIN_SAME_LAYER_SPACING_UM:
         notes.append(

@@ -1523,6 +1523,7 @@ def _res_unit_layout(
     marker_contact_space_um: float = 0.0,
     head_len_um: float = 0.0,
     poly_heads_only: bool = False,
+    landing_min_um: float = 0.0,
 ) -> dict[str, Any]:
     """One unit resistor (or unit MoM/MiM cap cell footprint): a poly body
     of ``length_um`` between two contact+local-metal end pads.
@@ -1537,17 +1538,14 @@ def _res_unit_layout(
     ``klayout_tools.extract._resolve_resistors``, which subtracts the
     recognised body from the conductor region to derive the terminal poly.
 
-    ``via_min_w_um``/``via_enclosure_min_um`` (issue #1639, ``0.0`` by
-    default) are ``res_array``'s ``metal_level`` per-level geometry floors --
-    see :data:`_PDK_METAL_RES_LEVEL_MIN_UM` -- applied as ``max(generic,
-    floor)`` exactly like :func:`_cap_unit_layout`'s own ``*_min_*``
-    arguments, so the default ``0.0`` leaves every existing (poly-body) caller
-    byte-for-byte unchanged. Despite the ``poly``/``contact``/``metal`` box
-    keys' names (kept as-is so ``_ResArrayPCell.produce_impl`` needs no
-    change), this same geometry is what a ``metal_level`` request draws its
-    ``metN`` body / end via / landing pad on -- see
-    :func:`_resistor_layer_params`'s own docstring for how those roles are
-    resolved to different physical layers depending on ``params.metal_level``.
+    ``via_min_w_um``/``via_enclosure_min_um``/``landing_min_um`` (issues
+    #1639, #8363; ``0.0`` by default) are ``res_array``'s ``metal_level``
+    geometry floors (:data:`_PDK_METAL_RES_LEVEL_MIN_UM`), applied as
+    ``max(generic, floor)`` so ``0.0`` leaves poly-body callers unchanged;
+    ``landing_min_um`` floors the landing pad's side in *both* dimensions (end
+    head like ``head_len_um``, pad across the body, never the body). For a
+    ``metal_level`` request the ``poly``/``contact``/``metal`` boxes are its
+    ``metN`` body / end via / landing pad (:func:`_resistor_layer_params`).
 
     ``end_contact_w_um``/``end_contact_h_um`` (issue #2449, both ``0.0`` by
     default) draw a *rectangular* end contact instead of the square one:
@@ -1590,14 +1588,15 @@ def _res_unit_layout(
     enclosure_um = max(ENCLOSURE_MARGIN_UM, via_enclosure_min_um)
     contact_w_um = end_contact_w_um if rect_contact else contact_side_um
     contact_h_um = end_contact_h_um if rect_contact else contact_side_um
+    head_len_um = max(head_len_um, landing_min_um)  # landing floor, along x
     contact_region_um = max(
         contact_w_um + 2 * max(enclosure_um, marker_contact_space_um), head_len_um
     )
-    # Pad extent across the body axis: the body width, grown to enclose a
-    # taller-than-body rectangular contact (dogbone head).
-    pad_h_um = (
-        max(width_um, contact_h_um + 2 * enclosure_um) if rect_contact else width_um
-    )
+    # Pad extent across the body axis: the body width, grown to the landing
+    # floor and to enclose a taller-than-body rectangular contact (dogbone).
+    pad_h_um = max(width_um, landing_min_um)
+    if rect_contact:
+        pad_h_um = max(pad_h_um, contact_h_um + 2 * enclosure_um)
     pad_y0 = (width_um - pad_h_um) / 2.0
     pad_y1 = pad_y0 + pad_h_um
     total_len_um = 2 * contact_region_um + length_um
@@ -1666,6 +1665,7 @@ def _res_array_layout(
     marker_contact_space_um: float = 0.0,
     head_len_um: float = 0.0,
     poly_heads_only: bool = False,
+    landing_min_um: float = 0.0,
 ) -> dict[str, Any]:
     """``num`` matched unit resistors (see :func:`_res_unit_layout`), folded
     into ``rows`` parallel rows in boustrophedon ("snake") order once
@@ -1701,18 +1701,17 @@ def _res_array_layout(
     unchanged to :func:`_res_unit_layout`) and ``min_spacing_um`` are
     ``metal_level``'s own per-level geometry floors (see
     :data:`_PDK_METAL_RES_LEVEL_MIN_UM`) -- ``min_spacing_um`` is this level's
-    own minimum spacing between adjacent unit resistors' end vias, applied to
-    ``spacing_um`` as ``max(spacing_um, min_spacing_um)`` exactly like
-    :func:`_cap_array_layout`'s own ``min_spacing_um`` floor, and reported
-    back as this function's own ``spacing_um`` so the caller (
-    :func:`_res_array_describe`) can note when it widened the request. All
-    three default to ``0.0``, leaving every existing (poly-body) caller
-    byte-for-byte unchanged.
+    own minimum spacing between adjacent units' end vias (and, issue #8363,
+    landing pads), applied as ``max(spacing_um, min_spacing_um)`` exactly like
+    :func:`_cap_array_layout`'s own floor and reported back as this function's
+    ``spacing_um`` so :func:`_res_array_describe` can note when it widened
+    the request. All three default to ``0.0``, leaving every existing
+    (poly-body) caller byte-for-byte unchanged.
 
     ``end_contact_w_um``/``end_contact_h_um`` (issue #2449) forward to
     :func:`_res_unit_layout`'s rectangular precision-poly end contact; a
     dogbone head taller than the body also widens the row-to-row pitch.
-    ``marker_contact_space_um`` (issue #3000) forwards likewise.
+    ``marker_contact_space_um`` (#3000) and ``landing_min_um`` (#8363) too.
     ``head_len_um`` (issue #5704) forwards to :func:`_res_unit_layout`'s
     PDK-resolved minimum end-head length; only the unit pitch moves.
     """
@@ -1726,6 +1725,7 @@ def _res_array_layout(
         marker_contact_space_um,
         head_len_um,
         poly_heads_only,
+        landing_min_um,
     )
     effective_spacing_um = max(spacing_um, min_spacing_um)
     pitch = unit["total_len_um"] + effective_spacing_um
@@ -3581,14 +3581,14 @@ _GENERATOR_SPECS: dict[str, _GeneratorSpec] = {
             "(poly body + contact + local-metal pads at both ends) with "
             "dummy elements at each end, per the sky130-bandgap-reference KB "
             "entry's resistor-array layout idiom -- family 2. "
-            "params.metal_level (1..5 on sky130, 1..2 on sg13g2, 1..3 on "
+            "params.metal_level (1..5 on sky130, 1..2 on sg13g2, 1..4 on "
             "gf180mcu) instead draws that level's drawn metal-layer "
             "resistor (sky130's met1..met5 res_generic_mN, issue #1639; "
             "sg13g2's Metal1/Metal2 res_metal1/res_metal2, issue #1758; "
-            "gf180mcu's Metal1/Metal2/Metal3 rm1/rm2/rm3, issue #1731) -- "
-            "body + resistor-ID marker + an end via/landing-pad stack to "
-            "an adjacent metal level (down on sky130, up on sg13g2/"
-            "gf180mcu -- see _PDK_METAL_RES_LEVELS's own docstring)."
+            "gf180mcu's Metal1..Metal4 rm1..rm4, issues #1731/#8363 -- rm4 "
+            "on the 5LM variants gf180mcuC/D only) -- body + resistor-ID "
+            "marker + an end via/landing-pad stack to an adjacent metal "
+            "level (down on sky130, up on sg13g2/gf180mcu)."
         ),
         dbu=0.001,
         validate=_res_array_validate,
