@@ -154,10 +154,6 @@ def test_parse_options_rejects_malformed(raw, message):
             "request.rows[0].spacing_um must be a number",
         ),
         (
-            [{"order": ["a"], "spacing_um": None}],
-            "request.rows[0].spacing_um must be a number",
-        ),
-        (
             [{"order": ["a"], "spacing_um": -1}],
             "request.rows[0].spacing_um must be >= 0",
         ),
@@ -218,11 +214,24 @@ def test_parse_rows_normalises_numbers_and_defaults():
     assert parse_rows(
         [{"order": ["a", "b"], "spacing_um": 2, "margin_um": 0}], GROUP_IDS
     ) == [{"order": ["a", "b"], "spacing_um": 2.0, "align": "bottom", "margin_um": 0.0}]
-    # An absent *and* an explicit-null margin both mean "derive it later".
-    for row in ({"order": ["a"]}, {"order": ["a"], "margin_um": None}):
+    # An absent *and* an explicit-null margin both mean "derive it later", and
+    # spacing_um behaves the same way (#8613, #8660): omission and null are
+    # interchangeable, so a normalized row echoed with `spacing_um: null`
+    # parses again when it is resubmitted as a request.
+    for row in (
+        {"order": ["a"]},
+        {"order": ["a"], "spacing_um": None},
+        {"order": ["a"], "margin_um": None},
+        {"order": ["a"], "spacing_um": None, "margin_um": None},
+    ):
         (parsed,) = parse_rows([row], GROUP_IDS)
         assert parsed["margin_um"] is None
-        assert parsed["spacing_um"] == 0.0
+        assert parsed["spacing_um"] is None
+    # An explicit number -- 0.0 (a flush row) or positive -- is never "derive".
+    (parsed,) = parse_rows([{"order": ["a"], "spacing_um": 0}], GROUP_IDS)
+    assert parsed["spacing_um"] == 0.0  # explicit flush row, not "derive"
+    (parsed,) = parse_rows([{"order": ["a"], "spacing_um": 1.5}], GROUP_IDS)
+    assert parsed["spacing_um"] == 1.5
 
 
 # --- abutment ---------------------------------------------------------------

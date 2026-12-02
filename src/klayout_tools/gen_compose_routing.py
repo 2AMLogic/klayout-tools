@@ -87,9 +87,6 @@ from .gen_compose_landing_pads import (
     _marked_via_drop_entry as _marked_via_drop_entry,
 )
 from .gen_compose_layer_rules import (
-    _landing_pad_side_um_for_layer as _landing_pad_side_um_for_layer,
-)
-from .gen_compose_layer_rules import (
     _min_area_um2_for_layer as _min_area_um2_for_layer,
 )
 from .gen_compose_layer_rules import (
@@ -2534,7 +2531,7 @@ def _channel_width_reason(
     channel between the two blocks. When both ports face x and their y differs
     (a vertical jog is required), the channel is the horizontal gap;
     symmetric for both-y. Only meaningful for distinct blocks (a self-net has
-    no inter-block channel).
+    no inter-block channel). Allow 1e-9 um for roundoff in bbox subtraction.
 
     Skipped entirely when the caller supplies ``waypoints_um`` (#634), for the
     same reason the #461 recessed-stub lift is: this heuristic is a statement
@@ -2557,14 +2554,14 @@ def _channel_width_reason(
     bbox_b = placed_bboxes_um[pin_b["block"]]
     if va[1] == 0 and vb[1] == 0 and abs(a[1] - b[1]) > 1e-9:
         gap = _block_gap_um(bbox_a, bbox_b, axis="x")
-        if 0.0 <= gap < width_um:
+        if 0.0 <= gap < width_um - 1e-9:
             return (
                 f"vertical jog needs a channel >= width {width_um}um "
                 f"but the gap between blocks is only {gap:.4g}um"
             )
     elif va[0] == 0 and vb[0] == 0 and abs(a[0] - b[0]) > 1e-9:
         gap = _block_gap_um(bbox_a, bbox_b, axis="y")
-        if 0.0 <= gap < width_um:
+        if 0.0 <= gap < width_um - 1e-9:
             return (
                 f"horizontal jog needs a channel >= width {width_um}um "
                 f"but the gap between blocks is only {gap:.4g}um"

@@ -19,6 +19,18 @@ This keeps the contract additive: an already-shipped command's documented
 fields are never renamed, removed, or nested as part of adopting this
 contract.
 
+### GF180 runset LVS pad boundaries
+
+For runset LVS with nonempty `layout.abstract_cells`, `abstract_cells` echoes the
+globs and `abstracted_cells` lists matched cell types (empty when none matched).
+Each entry reports the cell, instance count, expected ports including `SUB`,
+pin count, resolution source, missing layout labels, and `runset_ports` as
+observed on the layout and reference sides of the saved comparison.
+`abstract_cell_verification` discloses `interiors_verified: false` and
+`equivalent_parent_net_swaps_detected: false` when an instance was abstracted.
+The errors `abstract_cell.missing_port` and `abstract_cell.unexpected_port`
+identify their cell and port in `details` and prevent a match. [LVS runset contract](cli/lvs.md)
+
 ## Success shape
 
 ```json
@@ -1602,7 +1614,8 @@ stability statement, concrete precedents, and drift-detection guidance, and
     `content_hash` identifies the rule set a run was checked against: the
     primary module plus the siblings its `DRC_RULE_SOURCES` names. The
     disclosure lists that ride in the same envelope —
-    `coverage.unmodeled_rules` and `coverage.unchecked_rules` (`klt drc`), and
+    `coverage.unmodeled_rules`, `coverage.unmodeled_notes` (#8663) and
+    `coverage.unchecked_rules` (`klt drc`), and
     `unmodeled_rules` on `klt deck info` / `klt deck rules` — record what the
     deck does *not* check, and are covered only to the extent their source
     text lives in a hashed file.
@@ -2888,7 +2901,7 @@ depends on its meaning staying fixed:
   `1`, naming the accepted values) rather than byte-hashing it.
 
 Field-level schema, path rules, examples and exit codes:
-[`cli/signoff.md`](cli/signoff.md#attesting-items-1-9-and-10---attest-issue-2844).
+[`cli/signoff.md`](cli/signoff.md#attesting-items-1-8-9-and-10---attest-issues-2844-4311).
 
 Two behaviours worth knowing when running `--attest` or grading a manifest:
 

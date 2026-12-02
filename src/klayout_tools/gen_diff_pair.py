@@ -43,6 +43,7 @@ def _diff_pair_layout(
     tap_reach_um: float = 0.0,
     strap_splits: bool = False,
     strap_grid_um: float = 0.0,
+    dummy: int = 0,
 ) -> dict[str, Any]:
     """Two matched devices (``"A"``/``"B"``), each split into ``splits``
     unit sub-instances, interleaved in a true common-centroid cross-quad
@@ -97,6 +98,20 @@ def _diff_pair_layout(
     manufacturing grid for the strap's track/lane centres (0.0 -- no
     snapping -- only when the caller cannot resolve one; the harness and
     the report path always pass the deck-resolved grid).
+
+    ``dummy`` (issue #8609) flanks each of the two rows with ``dummy``
+    extra unit devices on each side at the resolved column pitch -- the
+    ``mos_array`` dummy-column convention. They are returned separately
+    under ``"dummy_cells"`` (``row``/``col``/``x0_um``/``y0_um``, ``col``
+    negative on the left and ``>= splits`` on the right) so only the active
+    ``"cells"`` reach the checkerboard numbering and the strap. The active
+    cells shift right by the left flank so the core box keeps its origin at
+    ``(0, 0)``, and the core widens to enclose the flanks -- the guard ring,
+    well, marker and tap-pad geometry all follow from the core box. Under
+    ``strap_splits`` each side's extent is the larger of the dummy flank and
+    the strap trunk margin: the met1 trunks may pass over a dummy's li1 pads
+    (met1 only joins li1 through an mcon, and none lands on a dummy), so the
+    dummies keep the column pitch. ``0`` (default) is a strict no-op.
     """
 
     from klayout_tools.gen import (
@@ -138,9 +153,13 @@ def _diff_pair_layout(
     row_pitch = unit["bbox_height_um"] + row_spacing_um + sd_channel_um
     col_pitch, pitch_x_clamped = _clamp_pitch_override(pitch_x_um, min_col_pitch)
 
+    dummy_ext_um = dummy * col_pitch
+    left_ext_um = max(dummy_ext_um, _STRAP_MARGIN_LEFT_UM if strap_splits else 0.0)
+    right_ext_um = max(dummy_ext_um, _STRAP_MARGIN_RIGHT_UM if strap_splits else 0.0)
+
     counts = {"A": 0, "B": 0}
     cells = []
-    strap_shift_um = _STRAP_MARGIN_LEFT_UM if strap_splits else 0.0
+    strap_shift_um = left_ext_um
     for row in range(2):
         for col in range(splits):
             label = "A" if (row + col) % 2 == 0 else "B"
@@ -156,12 +175,26 @@ def _diff_pair_layout(
                 }
             )
 
+    # Flanking dummy columns (#8609), row-major and left-to-right -- the
+    # order `D<k>` ports are numbered in.
+    dummy_cells = []
+    for row in range(2):
+        dummy_cols = list(range(-dummy, 0)) + list(range(splits, splits + dummy))
+        for col in dummy_cols:
+            dummy_cells.append(
+                {
+                    "row": row,
+                    "col": col,
+                    "x0_um": col * col_pitch + strap_shift_um,
+                    "y0_um": row * row_pitch,
+                }
+            )
+
     # True units' footprint at any pitch (#5764): the old shortcut only
     # equals this at the default pitch (`col_pitch == min_col_pitch`).
     core_w = (splits - 1) * col_pitch + unit["total_len_um"]
     core_h = 2 * row_pitch - row_spacing_um
-    if strap_splits:
-        core_w += _STRAP_MARGIN_LEFT_UM + _STRAP_MARGIN_RIGHT_UM
+    core_w += left_ext_um + right_ext_um
 
     strap = None
     if strap_splits:
@@ -201,6 +234,7 @@ def _diff_pair_layout(
     return {
         "unit": unit,
         "cells": cells,
+        "dummy_cells": dummy_cells,
         "col_pitch_um": col_pitch,
         "min_col_pitch_um": min_col_pitch,
         "pitch_x_clamped": pitch_x_clamped,

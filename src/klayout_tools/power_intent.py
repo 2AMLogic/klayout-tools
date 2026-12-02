@@ -44,6 +44,7 @@ loading are shared via :mod:`.verilog_cell_models`.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from typing import Any
 
 from .verilog_cell_models import (
@@ -226,7 +227,7 @@ def _clamp_value(model: CellModel | None) -> int | None:
 
 class _Design:
     def __init__(
-        self, module: dict, models: dict[str, CellModel], intent: _Intent
+        self, module: Mapping[str, Any], models: dict[str, CellModel], intent: _Intent
     ) -> None:
         self.module = module
         self.models = models
@@ -533,7 +534,6 @@ def run_power_intent(
     isolation = _check_isolation(design)
     state = _check_state(design)
     seq_status, seq_findings = _check_sequence(intent)
-
     violations = _collect_violations(isolation, state, seq_findings)
 
     def status(items: list[dict[str, Any]]) -> str:

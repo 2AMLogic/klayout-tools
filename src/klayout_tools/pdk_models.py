@@ -32,12 +32,12 @@ Public entry points:
 Invariants that live only here:
 
 - The writing direction never guesses: a device class with no curated entry
-  is written as its bare primitive card (gf180mcu's bipolar, sky130's
-  ``res_generic_m*`` and sg13g2's ``res_metal*`` are verified carve-outs --
-  no real subcircuit exists to bind). The ingestion direction may fall back
-  to an assumed-identity subcircuit name, because a wrong guess there only
-  fails a conversion rather than shipping a netlist that binds a missing
-  subcircuit.
+  is written as its bare primitive card (gf180mcu's bipolar and
+  ``ppolyf_u_3k_6p0``, sky130's ``res_generic_m*`` and sg13g2's ``res_metal*``
+  are verified carve-outs -- no real subcircuit exists to bind). The ingestion
+  direction may fall back to an assumed-identity subcircuit name, because a
+  wrong guess there only fails a conversion rather than shipping a netlist
+  that binds a missing subcircuit.
 - Subcircuit names and parameter spellings were read off real fetched PDK
   installs, not guessed. Parameter names differ per family
   (``l``/``w`` vs gf180mcu's ``r_length``/``r_width``/``c_length``/
@@ -1006,18 +1006,15 @@ _RESISTOR_MODEL_TABLE: dict[tuple[str, str], dict[str, str]] = {
     ("gf180mcu", "gf180mcu"): {
         "ppolyf_u": "ppolyf_u",
         # Every `poly_res={1k,2k,3k}` flavour (#595) of both voltage areas
-        # (`_6p0` = Dualgate, #8351; ngspice ships no `ppolyf_u_3k_6p0`).
+        # (`_6p0` = Dualgate, #8351); `ppolyf_u_3k_6p0` is read-only (#8554).
         **{
             f"ppolyf_u_{v}{s}": f"ppolyf_u_{v}{s}"
-            for v in ("1k", "2k", "3k")
-            for s in ("", "_6p0")
+            for flavours, s in ((("1k", "2k", "3k"), ""), (("1k", "2k"), "_6p0"))
+            for v in flavours
         },
-        # Drawn metal resistors (issue #1640, the gf180mcu counterpart of
-        # sky130's res_generic_m1..m5, #1621; `rm4` issue #8354) -- **unlike**
-        # that sky130 family, all eight of these classes have a real `.subckt`
-        # in the vendored `sm141064.ngspice` (verified against real fetched
-        # `gf180mcuB` installs; full citation in `decks/gf180mcu.py`'s
-        # module-level derivation comment), so every one is bound here.
+        # Drawn metal resistors (#1640, #8354): unlike sky130's res_generic_mN
+        # (#1621), each has a real `sm141064.ngspice` `.subckt` (citation in
+        # `decks/gf180mcu.py`'s module-level derivation comment), so bound.
         "rm1": "rm1",
         "rm2": "rm2",
         "rm3": "rm3",
@@ -1058,25 +1055,28 @@ _RESISTOR_MODEL_TABLE: dict[tuple[str, str], dict[str, str]] = {
     },
 }
 
-#: Ingestion-only resistor subcircuits, ``(deck, family) -> {class -> subckt}``:
-#: a reference netlist may call them, but :func:`resolve_device_bindings` must
-#: not write them. gf180mcu's ``.subckt efuse in out pblow=0`` (``sm141064.spice``)
-#: takes no geometry, so the writer's ``r_length``/``r_width`` would name
-#: parameters it lacks (issue #4312).
-_RESISTOR_READ_ONLY_TABLE: dict[tuple[str, str], dict[str, str]] = {
-    ("gf180mcu", "gf180mcu"): {"efuse": "efuse"},
+#: Ingestion-only resistor subcircuits, ``(deck, family) -> {class -> flag}``:
+#: references may call them, writer never emits them; flag marks geometry params.
+#: ``efuse`` (#4312) takes none; ``ppolyf_u_3k_6p0`` (#8554) & ``*_dw`` (#8355)
+#: take ``r_length``/``r_width`` (no ngspice model).
+_GF180_DW = [f"ppolyf_u_{v}{s}_dw" for v in ("1k", "2k", "3k") for s in ("", "_6p0")]
+_RESISTOR_READ_ONLY_TABLE: dict[tuple[str, str], dict[str, bool]] = {
+    ("gf180mcu", "gf180mcu"): {
+        "efuse": False,
+        **{n: True for n in ("ppolyf_u_3k_6p0", *_GF180_DW)},
+    },
 }
 
 
 def _read_only_resistor_bindings(
     deck_name: str, family: str
 ) -> dict[str, DeviceLookup]:
-    """``<subckt-name> -> DeviceLookup`` for :data:`_RESISTOR_READ_ONLY_TABLE`.
-    A call states no geometry, so the lookup names no length/width parameter."""
+    """``<subckt-name> -> DeviceLookup`` for :data:`_RESISTOR_READ_ONLY_TABLE`."""
+    style = _RESISTOR_PARAM_STYLE.get(family, ("l", "w"))
     table = _RESISTOR_READ_ONLY_TABLE.get((deck_name, family), {})
     return {
-        subckt: DeviceLookup("resistor", device_class)
-        for device_class, subckt in table.items()
+        subckt: DeviceLookup("resistor", subckt, *(style if with_geometry else ()))
+        for subckt, with_geometry in table.items()
     }
 
 

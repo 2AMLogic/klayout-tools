@@ -149,7 +149,7 @@
     },
     {
       "path": "scripts/ingest-canary.py",
-      "lines": 1351
+      "lines": 1290
     },
     {
       "path": "scripts/research/sdf_annotate_spike.py",
@@ -162,10 +162,6 @@
     {
       "path": "src/klayout_tools/_provenance.py",
       "lines": 964
-    },
-    {
-      "path": "src/klayout_tools/arith_gen.py",
-      "lines": 1003
     },
     {
       "path": "src/klayout_tools/artifact_verify.py",
@@ -186,10 +182,6 @@
     {
       "path": "src/klayout_tools/cli/signoff_cmd.py",
       "lines": 1004
-    },
-    {
-      "path": "src/klayout_tools/components.py",
-      "lines": 532
     },
     {
       "path": "src/klayout_tools/coverage.py",
@@ -240,16 +232,8 @@
       "lines": 3679
     },
     {
-      "path": "src/klayout_tools/drc_klayout_engine.py",
-      "lines": 1586
-    },
-    {
       "path": "src/klayout_tools/env_provenance.py",
       "lines": 708
-    },
-    {
-      "path": "src/klayout_tools/equiv.py",
-      "lines": 1096
     },
     {
       "path": "src/klayout_tools/equiv_replay.py",
@@ -257,7 +241,7 @@
     },
     {
       "path": "src/klayout_tools/equiv_sequential.py",
-      "lines": 1413
+      "lines": 1185
     },
     {
       "path": "src/klayout_tools/erc.py",
@@ -286,10 +270,6 @@
     {
       "path": "src/klayout_tools/extract_parasitics.py",
       "lines": 2197
-    },
-    {
-      "path": "src/klayout_tools/extract_passive_regions.py",
-      "lines": 1126
     },
     {
       "path": "src/klayout_tools/extract_resistance_graph.py",
@@ -348,10 +328,6 @@
       "lines": 1421
     },
     {
-      "path": "src/klayout_tools/liberty_writer.py",
-      "lines": 530
-    },
-    {
       "path": "src/klayout_tools/lvs.py",
       "lines": 5425
     },
@@ -392,10 +368,6 @@
       "lines": 716
     },
     {
-      "path": "src/klayout_tools/netlist.py",
-      "lines": 1054
-    },
-    {
       "path": "src/klayout_tools/netlist_batch.py",
       "lines": 649
     },
@@ -406,10 +378,6 @@
     {
       "path": "src/klayout_tools/op_sanity.py",
       "lines": 1485
-    },
-    {
-      "path": "src/klayout_tools/parasitic_integrity.py",
-      "lines": 906
     },
     {
       "path": "src/klayout_tools/pdk.py",
@@ -461,7 +429,7 @@
     },
     {
       "path": "src/klayout_tools/post_route_sta.py",
-      "lines": 4034
+      "lines": 3908
     },
     {
       "path": "src/klayout_tools/power.py",
@@ -564,14 +532,6 @@
       "lines": 1914
     },
     {
-      "path": "src/klayout_tools/size_topology.py",
-      "lines": 1193
-    },
-    {
-      "path": "src/klayout_tools/socket_check.py",
-      "lines": 1117
-    },
-    {
       "path": "src/klayout_tools/spice_flatten.py",
       "lines": 796
     },
@@ -586,14 +546,6 @@
     {
       "path": "src/klayout_tools/tap_distance.py",
       "lines": 589
-    },
-    {
-      "path": "src/klayout_tools/trajectory.py",
-      "lines": 646
-    },
-    {
-      "path": "src/klayout_tools/verilog_netlist.py",
-      "lines": 1510
     },
     {
       "path": "src/klayout_tools/yield_analysis.py",
@@ -753,7 +705,7 @@
     },
     {
       "path": "tests/test_equiv_resume.py",
-      "lines": 1093
+      "lines": 1089
     },
     {
       "path": "tests/test_erc.py",
@@ -1050,10 +1002,6 @@
     {
       "path": "tests/test_synthesize_arithmetic.py",
       "lines": 566
-    },
-    {
-      "path": "tests/test_trajectory.py",
-      "lines": 555
     },
     {
       "path": "tests/test_yield.py",

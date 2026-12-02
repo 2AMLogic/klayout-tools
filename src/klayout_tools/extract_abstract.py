@@ -2,7 +2,7 @@
 
 Split out of ``extract.py`` (issue #1303) as a self-contained subsystem: given
 a set of ``--abstract-cells`` glob patterns, this module finds every matching
-cell instance (:func:`_collect_abstract_instances`), erases its interior
+cell instance (:func:`collect_abstract_instances`), erases its interior
 geometry so extraction never descends into it
 (:func:`_abstract_cell_mask_layers` / :func:`_erase_abstracted_cell_geometry`),
 resolves each of its declared LEF-macro pins to a real point in the abstracted
@@ -170,7 +170,7 @@ def _matches_abstract_pattern(name: str, patterns: tuple[str, ...]) -> bool:
     return any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)
 
 
-def _collect_abstract_instances(
+def collect_abstract_instances(
     layout: kdb.Layout, top_cell: kdb.Cell, patterns: tuple[str, ...]
 ) -> list[tuple[int, kdb.ICplxTrans]]:
     """Every instance of a pattern-matched cell type under ``top_cell``, as
@@ -221,6 +221,9 @@ def _collect_abstract_instances(
         )
     )
     return found
+
+
+_collect_abstract_instances = collect_abstract_instances
 
 
 def _abstract_cell_mask_layers(deck: ExtractionDeck) -> set[tuple[int, int]]:
@@ -1147,6 +1150,34 @@ def _local_pin_candidate_points(
     }
 
 
+def in_cell_pin_labels(layout, cell, deck) -> dict[str, list[tuple[kdb.Point, str]]]:
+    """Locate the pin labels drawn directly on this cell, with their conductor roles."""
+    import klayout.db as kdb
+
+    label_roles: list[tuple[tuple[int, int] | None, str]] = [
+        (deck.well_label, "nwell"),
+        (deck.poly_label, "poly"),
+    ]
+    label_roles += [
+        (layer, f"metal{index}") for index, layer in enumerate(deck.metal_labels)
+    ]
+
+    in_cell: dict[str, list[tuple[kdb.Point, str]]] = {}
+    for layer, role in label_roles:
+        if layer is None:
+            continue
+        layer_index = layout.find_layer(*layer)
+        if layer_index is None:
+            continue
+        for text in kdb.Texts(cell.shapes(layer_index)).each():
+            # A parent may route to any labelled access point on this conductor.
+            in_cell.setdefault(text.string, []).append(
+                (kdb.Point(text.x, text.y), role)
+            )
+
+    return in_cell
+
+
 def _resolve_abstract_cell_pins(
     layout: kdb.Layout,
     cell: kdb.Cell,
@@ -1259,41 +1290,8 @@ def _resolve_abstract_cell_pins(
     LEF-only and merged pins. A missing mapping leaves the point's role
     unset for bottom-up probing.
     """
-    import klayout.db as kdb
 
-    label_roles: list[tuple[tuple[int, int] | None, str]] = [
-        (deck.well_label, "nwell"),
-        (deck.poly_label, "poly"),
-    ]
-    label_roles += [
-        (layer, f"metal{index}") for index, layer in enumerate(deck.metal_labels)
-    ]
-
-    in_cell: dict[str, list[tuple[kdb.Point, str]]] = {}
-    for layer, role in label_roles:
-        if layer is None:
-            continue
-        layer_index = layout.find_layer(*layer)
-        if layer_index is None:
-            continue
-        for text in kdb.Texts(cell.shapes(layer_index)).each():
-            # Every label for a repeated name (a pin drawn with two access
-            # points, issue #1181) is kept, not just the first: nothing
-            # guarantees both labels' points land on the same probed net --
-            # e.g. one point could sit on an externally-routed rectangle and
-            # the other on an isolated, unrouted one, exactly the failure
-            # mode this issue reports for LEF-declared multi-rectangle pins.
-            # `_probe_abstract_pin_net` probes every candidate and picks
-            # whichever one actually resolves to routed geometry, so keeping
-            # every point here is what makes that possible. Each point
-            # carries *its own* layer's role (issue #2142): a pin labelled on
-            # more than one conductor is normal for a hard macro, and a
-            # single cell-wide role made every one of that pin's points probe
-            # the first-seen label layer -- see this function's docstring.
-            in_cell.setdefault(text.string, []).append(
-                (kdb.Point(text.x, text.y), role)
-            )
-
+    in_cell = in_cell_pin_labels(layout, cell, deck)
     if in_cell:
         for name, points in in_cell.items():
             for extra_point in (local_candidates or {}).get(name, []):

@@ -29,7 +29,7 @@ collision suffix is ignored).
 | `group_present` | each `device_groups[].id` has such an instance; otherwise `observed: "group_missing"` (a flattened or renamed layout fails, never passes) |
 | `row_order` | a row's groups are left-to-right in `rows[].order` by bbox `x0` |
 | `row_stack` | rows are stacked bottom-to-top in declared order (row *n* sits above row *n-1*) |
-| `row_spacing` | the x gap between adjacent groups equals `rows[].spacing_um` |
+| `row_spacing` | the x gap between adjacent groups equals `rows[].spacing_um`; when `spacing_um` is omitted (`execute` derived each gap from the groups' declared clearance, which `check` never regenerates) adjacent groups merely must not overlap — `expected: ">= 0 (auto spacing_um)"` |
 | `row_align` | the row's groups share `bottom` (`y0`), `top` (`y1`) or `center` alignment |
 | `abutment` | the gap on the declared `edge` equals `abutment[].gap_um` |
 

@@ -14,6 +14,34 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`klt layout-plan` accepts an explicit `null` for `rows[].spacing_um`**
+  (issue #8660, 2026-12-02, additive — no `schema_version` change): the
+  normalized plan has echoed an omitted `spacing_um` as `null` since #8613,
+  but the request parser refused that `null` (`request.rows[N].spacing_um
+  must be a number`, exit 2) while the same row's `margin_um: null` was
+  accepted, so a response's `rows[]` could not be copied back into a
+  request. Omission and `null` now mean the same thing for both fields —
+  derive the gap at execute time — and a number, including `0.0`, still
+  overrides it. `docs/schemas/layout-plan-request.schema.json` admits
+  `number | null` for both `spacing_um` and `margin_um` (the latter was
+  already accepted by the parser but rejected by the published schema),
+  keeping `minimum: 0`. Strings, booleans and negative numbers remain usage
+  errors.
+
+- **`klt layout-plan execute` derives a `cap_array` group's plate from the
+  netlist capacitor** (issue #8615, 2026-12-02, no JSON shape change —
+  `resolved_params` and `warnings[]` gain values, no new fields): the digest
+  carries a capacitor as `A`/`P` (plate area/perimeter), not `W`/`L`, so a
+  `W=9 L=9` MIM capacitor drew the generator's 5 x 5 µm default (25 µm² for
+  an 81 µm² device) with `resolved_params: {"num": 1}`, no warning, and a
+  default `klt lvs` `match` (`A`/`P` are secondary parameters).
+  `plate_w_um`/`plate_h_um` are now solved from `A`/`P`, the larger root
+  always `plate_w_um`; a `params.plate_*` override still wins and is flagged
+  as a divergence. A capacitor whose `A`/`P` are `0.0`/absent or admit no
+  rectangle keeps the generator default with a `warnings[]` entry naming it,
+  as does a `connect: "parallel"`/`stack: 2` bank (its netlist device is the
+  whole bank, not a unit).
+
 - **`klt sim --resume` / `--attach` no longer reuse Monte Carlo samples drawn
   from another seed** (issue #8390, 2026-11-30, no JSON shape change — `klt
   sim` `schema_version` unchanged): the resume fingerprint keyed the corner

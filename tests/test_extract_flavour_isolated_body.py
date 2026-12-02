@@ -260,6 +260,44 @@ def test_isolated_drain_marker_flavour_keeps_island_body_and_terminals(
     assert card.split()[1:4] == ["D", "G", "S"]
 
 
+def _dw_resistor(top: kdb.Cell, y0: int) -> None:
+    """A contacted `ppolyf_u_1k_dw` body (4 x 4 um, no SAB) in its own
+    DNWELL at `y0`, so the deck's inside-well conductor is registered."""
+    _draw(top, (12, 0), kdb.Box(-2000, y0 - 2000, 14000, y0 + 6000))  # DNWELL
+    _draw(top, (30, 0), kdb.Box(0, y0, 12000, y0 + 4000))  # Poly2
+    _draw(top, (110, 5), kdb.Box(4000, y0, 8000, y0 + 4000))  # RES_MK
+    _draw(top, (62, 0), kdb.Box(3800, y0 - 200, 8200, y0 + 4200))  # Resistor
+    for x, pin in ((1000, "RA"), (11000, "RB")):
+        _draw(top, (33, 0), kdb.Box(x - 110, y0 + 1890, x + 110, y0 + 2110))
+        _draw(top, (34, 0), kdb.Box(x - 400, y0 + 1600, x + 400, y0 + 2400))
+        _label(top, pin, x, y0 + 2000)
+
+
+@pytest.mark.parametrize("mirrored", [False, True])
+def test_dw_resistor_well_tap_skips_gated_diffusion(tmp_path, monkeypatch, mirrored):
+    """Issue #8355: with a `_dw` resistor present the DNWELL conductor and its
+    `ntap_dw` tap are registered, but N+ a gate crosses is a MOS, not a tap:
+    the LDNMOS in DNWELL keeps distinct D, G, S instead of shorting through
+    the well."""
+    deck = get_extraction_deck("gf180mcu")
+    flavours = tuple(
+        dataclasses.replace(f, exclude_layers=()) for f in deck.mos_flavours
+    )
+    deck = dataclasses.replace(deck, mos_flavours=flavours)
+    monkeypatch.setattr("klayout_tools.extract.get_extraction_deck", lambda *_: deck)
+    layout = _ldnmos_in_dnwell(mirrored)
+    _dw_resistor(layout.top_cell(), 10000)
+    report = _extract(layout, tmp_path, "ldnmos_dw")
+    by_class = {d["class"]: d for d in report["devices"]}
+    assert set(by_class) == {"ppolyf_u_1k_dw", "nfet"}
+    assert by_class["nfet"]["nets"] == {
+        "s": "S",
+        "g": "G",
+        "d": "D",
+        "b": "vsubs_iso0",
+    }
+
+
 def test_excluded_isolation_layer_skips_the_island_split(tmp_path, monkeypatch):
     """A flavour whose `exclude_layers` holds `substrate_isolation` has no
     device left inside an island, so it never takes the per-island body
