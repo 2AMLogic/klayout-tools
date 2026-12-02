@@ -13,14 +13,28 @@ This module reads :mod:`klayout_tools.sim_batch`'s transport helpers, which
 is why :func:`klayout_tools.sim_batch.poll_status` imports
 :func:`terminal_or_cancelled` deferred, at call time, instead of at module
 scope -- a top-level import here would be circular.
+
+The fleet's ``cancel`` reaches only a job that has a pending or running
+instance. One that was accepted into the queue but never provisioned is
+refused ("nothing to cancel"), so klt reads that job's state once and, finding
+it ``pending``, attaches :data:`QUEUED_JOB_HINT` to the refusal (issue #8359).
+klt never writes ``status.json`` itself: marking such a job terminal is the
+fleet-side fix (2am's ``cmd_cancel``).
 """
 
 from __future__ import annotations
 
+import json
+import re
 from typing import Any
 
 from . import remote_transport, sim_batch
-from .sim_batch_async import _JOB_ID_RE, BATCH_JOB_ID_INVALID_CODE
+from .sim_batch_async import (
+    _JOB_ID_RE,
+    _MISSING_HEAD_CODES,
+    BATCH_JOB_ID_INVALID_CODE,
+    PENDING_STATE,
+)
 from .sim_batch_contract import (
     BATCH_JOB_CANCELLED_CODE,
     CANCELLED_STATE,
@@ -38,11 +52,42 @@ CANCEL_NOTHING_TO_CANCEL_CODE = "batch_cancel_nothing_to_cancel"
 #: for ``launch`` refusals (the script exits ``1`` for every one of them).
 _NOTHING_TO_CANCEL_MARKER = "nothing to cancel"
 
+_S3_READ_ERROR = re.compile(
+    r"(?:aws: \[ERROR\]: )?An error occurred \(([^)]+)\)"
+    r"(?= when calling the (?:HeadObject|GetObject) operation\b|:|$)"
+)
+
 #: One cancel is an instance listing, one S3 write and one terminate call.
 _CANCEL_TIMEOUT_S = 900.0
 
 #: Schema version of the cancel envelope (a new document, so it starts at 1).
 CANCEL_SCHEMA_VERSION = 1
+
+
+class BatchCancelNothingToCancel(SimError):
+    """The fleet's cancel verb found nothing live to terminate (issue #4351).
+
+    ``hint`` (issue #8359) is set only when one follow-up status read saw the
+    job ``pending`` -- accepted into the queue but never provisioned, so the
+    cancel verb short-circuits before the bookkeeping that would stop the
+    reconciler from later launching it. Such a job cannot be cancelled from
+    the client; :data:`QUEUED_JOB_HINT` says so. ``None`` for every other
+    state and whenever that read failed."""
+
+    def __init__(self, message: str, *, hint: str | None = None) -> None:
+        super().__init__(message, code=CANCEL_NOTHING_TO_CANCEL_CODE)
+        self.hint = hint
+
+
+#: The envelope's additive ``error.hint`` for a refused cancel whose job
+#: reads ``pending`` (issue #8359).
+QUEUED_JOB_HINT = (
+    "job is pending (queued but not launched), so the fleet's cancel verb has "
+    "no instance to terminate: the client cannot cancel it from here. A "
+    "fleet-side cancel (2AMLogic/2am batch-fleet-provision.sh) is needed to "
+    "keep it from launching later; klt sim --job-status <job-id> reads its "
+    "state"
+)
 
 
 def terminal_or_cancelled(job_id: str, status: dict[str, Any]) -> dict[str, Any]:
@@ -80,9 +125,10 @@ def cancel_job(
     stderr lines, bucket redacted -- when it warned (e.g. an instance it
     could not terminate). Raises :class:`SimError` with
     :data:`sim_batch_async.BATCH_JOB_ID_INVALID_CODE` for a malformed id
-    (before any subprocess), :data:`CANCEL_NOTHING_TO_CANCEL_CODE` when the
-    fleet reports nothing live to cancel, and the script's bucket-redacted
-    stderr for any other failure."""
+    (before any subprocess), :class:`BatchCancelNothingToCancel` when the
+    fleet reports nothing live to cancel (its ``hint`` set when one status
+    read then sees the job ``pending``, issue #8359), and the script's
+    bucket-redacted stderr for any other failure."""
     if not _JOB_ID_RE.match(job_id):
         raise SimError(
             f"invalid batch job id {job_id!r} "
@@ -126,6 +172,8 @@ def cancel_job(
             redact=config.bucket,
         )
     except BatchError as exc:
+        if exc.code == CANCEL_NOTHING_TO_CANCEL_CODE:
+            raise _nothing_to_cancel(config, job_id, run, exc) from exc
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
     payload: dict[str, Any] = {
         "schema_version": CANCEL_SCHEMA_VERSION,
@@ -143,6 +191,40 @@ def cancel_job(
     if warnings:
         payload["warnings"] = warnings
     return payload
+
+
+def _status_object_missing(stderr: str, uri: str) -> bool:
+    """Recognize a missing key from the AWS CLI error code for this download."""
+    detail = stderr.strip().removeprefix(f"download failed: {uri} to - ")
+    detail = detail.removeprefix("fatal error: ")
+    error = _S3_READ_ERROR.match(detail)
+    return (error[1] if error else detail) in _MISSING_HEAD_CODES
+
+
+def _nothing_to_cancel(
+    config: sim_batch.BatchConfig,
+    job_id: str,
+    run: remote_transport.CommandRunner,
+    exc: BatchError,
+) -> BatchCancelNothingToCancel:
+    """Add the hint for an explicit pending state or a confirmed missing
+    status object with an existing job.json. An inconclusive read leaves
+    the original fleet refusal intact."""
+    uri = f"{sim_batch.job_uri(config, job_id)}/status.json"
+    argv = sim_batch._aws_argv(config, "s3", "cp", uri, "-")
+    try:
+        result = run(argv, sim_batch._BATCH_AWS_TIMEOUT_S)
+        if result.returncode == 0:
+            status = json.loads(result.stdout)
+            pending = isinstance(status, dict) and status.get("state") == PENDING_STATE
+        else:
+            pending = _status_object_missing(
+                result.stderr or "", uri
+            ) and sim_batch.job_exists(config, job_id, runner=run)
+    except Exception:  # A failed diagnostic must never mask the cancel refusal.
+        pending = False
+    hint = QUEUED_JOB_HINT if pending else None
+    return BatchCancelNothingToCancel(f"batch backend failed: {exc}", hint=hint)
 
 
 def _classify_cancel_failure(stderr: str, _returncode: int) -> str | None:

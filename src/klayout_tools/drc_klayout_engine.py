@@ -34,12 +34,7 @@ from .coverage import (
     work_id,
 )
 from .deck_global_defaults import _record_deck_default
-from .drc import (
-    CODE_MULTIPLE_TOP_CELLS,
-    SCHEMA_VERSION,
-    DrcError,
-    _grade_negative_control,
-)
+from .drc import CODE_MULTIPLE_TOP_CELLS, SCHEMA_VERSION, DrcError
 from .drc_deck_includes import _deck_script_files
 from .drc_klayout_abort import (
     _KLAYOUT_DECK_ERROR_DETAIL_MAX_LINES,
@@ -63,8 +58,10 @@ from .drc_klayout_selection import (
     selection_coverage,
     selection_fields,
 )
+from .drc_negative_control import run_negative_control
 from .pdk import PdkNotFoundError, find_pdk_for_deck
 from .pdk_native_drc import gf180_main_path
+from .pdk_root_token import deck_token_root, tokenise_pdk_path
 
 # --------------------------------------------------------------------------- #
 # "klayout" engine (issue #565): opt-in subprocess wrapper around the
@@ -686,21 +683,6 @@ def _deck_tree_identity(deck_file: str) -> dict[str, Any] | None:
     }
 
 
-def _run_negative_control(
-    control_path: str,
-    deck_file: str,
-    categories: list[str] | None,
-    **engine_kwargs: Any,
-) -> dict[str, Any]:
-    """Run the same deck against a known-bad fixture and require findings
-    (issue #3076): proof the supplemental deck actually executed, so a
-    vacuously clean verdict cannot pass for a real one. Raises
-    :class:`DrcError` (code ``negative_control_failed``) when the fixture
-    yields no violation, or misses an expected rule category."""
-    control = run_drc_klayout_engine(control_path, deck_file, **engine_kwargs)
-    return _grade_negative_control(control, control_path, categories)
-
-
 def _preflight_deck_host_tools(deck_file: str, allow_missing_host_tools: bool) -> None:
     """Raise :class:`DrcError` if the deck script shells out to a command
     this host does not have (issue #2333), naming the command and where it is
@@ -1155,7 +1137,11 @@ def run_drc_klayout_engine(
     with identical options, and zero violations (or a missing
     ``negative_control_categories`` entry) raises :class:`DrcError` with
     code ``negative_control_failed`` rather than reporting the real layout's
-    verdict. The outcome is recorded under ``negative_control``.
+    verdict. The outcome is recorded under ``negative_control``. ``top``
+    stays the real layout's scope: a fixture without that cell but with
+    exactly one top cell of its own is checked on that cell (issue #8218)
+    and records it as ``negative_control.top``; any other error the fixture
+    run raises is prefixed ``negative control '<path>':``.
 
     Mirrors ``lvs.py``'s ``_run_netgen_lvs`` in every structural way that
     module's docstring calls out:
@@ -1244,8 +1230,10 @@ def run_drc_klayout_engine(
     Every native report carries ``deck_output`` with scrubbed stdout, its line
     count and truncation flag. With ``keep_deck_artifacts``, the report also
     records the original file and full logs under ``deck_artifacts``.
-    The ``deck`` field identifies the native script by path. A completed run
-    must satisfy ``expect_deck_hash`` before it publishes retained files.
+    The ``deck`` field identifies the native script by path -- the
+    ``$PDK_ROOT/<relative>`` token when the script sits inside the resolved
+    PDK root (issue #8493; likewise ``native_deck.deck_file``). A completed
+    run must satisfy ``expect_deck_hash`` before it publishes retained files.
 
     Unlike the curated engine, most of ``coverage`` cannot be meaningfully
     populated for an externally-run script this module has no declarative
@@ -1338,10 +1326,11 @@ def run_drc_klayout_engine(
     # Resolved only when `--pdk`/`--pdk-root` was given -- purely for
     # `provenance.pdk` (issue #1901); this engine's own rules come from
     # `deck_file`, resolved separately (possibly using the same flags, one
-    # layer up in `cli/drc_cmd.py`'s `drc_deck_file` call). Mirrors
-    # `run_drc`'s identical guard so an omitted `--pdk` still yields
-    # `provenance.pdk: null`.
+    # layer up in `cli/drc_cmd.py`'s `drc_deck_file` call), mirroring
+    # `run_drc`'s guard so an omitted `--pdk` still yields `provenance.pdk:
+    # null`. The report's deck paths tokenise against `deck_root` (#8493).
     pdk_info = _resolve_provenance_pdk(pdk_variant, pdk_root, deck_name)
+    deck_root = deck_token_root(pdk_info, deck_file)
 
     if not os.path.isfile(deck_file):
         raise DrcError(f"deck file not found: {deck_file}")
@@ -1357,11 +1346,12 @@ def run_drc_klayout_engine(
 
     negative_control_result = None
     if negative_control is not None:
-        negative_control_result = _run_negative_control(
+        negative_control_result = run_negative_control(
+            run_drc_klayout_engine,
             negative_control,
-            deck_file,
+            top,
             negative_control_categories,
-            top=top,
+            deck_file=deck_file,
             timeout_s=timeout_s,
             deck_vars=deck_vars,
             pdk_variant=pdk_variant,
@@ -1496,7 +1486,7 @@ def run_drc_klayout_engine(
         "file": env_provenance.repo_relative_path(
             path, repo_root=env_provenance.repo_root_for(path)
         ),
-        "deck": deck_file,
+        "deck": tokenise_pdk_path(deck_file, deck_root),
         "engine": "klayout",
         **({} if top is None else {"top": top}),  # issue #7000: replayed on --rerun
         "environment": environment,
@@ -1518,7 +1508,7 @@ def run_drc_klayout_engine(
         ),
         # The captured deck log is evidence only (#6613).
         "deck_output": deck_output,
-        **selection_fields(selection, native_deck),
+        **selection_fields(selection, native_deck, deck_root),
         "dbu_um": dbu,
         "status": rollup_status(rollup, success="clean", failure="violations"),
         "violation_count": violation_count,

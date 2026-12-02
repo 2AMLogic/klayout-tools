@@ -5,7 +5,7 @@
     "date": "2026-11-14"
   },
   "verb_count": 70,
-  "mcp_tool_count": 100,
+  "mcp_tool_count": 101,
   "decks": [
     "asap7",
     "gf180mcu",
@@ -137,7 +137,7 @@
         },
         {
           "name": "route",
-          "summary": "route between labelled pins of an already-placed layout",
+          "summary": "route between the pins of an already-placed layout",
           "doc": "https://github.com/2AMLogic/klayout-tools/blob/main/docs/cli/route.md"
         },
         {
@@ -367,7 +367,7 @@
         },
         {
           "name": "env-provenance",
-          "summary": "emit committable environment provenance for an evidence record, scan records for leaked home paths, or lint committed JSON envelopes for absolute host paths",
+          "summary": "emit committable environment provenance for an evidence record, scan records for leaked home paths, lint committed JSON envelopes for absolute host paths, or check reports' recorded KLayout engine against this environment",
           "doc": "https://github.com/2AMLogic/klayout-tools/blob/main/docs/cli/env-provenance.md"
         },
         {

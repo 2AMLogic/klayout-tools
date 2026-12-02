@@ -62,7 +62,9 @@ archives it touched.
 
 `check` verifies that every `- **PR #N**` and `- **Issue #N**` bullet appears
 exactly once across the active file and all archives, and that every index
-link resolves to a regular file.
+link resolves to a regular file. A status written inside the bold
+(`- **Issue #N (closed)**`) is the same entry as `- **Issue #N**`: either
+spelling is counted, and both share one key (#15821).
 
 Both `check` modes run their built-in checks directly. To run a repository
 validator before Guide publishes work docs, commit an executable

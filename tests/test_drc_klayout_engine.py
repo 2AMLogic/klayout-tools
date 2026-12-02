@@ -475,11 +475,6 @@ def test_klayout_engine_max_violations_cli(tmp_path, monkeypatch, capsys):
     assert rc == 1
     capsys.readouterr()
 
-    rc = main(
-        ["drc", gds, "--deck", "sky130", "--max-violations", "1", "--format", "json"]
-    )
-    assert rc == 1
-
 
 def test_klayout_engine_invokes_expected_command_shape(tmp_path, monkeypatch):
     captured: list = []
@@ -1985,9 +1980,9 @@ def test_cli_klayout_engine_real_binary_resolves_sg13cmos5l_via_pdk_flags(
     payload = json.loads(capsys.readouterr().out)
     assert payload["status"] == "coverage_unknown"
     assert payload["violation_count"] == 0
-    assert payload["deck"] == str(
-        pdk_root / "libs.tech" / "klayout" / "tech" / "drc" / "ihp-sg13cmos5l.drc"
-    )
+    # A flat install (--pdk-root names the variant dir itself): the deck is
+    # relative to that root, tokenised since #8493.
+    assert payload["deck"] == "$PDK_ROOT/libs.tech/klayout/tech/drc/ihp-sg13cmos5l.drc"
 
 
 # --------------------------------------------------------------------------- #

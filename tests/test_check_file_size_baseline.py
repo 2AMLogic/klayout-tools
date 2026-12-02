@@ -290,7 +290,9 @@ def test_reduction_with_tightened_ceiling_passes(repo):
     assert result.returncode == 0, result.stderr
 
 
-def test_shrink_with_inexact_edited_ceiling_fails(repo):
+def test_shrink_with_inexact_edited_ceiling_passes(repo):
+    # 575 covers the 550-line file and sits at or below the trusted 600: a
+    # tightened ceiling must not depend on the size of the tree that merges.
     comparison = _commit(
         repo,
         {
@@ -309,9 +311,7 @@ def test_shrink_with_inexact_edited_ceiling_fails(repo):
 
     result = _run(repo, "--comparison-rev", comparison)
 
-    assert result.returncode == 1
-    assert "must equal" in result.stderr
-    assert "550" in result.stderr
+    assert result.returncode == 0, result.stderr
 
 
 def test_raised_ceiling_fails(repo):

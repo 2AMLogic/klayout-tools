@@ -23,15 +23,22 @@ REPORT = ROOT / "docs" / "reports" / "tt-gf180mcu-corpus-run.md"
 SAMPLE = "tt06_sky130_sample.json"
 BASELINE = "tt_sky130_baseline.json"
 RESULTS = "tt_sky130_optimized.json"
+AUTHORS = "tt_sky130_authors.json"
 ATTRIBUTION = "tt06_sky130_attribution.json"
+WIDE_SAMPLE = "tt_sky130_wide_sample.json"
+WIDE_BASELINE = "tt_sky130_wide_baseline.json"
 PUBLISHED = (
     SAMPLE,
     ATTRIBUTION,
     BASELINE,
     RESULTS,
+    AUTHORS,
     "tt_gf180_slots.tsv",
     "tt_gf0p2_drc_sample.json",
+    WIDE_SAMPLE,
+    WIDE_BASELINE,
 )
+WIDE_CMP = "cmp /tmp/tt-wide-baseline.json tests/corpus/tt_sky130_wide_baseline.json"
 HEX40 = re.compile(r"[0-9a-f]{40}")
 HEX_SUFFIX = re.compile(r"[0-9a-f]{7,}$")
 REPO = re.compile(r"https://github\.com/[^/]+/[^/]+|git@github\.com:[^/]+/[^/]+")
@@ -87,6 +94,45 @@ def headline(results: dict) -> str:
     return ". ".join(parts)
 
 
+def authors_headline(authors: dict) -> str:
+    rows = authors["designs"]
+    parts = []
+    for label in ("raw", "filtered"):
+        changes = [
+            row["difference"][label]["area_pct"]
+            for row in rows
+            if label in row.get("difference", {})
+            and row["difference"][label]["area_pct"] is not None
+        ]
+        value = f"{mean(changes):g}%" if changes else "unavailable"
+        coverage = f"{len(changes)} included, {len(rows) - len(changes)} excluded"
+        parts.append(
+            f"Mean {label} area difference klt minus the authors {value} ({coverage})"
+        )
+    counted = f"{authors['measured']} measured of {authors['total']}"
+    return f"{counted}. " + ". ".join(parts)
+
+
+def comparison_cells(row: dict, key: str) -> list[str]:
+    """The guide's cells for one design of a klt-versus-the-authors table."""
+    if key not in row.get("difference", {}):
+        return ["–"] * 7
+    klt = row["klt"] if key == "raw" else row["klt"]["filtered"]
+    authors = row["authors"] if key == "raw" else row["authors"]["filtered"]
+    difference = row["difference"][key]
+    pct = "–" if difference["area_pct"] is None else f"{difference['area_pct']:+.2f}%"
+    return [
+        f"`{row['macro']}`",
+        str(authors["cells"]),
+        f"{authors['area_um2']:.4f}",
+        str(klt["cells"]),
+        f"{klt['area_um2']:.4f}",
+        f"{difference['area_um2']:+.4f}",
+        pct,
+        f"{difference['cells']:+d}" if difference["cells"] else "0",
+    ]
+
+
 def test_every_published_phase2_design_has_attribution():
     designs = load(ATTRIBUTION)["designs"]
     credit = {row["macro"]: row for row in designs}
@@ -97,6 +143,7 @@ def test_every_published_phase2_design_has_attribution():
         (SAMPLE, "projects"),
         (BASELINE, "designs"),
         (RESULTS, "designs"),
+        (AUTHORS, "designs"),
     ):
         published = load(name)[key]
         assert [row["macro"] for row in published] == macros, name
@@ -105,8 +152,12 @@ def test_every_published_phase2_design_has_attribution():
                 row["repo"],
                 row["commit"],
             ), (name, row["macro"])
-    for name in (BASELINE, RESULTS):
+    for name in (BASELINE, RESULTS, AUTHORS):
         assert all(row["license"]["spdx"] for row in load(name)["designs"]), name
+    authors = {row["macro"]: row for row in load(AUTHORS)["designs"]}
+    for row in load(ATTRIBUTION)["designs"]:
+        joined = authors[row["macro"]]
+        assert (joined["title"], joined["author"]) == (row["title"], row["author"])
 
 
 def test_guide_attribution_table_matches_the_attribution_file():
@@ -141,6 +192,51 @@ def test_guide_hashes_match_the_published_files():
         file = ROOT / path.strip("`")
         assert file.is_file(), path
         assert sha256(file) == digest.strip("`"), path
+
+
+def test_guide_klt_versus_the_authors_tables_match_the_authors_file():
+    guide = GUIDE.read_text()
+    authors = load(AUTHORS)
+    rows = authors["designs"]
+    assert authors_headline(authors) in guide
+    assert (authors["measured"], authors["total"]) == (
+        sum("difference" in row for row in rows),
+        len(rows),
+    )
+    for marker, key in (
+        ("Submitted area (µm²)", "raw"),
+        ("Submitted area after the filter (µm²)", "filtered"),
+    ):
+        cells = table(guide, "Design", marker)
+        assert len(cells) == len(rows), key
+        for shown, row in zip(cells, rows, strict=True):
+            assert shown == comparison_cells(row, key), (key, row["macro"])
+    artifacts = table(
+        guide, "Design", "Stage", "Artifact", "SHA-256", "`commit_id.json` SHA-256"
+    )
+    measured = [row for row in rows if "authors" in row]
+    assert len(artifacts) == len(measured)
+    for cells, row in zip(artifacts, measured, strict=True):
+        artifact = row["authors"]["artifact"]
+        assert cells[0] == f"`{row['macro']}`"
+        assert cells[1:3] == [artifact["stage"], f"`{artifact['path']}`"]
+        assert cells[3:] == [
+            f"`{artifact['sha256']}`",
+            f"`{row['authors']['flow']['commit_id']['sha256']}`",
+        ]
+    source = authors["source"]
+    assert source["commit"] in guide
+    assert source["repository"] in guide
+    assert source["license"]["sha256"] in guide and source["license"]["spdx"] in guide
+    for pattern in authors["comparability_filter"]["excluded_patterns"]:
+        assert f"`{pattern}`" in guide, pattern
+    for row in measured:
+        flow = row["authors"]["flow"]
+        for pin in (flow["openlane_version"], flow["pdk_version"]):
+            assert pin in guide, pin
+    for row in rows:
+        if "difference" not in row:
+            assert row["exclusion"] in guide and row["exclusion_reason"] in guide
 
 
 def test_guide_states_the_published_pins():
@@ -196,14 +292,19 @@ def test_guide_gives_the_commands_that_regenerate_the_published_files():
     for command in (
         "scripts/tt_corpus_fetch.py --shuttle tt06 --pdk sky130A",
         "scripts/tt_corpus_baseline.py --output",
+        "scripts/tt_corpus_authors.py --shuttle-repo TinyTapeout/tinytapeout-06",
         "scripts/tt_corpus_optimize.py prepare --work-dir",
         "scripts/tt_corpus_equiv.py --pairs",
         "scripts/tt_corpus_optimize.py report --pairs",
+        "scripts/tt_corpus_draw.py --shuttle tt06 --shuttle tt07",
+        "scripts/tt_corpus_baseline.py --sample",
     ):
         assert command in guide, command
         assert (ROOT / command.split()[0]).is_file(), command
     assert "cmp /tmp/tt-baseline.json tests/corpus/tt_sky130_baseline.json" in guide
+    assert "cmp /tmp/tt-authors.json tests/corpus/tt_sky130_authors.json" in guide
     assert "cmp run/results.json tests/corpus/tt_sky130_optimized.json" in guide
+    assert WIDE_CMP in guide
     corpus_readme = (CORPUS / "README.md").read_text()
     assert "docs/guides/tinytapeout-benchmark.md" in corpus_readme
     docs_readme = (ROOT / "docs" / "README.md").read_text()

@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING, Any
 
-from .place_and_route_portable import PDK_ROOT_TOKEN, path_under_root
+from .pdk_root_token import tokenise_pdk_path
 
 if TYPE_CHECKING:
     from .lvs_gate_level_preparation import _GateLevelPreparation
@@ -25,9 +25,7 @@ def _tokenise_pdk_pin_order_sources(sources: Any, pdk_root: str | None) -> Any:
     for entry in sources:
         path = entry.get("path") if isinstance(entry, dict) else None
         if isinstance(path, str) and os.path.isabs(path):
-            relative = path_under_root(path, pdk_root)
-            if relative is not None and relative != ".":
-                entry = {**entry, "path": f"{PDK_ROOT_TOKEN}/{relative}"}
+            entry = {**entry, "path": tokenise_pdk_path(path, pdk_root)}
         out.append(entry)
     return out
 

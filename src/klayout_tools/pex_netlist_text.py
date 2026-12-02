@@ -126,6 +126,22 @@ def _dut_declares_a_circuit(text: str) -> bool:
     return False
 
 
+def _model_and_assignments(
+    tokens: list[str],
+) -> tuple[str | None, list[tuple[str, str]]]:
+    """Return the positional model and parameter assignments on a device card.
+
+    An empty sentinel distinguishes a parameter tail that starts immediately
+    after the card name from a card with no tail, whose last token is its model.
+    """
+    if len(tokens) < 2:
+        return None, []
+    assignments, preceding = split_card_assignments(["", *tokens[1:]])
+    if preceding is None:
+        return tokens[-1], assignments
+    return preceding or None, assignments
+
+
 def _device_model_counts(netlist_text: str) -> dict[str, tuple[str, int]]:
     """``{lowercased model/subcircuit name: (name as written, instance
     count)}`` for every `M` (raw MOSFET)/`X` (subcircuit call, `klt
@@ -134,15 +150,16 @@ def _device_model_counts(netlist_text: str) -> dict[str, tuple[str, int]]:
     `Q` (raw BJT)/`D` (raw diode) device-instance card in ``netlist_text``,
     in file order.
 
-    The model/subcircuit name is *the last whitespace token on the card that
-    is not a ``name=value`` parameter assignment* -- SPICE's own convention
-    is that a device card's trailing tokens, after its nodes, are either
-    exactly one model/subcircuit name or a run of ``name=value`` parameters
-    (e.g. ``L=``/``W=``/``AS=``/``AD=``), never both interleaved. This holds
+    The model/subcircuit name is the token before the card's parameter tail,
+    or the last token of a card that has none (:func:`_model_and_assignments`) --
+    SPICE's own convention is that a device card's trailing tokens, after
+    its nodes, are either exactly one model/subcircuit name or a run of
+    ``name=value`` parameters (e.g. ``L=``/``W=``/``AS=``/``AD=``), optionally
+    opened by a ``PARAMS:`` separator, never both interleaved. This holds
     identically for a raw ``M<name> d g s b <model> [L=... W=...]`` card and
-    for an ``X<name> <nodes...> <subckt> [param=value ...]`` subcircuit
-    call, so one rule covers both without needing to know each card's exact
-    node count up front.
+    for an ``X<name> <nodes...> <subckt> [PARAMS:] [param=value ...]``
+    subcircuit call, so one rule covers both without needing to know each
+    card's exact node count up front.
 
     Lowercased keys, original-case values -- the same case-insensitive-key
     convention :func:`_subckt_interfaces` uses, since ngspice is
@@ -154,12 +171,11 @@ def _device_model_counts(netlist_text: str) -> dict[str, tuple[str, int]]:
         stripped = line.strip()
         if not stripped or stripped[0].upper() not in DEVICE_MODEL_CARD_PREFIXES:
             continue
-        parts = [token for token in split_spice_tokens(stripped) if "=" not in token]
-        if len(parts) < 2:
+        model, _ = _model_and_assignments(split_spice_tokens(stripped))
+        if model is None:
             continue  # no nodes/model at all -- not a real device instance
-        name = parts[-1]
-        key = name.lower()
-        existing_name, existing_count = counts.get(key, (name, 0))
+        key = model.lower()
+        existing_name, existing_count = counts.get(key, (model, 0))
         counts[key] = (existing_name, existing_count + 1)
     return counts
 
@@ -173,8 +189,8 @@ def _device_card(line: str) -> tuple[str, str] | None:
     stripped = line.strip()
     if not stripped or stripped[0].upper() not in DEVICE_MODEL_CARD_PREFIXES:
         return None
-    tokens = [t for t in split_spice_tokens(stripped) if "=" not in t]
-    return (stripped[0].upper(), tokens[-1]) if len(tokens) >= 2 else None
+    model, _ = _model_and_assignments(split_spice_tokens(stripped))
+    return None if model is None else (stripped[0].upper(), model)
 
 
 def _subckt_cards(netlist_text: str) -> dict[str, list[tuple[str, str]]]:
@@ -305,10 +321,8 @@ def _reference_is_hierarchical(netlist_text: str) -> bool:
         stripped = line.strip()
         if not stripped or stripped[0].upper() != "X":
             continue
-        parts = [token for token in split_spice_tokens(stripped) if "=" not in token]
-        if len(parts) < 2:
-            continue
-        if parts[-1].lower() in local_subckts:
+        model, _ = _model_and_assignments(split_spice_tokens(stripped))
+        if model is not None and model.lower() in local_subckts:
             return True
     return False
 
@@ -357,10 +371,7 @@ def _device_param_card(line: str) -> _DeviceCard | None:
     stripped = line.strip()
     if not stripped or stripped[0].upper() not in DEVICE_MODEL_CARD_PREFIXES:
         return None
-    tokens = split_spice_tokens(stripped)
-    assignments, model = split_card_assignments(tokens[1:])
-    if model is None and len(tokens) >= 2 and "=" not in tokens[-1]:
-        model = tokens[-1]
+    model, assignments = _model_and_assignments(split_spice_tokens(stripped))
     if model is None:
         return None
     return (
