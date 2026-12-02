@@ -192,8 +192,7 @@
           "spacing_um": {
             "type": "number",
             "minimum": 0,
-            "default": 0.0,
-            "description": "Horizontal gap between adjacent groups in this row -- same semantics as klt gen-compose's placement.spacing_um."
+            "description": "Horizontal gap between adjacent groups in this row. Omit (the default) to let plan execution (Phase C) derive each adjacent pair's gap automatically as the larger of the two groups' own declared clearance (drc_hints.foreign_clearance_um when declared, else drc_hints.min_spacing_um), so a default row no longer places neighbours at exactly 0.00um separation (issue #8613) -- the horizontal twin of margin_um. An explicit value -- including 0.0, a caller's deliberate flush-row choice -- always wins over that default."
           },
           "align": {
             "type": "string",
