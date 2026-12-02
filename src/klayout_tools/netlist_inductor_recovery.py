@@ -18,7 +18,7 @@ that spelling is not recovered here.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING
 
 from ._spice_text import strip_spice_inline_comment
@@ -67,7 +67,7 @@ def recover_inductor_x_card(
     circuit: kdb.Circuit,
     name: str,
     model: str,
-    nets: list,
+    nets: Sequence[kdb.Net],
     inductor_lookup: Mapping[str, str],
     registry: dict[str, kdb.DeviceClass],
 ) -> bool:

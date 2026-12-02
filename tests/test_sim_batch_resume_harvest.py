@@ -40,7 +40,7 @@ pytestmark = pytest.mark.usefixtures("bare_name_ngspice_resolution")
 def _harvest(tmp_path, request, *, fingerprint="fp-async", known=(), units=10):
     return sbr.harvest_resume_shards(
         artifacts_dir=str(tmp_path / "artifacts"),
-        config=sb._resolve_batch_config(request, corner_count=units, timeout_s=120.0),
+        config=sb.resolve_batch_config(request, corner_count=units, timeout_s=120.0),
         corner_points=_corner_points(units),
         request=request,
         netlist_path=str(_write_body(tmp_path)),

@@ -88,10 +88,6 @@ _YOSYS_CASES = (
 #: citing it until the ``place`` stage can skip IO placement.
 PLACE_PINS_ISSUE = "#8293"
 
-#: A relative ``floorplan.def_path`` is emitted verbatim and so resolves
-#: against the process cwd, not the request directory (#8295).
-DEF_PATH_ISSUE = "#8295"
-
 #: The stubbed-OpenROAD tests patch ``subprocess.run`` wholesale; keep
 #: provenance's git probes on the real runner (as ``test_place_and_route`` does).
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
@@ -215,7 +211,8 @@ def _globalplacement_request(
 ) -> dict:
     """The placement case's published DEF as ``floorplan.def_path`` and its
     ``PL_TARGET_DENSITY_PCT`` as ``placement_density`` (percent -> fraction).
-    ``absolute_def_path`` avoids #8295 for a real OpenROAD run."""
+    ``absolute_def_path`` passes the staged DEF's absolute path instead of the
+    request-relative ``inverter.def``; the live replay uses it."""
     case_dir = _case_dir(GLOBALPLACEMENT, "001-success", record_property)
     cfg = _config(case_dir)
     shutil.copyfile(case_dir / "inverter.def", tmp_path / "inverter.def")
@@ -445,12 +442,6 @@ def test_openroad_globalplacement_density_is_a_fraction(
 
 
 @requires_corpus(CORPUS)
-@pytest.mark.xfail(
-    strict=True,
-    reason=DEF_PATH_ISSUE
-    + ": a relative floorplan.def_path is emitted verbatim and OpenROAD "
-    "resolves it against the process cwd, not the request directory",
-)
 def test_relative_def_path_resolves_against_the_request_directory(
     tmp_path, monkeypatch, record_property
 ):
