@@ -236,7 +236,11 @@ def auto_spacing_plan(tmp_path):
     request = {
         "netlist": {"path": "empty.spice", "top": "empty"},
         "pdk": {"variant": "sky130A", "root": str(root)},
-        "device_groups": [_strip("a", 2.0, 1.0), _strip("b", 2.0, 1.0), _strip("c", 2.0, 1.0)],
+        "device_groups": [
+            _strip("a", 2.0, 1.0),
+            _strip("b", 2.0, 1.0),
+            _strip("c", 2.0, 1.0),
+        ],
         "rows": [{"order": ["a", "b", "c"], "align": "bottom"}],
         "options": {"output": str(tmp_path / "auto.gds")},
     }
@@ -260,9 +264,7 @@ def test_auto_spacing_widened_gap_is_still_compliant(auto_spacing_plan):
     # Only non-overlap is required: a hand-widened gap (every later group
     # shifted right with it) still honours an auto-spaced row.
     request, gds, tmp = auto_spacing_plan
-    bad = _mutate(
-        gds, str(tmp / "wider.gds"), _move(("b__", "c__"), 0.5)
-    )
+    bad = _mutate(gds, str(tmp / "wider.gds"), _move(("b__", "c__"), 0.5))
     response = check_layout_plan_document(request, bad, request_dir=str(tmp))
     assert response["compliant"], response["violations"]
 

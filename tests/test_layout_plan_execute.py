@@ -1095,7 +1095,7 @@ def test_row_omitted_spacing_um_derives_each_pair_gap(
     ids = ["a", "b", "c"]
     groups = [
         _strip_group(gid, 2.0, 1.0, spacing_um=clearance)
-        for gid, clearance in zip(ids, clearances)
+        for gid, clearance in zip(ids, clearances, strict=True)
     ]
     rows = [{"order": ids, "align": "bottom"}]
     request = _geometry_request(tmp_path, pdk_root, empty_netlist, groups, rows)
@@ -1105,7 +1105,7 @@ def test_row_omitted_spacing_um_derives_each_pair_gap(
     offsets = _offsets(response)
     assert offsets["a"] == pytest.approx({"x": 0.0, "y": 0.0})
     cursor_x1 = 2.0
-    for gid, expected_gap in zip(ids[1:], expected_gaps):
+    for gid, expected_gap in zip(ids[1:], expected_gaps, strict=True):
         assert offsets[gid]["x"] - cursor_x1 == pytest.approx(expected_gap)
         cursor_x1 = offsets[gid]["x"] + 2.0
     # Every pair now clears both neighbours' declared minimum, so gen_compose's
@@ -1132,7 +1132,12 @@ def test_row_omitted_spacing_um_prefers_foreign_clearance_over_intra_array_pitch
         ".ends\n",
     )
     request = {
-        "netlist": {"path": netlist, "top": "cappair"},
+        "netlist": {
+            "path": netlist,
+            "top": "cappair",
+            "form": "subckt-call",
+            "deck": "sky130",
+        },
         "pdk": _pdk_spec(pdk_root),
         "device_groups": [
             {
@@ -1213,7 +1218,12 @@ def test_multi_row_omitted_margin_prefers_foreign_clearance_over_intra_array_pit
         ".ends\n",
     )
     request = {
-        "netlist": {"path": netlist, "top": "cappair"},
+        "netlist": {
+            "path": netlist,
+            "top": "cappair",
+            "form": "subckt-call",
+            "deck": "sky130",
+        },
         "pdk": _pdk_spec(pdk_root),
         "device_groups": [
             {
@@ -1330,7 +1340,10 @@ def test_rc_filter_omitted_spacing_um_routes_out(tmp_path, pdk_root):
             mos("n4", "4", "NFET"),
         ],
         "rows": [{"order": ["r1", "c1", "p1", "n2", "p3", "n4"], "align": "bottom"}],
-        "options": {"cell_name": "rc_filter", "output": str(tmp_path / "rc_filter.gds")},
+        "options": {
+            "cell_name": "rc_filter",
+            "output": str(tmp_path / "rc_filter.gds"),
+        },
     }
     response = execute_layout_plan_document(request, request_dir=str(tmp_path))
     assert exit_code_for(response) != 1
@@ -1545,6 +1558,8 @@ def test_resolve_placement_derives_each_pair_gap_from_the_clearance_map():
     # issue #8613: `spacing_um: None` derives every adjacent pair's gap as the
     # larger of the two groups' declared clearance, pair by pair -- not a
     # row-wide uniform inflation.
+    from klayout_tools.layout_plan_execute import _resolve_placement
+
     offsets, warnings = _resolve_placement(
         [{"order": ["a", "b", "c"], "spacing_um": None, "align": "bottom"}],
         [],

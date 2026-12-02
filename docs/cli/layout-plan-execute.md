@@ -354,6 +354,20 @@ than declared `drc_hints.min_spacing_um`" warning by default. `rows[].align`
 (`"bottom"`/`"top"`/`"center"`) positions each group within its own row's
 vertical band relative to the row's tallest member.
 
+`rows[].spacing_um`, the horizontal gap between a row's adjacent groups,
+follows the same rule (issue #8613). When set explicitly (including `0.0`, a
+deliberate flush row) it is used verbatim; when left unset (the default),
+**each adjacent pair's** gap is the larger of the two groups' own declared
+clearance — per pair, so one wide neighbour does not push every other pair in
+the row apart. A single-group row has no pair and is unaffected. The declared
+clearance is `drc_hints.foreign_clearance_um` when the generator reports one,
+else `drc_hints.min_spacing_um` — the same preference `gen-compose`'s clearance
+advisory applies (#2638), so a `cap_array` / `res_array` whose
+`min_spacing_um` is a deliberately wide intra-array pitch does not inflate its
+neighbours' gaps (this also governs the derived `margin_um`). Without it a
+default row placed neighbours at `0.00um`, which tripped that advisory on
+every pair and left the router a `0um` channel to jog through.
+
 `abutment[]` is resolved as a final constraint pass, once every `rows[]`-
 listed group has an offset: for a pair `{a, b, edge, gap_um}`, the side that
 already has a placement anchors the other, translating it so the declared
