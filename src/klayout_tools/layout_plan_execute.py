@@ -1005,10 +1005,7 @@ def execute_layout_plan(
             if leg_error:
                 raise LayoutPlanExecuteError(leg_error)
             params, param_warnings = _resolve_group_params(
-                group,
-                digest_devices_by_key,
-                raw_params,
-                digest,
+                group, digest_devices_by_key, raw_params, digest
             )
             warnings.extend(param_warnings)
             resolved_params_by_id[group["id"]] = params
@@ -1022,7 +1019,10 @@ def execute_layout_plan(
                 },
             }
             try:
-                warnings.extend(apply_derived_flavors(group, params, pdk_spec, family))
+                derived = apply_derived_flavors(
+                    group, params, pdk_spec, family, digest_devices_by_key
+                )
+                warnings.extend(derived)
                 generated[group["id"]] = generate(gen_request)
             except GenError as exc:
                 raise LayoutPlanExecuteError(

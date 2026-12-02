@@ -335,6 +335,9 @@ def ingest_netlist(netlist_spec: dict[str, Any], resolved_path: str) -> dict[str
             form=netlist_spec["form"],
             deck=netlist_spec["deck"],
             device_map=netlist_spec["device_map"],
+            # Each MOS device's model flavour (hvi/lvt/nvt) rides along so
+            # `execute` can derive `voltage_flavor` from it (#8614).
+            model_flavours=True,
         )
     except LvsError as exc:
         detail = str(exc).replace("reference.form", "netlist.form")

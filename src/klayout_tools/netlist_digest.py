@@ -50,6 +50,21 @@ alone does not uniquely identify a device the way it would in the original
 SPICE text; pair it with ``device_class`` (as ``klt lvs`` itself already
 does) to disambiguate.
 
+**Optional ``model_flavour`` (issue #8614).** With ``model_flavours=True`` and
+``form="subckt-call"`` every ``devices[]`` entry also carries
+``"model_flavour"``: the :func:`~klayout_tools.pdk_models.mos_flavour_for_subckt`
+key (``"hvi"``, ``"lvt"``, ``"nvt"``, ...) of the flavoured MOS subcircuit
+model the device was called as, or ``None`` for every other device (an
+ordinary model, a resistor, a capacitor). It is read from the same reference
+reader ``klt lvs``'s ``options.compare_mos_flavour`` uses, which puts a
+flavoured MOS into its own ``<CLASS>__<FLAVOUR>`` device class -- but the
+entry's ``device_class`` stays the *base* class (``PFET``, not
+``PFET__HVI``), so a plan's ``(name, device_class)`` references keep
+resolving. The key is absent otherwise (the default, and any form with no
+subcircuit model name to read), so a caller that does not ask sees the digest
+byte-for-byte as before, and a consumer must treat "absent" as "unknown",
+never as "ordinary".
+
 No CLI subcommand is added by this module (deliberately -- see the issue);
 :func:`build_netlist_digest` is a library-level function only.
 """
@@ -107,6 +122,32 @@ def _net_digest(net: kdb.Net) -> dict[str, Any]:
     }
 
 
+def _attach_model_flavours(
+    devices: list[dict[str, Any]], flavoured_circuit: kdb.Circuit
+) -> None:
+    """Set ``entry["model_flavour"]`` on every digest entry (issue #8614).
+
+    ``flavoured_circuit`` is the same circuit read with ``mos_flavour_classes``,
+    where a flavoured MOS device's class is ``<base>__<FLAVOUR>``. Devices are
+    paired with their base-class entry by ``(name, base class)`` -- never by
+    name alone, since ``1`` is a legitimate MOS, resistor and capacitor name at
+    once (see the module docstring)."""
+    classes_by_name: dict[str, list[str]] = {}
+    for device in flavoured_circuit.each_device():
+        classes_by_name.setdefault(device.expanded_name(), []).append(
+            device.device_class().name
+        )
+    for entry in devices:
+        prefix = f"{entry['device_class']}__"
+        suffixes = [
+            flavoured_class[len(prefix) :]
+            for flavoured_class in classes_by_name.get(entry["name"], [])
+            if flavoured_class.startswith(prefix)
+        ]
+        # KLayout upper-cases the class name; every flavour key is lower-case.
+        entry["model_flavour"] = suffixes[0].lower() if suffixes else None
+
+
 def build_netlist_digest(
     path: str,
     *,
@@ -114,6 +155,7 @@ def build_netlist_digest(
     form: str = "plain-element",
     deck: str | None = None,
     device_map: dict[str, object] | None = None,
+    model_flavours: bool = False,
 ) -> dict[str, Any]:
     """Parse the SPICE netlist at ``path`` and return a plain,
     JSON-serialisable digest of one circuit's devices and nets.
@@ -131,6 +173,10 @@ def build_netlist_digest(
     :class:`~klayout_tools.lvs.LvsError`, the same error ``klt lvs`` itself
     raises for this case -- this module reuses that check rather than
     reimplementing it).
+
+    ``model_flavours`` (issue #8614), ``form="subckt-call"`` only, adds each
+    device's ``model_flavour`` -- see the module docstring. It costs a second
+    read of the file; every other form ignores it.
 
     Returns ``{"circuit": <name>, "devices": [...], "nets": [...]}`` -- see
     the module docstring for the exact per-entry shape. A circuit with zero
@@ -155,6 +201,15 @@ def build_netlist_digest(
         # when two different-class devices share a name.
         key=lambda entry: (entry["name"], entry["device_class"]),
     )
+    if model_flavours and form == "subckt-call":
+        flavoured = read_reference_netlist(
+            path,
+            form=form,
+            deck=deck,
+            device_map=device_map,
+            mos_flavour_classes=True,
+        )
+        _attach_model_flavours(devices, select_circuit(flavoured, top, "netlist"))
     nets = sorted(
         (_net_digest(net) for net in circuit.each_net()),
         key=lambda entry: entry["name"],
