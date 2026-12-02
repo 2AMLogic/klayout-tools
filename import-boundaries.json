@@ -209,7 +209,9 @@
         "klayout_tools.economy_gaps",
         "klayout_tools.economy_leaves",
         "klayout_tools.economy_pnr",
-        "klayout_tools.economy_whatif"
+        "klayout_tools.economy_rows",
+        "klayout_tools.economy_whatif",
+        "klayout_tools.economy_whitespace"
       ]
     },
     "em": {
@@ -260,6 +262,7 @@
       "modules": [
         "klayout_tools.cli.erc_cmd",
         "klayout_tools.erc",
+        "klayout_tools.erc_antenna",
         "klayout_tools.erc_antenna_gf180mcu",
         "klayout_tools.erc_antenna_names",
         "klayout_tools.erc_disclosure",
@@ -454,6 +457,7 @@
         "klayout_tools.gen_pcells._mos_array_attrs",
         "klayout_tools.gen_pcells._mos_array_ring_mv",
         "klayout_tools.gen_pcells._mos_array_shapes",
+        "klayout_tools.gen_pcells._ring_frame_params",
         "klayout_tools.gen_pcells._ring_shapes",
         "klayout_tools.gen_pcells.mos_array",
         "klayout_tools.gen_pcells.res_array",
@@ -618,6 +622,7 @@
         "klayout_tools.lvs_pin_anchors",
         "klayout_tools.lvs_pin_options",
         "klayout_tools.lvs_power",
+        "klayout_tools.lvs_power_pins",
         "klayout_tools.lvs_reference_stage",
         "klayout_tools.lvs_report",
         "klayout_tools.lvs_replay",
@@ -1265,6 +1270,7 @@
         "klayout_tools.sim_window",
         "klayout_tools.sim_windowed",
         "klayout_tools.sim_xspice_bridge",
+        "klayout_tools.sim_xyce_log",
         "klayout_tools.sim_xyce_refusals"
       ]
     },

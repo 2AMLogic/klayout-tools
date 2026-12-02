@@ -24,6 +24,7 @@ from ._common_params import (
     declare_tap_and_well_layers,
     declare_well_present,
 )
+from ._ring_frame_params import declare_ring_frame_params
 from ._ring_shapes import _draw_ring_shapes
 
 
@@ -79,66 +80,8 @@ def _build_guard_ring_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
 
         def __init__(self) -> None:
             super().__init__()
-            self.param(
-                "inner_width_um",
-                self.TypeDouble,
-                "Width of the protected inner area (um)",
-                default=3.0,
-            )
-            self.param(
-                "inner_height_um",
-                self.TypeDouble,
-                "Height of the protected inner area (um)",
-                default=3.0,
-            )
-            self.param(
-                "ring_width_um",
-                self.TypeDouble,
-                "Tap ring thickness (um)",
-                default=0.42,
-            )
-            self.param(
-                "contacts_per_side",
-                self.TypeInt,
-                "Tap contacts evenly spaced along each ring side -- applied "
-                "uniformly to all four sides unless overridden per-axis by "
-                "contacts_per_side_ns/contacts_per_side_ew",
-                default=4,
-            )
-            self.param(
-                "contacts_per_side_ns",
-                self.TypeInt,
-                "Tap contacts on the N/S (top/bottom) sides, spaced along "
-                "inner_width_um -- 0 (default) inherits contacts_per_side",
-                default=0,
-            )
-            self.param(
-                "contacts_per_side_ew",
-                self.TypeInt,
-                "Tap contacts on the E/W (left/right) sides, spaced along "
-                "inner_height_um -- 0 (default) inherits contacts_per_side",
-                default=0,
-            )
-            self.param(
-                "ring_gap_side",
-                self.TypeString,
-                "Cut one routing opening through the ring on this side: "
-                "'' (default, closed ring), 'N', 'S', 'E' or 'W'",
-                default="",
-            )
-            self.param(
-                "ring_gap_um",
-                self.TypeDouble,
-                "Length of the ring opening along its side (um), when "
-                "ring_gap_side is set",
-                default=0.0,
-            )
-            self.param(
-                "ring_gap_offset_um",
-                self.TypeDouble,
-                "Shift of the ring opening from its side's midpoint (um): "
-                "+x on 'N'/'S', +y on 'E'/'W'",
-                default=0.0,
+            declare_ring_frame_params(
+                self, inner_area_adj="protected", ring_noun="ring"
             )
             declare_ring_gap_contact_enclosure(self)
             self.param(

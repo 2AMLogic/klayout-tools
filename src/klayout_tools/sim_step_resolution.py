@@ -27,6 +27,9 @@ writes after the analysis::
 
 so ``local`` and ``remote``/``batch`` workers return the same numbers and only
 the reduced values leave the corner.
+The rawfile itself is removed once it is reduced, so a corner kept with
+``options.keep_artifacts: true`` does not carry it either (issue #8425);
+only a rawfile whose extraction failed stays, as diagnostic evidence.
 
 Every (linearly interpolated) crossing of ``level`` is located with
 :func:`klayout_tools.sim_crossings.find_crossings`. For each crossing at time
@@ -293,13 +296,14 @@ def extract_corner_step_resolutions(
 ) -> dict[int, StepResolutionOutcome]:
     """``{position in measurements_spec: outcome}`` for every entry of one
     finished corner. Never raises: any rawfile problem becomes that
-    measurement's own ``error``."""
+    measurement's own ``error``. An extracted
+    rawfile is removed (issue #8425); one whose extraction failed stays."""
     return sim_measurement_kind.extract_indexed(
         measurements_spec,
         corner_dir,
         prefix=_RAWFILE_PREFIX,
         predicate=is_step_resolution,
-        extractor=_extract_one,
+        extractor=sim_measurement_kind.discard_on_success(_extract_one),
     )
 
 
