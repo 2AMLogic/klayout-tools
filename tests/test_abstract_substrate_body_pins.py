@@ -28,7 +28,8 @@ import klayout_tools.extract as extract_module
 from klayout_tools.extract import ExtractError
 from klayout_tools.lvs_substrate import (
     FlatNmosBulk,
-    nmos_bulk_nets,
+    NmosBody,
+    nmos_bodies,
     substrate_pin_findings,
 )
 from test_abstract_nwell_body_pins import (
@@ -342,14 +343,18 @@ def _corpus_block():
 # --- The finding itself -------------------------------------------------------
 
 
+def _bodies(**counts):
+    return [NmosBody(net) for net, count in counts.items() for _ in range(count)]
+
+
 def test_finding_counts_devices_and_names_the_offending_net_only():
     """Unit: one finding per pin, grouping the offending bulk nets with their
-    NMOS counts and no instance sample (the flat netlist carries no placement
-    mapping -- issue #8325's rejected per-instance attribution). A DNWELL
-    island left open reads ``vsubs_iso<n>``; the report names that net, never
-    an instance."""
-    bulk = FlatNmosBulk(nets={"A_GND": 1, "vsubs_iso1": 1}, device_count=2)
-    (finding,) = substrate_pin_findings("VNB", "A_GND", bulk)
+    NMOS counts and no instance sample (no placement mapping is reported --
+    issue #8325's rejected per-instance attribution). A DNWELL island left
+    open reads ``vsubs_iso<n>``; the report names that net, never an
+    instance."""
+    devices = _bodies(A_GND=1, vsubs_iso1=1)
+    (finding,) = substrate_pin_findings("VNB", "A_GND", devices, "vsubs")
     assert finding["rule"] == "power.unexpected_pin_net"
     assert finding["severity"] == "error"
     assert finding["pin"] == "VNB"
@@ -366,23 +371,15 @@ def test_finding_counts_devices_and_names_the_offending_net_only():
     # Only the offending net is named as reached.
     assert "'vsubs_iso1' (1 NMOS device(s))" in finding["description"]
     assert "'A_GND' (1 NMOS" not in finding["description"]
-    assert (
-        substrate_pin_findings(
-            "VNB", "VGND", FlatNmosBulk(nets={"VGND": 3}, device_count=3)
-        )
-        == []
-    )
+    assert substrate_pin_findings("VNB", "VGND", _bodies(VGND=3), "vsubs") == []
     # Case folds like the abstract path; a body on no net is offending.
     (finding,) = substrate_pin_findings(
-        "VNB", "VGND", FlatNmosBulk(nets={"vgnd": 1, None: 1}, device_count=2)
+        "VNB", "VGND", [NmosBody("vgnd"), NmosBody(None)], "vsubs"
     )
     assert [g["net"] for g in finding["nets"]] == [None]
 
 
-def test_nmos_bulk_nets_reads_the_body_terminal(tmp_path):
-    """Unit: the census counts ``B`` terminals of the given device class only
-    (the SPICE reader upper-cases names; the extraction's own netlists carry
-    the deck's ``nfet`` spelling)."""
+def _spice_bodies(tmp_path):
     spice = tmp_path / "bodies.spice"
     spice.write_text(
         "M1 d1 g1 s1 VGND nfet w=1 l=0.15\n"
@@ -392,9 +389,21 @@ def test_nmos_bulk_nets_reads_the_body_terminal(tmp_path):
     )
     netlist = kdb.Netlist()
     netlist.read(str(spice), kdb.NetlistSpiceReader())
-    assert nmos_bulk_nets(netlist, "NFET") == {"VGND": 2, "VSUBS": 1}
-    assert nmos_bulk_nets(netlist, "PFET") == {"VDD": 1}
-    assert nmos_bulk_nets(netlist, "RES") == {}
+    return netlist
+
+
+def test_nmos_bodies_reads_the_body_terminal(tmp_path):
+    """Unit: the census lists the ``B`` terminal of each device of the given
+    class only (the SPICE reader upper-cases names; the extraction's own
+    netlists carry the deck's ``nfet`` spelling)."""
+    netlist = _spice_bodies(tmp_path)
+
+    def nets(cls):
+        return sorted(body.net for body in nmos_bodies(netlist, cls))
+
+    assert nets("NFET") == ["VGND", "VGND", "VSUBS"]
+    assert nets("PFET") == ["VDD"]
+    assert nets("RES") == []
 
 
 def _excluded_block(status="match", instance_count=3):
@@ -422,6 +431,11 @@ def _excluded_block(status="match", instance_count=3):
 _SUBSTRATE = frozenset({("X__INV_1", "VNB")})
 
 
+def _in_cell(net, count, cell="X__INV_1"):
+    """``count`` NMOS bodies on ``net``, drawn inside the ``cell`` placement."""
+    return tuple(NmosBody(net, (cell,)) for _ in range(count))
+
+
 def test_apply_substrate_pins_folds_the_flat_answer_into_the_block():
     """Unit: the block post-processor. Not expected -- untouched, thunk never
     called; answered -- disclosed nowhere, checked everywhere; indeterminate --
@@ -433,7 +447,7 @@ def test_apply_substrate_pins_folds_the_flat_answer_into_the_block():
 
     def census():
         calls.append(1)
-        return FlatNmosBulk(nets={"VGND": 3}, device_count=3)
+        return FlatNmosBulk(devices=_in_cell("VGND", 3))
 
     block = _excluded_block()
     out = apply_substrate_pins(block, {"VNB": "VGND"}, frozenset(), census)
@@ -454,7 +468,7 @@ def test_apply_substrate_pins_folds_the_flat_answer_into_the_block():
         _excluded_block(),
         {"VNB": "VGND"},
         _SUBSTRATE,
-        lambda: FlatNmosBulk(nets={"vsubs": 3}, device_count=3),
+        lambda: FlatNmosBulk(devices=_in_cell("vsubs", 3)),
     )
     assert untied["status"] == "mismatch"
     assert untied["finding_count"] == 1

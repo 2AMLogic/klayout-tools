@@ -132,17 +132,33 @@ WELL_PIN_METHOD_ABSTRACT_WELL_CONDUCTOR = "abstract-well-conductor"
 SUBSTRATE_PIN_METHOD_FLAT_DEVICE_BULK = "flat-device-bulk"
 
 
-def _expected_substrate_pins(
+def _observed_substrate_pin_cells(
     expected_nets: dict[str, str] | None,
     substrate_layer_pins: frozenset[tuple[str, str]],
-) -> list[str]:
-    """Sorted ``expected_nets`` keys naming a substrate-layer LEF pin (issue
-    #8325): the pins the flat bulk-net analysis is run for. Empty when
-    ``expected_nets`` is ``None`` or names none of them -- which is what keeps
+    excluded_pins: list[dict[str, Any]],
+) -> dict[str, frozenset[str]]:
+    """``{pin: {MASTER, ...}}`` (masters upper-cased) for every
+    ``expected_nets`` key that names a substrate-layer LEF pin **a placed
+    instance carries** (issue #8325): the pins the flat bulk-net analysis is
+    run for, and for each the cells whose own devices may answer it.
+
+    Read off ``excluded_pins`` -- built from the instances the layout netlist
+    actually holds -- and narrowed to the ``(master, pin)`` pairs the LEF
+    draws on a substrate layer, so a pin only an unplaced macro declares, or
+    a master that merely shares the name, is never selected. Empty when
+    ``expected_nets`` is ``None`` or names no such pin -- which is what keeps
     the flat extraction from running on every other ``klt lvs``."""
-    return sorted(
-        {pin for _cell, pin in substrate_layer_pins if pin in (expected_nets or {})}
-    )
+    found: dict[str, frozenset[str]] = {}
+    for entry in excluded_pins:
+        pin = entry["pin"]
+        cells = frozenset(
+            cell.upper()
+            for cell in entry["cells"]
+            if (cell.upper(), pin) in substrate_layer_pins
+        )
+        if pin in (expected_nets or {}) and cells:
+            found[pin] = cells
+    return found
 
 
 def _power_pin_connections(
@@ -248,6 +264,16 @@ _EXCLUDED_SUBSTRATE_NO_NMOS_REASON = (
     "substrate-layer LEF pin named in options.power_connectivity.expected_nets, "
     "but the flat extraction found no NMOS device with a body terminal, so no "
     "bulk net evidences whether the substrate is tied (issue #8325)"
+)
+
+#: Issue #8325: the flat extraction found NMOS devices, but none inside a
+#: placed instance of the cell(s) that declare the pin -- another region's
+#: bodies are not evidence about this pin.
+_EXCLUDED_SUBSTRATE_UNATTRIBUTED_REASON = (
+    "substrate-layer LEF pin named in options.power_connectivity.expected_nets, "
+    "but no NMOS device of the flat extraction lies inside a placed instance of "
+    "the cell(s) that declare it ({cells}), so no bulk net can be attributed to "
+    "the pin (issue #8325)"
 )
 
 
