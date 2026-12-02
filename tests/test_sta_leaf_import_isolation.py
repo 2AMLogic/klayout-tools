@@ -35,6 +35,7 @@ CASES = {
         [{"report_ports": False}, "report_ports"],
     ),
     "_sta_sdc_multicycle": None,
+    "_sta_sdf_request": None,
     "_sta_sdc_check": ("resolve_sdc_check", [False, "."]),
     "_sta_spef_inputs": ("resolve_spef", [False, "."]),
     "_sta_timing_derate": ("validate_timing_derate", [{"timing_derate": False}]),
