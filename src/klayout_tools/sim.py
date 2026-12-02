@@ -543,10 +543,8 @@ assert is_registered(_CORNER_INCONCLUSIVE_COUNT_METRIC_NAME)
 #: "Failure classification" section documents. An explicit literal, so the
 #: vocabulary is readable in one place; ``test_sim.py`` asserts it stays a
 #: superset of every code the emitting modules (classifier tables,
-#: unrun-report paths, report-level hints) can produce, resolving codes
-#: emitted through a named constant or ``_unrun_corner_report``. Codes
-#: attached *after* grading live in :data:`_GRADING_MARKER_CODES` instead,
-#: outside this vocabulary.
+#: unrun-report paths, report-level hints) can produce. Codes attached
+#: after grading are in :data:`_GRADING_MARKER_CODES`, outside this set.
 DIAGNOSTIC_CODES: frozenset[str] = frozenset(
     {
         # ngspice/Xyce log classifiers (`_DIAGNOSTIC_PATTERNS`,
@@ -634,27 +632,15 @@ INCONCLUSIVE_DIAGNOSTIC_CODE = "inconclusive"
 
 #: The warning :func:`_run_corner` attaches when ``waveform.raw`` exceeds
 #: ``options.waveform_max_bytes`` and the JSON conversion is skipped (#3211).
-#: Attached after :func:`_grade_corner`, so it is a grading-marker code
-#: (issue #8552): emitted, but never selectable in
-#: ``options.fail_on_diagnostic``.
 WAVEFORM_TOO_LARGE_CODE = "waveform_too_large"
 
-#: The record ``_run_corner_with_retry`` attaches after an opt-in
-#: convergence retry (issue #2973). Attached after :func:`_grade_corner`,
-#: so, like :data:`WAVEFORM_TOO_LARGE_CODE`, never selectable (issue #8552).
+#: The record ``_run_corner_with_retry`` attaches after a retry (#2973).
 CONVERGENCE_RETRY_DIAGNOSTIC_CODE = "convergence_retry"
 
-#: Codes attached to a corner *after* ``_run_corner`` sampled it for
-#: ``options.fail_on_diagnostic`` and :func:`_grade_corner` ran (issue
-#: #2492): the markers grading appends itself, and post-grading records
-#: such as the homotopy recovery note, the convergence-retry record and
-#: the waveform size warning (issue #8552). Such a selection can never
-#: match, so naming one here is a validation error rather than an inert
-#: no-op. This set is **hand-declared**: the drift guard
-#: (``test_diagnostic_codes_is_a_superset_of_every_emittable_code``) only
-#: asserts it is disjoint from :data:`DIAGNOSTIC_CODES` and that every
-#: member is really emitted -- it does not derive emission *order* from
-#: emission sites, so a new post-grading code must be added here by hand.
+#: Codes attached *after* ``options.fail_on_diagnostic`` was sampled and
+#: :func:`_grade_corner` ran (issue #8552): emitted, never selectable, so
+#: naming one is a validation error. **Hand-declared** -- a new post-grading
+#: code must be added by hand; see :mod:`klayout_tools.sim_fail_on_diagnostic`.
 _GRADING_MARKER_CODES: frozenset[str] = frozenset(
     {
         INCONCLUSIVE_DIAGNOSTIC_CODE,

@@ -32,6 +32,7 @@ from . import (
 from ._meas_lint import check_meas_signal_position
 from .sim_case_names import validate_case_variant_names, validate_measurement_shapes
 from .sim_errors import SimError
+from .sim_fail_on_diagnostic import require_selectable_code
 
 #: A `.meas` card's declared analysis type (the token right after
 #: ``.meas``/``.measure``), e.g. ``tran`` in ``.meas tran vout find v(out)``.
@@ -504,17 +505,10 @@ def _validate_fail_on_diagnostic(value: Any) -> tuple[str, ...]:
     this run is fine and stays a no-op: that is a legitimate standing
     policy, not a mistake.
 
-    A code in ``_GRADING_MARKER_CODES`` is also an application error, with
-    its own message (issue #8552): ``klt sim`` emits it only after the
-    corner is graded, so it is neither a typo nor a standing policy but a
-    selection that could never take effect -- and accepting it would read
-    as support for exactly the stricter grading the caller asked for.
+    A code ``klt sim`` emits only after grading (``_GRADING_MARKER_CODES``,
+    issue #8552) is an application error too: see
+    :func:`~klayout_tools.sim_fail_on_diagnostic.require_selectable_code`.
     """
-    from .sim import (  # defined in sim.py, which imports this module
-        _GRADING_MARKER_CODES,
-        DIAGNOSTIC_CODES,
-    )
-
     if value is None:
         return ()
     if isinstance(value, str) or not isinstance(value, (list, tuple)):
@@ -530,19 +524,7 @@ def _validate_fail_on_diagnostic(value: Any) -> tuple[str, ...]:
                 "diagnostic code strings"
             )
         code = entry.strip()
-        if code in _GRADING_MARKER_CODES:
-            raise SimError(
-                f"options.fail_on_diagnostic names {code!r}, a diagnostic code "
-                "that is emitted, never selectable: klt sim attaches it after "
-                "the corner is graded, so listing it could not change any "
-                "verdict (emitted, never selectable codes: "
-                f"{', '.join(sorted(_GRADING_MARKER_CODES))})"
-            )
-        if code not in DIAGNOSTIC_CODES:
-            raise SimError(
-                f"options.fail_on_diagnostic names an unknown diagnostic code "
-                f"{code!r} (known codes: {', '.join(sorted(DIAGNOSTIC_CODES))})"
-            )
+        require_selectable_code(code)
         if code not in codes:
             codes.append(code)
     return tuple(codes)
