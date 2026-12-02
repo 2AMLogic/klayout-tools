@@ -351,6 +351,7 @@
         "klayout_tools.extract_terminal_topology",
         "klayout_tools.extract_spef",
         "klayout_tools.extract_spef_block",
+        "klayout_tools.extract_spef_def",
         "klayout_tools.extract_spef_rc",
         "klayout_tools.extract_split_terminal",
         "klayout_tools.extract_subcircuit",
@@ -681,7 +682,8 @@
         "klayout_tools.netlist_paths",
         "klayout_tools.netlist_pdk",
         "klayout_tools.netlist_diff",
-        "klayout_tools.netlist_port_order"
+        "klayout_tools.netlist_port_order",
+        "klayout_tools.netlist_resistor_recovery"
       ]
     },
     "pdk": {
@@ -702,6 +704,7 @@
         "klayout_tools.decks.finfet",
         "klayout_tools.decks.gf180mcu",
         "klayout_tools.decks.gf180mcu_bond_pad",
+        "klayout_tools.decks.gf180mcu_lvs_provenance",
         "klayout_tools.decks.gf180mcu_parasitics",
         "klayout_tools.decks.gf180mcu_unmodeled",
         "klayout_tools.decks.gf180mcu_untranscribed",
@@ -799,7 +802,9 @@
         "klayout_tools.place_and_route_def_syntax",
         "klayout_tools.place_and_route_gds_merge",
         "klayout_tools.place_and_route_fences",
+        "klayout_tools.place_and_route_merge_checks",
         "klayout_tools.place_and_route_merge_only",
+        "klayout_tools.place_and_route_single_pin_nets",
         "klayout_tools.place_and_route_groups",
         "klayout_tools.place_and_route_hints",
         "klayout_tools.place_and_route_layer_map",
@@ -829,6 +834,7 @@
         "klayout_tools.place_and_route_script",
         "klayout_tools.place_and_route_sta",
         "klayout_tools.place_and_route_stage_output",
+        "klayout_tools.place_and_route_timing_repair",
         "klayout_tools.place_and_route_warnings",
         "klayout_tools.place_and_route_unconstrained",
         "klayout_tools.place_and_route_via_enclosure",
@@ -845,6 +851,7 @@
         "klayout_tools._power_em_sections",
         "klayout_tools._power_ir_drop",
         "klayout_tools._power_mesh",
+        "klayout_tools._power_network",
         "klayout_tools.cli.power_cmd",
         "klayout_tools.ir_solver",
         "klayout_tools.power"
@@ -1203,6 +1210,7 @@
         "klayout_tools.sim_pdk_ambiguity",
         "klayout_tools.sim_pin_settle",
         "klayout_tools.sim_memory_cap",
+        "klayout_tools.sim_memory_kill",
         "klayout_tools.sim_peak_rss",
         "klayout_tools.sim_plan",
         "klayout_tools.sim_plot",
@@ -1342,6 +1350,7 @@
         "klayout_tools.synthesize_abc_stages",
         "klayout_tools.synthesize_abc_timing",
         "klayout_tools.synthesize_arithmetic",
+        "klayout_tools.synthesize_arithmetic_stages",
         "klayout_tools.synthesize_constrained_timing",
         "klayout_tools.synthesize_driving_cell",
         "klayout_tools.synthesize_library_hint",
