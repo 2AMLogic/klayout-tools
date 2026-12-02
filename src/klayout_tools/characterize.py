@@ -145,6 +145,7 @@ POWER_TABLES = ("rise_power", "fall_power")
 
 #: Every per-arc table in the response, in report order.
 TABLE_NAMES = tuple(name for name, _ in _TABLES) + POWER_TABLES
+_CLOSURE_ENV_KEYS = ("netlist_closure", "netlist_closure_error")  # issue #2799
 
 
 class CharacterizeError(Exception):
@@ -2064,10 +2065,8 @@ def _cell_entry(result: dict[str, Any]) -> dict[str, Any]:
     async_arcs = cell["async_pins"]
     tables = result["tables"]
     power_tables = result["power_tables"]
-    sim_report = result["sim_report"]
-    corner_entry = sim_report["corners"][0]
-    environment = sim_report.get("environment") or {}
-    window = result["plan"]["window"]
+    corner_entry = result["sim_report"]["corners"][0]
+    environment = result["sim_report"].get("environment") or {}
     return {
         "cell": {
             "name": cell["name"],
@@ -2121,9 +2120,10 @@ def _cell_entry(result: dict[str, Any]) -> dict[str, Any]:
             "engine": environment.get("engine"),
             "engine_version": environment.get("engine_version"),
             "engine_build": environment.get("engine_build"),
+            **{k: environment[k] for k in _CLOSURE_ENV_KEYS if k in environment},
             "window": {
-                "settle_ns": window["rise_start_ns"],
-                "tran_step_ns": window["step_ns"],
+                "settle_ns": result["plan"]["window"]["rise_start_ns"],
+                "tran_step_ns": result["plan"]["window"]["step_ns"],
             },
         },
     }
