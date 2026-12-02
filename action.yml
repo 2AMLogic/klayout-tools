@@ -263,6 +263,8 @@ runs:
           initial_digest=$(layout_digest) || initial_digest=""
         fi
         overall_status=0
+        render_exit_code=""
+        drc_report_current=false
         : > "$OUTPUT_DIR/.report-files"
 
         IFS=',' read -ra verb_list <<< "$VERBS"
@@ -275,8 +277,15 @@ runs:
 
           case "$verb" in
             drc|precheck)
-              klt "$verb" "$LAYOUT" --deck "$DECK" --format json > "$out"
+              # Bash skips the whole group when it cannot open the report,
+              # leaving a previous invocation's JSON readable on a reused runner.
+              opened_report=false
+              {
+                opened_report=true
+                klt "$verb" "$LAYOUT" --deck "$DECK" --format json
+              } > "$out"
               exit_code=$?
+              if [[ "$verb" == drc ]]; then drc_report_current=$opened_report; fi
               ;;
             layout-metrics)
               klt layout-metrics "$block" --deck "$DECK" --format json > "$out"
@@ -286,6 +295,7 @@ runs:
               mkdir -p "$OUTPUT_DIR/renders"
               klt render "$LAYOUT" -o "$OUTPUT_DIR/renders" --format json > "$out"
               exit_code=$?
+              render_exit_code=$exit_code
               ;;
             layers|cells|stats)
               klt "$verb" "$LAYOUT" --format json > "$out"
@@ -316,6 +326,10 @@ runs:
 
         if [[ -n "$initial_digest" ]] && final_digest=$(layout_digest) && [[ "$final_digest" == "$initial_digest" ]]; then
           echo "layout-sha256=$initial_digest" >> "$GITHUB_OUTPUT"
+        fi
+        if [[ -n "${PUBLISH_TAG:-}" ]]; then
+          echo "render-exit-code=$render_exit_code" >> "$GITHUB_OUTPUT"
+          echo "drc-report-current=$drc_report_current" >> "$GITHUB_OUTPUT"
         fi
         echo "overall-status=$overall_status" >> "$GITHUB_OUTPUT"
 
@@ -434,6 +448,8 @@ runs:
         GH_TOKEN: ${{ github.token }}
         TAG: ${{ inputs.publish-release-tag }}
         LAYOUT_SHA256: ${{ steps.run-verbs.outputs.layout-sha256 }}
+        RENDER_EXIT_CODE: ${{ steps.run-verbs.outputs.render-exit-code }}
+        DRC_REPORT_CURRENT: ${{ steps.run-verbs.outputs.drc-report-current }}
         REPO: ${{ github.repository }}
         SHA: ${{ github.sha }}
         EVENT_NAME: ${{ github.event_name }}
@@ -475,6 +491,8 @@ runs:
         if "render" not in verbs:
             fail(f"`render` is not in `verbs` ({os.environ['VERBS']!r}), so there is "
                  "no overview.png to publish; add it, or unset publish-release-tag.")
+        if os.environ.get("RENDER_EXIT_CODE") != "0":
+            fail("the current render did not complete successfully; see the 'Run klt verbs' log.")
         try:
             with open(os.path.join(out, "render.json")) as handle:
                 overview = json.load(handle)["overview"]
@@ -494,6 +512,8 @@ runs:
         drc = "not run"
         if "drc" in verbs:
             try:
+                if os.environ.get("DRC_REPORT_CURRENT") != "true":
+                    raise ValueError("this invocation did not open the DRC report")
                 with open(os.path.join(out, "drc.json")) as handle:
                     report = json.load(handle)
                 deck = f" ({report['deck']})" if report.get("deck") else ""

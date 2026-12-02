@@ -178,6 +178,8 @@ def publish(
         "GH_TOKEN": "stub-token",
         "TAG": TAG,
         "LAYOUT_SHA256": measured if producer_digest else "",
+        "RENDER_EXIT_CODE": "0",
+        "DRC_REPORT_CURRENT": "true",
         "REPO": REPO,
         "SHA": sha,
         "EVENT_NAME": event,

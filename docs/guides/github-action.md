@@ -165,7 +165,8 @@ A violating run still publishes (the notes say `N violations`); the action
 then fails afterwards through its normal "evaluate" step, exactly as with
 the input off.
 
-Five lines on top of the worked example above:
+Replace `PUBLISHER_RELEASE_SHA` in this example with the full commit SHA of a
+release that includes the `publish-release-tag` input.
 
 ```yaml
 jobs:
@@ -177,7 +178,7 @@ jobs:
       group: layout-release    # one publisher at a time; last writer wins
     steps:
       - uses: actions/checkout@v7
-      - uses: 2AMLogic/klayout-tools@v0.2.0
+      - uses: 2AMLogic/klayout-tools@PUBLISHER_RELEASE_SHA
         with:
           layout: layout/my_block.gds
           verbs: drc,render    # `render` is required for publishing
