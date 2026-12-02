@@ -94,11 +94,6 @@
       "complexity": 12
     },
     {
-      "file": "src/klayout_tools/cli/mom_cmd.py",
-      "function": "_print_text",
-      "complexity": 14
-    },
-    {
       "file": "src/klayout_tools/cli/sim_cmd.py",
       "function": "_print_text",
       "complexity": 15
@@ -437,11 +432,6 @@
       "file": "src/klayout_tools/lvs_netgen.py",
       "function": "_parse_netgen_report",
       "complexity": 12
-    },
-    {
-      "file": "src/klayout_tools/mom.py",
-      "function": "run_mom",
-      "complexity": 11
     },
     {
       "file": "src/klayout_tools/netlist_normalize.py",

@@ -695,7 +695,8 @@
       "description": "`klt mom` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.mom_cmd",
-        "klayout_tools.mom"
+        "klayout_tools.mom",
+        "klayout_tools.mom_spec"
       ]
     },
     "netlist": {

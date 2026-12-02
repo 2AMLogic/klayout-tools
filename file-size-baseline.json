@@ -364,10 +364,6 @@
       "lines": 521
     },
     {
-      "path": "src/klayout_tools/mom.py",
-      "lines": 716
-    },
-    {
       "path": "src/klayout_tools/netlist_batch.py",
       "lines": 649
     },
