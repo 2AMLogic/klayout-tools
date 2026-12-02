@@ -2121,6 +2121,11 @@ def _cell_entry(result: dict[str, Any]) -> dict[str, Any]:
             "engine": environment.get("engine"),
             "engine_version": environment.get("engine_version"),
             "engine_build": environment.get("engine_build"),
+            **{
+                key: environment[key]
+                for key in ("netlist_closure", "netlist_closure_error")
+                if key in environment
+            },
             "window": {
                 "settle_ns": window["rise_start_ns"],
                 "tran_step_ns": window["step_ns"],
