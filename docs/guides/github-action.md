@@ -78,6 +78,10 @@ of the CLI's — it doesn't; they are the same artifact release-for-release.
 | `render-labels` | `false` | Draw text labels in the `render` verb's images. Off by default: the action runs `klt render --no-labels --fit geometry`, so the overview shows the die rather than overprinted pad names, framed to the drawn geometry instead of the text anchors (#8729). `"true"` restores `klt render`'s own defaults (labels, whole-layout fit). A `klt-version` pin older than these flags renders with labels and a warning. |
 | `publish-release-tag` | *(empty)* | Opt in to publishing `overview.png` as the `overview.png` asset of a rolling release with this tag (e.g. `layout-latest`), replaced in place on every run. Empty = off. |
 
+Compare the GF180 eFuse die with
+[labels on and whole-layout fit](images/gf180-efuse-otp-before.png) and with
+[the action default of hidden labels and geometry fit](images/gf180-efuse-otp-after.png).
+
 ## Outputs
 
 | Output | Description |
