@@ -71,8 +71,8 @@ inputs:
     default: "drc,layout-metrics"
   deck:
     description: >-
-      DRC/precheck rule deck (the `--deck` value passed to `klt drc` /
-      `klt precheck` / `klt layout-metrics`): sky130 or gf180mcu.
+      Curated deck for DRC, precheck and layout-metrics (sky130 or gf180mcu).
+      Native-only DRC selects its deck using drc-deck-file or the PDK.
     required: false
     default: "sky130"
   drc-engine:
@@ -118,10 +118,9 @@ inputs:
     description: >-
       Wall-clock budget in seconds for the native DRC subprocess (`klt drc
       --timeout-s`; applies to `drc-engine: klayout` and `both`, never to
-      the curated deck). A run that exceeds it is recorded as a DRC error
-      and the remaining verbs still run, so a rolling release still
-      publishes -- with `DRC: failed to run` in its notes. Empty = the CLI
-      default (300 s). Leave room for the later steps in the job's own
+      the curated deck). A native-only timeout produces a DRC error. In both
+      mode the cross-check report records the native failure. Remaining
+      verbs still run. Empty = the CLI default (300 s). Leave room for the later steps in the job's own
       `timeout-minutes`: a job-level timeout cancels them instead.
     required: false
     default: ""
@@ -327,6 +326,10 @@ runs:
         # only when set so an omitted input keeps its CLI default; with none
         # set DRC runs the curated deck as before. The CLI validates the
         # NAME=VALUE pairs and enforces the native timeout.
+        drc_deck=(--deck "$DECK")
+        if [[ "$DRC_ENGINE" == klayout ]]; then
+          drc_deck=()
+        fi
         drc_args=()
         [[ -n "$DRC_ENGINE" ]] && drc_args+=(--engine "$DRC_ENGINE")
         [[ -n "$DRC_DECK_FILE" ]] && drc_args+=(--deck-file "$DRC_DECK_FILE")
@@ -352,8 +355,8 @@ runs:
               opened_report=false
               {
                 opened_report=true
-                if [[ "$verb" == drc && ${#drc_args[@]} -gt 0 ]]; then
-                  klt drc "$LAYOUT" --deck "$DECK" --format json "${drc_args[@]}"
+                if [[ "$verb" == drc ]]; then
+                  klt drc "$LAYOUT" "${drc_deck[@]}" --format json "${drc_args[@]}"
                 else
                   klt "$verb" "$LAYOUT" --deck "$DECK" --format json
                 fi

@@ -70,7 +70,7 @@ of the CLI's — it doesn't; they are the same artifact release-for-release.
 | `layout` | *(required)* | Path to the GDSII/OASIS layout file to check. |
 | `block` | dirname of `layout` | Block directory the `layout-metrics` verb operates on. |
 | `verbs` | `drc,layout-metrics` | Comma-separated `klt` verbs to run: `drc`, `precheck`, `layers`, `cells`, `stats`, `render`, `layout-metrics`. |
-| `deck` | `sky130` | Rule deck passed to `drc`/`precheck`/`layout-metrics` (`sky130` or `gf180mcu`). |
+| `deck` | `sky130` | Curated deck for DRC, precheck, and layout metrics (`sky130` or `gf180mcu`). Native-only DRC uses its deck file or PDK variant. |
 | `drc-engine` | *(empty)* | `klt drc --engine` for the `drc` verb: `klayout` runs a PDK-native deck through the standalone KLayout application, `both` runs it beside the curated `deck`. Empty = the curated `deck`. See "Large layouts" below. |
 | `drc-deck-file` | *(empty)* | `klt drc --deck-file`: an explicit KLayout DRC-DSL deck, overriding `drc-pdk`/`drc-pdk-root`. Empty = the CLI's own deck discovery. |
 | `drc-pdk` | *(empty)* | `klt drc --pdk`: the PDK variant (e.g. `sky130A`) whose native deck the CLI resolves. |
@@ -233,11 +233,11 @@ What the caller has to provide (the action installs none of it):
   runner. `fetch-pdk` is no substitute: it downloads lambdapdk data, which
   is not on that resolution path.
 - **A job `timeout-minutes` with room after DRC** for the remaining verbs,
-  the artifact uploads and the publisher. A native run that exceeds
-  `drc-timeout-s` is what that budget is for: the action records a DRC
-  error, still runs `render` and the later steps, and still publishes the
-  rolling release — its notes then say `DRC: failed to run` — before
-  "Evaluate klt results" fails the job (unless `fail-on-findings: false`).
+  the artifact uploads and the publisher. If a native-only run exceeds
+  `drc-timeout-s`, the action continues with the later verbs and the
+  publisher reports `DRC: failed to run`. With `drc-engine: both`, the
+  cross-check report records the native failure and retains the curated
+  result. The publisher uses the status in that report.
   A run that reaches the *job's* timeout instead cancels every remaining
   step, and nothing publishes.
 

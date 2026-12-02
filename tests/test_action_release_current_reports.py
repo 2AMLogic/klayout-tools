@@ -66,6 +66,7 @@ esac
 #: The ``drc`` invocation with no native input: the curated deck, exactly as
 #: before issue #8707. The native inputs append to it.
 CURATED_DRC = ["drc", "chip.gds", "--deck", "sky130", "--format", "json"]
+NATIVE_DRC = ["drc", "chip.gds", "--format", "json"]
 
 #: What the verbs beside ``drc`` receive, native inputs or not: the curated
 #: ``deck`` alone.
@@ -255,9 +256,15 @@ def test_publish_uses_reports_from_this_invocation(tmp_path, blocked):
 
 
 @pytest.mark.parametrize(
-    ("native", "appended"),
+    ("native", "drc_prefix", "appended"),
     [
-        pytest.param({}, [], id="curated-default"),
+        pytest.param({}, CURATED_DRC, [], id="curated-default"),
+        pytest.param(
+            {"drc-engine": "both"},
+            CURATED_DRC,
+            ["--engine", "both"],
+            id="both-keeps-curated-deck",
+        ),
         pytest.param(
             {
                 "drc-engine": "klayout",
@@ -265,6 +272,7 @@ def test_publish_uses_reports_from_this_invocation(tmp_path, blocked):
                 "drc-deck-vars": "FEOL=1\n\nMETAL_STACK=metal 5 with spaces\n   \n",
                 "drc-timeout-s": "60",
             },
+            NATIVE_DRC,
             [
                 "--engine",
                 "klayout",
@@ -282,15 +290,18 @@ def test_publish_uses_reports_from_this_invocation(tmp_path, blocked):
         pytest.param(
             {
                 "drc-engine": "klayout",
-                "drc-pdk": "sky130A",
+                "drc-pdk": "gf180mcuD",
                 "drc-pdk-root": "/opt/pdks",
             },
-            ["--engine", "klayout", "--pdk", "sky130A", "--pdk-root", "/opt/pdks"],
+            NATIVE_DRC,
+            ["--engine", "klayout", "--pdk", "gf180mcuD", "--pdk-root", "/opt/pdks"],
             id="pdk-discovery",
         ),
     ],
 )
-def test_native_drc_options_reach_the_drc_verb_alone(tmp_path, native, appended):
+def test_native_drc_options_reach_the_drc_verb_alone(
+    tmp_path, native, drc_prefix, appended
+):
     work = _checkout(
         tmp_path,
         {"verbs": "drc,precheck,layout-metrics,render", "block": "chip", **native},
@@ -298,7 +309,7 @@ def test_native_drc_options_reach_the_drc_verb_alone(tmp_path, native, appended)
     )
     work.produce()
     calls = work.calls()
-    assert calls["drc"] == CURATED_DRC + appended
+    assert calls["drc"] == drc_prefix + appended
     for verb, argv in CURATED_OTHERS.items():
         assert calls[verb] == argv
     assert calls["render"] == work.render_argv()
