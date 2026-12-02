@@ -232,6 +232,16 @@ target, so its `loom.role_attempt` root — present only when the tick launched
 (#9303). All of this is best-effort after the tick's child has exited; it
 never fails the tick.
 
+A launched tick's `loom.role_attempt` also carries `loom.model` (#16148): the
+model its launch resolved, copied at the close off the `loom.runtime.run`
+child the launcher opened under the attempt — the profile's model for a
+native harness (OpenCode, Pi, Kimi), the `--model` or env-tier model for a
+Claude or Codex adapter. It is the same key the run and usage spans carry, so
+`GROUP BY loom.model` on `loom.role_attempt` splits outcomes by model with no
+join. Absent, never empty, when the launch named none (an adapter left on its
+CLI's own default) or the attempt's run spans disagree; `loom.role_draw.model`
+beside it stays the draw's *selection*, not the launch.
+
 A launched **Judge** role-runner `loom.role_attempt` (#12362) also says whether
 the tick did anything, from local state only (its pick journal and role log;
 no forge read):
@@ -368,8 +378,11 @@ record before accepting new work. Queue failures
 retain the cursor and context. After every child and root completion is durably
 queued, the daemon retires that execution's context and journal.
 
-The queue remains bounded: its existing drop-oldest policy and drop counter still
-apply under sustained overload. A crash between queue persistence and cursor
+The queue remains bounded: its drop-oldest policy and drop counter still
+apply under sustained overload, but a full queue gives up the oldest record
+that is not a role outcome/usage span first — `loom.role_attempt`,
+`loom.runtime.run`, `loom.runtime.usage` and `loom.dispatch.step` go only when
+nothing else is queued (#13538). A crash between queue persistence and cursor
 persistence can replay a span with the same IDs. Backends may retain duplicate
 rows; count distinct execution/trace identities when comparing accepted issues.
 

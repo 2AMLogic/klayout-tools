@@ -239,7 +239,26 @@ holds") or a human's; nothing auto-releases.
   declares nothing to it either; the legacy grep path remains only as the
   daemon-unavailable fallback. A dependency stated only in a comment is
   invisible to this sweep by design — see "Problem: Stuck Blocked Issues" in
-  `guide.md`.
+  `guide.md`. **A newer reason-only park outranks resolved blockers
+  (#16111).** Beside the declared blockers, `check_and_unblock` reads
+  `park-record parse --json` for the issue side too: a record with
+  `blocker == null` and no `transient` whose `at=` is later than every
+  `Blocked by` record's is the current hold, and the sweep keeps the issue
+  parked (no label write, no comment) until a role or a human lifts it — the
+  issue-side twin of `pr_has_superseding_block`'s `additional-park-record-*`.
+  Newest `at=` wins, compared as parsed timestamps (the shape `apply` writes,
+  `2026-11-30T14:08:39Z`); an undated or unparseable `at` counts for nothing,
+  so an older leftover `(unstated)` record beside a newer `Blocked by` record
+  never holds (#14683), and a `--transient` record keeps its own release
+  path. On 2am#8896 a `reason="attended: telemetry store"` park written
+  over two closed blockers was re-released hourly before this gate.
+  `champion-pr-merge.md` → "Step 5: Unblock Dependent Issues" is the
+  **second reader** of this verdict (#16115, the merge-triggered twin): its
+  `ALL_RESOLVED=true` branch inlines `check_and_unblock`'s jq program
+  verbatim as the first of its four gates, and on `hold` likewise leaves
+  `loom:blocked` in place (a skip line, no label edit, no comment).
+  `test-champion-pr-merge-unblock-gates.sh` Test 1 pins the two copies
+  byte-identical, so edit them together.
 
 ```bash
 # The inverse of render — read the declared blockers back out of a body:

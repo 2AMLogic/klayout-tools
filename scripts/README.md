@@ -497,16 +497,20 @@ neither are docs, binary fixtures, or generated reports (not source
 extensions). Counting is physical lines: blank and comment lines count,
 a final line without a trailing newline counts, an empty file is 0 lines.
 The hard limit is 500 lines. Files at or under it carry no baseline entry.
-An existing oversized file can carry forward its trusted entry if
-that value still covers the file, so concurrent shrinks can merge without
-ledger edits. You can also record the exact candidate size, including
-when re-seeding a lagging entry. A permitted rename must be proven by
-`git diff -M`, stay within the source's measured comparison size, and
-record the exact destination size.
+An existing oversized file records either its exact candidate size
+(including when re-seeding a lagging entry, #4748) or any inexact
+ceiling that still covers the file and is at or below the trusted
+entry. A ceiling carried forward verbatim is the upper bound of that
+range, so concurrent shrinks merge without ledger edits, and a PR that
+tightens a ceiling still lands when a sibling shrink merges underneath
+it (#8287). A permitted rename must be proven by `git diff -M`, stay
+within the source's measured comparison size, and record the exact
+destination size.
 
 **What fails** (exit 1). Oversized files fail if they lack trusted
 permission, exceed their measured comparison size, or lack a proposed
-entry. An edited entry must match the current size. Entries for deleted
+entry. An edited entry must match the current size unless it is a
+covering ceiling at or below the trusted entry. Entries for deleted
 files and files that are now at or below the hard limit must be removed.
 Vendor pins must match the candidate bytes and pass the policy below.
 Missing or malformed input, an unresolvable comparison revision, or a

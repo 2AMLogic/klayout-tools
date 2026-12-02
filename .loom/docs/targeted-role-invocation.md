@@ -66,7 +66,8 @@ Why each gate sits where it does:
   mechanical on every launch path:
   - daemon sweep (Task subagent or `worker run`): the daemon exports
     `LOOM_SWEEP_CLAIM_OWNED=<N>` and every child inherits it;
-  - attended sweep, `worker run --role builder --issue <N>`: the worker is
+  - a hand-run `worker run --role builder --issue <N>` (an attended in-session
+    sweep's orchestrator never takes this path, #15299): the worker is
     launched with `LOOM_SWEEP_CLAIM_OWNED=<N>` when none is inherited
     (`worker_spawn/claim_owned.rs`). Its other readers agree for a
     sweep-owned Builder: `build-gate.sh` arms the dispatch backoff for `<N>`,
@@ -131,7 +132,7 @@ exits (pre-state = the state the step was drawn on):
 | Role | `verdict` when | `noop` when | `refused` when | `failed` when |
 |---|---|---|---|---|
 | Judge | the PR gained `loom:pr` or `loom:changes-requested` with a verdict-SHA marker at the current head; or, for a fallback PR, a `loom:fallback-evaluated` marker at the head | no verdict and no claim left behind, with a `noop` outcome line | nothing changed and the pre-state fails gate 2 or 3, or a stand-down marker was posted | `loom:reviewing` or a live Judge PR lease is still held after exit; anything else |
-| Builder | an open PR linked to `<N>` with `loom:review-requested` was created during the step; or the issue was parked (`loom:blocked` / `loom:operator`) or closed | `.loom/worktrees/issue-<N>/.no-changes-needed` exists (the sweep's own signal, #6670) | nothing changed and `forge check-claim` would refuse the pre-state | `loom:building` is still held with no PR and no marker |
+| Builder | an open PR linked to `<N>` with `loom:review-requested` was created during the step; or the issue was parked (`loom:blocked` / `loom:operator`) or closed | `.loom/worktrees/issue-<N>/.no-changes-needed` exists and was written during the step (the sweep's own signal, #6670; the step engine reads it at the claim release, #15818) | nothing changed and `forge check-claim` would refuse the pre-state | `loom:building` is still held with no PR and no marker the step wrote |
 | Curator | the issue gained `loom:curated`, was parked or was closed, and `loom:curating` is gone | `loom:curating` is gone and nothing else changed, with a `noop` outcome line | nothing changed and the pre-state fails gates 1 to 3, or a stand-down marker was posted | `loom:curating` is still on the issue after exit |
 | Doctor | the PR gained `loom:review-requested` | the PR is unmoved with no claim left, and the line says `noop` (`no_fix_needed`) | the unmoved item takes the line's `refused` | the Doctor claim is still held after exit |
 | Champion (promote) | the issue gained `loom:issue` or `loom:triage` | the issue is unmoved with no claim left (`blocked`) | `not-eligible` on an open item | the claim is still held after exit |
@@ -184,10 +185,19 @@ spelling of the Judge's `--skip-reason`, is the `ci_pending` token below.
 | `refused` | `pool_gate` | Curator | gate 1 |
 | `failed` | `probe_failed`, `crashed`, `unclassified` | all | a gate read that could not answer (`check-claim` exit 5, a failed REST read); everything else |
 
-A Builder `noop` needs one more thing the step engine must do itself: the
-sweep releases `loom:building` back to `loom:issue` and records the no-op
-(`record-noop-release.sh`) when it finds the marker. A Builder step run
-without a sweep around it gets neither unless the engine does both.
+A Builder `noop` needs two things the step engine does itself, since a Builder
+step has no sweep around it to do them (#15818): the Builder writes the marker
+and exits, leaving `loom:building` where it is. At the step's end the engine's
+claim release (`sweep_registry/restore_to_ready/step_restore.rs`) reads the
+marker the step wrote — one whose file time falls inside the step; a marker an
+earlier pass left in the worktree does not count, so a later crash on the same
+issue stays `failed` — and, when the issue is open, carries no hold and has no
+open PR, it records the no-op release for that dispatch (what
+`record-noop-release.sh` records for a sweep), releases `loom:building` back to
+`loom:issue`, and notes a post-state the classifier reads as `noop` /
+`no_changes_needed`. The marker stands in for the outcome line the Builder
+never wrote; a line the session did write still decides between the classes the
+post-state allows.
 
 **Who posts the reason comment (#13054).** For a Builder step the daemon does,
 not the Builder prompt (a cut-short Builder never reaches the prompt): when
@@ -245,7 +255,10 @@ do not overlap, because a sweep-run Builder is not a recorded step.
   write (`step_dispatch/step_end.rs`, #11909); a release that noted its own
   read failed (fail-open, #11480) supplies no observation, so the tick reads
   the item itself then (#14899) — only no successful read at all is
-  `probe_failed`.
+  `probe_failed`. A Builder's own `.no-changes-needed` marker rides that
+  noted post-state (#15818, `PostState::noop_marker`): the release probes the
+  worktree once, before its write, and a tick that reads the item itself
+  instead has not looked, so it classifies from the labels alone.
 - **Doctor** was out of this audit's original scope (it was already
   targeted). Its PR Fix Mode had no kind probe; #14939 gave it one — the
   `forge pr view <N>` read of its gates-table row — and removed the

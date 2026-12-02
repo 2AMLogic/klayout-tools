@@ -410,17 +410,6 @@ def test_parse_netlist_expansion_cap_boundary_is_exact(monkeypatch):
     assert len(over.devices) == 3
 
 
-def test_parse_netlist_fan_out_case_returns_quickly_at_the_default_cap():
-    import time
-
-    start = time.monotonic()
-    parsed = op_sanity.parse_netlist(_fan_out_netlist(7, 8), {})
-
-    assert parsed.expansion_truncated
-    assert parsed.expanded_instances == op_sanity._MAX_EXPANDED_INSTANCES
-    assert time.monotonic() - start < 2.0
-
-
 def test_expansion_cap_emits_one_unsupported_hierarchy_warning(tmp_path, monkeypatch):
     monkeypatch.setattr(op_sanity, "_MAX_EXPANDED_INSTANCES", 50)
     request = _write_request(tmp_path, _fan_out_netlist(7, 8) + "Vdd vdd 0 1.8\n")

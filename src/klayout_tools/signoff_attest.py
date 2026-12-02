@@ -76,11 +76,15 @@ from .signoff import (
     _ITEMS_REQUIRING_ANCHORED_GENERIC_EVIDENCE,
     _generic_item_binding_refusal,
 )
-from .signoff_attest_command import _run_command, reset_command_side_channels
+from .signoff_attest_command import CommandOutcome, new_command_runner
 from .signoff_attest_drift import drift_result
 from .signoff_attest_env import klt_shim_scope
 from .signoff_attest_glob import expand_entry
-from .signoff_attest_input import attestation_block, input_binding
+from .signoff_attest_input import (
+    attestation_block,
+    attestation_provenance,
+    input_binding,
+)
 from .signoff_attest_pins import item9_pin_checks
 from .signoff_attest_presence import file_check as _file_check
 from .signoff_attest_presence import git_source_checks, path_checks, split_entries
@@ -605,9 +609,9 @@ def _validated_derived(
 
 
 def _command_check(
-    root: str, spec: Mapping[str, Any], role: str, **identity: Any
+    outcome: CommandOutcome, spec: Mapping[str, Any], role: str, **identity: Any
 ) -> dict[str, Any]:
-    exit_status, error = _run_command(root, spec)
+    exit_status, error = outcome
     check: dict[str, Any] = {
         "check": "command",
         "role": role,
@@ -724,13 +728,13 @@ def _run_checks(
     """Run the item's artifact and command checks in deterministic order.
     Item 9's pin checks follow once the envelope's build version is known.
     With ``committed_checks`` (the ``--check`` path) local-only commands skip."""
-    reset_command_side_channels()
+    run = new_command_runner()
     checks: list[dict[str, Any]] = []
 
     def command(spec: Mapping[str, Any], role: str, **identity: Any) -> dict[str, Any]:
         if committed_checks is not None and spec.get("local_only"):
             return _skipped_check(spec, role, committed_checks, **identity)
-        return _command_check(root, spec, role, **identity)
+        return _command_check(run(root, spec), spec, role, **identity)
 
     for field, role in _PATH_LISTS[item]:
         checks.extend(path_checks(root, normalized, field, role))
@@ -819,13 +823,7 @@ def build_attestation(
             passed_count,
             inventory=inventory,
         ),
-        "provenance": {
-            "klt_version": klt_version,
-            "klayout_version": klayout_version(),
-            "pdk": None,
-            "deck": None,
-            "input": prov,
-        },
+        "provenance": attestation_provenance(klt_version, klayout_version(), prov),
     }
     _self_check(envelope, item, digest)
     return envelope

@@ -308,10 +308,6 @@
       "lines": 920
     },
     {
-      "path": "src/klayout_tools/extract_spef.py",
-      "lines": 972
-    },
-    {
       "path": "src/klayout_tools/extract_subcircuit.py",
       "lines": 697
     },
@@ -321,7 +317,7 @@
     },
     {
       "path": "src/klayout_tools/functional_verification.py",
-      "lines": 2642
+      "lines": 2105
     },
     {
       "path": "src/klayout_tools/functional_verification_sdf.py",
@@ -381,7 +377,7 @@
     },
     {
       "path": "src/klayout_tools/lvs.py",
-      "lines": 5426
+      "lines": 5425
     },
     {
       "path": "src/klayout_tools/lvs_combine.py",
@@ -390,10 +386,6 @@
     {
       "path": "src/klayout_tools/lvs_finfet.py",
       "lines": 534
-    },
-    {
-      "path": "src/klayout_tools/lvs_gate_level.py",
-      "lines": 957
     },
     {
       "path": "src/klayout_tools/lvs_mismatch.py",
@@ -405,7 +397,7 @@
     },
     {
       "path": "src/klayout_tools/lvs_power.py",
-      "lines": 725
+      "lines": 724
     },
     {
       "path": "src/klayout_tools/lvs_runset.py",
@@ -430,10 +422,6 @@
     {
       "path": "src/klayout_tools/netlist_batch.py",
       "lines": 652
-    },
-    {
-      "path": "src/klayout_tools/netlist_capacitor_recovery.py",
-      "lines": 628
     },
     {
       "path": "src/klayout_tools/netlist_normalize.py",
@@ -478,10 +466,6 @@
     {
       "path": "src/klayout_tools/place_and_route_batch.py",
       "lines": 677
-    },
-    {
-      "path": "src/klayout_tools/place_and_route_gds_merge.py",
-      "lines": 753
     },
     {
       "path": "src/klayout_tools/place_and_route_power_audit.py",
@@ -601,7 +585,7 @@
     },
     {
       "path": "src/klayout_tools/size.py",
-      "lines": 2113
+      "lines": 1914
     },
     {
       "path": "src/klayout_tools/size_topology.py",
@@ -622,10 +606,6 @@
     {
       "path": "src/klayout_tools/synthesize.py",
       "lines": 4255
-    },
-    {
-      "path": "src/klayout_tools/synthesize_arithmetic.py",
-      "lines": 847
     },
     {
       "path": "src/klayout_tools/tap_distance.py",
@@ -1073,7 +1053,7 @@
     },
     {
       "path": "tests/test_size.py",
-      "lines": 3427
+      "lines": 3276
     },
     {
       "path": "tests/test_socket_check.py",
