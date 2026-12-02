@@ -404,11 +404,6 @@
       "complexity": 16
     },
     {
-      "file": "src/klayout_tools/lvs.py",
-      "function": "run_lvs",
-      "complexity": 11
-    },
-    {
       "file": "src/klayout_tools/lvs_mismatch.py",
       "function": "_build_mismatches",
       "complexity": 18
