@@ -61,12 +61,12 @@ def _cell_layer_area_um2(gds_path: str, cell_name: str, layer: tuple[int, int]):
     return region.area() * layout.dbu * layout.dbu
 
 
-def test_execute_keeps_an_ordinary_model_unmarked_beside_a_same_named_hvi_class(
-    tmp_path, pdk_root
+@pytest.mark.parametrize("mapped_class", ["NFET__HVI", "NFET__CUSTOM"])
+def test_execute_keeps_an_ordinary_model_unmarked_beside_a_same_named_mapped_class(
+    tmp_path, pdk_root, mapped_class
 ):
-    # `my_hv_wrapper` maps to a class literally named `nfet__hvi`, and both
-    # devices are named `1`: the ordinary 1.8 V NFET must not be drawn with the
-    # 75/20 hvi marker the wrapper's class name looks like.
+    # Both devices are named `1`. The ordinary 1.8 V NFET must stay unmarked.
+    # A qualified wrapper either agrees with the override or has unknown voltage.
     (tmp_path / "pair.spice").write_text(
         ".subckt pair D G S D2 G2 S2\n"
         "XM1 D G S S sky130_fd_pr__nfet_01v8 L=0.5 W=1\n"
@@ -79,7 +79,7 @@ def test_execute_keeps_an_ordinary_model_unmarked_beside_a_same_named_hvi_class(
             "top": "pair",
             "form": "subckt-call",
             "deck": "sky130",
-            "device_map": {"my_hv_wrapper": "nfet__hvi"},
+            "device_map": {"my_hv_wrapper": mapped_class.lower()},
         },
         "pdk": {"variant": "sky130A", "root": str(pdk_root)},
         "device_groups": [
@@ -91,7 +91,7 @@ def test_execute_keeps_an_ordinary_model_unmarked_beside_a_same_named_hvi_class(
             },
             {
                 "id": "hv",
-                "devices": [{"name": "1", "device_class": "NFET__HVI"}],
+                "devices": [{"name": "1", "device_class": mapped_class}],
                 "generator": "mos_array",
                 "params": {"voltage_flavor": "hvi"},
             },
@@ -111,6 +111,57 @@ def test_execute_keeps_an_ordinary_model_unmarked_beside_a_same_named_hvi_class(
     # above is not an absent layer.
     assert wrapper["resolved_params"]["voltage_flavor"] == "hvi"
     assert _cell_layer_area_um2(response["gds_path"], "hv__hv_0", _HVI) > 0.0
+    assert not [
+        w for w in response["warnings"] if "(id 'hv')" in w and "voltage_flavor" in w
+    ]
+
+
+@pytest.mark.parametrize("mapped_class", ["nfet__hvi", "nfet__custom", "custom"])
+def test_diff_pair_derives_hvi_in_either_order_with_a_mapped_wrapper(
+    tmp_path, pdk_root, mapped_class
+):
+    (tmp_path / "fets.spice").write_text(
+        ".subckt fets D1 D2 G1 G2 VSS\n"
+        "XM1 D1 G1 VSS VSS my_nfet_5v L=0.5 W=1 nf=1 mult=1 m=1\n"
+        "XM2 D2 G2 VSS VSS sky130_fd_pr__nfet_g5v0d10v5 L=0.5 W=1 nf=1 mult=1 m=1\n"
+        ".ends\n"
+    )
+    areas = []
+    for devices in (["1", "2"], ["2", "1"]):
+        request = {
+            "netlist": {
+                "path": "fets.spice",
+                "top": "fets",
+                "form": "subckt-call",
+                "deck": "sky130",
+                "device_map": {"my_nfet_5v": mapped_class},
+            },
+            "pdk": {"variant": "sky130A", "root": str(pdk_root)},
+            "device_groups": [
+                {
+                    "id": "pair",
+                    "devices": devices,
+                    "generator": "diff_pair",
+                    "params": {"flavor": "nfet"},
+                }
+            ],
+            "rows": [{"order": ["pair"], "spacing_um": 0.0}],
+            "options": {"output": str(tmp_path / f"pair-{devices[0]}.gds")},
+        }
+        response = execute_layout_plan_document(request, request_dir=str(tmp_path))
+        assert exit_code_for(response) == 0, response
+        assert response["unrouted_nets"] == response["unmapped_netlist_nets"] == []
+        assert (
+            response["device_groups"][0]["resolved_params"]["voltage_flavor"] == "hvi"
+        )
+        assert [w for w in response["warnings"] if "voltage_flavor" in w] == [
+            "device_groups (id 'pair'): derived params.voltage_flavor='hvi' "
+            "from the declared MOS model flavour"
+        ]
+        areas.append(_cell_layer_area_um2(response["gds_path"], "pair__pair_0", _HVI))
+
+    assert areas[0] > 0
+    assert areas[1] == pytest.approx(areas[0])
 
 
 @pytest.mark.parametrize("generator", ["mos_array", "diff_pair"])

@@ -252,9 +252,7 @@ def test_digest_model_flavour_is_absent_for_a_plain_element_netlist(tmp_path):
     assert all("model_flavour" not in d for d in digest["devices"])
 
 
-def test_digest_model_flavour_ignores_a_same_named_class_that_is_not_a_flavour(
-    tmp_path,
-):
+def test_digest_preserves_mapped_flavour_on_its_own_device(tmp_path):
     # `device_map` can name a class that is spelled like a flavoured one
     # (`NFET__HVI`) before any flavour is applied. An ordinary `NFET` that
     # shares its name with such a device must not inherit that class's suffix,
@@ -278,9 +276,23 @@ def test_digest_model_flavour_ignores_a_same_named_class_that_is_not_a_flavour(
     flavours = {key: d["model_flavour"] for key, d in _by_key(digest).items()}
     assert flavours == {
         ("1", "NFET"): None,
-        ("1", "NFET__HVI"): None,
+        ("1", "NFET__HVI"): "hvi",
         ("2", "NFET"): "hvi",
     }
+
+
+def test_digest_ignores_a_mos_qualifier_on_a_mapped_resistor(tmp_path):
+    path = _write(
+        tmp_path / "res.spice",
+        ".subckt r A B\nXR1 A B my_res L=1u W=1u\n.ends\n",
+    )
+    digest = build_netlist_digest(
+        path,
+        form="subckt-call",
+        device_map={"my_res": {"kind": "resistor", "class": "nfet__hvi"}},
+        model_flavours=True,
+    )
+    assert _by_key(digest)[("1", "NFET__HVI")]["model_flavour"] is None
 
 
 @pytest.mark.parametrize(

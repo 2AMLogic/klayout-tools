@@ -444,7 +444,8 @@ def test_every_derived_voltage_flavor_is_a_marker_the_generators_draw():
 
     for family, table in _VOLTAGE_FLAVOR_FOR_MODEL_FLAVOUR.items():
         for voltage_flavor in table.values():
-            assert voltage_flavor in _PDK_VOLTAGE_FLAVOR_LAYERS[family]
+            if voltage_flavor is not None:
+                assert voltage_flavor in _PDK_VOLTAGE_FLAVOR_LAYERS[family]
 
 
 def test_native_and_nvt_draw_the_same_markers():

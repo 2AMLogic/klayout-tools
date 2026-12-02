@@ -54,12 +54,11 @@ does) to disambiguate.
 ``form="subckt-call"`` every ``devices[]`` entry also carries
 ``"model_flavour"``: the :func:`~klayout_tools.pdk_models.mos_flavour_for_subckt`
 key (``"hvi"``, ``"lvt"``, ``"nvt"``, ...) of the flavoured MOS subcircuit
-model the device was called as, or ``None`` for every other device (an
-ordinary model, a resistor, a capacitor). It is read from the same reference
-reader ``klt lvs``'s ``options.compare_mos_flavour`` uses, which puts a
-flavoured MOS into its own ``<CLASS>__<FLAVOUR>`` device class -- but the
-entry's ``device_class`` stays the *base* class (``PFET``, not
-``PFET__HVI``), so a plan's ``(name, device_class)`` references keep
+model, or the qualifier of a mapped MOS class such as ``NFET__HVI``.
+Ordinary models, resistors and capacitors carry ``None``. The same reference
+reader that ``klt lvs`` uses for ``options.compare_mos_flavour`` supplies
+the ``<CLASS>__<FLAVOUR>`` class. The entry's ``device_class`` keeps the
+plain reader's name (including any explicit mapping), so plan references keep
 resolving. The key is absent otherwise (the default, and any form with no
 subcircuit model name to read), so a caller that does not ask sees the digest
 byte-for-byte as before, and a consumer must treat "absent" as "unknown",
@@ -122,6 +121,19 @@ def _net_digest(net: kdb.Net) -> dict[str, Any]:
     }
 
 
+def _model_flavour(base: str, device_class: kdb.DeviceClass) -> str | None:
+    """Read the flavour added by the reader or already present in a mapped MOS class."""
+    import klayout.db as kdb
+
+    if device_class.name != base:
+        return device_class.name[len(base) + 2 :].lower()
+    if isinstance(device_class, kdb.DeviceClassMOS3Transistor) and base.startswith(
+        ("NFET__", "PFET__")
+    ):
+        return base.partition("__")[2].lower() or None
+    return None
+
+
 def _attach_model_flavours(
     devices: list[dict[str, Any]], flavoured_circuit: kdb.Circuit
 ) -> None:
@@ -149,7 +161,8 @@ def _attach_model_flavours(
         )
     for entry, device in zip(devices, flavoured, strict=True):
         base = entry["device_class"]
-        flavoured_class = device.device_class().name
+        device_class = device.device_class()
+        flavoured_class = device_class.name
         if device.expanded_name() != entry["name"] or not (
             flavoured_class == base or flavoured_class.startswith(f"{base}__")
         ):
@@ -159,12 +172,7 @@ def _attach_model_flavours(
                 f"'{device.expanded_name()}' ({flavoured_class}) in the flavoured "
                 "read; cannot pair them to read its model flavour"
             )
-        # KLayout upper-cases the class name; every flavour key is lower-case.
-        entry["model_flavour"] = (
-            None
-            if flavoured_class == base
-            else flavoured_class[len(base) + 2 :].lower()
-        )
+        entry["model_flavour"] = _model_flavour(base, device_class)
 
 
 def build_netlist_digest(

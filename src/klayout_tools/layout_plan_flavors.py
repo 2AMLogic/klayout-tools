@@ -122,14 +122,14 @@ def apply_mos_flavor(group: dict[str, Any], params: dict[str, Any]) -> list[str]
 #: voltage_flavor}}``. A model flavour is the ``pdk_models._MOS_MODEL_FLAVOURS``
 #: key the digest carries as ``model_flavour`` (sky130's
 #: ``*_g5v0d10v5`` -> ``hvi``, ``*_01v8_lvt`` -> ``lvt``, ``*_05v0_nvt`` ->
-#: ``nvt``); a flavour with no entry (sky130's read-only ``hvt``) has no marker
-#: the generators can draw and stays on the unmarked default, as does an
-#: ordinary model. sky130 only: the other families spell their markers
-#: differently (``hv``, ``medium_voltage``) and are separate work. Every value
+#: ``nvt``). The read-only ``hvt`` has no drawable marker. An unrecognised
+#: qualifier on a mapped class supplies no voltage evidence.
+#: sky130 only: the other families spell their markers
+#: differently (``hv``, ``medium_voltage``) and are separate work. Every marker
 #: must be a key of ``gen_layer_params._PDK_VOLTAGE_FLAVOR_LAYERS[family]``
 #: (a test pins it), so this cannot name a marker the generators do not draw.
-_VOLTAGE_FLAVOR_FOR_MODEL_FLAVOUR: dict[str, dict[str, str]] = {
-    "sky130": {"hvi": "hvi", "lvt": "lvt", "nvt": "nvt"},
+_VOLTAGE_FLAVOR_FOR_MODEL_FLAVOUR: dict[str, dict[str | None, str | None]] = {
+    "sky130": {None: None, "hvi": "hvi", "lvt": "lvt", "nvt": "nvt", "hvt": None},
 }
 
 #: ``voltage_flavor`` names that draw exactly the marker pair of another
@@ -165,22 +165,20 @@ def _group_model_flavours(
         entry = digest_devices_by_key.get((device["name"], device["device_class"]))
         if entry is None or "model_flavour" not in entry:
             continue
-        if entry["model_flavour"] not in models:
-            models.append(entry["model_flavour"])
+        model = entry["model_flavour"]
+        # Only an ordinary MOS class establishes an unmarked device.
+        if model is None and device["device_class"] not in _MOS_FLAVOR_FOR_CLASS:
+            continue
+        if model not in models:
+            models.append(model)
     return models
 
 
 def _voltage_markers(
-    models: list[str | None], table: Mapping[str, str]
+    models: list[str | None], table: Mapping[str | None, str | None]
 ) -> list[str | None]:
-    """The distinct ``voltage_flavor`` each model flavour is drawn with, in
-    order; ``None`` for an ordinary model or a flavour the family cannot draw."""
-    markers: list[str | None] = []
-    for model in models:
-        marker = table.get(model) if model is not None else None
-        if marker not in markers:
-            markers.append(marker)
-    return markers
+    """Return the known markers in device order, including unmarked models."""
+    return list(dict.fromkeys(table[model] for model in models if model in table))
 
 
 def _explicit_voltage_flavor_warnings(
@@ -242,6 +240,8 @@ def apply_mos_voltage_flavor(
         return []
 
     markers = _voltage_markers(models, table)
+    if not markers:
+        return []
     group_label = f"device_groups (id '{group['id']}')"
     if "voltage_flavor" in params:
         return _explicit_voltage_flavor_warnings(
