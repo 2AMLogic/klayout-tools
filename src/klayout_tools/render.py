@@ -31,6 +31,15 @@ _OWNED_FILENAME_RE = re.compile(r"^(-?\d+_-?\d+|overview)\.png$")
 #: Filename of the all-layers composite image.
 OVERVIEW_FILENAME = "overview.png"
 
+#: ``fit`` modes (issue #8729): ``layout`` is KLayout's own ``zoom_fit()``
+#: (today's default, unchanged), whose extent includes every text anchor;
+#: ``geometry`` fits the viewport to the bounding box of the non-text
+#: shapes only, so a label anchored far from the drawn geometry cannot
+#: shrink the layout in the frame.
+FIT_LAYOUT = "layout"
+FIT_GEOMETRY = "geometry"
+FIT_MODES = (FIT_LAYOUT, FIT_GEOMETRY)
+
 #: Hex ``#rrggbb`` (or ``#rgb``) color accepted by ``--background``.
 _BACKGROUND_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 
@@ -57,6 +66,8 @@ def render_report(
     top: str | None = None,
     layers: list[tuple[int, int]] | None = None,
     bbox: tuple[float, float, float, float] | None = None,
+    labels: bool = True,
+    fit: str = FIT_LAYOUT,
 ) -> dict[str, Any]:
     """Render one PNG per non-empty layer of a GDSII or OASIS stream.
 
@@ -90,6 +101,19 @@ def render_report(
             output image's pixel aspect ratio rather than stretching it (see
             ``actual_extent`` below), so no manual aspect-ratio math is
             needed here.
+        labels: draw text labels (issue #8729). ``True`` (the default) is
+            unchanged from before this option existed; ``False`` sets
+            KLayout's ``text-visible`` display option off, so label glyphs
+            neither overprint each other nor spill past the die outline.
+            Display only -- the stream, the layer table and ``layers[]``
+            shape counts are unaffected.
+        fit: how the viewport is chosen when ``bbox`` is omitted (issue
+            #8729): ``"layout"`` (the default, unchanged) uses
+            ``zoom_fit()``; ``"geometry"`` zooms to the bounding box of the
+            non-text shapes reachable from the rendered cell, padded to the
+            image aspect ratio exactly as ``bbox`` is. A layout with no
+            non-text shapes falls back to ``zoom_fit()``. Ignored when
+            ``bbox`` is given -- an explicit crop always wins.
 
     Besides the per-layer PNGs, an all-layers composite is written as
     ``overview.png`` -- the "what does this block look like" image (gallery
@@ -115,6 +139,8 @@ def render_report(
                                 "right": float, "top": float} | None,
             "actual_extent": {"left": float, "bottom": float,
                                "right": float, "top": float},
+            "labels": bool,
+            "fit": "layout" | "geometry",
             "layers": [
                 {
                     "layer": int,
@@ -132,7 +158,9 @@ def render_report(
     ``schema_version`` is versioned independently per command (see
     ``docs/json-contract.md``); it starts at ``1``. ``requested_layers``,
     ``requested_bbox``, and ``actual_extent`` are additive fields (issue
-    #673) -- no ``schema_version`` bump, per ``docs/json-contract.md``.
+    #673) -- no ``schema_version`` bump, per ``docs/json-contract.md``;
+    so are ``labels`` and ``fit`` (issue #8729), which echo the display
+    options the images were drawn with.
 
     Layers reporting ``shapes: 0`` (declared but empty -- see
     ``layers_report()``), or excluded by a caller-supplied ``layers`` set,
@@ -168,6 +196,10 @@ def render_report(
         raise RenderError(
             f"invalid background color '{background}' (expected #rrggbb or #rgb)"
         )
+    if fit not in FIT_MODES:
+        raise RenderError(
+            f"invalid fit mode '{fit}' (expected one of: {', '.join(FIT_MODES)})"
+        )
     if layers is not None and not layers:
         raise RenderError("--layers must contain at least one layer")
     if bbox is not None:
@@ -191,7 +223,6 @@ def render_report(
 
     # Imported lazily, mirroring layers.py's lazy `klayout.db` import, so
     # `klt --version` and argument parsing don't pay the module's load cost.
-    import klayout.db as kdb
     import klayout.lay as lay
 
     selected_pairs = set(layers) if layers is not None else None
@@ -199,6 +230,7 @@ def render_report(
     view = lay.LayoutView()
     try:
         view.set_config("background-color", background)
+        view.set_config("text-visible", "true" if labels else "false")
         view.load_layout(path, 0)
     except Exception as exc:  # klayout raises RuntimeError for bad/unknown streams
         view.destroy()
@@ -220,17 +252,7 @@ def render_report(
         view.add_missing_layers()
         view.max_hier()
         view.resize(width, height)
-        if bbox is not None:
-            bbox_left, bbox_bottom, bbox_right, bbox_top = bbox
-            # `zoom_box()` already expands the requested box to the canvas's
-            # pixel aspect ratio (padding the shorter axis, centered on the
-            # request) rather than stretching the image to fit -- verified
-            # against the installed klayout package, 2026-08-11 -- so no
-            # manual aspect-ratio math is needed here, matching `zoom_fit()`'s
-            # existing whole-layout behaviour.
-            view.zoom_box(kdb.DBox(bbox_left, bbox_bottom, bbox_right, bbox_top))
-        else:
-            view.zoom_fit()
+        _set_viewport(view, bbox, fit)
 
         actual_box = view.box()
         actual_extent = {
@@ -329,8 +351,97 @@ def render_report(
             else None
         ),
         "actual_extent": actual_extent,
+        "labels": labels,
+        "fit": fit,
         "layers": rendered,
     }
+
+
+def _set_viewport(
+    view: Any, bbox: tuple[float, float, float, float] | None, fit: str
+) -> None:
+    """Zoom ``view`` to an explicit ``bbox``, else to the ``fit`` mode's
+    extent (issue #8729), else to KLayout's whole-layout fit."""
+    import klayout.db as kdb
+
+    if bbox is not None:
+        bbox_left, bbox_bottom, bbox_right, bbox_top = bbox
+        # `zoom_box()` already expands the requested box to the canvas's
+        # pixel aspect ratio (padding the shorter axis, centered on the
+        # request) rather than stretching the image to fit -- verified
+        # against the installed klayout package, 2026-08-11 -- so no
+        # manual aspect-ratio math is needed here, matching `zoom_fit()`'s
+        # existing whole-layout behaviour.
+        view.zoom_box(kdb.DBox(bbox_left, bbox_bottom, bbox_right, bbox_top))
+    else:
+        geometry = _geometry_dbox(view.cellview(0)) if fit == FIT_GEOMETRY else None
+        if geometry is not None:
+            view.zoom_box(geometry)
+        else:
+            view.zoom_fit()
+
+
+def _geometry_dbox(cellview: Any) -> Any:
+    """The micrometre bounding box of the non-text shapes reachable from
+    ``cellview``'s cell, or ``None`` when there are none (issue #8729).
+
+    KLayout's cell bounding box counts every text anchor, so a label placed
+    far from the drawn geometry stretches ``zoom_fit()`` even with labels
+    hidden. This walks the hierarchy bottom-up over cell *definitions* (not
+    the flattened shapes), so a pad-ring die costs one pass over its shape
+    tables rather than one per placement.
+    """
+    import klayout.db as kdb
+
+    layout = cellview.layout()
+    cell = cellview.cell
+    if cell is None:
+        return None
+    reachable = set(cell.called_cells())
+    reachable.add(cell.cell_index())
+    layer_indexes = list(layout.layer_indexes())
+    flags = kdb.Shapes.SAll - kdb.Shapes.STexts
+
+    boxes: dict[int, Any] = {}
+    for index in layout.each_cell_bottom_up():
+        if index not in reachable:
+            continue
+        current = layout.cell(index)
+        box = kdb.Box()
+        for layer_index in layer_indexes:
+            for shape in current.shapes(layer_index).each(flags):
+                box += shape.bbox()
+        for inst in current.each_inst():
+            child = boxes.get(inst.cell_index)
+            if child is None or child.empty():
+                continue
+            box += _instance_box(inst.cell_inst, child)
+        boxes[index] = box
+
+    extent = boxes.get(cell.cell_index())
+    if extent is None or extent.empty():
+        return None
+    return extent.to_dtype(layout.dbu)
+
+
+def _instance_box(array: Any, child: Any) -> Any:
+    """The bounding box of every placement of ``child`` in ``array``."""
+    import klayout.db as kdb
+
+    placed = child.transformed(array.cplx_trans)
+    if array.is_regular_array():
+        # The extreme placements of a regular array are its four corners;
+        # the extent is their union, without iterating na * nb placements.
+        a = array.a * max(array.na - 1, 0)
+        b = array.b * max(array.nb - 1, 0)
+        box = placed.dup()
+        for offset in (a, b, a + b):
+            box += placed.moved(offset)
+        return box
+    box = kdb.Box()
+    for trans in array.each_cplx_trans():
+        box += child.transformed(trans)
+    return box
 
 
 def _clear_owned_files(output_dir: str) -> None:

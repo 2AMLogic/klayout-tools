@@ -119,6 +119,17 @@ inputs:
       output / step summary / JSON artifacts instead.
     required: false
     default: "true"
+  render-labels:
+    description: >-
+      Draw text labels in the `render` verb's images (the per-layer PNGs and
+      the overview.png that `publish-release-tag` publishes). Off by default
+      (issue #8729): on a pad-ring die the pad and cell names overprint each
+      other and spill past the die outline, so the action renders with
+      `klt render --no-labels --fit geometry` -- labels hidden and the frame
+      fitted to the non-text geometry. Set to "true" to restore labels and
+      KLayout's whole-layout framing (`klt render`'s own defaults).
+    required: false
+    default: "false"
   publish-release-tag:
     description: >-
       Opt-in: publish the `render` verb's overview.png as the `overview.png`
@@ -226,6 +237,7 @@ runs:
         VERBS: ${{ inputs.verbs }}
         DECK: ${{ inputs.deck }}
         OUTPUT_DIR: ${{ inputs.output-dir }}
+        RENDER_LABELS: ${{ inputs.render-labels }}
       run: |
         # GitHub Actions always invokes composite `shell: bash` steps as
         # `bash --noprofile --norc -e -o pipefail {0}`, so errexit is active
@@ -293,7 +305,21 @@ runs:
               ;;
             render)
               mkdir -p "$OUTPUT_DIR/renders"
-              klt render "$LAYOUT" -o "$OUTPUT_DIR/renders" --format json > "$out"
+              # Labels off and the frame fitted to geometry unless the caller
+              # opts back in (issue #8729); render.json echoes both choices.
+              # Opting in passes no flags: labels with whole-layout framing
+              # are `klt render`'s own defaults.
+              render_view=()
+              if [[ "${RENDER_LABELS:-false}" == "true" ]]; then
+                :
+              elif [[ "$(klt render --help 2>/dev/null)" == *--fit* ]]; then
+                render_view=(--no-labels --fit geometry)
+              else
+                # A `klt-version` pin older than these flags: render with
+                # that release's defaults rather than fail on an unknown flag.
+                echo "::warning::klt-action: the installed klt render has no --no-labels/--fit; rendering with labels and whole-layout framing (render-labels needs a newer klt-version)."
+              fi
+              klt render "$LAYOUT" -o "$OUTPUT_DIR/renders" ${render_view[@]+"${render_view[@]}"} --format json > "$out"
               exit_code=$?
               render_exit_code=$exit_code
               ;;
