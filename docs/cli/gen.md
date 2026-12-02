@@ -156,6 +156,50 @@ dimension is now independently checkable — see the note itself.)
 | `diode` | yes | yes | no | no |
 | `pdk_cell` | yes | yes | yes | yes (family-agnostic, reads `libs.ref`) |
 
+**Vendor PCell library (`--pdk-pcell`) availability, per family (issue
+#8620).** The table covers klt's built-in generators.
+[`pdk_cell`](#pdk_cell-any-pdk-fixed-gds-cell-issue-5290) places fixed vendor
+GDS, and on `sg13g2`, `bjt_array` instantiates a PDK HBT. Both work
+independently of the vendor Python PCell library. For `klt gen --pdk-pcell`,
+use [`klt pdk pcell-check`](pdk.md#klt-pdk-pcell-check) to check library
+availability on your install and `--list-pdk-pcells` to list the cells.
+
+- **`sky130` (sky130A): not reachable in a stock klt environment.** The
+  vendor `cells` package imports `gdsfactory` (and `kfactory`), which klt does
+  not depend on. `--list-pdk-pcells` then reports no loaded libraries (still
+  exit `0`), `klt pdk pcell-check` exits `5`, and `--pdk-pcell` fails with an
+  application error (exit `1`) naming the missing module. The Phase-1 table
+  below records this for the volare install; it was also reported on open_pdks
+  `f6eeac7dad08`. The built-in fallbacks `mos_array` and `res_array` draw
+  klt's own device geometry. Installing the named modules into the environment is
+  the documented route to the vendor library; it has not been verified end to
+  end here.
+- **`gf180mcu`: depends on the install and on the package.** open_pdks builds
+  ship PCell packages (`gf180mcuC`: under `libs.tech/klayout/tech/pymacros/`),
+  each imported separately — a package that fails to import lands in
+  `unavailable` while the rest still load. In a reported probe of open_pdks
+  `gf180mcuD` (`f6eeac7dad08`), one package was `unavailable`, yet
+  `gf180mcu_klayoutapi` (31 cells) and `gf180mcu_sealring` (1 cell) loaded and
+  the vendor seal ring generated and read back. The volare `gf180mcuD` build
+  ships no PCell directory at all (`--list-pdk-pcells` enumerates empty, exit
+  `0`).
+- **`sg13g2` (`ihp-sg13g2`): reachable on a fully provisioned install only.**
+  The PDK's own `pycell4klayout-api` submodule must be populated; on a release
+  tarball or an uninitialized submodule the packages that need that shim are
+  reported `unavailable` (missing `cni`), so do not assume `--pdk-pcell` works
+  on an unprovisioned install.
+- **`sg13cmos5l`:** the Phase-1 table has no row for it, so nothing is claimed
+  here — run `klt pdk pcell-check --pdk ihp-sg13cmos5l` on the install in
+  hand.
+
+**Reading `pcell-check` exit `5`.** The probe reported at least one
+unavailable PCell package or library. In the JSON output, check
+`unavailable[].reason` for the cause and `libraries[]` for the libraries you
+can use. Both lists can contain entries, as in the open_pdks `gf180mcuD`
+example above. See the [JSON fields](#--list-pdk-pcells-json) and
+[Phase 1 scope](#phase-1-scope-packages-that-import-with-no-extra-compat-layer)
+for details on probe results and vendor dependencies.
+
 **gf180mcu — `mos_array`'s unit-device geometry was margined against the
 six-rule signoff gap (issue #1577), but this remains an *unverified*
 best-effort fix (issue #1575's gap is not confirmed closed).** #1575
@@ -2926,13 +2970,16 @@ the curated gf180mcu deck neither checks nor recognises it: `klt drc` lists
 
 A PDK's PyCell package routinely imports third-party modules klt has no
 dependency on. klt does **not** vendor or reimplement those. Verified against
-the three real installs available when this landed:
+the three real installs available when this landed (the open_pdks `gf180mcuD`
+row is the exception: a later field report, issue #8620, not part of that
+verification):
 
 | Install | Ships `libs.tech/klayout/python/`? (or `tech/pymacros/`, probed second) | Shape | Loadable with klt's own dependencies? |
 | --- | --- | --- | --- |
 | `sky130A` (volare) | yes — `cells`, `import_netlist` | **plain `pya`** (`class pfet(pya.PCellDeclarationHelper)`, registered by `class sky130(pya.Library)`) — *not* Cadence-DLO/`cni`-based | no — its `__init__` chain reaches `import gdsfactory` (and `kfactory`), a genuine third-party PyPI dependency klt has no relationship to. The PDK's own `pymacros/sky130_pcells.lym` checks for exactly that import and disables the PCells when it is absent. |
 | `ihp-sg13g2` | yes — `sg13g2_native_pcell_lib`, `sg13g2_pycell_lib`, … | `sg13g2_native_pcell_lib` is plain `pya`, but transitively imports `sg13g2_pycell_lib`, whose first statement is `from cni.tech import Tech` | **yes, on a fully-provisioned install** (issue #1630) — `cni` is not a third-party PyPI package but the `pycell4klayout-api` compat layer *the PDK itself vendors*, at `pycell4klayout-api/source/python/cni`, one level deeper than the `sys.path` entry klt adds for every other package. klt adds that extra, PDK-relative directory to `sys.path` for this specific package before importing it (see `_VENDOR_COMPAT_SHIMS` in `src/klayout_tools/pdk_pcell.py`), and works around an unrelated `tkinter`-presence crash inside that same shim's PCell-instantiation path. Still reported `unavailable` when `pycell4klayout-api` itself checked out empty (an uninitialized git submodule) — see the `reason` breakdown below. |
 | `gf180mcuC` (open_pdks) | no `python/`; packages `cells`, `klayout_api_cells`, `sealring_cells` under `libs.tech/klayout/tech/pymacros/` | PDK's `gf180mcu.lym` puts that dir on `sys.path` | per package; failures land in `unavailable` |
+| `gf180mcuD` (open_pdks) | yes — libraries `gf180mcu_klayoutapi` and `gf180mcu_sealring` loaded in a reported probe (open_pdks `f6eeac7dad08`; which directory they sit in was not recorded) | — | per package: that probe also reported another package `unavailable`, yet those two loaded (31 cells and 1 cell). Not the same as the volare build below |
 | `gf180mcuD` (volare) | **no** `python/` or `tech/pymacros/` | — | n/a (`--list-pdk-pcells` enumerates empty, exit `0`) |
 
 A package that cannot be imported here is reported, never guessed at:
