@@ -33,6 +33,7 @@ crate-type = ["cdylib", "rlib"]
 path = "src/lib.rs"
 
 [dependencies]
+klt-liberty-parse = { path = "../liberty-parse" }
 # pyo3 0.29 is the first line supporting Python 3.14 (see
 # `native/mom/Cargo.toml` for the verified 0.22/0.23 rejection behavior this
 # floor avoids). `extension-module` is deliberately NOT enabled here -- see
