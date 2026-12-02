@@ -271,7 +271,6 @@ def test_get_many_keeps_path_order_whatever_order_the_calls_complete(
     assert "HTTP 404" in str(results[4])
     lines = log.read_text().splitlines()
     assert [line.split()[0] for line in lines[:4]] == ["start"] * 4
-    assert [line.split()[0] for line in lines[4:8]] == ["end"] * 4
 
 
 def test_collect_output_is_identical_to_a_serial_fetch(

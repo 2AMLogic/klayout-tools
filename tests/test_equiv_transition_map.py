@@ -152,6 +152,75 @@ def test_plan_accepts_matching_initial_values():
     assert not isinstance(plan(_document(gold, gate)), str)
 
 
+def _two_registers(names: dict, base: int) -> dict:
+    """Two ``$_DFF_P_`` cells with Q nets ``base`` and ``base + 2``, aliased
+    by ``names``."""
+
+    return _module(
+        {
+            "r0": _flip_flop("$_DFF_P_", base, base + 1, 2),
+            "r1": _flip_flop("$_DFF_P_", base + 2, base + 3, 2),
+        },
+        names,
+    )
+
+
+@pytest.mark.parametrize("side_name", ["gold", "gate"])
+@pytest.mark.parametrize(
+    "names",
+    [
+        # Register 1 carries bit 0 of the net: the key equals register 0's node.
+        {"a": [0], "SIDE": [1]},
+        # Register 0 carries bit 1 of the net: the key equals register 1's node.
+        {"SIDE": [None, 0], "b": [1]},
+        # Both registers named by the net, each bit index equal to its own.
+        {"SIDE": [0, 1]},
+    ],
+)
+def test_plan_maps_registers_aliased_by_a_net_named_like_a_side(side_name, names):
+    """A public net named exactly ``gold`` or ``gate`` is an ordinary stable
+    name: its ``(name, bit)`` key must not be mistaken for a register node of
+    the union-find (issue #8272)."""
+
+    def aliases(base: int) -> dict:
+        return {
+            (side_name if name == "SIDE" else name): [
+                99 if register is None else base + 2 * register
+                for register in registers
+            ]
+            for name, registers in names.items()
+        }
+
+    gold = _two_registers(aliases(10), 10)
+    gate = _two_registers(aliases(70), 70)
+
+    mapped = plan(_document(gold, gate))
+
+    assert not isinstance(mapped, str), mapped
+    pairs = mapped[2]
+    assert sorted((pair[0].q, pair[1].q) for pair in pairs) == [(10, 70), (12, 72)]
+    expected = {
+        f"{side_name if name == 'SIDE' else name}[{bit}]"
+        for name, registers in names.items()
+        for bit, register in enumerate(registers)
+        if register is not None
+    }
+    assert {pair[2] for pair in pairs} <= expected
+
+
+@pytest.mark.parametrize("side_name", ["gold", "gate"])
+def test_plan_still_refuses_a_genuine_ambiguity_under_a_side_named_net(side_name):
+    """Tagging the register nodes must not hide a real ambiguity: two gold
+    registers and one gate register sharing one stable name stay refused."""
+
+    gold = _two_registers({side_name: [10, 12]}, 10)
+    gate = _dut({side_name: [70, 70]}, 70, 71, 62)
+
+    assert plan(_document(gold, gate)) == (
+        "ambiguous register map: 2 gold and 1 gate registers share a stable name"
+    )
+
+
 @pytest.mark.parametrize(
     "gate_ports",
     [
