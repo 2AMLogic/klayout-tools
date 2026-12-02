@@ -262,6 +262,16 @@ jobs:
         # -- do not add continue-on-error.
         run: uv run --frozen --extra dev python scripts/check_changelog_fragments.py
 
+      - name: Docs cross-reference fragments
+        # scripts/check_docs_fragments.py (issue #8629): every relative
+        # `[x](path.md#fragment)` link under docs/ must resolve to a heading
+        # slug or an explicit <a id>/<a name> anchor in the target file. GitHub
+        # renders a dangling fragment as a normal link that just does not
+        # scroll, so a reworded heading or a deleted anchor breaks readers
+        # silently. Stdlib-only, offline (no external URLs), ~1 s over all of
+        # docs/. GATES -- do not add continue-on-error.
+        run: uv run --frozen --extra dev python scripts/check_docs_fragments.py
+
       - name: Canary manifest matches the forge
         # GATES -- do not add continue-on-error. A failed forge read fails the check.
         # The pytest matrix checks manifest invariants on every PR. Main CI and

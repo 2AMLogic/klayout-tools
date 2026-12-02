@@ -558,7 +558,7 @@ the ones it can't (a spec-diff) rather than fabricate a verdict for them.
 
 Issue #1952/#1964 added an additive `power_connectivity` block to every
 `klt lvs` envelope, deliberately reported *beside* `status` rather than
-folded into it — see [`lvs.md`](lvs.md#power-ground-connectivity-issue-1952) for the
+folded into it — see [`lvs.md`](lvs.md#powerground-connectivity-issue-1952) for the
 full field table. Issue #1965 makes `klt signoff`'s `lvs` pass rule read
 that block: a check whose top-level `status` is `"match"` but whose
 `power_connectivity.status` is `"mismatch"` (a `reference.form:
@@ -566,7 +566,7 @@ that block: a check whose top-level `status` is `"match"` but whose
 net) is a **hard fail**, not a pass — matching #1952's own motivation that
 a signoff citing "gate-level LVS clean" should mean the compare *and* the
 power/ground wiring were both actually clean, per
-[`lvs.md`](lvs.md#power-ground-connectivity-issue-1952)'s guidance that a caller
+[`lvs.md`](lvs.md#powerground-connectivity-issue-1952)'s guidance that a caller
 wanting full LVS on a digital block gates on both fields.
 
 `power_connectivity.status: "unchecked"` still counts as passing — every
