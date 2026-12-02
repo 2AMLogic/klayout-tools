@@ -259,7 +259,7 @@ def build_job_spec(
 def _check_ceiling(config: sim_batch.BatchConfig, timeout_s: float) -> dict[str, Any]:
     """``sim_batch``'s pre-submit whole-job ceiling assessment, acted on before
     any S3 write: refused under ``job_ceiling_check: enforce``, else warned."""
-    assessment = sim_batch._assess_job_ceiling(
+    assessment = sim_batch.assess_job_ceiling(
         unit_count=1, per_unit_timeout_s=timeout_s, config=config
     )
     if not assessment["exceeds_ceiling"]:
@@ -369,8 +369,8 @@ def run_drc_batch(
         runner_roots = _batch_common.read_runner_roots(collected)
         report = _batch_common.rewrite_runner_paths(report, runner_roots, tree.root)
         remote = {
-            **sim_batch._batch_environment(config, job_id, status),
-            **sim_batch._read_runner_identity(collected),
+            **sim_batch.batch_environment(config, job_id, status),
+            **sim_batch.read_runner_identity(collected),
             "batch_root": tree.root,
             "input_files": len(tree.files),
             "input_bytes": tree.total_bytes,
