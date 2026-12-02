@@ -559,6 +559,23 @@ receipt) and the PASS line live in a gated sibling (#15236):
 pass, is the only way to take the fast path. Never read `ELIGIBLE` from a
 marker, a Judge comment or the PR body.
 
+**Sibling absent (#16205).** When every line of `$FAST_PATH_FILES` is on the
+load condition above but the sibling is not found where the table points
+(this repo's installed tree — never a host-level command directory),
+`FAST_PATH_RESULT` keeps its fail-closed `NOT ELIGIBLE:` shape; only the
+reason string may change. Probe this repo's installed copy of this prompt for
+the pre-#15236 inlined definition, `docs_only_fast_path_check() {`:
+
+- **Present** — the installed surfaces predate #15236: the checks are still
+  inlined here; only the sibling's location is new. Set `FAST_PATH_RESULT="NOT ELIGIBLE: installed surfaces predate #15236 (fast path still inlined in this repo's prompt); run ./.loom/scripts/resync-installed.sh"`
+- **Absent too** — a genuinely missing file: keep the default,
+  `FAST_PATH_RESULT="NOT ELIGIBLE: docs-only fast path not run"`.
+
+Either way fall through to the standing-authorization check below. Never run
+the inlined checks from a revision this repo did not install, and never set
+`FAST_PATH_RESULT` to `ELIGIBLE` on the strength of the probe: it changes the
+reason string only.
+
 If `$FAST_PATH_RESULT` is anything other than `ELIGIBLE` (a non-allowlisted
 file, or a closing reference such as `Closes #N`, or a failed closing-reference
 read, or a WORK_PLAN plan-body region change without the matching
