@@ -920,7 +920,8 @@
       "description": "`klt render` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.render_cmd",
-        "klayout_tools.render"
+        "klayout_tools.render",
+        "klayout_tools.render_fit"
       ]
     },
     "report": {
