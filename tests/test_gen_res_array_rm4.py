@@ -230,6 +230,33 @@ def test_rm4_folded_and_series_arrays_stay_curated_drc_clean(
     assert run_extract(str(output), "gf180mcu")["device_counts"] == {"rm4": 4}
 
 
+@pytest.mark.parametrize("variant", VARIANTS_5LM)
+@pytest.mark.parametrize(
+    ("length_um", "width_um", "num", "rows"),
+    [(4.0, 1.0, 3, 2), (4.0, 1.0, 4, 2), (4.0, 1.0, 6, 3), (0.46, 1.5, 4, 2)],
+)
+def test_rm4_series_turns_preserve_every_resistance(
+    tmp_path, pdk_root, variant, length_um, width_um, num, rows
+):
+    """A folded Metal4 joint must not touch either marked resistor sidewall."""
+    output = tmp_path / "folded.gds"
+    _gen(
+        pdk_root,
+        variant,
+        output,
+        length_um=length_um,
+        width_um=width_um,
+        num=num,
+        rows=rows,
+        series=True,
+        spacing_um=MT2A_UM,
+    )
+    extracted = run_extract(str(output), "gf180mcu")
+    assert extracted["device_counts"] == {"rm4": num}
+    ohms = [device["params"]["r_ohm"] for device in extracted["devices"]]
+    assert ohms == pytest.approx([SHEET_RHO * length_um / width_um] * num)
+
+
 # --- the variant gate and the unchanged lower levels ------------------------ #
 
 

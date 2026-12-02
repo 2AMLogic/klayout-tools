@@ -1802,14 +1802,13 @@ def _res_array_layout(
             # Fold: the boustrophedon puts the last unit of one row and the
             # first of the next in the same column, with the exit and entry
             # pads on the same physical side.
-            # The bridge is grown inward to at least the body width so a
-            # narrow end pad does not leave a sub-minimum-width strip on a
-            # metal-body (`metal_level`) layer.
-            grow = max(
-                0.0,
-                min(unit["height_um"], unit["total_len_um"])
-                - (left_pad[2] - left_pad[0]),
+            # A floored metal landing already spans a legal bridge. Growing
+            # into the marked body's sidewall shorts part of the resistor.
+            # Other levels retain their existing bridge width.
+            min_bridge_um = landing_min_um or min(
+                unit["height_um"], unit["total_len_um"]
             )
+            grow = max(0.0, min_bridge_um - (left_pad[2] - left_pad[0]))
             if cur["direction"] > 0:
                 jx0, jx1 = (
                     cur["x0_um"] + right_pad[0] - grow,
