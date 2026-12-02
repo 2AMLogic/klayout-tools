@@ -245,7 +245,7 @@ def _read_reference_stage(
             expected_nets=opts.power_connectivity_expected_nets,
             layout_abstraction=opts.layout_abstraction,
             layout_netlist_path=(
-                _lvs._resolve_relative(layout_spec["netlist"], request_dir)
+                _lvs.resolve_relative(layout_spec["netlist"], request_dir)
                 if "netlist" in layout_spec
                 else None
             ),

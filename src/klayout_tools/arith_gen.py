@@ -107,7 +107,7 @@ import json
 import os
 from typing import Any
 
-from ._paths import _load_request_json
+from ._paths import load_request_json
 from .arith_gen_graph import (
     ARCHITECTURES,
     MAX_WIDTH,
@@ -304,7 +304,7 @@ def run_arith_gen(
 
 
 def _load_cell_map(path: str) -> list[list[int]]:
-    document = _load_request_json(path, ArithGenError)
+    document = load_request_json(path, ArithGenError)
 
     if isinstance(document, dict):
         document = document.get("cell_map")
