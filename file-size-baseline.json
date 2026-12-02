@@ -517,7 +517,7 @@
     },
     {
       "path": "src/klayout_tools/sim.py",
-      "lines": 8820
+      "lines": 8343
     },
     {
       "path": "src/klayout_tools/sim_batch.py",
@@ -769,7 +769,7 @@
     },
     {
       "path": "tests/test_extract.py",
-      "lines": 26719
+      "lines": 26689
     },
     {
       "path": "tests/test_extract_resistance_graph.py",

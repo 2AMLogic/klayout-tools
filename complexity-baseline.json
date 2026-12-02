@@ -604,8 +604,8 @@
       "complexity": 24
     },
     {
-      "file": "src/klayout_tools/sim.py",
-      "function": "_rollup_measurements",
+      "file": "src/klayout_tools/sim_report_rollup.py",
+      "function": "rollup_measurements",
       "complexity": 15
     },
     {
