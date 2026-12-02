@@ -3,7 +3,9 @@
 The renderer is exercised entirely on hand-written JSONL fixtures -- the whole
 point of the feature is that a trajectory log renders without a live
 optimizer, so every fixture here is a plain string written to a temp file,
-mirroring `tests/test_drc.py`'s "no external corpus" convention.
+mirroring `tests/test_drc.py`'s "no external corpus" convention. The Markdown
+table and SVG plot renderers themselves are tested in
+`tests/test_trajectory_render.py` (issue #8561).
 """
 
 from __future__ import annotations
@@ -21,8 +23,6 @@ from klayout_tools.trajectory import (
     detect_milestones,
     read_log,
     record_from_eval,
-    render_markdown_table,
-    render_plot_svg,
 )
 
 
@@ -136,8 +136,14 @@ def test_read_log_record_not_object(tmp_path):
         (lambda r: r.update(turn="x"), "'turn' is required"),
         (lambda r: r.pop("candidate_ref"), "candidate_ref"),
         (lambda r: r.pop("objective"), "objective"),
+        (lambda r: r["objective"].pop("name"), "objective.name"),
+        (lambda r: r["objective"].update(name=""), "objective.name"),
         (lambda r: r["objective"].pop("value"), "objective.value"),
         (lambda r: r["objective"].update(polarity="sideways"), "polarity"),
+        # A gate entry must carry both keys: a missing 'status' is rejected.
+        (lambda r: r.update(gate_results=[{"check": "drc"}]), "check.*status"),
+        (lambda r: r.update(gate_results={"check": "drc"}), "must be a list"),
+        (lambda r: r.update(wall_clock_s="12.5"), "wall_clock_s.*must be a number"),
     ],
 )
 def test_read_log_rejects_invalid_record(tmp_path, mutate, match):
@@ -146,15 +152,6 @@ def test_read_log_rejects_invalid_record(tmp_path, mutate, match):
     path = tmp_path / "bad.jsonl"
     path.write_text(json.dumps(rec) + "\n", encoding="utf-8")
     with pytest.raises(TrajectoryError, match=match):
-        read_log(str(path))
-
-
-def test_read_log_rejects_bad_gate_results(tmp_path):
-    rec = _record(0, 100)
-    rec["gate_results"] = [{"check": "drc"}]  # missing status
-    path = tmp_path / "bad.jsonl"
-    path.write_text(json.dumps(rec) + "\n", encoding="utf-8")
-    with pytest.raises(TrajectoryError, match="check.*status"):
         read_log(str(path))
 
 
@@ -393,62 +390,6 @@ def test_detect_milestones_rejects_mixed_polarity():
     ]
     with pytest.raises(TrajectoryError, match="mixes objectives"):
         detect_milestones(records)
-
-
-# ---------------------------------------------------------------------------
-# renderers
-# ---------------------------------------------------------------------------
-
-
-def test_render_markdown_table_rows_match_expected():
-    records = [
-        _record(0, 8298),
-        _record(22, 2010, description="iterative shift-subtract divider"),
-        _record(48, 1304, description="merged reduction modules"),
-    ]
-    summary = detect_milestones(records)
-    md = render_markdown_table(summary)
-
-    lines = md.splitlines()
-    assert lines[0].startswith("### Optimization milestones (gates, minimize)")
-    assert "| turns | gates | what changed |" in lines
-    assert "| 0-22 | 8298 -> 2010 | iterative shift-subtract divider |" in lines
-    assert "| 22-48 | 2010 -> 1304 | merged reduction modules |" in lines
-
-
-def test_render_markdown_table_no_milestones():
-    # A monotonically-worsening (or flat) log has a baseline but no milestones.
-    records = [_record(0, 100), _record(1, 100), _record(2, 100)]
-    md = render_markdown_table(detect_milestones(records))
-    assert "No milestones" in md
-    assert "| turns |" not in md
-
-
-def test_render_markdown_table_escapes_pipes():
-    records = [_record(0, 100), _record(1, 50, description="a | b")]
-    md = render_markdown_table(detect_milestones(records))
-    assert "a \\| b" in md
-
-
-def test_render_plot_svg_is_well_formed_without_optimizer():
-    records = [_record(0, 8298), _record(22, 2010), _record(48, 1304)]
-    summary = detect_milestones(records)
-    svg = render_plot_svg(records, summary)
-
-    assert svg.startswith("<svg")
-    assert svg.rstrip().endswith("</svg>")
-    assert "gates vs turn" in svg
-    assert "polyline" in svg
-    # One milestone marker (r=4.5) per milestone turn.
-    assert svg.count('r="4.5"') == len(summary["milestones"])
-
-
-def test_render_plot_svg_handles_single_record():
-    # Degenerate one-record log must not divide by zero.
-    records = [_record(0, 100)]
-    summary = detect_milestones(records)
-    svg = render_plot_svg(records, summary)
-    assert svg.startswith("<svg")
 
 
 # ---------------------------------------------------------------------------

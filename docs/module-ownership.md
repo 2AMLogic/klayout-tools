@@ -168,6 +168,14 @@ The `synthesize` verb maps RTL to a standard-cell netlist against a resolved lib
 - **synthesize** (`synthesize.py`): Core synthesis engine — request/PDK/liberty resolution, `.ys` script generation and Yosys invocation, `stat`/ABC/`sta` report parsing, the `klt equiv` acceptance gate, and the timing-restructuring pass
 - **synthesize_arithmetic** (`synthesize_arithmetic.py`): Arithmetic-architecture selection subsystem (`request.arithmetic`, issue #1722) — `$add` width probing, per-architecture adder generation and its `klt equiv` proof, per-candidate trial synthesis, and the winner-selection rule
 
+### trajectory
+
+The `trajectory` verb turns an append-only JSONL optimization-trajectory log into a Markdown milestone table and a self-contained objective-vs-turn SVG plot (issue #388).
+
+- **trajectory_cmd** (`cli/trajectory_cmd.py`): CLI interface, JSON envelope output, `--plot` SVG file writing
+- **trajectory** (`trajectory.py`): JSONL log reading/validation (`read_log`), the `klt eval` envelope → record bridge (`record_from_eval`, `append_record`; issue #437), milestone detection (`detect_milestones`) and the single `build_trajectory` entry point
+- **trajectory_render** (`trajectory_render.py`): Pure-stdlib Markdown table and SVG plot renderers (`render_markdown_table`, `render_plot_svg`); a leaf module split out of `trajectory.py` (issue #8561) and re-exported from it under the same names
+
 ### yield
 
 `klt yield` turns a Monte Carlo sample set plus spec limits into a yield estimate (confidence interval, Cpk/sigma-to-spec).
@@ -193,7 +201,7 @@ Both fit the single-implementation-module pattern (see "Single-File Verbs" below
 
 The following verbs have all their implementation in a single module (`src/klayout_tools/<verb>.py`) with a corresponding CLI module (`src/klayout_tools/cli/<verb>_cmd.py`):
 
-arith_gen, cells, clip, components, design_centering, draw, drc, economy, env_provenance, equiv, erc, eval, interface_check, kb, layers, layout_metrics, lef_abstract, mom, pex, power, power_intent, precheck, render, report, reset_coverage, ring_check, seam_check, socket_check, stats, tap_distance, techmap, trajectory, version, wave, yield_campaign, yield_sensitivity
+arith_gen, cells, clip, components, design_centering, draw, drc, economy, env_provenance, equiv, erc, eval, interface_check, kb, layers, layout_metrics, lef_abstract, mom, pex, power, power_intent, precheck, render, report, reset_coverage, ring_check, seam_check, socket_check, stats, tap_distance, techmap, version, wave, yield_campaign, yield_sensitivity
 
 These verbs follow the simpler pattern: a single implementation module (e.g., `extract.py`) paired with a CLI command module (e.g., `cli/extract_cmd.py`).
 

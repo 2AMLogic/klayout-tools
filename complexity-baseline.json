@@ -114,11 +114,6 @@
       "complexity": 18
     },
     {
-      "file": "src/klayout_tools/components.py",
-      "function": "_components_for_cell",
-      "complexity": 13
-    },
-    {
       "file": "src/klayout_tools/decks/extraction.py",
       "function": "device_recognition_layers",
       "complexity": 12
@@ -614,11 +609,6 @@
       "complexity": 18
     },
     {
-      "file": "src/klayout_tools/socket_check.py",
-      "function": "_validate_pins",
-      "complexity": 14
-    },
-    {
       "file": "src/klayout_tools/stats.py",
       "function": "_instance_weights",
       "complexity": 14
@@ -637,11 +627,6 @@
       "file": "src/klayout_tools/synthesize.py",
       "function": "run_synthesize",
       "complexity": 16
-    },
-    {
-      "file": "src/klayout_tools/trajectory.py",
-      "function": "_validate_record",
-      "complexity": 13
     },
     {
       "file": "src/klayout_tools/verilog_netlist.py",

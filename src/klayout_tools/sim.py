@@ -75,7 +75,6 @@ real failure.
 from __future__ import annotations
 
 import contextlib
-import functools
 import json
 import math
 import os
@@ -195,6 +194,7 @@ from .pdk import PdkNotFoundError, find_pdk
 from .pdk_families import pdk_variant_family
 from .remote_launcher import RemoteLauncher as RemoteLauncher
 from .remote_launcher import RemoteLaunchError as RemoteLaunchError
+from .sim_alter_scan import AlterNetlistScan
 from .sim_attach import apply_attach as _apply_attach
 from .sim_batch import (
     _remove_shard_manifest,
@@ -231,6 +231,7 @@ from .sim_checkpoint import (  # noqa: F401 -- keep runner checkpoint imports wo
     _checkpoint_path,
     _load_checkpoint,
     restore_checkpoint,
+    resume_fingerprint,
 )
 from .sim_convergence_retry import (
     DEFAULT_CONVERGENCE_RETRY as DEFAULT_CONVERGENCE_RETRY,
@@ -3130,8 +3131,8 @@ def _run_sim_corners(
         "stimulus_lines": stimulus_lines,
     }
     # The checkpoint, run history and shard map share one digest of these inputs.
-    shard_fingerprint = functools.cache(
-        functools.partial(_checkpoint_fingerprint, **fingerprint_inputs)
+    shard_fingerprint = resume_fingerprint(
+        request, fingerprint_inputs, local=backend not in OFFHOST_BACKENDS
     )
     pre_completed, loaded_engine_version, checkpoint = _open_resume_checkpoint(
         checkpoint_path, resume=bool(resume), fingerprint=shard_fingerprint
@@ -5333,39 +5334,30 @@ def _included_declarations(
 
 
 def _param_only_targets(netlist_path: str, targets: list[str]) -> dict[str, list[str]]:
-    """The ``alter`` targets that name a top-level ``.param`` and no element
-    (#2867), each mapped to the top-level voltage sources whose value
-    references that parameter (a hint for the error message).
-
-    ngspice evaluates ``.param`` expressions when it parses the deck, and
-    ``alter <param>=<value>`` addresses no device: ngspice logs ``no such
-    device or model name`` and simulates the nominal value, so a sweep over
-    such a key reports N identical ``pass`` corners. A target is only
-    reported when the lexical scan is conclusive: a name declared as an
-    element anywhere the scan can see is not a ``.param``-only name, and when
-    an ``.include``/``.lib`` reference cannot be resolved nothing is
-    reported. Hierarchical names never match (a ``.param`` name has no dot).
-    """
-    try:
-        with open(netlist_path, encoding="utf-8") as handle:
-            decl = _netlist_declarations(handle.read())
-    except (OSError, UnicodeDecodeError):
-        return {}
-    if (decl.params - decl.elements).isdisjoint(t.strip().lower() for t in targets):
-        return {}
-    param_only, _ = _classify_supply_targets(netlist_path, decl, targets)
-    return param_only
+    """``alter`` targets that name a top-level ``.param`` and no element (#2867).
+    The contract lives on :meth:`AlterNetlistScan.param_only_targets`; this reads
+    the netlist for a single question (the validators share one scan, #8618)."""
+    return AlterNetlistScan(netlist_path).param_only_targets(targets)
 
 
 def _classify_supply_targets(
     netlist_path: str, decl: _NetlistDeclarations, targets: list[str]
 ) -> tuple[dict[str, list[str]], list[str]]:
+    """:func:`_classify_declared_targets` over the include closure of ``decl``."""
+    included = _included_elements(netlist_path, decl.includes)
+    return _classify_declared_targets(decl, included, targets)
+
+
+def _classify_declared_targets(
+    decl: _NetlistDeclarations, included: set[str] | None, targets: list[str]
+) -> tuple[dict[str, list[str]], list[str]]:
     """Return parameter-only targets with source hints, and unknown supply names.
 
-    An incomplete include closure cannot establish that an element is absent.
-    Hierarchical names can address elements outside the top-level scan.
+    ``included`` is the element names of the include closure, ``None`` when it
+    could not be resolved. An incomplete include closure cannot establish that
+    an element is absent. Hierarchical names can address elements outside the
+    top-level scan.
     """
-    included = _included_elements(netlist_path, decl.includes)
     if included is None:
         return {}, []
     elements = decl.elements | included
