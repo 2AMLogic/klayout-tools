@@ -650,8 +650,15 @@ override. Every single-device group is one unit: `rows: 1, cols: 1, dummy:
 0`.
 
 **What `execute` derives from the netlist.** Reported per group in
-`device_groups[].resolved_params`, with one `warnings[]` line per
-derivation (verified by running the request above with these `params`
+`device_groups[].resolved_params`. Only `flavor` and `gate_contact` also
+emit one `warnings[]` line per derivation — nine for this request, five
+`derived params.flavor` and four `derived params.gate_contact`. The sizing
+rows — `l_um`, `w_um` (`res_array`: `length_um`, `width_um`) and a
+`cap_array`'s `plate_w_um`/`plate_h_um` — land in `resolved_params`
+silently and reach `warnings[]` only when an explicit override diverges
+(next paragraph); `topology` never warns, being the plan's own
+`device_groups[].topology` echoed back rather than a netlist derivation
+(verified by running the request above with these `params`
 omitted — exit `0`, same placements):
 
 | Derived | From | `p1` resolves to |
@@ -780,7 +787,7 @@ floorplan and route by hand:
   per-group files (`<work_dir>/<id>.gds`, cell `<id>_0`) are kept only when
   the library is called with `work_dir=`.
 - **Port coordinates.** `pins[]` names every subckt port as `{net, block,
-  port}` and `nets[].pins[]` every routed pin, but neither carries a
+  port, labelled}` and `nets[].pins[]` every routed pin, but neither carries a
   coordinate. A port's composed-frame position is the group's own `klt gen`
   `ports[].x_um`/`y_um` (cell frame) **plus** `device_groups[].offset_um`
   for that `block` — correct as-is only under `orientation: "none"`.
