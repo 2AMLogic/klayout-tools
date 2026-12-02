@@ -103,6 +103,7 @@
         "klayout_tools.cli.parsers.components",
         "klayout_tools.components",
         "klayout_tools.components_errors",
+        "klayout_tools.components_graph",
         "klayout_tools.components_probe",
         "klayout_tools.components_specs"
       ]
