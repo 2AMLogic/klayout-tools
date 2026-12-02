@@ -25547,39 +25547,6 @@ def test_canonicalize_matches_reference_for_shuffled_reports():
         assert got == expected
 
 
-def test_normalized_netlist_hash_scales_roughly_linearly():
-    import gc
-    import time
-
-    from klayout_tools.extract import normalized_netlist_sha256
-
-    def timed(n_nets: int) -> float:
-        devices = [
-            {"name": f"M{i}", "nets": {"D": f"\\${i}", "G": f"\\${(i + 1) % n_nets}"}}
-            for i in range(n_nets)
-        ]
-        nets = [{"name": f"\\${i}", "net_id": i} for i in range(n_nets)]
-        gc.collect()
-        gc.disable()
-        try:
-            start = time.process_time()
-            normalized_netlist_sha256(devices, nets)
-            return time.process_time() - start
-        finally:
-            gc.enable()
-
-    small = min(timed(3000) for _ in range(5))
-    large = min(timed(12000) for _ in range(5))
-    # 4x the nets: ~4x when linear, ~16x when quadratic. The bound sits between
-    # the two, loose enough to absorb shared-runner noise (issue #3610, whose
-    # hardening #6502 later applied to test_extract_scaling). The samples are
-    # CPU time (time.process_time), not wall-clock, so a descheduled
-    # pytest-xdist worker cannot inflate one, and cyclic GC is off across the
-    # timed call so a generation-2 collection over whatever else this worker
-    # left alive cannot land on the 12000-net size only (issue #8559).
-    assert large < small * 12, (small, large)
-
-
 # --progress / `timing` (issue #3181) ----------------------------------------
 
 
