@@ -1,37 +1,57 @@
-"""Which `reports/LATEST` pointer a canary *refresh* follows first (issue #8586).
-
-`scripts/ingest-canary.py` treats the first `<block>/reports/LATEST` pointer
-that resolves as final, and on a first ingest "first" is sorted-path order.
-A repo with several components (`sky130-sar-adc`: `cdac-array/`, whose run
-holds only sub-block exports, sorts ahead of `sar-sequencer/`, the layout the
-card ships) must not lose its card to that ordering on a refresh. The card
-already staged for the block records which component it was built from, in
-`source.path` (`layout/sar-sequencer/reports/<run>/sar_sequencer.gds`), so a
-refresh follows that component's current pointer first; the sorted order only
-applies when the card names none (a first ingest, a flat-layout card, a
-different source repo) or the named component's pointer no longer resolves.
-"""
+"""Read the component and current run used by a gallery card (issue #8586)."""
 
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from pathlib import Path
 
 
 def recorded_component(repo_dir: Path, block_dir: Path, repo: str) -> Path | None:
-    """The clone directory holding the `reports/` tree that the card staged
-    under `block_dir` was built from -- the part of its `source.path` before
-    `reports` -- or `None` when there is nothing usable to prefer: no card,
-    an unreadable or malformed one, one built from a different `repo`, or a
-    `source.path` that did not come through a `reports/` run directory."""
+    """Recover a component from a staged stream or an empty-run card."""
     card = block_dir / "output" / "layout.json"
     try:
         source = json.loads(card.read_text())["source"]
         if source["repo"] != repo:
             return None
-        parts = Path(source["path"]).parts
+        path = Path(source["path"])
+        if path == Path("."):
+            component = Path(source["component"])
+        elif "reports" in path.parts:
+            component = Path(*path.parts[: path.parts.index("reports")])
+        else:
+            return None
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    if "reports" not in parts:
+    if component.is_absolute() or ".." in component.parts:
         return None
-    return repo_dir.joinpath(*parts[: parts.index("reports")])
+    return repo_dir / component
+
+
+def layout_source(
+    repo: str, ref: str, repo_dir: Path, stream: Path | None, component: Path | None
+) -> dict[str, str]:
+    """Keep the selected component when there is no stream path to identify it."""
+    source = {"repo": repo, "ref": ref, "path": "."}
+    if stream is not None:
+        source["path"] = str(stream.relative_to(repo_dir))
+    elif component is not None:
+        source["component"] = str(component.relative_to(repo_dir))
+    return source
+
+
+def components_under(root: Path) -> Iterator[Path]:
+    """Check the root pointer, then direct child pointers in sorted order."""
+    yield root
+    for pointer in sorted(root.glob("*/reports/LATEST")):
+        yield pointer.parent.parent
+
+
+def current_run(component: Path) -> Path | None:
+    """Read the component's LATEST pointer if it names an existing run."""
+    pointer = component / "reports" / "LATEST"
+    if pointer.is_file():
+        name = pointer.read_text().strip()
+        if name and (run := pointer.parent / name).is_dir():
+            return run
+    return None

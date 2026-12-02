@@ -46,7 +46,7 @@ def _make_run(layout_dir: Path, block: str, *gds_names: str) -> Path:
     """Create `layout_dir/<block>/reports/<run>/` holding (empty)
     `gds_names`, with the block's `LATEST` pointer naming it. `block=""` is
     the `d/reports/LATEST` case. Sorted block names decide which pointer
-    `_find_via_latest_pointer` visits first."""
+    the search visits first."""
     run = layout_dir / block / "reports" / "20260811-221633-a0ee5e7"
     run.mkdir(parents=True)
     for name in gds_names:
@@ -202,25 +202,85 @@ def test_first_ingest_keeps_the_sorted_first_pointer_rule(tmp_path):
     assert "layout_file" not in layout
 
 
-def test_refresh_of_a_gds_less_component_does_not_borrow_a_sibling(tmp_path):
+def test_refresh_of_a_gds_less_component_does_not_borrow_a_sibling(
+    tmp_path, monkeypatch
+):
     """The bandgap card names `bandgap-core/`, whose current run holds no
     GDS. A sibling that sorts *ahead* of it and has a usable GDS must not be
     borrowed: the recorded component's pointer is authoritative both ways."""
     layout_dir = tmp_path / "repo" / "layout"
     sibling = _make_run(layout_dir, "aaa-trivial-cell", "trivial_mos_array.gds")
     _make_layout().write(str(sibling / "trivial_mos_array.gds"))
-    _make_run(layout_dir, "bandgap-core")
+    core = _make_run(layout_dir, "bandgap-core")
     _write_card(
         tmp_path / "blocks" / "sky130-bandgap",
         "layout/bandgap-core/reports/20260923-070209-dbd57a9/bandgap_core_routed.gds",
         "2AMLogic/sky130-bandgap",
     )
 
-    layout = _build(tmp_path, "sky130-bandgap")
+    monkeypatch.setattr(ic, "repo_visibility", lambda repo: "public")
+    monkeypatch.setattr(ic, "repo_description", lambda repo: None)
+    monkeypatch.setattr(
+        ic, "clone_repo", lambda repo, cache, ref: (layout_dir.parent, ref)
+    )
+    blocks = tmp_path / "blocks"
+    card = blocks / "sky130-bandgap" / "output" / "layout.json"
+    for _ in range(2):
+        layout = ic.ingest("2AMLogic/sky130-bandgap", blocks_dir=blocks, ref="deadbeef")
+        assert json.loads(card.read_text()) == layout
+        assert layout["status"] == ic.IN_DESIGN_STATUS
+        assert "layout_file" not in layout
+        assert layout["source"]["path"] == "."
+    assert not list(card.parent.glob("*.gds"))
+    _make_layout().write(str(core / "core.gds"))
+    restored = ic.ingest("2AMLogic/sky130-bandgap", blocks_dir=blocks, ref="deadbeef")
+    assert restored["status"] == "ok"
+    assert restored["source"]["path"] == str(
+        (core / "core.gds").relative_to(layout_dir.parent)
+    )
+    assert "component" not in restored["source"]
 
-    assert layout["status"] == ic.IN_DESIGN_STATUS
-    assert "layout_file" not in layout
-    assert layout["source"]["path"] == "."
+
+@pytest.mark.parametrize("component", ["gds/desired", "."])
+def test_recorded_run_precedes_a_layout_pointer_in_another_root(tmp_path, component):
+    repo = tmp_path / "repo"
+    _make_run(repo / "layout", "sibling", "sibling.gds")
+    desired = _make_run(repo / component, "", "desired.gds")
+    _make_layout().write(str(desired / "desired.gds"))
+    slug = "some-block"
+    _write_card(
+        tmp_path / "blocks" / slug,
+        f"{component}/reports/old/desired.gds",
+        f"2AMLogic/{slug}",
+    )
+
+    card = _build(tmp_path, slug)
+
+    assert card["status"] == "ok"
+    assert card["source"]["path"] == str((desired / "desired.gds").relative_to(repo))
+
+
+@pytest.mark.parametrize("fallback", ["flat", "other-root"])
+def test_empty_recorded_run_precedes_all_fallbacks(tmp_path, fallback):
+    repo = tmp_path / "repo"
+    _make_run(repo / "layout", "bandgap-core")
+    if fallback == "flat":
+        sibling = repo / "layout" / "aaa-sibling"
+        sibling.mkdir()
+    else:
+        sibling = _make_run(repo / "gds", "aaa-sibling")
+    _make_layout().write(str(sibling / "sibling.gds"))
+    slug = "some-block"
+    _write_card(
+        tmp_path / "blocks" / slug,
+        "layout/bandgap-core/reports/old/core.gds",
+        f"2AMLogic/{slug}",
+    )
+
+    card = _build(tmp_path, slug)
+
+    assert card["status"] == ic.IN_DESIGN_STATUS
+    assert "layout_file" not in card
 
 
 @pytest.mark.parametrize("pointer_text", [None, "20260101-000000-missing"])

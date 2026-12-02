@@ -208,13 +208,14 @@ assembled block, e.g. `amp_input_pair.gds`, so a `*_routed*.gds` match,
 excluding `*_inner*`, is preferred when present — and the first pointer
 that resolves is final, so a run with no usable GDS leaves the block
 `in design` rather than borrowing a sibling block's run. "First" is sorted
-order on a first ingest; a **refresh** tries first the pointer of the
-component its existing card's `source.path` records — the part before
-`reports/` — so `sky130-sar-adc`, whose earlier-sorting `cdac-array/` run
-holds only sub-block exports, keeps its `sar-sequencer/` layout, and a
-recorded component whose run is GDS-less yields `in design` too, even when a
-sibling has a GDS. A recorded component that no longer resolves, or a card
-from another repo, falls back to sorted order); (2) failing
+order on a first ingest. A **refresh** follows the recorded component's
+pointer before searching any other directory. On cards with a stream, the
+component comes from the part of `source.path` before `reports/`. When
+the run has no usable stream, `source.path` is `"."` and the card keeps
+the component's repo-relative directory in `source.component` for the next
+refresh. This keeps the SAR sequencer selected even when CDAC sorts first.
+If the recorded pointer is stale or missing, the usual search resumes);
+(2) failing
 that, a bounded recursive search (3 levels deep, skipping `reports/`,
 `fixtures/`, `drc/`, `lvs/`, `renders/`, `output/` subtrees) for the
 flatter `layout/<block>/<block>.gds` shape `gf180-bandgap` uses.
