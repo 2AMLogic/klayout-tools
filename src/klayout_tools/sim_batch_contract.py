@@ -166,8 +166,7 @@ REQUEST_FEATURE_MIN_RUNNER_VERSION: dict[str, str | None] = {
     "options.osdi_preload[].pdk_relative": None,
     # 07440b8f options.stage_model_inputs (#2668); first in v0.7.0.
     "options.stage_model_inputs": "0.7.0",
-    # Selected-corner reruns (#6778) have not shipped in a tag.
-    "_regrade": None,
+    "_regrade": None,  # Selected-corner reruns (#6778) have not shipped in a tag.
     # d4d497ee ordered analysis_steps[] (#2482), 2026-10-09, after v0.7.0:
     # the only route to .meas cards on a noise analysis. Untagged.
     "analysis_steps[].measurements[] (noise analysis .meas cards)": None,
@@ -192,8 +191,7 @@ REQUEST_FEATURE_MIN_RUNNER_VERSION: dict[str, str | None] = {
     "lossless supply_v corner_id spelling": None,
     # #8348, d04612718: untagged; pin-time steps are in docs/cli/sim.md (feature table)
     "options.mem_per_worker_mb": None,
-    # #8317: untagged; sim_echo_checks.flag_waveform_vectors_echo warns.
-    "options.waveform_vectors": None,
+    "options.waveform_vectors": None,  # #8317: untagged; its echo check warns
 }
 
 #: Upper bound on how much of the collected stderr file recovery reads (its
