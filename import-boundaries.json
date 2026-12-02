@@ -542,7 +542,10 @@
       "description": "`klt array_check` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.array_check",
-        "klayout_tools.cli.array_check_cmd"
+        "klayout_tools.array_check_request",
+        "klayout_tools.array_check_row",
+        "klayout_tools.cli.array_check_cmd",
+        "klayout_tools.cli.parsers.array_check"
       ]
     },
     "keepout_check": {

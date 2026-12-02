@@ -365,6 +365,7 @@ def test_provenance_in_both_shapes_and_modes(tmp_path):
         "violated",
     ]
     for r in records:
+        assert r["cells"] is None and r["orientation"] is None
         prov = r["provenance"]
         assert {
             "klt_version",
