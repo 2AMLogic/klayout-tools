@@ -125,12 +125,6 @@ def _is_contributor(name: str) -> bool:
     )
 
 
-def contributor_names(names: list[str]) -> list[str]:
-    """The output-referred per-contributor vectors among ``names`` -- device
-    totals and leaves both, with the plot's own aggregates excluded."""
-    return [name for name in names if _is_contributor(name)]
-
-
 def _extends(name: str, prefix: str) -> bool:
     """Whether ``name`` is ``prefix`` plus a separator plus something else.
 
