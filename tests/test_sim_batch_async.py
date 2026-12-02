@@ -805,7 +805,7 @@ def test_attach_requires_the_shard_map_filename(tmp_path, monkeypatch):
         _attach_shards(
             tmp_path, _ceiling_request(tmp_path), str(tmp_path / "other.json")
         )
-    assert err.value.code == sb.BATCH_SHARD_MANIFEST_CODE
+    assert err.value.code == sb.BATCH_SHARD_FILENAME_CODE
 
 
 def test_submit_only_hosts_with_resume_is_still_refused(tmp_path, monkeypatch):

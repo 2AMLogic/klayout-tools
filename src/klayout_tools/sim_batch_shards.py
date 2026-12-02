@@ -200,6 +200,27 @@ def mismatch_error(
     return SimError(message, code=sim_batch.BATCH_SHARD_MANIFEST_CODE)
 
 
+def check_shard_map_filename(manifest_path: str) -> None:
+    """Refuse a shard map whose basename is not the fixed
+    :data:`sim_batch.BATCH_SHARDS_FILENAME` (issue #8503). The one definition
+    of the check and its message for both ``--attach`` handlers (the corner
+    grid's :func:`attach_batch_shards` and the deck list's
+    ``_load_shard_map``); it runs before the file is opened, so a caller who
+    archived a map under another name is told about the filename rather than
+    sent to look at the request digest."""
+    basename = os.path.basename(manifest_path)
+    if basename != sim_batch.BATCH_SHARDS_FILENAME:
+        directory = os.path.dirname(os.path.abspath(manifest_path))
+        raise SimError(
+            f"--attach {manifest_path}: a shard map must be named exactly "
+            f"{sim_batch.BATCH_SHARDS_FILENAME} (got {basename!r}); copy or "
+            f"rename it to "
+            f"{os.path.join(directory, sim_batch.BATCH_SHARDS_FILENAME)}, or "
+            "pass a job id",
+            code=sim_batch.BATCH_SHARD_FILENAME_CODE,
+        )
+
+
 def load_resume_shard_map(
     path: str, fingerprint: str, request: dict[str, Any]
 ) -> tuple[dict[str, Any], list[dict[str, Any]], int] | None:
@@ -309,12 +330,7 @@ def attach_batch_shards(
     sharded run does. The map must belong to this request (digest and
     fingerprint); a shard whose job is gone is reported lost, never
     resubmitted."""
-    if os.path.basename(manifest_path) != sim_batch.BATCH_SHARDS_FILENAME:
-        raise SimError(
-            f"--attach {manifest_path}: expected a job id or a "
-            f"{sim_batch.BATCH_SHARDS_FILENAME} shard map",
-            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
-        )
+    check_shard_map_filename(manifest_path)
     try:
         with open(manifest_path, encoding="utf-8") as handle:
             document = json.load(handle)
