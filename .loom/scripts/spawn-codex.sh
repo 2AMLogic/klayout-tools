@@ -866,6 +866,21 @@ if [[ "$CODEX_SESSION_EXEC" == "true" && "$HAS_PROMPT" != "true" ]]; then
     exit 78  # EX_CONFIG
 fi
 
+# The floor a session-exec refusal names, read back from THIS file's own
+# `requires-daemon: session-exec >= <version>` marker (the first of them; both
+# name the same floor) rather than a second copy of the version, so the floor a
+# refusal quotes and the floor scripts/check-daemon-subcommand-versions.sh
+# enforces are the same string (#15879, #15986). The read is
+# lib/locate-daemon-bin.sh's `_loom_daemon_declared_floor`, the one marker
+# parser with that gate's full whitespace grammar (#15995). Prints nothing when
+# the marker is missing or unreadable, and — the lib is sourced only when
+# present — when there is no parser to ask; each case degrades to the
+# version-less wording, never a `set -e` abort on the refusal path.
+_codex_session_exec_floor() {
+    declare -F _loom_daemon_declared_floor >/dev/null 2>&1 || return 0
+    _loom_daemon_declared_floor "${BASH_SOURCE[0]}" session-exec
+}
+
 # --- Session container boundary (issue #9979; operator ruling 2026-10-03) ---
 # Codex's read-only / workspace-write sandbox is bubblewrap, and bubblewrap
 # needs an unprivileged user namespace. A session container cannot create
@@ -917,7 +932,8 @@ if [[ "$CODEX_SESSION_EXEC" == "true" ]]; then
         _posture="mode=docker-unavailable sandbox=$SANDBOX_MODE gh=skip"
     elif ! _posture="$("${LOOM_DAEMON_SELF_BIN:-loom-daemon}" session-exec posture --docker "$_posture_docker" \
         --container "$CODEX_SESSION_CONTAINER" --profile "$CODEX_PROFILE_NAME" --codex-home "$CODEX_HOME" --requested "$SANDBOX_MODE")"; then
-        log_error "Refusing to dispatch into $CODEX_SESSION_CONTAINER (see above; a loom-daemon predating #9979 has no 'session-exec posture' — update Loom)."
+        _session_exec_floor="$(_codex_session_exec_floor)"
+        log_error "Refusing to dispatch into $CODEX_SESSION_CONTAINER (see above; a loom-daemon predating #9979 has no 'session-exec posture'${_session_exec_floor:+; session-exec requires loom-daemon >= $_session_exec_floor} — update Loom)."
         exit 78  # EX_CONFIG
     fi
     read -r _posture_mode _posture_sandbox _posture_gh <<< "$_posture"
@@ -1101,10 +1117,9 @@ LOOM_CODEX_MUTABLE_ROLES="builder doctor"
 # GUARDED roles (#9390) do not write the repository, so they keep the read-only
 # sandbox, but they act with merge (champion) or verdict (judge) authority on
 # the forge, which is what Loom's guards police. They need the same proven hook
-# and fail closed the same way. loom-daemon's runtime preference already passes
-# Codex over for them while any shared profile is unready
-# (runtime_preference::codex_guard, which mirrors this list); this is the
-# backstop, not the router.
+# and fail closed the same way. The runtime preference and account selection
+# skip unready shared seats for these and the mutable roles
+# (runtime_preference::codex_guard). This verifies the seat at launch.
 LOOM_CODEX_GUARDED_ROLES="champion judge"
 _hook_role="$(printf '%s' "${LOOM_ROLE:-}" | tr '[:upper:]_' '[:lower:]-')"
 case "$_hook_role" in
@@ -1315,7 +1330,7 @@ fi
 # including spawn-worker.sh's unknown-runtime dispatch failure. A missing
 # runtime binary is the contract's "Runtime-missing" facet, which
 # spawn-claude.sh answers with 127.
-[[ "$CODEX_SESSION_EXEC" != "true" ]] || "${LOOM_DAEMON_SELF_BIN:-loom-daemon}" session-exec protocol >/dev/null 2>&1 || { log_error "Session dispatch requires an updated loom-daemon with session-exec supervision; update Loom before retrying."; exit 78; }
+[[ "$CODEX_SESSION_EXEC" != "true" ]] || "${LOOM_DAEMON_SELF_BIN:-loom-daemon}" session-exec protocol >/dev/null 2>&1 || { _session_exec_floor="$(_codex_session_exec_floor)"; log_error "Session dispatch requires an updated loom-daemon${_session_exec_floor:+ (>= $_session_exec_floor)} with session-exec supervision; update Loom before retrying."; exit 78; }
 if [[ "$CODEX_SESSION_EXEC" != "true" ]] && ! command -v codex >/dev/null 2>&1; then
     log_error "'codex' command not found in PATH. Install the OpenAI Codex CLI (>= 0.146.0), e.g.: npm install -g @openai/codex  # or: brew install codex"
     exit 127

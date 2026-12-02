@@ -140,6 +140,10 @@ from .sim_batch_pdk import _client_pdk_stamp as _client_pdk_stamp
 from .sim_batch_pdk import _compare_pdk_stamps as _compare_pdk_stamps
 from .sim_batch_reattach import (
     _RESUME_INTERRUPTED_GRACE_S,
+    _advance_interrupted_clock,
+    _capped_config,
+    _check_interrupted_grace,
+    _interrupted_state_hook,
     _resume_attach_config,
     _resume_or_submit_one_job,
     _try_reattach_shard,
@@ -1430,16 +1434,6 @@ def _submitted_job_config(
     return replace(config, max_launch_attempts=limit)
 
 
-def _advance_interrupted_clock(
-    state: str, interrupted_since: float | None, now: float
-) -> float | None:
-    """Start the continuous-``interrupted`` clock on entry, reset it on any
-    other state."""
-    if state != "interrupted":
-        return None
-    return now if interrupted_since is None else interrupted_since
-
-
 def _format_progress(
     job_id: str, status: dict[str, Any], state: str, elapsed_s: float
 ) -> str:
@@ -1458,32 +1452,6 @@ def _format_never_started(job_id: str, elapsed_s: float) -> str:
         "booted for it. Its launch was probably refused (for example "
         "batch_concurrency_cap while earlier jobs sit pending) or never "
         "issued; still waiting, but it may never run"
-    )
-
-
-def _check_interrupted_grace(
-    config: BatchConfig,
-    job_id: str,
-    interrupted_since: float | None,
-    now: float,
-) -> None:
-    """Raise :class:`BatchJobInterrupted` after ``interrupted_grace_s`` (0 = off)."""
-    if (
-        interrupted_since is None
-        or config.interrupted_grace_s <= 0
-        or now - interrupted_since < config.interrupted_grace_s
-    ):
-        return
-    interrupted_s = now - interrupted_since
-    raise BatchJobInterrupted(
-        f"job {job_id} stayed 'interrupted' (Spot reclaimed) for {interrupted_s:.0f}s, "
-        f"past batch.interrupted_grace_s={config.interrupted_grace_s:g}s, with no "
-        "re-launch observed; it may still be recoverable on the fleet (check "
-        f"{report_job_uri(config, job_id)}/status.json) -- the client does not "
-        "re-launch it itself; to recover, re-run the same request/set with the same "
-        "-o and --resume (shard map: --attach <batch-shards.json> --collect-partial, "
-        "then --resume)",
-        interrupted_s=interrupted_s,
     )
 
 
@@ -2590,11 +2558,15 @@ class _ShardManifest:
     minted, not yet submitted), ``submitted``, ``launching`` (``launch_job``
     started, outcome unknown), ``launched`` or ``collected``, with the
     matching ``submitted_at`` / ``launch_started_at`` / ``launched_at`` /
-    ``collected_at`` (``null`` until reached). An entry is written *before*
-    the shard's ``submit_job``, so a client killed between minting the id and
-    submitting still leaves a mapping (the re-attach then finds no
-    ``job.json`` and falls back to a fresh submit). Writes are atomic
-    (temp + rename) and serialized: shard threads record concurrently.
+    ``collected_at`` (``null`` until reached). ``interrupted_at`` (issue
+    #8518) is stamped the first time the poller observes the job
+    ``interrupted`` and never advances ``state``: a Spot-stalled shard reads
+    ``launched`` with ``interrupted_at`` set, keeping its ``job_id`` for
+    ``--resume`` to harvest. An entry is written *before* the shard's
+    ``submit_job``, so a client killed between minting the id and submitting
+    still leaves a mapping (the re-attach then finds no ``job.json`` and falls
+    back to a fresh submit). Writes are atomic (temp + rename) and serialized:
+    shard threads record concurrently.
     """
 
     def __init__(
@@ -2676,6 +2648,7 @@ class _ShardManifest:
                 "launch_started_at": None,
                 "launched_at": None,
                 "collected_at": None,
+                "interrupted_at": None,
                 **{k: v for k, v in extra.items() if v is not None},
             }
             self._flush_locked()
@@ -2719,6 +2692,21 @@ class _ShardManifest:
             field = self._STATE_FIELDS[state]
             if entry.get(field) is None:
                 entry[field] = datetime.now(timezone.utc).isoformat()
+            self._flush_locked()
+
+    def mark_interrupted(self, index: int) -> None:
+        """Stamp ``interrupted_at`` -- the poller's first observation of the
+        job ``interrupted`` (issue #8518) -- without advancing ``state``: the
+        shard stays ``launched`` under the same ``job_id``, for ``--resume``
+        to harvest the fleet's relaunch by id. A stamp already set is kept."""
+        key = str(index)
+        with self._lock:
+            entry = self._entries.get(key) or self.prior.get(key)
+            if entry is None:
+                return
+            entry = self._entries.setdefault(key, dict(entry))
+            if entry.get("interrupted_at") is None:
+                entry["interrupted_at"] = datetime.now(timezone.utc).isoformat()
             self._flush_locked()
 
     def unlaunched(self) -> int:
@@ -2869,6 +2857,7 @@ def _run_batch_job(
     on_phase: Callable[[str], None] | None = None,
     launch_if_unlaunched: bool = False,
     launch_kwargs: dict[str, Any] | None = None,
+    on_state: Callable[[str], None] | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """Submit and collect one corner job, either standalone or part of a fleet run.
 
@@ -2881,6 +2870,8 @@ def _run_batch_job(
     when the shard map records an unlaunched job and status.json is absent
     (#3896). Spot-reclaimed jobs keep polling. The phase hook records submit,
     launch and capacity refusal (#4018); launch_kwargs is passed to launch_job.
+    ``on_state`` is the poller's per-observed-state-change hook (issue #8518:
+    a fleet run stamps ``interrupted_at`` into its shard map).
 
     The returned environment also carries client-observed wall-clock
     timestamps (``client_submitted_at``, ``client_launched_at``,
@@ -2930,6 +2921,7 @@ def _run_batch_job(
             timestamps=attach_timestamps,
             now=now,
             attach=True,
+            on_state=on_state,
         )
     spec = _prepare_batch_job_spec(
         request,
@@ -2984,6 +2976,7 @@ def _run_batch_job(
         expected_netlist=lambda: staged_digest,
         receipt_path=receipt_path,
         receipt=receipt,
+        on_state=on_state,
     )
 
 
@@ -3004,6 +2997,7 @@ def _poll_and_collect(
     receipt_path: str | None = None,
     receipt: dict[str, Any] | None = None,
     attach: bool = False,
+    on_state: Callable[[str], None] | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """The wait-and-collect tail shared by a fresh submit and ``--attach``.
 
@@ -3012,7 +3006,8 @@ def _poll_and_collect(
     launched); the terminal/collected phases are filled in here.
 
     ``receipt_path``/``receipt`` (issue #3065) are the submit receipt a fresh
-    submit wrote; ``--attach`` passes none and writes no receipt."""
+    submit wrote; ``--attach`` passes none and writes no receipt. ``on_state``
+    is called on each observed state change, before the progress line."""
     try:
         status = _poll_status_interruptibly(
             config,
@@ -3021,7 +3016,7 @@ def _poll_and_collect(
             sleep=sleep,
             heartbeat=True,
             progress=False,
-            on_state=sim_batch_observer.state_hook(job_id),
+            on_state=sim_batch_observer.state_hook(job_id, on_state),
             unstarted_grace_s=_ATTACH_UNSTARTED_GRACE_S if attach else None,
         )
     except BatchPollTimeout as exc:
@@ -3462,7 +3457,8 @@ class _BatchFleetRun:
         self.collect_partial = collect_partial
         self.unfinished: dict[int, dict[str, Any]] = {}
         self.job_observer = sim_batch_observer.current_job_observer()
-        self.config = config
+        # Issue #8518: a capped run's shards get the short interrupted grace.
+        self.config = _capped_config(config, request, attach_only)
         self.manifest = manifest
         self.shard_indexes = {_units_digest(p): i for i, p in enumerate(shards) if p}
         self.netlist_path = netlist_path
@@ -3560,6 +3556,7 @@ class _BatchFleetRun:
                 attach=attach,
                 launch_if_unlaunched=launch_if_unlaunched,
                 on_phase=self._phase_hook(index),
+                on_state=_interrupted_state_hook(self.manifest, index),
                 sleep=self.abortable_sleep,
                 launch_kwargs=self._launch_kwargs(shard_config, index),
             )

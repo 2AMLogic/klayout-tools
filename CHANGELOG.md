@@ -14,17 +14,16 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
-- **`klt lvs` inline extraction no longer runs the dead-metal pass, and
-  `--abstract-cells` label filtering no longer scales with instance count**
-  (issue #8453, 2026-12-01, no `schema_version` change, no field added or
-  removed): `klt lvs` discarded the `dead_metal` report, yet on a large
-  full-chip layout that pass kept the request from finishing. It is now
-  skipped for `klt lvs` only; `klt extract` still runs it with unchanged
-  output. Separately, removing an abstracted cell's own labels (`klt extract
-  --abstract-cells`, `klt lvs` `layout.abstract_cells`) now matches the cell
-  patterns once per cell and lets KLayout's recursive iterator skip the
-  matched subtrees, instead of walking every instance in Python. The
-  resulting labels are unchanged.
+- **`klt signoff --attest` provenance names the build by commit** (issue
+  #8347, 2026-11-30, additive — `schema_version` unchanged): both attest
+  producers (item 2 `--input STREAM` and the inventory-driven items 1/8/9/10)
+  now write `provenance.klt_git_commit` and `provenance.klt_reinstall_spec`
+  from the same helper every other `klt` report envelope uses, so an
+  attestation can be bound to a commit-pinned klt like a `drc`/`lvs` report.
+  Both are `null` when the build identity is unknown, never fabricated. They
+  are already in the `--check` exclusion set, so evidence committed without
+  them still reports `match`; `build_drift`/`--require-build-match` are
+  unchanged.
 - **gf180mcu recognises the 6 V native-Vt NMOS `nfet_06v0_nvt`** (issue
   #8334, 2026-11-30, additive, no `schema_version` change): the curated
   deck ignored `NAT` (5/0), so a native device extracted as a regular

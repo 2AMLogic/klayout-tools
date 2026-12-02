@@ -573,7 +573,7 @@ selects.
 "Applies" means the corpus ships the input the check needs. The
 [shipped-layout verdicts](#the-shipped-ci-designs-layouts-through-klt) (#8210)
 cover five `ci-designs` files. The step corpus supplies inputs for the
-[step-layout verdicts in PR #8294](https://github.com/2AMLogic/klayout-tools/pull/8294)
+[step-layout verdicts](librelane-step-layouts.md)
 (#8208) and the [wrapper contract tests](#step-unit-tests-as-wrapper-contract-tests)
 (#8211). The [metrics mapping](#mapping-to-the-klt-metric-namespace-8209)
 (#8209) checks the names and units against stored reports. To compare a stored
@@ -581,9 +581,9 @@ result with another corpus's input, see "Joining the corpora" below.
 
 | `klt` check | `ci-designs` | `step-unit-tests` | `metrics` |
 | ----------- | ------------ | ----------------- | --------- |
-| `klt drc` | Curated deck clean on four files (two layouts). PDK-native deck clean on all five files (three layouts). Only the native run completed on `aes_example`. No upstream DRC verdict ships with these files. | Applies: `klayout.drc` (3 cases: clean, violations, bad GDS) and `magic.drc` (7 cases) with expectations | Expected values: `klayout__drc_error__count`, `magic__drc_error__count`, `magic__illegal_overlap__count` |
-| `klt diff` (XOR) | No pair to compare | Applies: `klayout.xor` (6 cases, KLayout vs magic GDS of the same design) | `design__xor_difference__count` |
-| `klt lvs` | `spm` is the only completed LVS comparison. Signal and power both match its gate-level Verilog. The `aes_example` comparison against its shipped `gl/aes_example.v` timed out during extraction at 300 s. The other macros ship no gate-level netlist. | Applies: `netgen.lvs` (3 cases with pass/fail expectations, 8 `.spice` files) | `design__lvs_*__count` (8 metrics) |
+| `klt drc` | Curated deck clean on four files (two layouts). PDK-native deck clean on all five files (three layouts). Only the native run completed on `aes_example`. No upstream DRC verdict ships with these files. | Run: `klayout.drc` (3 cases, `001-drc_clean` expects violations and `002-drc_vios` clean) and `magic.drc` (7 cases, including the #8296 fix for `005-bad-def`). The two native clean-GDS assertions require standalone KLayout ≥ 0.30.12 due to the `m3.4` difference on 0.30.10. See [layout verdicts](librelane-step-layouts.md). | Expected values: `klayout__drc_error__count`, `magic__drc_error__count`, `magic__illegal_overlap__count` |
+| `klt diff` (XOR) | No pair to compare | Run: `klayout.xor` (6 cases, KLayout vs magic GDS of the same design) -- the polygon count outside each case's ignore list matches the handler; labels are compared as a separate fact, see [`librelane-step-layouts.md`](librelane-step-layouts.md) | `design__xor_difference__count` |
+| `klt lvs` | `spm` is the only completed LVS comparison. Signal and power both match its gate-level Verilog. The `aes_example` comparison against its shipped `gl/aes_example.v` timed out during extraction at 300 s. The other macros ship no gate-level netlist. | Attempted: `netgen.lvs` (3 cases with pass/fail expectations, 8 `.spice` files) -- klt refuses the AES input before any compare (#8306); the two SPM inputs reach the comparison on both engines since #8298 and report a mismatch, see [`librelane-step-layouts.md`](librelane-step-layouts.md) | `design__lvs_*__count` (8 metrics) |
 | `klt erc` | Measured: `clean_partial` on `spm` and the 4 `user_proj_example` paths, `violations` (4 antenna ratios over the li1 limit) on `aes_example`; no upstream expectation | Input only; no upstream expectation | None |
 | `klt extract` / `klt pex` | Measured on `spm` (4,512 devices) and `user_proj_example` (82,854); not run on `aes_example` | Applies: `magic.spiceextraction` (3 cases, GDS to SPICE) | None |
 | `klt sta` | Input: 9 `.sdc`, 3 `.spef` | Applies: `openroad.staprepnr` (2), `openroad.stapostpnr` (5), the `checker.*violations` cases (12), 16 `.sdc`, 23 `.spef` | `timing__*` per corner, `clock__skew__*` |
