@@ -656,7 +656,7 @@ def test_json_contract(tmp_path, capsys):
     ]
     assert keys == sorted(keys)
 
-    coverage = data["coverage"]
+    coverage = {k: v for k, v in data["coverage"].items() if k != "unmodeled_notes"}
     assert set(coverage.keys()) == {
         "schema_version",
         "known",

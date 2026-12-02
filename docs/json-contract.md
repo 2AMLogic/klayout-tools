@@ -1602,7 +1602,8 @@ stability statement, concrete precedents, and drift-detection guidance, and
     `content_hash` identifies the rule set a run was checked against: the
     primary module plus the siblings its `DRC_RULE_SOURCES` names. The
     disclosure lists that ride in the same envelope —
-    `coverage.unmodeled_rules` and `coverage.unchecked_rules` (`klt drc`), and
+    `coverage.unmodeled_rules`, `coverage.unmodeled_notes` (#8663) and
+    `coverage.unchecked_rules` (`klt drc`), and
     `unmodeled_rules` on `klt deck info` / `klt deck rules` — record what the
     deck does *not* check, and are covered only to the extent their source
     text lives in a hashed file.
