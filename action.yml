@@ -220,6 +220,7 @@ runs:
       id: run-verbs
       shell: bash
       env:
+        PUBLISH_TAG: ${{ inputs.publish-release-tag }}
         LAYOUT: ${{ inputs.layout }}
         BLOCK: ${{ inputs.block }}
         VERBS: ${{ inputs.verbs }}
@@ -243,6 +244,24 @@ runs:
           block="$(dirname "$LAYOUT")"
         fi
 
+        # Capture the input identity across the producing step. The checkout can
+        # change before the optional publisher runs on a reused runner.
+        layout_digest() {
+          python3 - "$LAYOUT" <<'PY'
+        import hashlib
+        import sys
+
+        digest = hashlib.sha256()
+        with open(sys.argv[1], "rb") as layout:
+            while chunk := layout.read(1024 * 1024):
+                digest.update(chunk)
+        print(digest.hexdigest())
+        PY
+        }
+        initial_digest=""
+        if [[ -n "${PUBLISH_TAG:-}" && -f "$LAYOUT" ]]; then
+          initial_digest=$(layout_digest) || initial_digest=""
+        fi
         overall_status=0
         : > "$OUTPUT_DIR/.report-files"
 
@@ -295,6 +314,9 @@ runs:
           esac
         done
 
+        if [[ -n "$initial_digest" ]] && final_digest=$(layout_digest) && [[ "$final_digest" == "$initial_digest" ]]; then
+          echo "layout-sha256=$initial_digest" >> "$GITHUB_OUTPUT"
+        fi
         echo "overall-status=$overall_status" >> "$GITHUB_OUTPUT"
 
     - name: Render klt report (klt report --format github-summary)
@@ -406,11 +428,12 @@ runs:
     # tests/test_action_release_publish.py.
     - name: Publish layout overview to rolling release
       id: publish-release
-      if: always() && !cancelled() && inputs.publish-release-tag != ''
+      if: always() && !cancelled() && steps.run-verbs.outcome == 'success' && inputs.publish-release-tag != ''
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
         TAG: ${{ inputs.publish-release-tag }}
+        LAYOUT_SHA256: ${{ steps.run-verbs.outputs.layout-sha256 }}
         REPO: ${{ github.repository }}
         SHA: ${{ github.sha }}
         EVENT_NAME: ${{ github.event_name }}
@@ -437,6 +460,7 @@ runs:
         import hashlib
         import json
         import os
+        import re
         import subprocess
         import sys
         from datetime import datetime, timezone
@@ -461,6 +485,11 @@ runs:
         if not os.path.isfile(overview) or os.path.getsize(overview) == 0:
             fail(f"this run's overview image {overview!r} is missing or empty.")
 
+        measured = os.environ.get("LAYOUT_SHA256", "")
+        if not re.fullmatch("[0-9a-f]{64}", measured):
+            fail("the verb step could not verify a stable layout SHA-256 for this run.")
+        digest = "sha256:" + measured
+
         # The verdict: drc.json's own status, never the aggregate output.
         drc = "not run"
         if "drc" in verbs:
@@ -473,6 +502,12 @@ runs:
                 drc = ("**failed to run** (no valid drc.json this run; see the "
                        "'Run klt verbs' log)")
             else:
+                try:
+                    drc_digest = report.get("provenance", {}).get("input", {}).get("content_hash")
+                except AttributeError:
+                    fail("the DRC report has invalid input provenance.")
+                if drc_digest is not None and drc_digest != digest:
+                    fail("the DRC report identifies different layout bytes from this render.")
                 if status == "violations":
                     drc = f"**{count} violation{'s' if count != 1 else ''}**{deck}"
                 elif status == "clean":
@@ -484,10 +519,8 @@ runs:
                 else:
                     drc = f"`{status}` (violation_count={count}){deck}"
 
-        # What bytes were actually rendered: the measured digest, and whether
-        # the checkout still matches the commit the run is for.
-        with open(layout, "rb") as handle:
-            digest = "sha256:" + hashlib.sha256(handle.read()).hexdigest()
+        # Compare the producer's digest to the commit, even if the workspace
+        # layout has since changed or disappeared.
         sha, event = os.environ["SHA"], os.environ["EVENT_NAME"]
         try:
             blob = subprocess.run(["git", "show", f"{sha}:{layout}"], check=True,
@@ -500,9 +533,9 @@ runs:
         if committed is None:
             commit = f"{where}; the layout is not tracked at this commit, so the digest below is the identity of what was rendered"
         elif committed == digest:
-            commit = f"{where}; the checked-out layout matches this commit"
+            commit = f"{where}; the rendered layout matches this commit"
         else:
-            commit = f"{where}; **the checked-out layout differs from this commit** (modified or generated), so the digest below is the identity of what was rendered"
+            commit = f"{where}; **the rendered layout differs from this commit** (modified or generated), so the digest below is the identity of what was rendered"
 
         repo, tag = os.environ["REPO"], os.environ["TAG"]
         url = (f"{os.environ['SERVER_URL']}/{repo}/releases/download/{tag}/"

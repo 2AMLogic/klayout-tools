@@ -14,6 +14,7 @@ a previous run's valid ``render.json``, clean ``drc.json`` and
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -118,6 +119,8 @@ def publish(
     drc: object = CLEAN,
     track: bool = True,
     modify: bool = False,
+    change_after_verbs: bool = False,
+    producer_digest: bool = True,
     fork_pr: str = "false",
     event: str = "push",
     release_exists: bool = False,
@@ -155,6 +158,10 @@ def publish(
     if modify:
         (work / LAYOUT).write_bytes(MODIFIED)
 
+    measured = hashlib.sha256((work / LAYOUT).read_bytes()).hexdigest()
+    if change_after_verbs:
+        (work / LAYOUT).write_bytes(MODIFIED)
+
     (stub / "assets").mkdir(parents=True)
     (stub / "assets" / "overview.png").write_bytes(STALE_PNG)
     if release_exists:
@@ -170,6 +177,7 @@ def publish(
         "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}",
         "GH_TOKEN": "stub-token",
         "TAG": TAG,
+        "LAYOUT_SHA256": measured if producer_digest else "",
         "REPO": REPO,
         "SHA": sha,
         "EVENT_NAME": event,

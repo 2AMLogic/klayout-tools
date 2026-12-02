@@ -52,7 +52,10 @@ STEP_NAME = "Publish layout overview to rolling release"
 EVALUATE = "Evaluate klt results"
 #: Run after any earlier failure (a violating run still publishes), never
 #: once the job is cancelled, and only when the caller opted in.
-GATE = f"always() && !cancelled() && inputs.{INPUT} != ''"
+GATE = (
+    "always() && !cancelled() && steps.run-verbs.outcome == 'success' "
+    f"&& inputs.{INPUT} != ''"
+)
 TITLE = "Rolling layout overview"
 PERMISSION_HINT = "permissions: contents: write"
 
@@ -144,6 +147,7 @@ def _step_findings(step: str, names: list[str], where: int) -> list[str]:
         findings.append(f"{STEP_NAME}: must not carry `continue-on-error`")
     env = _mapping(step, "env")
     for name, value in (
+        ("LAYOUT_SHA256", "${{ steps.run-verbs.outputs.layout-sha256 }}"),
         ("GH_TOKEN", "${{ github.token }}"),
         ("VERBS", "${{ inputs.verbs }}"),
     ):
@@ -184,6 +188,10 @@ def _findings(old: str, new: str) -> list[str]:
         ("      if: always()\n", "`if:` must be exactly"),
         (
             "      if: always() && inputs.publish-release-tag != ''\n",
+            "`if:` must be exactly",
+        ),
+        (
+            f"      if: always() && !cancelled() && inputs.{INPUT} != ''\n",
             "`if:` must be exactly",
         ),
         # A swallowed failure leaves a README pointing at a stale image with
@@ -283,7 +291,7 @@ def test_notes_name_the_commit_the_layout_and_its_digest(tmp_path: Path) -> None
     assert f"- **Layout:** `{LAYOUT}`" in run.notes
     assert (
         f"- **Commit:** `{run.sha}` (`push`); "
-        "the checked-out layout matches this commit" in run.notes
+        "the rendered layout matches this commit" in run.notes
     )
     assert f"- **Layout SHA-256:** `{digest}`" in run.notes
     assert drc_line(run.notes) == "- **DRC:** clean (gf180mcu)"
@@ -352,7 +360,7 @@ def test_nothing_fresh_to_publish_refuses_and_publishes_nothing(
         # different bytes, so the notes must not claim the commit for them.
         (
             {"modify": True},
-            "**the checked-out layout differs from this commit**",
+            "**the rendered layout differs from this commit**",
             MODIFIED,
         ),
         ({"track": False}, "not tracked at this commit", COMMITTED),
@@ -367,11 +375,35 @@ def test_layout_bytes_the_commit_does_not_vouch_for_are_disclosed(
     assert "sha256:" + hashlib.sha256(rendered).hexdigest() in run.notes
 
 
+def test_replacing_the_layout_after_the_verbs_preserves_the_rendered_digest(
+    tmp_path: Path,
+) -> None:
+    run = publish(tmp_path, change_after_verbs=True)
+    assert run.code == 0, run.err
+    assert hashlib.sha256(COMMITTED).hexdigest() in run.notes
+    assert hashlib.sha256(MODIFIED).hexdigest() not in run.notes
+    assert "the rendered layout matches this commit" in run.notes
+
+
+def test_stale_outputs_without_a_producer_digest_cannot_publish(tmp_path: Path) -> None:
+    run = publish(tmp_path, producer_digest=False)
+    assert run.code != 0 and "stable layout SHA-256" in run.err
+    assert run.calls == [] and asset(tmp_path) == STALE_PNG
+
+
+def test_a_drc_verdict_for_another_layout_cannot_publish(tmp_path: Path) -> None:
+    other = {
+        "input": {"content_hash": "sha256:" + hashlib.sha256(MODIFIED).hexdigest()}
+    }
+    run = publish(tmp_path, drc={**CLEAN, "provenance": other})
+    assert run.code != 0 and "different layout bytes" in run.err
+    assert run.calls == [] and asset(tmp_path) == STALE_PNG
+
+
 def test_a_pull_request_names_its_merge_commit(tmp_path: Path) -> None:
     run = publish(tmp_path, event="pull_request")
     assert (
-        "(`pull_request`, the merge commit); the checked-out layout matches"
-        in run.notes
+        "(`pull_request`, the merge commit); the rendered layout matches" in run.notes
     )
 
 

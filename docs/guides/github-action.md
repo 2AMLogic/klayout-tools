@@ -134,7 +134,8 @@ The release notes are rewritten from what *this run* produced:
 
 - the **commit** (`github.sha`, with the event name — on `pull_request` that
   is the merge commit), the **layout path**, and the layout's **SHA-256**.
-  The step also compares the checked-out file with that commit's copy and
+  The verb step records the layout digest while producing the results. The
+  publisher compares that digest with the commit's copy and
   says so when they differ, so a generated or locally modified layout is
   never described as "the layout at commit X";
 - the **DRC verdict** read from `drc.json` — `clean`, `N violations`, or the
@@ -147,7 +148,8 @@ The release notes are rewritten from what *this run* produced:
 
 What the caller has to provide:
 
-- **`render` in `verbs`.** The image is taken from this run's
+- **`render` in `verbs`.** If setup fails and the verbs are skipped, the
+  publisher skips the release. Otherwise the image is taken from this run's
   `render.json`, never from an `overview.png` that merely exists (a failed
   `klt render` leaves the previous run's PNG on disk). Without a fresh,
   valid render the step fails with a message rather than publishing
