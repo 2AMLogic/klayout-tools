@@ -91,7 +91,7 @@ def _bulk_hint(offending: list[str | None], substrate_net: str) -> str:
         return (
             f"{substrate_net!r} (or {substrate_net}_iso<n>) is the deck's "
             "synthesized substrate global, reached when no drawn substrate tap "
-            "connects those bodies to a rail; "
+            "connects those bodies to a rail. "
         )
     return ""
 
@@ -141,9 +141,10 @@ def substrate_pin_findings(
                 "device(s) in the flat extraction tie their body to a "
                 f"different net -- {reached}. "
                 f"{_bulk_hint(list(offending), bulk.substrate_net)}"
-                "Any other net is the one the substrate taps reach instead: "
-                "check the tap or fill-tie cells' substrate contacts and the "
-                "rail they are wired to. The abstract compare cannot see this "
+                "A net the substrate taps reach instead of the expected one "
+                "names the rail they are wired to: check the tap or fill-tie "
+                "cells' substrate contacts and that rail. The abstract compare "
+                "cannot see this "
                 "-- it binds the pin to the synthesized substrate global"
             ),
             "instance_count": bulk.device_count,
