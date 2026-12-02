@@ -142,6 +142,27 @@ def _diff_pair_validate(params: dict[str, Any]) -> None:
     )
 
 
+def _strap_notes(info: dict[str, Any]) -> list[str]:
+    """Describe the active strap rails and their optional S/D channel."""
+    from .gen_diff_pair_strap import STRAP_MIN_W_UM
+
+    if info["strap"] is None:
+        return []
+    notes = [
+        "params.strap_splits is on -- each device's splits are strapped "
+        "in-cell on met1 and ports[] carries one S/D/G triple per device "
+        "on the strap rails (metal2 role), not one triple per sub-instance"
+    ]
+    if info["strap_sd_channel_um"] > 0.0:
+        notes.append(
+            f"params.w_um is below the centred S/D track floor ({STRAP_MIN_W_UM} "
+            "um), so the S/D strap rails ride a channel under each row's "
+            "pads, every S/D pad reaching its rail through a local-metal "
+            "stub; the cell is taller by the two channels (issue #8610)"
+        )
+    return notes
+
+
 def _diff_pair_describe(
     params: dict[str, Any], dbu: float, pdk_info: dict[str, Any]
 ) -> dict[str, Any]:
@@ -161,7 +182,7 @@ def _diff_pair_describe(
         _voltage_flavor_hints,
     )
     from .gen_diff_pair import _diff_pair_layout
-    from .gen_diff_pair_strap import _STRAP_RAIL_H_UM, STRAP_MIN_W_UM
+    from .gen_diff_pair_strap import _STRAP_RAIL_H_UM
     from .gen_layer_params import (
         _PDK_ROLE_LAYERS,
         _contact_gate_extra_offset_um,
@@ -331,19 +352,7 @@ def _diff_pair_describe(
                 else "after setting params.dummy_ports to report them"
             )
         )
-    if strap is not None:
-        notes.append(
-            "params.strap_splits is on -- each device's splits are strapped "
-            "in-cell on met1 and ports[] carries one S/D/G triple per device "
-            "on the strap rails (metal2 role), not one triple per sub-instance"
-        )
-        if info["strap_sd_channel_um"] > 0.0:
-            notes.append(
-                f"params.w_um is below the centred S/D track floor ({STRAP_MIN_W_UM} "
-                "um), so the S/D strap rails ride a channel under each row's "
-                "pads, every S/D pad reaching its rail through a local-metal "
-                "stub; the cell is taller by the two channels (issue #8610)"
-            )
+    notes.extend(_strap_notes(info))
 
     voltage_flavor_hints = _voltage_flavor_hints(family, params, notes)
     sd_implant_hints = _sd_implant_hints(family, params, notes)
