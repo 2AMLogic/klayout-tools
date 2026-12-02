@@ -41,7 +41,8 @@ bound (`bound_parent_nets`) and not bound (`unbound_parent_nets`, each with a
 deck itself. `abstract_cell_verification` adds `labelled_parent_net_swaps_detected`
 and `unlabelled_equivalent_net_swaps_detected` (always `false`). The error
 `abstract_cell.parent_net_unbound` names a labelled parent net the reference
-does not name and prevents a match. [LVS runset contract](cli/lvs.md)
+does not name, or a label shared by disconnected layout nets
+(`reason: "ambiguous_layout_net"`, `side: "layout"`). Both prevent a match. [LVS runset contract](cli/lvs.md)
 
 ## Success shape
 

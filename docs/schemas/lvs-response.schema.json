@@ -237,14 +237,14 @@
     },
     "parent_net_row": {
       "type": "array",
-      "description": "Labelled parent nets of abstracted cells, as {circuit, net} rows sorted by (circuit, net). An unbound row adds reason: 'circuit' when the reference has no circuit of that name, 'net' when that circuit has no net of that name.",
+      "description": "Labelled parent nets of abstracted cells, as {circuit, net} rows sorted by (circuit, net). An unbound row adds reason: 'circuit' when the reference has no circuit of that name, 'net' when that circuit has no net of that name, or 'ambiguous_layout_net' when disconnected layout nets carry the label.",
       "items": {
         "type": "object",
         "required": ["circuit", "net"],
         "properties": {
           "circuit": {"type": "string"},
           "net": {"type": "string"},
-          "reason": {"enum": ["circuit", "net"]}
+          "reason": {"enum": ["circuit", "net", "ambiguous_layout_net"]}
         },
         "additionalProperties": true
       }

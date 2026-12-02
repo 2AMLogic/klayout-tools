@@ -58,8 +58,10 @@ def compare(*args)
   selected = JSON.parse(File.read(%(input)s))
   bound = []
   unbound = []
-  seen = {}
+  label_key = ->(name) { netlist.is_case_sensitive? ? name : name.upcase }
   netlist.each_circuit do |circuit|
+    seen = {}
+    label_counts = nil
     circuit.each_subcircuit do |inst|
       ports = selected[inst.circuit_ref.name.to_s.upcase]
       next unless ports
@@ -67,14 +69,23 @@ def compare(*args)
         next unless ports.include?(pin.name.to_s.upcase)
         net = inst.net_for_pin(pin.id)
         next if net.nil? || net.name.to_s.empty?
-        key = [circuit.name, net.name]
+        key = label_key.call(net.name)
         next if seen[key]
         seen[key] = true
+        # Count physical nets once, only in circuits with a selected label.
+        label_counts ||= circuit.each_net.each_with_object(Hash.new(0)) do |n, counts|
+          name = n.name.to_s
+          counts[label_key.call(name)] += 1 unless name.empty?
+        end
+        if label_counts[key] > 1
+          unbound << [circuit.name, net.name, "ambiguous_layout_net"]
+          next
+        end
         reference = schematic.circuit_by_name(circuit.name)
         ref_net = reference && reference.net_by_name(net.name)
         if ref_net
           same_nets!(circuit.name, net.name, reference.name, ref_net.name)
-          bound << key
+          bound << [circuit.name, net.name]
         else
           unbound << [circuit.name, net.name, reference ? "net" : "circuit"]
         end
@@ -184,18 +195,26 @@ def name_binding_findings(record: NameBinding | None) -> list[dict[str, Any]]:
     if not record or not record["unbound"]:
         return []
     missing = {"net": "has no net of that name", "circuit": "is absent"}
-    return [
-        _mismatch(
-            CATEGORY_PARENT_NET_UNBOUND,
-            "error",
-            f"{row['circuit']}.{row['net']}: the reference circuit "
-            f"{row['circuit']!r} {missing[row['reason']]}, so the name-binding "
-            "overlay could not bind this labelled parent net",
-            "reference",
-            details={"circuit": row["circuit"], "net": row["net"]},
+    findings = []
+    for row in record["unbound"]:
+        circuit, net, reason = row["circuit"], row["net"], row["reason"]
+        if reason == "ambiguous_layout_net":
+            side = "layout"
+            detail = "multiple disconnected layout nets carry this label"
+        else:
+            side = "reference"
+            detail = f"the reference circuit {circuit!r} {missing[reason]}"
+        findings.append(
+            _mismatch(
+                CATEGORY_PARENT_NET_UNBOUND,
+                "error",
+                f"{circuit}.{net}: {detail}, so the name-binding overlay could "
+                "not bind this labelled parent net",
+                side,
+                details={"circuit": circuit, "net": net},
+            )
         )
-        for row in record["unbound"]
-    ]
+    return findings
 
 
 def legacy_stock_mode_excludes(

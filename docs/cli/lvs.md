@@ -324,7 +324,10 @@ interiors remain outside this verdict. The runset silently ignores a
 `same_nets!` it cannot resolve, so the wrapper does not rely on it: a layout
 label with no same-named reference net in the parent circuit becomes an
 `abstract_cell.parent_net_unbound` error instead, and the status is
-`mismatch`. A pattern matching no instance keeps the stock path
+`mismatch`. Disconnected layout nets with the same selected label also
+produce this error, with reason `ambiguous_layout_net` and side `layout`.
+Several selected pins on one physical net share a single binding.
+A pattern matching no instance keeps the stock path
 (`comparison_mode: "foundry_runset"`).
 
 `hints`, `parameter_tolerance`, `layout.deck`/`layout.netlist` and any
