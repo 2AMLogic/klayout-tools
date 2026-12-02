@@ -1267,6 +1267,7 @@
         "klayout_tools.sim_window",
         "klayout_tools.sim_windowed",
         "klayout_tools.sim_xspice_bridge",
+        "klayout_tools.sim_xyce_log",
         "klayout_tools.sim_xyce_refusals"
       ]
     },
