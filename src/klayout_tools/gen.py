@@ -135,12 +135,8 @@ from .gen_layer_params import (
 # above): `gen_pcells/res_array.py`/`cap_array.py` import them through
 # `klayout_tools.gen` for their generated `res_flavor_<i>_*`/
 # `cap_top_requires_<i>_*` slot loops.
-from .gen_layer_params import (
-    _MAX_CAP_TOP_PLATE_REQUIRES as _MAX_CAP_TOP_PLATE_REQUIRES,
-)
-from .gen_layer_params import (
-    _MAX_RES_FLAVOR_LAYERS as _MAX_RES_FLAVOR_LAYERS,
-)
+from .gen_layer_params import _MAX_CAP_TOP_PLATE_REQUIRES as _MAX_CAP_TOP_PLATE_REQUIRES
+from .gen_layer_params import _MAX_RES_FLAVOR_LAYERS as _MAX_RES_FLAVOR_LAYERS
 from .gen_layer_params import (
     _MOS_ARRAY_WELL_TAP_FAMILIES as _MOS_ARRAY_WELL_TAP_FAMILIES,
 )
@@ -182,7 +178,6 @@ from .gen_layer_params import (
     _diode_layer_params,
     _esd_device_layer_params,
     _mos_array_layer_params,
-    _resistor_layer_params,
     _resistor_strip_layer_params,
 )
 from .gen_layer_params import (
@@ -269,6 +264,7 @@ from .gen_pcells import (
 )
 from .gen_pdk_cell import _PDK_CELL_SPEC
 from .gen_pitch import _clamp_pitch_override
+from .gen_res_serpentine import _res_array_layer_params, _res_runs_defaults
 from .gen_ring_layout import (
     _guard_ring_layer_params,
     _ring_layout,
@@ -1938,14 +1934,14 @@ def _cap_unit_layout(
         # never drift from the drawn pad as more per-family floors land
         # (issue #1555; the value is unchanged for sky130/sg13g2).
         "top_pad_w_um": pad_side,
-        # Bottom-plate port: the conductor's own local-left edge, mirroring
-        # `_res_unit_layout`'s `a_xy`. Legacy top-plate centre: the
-        # via/landing-pad centre -- the same point `top_via`/the original
-        # `top_via_metal` pad are drawn at (issue #1494: unroutable, kept
-        # only for internal reference). Escape top-plate port: the landing
-        # pad past the bottom plate's own bbox -- the point
-        # `_cap_array_describe` reports as `C{idx}_TOP` today.
-        "bot_xy": (0.0, cy),
+        # Bottom-plate port: inset into the conductor's own left margin by
+        # half of it (issue #8616: centred on the edge, a via-drop landing
+        # pad half hangs outside the plate, which the PDK's wide-metal
+        # spacing rule flags). Legacy top-plate centre: the via/landing-pad
+        # centre -- the same point `top_via`/the original `top_via_metal`
+        # pad are drawn at (issue #1494: unroutable, kept only for internal
+        # reference). Escape top-plate port: past the bottom plate's bbox.
+        "bot_xy": (margin / 2.0, cy),
         "top_xy": (cx, cy),
         "top_escape_xy": (cx, escape_pad_cy),
     }
@@ -2117,7 +2113,7 @@ def _cap_parallel_layout(
         "vias_per_unit": nx * ny,
         "top_via_pitch_um": pitch,
         "top_pad_w_um": pad_side,
-        "bot_xy": (0.0, cy),
+        "bot_xy": (margin / 2.0, cy),
         "top_escape_xy": (cxb, escape_pad_cy),
     }
 
@@ -3363,6 +3359,8 @@ def _resolve_params(
             resolved[name] = pdecl.default
     if spec.name == "esd_device":
         _esd_device_resolve_total_width(raw_params, resolved)
+    if spec.name == "res_array":
+        _res_runs_defaults(raw_params, resolved)  # issue #8605
     if spec.name in ("guard_ring", "well_island"):
         _validate_standalone_ring_implant_gap(spec.name, resolved, pdk_info, spec.dbu)
     if spec.name == "diode":
@@ -3593,7 +3591,7 @@ _GENERATOR_SPECS: dict[str, _GeneratorSpec] = {
         dbu=0.001,
         validate=_res_array_validate,
         describe=_res_array_describe,
-        layer_params=_resistor_layer_params,
+        layer_params=_res_array_layer_params,
     ),
     "cap_array": _GeneratorSpec(
         name="cap_array",

@@ -54,6 +54,11 @@ of the CLI's — it doesn't; they are the same artifact release-for-release.
    `fail-on-findings: false`, the step's own exit code) reflects whether
    every requested verb ran clean — a DRC violation or a hard error is
    surfaced as a red step, not swallowed into a green one.
+7. **Optionally publishes the render to a rolling release**
+   (`publish-release-tag`, off by default) — the `render` verb's
+   `overview.png` becomes the asset of one fixed-tag release in the caller's
+   repo, replaced in place on every run, so a README can link a stable URL.
+   See "Rolling release: a README-stable layout image" below.
 
 ## Inputs
 
@@ -70,6 +75,7 @@ of the CLI's — it doesn't; they are the same artifact release-for-release.
 | `json-artifact-name` | `klt-json-outputs` | Uploaded-artifact name for JSON outputs + the rendered summary. |
 | `render-artifact-name` | `klt-render` | Uploaded-artifact name for `klt render` PNGs. |
 | `fail-on-findings` | `true` | Fail the step when any verb reports findings or an error. |
+| `publish-release-tag` | *(empty)* | Opt in to publishing `overview.png` as the `overview.png` asset of a rolling release with this tag (e.g. `layout-latest`), replaced in place on every run. Empty = off. |
 
 ## Outputs
 
@@ -109,6 +115,75 @@ That's the whole workflow. Every push and PR now gets:
 - A red step (and therefore a red job/PR check) whenever a DRC violation is
   found or a verb errors — gate branch protection on this job the same way
   you would gate on a local `klt drc` invocation failing.
+
+## Rolling release: a README-stable layout image
+
+Artifacts expire, and a README cannot link to one. A chip that changes
+daily wants its *current* layout in the README, with a statement of which
+commit the image shows and what DRC said. Set `publish-release-tag` and the
+action publishes the `render` verb's `overview.png` as the `overview.png`
+asset of a single release with that tag in the calling repo, replacing the
+asset and rewriting the release notes on every run. The README then links a
+URL that never changes:
+
+```markdown
+![layout](https://github.com/<owner>/<repo>/releases/download/layout-latest/overview.png)
+```
+
+The release notes are rewritten from what *this run* produced:
+
+- the **commit** (`github.sha`, with the event name — on `pull_request` that
+  is the merge commit), the **layout path**, and the layout's **SHA-256**.
+  The verb step records the layout digest while producing the results. The
+  publisher compares it with the ordinary Git blob or the object ID in a
+  Git LFS pointer. It follows symlinks within the commit. The notes identify
+  a changed layout and say when the committed content could not be verified;
+- the **DRC verdict** read from `drc.json` — `clean`, `N violations`, or the
+  raw `status` for anything else. It is *not* read from the action's
+  aggregate `status` output, which is `failure` whenever *any* verb failed,
+  DRC clean or not. Without `drc` in `verbs` the notes say `not run`; a DRC
+  run that produced no valid report says `failed to run` — never `clean`;
+- **LVS: not run.** The action has no LVS input, so the notes never claim an
+  LVS result.
+
+What the caller has to provide:
+
+- **`render` in `verbs`.** If setup fails and the verbs are skipped, the
+  publisher skips the release. Otherwise the image is taken from this run's
+  `render.json`, never from an `overview.png` that merely exists (a failed
+  `klt render` leaves the previous run's PNG on disk). Without a fresh,
+  valid render the step fails with a message rather than publishing
+  nothing silently.
+- **`permissions: contents: write`** on the job — `gh release` needs it.
+  A fork's `pull_request` gets a read-only token, so there the step skips
+  with a notice instead of failing; use this input on a `push`.
+- **A `concurrency:` group** if runs can overlap. Concurrent runs are
+  last-writer-wins; the group keeps the asset and the notes from one run
+  landing together.
+
+A violating run still publishes (the notes say `N violations`); the action
+then fails afterwards through its normal "evaluate" step, exactly as with
+the input off.
+
+Replace `PUBLISHER_RELEASE_SHA` in this example with the full commit SHA of a
+release that includes the `publish-release-tag` input.
+
+```yaml
+jobs:
+  klt:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write          # gh release create / upload / edit
+    concurrency:
+      group: layout-release    # one publisher at a time; last writer wins
+    steps:
+      - uses: actions/checkout@v7
+      - uses: 2AMLogic/klayout-tools@PUBLISHER_RELEASE_SHA
+        with:
+          layout: layout/my_block.gds
+          verbs: drc,render    # `render` is required for publishing
+          publish-release-tag: layout-latest
+```
 
 ## Dogfooding
 
