@@ -3437,6 +3437,7 @@ def extract_netlist_from_layout(
     dotted_renames_out: list[tuple[str, str, str]] | None = None,
     layout_coverage: dict[str, Any] | None = None,
     join_same_named_nets: bool = False,
+    detect_dead_metal: bool = True,
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -3625,10 +3626,9 @@ def extract_netlist_from_layout(
     #798) forward to :func:`_extract_netlist`, which runs the cross-check while
     ``l2n`` is alive; ``None`` skips it and ``mom_crosscheck`` is then ``None``.
 
-    Shared by :func:`run_extract` and ``klt lvs``'s inline-extraction path (per
-    ``docs/design/lvs-extraction-spike.md`` section 2b), which compares with
-    ``NetlistComparer`` rather than writing SPICE. ``join_same_named_nets`` lets
-    that path request implicit joins between identically labelled top-level nets.
+    Shared by :func:`run_extract` and ``klt lvs``'s inline ``NetlistComparer`` path
+    (``docs/design/lvs-extraction-spike.md`` 2b), which may join same-named top nets
+    (``join_same_named_nets``) and skips dead metal (``detect_dead_metal``, #8453).
 
     Raises :class:`ExtractError` for a bad file, unknown deck, invalid
     ``deck_options``/``label_layers`` entry, or missing/ambiguous top cell, with
@@ -3839,6 +3839,7 @@ def extract_netlist_from_layout(
         probes=probes,
         probe_results=probe_results,
         dotted_renames_out=dotted_renames_out,
+        detect_dead_metal=detect_dead_metal,
     )
 
     # `klt extract --substrate-spreading <net>` (issue #2561): the closed-form
@@ -5531,6 +5532,7 @@ def _extract_netlist(
     substrate_spreading_net: str | None = None,
     dotted_renames_out: list[tuple[str, str, str]] | None = None,
     join_same_named_nets: bool = False,
+    detect_dead_metal: bool = True,
 ) -> tuple[
     kdb.Netlist,
     list[str],
@@ -5614,10 +5616,9 @@ def _extract_netlist(
     ``unmodelled_poly`` is the JSON response's field (issue #324) -- see
     :func:`_detect_unmodelled_poly_bodies` -- always a list, one entry per
     poly component flagged by the unmodelled-device diagnostic, empty when
-    ``warnings`` carries no unmodelled-device entry. ``dead_metal`` is the
-    JSON response's field (issue #676) -- see :func:`_detect_dead_metal` --
-    one entry per routing-stack cluster that joins no surviving net, empty
-    on a layout whose every metal/via shape is netted.
+    ``warnings`` carries no unmodelled-device entry. ``dead_metal`` (issue #676,
+    :func:`_detect_dead_metal`) has one entry per routing-stack cluster on no
+    surviving net; ``[]`` if none, or if ``detect_dead_metal`` is off (#8453).
 
     ``net_label_positions`` (issue #1540) is ``{net.cluster_id: [{"text",
     "x_um", "y_um"}, ...], ...}`` -- every drawn text-label shape (on any of
@@ -7661,11 +7662,9 @@ def _extract_netlist(
         netlist, deck, apply_resistor_fixed_offset=apply_resistor_fixed_offset
     )
 
-    # Dead metal (issue #676): routing-stack geometry left on no surviving
-    # net. Like the parasitics pass below, this must run *here* -- after the
-    # purge (so "the nets a caller actually sees" is the yardstick) but while
-    # `l2n` still owns the shape database `polygons_of_net` reads.
-    dead_metal = _detect_dead_metal(
+    # Dead metal (#676): after the purge; `klt lvs` skips it as unused (#8453).
+    detect = _detect_dead_metal if detect_dead_metal else _dead_metal.skipped
+    dead_metal = detect(
         l2n,
         netlist.circuit_by_name(top_cell.name),
         layout,
