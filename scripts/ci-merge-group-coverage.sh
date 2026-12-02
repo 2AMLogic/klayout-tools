@@ -47,8 +47,8 @@ if [ -z "${GITHUB_REPOSITORY:-}" ] || [ -z "${GITHUB_SHA:-}" ]; then
   fail_closed "GITHUB_REPOSITORY or GITHUB_SHA is unset; the merge-group coverage probe cannot run."
 fi
 
-# Server-side filters narrow the listing; the Python below re-checks every
-# field that matters, so a listing that ignores a filter cannot skip a push.
+# Server-side filters narrow the listing. Check each result for a successful,
+# completed merge-group run on the requested commit before skipping this push.
 query="repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow}/runs"
 query="${query}?event=merge_group&status=success&head_sha=${GITHUB_SHA}&per_page=5"
 
@@ -62,7 +62,7 @@ if ! payload="$(gh api "$query" 2>"$stderr")"; then
 fi
 
 if ! covering="$(python3 -c '
-import json, sys
+import json, os, sys
 
 try:
     runs = json.load(sys.stdin)["workflow_runs"]
@@ -74,6 +74,8 @@ for run in runs:
     if not isinstance(run, dict):
         continue
     if run.get("event") != "merge_group":
+        continue
+    if run.get("head_sha") != os.environ["GITHUB_SHA"]:
         continue
     if run.get("status") == "completed" and run.get("conclusion") == "success":
         run_id, url = run.get("id"), run.get("html_url")

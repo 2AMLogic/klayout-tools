@@ -335,8 +335,8 @@ def run_drc_batch(
         runner_roots = _batch_common.read_runner_roots(collected)
         report = _batch_common.rewrite_runner_paths(report, runner_roots, tree.root)
         remote = {
-            **sim_batch._batch_environment(config, job_id, status),
-            **sim_batch._read_runner_identity(collected),
+            **sim_batch.batch_environment(config, job_id, status),
+            **sim_batch.read_runner_identity(collected),
             "batch_root": tree.root,
             "input_files": len(tree.files),
             "input_bytes": tree.total_bytes,

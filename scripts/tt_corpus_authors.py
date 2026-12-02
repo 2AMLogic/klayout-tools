@@ -4,9 +4,9 @@
 Populate the Phase 1 cache as in tt_corpus_baseline.py. With the baseline's
 klt, Yosys and sky130A on PATH, run from the repository root:
 
-    root=$(klt pdk find --pdk sky130A --format json \\
-        | python -c 'import json, sys; print(json.load(sys.stdin)["root"])')
-    lib="$root/libs.ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__tt_025C_1v80.lib"
+    libs_ref=$(klt pdk find --pdk sky130A --format json \\
+      | python -c 'import json, sys; print(json.load(sys.stdin)["assets"]["libs_ref"])')
+    lib="$libs_ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__tt_025C_1v80.lib"
     python scripts/tt_corpus_authors.py --shuttle-repo TinyTapeout/tinytapeout-06 \\
         --shuttle-commit 4f8caad5f922725e81f85e38e301f856363efbde \\
         --liberty "$lib" --output tests/corpus/tt_sky130_authors.json

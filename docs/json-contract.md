@@ -1043,6 +1043,20 @@ the PDK root stays absolute unless the request sets `portable_paths: true`.
 Same field and type, no `schema_version` bump. See
 [`docs/cli/lvs.md`](cli/lvs.md)'s "Digital gate-level LVS".
 
+Since issue #8493 the same token is how `klt drc --engine klayout` records the
+deck it ran (`deck`, `native_deck.deck_file`) and `klt lvs --engine
+klayout-runset` its runset (`deck_file`, `provenance.runset.deck_file`) when
+the script sits inside the resolved PDK root -- whichever way that root was
+given: `--pdk-root`, `$PDK_ROOT`, or the install the deck was found in. A
+script outside the root stays absolute, as does a relative `--deck-file` echo.
+`--check`/`--rerun` expand the token on the verifying host (its `--pdk-root`
+first, then the recorded variant's install, then `$PDK_ROOT`), so a committed
+report verifies from a relocated PDK mount; a report written before #8493
+carries the producing host's absolute path and keeps verifying unchanged.
+Same field types, no `schema_version` bump. See
+[`docs/cli/drc.md`](cli/drc.md)'s "--check" and
+[`docs/cli/lvs.md`](cli/lvs.md)'s "klayout-runset".
+
 `klt signoff` emits **no** `provenance` block of its own — it resolves no
 PDK, applies no deck, and reads no single input stream; the evidence it
 aggregates carries its own. Its two doc-parsing modes (`--manifest`,
@@ -3327,6 +3341,22 @@ which is the point: the exit status follows `complete` and cannot serve as
 a coverage gate. Additive — no existing field changes name, type or
 meaning, so **no `schema_version` bump** (the command's success payload
 carries none today). See [`cli/corner-matrix.md`](cli/corner-matrix.md).
+
+### `klt sim` gate-level mixed-signal caveat (issue #8340)
+
+`klt sim` adds one top-level `diagnostics[]` code,
+`gate_level_mixed_signal_caveat`, with `severity: "warning"`. It appears
+only on an ngspice run (or `--dry-run`) whose request declares
+`netlist_source: "gate-level"` and whose deck has a `d_genlut` or
+`d_dff` model in scope (top level or a subcircuit reached from a top-level
+`X` call; see the scope rules and the nested-subcircuit limitation in
+[`cli/sim.md`](cli/sim.md)) beside an analog element. Its code-specific fields are
+`gate_model_types`, `analog_element`, and, when they apply,
+`analog_element_file` and `not_scanned`. The entry is advisory. `status`,
+corner grades, measurements and exit codes do not change. A new code in an
+existing diagnostics list is additive, so there is **no `schema_version`
+bump**. See [`cli/sim.md`](cli/sim.md), "Gate-level decks beside an analog
+partition".
 
 ## Static typing of the envelope
 

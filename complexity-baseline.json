@@ -144,11 +144,6 @@
       "complexity": 13
     },
     {
-      "file": "src/klayout_tools/economy.py",
-      "function": "_row_utilization",
-      "complexity": 14
-    },
-    {
       "file": "src/klayout_tools/equiv_replay.py",
       "function": "run_counterexample_confirmation",
       "complexity": 11
@@ -237,16 +232,6 @@
       "file": "src/klayout_tools/extract_passive_regions.py",
       "function": "_resolve_resistors",
       "complexity": 15
-    },
-    {
-      "file": "src/klayout_tools/extract_report.py",
-      "function": "_describe_devices",
-      "complexity": 14
-    },
-    {
-      "file": "src/klayout_tools/extract_report.py",
-      "function": "_describe_matched_device_groups",
-      "complexity": 11
     },
     {
       "file": "src/klayout_tools/extract_validate.py",

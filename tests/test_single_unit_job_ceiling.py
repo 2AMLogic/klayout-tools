@@ -5,7 +5,7 @@ helper; these tests pin what the deduplication must keep identical: the
 verbatim warning and refusal messages (part of the JSON contract,
 ``docs/json-contract.md``), the ``batch_job_ceiling_exceeded`` code, the
 verb's own error class and no-fallback suffix, and that
-``sim_batch._assess_job_ceiling`` is looked up on the module at call time, so
+``sim_batch.assess_job_ceiling`` is looked up on the module at call time, so
 ``monkeypatch.setattr(sim_batch, ...)`` reaches it as before.
 """
 
@@ -62,7 +62,7 @@ def _check(verb: str, config, timeout_s: float, assessment: dict, monkeypatch):
         calls.append(kwargs)
         return assessment
 
-    monkeypatch.setattr(sim_batch, "_assess_job_ceiling", _assess)
+    monkeypatch.setattr(sim_batch, "assess_job_ceiling", _assess)
     result = sjt.check_single_unit_job_ceiling(
         config,
         timeout_s,

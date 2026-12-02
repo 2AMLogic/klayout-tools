@@ -1,0 +1,472 @@
+{
+  "schema_version": 1,
+  "id": "sky130-wide",
+  "note": "Wide sky130A sample drawn from pinned Tiny Tapeout shuttle indexes (issue #8183). Each project carries its shuttle, repository and pinned commit, and the title, author, tiles and analog pins read from the index (title and author trimmed). Rows that cannot be measured stay here and carry their reason in tt_sky130_wide_baseline.json.",
+  "shuttles": [
+    "tt06",
+    "tt07"
+  ],
+  "draw": {
+    "seed": "klt-tt-wide-v1",
+    "per_shuttle": 20,
+    "rule": "Within each shuttle, rank every sky130A index row by the hex SHA-256 of the UTF-8 fields seed, shuttle id, macro and source commit joined by single NUL bytes with no trailing separator; ties break by shuttle, macro and commit. Keep the first per_shuttle rows before any eligibility filtering and concatenate the shuttles in the order listed.",
+    "rows_sha256": "849231198025933e8e9220ef39e5aac75af2f2ad5e2c00244628d27cfa89f068",
+    "rows_sha256_rule": "SHA-256 of the UTF-8 text 'shuttle<TAB>macro<TAB>commit<LF>' per drawn row, in file order"
+  },
+  "source_indexes": [
+    {
+      "shuttle": "tt06",
+      "repo": "https://github.com/TinyTapeout/tinytapeout-index",
+      "commit": "dfa8764c60911bd85ec42b9c30572c747cb81444",
+      "path": "index/tt06.json",
+      "sha256": "b133c63f2b78d345e7676abd76f71965af29c6efb4a8c8f9d4750286418d3703"
+    },
+    {
+      "shuttle": "tt07",
+      "repo": "https://github.com/TinyTapeout/tinytapeout-index",
+      "commit": "dfa8764c60911bd85ec42b9c30572c747cb81444",
+      "path": "index/tt07.json",
+      "sha256": "6ed8537abab19ef35cbb221d5500c281f917085e8fd32731d12cc407000802d3"
+    }
+  ],
+  "projects": [
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_bit_ctrl",
+      "repo": "https://github.com/kdotom/bit_ctrl",
+      "commit": "d58e2a8754b9dd4af211d38ee3eb788c1476c85e",
+      "title": "Bit Control",
+      "author": "K Opong-Mensah",
+      "tiles": "1x1",
+      "analog_pins": []
+    },
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_haeuslermarkus_fir_filter",
+      "repo": "https://github.com/MrMisterial/tt06-FIR_FILTER_ADAPT",
+      "commit": "247885227caf155d3a5144f5f97697fad07d52ed",
+      "title": "FIR Filter with adaptable coefficients",
+      "author": "Markus H\u00e4usler",
+      "tiles": "1x1",
+      "analog_pins": []
+    },
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_rejunity_fp4_mul_i8",
+      "repo": "https://github.com/rejunity/tiny-asic-4bit-matrix-mul",
+      "commit": "93309d34987ca0c131b35ac5ef3655d6ed03ac7e",
+      "title": "FP4 x 8-bit matrix multiplier",
+      "author": "ReJ aka Renaldas Zioma",
+      "tiles": "1x2",
+      "analog_pins": []
+    },
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_dsatizabal_opamp",
+      "repo": "https://github.com/dsatizabal/tt06-fet-opamp",
+      "commit": "137d7bee5b41e795a7d80a588f7d210ccc6bcaeb",
+      "title": "Simple FET OpAmp with Sky130.",
+      "author": "Diego Satizabal",
+      "tiles": "1x2",
+      "analog_pins": [
+        4,
+        1,
+        3,
+        2
+      ]
+    },
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_zhwa_rgb_mixer",
+      "repo": "https://github.com/zhwa/zeroasic",
+      "commit": "cfe3cd5628735c544dd4fcfa4e3b1902c85de30d",
+      "title": "RGB Mixer",
+      "author": "Zhe Wang",
+      "tiles": "1x1",
+      "analog_pins": []
+    },
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_cejmu_riscv",
+      "repo": "https://github.com/CEJMU/tt06_tinyrv1",
+      "commit": "defe915e0b6acd64ab23a3e52857420947b1b0ae",
+      "title": "TinyRV1 CPU",
+      "author": "Prof. Dr. Matthias Jung, Jonathan Hager, Philipp Wetzstein",
+      "tiles": "3x2",
+      "analog_pins": []
+    },
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_CKPope_top",
+      "repo": "https://github.com/CKPope/tt06-verilog-template",
+      "commit": "c93539faf09c864f1e4ed1ac31a8b16fcb5d7b73",
+      "title": "X/Y Controller",
+      "author": "Charles Pope",
+      "tiles": "1x1",
+      "analog_pins": []
+    },
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_wokwi_395134712676183041",
+      "repo": "https://github.com/JamesTimothyMeech/TT06-beta",
+      "commit": "52f9da938c72d4fa6970acac83839390bc689288",
+      "title": "Inverters",
+      "author": "James Meech",
+      "tiles": "1x1",
+      "analog_pins": []
+    },
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_JamesTimothyMeech_inverter",
+      "repo": "https://github.com/JamesTimothyMeech/tt06-programmable-thing",
+      "commit": "0f6eaea4cc37f3142418e4cbd9a57fdda0808455",
+      "title": "Programmable Thing",
+      "author": "James Meech",
+      "tiles": "1x2",
+      "analog_pins": [
+        5,
+        0,
+        4,
+        1,
+        3,
+        2
+      ]
+    },
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_wokwi_395355133883896833",
+      "repo": "https://github.com/felipe-SD/tt06-wokwi-template-BIT_TEST",
+      "commit": "99be8383548cbc58a266b0452e8c4537eaaab764",
+      "title": "BIT COMPARATOR",
+      "author": "FELIPE SD",
+      "tiles": "1x1",
+      "analog_pins": []
+    },
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_toivoh_retro_console",
+      "repo": "https://github.com/toivoh/tt06-retro-console",
+      "commit": "0ba2cb6a3082c664f4839961a3639472d2e525c6",
+      "title": "Retro Console",
+      "author": "Toivo Henningsson",
+      "tiles": "3x2",
+      "analog_pins": []
+    },
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_hpretl_tt06_tdc",
+      "repo": "https://github.com/iic-jku/jku-tt06-tdc-v1",
+      "commit": "beeb8db07992302216fbea7e0da7845b8ada2a2c",
+      "title": "Synthesized Time-to-Digital Converter (TDC)",
+      "author": "Harald Pretl",
+      "tiles": "1x1",
+      "analog_pins": []
+    },
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_MNSLab_BLDC",
+      "repo": "https://github.com/BatuCem/tt06-mnslab-bldc-0",
+      "commit": "0d6ce2c0a5b0b1780600dd711800506df73fdf3e",
+      "title": "Universal Motor and Actuator Controller",
+      "author": "Assoc. Prof. Din\u00e7er G\u00f6kcen, Ethem Bu\u011fra Arslan, Batu Cem \u00d6zyurt",
+      "tiles": "4x2",
+      "analog_pins": []
+    },
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_wokwi_395055035944909825",
+      "repo": "https://github.com/marsPRE/tinytapeout_workshop",
+      "commit": "50693c5b26485f320d264639f947fc45f10b2a3e",
+      "title": "Some_LEDs",
+      "author": "marsPRE",
+      "tiles": "1x1",
+      "analog_pins": []
+    },
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_exai_izhikevich_neuron",
+      "repo": "https://github.com/existential-ai/izhekevich_neuron",
+      "commit": "3c96176dd22af711373543317ab76e14c3fbb72f",
+      "title": "Izhikevich Neuron",
+      "author": "ExAI Dmitri Lyalikov",
+      "tiles": "2x2",
+      "analog_pins": []
+    },
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_vaf_555_timer",
+      "repo": "https://github.com/vincentfusco/tt06_555",
+      "commit": "d6d15863d6a5ec6e1ea4f2659cf53d1356629780",
+      "title": "A 555-Timer Clone for Tiny Tapeout 6",
+      "author": "Vincent Fusco",
+      "tiles": "1x2",
+      "analog_pins": [
+        7,
+        9,
+        8
+      ]
+    },
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_bomba1",
+      "repo": "https://github.com/arizaga1/Latin_bomba",
+      "commit": "62d773d6f0c1fd22684e322ba0ab0db1bfea99cb",
+      "title": "Latin_bomba",
+      "author": "Arizaga Silva",
+      "tiles": "1x1",
+      "analog_pins": []
+    },
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_wokwi_394640918790880257",
+      "repo": "https://github.com/luisdavikp/tt06-IFSC_Keyboard_Locker",
+      "commit": "ff85216fd88ed0878ab6b29ee4f6ee181771502e",
+      "title": "IFSC Keypad Locker",
+      "author": "Roddy Romero; Gabriel Mota; Luis Davi Paganella; Vinicius Westphal De Paula;",
+      "tiles": "1x1",
+      "analog_pins": []
+    },
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_mattvenn_inverter",
+      "repo": "https://github.com/mattvenn/tt06-inverter",
+      "commit": "4efe453fc1028e0a57fe4273216b5590e355f0eb",
+      "title": "Double Inverter",
+      "author": "Matt Venn",
+      "tiles": "1x2",
+      "analog_pins": [
+        5,
+        0
+      ]
+    },
+    {
+      "shuttle": "tt06",
+      "macro": "tt_um_wokwi_395615790979120129",
+      "repo": "https://github.com/JuanSebastianMoya7/tt06-32b_fibonacci",
+      "commit": "1394b391e6f6f270a4edee11542b3d3960bd51b6",
+      "title": "Cambio de giro de motor CD",
+      "author": "Equipo6TESVG",
+      "tiles": "1x1",
+      "analog_pins": []
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_eater_8bit",
+      "repo": "https://github.com/jasonkaufmann/tt07-beneater8bit",
+      "commit": "2220e3ec09fef4cbbfbde8cc4b850d104e2dca27",
+      "title": "Tiny Eater 8 Bit",
+      "author": "Jason Kaufmann",
+      "tiles": "1x2",
+      "analog_pins": []
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_jleightcap",
+      "repo": "https://github.com/jleightcap/tt07",
+      "commit": "8ed48304f74f94360a5ea46cd2ba23a3c9e08ae6",
+      "title": "fractran-tt",
+      "author": "Jack Leightcap",
+      "tiles": "1x1",
+      "analog_pins": []
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_agurrier_mastermind",
+      "repo": "https://github.com/agurrier/tt07-makerchip-template",
+      "commit": "591c0b59ece1fd958dd4210c6790343ee867eedc",
+      "title": "Mastermind",
+      "author": "Tom Gurrieri and Anthony Gurrieri",
+      "tiles": "3x2",
+      "analog_pins": []
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_lisa",
+      "repo": "https://github.com/kdp1965/tt07-um-lisa-ttlc",
+      "commit": "c29f97c305a64d5b5d472fc577e3f693cc4ea89e",
+      "title": "LISA Microcontroller with TTLC",
+      "author": "Ken Pettit",
+      "tiles": "8x2",
+      "analog_pins": []
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_twin_tee_opamp_osc",
+      "repo": "https://github.com/mattvenn/tt07-twin-tee-opamp-osc",
+      "commit": "e4c9827ad839dde549cc23cc8d163ac26353b3a9",
+      "title": "Twin Tee Sine Wave Generator",
+      "author": "Matt Venn",
+      "tiles": "1x2",
+      "analog_pins": [
+        11
+      ]
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_adonairc_dda",
+      "repo": "https://github.com/adonairc/tt07-dda-van-der-pol",
+      "commit": "3432bfa2a219c475e3e8a918b96ca25cba5a656c",
+      "title": "DDA solver for van der Pol oscillator",
+      "author": "Adonai Cruz",
+      "tiles": "3x2",
+      "analog_pins": []
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_template",
+      "repo": "https://github.com/JHsu01/tt07-clock",
+      "commit": "0b8b9f4e4c177f0cad0b9ddb828c5dc099f49535",
+      "title": "TT7 Simple Clock",
+      "author": "Joseph Hsu",
+      "tiles": "1x1",
+      "analog_pins": []
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_ender_clock",
+      "repo": "https://github.com/ender110/tt07-clock",
+      "commit": "06e62234b91c5e0854619810968ef71996dbc96b",
+      "title": "clock",
+      "author": "ender",
+      "tiles": "1x1",
+      "analog_pins": []
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_KolosKoblasz_mixer",
+      "repo": "https://github.com/KolosKoblasz/tt07-mixer",
+      "commit": "79ce878d2f4c3760930e311514db15b78f7d6d6f",
+      "title": "Gilbert Mixer",
+      "author": "Kolos Koblasz",
+      "tiles": "1x2",
+      "analog_pins": [
+        4,
+        1,
+        3,
+        2
+      ]
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_lcasimon_tdc",
+      "repo": "https://github.com/luis-asimon/tt07_AnalogTdc",
+      "commit": "adaef01bec3ffdf4cc12a1a05adc1829443c23a0",
+      "title": "Analog TDC",
+      "author": "Luis Carlos Alvarez Simon",
+      "tiles": "1x2",
+      "analog_pins": [
+        4,
+        1,
+        3,
+        2
+      ]
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_router",
+      "repo": "https://github.com/leeja-j/router_tinytapeout",
+      "commit": "203cfc74c587d9687d7527de39c482ef231acada",
+      "title": "router",
+      "author": "Leeja & Saranya",
+      "tiles": "1x2",
+      "analog_pins": []
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_adia_psu_seq_test",
+      "repo": "https://github.com/cpacejo/adia_psu_seq_test",
+      "commit": "d81cf5b5eb6badef35777dafab87332be83bab1d",
+      "title": "Adiabatic PSU sequencer test",
+      "author": "Chris Pacejo",
+      "tiles": "1x1",
+      "analog_pins": []
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_analog_rf_readout_circuit",
+      "repo": "https://github.com/ShilpaPavithranManju/AnalogRF_peripheral_circuit",
+      "commit": "aa4607bc61bbc7c0052cd93f0c754775dbcbbdf5",
+      "title": "RF_peripheral_circuits",
+      "author": "Shilpa Pavithran, Vineeta V Nair, Sruthi P, Aravind S, Vyshnav P Dinesh, Aswani A R",
+      "tiles": "1x2",
+      "analog_pins": [
+        5,
+        0,
+        4,
+        1,
+        3,
+        2
+      ]
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_wokwi_397268065185737729",
+      "repo": "https://github.com/Dyrand/Tiny-Tapeout-Mini-Light-Up-Game",
+      "commit": "b74223654d9883bc65514ae0537d44690bbc16a1",
+      "title": "Mini Light Up Game",
+      "author": "Dyrick Williams",
+      "tiles": "1x1",
+      "analog_pins": []
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_vga_clock",
+      "repo": "https://github.com/mattvenn/tt07-vga-clock",
+      "commit": "7a30cdd04f9efdb74a65fac3441d585483587cce",
+      "title": "VGA clock",
+      "author": "Matt Venn",
+      "tiles": "1x1",
+      "analog_pins": []
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_vzayakov_top",
+      "repo": "https://github.com/vzayakov/tt07-pong-vga",
+      "commit": "991830edb2b3f3a98edc5bfef38a7bb6240bed73",
+      "title": "Pong-VGA",
+      "author": "Victor Zayakov",
+      "tiles": "1x1",
+      "analog_pins": []
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_6bitaddr",
+      "repo": "https://github.com/njcoburn/tt07-verilog-template",
+      "commit": "4d331efc20d33be2a606883539cc3571cfa95ce5",
+      "title": "6 bit addr",
+      "author": "Nigel Coburn, Jason Murray",
+      "tiles": "1x1",
+      "analog_pins": []
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_neural_network",
+      "repo": "https://github.com/Kevomlml/tt07_chipusm_neural_network",
+      "commit": "bffdd5672e393de450e66fd86f7f2300ee9ccb31",
+      "title": "Neural Network dinamic",
+      "author": "Kevin Gajardo, David Tapia",
+      "tiles": "1x2",
+      "analog_pins": []
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_chip_rom",
+      "repo": "https://github.com/TinyTapeout/tt-chip-rom",
+      "commit": "7b1d3638536711cabd8fd4d131e10a37cdd208df",
+      "title": "Chip ROM",
+      "author": "Uri Shaked",
+      "tiles": "1x1",
+      "analog_pins": []
+    },
+    {
+      "shuttle": "tt07",
+      "macro": "tt_um_mitssdd",
+      "repo": "https://github.com/mitsece/tt07-verilog-mitssdd",
+      "commit": "29a4fa2926c7d9ecdd780c3448515357b9d92569",
+      "title": "co processor for precision farming",
+      "author": "MITS ECE",
+      "tiles": "1x2",
+      "analog_pins": []
+    }
+  ]
+}
