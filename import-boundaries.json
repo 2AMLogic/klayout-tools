@@ -64,9 +64,9 @@
         "klayout_tools.liberty_cells",
         "klayout_tools.liberty_compare",
         "klayout_tools.liberty_leakage",
-        "klayout_tools.liberty_render_pin",
         "klayout_tools.liberty_units",
-        "klayout_tools.liberty_writer"
+        "klayout_tools.liberty_writer",
+        "klayout_tools.liberty_writer_model"
       ]
     },
     "cli-infra": {
@@ -478,8 +478,10 @@
         "klayout_tools.gen_pcells.pdk_cell",
         "klayout_tools.gen_pcells._common_params",
         "klayout_tools.gen_pcells._diff_pair_dummy",
+        "klayout_tools.gen_pcells._mos_array_attrs",
         "klayout_tools.gen_pcells._mos_array_ring_mv",
         "klayout_tools.gen_pcells._mos_array_shapes",
+        "klayout_tools.gen_pcells._res_array_attrs",
         "klayout_tools.gen_pcells._ring_frame_params",
         "klayout_tools.gen_pcells._ring_shapes",
         "klayout_tools.gen_pcells.mos_array",
@@ -647,6 +649,8 @@
         "klayout_tools.lvs_net_identity",
         "klayout_tools.lvs_netgen",
         "klayout_tools.lvs_netgen_branch",
+        "klayout_tools.lvs_netgen_includes",
+        "klayout_tools.lvs_netgen_sources",
         "klayout_tools.lvs_passive_pairing",
         "klayout_tools.lvs_pin_anchors",
         "klayout_tools.lvs_pin_options",
@@ -1041,7 +1045,8 @@
         "klayout_tools.verilog_netlist",
         "klayout_tools.verilog_pin_bind",
         "klayout_tools.runset_deck_vars",
-        "klayout_tools.runset_launch"
+        "klayout_tools.runset_launch",
+        "klayout_tools.klayout_app"
       ]
     },
     "signoff": {
@@ -1184,6 +1189,7 @@
         "klayout_tools.sim_batch_resume",
         "klayout_tools.sim_batch_resume_status",
         "klayout_tools.sim_batch_shards",
+        "klayout_tools.sim_batch_shard_map",
         "klayout_tools.sim_batch_unstarted",
         "klayout_tools.sim_batch_features",
         "klayout_tools.sim_batch_fleet_status",
@@ -1335,7 +1341,9 @@
         "klayout_tools.cli.size_cmd",
         "klayout_tools.size",
         "klayout_tools.size_sweep",
-        "klayout_tools.size_topology"
+        "klayout_tools.size_topology",
+        "klayout_tools.size_topology_report",
+        "klayout_tools.size_topology_solve"
       ]
     },
     "power_intent": {

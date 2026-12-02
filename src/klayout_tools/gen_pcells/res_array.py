@@ -20,6 +20,7 @@ from ._common_params import (
     declare_cut_and_metal_params,
     declare_dummy_marker_params,
 )
+from ._res_array_attrs import _ResArrayAttrs
 
 
 def _pcell_params(pcell: object, *names: str) -> list:
@@ -51,11 +52,8 @@ def _grow_boxes_across_axis(
     return [(x0, y0 - extension_um, x1, y1 + extension_um) for x0, y0, x1, y1 in boxes]
 
 
-def _layout_info(pcell: Any, dbu: float, res_array_layout: Any) -> dict[str, Any]:
-    """The layout ``produce_impl`` draws for ``pcell``: one serpentine body
-    when ``runs`` > 1 (issue #8605), else the straight ``num``-unit array
-    (``res_array_layout`` is :func:`klayout_tools.gen._res_array_layout`,
-    passed in because ``gen`` is imported lazily by the factory)."""
+def _layout_info(pcell: _ResArrayAttrs, dbu: float) -> dict[str, Any]:
+    """Lay out one serpentine body for multiple runs, or a straight unit array."""
     if pcell.runs > 1:
         from klayout_tools.gen_res_serpentine import _res_serpentine_layout
 
@@ -69,7 +67,9 @@ def _layout_info(pcell: Any, dbu: float, res_array_layout: Any) -> dict[str, Any
             pcell.res_run_grid_um or dbu,
             pcell.res_poly_min_space_um,
         )
-    return res_array_layout(
+    from klayout_tools.gen import _res_array_layout
+
+    return _res_array_layout(
         pcell.length_um,
         pcell.width_um,
         pcell.spacing_um,
@@ -106,11 +106,10 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         _MAX_RES_FLAVOR_LAYERS,
         _clamp_cut_boxes,
         _insert_boxes,
-        _res_array_layout,
     )
     from klayout_tools.gen_res_head import _res_flavor_mask_box_um
 
-    class _ResArrayPCell(kdb.PCellDeclarationHelper):
+    class _ResArrayPCell(_ResArrayAttrs, kdb.PCellDeclarationHelper):
         """Unit resistor/capacitor array (spike section 4's family 2): a row
         of ``num`` matched unit elements (see :func:`_res_unit_layout`) with
         ``dummy`` dummy elements at each end, per the
@@ -379,7 +378,7 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             )
             self.param(
                 "res_poly_heads_only",
-                self.TypeBoolean,  # type: ignore[attr-defined]
+                self.TypeBoolean,
                 "Draw poly_layer as only the two end heads (the resistive "
                 "body is the res_mark_layer segment alone, abutting them) -- "
                 "the IHP sg13g2 PCell convention (issue #2679)",
@@ -399,7 +398,7 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             li_poly = self.layout.layer(self.poly_layer)
             li_contact = self.layout.layer(self.contact_layer)
             li_metal = self.layout.layer(self.metal_layer)
-            info = _layout_info(self, dbu, _res_array_layout)
+            info = _layout_info(self, dbu)
             unit_boxes = info["unit"]["boxes_um"]
             all_cells = info["cells"] + info["dummy_cells"]
             for c in all_cells:

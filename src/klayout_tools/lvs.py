@@ -128,11 +128,7 @@ from ._jsonnum import is_int
 from ._paths import load_request_arg as _shared_load_request_arg
 from ._paths import load_request_json, resolve_relative
 from ._paths import validate_request_shape as _shared_validate_request_shape
-from ._provenance import (
-    content_hash,
-    explicit_deck_options,
-    version_drift_advisories,
-)
+from ._provenance import content_hash, explicit_deck_options, version_drift_advisories
 from ._report_verify import (
     VOLATILE_PROVENANCE_PATHS,
     get_path,
@@ -262,7 +258,11 @@ from .lvs_gate_level_prune import (
     _reference_power_only_masters,  # noqa: F401
 )
 from .lvs_hierarchy import _hierarchy_mismatch_warnings
-from .lvs_include_closure import closure_check_result, closure_rerun_excludes
+from .lvs_include_closure import (
+    closure_check_result,
+    closure_rerun_excludes,
+    has_layout_netlist_closure,
+)
 from .lvs_known_limits import note_known_limit
 from .lvs_label_coverage import REFERENCE_PORT_ALIAS_CATEGORY  # noqa: F401
 from .lvs_mismatch import (
@@ -292,6 +292,12 @@ from .lvs_net_identity import (
     _subcircuit_ref_name,  # noqa: F401
 )
 from .lvs_netgen_branch import _run_netgen_engine_branch
+from .lvs_netgen_includes import pin_order_record
+from .lvs_netgen_sources import (
+    pin_order_rerun_excludes,
+    pin_order_source_checks,
+    source_route_replay_options,
+)
 from .lvs_pin_anchors import (
     _apply_top_level_pin_anchors,
     _retry_with_neutral_family_names,
@@ -1680,6 +1686,9 @@ def run_lvs(
             reference_circuit=reference_circuit,
             reference_device_bulk=reference_device_bulk,
             reference_placeholder_classes=reference_placeholder_classes,
+            layout_hash_source=layout_hash_source,
+            ref_stage=ref_stage,
+            unseen=(power_only_pruning_warnings, gate_level_port_alias_warnings),
         )
 
     (
@@ -1826,36 +1835,19 @@ def check_lvs_report(
     layout_path: str | None = None,
     reference_path: str | None = None,
 ) -> dict[str, Any]:
-    """Verify a committed ``klt lvs --format json`` report at ``report_path``
-    without re-running the compare engine (``klt lvs --check``, issue #1106).
+    """Verify a committed ``klt lvs --format json`` report without re-running
+    the compare engine (``klt lvs --check``, issue #1106).
 
-    Re-hashes the echoed ``layout``/``reference`` paths (``sha256_file``) against
-    ``environment.layout_sha256``/``.reference_sha256``; a used extraction deck's
-    identity (:func:`~klayout_tools.decks.deck_content_hash`) against
-    ``provenance.deck.content_hash``; and each include a ``layout.netlist``
-    report pinned in ``environment.layout_netlist_closure`` (issue #8424, see
-    :func:`~klayout_tools.lvs_include_closure.closure_check_result`, which also
-    lists unpinned coverage under ``skipped``). Each mismatch names the input
-    that moved -- never a single pass/fail bit. ``--layout`` re-walks the
-    includes from the selected file (relative from it, absolute as written).
-
-    Repo-scoped layout and reference paths resolve against the report's repo root
-    (#2659, #4984). Bare reference strings in legacy or ``klayout-runset`` reports
-    resolve against the working directory (#2595).
-    ``--layout`` (#2699) and ``--reference`` (#5845) override their recorded
-    paths through :func:`~klayout_tools._report_verify.resolve_committed_path`.
-
-    Raises :class:`LvsError` for a missing or unparseable committed report.
-
-    The result additionally carries an ``advisories`` list (issue #1373):
-    entries naming a ``provenance.klt_version``/``klayout_version`` that
-    differs between the committed report and the engine running ``--check``
-    -- see :func:`version_drift_advisories`. Purely informational: it never
-    affects ``status`` (driven only by the hash ``checks`` above) or the
-    caller's exit code, and never joins ``checks``' ``[OK]``/``[DRIFTED]``
-    list, so a scripted gate grepping that list never matches on it.
+    Re-hashes ``layout``/``reference`` against ``environment.*_sha256``,
+    ``provenance.pin_order_sources[]`` digests/includes (#8306), ``provenance.deck``
+    or ``provenance.runset``, and ``environment.layout_netlist_closure`` (#8424,
+    :func:`~klayout_tools.lvs_include_closure.closure_check_result`).
+    ``--layout`` (#2699) and ``--reference`` (#5845) override recorded paths.
+    Raises :class:`LvsError` for a missing/unparseable report; ``advisories``
+    (#1373) carries informational version skew without affecting ``status``.
     """
     committed = _load_committed_report(report_path, LvsError)
+    pin_checks, skipped = pin_order_source_checks(committed, report_path)
     checks = [
         input_hash_check(
             "environment.layout_sha256",
@@ -1874,6 +1866,7 @@ def check_lvs_report(
             override_hint="--reference/an absolute path",
             include_repo_root=True,
         ),
+        *pin_checks,
     ]
     deck = get_path(committed, ("provenance", "deck"))
     if (
@@ -1902,7 +1895,7 @@ def check_lvs_report(
                 include_repo_root=True,
             )
         )
-    result = closure_check_result(committed, report_path, checks, layout_path)
+    result = closure_check_result(committed, report_path, checks, layout_path, skipped)
     result["advisories"] = version_drift_advisories(committed)
     return result
 
@@ -1976,15 +1969,10 @@ def _reconstruct_lvs_request(
     ``layout_path``/``reference_path`` (issues #2699/#5845) override the
     recorded layout/reference the same way.
 
-    Reconstructs the fields the response actually echoes: ``engine``,
-    ``layout`` (``file``+``deck``[+``deck_options``][+``label_layers``,
-    issue #2686, from the report's own ``label_layers`` echo][+
-    ``top_cell_pins``/``declared_pins``/``pin_source_cells``/
-    ``rename_declared_pins``, issue #8203, from their own echoes] when
-    ``provenance.deck`` is populated, else ``netlist`` -- the pre-extracted
-    ``layout.netlist`` shape is unambiguous *without* a deck, since only
-    ``layout.file`` and the ``layout.netlist``+``layout.deck`` combo, issue
-    #585, populate ``provenance.deck`` at all), ``reference.netlist``,
+    Reconstructs the recorded engine, layout, and reference netlist. The
+    layout uses its recorded deck, explicit options, label layers and pin
+    configuration. A deckless layout or a layout with recorded netlist
+    closure evidence replays as ``layout.netlist``. It also reconstructs
     each side's own resolved top (``layout.top`` from ``report["top"]``,
     ``reference.top`` from ``report["reference_top"]``), and the whole
     compare-shaping ``options`` block (``combine_devices``/
@@ -2009,12 +1997,9 @@ def _reconstruct_lvs_request(
 
     **Known limitations** (still not reconstructible from the response
     alone, so silently omitted -- ``--rerun`` is best-effort, not a
-    byte-exact replay): the ``layout.netlist``+``layout.deck`` combo (issue
-    #585) is indistinguishable from plain ``layout.file`` inline extraction
-    (both populate ``provenance.deck``), so this always reconstructs
-    ``layout.file`` -- that combo then fails loudly (a clean
-    :class:`LvsError` from the layout loader, not a silent wrong answer)
-    since the recorded "layout" is actually a SPICE netlist. A
+    byte-exact replay): a deck-qualified plain netlist report predating
+    the layout include-closure fields (#8424) replays as a layout stream
+    and can raise a layout-reader error. A
     ``"subckt-call"`` reference is replayed from the ``reference_conversion``
     echo (issue #2673; older reports stay best-effort), as is a
     ``"gate-level-verilog"`` one (issue #4353); ``reference.device_bulk`` is
@@ -2041,7 +2026,8 @@ def _reconstruct_lvs_request(
 
     layout_spec: dict[str, Any] = {"top": top} if top else {}
     if has_deck:
-        layout_spec["file"] = layout
+        layout_key = "netlist" if has_layout_netlist_closure(committed) else "file"
+        layout_spec[layout_key] = layout
         layout_spec["deck"] = deck["name"]
         # Issue #2394: replay only the options the *caller* pinned, not the
         # resolved set `provenance.deck.options` now records -- re-pinning a
@@ -2156,6 +2142,7 @@ def _reconstruct_lvs_request(
     options.update(_supply_nets_replay_options(echoed))
     options.update(finfet_bulk_replay_options(echoed))
     options.update(stack_replay_options(echoed))  # Issue #8191
+    options.update(source_route_replay_options(committed))  # Issue #8306
     if options:
         request["options"] = options
     # Issues #3014/#8670: replay the echoed `hints.constant_nets`/`same_nets` pairs.
@@ -2323,7 +2310,11 @@ def rerun_lvs_report(
     fresh = rerun_with_conversion_paths(
         request, committed, report_path, _run_reconstructed_lvs
     )
-    exclude = passthrough_rerun_excludes(committed) | closure_rerun_excludes(committed)
+    exclude = (
+        passthrough_rerun_excludes(committed)
+        | closure_rerun_excludes(committed)
+        | pin_order_rerun_excludes(committed)
+    )
     if isinstance(committed.get("reference"), str) and not isinstance(
         fresh.get("reference"), str
     ):
@@ -3586,7 +3577,7 @@ def _merge_pin_order_sources(
             origin[cell] = path
             merged.cell_sources[cell] = path
             merged.cell_libraries[cell.upper()] = library
-        records.append({"library": library, "path": path, "cells": len(parsed)})
+        records.append(pin_order_record(library, path, len(parsed)))
     return merged, records
 
 
