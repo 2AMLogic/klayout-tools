@@ -380,25 +380,31 @@ loom-daemon merge-group-ci audit -v --required "CI Result"     # also lists merg
 ```
 
 The audit covers every workflow in the checkout, so a QUALIFIED result also
-proves `merge-group-check.yml` has no `GROUP_CHECK_WITHOUT_CHECKOUT`,
-`GROUP_CHECK_UNGATED_WORKFLOW_RUN`, `CANCELLING_CONCURRENCY` or `SHARED_CONCURRENCY_GROUP` finding. (Do not pass
-`--workflow merge-group-check.yml` with `--required "CI Result"`: that
-restricts the audit to a file that does not host the job.)
+proves `merge-group-check.yml` has no `GROUP_CHECK_WITHOUT_CHECKOUT` or
+`GROUP_CHECK_UNGATED_WORKFLOW_RUN` finding. Those are the only checks that
+workflow gets, because it is not relied on (see the residual limits below).
+(Do not pass `--workflow merge-group-check.yml` with `--required "CI Result"`:
+that restricts the audit to a file that does not host the job.)
 
 **Trust boundary.** The `workflow_run` `branches: ['gh-readonly-queue/**']`
 filter is **not** a security control. It matches the triggering CI run's head
 branch, and a fork PR author can name a fork branch `gh-readonly-queue/x`. Its
 `CI` run would then fire `merge-group-check.yml` in base-repo, default-branch
-context, with the `statuses: write` token. The job checks out that run's head,
-and `group-check` runs `forge.mergeQueue.statusCommand` from the checked-out
-`.loom/config.json` (`status_command::resolve`). Even with no queue, an empty
-group list still reaches `post_status`. What keeps untrusted code out is the
-**job-level `if:`**: it accepts a `merge_group` event, or a `workflow_run`
-whose triggering run had `event == 'merge_group'` and
+context, with the `statuses: write` token. The job names that run's head as
+the commit to judge, and `group-check` runs `forge.mergeQueue.statusCommand`
+from the checked-out `.loom/config.json` (`status_command::resolve`). The
+checkout therefore matters: the installed workflow sparse-checks `.loom/` from
+protected `refs/heads/main` (`persist-credentials: false`), never from the
+commit being judged, so what the writer runs is `main`'s configuration. Even
+with no queue, an empty group list still reaches `post_status`. What keeps
+untrusted code out is the **job-level `if:`**: it accepts a `merge_group`
+event, or a `workflow_run` whose triggering run had
+`event == 'merge_group'` and
 `head_repository.full_name == github.repository`. Merge groups exist only in
-the base repository, so a fork PR's CI run is skipped. A skipped run posts
-nothing, and nothing authorizes nothing (fail-closed). Keep the gate in every
-copy of the workflow, including copies made from
+the base repository, so a fork PR's CI run is skipped: it never reaches the
+`statuses: write` token or `main`'s `forge.mergeQueue.statusCommand`. A
+skipped run posts nothing, and nothing authorizes nothing (fail-closed). Keep
+the gate in every copy of the workflow, including copies made from
 `defaults/optional/github-workflows/merge-group-check.yml`.
 
 The audit's check of that gate (`GROUP_CHECK_UNGATED_WORKFLOW_RUN`) is a text
@@ -408,24 +414,37 @@ between the two clauses is therefore not detected, so keep them joined by `&&`.
 The group-check scan also runs only for workflows with a `merge_group` trigger,
 so a `workflow_run`-only host of the `group-check` job is not audited.
 
-Two residual limits are known and accepted for the pilot:
+One residual limit is known and accepted for the pilot:
 
-- On a genuine merge-group run, `.loom/config.json` comes from the group-head
-  checkout, so it includes queued PRs' edits. Those PRs are Judge-approved, but
-  a queued diff can still change the `statusCommand` that the writer runs.
-  Reading `.loom/` from `merge_group.base_sha` would close this, but the
-  `merge-group-ci` audit currently flags any checkout whose `ref:` is not the
-  merge-group head (`NON_MERGE_GROUP_CHECKOUT`). Changing that needs an audit
-  rule change, which is out of scope here.
-- The install step checks the binary's `.sha256`, which ships in the same
-  release. That is an integrity check only. The published `.sig`/`.pem` are not
-  verified, so the pinned `LOOM_VERSION` is the protection.
+- The binary is checked for integrity, not for its signature. The published
+  `.sig`/`.pem` are not verified, so the recorded digest is the protection.
+  `.github/workflows/merge-group-check.yml` pins `LOOM_VERSION` and `LOOM_SHA256`
+  together in the workflow on protected `main`; the checksum is recorded there,
+  not read from the release it verifies. The optional template
+  (`defaults/optional/github-workflows/merge-group-check.yml`) defaults
+  `LOOM_VERSION` to `latest` and checks the release's own `.sha256`, an
+  integrity check only, until the consumer pins the version and the checksum at
+  install time.
 
-Otherwise the workflow uses a sparse `.loom/` checkout of the merge-group
-commit. It holds `statuses: write`, `pull-requests: read`, `checks: read` and
-`contents: read`, and uses a non-cancelling per-head concurrency group.
-`workflow_run.workflows` names this repo's CI workflow (`CI`), which
-re-evaluates the `pending` status when CI completes.
+A second limit is closed. `.loom/config.json` used to come from the group-head
+checkout, so it included queued PRs' edits, and a queued diff could change the
+`statusCommand` the writer ran. Reading `.loom/` from `merge_group.base_sha`
+would have closed it; the installed workflow reads it from protected `main`
+instead (#16281), which the audit does not flag.
+`NON_MERGE_GROUP_CHECKOUT` comes from `check_checkout`, which runs only for a
+relied-on job in a relied-on workflow (one that runs on every pull request or
+hosts a required job name). `merge-group-check.yml` is neither, so for it the
+audit checks only `GROUP_CHECK_WITHOUT_CHECKOUT` and
+`GROUP_CHECK_UNGATED_WORKFLOW_RUN`. No audit rule change is needed.
+
+The workflow uses a sparse `.loom/` checkout of `refs/heads/main`
+(`fetch-depth: 1`, `persist-credentials: false`). The merge-group commit is
+passed only as `GROUP_SHA`, bound in the step's `env:`, to
+`group-check --commit "$GROUP_SHA"`. It holds `statuses: write`,
+`pull-requests: read`, `checks: read` and `contents: read`, and uses a
+non-cancelling per-head concurrency group. `workflow_run.workflows` names this
+repo's CI workflow (`CI`), which re-evaluates the `pending` status when CI
+completes.
 
 ## Enablement prerequisites (all required, in order)
 
@@ -510,7 +529,7 @@ Every step is a read except step 6, which is an operator action. Do not set
    must include the `merge-group-ci` and `forge merge-queue` subcommands. `merge-group-ci` has shipped since
    v0.19.695, `forge merge-queue preflight` since v0.19.761, `group-check`
    since v0.19.879, and the `statusCommand` route since v0.19.1185. Running the
-   v0.19.1311 that `merge-group-check.yml` pins as `LOOM_VERSION` keeps the
+   v0.20.65 that `merge-group-check.yml` pins as `LOOM_VERSION` keeps the
    host and the workflow on one version.
 4. **Broker / App enrollment (external, must be verified, not assumed).** The
    writer identity that posts `loom/merge-authorization` needs `statuses: write`

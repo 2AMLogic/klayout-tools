@@ -787,6 +787,18 @@ Part of #123              <- declaration: parsed, the label reset fires on merge
 
 If a `Part of #N` remainder needs a human's hands or a ruling (not merely a cross-repo or time-gated wait), add `<!-- loom:remainder-hold reason="..." -->` to the issue body before merge (parks it `loom:operator`; see label-state-machine.md). A cross-repo or time-gated remainder gets a park record instead: see the "Cross-repo or time-gated leftover" row in label-state-machine.md "Routing to a human".
 
+**The remainder stays on `#N` — it never becomes a new issue (#16379).** A partial increment's "rest of the issue" is tracked where the issue already tracks it: update `#N`'s **own body** in the same PR (a `## Progress` or acceptance-criteria checklist with the shipped items checked and the remaining ones unchecked, each naming what is left), and let the `Part of #N` + `Loom-Issue:` reference reset `#N` to `loom:issue` on merge so the next Builder picks up the unchecked items. Do **not** file a "Remainder of #N" / "Part 2 of #N" issue, and do **not** ask a Curator to split the remainder into children: each new issue costs a Curator → Builder → CI → Judge lap that nobody asked for, and a Curator that decomposes it multiplies the count again. The only exception is an **explicit operator request** to decompose (the issue body or a comment says so) — then follow `builder-complexity.md` → "Auditing Before Decomposition" for the split.
+
+```markdown
+## Progress
+
+- [x] `--keep` flag honoured on the prune path (PR #512)
+- [ ] `--keep` flag honoured on the archive path
+- [ ] Dry-run mode prints what would be pruned
+```
+
+Above all, never close `#N` from a partial PR: `Closes #N` on a PR that shipped 3 of 5 items strands the other two with no open issue to hold them — which is exactly the pressure that produced the remainder issues this rule replaces. A remainder too large for one more PR is still **one** issue (`#N`) until the operator says otherwise.
+
 #### A stray closing keyword ANYWHERE in the body defeats `Part of #N` (#4569)
 
 `Part of #N` / `Contributes to #N` is not a shield. GitHub does not weigh the two references
@@ -1113,9 +1125,9 @@ npx tsc --noEmit
 
 **Step 3: If full checks fail on pre-existing issues**
 
-1. **Document in PR description** what pre-existing issues exist
+1. **Document in PR description** what pre-existing issues exist (the template below is their default home)
 2. **Don't fix unrelated issues** - this expands scope
-3. **Optionally create a follow-up issue** for the tech debt
+3. **File an issue only for a reproduced defect or a concrete blocking prerequisite** — the bar in `builder-complexity.md` → "Scope Management"; non-blocking tech debt stays in the PR description
 
 ### PR Documentation Template
 
@@ -1143,12 +1155,12 @@ Is the failure in YOUR changed files?
 +-- NO -> Pre-existing issue
          |-- Document in PR description
          |-- Continue with your implementation
-         +-- Optionally create follow-up issue
+         +-- Issue only if it clears the Scope Management bar (reproduced defect / blocking prerequisite)
 ```
 
 ### Creating Follow-up Issues (Optional)
 
-If you want to track pre-existing issues for future cleanup:
+The PR description above is the default home for pre-existing tech debt. Create an issue instead **only** when the finding clears the bar in `builder-complexity.md` → "Scope Management" — a reproduced defect with user-visible harm, or a concrete prerequisite your issue cannot ship without. A deprecated-schema warning or an a11y nit in an untouched file is exactly the "note, don't file" case: each filed issue costs a Curator → Builder → CI → Judge lap, and on a small repository those laps are what made a sweep end with more open issues than it started with (#16379). When a finding does clear the bar:
 
 > **File issues with `./.loom/scripts/create-issue.sh`, never a bare `gh issue create` (#5047).**
 > `gh issue create` fails outright when GraphQL quota is exhausted, while the independent REST
@@ -1162,24 +1174,22 @@ If you want to track pre-existing issues for future cleanup:
 > **Exception (#13978):** on a foreign public repo the App is not installed on, `create-issue.sh` is refused (`NOT_IN_INSTALLATION`, #9548). File with a raw `gh issue create -R <repo>` (interim) instead of parking the report for an operator: `.loom/docs/gh-issue-create-rest-fallback.md` § "Foreign public repo".
 
 ```bash
-./.loom/scripts/create-issue.sh --title "Tech debt: Migrate biome.json to v2 schema" --body "$(cat <<'EOF'
-## Problem
+# Clears the bar: reproduced, user-visible, outside this PR's scope.
+./.loom/scripts/create-issue.sh --label loom:triage --title "Pre-existing: date test fails outside UTC" --body "$(cat <<'EOF'
+## Observed
 
-`biome.json` uses deprecated v1 schema which causes warnings on every lint run.
+Found while working on #969; reproduced on a clean checkout of `main` (abc1234):
 
-## Discovery
-
-Found while working on #969. Not fixed there to maintain focused scope.
-
-## Solution
-
-Run `npx @biomejs/biome migrate` to update configuration.
+    $ TZ=UTC pnpm test          # 212 passed
+    $ TZ=Asia/Tokyo pnpm test
+    FAIL  src/lib/date.test.ts > formats a due date
+    expected "2026-11-30" received "2026-12-01"
 
 ## Impact
 
-- Removes deprecation warnings
-- Enables new linter rules
-- Estimated: 30 minutes
+The suite is red for anyone not on UTC, so the test gets skipped locally.
+
+Out of scope for #969, which does not touch `src/lib/date.ts`.
 EOF
 )"
 ```
@@ -1216,36 +1226,15 @@ EOF
 
 ## Raising Concerns
 
-After completing your assigned work, you can suggest improvements by creating unlabeled issues. The Architect will triage them and the user decides priority.
+After completing your assigned work, you can suggest improvements — but a suggestion is not an issue by default. Put non-blocking ideas (a refactor, a broader cleanup, a "would be nicer" API) in the PR description under an `## Out-of-scope notes` heading, where the reviewer and the operator already read. Create an issue **only** when it clears the bar in `builder-complexity.md` → "Scope Management" (a reproduced defect with user-visible harm, or a concrete blocking prerequisite), filed with `./.loom/scripts/create-issue.sh --label loom:triage`; a Curator triages it, and a human or Champion decides whether it is promoted (#16379).
 
-**Example of post-work suggestion:**
-```bash
-./.loom/scripts/create-issue.sh --title "Refactor terminal state management to use reducer pattern" --body "$(cat <<'EOF'
-## Problem
+**Example of a post-work suggestion that stays in the PR description:**
+```markdown
+## Out-of-scope notes
 
-While implementing #42, I noticed that terminal state updates are scattered across multiple files with inconsistent patterns.
-
-## Current Code
-
-- State mutations in: `src/lib/state.ts`, `src/main.ts`, `src/lib/terminal-manager.ts`
-- No single source of truth for state transitions
-- Hard to debug state-related issues
-
-## Proposed Refactor
-
-- Single `terminalReducer` function handling all state transitions
-- Action types for each state change
-- Easier to test and debug
-
-## Impact
-
-- **Files**: ~5 files affected
-- **Complexity**: Medium (2-3 days)
-- **Risk**: Low if we add comprehensive tests first
-
-Discovered while working on #42
-EOF
-)"
+- Terminal state updates are scattered across `src/lib/state.ts`, `src/main.ts` and
+  `src/lib/terminal-manager.ts`; a single `terminalReducer` would make them easier
+  to test. Not done here — out of scope for #42.
 ```
 
-**Note:** For out-of-scope work discovered during implementation, use the **Scope Management** section in `builder-complexity.md` - pause immediately and create an issue before continuing.
+**Note:** For out-of-scope work discovered during implementation, use the **Scope Management** section in `builder-complexity.md` — pause immediately, do not implement it, and apply its filing bar before continuing: an issue only for a reproduced defect or a concrete blocking prerequisite, otherwise a note in the PR description.
