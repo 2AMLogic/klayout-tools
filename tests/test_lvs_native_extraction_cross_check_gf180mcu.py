@@ -739,9 +739,7 @@ def test_ldmos_matches_native_deck(
 # own `test_cross_check_reaches_a_verdict_for_every_provenanced_sky130_
 # device_rule`: every provenanced gf180mcu device rule has a cross-check
 # verdict in this module (run + agree, run + documented disagreement, or
-# investigated + deferred) -- a future provenance-backfilled device rule
-# with none of the three fails this assertion instead of silently
-# under-covering.
+# investigated + deferred) -- a future provenanced rule with none fails here.
 # --------------------------------------------------------------------------- #
 
 #: Hand-maintained verdict set, like the sky130 module's same-named one.
@@ -752,6 +750,7 @@ _CROSS_CHECK_VERDICT_RULE_IDS = frozenset(
         "gf180mcu_fd_pr__ppolyf_u",  # agrees
         "gf180mcu_fd_pr__ppolyf_u_1k",  # agrees (native's own default flavour)
         "gf180mcu_fd_pr__ppolyf_u_1k_6p0",  # agrees (test_gf180mcu_ppolyf_6p0.py)
+        *(f"gf180mcu_fd_pr__ppolyf_u_1k{v}_dw" for v in ("", "_6p0")),  # ppolyf_dw
         "gf180mcu_fd_pr__rm1",  # agrees
         "gf180mcu_fd_pr__rm2",  # agrees
         "gf180mcu_fd_pr__rm3",  # agrees

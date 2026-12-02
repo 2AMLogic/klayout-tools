@@ -4187,8 +4187,23 @@ Scope and non-triggers:
 - The two name inventories differ. LVS follows the foundry runset, which names
   all three `_6p0` classes; the installed `sm141064.ngspice` declares
   `ppolyf_u_1k_6p0` and `ppolyf_u_2k_6p0` but no `ppolyf_u_3k_6p0`, so a
-  simulation-derived reference can only name those two. Bodies inside DNWELL
-  (`_dw`, `_6p0_dw`) are not extracted at all yet (issue #8355).
+  simulation-derived reference can only name those two.
+- DNWELL (12/0) is another (issue #8355). A body wholly inside DNWELL
+  extracts as `ppolyf_u_{1k,2k,3k}_dw`, or `ppolyf_u_{1k,2k,3k}_6p0_dw` inside
+  Dualgate, with no SAB required. These are the runset's
+  `consider_dn_dw_features=true` names, and each is its own `poly_res` family.
+  Their third pin `W` is the DNWELL net, named by a contacted n-tap, not the
+  substrate. A correct reference card is `XR1 A B <dnwell-net>
+  ppolyf_u_1k_dw r_width=4e-6 r_length=4e-6`. The `subckt-call` converter
+  accepts all six names with no `device_map` and computes `R` from `r_length`
+  and `r_width`. The names are ingestion-only: `sm141064.ngspice` has no model
+  for them, so the simulation writer binds none of them. A reference mixing
+  a base class and a `_dw` class at the same sheet rho is satisfiable. Swapping
+  inside/outside or voltage classes, in either direction, is a class
+  mismatch. With `options.anchor_top_level_pins`, so is a `W` on the
+  substrate, a head shorted to the well, or an open head. A body crossing the
+  DNWELL edge extracts no resistor, as in the runset; see `docs/cli/extract.md`,
+  "Drawn resistors inside an isolation well".
 
 #### `device.bulk_ignored`: `options.ignore_mos_bulk` disconnected MOS bulks before comparing
 
