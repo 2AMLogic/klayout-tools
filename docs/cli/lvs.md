@@ -1557,7 +1557,7 @@ cause of the earlier 4,564 errors: see below.
 `"netgen"` with none of KLayout-side flattening (`flatten_layout` /
 `flatten_reference`), device combining (`combine_devices` /
 `combine_devices_per_circuit`) or stack normalisation (`normalize_stacks`)
-enabled, `klt lvs` hands native Netgen the
+enabled and at least one cell library read, `klt lvs` hands native Netgen the
 original `layout.netlist`, every SPICE/CDL cell library resolved by
 `reference.library` / `reference.pin_order_files` in declared order, and the
 original `reference.netlist` Verilog (`netgen -batch source <run.tcl>`,
@@ -1570,23 +1570,33 @@ digests alongside the layout, reference and deck hashes: intact → `match`
 (exit 0), edited library → `drifted` (exit 3) naming the changed library in
 `checks[].file`, missing or unresolvable library → `unverifiable` (exit 4),
 restored → `match` (exit 0); reports written before the `sha256` key existed
-replay unchanged under both `--check` and `--check --rerun`.
+replay unchanged under `--check`, and `--check --rerun` replays them on the
+serialized-SPICE route that wrote them (the two routes can disagree on the
+verdict: KLayout's pin-only stubs report a clean buffer as a `mismatch`, so
+the source route would show the build's improvement as drift).
 
 Netgen follows a library's own `.include` / `.inc` directives, so the library's
 digest alone does not pin what it compared. An entry whose library includes
-other files therefore also carries `includes`: one `{"path", "sha256"}` record
-per file the include closure reaches, found by the resolver `klt sim` and
-`environment.layout_netlist_closure` already use (relative includes resolve
-from the including file; a path under the resolved PDK root is the
-`"$PDK_ROOT/<relative>"` string). `--check` verifies each one like the library
-itself: an edit inside an included file is `drifted` (exit 3) naming that file
-in `checks[].file`, a deleted one is `unverifiable` (exit 4). An include that
-could not be pinned is never silent: a `$VAR` target left to the host is
-recorded `{"target", "sha256": null, "unhashed_reason"}`, and a closure the
-resolver could not walk is recorded as `includes_error`; `--check` lists
-either under `skipped` and leaves `status` to the checks that did run. A
-library that includes nothing keeps its entry shape, and a report written
-before `includes` existed replays unchanged.
+other files therefore also carries `includes`: one record per file Netgen reads
+through them, nested ones too, found by the rules Netgen reads them with, not
+the off-host staging rules of `klt sim`. The target is the first token after
+the directive (quotes are dropped; a `$` or `;` comment after it and a `+`
+continuation line change nothing), a relative target resolves from the
+including file's directory, and `$VAR` and `~` are not expanded. A readable
+file is recorded `{"path", "sha256"}` whatever sits beside it, and a path under
+the resolved PDK root is the `"$PDK_ROOT/<relative>"` string. `--check` verifies
+each one like the library itself: an edit inside an included file is `drifted`
+(exit 3) naming that file in `checks[].file`, a deleted one is `unverifiable`
+(exit 4), a restored one `match` (exit 0).
+
+Each include is recorded on its own, so one that cannot be pinned is never
+silent and never hides a readable sibling: it is recorded
+`{"target", "sha256": null, "unhashed_reason"}` with reason `env_var` (a `$VAR`
+target), `not_found` or `unreadable`, and `--check` lists it under `skipped`,
+leaving `status` to the checks that did run. `.inc` is pinned although Netgen
+1.5.133 ignores it, so a build that follows it never reads an unpinned file;
+`.lib <file> <section>` is not followed by Netgen and not recorded. A library
+that includes nothing keeps its entry shape.
 
 Netgen reads those original files, so the in-memory preparation of the
 gate-level path never reaches it: `klt lvs` neither applies nor discloses
@@ -6494,8 +6504,13 @@ path (`$PDK_ROOT/<relative>` tokens resolve against `reference_conversion.pdk_ro
 first, then `$PDK_ROOT` and the host's PDK stores). An edited library reports
 `drifted` (exit 3) naming the changed library; a missing or unresolvable
 (`scope: "external"`) library reports `unverifiable` (exit 4); restoring the
-library restores `match` (exit 0). Reports written before `sha256` was recorded
-omit those checks and exclude the added key on `--rerun`, replaying unchanged.
+library restores `match` (exit 0). Each file a library includes is checked the
+same way (`provenance.pin_order_sources[<i>].includes[<j>].sha256`, naming the
+file; see "Netgen source-reading route" for which directives and targets are
+followed), and an include recorded unhashed is listed under `skipped`. Reports
+written before `sha256` was recorded omit those checks and exclude the added
+keys on `--rerun`, which replays them on the serialized-SPICE route that wrote
+them.
 
 **`advisories` (issue #1373):** a list, always present (possibly empty), of
 non-fatal notices that the *engine itself* differs between the committed

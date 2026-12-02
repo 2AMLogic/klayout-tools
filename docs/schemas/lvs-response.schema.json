@@ -388,7 +388,7 @@
               "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
               "includes": {
                 "type": "array",
-                "description": "Files the library pulls in through .include/.inc (issue #8306); omitted when it includes nothing. A hashed entry carries path and sha256; a target left to the host ($VAR) carries target, sha256 null and unhashed_reason.",
+                "description": "Files the library pulls in through .include/.inc, found by the rules Netgen reads them with (issue #8306): the first token after the directive, relative to the including file, nested files too; omitted when it includes nothing. A hashed entry carries path and sha256; an include that cannot be pinned carries target, sha256 null and unhashed_reason (env_var for a $VAR target, not_found, unreadable).",
                 "items": {
                   "type": "object",
                   "properties": {
@@ -399,8 +399,7 @@
                   },
                   "additionalProperties": true
                 }
-              },
-              "includes_error": {"type": "string", "description": "Why the library's include closure could not be recorded (issue #8306); its includes are then unpinned."}
+              }
             },
             "additionalProperties": true
           }

@@ -58,23 +58,15 @@ _SIM_REMEDY = re.compile(r"(?:\s+--\s|\.?\s+An off-host backend\b).*\Z", re.DOTA
 _SIM_LIMIT_PREFIX = "netlist include closure exceeds "
 
 
-def closure_failure_reason(exc: Exception) -> str:
-    """Why the shared include resolver could not resolve a closure, without
-    the off-host upload remedy it appends (shared with the pin-order library
-    records of :mod:`~klayout_tools.lvs_netgen_sources`)."""
+def _coverage_message(exc: Exception) -> str:
+    """``layout_netlist_closure_error``: why the closure is missing, and what
+    that leaves unpinned."""
     reason = _SIM_REMEDY.sub("", str(exc)).rstrip(".")
     if reason.startswith(_SIM_LIMIT_PREFIX):
         reason = (
             "it exceeds the shared include resolver's limit of "
             + reason[len(_SIM_LIMIT_PREFIX) :]
         )
-    return reason
-
-
-def _coverage_message(exc: Exception) -> str:
-    """``layout_netlist_closure_error``: why the closure is missing, and what
-    that leaves unpinned."""
-    reason = closure_failure_reason(exc)
     return (
         f"include closure not recorded: {reason}. The compare read the layout "
         "netlist and its includes as usual, but environment.layout_sha256 covers "

@@ -288,10 +288,11 @@ from .lvs_net_identity import (
     _subcircuit_ref_name,  # noqa: F401
 )
 from .lvs_netgen_branch import _run_netgen_engine_branch
+from .lvs_netgen_includes import pin_order_record
 from .lvs_netgen_sources import (
-    library_hash_record,
     pin_order_rerun_excludes,
     pin_order_source_checks,
+    source_route_replay_options,
 )
 from .lvs_pin_anchors import (
     _apply_top_level_pin_anchors,
@@ -2144,6 +2145,7 @@ def _reconstruct_lvs_request(
     options.update(_supply_nets_replay_options(echoed))
     options.update(finfet_bulk_replay_options(echoed))
     options.update(stack_replay_options(echoed))  # Issue #8191
+    options.update(source_route_replay_options(committed))  # Issue #8306
     if options:
         request["options"] = options
     # Issues #3014/#8670: replay the echoed `hints.constant_nets`/`same_nets` pairs.
@@ -3578,14 +3580,7 @@ def _merge_pin_order_sources(
             origin[cell] = path
             merged.cell_sources[cell] = path
             merged.cell_libraries[cell.upper()] = library
-        records.append(
-            {
-                "library": library,
-                "path": path,
-                "cells": len(parsed),
-                **library_hash_record(path),
-            }
-        )
+        records.append(pin_order_record(library, path, len(parsed)))
     return merged, records
 
 

@@ -638,6 +638,7 @@
         "klayout_tools.lvs_net_identity",
         "klayout_tools.lvs_netgen",
         "klayout_tools.lvs_netgen_branch",
+        "klayout_tools.lvs_netgen_includes",
         "klayout_tools.lvs_netgen_sources",
         "klayout_tools.lvs_passive_pairing",
         "klayout_tools.lvs_pin_anchors",
@@ -1877,7 +1878,7 @@
     {
       "consumer": "lvs",
       "exporter": "sim",
-      "reason": "Issues #8424/#8306: klt lvs records a pre-extracted layout netlist's .include closure with sim_staging.netlist_closure and re-hashes it on --check with sim_report_check.entry_path (lvs_include_closure), and records each pin-order library's .include closure with sim_staging.stage_netlist (lvs_netgen_sources), so lvs and sim pin one include closure by one resolver."
+      "reason": "Issue #8424: klt lvs records a pre-extracted layout netlist's .include closure with sim_staging.netlist_closure and re-hashes it on --check with sim_report_check.entry_path (lvs_include_closure), so lvs and sim pin one include closure by one resolver."
     },
     {
       "consumer": "lvs",
