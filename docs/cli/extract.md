@@ -105,11 +105,13 @@ two disagree, this document (and the code) win.
   `--no-netlist` is replayed as `--no-netlist` by `--check --rerun`.
 - `--progress` / `--no-progress` — stderr liveness for long runs (issue
   #3181). `--progress` writes a `klt extract: <stage> started|finished …`
-  line per stage and a `<stage> still running (…)` heartbeat every 30 s;
-  `--no-progress` writes nothing. Unset (the default) is heartbeat-only and
-  only when stderr is not a TTY, so a short run leaves stderr empty (the
-  error envelope lives there) while an agent or CI log still shows life on a
-  long one. stdout is never touched. See "Progress and timing" below.
+  line per stage and a `<stage> still running (…)` heartbeat every 30 s; a
+  stage that holds the interpreter lock until it returns says so on its
+  `started` line (issue #8469); `--no-progress` writes nothing. Unset (the
+  default) is heartbeat-only and only when stderr is not a TTY, so a short run
+  leaves stderr empty (the error envelope lives there) while an agent or CI
+  log still shows life on a long one. stdout is never touched. See "Progress
+  and timing" below.
 - `--top` — top cell to extract when the stream has more than one (required
   in that case; optional otherwise, and must name the sole top cell if
   given).
@@ -1203,8 +1205,11 @@ two things let a caller tell a slow run from a hang and budget the step:
   `device_extraction` with `--parasitics`, whose `parasitics_compute` runs
   inside it). Use the stderr line to see how long a stage has been open, and
   `timing.stages` to see where the time went. Stages, in order:
-  `read_layout`, `device_extraction` (the `LayoutToNetlist` run plus dead-metal
-  and passive-region work; **excludes** the `--parasitics` compute),
+  `read_layout`, `device_extraction` (device recognition and connectivity
+  setup plus dead-metal and passive-region work; **excludes** the nested
+  `l2n_extract_netlist` stage and the `--parasitics` compute),
+  `l2n_extract_netlist` (KLayout's own C++ `LayoutToNetlist.extract_netlist()`
+  call, opened inside `device_extraction`; issue #8469, see below),
   `parasitics_compute` (the per-net R/C accumulation and coupling-pair search,
   run while the `LayoutToNetlist` is still live; issue #5716; present only with
   `--parasitics`), `diagnostics` (voltage-domain and flavour-marker checks),
@@ -1219,6 +1224,27 @@ two things let a caller tell a slow run from a hang and budget the step:
   netlist is written, absent under `--no-netlist`). `--progress` heartbeats name
   whichever of these is open, so the parasitics phases are no longer silent.
   `--check --rerun` ignores `timing` (a measurement, not evidence).
+
+**Long GIL-holding calls are announced** (issue #8469). KLayout's C++
+`LayoutToNetlist.extract_netlist()` holds the interpreter lock for its whole
+run — about 11 minutes on the layout reported in #8453 — so the heartbeat
+thread cannot print while it runs, and a caller could not tell that silence
+from a hang. With `--progress`, entering the call is narrated as its own stage
+whose `started` line carries a note:
+
+```
+klt extract: l2n_extract_netlist started (129s total) -- no further output until it returns
+klt extract: l2n_extract_netlist finished in 662.1s (791s total)
+```
+
+No output is expected between those two lines, so the silence itself is not a
+hang signal — a `finished` line that never arrives is. A previous run's
+`timing.stages.l2n_extract_netlist` gives the duration to expect. The note is
+on the `started` line only (the `finished in Ns` line is unchanged); the
+default heartbeat-only mode and `--no-progress` emit nothing new, and stdout
+is untouched. The planar and FinFET (`asap7`) extractors share the stage, and
+so does `klt lvs`'s inline extraction (it runs `klt extract`'s extractor under
+its own `extract_layout` stage).
 
 Before issue #5716 the `--parasitics` compute was folded into
 `device_extraction` and the injection was in no stage at all, so a long
@@ -1271,7 +1297,9 @@ and ~1,586 s unattributed (all of it in the unstaged unsupported-device
 diagnostic, py-spy attributed). After the candidate-restricted MOS-capacitor
 claim scan and the per-gate flavour split's whole-island shortcut: 83.6 s
 total, `device_extraction` 80.4 s (of which `l2n.extract_netlist()` — the
-KLayout C++ engine — is the bulk; the remaining Python leg is
+KLayout C++ engine — is the bulk, reported under that stage because the
+measurement predates the `l2n_extract_netlist` split of issue #8469; the
+remaining Python leg is
 `apportion_shared_sd`'s per-device pass over mixed S/D polygons), ~1.3 s
 unattributed, netlist byte-identical (same SHA-256), warnings identical.
 The 2x2 `tt_um_2048_vga_game` (66,459 devices) took 112.0 s on that host.
@@ -2174,7 +2202,7 @@ plate" pair of independently-drawn layers the way a MiM cap's `top_plate`/
 `bottom_plate` split assumes.
 
 `klt extract` runs this recognition through a dedicated
-`kdb.GenericDeviceExtractor` subclass (`extract.py`'s
+`kdb.GenericDeviceExtractor` subclass (`extract_passive_regions.py`'s
 `_build_mom_capacitor_extractor`, a Python transcription of upstream's own
 `CapMomExtractor`, an `RBA::GenericDeviceExtractor`) rather than a built-in
 `DeviceExtractorCapacitor` call, since no built-in KLayout device extractor

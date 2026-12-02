@@ -123,11 +123,10 @@ def test_staged_worker_consumes_the_effective_count(
     assert report["environment"]["max_workers"] == expected
 
 
-def _sleeping_deck_batch(tmp_path, **options):
-    """A batch deck list of twelve units whose stub deck holds 0.2 s, on a
-    pool that would otherwise be the eight ``max_workers`` asks for."""
+def _twelve_deck_batch(tmp_path, **options):
+    """A twelve-unit batch deck list requesting eight workers."""
     request = batch_deck_request(tmp_path)
-    (tmp_path / "deck.spice").write_text("* stub-sleep: 0.2\n", encoding="utf-8")
+    (tmp_path / "deck.spice").write_text("* caller-composed deck\n", encoding="utf-8")
     request["decks"] = [
         {"id": f"u{i}", "deck": "deck.spice", "outputs": []} for i in range(12)
     ]
@@ -164,9 +163,9 @@ def test_staged_worker_pool_obeys_the_forwarded_option(tmp_path, monkeypatch, ca
     the client's report carries, and it is not a pool *mismatch*."""
     monkeypatch.delenv(sim.MAX_WORKERS_ENV, raising=False)
     monkeypatch.setattr(mc, "MEMINFO_PATH", _meminfo(tmp_path))
-    state = _peak_overlap(monkeypatch)
+    state = _peak_overlap(monkeypatch, _capped_width())
     install_fake_batch(monkeypatch, _FakeFleet({"state": "done", "exit_code": "0"}))
-    request = _sleeping_deck_batch(tmp_path, mem_per_worker_mb=CONSTRAINED_MB)
+    request = _twelve_deck_batch(tmp_path, mem_per_worker_mb=CONSTRAINED_MB)
     report = run_local(tmp_path, request, outdir="batch-out")
     expected = _capped_width()
     assert expected < 8
@@ -193,7 +192,7 @@ def test_host_clamp_below_the_memory_cap_is_still_a_pool_diagnostic(
     monkeypatch.setenv(sim.MAX_WORKERS_ENV, "2")
     monkeypatch.setattr(mc, "MEMINFO_PATH", _meminfo(tmp_path))
     install_fake_batch(monkeypatch, _FakeFleet({"state": "done", "exit_code": "0"}))
-    request = _sleeping_deck_batch(tmp_path, mem_per_worker_mb=CONSTRAINED_MB)
+    request = _twelve_deck_batch(tmp_path, mem_per_worker_mb=CONSTRAINED_MB)
     report = run_local(tmp_path, request, outdir="batch-out")
     environment = report["environment"]
     assert environment["max_workers"] == 2

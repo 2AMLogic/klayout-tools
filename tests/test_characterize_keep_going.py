@@ -28,16 +28,17 @@ _SIM_REPORT = {
 }
 
 
-def _fake_cells(monkeypatch, tmp_path, request, failing=()):
+def _fake_cells(monkeypatch, tmp_path, request, failing=(), sim_reports=None):
     """Replace `_characterize_cell` with canned results; cells named in
-    `failing` raise `CharacterizeError`."""
+    `failing` raise `CharacterizeError`. `sim_reports` overrides the canned
+    sim report per cell name (`_SIM_REPORT` for any cell not named)."""
     results = {}
     for spec in request["cells"]:
         single = {**request, "cell": spec}
         single.pop("cells")
         result = _fake_result(tmp_path, single, measured={})
         result.update(
-            sim_report=_SIM_REPORT,
+            sim_report=(sim_reports or {}).get(spec["name"], _SIM_REPORT),
             testbench_path="tb",
             sim_request_path="req",
             sim_report_path="rep",
@@ -220,3 +221,106 @@ def test_engine_build_is_null_when_report_has_none(tmp_path, monkeypatch):
     report = characterize.run_characterize(str(_write_request(tmp_path, request)))
     for cell in report["cells"]:
         assert cell["simulation"]["engine_build"] is None
+
+
+def _closure(*, netlist_sha, include_sha):
+    """A `klt sim`-shaped `environment.netlist_closure` (issue #2799): the
+    testbench first, then the cell netlist, a hashed include, and a directive
+    left to the executing host (`sha256: null` + `unhashed_reason`)."""
+    return [
+        {
+            "path": ".klt/characterize/testbench.spice",
+            "scope": "repo",
+            "sha256": "00" * 32,
+        },
+        {"path": "cells.spice", "scope": "repo", "sha256": netlist_sha},
+        {"path": "models/sky130.lib.spice", "scope": "repo", "sha256": include_sha},
+        {
+            "target": "$PDK_ROOT/sky130A/libs.tech/ngspice/sky130.lib.spice",
+            "sha256": None,
+            "unhashed_reason": "pdk_root",
+        },
+    ]
+
+
+def _sim_report(**environment):
+    return {**_SIM_REPORT, "environment": {**_SIM_REPORT["environment"], **environment}}
+
+
+def test_netlist_closure_forwarded_verbatim_per_cell(tmp_path, monkeypatch):
+    first = _closure(netlist_sha="aa" * 32, include_sha="bb" * 32)
+    second = _closure(netlist_sha="cc" * 32, include_sha="dd" * 32)
+    edited = _closure(netlist_sha="cc" * 32, include_sha="ee" * 32)
+
+    def run(second_closure):
+        request = _batch_request(tmp_path)
+        _fake_cells(
+            monkeypatch,
+            tmp_path,
+            request,
+            sim_reports={
+                "inv_demo": _sim_report(netlist_closure=first),
+                "nand2_demo": _sim_report(netlist_closure=second_closure),
+            },
+        )
+        return characterize.run_characterize(str(_write_request(tmp_path, request)))
+
+    before, after = run(second), run(edited)
+    for report in (before, after):
+        assert report["simulation"] is None
+    # Only the second cell's include digest changed: the first cell's whole
+    # entry is untouched, and exactly the second cell's closure moved.
+    assert before["cells"][0]["simulation"] == after["cells"][0]["simulation"]
+    assert before["cells"][0]["simulation"]["netlist_closure"] == first
+    assert before["cells"][1]["simulation"]["netlist_closure"] == second
+    assert after["cells"][1]["simulation"]["netlist_closure"] == edited
+    assert before["cells"][1]["simulation"] != after["cells"][1]["simulation"]
+    # The top-level pin still covers only the first cell's netlist.
+    assert before["provenance"]["input"] == after["provenance"]["input"]
+
+
+def test_netlist_closure_error_forwarded_per_cell(tmp_path, monkeypatch):
+    error = "include not found: models.spice"
+    closure = _closure(netlist_sha="cc" * 32, include_sha="dd" * 32)
+    request = _batch_request(tmp_path)
+    _fake_cells(
+        monkeypatch,
+        tmp_path,
+        request,
+        sim_reports={
+            "inv_demo": _sim_report(netlist_closure_error=error),
+            "nand2_demo": _sim_report(netlist_closure=closure),
+        },
+    )
+    report = characterize.run_characterize(str(_write_request(tmp_path, request)))
+    inv, nand = (cell["simulation"] for cell in report["cells"])
+    assert inv["netlist_closure_error"] == error
+    assert "netlist_closure" not in inv
+    assert nand["netlist_closure"] == closure
+    assert "netlist_closure_error" not in nand
+
+
+def test_legacy_report_without_closure_omits_both_keys(tmp_path, monkeypatch):
+    request = _batch_request(tmp_path)
+    _fake_cells(monkeypatch, tmp_path, request)
+    report = characterize.run_characterize(str(_write_request(tmp_path, request)))
+    assert [c["cell"]["name"] for c in report["cells"]] == ["inv_demo", "nand2_demo"]
+    for cell in report["cells"]:
+        assert "netlist_closure" not in cell["simulation"]
+        assert "netlist_closure_error" not in cell["simulation"]
+
+
+def test_single_cell_response_mirrors_netlist_closure(tmp_path, monkeypatch):
+    closure = _closure(netlist_sha="aa" * 32, include_sha="bb" * 32)
+    request = _inverter_request(tmp_path)
+    result = _fake_result(tmp_path, request, measured={})
+    result.update(
+        sim_report=_sim_report(netlist_closure=closure),
+        testbench_path="tb",
+        sim_request_path="req",
+        sim_report_path="rep",
+    )
+    monkeypatch.setattr(characterize, "_characterize_cell", lambda **_: result)
+    report = characterize.run_characterize(str(_write_request(tmp_path, request)))
+    assert report["simulation"] == report["cells"][0]["simulation"]
+    assert report["simulation"]["netlist_closure"] == closure

@@ -269,6 +269,29 @@ Request fields (in addition to `layout.file` [+ `layout.top`] and
 | `options.runset_timeout_s` | Wall-clock budget (default 600). |
 | `options.klayout_binary` | Binary override; else `$KLT_KLAYOUT_BINARY`, else `klayout` on `PATH`. A missing binary is an actionable error (exit 1); the default engine stays pip-only. |
 
+For `gf180mcu.lvs`, `layout.abstract_cells` accepts one case-sensitive cell-name
+glob or an array of globs. The layout top stays visible. Each matched pad is
+replaced in temporary layout and reference inputs by one GF180 NMOS anchor
+per named CDL port. The stock runset compares the parent wiring and the pad
+boundary. For `gf180mcu_fd_io__asig_5p0` that boundary has six ports
+(`ASIG5V`, `DVDD`, `DVSS`, `VDD`, `VSS`, and the runset's substrate `SUB`).
+The report lists the patterns and matched cell types. A missing labelled
+reference port produces an error finding naming the cell and port.
+
+Every labelled access for a given port must connect to the same conductor
+inside the selected cell. For example, with `["gf180mcu_fd_io__*"]`, the
+stock `gf180mcu_fd_io__fill5` abutted to an analog pad passes this check.
+Its 36 `DVDD` labels share one conductor. The 36 `DVDD` labels in the
+1 µm `gf180mcu_fd_io__fill1` span 12 disconnected conductors. Selecting
+that cell stops the comparison with exit 1 and names `fill1.DVDD` in the
+error. Narrow the pattern to the cells whose boundaries you intend to abstract.
+
+Pad interiors are unverified. An open pin or a swap between distinguishable
+parent nets can fail the comparison. A swap between topologically equivalent
+parent nets can still match, as disclosed in `abstract_cell_verification`.
+The separate opt-in name-binding mode is tracked in
+[#8560](https://github.com/2AMLogic/klayout-tools/issues/8560).
+
 `hints`, `parameter_tolerance`, `layout.deck`/`layout.netlist` and any
 `reference.form` are refused (the runset does its own extraction and the
 reference must already be in the runset's SPICE dialect); no field is silently
@@ -2927,8 +2950,8 @@ would silently exempt them.
 | `power_pins_derivation` | object \| `null` | Issue #2076. Where `power_pins` came from: `rule` (a stable identifier for the derivation — `"declared-by-every-instantiated-master"` for a single-library reference, or — issue #2707 — `"declared-by-every-instantiated-master-per-library"` when the masters span several pin-order libraries; a future rule would be a new value, never a silent change of meaning for an existing one), `masters` (the library cells the reference instantiates, upper-cased and sorted — the evidence the rule was applied to; a library cell declaring zero pins is no evidence, is skipped, and is absent — issue #8297, see "How the power-pin universe is derived" above), `master_count`, `corroborated` (`true` only when the instantiated masters include at least two genuinely distinct declared-pin shapes — not merely more than one master *name*; two drive-strength variants of one logical cell declare the same shape and corroborate nothing), and `reason` (`null` when corroborated; otherwise what the evidence could not establish, including a same-shape-only multi-master case). Populated — never `null` — whenever `reference.form` is `"gate-level-verilog"` and `power_connectivity` was not disabled, even when the reference instantiates no cell of the resolved library at all (`masters: []`, `reason` naming that). `null` only when the check never attempted a derivation: a non-gate-level `reference.form`, or the `power_connectivity: false` opt-out. Under the per-library rule the object additionally carries `libraries` (additive; absent under the original rule): one `{library, masters, master_count, corroborated, power_pins}` record per library, `library` being `null` for cells from `reference.pin_order_files`. **Read `corroborated` before quoting `power_pins` as a coverage claim**: a `false` means this design gave the derivation nothing to cross-check against (see "How the power-pin universe is derived" above). |
 | `instance_count` | integer | How many distinct layout-side instances carried at least one of those pins. `0` when `status` is `"unchecked"`. |
 | `expected_nets` | object\<string, string\> \| `null` | The resolved `options.power_connectivity.expected_nets` mapping (upper-cased, key-sorted), or `null` when none was declared. |
-| `unchecked_expected_pins` | array\<string\> | Issue #1978. `expected_nets` keys that named a power/ground pin no layout-side instance was actually observed to carry — a typo, or a PDK standard cell whose tie pin has no in-cell label/LEF port at all. Such a pin matches zero rows in `_power_pin_connections` and so produces zero findings, which reads identically to "checked and found correct" unless this field is consulted; a non-empty list means at least one declared expectation was never exercised by this run. `[]` on a clean check, and always `[]` when `status` is `"unchecked"`. |
-| `excluded_pins` | array\<object\> | Issue #4363. Power/ground pins set aside rather than checked, because the LEF given as `layout.abstract_cell_lef` draws them only on a well/substrate layer (`pwell`/`nwell`/`psub`/`nsub`/`subs` in the LEF `LAYER` name) — e.g. sky130's `VNB`/`VPB`. Decided from the pin's LEF layer, never its name. An abstract-cell probe of such a pin lands on whatever conductor crosses the well, so its per-instance net is arbitrary, and substrate continuity through the cells' taps is not modelled; checking it produced a spurious `power.inconsistent_pin_net`. Each entry is `{pin, cells, instance_count, reason}`. **Issue #8319 narrows it:** an n-well-layer pin (sky130 `VPB`, gf180mcu `VNW`) is checked instead — not listed here — whenever the layout netlist was extracted with the n-well body binding (see `well_pin_method`); a pin the extraction did not bind stays here, with a `reason` that depends on what is known: an inline run, or a pre-extracted `layout.netlist` whose header binds other pins, was extracted by this klt, so the `reason` says the extraction declined the binding (a non-well access point such as a metal label, or an instance missing the `nwell` conductor; see the extraction warnings) and that a re-extract gives the same result; a pre-extracted netlist with no binding header at all is indistinguishable between one made before #8319 and one where this klt bound nothing, so its `reason` offers both and advises re-extracting only for the first. Substrate-layer pins (`pwell`/`psub`/`subs`: sky130 `VNB`, gf180mcu `VPW`) are always listed here: abstract-cell extraction binds them to the deck's synthesized substrate global, which cannot tell a tied substrate from an untied one. Excluded pins appear in neither `power_pins` nor `findings`; the metal power pins are still checked in full. If *every* declared power pin is excluded the status is `"unchecked"`. `[]` when nothing was excluded (always, without `layout.abstract_cell_lef`). `layout.abstract_cell_lef` may accompany either an inline-extraction layout or a pre-extracted `layout.netlist` (issue #5842, disclosure-only there). |
+| `unchecked_expected_pins` | array\<string\> | Issue #1978. `expected_nets` keys that named a power/ground pin no layout-side instance was actually observed to carry — a typo, or a PDK standard cell whose tie pin has no in-cell label/LEF port at all. Such a pin matches zero rows in `_power_pin_connections` and so produces zero findings, which reads identically to "checked and found correct" unless this field is consulted; a non-empty list means at least one declared expectation was never exercised by this run. Keyed by pin name, not by master: a key is listed only when no checked instance carried it, so a key checked on at least one master is omitted even when other masters' instances of the same pin were excluded (issue #8437 — an n-well pin the extraction bound on some masters only, see `well_pin_method`); read `excluded_pins[].cells` / `instance_count` for that uncovered part. A key excluded on every master is checked nowhere and is listed here like any other unobserved pin. `[]` on a clean check, and always `[]` when `status` is `"unchecked"`. |
+| `excluded_pins` | array\<object\> | Issue #4363. Power/ground pins set aside rather than checked, because the LEF given as `layout.abstract_cell_lef` draws them only on a well/substrate layer (`pwell`/`nwell`/`psub`/`nsub`/`subs` in the LEF `LAYER` name) — e.g. sky130's `VNB`/`VPB`. Decided from the pin's LEF layer, never its name. An abstract-cell probe of such a pin lands on whatever conductor crosses the well, so its per-instance net is arbitrary, and substrate continuity through the cells' taps is not modelled; checking it produced a spurious `power.inconsistent_pin_net`. Each entry is `{pin, cells, instance_count, reason}`. **Issue #8319 narrows it:** an n-well-layer pin (sky130 `VPB`, gf180mcu `VNW`) is checked instead — not listed here — whenever the layout netlist was extracted with the n-well body binding (see `well_pin_method`); a pin the extraction did not bind stays here, with a `reason` that depends on what is known: an inline run, or a pre-extracted `layout.netlist` whose header binds other pins, was extracted by this klt, so the `reason` says the extraction declined the binding (a non-well access point such as a metal label, or an instance missing the `nwell` conductor; see the extraction warnings) and that a re-extract gives the same result; a pre-extracted netlist with no binding header at all is indistinguishable between one made before #8319 and one where this klt bound nothing, so its `reason` offers both and advises re-extracting only for the first. Substrate-layer pins (`pwell`/`psub`/`subs`: sky130 `VNB`, gf180mcu `VPW`) are always listed here: abstract-cell extraction binds them to the deck's synthesized substrate global, which cannot tell a tied substrate from an untied one. A pin excluded on *every* master appears in neither `power_pins` nor `findings`. The n-well binding is decided per master (see `well_pin_method`), so after #8319 one pin name can be checked on some masters and excluded on others (issue #8437): such a pin appears in `power_pins` *and* here, its `findings` cover only the checked masters' instances, and this entry's `cells` and `instance_count` give the uncovered part — a `VPB` in `power_pins` does not mean every instance of it was checked. The metal power pins are still checked in full. If *every* declared power pin is excluded the status is `"unchecked"`. `[]` when nothing was excluded (always, without `layout.abstract_cell_lef`). `layout.abstract_cell_lef` may accompany either an inline-extraction layout or a pre-extracted `layout.netlist` (issue #5842, disclosure-only there). |
 | `well_pin_method` | object \| null | Issue #8319, additive. Which method answered the well-pin expectations: `{"method": "abstract-well-conductor", "pins": [...]}` when at least one n-well-layer LEF pin (from `layout.abstract_cell_lef`) was checked — each abstracted instance's pin was bound by `klt extract` to the net its restored, merged n-well reaches, so a cut well tie shows as a floating net and a well tied elsewhere as that net, both reported as ordinary `findings` against `expected_nets`. `pins` lists the pin names it answered. Trusted when this run extracted the layout itself, or when the pre-extracted `layout.netlist` carries `klt extract`'s per-pin header comment `* klt: abstract-cell n-well body pin bound to the restored well conductor: <MASTER> <PIN>` for that master and pin (a binding for one master never qualifies another). `null` when no well pin was checked. |
 | `findings` | array\<object\> | One entry per offending **pin name** (never per instance) — see the rule table above. `[]` on a clean check. |
 | `finding_count` | integer | `len(findings)`. |
@@ -2987,6 +3010,11 @@ table above), `status` is `"match"` because there was nothing to disagree
 with, not because the pin was checked and found correct. A signoff gate
 that wants "every pin I named was actually exercised" should additionally
 assert `power_connectivity.unchecked_expected_pins == []`.
+An empty `unchecked_expected_pins` does not imply no `excluded_pins`,
+though: the field is keyed by pin name, so a pin checked on one master and
+excluded on another is omitted from it (issue #8437) — a gate that wants
+full coverage should assert `power_connectivity.excluded_pins == []` as
+well.
 
 ## Negative controls: two independent corruptions
 
@@ -3291,7 +3319,11 @@ for tens of minutes with no output, which looks identical to a hang.
   large block can also run for minutes. `klt lvs --progress` writes
   `klt extract`'s stage start/finish lines plus a 30 s heartbeat to stderr;
   by default only the heartbeat is written, and only when stderr is not a TTY.
-  `--no-progress` forces it off. stdout stays pure JSON.
+  `--no-progress` forces it off. stdout stays pure JSON. The long GIL-holding
+  `LayoutToNetlist.extract_netlist()` call is announced on entry by an
+  `l2n_extract_netlist started (…s total) -- no further output until it
+  returns` line (issue #8469), so its silence is not mistaken for a hang;
+  see `docs/cli/extract.md`'s "Progress and timing".
 - **Deadline.** Set `options.compare_timeout_s` to bound the compare. On
   expiry the report is `status: "inconclusive"` with a `compare.timeout`
   entry, and the exit code is 4 (the same as `klt equiv` timeouts). Treat it
@@ -6349,6 +6381,18 @@ status: drifted
 ```
 
 A missing include is `unverifiable` (exit 4), like any other missing input.
+So is an include the report hashed but recorded `scope: "external"` with no
+path (issue #8547) -- one outside the report's git repository, for which no
+repo-relative path can be written. Its content *was* pinned, so `--check`
+does not file it under `skipped` as never covered: its `checks[]` entry has
+`actual: null`, `status: "unverifiable"` and a `reason`, and unless another
+check drifted the report is `unverifiable` (exit 4), whether or not that
+include changed. The trade-off is deliberate: a report whose layout netlist
+includes a file outside the repository exits 4 under plain `--check` even
+when untouched. To verify such a report, re-anchor the walk with
+`--layout <netlist>`, and add `--reference <ref>` when the top-level inputs
+are outside the repository too (their recorded paths are equally
+unresolvable).
 Without `--layout`, recorded includes are checked at their recorded paths.
 With `--layout <B>`, the include directives are re-walked from `<B>` by the
 same resolver the report was produced with (relative includes resolve from
@@ -6359,9 +6403,9 @@ and an include that cannot be read leaves the report `unverifiable`. Coverage th
 additive `skipped` list (`{"field", "reason"}` entries, the shape `klt sim
 --check` uses) and does not change `status`, which is decided by the checks
 that ran, exactly the top-level-only check such a report always had. That
-covers a recorded `layout_netlist_closure_error`, an include recorded unhashed
-(a `$VAR` or `$PDK_ROOT` target), and a `scope: "external"` include with no
-path in this checkout. A report with neither key (a `layout.file` report, or
+covers a recorded `layout_netlist_closure_error` and an include recorded
+unhashed (a `$VAR` or `$PDK_ROOT` target): no hash was ever recorded for
+those. A report with neither key (a `layout.file` report, or
 one written before #8424) checks exactly as before and has no `skipped` key.
 `--rerun` does not count a fresh report's added closure as drift against such
 a report.

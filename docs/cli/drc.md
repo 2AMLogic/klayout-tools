@@ -760,6 +760,51 @@ change is shipped either.
 These measurements cover two rules in the curated SKY130 deck. See
 "Coverage" below for what that means for rule fidelity.
 
+#### Large layouts
+
+The curated engine writes nothing to stdout while it runs: stdout stays the
+report (whatever `--format`) and carries no progress indicator. Its one live
+signal is a **stderr** line per slow rule, printed as the rule finishes:
+
+```
+drc: rule li1.space.1 took 50.6s
+```
+
+"Slow" is 5 s or more (`klayout_tools.drc_rule_progress.SLOW_RULE_SECONDS`).
+The line never reaches stdout or the JSON report — elapsed times are not
+reproducible, and a committed report must still replay to `match` under
+`--check --rerun` — so a run with no slow rule is byte-for-byte what it was
+before. It is progress, not a warning: it prints live under `--format json`
+rather than being deferred (see [`docs/json-contract.md`](../json-contract.md)
+→ "Error shape"). A rule that never returns prints nothing; it is found by
+elimination — the last line printed plus the deck's fixed rule order
+(`--list-rules`). With `--negative-control` the control's run goes first and
+prints its own lines the same way.
+
+Every rule is checked against the whole layout flattened per top cell
+("Limitation: whole-layout, flattened" below), so cost scales with the
+geometry on each rule's layers, not with the hierarchy. Measured on the
+`librelane-ci-designs` layouts (2026-11-30; klt `c31c6d29722b`, KLayout
+0.30.13 `klayout` module / 0.30.12 standalone binary, open_pdks sky130A
+`f6eeac7dad08` for the native deck; one core of a shared Linux worker, so
+the times are upper bounds):
+
+| Layout | Top-level placements | Top-level shapes | Curated `--deck sky130` | `--engine klayout --deck-file sky130A_mr.drc` |
+| --- | ---: | ---: | --- | --- |
+| `spm.magic.gds` (761 KB) | 1,084 | 9,024 | clean, 7.8 s | clean, 6.4 s |
+| `user_proj_example.gds` (8.1 MB) | 53,229 | 54,877 | clean, 143 s | clean, 94 s |
+| `aes_example.gds.gz` (16.2 MB, 82 MB expanded) | 104,610 | 1,122,953 | **unfinished at 51 min** (stopped) | clean, 282 s |
+
+**Above roughly 50 k top-level placements prefer `--engine klayout` with the
+PDK deck (`--pdk <variant>`), which is hierarchical**: it needs a sky130A
+install and the standalone `klayout` binary, and finished the 105 k-placement
+macro in under five minutes where the curated engine had not finished in 51.
+The native row above is the PDK's own `sky130A_mr.drc`, whose default deck
+vars skip the `m*` rules ("Comparing `sky130A_mr.drc` with the curated sky130
+deck" below). `--tile` does not address size — it is the abutment-context
+feature ("Abutment context" below), not a performance tiler — and
+`--timeout-s` applies to `--engine klayout` only.
+
 ### `"klayout"` (issue #565 — opt-in, run the PDK's own native deck)
 
 Wraps the standalone `klayout` application binary as a subprocess, the same
@@ -1053,6 +1098,8 @@ so:
 The cause is in the KLayout engine (`Region#drc(separation(...))` in 0.30.12
 builds), **is not diagnosed, and has not been reported upstream**. klt's part
 is detection and provenance; an upstream report is an operator step.
+
+<a name="sky130a-m3-enclosure"></a>
 
 **A diagnosed, fixed counterpart: false `m3.4` on clean sky130A geometry with
 KLayout 0.30.10 (issue #8394).** The native sky130A deck's `m3.4` is

@@ -135,12 +135,8 @@ from .gen_layer_params import (
 # above): `gen_pcells/res_array.py`/`cap_array.py` import them through
 # `klayout_tools.gen` for their generated `res_flavor_<i>_*`/
 # `cap_top_requires_<i>_*` slot loops.
-from .gen_layer_params import (
-    _MAX_CAP_TOP_PLATE_REQUIRES as _MAX_CAP_TOP_PLATE_REQUIRES,
-)
-from .gen_layer_params import (
-    _MAX_RES_FLAVOR_LAYERS as _MAX_RES_FLAVOR_LAYERS,
-)
+from .gen_layer_params import _MAX_CAP_TOP_PLATE_REQUIRES as _MAX_CAP_TOP_PLATE_REQUIRES
+from .gen_layer_params import _MAX_RES_FLAVOR_LAYERS as _MAX_RES_FLAVOR_LAYERS
 from .gen_layer_params import (
     _MOS_ARRAY_WELL_TAP_FAMILIES as _MOS_ARRAY_WELL_TAP_FAMILIES,
 )
@@ -182,7 +178,6 @@ from .gen_layer_params import (
     _diode_layer_params,
     _esd_device_layer_params,
     _mos_array_layer_params,
-    _resistor_layer_params,
     _resistor_strip_layer_params,
 )
 from .gen_layer_params import (
@@ -269,6 +264,7 @@ from .gen_pcells import (
 )
 from .gen_pdk_cell import _PDK_CELL_SPEC
 from .gen_pitch import _clamp_pitch_override
+from .gen_res_serpentine import _res_array_layer_params, _res_runs_defaults
 from .gen_ring_layout import (
     _guard_ring_layer_params,
     _ring_layout,
@@ -1119,9 +1115,7 @@ def _tap_pad_layout(
     }
 
 
-def _mos_array_well_tap_layout(
-    min_x0_um: float, min_y0_um: float, max_x1_um: float, max_y1_um: float
-) -> dict[str, Any]:
+def _mos_array_well_tap_layout(min_y0_um: float, max_x1_um: float) -> dict[str, Any]:
     """Well-tie tap pad for ``mos_array``'s ``flavor='pfet'`` well, on a PDK
     family whose curated deck derives a well tie from an implant-covered
     ``"active"`` shape inside the well rather than a distinct tap mask (issue
@@ -1137,9 +1131,10 @@ def _mos_array_well_tap_layout(
     array, never once per unit device, mirroring the "one net biases the
     whole tub" fact the derivation itself relies on.
 
-    Placed :data:`MIN_SAME_LAYER_SPACING_UM` clear of the array's own active
-    bounding box (``(min_x0_um, min_y0_um, max_x1_um, max_y1_um)``, the same
-    box :func:`_mos_array_layout` margins into ``well_box_um``), on the
+    Placed :data:`MIN_SAME_LAYER_SPACING_UM` clear of the right edge
+    (``max_x1_um``) of the array's own active bounding box, bottom-aligned
+    with it (``min_y0_um``) -- the same box :func:`_mos_array_layout` margins
+    into ``well_box_um`` -- on the
     *same* shared ``"active"`` role every unit device's own source/drain
     diffusion uses -- comfortably inside a curated deck's own same-layer
     spacing floor (e.g. sg13cmos5l's ``activ.space.1``, 0.21um), so the
@@ -1458,7 +1453,7 @@ def _mos_array_layout(
 
     well_tap = None
     if draw_well_tap:
-        well_tap = _mos_array_well_tap_layout(min_x0, min_y0, max_x1, max_y1)
+        well_tap = _mos_array_well_tap_layout(min_y0, max_x1)
         tap_box = well_tap["active"]
         tap_margin = max(margin, WELL_TAP_ENCLOSURE_MARGIN_UM)
         well_box = (
@@ -3364,6 +3359,8 @@ def _resolve_params(
             resolved[name] = pdecl.default
     if spec.name == "esd_device":
         _esd_device_resolve_total_width(raw_params, resolved)
+    if spec.name == "res_array":
+        _res_runs_defaults(raw_params, resolved)  # issue #8605
     if spec.name in ("guard_ring", "well_island"):
         _validate_standalone_ring_implant_gap(spec.name, resolved, pdk_info, spec.dbu)
     if spec.name == "diode":
@@ -3594,7 +3591,7 @@ _GENERATOR_SPECS: dict[str, _GeneratorSpec] = {
         dbu=0.001,
         validate=_res_array_validate,
         describe=_res_array_describe,
-        layer_params=_resistor_layer_params,
+        layer_params=_res_array_layer_params,
     ),
     "cap_array": _GeneratorSpec(
         name="cap_array",
