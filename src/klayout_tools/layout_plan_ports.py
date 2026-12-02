@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
 
@@ -101,7 +102,11 @@ def _netlist_derived_size_params(
 
     KLayout reports zero for the unspecified L and W of a bare SPICE resistor.
     Omitting those dimensions lets the generator apply its geometry defaults.
+    ``cap_array`` is solved from the digest capacitor's ``A``/``P`` instead --
+    see :func:`cap_plate_from_digest`.
     """
+    if generator == "cap_array":
+        return cap_plate_from_digest(device_params)[0]
     targets = _SIZE_PARAM_TARGETS.get(generator)
     if not targets:
         return {}
@@ -112,6 +117,59 @@ def _netlist_derived_size_params(
         if value_is_number and value > 0:
             resolved[gen_param] = float(value)
     return resolved
+
+
+#: Relative tolerance under which a negative plate discriminant counts as
+#: zero: a square plate's ``s*s - 4*A`` is exactly 0 in exact arithmetic but
+#: may round a hair negative for a non-integer side.
+_PLATE_DISCRIMINANT_REL_TOL = 1e-9
+
+
+def cap_plate_from_digest(
+    device_params: dict[str, Any],
+) -> tuple[dict[str, float], str | None]:
+    """Solve a ``cap_array`` unit plate from a digest capacitor's ``A``/``P``.
+
+    ``netlist_normalize`` carries a subcircuit-call capacitor's ``W``/``L``
+    onto ``A = W*L`` and ``P = 2*(W+L)`` and the digest keeps only that pair,
+    so the plate is solved back from it: ``w + h = P/2`` and ``w*h = A`` give
+    ``w, h = (s -+ sqrt(s*s - 4*A)) / 2`` with ``s = P/2``. The larger root
+    is returned as ``plate_w_um`` -- the digest does not record which of
+    ``W``/``L`` was which, so that assignment is the documented convention
+    (issue #8615).
+
+    Returns ``(params, None)`` when a plate is derivable, else ``({}, reason)``:
+    a non-positive or missing ``A``/``P`` (KLayout's "unset" zero for a bare
+    ``C1 n1 n2 <farads>`` card, or a class whose digest exposes neither) or a
+    pair no rectangle has (``A`` above the square's ``(P/4)**2``). The caller
+    keeps the generator default and surfaces ``reason`` in ``warnings[]``.
+    """
+    area = device_params.get("A")
+    perimeter = device_params.get("P")
+    if not (is_number(area) and is_number(perimeter)) or area <= 0 or perimeter <= 0:
+        return {}, (
+            f"the netlist capacitor reports A={area!r}, P={perimeter!r}, "
+            "which carries no plate geometry"
+        )
+    half = perimeter / 2.0
+    discriminant = half * half - 4.0 * area
+    if discriminant < -_PLATE_DISCRIMINANT_REL_TOL * half * half:
+        return {}, (
+            f"the netlist capacitor reports A={area!r}, P={perimeter!r}, "
+            "which no rectangle has"
+        )
+    root = math.sqrt(max(discriminant, 0.0))
+    return {"plate_w_um": (half + root) / 2.0, "plate_h_um": (half - root) / 2.0}, None
+
+
+def cap_array_draws_bank(params: dict[str, Any]) -> bool:
+    """True when a ``cap_array`` group's ``params`` draw one shared-plate bank
+    -- ``connect="parallel"`` or ``stack`` > 1 -- rather than ``num``
+    independent unit capacitors. A bank is *one* two-terminal netlist device
+    of ``num x C_unit``, so its netlist ``A``/``P`` describe the whole bank,
+    not the unit plate the generator sizes (issue #8615)."""
+    stack = params.get("stack", 1)
+    return params.get("connect") == "parallel" or (is_number(stack) and stack > 1)
 
 
 def diff_pair_leg_error(
