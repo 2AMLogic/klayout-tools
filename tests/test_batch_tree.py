@@ -375,3 +375,8 @@ def test_signoff_adapter_refuses_its_tree_with_its_own_error(
         sgb.GeneratorApprovalError, match="above the 3-byte cap; narrow the"
     ):
         sgb._select_tree(str(repo), approval)
+
+
+# The size cap and the ``request.json`` tarball (``measure_tree_within_cap``,
+# ``write_request_tarball``) live in ``tests/test_batch_tree_packaging.py``,
+# split out so this file keeps headroom under the 500-line file-size ratchet.

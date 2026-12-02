@@ -40,7 +40,7 @@ Like `klt synthesize`/`klt lvs`/`klt sim`, `klt place-and-route` takes a
   `local` or `batch` (the Spot batch fleet). See "Backend selection".
 - `--from-def <DEF>` — run *only* the DEF→GDS merge on an existing routed
   DEF (no OpenROAD stage). See
-  [Merging a committed routed DEF (`--from-def`)](#merging-a-committed-routed-def---from-def).
+  [Merging a committed routed DEF (`--from-def`)](#merging-a-committed-routed-def---from-def-issue-7721).
 - `--format` — `text` (default, a human-readable summary) or `json`.
 
 ## Engine
@@ -2202,8 +2202,8 @@ violation with no passing candidate is reported in
 **Known limits.** The pass reasons about area, width and spacing only: a
 patch narrower than the side it attaches to leaves a concave step, a *notch*
 geometry no rule modelled here scores — the same scoping trade-off PR
-#2075's `_landing_pad_side_um_for_layer` already documents for
-`gen-compose`. And because `status: "skipped"` is never reported as clean, a
+#2075's `_landing_pad_floor_um` already makes for `gen-compose`'s landing
+pads. And because `status: "skipped"` is never reported as clean, a
 run with no resolvable layer map or no curated deck says so explicitly
 rather than implying geometry it did not measure. Run `klt drc` on
 `gds_path` for the authoritative verdict either way — note that the
@@ -4542,8 +4542,8 @@ it in `src/klayout_tools/digital_fleet.py`:
 - **A digital-specific `JobDescription` builder + candidate-ranking merge
   step** (`digital_fleet.build_digital_job_description`,
   `digital_fleet.merge_candidate_results`/`rank_candidates`) — the same role
-  `sim.py`'s `_build_remote_job_description` plays for `klt sim`'s own fleet
-  use. One `DigitalCandidate` (RTL sources, `hdl_toplevel`, `pdk`,
+  `sim_remote.py`'s `_build_remote_job_description` plays for `klt sim`'s own
+  fleet use. One `DigitalCandidate` (RTL sources, `hdl_toplevel`, `pdk`,
   `floorplan`, `seed`, and an optional `DigitalVerification` step) becomes
   one `remote_transport.JobDescription` that uploads the RTL (+ testbench,
   when given) and runs `klt synthesize` → [`klt functional-verification`] →

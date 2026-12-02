@@ -11,11 +11,15 @@ and records what the public ``klt lvs`` reports for it (see
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 from pathlib import Path
 
 import pytest
 
 from helpers.librelane_corpus import corpus_root, requires_corpus
+from klayout_tools import lvs as lvs_module
+from klayout_tools import lvs_layout_form
 from klayout_tools.lvs import LvsError, rerun_lvs_report, run_lvs
 
 PLAIN_REF = """
@@ -198,6 +202,96 @@ def test_mixed_m_and_x_cards(tmp_path):
         json.dumps(_request(tmp_path, mixed, form="subckt-call", deck="sky130"))
     )
     assert report["status"] == "match", report["mismatches"]
+
+
+def _record_converted_temp_files(monkeypatch) -> list[str]:
+    """Record each temp netlist ``_convert_layout_netlist`` writes (asserting it
+    exists on return, so a later "it is gone" check cannot pass vacuously)."""
+    converted: list[str] = []
+    real_convert = lvs_layout_form._convert_layout_netlist
+
+    def recording_convert(*args, **kwargs):
+        text, temp_path = real_convert(*args, **kwargs)
+        assert os.path.exists(temp_path)
+        converted.append(temp_path)
+        return text, temp_path
+
+    monkeypatch.setattr(lvs_layout_form, "_convert_layout_netlist", recording_convert)
+    return converted
+
+
+def test_subckt_call_temp_netlist_is_removed_when_a_later_check_raises(
+    tmp_path, monkeypatch
+):
+    """Issue #8352: whatever raises between the ``subckt-call`` conversion
+    and the SPICE read, the converted temp netlist is removed and the error
+    surfaces unchanged."""
+    converted = _record_converted_temp_files(monkeypatch)
+
+    def refuse(*args, **kwargs):
+        raise LvsError("forced failure after the subckt-call conversion")
+
+    monkeypatch.setattr(lvs_module, "_reject_bare_deck_x_cards", refuse)
+
+    with pytest.raises(LvsError, match="forced failure after the subckt-call"):
+        run_lvs(json.dumps(_request(tmp_path, form="subckt-call", deck="sky130")))
+
+    assert len(converted) == 1
+    assert not os.path.exists(converted[0])
+
+
+def test_subckt_call_temp_netlist_is_removed_after_a_clean_run(tmp_path, monkeypatch):
+    """Issue #8352: the success path still removes the converted temp netlist
+    (the cleanup moved into ``_prepared_layout_netlist``)."""
+    converted = _record_converted_temp_files(monkeypatch)
+
+    report = run_lvs(json.dumps(_request(tmp_path, form="subckt-call", deck="sky130")))
+
+    assert report["status"] == "match", report["mismatches"]
+    assert len(converted) == 1
+    assert not os.path.exists(converted[0])
+
+
+BARE_RESISTOR_LAYOUT = """\
+.subckt top a b vsubs
+X1 a b vsubs res_high_po r=3627.97760
+.ends top
+"""
+BARE_RESISTOR_REFERENCE = """\
+.SUBCKT top a b vsubs
+R1 a b vsubs 3627.97760 res_high_po
+.ENDS top
+"""
+
+
+def test_subckt_call_without_layout_deck_leaves_no_temp_file(tmp_path, monkeypatch):
+    """Issue #8352, through the public request shape: ``layout.deck`` omitted,
+    so the bare resistor ``X`` card is refused *after* a successful conversion.
+    The diagnostic is unchanged and the private temp dir stays empty."""
+    scratch = tmp_path / "tmpdir"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    request = {
+        "layout": {
+            "netlist": _write(tmp_path / "layout.spice", BARE_RESISTOR_LAYOUT),
+            "top": "top",
+            "form": "subckt-call",
+        },
+        "reference": {
+            "netlist": _write(tmp_path / "ref.spice", BARE_RESISTOR_REFERENCE),
+            "top": "top",
+            "deck": "sky130",
+        },
+    }
+
+    with pytest.raises(
+        LvsError,
+        match=r"^layout netlist '.*/layout\.spice' contains resistor X card\(s\) "
+        r"X1 \(res_high_po\) that need `layout\.deck` to be read as resistor",
+    ):
+        run_lvs(json.dumps(request))
+
+    assert list(scratch.iterdir()) == []
 
 
 def test_form_is_replayed_by_rerun(tmp_path):

@@ -151,8 +151,18 @@ def _parse_row(raw_row: Any, where: str, group_ids: set[str]) -> dict[str, Any]:
             f"{where}.order must be a non-empty array of strings"
         )
 
-    spacing_um = _parse_nonneg_number(
-        raw_row.get("spacing_um", 0.0), f"{where}.spacing_um"
+    # ``spacing_um`` (issue #8613): the horizontal gap between adjacent
+    # groups in this row. An *absent* key (the default -- distinct from
+    # ``0.0``, which forces a flush row) parses to ``None``, asking Phase C
+    # to derive each pair's gap from the two groups' own declared clearance,
+    # the horizontal twin of the ``margin_um`` default below -- see
+    # ``layout_plan_execute._resolve_placement``. Unlike ``margin_um``, an
+    # explicit ``null`` is still a usage error: that has always been refused
+    # for ``spacing_um`` and this change only gives *omission* a new meaning.
+    spacing_um = (
+        _parse_nonneg_number(raw_row["spacing_um"], f"{where}.spacing_um")
+        if "spacing_um" in raw_row
+        else None
     )
 
     align = raw_row.get("align", "bottom")

@@ -33,6 +33,16 @@ from klayout_tools.layout_plan_execute import (
     exit_code_for,
 )
 from klayout_tools.lvs import run_lvs
+from test_gen_compose import _gen_block
+from test_gen_compose_cap_ladder import (
+    _MET3,
+    _assert_pad_inside_plate,
+    _boxes_containing,
+    _placed_block_boxes,
+    _placed_pin_um,
+    _read_top,
+    _top_cell_boxes,
+)
 
 _NETLIST = Path(__file__).parent / "data" / "glitch_filter_mixed_sky130.spice"
 
@@ -64,7 +74,13 @@ def _request(tmp_path, pdk_root):
             "id": "c1",
             "devices": [{"name": "1", "device_class": "SKY130_FD_PR__MODEL__CAP_MIM"}],
             "generator": "cap_array",
-            "params": {"num": 1},
+            # Pinned to the 5 x 5 default: the netlist sizes this capacitor
+            # 9 x 9 (W=9 L=9), which #8615 now derives -- and at that size
+            # the router leaves VDD33 unrouted at every row spacing tried
+            # (#8625). The pin keeps this file's routing/LVS/DRC acceptance
+            # on the case it was written for; the divergence warning it
+            # produces is asserted in the routes test below.
+            "params": {"num": 1, "plate_w_um": 5.0, "plate_h_um": 5.0},
         },
     ]
     for gid, cls, num, w in (
@@ -178,6 +194,14 @@ def test_mixed_six_device_block_routes_under_default_routing(tmp_path, pdk_root)
     assert exit_code_for(response) == 0
     assert response["unrouted_nets"] == []
     assert response["unmapped_netlist_nets"] == []
+    # The pinned 5 x 5 plate diverges from the netlist-derived 9 x 9 (#8615)
+    # -- reported, never silent.
+    assert [w for w in response["warnings"] if "plate_" in w] == [
+        "device_groups (id 'c1').params.plate_w_um override (5.0) diverges from "
+        "the netlist-derived value (9.0)",
+        "device_groups (id 'c1').params.plate_h_um override (5.0) diverges from "
+        "the netlist-derived value (9.0)",
+    ], response["warnings"]
 
 
 def test_mixed_block_rows_reordered_still_routes(tmp_path, pdk_root):
@@ -379,3 +403,45 @@ def test_mixed_six_device_block_drc_clean_curated_sky130(tmp_path, pdk_root):
         "67/20",  # li1
         "68/20",  # met1 (the primary routing plane)
     } <= checked, sorted(checked)
+
+
+def test_mixed_block_cap_landing_pads_sit_inside_the_plate_once_each(
+    tmp_path, pdk_root
+):
+    """#8616: the capacitor's `C0_BOT` met3 landing pad is wholly inside the
+    placed bottom plate, and each pin's met3 landing pad is drawn once.
+
+    Pre-fix the pad was centred on `C0_BOT` at the plate's very edge
+    (0.245um of it outside -- one `m3.3ab` under the PDK's own
+    `sky130A.lydrc`, which the curated deck does not model), and the top
+    cell carried 2 identical copies of it and 6 of the `C0_TOP` pad (one
+    per hop, per leg sharing the pin).
+    """
+    request = _request(tmp_path, pdk_root)
+    response = execute_layout_plan_document(request, request_dir=str(tmp_path))
+    assert exit_code_for(response) == 0
+    gds = request["options"]["output"]
+
+    # Where the block's own capacitor terminals ended up in the composed
+    # frame: a real `klt gen cap_array` with the group's resolved params,
+    # placed like the block was.
+    caps_group = next(g for g in response["device_groups"] if g["id"] == "c1")
+    caps = _gen_block(
+        tmp_path, pdk_root, "cap_array", "c1_ports", **caps_group["resolved_params"]
+    )
+
+    layout, top = _read_top(gds, request["options"]["cell_name"])
+    pins = {
+        p["name"]: _placed_pin_um(layout, top, "c1", (p["x_um"], p["y_um"]))
+        for p in caps["ports"]
+    }
+    (plate,) = _placed_block_boxes(layout, top, "c1", _MET3)
+    bot_pads = _boxes_containing(layout, top, _MET3, pins["C0_BOT"])
+    assert len(bot_pads) == 1, bot_pads
+    _assert_pad_inside_plate(bot_pads[0], plate)
+
+    # One met3 landing pad at `C0_TOP` too (down from six), and no met3
+    # landing pad in the composed top cell duplicates another.
+    assert len(_boxes_containing(layout, top, _MET3, pins["C0_TOP"])) == 1
+    met3_boxes = _top_cell_boxes(layout, top, _MET3)
+    assert len(met3_boxes) == len(set(met3_boxes)), met3_boxes

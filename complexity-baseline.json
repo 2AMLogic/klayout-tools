@@ -114,11 +114,6 @@
       "complexity": 18
     },
     {
-      "file": "src/klayout_tools/components.py",
-      "function": "_components_for_cell",
-      "complexity": 13
-    },
-    {
       "file": "src/klayout_tools/decks/extraction.py",
       "function": "device_recognition_layers",
       "complexity": 12
@@ -149,19 +144,9 @@
       "complexity": 11
     },
     {
-      "file": "src/klayout_tools/equiv.py",
-      "function": "_resolve_side",
-      "complexity": 11
-    },
-    {
       "file": "src/klayout_tools/equiv_sequential.py",
       "function": "_run_sequential",
       "complexity": 14
-    },
-    {
-      "file": "src/klayout_tools/equiv.py",
-      "function": "run_equiv",
-      "complexity": 15
     },
     {
       "file": "src/klayout_tools/erc.py",
@@ -509,21 +494,6 @@
       "complexity": 19
     },
     {
-      "file": "src/klayout_tools/place_and_route_request.py",
-      "function": "_validate_constraints",
-      "complexity": 13
-    },
-    {
-      "file": "src/klayout_tools/place_and_route_request.py",
-      "function": "_validate_macros",
-      "complexity": 17
-    },
-    {
-      "file": "src/klayout_tools/place_and_route_request.py",
-      "function": "_validate_power",
-      "complexity": 28
-    },
-    {
       "file": "src/klayout_tools/place_and_route_script.py",
       "function": "_stage_script_lines",
       "complexity": 14
@@ -629,11 +599,6 @@
       "complexity": 18
     },
     {
-      "file": "src/klayout_tools/socket_check.py",
-      "function": "_validate_pins",
-      "complexity": 14
-    },
-    {
       "file": "src/klayout_tools/stats.py",
       "function": "_instance_weights",
       "complexity": 14
@@ -652,11 +617,6 @@
       "file": "src/klayout_tools/synthesize.py",
       "function": "run_synthesize",
       "complexity": 16
-    },
-    {
-      "file": "src/klayout_tools/trajectory.py",
-      "function": "_validate_record",
-      "complexity": 13
     },
     {
       "file": "src/klayout_tools/verilog_netlist.py",

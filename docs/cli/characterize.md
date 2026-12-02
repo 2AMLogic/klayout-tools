@@ -1010,6 +1010,11 @@ state it measured so the limitation is visible rather than implied.
       "probe": "ok",
       "reason": null
     },
+    "netlist_closure": [
+      { "path": ".klt/characterize/testbench.spice", "scope": "repo", "sha256": "<hex>" },
+      { "path": "cells.spice", "scope": "repo", "sha256": "<hex>" },
+      { "target": "$PDK_ROOT/sky130A/libs.tech/ngspice/sky130.lib.spice", "sha256": null, "unhashed_reason": "pdk_root" }
+    ],
     "window": { "settle_ns": 3.6, "tran_step_ns": 0.001 }
   },
   "comparison": null,
@@ -1042,9 +1047,22 @@ each a full `len(index_1) x len(index_2)` `values` matrix — and so is
 | `leakage` | object \| null | Single-cell form: `cells[0].leakage`; `null` in batch mode. `cell_leakage_power_pw` (the mean over states) and `states[]` of `{when, inputs, value_pw}`, one per input state. |
 | `liberty` | object | `path` (the emitted file — a **plain absolute string**, see below), `sha256` (bare-hex SHA-256 of that file's bytes, via the shared `sha256_file`; re-hash the file to detect an in-place edit after the run — additive, no `schema_version` bump), `library_name`, `cell_count`, `time_unit`, `capacitive_load_unit`, and `roundtrip`. |
 | `liberty.roundtrip` | object | `{engine, status, message, probe_netlist}`. See "Round-trip verification". |
-| `simulation` | object \| null | Single-cell form: `cells[0].simulation`; `null` in batch mode. The generated artifacts (plain absolute strings) plus the `klt sim` corner's own `corner_id`/`status`/`runtime_s`, the engine, its major version, `engine_build` (the full build identity -- version banner and binary sha256 -- copied verbatim from the sim report's `environment.engine_build`, shaped as in [`sim.md`](sim.md); `null` when the report has none, e.g. xyce), and the resolved transient `window`. |
+| `simulation` | object \| null | Single-cell form: `cells[0].simulation`; `null` in batch mode. The generated artifacts (plain absolute strings) plus the `klt sim` corner's own `corner_id`/`status`/`runtime_s`, the engine, its major version, `engine_build` (the full build identity -- version banner and binary sha256 -- copied verbatim from the sim report's `environment.engine_build`, shaped as in [`sim.md`](sim.md); `null` when the report has none, e.g. xyce), the netlist closure (below), and the resolved transient `window`. |
 | `comparison` | object \| null | The `--compare-to` report (see "Accuracy against a vendor library"); `null` when not asked for. |
-| `provenance` | object | The shared reproducibility block from [`../json-contract.md`](../json-contract.md). `pdk` is best-effort from `models.pdk`/`pdk_root` (else `null`); `input` pins the (first) cell's netlist (`role: "netlist"`). |
+| `provenance` | object | The shared reproducibility block from [`../json-contract.md`](../json-contract.md). `pdk` is best-effort from `models.pdk`/`pdk_root` (else `null`); `input` pins the **first successful cell's** netlist (`role: "netlist"`) -- the whole batch in the common case of one library-wide SPICE file, but blind to an edit of any later cell's own file. A batch consumer pins each cell through its own `cells[].simulation.netlist_closure` (below) instead. |
+
+`cells[].simulation.netlist_closure` (issue #8612) is that cell's own `klt
+sim` report's `environment.netlist_closure`, copied verbatim -- entry order,
+`path`/`scope`, the raw `sha256` digests and any `unhashed_reason` are all
+preserved, shaped as in [`sim.md`](sim.md#environmentnetlist_closure-issue-2799).
+It starts with the generated testbench and then lists the resolved cell netlist
+and its transitive `.include`/`.inc` closure, so it pins exactly the bytes this
+cell's tables were characterized from -- which `provenance.input.content_hash`
+does only for the first cell. The closure belongs to the report
+`simulation.report` names (for a split grid, its first leg). When that report
+could not resolve the closure, `simulation.netlist_closure_error` carries the
+message instead; a report that predates #2799 has neither key, and so does
+`simulation`.
 
 `cells[].cell` is the echo of the resolved cell: `name`, `subckt`, `netlist`
 (the `{path, scope}` envelope — an *input*, same shape as `klt sim`'s own

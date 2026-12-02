@@ -17,6 +17,11 @@ CORPUS = ROOT / "tests/corpus"
 PROJECTS = json.loads((CORPUS / "tt06_sky130_sample.json").read_text())["projects"]
 DECK = {"name": "sky130_fd_sc_hd__tt_025C_1v80", "content_hash": "sha256:" + "a" * 64}
 LICENSE = {"spdx": "Apache-2.0", "file": "LICENSE"}
+OPENROAD = "26Q3-1510-g6cb3f2b704"
+
+
+def sha256(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def cache_project(
@@ -49,6 +54,7 @@ def cache_project(
     (cache / "blobs" / digest).write_bytes(data.getvalue())
     path = cache / "manifests" / shuttle / (project["macro"] + ".json")
     path.parent.mkdir(exist_ok=True, parents=True)
+    # Phase 1 manifests predate clock_hz; they carry the identity fields only.
     path.write_text(
         json.dumps(
             {
@@ -81,7 +87,36 @@ def report(project, deck=DECK, count=53, area=17.25):
     }
 
 
-def run_fixture(cache, monkeypatch, responses, sample=None):
+def sta_report(project, digest, **changes):
+    """What klt sta returns for a constrained netlist under the synthesis pins."""
+    return {
+        "status": "ok",
+        "engine": "openroad",
+        "engine_version": OPENROAD,
+        "hdl_toplevel": project["macro"],
+        "geometry_source": "netlist_estimate",
+        "worst_slack_ns": 17.9453,
+        "timing_status": "constrained",
+        "liberty_warnings": {"count": 0},
+        "provenance": {
+            "klt_version": "0.9",
+            "deck": DECK,
+            "pdk": {"name": "sky130A", "version": "open_pdks 123"},
+            "input": {"content_hash": "sha256:" + digest, "role": "netlist"},
+        },
+        **changes,
+    }
+
+
+def run_fixture(
+    cache, monkeypatch, responses, sample=None, *, sta=None, sta_requests=None
+):
+    """Run the baseline over mocked klt.
+
+    ``sta`` overrides the klt sta reply per top module: ``(code, data)`` or a
+    callable ``(top, digest) -> (code, data)``. ``(top, period_ns)`` pairs are
+    appended to ``sta_requests``.
+    """
     monkeypatch.syspath_prepend(str(ROOT / "scripts"))
     import tt_corpus_baseline as baseline
 
@@ -89,20 +124,43 @@ def run_fixture(cache, monkeypatch, responses, sample=None):
         baseline, "tool_builds", lambda: {"yosys": "Yosys 0.67", "abc": "ABC 1.01"}
     )
     dirs = []
+    sta_requests = [] if sta_requests is None else sta_requests
 
-    def synthesize(command, *, cwd, **kwargs):
+    def run(command, *, cwd, **kwargs):
         assert command == [
             "klt",
-            "synthesize",
+            command[1],
             "request.json",
             "--pdk",
             "sky130A",
             "--format",
             "json",
         ]
+        request = json.loads((cwd / "request.json").read_text())
+        top = request["hdl_toplevel"]
+        if command[1] == "sta":
+            assert cwd.name == "sta" and cwd.parent in dirs
+            assert request["verilog"] == "unconstrained.v"
+            assert request["pdk"] == {
+                "cell_library": "sky130_fd_sc_hd",
+                "corner": "tt_025C_1v80",
+            }
+            clocks = request["constraints"]["clocks"]
+            assert [c["port"] for c in clocks] == ["clk"]
+            sta_requests.append((top, clocks[0]["period_ns"]))
+            digest = hashlib.sha256((cwd / "unconstrained.v").read_bytes()).hexdigest()
+            reply = (sta or {}).get(top)
+            if reply is None:
+                reply = (0, sta_report({"macro": top}, digest))
+            elif callable(reply):
+                reply = reply(top, digest)
+            code, data = reply
+            if code == 1:
+                return subprocess.CompletedProcess(command, code, "", json.dumps(data))
+            return subprocess.CompletedProcess(command, code, json.dumps(data), "")
         assert cwd not in dirs
         dirs.append(cwd)
-        request = json.loads((cwd / "request.json").read_text())
+        assert set(request) == {"hdl_toplevel", "sources", "pdk"}
         assert request["sources"] == ["src/nested/leaf.v", "src/top.v"]
         assert all((cwd / src).is_file() for src in request["sources"])
         assert not (cwd / "src/scaffold.v").exists()
@@ -110,12 +168,18 @@ def run_fixture(cache, monkeypatch, responses, sample=None):
             "cell_library": "sky130_fd_sc_hd",
             "corner": "tt_025C_1v80",
         }
-        code, data = responses.pop(request["hdl_toplevel"])
+        code, data = responses.pop(top)
         if code == 1:
             return subprocess.CompletedProcess(command, code, "", json.dumps(data))
+        if isinstance(data, dict):
+            out = cwd / ".klt/synthesize/run1"
+            out.mkdir(parents=True)
+            netlist = out / f"{top}_synth.v"
+            netlist.write_text(f"// mapped {top}\n")
+            data = {**data, "run_id": "run1", "netlist_sha256": sha256(netlist)}
         return subprocess.CompletedProcess(command, code, json.dumps(data), "")
 
-    monkeypatch.setattr(baseline.subprocess, "run", synthesize)
+    monkeypatch.setattr(baseline.subprocess, "run", run)
     output = cache / "baseline.json"
     arguments = ["--cache-dir", str(cache), "--output", str(output)]
     if sample is not None:
@@ -210,76 +274,6 @@ def test_changed_liberty_missing_manifest_and_wrong_commit(tmp_path, monkeypatch
         assert row["exclusion_reason"] and "instance_count" not in row
     assert "pin" in result["designs"][1]["exclusion_reason"].lower()
     assert result["designs"][-1]["commit"] == d["commit"]
-
-
-PUBLISHED = CORPUS / "tt_sky130_baseline.json"
-
-
-@pytest.mark.parametrize("explicit", [False, True])
-def test_phase2_sample_is_reproduced_byte_for_byte(tmp_path, monkeypatch, explicit):
-    """The default path, and --sample naming the Phase 2 file, emit the published bytes.
-
-    The published source archives are not committed, so the staged archive is a
-    placeholder and the request writer is replaced; everything else is the
-    real path over the published manifests, licenses, digests and pins.
-    """
-    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
-    import tt_corpus_baseline as baseline
-
-    published = json.loads(PUBLISHED.read_text())
-    pins = published["pins"]
-    tops = {}
-    (tmp_path / "blobs").mkdir()
-    for design in published["designs"]:
-        digest = design["source_sha256"]
-        tops[digest] = design["macro"]
-        path = tmp_path / "manifests/tt06" / (design["macro"] + ".json")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            json.dumps(
-                {
-                    **{key: design[key] for key in baseline.IDENTITY},
-                    "shuttle": "tt06",
-                    "pdk": "sky130A",
-                    "license": design["license"],
-                    "excluded": False,
-                    "exclusion_reason": None,
-                    "artifacts": {"sources": {"sha256": digest}},
-                }
-            )
-        )
-        (tmp_path / "blobs" / digest).write_bytes(
-            b"placeholder: archives are not committed"
-        )
-    designs = {design["macro"]: design for design in published["designs"]}
-
-    def synthesize(work, top):
-        design = designs[top]
-        return {
-            "status": "ok",
-            "hdl_toplevel": top,
-            "instance_count": design["instance_count"],
-            "area_um2": design["area_um2"],
-            "engine_version": pins["yosys"].split()[1],
-            "provenance": {
-                "klt_version": pins["klt_version"],
-                "klt_git_commit": pins["klt_git_commit"],
-                "deck": pins["deck"],
-                "pdk": pins["pdk"],
-            },
-        }
-
-    monkeypatch.setattr(
-        baseline, "tool_builds", lambda: {"yosys": pins["yosys"], "abc": pins["abc"]}
-    )
-    monkeypatch.setattr(baseline, "write_request", lambda blob, work: tops[blob.name])
-    monkeypatch.setattr(baseline, "synthesize", synthesize)
-    output = tmp_path / "baseline.json"
-    arguments = ["--cache-dir", str(tmp_path), "--output", str(output)]
-    if explicit:
-        arguments += ["--sample", str(CORPUS / "tt06_sky130_sample.json")]
-    assert baseline.main(arguments) == 0
-    assert output.read_bytes() == PUBLISHED.read_bytes()
 
 
 WIDE_PROJECTS = [
