@@ -39,9 +39,7 @@ def refuse_unsupported(
                 f"the {RUNSET_ENGINE} engine delegates the whole compare to "
                 "the PDK's own runset"
             )
-    # ``reference.form: "subckt-call"`` (+ ``deck``/``device_map``) converts the
-    # reference with the "klayout" engine's own conversion before the runset
-    # sees it; every other ``reference.*`` key stays refused.
+    # Only subckt-call conversion consumes deck and device_map.
     ref_form = ref_spec.get("form", "plain-element")
     if ref_form not in _RUNSET_REFERENCE_FORMS:
         raise LvsError(
@@ -55,7 +53,12 @@ def refuse_unsupported(
     if "device_map" in ref_spec and not isinstance(ref_spec["device_map"], dict):
         raise LvsError("request.reference.device_map must be a JSON object")
     for side, spec, allowed, why in (
-        ("layout", layout_spec, ("file", "top"), "the runset does its own extraction"),
+        (
+            "layout",
+            layout_spec,
+            ("file", "top", "abstract_cells"),
+            "the runset does its own extraction",
+        ),
         (
             "reference",
             ref_spec,

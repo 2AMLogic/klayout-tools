@@ -31,6 +31,16 @@ from klayout_tools.layout_plan_execute import (
     exit_code_for,
 )
 from klayout_tools.lvs import run_lvs
+from test_gen_compose import _gen_block
+from test_gen_compose_cap_ladder import (
+    _MET3,
+    _assert_pad_inside_plate,
+    _boxes_containing,
+    _placed_block_boxes,
+    _placed_pin_um,
+    _read_top,
+    _top_cell_boxes,
+)
 
 _NETLIST = Path(__file__).parent / "data" / "glitch_filter_mixed_sky130.spice"
 
@@ -327,3 +337,45 @@ def test_mixed_six_device_block_drc_clean_curated_sky130(tmp_path, pdk_root):
         "67/20",  # li1
         "68/20",  # met1 (the primary routing plane)
     } <= checked, sorted(checked)
+
+
+def test_mixed_block_cap_landing_pads_sit_inside_the_plate_once_each(
+    tmp_path, pdk_root
+):
+    """#8616: the capacitor's `C0_BOT` met3 landing pad is wholly inside the
+    placed bottom plate, and each pin's met3 landing pad is drawn once.
+
+    Pre-fix the pad was centred on `C0_BOT` at the plate's very edge
+    (0.245um of it outside -- one `m3.3ab` under the PDK's own
+    `sky130A.lydrc`, which the curated deck does not model), and the top
+    cell carried 2 identical copies of it and 6 of the `C0_TOP` pad (one
+    per hop, per leg sharing the pin).
+    """
+    request = _request(tmp_path, pdk_root)
+    response = execute_layout_plan_document(request, request_dir=str(tmp_path))
+    assert exit_code_for(response) == 0
+    gds = request["options"]["output"]
+
+    # Where the block's own capacitor terminals ended up in the composed
+    # frame: a real `klt gen cap_array` with the group's resolved params,
+    # placed like the block was.
+    caps_group = next(g for g in response["device_groups"] if g["id"] == "c1")
+    caps = _gen_block(
+        tmp_path, pdk_root, "cap_array", "c1_ports", **caps_group["resolved_params"]
+    )
+
+    layout, top = _read_top(gds, request["options"]["cell_name"])
+    pins = {
+        p["name"]: _placed_pin_um(layout, top, "c1", (p["x_um"], p["y_um"]))
+        for p in caps["ports"]
+    }
+    (plate,) = _placed_block_boxes(layout, top, "c1", _MET3)
+    bot_pads = _boxes_containing(layout, top, _MET3, pins["C0_BOT"])
+    assert len(bot_pads) == 1, bot_pads
+    _assert_pad_inside_plate(bot_pads[0], plate)
+
+    # One met3 landing pad at `C0_TOP` too (down from six), and no met3
+    # landing pad in the composed top cell duplicates another.
+    assert len(_boxes_containing(layout, top, _MET3, pins["C0_TOP"])) == 1
+    met3_boxes = _top_cell_boxes(layout, top, _MET3)
+    assert len(met3_boxes) == len(set(met3_boxes)), met3_boxes

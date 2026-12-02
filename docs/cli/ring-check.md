@@ -27,13 +27,13 @@ klt ring-check <file> (--layers <json> | --pdk <pdk>) [--region <json>] [--top <
 - `--top` -- optional. The top cell to check when the stream has more than
   one; omit to check every top cell. A named cell that is absent exits `1`.
 - `--ignore-enclosed` -- optional, off by default. See ["A guard/tap ring
-  usually encloses geometry -- `--ignore-enclosed`"](#a-guardtap-ring-usually-encloses-geometry---ignore-enclosed)
+  usually encloses geometry -- `--ignore-enclosed`"](#a-guardtap-ring-usually-encloses-geometry------ignore-enclosed)
   below; without it, a ring that encloses same-layer geometry (the normal
   case for a ring drawn around a real device) reports `"broken"` even though
   the ring itself is unbroken.
 - `--cells` -- optional, repeatable. An **exact** cell name; restricts the
   ring geometry to the selected cells' subtrees. See ["Scoping the ring to
-  named cells"](#scoping-the-ring-to-named-cells---cells). Omit for no scope
+  named cells"](#scoping-the-ring-to-named-cells------cells). Omit for no scope
   (existing behaviour, unchanged). An empty/whitespace name or a name absent
   from the stream exits `1`.
 - `--format` -- `text` (default, a human-readable summary) or `json`.
@@ -217,7 +217,7 @@ exactly one hole** -- a proper closed annulus. Every other outcome is a
 
 With `--ignore-enclosed` set, this classification runs on a reduced polygon
 list: any polygon lying strictly inside another polygon's hole is dropped
-first (see [`--ignore-enclosed`](#a-guardtap-ring-usually-encloses-geometry---ignore-enclosed)
+first (see [`--ignore-enclosed`](#a-guardtap-ring-usually-encloses-geometry------ignore-enclosed)
 above), so `polygon_count`/`hole_count` in a resulting violation reflect that
 reduced set, not the raw merge.
 

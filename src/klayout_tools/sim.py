@@ -82,7 +82,6 @@ import re
 import signal
 import subprocess
 import tempfile
-import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -100,6 +99,7 @@ from . import (
     ngspice_build,
     output_lock,
     sim_ac_waveform,
+    sim_batch_complete,
     sim_batch_history,
     sim_batch_pdk,
     sim_batch_resume,
@@ -194,9 +194,9 @@ from .pdk import PdkNotFoundError, find_pdk
 from .pdk_families import pdk_variant_family
 from .remote_launcher import RemoteLauncher as RemoteLauncher
 from .remote_launcher import RemoteLaunchError as RemoteLaunchError
+from .sim_alter_scan import AlterNetlistScan
 from .sim_attach import apply_attach as _apply_attach
 from .sim_batch import (
-    _remove_shard_manifest,
     _run_batch,
     _run_batch_fleet,
     _validate_batch_models_lib,
@@ -276,6 +276,7 @@ from .sim_echo_checks import (  # noqa: F401 -- codes stay public on ``sim``
     OPTIONS_UNSUPPORTED_WORKER_CODE,
     PARAMS_UNSUPPORTED_WORKER_CODE,
     SUPPLY_PRECISION_UNSUPPORTED_WORKER_CODE,
+    WAVEFORM_VECTORS_UNSUPPORTED_WORKER_CODE,
     _require_nodeset_echo,
     _require_options_echo,
     _require_params_echo,
@@ -293,6 +294,7 @@ from .sim_environment_report import (
 )
 from .sim_expr_hint import unsupported_function_hint
 from .sim_expr_log import expr_control_lines
+from .sim_memory_cap import MAX_WORKERS_ENV as MAX_WORKERS_ENV
 
 #: Moved to ``sim_mismatch_activity`` (issue #8020) so this module stays
 #: under its per-file size ratchet; re-exported here -- self-aliased where
@@ -515,14 +517,10 @@ SCHEMA_VERSION = 3
 DEFAULT_TIMEOUT_S = 120
 
 
-#: Every ``diagnostics[].code`` this command can emit -- the authoritative
-#: vocabulary ``options.fail_on_diagnostic`` is validated against (issue
-#: #2492), and the table ``docs/cli/sim.md``'s "Failure classification"
-#: section documents. An explicit literal, so the vocabulary is readable in
-#: one place; ``test_sim.py`` asserts it stays a superset of every code the
-#: emitting modules (classifier tables, unrun-report paths, report-level
-#: hints) can produce, resolving codes emitted through a named constant or
-#: ``_unrun_corner_report`` (see :data:`_GRADING_MARKER_CODES`).
+#: The selectable vocabulary for ``options.fail_on_diagnostic`` (issue #2492).
+#: The "Failure classification" table in ``docs/cli/sim.md`` documents these
+#: codes. The drift guard in ``test_sim.py`` checks the emission sites against
+#: this set and the emitted-only :data:`_GRADING_MARKER_CODES`.
 DIAGNOSTIC_CODES: frozenset[str] = frozenset(
     {
         # ngspice/Xyce log classifiers (`_DIAGNOSTIC_PATTERNS`,
@@ -559,16 +557,6 @@ DIAGNOSTIC_CODES: frozenset[str] = frozenset(
         "measurement_absent",
         "unknown",
         "op_metastable",  # `analysis.op_check` (issue #5077); a warning
-        # Opt-in convergence retry record (`options.retry_on_convergence_error`,
-        # issue #2973), attached by `_run_corner_with_retry` after the retry ran.
-        "convergence_retry",
-        # Waveform JSON conversion skipped over options.waveform_max_bytes
-        # (issue #3211); always a warning.
-        "waveform_too_large",
-        # `options.waveform_vectors` (#8317): an unknown selected vector, and
-        # an off-host worker that ignored the option; both warnings.
-        sim_waveform_artifact.VECTORS_MISSING_CODE,
-        "waveform_vectors_unsupported_worker",
         # Incomplete `noise.mechanism` decomposition (#5553); warning.
         "noise_mechanism_incomplete",
         # Step-sequence outcomes (`analysis_steps[]`, issue #2482), synthesized
@@ -622,15 +610,23 @@ INCONCLUSIVE_DIAGNOSTIC_CODE = "inconclusive"
 #: ``options.waveform_max_bytes`` and the JSON conversion is skipped (#3211).
 WAVEFORM_TOO_LARGE_CODE = "waveform_too_large"
 
-#: Grading markers and post-grading information are emitted downstream of
-#: ``options.fail_on_diagnostic`` matching. Keep these codes outside the
-#: selectable vocabulary. The drift guard derives them from emission sites.
+#: The record ``_run_corner_with_retry`` attaches after a retry (#2973).
+CONVERGENCE_RETRY_DIAGNOSTIC_CODE = "convergence_retry"
+
+#: Emitted codes that callers cannot select (issue #8552). The grading markers
+#: describe an inconclusive corner or measurement. The remaining codes record
+#: recovery, retry or waveform information after the corner is graded.
+#: See :mod:`klayout_tools.sim_fail_on_diagnostic` for the drift guard.
 _GRADING_MARKER_CODES: frozenset[str] = frozenset(
     {
         INCONCLUSIVE_DIAGNOSTIC_CODE,
         IMPLAUSIBLE_DIAGNOSTIC_CODE,
         MARGIN_AMBIGUOUS_DIAGNOSTIC_CODE,
         sim_homotopy.DC_HOMOTOPY_RECOVERY_CODE,
+        WAVEFORM_TOO_LARGE_CODE,
+        sim_waveform_artifact.VECTORS_MISSING_CODE,
+        WAVEFORM_VECTORS_UNSUPPORTED_WORKER_CODE,
+        CONVERGENCE_RETRY_DIAGNOSTIC_CODE,
     }
 )
 
@@ -724,30 +720,6 @@ def yield_host_default_backend(
         return "local"
     return backend
 
-
-#: Assumed ngspice worker-thread count used to derive the ``local-parallel``
-#: backend's conservative default ``max_workers`` -- see :func:`_default_max_workers`.
-#: Each ``ngspice -b`` process is itself internally multi-threaded (BLAS/matrix
-#: solve), so a naive one-worker-per-corner pool oversubscribes a small box
-#: immediately (see #253/#168's design note); this factor is a deliberately
-#: conservative estimate, not a measured value.
-_ASSUMED_THREADS_PER_NGSPICE = 8
-
-#: Host-level upper bound on the ``local-parallel`` worker pool (issue #2286),
-#: read from the environment rather than from any request document: the box a
-#: sweep happens to land on is a property of the *host*, not of the design
-#: being simulated, and the callers that oversubscribe a shared box (this
-#: package's own test suite, agent-driven runs) are exactly the ones that never
-#: pass ``--max-workers``. Set it once in the shared box's environment and
-#: every entry point -- CLI, library call, ``pytest`` -- is bounded by it. See
-#: :func:`_host_max_workers_cap` and docs/cli/sim.md's "Useful on a
-#: workstation, harmful on a shared worker" section.
-MAX_WORKERS_ENV = "KLT_SIM_MAX_WORKERS"
-
-#: Clamp notices already printed for the sweep in progress, plus its guard --
-#: see :func:`_worker_cap_notice`/:func:`_reset_worker_cap_notices`.
-_WORKER_CAP_NOTICES_EMITTED: set[str] = set()
-_WORKER_CAP_NOTICE_LOCK = threading.Lock()
 
 #: Recognised ``.meas`` failure line, e.g.
 #: `` .meas tran vout_high find v(out) when v(out)=5 failed!``
@@ -2562,10 +2534,9 @@ def _prepare_sim_request(
     # before any corner is dispatched -- rather than surfacing from inside a
     # `hosts > 1` shard thread once work is already in flight. The value
     # itself is re-read (never cached) where the pool is actually sized, in
-    # `_resolve_max_workers`. Resetting the notice dedupe here scopes "say so
-    # once" to this sweep rather than to the process.
-    _host_max_workers_cap()
-    _reset_worker_cap_notices()
+    # resolve_max_workers. Reset the notice state once per sweep.
+    sim_memory_cap.host_max_workers_cap()
+    sim_memory_cap.reset_worker_cap_notices()
 
     budget_s = budget_s if budget_s is not None else options.get("wall_clock_budget_s")
     if budget_s is not None:
@@ -3137,14 +3108,13 @@ def _run_sim_corners(
         checkpoint_path, resume=bool(resume), fingerprint=shard_fingerprint
     )
 
-    # Issue #5775: a sharded batch run keeps its shard map even without
-    # `--resume` (issue #3896), so `--resume` harvests it *before* the
-    # dispatch set is computed -- collecting the shards whose remote jobs
-    # are already terminal and shrinking `dispatch_points` to what is
-    # genuinely outstanding. Skipped for `--attach` (the explicit re-attach
-    # form), `--submit-only` (refused with `--resume` before any S3 write)
-    # and `--dry-run` (which must not touch S3 at all).
-    harvested_version, harvested_env = sim_batch_resume.maybe_harvest_resume_shards(
+    # #5775/#8379: `--resume` harvests a retained map or reuses a completion record
+    # (sim_batch_complete) before dispatch; digests are frozen first for its identity.
+    netlist_digests = sim_env_report.NetlistDigests.capture(
+        request, netlist_path, repo_root=repo_root
+    )
+    harvested_version, harvested_env = sim_batch_complete.reuse_or_harvest(
+        netlist_sha=sim_batch_complete.netlist_identity(netlist_digests),
         resume=resume,
         backend=backend,
         checkpoint=checkpoint,
@@ -3200,9 +3170,6 @@ def _run_sim_corners(
     )
     # The final backend determines which OSDI files are local. Freeze all
     # input digests together before the probe or any corner can run.
-    netlist_digests = sim_env_report.NetlistDigests.capture(
-        request, netlist_path, repo_root=repo_root
-    )
     model_digests = sim_env_report.ModelInputDigests.capture(
         models_lib, osdi_preload, corner_section_libs
     )
@@ -3622,11 +3589,15 @@ def _run_sim_corners(
         and corners_lost == 0
         and not sharded_attach
     ):
-        # Issue #3300: nothing left to re-attach to. A sharded `--attach`
-        # keeps its map (issue #4721): a multi-leg caller (`klt pex --attach`)
-        # interrupted after this leg collected still needs it on the next
-        # attach, and removes the maps once its whole run succeeded.
-        _remove_shard_manifest(artifacts_dir)
+        # #8379: record for `--resume`, drop the map (#3300); sharded `--attach` keeps
+        sim_batch_complete.finish(
+            artifacts_dir,
+            shard_fingerprint,
+            corner_points,
+            corners,
+            engine_version,
+            sim_batch_complete.netlist_identity(netlist_digests),
+        )
 
     if checkpoint is not None:
         if corners_skipped == 0 and corners_lost == 0:
@@ -4810,13 +4781,14 @@ def _run_local(
     tracks the engine version from the last corner that reports one. ``request``
     is read only for ``options.mem_per_worker_mb`` (issue #8357).
     """
-    workers = _resolve_max_workers(max_workers) if parallel else 1
+    workers = sim_memory_cap.resolve_max_workers(max_workers) if parallel else 1
     measure_peak_rss = not concurrent_shards and min(workers, len(corner_points)) <= 1
     memory_kill_context = sim_memory_kill.bind_context(workers, request)
 
     if probe_abort is not None:
         if parallel:
-            _resolve_max_workers(max_workers)  # Keep the host's clamp notice.
+            # Keep the host's clamp notice.
+            sim_memory_cap.resolve_max_workers(max_workers)
         corners = [
             _unrun_corner_report(
                 point,
@@ -4921,117 +4893,6 @@ def _run_local_corners_sequentially(
     return corners, engine_version
 
 
-def _host_max_workers_cap() -> int | None:
-    """The host-level ``local-parallel`` worker cap, or ``None`` when unset.
-
-    Read from ``$KLT_SIM_MAX_WORKERS`` (:data:`MAX_WORKERS_ENV`) on every
-    call -- never cached at import time -- so a library caller that sets the
-    variable between two :func:`run_sim` invocations gets what it asked for,
-    and so a test can set/clear it (``monkeypatch.setenv``/``delenv``)
-    without any reset hook. Unset (or set to the empty/whitespace-only
-    string, which is what ``KLT_SIM_MAX_WORKERS=`` in a shell env file
-    produces) means "no cap": behaviour is then byte-identical to before
-    issue #2286.
-
-    Applies to whichever box is actually running the worker pool: the
-    ``remote``/``batch`` backends re-invoke ``klt sim --backend
-    local-parallel`` on the provisioned instance, where *that* host's own
-    environment decides the cap -- the caller's cap describes the caller's
-    box and deliberately does not travel with the job.
-
-    A value that is not a positive integer is an **application error**
-    (:class:`SimError`, exit 1), deliberately matching how ``run_sim``
-    validates an explicit ``options.max_workers``/``--max-workers`` -- a
-    typo'd cap that silently degraded to "uncapped" would defeat the entire
-    point of setting it on a shared box.
-    """
-    raw = os.environ.get(MAX_WORKERS_ENV)
-    if raw is None or not raw.strip():
-        return None
-    try:
-        cap = int(raw.strip(), 10)
-    except ValueError:
-        cap = 0
-    if cap < 1:
-        raise SimError(f"{MAX_WORKERS_ENV} must be a positive integer (got {raw!r})")
-    return cap
-
-
-def _worker_cap_notice(message: str) -> None:
-    """Print a clamp notice to stderr at most once per sweep.
-
-    Deduplicated on the message itself (reset per :func:`run_sim` call by
-    :func:`_reset_worker_cap_notices`) because ``hosts > 1`` re-enters
-    :func:`_run_local_parallel` once per shard, from several threads at
-    once -- the caller asked for one oversized pool, so they get one notice,
-    not one per shard. stderr rather than the report body so a caller piping
-    ``--format json`` to a file still sees it on the terminal, the same
-    convention ``_provenance._warn_klayout_version_mismatch`` follows.
-    """
-    with _WORKER_CAP_NOTICE_LOCK:
-        if message in _WORKER_CAP_NOTICES_EMITTED:
-            return
-        _WORKER_CAP_NOTICES_EMITTED.add(message)
-    _warn.warn(message)
-
-
-def _reset_worker_cap_notices() -> None:
-    """Clear the per-sweep clamp-notice dedupe set (see
-    :func:`_worker_cap_notice`). Called once at the top of :func:`run_sim`, so
-    a long-lived process running several sweeps is told about the clamp once
-    per sweep rather than once per process."""
-    with _WORKER_CAP_NOTICE_LOCK:
-        _WORKER_CAP_NOTICES_EMITTED.clear()
-
-
-def _default_max_workers() -> int:
-    """Conservative default worker count for the ``local-parallel`` backend.
-
-    Each ``ngspice -b`` process is itself internally multi-threaded (matrix
-    solve/BLAS), so naive one-worker-per-corner on a small box oversubscribes
-    immediately (see #253/#168's design note). The default divides the local
-    CPU count by :data:`_ASSUMED_THREADS_PER_NGSPICE`, floored to at least 1
-    worker -- useful headroom on a workstation, but callers running on a
-    shared/CI box should still set ``options.max_workers``/``--max-workers``
-    explicitly (see docs/cli/sim.md's shared-worker warning); ``local``
-    remains the default backend everywhere for exactly that reason.
-
-    A host-level ``$KLT_SIM_MAX_WORKERS`` cap (issue #2286), when set, bounds
-    this derived default too -- silently, since nobody asked for a specific
-    number here. The clamp notice is reserved for the case where a caller
-    *did* ask (:func:`_resolve_max_workers`).
-    """
-    cpu_count = os.cpu_count() or 1
-    default = max(1, cpu_count // _ASSUMED_THREADS_PER_NGSPICE)
-    cap = _host_max_workers_cap()
-    return default if cap is None else min(default, cap)
-
-
-def _resolve_max_workers(max_workers: int | None) -> int:
-    """Final ``local-parallel`` pool size: ``min(requested_or_default, cap)``.
-
-    The single place both worker-count paths converge (issue #2286): the
-    "nothing given" default from :func:`_default_max_workers` (already capped
-    there) and an explicit ``options.max_workers``/``--max-workers``, which
-    is clamped **here**. An over-cap request is clamped rather than refused --
-    the caller's number is a preference about this sweep, the cap is a fact
-    about the box, and failing a sweep outright over a preference would be a
-    worse outcome than running it slightly slower -- but the clamp is never
-    silent: see :func:`_worker_cap_notice`.
-    """
-    if max_workers is None:
-        return _default_max_workers()
-    cap = _host_max_workers_cap()
-    if cap is not None and max_workers > cap:
-        _worker_cap_notice(
-            f"klt: notice: max_workers={max_workers} exceeds this host's "
-            f"{MAX_WORKERS_ENV}={cap} cap; clamping the local-parallel worker "
-            f"pool to {cap}."
-        )
-        return cap
-    return max_workers
-
-
 def _run_local_corners_pooled(
     run_corner: Callable[[CornerPoint], tuple[dict[str, Any], str | None]],
     *,
@@ -5065,7 +4926,7 @@ def _run_local_corners_pooled(
     as ``run_corner`` reports it (:func:`_run_corner` never raises) and
     does not abort any sibling corner -- each future is independent.
 
-    ``max_workers`` is the pool size resolved by :func:`_resolve_max_workers`
+    ``max_workers`` is the size resolved by the worker-pool policy
     from the request or CPU-derived default and the ``KLT_SIM_MAX_WORKERS`` cap.
 
     ``deadline``/``initial_ppid`` (issue #473): unlike the naive "submit
@@ -5333,39 +5194,30 @@ def _included_declarations(
 
 
 def _param_only_targets(netlist_path: str, targets: list[str]) -> dict[str, list[str]]:
-    """The ``alter`` targets that name a top-level ``.param`` and no element
-    (#2867), each mapped to the top-level voltage sources whose value
-    references that parameter (a hint for the error message).
-
-    ngspice evaluates ``.param`` expressions when it parses the deck, and
-    ``alter <param>=<value>`` addresses no device: ngspice logs ``no such
-    device or model name`` and simulates the nominal value, so a sweep over
-    such a key reports N identical ``pass`` corners. A target is only
-    reported when the lexical scan is conclusive: a name declared as an
-    element anywhere the scan can see is not a ``.param``-only name, and when
-    an ``.include``/``.lib`` reference cannot be resolved nothing is
-    reported. Hierarchical names never match (a ``.param`` name has no dot).
-    """
-    try:
-        with open(netlist_path, encoding="utf-8") as handle:
-            decl = _netlist_declarations(handle.read())
-    except (OSError, UnicodeDecodeError):
-        return {}
-    if (decl.params - decl.elements).isdisjoint(t.strip().lower() for t in targets):
-        return {}
-    param_only, _ = _classify_supply_targets(netlist_path, decl, targets)
-    return param_only
+    """``alter`` targets that name a top-level ``.param`` and no element (#2867).
+    The contract lives on :meth:`AlterNetlistScan.param_only_targets`; this reads
+    the netlist for a single question (the validators share one scan, #8618)."""
+    return AlterNetlistScan(netlist_path).param_only_targets(targets)
 
 
 def _classify_supply_targets(
     netlist_path: str, decl: _NetlistDeclarations, targets: list[str]
 ) -> tuple[dict[str, list[str]], list[str]]:
+    """:func:`_classify_declared_targets` over the include closure of ``decl``."""
+    included = _included_elements(netlist_path, decl.includes)
+    return _classify_declared_targets(decl, included, targets)
+
+
+def _classify_declared_targets(
+    decl: _NetlistDeclarations, included: set[str] | None, targets: list[str]
+) -> tuple[dict[str, list[str]], list[str]]:
     """Return parameter-only targets with source hints, and unknown supply names.
 
-    An incomplete include closure cannot establish that an element is absent.
-    Hierarchical names can address elements outside the top-level scan.
+    ``included`` is the element names of the include closure, ``None`` when it
+    could not be resolved. An incomplete include closure cannot establish that
+    an element is absent. Hierarchical names can address elements outside the
+    top-level scan.
     """
-    included = _included_elements(netlist_path, decl.includes)
     if included is None:
         return {}, []
     elements = decl.elements | included
@@ -5833,7 +5685,7 @@ def _run_corner_with_retry(
         retried["diagnostics"].append(
             {
                 "severity": "warning",
-                "code": "convergence_retry",
+                "code": CONVERGENCE_RETRY_DIAGNOSTIC_CODE,
                 "message": (
                     f"nonconvergence on the first attempt; retry {attempt}/"
                     f"{max_attempts} with `{card}` "
@@ -5895,7 +5747,7 @@ def _effective_threads_per_worker(
         return explicit
     if (
         backend == "local-parallel"
-        and min(_resolve_max_workers(max_workers), units) > 1
+        and min(sim_memory_cap.resolve_max_workers(max_workers), units) > 1
     ):
         return 1
     return None

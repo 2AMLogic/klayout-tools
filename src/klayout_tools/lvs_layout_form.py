@@ -8,8 +8,9 @@ replay twins live in ``lvs_replay`` beside the reference ones.
 
 from __future__ import annotations
 
+import contextlib
 import os
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from typing import Any
 
 from .lvs_base import LvsError
@@ -122,3 +123,25 @@ def _discard_temp(path: str) -> None:
         os.remove(path)
     except OSError:
         pass
+
+
+@contextlib.contextmanager
+def _prepared_layout_netlist(
+    form: str | None,
+    path: str,
+    text: str,
+    layout_spec: Mapping[str, Any],
+    deck_options: Mapping[str, str] | None,
+) -> Iterator[tuple[str, str]]:
+    """:func:`_prepare_layout_netlist`, owning the converted temp file's
+    lifetime (issue #8352): it is removed when the ``with`` block exits, however
+    the body leaves it, so a check the caller runs between the conversion and
+    the SPICE read cannot leak it."""
+    text, read_path = _prepare_layout_netlist(
+        form, path, text, layout_spec, deck_options
+    )
+    try:
+        yield text, read_path
+    finally:
+        if read_path != path:
+            _discard_temp(read_path)

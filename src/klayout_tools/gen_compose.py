@@ -236,6 +236,7 @@ from .gen_compose_draw import (
 from .gen_compose_draw import (
     _insert_via_cuts as _insert_via_cuts,
 )
+from .gen_compose_draw import draw_routed_entries
 from .gen_compose_footprints import _bbox_contains, check_composed_footprints
 from .gen_compose_footprints import (
     check_placement_overlap as check_placement_overlap,
@@ -655,7 +656,7 @@ def _explicit_placement_clearance_warnings(
             if other_id == owner_id:
                 continue
             clearance_um = _bbox_clearance_um(owner_bbox, placed_bboxes_um[other_id])
-            if clearance_um >= min_spacing_um:
+            if clearance_um >= min_spacing_um - 1e-9:  # #8613: float noise
                 continue
             if other_id in blocks[owner_id].get("abuts", ()) or owner_id in blocks[
                 other_id
@@ -4578,37 +4579,17 @@ def _write_composed_gds(
                 kdb.CellInstArray(sub_cell.cell_index(), kdb.Trans(rot, mirrx, ox, oy))
             )
 
-    # A pins[].request stub (#3971) carries its own `route_layer`, so a request
-    # with no routing plane at all still draws it.
-    if routed_geometry and (
-        route_layer is not None
-        or any(route.get("route_layer") for route in routed_geometry)
-    ):
-        # Per-entry drawing layer (#1168): each `routed_geometry` entry may
-        # carry its own "route_layer"/"label_layer" -- the *effective* layer
-        # that particular leg drew on, which can differ from the request's
-        # primary `route_layer`/`label_layer` when a same-block self-net leg
-        # fell back to a configured `routing.cross_block_layer_role` (see
-        # route_two_pin's docstring). `.get(..., route_layer)`/`.get(...,
-        # label_layer)` fall back to the primary pair for any entry that
-        # omits the key, so a pre-#1168 caller's hand-built entries (or a
-        # unit test constructing `routed_geometry` directly) draw exactly as
-        # before. `kdb.Layout.layer()` is itself idempotent for a repeated
-        # `(layer, datatype)` pair, but resolving it once per distinct pair
-        # here avoids a redundant lookup per entry on the common single-layer
-        # path.
-        for route in routed_geometry:
-            _draw_routed_entry(
-                layout,
-                top,
-                route,
-                dbu,
-                route_layer,
-                label_layer,
-                via_drop_size_um,
-                landing_pad_size_um,
-                intermediate_landing_pad_size_um,
-            )
+    draw_routed_entries(
+        layout,
+        top,
+        routed_geometry,
+        dbu,
+        route_layer,
+        label_layer,
+        via_drop_size_um,
+        landing_pad_size_um,
+        intermediate_landing_pad_size_um,
+    )
 
     draw_pins_and_boundary(top, layout, pin_placements, boundary_bbox_um)
 

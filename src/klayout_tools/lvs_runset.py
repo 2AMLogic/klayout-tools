@@ -1,37 +1,15 @@
 """``"klayout-runset"`` engine for ``klt lvs`` (issue #2849): run a PDK's own
 KLayout LVS runset in batch and take the verdict from its ``.lvsdb``.
 
-This is the LVS-side sibling of ``klt drc --engine klayout``
-(:func:`klayout_tools.drc.run_drc_klayout_engine`). Where the default
-``"klayout"`` engine extracts with a curated, pip-only deck, this engine
-wraps a PDK's *own* runset (e.g. IHP's ``sg13g2.lvs``) so device families the
-curated deck does not declare (HBTs, varactors, inductors, ...) are still
-recognized and compared. It launches the standalone ``klayout`` application::
+The standalone application reads the supplied layout and schematic with the
+PDK's device definitions. GF180 requests with ``layout.abstract_cells`` pass
+temporary boundary stubs to the same runset. See ``docs/cli/lvs.md``.
 
-    klayout -b -r <deck_file> -rd input=<gds> -rd schematic=<spice> \\
-        -rd report=<tmp>.lvsdb -rd top=<top> -rd topcell=<top> [-rd k=v ...]
-
-and then reads KLayout's cross-reference database back with
-``klayout.db.LayoutVsSchematic.read()`` + ``xref()``.
-
-**The verdict comes from the database, never from the process.** A PDK
-driver may exit ``0`` when the netlists do not match, and another (sky130's
-``sky130.lvs``) exits non-zero itself; so the exit status proves nothing
-either way. A non-zero exit that left a readable cross-reference database is
-reported from that database (the exit status is recorded at
-``provenance.runset.exit_status``); only a non-zero exit with no database, or
-one with no cross-reference, is "the runset failed to run" (an application
-error). Per circuit pair the cross-reference
-carries a ``Status``; the run is a ``"match"`` only when every circuit pair
-is ``Match``/``MatchWithWarning`` and none has an unpaired circuit.
-
-**Coverage honesty.** ``coverage`` lists, per device class, what the runset
-declared in its layout netlist versus what it recognized (instances > 0) on
-each side. A runset that recognizes no device on either side yields
-``status: "inconclusive"`` (exit 4) with ``coverage.nothing_checked`` set --
-a clean-looking empty compare is not evidence.
-
-Validation uses ``lvs_base`` errors and categories. The comparer imports helpers lazily.
+A readable cross-reference database supplies the comparison even when the
+driver exits nonzero. A nonzero exit without a usable database raises
+``LvsError``; the process exit is recorded in ``provenance.runset``.
+Coverage records declared and recognized device classes on both sides.
+An empty compare is inconclusive (exit 4, ``coverage.nothing_checked``).
 """
 
 from __future__ import annotations
@@ -220,9 +198,8 @@ def runset_power_connectivity(netlist: Any) -> dict[str, Any]:
     (``LayoutVsSchematic.netlist()``, issue #3206), via the same :mod:`.lvs_power` walk
     the ``klayout`` engine uses: every extracted subcircuit instance's power/ground pins
     must reach one consistent net. ``unchecked`` (with a reason) when there is no
-    extracted netlist, or it holds no subcircuit instance with a supply-named pin -- a
-    flat transistor-level extraction has no instance pins to walk, and "no evidence" is
-    never reported as a clean verdict."""
+    netlist, or no subcircuit instance with a supply-named pin -- a flat extraction
+    has no instance pins to walk, and "no evidence" is never a clean verdict."""
     from .lvs_power import (
         _power_connectivity_findings,
         _power_connectivity_unchecked,
@@ -274,6 +251,7 @@ def runset_power_connectivity(netlist: Any) -> dict[str, Any]:
         "unchecked_expected_pins": [],
         "excluded_pins": [],
         "well_pin_method": None,
+        "substrate_pin_method": None,
         "findings": findings,
         "finding_count": len(findings),
     }
@@ -495,7 +473,9 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
         options, request_dir, error_cls=LvsError
     )
 
+    from .lvs import layout_str_list
     from .lvs_passive_pairing import runset_report_field
+    from .lvs_runset_abstract import abstract_findings, prepare_abstract_inputs
     from .lvs_runset_reference import _unresolved_reference_calls, prepare_reference
 
     work_dir = tempfile.mkdtemp(prefix="klt-lvs-runset-")
@@ -503,10 +483,19 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
         ref_sp, scan_top, source_top, passthrough = prepare_reference(
             reference, request, work_dir, deck_file
         )
+        effective_layout, ref_sp, abstract_echo = prepare_abstract_inputs(
+            layout,
+            ref_sp,
+            top,
+            layout_str_list(request["layout"], "abstract_cells"),
+            deck_file,
+            work_dir,
+            deck_vars.get("metal_level", "6LM"),
+        )
         lvsdb_path, completed = runset_launch.run_runset(
             binary=binary,
             deck_file=deck_file,
-            layout=layout,
+            layout=effective_layout,
             reference=ref_sp,
             top=top,
             deck_vars=deck_vars,
@@ -530,13 +519,17 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
             ) from exc
         augment_verdict(verdict, lvsdb_path)
         _attach_reference_source(verdict, ref_sp, deck_file)
-        unresolved = _unresolved_reference_calls(
-            ref_sp,
-            scan_top,
-            verdict["coverage"]["declared_device_classes"],
-            deck_file,
-            _unresolved_reference_subckt_calls,
-        ) + passthrough_finding(passthrough, verdict)
+        unresolved = (
+            _unresolved_reference_calls(
+                ref_sp,
+                scan_top,
+                verdict["coverage"]["declared_device_classes"],
+                deck_file,
+                _unresolved_reference_subckt_calls,
+            )
+            + passthrough_finding(passthrough, verdict)
+            + abstract_findings(abstract_echo, lvsdb_path)
+        )
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
 
@@ -575,6 +568,7 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
     return {
         "schema_version": SCHEMA_VERSION,
         "engine": RUNSET_ENGINE,
+        **abstract_echo,
         **reference_conversion_echo(request["reference"], passthrough),
         "layout": repo_relative_path(layout, repo_root=repo_root_for(layout)),
         "reference": request["reference"]["netlist"],

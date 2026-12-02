@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from .lvs_base import (
@@ -25,6 +25,7 @@ from .lvs_power_pins import (
     _well_layer_lef_pins,
     layout_nwell_body_bindings,
 )
+from .lvs_substrate import apply_substrate_pins
 from .socket_check import classify_pin_by_name
 
 
@@ -427,6 +428,7 @@ def _power_connectivity_unchecked(
         "unchecked_expected_pins": [],
         "excluded_pins": [],
         "well_pin_method": None,
+        "substrate_pin_method": None,
         "findings": [],
         "finding_count": 0,
     }
@@ -517,6 +519,7 @@ def _power_connectivity_report(
     nwell_layer_pins: frozenset[tuple[str, str]] = frozenset(),
     nwell_bound_pins: frozenset[tuple[str, str]] = frozenset(),
     nwell_current: bool = False,
+    substrate_bulk: Callable[[], Any] | None = None,
 ) -> dict[str, Any]:
     """The ``power_connectivity`` block for a
     ``reference.form: "gate-level-verilog"`` compare (issue #1952).
@@ -555,32 +558,27 @@ def _power_connectivity_report(
     **``expected_nets`` naming a pin nothing was observed on is surfaced,
     not silently accepted (issue #1978).** ``expected_nets`` is validated
     only for shape by :func:`_parse_power_connectivity`, before any netlist
-    is loaded -- it cannot yet know which pin names the layout/library pair
-    will actually resolve. :func:`_power_connectivity_findings` only ever
-    produces a finding for a pin name that appears in ``rows``, so an
-    ``expected_nets`` key naming a pin :func:`_power_pin_connections` never
-    resolved (a typo, or a PDK standard cell whose tie pin carries no
-    in-cell label/LEF port at all) matches zero rows and produces zero
-    findings -- indistinguishable, without this field, from "checked and
-    found correct". ``unchecked_expected_pins`` below names exactly those
-    keys, so a caller can tell the two cases apart.
+    is loaded, so it cannot know which pin names the layout/library pair will
+    resolve; and :func:`_power_connectivity_findings` only ever produces a
+    finding for a pin name that appears in ``rows``. An ``expected_nets`` key
+    naming a pin :func:`_power_pin_connections` never resolved (a typo, or a
+    PDK standard cell whose tie pin carries no in-cell label/LEF port) thus
+    matches zero rows and zero findings -- indistinguishable, without this
+    field, from "checked and found correct"; ``unchecked_expected_pins`` below
+    names exactly those keys.
 
     **Where ``power_pins`` came from is reported, not left to be inferred
     (issue #2076).** ``power_pins_derivation`` names the rule
-    :func:`_gate_level_power_pin_evidence` applied, the library masters the
-    reference instantiates (the evidence it applied that rule to), and
-    whether that evidence was corroborated by more than one master -- see
-    :func:`_power_pins_derivation`.
+    :func:`_gate_level_power_pin_evidence` applied, the library masters it
+    applied it to, and whether more than one master corroborated that
+    evidence -- see :func:`_power_pins_derivation`.
 
-    **N-well body pins are checked when the extraction bound them (issue
-    #8319).** ``nwell_layer_pins`` (:func:`_nwell_layer_lef_pins`) are the
-    well-layer pins drawn on an n-well. Those ``(master, pin)`` pairs in
-    ``nwell_bound_pins`` -- the ones the extraction reports it bound to the
-    well conductor, scoped per master -- are checked like any metal pin, and
-    ``well_pin_method`` names the method and the pins it answered. Otherwise
-    -- and always for substrate-layer pins, which bind to the deck's
-    synthesized substrate global -- they stay in ``excluded_pins`` exactly as
-    issue #4363 set out.
+    **Well-layer pins (issues #8319, #8325).** n-well pins that
+    ``nwell_bound_pins`` says the extraction bound to the well conductor are
+    checked like any metal pin and named by ``well_pin_method``; substrate-
+    layer pins named in ``expected_nets`` are answered by ``substrate_bulk``
+    (:func:`~klayout_tools.lvs_substrate.apply_substrate_pins`); the rest
+    stay in ``excluded_pins`` as issue #4363 set out.
     """
 
     from .lvs import _gate_level_power_pin_evidence_detail
@@ -613,6 +611,7 @@ def _power_connectivity_report(
         [row for row in all_rows if row["well_layer"]], nwell_layer_pins, nwell_current
     )
     rows = [row for row in all_rows if not row["well_layer"]]
+    substrate = well_layer_pins - nwell_layer_pins
     well_pins_checked = sorted(
         {
             row["pin"]
@@ -636,10 +635,10 @@ def _power_connectivity_report(
             derivation,
         )
         block["excluded_pins"] = excluded
-        return block
+        return apply_substrate_pins(block, expected_nets, substrate, substrate_bulk)
     findings = _power_connectivity_findings(rows, expected_nets)
     observed_pins = {row["pin"] for row in rows}
-    return {
+    block = {
         "status": POWER_STATUS_MISMATCH if findings else POWER_STATUS_MATCH,
         "reason": None,
         "power_pins": sorted(observed_pins),
@@ -654,6 +653,7 @@ def _power_connectivity_report(
         "findings": findings,
         "finding_count": len(findings),
     }
+    return apply_substrate_pins(block, expected_nets, substrate, substrate_bulk)
 
 
 def _stub_gate_level_power_connectivity(
@@ -666,15 +666,14 @@ def _stub_gate_level_power_connectivity(
     layout_abstraction: Any,
     layout_netlist_path: str | None = None,
     layout_abstracted_cells: list[dict[str, Any]] | None = None,
+    substrate_bulk: Callable[[], Any] | None = None,
 ) -> Any:
     """Issue #1952 power/ground report for a stub-form gate-level reference
-    (or the "disabled" disclosure).
-
-    ``layout_netlist_path`` is the pre-extracted ``layout.netlist`` file, or
-    ``None`` when this run extracted the layout itself (issue #8319). Either
-    way only the ``(master, pin)`` pairs the extraction reports binding to the
-    well conductor are checked: inline, from ``layout_abstracted_cells``; for a
-    pre-extracted netlist, from its per-pin header lines."""
+    (or the "disabled" disclosure). ``layout_netlist_path`` is the pre-extracted
+    ``layout.netlist`` file, else ``None`` for an inline run (issue #8319); only
+    the ``(master, pin)`` pairs the extraction bound to the well conductor are
+    checked, inline from ``layout_abstracted_cells``, else from the netlist header.
+    ``substrate_bulk`` (issue #8325) lazily answers substrate-layer pins."""
     if not enabled:
         return _power_connectivity_unchecked(
             "disabled by options.power_connectivity: false"
@@ -695,4 +694,5 @@ def _stub_gate_level_power_connectivity(
         nwell_layer_pins=_nwell_layer_lef_pins(lef_paths),
         nwell_bound_pins=bound,
         nwell_current=current,
+        substrate_bulk=substrate_bulk,
     )

@@ -17,14 +17,13 @@ from .gen_layer_params import _voltage_flavor_mark_layer
 def _voltage_flavor_hints(
     family: str, params: dict[str, Any], notes: list[str], drawn: bool = True
 ) -> dict[str, Any]:
-    """``drc_hints`` fields for the optional ``voltage_flavor`` marker (issue
-    #1054), shared by the ``mos_array``/``diff_pair``/``guard_ring``
-    describes: echoes the requested flavour (``None`` when omitted) and
-    whether a marker was drawn, appending an explanatory entry to ``notes``
-    (in place) when a non-empty request drew none -- mirrors ``esd_device``'s
-    own "notes it, never silently drops it" precedent rather than rejecting
-    the request. ``drawn=False`` means the generator has nothing to mark
-    (``guard_ring`` with no well tie, issue #6025)."""
+    """``drc_hints`` fields for the optional ``voltage_flavor`` marker (issues
+    #1054, #8622), shared by the ``mos_array``/``diff_pair``/``guard_ring``/
+    ``esd_device`` describes: echoes the requested flavour (``None`` when
+    omitted) and whether a marker was drawn, appending an explanatory entry to
+    ``notes`` (in place) when a non-empty request drew none (a PDK family
+    absent from ``_PDK_VOLTAGE_FLAVOR_LAYERS``, or ``drawn=False`` when
+    ``guard_ring`` has no well tie, issue #6025)."""
     voltage_flavor = params["voltage_flavor"]
     mark_present = False
     if voltage_flavor:

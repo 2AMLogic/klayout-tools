@@ -9,9 +9,9 @@ decides a pair whose registers the name-based pairing cannot match. See
 :mod:`klayout_tools.equiv`'s own docstring, "Engine: yosys-sequential", for
 the full rationale. Split out of ``equiv.py`` (#3694);
 behaviour and JSON output are unchanged. The replay and stage-record helpers
-live in ``equiv_replay.py`` / ``equiv_stage.py`` (#4032); the few helpers still
-in ``equiv.py`` (script/yosys-output helpers) are imported at module level here,
-so ``equiv.py`` loads this module lazily to avoid an import cycle.
+live in ``equiv_replay.py`` / ``equiv_stage.py`` (#4032); the shared Yosys
+runner and report helpers live in the leaf modules ``equiv_yosys.py`` /
+``equiv_report.py`` (#8630), so this module never imports ``equiv.py``.
 """
 
 from __future__ import annotations
@@ -22,20 +22,14 @@ from dataclasses import dataclass
 from typing import Any
 
 from ._provenance import yosys_version
-from .equiv import (
-    _build_report,
-    _decode_bin,
-    _run_yosys_subprocess,
-    _side_prep_lines,
-    _write_yosys_log,
-    yosys_error_message,
-)
+from ._yosys_error_messages import yosys_error_message
 from .equiv_errors import EquivError
 from .equiv_replay import (
     DEFAULT_SIM_BACKEND,
     diverging_names,
     run_counterexample_confirmation,
 )
+from .equiv_report import _build_report
 from .equiv_stage import (
     EQUIV_ALL_PROVEN_RE,
     STAGE1_ALL_PROVEN,
@@ -49,6 +43,12 @@ from .equiv_stage import (
     write_stage_record,
 )
 from .equiv_transition import TransitionOutcome, run_transition_check
+from .equiv_yosys import (
+    _decode_bin,
+    _run_yosys_subprocess,
+    _side_prep_lines,
+    _write_yosys_log,
+)
 
 #: `equiv_make`'s own degenerate-case line: zero `$equiv` cells were even
 #: created (no matching gold/gate wire names found at all) -- a request-

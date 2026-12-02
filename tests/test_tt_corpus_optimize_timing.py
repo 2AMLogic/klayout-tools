@@ -269,6 +269,8 @@ def prepare_fixture(sweep, tmp_path, monkeypatch, sta_failures=()):
         json.dumps({"shuttle": "tt06", "pins": PINS, "total": 2, "designs": designs})
     )
 
+    area_map = sweep.load_recipes()[0]
+
     def synthesize(work, top):
         candidate = (work / "area.abc").exists()
         out = work / ".klt/synthesize/run1"
@@ -280,7 +282,7 @@ def prepare_fixture(sweep, tmp_path, monkeypatch, sta_failures=()):
             "instance_count": 92 if candidate else 100,
             "area_um2": 11.25 if candidate else 15.5,
             "netlist_sha256": sha256(netlist),
-            "synthesis": {"abc_script": sweep.ABC_SCRIPT if candidate else None},
+            "synthesis": {"abc_script": area_map.abc_script if candidate else None},
         }
 
     monkeypatch.setattr(sweep.baseline, "synthesize", synthesize)
