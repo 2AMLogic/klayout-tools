@@ -188,10 +188,6 @@
       "lines": 1004
     },
     {
-      "path": "src/klayout_tools/components.py",
-      "lines": 532
-    },
-    {
       "path": "src/klayout_tools/coverage.py",
       "lines": 529
     },
