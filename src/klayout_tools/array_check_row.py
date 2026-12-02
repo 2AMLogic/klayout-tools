@@ -178,9 +178,12 @@ def row_violations(
     expected = Counter(cells)
     targets = [layout.cell(name).cell_index() for name in expected]
     # Compare in micrometres so pitch and tolerance can be finer than the grid.
+    # GDS stores the unit as a float pair, so it reads back with roundoff
+    # (0.025 as 0.024999999999999998) that would skew every distance by one ulp.
+    # Twelve significant digits is far above that noise and below any real grid.
     pitch = Decimal(str(pitch_um))
     tolerance = Decimal(str(tolerance_um))
-    dbu = Decimal(str(layout.dbu))
+    dbu = Decimal(format(layout.dbu, ".12g"))
     unseen = set(expected)
     out: list[dict[str, Any]] = []
     for top in tops:

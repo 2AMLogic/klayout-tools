@@ -81,6 +81,77 @@ def test_row_measurements_and_inclusive_tolerance(tmp_path):
     )
 
 
+def _coarse_grid_row(path, *, b_at=(40, 0)):
+    """Write A at the origin and B at ``b_at`` on a 0.025 um grid (40 = 1 um)."""
+    layout = kdb.Layout()
+    layout.dbu = 0.025
+    top = layout.create_cell("top")
+    for name, origin in (("A", (0, 0)), ("B", b_at)):
+        unit = layout.create_cell(name)
+        unit.shapes(layout.layer(66, 13)).insert(kdb.Box(0, 0, 10, 10))
+        top.insert(kdb.CellInstArray(unit.cell_index(), kdb.Trans(*origin)))
+    layout.write(str(path))
+
+
+# A GDS stores its unit as a float pair and reads 0.025 back as
+# 0.024999999999999998, which once skewed every distance by one ulp. The same
+# layout as OASIS reads back exactly, so both formats must agree.
+@pytest.mark.parametrize("suffix", ["gds", "oas"])
+@pytest.mark.parametrize(
+    "pitch_um, tolerance_um, clean",
+    [
+        (1.0, 0.0, True),  # exact pitch, no tolerance
+        (1.025, 0.025, True),  # inclusive upper boundary
+        (0.975, 0.025, True),  # inclusive lower boundary
+        (1.025, 0.0249, False),  # just beyond the boundary
+        (0.975, 0.0249, False),
+        (1.01, 0.01, True),  # sub-grid pitch and tolerance are preserved
+        (1.01, 0.0099, False),
+    ],
+)
+def test_row_pitch_is_exact_on_a_coarse_stream_grid(
+    tmp_path, suffix, pitch_um, tolerance_um, clean
+):
+    path = tmp_path / f"row.{suffix}"
+    _coarse_grid_row(path)
+    report = run_array_check(
+        str(path),
+        top="top",
+        cells=["A", "B"],
+        pitch_um=pitch_um,
+        tolerance_um=tolerance_um,
+        direction="x",
+    )
+    assert (report["status"] == "clean") is clean
+    if not clean:
+        (finding,) = report["violations"]
+        assert (finding["kind"], finding["measured_um"]) == ("pitch", 1.0)
+        assert finding["expected_um"] == pitch_um
+
+
+@pytest.mark.parametrize("suffix", ["gds", "oas"])
+@pytest.mark.parametrize(
+    "tolerance_um, clean", [(0.025, True), (0.0249, False), (0.0, False)]
+)
+def test_row_axis_offset_is_exact_on_a_coarse_stream_grid(
+    tmp_path, suffix, tolerance_um, clean
+):
+    path = tmp_path / f"row.{suffix}"
+    _coarse_grid_row(path, b_at=(40, 1))  # one grid step (0.025 um) off axis
+    report = run_array_check(
+        str(path),
+        top="top",
+        cells=["A", "B"],
+        pitch_um=1.0,
+        tolerance_um=tolerance_um,
+        direction="x",
+    )
+    assert (report["status"] == "clean") is clean
+    if not clean:
+        (finding,) = report["violations"]
+        assert (finding["kind"], finding["measured_um"]) == ("axis", 0.025)
+
+
 def test_row_order_and_multiplicity(tmp_path):
     path = tmp_path / "row.gds"
     cells = ["DUM", "R1", "R2", "DUM"]
