@@ -13,6 +13,7 @@ import json
 import shutil
 from pathlib import Path
 
+import klayout.db as kdb
 import pytest
 
 from klayout_tools import lvs
@@ -211,6 +212,55 @@ def test_name_binding_binds_only_selected_labelled_parent_nets(tmp_path):
     }
 
 
+@pytest.mark.parametrize("omitted", [3, 4])
+def test_one_bound_label_detects_the_equivalent_net_swap(tmp_path, omitted):
+    if not shutil.which("klayout"):
+        pytest.skip("KLayout batch binary absent")
+    request = _request(
+        tmp_path, "swap", equal=True, binding=True, unlabelled=(omitted,)
+    )
+
+    report = run_lvs(json.dumps(request))
+
+    assert report["status"] == "mismatch"
+    assert len(_bound(report)["bound_parent_nets"]) == 4
+    assert _bound(report)["unbound_parent_nets"] == []
+
+
+@pytest.mark.parametrize(
+    ("case", "expected"), [("intact", "match"), ("swap", "mismatch")]
+)
+def test_literal_bus_labels_bind_across_layout_and_cdl_case(tmp_path, case, expected):
+    if not shutil.which("klayout"):
+        pytest.skip("KLayout batch binary absent")
+    request = _request(tmp_path, case, equal=True, binding=True)
+    names = {"N0_VDD": "PAD[0]", "N0_VSS": "PAD[1]"}
+    layout = kdb.Layout()
+    layout.read(request["layout"]["file"])
+    top = layout.top_cell()
+    top.name = request["layout"]["top"] = "die"
+    for layer in layout.layer_indexes():
+        for shape in top.shapes(layer).each(kdb.Shapes.STexts):
+            if shape.text_string in names:
+                shape.text_string = names[shape.text_string].lower()
+    layout.write(request["layout"]["file"])
+    reference = Path(request["reference"]["netlist"])
+    cdl = reference.read_text()
+    for original, indexed in names.items():
+        cdl = cdl.replace(original, indexed)
+    reference.write_text(cdl)
+
+    report = run_lvs(json.dumps(request))
+
+    assert report["status"] == expected
+    assert _bound(report)["unbound_parent_nets"] == []
+    bound = [
+        (row["circuit"], row["net"]) for row in _bound(report)["bound_parent_nets"]
+    ]
+    assert ("die", "pad[0]") in bound
+    assert ("die", "pad[1]") in bound
+
+
 def test_name_binding_reports_a_parent_net_the_reference_does_not_name(tmp_path):
     """#8560: the runset silently ignores a `same_nets!` it cannot resolve.
     A layout label with no same-named reference net becomes an error finding
@@ -280,6 +330,11 @@ def test_name_binding_request_is_validated(tmp_path):
     assert name_binding_script(str(tmp_path), deck, echo, {OPTION: True}) == deck
     with pytest.raises(LvsError, match="requires layout.abstract_cells"):
         name_binding_script(str(tmp_path), deck, {}, {OPTION: True})
+    request = _request(tmp_path, binding=True)
+    del request["layout"]["abstract_cells"]
+    request["options"]["klayout_binary"] = str(tmp_path / "missing-klayout")
+    with pytest.raises(LvsError, match="requires layout.abstract_cells"):
+        run_lvs(json.dumps(request))
     for value in ("yes", 1, None, [True]):
         with pytest.raises(LvsError, match="must be true or false"):
             name_binding_script(str(tmp_path), deck, echo, {OPTION: value})
@@ -313,6 +368,7 @@ def test_name_binding_wrapper_includes_the_runset_unmodified(tmp_path):
     Ruby-significant characters reaches it intact, and an overlay that left
     no record is an error rather than a silent "nothing bound"."""
     from klayout_tools.lvs_runset_name_binding import (
+        NAME_BINDING_INPUT,
         NAME_BINDING_RECORD,
         name_binding_script,
         read_name_binding,
@@ -333,17 +389,17 @@ def test_name_binding_wrapper_includes_the_runset_unmodified(tmp_path):
         text.rstrip("\n").splitlines()[-1]
         == f"# %include {json.dumps(str(deck.resolve()))}"
     )
-    assert f'"{CELL.upper()}" => {json.dumps(list(PINS))}' in text
-    assert "SUB" not in text
-    assert json.dumps(str(tmp_path / NAME_BINDING_RECORD)) in text
+    selected = tmp_path / NAME_BINDING_INPUT
+    assert json.loads(selected.read_text()) == {CELL.upper(): list(PINS)}
+    assert json.dumps(NAME_BINDING_RECORD) in text
     assert read_name_binding(str(deck), str(deck)) is None
     with pytest.raises(LvsError, match="no usable record"):
         read_name_binding(script, "other.lvs")
-    echo["abstracted_cells"][0]["ports"] = ['a"b\\c', "SUB"]
-    text = Path(
-        name_binding_script(str(tmp_path), str(deck), echo, {OPTION: True})
-    ).read_text()
-    assert json.dumps(['A"B\\C']) in text
+    port = r"""a'b"c\d#@pad"""
+    echo["abstracted_cells"][0]["ports"] = [port, "SUB"]
+    assert name_binding_script(str(tmp_path), str(deck), echo, {OPTION: True}) == script
+    assert Path(script).read_text() == text
+    assert json.loads(selected.read_text()) == {CELL.upper(): [port.upper()]}
     (tmp_path / NAME_BINDING_RECORD).write_text(
         json.dumps(
             {

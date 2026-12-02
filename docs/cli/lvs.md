@@ -317,9 +317,8 @@ The report keeps the two modes apart. `provenance.runset.comparison_mode` is
 the foundry deck itself, never the wrapper, so both modes identify the same
 installed deck. `abstract_cell_verification` gains
 `labelled_parent_net_swaps_detected` (`true` when at least one net was bound)
-and `unlabelled_equivalent_net_swaps_detected`, always `false`: a swap that
-involves an unlabelled parent net -- two unlabelled nets, or one labelled and
-one unlabelled -- still matches, which is why
+and `unlabelled_equivalent_net_swaps_detected`, always `false`. Binding either swapped net can expose the mismatch. A swap
+between two unlabelled equivalent parent nets can still match, so
 `equivalent_parent_net_swaps_detected` stays `false` in both modes. Pad
 interiors remain outside this verdict. The runset silently ignores a
 `same_nets!` it cannot resolve, so the wrapper does not rely on it: a layout
@@ -3823,7 +3822,7 @@ section this engine buckets rather than fully structures:
 | `abstract_cells` | array\<string\> | Issue #2853. Present **only** when the request gave a non-empty `layout.abstract_cells`, and omitted otherwise, so every other report is unchanged. The cell-name globs, as given. `--check --rerun` replays it. |
 | `abstract_cell_lef` | array\<string\> | Issue #2853. Present **only** when the request gave a non-empty `layout.abstract_cell_lef` (alone, on the pre-extracted netlist shape, no `abstracted_cells` accompanies it): the LEF paths, as given (unresolved). `--check --rerun` replays it. |
 | `abstracted_cells` | array\<object\> | Issue #2853. Present **only** alongside `abstract_cells`. Inline extraction's per-matched-cell-type report, the same entries `klt extract` emits under this name (`{"cell", "instance_count", "pin_count", "resolution_source", "lef_path"}`). `[]` when the globs matched no instantiated cell. |
-| `abstract_cell_verification` | object | `klayout-runset` engine only, present when `layout.abstract_cells` abstracted at least one instance (issues #8427, #8560). Discloses what the boundary-only compare did **not** check: `interiors_verified` and `equivalent_parent_net_swaps_detected` are always `false`. Under `options.abstract_cell_name_binding` ("klayout-runset" above) it adds `labelled_parent_net_swaps_detected` -- `true` when the overlay bound at least one labelled parent net, as `provenance.runset.abstract_cell_name_binding.bound_parent_nets` lists -- and `unlabelled_equivalent_net_swaps_detected`, always `false`: a swap that involves an unlabelled parent net still matches. |
+| `abstract_cell_verification` | object | `klayout-runset` engine only, present when `layout.abstract_cells` abstracted at least one instance (issues #8427, #8560). Discloses what the boundary-only compare did **not** check: `interiors_verified` and `equivalent_parent_net_swaps_detected` are always `false`. Under `options.abstract_cell_name_binding` ("klayout-runset" above) it adds `labelled_parent_net_swaps_detected` -- `true` when the overlay bound at least one labelled parent net, as `provenance.runset.abstract_cell_name_binding.bound_parent_nets` lists -- and `unlabelled_equivalent_net_swaps_detected`, always `false`. Two unlabelled equivalent parent nets can still swap undetected. |
 | `top_cell_pins` | boolean | Issue #8203. Present **only** when inline extraction applied `layout.top_cell_pins: true` (the resolved boolean); omitted otherwise, so every other report — and every report committed before the field existed — is unchanged. Replayed by `--check --rerun`. |
 | `declared_pins` | array\<string\> | Issue #8203. Present **only** when inline extraction applied `layout.declared_pins`: the declared net names, sorted (the report does not depend on request order). Omitted otherwise. Replayed by `--check --rerun`. |
 | `pin_source_cells` | array\<string\> | Issue #8203. Present **only** when inline extraction applied `layout.pin_source_cells`: the cell names, sorted. Omitted otherwise. Replayed by `--check --rerun`. |

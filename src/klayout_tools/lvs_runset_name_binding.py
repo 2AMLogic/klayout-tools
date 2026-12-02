@@ -45,6 +45,7 @@ COMPARISON_MODE_OVERLAY = "foundry_runset_plus_overlay"
 #: The wrapper's basename, and the JSON file it writes into the run directory
 #: with the bindings it made and the labelled parent nets it could not bind.
 NAME_BINDING_SCRIPT = "abstract_name_binding.lvs"
+NAME_BINDING_INPUT = "abstract_name_binding_input.json"
 NAME_BINDING_RECORD = "abstract_name_binding.json"
 
 #: The wrapper's record, as :func:`read_name_binding` returns it.
@@ -53,7 +54,7 @@ NameBinding = dict[str, list[dict[str, str]]]
 _WRAPPER = """require "json"
 
 def compare(*args)
-  selected = %(selected)s
+  selected = JSON.parse(File.read(%(input)s))
   bound = []
   unbound = []
   seen = {}
@@ -69,8 +70,9 @@ def compare(*args)
         next if seen[key]
         seen[key] = true
         reference = schematic.circuit_by_name(circuit.name)
-        if reference && reference.net_by_name(net.name)
-          same_nets!(circuit.name, net.name)
+        ref_net = reference && reference.net_by_name(net.name)
+        if ref_net
+          same_nets!(circuit.name, net.name, reference.name, ref_net.name)
           bound << key
         else
           unbound << [circuit.name, net.name, reference ? "net" : "circuit"]
@@ -86,7 +88,9 @@ end
 """
 
 
-def validate_name_binding_option(options: dict[str, Any]) -> bool:
+def validate_name_binding_option(
+    options: dict[str, Any], layout: dict[str, Any]
+) -> bool:
     """Whether the overlay was opted into; the option must be a boolean."""
     enabled = options.get(NAME_BINDING_OPTION, False)
     if not isinstance(enabled, bool):
@@ -94,20 +98,9 @@ def validate_name_binding_option(options: dict[str, Any]) -> bool:
             f"options.{NAME_BINDING_OPTION} must be true or false "
             f"(got {type(enabled).__name__}: {enabled!r})"
         )
+    if enabled and not layout.get("abstract_cells"):
+        raise LvsError(f"options.{NAME_BINDING_OPTION} requires layout.abstract_cells")
     return enabled
-
-
-def _ruby_hash(data: dict[str, list[str]]) -> str:
-    """``data`` as a Ruby hash literal. JSON's ``"key": value`` spelling makes
-    Symbol keys in Ruby, so the long ``=>`` form is required."""
-    return (
-        "{"
-        + ", ".join(
-            f"{json.dumps(key)} => {json.dumps(value)}"
-            for key, value in sorted(data.items())
-        )
-        + "}"
-    )
 
 
 def _selected_ports(echo: dict[str, Any]) -> dict[str, list[str]]:
@@ -130,19 +123,22 @@ def name_binding_script(
 
     The opt-in without ``layout.abstract_cells`` is an error. A glob matching
     no instance keeps the stock execution path."""
-    if not validate_name_binding_option(options):
+    if not validate_name_binding_option(options, echo):
         return deck_file
-    if "abstract_cells" not in echo:
-        raise LvsError(f"options.{NAME_BINDING_OPTION} requires layout.abstract_cells")
     if not echo["abstracted_cells"]:
         return deck_file
+    # run_runset starts KLayout in work_dir. Keep caller data out of the script.
+    with open(
+        os.path.join(work_dir, NAME_BINDING_INPUT), "w", encoding="utf-8"
+    ) as data:
+        json.dump(_selected_ports(echo), data)
     path = os.path.join(work_dir, NAME_BINDING_SCRIPT)
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(
             _WRAPPER
             % {
-                "selected": _ruby_hash(_selected_ports(echo)),
-                "record": json.dumps(os.path.join(work_dir, NAME_BINDING_RECORD)),
+                "input": json.dumps(NAME_BINDING_INPUT),
+                "record": json.dumps(NAME_BINDING_RECORD),
                 "deck": json.dumps(os.path.abspath(deck_file)),
             }
         )
@@ -208,10 +204,8 @@ def record_name_binding(
     the mode that produced the verdict and, for an overlay run, the bindings;
     ``abstract_cell_verification`` then says what that mode covered.
 
-    ``equivalent_parent_net_swaps_detected`` stays ``false``: a swap that
-    involves an unlabelled parent net -- two unlabelled nets, or one labelled
-    and one unlabelled -- still matches, as ``unlabelled_equivalent_net_swaps_detected``
-    discloses."""
+    A binding on either swapped net can expose the mismatch. Two unlabelled
+    equivalent parent nets can still swap undetected."""
     if record is None:
         runset_block["comparison_mode"] = COMPARISON_MODE_FOUNDRY
         return

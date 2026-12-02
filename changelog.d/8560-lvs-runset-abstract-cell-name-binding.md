@@ -21,8 +21,8 @@
   `unbound_parent_nets`) record which mode produced the verdict and what it
   bound; `content_hash` keeps hashing the foundry deck itself.
   `abstract_cell_verification` adds `labelled_parent_net_swaps_detected` and
-  `unlabelled_equivalent_net_swaps_detected` (always `false`: a swap that
-  involves an unlabelled parent net still matches). Because the runset
+  `unlabelled_equivalent_net_swaps_detected` (always `false` because two unlabelled
+  equivalent parent nets can still swap undetected). Because the runset
   silently ignores a `same_nets!` it cannot resolve, a layout label with no
   same-named reference net is a new `abstract_cell.parent_net_unbound` error
   instead (`mismatch`). The option must be `true` or `false` and requires

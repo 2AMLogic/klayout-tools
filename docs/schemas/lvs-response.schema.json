@@ -251,7 +251,7 @@
     },
     "abstract_cell_verification": {
       "type": "object",
-      "description": "klayout-runset engine only, when layout.abstract_cells abstracted at least one instance (issues #8427, #8560). Coverage disclosure of the boundary-only compare: interiors_verified and equivalent_parent_net_swaps_detected are always false. An overlay run (options.abstract_cell_name_binding: true) adds labelled_parent_net_swaps_detected -- true when at least one labelled parent net was bound, as provenance.runset.abstract_cell_name_binding.bound_parent_nets lists -- and unlabelled_equivalent_net_swaps_detected, always false: a swap that involves an unlabelled parent net still matches.",
+      "description": "klayout-runset engine only, when layout.abstract_cells abstracted at least one instance (issues #8427, #8560). Coverage disclosure of the boundary-only compare: interiors_verified and equivalent_parent_net_swaps_detected are always false. An overlay run (options.abstract_cell_name_binding: true) adds labelled_parent_net_swaps_detected -- true when at least one labelled parent net was bound, as provenance.runset.abstract_cell_name_binding.bound_parent_nets lists -- and unlabelled_equivalent_net_swaps_detected, always false. Two unlabelled equivalent parent nets can still swap undetected.",
       "required": ["interiors_verified", "equivalent_parent_net_swaps_detected"],
       "properties": {
         "interiors_verified": {"const": false},

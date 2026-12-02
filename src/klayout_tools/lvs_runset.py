@@ -97,7 +97,7 @@ def _parse_deck_vars(raw_vars: Any) -> dict[str, str]:
     )
 
 
-def _parse_options(raw: Any) -> dict[str, Any]:
+def _parse_options(raw: Any, layout: dict[str, Any]) -> dict[str, Any]:
 
     options = raw or {}
     if not isinstance(options, dict):
@@ -108,7 +108,7 @@ def _parse_options(raw: Any) -> dict[str, Any]:
             f"options.{bad[0]} is not supported by engine '{RUNSET_ENGINE}' "
             f"(supported: {', '.join(_ALLOWED_OPTIONS)})"
         )
-    validate_name_binding_option(options)
+    validate_name_binding_option(options, layout)
     return options
 
 
@@ -130,7 +130,7 @@ def _validate_request(
         reference,
         deck_file,
         _parse_deck_vars(request.get("deck_vars")),
-        _parse_options(request.get("options")),
+        _parse_options(request.get("options"), request["layout"]),
     )
 
 
