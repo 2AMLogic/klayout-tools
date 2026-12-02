@@ -262,6 +262,7 @@
       "modules": [
         "klayout_tools.cli.erc_cmd",
         "klayout_tools.erc",
+        "klayout_tools.erc_antenna",
         "klayout_tools.erc_antenna_gf180mcu",
         "klayout_tools.erc_antenna_names",
         "klayout_tools.erc_disclosure",
@@ -455,6 +456,7 @@
         "klayout_tools.gen_pcells._common_params",
         "klayout_tools.gen_pcells._mos_array_ring_mv",
         "klayout_tools.gen_pcells._mos_array_shapes",
+        "klayout_tools.gen_pcells._ring_frame_params",
         "klayout_tools.gen_pcells._ring_shapes",
         "klayout_tools.gen_pcells.mos_array",
         "klayout_tools.gen_pcells.res_array",
@@ -1267,6 +1269,7 @@
         "klayout_tools.sim_window",
         "klayout_tools.sim_windowed",
         "klayout_tools.sim_xspice_bridge",
+        "klayout_tools.sim_xyce_log",
         "klayout_tools.sim_xyce_refusals"
       ]
     },
