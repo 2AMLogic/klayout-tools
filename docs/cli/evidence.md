@@ -253,7 +253,9 @@ by name *at every depth* — `run_id`, `script_path`, `blackbox_path`,
 anonymous-`$N` net renaming). For LVS reports with `provenance.input.role`
 set to `layout`, anonymous device handles in `device.parameter_tolerated` and
 `device.parameter_excluded` entries become the JSON object `{"anonymous": true}`
-(issue #8736). Explicit SPICE netlist names such as `\$17` remain strings.
+(issue #8736). The view sorts these disclosures by their remaining content
+within each category and retains duplicates. Names such as `$01` and `$２`
+and explicit SPICE netlist names such as `\$17` remain strings.
 Verdict-bearing fields are untouched.
 
 Guarantees:

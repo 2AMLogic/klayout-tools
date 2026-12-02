@@ -8,6 +8,7 @@ Portable conversion inputs are resolved on the verifying host.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from collections.abc import Callable, Mapping
@@ -306,7 +307,7 @@ _ANONYMOUS_HANDLE_CATEGORIES = (
 )
 #: KLayout's anonymous device handle: ``$<n>`` raw, or ``\\$<n>`` once passed
 #: through ``spice_safe_net_name`` (the spelling LVS reports carry).
-_ANONYMOUS_HANDLE = re.compile(r"\\?\$\d+")
+_ANONYMOUS_HANDLE = re.compile(r"\\?\$[1-9][0-9]*")
 
 
 def _canonicalize_lvs_report_for_rerun_diff(report: dict[str, Any]) -> dict[str, Any]:
@@ -317,11 +318,9 @@ def _canonicalize_lvs_report_for_rerun_diff(report: dict[str, Any]) -> dict[str,
     a JSON object distinct from every named string. KLayout allocates handles
     per run, so an unchanged replay could renumber them and report ``drifted``.
 
-    Only that one field changes: list length and order, the reference device,
-    class, parameter and values stay compared, and a named layout device is
-    untouched. ``report`` itself is not modified -- the raw report keeps the
-    handle for diagnosis. Idempotent. A report that is not shaped like an LVS
-    report is returned unchanged.
+    Within each affected category, order anonymous disclosures by their
+    remaining content. The raw report keeps the writer's handle-based order
+    and its diagnostic names. Reapplying the view gives the same result.
     """
     # A SPICE instance such as R$17 has the same reported name as an extraction counter.
     if get_path(report, ("provenance", "input", "role")) != INPUT_ROLE_LAYOUT:
@@ -329,17 +328,29 @@ def _canonicalize_lvs_report_for_rerun_diff(report: dict[str, Any]) -> dict[str,
     mismatches = report.get("mismatches")
     if not isinstance(mismatches, list):
         return report
-    normalized: list[Any] = []
-    changed = False
-    for entry in mismatches:
-        device = entry.get("device") if isinstance(entry, dict) else None
-        if (
-            isinstance(device, dict)
-            and entry.get("category") in _ANONYMOUS_HANDLE_CATEGORIES
-            and isinstance(device.get("layout"), str)
-            and _ANONYMOUS_HANDLE.fullmatch(device["layout"])
-        ):
-            entry = {**entry, "device": {**device, "layout": {"anonymous": True}}}
-            changed = True
-        normalized.append(entry)
-    return {**report, "mismatches": normalized} if changed else report
+    normalized = mismatches.copy()
+    for category in _ANONYMOUS_HANDLE_CATEGORIES:
+        positions = []
+        anonymous = []
+        named = []
+        for index, entry in enumerate(mismatches):
+            if not isinstance(entry, dict) or entry.get("category") != category:
+                continue
+            device = entry.get("device")
+            if not isinstance(device, dict):
+                continue
+            positions.append(index)
+            layout = device.get("layout")
+            if isinstance(layout, str) and _ANONYMOUS_HANDLE.fullmatch(layout):
+                anonymous.append(
+                    {**entry, "device": {**device, "layout": {"anonymous": True}}}
+                )
+            else:
+                named.append(entry)
+        if anonymous:
+            # A renumbering can move a disclosure past a named device, too.
+            # Keep named devices in their original relative order and keep duplicates.
+            anonymous.sort(key=lambda entry: json.dumps(entry, sort_keys=True))
+            for index, entry in zip(positions, [*anonymous, *named], strict=True):
+                normalized[index] = entry
+    return {**report, "mismatches": normalized}

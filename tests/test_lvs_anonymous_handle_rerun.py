@@ -28,6 +28,7 @@ from helpers.evidence_reports import base_report as _base_report
 from klayout_tools import evidence_canonicalize as ec
 from klayout_tools.cli import main
 from klayout_tools.lvs import rerun_lvs_report, run_lvs
+from klayout_tools.lvs_mismatch import _sort_key
 
 _TOLERATED = "device.parameter_tolerated"
 _EXCLUDED = "device.parameter_excluded"
@@ -96,6 +97,43 @@ def test_raw_spelling_and_escaped_spelling_both_normalize() -> None:
     fresh = _report(["\\$4"])
     assert _drift(committed, fresh) == []
     assert _views_equal(committed, fresh)
+
+
+@pytest.mark.parametrize("category", [_TOLERATED, _EXCLUDED])
+def test_renumbering_across_decimal_boundary_preserves_disclosures(
+    category: str,
+) -> None:
+    def report(first: str, second: str) -> dict[str, Any]:
+        result = _report([])
+        a = _disclosure(category, first, reference="REF1")
+        b = _disclosure(category, second, reference="REF2")
+        # The explicit name can also move past an anonymous device in writer order.
+        named = _disclosure(category, r"\$15x", reference="NAMED")
+        result["mismatches"] = sorted([a, b, a, named], key=_sort_key)
+        result["mismatch_count"] = 4
+        return result
+
+    saved = report(r"\$9", r"\$10")
+    fresh = report(r"\$1", r"\$2")
+    assert saved["mismatches"][0]["device"]["reference"] == "REF2"
+    assert fresh["mismatches"][0]["device"]["reference"] == "REF1"
+    assert _drift(saved, fresh) == []
+    assert _views_equal(saved, fresh)
+    view = ec.canonicalize(saved, "lvs")
+    assert ec.canonicalize(view, "lvs") == view
+    references = [m["device"]["reference"] for m in view["mismatches"]]
+    assert sorted(references) == ["NAMED", "REF1", "REF1", "REF2"]
+
+
+@pytest.mark.parametrize("category", [_TOLERATED, _EXCLUDED])
+@pytest.mark.parametrize("name", [r"\$0", r"\$01", "$２", r"\$٢"])
+def test_counter_like_explicit_names_stay_literal(category: str, name: str) -> None:
+    saved = _report([name])
+    fresh = _report([r"\$2"])
+    for report in (saved, fresh):
+        report["mismatches"][0]["category"] = category
+    assert ec.canonicalize(saved, "lvs")["mismatches"][0]["device"]["layout"] == name
+    assert _drift(saved, fresh) == ["mismatches.0.device.layout"]
 
 
 @pytest.mark.parametrize("input_block", [{"role": "netlist"}, {}, {"role": "unknown"}])
