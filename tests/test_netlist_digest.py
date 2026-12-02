@@ -249,3 +249,34 @@ def test_digest_model_flavour_is_absent_for_a_plain_element_netlist(tmp_path):
     path.write_text(".subckt one D G S\nM1 D G S S nfet L=0.5U W=1U\n.ends\n")
     digest = build_netlist_digest(str(path), top="one", model_flavours=True)
     assert all("model_flavour" not in d for d in digest["devices"])
+
+
+def test_digest_model_flavour_ignores_a_same_named_class_that_is_not_a_flavour(
+    tmp_path,
+):
+    # `device_map` can name a class that is spelled like a flavoured one
+    # (`NFET__HVI`) before any flavour is applied. An ordinary `NFET` that
+    # shares its name with such a device must not inherit that class's suffix,
+    # and a real 5 V device keeps its own flavour.
+    path = tmp_path / "overlap.spice"
+    path.write_text(
+        ".subckt pair D G S D2 G2 S2 D3 G3 S3\n"
+        "XM1 D G S S sky130_fd_pr__nfet_01v8 L=0.5 W=1\n"
+        "XM2 D3 G3 S3 S3 sky130_fd_pr__nfet_g5v0d10v5 L=0.5 W=1\n"
+        "X1 D2 G2 S2 S2 my_hv_wrapper L=0.5 W=1\n"
+        ".ends\n"
+    )
+    digest = build_netlist_digest(
+        str(path),
+        top="pair",
+        form="subckt-call",
+        deck="sky130",
+        device_map={"my_hv_wrapper": "nfet__hvi"},
+        model_flavours=True,
+    )
+    flavours = {key: d["model_flavour"] for key, d in _by_key(digest).items()}
+    assert flavours == {
+        ("1", "NFET"): None,
+        ("1", "NFET__HVI"): None,
+        ("2", "NFET"): "hvi",
+    }

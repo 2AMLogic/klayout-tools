@@ -127,25 +127,44 @@ def _attach_model_flavours(
 ) -> None:
     """Set ``entry["model_flavour"]`` on every digest entry (issue #8614).
 
+    ``devices`` are the base read's entries in the circuit's own device order;
     ``flavoured_circuit`` is the same circuit read with ``mos_flavour_classes``,
-    where a flavoured MOS device's class is ``<base>__<FLAVOUR>``. Devices are
-    paired with their base-class entry by ``(name, base class)`` -- never by
-    name alone, since ``1`` is a legitimate MOS, resistor and capacitor name at
-    once (see the module docstring)."""
-    classes_by_name: dict[str, list[str]] = {}
-    for device in flavoured_circuit.each_device():
-        classes_by_name.setdefault(device.expanded_name(), []).append(
-            device.device_class().name
+    where a flavoured MOS device's class is ``<base>__<FLAVOUR>``. Both reads
+    convert the same netlist text and differ only in those class names, so the
+    ``i``-th device of one is the ``i``-th device of the other, and the pairing
+    is by that position. Neither a name nor a class prefix identifies a device:
+    ``1`` is a legitimate MOS, resistor and capacitor name at once (see the
+    module docstring), and a class such as ``NFET__HVI`` can exist before any
+    flavour is added (a ``device_map`` entry can name one), so a prefix match
+    would hand an ordinary ``NFET`` another device's flavour. A pair that does
+    not line up is an :class:`~klayout_tools.lvs.LvsError`, never a guess."""
+    from .lvs import LvsError
+
+    flavoured = list(flavoured_circuit.each_device())
+    if len(flavoured) != len(devices):
+        raise LvsError(
+            f"model_flavours: the flavoured read of circuit "
+            f"'{flavoured_circuit.name}' has {len(flavoured)} devices, the plain "
+            f"read {len(devices)}; cannot pair them to read each model flavour"
         )
-    for entry in devices:
-        prefix = f"{entry['device_class']}__"
-        suffixes = [
-            flavoured_class[len(prefix) :]
-            for flavoured_class in classes_by_name.get(entry["name"], [])
-            if flavoured_class.startswith(prefix)
-        ]
+    for entry, device in zip(devices, flavoured, strict=True):
+        base = entry["device_class"]
+        flavoured_class = device.device_class().name
+        if device.expanded_name() != entry["name"] or not (
+            flavoured_class == base or flavoured_class.startswith(f"{base}__")
+        ):
+            raise LvsError(
+                f"model_flavours: device '{entry['name']}' ({base}) of circuit "
+                f"'{flavoured_circuit.name}' reads back as "
+                f"'{device.expanded_name()}' ({flavoured_class}) in the flavoured "
+                "read; cannot pair them to read its model flavour"
+            )
         # KLayout upper-cases the class name; every flavour key is lower-case.
-        entry["model_flavour"] = suffixes[0].lower() if suffixes else None
+        entry["model_flavour"] = (
+            None
+            if flavoured_class == base
+            else flavoured_class[len(base) + 2 :].lower()
+        )
 
 
 def build_netlist_digest(
@@ -192,15 +211,9 @@ def build_netlist_digest(
     netlist = read_reference_netlist(path, form=form, deck=deck, device_map=device_map)
     circuit = select_circuit(netlist, top, "netlist")
 
-    devices = sorted(
-        (_device_digest(device) for device in circuit.each_device()),
-        # `(name, device_class)`, not `name` alone -- a device's bare
-        # `name` is only unique *within* its own class (see the module
-        # docstring's "Device `name` is per-class" note), so the class is
-        # part of the sort key too, for a fully deterministic order even
-        # when two different-class devices share a name.
-        key=lambda entry: (entry["name"], entry["device_class"]),
-    )
+    # In the circuit's own device order: `_attach_model_flavours` pairs the
+    # flavoured read's devices with these by position, so sort afterwards.
+    devices = [_device_digest(device) for device in circuit.each_device()]
     if model_flavours and form == "subckt-call":
         flavoured = read_reference_netlist(
             path,
@@ -210,6 +223,12 @@ def build_netlist_digest(
             mos_flavour_classes=True,
         )
         _attach_model_flavours(devices, select_circuit(flavoured, top, "netlist"))
+    # `(name, device_class)`, not `name` alone -- a device's bare
+    # `name` is only unique *within* its own class (see the module
+    # docstring's "Device `name` is per-class" note), so the class is
+    # part of the sort key too, for a fully deterministic order even
+    # when two different-class devices share a name.
+    devices.sort(key=lambda entry: (entry["name"], entry["device_class"]))
     nets = sorted(
         (_net_digest(net) for net in circuit.each_net()),
         key=lambda entry: entry["name"],

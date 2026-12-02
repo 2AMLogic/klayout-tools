@@ -139,7 +139,14 @@ _VOLTAGE_FLAVOR_ALIASES = {"native": "nvt"}
 
 
 def _canonical_voltage_flavor(value: Any) -> Any:
-    """``value`` with aliases folded and ``""`` (draw nothing) as ``None``."""
+    """``value`` with aliases folded and ``""`` (draw nothing) as ``None``.
+
+    Only a string is folded. Anything else is returned as given and never
+    reaches the alias dict, which would hash it: a ``[]``/``{}`` override would
+    raise ``TypeError`` here, ahead of the generator's own structured
+    ``params.voltage_flavor must be a string`` error that reports it."""
+    if not isinstance(value, str):
+        return value
     if value == "":
         return None
     return _VOLTAGE_FLAVOR_ALIASES.get(value, value)
