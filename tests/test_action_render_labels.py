@@ -78,7 +78,7 @@ def _run_render(tmp_path: Path, labels: str | None) -> dict:
     return json.loads((out / "render.json").read_text())
 
 
-@pytest.mark.parametrize("labels", ["false", None])
+@pytest.mark.parametrize("labels", ["false", "False", "yes", None])
 def test_default_render_hides_labels_and_fits_geometry(tmp_path, labels):
     report = _run_render(tmp_path, labels)
 
@@ -88,8 +88,9 @@ def test_default_render_hides_labels_and_fits_geometry(tmp_path, labels):
     assert extent["right"] - extent["left"] == pytest.approx(100.0, abs=0.5)
 
 
-def test_render_labels_true_restores_klt_render_defaults(tmp_path):
-    shown = _run_render(tmp_path / "on", "true")
+@pytest.mark.parametrize("value", ["true", "True", "TRUE"])
+def test_render_labels_true_restores_klt_render_defaults(tmp_path, value):
+    shown = _run_render(tmp_path / "on", value)
     hidden = _run_render(tmp_path / "off", "false")
 
     assert shown["labels"] is True

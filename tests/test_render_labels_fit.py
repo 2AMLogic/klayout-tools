@@ -122,6 +122,78 @@ def test_label_visibility_changes_the_image(tmp_path):
     assert _digest(shown["overview"]) != _digest(hidden["overview"])
 
 
+def _write_rotated_sparse(
+    tmp_path: Path, angle: float, mag: float, arrayed: bool
+) -> tuple[Path, tuple[float, float, float, float]]:
+    """Two 1 x 1 um squares 100 um apart on the diagonal of a child cell,
+    placed at ``angle``: the rotated cell box's empty corners must not count.
+    Returns the GDS path and the flattened non-text geometry bounds."""
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    top = layout.create_cell("TOP")
+    child = layout.create_cell("C")
+    metal = layout.layer(68, 20)
+    child.shapes(metal).insert(kdb.DBox(0, 0, 1, 1))
+    child.shapes(metal).insert(kdb.DBox(100, 100, 101, 101))
+    trans = kdb.DCplxTrans(mag, angle, False, 0, 0)
+    if arrayed:
+        top.insert(
+            kdb.DCellInstArray(
+                child.cell_index(),
+                trans,
+                kdb.DVector(300, 0),
+                kdb.DVector(0, 300),
+                3,
+                2,
+            )
+        )
+    else:
+        top.insert(kdb.DCellInstArray(child.cell_index(), trans))
+    top.shapes(metal).insert(kdb.DText("far", 900, 900))
+    path = tmp_path / "rotated.gds"
+    layout.write(str(path))
+
+    flat = kdb.Layout()
+    flat.read(str(path))
+    cell = flat.top_cell()
+    cell.flatten(True)
+    box = kdb.Box()
+    for layer_index in flat.layer_indexes():
+        for shape in cell.shapes(layer_index).each(kdb.Shapes.SAll - kdb.Shapes.STexts):
+            box += shape.bbox()
+    dbox = box.to_dtype(flat.dbu)
+    return path, (dbox.left, dbox.bottom, dbox.right, dbox.top)
+
+
+@pytest.mark.parametrize(
+    ("angle", "mag", "arrayed"),
+    [
+        (-45.0, 1.0, False),
+        (30.0, 2.0, False),
+        (-45.0, 1.0, True),
+        # Orthogonal controls: the fast box-transform path.
+        (90.0, 1.0, False),
+        (90.0, 1.0, True),
+    ],
+)
+def test_geometry_fit_is_exact_at_any_rotation(tmp_path, angle, mag, arrayed):
+    """``--fit geometry`` frames the flattened non-text geometry exactly: it
+    matches an explicit ``--bbox`` crop of those bounds, at non-orthogonal
+    angles as well as 0/90 degrees (PR #8732 review)."""
+    path, bounds = _write_rotated_sparse(tmp_path, angle, mag, arrayed)
+
+    fitted = render_report(
+        str(path), output_dir=str(tmp_path / "fit"), labels=False, fit="geometry"
+    )
+    cropped = render_report(
+        str(path), output_dir=str(tmp_path / "crop"), labels=False, bbox=bounds
+    )
+
+    assert fitted["actual_extent"] == pytest.approx(
+        cropped["actual_extent"], abs=_TOL_UM
+    )
+
+
 def test_explicit_crop_wins_over_the_geometry_fit(tmp_path):
     """With labels hidden, the requested viewport and the reported
     ``actual_extent`` agree (a 4:3 request on a 4:3 canvas needs no pad)."""

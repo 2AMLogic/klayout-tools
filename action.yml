@@ -127,7 +127,9 @@ inputs:
       other and spill past the die outline, so the action renders with
       `klt render --no-labels --fit geometry` -- labels hidden and the frame
       fitted to the non-text geometry. Set to "true" to restore labels and
-      KLayout's whole-layout framing (`klt render`'s own defaults).
+      KLayout's whole-layout framing (`klt render`'s own defaults). The value
+      is case-insensitive; anything other than true/false warns and keeps
+      labels off.
     required: false
     default: "false"
   publish-release-tag:
@@ -310,7 +312,15 @@ runs:
               # Opting in passes no flags: labels with whole-layout framing
               # are `klt render`'s own defaults.
               render_view=()
-              if [[ "${RENDER_LABELS:-false}" == "true" ]]; then
+              render_labels=$(printf '%s' "${RENDER_LABELS:-false}" | tr '[:upper:]' '[:lower:]')
+              case "$render_labels" in
+                true|false) ;;
+                *)
+                  echo "::warning::klt-action: render-labels '${RENDER_LABELS}' is not true or false; rendering with labels off."
+                  render_labels=false
+                  ;;
+              esac
+              if [[ "$render_labels" == "true" ]]; then
                 :
               elif [[ "$(klt render --help 2>/dev/null)" == *--fit* ]]; then
                 render_view=(--no-labels --fit geometry)
