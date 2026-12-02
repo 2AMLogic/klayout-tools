@@ -958,9 +958,7 @@ def _run_single_corner(
     # Issue #6764: engine-log envelopes anchor on the request's repo, not the cwd.
     repo_root = find_repo_root(request_dir)
 
-    # Issue #7538: every corner-independent validation, extracted verbatim
-    # into `_validate_request_level` so `_run_rebuild_corners` can enforce
-    # the same request-level contract once, before any unit starts.
+    # Issue #7538: every corner-independent validation, in one shared place.
     (
         threads,
         engine,
@@ -995,6 +993,7 @@ def _run_single_corner(
         output_dbu_um,
         post_route_sdf,
         multicycle,
+        timing_margins,
     ) = _validate_request_level(request, request_dir, corner_override=corner_override)
 
     liberty_path, corner, pdk_info = _resolve_liberty(
@@ -1093,6 +1092,7 @@ def _run_single_corner(
             input_delay_ns=input_delay_ns,
             output_delay_ns=output_delay_ns,
             multicycle=multicycle,
+            timing_margins=timing_margins,
             power_activity=power_activity,
             cell_library=cell_library,
             seed=seed,
@@ -1625,6 +1625,8 @@ def _run_single_corner(
         # Additive field (issue #4914): what `estimated_power_mw` was
         # computed under, as in `klt sta`.
         "power_basis": power_basis_block(power_activity, False),
+        # Additive field (issue #8464): `repair_timing` margins + parasitic basis.
+        "timing_repair": timing_margins.response_block(target_stage),
         # Additive field (issue #4716): the resolved global-placement /
         # global-route knobs actually applied (defaults included).
         "applied": {
@@ -1862,9 +1864,7 @@ def _run_rebuild_corners(
         raise PlaceAndRouteError("request.pdk.cell_library is required")
 
     # Issue #7538: one request-level defect, one raised error -- never N
-    # identical `corner_runs[].error` entries. The per-corner calls inside
-    # `_run_single_corner` re-run these cheap validations; the values are
-    # deliberately not threaded through.
+    # identical `corner_runs[].error` entries.
     _validate_request_level(request, request_dir)
 
     deck_hashes: dict[str, str | None] = {}

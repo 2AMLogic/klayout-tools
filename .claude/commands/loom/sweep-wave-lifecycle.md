@@ -342,8 +342,11 @@ Each builder is responsible for:
 Per builder, not per wave: one post-wave check would make the risk window wave-sized and the culprit unknown; per `TaskOutput`, the `--label` names it in the quarantine log. Keep the per-wave check as a final pass (Backstop, below).
 
 **Assert the Builder's cwd before it edits anything.** Before the Builder
-subagent prompt does any Write/Edit/Bash file mutation, it MUST capture
-`WORKTREE_ABS="$(cd .loom/worktrees/issue-N && pwd)"` and verify both: the
+subagent prompt does any Write/Edit/Bash file mutation, it MUST resolve the
+configured worktree root and capture `WORKTREE_ABS` in one shell invocation —
+`source ./.loom/scripts/lib/worktree-root.sh || exit 1`, then
+`WORKTREE_ROOT_DIR=$(loom_worktree_root "$(pwd -P)") || exit 1`, then
+`WORKTREE_ABS="$(cd "$WORKTREE_ROOT_DIR/issue-N" && pwd)"` — and verify both: the
 `.loom-managed` sentinel is present at `$WORKTREE_ABS`, and `git -C
 "$WORKTREE_ABS" rev-parse --show-toplevel` equals `$WORKTREE_ABS` — then use
 `$WORKTREE_ABS` (never a bare repo-relative path) for every subsequent
@@ -410,17 +413,21 @@ If the builder failed (no PR opened), do NOT write a checkpoint — leave the ch
 
 **Genuine no-op conclusion vs. builder failure (#6670, first in-repo caller #6740).** No PR opened is not automatically a failure — distinguish two cases before deciding what to do next:
 
-- **Builder failure** (build error, test failure, unrecoverable conflict, crash) — no PR, and no `.no-changes-needed` marker in the issue's worktree (`.loom/worktrees/issue-N/.no-changes-needed`). Leave the checkpoint as described above and fall through to "Per-builder failure isolation" below.
+- **Builder failure** (build error, test failure, unrecoverable conflict, crash) — no PR, and no `.no-changes-needed` marker in the issue's worktree (at `$WORKTREE_ROOT_DIR/issue-N/.no-changes-needed`, once the root is resolved as in step 1 below). Leave the checkpoint as described above and fall through to "Per-builder failure isolation" below.
 - **Genuine no-op** — the worktree carries an untracked `.no-changes-needed` marker (builder.md → "Signaling No Changes Needed"): the builder investigated and deliberately concluded no code changes are required this pass, rather than crashing or erroring out. This is a self-reported "no actionable delta this pass" conclusion — exactly the shape `autonomous.workFinder.noopCooldown` (#6670) exists to suppress immediate re-dispatch on (see `daemon-reference.md` → "No-op re-dispatch cooldown (#6670)"). Handle it as its own outcome, distinct from a failure:
-  1. **Before releasing the claim**, record the no-op so the work finder does not immediately re-offer the same candidate:
+  1. **Before releasing the claim**, record the no-op so the work finder does not immediately re-offer the same candidate. The marker lives under the root `worktree.sh` created the worktree at — not `.loom/worktrees` once `LOOM_WORKTREE_ROOT` / `worktree.root` is set (#15902) — so resolve it with the same `source` + `loom_worktree_root` idiom as `judge.md` / `doctor.md`, in the same shell as the call that reads it (step 2's block re-resolves for the same reason: an unset `WORKTREE_ROOT_DIR` reads `/issue-N/…` and posts an empty reason):
      ```bash
-     ./.loom/scripts/record-noop-release.sh N --reason "$(head -c 200 .loom/worktrees/issue-N/.no-changes-needed)"
+     source ./.loom/scripts/lib/worktree-root.sh || exit 1
+     WORKTREE_ROOT_DIR=$(loom_worktree_root "$(pwd -P)") || exit 1
+     ./.loom/scripts/record-noop-release.sh N --reason "$(head -c 200 "$WORKTREE_ROOT_DIR/issue-N/.no-changes-needed")"
      ```
      This call is best-effort and defensive, mirroring `build-gate.sh`'s `dispatch-backoff record` arm (#6192): a missing, unreachable, or older `loom-daemon` makes it a silent no-op and never fails the sweep.
   2. **Release the claim** back to `loom:issue` — do NOT close the issue (the marker records "nothing to do this pass," not "this issue is resolved"). **Exception — split parent (#13635):** if `loom-daemon forge parent split-state --parent N` exits `0` (children exist and all are closed) or `2` (children unreadable, fail closed), do NOT add `loom:issue`: only `gh issue edit N --remove-label "loom:building"`, and say in the comment that the children carry the code, so Curator can close it as already covered. Returning it to `loom:issue` is what let the same tracker be re-dispatched.
      ```bash
+     source ./.loom/scripts/lib/worktree-root.sh || exit 1
+     WORKTREE_ROOT_DIR=$(loom_worktree_root "$(pwd -P)") || exit 1
      gh issue edit N --remove-label "loom:building" --add-label "loom:issue"
-     ./.loom/scripts/post-comment.sh N --body "Builder found no actionable changes this pass: $(head -c 200 .loom/worktrees/issue-N/.no-changes-needed). Releasing the claim; a self-reported no-op cooldown was recorded so this issue is not immediately re-offered (#6670)."
+     ./.loom/scripts/post-comment.sh N --body "Builder found no actionable changes this pass: $(head -c 200 "$WORKTREE_ROOT_DIR/issue-N/.no-changes-needed"). Releasing the claim; a self-reported no-op cooldown was recorded so this issue is not immediately re-offered (#6670)."
      ```
      (A Builder run as a daemon *step* gets this comment from the daemon instead, once per step id: `targeted-role-invocation.md` → "Who posts the reason comment". Do not post it for a step-engine run.)
   3. **Do NOT write a `builder-done` checkpoint** — leave it at the previous phase, exactly like the failure path. The marker is untracked and never committed, so nothing about this outcome is durable on the branch itself; the checkpoint staying at `curator-done` is what lets a future sweep pass re-evaluate the issue fresh (the noop-cooldown window from step 1, not the checkpoint, is what actually suppresses the immediate re-dispatch).

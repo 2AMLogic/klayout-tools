@@ -12,7 +12,8 @@ API (``klayout.db``) -- no GUI, no Qt, and no dependency on the standalone
 
 Scope: a socket descriptor (see ``docs/schemas/socket.schema.json``) declares
 four things -- an ``outline`` (bounding box), a ``pins`` list (name,
-position, layer, and informational size), a ``reserved_layers`` list, and a
+optional layout ``label``, position, layer, and informational size), a
+``reserved_layers`` list, and a
 ``budgets`` list of arbitrary named numeric interface budgets (e.g. maximum
 signal-path resistance/capacitance, minimum power-stripe width). Only the
 first three are *mechanically checkable* from geometry alone -- this module
@@ -44,6 +45,7 @@ from ._jsonnum import is_int, is_number
 from ._layout import cells_in_hierarchy, load_layout
 from ._layout import select_top_cells as _select_top_cells
 from ._paths import load_request_json
+from .socket_pin_match import _pin_violation
 
 #: Every check name this module runs, in report order. ``power_ports``
 #: (issue #2839) is appended last, so the original three keep their
@@ -181,7 +183,10 @@ def run_socket_check(
 
     - ``pins`` -- every declared pin has a text label, on its declared layer,
       at its declared position (within ``tolerance_um``), somewhere in the
-      layout. Skipped when the descriptor declares no pins.
+      layout. The text looked up is the pin's optional ``label`` (the text
+      drawn in the layout) when declared, else its published ``name``;
+      violations always report ``name`` (issue #8370). Skipped when the
+      descriptor declares no pins.
     - ``outline`` -- every drawn shape (polygon/box/path; text labels are not
       considered "drawn geometry" for this check) across every layer and top
       cell falls within the descriptor's ``outline`` bounding box. Always
@@ -365,6 +370,7 @@ def _validate_pins(pins: Any) -> list[dict[str, Any]]:
                 f"socket descriptor 'pins[{i}].name' is required and must be a "
                 "non-empty string"
             )
+        label = _validate_label(pin.get("label"), i)
         layer = pin.get("layer")
         if not _is_layer_pair(layer):
             raise SocketCheckError(
@@ -408,6 +414,7 @@ def _validate_pins(pins: Any) -> list[dict[str, Any]]:
         validated.append(
             {
                 "name": name,
+                "label": label,
                 "layer": (layer[0], layer[1]),
                 "x": float(pin["x"]),
                 "y": float(pin["y"]),
@@ -422,6 +429,20 @@ def _validate_pins(pins: Any) -> list[dict[str, Any]]:
             }
         )
     return validated
+
+
+def _validate_label(label: Any, index: int) -> str | None:
+    """A pin's optional ``label`` (issue #8370) -- the physical text drawn
+    in the layout, looked up in place of ``name`` -- or ``None`` when
+    absent."""
+    if label is None:
+        return None
+    if not isinstance(label, str) or not label:
+        raise SocketCheckError(
+            f"socket descriptor 'pins[{index}].label' must be a non-empty "
+            "string or null"
+        )
+    return label
 
 
 def _validate_metal_layer(metal_layer: Any, index: int) -> tuple[int, int] | None:
@@ -587,24 +608,6 @@ def _collect_texts(layout: Any, top_cells: list[Any]) -> list[dict[str, Any]]:
     return entries
 
 
-def _pin_expected(pin: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "layer": _fmt_layer(pin["layer"]),
-        "x_um": pin["x"],
-        "y_um": pin["y"],
-        "tolerance_um": pin["tolerance_um"],
-    }
-
-
-def _text_actual(entry: dict[str, Any], dbu_um: float) -> dict[str, Any]:
-    return {
-        "layer": _fmt_layer(entry["layer"]),
-        "x_um": entry["x_dbu"] * dbu_um,
-        "y_um": entry["y_dbu"] * dbu_um,
-        "cell": entry["cell"],
-    }
-
-
 def _texts_by_name(
     layout: Any, top_cells: list[Any]
 ) -> dict[str, list[dict[str, Any]]]:
@@ -612,60 +615,6 @@ def _texts_by_name(
     for entry in _collect_texts(layout, top_cells):
         texts_by_name.setdefault(entry["text"], []).append(entry)
     return texts_by_name
-
-
-def _pin_violation(
-    pin: dict[str, Any],
-    texts_by_name: dict[str, list[dict[str, Any]]],
-    dbu_um: float,
-) -> dict[str, Any] | None:
-    """The ``pins`` check's violation for one declared pin, or ``None`` when
-    its label is present on its declared layer within tolerance. Shared by
-    :func:`_check_pins` and the ``power_ports`` facts (issue #2839), so the
-    two never disagree about whether a pin's label was found."""
-    matches = texts_by_name.get(pin["name"], [])
-    if not matches:
-        return {
-            "pin": pin["name"],
-            "reason": "missing",
-            "expected": _pin_expected(pin),
-            "actual": [],
-        }
-
-    on_layer = [m for m in matches if m["layer"] == pin["layer"]]
-    if not on_layer:
-        actual = sorted(
-            (_text_actual(m, dbu_um) for m in matches),
-            key=lambda a: (a["cell"], a["layer"], a["x_um"], a["y_um"]),
-        )
-        return {
-            "pin": pin["name"],
-            "reason": "wrong_layer",
-            "expected": _pin_expected(pin),
-            "actual": actual,
-        }
-
-    expected_x_dbu = round(pin["x"] / dbu_um)
-    expected_y_dbu = round(pin["y"] / dbu_um)
-    tolerance_dbu = round(pin["tolerance_um"] / dbu_um)
-    within_tolerance = [
-        m
-        for m in on_layer
-        if abs(m["x_dbu"] - expected_x_dbu) <= tolerance_dbu
-        and abs(m["y_dbu"] - expected_y_dbu) <= tolerance_dbu
-    ]
-    if not within_tolerance:
-        actual = sorted(
-            (_text_actual(m, dbu_um) for m in on_layer),
-            key=lambda a: (a["cell"], a["layer"], a["x_um"], a["y_um"]),
-        )
-        return {
-            "pin": pin["name"],
-            "reason": "misplaced",
-            "expected": _pin_expected(pin),
-            "actual": actual,
-        }
-    return None
 
 
 def _check_pins(

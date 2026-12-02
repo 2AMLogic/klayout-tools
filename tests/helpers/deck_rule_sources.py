@@ -17,6 +17,7 @@ _SHARED = {"rules", "extraction", "extraction_inductor", "finfet", "parasitics"}
 _NON_DRC = {
     "gf180mcu": {
         "gf180mcu_bond_pad",
+        "gf180mcu_lvs_provenance",
         "gf180mcu_parasitics",
         "gf180mcu_unmodeled",
         "gf180mcu_untranscribed",

@@ -428,7 +428,11 @@ uvx --from "<reinstall_spec>" --with "klayout==<klayout_version>" klt ...
 
 The recorded form is the canonical reconstruction recipe — see
 "Reproducing a recorded pin" above for its edge cases (`klayout_version:
-null`, `reinstall_spec: null`).
+null`, `reinstall_spec: null`). To check a committed report's recorded engine
+against the environment that would re-derive it, rather than against the
+tested-against version:
+[`klt env-provenance check-engine FILE…`](env-provenance.md#check-engine-issue-8511)
+(exit `0` only when every file matches).
 
 `klt drc`/`klt lvs`/`klt extract` reports compare the two fields
 automatically — `provenance.klayout_version_mismatch` — with a stderr

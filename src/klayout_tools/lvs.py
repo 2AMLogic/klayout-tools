@@ -230,10 +230,7 @@ from .lvs_combine import (
     _validate_combine_device_classes,
 )
 from .lvs_compare_parameters import apply_compare_parameters
-from .lvs_coverage import (
-    _coverage_kind,
-    _geometry_disclosure_kind,
-)
+from .lvs_coverage import _coverage_kind, _geometry_disclosure_kind
 from .lvs_deck_defaults import apply_deck_ignored_parameters
 from .lvs_finfet import (
     bulk_disclosures,
@@ -243,30 +240,27 @@ from .lvs_finfet import (
     sliced_reference_file,
 )
 from .lvs_gate_level import (
-    _apply_gate_level_port_aliases,  # noqa: F401
     _gate_level_power_pin_evidence,  # noqa: F401
     _gate_level_power_pin_evidence_detail,  # noqa: F401
     _gate_level_power_pin_names,  # noqa: F401
     _is_power_only_circuit,  # noqa: F401
     _layout_supply_net_names,  # noqa: F401
-    _name_or_none,  # noqa: F401
-    _prune_power_only_circuits,  # noqa: F401
-    _reference_power_only_masters,  # noqa: F401
     _reference_signal_pin_names,  # noqa: F401
-    _subcircuit_parent_name,  # noqa: F401
-    _subcircuit_ref_name,  # noqa: F401
     _supply_pin_universe,  # noqa: F401
 )
 from .lvs_gate_level_convert import (
-    _convert_gate_level_reference as _convert_gate_level_reference,
-)
-from .lvs_gate_level_convert import (
+    _convert_gate_level_reference,  # noqa: F401
     _gate_level_port_case_fold_warnings,
 )
 from .lvs_gate_level_preparation import (
     _convert_reference_text,
     _prepare_reference_stage,
     _read_reference_text,
+)
+from .lvs_gate_level_prune import (
+    _apply_gate_level_port_aliases,  # noqa: F401
+    _prune_power_only_circuits,  # noqa: F401
+    _reference_power_only_masters,  # noqa: F401
 )
 from .lvs_hierarchy import _hierarchy_mismatch_warnings
 from .lvs_known_limits import note_known_limit
@@ -291,6 +285,11 @@ from .lvs_mismatch import _net_mismatch_pools as _net_mismatch_pools
 from .lvs_mos_options import (
     apply_ignore_mos_bulk,
     parse_ignore_mos_bulk,  # noqa: F401
+)
+from .lvs_net_identity import (
+    _name_or_none,  # noqa: F401
+    _subcircuit_parent_name,  # noqa: F401
+    _subcircuit_ref_name,  # noqa: F401
 )
 from .lvs_netgen_branch import _run_netgen_engine_branch
 from .lvs_pin_anchors import (
