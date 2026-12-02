@@ -59,6 +59,7 @@
         "klayout_tools.characterize_stimulus",
         "klayout_tools.cli.characterize_cmd",
         "klayout_tools.cli.parser_characterize",
+        "klayout_tools.liberty_cells",
         "klayout_tools.liberty_compare",
         "klayout_tools.liberty_leakage",
         "klayout_tools.liberty_render_pin",
@@ -181,6 +182,7 @@
         "klayout_tools.drc_klayout_abort",
         "klayout_tools.drc_klayout_app",
         "klayout_tools.drc_klayout_artifacts",
+        "klayout_tools.drc_klayout_assertion",
         "klayout_tools.drc_klayout_attribution",
         "klayout_tools.drc_layer_selection",
         "klayout_tools.drc_klayout_engine",
@@ -304,6 +306,7 @@
         "klayout_tools.cli.parsers.extract",
         "klayout_tools.cli.parsers.extract_args_part2",
         "klayout_tools.cli.parsers.extract_args_part3",
+        "klayout_tools._drawn_shape_index",
         "klayout_tools.extract",
         "klayout_tools.extract_abstract",
         "klayout_tools.extract_abstract_pin_join",
@@ -325,6 +328,7 @@
         "klayout_tools.extract_parasitics",
         "klayout_tools.extract_parasitics_block",
         "klayout_tools.extract_parasitics_coupling",
+        "klayout_tools.extract_parasitics_emit",
         "klayout_tools.extract_parasitics_slim",
         "klayout_tools.extract_netlist_write",
         "klayout_tools.extract_detect_block",
@@ -348,6 +352,7 @@
         "klayout_tools.extract_dead_metal",
         "klayout_tools.extract_layer_coverage",
         "klayout_tools.extract_report",
+        "klayout_tools.extract_report_checks",
         "klayout_tools.extract_resistance_graph",
         "klayout_tools.extract_resistance_graph_caps",
         "klayout_tools.extract_resistance_network",
@@ -607,8 +612,10 @@
         "klayout_tools.lvs_gate_level_preparation",
         "klayout_tools.lvs_gate_level_prune",
         "klayout_tools.lvs_hierarchy",
+        "klayout_tools.lvs_include_closure",
         "klayout_tools.lvs_known_limits",
         "klayout_tools.lvs_label_coverage",
+        "klayout_tools.lvs_layout_form",
         "klayout_tools.lvs_layout_short_nets",
         "klayout_tools.lvs_layout_stage",
         "klayout_tools.lvs_mismatch",
@@ -700,6 +707,7 @@
         "klayout_tools.cli.pdk_cmd",
         "klayout_tools.cli.pdk_expect",
         "klayout_tools.cli.pdk_osdi_cmd",
+        "klayout_tools.cli.pdk_text",
         "klayout_tools.pdk_osdi",
         "klayout_tools.decks",
         "klayout_tools.decks.asap7",
@@ -981,6 +989,7 @@
         "klayout_tools.evidence_canonicalize",
         "klayout_tools.evidence_record",
         "klayout_tools.lef_header",
+        "klayout_tools.liberty_parse",
         "klayout_tools.macro_blackbox",
         "klayout_tools.macros",
         "klayout_tools.metrics",
@@ -1203,6 +1212,7 @@
         "klayout_tools.sim_monte_carlo",
         "klayout_tools.sim_monte_carlo_rollup",
         "klayout_tools.sim_netlist_identity",
+        "klayout_tools.sim_netlist_source",
         "klayout_tools.sim_netlist_includes",
         "klayout_tools.sim_noise",
         "klayout_tools.sim_noise_contributors",
@@ -1832,6 +1842,11 @@
     },
     {
       "consumer": "lvs",
+      "exporter": "sim",
+      "reason": "Issue #8424: klt lvs records a pre-extracted layout netlist's .include closure with sim_staging.netlist_closure and re-hashes it on --check with sim_report_check.entry_path (lvs_include_closure), so lvs and sim pin one include closure by one resolver."
+    },
+    {
+      "consumer": "lvs",
       "exporter": "socket_check",
       "reason": "Issue #2971: klt lvs power findings reuse the verb's public classify_pin_by_name ground/power name heuristic to decide which pins get the substrate-continuity caveat, so lvs and socket-check never disagree about what a ground pin is."
     },
@@ -2206,11 +2221,6 @@
       "reason": "Issue #3289: operator-approved generator execution reuses the existing Spot batch lifecycle (sim_batch submit/launch/poll/collect) and the netlist batch tree packaging rather than adding another runner."
     },
     {
-      "consumer": "synthesize",
-      "exporter": "characterize",
-      "reason": "Issue #3709: restructure and synthesize read Liberty pins through liberty_compare.parse_liberty_text (the one real Liberty parser) instead of a second regex scraper; the scraper found 0 cells on the sky130 library, the parser finds 428."
-    },
-    {
       "consumer": "extract",
       "exporter": "sim",
       "reason": "Issue #4613: `klt extract --backend batch` reuses the sim/netlist batch backends' S3 job transport and job-contract helpers as they are (one transport, one config resolver, one preflight)."
@@ -2302,18 +2312,6 @@
       "reason": "Issue #5540: load_generator_report_arg's hand-rolled read omitted UnicodeDecodeError and tracebacked past the error envelope. Promote to a public name when _paths is next reworked."
     },
     {
-      "consumer": "klayout_tools.netlist_batch",
-      "exporter": "klayout_tools.sim_batch",
-      "symbol": "_batch_environment",
-      "reason": "Issue #3182: the netlist batch backend reuses sim_batch's job-contract helpers as they are (one transport, one config resolver, one preflight)."
-    },
-    {
-      "consumer": "klayout_tools.netlist_batch",
-      "exporter": "klayout_tools.sim_batch",
-      "symbol": "_read_runner_identity",
-      "reason": "Issue #3182: the netlist batch backend reuses sim_batch's job-contract helpers as they are (one transport, one config resolver, one preflight)."
-    },
-    {
       "consumer": "klayout_tools.erc_keepouts",
       "exporter": "klayout_tools._paths",
       "symbol": "_reject_unknown_keys",
@@ -2356,96 +2354,6 @@
       "reason": "Validate the synthesis subobject with the same request-key rules as its parent (issue #6915)."
     },
     {
-      "consumer": "klayout_tools.place_and_route_batch",
-      "exporter": "klayout_tools.sim_batch",
-      "symbol": "_batch_environment",
-      "reason": "Issue #3518: `klt place-and-route --backend batch` reuses the sim/netlist batch backends' S3 job transport and job-contract helpers as they are (one transport, one config resolver, one preflight)."
-    },
-    {
-      "consumer": "klayout_tools.place_and_route_batch",
-      "exporter": "klayout_tools.sim_batch",
-      "symbol": "_read_runner_identity",
-      "reason": "Issue #3518: `klt place-and-route --backend batch` reuses the sim/netlist batch backends' S3 job transport and job-contract helpers as they are (one transport, one config resolver, one preflight)."
-    },
-    {
-      "consumer": "klayout_tools.place_and_route_batch",
-      "exporter": "klayout_tools.sim_batch",
-      "symbol": "_resolve_batch_config",
-      "reason": "Issue #3518: `klt place-and-route --backend batch` reuses the sim/netlist batch backends' S3 job transport and job-contract helpers as they are (one transport, one config resolver, one preflight)."
-    },
-    {
-      "consumer": "klayout_tools.place_and_route_batch",
-      "exporter": "klayout_tools.sim_batch",
-      "symbol": "_status_exit_code",
-      "reason": "Issue #3518: `klt place-and-route --backend batch` reuses the sim/netlist batch backends' S3 job transport and job-contract helpers as they are (one transport, one config resolver, one preflight)."
-    },
-    {
-      "consumer": "klayout_tools.signoff_generator_batch",
-      "exporter": "klayout_tools.sim_batch",
-      "symbol": "_classify_collected_report",
-      "reason": "Issue #3289: the signoff generator adapter reuses the batch job-contract helpers as they are (one transport, one config resolver, one preflight), as klayout_tools.netlist_batch does."
-    },
-    {
-      "consumer": "klayout_tools.signoff_generator_batch",
-      "exporter": "klayout_tools.sim_batch",
-      "symbol": "_resolve_batch_config",
-      "reason": "Issue #3289: the signoff generator adapter reuses the batch job-contract helpers as they are (one transport, one config resolver, one preflight), as klayout_tools.netlist_batch does."
-    },
-    {
-      "consumer": "klayout_tools.signoff_generator_batch",
-      "exporter": "klayout_tools.sim_batch",
-      "symbol": "_batch_environment",
-      "reason": "Issue #3289: the signoff generator adapter reuses the batch job-contract helpers as they are (one transport, one config resolver, one preflight), as klayout_tools.netlist_batch does."
-    },
-    {
-      "consumer": "klayout_tools.signoff_generator_batch",
-      "exporter": "klayout_tools.sim_batch",
-      "symbol": "_read_runner_identity",
-      "reason": "Issue #3289: the signoff generator adapter reuses the batch job-contract helpers as they are (one transport, one config resolver, one preflight), as klayout_tools.netlist_batch does."
-    },
-    {
-      "consumer": "klayout_tools.signoff_generator_batch",
-      "exporter": "klayout_tools.sim_batch",
-      "symbol": "_status_exit_code",
-      "reason": "Issue #3289: the signoff generator adapter reuses the batch job-contract helpers as they are (one transport, one config resolver, one preflight), as klayout_tools.netlist_batch does."
-    },
-    {
-      "consumer": "klayout_tools.extract_batch",
-      "exporter": "klayout_tools.sim_batch",
-      "symbol": "_assess_job_ceiling",
-      "reason": "Issue #4613: `klt extract --backend batch` reuses the sim/netlist batch backends' S3 job transport and job-contract helpers as they are (one transport, one config resolver, one preflight)."
-    },
-    {
-      "consumer": "klayout_tools.extract_batch",
-      "exporter": "klayout_tools.sim_batch",
-      "symbol": "_batch_environment",
-      "reason": "Issue #4613: `klt extract --backend batch` reuses the sim/netlist batch backends' S3 job transport and job-contract helpers as they are (one transport, one config resolver, one preflight)."
-    },
-    {
-      "consumer": "klayout_tools.extract_batch",
-      "exporter": "klayout_tools.sim_batch",
-      "symbol": "_read_runner_identity",
-      "reason": "Issue #4613: `klt extract --backend batch` reuses the sim/netlist batch backends' S3 job transport and job-contract helpers as they are (one transport, one config resolver, one preflight)."
-    },
-    {
-      "consumer": "klayout_tools.drc_batch",
-      "exporter": "klayout_tools.sim_batch",
-      "symbol": "_assess_job_ceiling",
-      "reason": "Issue #8360: `klt drc --backend batch` reuses the extract batch backend's S3 job transport and job-contract helpers as they are (one transport, one config resolver, one preflight)."
-    },
-    {
-      "consumer": "klayout_tools.drc_batch",
-      "exporter": "klayout_tools.sim_batch",
-      "symbol": "_batch_environment",
-      "reason": "Issue #8360: `klt drc --backend batch` reuses the extract batch backend's S3 job transport and job-contract helpers as they are (one transport, one config resolver, one preflight)."
-    },
-    {
-      "consumer": "klayout_tools.drc_batch",
-      "exporter": "klayout_tools.sim_batch",
-      "symbol": "_read_runner_identity",
-      "reason": "Issue #8360: `klt drc --backend batch` reuses the extract batch backend's S3 job transport and job-contract helpers as they are (one transport, one config resolver, one preflight)."
-    },
-    {
       "consumer": "klayout_tools.route_labelled",
       "exporter": "klayout_tools.gen_compose_routing",
       "symbol": "_pdk_family",
@@ -2464,40 +2372,10 @@
       "reason": "Issue #8241: a `klt route` position pin's optional `layer` is validated exactly like a `ports_from_labels` `layers[]` item, so the two request shapes cannot drift on what a layer pair is; promote to a public/shared name when next reworked."
     },
     {
-      "consumer": "klayout_tools._batch_common",
-      "exporter": "klayout_tools.sim_batch",
-      "symbol": "_resolve_batch_config",
-      "reason": "Issue #5208: extract_batch and netlist_batch both resolved the fleet config through this sim_batch resolver; the shared helper now owns that one call so the two backends cannot drift. Promote to a public name when sim_batch is next split."
-    },
-    {
-      "consumer": "klayout_tools._batch_common",
-      "exporter": "klayout_tools.sim_batch",
-      "symbol": "_default_batch_job_timeout_s",
-      "reason": "Issue #5238: extract_batch and netlist_batch each wrapped this sim_batch timeout formula; the shared job_timeout_seconds helper now owns that one call so the backends cannot drift. Promote to a public name when sim_batch is next split."
-    },
-    {
-      "consumer": "klayout_tools._batch_common",
-      "exporter": "klayout_tools.sim_batch",
-      "symbol": "_runner_preflight_script",
-      "reason": "Issue #5654: all five batch backends wrapped this one preflight call in their own job-command assembler, and had already drifted (one of the five never translated its SimError). build_job_command now owns the single call, retiring the extract/netlist/place-and-route/signoff-generator grants for it. Promote to a public name when sim_batch is next split."
-    },
-    {
       "consumer": "klayout_tools.pex_dry_run",
       "exporter": "klayout_tools._paths",
       "symbol": "_resolve_relative",
       "reason": "Issue #5464: `klt pex --dry-run` resolves a testbench's `netlist` field against its request directory with the same helper `pex.py`'s own first pass uses, so the dry run cannot resolve it differently; promote to public with the other _paths importers."
-    },
-    {
-      "consumer": "klayout_tools._batch_collect",
-      "exporter": "klayout_tools.sim_batch",
-      "symbol": "_classify_collected_report",
-      "reason": "Issue #5711: the shared collect half of the batch lifecycle (`_batch_collect`) classifies a collected report / stderr envelope exactly as `sim_batch` does -- one classifier, not a copy per verb. Replaces the per-verb grants for `extract_batch` and `netlist_batch`."
-    },
-    {
-      "consumer": "klayout_tools._batch_collect",
-      "exporter": "klayout_tools.sim_batch",
-      "symbol": "_read_stderr_envelope",
-      "reason": "Issue #5711: the shared collect half of the batch lifecycle (`_batch_collect`) classifies a collected report / stderr envelope exactly as `sim_batch` does -- one classifier, not a copy per verb. Replaces the per-verb grants for `extract_batch` and `netlist_batch`."
     },
     {
       "consumer": "klayout_tools.em",
