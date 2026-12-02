@@ -272,8 +272,9 @@ exploration) starves the daemon.
   as `gh --paginate` does. GraphQL cursor pagination is never walked and
   stays `pu`. The walk changes how reads that gate decisions are fetched,
   so validate it on one host before enabling it more widely: with the
-  switch on, compare each site's `gh` spawn count (the `invoke github`
-  spans per operation) and each bucket's `x-ratelimit-used` delta over the
+  switch on, compare each site's `gh` spawn count (from `forge calls --by
+  caller`, not the `invoke github` spans: clean successful reads are sampled
+  ~1 in 10 since #16167, and a page walk is all reads) and each bucket's `x-ratelimit-used` delta over the
   same window against what `forge calls --by caller|bucket` charged. With
   the walk on, every page's `x-ratelimit-*` reading also feeds the bucket
   book (`forge_bucket_book::observe`). A walk never passes a partial

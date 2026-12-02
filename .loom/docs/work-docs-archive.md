@@ -87,10 +87,17 @@ hook” section of the [Guide role](https://github.com/2AMLogic/loom/blob/main/d
 `--older-than-days` defaults to **60** and is rejected below **45**. Guide's
 `update_work_log()` re-scans the last 30 days of merged PRs and closed issues
 (`since=$(date -u -d '30 days ago' ...)`) and appends whatever its presence
-checks (`work_log_has_pr` / `work_log_has_issue`) do not find in the active
-file. A section rotated out of the active file while still inside that window
-would be re-appended as a duplicate. A cutoff older than the lookback keeps
-every candidate's entry in the active file. Slice 2 relies on this invariant.
+checks (`work_log_has_pr` / `work_log_has_issue`) do not find anywhere in the
+work-docs set: the active file first, then every `work_log/WORK_LOG_YYYY-MM.md`
+archive. A cutoff older than the lookback keeps every first-time candidate's
+entry in the active file, so that first read is the one that normally answers.
+The archive read covers the one case the floor cannot — a re-closed issue
+(#16197): GitHub's `closed:` qualifier follows the *latest* close, so an issue
+first closed months ago and closed again today is back inside the window while
+the row written for its first close has already rotated out. Reading the
+active file alone re-appended such an issue, and the duplicate then failed
+this verb's conservation dry run on every later tick until it was removed by
+hand. Slice 2 relies on the floor and on the archive-aware checks together.
 
 ## What is never moved
 
