@@ -259,17 +259,14 @@ def package_tree(
 
     symbol_rel = _relative_symbol_dirs(symbol_path, root, selected)
 
-    tree = _batch_tree.measure_tree(root, selected_files)
-    if tree.total_bytes > max_bytes:
-        raise NetlistError(
-            f"--backend batch input tree under {root} is {tree.total_bytes} bytes "
-            f"uncompressed across {len(tree.files)} git-tracked files, above the "
-            f"{max_bytes}-byte cap; pass a narrower --batch-root (e.g. the "
-            "directory holding the schematics, symbols and xschemrc), or "
-            "select just the files the schematic needs with --batch-include "
-            "<glob> / --batch-exclude <glob>",
-            code=BATCH_INPUT_TOO_LARGE_CODE,
-        )
+    tree = _batch_tree.measure_tree_within_cap(
+        root,
+        selected_files,
+        err_cls=NetlistError,
+        max_bytes=max_bytes,
+        root_hint=" (e.g. the directory holding the schematics, symbols and xschemrc)",
+        select_hint="just the files the schematic needs",
+    )
     return BatchTree(
         root=root,
         files=tree.files,

@@ -14,6 +14,20 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`klt layout-plan execute` derives a `cap_array` group's plate from the
+  netlist capacitor** (issue #8615, 2026-12-02, no JSON shape change —
+  `resolved_params` and `warnings[]` gain values, no new fields): the digest
+  carries a capacitor as `A`/`P` (plate area/perimeter), not `W`/`L`, so a
+  `W=9 L=9` MIM capacitor drew the generator's 5 x 5 µm default (25 µm² for
+  an 81 µm² device) with `resolved_params: {"num": 1}`, no warning, and a
+  default `klt lvs` `match` (`A`/`P` are secondary parameters).
+  `plate_w_um`/`plate_h_um` are now solved from `A`/`P`, the larger root
+  always `plate_w_um`; a `params.plate_*` override still wins and is flagged
+  as a divergence. A capacitor whose `A`/`P` are `0.0`/absent or admit no
+  rectangle keeps the generator default with a `warnings[]` entry naming it,
+  as does a `connect: "parallel"`/`stack: 2` bank (its netlist device is the
+  whole bank, not a unit).
+
 - **`klt sim --resume` / `--attach` no longer reuse Monte Carlo samples drawn
   from another seed** (issue #8390, 2026-11-30, no JSON shape change — `klt
   sim` `schema_version` unchanged): the resume fingerprint keyed the corner

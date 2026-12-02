@@ -22,8 +22,10 @@ import os
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from ._yosys_error_messages import yosys_error_message
 from .equiv_errors import EquivError
 from .equiv_replay import replay_evidence_is_untrustworthy
+from .equiv_yosys import _classify_sat_result, _write_yosys_log
 
 if TYPE_CHECKING:
     from . import equiv_sequential as _sequential
@@ -58,7 +60,6 @@ def run_stage2(
     honored here too."""
 
     from . import equiv_sequential as _sequential
-    from .equiv import _classify_sat_result, _write_yosys_log, yosys_error_message
 
     ports = _sequential._parse_module_ports(netlist_path, "gold")
 

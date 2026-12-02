@@ -34,7 +34,7 @@ klt gen --pdk-pcell <library>/<cell> [--params <path-or-inline>] [--pdk <variant
 - `--list` — enumerate available generators and their `params` schema, then exit.
 - `--list-pdk-pcells` — enumerate the PCell libraries the **resolved PDK
   itself** ships (issue #1535), then exit. See
-  [PDK-shipped PCells](#pdk-shipped-pcells-list-pdk-pcells--pdk-pcell).
+  [PDK-shipped PCells](#pdk-shipped-pcells---list-pdk-pcells----pdk-pcell).
 - `--pdk-pcell <library>/<cell>` — instantiate a PCell from the resolved PDK's
   own library instead of a klt built-in generator. Mutually exclusive with
   `--list`, `--list-pdk-pcells`, and a positional `<generator>`.
@@ -155,6 +155,50 @@ dimension is now independently checkable — see the note itself.)
 | `bjt_array` | yes | yes | yes (HBT, PDK cell) | no |
 | `diode` | yes | yes | no | no |
 | `pdk_cell` | yes | yes | yes | yes (family-agnostic, reads `libs.ref`) |
+
+**Vendor PCell library (`--pdk-pcell`) availability, per family (issue
+#8620).** The table covers klt's built-in generators.
+[`pdk_cell`](#pdk_cell-any-pdk-fixed-gds-cell-issue-5290) places fixed vendor
+GDS, and on `sg13g2`, `bjt_array` instantiates a PDK HBT. Both work
+independently of the vendor Python PCell library. For `klt gen --pdk-pcell`,
+use [`klt pdk pcell-check`](pdk.md#klt-pdk-pcell-check) to check library
+availability on your install and `--list-pdk-pcells` to list the cells.
+
+- **`sky130` (sky130A): not reachable in a stock klt environment.** The
+  vendor `cells` package imports `gdsfactory` (and `kfactory`), which klt does
+  not depend on. `--list-pdk-pcells` then reports no loaded libraries (still
+  exit `0`), `klt pdk pcell-check` exits `5`, and `--pdk-pcell` fails with an
+  application error (exit `1`) naming the missing module. The Phase-1 table
+  below records this for the volare install; it was also reported on open_pdks
+  `f6eeac7dad08`. The built-in fallbacks `mos_array` and `res_array` draw
+  klt's own device geometry. Installing the named modules into the environment is
+  the documented route to the vendor library; it has not been verified end to
+  end here.
+- **`gf180mcu`: depends on the install and on the package.** open_pdks builds
+  ship PCell packages (`gf180mcuC`: under `libs.tech/klayout/tech/pymacros/`),
+  each imported separately — a package that fails to import lands in
+  `unavailable` while the rest still load. In a reported probe of open_pdks
+  `gf180mcuD` (`f6eeac7dad08`), one package was `unavailable`, yet
+  `gf180mcu_klayoutapi` (31 cells) and `gf180mcu_sealring` (1 cell) loaded and
+  the vendor seal ring generated and read back. The volare `gf180mcuD` build
+  ships no PCell directory at all (`--list-pdk-pcells` enumerates empty, exit
+  `0`).
+- **`sg13g2` (`ihp-sg13g2`): reachable on a fully provisioned install only.**
+  The PDK's own `pycell4klayout-api` submodule must be populated; on a release
+  tarball or an uninitialized submodule the packages that need that shim are
+  reported `unavailable` (missing `cni`), so do not assume `--pdk-pcell` works
+  on an unprovisioned install.
+- **`sg13cmos5l`:** the Phase-1 table has no row for it, so nothing is claimed
+  here — run `klt pdk pcell-check --pdk ihp-sg13cmos5l` on the install in
+  hand.
+
+**Reading `pcell-check` exit `5`.** The probe reported at least one
+unavailable PCell package or library. In the JSON output, check
+`unavailable[].reason` for the cause and `libraries[]` for the libraries you
+can use. Both lists can contain entries, as in the open_pdks `gf180mcuD`
+example above. See the [JSON fields](#--list-pdk-pcells-json) and
+[Phase 1 scope](#phase-1-scope-packages-that-import-with-no-extra-compat-layer)
+for details on probe results and vendor dependencies.
 
 **gf180mcu — `mos_array`'s unit-device geometry was margined against the
 six-rule signoff gap (issue #1577), but this remains an *unverified*
@@ -281,9 +325,10 @@ rule-violating output at every `plate_w_um`/`plate_h_um`; the only signal
 anything was unchecked was the bare `MIM` layer pair appearing under
 `coverage.layers_in_stream_without_rules`. #2576 fixes the *geometry*: the
 family now carries its own `cap_bottom_plate_margin_min_um` floor of `0.6µm`
-(`gen.py`'s `_PDK_CAP_GEOMETRY_MIN_UM`, the same per-family mechanism
-`gf180mcu`'s own `1.06µm` MiM floor uses), applied as `max(generic, floor)`
-so `sky130`/`gf180mcu`/`sg13cmos5l` geometry is byte-for-byte unchanged. A
+(`gen_layer_tables.py`'s `_PDK_CAP_GEOMETRY_MIN_UM`, the same per-family
+mechanism `gf180mcu`'s own `1.06µm` MiM floor uses), applied as
+`max(generic, floor)` so `sky130`/`gf180mcu`/`sg13cmos5l` geometry is
+byte-for-byte unchanged. A
 default-sized unit cell's bottom plate is therefore `5.0 + 2 × 0.6 = 6.2µm`
 on a side, not the pre-fix `6.0µm`. Unlike #1575/#1577/#1580 — whose
 gf180mcu margins had no reachable signoff deck to check them against — this
@@ -361,10 +406,11 @@ the record, the old reason `bjt_array` was deferred: no recognised device class 
   poly-to-unrelated-active spacing rule in this repo's curated deck, so the
   overhang had never tripped a DRC check before. **Issue #1450 fixed the
   geometry**: on a family that declares a gate-pad clearance
-  (`gen.py`'s `_PDK_GATE_PAD_ACTIVE_CLEARANCE_UM` — `sg13g2`: 0.1µm,
-  `gf180mcu`: 0.35µm, `sky130`: 0.15µm), the landing pad is lifted that far
-  clear of the diffusion edge and the gap is bridged by a poly stem of
-  exactly the gate length, so no poly edge faces `Activ` at zero distance.
+  (`gen_layer_params.py`'s `_PDK_GATE_PAD_ACTIVE_CLEARANCE_UM` —
+  `sg13g2`: 0.1µm, `gf180mcu`: 0.35µm, `sky130`: 0.15µm), the landing pad
+  is lifted that far clear of the diffusion edge and the gap is bridged by
+  a poly stem of exactly the gate length, so no poly edge faces `Activ` at
+  zero distance.
   The reported `U<i>_G` port moves up by the family's clearance (its
   *width* is still the landing pad's, unchanged).
 
@@ -388,9 +434,10 @@ once `l_um` exceeds the 0.42µm pad). The PDK's `poly.8` ("min. poly extention
 gate (endcap)", 0.13µm) rejects both, and the curated deck could not see it.
 The deck now carries `poly.endcap.diff.1` ([`klt drc`](drc.md)), and
 `mos_array`/`diff_pair`/`esd_device` draw a 0.15µm endcap on sky130 at both
-ends along the full gate width: `gen.py`'s `_PDK_GATE_BOTTOM_ENDCAP_UM`
-gained a `sky130` entry, and the new `_PDK_GATE_TOP_ENDCAP_UM` adds a
-stripe-width neck above the diffusion before the landing pad widens (the
+ends along the full gate width: `gen_layer_params.py`'s
+`_PDK_GATE_BOTTOM_ENDCAP_UM` gained a `sky130` entry, and the new
+`_PDK_GATE_TOP_ENDCAP_UM` adds a stripe-width neck above the diffusion
+before the landing pad widens (the
 parallel-finger shape already runs its stripes up into the comb). The unit
 device is therefore 0.15µm taller (`bbox` grows at the bottom; row pitch
 follows), and the S/D ports are unchanged. Other families' geometry is
@@ -1065,11 +1112,15 @@ devices — merging them into one logical device is not done *there*; that is
 the compare's job, below). `drc_hints.notes` states the joint count and
 per-joint overhead.
 
-**Folding one long resistor (issue #5555).** The series string *is* the fold
-for a single body too long for the cell's other axis: to draw one logical
-resistor of total length `L`, request `length_um = L / k`, `num = k`,
+**Folding one long resistor (issue #5555).** Two routes, by what the extracted
+layout must be. For **one device** — the same single resistor the schematic
+declares — use [`runs`](#single-body-serpentine-issue-8605): one continuous
+poly body, two head contacts, extracted as one device of the requested `L`.
+For a **matched chain** of `k` identical unit resistors, the series string is
+the fold for a single logical resistor too long for the cell's other axis: to
+draw one of total length `L`, request `length_um = L / k`, `num = k`,
 `series: true`, and `rows >= 2` — the jumpers above chain the `k` segments
-into one device spanning `k` rows instead of one strip `L` long. Keep the
+into `k` devices spanning `k` rows instead of one strip `L` long. Keep the
 schematic netlist unmodified (one resistor sized for the full `L`) and
 compare with [`klt lvs`](lvs.md) `options.combine_devices: true`, which folds
 the chain back into one device and matches it (with `false`, the chain's `k`
@@ -1083,13 +1134,72 @@ the folded device has `k` head pairs where the schematic device has one,
 which `klt lvs` discloses as a `device.series_fold_offset_absorbed` warning
 (issue #3017) instead of a mismatch.
 
+#### Single-body serpentine (issue #8605)
+
+`runs: 2k` (an even number) draws **one** continuous poly resistor body folded
+into `2k` parallel runs, joined end to end by poly bridges that alternate
+between the far and the near end, with a contacted head at each end of the
+body — `R0_A` on the first run, `R0_B` on the last — so for an even `runs`
+both ports face the same (west) side. The cell is the same device the
+schematic declares: `klt extract` reports **one** device, no `combine_devices`
+is needed, and `klt drc --deck sky130` is clean with no rule waived. Heads,
+contacts and the flavour's implant/precision masks are the straight unit's;
+the precision masks (`rpm`/`urpm`/`psdm`) enclose the whole body. As
+everywhere in this table's "yes" cells, *clean* means this repo's **curated**
+sky130 deck, not the foundry's signoff deck: the default run gap is the
+head-clearance floor below, not a foundry-derived spacing, so pass a wider
+`spacing_um` where margin matters (a 4µm gap was measured clean as well).
+
+```json
+{
+  "generator": "res_array",
+  "pdk": {"variant": "sky130A"},
+  "params": {"flavor": "xhigh", "width_um": 1.41, "length_um": 600, "runs": 2},
+  "options": {"output": "res_600.gds"}
+}
+```
+
+- **`length_um` is the total body length**, not a per-run length — the same
+  value the netlist `L` carries, so [`klt layout-plan`](layout-plan.md) needs
+  no new binding: its group still takes `length_um`/`width_um` from the
+  netlist and a `params.runs` on the group selects the fold.
+- **Length is exact.** `klt extract` reads `L` from the recognised
+  `poly.res` body as `(P + sqrt(P² − 16·A)) / 4` (`A` area, `P` perimeter),
+  which for a constant-width strip is `sum(run lengths) + sum(gaps between
+  runs)` however many bridges it has. The generator counts runs and gaps in
+  manufacturing-grid steps (the poly `ongrid` step under `snap`, else the
+  database unit): every run gets the same length and the gaps absorb the
+  remainder (a gap is at most one step wider than another), so the drawn body
+  length equals `length_um` and the extracted `L` equals it exactly. The
+  achieved split is reported in `drc_hints.serpentine` (`runs`,
+  `run_length_um`, `gaps_um`, `head_length_um`, `body_length_um`,
+  `requested_length_um`, `bbox_um`); a body that differs from the request
+  (only possible with `snap: false` and an off-grid `length_um`) also raises a
+  `warnings[]` entry.
+- **`spacing_um` is the run-to-run gap**, widened (and disclosed in
+  `drc_hints.notes`) when the contacted heads — taller than the body on
+  `high`/`xhigh` — would otherwise sit closer than `0.4`µm: `1.19`µm at
+  `xhigh`/`1.41`µm. `drc_hints.min_spacing_um` reports the value used.
+- **Compare lengths.** `klt lvs` compares topology only by default; to verify
+  `L`/`W` against the schematic request them with `options.compare_parameters`
+  (for example `{"res_xhigh_po": ["L", "W"]}`), as for any resistor.
+- **Restrictions**, each a `GenError` naming the conflict: `runs` odd
+  (the heads would land on opposite sides — refused rather than relocated),
+  `< 1`, or combined with an explicit `num != 1`, `dummy != 0`, `rows != 1`,
+  `series: true` or `metal_level != 0`; a run shorter than twice the body
+  width (`length_um` too small for `runs`); a PDK family other than sky130
+  (gf180mcu, sg13g2 and sg13cmos5l are refused, never drawn straight).
+  Several matched serpentines, dummies, guard structures and metal-body
+  serpentines are not covered.
+
 `rows` (default `1`, the original single-row layout) folds the `num` unit
 resistors into that many parallel rows in boustrophedon ("snake") order —
 row 0 runs left to right, row 1 right to left, and so on — instead of one
 long row, mirroring how `mos_array`/`bjt_array` use `rows`/`cols` to keep an
 array roughly square. `rows` folds the unit *count*; it does not fold one
-unit's *length* — a single body that is too long is folded by `series: true`
-instead (see "Series strings" above). Without it, a resistor string with a
+unit's *length* — a single body that is too long is folded by `runs` (one
+device) or `series: true` (a chain of units) instead (see "Single-body
+serpentine" and "Series strings"). Without it, a resistor string with a
 realistic unit-segment count (dummies and trim taps included) produces a
 bounding box dominated by one axis, which can blow a floorplan's area budget
 even though the drawn area itself is small (issue #415). Row-to-row pitch is
@@ -1373,6 +1483,7 @@ see the `met5` discussion above) rather than sourced from this flavour table.
 | `snap`         | bool   | `true`  | Poly body only: round `length_um` to the nearest multiple of the PDK manufacturing grid (deck `ongrid` rule; ties round up; no snap where the deck declares none) before drawing. The snap is reported in `drc_hints.length_snap` and a `warnings[]` entry. `false` draws verbatim and keeps the advisory #4203 warnings. Metal-level resistors are never snapped (issue #4666). |
 | `short_length` | string | `"refuse"` | Poly body only, when `snap` is true: what to do when the (snapped) length is below the deck's SAB/implant minimum mask width (gf180mcu). `"refuse"` fails with a `GenError` naming the floor; `"lengthen"` raises the length to the smallest on-grid value `>=` the floor and reports the delta (issue #4666). |
 | `series`       | bool   | `false` | Join the `num` units end to end (`R<i>_B` to `R<i+1>_A`) with local-metal jumpers (issue #2997): one logical series resistor. Default `false` is byte-for-byte unchanged. See "Series strings" below. |
+| `runs`         | int    | `1`     | Draw **one** continuous serpentine poly body of `runs` parallel runs joined by poly bridges, with a contacted head at each end of the body, instead of straight units (issue #8605). An even number `>= 2`; `1` (default) is the unchanged straight-unit path, byte for byte. `length_um` is then the **total body length** (the netlist `L`), `spacing_um` the requested run-to-run gap. sky130 poly flavours only; requires `num = 1`, `dummy = 0`, `rows = 1`, `series = false`, `metal_level = 0` (`num`/`dummy` default to that when `runs > 1` and they are not set). See "Single-body serpentine" below. |
 | `flavor`       | string | `"generic"` | Poly-resistor flavour / recognised device class: `"generic"` (base sheet-rho — `res_generic_po` on sky130, `ppolyf_u` on gf180mcu, `rsil` on sg13g2/sg13cmos5l — also reachable on both as `"rsil"`); on sky130, `"high"` (`res_high_po`) / `"xhigh"` (`res_xhigh_po`); on gf180mcu, `"1k"` / `"2k"` / `"3k"` (`ppolyf_u_1k`/`_2k`/`_3k`, 1000/2000/3000 Ω/□ — pair with `klt extract --deck-option poly_res=<value>`); on sg13g2/sg13cmos5l, `"rppd"` (260 Ω/□) / `"rhigh"` (1360 Ω/□). Must be a flavour the resolved PDK family exposes. Ignored when `metal_level` is non-zero. |
 | `metal_level`  | int    | `0`     | Draw a metal-layer resistor body instead of poly: `0` (default) draws the original poly-body resistor selected by `flavor`; `1`..`5` on sky130 draws that level's `res_generic_mN` device (`met1`..`met5`) instead (issue #1639); `1`..`2` on sg13g2 draws `res_metal1`/`res_metal2` (`Metal1`/`Metal2`) instead (issue #1758); `1`..`3` on gf180mcu draws `rm1`/`rm2`/`rm3` (`Metal1`/`Metal2`/`Metal3`) instead (issue #1731). Must be between `0` and `5`; a level a resolved PDK family does not expose (every non-zero value on sg13cmos5l, `3`..`5` on sg13g2, or `4`..`5` on gf180mcu, today) raises a clear error. |
 
@@ -2859,13 +2970,16 @@ the curated gf180mcu deck neither checks nor recognises it: `klt drc` lists
 
 A PDK's PyCell package routinely imports third-party modules klt has no
 dependency on. klt does **not** vendor or reimplement those. Verified against
-the three real installs available when this landed:
+the three real installs available when this landed (the open_pdks `gf180mcuD`
+row is the exception: a later field report, issue #8620, not part of that
+verification):
 
 | Install | Ships `libs.tech/klayout/python/`? (or `tech/pymacros/`, probed second) | Shape | Loadable with klt's own dependencies? |
 | --- | --- | --- | --- |
 | `sky130A` (volare) | yes — `cells`, `import_netlist` | **plain `pya`** (`class pfet(pya.PCellDeclarationHelper)`, registered by `class sky130(pya.Library)`) — *not* Cadence-DLO/`cni`-based | no — its `__init__` chain reaches `import gdsfactory` (and `kfactory`), a genuine third-party PyPI dependency klt has no relationship to. The PDK's own `pymacros/sky130_pcells.lym` checks for exactly that import and disables the PCells when it is absent. |
 | `ihp-sg13g2` | yes — `sg13g2_native_pcell_lib`, `sg13g2_pycell_lib`, … | `sg13g2_native_pcell_lib` is plain `pya`, but transitively imports `sg13g2_pycell_lib`, whose first statement is `from cni.tech import Tech` | **yes, on a fully-provisioned install** (issue #1630) — `cni` is not a third-party PyPI package but the `pycell4klayout-api` compat layer *the PDK itself vendors*, at `pycell4klayout-api/source/python/cni`, one level deeper than the `sys.path` entry klt adds for every other package. klt adds that extra, PDK-relative directory to `sys.path` for this specific package before importing it (see `_VENDOR_COMPAT_SHIMS` in `src/klayout_tools/pdk_pcell.py`), and works around an unrelated `tkinter`-presence crash inside that same shim's PCell-instantiation path. Still reported `unavailable` when `pycell4klayout-api` itself checked out empty (an uninitialized git submodule) — see the `reason` breakdown below. |
 | `gf180mcuC` (open_pdks) | no `python/`; packages `cells`, `klayout_api_cells`, `sealring_cells` under `libs.tech/klayout/tech/pymacros/` | PDK's `gf180mcu.lym` puts that dir on `sys.path` | per package; failures land in `unavailable` |
+| `gf180mcuD` (open_pdks) | yes — libraries `gf180mcu_klayoutapi` and `gf180mcu_sealring` loaded in a reported probe (open_pdks `f6eeac7dad08`; which directory they sit in was not recorded) | — | per package: that probe also reported another package `unavailable`, yet those two loaded (31 cells and 1 cell). Not the same as the volare build below |
 | `gf180mcuD` (volare) | **no** `python/` or `tech/pymacros/` | — | n/a (`--list-pdk-pcells` enumerates empty, exit `0`) |
 
 A package that cannot be imported here is reported, never guessed at:

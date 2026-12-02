@@ -1,10 +1,15 @@
 """The ``pins`` check's label matcher: does one declared pin have a text
 label on its declared layer, within tolerance of its declared position?
+Also home to :func:`classify_pin_by_name`, the supply-name heuristic that
+``socket_check`` and ``socket_power_ports`` both read.
 
 Split out of :mod:`klayout_tools.socket_check` to respect its per-file size
 ratchet when the per-pin ``label`` field was added (issue #8370). Pure: it
 reads only the descriptor's validated pin dict and the text index
-``socket_check`` builds from the layout, so it needs no ``klayout.db``.
+``socket_check`` builds from the layout, so it needs no ``klayout.db``. It
+is the import-graph leaf of the ``socket_check`` verb group (issue #8584):
+``socket_descriptor`` and ``socket_power_ports`` may import it, never the
+reverse, which keeps the group's internal modules acyclic.
 
 Two names per pin (issue #8370). ``name`` is the *published* interface name
 -- the one ``klt lef-abstract`` writes as ``PIN <name>`` and every
@@ -25,9 +30,43 @@ so a descriptor without ``label`` reports exactly what it always did.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from ._check_result import fmt_layer as _fmt_layer
+
+#: Name substrings (checked case-insensitively against each alphanumeric
+#: token, e.g. ``AVDD33`` matches ``VDD``, ``VD`` does not) that classify a
+#: pin as a supply when the descriptor does not declare an explicit
+#: ``use``/``direction`` -- this repo's own documented heuristic, not an
+#: open_pdks/LEF-spec convention. POWER is matched *before* GROUND so the
+#: well tie ``VPW`` (a substring of sky130's ``VPWR``/``VPWRA``) cannot
+#: reclassify the rail as ground (#5842). Shared by `klt lef-abstract`'s
+#: emitted ``PIN USE`` and the ``power_ports`` check (issue #2839).
+GROUND_NAME_TOKENS: tuple[str, ...] = ("VSS", "VGND", "GND", "VNB", "VPW")
+POWER_NAME_TOKENS: tuple[str, ...] = ("VDD", "VPWR", "VCC", "VPB", "VNW")
+
+_NAME_TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
+
+
+def classify_pin_by_name(name: str) -> tuple[str, str]:
+    """``(direction, use)`` heuristic for a pin the descriptor does not
+    explicitly classify. Name tokens are matched case-insensitively as whole
+    alphanumeric runs (``AVDD33`` matches ``VDD``, ``VD`` does not) against
+    :data:`POWER_NAME_TOKENS` first, then :data:`GROUND_NAME_TOKENS` -- the
+    order keeps the well tie ``VPW`` from capturing sky130's ``VPWR`` as
+    ground (issue #5842). Falls back to ``("INOUT", "ANALOG")`` -- LEF has
+    no way to derive true signal direction from geometry alone, and
+    ``ANALOG`` is the LEF-spec ``USE`` value for this class of pin (`klt
+    lef-abstract`'s macros are analog blocks, per Epic #393's scope).
+    """
+    tokens = [tok.upper() for tok in _NAME_TOKEN_RE.findall(name)]
+    for token in tokens:
+        if any(marker in token for marker in POWER_NAME_TOKENS):
+            return "INOUT", "POWER"
+        if any(marker in token for marker in GROUND_NAME_TOKENS):
+            return "INOUT", "GROUND"
+    return "INOUT", "ANALOG"
 
 
 def _pin_expected(pin: dict[str, Any]) -> dict[str, Any]:

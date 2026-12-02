@@ -1099,6 +1099,8 @@ The cause is in the KLayout engine (`Region#drc(separation(...))` in 0.30.12
 builds), **is not diagnosed, and has not been reported upstream**. klt's part
 is detection and provenance; an upstream report is an operator step.
 
+<a name="sky130a-m3-enclosure"></a>
+
 **A diagnosed, fixed counterpart: false `m3.4` on clean sky130A geometry with
 KLayout 0.30.10 (issue #8394).** The native sky130A deck's `m3.4` is
 `m3.enclosing(via2, 0.065, euclidian)` on `m3 = polygons("70/20")` and
@@ -1555,7 +1557,7 @@ real open_pdks install never pays for the extra probe.
   reviewed for that selection, and back it with a control run on the same
   `decks=` selection over a fault fixture that must fire a named category.
   For example, a 0.1 µm-wide metal1 rectangle must report `M1.1` (exit 3).
-- **Where the expected names must come from.** Neither assertion proves rule
+- <a id="where-the-expected-names-must-come-from"></a>**Where the expected names must come from.** Neither assertion proves rule
   execution independently. The count or set must be established
   *independently of the layout you are accepting*: **copying
   `coverage.rule_categories` from the very run you are accepting is
@@ -6046,4 +6048,4 @@ silently. See "Full mode (`--rerun`)".
 `klt drc` decks carry **no seal-ring or scribe rules** (the `seal` mentions
 above are carve-outs only). Seal-ring conformance is checked by
 `klt ring-check --pdk` (sg13g2 only; sky130 and gf180mcu report
-`not_checked`): see [`ring-check.md`](ring-check.md#pdk-seal-ring-mode----pdk-sg13g2sky130gf180mcu).
+`not_checked`): see [`ring-check.md`](ring-check.md#pdk-seal-ring-mode------pdk-sg13g2sky130gf180mcu).
