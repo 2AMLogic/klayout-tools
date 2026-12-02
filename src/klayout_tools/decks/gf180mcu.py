@@ -2817,40 +2817,20 @@ UNMODELED_VOLTAGE_MARKERS: dict[tuple[int, int], str] = {
 #     when '3k'  extract_devices(resistor_with_bulk('ppolyf_u_3k', 3000, BResistor), ..)
 #     end
 #
-# i.e. a drawn `Resistor`-marked poly segment is geometrically identical
-# regardless of which of the three sheet-rho values it is meant to model --
-# the same "no per-instance layer marking distinguishes the option" situation
-# `EXTRACTION_DECK.capacitors`' MiM density note above already documents for
-# `POLY_RES`'s sibling `MIM_CAP` option. Wiring all three as separate
-# `ResistorDevice` entries would therefore have every one of them recognise
-# the *same* drawn shape and each cut it out of `poly` in turn -- three
-# duplicate `R` devices across one physical resistor, not three selectable
-# flavours a layout can actually distinguish between. So exactly **one**
-# `ResistorDevice` entry is wired below, mirroring the upstream deck's own
-# structure (one region, one `case POLY_RES` selection at build time, never
-# three simultaneous devices) -- but, unlike before issue #595, that one
-# entry now carries all three named flavours via `flavour_option="poly_res"`/
-# `flavours=(...)`, so a caller who knows their design was built against the
-# `2k`/`3k` interpretation can select it explicitly
-# (`klt extract --deck-option poly_res=2k`) instead of being stuck with
-# whichever flavour the deck happens to default to. The **default** stays the
-# PDK's own default absent an override: `gf180mcu.lvs` sets
-# `POLY_RES = $poly_res || '1k'` when the invoking flow does not override it,
-# and (like the MiM density default cited above) this is independently
-# confirmed as the default *this specific PDK build* ships by open_pdks'
-# `gf180mcu.json` variant-description string, `"...2fF MiM + 1k high sheet
-# rho poly"`. Selecting `2k`/`3k` only ever changes this entry's *reported*
-# name/sheet-rho -- it is still exactly one recognised device per drawn
-# segment, never three, and a caller who never passes `--deck-option
-# poly_res=...` sees the identical `ppolyf_u_1k`-at-1000-ohm/sq extraction
-# this deck reported before #595, byte-for-byte.
+# The three values share one drawn geometry (like `MIM_CAP` above), so one
+# entry carries all three via `flavour_option="poly_res"` (#595); three
+# entries would each cut the same shape. The default stays the PDK's own
+# `POLY_RES = $poly_res || '1k'` (open_pdks: "...1k high sheet rho poly").
+# Like upstream it requires `SAB` + `Resistor`, not `Pplus`.
 #
-# Unlike the base `ppolyf_u` entry, `ppolyf_u_h` above does **not** `.and()`
-# `Pplus`: the official H-POLY-RES derivation recognises this flavour off
-# `SAB`/`RES_MK`/`Resistor` alone (narrowed only by `not(comp)`/`not(nplus)`/
-# `not(dnwell)`), so `ppolyf_u_1k` below mirrors that by requiring `SAB` +
-# `Resistor` (its own high-sheet-rho marker) without also requiring `Pplus`,
-# deliberately not adding a stricter condition the real deck does not apply.
+# `ppolyf_u_1k_6p0` (issue #8351): upstream splits that body on `dualgate`
+# (55/0) -- `ppolyf_u_h` is `.not(dualgate)`, `ppolyf_u_6p0_h` is
+# `.and(dualgate)` -- and extracts the latter as `ppolyf_u_{1k,2k,3k}_6p0`
+# under the same `case POLY_RES`. So `ppolyf_u_1k` excludes Dualgate and a
+# sibling entry requires it, with its own `poly_res` flavours: every
+# selection keeps the 3.3 V and 6 V classes distinct, and a reference mixing
+# the two is a different-geometry pair, not one unsatisfiable family.
+# Inside DNWELL (`_dw`, `_6p0_dw`) both still extract nothing (#8355).
 #
 # Drawn metal resistors `rm1`/`rm2`/`rm3` and the `tm6k`/`tm9k`/`tm11k`/
 # `tm30k` top-metal flavour set (issue #1640, the gf180mcu counterpart of
@@ -3070,6 +3050,14 @@ UNMODELED_VOLTAGE_MARKERS: dict[tuple[int, int], str] = {
 #   holes in the well terminal wherever poly crosses it, for no
 #   disambiguation benefit (the marked diffusion side already decides
 #   whether the device exists).
+
+
+def _poly_res_flavours(suffix: str) -> tuple[ResistorFlavour, ...]:
+    """The `poly_res` 1k/2k/3k flavours of `ppolyf_u_<n>k<suffix>` (#595, #8351)."""
+    return tuple(
+        ResistorFlavour(value=v, name=f"ppolyf_u_{v}{suffix}", sheet_rho_ohm_sq=rho)
+        for v, rho in (("1k", 1000.0), ("2k", 2000.0), ("3k", 3000.0))
+    )
 
 
 # MOS capacitors (issue #2919): `cap_nmos_*`/`cap_pmos_*`, a poly-over-COMP
@@ -3413,24 +3401,33 @@ EXTRACTION_DECK = ExtractionDeck(
                 (22, 0),  # Comp   -- a marked gate is a transistor
                 (32, 0),  # Nplus  -> npolyf_* devices, not this one
                 (12, 0),  # DNWELL -> the `_dw` (deep-nwell) device variants
+                (55, 0),  # Dualgate -> the `_6p0` entry below (issue #8351)
             ),
             bulk_to_substrate=True,  # upstream extracts it with 'W' => sub
             terminal_enclosure_um=0.22,
             flavour_option="poly_res",
-            flavours=(
-                ResistorFlavour(
-                    value="1k", name="ppolyf_u_1k", sheet_rho_ohm_sq=1000.0
-                ),
-                ResistorFlavour(
-                    value="2k", name="ppolyf_u_2k", sheet_rho_ohm_sq=2000.0
-                ),
-                ResistorFlavour(
-                    value="3k", name="ppolyf_u_3k", sheet_rho_ohm_sq=3000.0
-                ),
-            ),
+            flavours=_poly_res_flavours(""),
             provenance=_gf180mcu_lvs_provenance(
                 "libs.tech/klayout/tech/lvs/rule_decks/res_extraction.lvs",
                 "gf180mcu_fd_pr__ppolyf_u_1k",
+            ),
+        ),
+        # 6.0 V-area sibling (issue #8351): the same body inside Dualgate,
+        # upstream's `ppolyf_u_6p0_h`; see the module docstring's note.
+        ResistorDevice(
+            name="ppolyf_u_1k_6p0",  # gf180mcu_fd_pr__ppolyf_u_1k_6p0
+            body=(30, 0),  # Poly2
+            marker=(110, 5),  # RES_MK
+            sheet_rho_ohm_sq=1000.0,  # res_extraction.lvs 'when 1k'
+            requires=((49, 0), (62, 0), (55, 0)),  # SAB, Resistor, Dualgate
+            excludes=((22, 0), (32, 0), (12, 0)),  # Comp, Nplus, DNWELL (#8355)
+            bulk_to_substrate=True,
+            terminal_enclosure_um=0.22,
+            flavour_option="poly_res",
+            flavours=_poly_res_flavours("_6p0"),
+            provenance=_gf180mcu_lvs_provenance(
+                "libs.tech/klayout/tech/lvs/rule_decks/res_extraction.lvs",
+                "gf180mcu_fd_pr__ppolyf_u_1k_6p0",
             ),
         ),
         # eFuse (issue #4312): `efuse_extraction.lvs` extracts anode, link and
