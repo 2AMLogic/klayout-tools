@@ -129,11 +129,6 @@
       "complexity": 21
     },
     {
-      "file": "src/klayout_tools/drc_klayout_engine.py",
-      "function": "_parse_klayout_rdb_report",
-      "complexity": 13
-    },
-    {
       "file": "src/klayout_tools/equiv_replay.py",
       "function": "run_counterexample_confirmation",
       "complexity": 11
@@ -197,16 +192,6 @@
       "file": "src/klayout_tools/extract_parasitics_block.py",
       "function": "build_parasitics_report",
       "complexity": 23
-    },
-    {
-      "file": "src/klayout_tools/extract_passive_regions.py",
-      "function": "_build_mom_capacitor_extractor",
-      "complexity": 11
-    },
-    {
-      "file": "src/klayout_tools/extract_passive_regions.py",
-      "function": "_resolve_resistors",
-      "complexity": 15
     },
     {
       "file": "src/klayout_tools/extract_validate.py",
@@ -612,11 +597,6 @@
       "file": "src/klayout_tools/synthesize.py",
       "function": "run_synthesize",
       "complexity": 16
-    },
-    {
-      "file": "src/klayout_tools/verilog_netlist.py",
-      "function": "_parse_instance_statement",
-      "complexity": 11
     },
     {
       "file": "src/klayout_tools/yield_analysis.py",

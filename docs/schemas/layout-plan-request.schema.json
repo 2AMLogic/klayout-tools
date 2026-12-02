@@ -193,9 +193,9 @@
             "description": "device_groups[].id values placed left-to-right in this row. Each id must resolve to a declared device_groups[].id -- an unresolvable id is an application error, exit code 1."
           },
           "spacing_um": {
-            "type": "number",
+            "type": ["number", "null"],
             "minimum": 0,
-            "description": "Horizontal gap between adjacent groups in this row. Omit (the default) to let plan execution (Phase C) derive each adjacent pair's gap automatically as the larger of the two groups' own declared clearance (drc_hints.foreign_clearance_um when declared, else drc_hints.min_spacing_um), so a default row no longer places neighbours at exactly 0.00um separation (issue #8613) -- the horizontal twin of margin_um. An explicit value -- including 0.0, a caller's deliberate flush-row choice -- always wins over that default."
+            "description": "Horizontal gap between adjacent groups in this row. Omit it or pass null (the default) to let plan execution (Phase C) derive each adjacent pair's gap automatically as the larger of the two groups' own declared clearance (drc_hints.foreign_clearance_um when declared, else drc_hints.min_spacing_um), so a default row no longer places neighbours at exactly 0.00um separation (issue #8613) -- the horizontal twin of margin_um. A number -- including 0.0, a caller's deliberate flush-row choice -- always wins over that default and must be >= 0. The normalized plan echoes the default as null, so a response's rows[] can be resubmitted as a request unchanged (issue #8660)."
           },
           "align": {
             "type": "string",
@@ -208,9 +208,9 @@
             "description": "Vertical alignment of this row's groups relative to each other."
           },
           "margin_um": {
-            "type": "number",
+            "type": ["number", "null"],
             "minimum": 0,
-            "description": "The vertical gap between this row and the previous row (ignored for the first row). Omit (the default) to let plan execution (Phase C) derive it automatically as the larger of the two adjacent rows' groups' own declared drc_hints.min_spacing_um, so a default multi-row stack no longer places vertically-adjacent groups at exactly 0.00um separation (issue #1170). An explicit value -- including 0.0, a caller's deliberate flush-stack choice -- always wins over that default."
+            "description": "The vertical gap between this row and the previous row (ignored for the first row). Omit it or pass null (the default) to let plan execution (Phase C) derive it automatically as the larger of the two adjacent rows' groups' own declared drc_hints.min_spacing_um, so a default multi-row stack no longer places vertically-adjacent groups at exactly 0.00um separation (issue #1170). A number -- including 0.0, a caller's deliberate flush-stack choice -- always wins over that default and must be >= 0."
           }
         }
       }
