@@ -123,11 +123,19 @@ daily wants its *current* layout in the README, with a statement of which
 commit the image shows and what DRC said. Set `publish-release-tag` and the
 action publishes the `render` verb's `overview.png` as the `overview.png`
 asset of a single release with that tag in the calling repo, replacing the
-asset and rewriting the release notes on every run. The README then links a
-URL that never changes:
+asset and rewriting the release notes on every run. For a release tagged
+`layout-latest`, copy this section into the repository's root README.
+Replace `<owner>`, `<repo>` and `layout/<chip>.gds` with your values.
 
 ```markdown
-![layout](https://github.com/<owner>/<repo>/releases/download/layout-latest/overview.png)
+## Layout
+
+Work in progress. The [layout release](https://github.com/<owner>/<repo>/releases/tag/layout-latest)
+records the rendered commit, the layout digest and the DRC status.
+
+![Latest layout overview](https://github.com/<owner>/<repo>/releases/download/layout-latest/overview.png)
+
+[GDSII layout](layout/<chip>.gds)
 ```
 
 The release notes are rewritten from what *this run* produced:
