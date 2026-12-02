@@ -135,7 +135,7 @@ def _antenna_fixture(
     independently configurable li1/met1/met2 areas, used to build golden
     antenna-ratio violate/pass pairs against the real sky130 MAX_EGAR
     limits (li1: 75, met1: 400, met2: 400 -- see
-    ``klayout_tools.erc._SKY130_ANTENNA_RATIO_MAX_EGAR``).
+    ``klayout_tools.erc_antenna._SKY130_ANTENNA_RATIO_MAX_EGAR``).
 
     Every configured level's box starts at the origin with a fixed 1um
     height, so its area equals its width directly

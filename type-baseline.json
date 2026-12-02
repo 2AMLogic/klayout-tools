@@ -297,7 +297,7 @@
       "count": 1
     },
     {
-      "file": "src/klayout_tools/erc.py",
+      "file": "src/klayout_tools/erc_antenna.py",
       "code": "index",
       "message": "Value of type \"dict[str, Any] | None\" is not indexable",
       "count": 6
