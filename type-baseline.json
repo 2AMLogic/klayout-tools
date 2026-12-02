@@ -2085,12 +2085,6 @@
       "count": 1
     },
     {
-      "file": "src/klayout_tools/parasitic_integrity.py",
-      "code": "arg-type",
-      "message": "Argument 1 to \"_cap_details\" has incompatible type \"list[str]\"; expected \"list[dict[str, Any]]\"",
-      "count": 1
-    },
-    {
       "file": "src/klayout_tools/pdk_capabilities.py",
       "code": "arg-type",
       "message": "Argument 1 to \"_owner_problem\" has incompatible type \"Decision | None\"; expected \"Decision\"",

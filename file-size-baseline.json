@@ -396,10 +396,6 @@
       "lines": 1485
     },
     {
-      "path": "src/klayout_tools/parasitic_integrity.py",
-      "lines": 906
-    },
-    {
       "path": "src/klayout_tools/pdk.py",
       "lines": 2116
     },

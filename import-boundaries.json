@@ -374,6 +374,8 @@
         "klayout_tools.extract_top_cell_pins",
         "klayout_tools.extract_warnings",
         "klayout_tools.parasitic_integrity",
+        "klayout_tools.parasitic_integrity_checks",
+        "klayout_tools.parasitic_integrity_record",
         "klayout_tools.resistance_path",
         "klayout_tools.substrate_resistance",
         "klayout_tools.extract_preflight"
