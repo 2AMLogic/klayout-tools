@@ -6,7 +6,9 @@
   router had just followed and failed. The leg's `reason` (so
   `nets[].legs[].reason`, `unrouted_reasons[]` and `drc_hints.notes`) now keeps
   that verdict and appends `; plane climb: <plane> rejected: <why>; ...`, runs
-  of planes rejected for the same wording collapsed to `<lo>..<hi>`, at most
+  of planes rejected for the same wording collapsed to `<lo>..<hi>` (only
+  planes that are neighbours in the metals stack share a run, so a plane the
+  cross-block fallback already tried is never swallowed into one), at most
   three runs quoted. `blocking_net` is filled from the nearest rejected plane
   that names a blocker when the verdict named none. A leg the climb never
   attempts (caller-named plane, caller waypoints, a rejection a higher plane

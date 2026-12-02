@@ -22,6 +22,7 @@ from klayout_tools.gen_compose_plane_change import RouteConflict
 
 LI1 = (67, 20)
 MET1 = (68, 20)
+MET2 = (69, 20)
 DBU = 0.001
 
 
@@ -185,6 +186,53 @@ def test_failed_climb_collapses_planes_rejected_for_the_same_wording():
         "already-routed net 'RC' on that plane ..."
     )
     assert "blocking_net" not in leg  # a bare-string hook names no net
+
+
+def test_failed_climb_breaks_a_run_at_the_plane_the_fallback_tried():
+    # #8625: the climb skips the configured cross-block plane when the route
+    # before it already tried that plane, so met1 and met3 sit side by side in
+    # the rejection list with met2 between them in the stack. A run must not
+    # span that gap: met2's verdict (net 'B') is the fallback diagnostic's.
+    # No block draws metal on any plane, so the router accepts li1 and the
+    # hook alone rejects it -- which is what sends the leg to the fallback.
+    def conflict(points_um, via_drops=None, stub_widen=None, layer=None):
+        return f"crosses already-routed net '{'B' if layer == MET2 else 'A'}'"
+
+    fixture = _same_facing_row_fixture()
+    undrawn = _geometry_for_layer(fixture[2], ())
+    leg = _rejected_leg(
+        fixture,
+        block_geometry_for=undrawn(LI1),
+        cross_block_geometry_for=undrawn(MET2),
+        geometry_for_layer=undrawn,
+        leg_conflict=conflict,
+        cross_block_route_layer=MET2,
+    )
+    assert leg["reason"].endswith(
+        "cross-block fallback crosses already-routed net 'B'; plane climb: "
+        "(68, 20) rejected: crosses already-routed net 'A'; "
+        "(70, 20)..(72, 20) rejected: crosses already-routed net 'A'"
+    )
+
+
+def test_climb_runs_follow_the_metals_stack_not_the_layer_numbers():
+    # Adjacency is the PDK's own stack order: planes whose layer numbers have
+    # gaps still collapse when neighbours in the stack, and neighbours by
+    # number do not when the stack puts another plane between them.
+    from klayout_tools.gen_compose_plane_climb import _climb_suffix
+
+    def lost(*planes):
+        return tuple((plane, RouteConflict("crosses net 'A'")) for plane in planes)
+
+    gapped = ((10, 0), (20, 0), (30, 0), (40, 0))
+    assert _climb_suffix(lost((20, 0), (30, 0), (40, 0)), gapped) == (
+        "(20, 0)..(40, 0) rejected: crosses net 'A'"
+    )
+    reordered = ((10, 0), (30, 0), (20, 0), (40, 0))
+    assert _climb_suffix(lost((20, 0), (30, 0), (40, 0)), reordered) == (
+        "(20, 0) rejected: crosses net 'A'; (30, 0) rejected: crosses net 'A'; "
+        "(40, 0) rejected: crosses net 'A'"
+    )
 
 
 def test_unattempted_climb_leaves_the_reason_untouched():

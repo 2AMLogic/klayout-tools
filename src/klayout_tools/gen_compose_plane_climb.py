@@ -155,17 +155,20 @@ def _climb_verdict(reason: str) -> str:
     return head + ("" if head == reason else " ...")
 
 
-def _climb_suffix(rejections: tuple[_ClimbRejection, ...]) -> str:
+def _climb_suffix(
+    rejections: tuple[_ClimbRejection, ...], stack: tuple[tuple[int, int], ...]
+) -> str:
     """``<plane> rejected: <verdict>; ...`` for a climb that lost on every
-    plane it tried (#8625): consecutive planes rejected for the same wording
-    collapse into one ``<lo>..<hi>`` run, and past :data:`_CLIMB_QUOTED_RUNS`
-    runs only the number of planes left is named. A plane is the ``(layer,
-    datatype)`` pair the verdicts themselves name layers by, the same for
-    every PDK."""
+    plane it tried (#8625): planes rejected for the same wording collapse into
+    one ``<lo>..<hi>`` run only when they are neighbours in ``stack`` (the
+    metals stack, in order) -- a plane the climb skipped breaks the run, and
+    layer numbers can have gaps -- and past :data:`_CLIMB_QUOTED_RUNS` runs
+    only the number of planes left is named."""
+    above = dict(zip(stack, stack[1:], strict=False))  # plane -> neighbour above
     runs: list[list] = []
     for plane, conflict in rejections:
         text = _climb_verdict(conflict.reason)
-        if runs and runs[-1][2] == text:
+        if runs and runs[-1][2] == text and above.get(runs[-1][1]) == plane:
             runs[-1][1] = plane
             runs[-1][3] += 1
         else:
@@ -286,14 +289,13 @@ class PlaneClimbContext(NamedTuple):
         if climbed is not None:
             return climbed, None
         if rejections:
-            # Lost on every plane it tried (#8625): keep the verdict the caller
-            # has and fold in what stopped the climb, as the cross-block
-            # fallback above does -- the nearest rejection's net is the blocker.
+            # Lost on every plane (#8625): keep the caller's verdict, add the climb's.
+            suffix = _climb_suffix(rejections, self.planes_above())
             blocker = next(
                 (c.blocking_net for _, c in rejections if c.blocking_net), None
             )
             conflict = RouteConflict(
-                f"{conflict.reason}; plane climb: {_climb_suffix(rejections)}",
+                f"{conflict.reason}; plane climb: {suffix}",
                 conflict.blocking_net or blocker,
             )
         return result, conflict
@@ -309,15 +311,15 @@ class PlaneClimbContext(NamedTuple):
     ) -> tuple[dict[str, Any] | None, tuple[_ClimbRejection, ...]]:
         """Automatic metals-stack plane climb (issue #6920): retry the
         rejected leg on each higher plane; the first clean win is the leg's
-        result, returned with no rejections, else ``None`` and one ``(plane,
-        conflict)`` per plane tried and rejected (#8625) -- empty when nothing
-        was tried, so a leg the climb never attempts keeps its reason as it
-        was. Skipped for a net whose plane the caller named (``auto`` is
-        False), for a caller-supplied waypoint path, for a rejection class a
-        higher plane cannot lift, and when no per-plane geometry fetcher is
-        available (the #1656/#1681 exemptions the climb depends on read
-        drawn geometry per plane). The configured ``cross_block_route_layer``
-        is skipped only if the preceding route already tried it."""
+        result, with no rejections, else ``None`` and one ``(plane, conflict)``
+        per plane tried and lost (#8625) -- empty when nothing was tried, so
+        such a leg keeps its reason. Skipped for a net whose plane the caller
+        named (``auto`` is False), for a caller-supplied waypoint path, for a
+        rejection class a higher plane cannot lift, and when no per-plane
+        geometry fetcher is available (the #1656/#1681 exemptions the climb
+        depends on read drawn geometry per plane). The configured
+        ``cross_block_route_layer`` is skipped only if the preceding route
+        already tried it."""
         rejections: list[_ClimbRejection] = []
         if (
             not self.auto
@@ -331,8 +333,7 @@ class PlaneClimbContext(NamedTuple):
                 continue
             retry, rejection = self._attempt_on(i, j, plane, leg_width_um)
             if rejection is None:
-                # ``_attempt_on`` pairs a result with ``None`` and a lost
-                # plane with its conflict, so this is the accepted result.
+                # ``_attempt_on`` pairs a result with ``None``: the accepted one.
                 return retry, ()
             rejections.append((plane, rejection))
         return None, tuple(rejections)
