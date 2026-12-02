@@ -70,14 +70,19 @@ paths resolve against the request file's directory.
 - Naming only one distinct pin in a net (for two entries or more) draws a
   zero-length route at that pin with its net label and any required via stack;
   when a multi-pin net also includes other pins, repeated entries share one
-  connection in the spanning tree. Pins
-  count as the same only when everything that defines the pin agrees -- for a
-  label pin `label`, `layers`, `access` and `direction_deg`; for a position pin
-  the point, the metal it resolves to and `direction_deg`. An omitted
-  `direction_deg` is its default of 0, so it agrees with an explicit `0`. The
-  same cell and point on two different metals (`layer`), or with a different
-  `direction_deg`, is two pins, each validated and routed on its own -- in the
-  same net or in different nets.
+  connection in the spanning tree. Pins on
+  one cell count as the same when their **resolved** ports agree: the
+  child-local point (on the layout's DBU grid), the metal, the landing pad an
+  `access` search chose (`width_um` and via array) and `direction_deg`. How a
+  pin is spelled does not matter, so one pad named by its label and again by
+  its `x_um`/`y_um` (in either order, on any supported transform) is one pin:
+  no zero-length leg, no second via stack, and the net label sits where it
+  would with one spelling. Every spelling is still resolved and validated on
+  its own, and each `endpoints[]` record keeps the spelling it was requested
+  with. An omitted `direction_deg` is its default of 0, so it agrees with an
+  explicit `0`. The same cell and point on two different metals (`layer`), a
+  different point on the same pad, or a different `direction_deg` is two pins,
+  each routed on its own -- in the same net or in different nets.
 - `options.overlap_check`: only `"report"` (the default) is supported in this
   slice. `options.output` is optional; omitted means a dry run that routes and
   reports without writing a layout. The output is the input layout plus the

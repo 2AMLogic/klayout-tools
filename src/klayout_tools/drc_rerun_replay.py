@@ -2,7 +2,8 @@
 ``klt drc --check --rerun``.
 
 The ``--top`` cell (issue #7000), selectors for a ``--rules`` subset (issue
-#2768), abutment ``tile`` context (issue #4226), and PDK variant the
+#2768), abutment ``tile`` context (issue #4226), ``--max-violations`` cap
+(issue #8226), negative control (issue #8217), and PDK variant the
 report resolved into ``provenance.pdk`` are all choices the *committed
 report itself* carries, replayed by
 :func:`klayout_tools.drc.rerun_drc_report` so the fresh run reproduces the
@@ -19,6 +20,7 @@ from typing import Any
 
 from ._report_verify import get_path
 from .drc import DrcError, parse_rule_selectors
+from .drc_report_check import recorded_negative_control_kwargs
 
 
 def recorded_native_deck_vars(committed: dict[str, Any]) -> dict[str, str] | None:
@@ -86,6 +88,50 @@ def _recorded_top(committed: dict[str, Any]) -> str | None:
             "to replay the recorded scope"
         )
     return top
+
+
+def _recorded_max_violations(committed: dict[str, Any]) -> int | None:
+    """Recover the ``--max-violations`` cap a truncated report was run with.
+
+    Both engines record the cap only when it bit (issues #4464/#8215):
+    ``violations_truncated: true`` plus ``violations_serialized == N``, so
+    the serialized count *is* the requested cap, ``0`` included (issue
+    #8226). A report without either field -- uncapped, or capped at or above
+    its own count, which is byte-identical to uncapped -- replays uncapped.
+    A half-present or mistyped pair raises :class:`DrcError` rather than
+    silently replaying uncapped.
+    """
+    if (
+        "violations_truncated" not in committed
+        and "violations_serialized" not in committed
+    ):
+        return None
+    truncated = committed.get("violations_truncated")
+    if truncated is not True:
+        raise DrcError(
+            "committed report's 'violations_truncated' must be true whenever "
+            "it or 'violations_serialized' is present, to replay the recorded "
+            f"--max-violations cap, got {truncated!r}"
+        )
+    cap = committed.get("violations_serialized")
+    if type(cap) is not int or cap < 0:
+        raise DrcError(
+            "committed report's 'violations_serialized' must be a non-negative "
+            f"integer to replay the recorded --max-violations cap, got {cap!r}"
+        )
+    return cap
+
+
+def shared_rerun_kwargs(committed: dict[str, Any]) -> dict[str, Any]:
+    """The recorded replay options common to both engines' rerun branches:
+    the ``--top`` scope (issue #7000), the ``--max-violations`` cap (issue
+    #8226) and the negative control (issue #8217), unpacked once into
+    ``run_drc`` and ``run_drc_klayout_engine`` alike."""
+    return {
+        "top": _recorded_top(committed),
+        "max_violations": _recorded_max_violations(committed),
+        **recorded_negative_control_kwargs(committed),
+    }
 
 
 def _rerun_pdk_selection(

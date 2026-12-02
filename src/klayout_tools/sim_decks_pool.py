@@ -38,15 +38,23 @@ def pool_mismatch_diagnostic(
 ) -> dict[str, Any] | None:
     """The warning diagnostic when the staged request's ``options.max_workers``
     differs from the pool the worker reports (``environment.max_workers``);
-    ``None`` when they agree, when none was requested, or when the report
+    ``None`` when they agree, when none was requested, when the report
     carries no pool (a synthesized failure report, a runner that predates the
-    field)."""
+    field), or when the worker's own ``environment.memory_cap`` set the pool
+    (issue #8373): ``options.mem_per_worker_mb`` bounds ``max_workers`` by
+    design, so that narrower pool is the one the request asked for, and the
+    report already says so under ``environment.memory_cap``."""
     requested = (worker_request.get("options") or {}).get("max_workers")
     if not is_int(requested):
         return None
     environment = report.get("environment")
-    observed = environment.get("max_workers") if isinstance(environment, dict) else None
+    if not isinstance(environment, dict):
+        return None
+    observed = environment.get("max_workers")
     if not is_int(observed) or observed == requested:
+        return None
+    memory_cap = environment.get("memory_cap")
+    if isinstance(memory_cap, dict) and memory_cap.get("workers") == observed:
         return None
     return {
         "code": BATCH_MAX_WORKERS_MISMATCH_CODE,

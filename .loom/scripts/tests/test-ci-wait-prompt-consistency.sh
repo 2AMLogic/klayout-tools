@@ -141,6 +141,30 @@ check() {
     grep -qF -- '--timeout 1200 2>"$err"' "$D" \
         && pass "$where doctor: bounded foreground wait recipe retained" \
         || fail "$where doctor: bounded foreground wait recipe retained"
+
+    # CI Assessment Step 2 (#16081): Step 1's snapshot is early RED, so a failing
+    # check's run can still be in progress and `gh run view --log-failed` refuses
+    # to read it. The finished-run read stays; the API read of a failed job's
+    # log (which needs --allow-escape-sequences) is named beside it.
+    local step2 red_line
+    step2="$(awk '/^### Step 2: Fetch Logs for Each Failure/{f=1;next} /^### /{f=0} f' "$D")"
+    assert_contains "$step2" 'gh run view <RUN_ID> --log-failed | tail -100' \
+        "$where doctor: step 2 keeps the finished-run --log-failed read"
+    assert_contains "$step2" 'gh api repos/{owner}/{repo}/actions/runs/<RUN_ID>/jobs --paginate --jq' \
+        "$where doctor: step 2 lists the run's failed jobs through the API"
+    assert_contains "$step2" 'select(.conclusion=="failure")' \
+        "$where doctor: step 2's jobs read selects failed jobs only"
+    assert_contains "$step2" 'gh api --allow-escape-sequences repos/{owner}/{repo}/actions/jobs/<JOB_ID>/logs | tail -100' \
+        "$where doctor: step 2 reads a failed job's log with --allow-escape-sequences"
+    assert_contains "$step2" 'still in progress' \
+        "$where doctor: step 2 names the refusal that selects the API read"
+    assert_contains "$step2" 'without it `gh api` exits 1 with an empty body' \
+        "$where doctor: step 2 says why --allow-escape-sequences is needed"
+    red_line="$(grep -F 'LOOM-CHECKS-RED*) cat "$err" ;;' "$D")"
+    assert_contains "$red_line" 'gh run view <run_id> --log-failed' \
+        "$where doctor: the RED recipe comment names the --log-failed read"
+    assert_contains "$red_line" 'actions/jobs/<job_id>/logs' \
+        "$where doctor: the RED recipe comment names the API log read"
 }
 
 C="$REPO_ROOT/defaults/.claude/commands/loom"
