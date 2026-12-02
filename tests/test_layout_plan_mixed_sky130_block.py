@@ -153,6 +153,51 @@ def test_mixed_block_rows_reordered_still_routes(tmp_path, pdk_root):
     assert response["unmapped_netlist_nets"] == []
 
 
+def test_mixed_block_netlist_sized_cap_names_the_failed_plane_climb(tmp_path, pdk_root):
+    # #8625: with the MIM cap drawn at its netlist 9 x 9 um plate, VDD33 is
+    # left unrouted (exit 3). The automatic plane climb does run for the
+    # stranded leg, but every plane is rejected against the already-routed
+    # `RC`, and the climb used to discard those rejections -- so the reason
+    # carried only the pre-climb "route to a layer_role with a metal2/via
+    # stack" advice the router had just followed and failed. The reason now
+    # keeps that verdict *and* names, per plane, the conflict that rejected
+    # the climb, on every surface the leg's reason flows to.
+    request = _request(tmp_path, pdk_root)
+    for group in request["device_groups"]:
+        if group["id"] == "c1":
+            group["params"] = {"num": 1, "plate_w_um": 9.0, "plate_h_um": 9.0}
+    response = execute_layout_plan_document(request, request_dir=str(tmp_path))
+    assert exit_code_for(response) == 3
+    assert response["unrouted_nets"] == ["VDD33"]
+
+    [net] = [n for n in response["nets"] if n["net"] == "VDD33"]
+    [stranded] = [
+        leg
+        for leg in net["legs"]
+        if not leg["routed"]
+        and [(pin["block"], pin["port"]) for pin in leg["pins"]]
+        == [("p1", "U0_S"), ("p1", "TAP_N")]
+    ]
+    verdict, climb = stranded["reason"].split("; plane climb: ", 1)
+    assert verdict.startswith("self-net backbone crosses 1.545um through block 'p1'")
+    assert climb == (
+        "(68, 20) rejected: crosses already-routed net 'RC'; "
+        "(69, 20)..(72, 20) rejected: via-drop landing pad (0.42um square at "
+        "(25.18, 2.4) on layer (68, 20)) sits 1.78um (terminal pitch, "
+        "centre-to-centre) from already-routed net 'RC' on that plane ..."
+    )
+    # The nearest plane's already-routed net is the leg's structured blocker.
+    assert stranded["blocking_net"] == "RC"
+    [reported] = [r for r in response["unrouted_reasons"] if r["net"] == "VDD33"]
+    assert f"'p1.U0_S' -> 'p1.TAP_N'): {stranded['reason']}" in reported["reason"]
+    [hint] = [
+        n
+        for n in response["drc_hints"]["notes"]
+        if n.startswith("net 'VDD33' could not be routed: ")
+    ]
+    assert hint.endswith(stranded["reason"])
+
+
 def test_facing_pair_and_two_device_group_stay_on_the_primary_plane(tmp_path, pdk_root):
     # Edge cases from the issue's test plan: a block where the pins face
     # each other across the channel (unchanged behaviour -- every leg stays
