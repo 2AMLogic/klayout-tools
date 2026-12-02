@@ -238,10 +238,7 @@ def run_socket_check(
         }
 
     descriptor = load_socket_descriptor(descriptor_path)
-    if edge_band_um is not None and (
-        not is_finite_number(edge_band_um) or edge_band_um < 0
-    ):
-        raise SocketCheckError("edge_band_um must be a finite, non-negative number")
+    _require_non_negative(edge_band_um, "edge_band_um")
 
     power_ports_block, power_ports_check = _power_ports(
         layout,
@@ -278,6 +275,12 @@ def run_socket_check(
 
 def _is_layer_pair(value: Any) -> bool:
     return isinstance(value, list) and len(value) == 2 and all(is_int(v) for v in value)
+
+
+def _require_non_negative(value: Any, what: str) -> None:
+    """Refuse a non-finite or negative number; ``None`` means omitted."""
+    if value is not None and (not is_finite_number(value) or value < 0):
+        raise SocketCheckError(f"{what} must be a finite, non-negative number")
 
 
 # --------------------------------------------------------------------------- #
@@ -387,12 +390,9 @@ def _validate_pins(pins: Any) -> list[dict[str, Any]]:
                     "a finite number"
                 )
         tolerance_um = pin.get("tolerance_um")
-        if tolerance_um is not None:
-            if not is_finite_number(tolerance_um) or tolerance_um < 0:
-                raise SocketCheckError(
-                    f"socket descriptor 'pins[{i}].tolerance_um' must be a "
-                    "finite, non-negative number"
-                )
+        _require_non_negative(
+            tolerance_um, f"socket descriptor 'pins[{i}].tolerance_um'"
+        )
         for key in ("width_um", "height_um"):
             value = pin.get(key)
             if value is not None and not is_finite_number(value):
@@ -475,11 +475,7 @@ def _validate_power_ports(power_ports: Any) -> dict[str, Any] | None:
             + ", ".join(sorted(unknown))
         )
     band = power_ports.get("edge_band_um")
-    if band is not None and (not is_finite_number(band) or band < 0):
-        raise SocketCheckError(
-            "socket descriptor 'power_ports.edge_band_um' must be a finite, "
-            "non-negative number"
-        )
+    _require_non_negative(band, "socket descriptor 'power_ports.edge_band_um'")
     edges = power_ports.get("edges")
     if edges is not None and (
         not isinstance(edges, list)
