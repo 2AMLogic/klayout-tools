@@ -1,0 +1,1 @@
+- Rolling layout releases show the GF180 native deck selection alongside the DRC verdict, including selectors such as `decks=all,-cup` (#8727).
