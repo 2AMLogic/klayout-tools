@@ -12,10 +12,13 @@ the same reason in reverse.
 The strap additions (issue #5557) live here because this is where a
 ``diff_pair`` request is validated and its report built: ``strap_splits``
 requires ``gate_contact`` (the gate strap lands on the gate pads' local
-metal -- bare-poly gates have nothing to strap onto) and a device width the
-four S/D strap tracks can fit; with the strap active the report carries
-exactly one ``Q1_S``-style port triple per device, positioned on the drawn
-strap rails, instead of one triple per sub-instance.
+metal -- bare-poly gates have nothing to strap onto) and a device width at
+least :data:`~klayout_tools.gen_diff_pair_strap.STRAP_CHANNEL_MIN_W_UM`
+(the narrow-device floor, issue #8610 -- at or above the older
+``STRAP_MIN_W_UM`` the S/D tracks sit inside the pads, below it they ride a
+channel under them); with the strap active the report carries exactly one
+``Q1_S``-style port triple per device, positioned on the drawn strap rails,
+instead of one triple per sub-instance.
 """
 
 from __future__ import annotations
@@ -25,7 +28,7 @@ from typing import Any
 
 def _validate_strap_params(params: dict[str, Any]) -> None:
     from .gen_base import GenError
-    from .gen_diff_pair_strap import STRAP_MIN_W_UM
+    from .gen_diff_pair_strap import STRAP_CHANNEL_MIN_W_UM
 
     if params["strap_splits"]:
         # Family coverage is rejected in `_diff_pair_layer_params` (it is the
@@ -37,12 +40,13 @@ def _validate_strap_params(params: dict[str, Any]) -> None:
                 "pads' local metal, and a bare-poly gate has no metal pad "
                 "to land the strap's mcon on (issue #5557)"
             )
-        if params["w_um"] < STRAP_MIN_W_UM:
+        if params["w_um"] < STRAP_CHANNEL_MIN_W_UM:
             raise GenError(
                 f"generator 'diff_pair': params.strap_splits requires "
-                f"params.w_um >= {STRAP_MIN_W_UM} -- the four S/D strap "
-                "tracks must fit centred inside the S/D pads' height, and "
-                f"the pads are only {params['w_um']}um tall (issue #5557)"
+                f"params.w_um >= {STRAP_CHANNEL_MIN_W_UM} -- every S/D strap "
+                "mcon lands on a local-metal stub below its S/D pad, so the "
+                "pad itself must fit its enclosed contact, and w_um is "
+                f"{params['w_um']}um (issue #8610)"
             )
 
 
@@ -122,7 +126,7 @@ def _diff_pair_describe(
         _voltage_flavor_hints,
     )
     from .gen_diff_pair import _diff_pair_layout
-    from .gen_diff_pair_strap import _STRAP_RAIL_H_UM
+    from .gen_diff_pair_strap import _STRAP_RAIL_H_UM, STRAP_MIN_W_UM
     from .gen_layer_params import (
         _PDK_ROLE_LAYERS,
         _contact_gate_extra_offset_um,
@@ -283,6 +287,13 @@ def _diff_pair_describe(
             "in-cell on met1 and ports[] carries one S/D/G triple per device "
             "on the strap rails (metal2 role), not one triple per sub-instance"
         )
+        if info["strap_sd_channel_um"] > 0.0:
+            notes.append(
+                f"params.w_um is below the centred S/D track floor ({STRAP_MIN_W_UM} "
+                "um), so the S/D strap rails ride a channel under each row's "
+                "pads, every S/D pad reaching its rail through a local-metal "
+                "stub; the cell is taller by the two channels (issue #8610)"
+            )
 
     voltage_flavor_hints = _voltage_flavor_hints(family, params, notes)
     sd_implant_hints = _sd_implant_hints(family, params, notes)

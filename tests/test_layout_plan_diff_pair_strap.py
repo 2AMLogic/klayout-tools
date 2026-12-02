@@ -108,15 +108,14 @@ def test_explicit_strap_splits_false_override_wins_and_warns(tmp_path, pdk_root)
     assert "Q1_1_S" in ports, f"expected unstrapped sub-instance ports, got {ports}"
 
 
-def _narrow_pair_netlist(tmp_path) -> dict:
-    """A matched pair whose whole-device W (2U) is too narrow for the strap
-    at any `splits >= 2`."""
+def _narrow_pair_netlist(tmp_path, whole_w) -> dict:
+    """A matched pair of whole-device width `whole_w`."""
     path = _write(
         tmp_path,
         "narrow_pair_shared.spice",
         ".subckt narrow_pair D1 G1 S1 D2 G2 S2\n"
-        "M1 D1 G1 S1 VSS nfet L=0.28U W=2U\n"
-        "M2 D2 G2 S2 VSS nfet L=0.28U W=2U\n"
+        f"M1 D1 G1 S1 VSS nfet L=0.28U W={whole_w}\n"
+        f"M2 D2 G2 S2 VSS nfet L=0.28U W={whole_w}\n"
         ".ends\n",
     )
     return {"path": path, "top": "narrow_pair"}
@@ -126,83 +125,107 @@ def _strap_declined_warnings(response):
     return [w for w in response["warnings"] if "strap_splits was NOT derived" in w]
 
 
-def test_narrow_width_plan_does_not_derive_strap_but_warns(tmp_path, pdk_root):
-    """A plan whose resolved unit width cannot fit the strap tracks derives
-    nothing -- it keeps today's unstrapped behaviour rather than failing a
-    request the caller never made (the generator's own validation would
-    reject an explicit `strap_splits` at this width) -- but it must say so:
-    the unstrapped binding leaves `splits - 1` sub-instances per device
-    floating, which is #5557's own failure mode, so a silent decline would
-    recreate it with a success status."""
-    netlist = """
-.subckt narrow_pair D1 G1 S1 D2 G2 S2
-M1 D1 G1 S1 VSS nfet L=0.28U W=2U
-M2 D2 G2 S2 VSS nfet L=0.28U W=2U
-.ends
-"""
-    netlist_path = _write(tmp_path, "narrow_pair.spice", netlist)
-    request = {
-        "netlist": {"path": netlist_path, "top": "narrow_pair"},
-        "pdk": _pdk_spec(pdk_root),
-        "device_groups": [
-            {
-                "id": "dp",
-                "devices": ["1", "2"],
-                "generator": "diff_pair",
-                "params": {"splits": 2},
-            }
-        ],
-        "rows": [{"order": ["dp"], "spacing_um": 0.0}],
-        "options": {"output": str(tmp_path / "dp_narrow.gds")},
-    }
+_SIX_PORTS = ["Q1_S", "Q1_D", "Q1_G", "Q2_S", "Q2_D", "Q2_G"]
+
+
+@pytest.mark.parametrize(("whole_w", "unit_w"), [("2U", 1.0), ("4U", 2.0)])
+def test_moderate_width_plan_derives_strap(tmp_path, pdk_root, whole_w, unit_w):
+    """Issue #8610: the reporter's unit widths (W=2U and W=4U over
+    `splits=2`, i.e. 1.0 and 2.0 um units) were under the old 2.35 um floor
+    and declined the strap; the S/D channel now supports them, so the plan
+    derives `strap_splits` and binds the six device-level ports -- the
+    same threshold the public generator applies."""
+    request = _two_fet_request(tmp_path, pdk_root, {}, f"dp_moderate_{whole_w}")
+    request["netlist"] = _narrow_pair_netlist(tmp_path, whole_w)
     response = execute_layout_plan_document(request, request_dir=str(tmp_path))
 
     group = response["device_groups"][0]
-    assert group["resolved_params"].get("strap_splits") is None
-    # Netlist W=2U over splits=2 resolves a 1.0 um unit, under the 2.35 floor.
-    (warning,) = _strap_declined_warnings(response)
+    assert group["resolved_params"]["w_um"] == unit_w
+    assert group["resolved_params"]["strap_splits"] is True
+    assert _strap_declined_warnings(response) == []
+    assert set(_plan_device_ports(response)) == set(_SIX_PORTS)
+
+
+def test_shared_threshold_matches_the_generator():
+    """The plan's automatic strapping and the generator's validation share
+    one floor constant: exactly at it the strap is derived, just under it
+    the strap is declined with a warning naming that floor."""
+    from klayout_tools.gen_diff_pair_strap import STRAP_CHANNEL_MIN_W_UM
+    from klayout_tools.gen_layer_tables import UNIT_MIN_W_UM
+    from klayout_tools.layout_plan_diff_pair import apply_strap_splits
+
+    assert STRAP_CHANNEL_MIN_W_UM == UNIT_MIN_W_UM == 0.42
+    group = {"id": "dp", "generator": "diff_pair"}
+    resolved: dict = {}
+    derived: dict = {}
+    apply_strap_splits(resolved, derived, group, {"splits": 2, "w_um": 0.42})
+    assert resolved["strap_splits"] is True and derived["strap_splits"] is True
+
+    resolved, derived = {}, {}
+    (warning,) = apply_strap_splits(
+        resolved, derived, group, {"splits": 2, "w_um": 0.41}
+    )
+    assert "strap_splits" not in resolved and "strap_splits" not in derived
+    assert "STRAP_CHANNEL_MIN_W_UM (0.42)" in warning
+
+
+def test_narrow_width_plan_does_not_derive_strap_but_warns():
+    """A plan whose resolved unit width cannot fit a legal strap landing
+    derives nothing -- it never turns into a strap request the caller did
+    not make -- but it must say so: the unstrapped binding leaves
+    `splits - 1` sub-instances per device floating, which is #5557's own
+    failure mode, so a silent decline would recreate it. Since issue #8610
+    the floor is the unit's structural floor, so a whole plan at this width
+    is refused by the generator anyway; the helper is exercised directly."""
+    from klayout_tools.layout_plan_diff_pair import apply_strap_splits
+
+    resolved: dict = {}
+    derived: dict = {"w_um": 0.6}
+    group = {"id": "dp", "generator": "diff_pair"}
+    (warning,) = apply_strap_splits(resolved, derived, group, {"splits": 2})
+
+    assert "strap_splits" not in resolved and "strap_splits" not in derived
+    # Netlist W=0.6U over splits=2 resolves a 0.3 um unit, under the floor.
     assert "'dp'" in warning
-    assert "resolved unit w_um (1.0)" in warning
-    assert "STRAP_MIN_W_UM (2.35)" in warning
+    assert "resolved unit w_um (0.3)" in warning
+    assert "STRAP_CHANNEL_MIN_W_UM (0.42)" in warning
     assert "1 of the 2 sub-instances per device" in warning
 
 
-def test_narrow_width_warning_counts_unbound_sub_instances(tmp_path, pdk_root):
+def test_narrow_width_warning_counts_unbound_sub_instances():
     """The warning's consequence tracks the resolved `splits`: at
-    `splits=4` and W=2U (unit 0.5 um) three of the four sub-instances per
-    device stay unbound -- the measured case from the review of this PR,
-    where `execute` returned success with six of eight sub-instances
-    floating and no warning."""
-    request = _two_fet_request(tmp_path, pdk_root, {"splits": 4}, "dp_narrow_splits4")
-    request["netlist"] = _narrow_pair_netlist(tmp_path)
-    response = execute_layout_plan_document(request, request_dir=str(tmp_path))
+    `splits=4` and a W=1.2U device (unit 0.3 um) three of the four
+    sub-instances per device stay unbound."""
+    from klayout_tools.layout_plan_diff_pair import apply_strap_splits
 
-    group = response["device_groups"][0]
-    assert group["resolved_params"]["splits"] == 4
-    assert group["resolved_params"].get("strap_splits") is None
-    (warning,) = _strap_declined_warnings(response)
-    assert "resolved unit w_um (0.5)" in warning
+    resolved: dict = {}
+    derived: dict = {"w_um": 1.2}
+    group = {"id": "dp", "generator": "diff_pair"}
+    (warning,) = apply_strap_splits(resolved, derived, group, {"splits": 4})
+
+    assert "strap_splits" not in resolved and "strap_splits" not in derived
+    assert "resolved unit w_um (0.3)" in warning
     assert "3 of the 4 sub-instances per device" in warning
 
 
-def test_explicit_strap_splits_false_at_narrow_width_is_silent(tmp_path, pdk_root):
+def test_explicit_strap_splits_false_at_narrow_width_is_silent():
     """An explicit `params.strap_splits: false` is the caller's deliberate
     opt-out, so a narrow plan that also declines the strap on width draws no
     extra "not derived" warning -- only a *silent* decline is the defect."""
-    request = _two_fet_request(
-        tmp_path, pdk_root, {"strap_splits": False}, "dp_narrow_off"
-    )
-    request["netlist"] = _narrow_pair_netlist(tmp_path)
-    response = execute_layout_plan_document(request, request_dir=str(tmp_path))
+    from klayout_tools.layout_plan_diff_pair import apply_strap_splits
 
-    assert response["device_groups"][0]["resolved_params"]["strap_splits"] is False
-    assert _strap_declined_warnings(response) == []
+    resolved: dict = {}
+    derived: dict = {"w_um": 0.6}
+    group = {"id": "dp", "generator": "diff_pair"}
+    overrides = {"splits": 2, "strap_splits": False}
+    assert apply_strap_splits(resolved, derived, group, overrides) == []
+    assert "strap_splits" not in derived
 
 
-def test_unresolved_width_declines_with_a_warning():
-    """No netlist-derived `w_um` and no override: the PCell default (0.42 um)
-    applies, which is under the floor, so the decline is warned about too
-    (the width in the message says it is unset, not a number)."""
+def test_unresolved_width_derives_the_strap_at_the_default():
+    """No netlist-derived `w_um` and no override: the PCell default
+    (0.42 um) applies, which is exactly the strap's floor since issue
+    #8610, so the strap is derived rather than declined."""
     from klayout_tools.layout_plan_diff_pair import apply_strap_splits
 
     resolved: dict = {}
@@ -210,11 +233,8 @@ def test_unresolved_width_declines_with_a_warning():
     group = {"id": "dp", "generator": "diff_pair"}
     warnings = apply_strap_splits(resolved, derived, group, {"splits": 3})
 
-    assert "strap_splits" not in resolved and "strap_splits" not in derived
-    (warning,) = warnings
-    assert "strap_splits was NOT derived" in warning
-    assert "unset" in warning
-    assert "2 of the 3 sub-instances per device" in warning
+    assert resolved["strap_splits"] is True and derived["strap_splits"] is True
+    assert not any("NOT derived" in w for w in warnings)
 
 
 @pytest.mark.parametrize("bad_w_um", [0, -1.0, "wide", None])
@@ -272,14 +292,32 @@ def test_explicit_unit_w_um_override_below_floor_does_not_derive(tmp_path, pdk_r
     """Symmetric negative: an explicit per-unit `w_um` below the strap
     floor derives nothing -- the override is *not* divided by `splits`, so
     the floor comparison is apples-to-apples on both sides -- and the
-    decline is warned about, naming the override's own value (2.0, not
-    2.0 / splits)."""
+    decline is warned about, naming the override's own value. The plan is
+    only resolved here (the generator would reject the width itself), so
+    this exercises the helper the executor calls."""
+    from klayout_tools.layout_plan_diff_pair import apply_strap_splits
+
+    resolved: dict = {}
+    derived: dict = {"w_um": 20.0}
+    group = {"id": "dp", "generator": "diff_pair"}
+    (warning,) = apply_strap_splits(
+        resolved, derived, group, {"splits": 2, "w_um": 0.4}
+    )
+
+    assert "strap_splits" not in resolved
+    assert "resolved unit w_um (0.4)" in warning
+
+
+def test_explicit_unit_w_um_override_at_moderate_width_derives(tmp_path, pdk_root):
+    """An explicit per-unit `w_um` of 2.0 um was declined under the old
+    2.35 um floor; since issue #8610 it derives the strap, used as-is
+    (not divided by `splits`)."""
     request = _two_fet_request(
-        tmp_path, pdk_root, {"w_um": 2.0}, "dp_explicit_w_um_narrow"
+        tmp_path, pdk_root, {"w_um": 2.0}, "dp_explicit_w_um_moderate"
     )
     response = execute_layout_plan_document(request, request_dir=str(tmp_path))
 
     group = response["device_groups"][0]
-    assert group["resolved_params"].get("strap_splits") is None
-    (warning,) = _strap_declined_warnings(response)
-    assert "resolved unit w_um (2.0)" in warning
+    assert group["resolved_params"]["w_um"] == 2.0
+    assert group["resolved_params"]["strap_splits"] is True
+    assert _strap_declined_warnings(response) == []

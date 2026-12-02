@@ -45,11 +45,31 @@ mcons. The *downward* half narrows the li1 gap to the S/D pads below it;
 see the constant for the rule that bounds it. The grown
 ``bbox_height_um``/core then grow the row pitch, guard ring, tap pads, well
 box and ``bbox_um`` through the existing arithmetic.
+
+**Narrow devices -- the S/D channel (issue #8610).** The S/D pads are only
+``w_um`` tall, so the centred four-track block above needs
+:data:`STRAP_MIN_W_UM`; below it the whole block moves into a *channel*
+under the row's pads (its top rail flush with the pads' bottom edge) and
+every S/D pad grows a local-metal stub down to its rail, carrying that
+net's mcon where the stub meets the rail. Nothing else moves: the track
+assignment, the lane order, the trunks, the gate tracks and the port
+anchors are the centred placement's, so the same crossing argument holds
+-- the stubs are li1, which the met1 rails cross without connecting, so a
+rail may pass under every stub between its own pad and its lane. Each
+mcon then sits *below* its pad, clear of the pad's own licon at any
+``w_um``, which is what lifts the old 2.35 um floor down to the pad's own
+structural width (:data:`STRAP_CHANNEL_MIN_W_UM`). The channel costs
+height: the checkerboard is lifted by the channel height, the row pitch
+grows by it too (row 1's channel sits in the inter-row band, ``row_spacing_um``
+above row 0's full extent -- clear of its gate rails, met1 to met1), and
+the guard ring, tap pads and well box follow the grown core as before.
 """
 
 from __future__ import annotations
 
 from typing import Any
+
+from .gen_layer_tables import UNIT_MIN_W_UM
 
 #: Families whose strapped geometry is *verified* -- DRC-clean under ``klt
 #: drc --deck sky130`` and extract-verified, mirroring the "verified, not
@@ -105,10 +125,29 @@ _STRAP_SD_BLOCK_UM = 3 * _STRAP_TRACK_PITCH_UM + _STRAP_RAIL_H_UM
 #: Height of the two-track gate rail block (one pitch plus one rail).
 _STRAP_GATE_BLOCK_UM = _STRAP_TRACK_PITCH_UM + _STRAP_RAIL_H_UM
 
-#: Minimum ``w_um`` for ``strap_splits``: the S/D rail block plus the mcon
-#: inset on both pad edges. Below it the four tracks cannot fit inside the
-#: S/D pads and the request is rejected (never silently under-strapped).
+#: Minimum ``w_um`` for the *centred* S/D placement: the S/D rail block
+#: plus the mcon inset on both pad edges. At or above it the four tracks
+#: sit centred inside the S/D pads (the placement every width supported
+#: before issue #8610 keeps, byte for byte); below it the block moves into
+#: the channel under the pads -- see :data:`STRAP_CHANNEL_MIN_W_UM` for the
+#: floor of that placement, which is the one a request is refused against.
 STRAP_MIN_W_UM = _STRAP_SD_BLOCK_UM + 2 * _STRAP_EDGE_INSET_UM
+
+#: Height of the S/D channel (issue #8610): the four-track block itself,
+#: hung under a row's pads with its top rail flush with their bottom edge.
+#: Lifts the checkerboard by the same amount and grows the row pitch.
+_STRAP_SD_CHANNEL_H_UM = _STRAP_SD_BLOCK_UM
+
+#: Minimum ``w_um`` for ``strap_splits`` (issue #8610) -- the floor of the
+#: channel placement, and the width the public generator and
+#: ``layout-plan execute``'s automatic strapping both refuse below. In the
+#: channel each mcon lands on its pad's local-metal stub *below* the pad,
+#: never beside the pad's own licon, so the S/D pad only has to be a legal
+#: pad -- which is exactly the unit's structural floor. Measured on
+#: sky130A (curated-deck DRC clean, four extracted NFETs on six distinct
+#: nets) at ``w_um`` 2.35 (the centred boundary), 2.0, 1.0, 0.5 and 0.42;
+#: a narrower pad is the generator's own ``UNIT_MIN_W_UM`` refusal.
+STRAP_CHANNEL_MIN_W_UM = UNIT_MIN_W_UM
 
 #: Total growth of the gate landing pad's metal in strap mode: the gate
 #: pad's li1 is ``CONTACT_SIZE_UM + 2 * ENCLOSURE_MARGIN_UM`` = 0.42um tall
@@ -269,25 +308,44 @@ def _strap_track_centers_um(
     return centers
 
 
+def _strap_sd_channel_um(w_um: float, strap_splits: bool) -> float:
+    """Height of the S/D channel (issue #8610) a strapped ``diff_pair`` of
+    unit width ``w_um`` draws: :data:`_STRAP_SD_CHANNEL_H_UM` below
+    :data:`STRAP_MIN_W_UM`, else ``0.0`` (the centred placement, and every
+    unstrapped request). The caller adds it to the row pitch and to each
+    cell's ``y0_um``, so the channel sits under row 0 and in the inter-row
+    band under row 1 while the core keeps its origin at the channel's
+    bottom-left corner."""
+    if strap_splits and w_um < STRAP_MIN_W_UM:
+        return _STRAP_SD_CHANNEL_H_UM
+    return 0.0
+
+
 def _strap_layout_um(
     unit: dict[str, Any],
     cells: list[dict[str, Any]],
-    row_pitch_um: float,
     pad_metal_lo_um: float,
     pad_metal_hi_um: float,
     grid_um: float,
+    sd_channel_um: float,
+    sd_pad_half_um: float,
 ) -> dict[str, Any]:
     """Compute the strap's met1/mcon geometry in the *grown* core frame.
 
     ``unit``/``cells`` are ``_diff_pair_layout``'s own structures (pad
     centres ``s_xy``/``d_xy``/``g_xy`` per unit; ``cells[]`` already shifted
-    right by the left margin). ``pad_metal_lo/hi_um`` bound the gate pads'
-    metal (the grown li1 pad) in a row's local y; ``row_pitch_um`` places
-    row 1's tracks at absolute y. Returns::
+    right by the left margin and lifted over the S/D channel, so a row's
+    ``y0_um`` places its tracks at absolute y). ``pad_metal_lo/hi_um`` bound
+    the gate pads' metal (the grown li1 pad) in a row's local y.
+    ``sd_channel_um`` is :func:`_strap_sd_channel_um`'s result for this
+    request -- positive when the S/D block rides the channel under the
+    pads, each pad reaching its rail through an li1 stub ``sd_pad_half_um``
+    wide (the pad's own half-width). Returns::
 
         {
           "metal_boxes_um": [(x0, y0, x1, y1), ...],  # met1 rails + trunks
           "via_boxes_um":   [(x0, y0, x1, y1), ...],  # fixed-size mcons
+          "stub_boxes_um":  [(x0, y0, x1, y1), ...],  # li1 pad stubs ([] centred)
           "ports": [{"device": 1, "terminal": "S", "x_um": ..., "y_um": ...},
                     ...]  # device-major order, one entry per device terminal
         }
@@ -299,8 +357,11 @@ def _strap_layout_um(
     opposite rows -- still reports one port per device terminal, anchored
     on the single rail the device actually has.
     """
+    sd_window = (
+        (0.0, unit["height_um"]) if sd_channel_um <= 0.0 else (-sd_channel_um, 0.0)
+    )
     row_tracks = {
-        row: _strap_track_centers_um(0.0, unit["height_um"], 4, grid_um)
+        row: _strap_track_centers_um(*sd_window, 4, grid_um)
         + _strap_track_centers_um(pad_metal_lo_um, pad_metal_hi_um, 2, grid_um)
         for row in (0, 1)
     }
@@ -333,7 +394,7 @@ def _strap_layout_um(
         track_y_by_row: dict[int, float] = {}
         for row in net_rows:
             row_cells = [c for c in net_cells if c["row"] == row]
-            row_y0 = row * row_pitch_um
+            row_y0 = row_cells[0]["y0_um"]
             track_y = row_y0 + row_tracks[row][_STRAP_ROW_TRACK_INDEX[row][net]]
             track_y_by_row[row] = track_y
             pad_xs = [c["x0_um"] + px for c in row_cells]
@@ -378,5 +439,46 @@ def _strap_layout_um(
     return {
         "metal_boxes_um": metal_boxes,
         "via_boxes_um": via_boxes,
+        "stub_boxes_um": _strap_stub_boxes_um(
+            unit, cells, row_tracks, sd_channel_um, sd_pad_half_um
+        ),
         "ports": ports,
     }
+
+
+def _strap_stub_boxes_um(
+    unit: dict[str, Any],
+    cells: list[dict[str, Any]],
+    row_tracks: dict[int, list[float]],
+    sd_channel_um: float,
+    sd_pad_half_um: float,
+) -> list[tuple[float, float, float, float]]:
+    """The li1 stubs of the channel placement (issue #8610): one per S/D
+    pad, from the pad's own bottom edge down to the rail's bottom edge so
+    the mcon at their junction is li1-enclosed below by the rail half-width
+    (:data:`_STRAP_EDGE_INSET_UM`, the same inset the centred placement
+    reserves) and by the pad's half-width on either side. ``[]`` for the
+    centred placement, and never anything for the gate nets -- their
+    mcons stay on the grown gate pads."""
+    if sd_channel_um <= 0.0:
+        return []
+    rail_half = _STRAP_RAIL_H_UM / 2
+    stub_boxes: list[tuple[float, float, float, float]] = []
+    for c in cells:
+        device = 1 if c["label"] == "A" else 2
+        row = c["row"]
+        for terminal in ("S", "D"):
+            pad_x = c["x0_um"] + unit[f"{terminal.lower()}_xy"][0]
+            track_y = (
+                c["y0_um"]
+                + row_tracks[row][_STRAP_ROW_TRACK_INDEX[row][(device, terminal)]]
+            )
+            stub_boxes.append(
+                (
+                    pad_x - sd_pad_half_um,
+                    track_y - rail_half,
+                    pad_x + sd_pad_half_um,
+                    c["y0_um"],
+                )
+            )
+    return stub_boxes

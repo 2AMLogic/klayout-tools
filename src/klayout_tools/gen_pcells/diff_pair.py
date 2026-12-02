@@ -86,14 +86,17 @@ def _draw_pcell_strap(
     strap: dict[str, Any] | None,
     li_strap_metal: Any,
     li_strap_via: Any,
+    li_local_metal: Any,
 ) -> None:
     """Draw ``_diff_pair_layout``'s strap result (issue #5557): met1 rails
-    and trunks on ``li_strap_metal``, fixed-size mcons on ``li_strap_via``.
-    ``strap`` is ``None`` unless ``strap_splits`` was requested, in which
-    case this draws nothing -- the same always-call/empty-input shape
-    ``_draw_pcell_tap_pads`` uses. Box coordinates arrive pre-snapped to the
-    family grid from the layout math, so ``_insert_boxes``' per-edge dbu
-    rounding is exact.
+    and trunks on ``li_strap_metal``, fixed-size mcons on ``li_strap_via``,
+    and -- in the narrow-device channel placement only (issue #8610) -- the
+    S/D pads' li1 stubs down to their rails on ``li_local_metal``, the unit
+    pads' own layer. ``strap`` is ``None`` unless ``strap_splits`` was
+    requested, in which case this draws nothing -- the same
+    always-call/empty-input shape ``_draw_pcell_tap_pads`` uses. Box
+    coordinates arrive pre-snapped to the family grid from the layout math,
+    so ``_insert_boxes``' per-edge dbu rounding is exact.
     """
     if strap is None:
         return
@@ -102,6 +105,7 @@ def _draw_pcell_strap(
     dbu = pcell.layout.dbu
     _insert_boxes(pcell.cell, li_strap_metal, dbu, strap["metal_boxes_um"])
     _insert_boxes(pcell.cell, li_strap_via, dbu, strap["via_boxes_um"])
+    _insert_boxes(pcell.cell, li_local_metal, dbu, strap["stub_boxes_um"])
 
 
 def _build_diff_pair_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
@@ -358,8 +362,11 @@ def _build_diff_pair_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
 
             # Split straps (issue #5557): met1 rails + trunks and the
             # mcons landing them on each unit's S/D/gate pads -- no-op when
-            # strap_splits is off (`info["strap"]` is None).
-            _draw_pcell_strap(self, info["strap"], li_strap_metal, li_strap_via)
+            # strap_splits is off (`info["strap"]` is None). The narrow
+            # device channel adds li1 stubs on the pads' own metal (#8610).
+            _draw_pcell_strap(
+                self, info["strap"], li_strap_metal, li_strap_via, li_metal
+            )
 
             # Source/drain implant (issue #1577): drawn over every unit
             # device's own active body, mirroring mos_array's own treatment.

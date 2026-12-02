@@ -463,14 +463,15 @@ wins. The derived choice shows in the group's `resolved_params` and as one
 `params.strap_splits: true` when the group's resolved `splits` is greater
 than one *and* the resolved unit `w_um` (netlist-derived `w_um` divided by
 the resolved `splits`, or an explicit `params.w_um` override taken as
-already-unit) is at least the strap's track floor — an unstrapped
+already-unit) is at least the strap's floor (`STRAP_CHANNEL_MIN_W_UM`,
+0.42 µm since issue #8610 — the same floor the generator applies) — an unstrapped
 `splits > 1` group leaves every sub-instance but one per device floating,
 and `gen-compose` cannot strap the interleaved splits itself (measured,
 issue #5557). A plan whose width cannot fit the strap derives nothing and
 keeps the unstrapped sub-instance-level binding rather than failing a
 request the caller never made — but that binding leaves `splits - 1`
 sub-instances per device floating, so `execute` says so in one `warnings[]`
-entry naming the resolved unit `w_um`, the floor (`STRAP_MIN_W_UM`, 2.35 µm)
+entry naming the resolved unit `w_um`, the floor (`STRAP_CHANNEL_MIN_W_UM`, 0.42 µm)
 and how many sub-instances stay unbound (a decline is never silent). A
 caller who wants the strap regardless sets
 `params.strap_splits` explicitly and hears about an unmet width from the
