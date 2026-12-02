@@ -1,5 +1,6 @@
 """Supply validation must inspect a coherent snapshot of each declaration file."""
 
+import builtins
 from pathlib import Path
 
 import pytest
@@ -14,12 +15,15 @@ def test_included_supply_is_read_once(tmp_path, monkeypatch, param):
     root.write_text(f"* top\n{param}.include rails.sp\n")
     child.write_text("Vbias out 0 1\n")
     reads = []
+    real_open = builtins.open
 
     def count_open(path, *args, **kwargs):
-        reads.append(Path(path))
-        return open(path, *args, **kwargs)
+        fixture_path = Path(str(path))
+        if fixture_path in (root, child):
+            reads.append(fixture_path)
+        return real_open(path, *args, **kwargs)
 
-    monkeypatch.setattr(sim, "open", count_open, raising=False)
+    monkeypatch.setattr(builtins, "open", count_open)
     points = [sim.CornerPoint(None, {"Vbias": 1.5}, 27)]
     sim._validate_supply_override_targets(str(root), points)
     assert reads == [root, child]
