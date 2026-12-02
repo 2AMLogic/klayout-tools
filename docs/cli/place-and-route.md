@@ -2202,8 +2202,8 @@ violation with no passing candidate is reported in
 **Known limits.** The pass reasons about area, width and spacing only: a
 patch narrower than the side it attaches to leaves a concave step, a *notch*
 geometry no rule modelled here scores — the same scoping trade-off PR
-#2075's `_landing_pad_side_um_for_layer` already documents for
-`gen-compose`. And because `status: "skipped"` is never reported as clean, a
+#2075's `_landing_pad_floor_um` already makes for `gen-compose`'s landing
+pads. And because `status: "skipped"` is never reported as clean, a
 run with no resolvable layer map or no curated deck says so explicitly
 rather than implying geometry it did not measure. Run `klt drc` on
 `gds_path` for the authoritative verdict either way — note that the
