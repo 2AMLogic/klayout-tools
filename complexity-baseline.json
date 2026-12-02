@@ -614,11 +614,6 @@
       "complexity": 16
     },
     {
-      "file": "src/klayout_tools/verilog_netlist.py",
-      "function": "_parse_instance_statement",
-      "complexity": 11
-    },
-    {
       "file": "src/klayout_tools/yield_analysis.py",
       "function": "_measurements_from_sim_report",
       "complexity": 13

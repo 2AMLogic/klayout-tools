@@ -6,6 +6,8 @@ from __future__ import annotations
 import hashlib
 import re
 
+from ._verilog_netlist_expr import ParsedVerilogModule
+
 _UNSAFE_RE = re.compile(r"[^A-Za-z0-9_]")
 
 
@@ -29,13 +31,13 @@ def module_name_map(names: list[str]) -> dict[str, str]:
     return mapping
 
 
-def apply_module_names(modules: list[dict[str, object]]) -> dict[str, str]:
+def apply_module_names(modules: list[ParsedVerilogModule]) -> dict[str, str]:
     """Rename, in place, each parsed module and every instantiation of it per
     :func:`module_name_map`; returns that mapping."""
-    mapping = module_name_map([str(m["name"]) for m in modules])
+    mapping = module_name_map([m["name"] for m in modules])
     for module in modules if mapping else ():
-        module["name"] = mapping.get(str(module["name"]), module["name"])
-        for inst in module["instances"]:  # type: ignore[attr-defined]
+        module["name"] = mapping.get(module["name"], module["name"])
+        for inst in module["instances"]:
             inst["cell"] = mapping.get(inst["cell"], inst["cell"])
     return mapping
 

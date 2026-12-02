@@ -82,6 +82,7 @@ from .functional_verification_sdf_unit_syntax import (
     _sdf_timescale,
 )
 from .request_paths import resolve_request_path
+from .verilog_netlist import ParsedVerilogInstance
 
 
 def _reject_sdf_with_functional_models(
@@ -1317,12 +1318,11 @@ def _read_verilog_source_texts(source_paths: list[str]) -> list[str]:
 
 def _find_gate_level_instances(
     source_texts: list[str], hdl_toplevel: str
-) -> list[dict[str, Any]]:
+) -> list[ParsedVerilogInstance]:
     """``hdl_toplevel``'s own instance list, read out of the first of
     ``source_texts`` that contains a ``module <hdl_toplevel> ... endmodule``
-    chunk -- the per-source half of
-    :func:`_collect_sdf_physical_only_instances`, split out on its own so
-    that function's cyclomatic complexity stays low.
+    chunk -- the per-source half of :func:`_collect_sdf_physical_only_instances`,
+    split out on its own so that function's cyclomatic complexity stays low.
 
     Returns an empty list -- never raises -- whenever the instance list
     cannot be derived, including a missing module, an ANSI-style module header
