@@ -6671,7 +6671,20 @@ host-local paths:
   before #2373, which carries no `netgen_binary` key at all.
 
 Both exclusions are scoped to `klt lvs --rerun` only; `klt drc --rerun` has
-no analogous host-local path field. (A report committed before issue #1205
+no analogous host-local path field.
+
+For reports with `provenance.input.role` set to `layout`, KLayout can assign
+a different anonymous device handle on each extraction (issue #8736).
+In `device.parameter_tolerated` and `device.parameter_excluded` entries,
+the comparison reads these `device.layout` handles (`\$70`, `$4`) as the JSON
+object `{"anonymous": true}`. Within each category, the comparison orders
+anonymous disclosures by their remaining content and retains duplicates.
+Renumbering devices from `$1` and `$2` to `$9` and `$10` therefore compares
+equal even when the writer reverses their order. Names such as `$01` and
+`$２` compare literally, as do all SPICE netlist names, including `\$17`
+from a resistor named `R$17`. The saved and embedded `fresh` reports keep
+their original order and handles for diagnosis. `klt evidence
+canonicalize --kind lvs` applies the same normalization. (A report committed before issue #1205
 also has `reference_top`/`options` excluded — see below.) Response shape
 mirrors `klt drc --rerun`'s:
 
