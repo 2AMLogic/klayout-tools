@@ -14,7 +14,8 @@ import pytest
 import lvs_tmp_repo
 from helpers import lvs_runset_fixtures as fx
 from helpers.pdk_install_fixtures import isolate_pdk_search_space
-from klayout_tools import runset_launch, signoff_runset
+from klayout_tools import pdk, runset_launch, signoff_runset
+from klayout_tools.cli import main
 from klayout_tools.lvs import LvsError, check_lvs_report, rerun_lvs_report, run_lvs
 
 tmp_path = lvs_tmp_repo.tmp_path  # pytest collects the fixture by module-level name
@@ -61,10 +62,14 @@ def _echoes(report: dict) -> dict:
     }
 
 
+@pytest.mark.parametrize("install", ["environment", "store"])
 def test_runset_deck_inside_a_pdk_install_is_tokenised(
-    tmp_path, monkeypatch, fake_klayout
+    tmp_path, monkeypatch, fake_klayout, install
 ):
     deck = _installed_runset(tmp_path, monkeypatch)
+    if install == "store":
+        monkeypatch.setenv("PDK_ROOT", str(tmp_path / "unrelated"))
+        monkeypatch.setattr(pdk, "STORE_DIRS", [str(tmp_path / "pdk_install")])
     report = run_lvs(_request(tmp_path, deck))
     assert report["status"] == "match"
     assert _echoes(report) == TOKEN_ECHOES
@@ -77,7 +82,7 @@ def test_runset_deck_inside_a_pdk_install_is_tokenised(
 def test_runset_outside_any_pdk_install_stays_absolute(
     tmp_path, monkeypatch, fake_klayout
 ):
-    isolate_pdk_search_space(monkeypatch, tmp_path)
+    _installed_runset(tmp_path, monkeypatch)
     deck = tmp_path / "pdk.lvs"
     deck.write_text("# runset\n")
     report = run_lvs(_request(tmp_path, str(deck)))
@@ -112,6 +117,32 @@ def test_check_and_rerun_place_the_token_after_relocation(
     replay = rerun_lvs_report(str(path))
     assert replay["status"] == "match", replay["drift"]
     assert _echoes(replay["fresh"]) == TOKEN_ECHOES
+
+
+def test_cli_relocates_a_runset_shared_between_variants(
+    tmp_path, monkeypatch, fake_klayout, capsys
+):
+    _installed_runset(tmp_path, monkeypatch)
+    root = tmp_path / "pdk_install"
+    shared = root / "shared-runsets" / "common.lvs"
+    shared.parent.mkdir()
+    shared.write_text("# shared runset\n")
+    request = tmp_path / "request.json"
+    request.write_text(_request(tmp_path, str(shared)))
+    report = tmp_path / "report.json"
+    assert main(["lvs", str(request), "--format", "json", "-o", str(report)]) == 0
+    token = "$PDK_ROOT/shared-runsets/common.lvs"
+    assert _echoes(json.loads(report.read_text())) == {
+        "deck_file": token,
+        "runset": token,
+    }
+
+    moved = tmp_path / "relocated"
+    root.rename(moved)
+    monkeypatch.setenv("PDK_ROOT", str(moved))
+    capsys.readouterr()
+    assert main(["lvs", "--check", str(report), "--rerun", "--format", "json"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "match"
 
 
 def test_check_without_a_root_names_the_token_not_found(

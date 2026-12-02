@@ -70,11 +70,14 @@ def deck_token_root(pdk_info: dict[str, Any] | None, deck_file: str) -> str | No
 
 
 def install_root_of(path: str) -> str | None:
-    """The :func:`klayout_tools.pdk.find_pdk` ``root`` of the PDK variant tree
-    ``path`` lives in, or ``None`` when ``path`` is in no variant tree or no
-    install of that variant resolves here."""
+    """Prefer the configured PDK root for a deck below it, including runsets
+    shared by several variants. Otherwise discover the enclosing variant's
+    install, if any."""
     from . import pdk
 
+    configured = os.path.expanduser(os.environ.get("PDK_ROOT", ""))
+    if configured and path_under_root(path, configured) is not None:
+        return configured
     tree = pdk.tree_of(path)
     if tree is None:
         return None
