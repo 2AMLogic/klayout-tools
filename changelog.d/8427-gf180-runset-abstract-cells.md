@@ -1,0 +1,1 @@
+- `klt lvs` can compare the labelled boundary of abstracted GF180 pad cells with the stock runset and report the limits of that comparison (#8427).

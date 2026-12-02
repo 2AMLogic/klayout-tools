@@ -88,7 +88,6 @@ Clones are cached (fetched, not re-cloned) under `.cache/canary-repos/`
 from __future__ import annotations
 
 import argparse
-import fnmatch
 import json
 import os
 import re
@@ -126,6 +125,13 @@ SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from _canary_layout_streams import (  # noqa: E402
+    file_within,
+    find_via_layout_evidence,
+    is_layout_name,
+    pointed_run_layout,
+    select_best_gds,
+)
 from _gallery_common import (  # noqa: E402
     attach_overview_render,
     infer_layer_names,
@@ -145,7 +151,6 @@ from klayout_tools.render import RenderError, render_report  # noqa: E402,F401
 SCHEMA_VERSION = 1
 IN_DESIGN_STATUS = "in design — simulation evidence"
 
-_GDS_GLOBS = ("*.gds", "*.gds.gz", "*.oas")
 _LAYOUT_SEARCH_DIRS = ("layout", "gds", ".")
 
 # Directory names never worth descending into while hunting for the block's
@@ -163,7 +168,6 @@ _EXCLUDED_SEARCH_DIR_NAMES = frozenset(
 # `layout/bandgap_top/bandgap_top.gds` is one level deep).
 _MAX_SEARCH_DEPTH = 3
 _LATEST_POINTER_NAME = "LATEST"
-_ROUTED_GDS_RE = re.compile(r"_routed(?!.*_inner)", re.IGNORECASE)
 
 
 class IngestError(Exception):
@@ -724,49 +728,7 @@ def build_signals(sim_dir: Path) -> dict[str, Any] | None:
 # --------------------------------------------------------------------------- #
 
 
-def _select_best_gds(candidates: list[Path], *, strict: bool = False) -> Path | None:
-    """Among multiple GDS candidates in one directory, prefer a
-    `*_routed*.gds` (excluding `*_inner*`) match -- the fully assembled,
-    pad-ring/guard-ring-closed block -- over sub-block exports like
-    `amp_input_pair.gds`/`pnp_ctat.gds` that a `compose`/`draw` step also
-    writes into the same report directory.
-
-    A single unambiguous candidate is used as-is, *unless* it is itself an
-    `_inner` variant under `strict` mode -- a lone `*_inner.gds` with no
-    sibling non-`_inner` file is a pre-pad-ring/guard-ring intermediate,
-    not something safe to stage as "the" block layout. With multiple
-    candidates and no `*_routed*` match: `strict=False` (the default, used
-    for a plain `layout/*.gds`-style directory) falls back to alphabetical
-    first, matching this function's original behavior. `strict=True` (used
-    for a `reports/<run>/` directory, which is known to routinely hold
-    heterogeneous sub-block exports alongside the assembled block) instead
-    returns `None` -- silently staging a sub-block export as "the layout"
-    would be worse than reporting `IN_DESIGN_STATUS` for that run and
-    trying the next search location.
-    """
-    if not candidates:
-        return None
-    routed = [p for p in candidates if _ROUTED_GDS_RE.search(p.stem)]
-    if routed:
-        return sorted(routed)[0]
-    if len(candidates) == 1:
-        sole = candidates[0]
-        if not (strict and "_inner" in sole.stem.lower()):
-            return sole
-    if strict:
-        return None
-    return sorted(candidates)[0]
-
-
-def _gds_candidates_in_dir(d: Path) -> list[Path]:
-    """Non-recursive GDS glob directly inside `d`."""
-    candidates: list[Path] = []
-    for pattern in _GDS_GLOBS:
-        candidates.extend(p for p in d.glob(pattern) if p.is_file())
-    return candidates
-
-
-def _find_via_latest_pointer(d: Path) -> Path | None:
+def _find_via_latest_pointer(d: Path, repo_dir: Path) -> Path | None:
     """Follow a `<block>/reports/LATEST` pointer file when present (sky130-
     bandgap's convention: `layout/bandgap-core/reports/LATEST` is a plain-
     text file -- not a symlink -- naming the current timestamped run
@@ -782,21 +744,13 @@ def _find_via_latest_pointer(d: Path) -> Path | None:
     for pointer in sorted(d.glob("reports/" + _LATEST_POINTER_NAME)) + sorted(
         d.glob("*/reports/" + _LATEST_POINTER_NAME)
     ):
-        if not pointer.is_file():
-            continue
-        run_name = pointer.read_text().strip()
-        if not run_name:
-            continue
-        run_dir = pointer.parent / run_name
-        if not run_dir.is_dir():
-            continue
-        best = _select_best_gds(_gds_candidates_in_dir(run_dir), strict=True)
+        best = pointed_run_layout(pointer, repo_dir)
         if best is not None:
             return best
     return None
 
 
-def _find_via_recursive_search(d: Path) -> Path | None:
+def _find_via_recursive_search(d: Path, repo_dir: Path) -> Path | None:
     """Bounded recursive fallback: walk up to `_MAX_SEARCH_DEPTH` directory
     levels below `d`, skipping `_EXCLUDED_SEARCH_DIR_NAMES` subtrees (report
     archives, DRC/LVS fixture/report trees, this pipeline's own render
@@ -813,9 +767,11 @@ def _find_via_recursive_search(d: Path) -> Path | None:
             continue
         dirnames[:] = [n for n in dirnames if n not in _EXCLUDED_SEARCH_DIR_NAMES]
         for name in filenames:
-            if any(fnmatch.fnmatch(name, pat) for pat in _GDS_GLOBS):
-                candidates.append(Path(dirpath) / name)
-    return _select_best_gds(candidates)
+            if is_layout_name(name):
+                path = Path(dirpath) / name
+                if file_within(path, repo_dir):
+                    candidates.append(path)
+    return select_best_gds(candidates)
 
 
 def find_layout_gds(repo_dir: Path) -> Path | None:
@@ -831,19 +787,21 @@ def find_layout_gds(repo_dir: Path) -> Path | None:
        (covers gf180-bandgap's flatter shape, and the original flat
        `layout/*.gds` case this function always supported).
 
-    Either way, when a directory holds multiple GDS candidates, a
-    `*_routed*.gds` (non-`_inner`) match is preferred over alphabetical
-    first (see `_select_best_gds`) -- otherwise a sub-block export like
-    `amp_input_pair.gds` could sort ahead of the fully assembled block.
+    Both searches prefer a routed stream (see `select_best_gds`). If strict
+    selection leaves a pointed run ambiguous, its build.json can designate
+    the top. If all locations miss, try the exact path and digest in the
+    repository's passing layout evidence.
     """
     for sub in _LAYOUT_SEARCH_DIRS:
         d = repo_dir if sub == "." else repo_dir / sub
         if not d.is_dir():
             continue
-        found = _find_via_latest_pointer(d) or _find_via_recursive_search(d)
+        found = _find_via_latest_pointer(d, repo_dir) or _find_via_recursive_search(
+            d, repo_dir
+        )
         if found is not None:
             return found
-    return None
+    return find_via_layout_evidence(repo_dir)
 
 
 def _stage_gds(gds_path: Path, block_dir: Path) -> Path:

@@ -394,8 +394,8 @@ def declare_guard_ring_voltage_flavor_params(pcell: Any, kdb: Any) -> None:
         "over the ring's well tie (needs add_well on a PDK family that "
         "checks a well): '' (default, no marker) or a name the resolved "
         "PDK family's role-layer table recognises (e.g. 'hvi' on "
-        "sky130). A name the family doesn't recognise draws nothing and "
-        "is reported via drc_hints.notes, never silently dropped",
+        "sky130). An unrecognised name on a family with a flavour table "
+        "fails with GenError listing the accepted names",
         default="",
     )
     pcell.param(

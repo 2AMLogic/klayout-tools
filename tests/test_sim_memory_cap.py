@@ -8,12 +8,12 @@ Every memory reading here is a synthetic ``/proc/meminfo`` written to
 
 from __future__ import annotations
 
-import threading
-import time
+import subprocess
+import sys
 
 import pytest
 
-from helpers.subprocess_fakes import fake_completed
+from helpers.subprocess_fakes import fake_completed, measure_pool_overlap
 from klayout_tools import sim, sim_batch
 from klayout_tools import sim_memory_cap as mc
 from klayout_tools.sim_errors import SimError
@@ -22,6 +22,38 @@ from test_sim import _STUB_VERSION_BANNER, _threads_request
 GIB = 1024**3
 #: The reporter's measured per-unit peak, 4.84 GB, in the option's MiB unit.
 PER_WORKER_MB = 4.84e9 / mc.MB
+
+
+def test_default_max_workers_derives_from_cpu_count(monkeypatch):
+    # Pinned to "no host cap" (issue #2286) so the derived-default contract is
+    # asserted on its own terms even when the box running pytest exports
+    # `KLT_SIM_MAX_WORKERS` -- which is exactly what that feature asks a
+    # shared box to do.
+    monkeypatch.delenv(mc.MAX_WORKERS_ENV, raising=False)
+    monkeypatch.setattr(mc.os, "cpu_count", lambda: 32)
+    assert mc._default_max_workers() == 4
+
+    monkeypatch.setattr(mc.os, "cpu_count", lambda: 1)
+    assert mc._default_max_workers() == 1
+
+    monkeypatch.setattr(mc.os, "cpu_count", lambda: None)
+    assert mc._default_max_workers() == 1
+
+
+def test_pool_helpers_run_without_importing_sim(monkeypatch):
+    monkeypatch.setenv(sim.MAX_WORKERS_ENV, "2")
+    probe = """
+import sys
+from klayout_tools import sim_memory_cap as mc
+
+assert mc.resolve_pool("local-parallel", None, {}, None, resolve=lambda _: 3,
+                       notice=print) == (None, {"max_workers": 3})
+assert "klayout_tools.sim" not in sys.modules
+assert mc.resolve_pool("local-parallel", 4, {}, None) == (4, {"max_workers": 2})
+assert mc.resolve_deck_pool("local-parallel", 4, {}) == (2, {"max_workers": 2})
+assert "klayout_tools.sim" not in sys.modules
+"""
+    subprocess.run([sys.executable, "-c", probe], check=True)
 
 
 def _meminfo(tmp_path, *, total_kib, available_kib=None):
@@ -158,10 +190,9 @@ def test_invalid_option_is_an_application_error(value):
 # -- wired into run_sim ------------------------------------------------------ #
 
 
-def _peak_overlap(monkeypatch):
+def _peak_overlap(monkeypatch, width):
     """Fake engine that records how many corners run at once."""
-    lock = threading.Lock()
-    state = {"now": 0, "peak": 0}
+    state, running = measure_pool_overlap(monkeypatch, sim, width)
     real_run = sim.subprocess.run
 
     def fake_run(cmd, *args, **kwargs):
@@ -169,15 +200,10 @@ def _peak_overlap(monkeypatch):
             return real_run(cmd, *args, **kwargs)
         if "--version" in cmd:
             return fake_completed(_STUB_VERSION_BANNER)
-        with lock:
-            state["now"] += 1
-            state["peak"] = max(state["peak"], state["now"])
-        time.sleep(0.05)
-        with lock:
-            state["now"] -= 1
-        with open(cmd[cmd.index("-o") + 1], "w", encoding="utf-8") as handle:
-            handle.write("")
-        return fake_completed("** ngspice-99\n")
+        with running():
+            with open(cmd[cmd.index("-o") + 1], "w", encoding="utf-8") as handle:
+                handle.write("")
+            return fake_completed("** ngspice-99\n")
 
     monkeypatch.setattr(sim.subprocess, "run", fake_run)
     return state
@@ -195,7 +221,7 @@ def test_run_sim_pool_obeys_the_memory_cap(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(
         mc, "MEMINFO_PATH", _meminfo(tmp_path, total_kib=6 * GIB // 1024)
     )
-    state = _peak_overlap(monkeypatch)
+    state = _peak_overlap(monkeypatch, 4)
     request = _six_corner_request(
         tmp_path, "local-parallel", {"max_workers": 6, "mem_per_worker_mb": 1024}
     )
@@ -210,7 +236,7 @@ def test_run_sim_pool_obeys_the_memory_cap(tmp_path, monkeypatch, capsys):
 
 def test_run_sim_reports_the_pool_without_the_option(tmp_path, monkeypatch):
     monkeypatch.delenv(sim.MAX_WORKERS_ENV, raising=False)
-    state = _peak_overlap(monkeypatch)
+    state = _peak_overlap(monkeypatch, 3)
     request = _six_corner_request(tmp_path, "local-parallel", {"max_workers": 3})
     environment = sim.run_sim(str(request))["environment"]
     assert environment["max_workers"] == 3
@@ -219,7 +245,7 @@ def test_run_sim_reports_the_pool_without_the_option(tmp_path, monkeypatch):
 
 
 def test_run_sim_local_reports_one_worker(tmp_path, monkeypatch):
-    _peak_overlap(monkeypatch)
+    _peak_overlap(monkeypatch, 1)
     request = _six_corner_request(tmp_path, "local", {})
     assert sim.run_sim(str(request))["environment"]["max_workers"] == 1
 
@@ -229,7 +255,7 @@ def test_host_cap_below_memory_cap_wins(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(
         mc, "MEMINFO_PATH", _meminfo(tmp_path, total_kib=6 * GIB // 1024)
     )
-    state = _peak_overlap(monkeypatch)
+    state = _peak_overlap(monkeypatch, 2)
     request = _six_corner_request(
         tmp_path, "local-parallel", {"max_workers": 6, "mem_per_worker_mb": 1024}
     )

@@ -53,10 +53,11 @@ SRC_DIR = Path(__file__).resolve().parent.parent / "src" / "klayout_tools"
 # consumers from either discovery rule and rots in either direction: a
 # consumer that stops loading its orchestrator, or stops being a
 # discovered consumer at all, fails below and must be removed from here.
-NAMED_EXCEPTIONS = {
-    "equiv_sequential": "imports equiv at module scope by design; "
-    "equiv loads it lazily",
-}
+#
+# Currently empty: ``equiv_sequential`` used to be listed here because it
+# imported shared helpers back from ``equiv``; #8630 moved them into the leaf
+# modules ``equiv_yosys`` / ``equiv_report``, so it no longer loads ``equiv``.
+NAMED_EXCEPTIONS: dict[str, str] = {}
 
 # Child probes. The LOADED/ABSENT/CLEAN/TRIGGERED sentinel on stdout
 # makes an ImportError in the child fail loudly instead of reading as

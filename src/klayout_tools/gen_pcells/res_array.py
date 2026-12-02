@@ -16,10 +16,10 @@ if TYPE_CHECKING:
     import klayout.db as kdb
 
 from ._common_params import (
-    DynamicPCellAttrs,
     declare_cut_and_metal_params,
     declare_dummy_marker_params,
 )
+from ._res_array_attrs import _ResArrayAttrs
 
 
 def _pcell_params(pcell: object, *names: str) -> list:
@@ -51,6 +51,40 @@ def _grow_boxes_across_axis(
     return [(x0, y0 - extension_um, x1, y1 + extension_um) for x0, y0, x1, y1 in boxes]
 
 
+def _layout_info(pcell: _ResArrayAttrs, dbu: float) -> dict[str, Any]:
+    """Lay out one serpentine body for multiple runs, or a straight unit array."""
+    if pcell.runs > 1:
+        from klayout_tools.gen_res_serpentine import _res_serpentine_layout
+
+        return _res_serpentine_layout(
+            pcell.length_um,
+            pcell.width_um,
+            pcell.spacing_um,
+            pcell.runs,
+            (pcell.end_contact_w_um, pcell.end_contact_h_um),
+            pcell.res_head_len_um,
+            pcell.res_run_grid_um or dbu,
+        )
+    from klayout_tools.gen import _res_array_layout
+
+    return _res_array_layout(
+        pcell.length_um,
+        pcell.width_um,
+        pcell.spacing_um,
+        pcell.num,
+        pcell.dummy,
+        pcell.rows,
+        pcell.metal_res_via_min_w_um,
+        pcell.metal_res_via_enclosure_min_um,
+        pcell.metal_res_via_space_min_um,
+        pcell.end_contact_w_um,
+        pcell.end_contact_h_um,
+        pcell.res_contact_space_um,
+        pcell.res_head_len_um,
+        pcell.res_poly_heads_only,
+    )
+
+
 def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
     """Build the ``res_array`` reference generator's PCell -- a resistor array.
 
@@ -68,41 +102,14 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         _MAX_RES_FLAVOR_LAYERS,
         _clamp_cut_boxes,
         _insert_boxes,
-        _res_array_layout,
     )
     from klayout_tools.gen_res_head import _res_flavor_mask_box_um
 
-    class _ResArrayPCell(DynamicPCellAttrs, kdb.PCellDeclarationHelper):
+    class _ResArrayPCell(_ResArrayAttrs, kdb.PCellDeclarationHelper):
         """Unit resistor/capacitor array (spike section 4's family 2): a row
         of ``num`` matched unit elements (see :func:`_res_unit_layout`) with
         ``dummy`` dummy elements at each end, per the
         ``kb/entries/sky130-bandgap-reference.json`` resistor-array idiom."""
-
-        contact_fixed_size_um: float
-        contact_layer: kdb.LayerInfo
-        dummy: int
-        dummy_layer: kdb.LayerInfo
-        dummy_present: bool
-        end_contact_h_um: float
-        end_contact_w_um: float
-        flavor: str
-        length_um: float
-        metal_layer: kdb.LayerInfo
-        metal_level: int
-        metal_res_via_enclosure_min_um: float
-        metal_res_via_min_w_um: float
-        metal_res_via_space_min_um: float
-        mfg_grid_um: float
-        num: int
-        poly_layer: kdb.LayerInfo
-        res_contact_space_um: Any
-        res_head_len_um: Any
-        res_mark_layer: kdb.LayerInfo
-        res_mark_present: bool
-        res_poly_heads_only: bool
-        rows: int
-        spacing_um: float
-        width_um: float
 
         def __init__(self) -> None:
             super().__init__()
@@ -148,6 +155,17 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "one logical series resistor; default False draws "
                 "independent units (issue #2997)",
                 default=False,
+            )
+            self.param(
+                "runs",
+                kdb.PCellParameterDeclaration.TypeInt,
+                "Draw ONE serpentine poly body of this many parallel runs "
+                "(an even number >= 2) joined by poly bridges, both contacted "
+                "heads on the same side, instead of straight units; "
+                "length_um is then the total body length and the cell "
+                "extracts as one device. Default 1 draws straight units "
+                "(issue #8605)",
+                default=1,
             )
             self.param(
                 "flavor",
@@ -348,6 +366,15 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "0.0 keeps the generic enclosure-derived head",
                 hidden=True,
             )
+            # Issue #8605: the step a serpentine's run/gap lengths are counted
+            # in (the poly mfg grid under `snap`); 0.0 = the layout's dbu.
+            _declare_double_param(
+                self,
+                "res_run_grid_um",
+                "Step (um) the serpentine run and gap lengths are counted in "
+                "-- 0.0 uses the layout database unit",
+                hidden=True,
+            )
             self.param(
                 "res_poly_heads_only",
                 self.TypeBoolean,
@@ -370,22 +397,7 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             li_poly = self.layout.layer(self.poly_layer)
             li_contact = self.layout.layer(self.contact_layer)
             li_metal = self.layout.layer(self.metal_layer)
-            info = _res_array_layout(
-                self.length_um,
-                self.width_um,
-                self.spacing_um,
-                self.num,
-                self.dummy,
-                self.rows,
-                self.metal_res_via_min_w_um,
-                self.metal_res_via_enclosure_min_um,
-                self.metal_res_via_space_min_um,
-                self.end_contact_w_um,
-                self.end_contact_h_um,
-                self.res_contact_space_um,
-                self.res_head_len_um,
-                self.res_poly_heads_only,
-            )
+            info = _layout_info(self, dbu)
             unit_boxes = info["unit"]["boxes_um"]
             all_cells = info["cells"] + info["dummy_cells"]
             for c in all_cells:

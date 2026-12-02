@@ -133,6 +133,20 @@ def test_plan_refuses_an_unusable_map(gold, gate, fragment):
     assert fragment in reason
 
 
+@pytest.mark.parametrize(
+    ("gold_name", "gate_name"),
+    [("gate", "right_state"), ("left_state", "gold"), ("left_state", "right_state")],
+)
+def test_plan_refuses_unmatched_register_names(gold_name, gate_name):
+    gold = _dut({gold_name: [10]}, 10, 11, 2)
+    gate = _dut({gate_name: [70]}, 70, 71, 62)
+
+    assert plan(_document(gold, gate)) == (
+        "incomplete register map: 0 of 1 gold and 1 gate registers are paired "
+        "by a shared stable RTL name (0 carry no stable name at all)"
+    )
+
+
 def test_plan_refuses_incompatible_initial_values():
     gold = _dut({"state": [10]}, 10, 11, 2)
     gold["netnames"]["state"]["attributes"] = {"init": "1"}

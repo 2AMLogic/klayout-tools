@@ -35,8 +35,8 @@ def _declare_flavor_and_width_params(pcell: Any) -> None:
         "'' (default, no marker drawn) or a name the resolved PDK "
         "family's role-layer table recognises (e.g. 'hvi' on sky130, "
         "'medium_voltage' on gf180mcu) -- see mos_array's equivalent "
-        "param. A name the family doesn't recognise draws nothing and "
-        "is reported via drc_hints.notes",
+        "param. An unrecognised name on a family with a flavour table "
+        "fails with GenError listing the accepted names",
         default="",
     )
     pcell.param(

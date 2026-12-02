@@ -140,6 +140,11 @@ def test_misspelled_dynamic_param_is_still_an_attr_defined_error(tmp_path):
     """A typo of a ``self.param`` name is caught; the spelled one is typed."""
     pytest.importorskip("mypy")
     typo = _mypy_gen_pcells(
-        tmp_path / "typo", {"mos_array.py": ("self.fingers", "self.fingerz")}
+        tmp_path / "typo",
+        {
+            "mos_array.py": ("self.fingers", "self.fingerz"),
+            "res_array.py": ("pcell.spacing_um", "pcell.spcaing_um"),
+        },
     )
     assert 'has no attribute "fingerz"' in typo and "[attr-defined]" in typo, typo
+    assert 'has no attribute "spcaing_um"' in typo, typo
