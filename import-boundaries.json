@@ -195,6 +195,7 @@
         "klayout_tools.drc_negative_control",
         "klayout_tools.drc_report_check",
         "klayout_tools.drc_rerun_replay",
+        "klayout_tools.drc_rule_progress",
         "klayout_tools.drc_sg13g2_implant",
         "klayout_tools.drc_text_exempt",
         "klayout_tools.drc_violation_cap"
@@ -576,6 +577,7 @@
         "klayout_tools.layout_plan_execute",
         "klayout_tools.layout_plan_fields",
         "klayout_tools.layout_plan_flavors",
+        "klayout_tools.layout_plan_groups",
         "klayout_tools.layout_plan_ports",
         "klayout_tools.layout_plan_routing"
       ]
