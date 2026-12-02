@@ -172,6 +172,7 @@ primary clock’s ideal slew during analysis.
 | `constraints.timing_derate` | object \| omitted | Additive field (issue #7014). The `set_timing_derate -early/-late` equivalent: `{"early": <number > 0>, "late": <number > 0>}`, each key optional but at least one required; dimensionless factors, `1.0` neutral. Emits one global `set_timing_derate -early <factor>` and/or `set_timing_derate -late <factor>` (no object list, every clock) in every analyzed corner of both `def` and `verilog` mode, before any timing is reported; an omitted side emits nothing. Omitted or `null` (the default) emits nothing — the generated script is byte-for-byte unchanged. An empty object, an unknown key, a non-object value, or a factor that is zero, negative, boolean, a string, `null`, non-finite or too large for a float is a request error (exit 1) naming the offending field, raised before the engine runs. Per-object, per-corner and per-clock derates are not supported. The response's `timing_derate` records what was applied. |
 | `spef` | string \| object \| omitted | A caller-supplied SPEF (e.g. from `klt extract --parasitics`) to annotate real parasitics via `read_spef`, in place of OpenSTA's own default (unannotated, LEF-capacitance-only) timing. **Only valid in `def` mode** — rejected together with `verilog` (no routed/placement geometry in that mode for a SPEF to annotate onto). Resolved relative to the request file's own directory. Omitted (the default) times the design with whatever parasitics OpenSTA derives from the loaded LEF/DEF alone. An **object** mapping a non-empty subset of `min`/`nom`/`max` to SPEF paths (same resolution rule) requests the liberty × interconnect matrix — see "Liberty × interconnect matrix" below (issue #3228). An unknown key, an empty object, or a missing/invalid path is a request error naming the offending key; the object form together with `verilog` is a request error. |
 | `sdf` | boolean \| omitted | Additive field (issue #2886). **`def` mode only, and requires `spef`.** `true` writes one post-route IEEE-1497 SDF per analyzed corner (`write_sdf -divider . -include_typ`, immediately after `read_spef`) to `.klt/sta/<def stem>.<corner>.sdf`, reported per corner as the response's `sdf` field. Omitted or `false` (the default) writes nothing and leaves the generated Tcl byte-identical. Any non-boolean value, `true` with `verilog`, and `true` without `spef`, and `true` with the map form of `spef` (one SDF per liberty corner is ambiguous across the interconnect axis) are each a request error (exit 1). See "Post-route SDF per corner" below. |
+| `sdf_time_unit` | `"1ps"` \| `"1ns"` \| `"1us"` \| omitted | Additive field (issue #8332). **Requires `sdf: true`.** Rewrites every written SDF into this time unit, exactly, before it is hashed and reported. Omitted (the default) leaves the SDF in the Liberty `time_unit`, byte for byte as before. Any other value, or the field without `sdf: true`, is a request error (exit 1). See "Explicit SDF time unit" below. |
 | `geometry_source` | string \| omitted | In `def` mode (issue #1826): `"routed"` (the default, when omitted) declares `def` a fully-implemented, detailed-SPEF-eligible signoff geometry — this command's original and only behaviour. `"placement_estimate"` declares `def` a pre-route DEF from `klt place-and-route`'s `"place"`/`"cts"` stages (its own `unrouted_def_path` output) — nothing about this command's OpenSTA session construction actually changes (it is a plain `read_def` either way), but a placement-/CTS-stage DEF's parasitics come from `estimate_parasitics -placement` (a placement/bounding-box estimate, not routing-derived RC), so the resulting slack numbers are real but less accurate than the same fields on a routed DEF. Purely a caller-supplied label — a bare DEF file carries no stage provenance, so this command cannot infer it — echoed back verbatim as the response's own `geometry_source` field (see "Pre-route DEFs" below). Any other value is a request error in `def` mode. In `verilog` mode (issue #1825): this field is forced to `"netlist_estimate"` regardless of whether the request supplies it — omit it, or set it explicitly to `"netlist_estimate"`; any other explicit value is a request error. |
 | `macros` | array\<object\> \| omitted | Hard-macro declarations (issue #2635) — the same shared shape `klt synthesize`/`klt place-and-route` accept, documented once in `klayout_tools.macros`. See "Hard macros" below. `[]`/omitted (the default) leaves every pre-#2635 request byte-identical. |
 
@@ -331,7 +332,7 @@ bump. Reports without the field still verify, and `--check` treats
 | `clock_uncertainty` | object | Additive field (issue #4240), always present at the top level for single- and multi-corner responses. The report gives `{"applied": false}` when `constraints.clock_uncertainty_ns` is omitted, is `null`, or contains only null sides. Any numeric value, including zero, gives `{"applied": true, "setup_ns": <number or null>, "hold_ns": <number or null>}`. An omitted or null side is unconstrained and appears as `null`. Check it before comparing slack against a spec that assumes clock uncertainty. |
 | `timing_derate` | object | Additive field (issue #7014), always present (hoisted to the top level on a `corners` response, never repeated per corner). `{"applied": false}` when `constraints.timing_derate` was omitted or `null`; otherwise `{"applied": true, "early": <number or null>, "late": <number or null>}` — a side the request did not give is `null` (not derated), never copied from the other. Check it before comparing slack against a flow whose SDC applies `set_timing_derate`. |
 | `spef_annotation` | object \| null | `null` unless `request.spef` was given. See "Annotation evidence" below for the field shapes — and read it before quoting a SPEF-annotated timing number as a real-parasitics measurement. |
-| `sdf` | object \| null | Additive field (issue #2886). `null` unless `request.sdf: true`. Otherwise `{path, scope, content_hash}`: the `{path, scope}` identity of the SDF this corner's session wrote (the same envelope `spef_path` uses — never an absolute host path) plus the `sha256:`-prefixed digest of its bytes, so it can be cited as an input. On a `corners` response the field is not hoisted — one per `corners[]` entry. See "Post-route SDF per corner" below. |
+| `sdf` | object \| null | Additive field (issue #2886). `null` unless `request.sdf: true`. Otherwise `{path, scope, content_hash}`: the `{path, scope}` identity of the SDF this corner's session wrote (the same envelope `spef_path` uses — never an absolute host path) plus the `sha256:`-prefixed digest of its bytes, so it can be cited as an input. With `request.sdf_time_unit` (issue #8332) it also carries `time_unit` (the delivered file's unit) and `converted_from` (the unit OpenSTA wrote), and `content_hash` is of the converted file; without it those two keys are absent. On a `corners` response the field is not hoisted — one per `corners[]` entry. See "Post-route SDF per corner" below. |
 | `electrical_checks` | object \| null | Additive field (issue #3005). **`def` mode only** (`null` with `verilog`). Max-transition, max-capacitance, min-pulse-width and min-period checks from the same OpenSTA session as the timing numbers, so with a `spef` they are against the extracted parasitics. Per `corners[]` entry on a multi-corner response. See "Electrical limit checks" below. |
 | `blackboxed_cells` | array | Additive field (issue #5707), always present (hoisted to the top level on a `corners` response). `[{"cell": "<name>"}]` for every `macros[]` entry declared as an untimed black box (`cell` with no `lef`/`lib`, `verilog` mode only); `[]` when none. Numbers in this response exclude those cells' delay and power, and timing paths that start or end at them are absent from the report entirely. See "Untimed black boxes" below. |
 | `provenance` | object | The shared envelope block (`docs/json-contract.md`). `deck` names the resolved liberty file (`<cell_library>__<corner>`); `pdk` is `find_pdk()`'s resolved triple; `input` is the content hash of `def` (`input.role: "layout"`) — or of `verilog` in netlist mode, where the role is `"netlist"` instead (issue #2027, so a consumer never compares a netlist digest against a layout one). On a `pdk.corners` (list) response this block carries `deck: null` at the top level — see "Multi-corner characterization" below for where the per-corner `deck` block actually lives. |
@@ -911,6 +912,67 @@ timing numbers that corner's session reports:
 - **`content_hash` names the bytes, not a reproducible value.** OpenSTA
   stamps a `(DATE ...)` line into the header, so two runs of the same request
   write different bytes; cite the hash of the file you actually consume.
+- **The file is in the Liberty `time_unit`** unless `sdf_time_unit` asks
+  otherwise — see the next section.
+
+## Explicit SDF time unit (`sdf_time_unit`, issue #8332)
+
+OpenSTA's `write_sdf` has no time-unit option: the file's `TIMESCALE` is the
+Liberty `time_unit`. `set_cmd_units -time` does not change it — measured on
+OpenROAD `26Q3-1510-g6cb3f2b704` over a routed ASAP7 design, command units
+`ns`, `ps` and `us` wrote byte-identical `(TIMESCALE 1ps)` files apart from
+`DATE`. On a PDK whose Liberty is in ps and whose Verilog cell models are
+`` `timescale 1ns/... `` — the public ASAP7 library is exactly that, Liberty
+`time_unit : "1ps"`, models `` `timescale 1ns/10ps `` — the default export
+of both this verb (`sdf`) and `klt place-and-route` (`post_route_sdf`) is
+therefore **refused** by
+[`klt functional-verification`](functional-verification.md)'s `options.sdf`
+(issue #7983, exit 1 before the build), because Icarus would apply every
+delay 1000x too large.
+
+Ask for the models' unit instead, `"sdf_time_unit": "1ns"` here or
+`"post_route_sdf_time_unit": "1ns"` on `klt place-and-route` (with
+`post_route_sdf: true`). After OpenSTA writes the file, klt rewrites it:
+
+- **Exact.** Every time value is a decimal string whose decimal point moves
+  by the power of ten between the file's own `TIMESCALE` and the requested
+  unit (Python `Decimal`, never `float`): `4.418` ps becomes `0.004418` ns,
+  `-8.427` becomes `-0.008427`, `0.000` becomes `0.000000`. Nothing is
+  rounded, so OpenSTA's own resolution (three decimals in the Liberty unit)
+  is preserved; moving every value back reproduces the original file.
+- **Only time values change.** The `TIMESCALE` header and the numbers inside
+  delay value lists (`IOPATH`, `INTERCONNECT`, `PORT`, `DEVICE`, plain or
+  `COND`/`CONDELSE`-wrapped, under `ABSOLUTE` or `INCREMENT`, including
+  `RETAIN` and pulse-limit pairs) and timing-check limits (`SETUP`, `HOLD`,
+  `SETUPHOLD`, `RECOVERY`, `REMOVAL`, `RECREM`, `SKEW`, `WIDTH`, `PERIOD`,
+  `NOCHANGE`, signed values included). Every member of a `(min:typ:max)`
+  triplet scales; empty members and `()` stay empty. Names, bus indices,
+  quoted strings, `COND` expressions and the other header clauses
+  (`VOLTAGE`, `PROCESS`, `TEMPERATURE`, `DATE`, ...) keep their bytes.
+- **Fails closed.** A clause the rewrite does not know to be time-free or how
+  to scale — `PATHPULSE`, `PATHPULSEPERCENT`, `TIMINGENV`, `LABEL`, an
+  unknown timing check or header, a bare number, a missing or unreadable
+  `TIMESCALE` — is an error (exit 1) naming the construct and its line, and
+  the unconverted file is removed rather than delivered.
+- **Reported.** `sdf.time_unit` and `sdf.converted_from` here,
+  `spef_sta.sdf_time_unit` / `sdf_converted_from` / `sdf_content_hash` on
+  `klt place-and-route`; each hash is of the delivered (converted) bytes.
+- **Default unchanged.** Omitted, both producers write and report exactly
+  what they did before, and `klt functional-verification` keeps its
+  refusal and diagnostic for a mismatched file.
+
+**Precision in simulation is the simulator's, not the conversion's.** Icarus
+rounds each applied delay to the precision of the module it lands in — 10 ps
+on a `1ns/10ps` ASAP7 model. Measured on the two-inverter ASAP7 route of
+`tests/test_sdf_time_unit_asap7_live.py` (OpenROAD `26Q3-2056-g41a28926b9`,
+Icarus 13.0), a timed bench saw the input-to-output edge at **0.080 ns**
+with a 0.02 pF output load and **0.790 ns** with 0.2 pF, using the converted
+`klt sta` SDF; without an SDF it saw 0.000 ns, and with only the header
+changed to `1ns` (values still in ps) 59.03 ns and 642.04 ns. A 3.7 ps
+falling arc in the same path rounds to zero at that precision, so judge
+timing on delays well above the model precision. Timing checks are not
+applied by Icarus, so their limits are verified by exact text comparison
+(`tests/test_sdf_time_unit.py`).
 
 ## Liberty × interconnect matrix (map-form `spef`, issue #3228)
 

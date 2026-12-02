@@ -135,7 +135,6 @@ from ._provenance import (
 )
 from ._report_verify import (
     VOLATILE_PROVENANCE_PATHS,
-    build_input_check_result,
     get_path,
     hash_check,
     resolve_committed_path,
@@ -263,6 +262,7 @@ from .lvs_gate_level_prune import (
     _reference_power_only_masters,  # noqa: F401
 )
 from .lvs_hierarchy import _hierarchy_mismatch_warnings
+from .lvs_include_closure import closure_check_result, closure_rerun_excludes
 from .lvs_known_limits import note_known_limit
 from .lvs_label_coverage import REFERENCE_PORT_ALIAS_CATEGORY  # noqa: F401
 from .lvs_mismatch import (
@@ -302,17 +302,22 @@ from .lvs_pin_options import (  # noqa: F401 -- _parse_layout_rename_declared_pi
     _parse_layout_rename_declared_pins,
     parse_layout_pin_options,
 )
+from .lvs_power import _nwell_layer_lef_pins as _nwell_layer_lef_pins
+from .lvs_power import _power_connectivity_report as _power_connectivity_report
+from .lvs_power import _power_connectivity_unchecked as _power_connectivity_unchecked
 from .lvs_power import (
-    _power_connectivity_report,
-    _power_connectivity_unchecked,
-    _well_layer_lef_pins,
-    _with_stub_power_connectivity_reason,
+    _stub_gate_level_power_connectivity as _stub_gate_level_power_connectivity,
 )
+from .lvs_power import _well_layer_lef_pins as _well_layer_lef_pins
+from .lvs_power import _with_stub_power_connectivity_reason
+from .lvs_power_pins import netlist_nwell_body_bindings as netlist_nwell_body_bindings
 from .lvs_reference_stage import _read_reference_stage
 from .lvs_replay import (
     _anchor_top_level_pins_replay_options,
     _combine_devices_max_attempts_replay_options,
     _constant_nets_replay_hints,
+    _layout_conversion_echo,  # noqa: F401 (re-export: lvs_report)
+    _layout_conversion_replay,
     _omit_mismatches_replay,
     _reference_conversion_echo,  # noqa: F401 (re-export: lvs_report)
     _reference_conversion_replay,
@@ -1281,6 +1286,7 @@ def run_lvs(
         power_only_pruning_warnings,
         combine_per_circuit_warnings,
         preparation=reference_preparation,
+        layout_abstracted_cells=layout_abstracted_cells,
     )
     anchor_top_level_pins = ref_stage.anchor_top_level_pins
     power_connectivity = ref_stage.power_connectivity
@@ -1822,15 +1828,15 @@ def check_lvs_report(
     """Verify a committed ``klt lvs --format json`` report at ``report_path``
     without re-running the compare engine (``klt lvs --check``, issue #1106).
 
-    Reconciles all three hashes LVS's envelope carries (unlike ``klt drc``'s
-    single input hash -- see this module's ``environment``/``provenance.deck``
-    docstrings): re-hashes the echoed ``layout``/``reference`` paths via
-    :func:`klayout_tools._provenance.sha256_file` and compares each against
-    ``environment.layout_sha256``/``environment.reference_sha256``; when an
-    extraction deck was used (``provenance.deck`` non-``null``), also
-    re-hashes its identity (:func:`~klayout_tools.decks.deck_content_hash`) and
-    compares against ``provenance.deck.content_hash``. Each mismatch names
-    which of the (up to three) inputs moved -- never a single pass/fail bit.
+    Re-hashes the echoed ``layout``/``reference`` paths (``sha256_file``) against
+    ``environment.layout_sha256``/``.reference_sha256``; a used extraction deck's
+    identity (:func:`~klayout_tools.decks.deck_content_hash`) against
+    ``provenance.deck.content_hash``; and each include a ``layout.netlist``
+    report pinned in ``environment.layout_netlist_closure`` (issue #8424, see
+    :func:`~klayout_tools.lvs_include_closure.closure_check_result`, which also
+    lists unpinned coverage under ``skipped``). Each mismatch names the input
+    that moved -- never a single pass/fail bit. ``--layout`` re-walks the
+    includes from the selected file (relative from it, absolute as written).
 
     Repo-scoped layout and reference paths resolve against the report's repo root
     (#2659, #4984). Bare reference strings in legacy or ``klayout-runset`` reports
@@ -1895,7 +1901,7 @@ def check_lvs_report(
                 include_repo_root=True,
             )
         )
-    result = build_input_check_result(report_path=report_path, checks=checks)
+    result = closure_check_result(committed, report_path, checks, layout_path)
     result["advisories"] = version_drift_advisories(committed)
     return result
 
@@ -2054,6 +2060,7 @@ def _reconstruct_lvs_request(
         layout_spec.update(_layout_pin_options_replay(committed))
     else:
         layout_spec["netlist"] = layout
+    layout_spec = _layout_conversion_replay(committed, layout_spec, layout)  # #8306
 
     reference_spec: dict[str, Any] = {
         "netlist": resolve_committed_path(
@@ -2316,7 +2323,7 @@ def rerun_lvs_report(
     fresh = rerun_with_conversion_paths(
         request, committed, report_path, _run_reconstructed_lvs
     )
-    exclude = passthrough_rerun_excludes(committed)
+    exclude = passthrough_rerun_excludes(committed) | closure_rerun_excludes(committed)
     if isinstance(committed.get("reference"), str) and not isinstance(
         fresh.get("reference"), str
     ):
@@ -2629,27 +2636,6 @@ def _label_layers_replay(committed: dict[str, Any]) -> dict[str, Any]:
     return {"label_layers": dict(echoed)}
 
 
-def _reject_subckt_call_layout_netlist(path: str, text: str) -> None:
-    """Issue #2972: the layout-side twin of `read_reference_netlist`'s
-    simulation-form guard. `klt extract --pdk` writes PDK-bound MOS `X` cards;
-    read back unguarded they are undefined-subcircuit instances (zero layout
-    devices, a topology cascade) rather than a form-mismatch error."""
-    from .netlist_normalize import detect_subckt_call_devices
-
-    offending = detect_subckt_call_devices(text)
-    if offending:
-        raise LvsError(
-            f"layout netlist '{path}' is in the simulation "
-            f"(subcircuit-call) form: it instantiates curated PDK device "
-            f"subcircuit(s) {', '.join(offending)} via undefined 'X' cards, "
-            "which 'klt lvs' cannot compare as extracted plain-element "
-            "devices (it would silently read as zero layout devices and "
-            "report a topology mismatch). Re-extract the layout without "
-            "'--pdk' (plain-element M-cards) -- see docs/cli/lvs.md, "
-            '"Netlist form".'
-        )
-
-
 def _bare_resistor_x_card_name(
     tokens: list[str], classes: Mapping[str, str]
 ) -> str | None:
@@ -2829,6 +2815,13 @@ def _resolve_layout(
         raise LvsError("request.layout must have exactly one of 'file' or 'netlist'")
     if not has_file and not has_netlist:
         raise LvsError("request.layout requires 'file' or 'netlist'")
+    from .lvs_layout_form import (
+        _discard_temp,
+        _parse_layout_form,
+        _prepare_layout_netlist,
+    )
+
+    layout_form = _parse_layout_form(layout_spec)
 
     if has_file:
         layout_file = _resolve_relative(layout_spec["file"], request_dir)
@@ -2860,10 +2853,9 @@ def _resolve_layout(
             # --abstract-cells`'s own report; `klt lvs` forwards
             # `request.layout.abstract_cells` (issue #2853) and echoes this
             # report as the response's `abstracted_cells` (an empty list
-            # when no abstraction was requested). The 11th return
-            # (dead_metal, #676) is likewise a report-only structured view of
-            # `klt extract`'s own warnings -- routing geometry on no net
-            # cannot change which devices/nets the compare below sees. The
+            # when no abstraction was requested). The 11th return (dead_metal,
+            # #676) is always `[]`: routing on no net cannot change the compare,
+            # so `detect_dead_metal=False` skips that pass (#8453). The
             # 12th return (mom_crosscheck, #798) is `klt extract
             # --mom-net`'s own report; `klt lvs` never passes that flag (LVS
             # is topological, parasitics-free), so it is always `None` here.
@@ -2948,6 +2940,7 @@ def _resolve_layout(
                 # --def-net-names`/`--def-pins`. Defaults unchanged.
                 def_net_names=def_net_names,
                 def_pins=def_pins,
+                detect_dead_metal=False,
             )
         except ExtractError as exc:
             raise LvsError(str(exc)) from exc
@@ -2997,7 +2990,9 @@ def _resolve_layout(
         raise LvsError(
             f"could not parse layout netlist '{layout_netlist_path}': {exc}"
         ) from exc
-    _reject_subckt_call_layout_netlist(layout_netlist_path, layout_netlist_text)
+    layout_netlist_text, read_layout_path = _prepare_layout_netlist(
+        layout_form, layout_netlist_path, layout_netlist_text, layout_spec, deck_options
+    )
     recovered_capacitor_classes = parse_capacitor_class_comments(layout_netlist_text)
     _reject_bare_deck_x_cards(
         layout_netlist_text,
@@ -3036,11 +3031,14 @@ def _resolve_layout(
         ),
     )
     try:
-        netlist.read(layout_netlist_path, reader)
+        netlist.read(read_layout_path, reader)
     except Exception as exc:
         raise LvsError(
             f"could not parse layout netlist '{layout_netlist_path}': {exc}"
         ) from exc
+    finally:
+        if read_layout_path != layout_netlist_path:
+            _discard_temp(read_layout_path)
 
     # Issue #2854: no inline extraction ran for the pre-extracted
     # `layout.netlist` shape, so there is no `pin_renames` block to report
@@ -3321,34 +3319,6 @@ def read_reference_netlist(
             except OSError:
                 pass
     return netlist
-
-
-def _stub_gate_level_power_connectivity(
-    enabled: bool,
-    layout_netlist: Any,
-    reference_netlist: Any,
-    reference_pin_orders: Any,
-    *,
-    expected_nets: Any,
-    layout_abstraction: Any,
-) -> Any:
-    """Issue #1952 power/ground report for a stub-form gate-level reference
-    (or the "disabled" disclosure)."""
-    if not enabled:
-        return _power_connectivity_unchecked(
-            "disabled by options.power_connectivity: false"
-        )
-    return _power_connectivity_report(
-        layout_netlist,
-        reference_netlist,
-        reference_pin_orders,
-        expected_nets=expected_nets,
-        # Issue #4363: LEF pins drawn on a pwell/nwell layer are
-        # disclosed in `excluded_pins`, not cross-checked.
-        well_layer_pins=_well_layer_lef_pins(
-            layout_abstraction.lef_paths if layout_abstraction is not None else ()
-        ),
-    )
 
 
 #: `<library>`'s pin-order source, in resolution order (issue #1336) --

@@ -45,6 +45,7 @@ from klayout_tools import _paths as paths_module
 from klayout_tools import pdk, remote_transport, sim, sim_batch, sim_remote, sim_steps
 from klayout_tools import remote_launcher as rl
 from klayout_tools import sim_batch_hints as sbh
+from klayout_tools import sim_echo_checks as echo_checks
 from klayout_tools import sim_expr_hint as expr_hint
 from klayout_tools import sim_measurement_grading as smg
 from klayout_tools import sim_measurement_results as smr
@@ -10746,12 +10747,11 @@ def test_examples_sim_remote_reference_reports_agree_across_backends():
 # --------------------------------------------------------------------------- #
 _DIAGNOSTIC_SOURCE_MODULES = (sim, sim_remote, sim_batch, sbh, expr_hint, sim_steps)
 _DIAGNOSTIC_SOURCE_MODULES += (smr, sim.sim_noise_mechanism, sim.sim_homotopy, smg)
-_DIAGNOSTIC_SOURCE_MODULES += (xyce_log,)
+_DIAGNOSTIC_SOURCE_MODULES += (xyce_log, sim.sim_waveform_artifact, echo_checks)
 
 #: Emission sites whose code comes from the site's *caller* or a table it
 #: iterates, so no literal can be read off the site; each fan-in's vocabulary
 #: is derived by a separate rule (pattern tables; `_unrun_corner_report` calls).
-#:
 #: This is a list of **mechanisms**, not of codes: adding a new diagnostic
 #: code never changes it, which is the whole point. Adding a new *way* to
 #: emit one does, and then `_emittable_diagnostic_codes` fails with the new

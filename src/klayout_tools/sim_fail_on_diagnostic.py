@@ -13,7 +13,7 @@ only matter if the corner already carries it by then. Two vocabularies follow
   ``pass`` corners while they believed they had opted into stricter grading.
 * ``sim._GRADING_MARKER_CODES`` -- codes attached *after* that match: the
   markers grading appends itself plus post-grading records (the homotopy
-  recovery note, the convergence-retry record, the waveform size warning;
+  recovery note, the convergence-retry record, and waveform export warnings;
   issue #8552). Naming one could never change a verdict, and accepting it
   would read as support for stricter grading the caller did not get -- so it
   is an application error too, with its own message.

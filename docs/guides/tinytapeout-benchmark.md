@@ -297,9 +297,9 @@ the shuttle `LICENSE` and two files per design, and re-maps each design
 once:
 
 ```sh
-root=$(klt pdk find --pdk sky130A --format json \
-    | python -c 'import json, sys; print(json.load(sys.stdin)["root"])')
-lib="$root/libs.ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__tt_025C_1v80.lib"
+libs_ref=$(klt pdk find --pdk sky130A --format json \
+    | python -c 'import json, sys; print(json.load(sys.stdin)["assets"]["libs_ref"])')
+lib="$libs_ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__tt_025C_1v80.lib"
 python scripts/tt_corpus_authors.py --shuttle-repo TinyTapeout/tinytapeout-06 \
     --shuttle-commit 4f8caad5f922725e81f85e38e301f856363efbde \
     --liberty "$lib" --output /tmp/tt-authors.json
@@ -318,9 +318,9 @@ report admits only proven pairs:
 
 ```sh
 python scripts/tt_corpus_optimize.py prepare --work-dir run
-root=$(klt pdk find --pdk sky130A --format json \
-    | python -c 'import json, sys; print(json.load(sys.stdin)["root"])')
-lib="$root/libs.ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__tt_025C_1v80.lib"
+libs_ref=$(klt pdk find --pdk sky130A --format json \
+    | python -c 'import json, sys; print(json.load(sys.stdin)["assets"]["libs_ref"])')
+lib="$libs_ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__tt_025C_1v80.lib"
 sha256sum "$lib"    # 8e78e14442062dba34d414fca6490b2f6b96038d4510d1438ca44fee31487135
 python scripts/tt_corpus_equiv.py --pairs run/pairs.json --output run/verdicts.json \
     --liberty "$lib"

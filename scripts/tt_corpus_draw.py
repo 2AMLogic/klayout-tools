@@ -51,6 +51,7 @@ from tt_corpus_fetch import (
     FetchError,
     PacedHttpTransport,
     Transport,
+    project_identity,
     shuttle_pdk,
     walk_index,
 )
@@ -97,7 +98,9 @@ def draw(
     if shuttle_pdk(shuttle) != PDK:
         raise ValueError(f"shuttle {shuttle!r} is not a {PDK} shuttle")
     records = walk_index(index, shuttle=shuttle, pdk=PDK)
-    indexed = {project.get("macro"): project for project in index.get("projects", [])}
+    indexed = {
+        project_identity(project): project for project in index.get("projects", [])
+    }
     ranked = sorted(
         records,
         key=lambda record: (

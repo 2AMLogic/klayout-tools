@@ -105,11 +105,13 @@ two disagree, this document (and the code) win.
   `--no-netlist` is replayed as `--no-netlist` by `--check --rerun`.
 - `--progress` / `--no-progress` — stderr liveness for long runs (issue
   #3181). `--progress` writes a `klt extract: <stage> started|finished …`
-  line per stage and a `<stage> still running (…)` heartbeat every 30 s;
-  `--no-progress` writes nothing. Unset (the default) is heartbeat-only and
-  only when stderr is not a TTY, so a short run leaves stderr empty (the
-  error envelope lives there) while an agent or CI log still shows life on a
-  long one. stdout is never touched. See "Progress and timing" below.
+  line per stage and a `<stage> still running (…)` heartbeat every 30 s; a
+  stage that holds the interpreter lock until it returns says so on its
+  `started` line (issue #8469); `--no-progress` writes nothing. Unset (the
+  default) is heartbeat-only and only when stderr is not a TTY, so a short run
+  leaves stderr empty (the error envelope lives there) while an agent or CI
+  log still shows life on a long one. stdout is never touched. See "Progress
+  and timing" below.
 - `--top` — top cell to extract when the stream has more than one (required
   in that case; optional otherwise, and must name the sole top cell if
   given).
@@ -1203,8 +1205,11 @@ two things let a caller tell a slow run from a hang and budget the step:
   `device_extraction` with `--parasitics`, whose `parasitics_compute` runs
   inside it). Use the stderr line to see how long a stage has been open, and
   `timing.stages` to see where the time went. Stages, in order:
-  `read_layout`, `device_extraction` (the `LayoutToNetlist` run plus dead-metal
-  and passive-region work; **excludes** the `--parasitics` compute),
+  `read_layout`, `device_extraction` (device recognition and connectivity
+  setup plus dead-metal and passive-region work; **excludes** the nested
+  `l2n_extract_netlist` stage and the `--parasitics` compute),
+  `l2n_extract_netlist` (KLayout's own C++ `LayoutToNetlist.extract_netlist()`
+  call, opened inside `device_extraction`; issue #8469, see below),
   `parasitics_compute` (the per-net R/C accumulation and coupling-pair search,
   run while the `LayoutToNetlist` is still live; issue #5716; present only with
   `--parasitics`), `diagnostics` (voltage-domain and flavour-marker checks),
@@ -1219,6 +1224,27 @@ two things let a caller tell a slow run from a hang and budget the step:
   netlist is written, absent under `--no-netlist`). `--progress` heartbeats name
   whichever of these is open, so the parasitics phases are no longer silent.
   `--check --rerun` ignores `timing` (a measurement, not evidence).
+
+**Long GIL-holding calls are announced** (issue #8469). KLayout's C++
+`LayoutToNetlist.extract_netlist()` holds the interpreter lock for its whole
+run — about 11 minutes on the layout reported in #8453 — so the heartbeat
+thread cannot print while it runs, and a caller could not tell that silence
+from a hang. With `--progress`, entering the call is narrated as its own stage
+whose `started` line carries a note:
+
+```
+klt extract: l2n_extract_netlist started (129s total) -- no further output until it returns
+klt extract: l2n_extract_netlist finished in 662.1s (791s total)
+```
+
+No output is expected between those two lines, so the silence itself is not a
+hang signal — a `finished` line that never arrives is. A previous run's
+`timing.stages.l2n_extract_netlist` gives the duration to expect. The note is
+on the `started` line only (the `finished in Ns` line is unchanged); the
+default heartbeat-only mode and `--no-progress` emit nothing new, and stdout
+is untouched. The planar and FinFET (`asap7`) extractors share the stage, and
+so does `klt lvs`'s inline extraction (it runs `klt extract`'s extractor under
+its own `extract_layout` stage).
 
 Before issue #5716 the `--parasitics` compute was folded into
 `device_extraction` and the injection was in no stage at all, so a long
@@ -1271,7 +1297,9 @@ and ~1,586 s unattributed (all of it in the unstaged unsupported-device
 diagnostic, py-spy attributed). After the candidate-restricted MOS-capacitor
 claim scan and the per-gate flavour split's whole-island shortcut: 83.6 s
 total, `device_extraction` 80.4 s (of which `l2n.extract_netlist()` — the
-KLayout C++ engine — is the bulk; the remaining Python leg is
+KLayout C++ engine — is the bulk, reported under that stage because the
+measurement predates the `l2n_extract_netlist` split of issue #8469; the
+remaining Python leg is
 `apportion_shared_sd`'s per-device pass over mixed S/D polygons), ~1.3 s
 unattributed, netlist byte-identical (same SHA-256), warnings identical.
 The 2x2 `tt_um_2048_vga_game` (66,459 devices) took 112.0 s on that host.
@@ -1410,6 +1438,29 @@ every occurrence of that type):
    no map file, or a LEF layer the map does not name) that port box carries
    no layer and is probed against the deck's **signal** conductor stack
    bottom-up (`metals[]`, then `poly`) instead, exactly as before.
+
+   **An n-well `PORT` box is probed on the well (issue #8319).** A box whose
+   LEF `LAYER` names an n-well (`nwell`/`Nwell`, not deep n-well) is a
+   standard cell's n-well body pin — sky130 `VPB`, gf180mcu `VNW`. It is
+   probed on the cell's restored `nwell` conductor (issues #2082/#2434) and
+   nowhere else, with no `--pdk` needed and no metal fallback: the bottom-up
+   fallback used to land on whatever conductor crossed the box centre (for
+   gf180mcu `VNW`, the cell's own `VDD` metal1 — an answer that did not
+   depend on whether the well was tied at all). The pin now reaches the net
+   the merged well reaches: the tied rail, a floating `$<n>` net for an
+   untied well, or the other net for a well tied elsewhere. When any cell is
+   abstracted, the netlist's header carries one comment per bound pin,
+   `* klt: abstract-cell n-well body pin bound to the restored well
+   conductor: <MASTER> <PIN>`, which a two-step `klt lvs` reads before it
+   checks those pins (see `klt lvs` `power_connectivity.well_pin_method`).
+   Only a pin whose every access point is a well one (a LEF n-well box or
+   text on the deck's `well_label` layer) and which landed on the `nwell`
+   conductor on every instance is listed (and reported as
+   `abstracted_cells[].nwell_body_pins`). A pin resolved from a label on
+   metal gets no line — even when the LEF also declares it on an n-well,
+   the label wins and the cross-layer fallback applies — and a listed
+   master never vouches for another one. Substrate-layer
+   ports (`pwell`/`psub`/`subs`) are unchanged: see "LEF merge" below.
 
    Passing `--pdk` matters for a **hard macro** here. Its ports sit on an
    upper metal, while a routed parent's power grid runs on a lower one
