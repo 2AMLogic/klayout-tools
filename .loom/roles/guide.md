@@ -1511,27 +1511,46 @@ work_log_max_issue() {
   { grep -oE 'Issue #[0-9]+' "$DOCS_WT/WORK_LOG.md" 2>/dev/null | grep -oE '[0-9]+'; echo 0; } | sort -rn | head -1
 }
 
-# Whether "PR #<N>" is already literally recorded in WORK_LOG.md as its own
-# bullet entry (#5516, anchoring fixed by #6087). The pattern is anchored to
-# the bullet lead-in (`^- \*\*PR #N\*\*`, no trailing-space requirement — a
-# genuine PR entry reads `- **PR #N**: <title>`, immediately followed by a
-# colon, not a space), not a bare `PR #[0-9]+` scan of the whole file — an
-# unanchored scan can false-match a PR number that only appears inside
-# ANOTHER entry's title text (e.g. "PR #550" mentioned in an issue title),
-# permanently and silently suppressing that PR's own entry. The literal `$1`
-# immediately followed by `\*\*` already rules out a longer recorded number
-# extending it (e.g. `$1=550` cannot match a recorded `#5501`, since the next
-# character after "550" in that line is "1", not "*"). This is the presence
-# check update_work_log() uses INSTEAD of a pure `.number > $last_pr`
-# comparison — see the #5516 comment at its call site for why number order
-# cannot be trusted as a proxy for "already recorded".
+# Whether "PR #<N>" is already literally recorded as its own bullet entry
+# anywhere in the work-docs set — the active WORK_LOG.md or a
+# `work_log/WORK_LOG_YYYY-MM.md` rotation archive (#5516, anchoring fixed by
+# #6087, archives added by #16197). The pattern is anchored to the bullet
+# lead-in (`^- \*\*PR #N\*\*`, no trailing-space requirement — a genuine PR
+# entry reads `- **PR #N**: <title>`, immediately followed by a colon, not a
+# space), not a bare `PR #[0-9]+` scan of the whole file — an unanchored scan
+# can false-match a PR number that only appears inside ANOTHER entry's title
+# text (e.g. "PR #550" mentioned in an issue title), permanently and silently
+# suppressing that PR's own entry. The literal `$1` immediately followed by
+# `\*\*` already rules out a longer recorded number extending it (e.g.
+# `$1=550` cannot match a recorded `#5501`, since the next character after
+# "550" in that line is "1", not "*"). This is the presence check
+# update_work_log() uses INSTEAD of a pure `.number > $last_pr` comparison —
+# see the #5516 comment at its call site for why number order cannot be
+# trusted as a proxy for "already recorded".
+#
+# The active file is read first, so the ordinary already-recorded case costs
+# the same single grep as before; only an active-file miss goes on to the
+# archives (see the invariant note below for why an archive hit is possible
+# at all). On a hit the helper also sets WORK_LOG_FOUND_IN to `active` or
+# `archive` (empty on a miss) so update_work_log() can log an archive-only
+# hit — a candidate dropped for that reason is rare, and worth a line.
 work_log_has_pr() {
-  grep -qE "^- \*\*PR #${1}\*\*" "$DOCS_WT/WORK_LOG.md" 2>/dev/null
+  WORK_LOG_FOUND_IN=""
+  local pattern="^- \*\*PR #${1}\*\*"
+  if grep -qE "$pattern" "$DOCS_WT/WORK_LOG.md" 2>/dev/null; then
+    WORK_LOG_FOUND_IN=active
+  elif grep -qE "$pattern" "$DOCS_WT"/$WORK_LOG_ARCHIVE_GLOB 2>/dev/null; then
+    WORK_LOG_FOUND_IN=archive
+  else
+    return 1
+  fi
 }
 
-# Whether "Issue #<N>" is already literally recorded in WORK_LOG.md as its
-# own bullet entry (#5539, mirroring work_log_has_pr()/#5516 above; anchoring
-# fixed by #6087). Same bullet-lead-in anchoring, not a bare `Issue #[0-9]+`
+# Whether "Issue #<N>" is already literally recorded as its own bullet entry
+# anywhere in the work-docs set — the active WORK_LOG.md or a
+# `work_log/WORK_LOG_YYYY-MM.md` rotation archive (#5539, mirroring
+# work_log_has_pr()/#5516 above; anchoring fixed by #6087, archives added by
+# #16197). Same bullet-lead-in anchoring, not a bare `Issue #[0-9]+`
 # scan of the whole file — an unanchored scan can false-match an issue number
 # that only appears inside ANOTHER entry's title text (e.g. issue #6058's own
 # title containing the literal text "Issue #5895"), permanently and silently
@@ -1544,30 +1563,53 @@ work_log_has_pr() {
 # so the next tick re-appended it as a duplicate. Either alternative must
 # start immediately after `$1`, which still rules out a longer recorded
 # number (asking for `1302` cannot match `#13021`) and keeps the title-text
-# protection above. This is the presence check update_work_log() uses
-# INSTEAD of a pure `.number > $last_issue` comparison — see the #5539
+# protection above. The title text is never part of the pattern, so the
+# withheld-title row `- **Issue #N** (closed): [title redacted]` (#16151)
+# counts as recorded exactly like a verbatim one — the issue is not
+# re-evaluated on the next tick. This is the presence check update_work_log()
+# uses INSTEAD of a pure `.number > $last_issue` comparison — see the #5539
 # comment at its call site for why issue-close order cannot be trusted as a
 # proxy for "already recorded" any more than PR-merge order could.
+#
+# Active file first, then the archives; sets WORK_LOG_FOUND_IN exactly as
+# work_log_has_pr() above does. The archive read is what makes a RE-CLOSED
+# issue safe (#16197): GitHub's `closed:` qualifier follows the latest close,
+# so a reopen-then-close puts the issue back inside the lookback window while
+# the row written for its first close has already rotated out.
 work_log_has_issue() {
-  grep -qE "^- \*\*Issue #${1}(\*\* | \(closed\)\*\*:)" "$DOCS_WT/WORK_LOG.md" 2>/dev/null
+  WORK_LOG_FOUND_IN=""
+  local pattern="^- \*\*Issue #${1}(\*\* | \(closed\)\*\*:)"
+  if grep -qE "$pattern" "$DOCS_WT/WORK_LOG.md" 2>/dev/null; then
+    WORK_LOG_FOUND_IN=active
+  elif grep -qE "$pattern" "$DOCS_WT"/$WORK_LOG_ARCHIVE_GLOB 2>/dev/null; then
+    WORK_LOG_FOUND_IN=archive
+  else
+    return 1
+  fi
 }
 
-# Lookback-versus-rotation-floor invariant (#12634, slice 2 of #12589). The two
-# presence checks above read ONLY the active `$DOCS_WT/WORK_LOG.md`, and
+# Lookback-versus-rotation-floor invariant (#12634, slice 2 of #12589).
 # `update_work_log()` re-queries the last `WORK_LOG_LOOKBACK_DAYS` days of
-# merged PRs / closed issues every tick. Rotation (Step 2b) moves whole-day
-# sections into `work_log/WORK_LOG_YYYY-MM.md`, where these checks cannot see
-# them. That is safe ONLY while the rotation cutoff is older than the lookback:
-# every candidate the query can return then still has its entry in the active
-# file. If the lookback grows (or the cutoff shrinks) past that, an archived
-# entry is re-appended as a duplicate. Rather than also grepping the archives
-# on every tick (more I/O, and it would hide the drift instead of failing
-# safe), `rotate_work_log()` asserts the invariant and SKIPS rotation with a
-# logged warning when it does not hold. `update_work_log()` derives `since`
-# from WORK_LOG_LOOKBACK_DAYS, so the assertion tracks the real lookback.
+# merged PRs / closed issues every tick, and rotation (Step 2b) moves whole-day
+# sections into `work_log/WORK_LOG_YYYY-MM.md`. A cutoff older than the
+# lookback keeps every first-time candidate's entry in the active file, which
+# is why the two presence checks above read the active file FIRST. That
+# ordering cannot cover a re-closed issue (#16197): `closed:` follows the
+# latest close, so the candidate is back in the window while its row sits in
+# an archive — hence the archive fallback in the checks, which answers
+# "recorded anywhere in the set". `rotate_work_log()` still asserts the cutoff
+# and SKIPS rotation with a logged warning when it does not hold, so
+# lookback/floor drift stays visible instead of being quietly absorbed.
+# `update_work_log()` derives `since` from WORK_LOG_LOOKBACK_DAYS, so the
+# assertion tracks the real lookback.
 WORK_LOG_LOOKBACK_DAYS=30
 WORK_LOG_ROTATE_OLDER_THAN_DAYS=60   # `work-docs archive` default; the verb itself refuses < 45
 WORK_LOG_ROTATE_MARGIN_DAYS=15       # required headroom of the cutoff over the lookback
+
+# Exact archive pattern from the layout doc — the files the two presence
+# checks above fall back to, and the ones `create_docs_pr()` stages one file
+# at a time (Step 2b); NEVER widen it to `work_log/` or `git add -A`.
+WORK_LOG_ARCHIVE_GLOB='work_log/WORK_LOG_[0-9][0-9][0-9][0-9]-[0-9][0-9].md'
 ```
 
 Read them from `$DOCS_WT` (a fresh checkout of `origin/<default-branch>`), not
@@ -1783,22 +1825,45 @@ still a create (the file starts as preamble plus an empty current day), never
 a defer. See "WORK_PLAN.md vs a hand-written ROADMAP.md", rule 2.
 
 **Redact host identifiers, even quoting a title** — that is how 127 leaked
-into this public repo (#8589); the CI scrub job fails on the next one.
+into this public repo (#8589); the CI scrub job fails on the next one. When
+a closed issue's title cannot be published under that rule, **record the
+issue anyway, with its title withheld (#16151)** — never drop the row. A
+dropped row left the closure out of the history file, and every later tick
+re-discovered the issue, decided to omit it again, and reported the omission
+again: nothing recorded the decision, so it never ended. Put the issue's
+number in `WORK_LOG_WITHHELD_TITLES` (space-separated) in the shell that
+runs `update_work_log()`, and `compose_work_log_delta()` renders that issue
+as the one fixed row
+
+```
+- **Issue #N** (closed): [title redacted]
+```
+
+— its number and closed state, no text from the title. The provenance gate
+and Judge's docs-only fast path both accept exactly that literal for a real
+closed issue of `$GUIDE_REPO` (and refuse it for anything else), and the
+next tick's `work_log_has_issue` sees the row as recorded. Never write a
+paraphrase or a free-text description in place of the title, and never the
+withheld title itself: only the exact literal is mechanically verifiable.
+Whether a title is withheld stays this rule's call — nothing detects it for
+you; an unset or empty list renders every title verbatim.
 
 **Provenance gate (#13760).** Before anything is written, the tick composes the
 exact canonical lines it would publish (`compose_work_log_delta`, from the
 verified candidates only) and verifies every one against the pinned repo
 (`verify_work_log_provenance`): the number must exist in `$GUIDE_REPO`, with
 the matching kind (merged PR vs closed issue), under exactly the emitted
-title. A foreign listing, a missing item, a wrong kind, a mismatched title,
-or an unreadable lookup refuses the **whole** delta (fail closed, no partial
-writes) and names the offending entry on stderr — a Guide backfill once wrote
-another repository's merged history into a consumer repo's WORK_LOG.md
-(sg13g2-vco#311), and Judge's docs-only fast path approved the file-name shape
-without reading the content. Judge re-checks the same records independently
-from the PR diff (see `judge-docs-only-fast-path.md`, #13760); this gate
-stops the bad delta one step earlier, before the PR exists. Zero new entries
-skips the gate trivially (a no-op tick stays a no-op).
+title — or the one withheld-title literal above, for a closed issue listed in
+`WORK_LOG_WITHHELD_TITLES`. A foreign listing, a missing item, a wrong kind,
+a mismatched title, or an unreadable lookup refuses the **whole** delta (fail
+closed, no partial writes) and names the offending entry on stderr — a Guide
+backfill once wrote another repository's merged history into a consumer
+repo's WORK_LOG.md (sg13g2-vco#311), and Judge's docs-only fast path approved
+the file-name shape without reading the content. Judge re-checks the same
+records independently from the PR diff (see
+`judge-docs-only-fast-path.md`, #13760); this gate stops the bad delta one
+step earlier, before the PR exists. Zero new entries skips the gate trivially
+(a no-op tick stays a no-op).
 
 ```bash
 # #5454 BUG, DO NOT REINTRODUCE: this phase's OWN merged PRs must never count as
@@ -2080,10 +2145,28 @@ docs_maintenance_skipped() {
 # Grouping by date happens at write time; the gate needs only the lines
 # themselves. Entry format is the renderer's: `- **PR #N**: Title` and
 # `- **Issue #N** (closed): Title`.
+#
+# #16151 WITHHELD TITLES: $3 (optional) is a space-separated list of closed
+# issue numbers whose title must not be published (the #8589 redaction rule
+# in Step 2; update_work_log() passes $WORK_LOG_WITHHELD_TITLES). Each listed
+# issue is rendered as the ONE fixed row carrying the literal
+# `[title redacted]` in place of the title —
+# `- **Issue #N** (closed): [title redacted]` — never a paraphrase, so the
+# closure is still recorded (number and state, no text from the title)
+# instead of the whole row being dropped and re-decided every tick. PR rows
+# never take it. An absent or empty $3 renders every title verbatim.
+# REDACTION LOCKSTEP: the literal below is the ONLY text
+# verify_work_log_provenance() accepts in place of a closed issue's title,
+# and the same literal Judge's docs_only_fast_path_worklog_check()
+# (judge-docs-only-fast-path.md) accepts — change all three together.
 compose_work_log_delta() {
-  local prs="$1" issues="$2"
+  local prs="$1" issues="$2" withheld="${3:-}"
   printf '%s\n' "$prs" | jq -r '.[] | "- **PR #\(.number)**: \(.title)"'
-  printf '%s\n' "$issues" | jq -r '.[] | "- **Issue #\(.number)** (closed): \(.title)"'
+  printf '%s\n' "$issues" | jq -r --arg withheld " $withheld " '.[]
+    | . as $i
+    | if ($withheld | split(" ") | index($i.number | tostring)) != null
+      then "- **Issue #\($i.number)** (closed): [title redacted]"
+      else "- **Issue #\($i.number)** (closed): \($i.title)" end'
 }
 
 # #13760 PROVENANCE GATE, DO NOT REMOVE: a Guide backfill once wrote another
@@ -2104,10 +2187,24 @@ compose_work_log_delta() {
 # skipped. Zero entries passes (nothing to verify — a no-op tick).
 #
 # TITLE ESCAPING LOCKSTEP: the renderer emits titles verbatim from the
-# listing JSON's `.title`, so this gate compares verbatim too. If the renderer
-# ever applies additional escaping or redaction (e.g. the #8589 host-identifier
-# redaction), the SAME transformation must be applied here in the same change —
-# an unmirrored escaping fails closed and WORK_LOG.md stops updating.
+# listing JSON's `.title`, so this gate compares verbatim too. The ONE
+# exception is the withheld-title literal below (#16151). If the renderer
+# ever applies any other escaping or redaction, the SAME transformation must
+# be applied here in the same change — an unmirrored escaping fails closed
+# and WORK_LOG.md stops updating.
+#
+# WITHHELD TITLES (#16151): a closed issue whose title must not be published
+# (the #8589 host-identifier rule) is recorded by compose_work_log_delta()
+# as the one fixed row `- **Issue #N** (closed): [title redacted]` instead of
+# being dropped — a dropped row left the closure unrecorded and was
+# re-decided every tick. This gate accepts that literal IN PLACE OF the title
+# for an ISSUE record only, and only after the same number/kind/state checks
+# as a verbatim row: the number must be a real closed issue of $GUIDE_REPO.
+# Nothing else stands in for a title: the literal with any trailing text, a
+# paraphrase, or a free-text description is simply not the forge title and is
+# refused as a title mismatch, and a PR row carrying it is refused the same
+# way (PR titles are out of scope, #16151). No title text is present in the
+# row, so there is nothing of the withheld title to compare — or to leak.
 #
 # REPOSITORY METADATA CANNOT OVERRIDE THE TARGET BINDING: if an entry itself
 # names a repository (`owner/other#N` qualifier), that identity must be the
@@ -2169,6 +2266,13 @@ verify_work_log_provenance() {
         echo "provenance: #$num in $GUIDE_REPO is not closed but the entry records a closed issue: $line" >&2
         bad=1; continue
       fi
+    fi
+    # #16151: the withheld-title literal replaces a CLOSED ISSUE's title; the
+    # number/kind/state checks above already ran for this row, and no title
+    # text is present to compare. Anything else falls through to the verbatim
+    # comparison below.
+    if [ "$kind" = issue ] && [ "$rest" = '[title redacted]' ]; then
+      continue
     fi
     if [ "$rest" != "$got_title" ]; then
       echo "provenance: #$num title mismatch in $GUIDE_REPO (entry '$rest', forge '$got_title')" >&2
@@ -2237,7 +2341,8 @@ update_work_log() {
     | jq -c "[.[] | select(($GUIDE_DOCS_PR_EXCLUDE) | not)] | sort_by(.mergedAt) | reverse")
 
   # Presence check (#5516 fix): keep a candidate only if "PR #<N>" is not
-  # already literally recorded in WORK_LOG.md — not whether its number is
+  # already literally recorded anywhere in the work-docs set (the active
+  # WORK_LOG.md or a `work_log/` archive, #16197) — not whether its number is
   # above some watermark. This correctly KEEPS an out-of-order PR whose
   # number is below every previously-recorded PR but was itself never
   # written, and correctly DROPS anything (in or out of order, including
@@ -2249,6 +2354,10 @@ update_work_log() {
     n=$(printf '%s' "$pr_json" | jq -r '.number')
     if ! work_log_has_pr "$n"; then
       new_prs=$(printf '%s\n' "$new_prs" | jq -c --argjson pr "$pr_json" '. + [$pr]')
+    elif [ "$WORK_LOG_FOUND_IN" = archive ]; then
+      # Recorded only in a rotated-out archive (#16197). Not re-appended; the
+      # active-file hit is the ordinary already-recorded case and stays silent.
+      echo "WORK_LOG: PR #$n is already recorded in a work_log/ archive; not re-appending."
     fi
   done < <(printf '%s\n' "$candidate_prs" | jq -c '.[]')
 
@@ -2287,8 +2396,9 @@ update_work_log() {
   candidate_issues=$(fetch_closed_issues_complete "$since" "" | jq -c 'sort_by(.closedAt) | reverse')
 
   # Presence check (#5539 fix, mirroring #5516's work_log_has_pr): keep a
-  # candidate only if "Issue #<N>" is not already literally recorded in
-  # WORK_LOG.md — not whether its number is above some watermark. This
+  # candidate only if "Issue #<N>" is not already literally recorded
+  # anywhere in the work-docs set (the active WORK_LOG.md or a `work_log/`
+  # archive, #16197) — not whether its number is above some watermark. This
   # correctly KEEPS an out-of-order issue whose number is below every
   # previously-recorded issue but was itself never written, and correctly
   # DROPS anything (in or out of order) that a prior tick already recorded.
@@ -2299,6 +2409,12 @@ update_work_log() {
     n=$(printf '%s' "$issue_json" | jq -r '.number')
     if ! work_log_has_issue "$n"; then
       new_issues=$(printf '%s\n' "$new_issues" | jq -c --argjson issue "$issue_json" '. + [$issue]')
+    elif [ "$WORK_LOG_FOUND_IN" = archive ]; then
+      # Recorded only in a rotated-out archive (#16197): a re-closed issue
+      # whose latest close is inside the lookback but whose first close's row
+      # has already been rotated out. Not re-appended — a second row here is
+      # exactly what wedges `rotate_work_log()`'s conservation dry run.
+      echo "WORK_LOG: issue #$n is already recorded in a work_log/ archive; not re-appending."
     fi
   done < <(printf '%s\n' "$candidate_issues" | jq -c '.[]')
 
@@ -2414,12 +2530,14 @@ update_work_log() {
   # #13760 PROVENANCE GATE, DO NOT REMOVE: before anything can be written,
   # compose the exact canonical lines this tick would publish and verify every
   # reference against the pinned repo — the number exists there, the kind
-  # matches, the title matches — mirroring the same gate Judge applies
-  # independently to the resulting docs PR. Any foreign/missing/wrong-kind/
-  # mismatched/unreadable entry refuses the WHOLE delta (fail closed, no
-  # partial writes) and names it on stderr; write ONLY the verified lines.
+  # matches, the title matches (or the row is the withheld-title literal for
+  # a closed issue listed in $WORK_LOG_WITHHELD_TITLES, #16151) — mirroring
+  # the same gate Judge applies independently to the resulting docs PR. Any
+  # foreign/missing/wrong-kind/mismatched/unreadable entry refuses the WHOLE
+  # delta (fail closed, no partial writes) and names it on stderr; write ONLY
+  # the verified lines.
   local delta
-  delta="$(compose_work_log_delta "$new_prs" "$new_issues")"
+  delta="$(compose_work_log_delta "$new_prs" "$new_issues" "${WORK_LOG_WITHHELD_TITLES:-}")"
   if ! verify_work_log_provenance "$delta"; then
     echo "WORK_LOG.md NOT written: provenance check failed (fail closed) — see the provenance: lines above for the offending entries." >&2
     return 1
@@ -2432,11 +2550,14 @@ update_work_log() {
   # Format: ### YYYY-MM-DD
   #         - **PR #N**: Title
   #         - **Issue #N** (closed): Title
+  #         - **Issue #N** (closed): [title redacted]   (withheld title, #16151)
   #
   # Append ONLY the verified delta above — the exact lines
   # `compose_work_log_delta` produced and `verify_work_log_provenance` passed
   # — never hand-add a docs PR the filter above removed, and never "helpfully"
-  # log this tick's own PR.
+  # log this tick's own PR. A withheld-title row is written exactly as
+  # composed — the literal and nothing after it, never the title — and never
+  # dropped: the row IS the record of the closure.
   #
   # Write with the Edit/Write tool against the ABSOLUTE "$DOCS_WT/WORK_LOG.md"
   # path — a repo-relative `WORK_LOG.md` resolves to the main checkout and is
@@ -2445,7 +2566,8 @@ update_work_log() {
   # No side-car state to update: the newly-written entries themselves are
   # what the next tick reads back from WORK_LOG.md — PR filtering via the
   # `work_log_has_pr` presence check (#5516), issue filtering via the
-  # `work_log_has_issue` presence check (#5539). Excluded docs PRs are simply
+  # `work_log_has_issue` presence check (#5539), which a `[title redacted]`
+  # row satisfies like any other. Excluded docs PRs are simply
   # never written, so they are re-queried and re-filtered every tick no
   # matter how long they sit outside WORK_LOG.md — harmless either way.
 
@@ -2471,7 +2593,12 @@ eligible Guide pass. WORK_PLAN keeps its independent publication window.
 - **PR #1803**: Fix Rust clippy errors across loom-daemon and loom-api
 - **PR #1780**: Fix biome lint errors across quickstarts and src/lib
 - **Issue #1770** (closed): Stale heartbeat messages from previous phase
+- **Issue #1769** (closed): [title redacted]
 ```
+
+The last row is the withheld-title shape (#16151): the exact literal and
+nothing after it, written in place of a closed issue's title that must not be
+published — never instead of the row.
 
 ### Step 2b: Rotate WORK_LOG.md Into Archives (#12634)
 
@@ -2481,9 +2608,9 @@ Keeps the active `WORK_LOG.md` short by running `loom-daemon work-docs archive`
 bundled docs PR as everything else: it never opens a PR of its own.
 
 ```bash
-# Exact archive pattern from the layout doc. Staged by `create_docs_pr()` one
-# file at a time; NEVER widen it to `work_log/` or `git add -A`.
-WORK_LOG_ARCHIVE_GLOB='work_log/WORK_LOG_[0-9][0-9][0-9][0-9]-[0-9][0-9].md'
+# WORK_LOG_ARCHIVE_GLOB is defined with the other WORK_LOG_* constants in Step
+# 2 (the presence checks there read the archives too, #16197); it is in scope
+# here because the step-2 block ran first.
 
 # $1 = 1 when update_work_log() wrote entries this tick (it returned 0), else 0.
 # Returns 0 only when it moved sections; every other path leaves $DOCS_WT as it was.
@@ -2494,8 +2621,10 @@ rotate_work_log() {
   docs_maintenance_skipped WORK_LOG.md && return 1
 
   # Fail-safe invariant (see the note above work_log_has_pr()): the cutoff must
-  # stay older than the lookback by the margin, or archived entries would be
-  # re-appended by update_work_log(). Skip loudly, never rotate.
+  # stay older than the lookback by the margin. The presence checks also read
+  # the archives (#16197), so a drift no longer re-appends archived entries,
+  # but it still means the active file no longer covers the lookback — skip
+  # loudly, never rotate, so the drift is seen and fixed rather than absorbed.
   if [ "$WORK_LOG_ROTATE_OLDER_THAN_DAYS" -lt $(( WORK_LOG_LOOKBACK_DAYS + WORK_LOG_ROTATE_MARGIN_DAYS )) ]; then
     echo "WARNING: WORK_LOG rotation skipped: cutoff ${WORK_LOG_ROTATE_OLDER_THAN_DAYS}d is not at least ${WORK_LOG_ROTATE_MARGIN_DAYS}d older than the ${WORK_LOG_LOOKBACK_DAYS}d lookback (would re-append archived entries)." >&2
     return 1

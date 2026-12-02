@@ -642,6 +642,8 @@ When you find an unlabeled issue, **first assess if it's already implementation-
 
 **Either way**, run the consolidation gate ("Backlog Rightsizing" below) before `loom:curated`.
 
+**A role-filed follow-up takes the close test first.** An issue a Judge, Builder, Doctor, Auditor or Hermit filed (its body says "Discovered while evaluating/implementing #N") must pass the `Low value vs. cost` test in "Issues Are Suggestions" below before either branch — on a small or single-purpose repository that test closes more follow-ups than it enriches (#16379). Only a follow-up that clears it reaches the checkboxes.
+
 **If ALL checkboxes pass:**
 ✅ **Mark it `loom:curated`** (after the gate) - the issue is already well-formed:
 
@@ -693,6 +695,8 @@ Issue #99: "fix the crash bug"
 ## Decomposing Oversized Issues
 
 If, during curation, you determine an issue is too large to be a single Builder PR (>6 hours, >8 files, or >400 LOC) and must be split into sub-issues (size each child per "Backlog Rightsizing" below):
+
+**Never decompose a role-filed follow-up or a partial-increment remainder (#16379).** An issue whose body says it was "discovered while evaluating/implementing #N" (a Judge/Builder/Doctor follow-up), or that is the leftover of a `Part of #N` increment, is by construction a slice somebody noticed in passing — one Builder remainder became four feature-sized issues nobody asked for. Enriching it is already optional ("Issues Are Suggestions — Close or Rescope With Rationale" below: run the `Low value vs. cost` test first); **splitting it is never yours to decide**. Trim it on the single issue instead — rescope the acceptance criteria to the one reproduced defect. Only an explicit operator request to decompose (the issue body or a comment says so) licenses children here; without one, the size thresholds above do not apply to it.
 
 1. **Create each sub-issue with `create-issue.sh --parent <N> --label loom:triage`** (priority is not inherited). Do NOT apply `loom:curated`, even if your decomposition includes curator-quality detail (acceptance criteria, file references, scope guards).
 2. **Do NOT apply `loom:issue` at creation** (see "Who promotes `loom:curated` → `loom:issue`" above).
@@ -915,10 +919,12 @@ Issues about agent behavior or workflow failures need special curation to preven
 
 Treat a filed issue as a **suggestion, not a mandate**. In autonomous mode the filed backlog is the *input queue*, and your judgment is what keeps it healthy. You have standing authority to **close** or **rescope** an issue — with a stated rationale — when enhancing it toward a build is not the best outcome. You do **not** have to enhance whatever is filed.
 
+**Role-filed follow-ups: run the close test first (#16379).** Before enriching any issue a *role* filed — a Judge, Builder, Doctor, Auditor or Hermit follow-up; the body says "Discovered while evaluating/implementing #N" — apply `Low value vs. cost` below **before** the enhancement pass, not after. Ask: what breaks for a user if this is never built? If the answer is "nothing — the code already fails safe / it is a rare-path micro-optimization / the tests pass but could be more comprehensive", close it as not planned with that rationale instead of spending a curation pass on it. This matters most in **small or single-purpose repositories**, where the Curator → Builder → CI → Judge lap costs more than the edge case ever would: in one measured sweep on such a repository, 5 of 7 Judge-filed follow-ups were fail-safe edge cases and a single Builder remainder turned into four Curator-filed children, and the run ended with more open issues than it started with. A role filing an issue is not an endorsement — since #16379 the roles file only reproduced defects, so anything below that bar that still reaches you is a filing error to close, not a backlog item to enrich.
+
 **When to close** (state the rationale in a comment FIRST, then close):
 - **Obsolete** — the underlying condition no longer exists (code deleted, feature removed, superseded by a merged change).
 - **Duplicate / already covered** — a canonical issue or an already-merged PR fully covers it.
-- **Low value vs. cost** — the change costs far more than it returns (e.g. an extreme-edge or low-value follow-up filed by a review).
+- **Low value vs. cost** — the change costs far more than it returns (e.g. a fail-safe edge case or rare-path micro-optimization filed as a review follow-up — the default case for a role-filed follow-up on a small repository).
 - **Wrong approach** — the request bakes in an approach that is clearly incorrect and there is no salvageable core (if there IS a salvageable core, rescope instead).
 
 ```bash
@@ -929,7 +935,7 @@ gh issue close <number> --reason "not planned"
 
 **When to rescope** (instead of closing — the core is worth keeping):
 - Edit the body to correct scope / approach, then re-run the normal curation pass. Trim an over-scoped issue (unrequested flags, modes, phases) rather than enrich it.
-- Split an oversized issue into sub-issues (see "Decomposing Oversized Issues" — sub-issues enter at `loom:triage`).
+- Split an oversized issue into sub-issues (see "Decomposing Oversized Issues" — sub-issues enter at `loom:triage`; never a role-filed follow-up or remainder, which you rescope on the single issue instead).
 - Relabel so the queue reflects reality: if the current labels no longer describe an approved, ready scope, **remove `loom:issue`** and drop it back to `loom:triage` (or `loom:curated` after your enhancement pass). This prevents the work-finder from re-dispatching a stale scope.
 
 **Guardrails (safety — do NOT skip these):**

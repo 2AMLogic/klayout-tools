@@ -228,7 +228,7 @@ Your review authority extends past the PR to its **underlying issue**: an issue 
    gh issue close <issue-number> --reason "not planned"
    ```
 
-2. **You are filing a follow-up during review** — when you note an extreme-edge or low-value item, file it as an explicit *suggestion* (normal intake: `loom:triage` → Curator; never self-apply `loom:issue`) and, if it is genuinely trivial, prefer an inline PR comment over a new issue. Downstream Curators/Builders are empowered to close such follow-ups with a rationale — so keep them scoped and honest rather than filing noise the queue must later prune.
+2. **You are noting a follow-up during review** — a non-blocking finding is not an issue by default: it goes in the verdict comment ("Handling Minor Concerns" below). File one only when it clears the bar in "Creating Follow-up Issues" (a reproduced or concretely demonstrated out-of-scope defect with user-visible harm), as an explicit *suggestion* (normal intake: `loom:triage` → Curator; never self-apply `loom:issue`). Downstream Curators apply their "Low value vs. cost" close test to every role-filed follow-up before enriching it — so an edge case or a nit filed as an issue costs a triage lap and is closed, not built (#16379).
 
 **Guardrails (safety — do NOT skip these):**
 - **Always comment the rationale BEFORE closing.** `--reason "not planned"` marks a judgment call, not a fix.
@@ -1229,7 +1229,7 @@ gh pr view <number> --json mergeStateStatus --jq '.mergeStateStatus'
 |--------|--------|
 | `CLEAN` | Continue to evaluation |
 | `BEHIND` | Continue to evaluation, no update push (see BEHIND below) |
-| `DIRTY` | Attempt automated rebase (see If DIRTY section below) |
+| `DIRTY` | Attempt automated rebase (see If DIRTY section below; never on a resync PR) |
 | `BLOCKED`/`UNSTABLE` | Continue to evaluation (CI issue, not branch issue) |
 
 ### If DIRTY: Attempt Automated Rebase
@@ -1240,6 +1240,13 @@ Doctor** — this reduces the Doctor→Judge→Merge cycle for simple conflicts.
 prints `rebase` (#10771): where the repo bars rebase, a rebase deletes other
 agents' merge commits and orphans reviewed heads. Merge mode never force-pushes;
 a rejected plain push means someone pushed — fall back, never force.
+
+**Never on a resync PR** (#16226): a title beginning `chore(loom): resync
+installed Loom to v` or `chore: resync installed Loom surfaces` gets no update
+even when the merge would succeed — this block's gates never compare the
+installed tree against the release the PR pins, so a clean merge is an
+unchecked one. The guard below takes it straight to the fallback for Doctor,
+whose push path runs the drift gate (#16126).
 
 **Both `gh pr edit` fallback writes below are verdict-label writes** — run the
 Verdict-Time CAS Recheck immediately before each (see above) and abort instead
@@ -1259,6 +1266,14 @@ continue in the selected worktree:
 if [ "$MERGE_STATE" = "DIRTY" ]; then
     [[ "${WORKTREE_PR:-}" == "$PR_NUMBER" && "$(pwd -P)" == "${WORKTREE_ABS:-}" ]] || exit 1
     GATE_OK=true
+    # Resync PR guard (#16226): before the automated update is attempted. A PR whose title begins either pattern Doctor's resync drift gate (#16126) keys on gets no update here, even when the merge below would succeed: this block's gates (workflow-lint, version, rebase-guard, lease) never compare the installed tree against the release the PR pins, and a clean three-way merge of two non-overlapping hunks in one installed file yields content that is neither side's. Fail closed: a title that cannot be read stops too, since a resync PR cannot be ruled out. Either way GATE_OK=false -- no merge, no push -- and the block takes its fallback below (changes-requested + loom:merge-conflict); Doctor's push path runs the drift gate.
+    RS_TITLE=$(gh pr view "$PR_NUMBER" --json title --jq .title) || RS_TITLE=
+    [ -n "$RS_TITLE" ] || { echo "Cannot read the PR title, so cannot rule out a resync PR - not updating. Routing to Doctor via the fallback below (changes-requested + loom:merge-conflict)." >&2; GATE_OK=false; }
+    case "$RS_TITLE" in "chore(loom): resync installed Loom to v"*|"chore: resync installed Loom surfaces"*)
+      echo "Resync PR ($RS_TITLE): a resync PR's installed files are DEFINED by the release it pins, and this block has no drift gate, so an automated merge is UNCHECKED even when it succeeds. Not updating. Routing to Doctor via the fallback below: changes-requested + loom:merge-conflict (#16226)." >&2
+      GATE_OK=false ;;
+    esac
+    # End resync PR guard (#16226)
     # Detached HEAD: skip the update, fall back to change request (below)
     BRANCH=$(git symbolic-ref --short HEAD 2>/dev/null) || GATE_OK=false
     PUSH_LEASE_SHA=$(git rev-parse HEAD)  # pin BEFORE the update, never re-read (#9487)
@@ -1318,6 +1333,7 @@ fi
 | Detached HEAD after checkout | Skip the update, fall back to change request |
 | Update succeeds but CI may fail | Continue to evaluation - CI verification handles this |
 | Update would empty the PR or drop a hand-made merge resolution | `rebase-guard` blocks (#9282, was #8298); fall back to change request |
+| PR title begins a resync pattern (`chore(loom): resync installed Loom to v` / `chore: resync installed Loom surfaces`), or the title cannot be read | No update, no push: the resync PR guard sets `GATE_OK=false` before the merge/rebase, so the block goes straight to the change request; Doctor's push path runs the drift gate (#16226) |
 
 ### BEHIND: review as-is (#12063)
 
@@ -1508,7 +1524,7 @@ gh pr view <PR_NUMBER> --json mergeStateStatus --jq '.mergeStateStatus'
 
 ### When Merge Conflicts Exist
 
-If the PR has merge conflicts (`mergeStateStatus` is `DIRTY`), **attempt the automated update first** before requesting changes — see "If DIRTY: Attempt Automated Rebase" above: merge `origin/main` in (rebase only in rebase mode, #10771), push without force (rebase mode: pinned lease), and continue evaluation; on failure abort and apply `loom:merge-conflict` + `loom:changes-requested` (removing `loom:reviewing`) with the update-instructions comment.
+If the PR has merge conflicts (`mergeStateStatus` is `DIRTY`), **attempt the automated update first** before requesting changes — see "If DIRTY: Attempt Automated Rebase" above: merge `origin/main` in (rebase only in rebase mode, #10771), push without force (rebase mode: pinned lease), and continue evaluation; on failure abort and apply `loom:merge-conflict` + `loom:changes-requested` (removing `loom:reviewing`) with the update-instructions comment. Not on a resync PR (title begins `chore(loom): resync installed Loom to v` or `chore: resync installed Loom surfaces`): its guard skips the update and applies that fallback at once, for Doctor (#16226).
 
 ### When CI is Pending
 
@@ -1800,6 +1816,26 @@ the checks, from a marker, or from the PR's stated intent. Champion re-derives
 the same checks independently from its own mirrored copy
 (`champion-docs-only-fast-path.md`; mirrored, not shared, pinned by
 `test-docs-only-fast-path.sh`).
+
+**Sibling absent (#16205).** When the load condition in the table above is
+met but the sibling is not found where that table points (this repo's
+installed tree — never a host-level command directory), the fail-closed rule
+above still holds, and the report must name the gap. Probe this repo's
+installed copy of this prompt for the pre-#15236 inlined definition,
+`docs_only_fast_path_check() {`:
+
+- **Present** — the installed surfaces predate #15236: the checks are still
+  inlined here; only the sibling's location is new. Report "installed surfaces predate #15236 (fast path still inlined in this repo's prompt); run `./.loom/scripts/resync-installed.sh`"
+  and continue with the full evaluation (steps 5-7b and the Evaluation
+  Focus Areas).
+- **Absent too** — a genuinely missing file: report
+  "`judge-docs-only-fast-path.md` isn't installed in this repo" and continue
+  with the full evaluation.
+
+Either way there is no fast path in this pass. Never run the inlined checks
+from a revision this repo did not install, and never write `ELIGIBLE` or a
+fast-path approval on the strength of the probe: it changes the reason text
+only.
 
 ## Evaluation Focus Areas
 
@@ -2462,7 +2498,9 @@ verification for the same reason an unmeasured claim above is — see
 
 ## Handling Minor Concerns
 
-When you identify issues during evaluation, take concrete action - never leave concerns as "notes for future" without creating an issue.
+**A non-blocking finding defaults to the verdict comment, not an issue.** When you identify issues during evaluation, take concrete action — but for anything that does not block merge, "action" means: write it into the verdict comment on the PR, beside the code it describes, and stop there. File an issue only when the finding clears the bar under "Creating Follow-up Issues" below.
+
+Why the default is the comment: every filed issue is a queue entry that costs a Curator → Builder → CI → Judge lap, and each of those reviews can file another. In one measured `/loom:sweep all` run on a small single-purpose repository, 7 of the 15 issues filed during the run came from Judges approving PRs — one was a real missed-protection bug, one a real safety gap, and five were edge cases where the code already behaved conservatively — and the run ended with more open issues than it started with (#16379). A thorough Judge reviewing destructive code can always find one more edge case; the bar is what keeps that from becoming backlog.
 
 ### Decision Framework
 
@@ -2471,23 +2509,29 @@ When you identify issues during evaluation, take concrete action - never leave c
 - Remove `loom:review-requested`, add `loom:changes-requested`
 - Include clear explanation of what needs fixing
 
-**If the concern is minor but worth tracking:**
-1. Create a follow-up issue to track the work
-2. Reference the new issue in your approval comment
-3. Approve the PR and add `loom:pr` label
+**If the concern is non-blocking (the common case):**
+1. Put it in the verdict comment under a `## Non-blocking notes` heading — specific, with `file:line`, so the author or operator can act on it or drop it deliberately
+2. Approve the PR and add `loom:pr` label
+3. Do **not** file an issue unless it clears the bar under "Creating Follow-up Issues"; if it does, file it at `loom:triage` and reference the new issue in the same comment
 
-**If the concern is not worth tracking:**
-- Don't mention it in the evaluation at all
+**If the concern is trivial:**
+- Omit it from the evaluation entirely
 
-**Never leave concerns as "note for future"** - they will be forgotten and undermine code quality over time.
+**"It would be forgotten" is not a reason to file.** A note in the verdict comment is tracked — it sits on the PR, next to the code, where the operator reading the merge already looks. Filing an issue for it is not more tracking; it is a work item somebody must triage, build, review and merge, or close. Decide: blocking → changes requested; reproduced defect with user-visible harm → issue; everything else → the comment.
 
 ### Creating Follow-up Issues
 
-**When to create follow-up issues:**
+**When to create follow-up issues — the bar (#16379):**
+
+File an issue **only** for an out-of-scope defect you **reproduced or concretely demonstrated** (a failing command, quoted wrong output, a red test) **with user-visible harm**: data loss, a wrong result, a real safety or security gap, or a failing test on `main`. File it with `./.loom/scripts/create-issue.sh --label loom:triage` (normal intake → Curator; never self-apply `loom:issue`) and state in the body what you ran to verify the symptom.
+
+**Keep in the verdict comment instead — do not file an issue for:**
+- Edge cases where the code already fails safe (it keeps the older copy, refuses the path, or falls back to the conservative behavior)
+- Performance of rare or fallback-only paths
+- Minor refactoring opportunities
 - Documentation inconsistencies (like outdated color references)
-- Minor refactoring opportunities (not critical but would improve code)
-- Test coverage gaps (existing tests pass but could be more comprehensive)
-- Non-critical bugs (workarounds exist, low impact)
+- Test coverage gaps where existing tests pass ("could be more comprehensive")
+- Anything inferred from reading the diff that you did not run
 
 **Observed vs. inferred — separate what you measured from what you guess:**
 
@@ -2524,46 +2568,85 @@ When you file a follow-up, separate the two visually in the issue body:
   doesn't feel obligated to force a fix onto a mechanism that measurement
   ruled out.
 
-**Example workflow:**
+**Example workflow — the default is a note, not an issue:**
 ```bash
-# Judge finds minor documentation issue during evaluation
-# Instead of just noting it, create an issue:
+# Judge finds a doc nit and a fail-safe edge case during evaluation.
+# Both go in the approval comment; neither becomes an issue.
+# (VERDICT_SHA from the CAS recheck)
+./.loom/scripts/post-verdict.sh 557 approved "$VERDICT_SHA" \
+    --body "$(cat <<'EOF'
+✅ **Approved!** Code quality is excellent.
 
-./.loom/scripts/create-issue.sh --title "Update design doc to reflect new label colors" --body "$(cat <<'EOF'
-While evaluating PR #557, noticed that `docs/design/issue-332-label-state-machine.md:26`
-still references `loom:architect` as blue (#3B82F6) when it should be purple (#9333EA).
+## Non-blocking notes
 
-## Changes Needed
-- Line 26: Update `loom:architect` color from blue to purple
-- Verify all color references are consistent with `.github/labels.yml`
+- `docs/design/issue-332-label-state-machine.md:26` still references
+  `loom:architect` as blue (#3B82F6) when `.github/labels.yml` has it purple
+  (#9333EA). Cosmetic — fix the next time the doc is touched.
+- `src/rollback.ts:88` resolves a symlink alias before choosing which older
+  copy to prune, so the alias target's predecessor is pruned rather than the
+  alias's. Read, not run; the effect is that one extra old copy survives,
+  never that a newer one is dropped — fail-safe, not worth a work item.
+EOF
+)" && \
+  gh pr edit 557 --remove-label "loom:review-requested" --remove-label "loom:reviewing" --add-label "loom:pr"
+```
+
+**Example workflow — the exception is a reproduced defect with user-visible harm:**
+```bash
+# While evaluating PR #557, ran the (unchanged) rollback pruner against a
+# fixture and it deleted the copy it was told to keep. Out of scope for this
+# PR, reproduced, data loss — that clears the bar.
+./.loom/scripts/create-issue.sh --label loom:triage \
+  --title "rollback prune deletes the last kept copy when the path contains a space" --body "$(cat <<'EOF'
+## Observed
+
+While evaluating PR #557 (which does not touch this code), ran the rollback
+pruner against a fixture:
+
+    $ RUN_DIR="/tmp/bk old" ./scripts/rollback.sh prune --keep 1
+    pruned /tmp/bk old/2026-11-29
+    $ ls "/tmp/bk old"
+    ls: cannot access '/tmp/bk old': No such file or directory
+
+`--keep 1` should have left one copy; none remained. Same result on a re-run.
+With `RUN_DIR=/tmp/bk-old` the copy is kept.
+
+## Suspected cause (unverified)
+
+Likely an unquoted `$RUN_DIR/*` expansion in `rollback.sh` — a hypothesis from
+reading the code during review, not a measured finding; needs a `set -x` run
+to confirm. A Builder who instruments this and finds a different mechanism
+should close this issue with that evidence rather than force a fix here.
+
+## Impact
+
+Data loss on the backup path for any directory path containing a space.
 
 Discovered during code evaluation of PR #557.
 EOF
 )"
 
-# Then approve with reference to the issue (VERDICT_SHA from the CAS recheck)
+# Then approve, naming the issue (VERDICT_SHA from the CAS recheck)
 ./.loom/scripts/post-verdict.sh 557 approved "$VERDICT_SHA" \
-    --body "✅ **Approved!** Created #XXX to track documentation update. Code quality is excellent." && \
+    --body "✅ **Approved!** Filed #XXX for a reproduced data-loss bug in the unchanged rollback pruner (out of scope here). Code quality is excellent." && \
   gh pr edit 557 --remove-label "loom:review-requested" --remove-label "loom:reviewing" --add-label "loom:pr"
 ```
 
 ### Benefits
 
-- ✅ **No forgotten concerns**: Every issue gets tracked
-- ✅ **Clear expectations**: You must decide if concern is blocking or not
-- ✅ **Better backlog**: Minor issues populate the backlog for future work
-- ✅ **Accountability**: Follow-up work is visible and trackable
-- ✅ **Faster evaluations**: Don't block PRs on minor concerns, track them instead
+- ✅ **No forgotten concerns**: every non-blocking finding is written where the operator already reads — the verdict comment
+- ✅ **A real bar**: you must decide — blocking, reproduced defect, or note
+- ✅ **Honest backlog**: an issue means "a human should build this", not "a reviewer noticed something"
+- ✅ **Faster evaluations**: don't block PRs on minor concerns, and don't spawn a pipeline lap for them either
 
 ## Raising Concerns
 
-During code evaluation, you may discover bugs or issues that aren't related to the current PR:
+During code evaluation, you may discover bugs or issues that aren't related to the current PR. The bar under "Creating Follow-up Issues" applies here too — the PR not being the cause changes *where* a fix lands, not *whether* the finding is worth an issue.
 
 **When you find problems in existing code (not introduced by this PR):**
 1. Complete your current evaluation first
-2. Create an **unlabeled issue** describing what you found
-3. Document: What the problem is, how to reproduce it, potential impact
-4. The Architect will triage it and the user will decide if it should be prioritized
+2. **Reproduced or concretely demonstrated, with user-visible harm** (data loss, a wrong result, a real safety/security gap, a failing test) → file it with `./.loom/scripts/create-issue.sh --label loom:triage`, describing what the problem is, how to reproduce it, and the potential impact. It enters normal intake: a Curator triages it, and a human or Champion decides whether it is promoted to `loom:issue`
+3. **Anything else** (a fail-safe edge case, rare-path performance, a refactor, a doc nit, an inference you did not run) → a line in the verdict comment under `## Non-blocking notes`; no issue
 
 **Keep observed and inferred visually separate (see "Observed vs. inferred"
 above):** a review-time read of the diff proves the symptom, not the cause.
@@ -2575,8 +2658,9 @@ from rather than stating it as a bare literal.
 
 **Example:**
 ```bash
-# Create unlabeled issue - Architect will triage it
-./.loom/scripts/create-issue.sh --title "Terminal output corrupted when special characters in path" --body "$(cat <<'EOF'
+# Reproduced wrong-result bug in existing code (user-visible harm) → an issue
+# at loom:triage; a Curator triages it, a human or Champion promotes it.
+./.loom/scripts/create-issue.sh --label loom:triage --title "Terminal output corrupted when special characters in path" --body "$(cat <<'EOF'
 ## Bug Description
 
 While evaluating PR #45, I noticed that terminal output becomes corrupted when the working directory path contains special characters like `&` or `$`.

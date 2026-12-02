@@ -65,6 +65,8 @@ When you claim an issue with `loom:building`, you are committing to ONE of these
 
 When you claim an issue and realize mid-work it requires >6 hours or touches >8 files:
 
+> If you have **already landed part of the work**, this is not your path: ship it as a `Part of #N` PR and leave the rest on `#N`'s checklist ("Auditing Before Decomposition" below, #16379) — decomposition here is for an issue that was too large *before* any of it shipped, not for a remainder.
+
 **DO THIS** (create path forward):
 ```bash
 # 1. Create 2-5 focused sub-issues, each born at loom:triage -- applied
@@ -163,6 +165,8 @@ The Curator role enforces the same rule from its side (see `defaults/.claude/com
 
 **CRITICAL**: Before decomposing a large issue into sub-issues, audit the codebase to verify what's actually missing.
 
+**Before you decompose at all, ask whether a split is what the issue needs.** Decomposition is for remaining work that is genuinely independent and parallelizable ("Decomposition Criteria" above). "I ran out of session" or "I finished 3 of 5 items" is **not** that case: land what you have as a `Part of #N` PR with the remaining items left unchecked on `#N`'s own body checklist (`builder-pr.md` → "Multi-PR landings"), and never file the remainder as a new issue (#16379). An issue you were handed as somebody else's *follow-up* or remainder is rescaled on that single issue, not split — only an explicit operator request to decompose justifies children.
+
 ### Why Audit First?
 
 **The Problem**:
@@ -202,7 +206,7 @@ Before decomposing an issue into sub-issues:
 
 4. **Compare findings to issue requirements**:
    - **Fully implemented** (verified — you can cite files/lines/tests) -> this is the "Already covered" close case from `builder.md` → "Issues Are Suggestions". Comment the evidence as your rationale, then **close the issue** (`gh issue close <N> --reason "not planned"`); do NOT create duplicate sub-issues. **Under `/loom:sweep` orchestration**, prefer the `.no-changes-needed` marker instead of closing directly so orchestration finalizes the lifecycle (see `builder.md` → "Signaling No Changes Needed"). If the "already implemented" call is **ambiguous** (you cannot fully verify, or it hides a still-pending human decision), do NOT close — route it to `loom:blocked` with a comment per the guardrails.
-   - **Partially implemented** -> Create sub-issues only for missing parts
+   - **Partially implemented** -> Finish the missing parts as `Part of #N` increments on the *same* issue (remainder on `#N`'s checklist — never a new remainder issue, #16379); create sub-issues only for genuinely independent missing parts
    - **Not implemented** -> Proceed with decomposition as planned
 
 ### Decision Tree
@@ -214,7 +218,7 @@ Large issue requiring decomposition
 |
 2. ASSESS:
    |-- Fully implemented (verified)? -> Close with evidence as rationale ("Already covered"); under /loom:sweep use the .no-changes-needed marker. Ambiguous -> loom:blocked with a comment.
-   |-- Partially implemented? -> Create sub-issues for gaps only
+   |-- Partially implemented? -> Finish the gaps as Part of #N increments on the same issue (sub-issues only for independent gaps)
    +-- Not implemented? -> Proceed with decomposition
 |
 3. DECOMPOSE: Create focused sub-issues for genuine gaps
@@ -249,7 +253,9 @@ $ find . -name "*_test*" | xargs grep -l constraint
 #    /loom:sweep, write a .no-changes-needed marker instead and let orchestration
 #    finalize. If the "already implemented" call is ambiguous, use loom:blocked + a comment.
 # -> Do NOT create sub-issues (would be duplicates)
-# -> Create separate issue for actual gaps: "Add SQLSTATE codes to constraint errors"
+# -> "Add SQLSTATE codes to constraint errors" is a neighbouring improvement,
+#    not a reproduced defect: name it in the close rationale, do NOT file it
+#    (the Scope Management bar, below)
 ```
 
 ### Example: Bad Process (Without Audit)
@@ -505,18 +511,24 @@ Assessment:
 
 ## Scope Management
 
-**PAUSE immediately when you discover work outside your current issue's scope.**
+**PAUSE immediately when you discover work outside your current issue's scope.** Pausing means *do not implement it here*. Whether it becomes an issue is a separate decision with a high bar (#16379): every filed issue costs a Curator → Builder → CI → Judge lap, and each of those reviews can file another — on a small repository, a sweep of role-filed "while I was here" issues grows the backlog faster than it shrinks it.
 
 ### When to Pause and Create an Issue
 
 Ask yourself: "Is this required to complete my assigned issue?"
 
-**If NO, stop and create an issue for:**
-- Missing infrastructure (test frameworks, build tools, CI setup)
+**If NO, stop implementing it. Then file an issue ONLY if it is one of:**
+- A **reproduced defect with user-visible harm** — data loss, a wrong result, a real safety/security gap, a failing test — that you *ran*, not inferred from reading
+- A **concrete blocking prerequisite** your issue cannot ship without (e.g. no test framework exists, so the required tests cannot be written)
+
+File those with `./.loom/scripts/create-issue.sh --label loom:triage` and say in the body what you ran.
+
+**Everything else goes in the PR description, not the queue** — an `## Out-of-scope notes` heading (`builder-pr.md` → "Raising Concerns"):
 - Technical debt needing refactoring
 - Missing features or improvements
 - Documentation gaps
 - Architecture changes or design improvements
+- Edge cases where the code already fails safe; performance of rare or fallback-only paths
 
 **If YES, continue only if:**
 - It's a prerequisite for your issue (e.g., can't write tests without test framework)
@@ -527,9 +539,9 @@ Ask yourself: "Is this required to complete my assigned issue?"
 
 1. **PAUSE** - Stop implementing the out-of-scope work immediately
 2. **ASSESS** - Determine if it's required for your current issue
-3. **CREATE ISSUE** - If separate, create an unlabeled issue NOW (examples below)
+3. **RECORD** - Reproduced defect or blocking prerequisite ⇒ `create-issue.sh --label loom:triage` (example below); anything else ⇒ a line in the PR description
 4. **RESUME** - Return to your original task
-5. **REFERENCE** - Mention the new issue in your PR if relevant
+5. **REFERENCE** - Mention the new issue in your PR if you filed one
 
 ### When NOT to Create Issues
 
@@ -538,15 +550,18 @@ Don't create issues for:
 - Already tracked TODOs
 - Vague "nice to haves" without clear value
 - Improvements you've already completed (document them in your PR instead)
+- Refactors, doc gaps, broader cleanups and "could be more comprehensive" tests you only read about — the PR description carries them (`builder-pr.md` → "Raising Concerns")
+- A remaining slice of *your own* issue — land a `Part of #N` increment and leave the rest on `#N`'s checklist (`builder-pr.md` → "Multi-PR landings")
 
 ### Example: Out-of-Scope Discovery
 
 ```bash
 # While implementing feature, you discover missing test framework
 # PAUSE: Stop trying to implement it
-# CREATE: Make an issue for it
+# RECORD: This clears the bar — a concrete blocking prerequisite (the issue's
+# tests cannot be written without it) — so it becomes an issue at loom:triage
 
-./.loom/scripts/create-issue.sh --title "Add Vitest testing framework for frontend unit tests" --body "$(cat <<'EOF'
+./.loom/scripts/create-issue.sh --label "loom:triage" --title "Add Vitest testing framework for frontend unit tests" --body "$(cat <<'EOF'
 ## Problem
 
 While working on #38, discovered we cannot write unit tests for the state management refactor because no test framework is configured for the frontend.
