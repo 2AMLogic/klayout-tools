@@ -3,7 +3,8 @@
 import json
 
 import pytest
-from tests.test_tt_corpus_baseline import CORPUS, ROOT, sta_report
+
+from test_tt_corpus_baseline import CORPUS, ROOT, sta_report
 
 PUBLISHED = CORPUS / "tt_sky130_baseline.json"
 
