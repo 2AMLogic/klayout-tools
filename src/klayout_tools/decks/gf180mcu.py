@@ -535,6 +535,7 @@ from . import (
     TapDistanceSpec,
     UnsupportedDeviceMarker,
 )
+from .extraction_resistor_well import ResistorWell
 from .gf180mcu_bond_pad import BOND_PAD_GUIDELINE_UNMODELED_RULES
 from .gf180mcu_lvs_provenance import (
     _GF180MCU_MOS_LVS_SOURCE_PATH,
@@ -2818,19 +2819,19 @@ UNMODELED_VOLTAGE_MARKERS: dict[tuple[int, int], str] = {
 #     end
 #
 # The three values share one drawn geometry (like `MIM_CAP` above), so one
-# entry carries all three via `flavour_option="poly_res"` (#595); three
-# entries would each cut the same shape. The default stays the PDK's own
-# `POLY_RES = $poly_res || '1k'` (open_pdks: "...1k high sheet rho poly").
+# entry carries all three via `flavour_option="poly_res"` (#595). Default: the
+# PDK's `POLY_RES = $poly_res || '1k'` (open_pdks: "...1k high sheet rho poly").
 # Like upstream it requires `SAB` + `Resistor`, not `Pplus`.
 #
 # `ppolyf_u_1k_6p0` (issue #8351): upstream splits that body on `dualgate`
 # (55/0) -- `ppolyf_u_h` is `.not(dualgate)`, `ppolyf_u_6p0_h` is
-# `.and(dualgate)` -- and extracts the latter as `ppolyf_u_{1k,2k,3k}_6p0`
-# under the same `case POLY_RES`. So `ppolyf_u_1k` excludes Dualgate and a
-# sibling entry requires it, with its own `poly_res` flavours: every
-# selection keeps the 3.3 V and 6 V classes distinct, and a reference mixing
-# the two is a different-geometry pair, not one unsatisfiable family.
-# Inside DNWELL (`_dw`, `_6p0_dw`) both still extract nothing (#8355).
+# `.and(dualgate)` -- and extracts the latter as `ppolyf_u_{1k,2k,3k}_6p0`.
+# Inside DNWELL (#8355, `CONSIDER_DN_DW_FEATURES`) `ppolyf_u[_6p0]_dw_h =
+# poly2.and(res_mk).and(dnwell).and(resistor)...` (no SAB) extracts as
+# `ppolyf_u_<n>k[_6p0]_dw` with `'W' => dnwell`. Each of the four is its own
+# `poly_res` family, so a reference mixing them is satisfiable. DNWELL is
+# judged per whole body (`ResistorWell`): a body crossing its edge is
+# neither, as upstream's one-head fragments extract nothing.
 #
 # Drawn metal resistors `rm1`/`rm2`/`rm3` and the `tm6k`/`tm9k`/`tm11k`/
 # `tm30k` top-metal flavour set (issue #1640, the gf180mcu counterpart of
@@ -3057,6 +3058,48 @@ def _poly_res_flavours(suffix: str) -> tuple[ResistorFlavour, ...]:
     return tuple(
         ResistorFlavour(value=v, name=f"ppolyf_u_{v}{suffix}", sheet_rho_ohm_sq=rho)
         for v, rho in (("1k", 1000.0), ("2k", 2000.0), ("3k", 3000.0))
+    )
+
+
+# DNWELL (12/0) and its contacted n-tap, `general_derivations.lvs`'s
+# `ntap_dw = ncomp.not(lvpwell).and(dnwell).not(res_mk)` (#8355).
+_DNWELL_OUTSIDE = ResistorWell((12, 0))
+_DNWELL_INSIDE = ResistorWell(
+    (12, 0),
+    inside=True,
+    tap_requires=((22, 0), (32, 0)),  # Comp, Nplus
+    tap_excludes=((204, 0), (110, 5)),  # LVPWELL, RES_MK
+)
+
+
+def _high_sheet_poly(dualgate: bool, inside: bool) -> ResistorDevice:
+    """`ppolyf_u_1k[_6p0][_dw]`, the runset's `ppolyf_u[_6p0][_dw]_h`.
+
+    SAB is required outside DNWELL only (the `_dw` bodies drop `.and(sab)`);
+    Dualgate selects the 6.0 V area (#8351); a body crossing the DNWELL edge
+    is neither (#8355). W is the substrate outside, the DNWELL net inside.
+    """
+    suffix = ("_6p0" if dualgate else "") + ("_dw" if inside else "")
+    dualgate_layer = ((55, 0),)  # Dualgate
+    return ResistorDevice(
+        name=f"ppolyf_u_1k{suffix}",  # gf180mcu_fd_pr__ppolyf_u_1k* ('1k' default)
+        body=(30, 0),  # Poly2
+        marker=(110, 5),  # RES_MK
+        sheet_rho_ohm_sq=1000.0,  # res_extraction.lvs 'when 1k'
+        requires=(() if inside else ((49, 0),))  # SAB
+        + ((62, 0),)  # Resistor
+        + (dualgate_layer if dualgate else ()),
+        excludes=((22, 0), (32, 0))  # Comp (a gate), Nplus (npolyf_*)
+        + (() if dualgate else dualgate_layer),
+        bulk_to_substrate=not inside,  # 'W' => sub outside, 'W' => dnwell inside
+        terminal_enclosure_um=0.22,
+        flavour_option="poly_res",
+        flavours=_poly_res_flavours(suffix),
+        well=_DNWELL_INSIDE if inside else _DNWELL_OUTSIDE,
+        provenance=_gf180mcu_lvs_provenance(
+            "libs.tech/klayout/tech/lvs/rule_decks/res_extraction.lvs",
+            f"gf180mcu_fd_pr__ppolyf_u_1k{suffix}",
+        ),
     )
 
 
@@ -3380,55 +3423,12 @@ EXTRACTION_DECK = ExtractionDeck(
                 "gf180mcu_fd_pr__ppolyf_u",
             ),
         ),
-        # High-sheet-rho flavour (issue #299, made caller-selectable by #595),
-        # see the module docstring's `ppolyf_u_1k` note for the derivation.
-        # `sheet_rho_ohm_sq`/`name` below are the PDK's own '1k' default (used
-        # when a caller passes no `poly_res` `deck_options` override);
-        # `flavours` also declares the `2k`/`3k` siblings selectable via
-        # `flavour_option="poly_res"` (`klt extract --deck-option
-        # poly_res=2k`) -- all three share *identical* drawn geometry, so this
-        # is a deck-option selection, not a `requires`/`excludes` split.
-        ResistorDevice(
-            name="ppolyf_u_1k",  # gf180mcu_fd_pr__ppolyf_u_1k (POLY_RES='1k' default)
-            body=(30, 0),  # Poly2
-            marker=(110, 5),  # RES_MK
-            sheet_rho_ohm_sq=1000.0,  # res_extraction.lvs 'when 1k', see above
-            requires=(
-                (49, 0),  # SAB      -- unsalicided, same as the base ppolyf_u
-                (62, 0),  # Resistor -- the high-sheet-rho marker itself
-            ),
-            excludes=(
-                (22, 0),  # Comp   -- a marked gate is a transistor
-                (32, 0),  # Nplus  -> npolyf_* devices, not this one
-                (12, 0),  # DNWELL -> the `_dw` (deep-nwell) device variants
-                (55, 0),  # Dualgate -> the `_6p0` entry below (issue #8351)
-            ),
-            bulk_to_substrate=True,  # upstream extracts it with 'W' => sub
-            terminal_enclosure_um=0.22,
-            flavour_option="poly_res",
-            flavours=_poly_res_flavours(""),
-            provenance=_gf180mcu_lvs_provenance(
-                "libs.tech/klayout/tech/lvs/rule_decks/res_extraction.lvs",
-                "gf180mcu_fd_pr__ppolyf_u_1k",
-            ),
-        ),
-        # 6.0 V-area sibling (issue #8351): the same body inside Dualgate,
-        # upstream's `ppolyf_u_6p0_h`; see the module docstring's note.
-        ResistorDevice(
-            name="ppolyf_u_1k_6p0",  # gf180mcu_fd_pr__ppolyf_u_1k_6p0
-            body=(30, 0),  # Poly2
-            marker=(110, 5),  # RES_MK
-            sheet_rho_ohm_sq=1000.0,  # res_extraction.lvs 'when 1k'
-            requires=((49, 0), (62, 0), (55, 0)),  # SAB, Resistor, Dualgate
-            excludes=((22, 0), (32, 0), (12, 0)),  # Comp, Nplus, DNWELL (#8355)
-            bulk_to_substrate=True,
-            terminal_enclosure_um=0.22,
-            flavour_option="poly_res",
-            flavours=_poly_res_flavours("_6p0"),
-            provenance=_gf180mcu_lvs_provenance(
-                "libs.tech/klayout/tech/lvs/rule_decks/res_extraction.lvs",
-                "gf180mcu_fd_pr__ppolyf_u_1k_6p0",
-            ),
+        # High-sheet-rho poly (#299, #595): 3.3 V / Dualgate (#8351), outside /
+        # inside DNWELL (#8355); see `_high_sheet_poly` and the docstring note.
+        *(
+            _high_sheet_poly(dualgate, inside)
+            for inside in (False, True)
+            for dualgate in (False, True)
         ),
         # eFuse (issue #4312): `efuse_extraction.lvs` extracts anode, link and
         # cathode from one poly2 bar inside `efuse_mk` (the split-terminal

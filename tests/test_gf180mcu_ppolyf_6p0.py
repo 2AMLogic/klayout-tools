@@ -120,11 +120,12 @@ def test_mixed_voltage_layout_keeps_both_classes(tmp_path: Path, poly_res: str) 
 
 
 def test_deck_declares_6p0_family_beside_the_3v3_family() -> None:
-    """Two separate `poly_res` families: grouping is per voltage area."""
+    """Two separate `poly_res` families: grouping is per voltage area (the
+    DNWELL `_dw` families of #8355 are pinned in `test_gf180mcu_ppolyf_dw.py`)."""
     names = {
         r.name: [f.name for f in r.flavours]
         for r in get_extraction_deck("gf180mcu").resistors
-        if r.flavour_option == "poly_res"
+        if r.flavour_option == "poly_res" and not r.name.endswith("_dw")
     }
     assert names == {
         "ppolyf_u_1k": ["ppolyf_u_1k", "ppolyf_u_2k", "ppolyf_u_3k"],

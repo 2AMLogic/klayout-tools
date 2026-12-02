@@ -35,6 +35,11 @@ from typing import Any
 
 from .._jsonnum import is_int
 from .extraction_inductor import InductorDevice
+from .extraction_resistor_well import (
+    ResistorWell,
+    check_resistor_well,
+    resistor_well_layers,
+)
 from .rules import RuleProvenance
 
 
@@ -99,28 +104,15 @@ class ResistorDevice:
     PDK/DRM source it came from inline, the same way the DRC decks cite
     rule ids.
 
-    ``fixed_offset_ohm`` (issue #518) is an optional second coefficient: a
-    per-instance resistance added on top of ``L / W * sheet_rho_ohm_sq``,
-    for a precision-resistor flavour whose real PDK model composes a
-    length-scaling *body* term with a fixed-length *head*/end-effect term
-    at the metal-to-resistor contact (sky130's ``res_high_po``'s SPICE
-    ``.subckt`` wires an ``rhead`` sub-resistor -- a constant contact
-    resistance, independent of the segment's own drawn length -- in series
-    with an ``rbody`` sub-resistor that scales with drawn length). KLayout's
-    ``kdb.DeviceExtractorResistor``/``...ResistorWithBulk`` constructors
-    only take one sheet-rho coefficient, so -- mirroring
-    ``CapacitorDevice.perim_cap_f_um``'s post-extraction correction using
-    the already-computed ``A``/``P`` device parameters -- this is *not*
-    threaded into that constructor call: ``extract.py``'s
-    ``_apply_device_parameter_corrections`` reads the already-computed ``R``
-    device parameter back and rewrites it in place to ``L / W *
-    sheet_rho_ohm_sq + fixed_offset_ohm`` after extraction, before the
-    netlist reaches the SPICE writer or ``klt lvs``'s comparer (issue
-    #521). Defaults to ``0.0``, which reproduces ``R = L / W *
-    sheet_rho_ohm_sq`` only -- today's behaviour, bit-for-bit. A deck that
-    transcribes (or, as for sky130's ``res_high_po``, measures via ngspice
-    against) its PDK's composite head-plus-body resistor model should set
-    this rather than leave the fixed head/end term silently dropped.
+    ``fixed_offset_ohm`` (issue #518) is an optional per-instance resistance
+    added to ``L / W * sheet_rho_ohm_sq``, for a PDK model that puts a
+    fixed *head* term in series with the length-scaling *body* (sky130's
+    ``res_high_po`` ``rhead`` + ``rbody``). KLayout's resistor extractors
+    take one sheet-rho coefficient, so ``extract.py``'s
+    ``_apply_device_parameter_corrections`` rewrites the computed ``R`` after
+    extraction, before the SPICE writer or ``klt lvs`` comparer sees it
+    (issue #521), like ``CapacitorDevice.perim_cap_f_um``. ``0.0`` (default)
+    leaves ``R = L / W * sheet_rho_ohm_sq`` unchanged.
 
     ``end_term_ohm_um``/``width_offset_um`` (issue #2652) are two more
     optional coefficients covering a composite PDK resistor model
@@ -200,6 +192,10 @@ class ResistorDevice:
     contacted substrate-tie ring names the bulk net, else the synthesized
     ``substrate_net`` global is used.
 
+    ``well`` (issue #8355, a :class:`ResistorWell`) classifies each whole
+    body against a well layer: outside, fully inside (``W`` on the well
+    conductor) or crossing (no device). See ``extraction_resistor_well``.
+
     ``flavour_option``/``flavours`` (issue #595) declare an optional,
     caller-selectable **sheet-rho flavour set** for a resistor family whose
     members share *identical* recognition geometry -- the same
@@ -260,8 +256,10 @@ class ResistorDevice:
     terminal_enclosure_um: float = 0.0
     anode_marker: tuple[int, int] | None = None
     ignored_parameters: tuple[str, ...] = ()
+    well: ResistorWell | None = None
 
     def __post_init__(self) -> None:
+        check_resistor_well(self)
         if self.topology not in RESISTOR_TOPOLOGIES:
             raise ValueError(
                 f"ResistorDevice '{self.name}': unknown topology "
@@ -991,6 +989,7 @@ class ExtractionDeck:
             layers.update(resistor.excludes)
             # filter(None, ...) keeps this ratcheted function's complexity put.
             layers.update(filter(None, (resistor.terminal, resistor.anode_marker)))
+            layers.update(resistor_well_layers(resistor))
         for diode in self.diodes:
             layers.add(diode.marker)
             layers.update(diode.anode_requires)
