@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -164,3 +165,78 @@ def test_judge_app_trust_step_adds_once_and_refuses_a_missing_list(tmp_path) -> 
     assert refused.returncode != 0
     assert "refusing to invent one" in refused.stderr
     assert json.loads(path.read_text(encoding="utf-8")) == {"forge": {"type": "auto"}}
+
+
+def _run_verifier_against_stub(
+    tmp_path: Path, exit_code: int
+) -> tuple[subprocess.CompletedProcess, list[str]]:
+    """Run the verifier step's script the way GitHub runs a `run:` block on
+    Linux (`bash -e`), with `$RUNNER_TEMP/loom-daemon` a stub that records
+    its argv and exits `exit_code` -- never the real binary."""
+    argv_log = tmp_path / "argv.txt"
+    stub = tmp_path / "loom-daemon"
+    stub.write_text(
+        "#!/bin/sh\n"
+        f"printf '%s\\n' \"$@\" > {shlex.quote(str(argv_log))}\n"
+        f"exit {exit_code}\n"
+    )
+    stub.chmod(0o755)
+    workflow = yaml.safe_load((WORKFLOWS / "merge-group-check.yml").read_text())
+    (verifier,) = [
+        step
+        for step in workflow["jobs"]["group-check"]["steps"]
+        if "forge merge-queue group-check" in step.get("run", "")
+    ]
+    script = tmp_path / "verify.sh"
+    script.write_text(verifier["run"])
+    result = subprocess.run(
+        ["bash", "-e", str(script)],
+        env={
+            **os.environ,
+            "RUNNER_TEMP": str(tmp_path),
+            "GH_TOKEN": "stub-token",
+            "GH_REPO": "owner/name",
+            "GROUP_SHA": "d63a4b73e028",
+        },
+        capture_output=True,
+        text=True,
+    )
+    return result, argv_log.read_text().splitlines()
+
+
+@pytest.mark.parametrize(
+    ("stub_exit", "job_exit", "notice"),
+    [
+        pytest.param(0, 0, False, id="posted-success"),
+        # Run 46669116494, job 142719141589 (d63a4b73e): the first run of
+        # every merge group posts the pending status and exits 6 -- 273 red
+        # "pending" jobs in #8490's audit window.
+        pytest.param(6, 0, True, id="posted-pending-d63a4b73e"),
+        # PR #8385's later verifier run (43ab068df): a real refusal.
+        pytest.param(1, 1, False, id="posted-failure-43ab068df"),
+        pytest.param(3, 3, False, id="nothing-confirmed-posted"),
+        pytest.param(2, 2, False, id="unknown-code"),
+    ],
+)
+def test_only_a_posted_pending_status_leaves_the_job_green(
+    tmp_path: Path, stub_exit: int, job_exit: int, notice: bool
+) -> None:
+    """`group-check` exits 6 when it has posted the *pending* status. The
+    required check is the `loom/merge-authorization` commit status, not this
+    job, so a green job on 6 weakens nothing -- while every other non-zero
+    code (a posted failure, nothing confirmed, anything unknown) must still
+    redden it."""
+    result, argv = _run_verifier_against_stub(tmp_path, stub_exit)
+    assert result.returncode == job_exit, result.stdout + result.stderr
+    assert ("::notice::" in result.stdout) is notice
+    if notice:
+        assert "pending" in result.stdout
+    assert argv == [
+        "forge",
+        "merge-queue",
+        "group-check",
+        "--commit",
+        "d63a4b73e028",
+        "--repo",
+        "owner/name",
+    ]

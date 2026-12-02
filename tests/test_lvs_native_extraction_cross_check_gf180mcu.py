@@ -744,14 +744,14 @@ def test_ldmos_matches_native_deck(
 # under-covering.
 # --------------------------------------------------------------------------- #
 
-#: Upstream `rule_id`s this module reaches a verdict for, one way or another --
-#: hand-maintained, like the sky130 module's `_CROSS_CHECK_VERDICT_RULE_IDS`.
+#: Hand-maintained verdict set, like the sky130 module's same-named one.
 _CROSS_CHECK_VERDICT_RULE_IDS = frozenset(
     {
         "gf180mcu_fd_pr__nfet_03v3",  # agrees
         "gf180mcu_fd_pr__pfet_03v3",  # agrees
         "gf180mcu_fd_pr__ppolyf_u",  # agrees
         "gf180mcu_fd_pr__ppolyf_u_1k",  # agrees (native's own default flavour)
+        "gf180mcu_fd_pr__ppolyf_u_1k_6p0",  # agrees (test_gf180mcu_ppolyf_6p0.py)
         "gf180mcu_fd_pr__rm1",  # agrees
         "gf180mcu_fd_pr__rm2",  # agrees
         "gf180mcu_fd_pr__rm3",  # agrees

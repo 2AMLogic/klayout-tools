@@ -31,7 +31,11 @@ from .signoff_attest import (
 from .signoff_attest_command import new_command_runner
 from .signoff_attest_drift import drift_result
 from .signoff_attest_env import klt_shim_scope
-from .signoff_attest_input import attestation_block, normalized_description
+from .signoff_attest_input import (
+    attestation_block,
+    attestation_provenance,
+    normalized_description,
+)
 from .signoff_attest_item2_inputs import (
     bound_input,
     input_checks,
@@ -342,13 +346,9 @@ def build_stream_attestation(
         )
     else:
         input_binding = _input_binding(streams, multi, stream_hash)
-    provenance: dict[str, Any] = {
-        "klt_version": build_version(),
-        "klayout_version": klayout_version(),
-        "pdk": None,
-        "deck": None,
-        "input": input_binding,
-    }
+    provenance = attestation_provenance(
+        build_version(), klayout_version(), input_binding
+    )
     if generator is not None:
         regeneration: dict[str, Any] = {
             "generator": generator,

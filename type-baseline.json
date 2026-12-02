@@ -45,90 +45,6 @@
       "count": 1
     },
     {
-      "file": "src/klayout_tools/cli/cells_cmd.py",
-      "code": "arg-type",
-      "message": "Argument 2 to \"render_table\" has incompatible type \"list[tuple[str, Any, str, str, str, str, str, str]]\"; expected \"list[tuple[str, ...]]\"",
-      "count": 1
-    },
-    {
-      "file": "src/klayout_tools/cli/economy_cmd.py",
-      "code": "arg-type",
-      "message": "Argument 2 to \"render_table\" has incompatible type \"list[tuple[Any, str, str, str]]\"; expected \"list[tuple[str, ...]]\"",
-      "count": 1
-    },
-    {
-      "file": "src/klayout_tools/cli/kb_cmd.py",
-      "code": "arg-type",
-      "message": "Argument 2 to \"render_table\" has incompatible type \"list[tuple[Any | str, Any | str, Any | str]]\"; expected \"list[tuple[str, ...]]\"",
-      "count": 1
-    },
-    {
-      "file": "src/klayout_tools/cli/layers_cmd.py",
-      "code": "assignment",
-      "message": "Incompatible types in assignment (expression has type \"tuple[str, str, str, str, str, str, str, str]\", variable has type \"tuple[str, str, str, str, str]\")",
-      "count": 1
-    },
-    {
-      "file": "src/klayout_tools/cli/layers_cmd.py",
-      "code": "assignment",
-      "message": "Incompatible types in assignment (expression has type \"tuple[str, str, str, str, str, str, str]\", variable has type \"tuple[str, str, str, str, str]\")",
-      "count": 1
-    },
-    {
-      "file": "src/klayout_tools/cli/pdk_cmd.py",
-      "code": "arg-type",
-      "message": "Argument 2 to \"render_table\" has incompatible type \"list[tuple[Any, Any | str, str, str]]\"; expected \"list[tuple[str, ...]]\"",
-      "count": 1
-    },
-    {
-      "file": "src/klayout_tools/cli/pdk_cmd.py",
-      "code": "arg-type",
-      "message": "Argument 2 to \"render_table\" has incompatible type \"list[tuple[Any, str, str]]\"; expected \"list[tuple[str, ...]]\"",
-      "count": 2
-    },
-    {
-      "file": "src/klayout_tools/cli/pdk_cmd.py",
-      "code": "arg-type",
-      "message": "Argument 2 to \"render_table\" has incompatible type \"list[tuple[Any, str]]\"; expected \"list[tuple[str, ...]]\"",
-      "count": 1
-    },
-    {
-      "file": "src/klayout_tools/cli/pdk_cmd.py",
-      "code": "assignment",
-      "message": "Incompatible types in assignment (expression has type \"tuple[Any, str, str, str]\", variable has type \"tuple[Any, str, str]\")",
-      "count": 1
-    },
-    {
-      "file": "src/klayout_tools/cli/pdk_cmd.py",
-      "code": "assignment",
-      "message": "Incompatible types in assignment (expression has type \"tuple[str, str, str, str]\", variable has type \"tuple[str, str, str]\")",
-      "count": 1
-    },
-    {
-      "file": "src/klayout_tools/cli/ring_check_cmd.py",
-      "code": "arg-type",
-      "message": "Argument 2 to \"render_table\" has incompatible type \"list[tuple[Any, Any, Any, str, Any]]\"; expected \"list[tuple[str, ...]]\"",
-      "count": 1
-    },
-    {
-      "file": "src/klayout_tools/cli/seam_check_cmd.py",
-      "code": "arg-type",
-      "message": "Argument 2 to \"render_table\" has incompatible type \"list[tuple[str, str, str, str, str]]\"; expected \"list[tuple[str, ...]]\"",
-      "count": 1
-    },
-    {
-      "file": "src/klayout_tools/cli/stats_cmd.py",
-      "code": "arg-type",
-      "message": "Argument 2 to \"render_table\" has incompatible type \"list[tuple[str, str, Any | str, str, str, str, str, str]]\"; expected \"list[tuple[str, ...]]\"",
-      "count": 1
-    },
-    {
-      "file": "src/klayout_tools/cli/synthesize_cmd.py",
-      "code": "arg-type",
-      "message": "Argument 2 to \"render_table\" has incompatible type \"list[tuple[Any, str, str, str, str, str, str, Any | str]]\"; expected \"list[tuple[str, ...]]\"",
-      "count": 1
-    },
-    {
       "file": "src/klayout_tools/coverage.py",
       "code": "union-attr",
       "message": "Item \"None\" of \"Any | None\" has no attribute \"__iter__\" (not iterable)",
@@ -291,7 +207,7 @@
       "count": 1
     },
     {
-      "file": "src/klayout_tools/erc.py",
+      "file": "src/klayout_tools/erc_antenna.py",
       "code": "index",
       "message": "Value of type \"dict[str, Any] | None\" is not indexable",
       "count": 6
@@ -2079,24 +1995,6 @@
       "count": 1
     },
     {
-      "file": "src/klayout_tools/layout_plan.py",
-      "code": "arg-type",
-      "message": "Argument 1 to \"get\" of \"dict\" has incompatible type \"str | None\"; expected \"str\"",
-      "count": 1
-    },
-    {
-      "file": "src/klayout_tools/layout_plan.py",
-      "code": "dict-item",
-      "message": "Dict entry 0 has incompatible type \"str\": \"str | None\"; expected \"str\": \"str\"",
-      "count": 2
-    },
-    {
-      "file": "src/klayout_tools/layout_plan.py",
-      "code": "operator",
-      "message": "Unsupported operand types for + (\"str\" and \"None\")",
-      "count": 1
-    },
-    {
       "file": "src/klayout_tools/layout_plan_ports.py",
       "code": "arg-type",
       "message": "Argument 1 to \"float\" has incompatible type \"Any | None\"; expected \"str | Buffer | SupportsFloat | SupportsIndex\"",
@@ -2148,12 +2046,6 @@
       "file": "src/klayout_tools/lvs_finfet.py",
       "code": "arg-type",
       "message": "Argument 1 to \"float\" has incompatible type \"Any | None\"; expected \"str | Buffer | SupportsFloat | SupportsIndex\"",
-      "count": 1
-    },
-    {
-      "file": "src/klayout_tools/lvs_gate_level.py",
-      "code": "union-attr",
-      "message": "Item \"None\" of \"Any | None\" has no attribute \"each_circuit\"",
       "count": 1
     },
     {
@@ -2676,18 +2568,6 @@
       "file": "src/klayout_tools/synthesize.py",
       "code": "assignment",
       "message": "Incompatible types in assignment (expression has type \"str | None\", variable has type \"str\")",
-      "count": 1
-    },
-    {
-      "file": "src/klayout_tools/synthesize_arithmetic.py",
-      "code": "operator",
-      "message": "Unsupported operand types for >= (\"float\" and \"None\")",
-      "count": 1
-    },
-    {
-      "file": "src/klayout_tools/synthesize_arithmetic.py",
-      "code": "var-annotated",
-      "message": "Need type annotation for \"default_row\"",
       "count": 1
     },
     {

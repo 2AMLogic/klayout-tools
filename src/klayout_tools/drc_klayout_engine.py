@@ -12,7 +12,6 @@ binary (``klayout -b``) to run a PDK-native DRC-DSL script. The public names
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import re
 import signal
@@ -34,11 +33,7 @@ from .coverage import (
     work_id,
 )
 from .deck_global_defaults import _record_deck_default
-from .drc import (
-    CODE_MULTIPLE_TOP_CELLS,
-    SCHEMA_VERSION,
-    DrcError,
-)
+from .drc import CODE_MULTIPLE_TOP_CELLS, SCHEMA_VERSION, DrcError
 from .drc_deck_includes import _deck_script_files
 from .drc_klayout_abort import (
     _KLAYOUT_DECK_ERROR_DETAIL_MAX_LINES,
@@ -54,6 +49,11 @@ from .drc_klayout_app import (
     _warn_binary_mismatch,
 )
 from .drc_klayout_artifacts import check_deck_artifact_paths, retained_deck_artifacts
+from .drc_klayout_assertion import (
+    COVERAGE_ASSERTION_COUNT_KIND,
+    COVERAGE_ASSERTION_NAMES_KIND,
+    evaluate_category_assertion,
+)
 from .drc_klayout_attribution import _attribute_violations_to_instances
 from .drc_klayout_launch import launch_klayout_deck
 from .drc_klayout_rdb_values import rdb_item_evidence
@@ -65,6 +65,7 @@ from .drc_klayout_selection import (
 from .drc_negative_control import run_negative_control
 from .pdk import PdkNotFoundError, find_pdk_for_deck
 from .pdk_native_drc import gf180_main_path
+from .pdk_root_token import deck_token_root, tokenise_pdk_path
 
 # --------------------------------------------------------------------------- #
 # "klayout" engine (issue #565): opt-in subprocess wrapper around the
@@ -734,84 +735,6 @@ def _cleanup_klayout_drc_work_dir(work_dir: str) -> None:
     shutil.rmtree(work_dir, ignore_errors=True)
 
 
-#: ``coverage_assertion.kind`` of the count assertion (issue #2697).
-COVERAGE_ASSERTION_COUNT_KIND = "expected_rule_categories"
-#: ``coverage_assertion.kind`` of the exact-set assertion (issue #2806).
-COVERAGE_ASSERTION_NAMES_KIND = "expected_rule_category_names"
-
-
-def _evaluate_category_assertion(
-    expected: int | None,
-    rule_categories: list[str],
-    deck_errored: bool,
-    expected_names: list[str] | None = None,
-) -> dict[str, Any] | None:
-    """Evaluate the opt-in ``expected_rule_categories`` assertion (issue
-    #2697) -- or its exact-set sibling ``expected_rule_category_names``
-    (issue #2806) -- against the deduplicated declared categories. ``None``
-    when neither is requested; raises :class:`DrcError` on a mismatch of a
-    run that did not tolerate deck errors; a tolerated-error run is never
-    satisfied."""
-    if expected_names is not None:
-        return _evaluate_category_set_assertion(
-            expected_names, rule_categories, deck_errored
-        )
-    if expected is None:
-        return None
-    observed = len(set(rule_categories))
-    if observed != expected and not deck_errored:
-        raise DrcError(
-            "rule-category coverage assertion failed: expected "
-            f"{expected} unique rule categories "
-            f"(--expect-rule-categories) but the deck's report "
-            f"declared {observed} -- the deck did not declare the "
-            "rule set you vouched for (a gated-off rule group, a "
-            "missing --deck-var, or a changed deck?). Fix the deck "
-            "invocation or update the expected count."
-        )
-    return {
-        "kind": COVERAGE_ASSERTION_COUNT_KIND,
-        "expected": expected,
-        "observed": observed,
-        "satisfied": observed == expected and not deck_errored,
-    }
-
-
-def _evaluate_category_set_assertion(
-    expected_names: list[str], rule_categories: list[str], deck_errored: bool
-) -> dict[str, Any]:
-    """The exact-set variant (issue #2806): the unique declared RDB category
-    names must equal ``expected_names`` exactly (case-sensitive; order and
-    duplicate declarations are irrelevant). A same-size swap fails just like
-    a missing or extra category. Raises :class:`DrcError` listing the sorted
-    missing and unexpected names unless the run tolerated deck errors, in
-    which case the assertion is recorded unsatisfied instead."""
-    expected_set = set(expected_names)
-    observed_set = set(rule_categories)
-    missing = sorted(expected_set - observed_set)
-    unexpected = sorted(observed_set - expected_set)
-    if (missing or unexpected) and not deck_errored:
-        raise DrcError(
-            "rule-category coverage assertion failed: the deck's report "
-            "declared a different set of rule categories than the "
-            "expected set (--expect-rule-categories-file) vouched for "
-            f"(expected {len(expected_set)}, declared {len(observed_set)}). "
-            f"missing (expected, not declared): {json.dumps(missing)}; "
-            f"unexpected (declared, not expected): {json.dumps(unexpected)}"
-            " -- a gated-off rule group, a missing --deck-var, a "
-            "data-dependent declaration, or a changed deck? Fix the deck "
-            "invocation or re-review the expected category list."
-        )
-    return {
-        "kind": COVERAGE_ASSERTION_NAMES_KIND,
-        "expected_names": sorted(expected_set),
-        "observed_names": sorted(observed_set),
-        "missing_names": missing,
-        "unexpected_names": unexpected,
-        "satisfied": not missing and not unexpected and not deck_errored,
-    }
-
-
 def _unmodeled_rules_for_deck(deck_file: str) -> list[str]:
     """Official rule ids the deck knowingly does not check (issue #3812).
 
@@ -1233,8 +1156,10 @@ def run_drc_klayout_engine(
     Every native report carries ``deck_output`` with scrubbed stdout, its line
     count and truncation flag. With ``keep_deck_artifacts``, the report also
     records the original file and full logs under ``deck_artifacts``.
-    The ``deck`` field identifies the native script by path. A completed run
-    must satisfy ``expect_deck_hash`` before it publishes retained files.
+    The ``deck`` field identifies the native script by path -- the
+    ``$PDK_ROOT/<relative>`` token when the script sits inside the resolved
+    PDK root (issue #8493; likewise ``native_deck.deck_file``). A completed
+    run must satisfy ``expect_deck_hash`` before it publishes retained files.
 
     Unlike the curated engine, most of ``coverage`` cannot be meaningfully
     populated for an externally-run script this module has no declarative
@@ -1303,6 +1228,9 @@ def run_drc_klayout_engine(
     independently: the names must be reviewed for the deck revision,
     switches and inputs in use, not copied from the accepted run.
 
+    Narrowed GF180 selections gate the assertion; see
+    :func:`klayout_tools.drc_klayout_assertion.gate_assertion_on_selection`.
+
     ``pdk_variant``/``pdk_root`` (the ``--pdk``/``--pdk-root`` flags, issue
     #1901) are resolved via :func:`klayout_tools.pdk.find_pdk`, when either
     is given, purely so ``provenance.pdk`` can record which PDK revision the
@@ -1327,10 +1255,11 @@ def run_drc_klayout_engine(
     # Resolved only when `--pdk`/`--pdk-root` was given -- purely for
     # `provenance.pdk` (issue #1901); this engine's own rules come from
     # `deck_file`, resolved separately (possibly using the same flags, one
-    # layer up in `cli/drc_cmd.py`'s `drc_deck_file` call). Mirrors
-    # `run_drc`'s identical guard so an omitted `--pdk` still yields
-    # `provenance.pdk: null`.
+    # layer up in `cli/drc_cmd.py`'s `drc_deck_file` call), mirroring
+    # `run_drc`'s guard so an omitted `--pdk` still yields `provenance.pdk:
+    # null`. The report's deck paths tokenise against `deck_root` (#8493).
     pdk_info = _resolve_provenance_pdk(pdk_variant, pdk_root, deck_name)
+    deck_root = deck_token_root(pdk_info, deck_file)
 
     if not os.path.isfile(deck_file):
         raise DrcError(f"deck file not found: {deck_file}")
@@ -1444,8 +1373,12 @@ def run_drc_klayout_engine(
             report_path, dbu
         )
         _attribute_violations_to_instances(violations, top_cells[0])  # issue #5661
-        coverage_assertion = _evaluate_category_assertion(
-            expected_rule_categories, rule_categories, deck_errored, expected_names
+        coverage_assertion = evaluate_category_assertion(
+            expected_rule_categories,
+            rule_categories,
+            deck_errored,
+            expected_names,
+            selection,
         )
         deck_output = _klayout_deck_output(completed.stdout, work_dir)
     finally:
@@ -1486,7 +1419,7 @@ def run_drc_klayout_engine(
         "file": env_provenance.repo_relative_path(
             path, repo_root=env_provenance.repo_root_for(path)
         ),
-        "deck": deck_file,
+        "deck": tokenise_pdk_path(deck_file, deck_root),
         "engine": "klayout",
         **({} if top is None else {"top": top}),  # issue #7000: replayed on --rerun
         "environment": environment,
@@ -1508,7 +1441,7 @@ def run_drc_klayout_engine(
         ),
         # The captured deck log is evidence only (#6613).
         "deck_output": deck_output,
-        **selection_fields(selection, native_deck),
+        **selection_fields(selection, native_deck, deck_root),
         "dbu_um": dbu,
         "status": rollup_status(rollup, success="clean", failure="violations"),
         "violation_count": violation_count,

@@ -94,11 +94,6 @@
       "complexity": 14
     },
     {
-      "file": "src/klayout_tools/cli/kb_cmd.py",
-      "function": "_print_show_text",
-      "complexity": 14
-    },
-    {
       "file": "src/klayout_tools/cli/lvs_cmd.py",
       "function": "_print_text",
       "complexity": 12
@@ -142,11 +137,6 @@
       "file": "src/klayout_tools/drc_klayout_engine.py",
       "function": "_parse_klayout_rdb_report",
       "complexity": 13
-    },
-    {
-      "file": "src/klayout_tools/economy.py",
-      "function": "_row_utilization",
-      "complexity": 14
     },
     {
       "file": "src/klayout_tools/equiv_replay.py",
@@ -219,11 +209,6 @@
       "complexity": 19
     },
     {
-      "file": "src/klayout_tools/extract_parasitics.py",
-      "function": "_inject_parasitics",
-      "complexity": 21
-    },
-    {
       "file": "src/klayout_tools/extract_parasitics_block.py",
       "function": "build_parasitics_report",
       "complexity": 23
@@ -237,16 +222,6 @@
       "file": "src/klayout_tools/extract_passive_regions.py",
       "function": "_resolve_resistors",
       "complexity": 15
-    },
-    {
-      "file": "src/klayout_tools/extract_report.py",
-      "function": "_describe_devices",
-      "complexity": 14
-    },
-    {
-      "file": "src/klayout_tools/extract_report.py",
-      "function": "_describe_matched_device_groups",
-      "complexity": 11
     },
     {
       "file": "src/klayout_tools/extract_validate.py",
@@ -404,29 +379,9 @@
       "complexity": 12
     },
     {
-      "file": "src/klayout_tools/kb.py",
-      "function": "_recheck_measured_errors",
-      "complexity": 12
-    },
-    {
       "file": "src/klayout_tools/layout_metrics.py",
       "function": "layout_metrics_report",
       "complexity": 12
-    },
-    {
-      "file": "src/klayout_tools/layout_plan.py",
-      "function": "_parse_abutment",
-      "complexity": 12
-    },
-    {
-      "file": "src/klayout_tools/layout_plan.py",
-      "function": "_parse_device_groups_shape",
-      "complexity": 13
-    },
-    {
-      "file": "src/klayout_tools/layout_plan.py",
-      "function": "_parse_rows",
-      "complexity": 14
     },
     {
       "file": "src/klayout_tools/layout_plan_execute.py",
@@ -444,21 +399,6 @@
       "complexity": 13
     },
     {
-      "file": "src/klayout_tools/liberty_compare.py",
-      "function": "_cell_data",
-      "complexity": 14
-    },
-    {
-      "file": "src/klayout_tools/liberty_compare.py",
-      "function": "_compare_leakage",
-      "complexity": 18
-    },
-    {
-      "file": "src/klayout_tools/liberty_compare.py",
-      "function": "group_body",
-      "complexity": 11
-    },
-    {
       "file": "src/klayout_tools/liberty_writer.py",
       "function": "_render_cell",
       "complexity": 11
@@ -466,11 +406,6 @@
     {
       "file": "src/klayout_tools/lvs.py",
       "function": "_aggregate_lvs_findings",
-      "complexity": 12
-    },
-    {
-      "file": "src/klayout_tools/lvs_gate_level.py",
-      "function": "_apply_gate_level_port_aliases",
       "complexity": 12
     },
     {
@@ -569,16 +504,6 @@
       "complexity": 19
     },
     {
-      "file": "src/klayout_tools/place_and_route_gds_merge.py",
-      "function": "_merge_def_to_gds",
-      "complexity": 17
-    },
-    {
-      "file": "src/klayout_tools/place_and_route_gds_merge.py",
-      "function": "_stamp_single_pin_def_net_names",
-      "complexity": 17
-    },
-    {
       "file": "src/klayout_tools/place_and_route_request.py",
       "function": "_validate_constraints",
       "complexity": 13
@@ -659,8 +584,8 @@
       "complexity": 24
     },
     {
-      "file": "src/klayout_tools/sim.py",
-      "function": "_rollup_measurements",
+      "file": "src/klayout_tools/sim_report_rollup.py",
+      "function": "rollup_measurements",
       "complexity": 15
     },
     {
@@ -722,11 +647,6 @@
       "file": "src/klayout_tools/synthesize.py",
       "function": "run_synthesize",
       "complexity": 16
-    },
-    {
-      "file": "src/klayout_tools/synthesize_arithmetic.py",
-      "function": "_resolve_arithmetic",
-      "complexity": 15
     },
     {
       "file": "src/klayout_tools/trajectory.py",

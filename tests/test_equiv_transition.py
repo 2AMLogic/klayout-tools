@@ -25,8 +25,12 @@ from klayout_tools import equiv
 from klayout_tools.equiv import run_equiv
 from klayout_tools.equiv_transition import (
     ANALYSIS_JSON,
+    ANALYSIS_LOG,
     ANALYSIS_SCRIPT,
+    MITER_JSON,
+    PROOF_LOG,
     PROOF_SCRIPT,
+    TransitionOutcome,
     _classify,
     run_transition_check,
 )
@@ -285,6 +289,29 @@ _DESIGN = {
     }
 }
 
+_EMPTY_DESIGN = {
+    "modules": {
+        side: {
+            "ports": {
+                "a": {"direction": "input", "bits": [2]},
+                "b": {"direction": "input", "bits": [3]},
+            },
+            "cells": {
+                "w": {
+                    "type": kind,
+                    "port_directions": {"A": "input", "B": "input", "Y": "output"},
+                    "connections": {"A": [2], "B": [3], "Y": [4]},
+                }
+            },
+            "netnames": {
+                name: {"hide_name": 0, "bits": [bit]}
+                for name, bit in (("a", 2), ("b", 3), ("w", 4))
+            },
+        }
+        for side, kind in (("gold", "$_AND_"), ("gate", "$_OR_"))
+    }
+}
+
 _FAIL_TABLE = """\
 SAT proof finished - model found: FAIL!
 
@@ -305,11 +332,13 @@ class _FakeYosys:
         self,
         proof_stdout: str,
         *,
+        design: dict = _DESIGN,
         kill: str | None = None,
         write_design: bool = True,
         fail_analysis: bool = False,
     ) -> None:
         self.proof_stdout = proof_stdout
+        self.design = design
         self.kill = kill
         self.write_design = write_design
         self.fail_analysis = fail_analysis
@@ -335,7 +364,7 @@ class _FakeYosys:
         with open(script_path, encoding="utf-8") as handle:
             line = next(ln for ln in handle if ln.startswith("write_json "))
         Path(line.split(maxsplit=1)[1].strip()).write_text(
-            json.dumps(_DESIGN), encoding="utf-8"
+            json.dumps(self.design), encoding="utf-8"
         )
 
 
@@ -349,8 +378,8 @@ def _side(source: str) -> dict:
     }
 
 
-def _run(tmp_path: Path, fake: _FakeYosys) -> dict:
-    outcome = run_transition_check(
+def _run_outcome(tmp_path: Path, fake: _FakeYosys) -> TransitionOutcome:
+    return run_transition_check(
         gold=_side("gold.v"),
         gate=_side("gate.v"),
         port_map={},
@@ -359,7 +388,10 @@ def _run(tmp_path: Path, fake: _FakeYosys) -> dict:
         yosys_binary="yosys",
         run_yosys=fake,
     )
-    return outcome.block
+
+
+def _run(tmp_path: Path, fake: _FakeYosys) -> dict:
+    return _run_outcome(tmp_path, fake).block
 
 
 def test_driver_reports_a_proven_outcome(tmp_path):
@@ -416,6 +448,32 @@ def test_driver_falls_back_from_every_failure(tmp_path, fake, status, fragment):
     assert block["status"] == status
     assert fragment in block["reason"]
     assert block["violations"] is None
+
+
+def test_driver_refuses_to_prove_an_empty_comparison_circuit(tmp_path):
+    fake = _FakeYosys(
+        "SAT proof finished - no model found: SUCCESS!\n", design=_EMPTY_DESIGN
+    )
+
+    outcome = _run_outcome(tmp_path, fake)
+
+    assert fake.scripts == [ANALYSIS_SCRIPT]
+    assert outcome.status == "unsupported"
+    assert outcome.block["status"] == "unsupported"
+    assert "the comparison circuit asserts nothing" in outcome.block["reason"]
+    assert outcome.block["violations"] is None
+    assert outcome.diagnostic["severity"] == "info"
+    assert outcome.diagnostic["code"] == "equiv_transition_unsupported"
+    assert (outcome.miter_path, outcome.script_path, outcome.log_path) == (
+        None,
+        None,
+        None,
+    )
+    assert outcome.elapsed_s == 0.5
+    for name in (ANALYSIS_SCRIPT, ANALYSIS_LOG, ANALYSIS_JSON):
+        assert (tmp_path / name).is_file()
+    for name in (MITER_JSON, PROOF_SCRIPT, PROOF_LOG):
+        assert not (tmp_path / name).exists()
 
 
 def test_classify_reads_the_violated_bits_off_the_model_table():

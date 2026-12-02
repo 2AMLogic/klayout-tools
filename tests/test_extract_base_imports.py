@@ -11,6 +11,7 @@ import pytest
     [
         ("netlist_digest", ""),
         ("lvs_gate_level", ""),
+        ("lvs_gate_level_prune", ""),
         ("netlist_capacitor_recovery", "m._mom_feed_code(None)"),
         ("netlist_resistor_recovery", "m.resistor_classes_for_deck(None)"),
         ("extract_batch", "m.argv_request({'file': '/tmp/a.gds', 'deck': 'sky130'})"),
@@ -39,6 +40,16 @@ import pytest
             "assert [name for name in sys.modules "
             "if name.startswith('klayout_tools.')] "
             "== ['klayout_tools.extract_spef_def']",
+        ),
+        (
+            "extract_terminal_topology",
+            "assert m._unique_net_name('A', {'A__par'}) == 'A__par2'\n"
+            "assert 'klayout_tools.extract_parasitics' not in sys.modules",
+        ),
+        (
+            "extract_parasitics_emit",
+            "assert m.emit_coupling_capacitors(None, (), {}, {}) == (0.0, 0)\n"
+            "assert 'klayout_tools.extract_parasitics' not in sys.modules",
         ),
     ],
 )

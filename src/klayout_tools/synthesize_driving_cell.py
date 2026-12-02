@@ -3,7 +3,7 @@
 import re
 from fnmatch import fnmatchcase
 
-from .liberty_compare import LibertyCompareError, parse_liberty_text
+from .liberty_parse import LibertyParseError, parse_liberty_text
 
 #: Per-cell-library ``abc -dont_use`` glob list: the non-logic cell classes
 #: a real flow keeps out of a mapped netlist. Same sourcing discipline as
@@ -95,7 +95,7 @@ def liberty_cell_names(liberty_path: str) -> frozenset[str] | None:
         with open(liberty_path, encoding="utf-8") as handle:
             liberty_text = handle.read()
         library = parse_liberty_text(liberty_text, source=liberty_path)
-    except (OSError, UnicodeDecodeError, LibertyCompareError):
+    except (OSError, UnicodeDecodeError, LibertyParseError):
         return None
     names = frozenset(cell.args[0] for cell in library.children("cell") if cell.args)
     return names or None

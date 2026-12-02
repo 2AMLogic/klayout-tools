@@ -228,9 +228,7 @@ def _wrap_instance(
     return wrapper, lines
 
 
-def _set_instance_param(
-    name: str, tokens: list[str], param: str, comment: str = ""
-) -> str:
+def _set_instance_param(tokens: list[str], param: str, comment: str = "") -> str:
     """The instance line with ``param=0`` on it: an existing assignment of
     ``param`` is replaced in place (never duplicated -- ngspice would take
     one of the two), otherwise the assignment is appended.
@@ -370,7 +368,7 @@ def gate_netlist(
             continue
         if instance_param is not None:
             _require_declared(name, model, instance_param, declared)
-            rewritten = _set_instance_param(name, tokens, instance_param, comment)
+            rewritten = _set_instance_param(tokens, instance_param, comment)
         else:
             assert switch is not None
             wrapper, wrapper_lines = _wrap_instance(name, nodes, body, switch)
