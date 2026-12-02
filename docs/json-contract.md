@@ -2913,15 +2913,20 @@ violations report with exit code `3`. Under `--format text`, and for
 library callers that never arm the deferral, the warnings print as they
 happen, byte-identical to before, ahead of the plain-text error line.
 
-Not deferred, by design: streaming batch progress/heartbeat lines and
-`klt sim: notice:` lifecycle narration print as they happen (they are
-progress, not one-shot warnings), and so do the `--resume` recovery hints
-(`_warn_unlaunched`, `apply_unrun_signal`). One residual: a resume-path
+Not deferred, by design: streaming batch progress/heartbeat lines, the
+curated `klt drc` engine's slow-rule progress lines (issue #8307, see
+[`klt drc`](cli/drc.md) → "Large layouts") and `klt sim: notice:` lifecycle
+narration print as they happen (they are progress, not one-shot warnings),
+and so do the `--resume` recovery hints (`_warn_unlaunched`,
+`apply_unrun_signal`). One residual: a resume-path
 hint can fire just before an error envelope while an exception propagates;
 it stays direct on purpose, because dropping it would lose the only pointer
 to the resume path for a sweep whose process died mid-submit. A consumer
 parsing stderr as one JSON document after such a `klt sim` failure may
-therefore still see that one hint line ahead of the envelope.
+therefore still see that one hint line ahead of the envelope — and, for the
+same reason, the slow-rule lines of a `klt drc` run that fails after
+printing them (a `--negative-control` whose own run printed lines, then
+failed its grading).
 
 ```json
 {
