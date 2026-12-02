@@ -125,13 +125,19 @@ SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from _canary_layout_streams import (  # noqa: E402
+    file_within,
+    find_via_layout_evidence,
+    is_layout_name,
+    pointed_run_layout,
+    select_best_gds,
+)
 from _gallery_common import (  # noqa: E402
     attach_overview_render,
     infer_layer_names,
     infer_pdk,
 )
 
-from klayout_tools._provenance import content_hash  # noqa: E402
 from klayout_tools.cells import CellsError, cells_report  # noqa: E402
 from klayout_tools.decks import deck_names  # noqa: E402
 from klayout_tools.layers import LayersError, layers_report  # noqa: E402
@@ -145,12 +151,6 @@ from klayout_tools.render import RenderError, render_report  # noqa: E402,F401
 SCHEMA_VERSION = 1
 IN_DESIGN_STATUS = "in design — simulation evidence"
 
-_STREAM_SUFFIXES = (".gds", ".gds.gz", ".oas")
-_CONTROL_STREAMS = {
-    stem + suffix
-    for stem in ("layout_smoke", "negative-control")
-    for suffix in _STREAM_SUFFIXES
-}
 _LAYOUT_SEARCH_DIRS = ("layout", "gds", ".")
 
 # Directory names never worth descending into while hunting for the block's
@@ -168,7 +168,6 @@ _EXCLUDED_SEARCH_DIR_NAMES = frozenset(
 # `layout/bandgap_top/bandgap_top.gds` is one level deep).
 _MAX_SEARCH_DEPTH = 3
 _LATEST_POINTER_NAME = "LATEST"
-_ROUTED_GDS_RE = re.compile(r"_routed(?!.*_inner)", re.IGNORECASE)
 
 
 class IngestError(Exception):
@@ -729,93 +728,6 @@ def build_signals(sim_dir: Path) -> dict[str, Any] | None:
 # --------------------------------------------------------------------------- #
 
 
-def _select_best_gds(candidates: list[Path], *, strict: bool = False) -> Path | None:
-    """Among multiple GDS candidates in one directory, prefer a
-    `*_routed*.gds` (excluding `*_inner*`) match -- the fully assembled,
-    pad-ring/guard-ring-closed block -- over sub-block exports like
-    `amp_input_pair.gds`/`pnp_ctat.gds` that a `compose`/`draw` step also
-    writes into the same report directory.
-
-    A single unambiguous candidate is used as-is, *unless* it is itself an
-    `_inner` variant under `strict` mode -- a lone `*_inner.gds` with no
-    sibling non-`_inner` file is a pre-pad-ring/guard-ring intermediate,
-    not something safe to stage as "the" block layout. With multiple
-    candidates and no `*_routed*` match: `strict=False` (the default, used
-    for a plain `layout/*.gds`-style directory) falls back to alphabetical
-    first, matching this function's original behavior. `strict=True` (used
-    for a `reports/<run>/` directory, which is known to routinely hold
-    heterogeneous sub-block exports alongside the assembled block) instead
-    returns `None` -- silently staging a sub-block export as "the layout"
-    would be worse than reporting `IN_DESIGN_STATUS` for that run and
-    trying the next search location.
-    """
-    if not candidates:
-        return None
-    routed = [p for p in candidates if _ROUTED_GDS_RE.search(p.stem)]
-    if routed:
-        return sorted(routed)[0]
-    if len(candidates) == 1:
-        sole = candidates[0]
-        if not (strict and "_inner" in sole.stem.lower()):
-            return sole
-    if strict:
-        return None
-    return sorted(candidates)[0]
-
-
-def _is_layout_name(name: str) -> bool:
-    return name.endswith(_STREAM_SUFFIXES) and name not in _CONTROL_STREAMS
-
-
-def _file_within(path: Path, directory: Path, *, direct: bool = False) -> bool:
-    """Check the resolved target while keeping the named path for source.path."""
-    try:
-        target = path.resolve(strict=True)
-        root = directory.resolve()
-        inside = target.parent == root if direct else target.is_relative_to(root)
-        return inside and target.is_file()
-    except (OSError, RuntimeError, ValueError):
-        return False
-
-
-def _read_layout_record(path: Path, directory: Path) -> Any:
-    if _file_within(path, directory):
-        try:
-            return json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, RecursionError):
-            pass
-    return None
-
-
-def _pointed_run_layout(pointer: Path, repo_dir: Path) -> Path | None:
-    if not _file_within(pointer, repo_dir):
-        return None
-    try:
-        run = Path(pointer.read_text(encoding="utf-8").strip())
-        if not run.parts or run.is_absolute() or ".." in run.parts:
-            return None
-        run_dir = pointer.parent / run
-        if not run_dir.resolve(strict=True).is_relative_to(repo_dir.resolve()):
-            return None
-        candidates = [
-            path
-            for path in run_dir.iterdir()
-            if _is_layout_name(path.name) and _file_within(path, run_dir, direct=True)
-        ]
-    except (OSError, ValueError, RuntimeError):
-        return None
-
-    best = _select_best_gds(candidates, strict=True)
-    if best is not None or len(candidates) < 2:
-        return best
-    match _read_layout_record(run_dir / "build.json", run_dir):
-        case {"top": {"gds_path": str(name)}} if not Path(name).is_absolute():
-            declared = run_dir / name
-            if declared in candidates:
-                return declared
-    return None
-
-
 def _find_via_latest_pointer(d: Path, repo_dir: Path) -> Path | None:
     """Follow a `<block>/reports/LATEST` pointer file when present (sky130-
     bandgap's convention: `layout/bandgap-core/reports/LATEST` is a plain-
@@ -832,7 +744,7 @@ def _find_via_latest_pointer(d: Path, repo_dir: Path) -> Path | None:
     for pointer in sorted(d.glob("reports/" + _LATEST_POINTER_NAME)) + sorted(
         d.glob("*/reports/" + _LATEST_POINTER_NAME)
     ):
-        best = _pointed_run_layout(pointer, repo_dir)
+        best = pointed_run_layout(pointer, repo_dir)
         if best is not None:
             return best
     return None
@@ -855,42 +767,11 @@ def _find_via_recursive_search(d: Path, repo_dir: Path) -> Path | None:
             continue
         dirnames[:] = [n for n in dirnames if n not in _EXCLUDED_SEARCH_DIR_NAMES]
         for name in filenames:
-            if _is_layout_name(name):
+            if is_layout_name(name):
                 path = Path(dirpath) / name
-                if _file_within(path, repo_dir):
+                if file_within(path, repo_dir):
                     candidates.append(path)
-    return _select_best_gds(candidates)
-
-
-def _find_via_layout_evidence(repo_dir: Path) -> Path | None:
-    record = _read_layout_record(
-        repo_dir / "manifests/evidence/layout-gds.json", repo_dir
-    )
-    match record:
-        case {
-            "status": "pass",
-            "provenance": {
-                "input": {
-                    "path": {"scope": "repo", "path": str(name)},
-                    "content_hash": str(expected),
-                }
-            },
-        }:
-            path = repo_dir / name
-        case _:
-            return None
-    if (
-        Path(name).is_absolute()
-        or not _is_layout_name(path.name)
-        or not _file_within(path, repo_dir)
-    ):
-        return None
-    try:
-        if content_hash(str(path)) == expected:
-            return path
-    except OSError:
-        pass
-    return None
+    return select_best_gds(candidates)
 
 
 def find_layout_gds(repo_dir: Path) -> Path | None:
@@ -906,7 +787,7 @@ def find_layout_gds(repo_dir: Path) -> Path | None:
        (covers gf180-bandgap's flatter shape, and the original flat
        `layout/*.gds` case this function always supported).
 
-    Both searches prefer a routed stream (see `_select_best_gds`). If strict
+    Both searches prefer a routed stream (see `select_best_gds`). If strict
     selection leaves a pointed run ambiguous, its build.json can designate
     the top. If all locations miss, try the exact path and digest in the
     repository's passing layout evidence.
@@ -920,7 +801,7 @@ def find_layout_gds(repo_dir: Path) -> Path | None:
         )
         if found is not None:
             return found
-    return _find_via_layout_evidence(repo_dir)
+    return find_via_layout_evidence(repo_dir)
 
 
 def _stage_gds(gds_path: Path, block_dir: Path) -> Path:
