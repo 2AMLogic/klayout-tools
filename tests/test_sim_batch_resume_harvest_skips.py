@@ -188,7 +188,9 @@ def test_pending_shards_are_not_probed_before_dispatch(tmp_path, monkeypatch, ca
     no `status.json` exists). The harvest must not walk each through the
     unreadable-status retry loop -- about 12 idle minutes on the reporter's
     83-pending map before the first launch: only the 15 launched shards get
-    a status read, and no notice names a never-launched one."""
+    a status read, and no notice names a never-launched one. The count is
+    taken at the transport boundary, so it covers the harvest's own probe
+    *and* the attach's poll -- exactly one read per launched shard."""
     runner, _ = _split_runner(monkeypatch)
     monkeypatch.delenv(sb.MAX_JOB_SECONDS_ENV, raising=False)
     request, payload = _submit_shards(tmp_path, units=490, cap=5)
@@ -209,22 +211,18 @@ def test_pending_shards_are_not_probed_before_dispatch(tmp_path, monkeypatch, ca
     failures = _failing_status(
         monkeypatch, [entry["job_id"] for entry in pending], failures=99
     )
-    probed: list[str] = []
-    real_probe = sbr._shard_status
-
-    def _counting_probe(config, job_id):
-        probed.append(job_id)
-        return real_probe(config, job_id)
-
-    monkeypatch.setattr(sbr, "_shard_status", _counting_probe)
     launches = len(runner.argvs_matching("launch"))
+    earlier_reads = len(runner.argvs_matching("status.json"))  # the submit phase's
 
     corners, _, _ = _harvest(tmp_path, request, units=490)
 
     assert _report_ids(corners) == {f"tt_1.800_{i}" for i in range(75)}
     launched = [entry["job_id"] for entry in document["shards"][:15]]
-    assert sorted(probed) == sorted(launched)  # one probe per launched shard
-    assert not any(failures.values())  # ... which read `status.json` once each
+    reads = runner.argvs_matching("status.json")[earlier_reads:]
+    read_jobs = [job_id_of(" ".join(argv)) for argv in reads]
+    assert len(reads) == 15  # not 98, and not 15 probes + 15 collection polls
+    assert sorted(read_jobs) == sorted(launched)  # one read per launched shard
+    assert not any(failures.values())  # ... and none of the 83 pending ones
     assert len(runner.argvs_matching("launch")) == launches
     assert "did not harvest" not in capsys.readouterr().err
     after = json.loads(open(path).read())

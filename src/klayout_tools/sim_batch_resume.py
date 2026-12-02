@@ -19,7 +19,7 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import Any
 
-from . import _batch_common, sim_batch
+from . import _batch_common, sim_batch, sim_batch_resume_status
 from .sim_batch_shards import load_resume_shard_map
 
 #: Diagnostic codes of a ``batch`` corner that never ran: a lost Spot shard,
@@ -159,7 +159,7 @@ def _collect_resume_entry(
     never launched (``pending``/``submitted``) and a non-terminal status all
     stay untouched for the dispatch, each skip but the deliberate
     never-launched/known ones announced on stderr. A terminal entry is
-    collected through the attach machinery: probe, never wait, never launch."""
+    collected through the attach machinery on its probe: never wait or launch."""
     if entry.get("state") in _UNLAUNCHED_SHARD_STATES:
         # Never launched, so there is no status to read (a `pending` shard
         # has not even uploaded its job, #8441) and no results to harvest;
@@ -196,6 +196,7 @@ def _collect_resume_entry(
             explicit_points=points,
             request_dir=request_dir,
             attach=True,
+            runner=sim_batch_resume_status.reusing_status(status, job_id),
         )
         corners, engine_version, environment = sim_batch._require_shard_environment(
             result
