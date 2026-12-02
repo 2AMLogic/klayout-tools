@@ -189,7 +189,7 @@ from .gen_compose import GenComposeError, compose, translate_bbox
 from .layout_plan_clearance import group_clearance_um
 from .layout_plan_diff_pair import apply_diff_pair_unit_w_um, apply_strap_splits
 from .layout_plan_fields import ingest_netlist, parse_netlist
-from .layout_plan_flavors import plan_pdk_family
+from .layout_plan_flavors import _resolve_family
 from .layout_plan_ports import (
     apply_derived_flavors,
     apply_gate_contact,
@@ -994,7 +994,7 @@ def execute_layout_plan(
             if leg_error:
                 raise LayoutPlanExecuteError(leg_error)
             try:
-                family = family or plan_pdk_family(pdk_spec)
+                family = _resolve_family(pdk_spec, family)
                 params, param_warnings = _resolve_group_params(
                     group, digest_devices_by_key, raw_params, digest, family
                 )
@@ -1009,7 +1009,10 @@ def execute_layout_plan(
                         "output": os.path.join(work_directory, f"{group['id']}.gds"),
                     },
                 }
-                warnings.extend(apply_derived_flavors(group, params, pdk_spec, family))
+                derived = apply_derived_flavors(
+                    group, params, pdk_spec, family, digest_devices_by_key
+                )
+                warnings.extend(derived)
                 generated[group["id"]] = generate(gen_request)
             except GenError as exc:
                 raise LayoutPlanExecuteError(
