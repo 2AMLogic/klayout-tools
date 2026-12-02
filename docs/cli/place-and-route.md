@@ -4542,8 +4542,8 @@ it in `src/klayout_tools/digital_fleet.py`:
 - **A digital-specific `JobDescription` builder + candidate-ranking merge
   step** (`digital_fleet.build_digital_job_description`,
   `digital_fleet.merge_candidate_results`/`rank_candidates`) — the same role
-  `sim.py`'s `_build_remote_job_description` plays for `klt sim`'s own fleet
-  use. One `DigitalCandidate` (RTL sources, `hdl_toplevel`, `pdk`,
+  `sim_remote.py`'s `_build_remote_job_description` plays for `klt sim`'s own
+  fleet use. One `DigitalCandidate` (RTL sources, `hdl_toplevel`, `pdk`,
   `floorplan`, `seed`, and an optional `DigitalVerification` step) becomes
   one `remote_transport.JobDescription` that uploads the RTL (+ testbench,
   when given) and runs `klt synthesize` → [`klt functional-verification`] →

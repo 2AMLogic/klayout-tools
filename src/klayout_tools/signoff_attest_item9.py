@@ -43,6 +43,10 @@ ITEM9_KEYS = frozenset({"testbenches", "cold_start", "pins", "unbenched_rows"})
 #: The emitted-check fields a validation-only cold start adds (issue #5463).
 DOCUMENTED_KEYS = ("reproduces", "documented_argv")
 
+#: The check fields a spec's declaration adds, every one taken from the
+#: current inventory: ``takes_candidate`` (issue #8413) and the disclosure.
+DECLARED_KEYS = ("takes_candidate", *DOCUMENTED_KEYS)
+
 
 def documented_spec(
     raw: Mapping[str, Any], field: str, accepted: bool
@@ -88,17 +92,28 @@ def documented_fields(spec: Mapping[str, Any]) -> dict[str, Any]:
     return {"reproduces": "validates", "documented_argv": list(argv)}
 
 
+def declared_fields(spec: Mapping[str, Any]) -> dict[str, Any]:
+    """The check fields a spec's declaration adds beyond the run itself:
+    ``takes_candidate`` (issue #8413), then the ``documented_argv`` fields.
+    Both are properties of what the inventory declares now, so a check the
+    spec emits -- run, carried or unmatched -- carries them the same way."""
+    fields = documented_fields(spec)
+    if spec.get("takes_candidate"):
+        return {"takes_candidate": True, **fields}
+    return fields
+
+
 def carried_check(
     committed: Mapping[str, Any], spec: Mapping[str, Any]
 ) -> dict[str, Any]:
     """A committed ``local_only`` check carried by ``--check`` /
-    ``--skip-local-only``, with the disclosure fields taken from the *current*
-    inventory: what a command reproduces is a property of what is declared
-    now, so a committed value that no longer matches is drift, not evidence."""
-    kept = {
-        key: value for key, value in committed.items() if key not in DOCUMENTED_KEYS
-    }
-    return {**kept, "local_only": True, "skipped": True, **documented_fields(spec)}
+    ``--skip-local-only``, with the declaration fields (:data:`DECLARED_KEYS`)
+    taken from the *current* inventory: what a command reproduces, and whether
+    it audits the candidate envelope (issue #8413), are properties of what is
+    declared now, so a committed value that no longer matches is drift, not
+    evidence."""
+    kept = {key: value for key, value in committed.items() if key not in DECLARED_KEYS}
+    return {**kept, "local_only": True, "skipped": True, **declared_fields(spec)}
 
 
 def pin_checks(pins: Any) -> list[dict[str, Any]]:
@@ -371,9 +386,17 @@ def with_progress(
     run: Callable[..., dict[str, Any]], label_of: Callable[..., str]
 ) -> Callable[..., dict[str, Any]]:
     """Write start and finish lines to stderr. The CLI reports elapsed time
-    in live output and omits it from committed checks and drift comparisons."""
+    in live output and omits it from committed checks and drift comparisons.
+
+    A ``run`` may carry a ``silent_for(spec)`` predicate naming the calls that
+    return a recorded outcome instead of launching -- a ``takes_candidate``
+    command's placeholder or replay (issue #8413); those are not progress and
+    print nothing."""
+    silent_for = getattr(run, "silent_for", None)
 
     def wrapped(spec: Mapping[str, Any], role: str, **identity: Any) -> dict[str, Any]:
+        if silent_for is not None and silent_for(spec):
+            return run(spec, role, **identity)
         label = label_of(role, identity)
         print(f"attest item 9: running {label} ...", file=sys.stderr, flush=True)
         started = time.monotonic()

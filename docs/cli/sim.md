@@ -863,6 +863,53 @@ The option applies to **deck-list requests** too (see "Pre-composed decks",
 request beside `options.max_workers`. An invalid value is refused before any
 upload or launch, on every backend.
 
+**Batch: pre-submit instance-memory assessment** ([#8457](https://github.com/2AMLogic/klayout-tools/issues/8457)).
+On `batch` the option also runs a check *before any S3 write*, because a
+footprint no fleet instance can hold would otherwise only surface after
+upload and launch, as an `engine_killed`. klt asks the fleet which instance
+types a launch would be admitted to request (2am's read-only
+`batch-fleet-provision.sh admission`, [2am#9011](https://github.com/2AMLogic/2am/issues/9011)),
+looks each admitted type's installed memory up with one `aws ec2
+describe-instance-types` call, and compares both with the declared demand:
+
+> demand = `options.max_workers` × `options.mem_per_worker_mb`
+
+The pool is the request's own `max_workers` (a `--max-workers` override
+included, on every path: a `--batch-set` preflight assesses the same pool its
+submit stages), nothing else: on `batch` the
+worker resolves the pool on the instance (`$EDA_PHYSICAL_CORES`, then the
+memory cap above), so an over-wide pool is a slowdown, not a kill -- only a
+footprint no instance holds at *any* width is doomed. With `max_workers`
+unset, one worker is assessed and `pool_basis` says so (a lower bound).
+"Fits" means the type's *installed* memory (`basis: "installed_memory"`)
+does not rule the demand out: no 2 GiB headroom, no post-boot measurement
+(that stays the worker's cap), and no message promises the job will run.
+There is no static instance-memory table anywhere on the batch path.
+
+The policy is the time ceiling's, `batch.job_ceiling_check`: a demand that
+exceeds **every** admitted type is refused before any S3 write under
+`"enforce"` (`error.code: "batch_instance_memory_exceeded"`) and submitted
+with a `klt sim: warning:` under `"warn"` and `"split"` alike (splitting
+units cannot change an instance's memory). A demand that fits some types
+but not others is a warning in every mode -- the fleet may hand the job an
+undersized instance -- and never a refusal. A demand that fits every type
+draws no message. The refusal is made at the **declared** width, and the
+message says which case it is: when even one worker exceeds every admitted
+type, the job would be OOM-killed at any pool width; when one worker fits but
+the declared `max_workers` × footprint does not, the message names that
+requested pool and notes the instance may run a narrower one (the memory cap
+above), so lower `options.max_workers` to make the requested width fit. The result rides `environment.remote.job_ceiling` as a
+nested `instance_memory` object (field table under "Three budgets, and the
+fleet's whole-job ceiling").
+
+Every read fails open: a capacity-refused preview (`launch` says so
+itself), an unreadable inventory, a document that is not the contract or a
+failed EC2 lookup records `assessed: false` with a short `reason`, prints
+one `klt sim: notice:` and submits. The admitted set is the one **at query
+time**: nothing is reserved, and `launch` re-runs admission against a fresh
+read. Without `options.mem_per_worker_mb` nothing is asked of the fleet and
+the report has no `instance_memory` key.
+
 **Reported pool.** A report's `environment.max_workers` (corner or deck list)
 is the pool width after every clamp (`1` on `local`); with the option it adds
 `mem_per_worker_mb` and `memory_cap` (`{"workers", "available_bytes"}`, absent
@@ -1012,8 +1059,8 @@ reimplemented for `remote`; they are the literal `_run_local_parallel`/
 `_run_corner` functions, executing unmodified on the remote host.
 
 `remote_launcher.py`/`remote_transport.py` themselves are job-type-neutral:
-`sim.py`'s `_build_remote_job_description` supplies what gets pushed, the
-remote command, and what gets collected back as a
+`sim_remote.py`'s `_build_remote_job_description` supplies what gets
+pushed, the remote command, and what gets collected back as a
 `remote_transport.JobDescription`, rather than either module hard-coding
 `klt sim`'s own shape (Epic #253 Phase 3, #278) — see
 [`docs/design/remote-job-description.md`](../design/remote-job-description.md)
@@ -2310,6 +2357,37 @@ the number of units to dispatch after any checkpoint reuse.
 `unit_count` itself for a one-job request. When `remote.hosts` / `--hosts`
 shards the request, the blocking, dry-run and `--submit-only` assessments also
 carry `split: true` and `effective_hosts`, the number of jobs it runs as.
+
+**`job_ceiling.instance_memory`** ([#8457](https://github.com/2AMLogic/klayout-tools/issues/8457))
+is present only when the request sets `options.mem_per_worker_mb`; it is
+the pre-submit instance-memory assessment ("Batch: pre-submit
+instance-memory assessment" under "Execution backends"), nested so every
+report that carries `job_ceiling` carries it:
+
+```json
+"instance_memory": {
+  "assessed": true, "basis": "installed_memory", "check": "warn",
+  "mem_per_worker_mb": 5120, "pool": 8, "pool_basis": "options.max_workers",
+  "required_mib": 40960,
+  "candidates": [{"type": "c7i.4xlarge", "memory_mib": 32768, "fits": false},
+                 {"type": "m7i.4xlarge", "memory_mib": 65536, "fits": true}],
+  "fits": "some", "observed_at": "2026-12-01T14:00:00Z",
+  "warning": "batch memory demand 40960 MiB (...) exceeds the installed memory of 2 of the 6 instance types ..."
+}
+```
+
+| Field | Value |
+| --- | --- |
+| `assessed` | `true` when both reads were made; `false` when either could not be, in which case only `basis`, `check`, the three demand fields, `required_mib` and `reason` are present and the submit proceeded |
+| `reason` | only when `assessed` is `false`: a short token -- `capacity_refused` / `inventory_unavailable` (the preview's own status), `admission_failed` (the script's own error or an uncontracted exit), `admission_invalid` (not the documented document), `memory_lookup_failed` |
+| `basis` | always `"installed_memory"`: compared against EC2's installed-memory figure, no headroom, no post-boot measurement |
+| `check` | the request's `batch.job_ceiling_check`; `split` behaves as `warn` here |
+| `mem_per_worker_mb`, `pool`, `required_mib` | the demand: `pool` is `options.max_workers`, else `1`; `required_mib = pool × mem_per_worker_mb` |
+| `pool_basis` | `"options.max_workers"`, or `"default_one"` when the request sets none -- then the demand is a lower bound |
+| `candidates` | the admitted types in the fleet's table order, each with EC2's `memory_mib` and `fits` (`required_mib <= memory_mib`: equal fits) |
+| `fits` | `"all"`, `"some"` or `"none"` of the candidates |
+| `observed_at` | the admission document's own timestamp; the inventory at query time, not a reservation |
+| `warning` | present unless `fits` is `"all"`: names the demand, the pool and its origin, and the admitted range with its largest type |
 
 The fleet sets the `simlong` ceiling to 7,200 seconds and the ordinary sim ceiling
 to 3,600 seconds. With one corner at `options.timeout_s: 4000`, the 4,120-second
@@ -12071,7 +12149,7 @@ the *response* echoes back.
 | `options.keep_artifacts` | boolean           | Retain per-corner logs/rawfiles on disk under `--outdir` (or its default) and reference them from the response. Defaults to `false`.                                   |
 | `options.waveforms`      | boolean           | Capture the optional waveform artifact (see above). Defaults to `false`.                                                                                               |
 | `options.max_workers`    | integer           | Worker-pool size for the `local-parallel` backend; ignored by `local`. Must be a positive integer. Defaults to a conservative estimate derived from the local CPU count (see "Execution backends" above). Overridable with the `--max-workers` CLI flag, and capped by the host's `KLT_SIM_MAX_WORKERS` when set (a larger value is clamped, not refused). |
-| `options.mem_per_worker_mb` | number         | Per-worker memory footprint in MiB (positive). When set, the `local-parallel` pool is lowered to what fits the running host's available memory less 2 GiB headroom (never raised); unset changes nothing. Corner and deck-list requests alike. Forwarded unevaluated to `remote`/`batch` workers. See "Memory cap" under "Execution backends". |
+| `options.mem_per_worker_mb` | number         | Per-worker memory footprint in MiB (positive). When set, the `local-parallel` pool is lowered to what fits the running host's available memory less 2 GiB headroom (never raised); unset changes nothing. Corner and deck-list requests alike. Forwarded unevaluated to `remote`/`batch` workers. On `batch`, also the demand of the pre-submit instance-memory assessment (`options.max_workers` × this value, against the fleet's admitted instance types; refused under `job_ceiling_check: "enforce"`, else warned). See "Memory cap" and "Batch: pre-submit instance-memory assessment" under "Execution backends". |
 | `options.threads_per_worker` | integer       | OpenMP threads each ngspice worker may use (`OMP_NUM_THREADS`). Positive integer. Defaults to `1` when more than one worker runs concurrently, otherwise the ambient environment. `engine: "ngspice"` only; validated but accepted-and-ignored for `"xyce"` (neither `OMP_NUM_THREADS` nor the `.spiceinit` pin is applied). See "Threads per worker" under "Execution backends". |
 | `options.wall_clock_budget_s` | number       | Overall wall-clock budget in seconds for the whole sweep. Must be a positive number. Defaults to unbounded (today's behaviour). Overridable with the `--budget-s` CLI flag. See "Wall-clock budget, orphan safety, and resume" above. |
 | `options.resume`         | boolean           | Resume from a matching on-disk checkpoint under `--outdir`, skipping corners already completed by a prior interrupted run of this same request. Defaults to `false`. Overridable with the `--resume` CLI flag. Not supported with `backend: "remote"` (application error, exit 1). See "Wall-clock budget, orphan safety, and resume" above. |
