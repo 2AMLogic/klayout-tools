@@ -50,6 +50,41 @@ def _grow_boxes_across_axis(
     return [(x0, y0 - extension_um, x1, y1 + extension_um) for x0, y0, x1, y1 in boxes]
 
 
+def _layout_info(pcell: Any, dbu: float, res_array_layout: Any) -> dict[str, Any]:
+    """The layout ``produce_impl`` draws for ``pcell``: one serpentine body
+    when ``runs`` > 1 (issue #8605), else the straight ``num``-unit array
+    (``res_array_layout`` is :func:`klayout_tools.gen._res_array_layout`,
+    passed in because ``gen`` is imported lazily by the factory)."""
+    if pcell.runs > 1:
+        from klayout_tools.gen_res_serpentine import _res_serpentine_layout
+
+        return _res_serpentine_layout(
+            pcell.length_um,
+            pcell.width_um,
+            pcell.spacing_um,
+            pcell.runs,
+            (pcell.end_contact_w_um, pcell.end_contact_h_um),
+            pcell.res_head_len_um,
+            pcell.res_run_grid_um or dbu,
+        )
+    return res_array_layout(
+        pcell.length_um,
+        pcell.width_um,
+        pcell.spacing_um,
+        pcell.num,
+        pcell.dummy,
+        pcell.rows,
+        pcell.metal_res_via_min_w_um,
+        pcell.metal_res_via_enclosure_min_um,
+        pcell.metal_res_via_space_min_um,
+        pcell.end_contact_w_um,
+        pcell.end_contact_h_um,
+        pcell.res_contact_space_um,
+        pcell.res_head_len_um,
+        pcell.res_poly_heads_only,
+    )
+
+
 def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
     """Build the ``res_array`` reference generator's PCell -- a resistor array.
 
@@ -70,7 +105,6 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         _res_array_layout,
     )
     from klayout_tools.gen_res_head import _res_flavor_mask_box_um
-    from klayout_tools.gen_res_serpentine import _res_serpentine_layout
 
     class _ResArrayPCell(kdb.PCellDeclarationHelper):
         """Unit resistor/capacitor array (spike section 4's family 2): a row
@@ -125,7 +159,7 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             )
             self.param(
                 "runs",
-                self.TypeInt,
+                kdb.PCellParameterDeclaration.TypeInt,
                 "Draw ONE serpentine poly body of this many parallel runs "
                 "(an even number >= 2) joined by poly bridges, both contacted "
                 "heads on the same side, instead of straight units; "
@@ -364,33 +398,7 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             li_poly = self.layout.layer(self.poly_layer)
             li_contact = self.layout.layer(self.contact_layer)
             li_metal = self.layout.layer(self.metal_layer)
-            if self.runs > 1:
-                info = _res_serpentine_layout(
-                    self.length_um,
-                    self.width_um,
-                    self.spacing_um,
-                    self.runs,
-                    (self.end_contact_w_um, self.end_contact_h_um),
-                    getattr(self, "res_head_len_um"),  # noqa: B009
-                    getattr(self, "res_run_grid_um") or dbu,  # noqa: B009
-                )
-            else:
-                info = _res_array_layout(
-                    self.length_um,
-                    self.width_um,
-                    self.spacing_um,
-                    self.num,
-                    self.dummy,
-                    self.rows,
-                    self.metal_res_via_min_w_um,
-                    self.metal_res_via_enclosure_min_um,
-                    self.metal_res_via_space_min_um,
-                    self.end_contact_w_um,
-                    self.end_contact_h_um,
-                    getattr(self, "res_contact_space_um"),  # noqa: B009
-                    getattr(self, "res_head_len_um"),  # noqa: B009
-                    self.res_poly_heads_only,  # type: ignore[attr-defined]
-                )
+            info = _layout_info(self, dbu, _res_array_layout)
             unit_boxes = info["unit"]["boxes_um"]
             all_cells = info["cells"] + info["dummy_cells"]
             for c in all_cells:

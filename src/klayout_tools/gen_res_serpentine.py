@@ -27,8 +27,13 @@ spans, as it sits inside the runs' own x range). The generator therefore sizes
 the runs and gaps in integer manufacturing-grid steps so that sum equals the
 requested ``length_um`` exactly.
 
-This module imports nothing from ``gen`` at import time (the unit-head
-geometry helper is imported at call time, as ``gen_describe`` does).
+It also hosts the ``res_array`` fold helpers that sit beside it:
+``_res_array_series_note`` (the ``series: true`` advisory, moved here verbatim
+from ``gen_describe`` for the file-size ratchet) and the ``layer_params``
+wrapper that validates a ``runs`` request before the PCell is built.
+
+This module imports nothing from ``gen`` or ``gen_describe`` at import time
+(those helpers are imported at call time, as ``gen_describe`` itself does).
 """
 
 from __future__ import annotations
@@ -37,6 +42,15 @@ import math
 from typing import Any
 
 from .gen_base import MIN_SAME_LAYER_SPACING_UM, GenError
+from .gen_layer_params import (
+    _DEFAULT_RES_FLAVOR,
+    _PDK_ROLE_LAYERS,
+    _pdk_family,
+    _resistor_layer_params,
+    mfg_grid_um,
+)
+from .gen_res_head import _res_end_contact_um, _res_head_len_um, _res_head_note
+from .gen_snap import _grid_snapped
 
 #: PDK families whose ``runs > 1`` serpentine is characterised end to end
 #: (curated DRC clean, one extracted device of the requested L, LVS match).
@@ -50,9 +64,7 @@ _PDK_RES_SERPENTINE_FAMILIES = frozenset({"sky130"})
 _MIN_RUN_WIDTHS = 2.0
 
 
-def _res_serpentine_resolve_defaults(
-    raw_params: dict[str, Any], resolved: dict[str, Any]
-) -> None:
+def _res_runs_defaults(raw_params: dict[str, Any], resolved: dict[str, Any]) -> None:
     """Default ``num``/``dummy`` to the one body a serpentine is.
 
     ``num`` (4) and ``dummy`` (1) default to an array. A request that sets
@@ -112,37 +124,41 @@ def _res_serpentine_check_family(family: str, params: dict[str, Any]) -> None:
     )
 
 
-def _res_serpentine_prepare(
-    family: str,
-    params: dict[str, Any],
-    pdk_info: dict[str, Any],
-    mfg_grid: float,
-    end_contact_um: tuple[float, float],
-    head_len_um: float,
-) -> float:
-    """Refuse an unsupported ``runs`` request *before* the PCell is built and
-    return the step the PCell counts run/gap lengths in (``0.0`` when
-    ``runs`` is 1). Building the layout here surfaces a too-short-run error as
-    a plain :class:`GenError` instead of one raised inside KLayout's PCell
-    ``produce`` (which also prints a trace to stderr)."""
+def _res_array_layer_params(
+    pdk_info: dict[str, Any], params: dict[str, Any]
+) -> dict[str, Any]:
+    """``res_array``'s ``layer_params``: :func:`_resistor_layer_params` plus
+    the ``runs`` > 1 pre-flight (issue #8605).
+
+    An unsupported PDK family or a too-short run is refused here -- before
+    the PCell is built, so it is a plain :class:`GenError` rather than one
+    raised inside KLayout's ``produce`` (which also prints a trace to stderr).
+    The step the PCell counts run/gap lengths in is passed as the hidden
+    ``res_run_grid_um`` (poly manufacturing grid under ``snap``, else the
+    database unit); the straight path leaves it at the PCell's ``0.0``."""
+    family = _pdk_family(pdk_info["variant"])
     _res_serpentine_check_family(family, params)
+    resolved = _resistor_layer_params(pdk_info, params)
     if params.get("runs", 1) <= 1:
-        return 0.0
+        return resolved
     from .pdk_output_dbu import resolve_output_dbu
 
     grid_um = _res_serpentine_grid_um(
-        mfg_grid, params.get("snap", True), resolve_output_dbu(pdk_info) or 0.001
+        mfg_grid_um(family, _PDK_ROLE_LAYERS[family].get("poly")),
+        params.get("snap", True),
+        resolve_output_dbu(pdk_info) or 0.001,
     )
     _res_serpentine_layout(
         params["length_um"],
         params["width_um"],
         params["spacing_um"],
         params["runs"],
-        end_contact_um,
-        head_len_um,
+        (resolved["end_contact_w_um"], resolved["end_contact_h_um"]),
+        resolved["res_head_len_um"],
         grid_um,
     )
-    return grid_um
+    resolved["res_run_grid_um"] = grid_um
+    return resolved
 
 
 def _res_serpentine_grid_um(mfg_grid: float, snap: bool, dbu: float) -> float:
@@ -310,3 +326,98 @@ def _res_serpentine_note(info: dict[str, Any], params: dict[str, Any]) -> str:
             f"{MIN_SAME_LAYER_SPACING_UM:g}um apart"
         )
     return notes
+
+
+def _res_serpentine_describe(
+    params: dict[str, Any], dbu: float, pdk_info: dict[str, Any]
+) -> dict[str, Any]:
+    """``res_array`` describe for ``params.runs`` > 1 (issue #8605): one
+    serpentine body, ports ``R0_A``/``R0_B`` on the same side, and the
+    achieved body length / run / gap record in ``drc_hints.serpentine``."""
+    from .gen_describe import (
+        _fmt_um,
+        _mfg_grid_warnings,
+        _res_short_length_warnings,
+    )
+
+    family = _pdk_family(pdk_info["variant"])
+    flavor = params.get("flavor", _DEFAULT_RES_FLAVOR)
+    end_contact = _res_end_contact_um(family, flavor)
+    head_len_um = _res_head_len_um(family, flavor)
+    roles = _PDK_ROLE_LAYERS[family]
+    grid_um = _res_serpentine_grid_um(
+        mfg_grid_um(family, roles.get("poly")), params.get("snap", True), dbu
+    )
+    info = _res_serpentine_layout(
+        params["length_um"],
+        params["width_um"],
+        params["spacing_um"],
+        params["runs"],
+        end_contact,
+        head_len_um,
+        grid_um,
+    )
+    metal_pair = roles["metal"]
+    if metal_pair is None:
+        raise GenError(f"PDK family '{family}' has no local-metal role for ports")
+    metal_layer = {"layer": metal_pair[0], "datatype": metal_pair[1], "name": None}
+    notes = [_res_serpentine_note(info, params)]
+    if end_contact[0] > 0.0:
+        notes.append(
+            f"flavor '{flavor}' on PDK family '{family}' draws rectangular "
+            f"{end_contact[0]}um x {end_contact[1]}um end contacts (licon.1b/c "
+            "precision-resistor exception) on "
+            f"{info['unit']['pad_height_um']}um-tall poly/local-metal end pads"
+            + _res_head_note(head_len_um)
+        )
+    drawn_um = info["serpentine"]["body_length_um"]
+    warnings = _mfg_grid_warnings(
+        "res_array", family, params, checks=(("length_um", "poly"),)
+    ) + _res_short_length_warnings(family, params)
+    if abs(drawn_um - params["length_um"]) > 1e-9:
+        warnings.append(
+            f"generator 'res_array': params.runs={params['runs']} drew a body "
+            f"length of {_fmt_um(drawn_um)} for params.length_um="
+            f"{_fmt_um(params['length_um'])} (counted in {_fmt_um(grid_um)} "
+            "steps) -- the extracted L will be the drawn value"
+        )
+    snapped = _grid_snapped(
+        dbu, params["length_um"], params["width_um"], info["spacing_um"]
+    )
+    return {
+        "device_count": 1,
+        "ports": _res_serpentine_ports(info, metal_layer),
+        "drc_hints": {
+            "min_spacing_um": info["spacing_um"],
+            "foreign_clearance_um": MIN_SAME_LAYER_SPACING_UM,
+            "matched_group_id": "res_array:1",
+            "snapped_to_grid": snapped,
+            "notes": notes,
+            "serpentine": info["serpentine"],
+        },
+        "warnings": (
+            ["one or more dimensions were rounded to the technology grid"]
+            if snapped
+            else []
+        )
+        + warnings,
+    }
+
+
+def _res_array_series_note(joints: list[dict[str, Any]], num: int) -> str:
+    """The ``series=true`` advisory: joint count and per-joint jumper overhead."""
+    in_row = [j["length_um"] for j in joints if j["kind"] == "row"]
+    folds = [j["length_um"] for j in joints if j["kind"] == "fold"]
+    overhead = []
+    if in_row:
+        overhead.append(f"{in_row[0]}um in-row (effective spacing_um)")
+    if folds:
+        overhead.append(f"{folds[0]}um at a row fold (row_pitch_um - pad_height_um)")
+    return (
+        f"series=true: {len(joints)} joint jumper(s) (num - 1) join the "
+        f"units end to end; only R0_A and R{num - 1}_B are reported as ports. "
+        "Per-joint overhead (jumper length): "
+        + (", ".join(overhead) if overhead else "none (num is 1)")
+        + ". Compare against the schematic's single resistor with `klt lvs` "
+        "options.combine_devices: true (default false: one device per unit)"
+    )
