@@ -296,10 +296,6 @@
       "lines": 1126
     },
     {
-      "path": "src/klayout_tools/extract_report.py",
-      "lines": 878
-    },
-    {
       "path": "src/klayout_tools/extract_resistance_graph.py",
       "lines": 920
     },
