@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from klayout_tools import lvs
 from klayout_tools.lvs import LvsError
 from klayout_tools.netlist_digest import build_netlist_digest
 from klayout_tools.netlist_normalize import NormalizeError
@@ -280,3 +281,42 @@ def test_digest_model_flavour_ignores_a_same_named_class_that_is_not_a_flavour(
         ("1", "NFET__HVI"): None,
         ("2", "NFET"): "hvi",
     }
+
+
+@pytest.mark.parametrize(
+    ("second_call", "diagnostic"),
+    [
+        pytest.param("", "has 0 devices, the plain read 1", id="device-count"),
+        pytest.param(
+            "XM2 D G S S sky130_fd_pr__nfet_g5v0d10v5 L=0.5 W=1",
+            "reads back as '2' (NFET__HVI)",
+            id="device-name",
+        ),
+        pytest.param(
+            "XM1 D G S S sky130_fd_pr__pfet_g5v0d10v5 L=0.5 W=1",
+            "reads back as '1' (PFET__HVI)",
+            id="device-class",
+        ),
+    ],
+)
+def test_digest_rejects_inconsistent_model_flavour_reads(
+    tmp_path, monkeypatch, second_call, diagnostic
+):
+    circuit = ".subckt one D G S\n{}\n.ends\n"
+    plain = _write(
+        tmp_path / "plain.spice",
+        circuit.format("XM1 D G S S sky130_fd_pr__nfet_g5v0d10v5 L=0.5 W=1"),
+    )
+    changed = _write(tmp_path / "changed.spice", circuit.format(second_call))
+    read = lvs.read_reference_netlist
+
+    # Simulate the input changing between reads while using the real SPICE parser.
+    def read_revision(path, **kwargs):
+        return read(changed if kwargs.get("mos_flavour_classes") else path, **kwargs)
+
+    monkeypatch.setattr(lvs, "read_reference_netlist", read_revision)
+    with pytest.raises(LvsError, match="cannot pair them") as exc:
+        build_netlist_digest(
+            plain, top="one", form="subckt-call", deck="sky130", model_flavours=True
+        )
+    assert diagnostic in str(exc.value)
