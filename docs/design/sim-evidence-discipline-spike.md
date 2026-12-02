@@ -208,7 +208,7 @@ evidence/sim/<block>/<corner-scope-slug>/<YYYYMMDD>-<HHMMSS>-<short-sha>.json
   not by a separate wrapper-level `kind` field — the same structural
   classification `klt signoff`'s own envelope-kind detector already uses to
   tell a `klt pex` response from a `klt sim` response
-  ([`signoff.md`](../cli/signoff.md#item-7-is-kind-restricted-klt-pex)).
+  ([`signoff.md`](../cli/signoff.md#item-7-is-kind-restricted-per-block-kind)).
 - `<YYYYMMDD>-<HHMMSS>-<short-sha>` — **amended by #4044**: the record id
   is the UTC write time plus the git short SHA of the repo it is written
   into (the form every chip-repo fork already uses), minted by

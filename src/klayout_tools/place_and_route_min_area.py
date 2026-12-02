@@ -36,7 +36,7 @@ merged polygon:
 Neither geometry is this repo's to change (one is the foundry's tech LEF,
 the other OpenROAD's ``pdngen``), so the fix is the same one PR #2075
 already shipped on the analog side for ``klt gen-compose``'s via-drop
-landing pads (``gen_compose_routing._landing_pad_side_um_for_layer``):
+landing pads (``gen_compose_layer_rules._landing_pad_side_um_for_pair``):
 resolve the **landing layer's own** ``*.area.*`` rule out of the resolved
 PDK family's curated deck -- the *same* ``DrcRule`` set ``klt drc`` judges
 the geometry with, never a private hard-coded threshold -- and floor the
@@ -65,12 +65,12 @@ pass all of:
 A violation with no passing candidate is reported in ``unrepaired`` rather
 than repaired unsafely -- the other half of this issue's requirement: the
 response never claims clean geometry it did not produce. And, mirroring the
-scoping trade-off ``_landing_pad_side_um_for_layer`` already documents for
-``gen-compose``, this pass reasons about area, width and spacing only: a
-patch narrower than the side it attaches to leaves a concave step, which is
-a *notch* geometry no rule modelled here scores. That is strictly better
-than the guaranteed area violation it replaces, and ``klt drc`` still sees
-the final geometry either way.
+scoping trade-off ``gen-compose``'s landing-pad floor already makes
+(``gen_compose_layer_rules._landing_pad_floor_um``), this pass reasons about
+area, width and spacing only: a patch narrower than the side it attaches to
+leaves a concave step, which is a *notch* geometry no rule modelled here
+scores. That is strictly better than the guaranteed area violation it
+replaces, and ``klt drc`` still sees the final geometry either way.
 """
 
 from __future__ import annotations
@@ -106,7 +106,7 @@ def _plain_layer_limits(
     resolved at all.
 
     Mirrors ``gen_compose_routing._min_area_um2_for_layer`` /
-    ``_min_width_um_for_layer`` (issues #2072 / #1501) -- same deck, same
+    ``min_width_um_for_layer`` (issues #2072 / #1501) -- same deck, same
     ``other_layer``/``derived_layer`` filters, same "largest matching
     threshold wins" rule -- but collects **every** layer in one pass and
     carries the width/spacing floors alongside, because this pass needs the
@@ -347,7 +347,7 @@ def repair_min_area(
 
     ``routing_layers`` restricts the pass to the ``(layer, datatype)`` pairs
     this PDK's own KLayout LEF/DEF layer map names as *routed net* geometry
-    (``place_and_route_gds_merge._lef_net_layer_gds_map``) -- i.e. exactly
+    (``place_and_route_pin_conductor._lef_net_layer_gds_map``) -- i.e. exactly
     the layers the router, the PDN and the tech LEF's via cells draw on.
     Standard-cell internals on non-routing layers are the foundry's
     geometry, already signed off, and are never touched. The scope narrows

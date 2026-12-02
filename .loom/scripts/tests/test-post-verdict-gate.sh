@@ -11,6 +11,13 @@
 #   - a label write failure after the post exits non-zero with a repair hint
 #   - a head that moved since the changes-requested verdict approves normally
 #   - a second identical verdict at the same head is deduped (no 2nd comment)
+#   - a review-feedback gate state of UNKNOWN posts nothing, even with a
+#     --reviews-reconciled text — for a plain read failure (#15781) as for a
+#     timeout (#13927)
+#   - #15992: a posted verdict the re-read does not list yet (the forge's
+#     read-after-write lag) is re-read, never re-posted, and never advised to be
+#   - #16004: a lag the REAL verb waited out is answered `STABLE listed-after=N`
+#     and recorded by the script, and the verdict still goes live
 #
 # test-post-verdict.sh pins the shell wiring with a mock daemon; the decision
 # rules are unit-tested in loom-daemon/src/verdict_gate/tests.rs. This suite is
@@ -33,6 +40,7 @@ pass() { PASSED=$((PASSED + 1)); echo "  PASS: $1"; }
 fail() { FAILED=$((FAILED + 1)); echo "  FAIL: $1"; [[ -n "${2:-}" ]] && printf '    %s\n' "$2"; }
 check() { if [[ "$2" == "$3" ]]; then pass "$1"; else fail "$1" "expected '$2', got '$3'"; fi; }
 contains() { if [[ "$2" == *"$3"* ]]; then pass "$1"; else fail "$1" "missing '$3' in: ${2:0:600}"; fi; }
+lacks() { if [[ "$2" != *"$3"* ]]; then pass "$1"; else fail "$1" "unexpected '$3' in: ${2:0:600}"; fi; }
 
 command -v jq >/dev/null 2>&1 || { echo "FATAL: jq is required" >&2; exit 2; }
 
@@ -48,11 +56,12 @@ cat > "$STUB_DIR/gh" <<'STUB'
 #!/usr/bin/env bash
 D="$LOOM_TEST_STUB_DIR"
 args=("$@")
-method=GET path="" body="" adds=()
+method=GET path="" body="" jqf="" adds=()
 for ((i = 0; i < ${#args[@]}; i++)); do
   case "${args[i]}" in
     -X) method="${args[i + 1]}" ;;
     -f) [[ "${args[i + 1]}" == labels\[\]=* ]] && adds+=("${args[i + 1]#labels[]=}") ;;
+    --jq) jqf="${args[i + 1]}" ;;
     --body) body="${args[i + 1]}" ;;
     repos/*) path="${args[i]}" ;;
   esac
@@ -60,12 +69,22 @@ done
 if [[ "${1:-}" == "api" ]]; then
   # the #10485 final head compare reads exactly pulls/<N> (not /reviews, /comments)
   if [[ "$method" == GET && "$path" =~ ^repos/owner/repo/pulls/[0-9]+$ ]]; then cat "$D/cur-sha"; exit 0; fi
+  # #13927: a wedged formal-reviews read — the reconciliation gate's fetch
+  # never writes and never exits on its own.
+  [[ -f "$D/rev-hang" && "$path" == *"/reviews"* ]] && sleep 30
+  # #15781: a FAILED formal-reviews read on both transports (REST here, the
+  # #15009 GraphQL fallback below) — the gate's non-timeout UNKNOWN.
+  [[ -f "$D/rev-fail" && "$path" == *"/reviews"* ]] && { echo "HTTP 502" >&2; exit 1; }
   case "$method $path" in
     "GET repos/owner/repo/issues/"*/comments)
+      # #15992: the forge accepted a write, but the NEXT listing read still answers without it.
+      if [[ -f "$D/lag-one-read" ]]; then rm -f "$D/lag-one-read"; jq --argjson id "$(cat "$D/lagged-id")" 'map(select(.id != $id))' "$D/comments.json"; exit 0; fi
       cat "$D/comments.json"; exit 0 ;;
     "GET repos/owner/repo/issues/"*/labels\?*)
       [[ -f "$D/labels-read-fail" ]] && { echo "HTTP 502" >&2; exit 1; }
-      jq -R '{name: .}' < "$D/labels.txt" | jq -s .; exit 0 ;;
+      # Honour a server-side --jq like the real gh (#15185: the legacy
+      # read-back asks for '.[].name').
+      jq -R '{name: .}' < "$D/labels.txt" | jq -s . | if [[ "$jqf" == ".[].name" ]]; then jq -r "$jqf"; else cat; fi; exit 0 ;;
     "POST repos/owner/repo/issues/"*/labels)
       [[ -f "$D/labels-post-fail" || -f "$D/labels-write-fail" ]] && { echo "HTTP 403" >&2; exit 1; }
       for l in "${adds[@]}"; do grep -qxF "$l" "$D/labels.txt" || echo "$l" >> "$D/labels.txt"; done
@@ -93,6 +112,9 @@ if [[ "${1:-}" == "api" ]]; then
     exit 0
   fi
   if [[ "${2:-}" == "graphql" ]]; then
+    # #15781: the #15009 GraphQL reviews fallback failing too (reviewThreads is
+    # a different subject and keeps answering).
+    [[ -f "$D/rev-fail" && "$*" == *"reviews(first"* ]] && { echo "HTTP 502" >&2; exit 1; }
     printf '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}\n'
   fi
   exit 0
@@ -122,6 +144,8 @@ if [[ "${1:-} ${2:-}" == "issue comment" ]]; then
   jq --arg b "$body" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     '. + [{id: ((map(.id // 0) | max // 0) + 1), body: $b, created_at: $t, user: {login: "a-judge", type: "User"}, author_association: "MEMBER"}]' \
     "$D/comments.json" > "$D/c.tmp" && mv "$D/c.tmp" "$D/comments.json"
+  # #15992: with comments-lag set, this write is accepted but the next listing read answers without it (read-after-write lag); the read after that lists it.
+  if [[ -f "$D/comments-lag" ]]; then jq -r '.[-1].id' "$D/comments.json" > "$D/lagged-id"; touch "$D/lag-one-read"; fi
   echo "https://github.com/owner/repo/pull/$3#issuecomment-1"; exit 0
 fi
 echo "stub gh: unhandled: $*" >&2
@@ -158,6 +182,15 @@ cat > "$STUB_DIR/daemon" <<WRAP
 [[ "\${1:-} \${2:-}" == "forge wait-checks" ]] && { echo "LOOM-CHECKS-GREEN \$(cat "$STUB_DIR/cur-sha")"; exit 0; }
 # #13055: approvals are gated on a live Judge lease; the caller holds it here.
 [[ "\${1:-} \${2:-} \${3:-}" == "lease pr check" ]] && { echo "PR_LEASE_STATE=held-self"; exit 0; }
+# #15992: a scripted answer for the cross-host reconcile ("<exit code> <answer line>"), for the
+# one outcome the stub gh's lag models only with a real 20 s wait: the comment never listed.
+# reconcile-answer.N answers the Nth call of the current case, reconcile-answer the rest;
+# with no script the real verb runs.
+if [[ "\${1:-} \${2:-}" == "forge verdict-reconcile" && "\${3:-}" != "--help" && -f "$STUB_DIR/reconcile-answer" ]]; then
+  N=\$(( \$(cat "$STUB_DIR/reconcile-calls" 2>/dev/null || echo 0) + 1 )); echo "\$N" > "$STUB_DIR/reconcile-calls"
+  F="$STUB_DIR/reconcile-answer"; [[ -f "\$F.\$N" ]] && F="\$F.\$N"
+  read -r rc line < "\$F"; echo "\$line"; exit "\$rc"
+fi
 exec "$REAL_DAEMON" "\$@"
 WRAP
 chmod +x "$STUB_DIR/daemon"
@@ -174,7 +207,7 @@ OVERRULE="the flaky check was re-run green on this head; the size concern was wi
 state() {
   printf '%s' "$1" > "$STUB_DIR/comments.json"; shift
   printf '%s\n' "$@" | sed '/^$/d' > "$STUB_DIR/labels.txt"
-  rm -f "$STUB_DIR"/labels-*-fail "$STUB_DIR/posted.log" "$STUB_DIR/rival-verdict"
+  rm -f "$STUB_DIR"/labels-*-fail "$STUB_DIR/posted.log" "$STUB_DIR/rival-verdict" "$STUB_DIR"/reconcile-answer* "$STUB_DIR/reconcile-calls" "$STUB_DIR/comments-lag" "$STUB_DIR/lag-one-read" "$STUB_DIR/lagged-id"
 }
 cr_at() { # a trusted changes-requested marker for $1, posted $2 seconds ago
   local t; t="$(date -u -d "@$(($(date +%s) - $2))" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$(($(date +%s) - $2))" +%Y-%m-%dT%H:%M:%SZ)"
@@ -466,6 +499,15 @@ pv 12614 approved "$HEAD" --body "Approved: covered by the new tests." --review-
 check "trailing-newline body hash: exit 0" 0 "$RC"
 check "trailing-newline body hash: posted" 12614 "$POSTED"
 
+# #13992: a body that itself ends in a newline makes `gh api --jq .body |
+# sha256sum` hash TWO trailing newlines; that form is accepted too.
+echo '{"body":"the design as reviewed\n"}' > "$STUB_DIR/issue-50.json"
+NL2_HASH="$(printf '%s\n\n' 'the design as reviewed' | sha256sum | cut -d' ' -f1)"
+state "[]" loom:review-requested loom:reviewing
+pv 12614 approved "$HEAD" --body "Approved: covered by the new tests." --review-started "$PAST_T" --issue-body-sha "50=$NL2_HASH"
+check "double-newline body hash (body itself ends in newline): exit 0" 0 "$RC"
+check "double-newline body hash: posted" 12614 "$POSTED"
+
 echo '{"body":"rescoped to a daemon-only design"}' > "$STUB_DIR/issue-50.json"
 state "[]" loom:review-requested loom:reviewing
 pv 12614 approved "$HEAD" --body "Approved: covered by the new tests." --review-started "$PAST_T" --issue-body-sha "50=$OLD_HASH"
@@ -490,6 +532,148 @@ state "[]" loom:review-requested loom:reviewing
 pv 12614 approved "$HEAD" --body "Approved: covered by the new tests." --review-started "$PAST_T" --issue-body-sha "50=$OLD_HASH"
 check "unreadable PR/issue state fails closed: exit 7" 7 "$RC"
 rm -f "$STUB_DIR/issue-50-read-fail"
+
+echo "== a non-timeout UNKNOWN review-feedback state is refused even with --reviews-reconciled (#15781) =="
+# The T5 shape of test-review-feedback-reconciliation.sh: BOTH formal-review
+# transports fail (REST, then the #15009 GraphQL fallback), so nothing was read
+# and the gate answers a plain UNKNOWN with REVIEW_FEEDBACK_TIMED_OUT=0. No
+# finding exists, so the id-citation check has nothing to demand; before #15781
+# that let any 40+ character --reviews-reconciled text carry an approval over a
+# review state nobody read.
+RECONCILED_TEXT="The review feedback was addressed in an earlier push; nothing outstanding remains to fix."
+state "[]" loom:review-requested loom:reviewing
+touch "$STUB_DIR/rev-fail"
+pv 15781 approved "$HEAD" --body "Approved: covered by the new tests." --reviews-reconciled "$RECONCILED_TEXT"
+rm -f "$STUB_DIR/rev-fail"
+check "exit 3" 3 "$RC"
+contains "the gate reported UNKNOWN" "$OUT" "REVIEW_FEEDBACK_STATE=UNKNOWN"
+contains "not a timeout" "$OUT" "REVIEW_FEEDBACK_TIMED_OUT=0"
+contains "refusal names the UNKNOWN state" "$OUT" "gate state is UNKNOWN"
+contains "refusal says it is not dispositionable" "$OUT" "--reviews-reconciled cannot disposition"
+contains "refusal says to retry or park" "$OUT" "park the PR"
+check "not the timeout wording" "" "$(grep -o "TIMED OUT" <<<"$OUT" || true)"
+check "nothing posted" "" "$POSTED"
+contains "claim labels kept" "$LABELS" "loom:review-requested"
+
+# Without the text the same refusal stands, and it no longer offers the text as
+# the way past an unread state.
+state "[]" loom:review-requested loom:reviewing
+touch "$STUB_DIR/rev-fail"
+pv 15782 approved "$HEAD" --body "Approved: covered by the new tests."
+rm -f "$STUB_DIR/rev-fail"
+check "no text: exit 3" 3 "$RC"
+contains "no text: still not dispositionable" "$OUT" "--reviews-reconciled cannot disposition"
+check "no text: nothing posted" "" "$POSTED"
+contains "no text: claim labels kept" "$LABELS" "loom:review-requested"
+
+echo "== an exit code that disagrees with the gate's printed state is an UNKNOWN too (#15781) =="
+# The exit code is authoritative and the printed state a cross-check; when the
+# two disagree post-verdict.sh derives UNKNOWN itself. No real gate emits the
+# mismatch, so an isolated copy of the script runs against a gate that prints
+# CLEAR and exits 12.
+ISOLATED="$STUB_DIR/isolated"
+mkdir -p "$ISOLATED"
+cp "$POST_VERDICT" "$ISOLATED/post-verdict.sh"
+cp -R "$SCRIPTS_DIR/lib" "$ISOLATED/lib"
+cat > "$ISOLATED/check-review-feedback.sh" <<'MISMATCH'
+#!/usr/bin/env bash
+# A mangled gate answer: exit 12 (UNKNOWN) under a printed CLEAR state.
+echo "REVIEW_FEEDBACK_STATE=CLEAR"
+echo "REVIEW_FEEDBACK_TIMED_OUT=0"
+exit 12
+MISMATCH
+chmod +x "$ISOLATED/check-review-feedback.sh"
+state "[]" loom:review-requested loom:reviewing
+OUT="$("$ISOLATED/post-verdict.sh" 15783 approved "$HEAD" --body "Approved: covered by the new tests." --reviews-reconciled "$RECONCILED_TEXT" 2>&1)"; RC=$?
+check "exit 3" 3 "$RC"
+contains "refusal names the UNKNOWN state" "$OUT" "gate state is UNKNOWN"
+contains "refusal says it is not dispositionable" "$OUT" "--reviews-reconciled cannot disposition"
+check "nothing posted" "" "$(cat "$STUB_DIR/posted.log" 2>/dev/null)"
+contains "claim labels kept" "$(tr '\n' ' ' < "$STUB_DIR/labels.txt")" "loom:review-requested"
+echo "== #15992: a posted verdict the re-read does not list yet is never posted again =="
+# The reconcile's read SUCCEEDED and did not list the comment it just posted (the forge's
+# read-after-write lag, PR #14046). The comment IS on the forge, so the old advice — re-run
+# this command — is exactly wrong: the re-run's dedupe read is as blind and posts a duplicate.
+NOT_VISIBLE="1 LOOM-VERDICT-RECONCILE UNREAD OWN-NOT-VISIBLE nonce=abc the verdict comment was posted but is not yet visible in a re-read that succeeded"
+state "[]" loom:review-requested loom:reviewing
+echo "$NOT_VISIBLE" > "$STUB_DIR/reconcile-answer"
+pv 15992 approved "$HEAD" --body "Approved: covered by the new tests."
+check "approval: exit 8, not live" 8 "$RC"
+check "approval: the verdict comment was posted exactly once" 15992 "$POSTED"
+check "approval: no loom:pr, queue labels untouched" "loom:review-requested loom:reviewing " "$LABELS"
+NONCE="$(jq -r '.[-1].body' "$STUB_DIR/comments.json" | grep -o 'loom:verdict-nonce=[0-9-]*' | cut -d= -f2)"
+contains "says the comment IS posted, naming its nonce" "$OUT" "approved verdict on PR #15992 IS POSTED (comment nonce $NONCE)"
+contains "echoes the verb's own answer" "$OUT" "OWN-NOT-VISIBLE nonce=abc"
+contains "forbids posting it again" "$OUT" "do NOT post it again"
+contains "says the approval is not live" "$OUT" "The approval is NOT live (no loom:pr applied). Do NOT re-run this command now"
+contains "says why a re-run is wrong" "$OUT" "inside the lag its dedupe read is just as blind and would post a duplicate verdict comment"
+contains "says how long to wait" "$OUT" "Wait ~2 min"
+contains "gives the reconcile to run, with the gate's counts and the nonce" "$OUT" "loom-daemon forge verdict-reconcile 15992 --repo owner/repo --verdict approved --sha $HEAD --seen-opposite 0 --seen-same-max-id 0 --nonce $NONCE &&"
+contains "gives the labels to run only after it" "$OUT" "loom-daemon forge verdict-labels 15992 --repo owner/repo --verdict approved"
+lacks "no longer prescribes a re-run" "$OUT" "Re-run this command"
+check "the reconcile ran once" 1 "$(cat "$STUB_DIR/reconcile-calls")"
+
+echo "== #15992: the same lag after the label write withdraws loom:pr and still forbids a re-run =="
+state "[]" loom:review-requested loom:reviewing
+echo "0 LOOM-VERDICT-RECONCILE STABLE" > "$STUB_DIR/reconcile-answer"
+echo "$NOT_VISIBLE" > "$STUB_DIR/reconcile-answer.2"   # the post-label re-read is the blind one
+pv 15993 approved "$HEAD" --body "Approved: covered by the new tests."
+check "post-label: exit 8" 8 "$RC"
+check "post-label: the verdict comment was posted exactly once" 15993 "$POSTED"
+contains "post-label: says the comment IS posted" "$OUT" "approved verdict on PR #15993 IS POSTED"
+contains "post-label: announces the withdrawal and forbids the re-run" "$OUT" "loom:pr was withdrawn; the approval is NOT live. Do NOT re-run this command now"
+contains "post-label: gives the reconcile to run" "$OUT" "forge verdict-reconcile 15993 --repo owner/repo --verdict approved"
+check "post-label: loom:pr withdrawn" "" "$LABELS"
+lacks "post-label: no re-run advice" "$OUT" "Re-run this command"
+
+echo "== #15992: a changes-requested the re-read does not list yet still gets its (safe) label =="
+state "[]" loom:pr loom:reviewing loom:review-requested
+echo "$NOT_VISIBLE" > "$STUB_DIR/reconcile-answer"
+pv 15994 changes-requested "$HEAD" --body "Please fix the failing unit test."
+check "changes-requested: exit 0" 0 "$RC"
+check "changes-requested: posted exactly once" 15994 "$POSTED"
+contains "changes-requested: says the comment IS posted" "$OUT" "changes-requested verdict on PR #15994 IS POSTED"
+check "changes-requested: its label, the safe side" "loom:changes-requested " "$LABELS"
+lacks "changes-requested: no re-run advice" "$OUT" "Re-run this command"
+
+echo "== #15992 end to end: a comment the first re-read after the post does not list is waited for, never re-posted =="
+# The stub gh accepts the post but leaves it out of the very next listing. The REAL
+# verdict-reconcile re-reads after one backoff (20 s), lists it, and the approval goes live
+# in this one invocation — where the old verb answered UNREAD at once and the Judge re-ran.
+state "[]" loom:review-requested loom:reviewing
+touch "$STUB_DIR/comments-lag"
+pv 15996 approved "$HEAD" --body "Approved: covered by the new tests."
+check "the post was made lagging" 1 "$(cat "$STUB_DIR/lagged-id")"
+check "the lag covered exactly the first re-read" yes "$([[ ! -f "$STUB_DIR/lag-one-read" ]] && echo yes)"
+check "exit 0: the approval went live once the comment was listed" 0 "$RC"
+check "posted exactly once" 15996 "$POSTED"
+check "loom:pr only" "loom:pr " "$LABELS"
+lacks "nothing to repair" "$OUT" "IS POSTED"
+# #16004: the REAL verb answers that waited-out lag as `STABLE listed-after=2` (a
+# suffix the STABLE arm still matches), and the script records the lag on stderr.
+contains "records the lag the real verb waited out, naming the read" "$OUT" "approved verdict comment on PR #15996 was listed only on read 2 of the post-write reconcile (read-after-write lag on the forge, #16004)"
+check "exactly one lag line: the post-label re-read listed it at once" 1 "$(grep -c 'was listed only on read' <<<"$OUT")"
+
+echo "== a hung review read refuses with distinct timeout wording (#13927) =="
+# The gate's formal-reviews fetch wedges (never returns). The approval must be
+# refused promptly with wording that names the TIMEOUT — distinct from a
+# generic UNKNOWN — and --reviews-reconciled must not be offered as a way past
+# it (nothing was read, so there is nothing to disposition).
+state "[]" loom:review-requested loom:reviewing
+printf %s "$HEAD" > "$STUB_DIR/cur-sha"
+touch "$STUB_DIR/rev-hang"
+set +e
+OUT="$(LOOM_FORGE_REVIEW_READ_TIMEOUT=1 "$POST_VERDICT" 10578 approved "$HEAD" --body "Approved: covered by the new tests." 2>&1)"
+RC=$?
+set -e
+rm -f "$STUB_DIR/rev-hang"
+POSTED="$(cat "$STUB_DIR/posted.log" 2>/dev/null || true)"
+LABELS="$(tr '\n' ' ' < "$STUB_DIR/labels.txt")"
+check "exit 3" 3 "$RC"
+contains "refusal names the timeout" "$OUT" "TIMED OUT"
+contains "refusal says it is not dispositionable" "$OUT" "--reviews-reconciled cannot disposition"
+check "nothing posted" "" "$POSTED"
+contains "claim labels kept" "$LABELS" "loom:review-requested"
 
 echo ""
 echo "test-post-verdict-gate: $PASSED passed, $FAILED failed"

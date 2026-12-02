@@ -426,13 +426,36 @@ def test_real_tree_passes_with_committed_policy():
 def test_real_policy_covers_known_seeds():
     pol = cib.load_policy(REPO_ROOT / "import-boundaries.json")
     k = "klayout_tools."
-    assert (k + "erc", k + "extract", "_resistor_body_region") in pol.private_exceptions
+    assert ("erc", "extract") in pol.group_edges
+    retired = (k + "erc", k + "extract", "_resistor_body_region")
+    assert retired not in pol.private_exceptions
     g = pol.group_of
     assert g[k + "cli.sta_cmd"] == g[k + "post_route_sta"] != g[k + "stats"]
     assert g[k + "cli.yield_cmd"] == g[k + "yield_analysis"]
     assert g[k + "gen"] != g[k + "gen_compose"]
     assert g[k + "gen_compose"] == g[k + "gen_compose_routing"]
     assert pol.kinds[g[k + "pdk_families"]] == "shared"
+
+
+def test_real_policy_grants_no_private_import_from_promoted_shared_helpers():
+    """Issue #8110 promoted the ten cross-group helpers these six modules
+    export to public names and deleted their grants; a grant re-adding a
+    private import from any of them would be stale the moment it landed."""
+    pol = cib.load_policy(REPO_ROOT / "import-boundaries.json")
+    k = "klayout_tools."
+    exporters = {
+        k + m
+        for m in (
+            "cli.yield_cmd",
+            "env_provenance",
+            "erc",
+            "netlist_construct_scan",
+            "pdk_cells",
+            "socket_check",
+        )
+    }
+    grants = pol.permissions | pol.private_exceptions
+    assert not sorted(t for t in grants if t[1] in exporters)
 
 
 def test_ci_runs_gate_without_continue_on_error():

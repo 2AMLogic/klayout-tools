@@ -11,8 +11,8 @@ connectivity model:
 - ``gates[]`` / ``levels[]``: the per-gate antenna-ratio verdict, each level's
   ``antenna_ratio`` (``cumulative_area_um2 / gate_area_um2``) compared against
   the PDK limit selected by ``--pdk`` (see
-  :data:`_SKY130_ANTENNA_RATIO_MAX_EGAR`), plus ``levels[].remedy`` fix
-  guidance for every violating level (see :func:`_antenna_remedy`).
+  :data:`~klayout_tools.erc_antenna._SKY130_ANTENNA_RATIO_MAX_EGAR`), plus
+  ``levels[].remedy`` guidance for violations (see :func:`_antenna_remedy`).
 - ``erc_findings``: floating gate, unconnected / multiply-driven net, supply
   short, unlabelled conductor, expected short missing, and missing
   substrate/well tie, driven by the optional ``nets``, ``ties`` and
@@ -42,37 +42,57 @@ and the JSON contract.
 
 from __future__ import annotations
 
-import os
-import sys
 from typing import Any
 
-from . import env_provenance
+from . import _warn, env_provenance
 from . import erc_antenna_gf180mcu as _gf180
 from ._devices import (
-    _conductor_role_layers,
-    _cut_device_bodies,
-    _device_body_cuts,
-    _validate_devices,
+    conductor_role_layers,
+    cut_device_bodies,
+    device_body_cuts,
+    validate_devices,
 )
+from ._layout import ActiveIndex as _ActiveIndex
 from ._layout import cells_in_hierarchy, load_layout, select_top_cells
 from ._layout import region as _region
 from ._layout import texts as _texts
 from ._paths import (
-    _load_spec_json,
-    _reject_unknown_keys,
+    load_spec_json,
+    reject_unknown_keys,
 )
 from ._provenance import build_provenance, content_hash
 from ._report_verify import (
     build_check_result,
-    build_rerun_result,
     get_path,
     hash_check,
     resolve_committed_path,
 )
 from ._report_verify import load_committed_report as _load_committed_report
+from ._report_verify_hints import input_hash_check
 from .coverage import build_check_coverage, coverage_rollup, rollup_status, work_id
-from .decks import ExtractionDeck, UnknownExtractionDeckError, deck_source_path
+from .coverage_work import coverage_work_count
+from .decks import (
+    ExtractionDeck,
+    UnknownExtractionDeckError,
+    deck_content_hash,
+    deck_source_path,
+)
 from .decks import get_extraction_deck as _get_extraction_deck
+from .erc_antenna import (  # noqa: F401 -- preserve ERC helper and reason imports
+    REASON_FINDINGS_ONLY,
+    REASON_MISSING_ANTENNA_PDK,
+    REASON_NO_GATES,
+    _accumulated_levels,
+    _antenna_coverage,
+    _antenna_remedy,
+    _antenna_skip_reason,
+    _antenna_verdict,
+    _counted_antenna_records,
+    _merge_antenna_limits,
+    _resolve_antenna_limits,
+    _skipped_accumulation_levels,
+)
+from .erc_antenna_names import match_antenna_layers as match_antenna_layers
 from .erc_disclosure import (
     FLOATING_GATE_ALLOWED_KEY,
     _disclosed_undeclared_classes,
@@ -82,6 +102,7 @@ from .erc_disclosure import (
     floating_gate_work,
     validate_floating_gate_allowed,
 )
+from .erc_keepouts import KeepoutOutcome, evaluate_keepouts, parse_keepouts
 from .erc_spec import (
     _SPEC_KEYS,
     ErcError,
@@ -92,10 +113,31 @@ from .erc_spec import (
     _validate_ties_disclosure,
     _validate_vias,
 )
+from .erc_substrate import (
+    NO_TIES_MISSING,
+    SubstrateOutcome,
+    run_substrate_pass,
+    substrate_coverage_work,
+    substrate_provenance,
+)
+from .erc_ties import (
+    _degenerate_tie_reasons,
+    _register_tie_join,
+    _tie_findings,
+    _tie_skip_record,
+)
+from .erc_well_regions import (  # noqa: F401 -- _cells_region is re-exported for tests
+    _boxes_region,
+    _cells_region,
+    _select_well_class,
+    _tie_well_region,
+    _well_assertion_coverage_entry,
+)
+from .evidence_canonicalize import rerun_result_for
 from .extract import (
-    _capacitor_plate_regions,
-    _capacitor_top_via_overlap_region,
-    _resistor_body_region,
+    capacitor_plate_regions,
+    capacitor_top_via_overlap_region,
+    resistor_body_region,
 )
 
 #: `1` -- unchanged since issue #859 (Phase 1a). Phase 1b (#860), Phase 1c
@@ -267,7 +309,7 @@ from .extract import (
 #: than joined by a new one. No bump.
 #: Issue #2415 adds one always-present ``provenance`` key, ``label_layers``
 #: (one ``{name, label_layer, label_text_count}`` entry per stackup role
-#: declaring a ``label_layer`` -- see :func:`_register_label_layer`), so the
+#: declaring a ``label_layer`` -- see :func:`register_label_layer`), so the
 #: #2401 empty-label-layer condition is visible in JSON, not only on stderr.
 #: Evidence only: no finding, status or coverage value changes. A new key on
 #: an existing object is additive. No bump.
@@ -283,211 +325,11 @@ from .extract import (
 SCHEMA_VERSION = 2
 
 
-#: The stable ``coverage`` skip reason for every non-gate antenna level of a
-#: ``findings_only`` run (issue #2219): the caller asked for the
-#: ``erc_findings`` read only, so the per-gate accumulation those verdicts
-#: are derived from was never performed. A *requested*-work skip in exactly
-#: the sense :data:`REASON_MISSING_ANTENNA_PDK` already is -- both are the
-#: caller declining to supply what the antenna half needs -- so it lands in
-#: ``skipped`` rather than ``inapplicable``. See :func:`run_erc`.
-REASON_FINDINGS_ONLY = "findings_only"
-
-#: ``coverage.inapplicable`` reason (issue #2896): the cell has no transistor
-#: gate, so the antenna half has nothing to grade.
-REASON_NO_GATES = "no_gates"
 #: ``erc_coverage.inapplicable[].reason`` (issue #3745) for a ``nets[]`` entry
 #: declared ``extractor_global``: named by the extractor, not label text, so
 #: ``erc.net_connectivity`` cannot resolve it. Additive; leaves
 #: ``erc_status`` untouched like every other ``inapplicable`` entry.
 REASON_EXTRACTOR_GLOBAL_NET = "extractor_global_net"
-
-#: ``erc_coverage.inapplicable[].reason`` (issue #4384) on
-#: ``erc.supply_short`` when the spec declares two or more ``kind: "supply"``
-#: nets: ``klt erc`` joins conductors only through the declared
-#: ``stackup``/``vias``, so supply rails that are one conductor through a
-#: shared substrate read as separate clean islands. A coverage disclosure,
-#: not a merge (substrate/well merging was rejected in #2192); additive and
-#: leaves ``erc_status`` untouched. Cross-check with ``klt lvs``.
-REASON_SUBSTRATE_CONTINUITY_NOT_MODELLED = "substrate_continuity_not_modelled"
-
-#: The skip reason for a level that could have been graded had ``--pdk``
-#: named a PDK with an antenna-ratio table (or named one at all), or had the
-#: spec's ``antenna_limits`` carried an entry for its layer (issue #4090).
-REASON_MISSING_ANTENNA_PDK = "missing_antenna_pdk"
-
-
-def _antenna_skip_reason(pdk: str | None, findings_only: bool) -> str:
-    """Why a non-gate ``levels[]`` entry came back ungraded, as the stable
-    ``coverage.skipped[].reason`` token for it."""
-    if findings_only:
-        return REASON_FINDINGS_ONLY
-    return REASON_MISSING_ANTENNA_PDK if pdk is None else "missing_antenna_limit"
-
-
-def _compact_antenna_records(
-    gates: list[dict[str, Any]], reason: str
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """The aggregate ``(skipped, inapplicable)`` antenna records ``--compact``
-    emits in place of the per-(gate, level) and per-gate-reference ones."""
-    skipped = []
-    if sum(len(gate["levels"]) - 1 for gate in gates):
-        skipped.append({"id": work_id("antenna", "levels"), "reason": reason})
-    inapplicable = [
-        {
-            "id": work_id("antenna", "gate_reference_levels"),
-            "reason": "gate_reference_level",
-        }
-    ]
-    return skipped, inapplicable
-
-
-def _antenna_coverage(
-    gates: list[dict[str, Any]],
-    pdk: str | None,
-    findings_only: bool = False,
-    omit_tables: bool = False,
-    compact: bool = False,
-) -> dict[str, Any]:
-    """Grade coverage against actual non-gate antenna levels, not gate count.
-
-    ``omit_tables`` (issue #3011) collapses the per-gate/per-level
-    ``skipped`` and ``gate_reference_level`` ``inapplicable`` entries to one
-    aggregate entry each (same reason, distinct ids so the common validator's
-    one-category-per-identity rule holds). ``checked`` is left verbatim.
-
-    ``compact`` (issue #2965) collapses the per-(gate, level) ``skipped``
-    records and per-gate ``gate_reference_level`` ``inapplicable`` records
-    into one aggregate record each (counts live in the top-level
-    ``compact`` block), so the declined antenna work is still disclosed.
-    """
-    checked = []
-    skipped = []
-    inapplicable = []
-    reason = _antenna_skip_reason(pdk, findings_only)
-    if compact and gates:
-        compact_skipped, compact_inapplicable = _compact_antenna_records(gates, reason)
-        skipped += compact_skipped
-        inapplicable += compact_inapplicable
-    if not gates:
-        # (issue #2896) Nothing to accumulate against: inapplicable, not
-        # skipped -- no antenna work was requested that failed to run.
-        inapplicable.append({"id": work_id("antenna"), "reason": REASON_NO_GATES})
-    for gate in [] if compact else gates:
-        for index, level in enumerate(gate["levels"]):
-            identity = work_id("antenna", gate["gate_id"], level["layer"])
-            if index == 0:
-                inapplicable.append({"id": identity, "reason": "gate_reference_level"})
-            elif level["verdict"] in {"pass", "violate"}:
-                checked.append(identity)
-            else:
-                skipped.append({"id": identity, "reason": reason})
-    if omit_tables:
-        if skipped:
-            skipped = [{"id": work_id("antenna"), "reason": reason}]
-        if any(r["reason"] == "gate_reference_level" for r in inapplicable):
-            inapplicable = [
-                r for r in inapplicable if r["reason"] != "gate_reference_level"
-            ] + [
-                {
-                    "id": work_id("antenna", "gate_reference_level"),
-                    "reason": "gate_reference_level",
-                }
-            ]
-    return {
-        "scope": "antenna",
-        **build_check_coverage(
-            checked=checked, skipped=skipped, inapplicable=inapplicable
-        ),
-    }
-
-
-#: The stable ``erc_coverage`` skip reason for a ``ties[]`` entry whose
-#: declared tap region is indistinguishable from ordinary source/drain
-#: contacts (issue #2199). See :func:`_degenerate_tie_reasons` for exactly
-#: when it applies and `docs/cli/erc.md` for how a spec clears it.
-REASON_DEGENERATE_TAP_DECLARATION = "degenerate_tap_declaration"
-
-#: The stable ``erc_coverage`` skip reason for a ``ties[]`` entry whose
-#: caller-asserted substrate region (``well_layer: null`` + ``well_boxes``,
-#: issue #2255) is geometrically indistinguishable from the whole top-cell
-#: extent. The tap-side counterpart of
-#: :data:`REASON_DEGENERATE_TAP_DECLARATION`, and kept distinct from it
-#: because the two name different things to go fix: that one says "narrow
-#: the tap", this one says "name the substrate region you are actually
-#: claiming, not the die". See :func:`_degenerate_tie_reasons`.
-REASON_DEGENERATE_WELL_ASSERTION = "degenerate_well_assertion"
-
-#: The stable ``erc_coverage`` skip reason for a ``ties[]`` entry whose
-#: declared well-side selection (``well_requires``/``well_excludes``, issue
-#: #2339, or their literal-geometry counterparts
-#: ``well_requires_boxes``/``well_excludes_boxes``, issue #2540 -- the same
-#: test, applied to whichever of the four the spec declared) did not
-#: actually select a *proper, non-empty* subset of the drawn
-#: ``well_layer``: it either kept every merged shape on that layer (the
-#: selection distinguishes nothing, so the entry silently grades the other
-#: bias class against its own ``net`` exactly as an unselected tie would) or
-#: kept none of them (the entry's per-well loop runs zero times, so zero
-#: ``erc.missing_tie`` findings mean "nothing was examined", not "every well
-#: is tied").
-#:
-#: Kept distinct from :data:`REASON_DEGENERATE_WELL_ASSERTION` because the
-#: two say different things to go fix -- that one says "name the substrate
-#: region you are actually claiming, not the die"; this one says "the marker
-#: layer (or box list) you named does not partition this well layer" -- and
-#: from
-#: :data:`REASON_DEGENERATE_TAP_DECLARATION`, which is about the tap. Unlike
-#: the tap test, this one fires only when a selection was *declared*: a tie
-#: with no well-side selector claims every shape on the layer, which is the
-#: strongest claim available and exactly what every spec written before this
-#: key existed means. See :func:`_select_well_class`.
-REASON_DEGENERATE_WELL_SELECTION = "degenerate_well_selection"
-
-#: The stable ``erc_coverage`` skip reason for a ``ties[]`` entry that names a
-#: drawn ``well_layer`` (never ``well_boxes`` -- see below) with **no
-#: geometry at all** in the stream: a typo'd layer/datatype, a PDK whose tub
-#: layer number changed, or a GDS written without the tub layer, issue #2377.
-#:
-#: An empty well region collapses :func:`_tie_findings`'s per-well loop to
-#: zero iterations -- the same "nothing was examined" state
-#: :data:`REASON_DEGENERATE_WELL_SELECTION` already rejects for a *declared*
-#: selection that keeps none of the drawn layer's shapes, one step earlier:
-#: here the layer itself contributes nothing, before any selection is even
-#: applied. Without this reason, zero ``erc.missing_tie`` findings from a
-#: well nobody drew read exactly like zero findings from a well that was
-#: examined and found clean -- the absence-of-evidence pass every other
-#: member of this family exists to reject.
-#:
-#: Drawn-layer only: a caller-asserted region (``well_layer: null`` +
-#: ``well_boxes``) cannot be empty after spec parsing (boxes are validated
-#: non-degenerate before this module ever sees them), so this reason never
-#: applies to an asserted tie -- see :func:`_tie_well_region`. Kept distinct
-#: from :data:`REASON_DEGENERATE_WELL_SELECTION` because the two say
-#: different things to go fix -- that one says "the marker layer you named
-#: does not partition this well layer"; this one says "the well layer itself
-#: draws nothing here" -- and it is not distinguished from "the layer is
-#: present but every shape on it happens to be empty", since
-#: :func:`_region` collapses both to the same empty ``Region``. See
-#: :func:`_degenerate_tie_reasons`.
-REASON_EMPTY_WELL_REGION = "empty_well_region"
-
-#: How much of the top cell's own extent a caller-asserted substrate region
-#: (``ties[].well_boxes``, issue #2255) must leave **uncovered** to count as
-#: a real claim rather than "the whole die is the substrate" -- as a
-#: fraction of the top cell's bounding-box area.
-#:
-#: The bar is *indistinguishability*, not size: an assertion may legitimately
-#: cover most of a block (a native substrate genuinely is everything outside
-#: the n-wells), and nothing here requires it to be small. What it may not be
-#: is the entire extent, because a single die-sized "well" polygon reduces
-#: ``erc.missing_tie`` to "does any contact anywhere reach the declared
-#: net?" -- satisfiable by every PMOS source on the rail, tap or not, which
-#: is the same unfalsifiable pass issue #2199 rejected on the tap side. The
-#: tolerance exists so a region drawn flush to the cell boundary, or one
-#: rounded to the DBU grid, is not accepted on a technicality; it is
-#: deliberately small, because the *evidence* an assertion carries grows
-#: with how finely it partitions the block (each merged asserted polygon
-#: must independently contain a tap that reaches the net).
-_WELL_ASSERTION_MIN_UNCOVERED_FRACTION = 0.01
 
 
 def _spec_declared_layers(
@@ -500,7 +342,7 @@ def _spec_declared_layers(
     declared side of :func:`_undeclared_stream_layers`' set difference
     (issue #2389).
 
-    The conductor roles (:func:`_conductor_role_layers`, ``stackup`` +
+    The conductor roles (:func:`conductor_role_layers`, ``stackup`` +
     ``vias``) are what the connectivity graph is actually built from, and
     they are what the disclosure is *about*. But a layer the spec names in
     any other capacity -- a ``stackup[].label_layer`` this run reads net
@@ -513,7 +355,7 @@ def _spec_declared_layers(
     stream), and a disclosure field that is never empty is one readers
     learn to ignore.
     """
-    declared = set(_conductor_role_layers(stackup, vias).values())
+    declared = set(conductor_role_layers(stackup, vias).values())
     for entry in stackup:
         for key in ("label_layer", "active_layer"):
             if entry.get(key) is not None:
@@ -651,6 +493,8 @@ def _connectivity_coverage(
     well_assertion_coverage: list[dict[str, Any]] | None = None,
     compact: bool = False,
     excused_gates: frozenset[str] | set[str] = frozenset(),
+    substrate: SubstrateOutcome | None = None,
+    keepouts: KeepoutOutcome | None = None,
 ) -> dict[str, Any]:
     """The *second* checked-work scope this envelope carries (issue #2179):
     the connectivity/geometry rules behind ``erc_findings``.
@@ -690,8 +534,9 @@ def _connectivity_coverage(
       performed, so it is recorded as **skipped** (the reason
       ``degenerate_ties`` carries for it:
       :data:`REASON_DEGENERATE_TAP_DECLARATION`, issue #2255's
-      :data:`REASON_DEGENERATE_WELL_ASSERTION`, or issue #2339's
-      :data:`REASON_DEGENERATE_WELL_SELECTION`) and the whole
+      :data:`REASON_DEGENERATE_WELL_ASSERTION`, issue #2339's
+      :data:`REASON_DEGENERATE_WELL_SELECTION`, or issue #7419's
+      :data:`REASON_DEGENERATE_CONNECT_TARGET`) and the whole
       connectivity scope reads ``clean_partial`` rather than ``clean``.
       Without that, the one rule ``docs/design-evidence-tiers.md`` item 11
       requires to be zero can be satisfied by a declaration that never
@@ -793,7 +638,9 @@ def _connectivity_coverage(
     well_asserted = well_asserted_ties or set()
     # (issues #2965, #4820) Excused gates are disclosed (`inapplicable`), not checked.
     checked, inapplicable = floating_gate_work(gates, excused_gates, compact)
-    skipped: list[dict[str, str]] = []
+    if keepouts is not None:
+        checked.extend(keepouts.checked)
+    skipped: list[dict[str, Any]] = list(keepouts.skipped) if keepouts else []
     checked_by_assertion: list[str] = []
     checked_by_well_assertion: list[str] = []
 
@@ -804,18 +651,17 @@ def _connectivity_coverage(
         inapplicable.append(
             {"id": work_id("erc.net_connectivity"), "reason": "no_nets_declared"}
         )
-    if sum(1 for decl in nets_decl if decl.get("kind") == "supply") >= 2:
-        inapplicable.append(
-            {
-                "id": "erc.supply_short",
-                "reason": REASON_SUBSTRATE_CONTINUITY_NOT_MODELLED,
-            }
-        )
+    sub_checked, sub_asserted, sub_inapplicable = substrate_coverage_work(
+        substrate or SubstrateOutcome(), nets_decl
+    )
+    checked.extend(sub_checked)
+    checked_by_assertion.extend(sub_asserted)
+    inapplicable.extend(sub_inapplicable)
 
     for tie in ties:
         identity = work_id("erc.missing_tie", tie["name"])
         if tie["name"] in degenerate:
-            skipped.append({"id": identity, "reason": degenerate[tie["name"]]})
+            skipped.append(_tie_skip_record(identity, degenerate[tie["name"]], tie))
         else:
             checked.append(identity)
             if tie["name"] in asserted:
@@ -855,152 +701,6 @@ def _connectivity_coverage(
         # Issue #2427: reported, never graded -- see `_well_assertion_coverage`.
         "well_assertion_coverage": list(well_assertion_coverage or []),
     }
-
-
-#: Real sky130 antenna-ratio limits ("MAX_EGAR" -- the maximum effective-
-#: area/gate-area ratio *without* an antenna diode), transcribed from the
-#: official SkyWater sky130 antenna-rule table for the 5-metal "S8D" stack
-#: option:
-#: https://github.com/google/skywater-pdk/blob/main/docs/rules/antenna/table-Ia-antenna-rules-s8d.csv
-#: -- each value is that table's own "Max EA/A w/o diode" column for the
-#: named rule id (fetched 2026-08-12 via `gh search code` against
-#: `google/skywater-pdk`, the canonical SkyWater sky130 PDK repository).
-#:
-#: Verified stack-invariant for every role below: the poly/licon1/li1/mcon/
-#: met1/via1/met2 limits are identical across every sky130 metal-stack
-#: option table checked (S8D, S8P/SP8P/S8P-10R, S8TM/S8TMC/S8TMA-5R,
-#: S8P12/S8PIR/S8PF-10R, S8TNV-5R -- `docs/rules/antenna/table-I{a,e,c,g,b}-
-#: antenna-rules-*.csv`), so this one table applies to every sky130 stack
-#: variant, not just S8D specifically. met3-and-above limits *do* vary by
-#: stack option (0.8-2.0 range across the checked tables) and are
-#: intentionally not transcribed here -- a candidate follow-on, not a
-#: silent omission (matching `decks/sky130.py`'s own convention of calling
-#: out every deliberately-uncovered rule rather than pretending full
-#: coverage).
-#:
-#: `licon1`/`mcon`/`via1` are kept here for citation completeness but are
-#: never matched against a `stackup` role in practice: those are `klt erc`
-#: *via* roles (see `_validate_vias`), not `stackup` roles, so they never
-#: get a `levels[]` entry to attach a verdict to -- see this module's own
-#: "Per gate" docstring section above. The source table also treats them
-#: as area-only "Horizontal" checks (`<via-layer> area/gate area`, no
-#: perimeter term) rather than the perimeter-based "Vertical" checks the
-#: `stackup` roles use, a distinction this connectivity-area-only model
-#: does not represent either way.
-_SKY130_ANTENNA_RATIO_MAX_EGAR: dict[str, tuple[float, str]] = {
-    "poly": (50.0, ".poly.1"),
-    "licon1": (3.0, ".licon.1"),
-    "li1": (75.0, ".li.1"),
-    "mcon": (3.0, ".mcon.1"),
-    "met1": (400.0, ".met1.1"),
-    "via1": (6.0, ".via.1"),
-    "met2": (400.0, ".met2.1"),
-}
-
-_SKY130_ANTENNA_SOURCE_URL = (
-    "https://github.com/google/skywater-pdk/blob/main/docs/rules/antenna/"
-    "table-Ia-antenna-rules-s8d.csv"
-)
-
-#: IHP SG13G2 antenna-ratio limit (maximum cumulative metal area / gate area
-#: *without* a protection diode), from IHP-Open-PDK v0.3.0
-#: `ihp-sg13g2/libs.tech/klayout/tech/drc/rule_decks/sg13g2_tech_default.json`
-#: key `Ant_b` (= 200; the runset is `rule_decks/antenna.drc`, which checks
-#: it cumulatively at Metal1..Metal5, TopMetal1 and TopMetal2). Fetched
-#: 2026-10-17 from the local v0.3.0 snapshot.
-#:
-#: Only Ant.b is representable as a `levels[]` verdict. Ant.a (GatPoly over
-#: field oxide), Ant.c (Cont/gate) and Ant.d (cumulative via/gate) are not:
-#: the gate role is never graded and cont/via are `vias[]` roles, not
-#: `stackup` roles (same reason sky130's licon1/mcon/via1 never get a
-#: verdict). Ant.e/Ant.f (the with-diode limits, 20000 and 500) are not used
-#: because `klt erc` does not model protection diodes, so the conservative
-#: "w/o diode" limit applies, as for sky130.
-_SG13G2_ANTENNA_RATIO_MAX_EGAR: dict[str, tuple[float, str]] = {
-    "Metal1": (200.0, "Ant_b"),
-    "Metal2": (200.0, "Ant_b"),
-    "Metal3": (200.0, "Ant_b"),
-    "Metal4": (200.0, "Ant_b"),
-    "Metal5": (200.0, "Ant_b"),
-    "TopMetal1": (200.0, "Ant_b"),
-    "TopMetal2": (200.0, "Ant_b"),
-}
-
-_SG13G2_ANTENNA_SOURCE_URL = (
-    "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/v0.3.0/ihp-sg13g2/"
-    "libs.tech/klayout/tech/drc/rule_decks/sg13g2_tech_default.json"
-)
-
-#: PDK name -> (role name -> (limit, source rule id)) lookup for `--pdk`.
-#: sky130, ihp-sg13g2, gf180mcu; sg13cmos5l/asap7 are candidate follow-ons.
-_ANTENNA_LIMITS_BY_PDK: dict[str, dict[str, tuple[float, str]]] = {
-    "sky130": _SKY130_ANTENNA_RATIO_MAX_EGAR,
-    "ihp-sg13g2": _SG13G2_ANTENNA_RATIO_MAX_EGAR,
-    "gf180mcu": _gf180.ANTENNA_RATIO_MAX_EGAR,
-}
-
-_ANTENNA_SOURCE_URL_BY_PDK: dict[str, str] = {
-    "sky130": _SKY130_ANTENNA_SOURCE_URL,
-    "ihp-sg13g2": _SG13G2_ANTENNA_SOURCE_URL,
-    "gf180mcu": _gf180.ANTENNA_SOURCE_URL,
-}
-
-#: Tail of `levels[].antenna_ratio_source`: the limit used (always no-diode).
-_ANTENNA_SOURCE_NOTE_BY_PDK: dict[str, str] = {
-    "sky130": "'Max EA/A w/o diode' column",
-    "ihp-sg13g2": "IHP-Open-PDK v0.3.0, w/o-diode limit",
-    "gf180mcu": _gf180.ANTENNA_SOURCE_NOTE,
-}
-
-
-def _resolve_antenna_limits(pdk: str | None) -> dict[str, tuple[float, str]] | None:
-    """Resolve ``--pdk`` to its antenna-ratio limit table.
-
-    Returns ``None`` when ``pdk`` is ``None`` -- antenna ratios are still
-    computed and reported on every level (see ``run_erc``), just with no
-    PDK limit to compare against, so every level's ``verdict`` comes back
-    ``"unchecked"``.
-
-    Raises :class:`ErcError` for an unrecognised ``pdk`` name, matching
-    ``klt drc``'s own ``--deck`` convention: an unknown name is a clean
-    exit-1 error (not an argparse usage error), checked eagerly before any
-    layout is even loaded.
-    """
-    if pdk is None:
-        return None
-    limits = _ANTENNA_LIMITS_BY_PDK.get(pdk)
-    if limits is None:
-        raise ErcError(
-            f"unknown --pdk {pdk!r} (supported: "
-            f"{', '.join(sorted(_ANTENNA_LIMITS_BY_PDK))})"
-        )
-    return limits
-
-
-def _merge_antenna_limits(
-    pdk_limits: dict[str, tuple[float, str]] | None,
-    pdk: str | None,
-    spec_limits: list[dict[str, Any]],
-) -> dict[str, tuple[float, str]] | None:
-    """Layer name -> ``(limit, antenna_ratio_source)`` for every graded level
-    (issue #4090): the ``--pdk`` table's entries, each overridden by the
-    spec's caller-supplied ``antenna_limits`` entry for the same layer.
-    ``None`` when neither supplies a limit, so a spec-less run is unchanged.
-    """
-    merged: dict[str, tuple[float, str]] = {}
-    if pdk_limits is not None and pdk is not None:
-        for layer, (value, rule_id) in pdk_limits.items():
-            merged[layer] = (
-                value,
-                f"{_ANTENNA_SOURCE_URL_BY_PDK[pdk]} rule {rule_id!r}, "
-                f"{_ANTENNA_SOURCE_NOTE_BY_PDK[pdk]}",
-            )
-    for i, entry in enumerate(spec_limits):
-        merged[entry["layer"]] = (
-            entry["max_ratio"],
-            f"spec antenna_limits[{i}]: {entry['source']}",
-        )
-    return merged or None
 
 
 def _resolve_deck(deck: str | None) -> ExtractionDeck | None:
@@ -1049,7 +749,7 @@ def _deck_device_cuts(
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Resolve a curated extraction ``deck``'s own device-marker
     declarations into ``(cuts, applied)`` -- the deck-driven analogue of
-    :func:`klayout_tools._devices._device_body_cuts` (issue #2204, built on
+    :func:`klayout_tools._devices.device_body_cuts` (issue #2204, built on
     #2183's hand-declared ``devices[]``).
 
     **The mapping rule** (this issue's own "Marker-to-role mapping" design
@@ -1062,7 +762,7 @@ def _deck_device_cuts(
 
     - :class:`~klayout_tools.decks.ResistorDevice` -- conducting-body layer
       is ``body``; region is ``body & marker`` narrowed by ``requires``/
-      ``excludes`` (:func:`~klayout_tools.extract._resistor_body_region`).
+      ``excludes`` (:func:`~klayout_tools.extract.resistor_body_region`).
       For a ``topology="abutting_heads"`` entry (sg13g2's poly resistors,
       issue #2679) the region is instead the narrowed ``marker`` body that
       touches two separate ``body``-layer heads -- the same region ``klt
@@ -1074,13 +774,13 @@ def _deck_device_cuts(
       conducting-body layers, each checked separately:
 
       - ``top_plate`` -- region is the recognised top-plate region itself
-        (:func:`~klayout_tools.extract._capacitor_plate_regions`'s first
+        (:func:`~klayout_tools.extract.capacitor_plate_regions`'s first
         return value), narrowed by ``top_plate_requires``/
         ``top_plate_excludes``.
       - ``top_plate_via`` (when the deck declares one) -- region is *only*
         the geometric overlap between that via's own footprint and this
         capacitor's recognised bottom plate
-        (:func:`~klayout_tools.extract._capacitor_top_via_overlap_region`,
+        (:func:`~klayout_tools.extract.capacitor_top_via_overlap_region`,
         issue #364/#1388's own derivation) -- **not** the whole via layer,
         which is typically also this deck's ordinary inter-metal via role
         (e.g. gf180mcu's Via4 both lands a MiM cap's top plate on Metal5
@@ -1181,11 +881,11 @@ def _deck_device_cuts(
         _record(
             resistor.name,
             resistor.body,
-            _resistor_body_region(layout, top_cell, resistor),
+            resistor_body_region(layout, top_cell, resistor),
         )
 
     for capacitor in deck.capacitors:
-        top_region, _bottom_region = _capacitor_plate_regions(
+        top_region, _bottom_region = capacitor_plate_regions(
             layout, top_cell, capacitor
         )
         _record(capacitor.name, capacitor.top_plate, top_region)
@@ -1193,7 +893,7 @@ def _deck_device_cuts(
             _record(
                 capacitor.name,
                 capacitor.top_plate_via,
-                _capacitor_top_via_overlap_region(layout, top_cell, capacitor),
+                capacitor_top_via_overlap_region(layout, top_cell, capacitor),
             )
 
     return cuts, applied
@@ -1242,95 +942,6 @@ def _finding(
         "layer": layer,
         "bbox": bbox,
         "islands": islands,
-    }
-
-
-def _antenna_remedy(
-    levels: list[dict[str, Any]], index: int, net: str | None
-) -> dict[str, Any]:
-    """``levels[].remedy`` for a single ``verdict: "violate"`` level (issue
-    #908, epic #713 Phase 3 -- "fix guidance"): recommend the standard
-    antenna-violation fix -- diode insertion or layer jumping -- naming the
-    specific net and layer, so the violation is directly actionable rather
-    than just flagged.
-
-    Layer jumping is recommended only when both hold:
-
-    - **the violation is layer-local**: the immediately preceding
-      ``stackup`` level (``levels[index - 1]``, when one exists) does *not*
-      itself violate. When a lower level already violates, that excess is
-      already baked into every level above it (``cumulative_area_um2``
-      only ever grows going up the stackup) -- redistributing this net's
-      routing to an adjacent layer cannot undo a violation that originated
-      lower down, so jumping is not a real fix there.
-    - **an adjacent stackup level has margin**: either neighbour
-      (``levels[index - 1]`` or ``levels[index + 1]``, whichever exists)
-      reports ``verdict == "pass"`` -- i.e. it has headroom under its own
-      limit, so shifting more of this net's routing onto that layer is a
-      real option. The higher neighbour is preferred when both qualify
-      (continuing the route forward, onto the next fabrication step, is
-      the more common real remedy); the lower neighbour is used when only
-      it has margin (e.g. the violating level is the last in the stackup).
-
-    Every other case falls back to diode insertion -- the general-purpose
-    remedy (an antenna diode bleeds off accumulated charge regardless of
-    which layer is at fault), used whenever the layer-jumping
-    preconditions above are not met.
-    """
-    level = levels[index]
-    layer = level["layer"]
-    ratio = level["antenna_ratio"]
-    limit = level["antenna_ratio_max"]
-    # `net` is `None` for an unlabelled gate (see `gates[].net`) -- name it
-    # in prose rather than interpolating the bare Python `None` repr.
-    net_desc = f"net {net!r}" if net is not None else "this unlabelled net"
-
-    lower = levels[index - 1] if index > 0 else None
-    higher = levels[index + 1] if index + 1 < len(levels) else None
-
-    layer_local = lower is None or lower["verdict"] != "violate"
-    higher_margin = higher is not None and higher["verdict"] == "pass"
-    lower_margin = lower is not None and lower["verdict"] == "pass"
-
-    if layer_local and (higher_margin or lower_margin):
-        target = higher if higher_margin else lower
-        return {
-            "type": "layer_jumping",
-            "net": net,
-            "layer": layer,
-            "target_layer": target["layer"],
-            "justification": (
-                f"{net_desc} exceeds the antenna-ratio limit at {layer!r} "
-                f"(ratio {ratio:.3g} > {limit:.3g}); {target['layer']!r} has "
-                f"margin (ratio {target['antenna_ratio']:.3g} <= "
-                f"{target['antenna_ratio_max']:.3g}) -- route more of this "
-                f"net's connection through {target['layer']!r} instead of "
-                f"continuing to accumulate area on {layer!r}"
-            ),
-        }
-
-    if layer_local:
-        reason = (
-            "no adjacent stackup level has margin to absorb the excess "
-            "routing (a layer-local violation with no jump target)"
-        )
-    else:
-        reason = (
-            "the violation is already present at the preceding stackup "
-            f"level ({lower['layer']!r}), so it carries forward regardless "
-            f"of how routing on {layer!r} is redistributed"
-        )
-    return {
-        "type": "diode_insertion",
-        "net": net,
-        "layer": layer,
-        "target_layer": None,
-        "justification": (
-            f"{net_desc} exceeds the antenna-ratio limit at {layer!r} "
-            f"(ratio {ratio:.3g} > {limit:.3g}); {reason} -- insert an "
-            f"antenna diode on this net at {layer!r} to bleed off "
-            "accumulated charge"
-        ),
     }
 
 
@@ -1410,148 +1021,7 @@ def _gate_is_floating(
     return len(stackup) > 1
 
 
-def _accumulated_levels(
-    l2n: Any,
-    net: Any,
-    stackup: list[dict[str, Any]],
-    layer_index: dict[str, int],
-    gate_poly_region: Any,
-    gate_area_um2: float,
-    dbu2_um2: float,
-    antenna_limits: dict[str, tuple[float, str]] | None,
-) -> list[dict[str, Any]]:
-    """One gate net's full ``levels[]``: the layer-by-layer accumulation of
-    connected conductor area (Phase 1a), each non-gate level's antenna-ratio
-    verdict against the resolved PDK limit (Phase 1b), and each violating
-    level's remedy (Phase 3).
-
-    This is ``klt erc``'s expensive inner loop -- one
-    ``polygons_of_net(...).merged().area()`` per ``stackup`` role per gate
-    net -- and the work a ``findings_only`` run skips entirely (issue
-    #2219, see :func:`_skipped_accumulation_levels`). ``gate_poly_region``
-    is the caller's already-merged gate-role region, reused as
-    ``stackup[0]``'s own step region rather than re-extracted: the two are
-    the same region by construction (same net, same layer index), so this
-    is a free level off the walk.
-    """
-    levels: list[dict[str, Any]] = []
-    cumulative_um2 = 0.0
-    for i, entry in enumerate(stackup):
-        if i == 0:
-            step_region = gate_poly_region
-        else:
-            step_region = l2n.polygons_of_net(net, layer_index[entry["name"]]).merged()
-        step_um2 = step_region.area() * dbu2_um2
-        cumulative_um2 += step_um2
-
-        # `cumulative_area_um2 / gate_area_um2` per docs/cli/erc.md's
-        # own Phase-1a "Phase scope" note on what 1b delivers. The gate
-        # role itself (i == 0) is never PDK-checked: its ratio is
-        # trivially 1.0 (cumulative == gate area at that level), and
-        # the source table's own poly rule measures a different
-        # quantity entirely (poly perimeter, not cumulative connected
-        # area) -- not something this area-only model computes.
-        antenna_ratio = round(cumulative_um2 / gate_area_um2, 6)
-        limit_entry = (
-            None
-            if i == 0 or antenna_limits is None
-            else antenna_limits.get(entry["name"])
-        )
-        if limit_entry is not None:
-            limit_value, antenna_ratio_source = limit_entry
-            antenna_ratio_max: float | None = limit_value
-            verdict = "violate" if antenna_ratio > limit_value else "pass"
-        else:
-            antenna_ratio_max = None
-            antenna_ratio_source = None
-            verdict = "unchecked"
-
-        levels.append(
-            {
-                "layer": entry["name"],
-                "step_area_um2": round(step_um2, 9),
-                "cumulative_area_um2": round(cumulative_um2, 9),
-                "antenna_ratio": antenna_ratio,
-                "antenna_ratio_max": antenna_ratio_max,
-                "antenna_ratio_source": antenna_ratio_source,
-                "verdict": verdict,
-            }
-        )
-
-    # Fix guidance (issue #908, epic #713 Phase 3) -- a second pass over
-    # the now-complete `levels` list, since a remedy for level `i` may
-    # look at `levels[i + 1]` (see `_antenna_remedy`). `None` for every
-    # non-violating level (including every level when `pdk` was omitted,
-    # since `verdict` is then always "unchecked").
-    for i, level in enumerate(levels):
-        level["remedy"] = (
-            _antenna_remedy(levels, i, net.name or None)
-            if level["verdict"] == "violate"
-            else None
-        )
-    return levels
-
-
-def _skipped_accumulation_levels(
-    stackup: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    """One gate net's ``levels[]`` for a ``findings_only`` run (issue
-    #2219): every role still enumerated, in fabrication order, but with
-    every accumulated quantity ``null`` -- the accumulation those numbers
-    come from was never performed.
-
-    ``null`` rather than a plausible-looking ``0.0`` on purpose: a zero
-    area is a real, checkable measurement ("nothing connects here") and is
-    exactly the measurement ``erc.floating_gate`` keys off, so reporting it
-    for work that never ran would make an un-accumulated report
-    indistinguishable from a layout of entirely floating gates. Every
-    level's ``verdict`` is ``"unchecked"`` and every one lands in
-    ``coverage.skipped`` with reason :data:`REASON_FINDINGS_ONLY`, so the
-    envelope says which antenna work was declined and why.
-    """
-    return [
-        {
-            "layer": entry["name"],
-            "step_area_um2": None,
-            "cumulative_area_um2": None,
-            "antenna_ratio": None,
-            "antenna_ratio_max": None,
-            "antenna_ratio_source": None,
-            "verdict": "unchecked",
-            "remedy": None,
-        }
-        for entry in stackup
-    ]
-
-
-def _antenna_verdict(levels: list[dict[str, Any]]) -> str:
-    """One gate's aggregate ``antenna_verdict`` (issue #1997).
-
-    Only ``levels[1:]`` (the non-gate roles) count towards "graded"
-    coverage: ``levels[0]`` (the gate role itself) is *always*
-    ``"unchecked"`` by construction (see :func:`_accumulated_levels`), so
-    its presence must never, on its own, downgrade an otherwise
-    fully-graded gate to ``"pass_partial"``. Among the graded levels:
-    ``"violate"`` wins outright regardless of coverage; absent a violation,
-    ``"pass_partial"`` reports that at least one graded level passed but at
-    least one other graded level's own role wasn't in the selected PDK's
-    limit table (e.g. sky130's table has no met3-5 entries -- see "Sky130
-    antenna-ratio limits" in docs/cli/erc.md) or ``--pdk`` was omitted
-    entirely for some otherwise-checkable subset; plain ``"pass"`` only
-    when every graded level was actually compared against a limit and none
-    violated; ``"unchecked"`` when no graded level was ever compared at all
-    (e.g. ``--pdk`` omitted, a ``findings_only`` run, or a single-role
-    stackup).
-    """
-    graded_verdicts = {level["verdict"] for level in levels[1:]}
-    if "violate" in graded_verdicts:
-        return "violate"
-    if "pass" in graded_verdicts:
-        return "pass_partial" if "unchecked" in graded_verdicts else "pass"
-    return "unchecked"
-
-
-def _match_net_clusters(circuit: Any, name: str) -> list[Any]:
+def match_net_clusters(circuit: Any, name: str) -> list[Any]:
     """Every net in ``circuit`` whose label set includes ``name``, one per
     disconnected electrical island, sorted by ``cluster_id`` for
     deterministic output.
@@ -1583,7 +1053,7 @@ def _declared_net_entry(
     ``erc.unconnected_net`` actually graded this declared net on, retained
     whether or not it produced a finding.
 
-    ``matched_islands`` is ``len(_match_net_clusters(...))`` -- the number of
+    ``matched_islands`` is ``len(match_net_clusters(...))`` -- the number of
     disconnected electrical islands **carrying this net's declared label**,
     which is the number of islands its conductor geometry forms only when
     the stream labels every piece. A stream that draws one text per net (the
@@ -1649,7 +1119,7 @@ def _unlabelled_by_role(
     A net is labelled iff KLayout named it from a registered label text
     (``Net.name`` non-empty -- an unlabelled net's name is ``""``; its
     ``expanded_name()`` is a synthetic ``$N``). ``cluster_id`` 0 is skipped,
-    the :func:`_match_net_clusters` convention. Not called at all -- zero
+    the :func:`match_net_clusters` convention. Not called at all -- zero
     cost -- when no declared net declares ``roles``.
 
     Kept **per cluster** rather than pre-merged into one region per role
@@ -2101,17 +1571,16 @@ def _cross_name_short_findings(
                     kind_by_name[a] == "supply" and kind_by_name[b] == "supply"
                 )
                 rule = "erc.supply_short" if both_supply else "erc.multiply_driven_net"
-                findings.append(
-                    _finding(
-                        rule,
-                        (
-                            f"declared nets {a!r} and {b!r} are electrically "
-                            "the same net (shorted together)"
-                        ),
-                        net=a,
-                        other_net=b,
-                    )
+                finding = _finding(
+                    rule,
+                    f"declared nets {a!r} and {b!r} are electrically "
+                    "the same net (shorted together)",
+                    net=a,
+                    other_net=b,
                 )
+                if both_supply:
+                    finding["via"] = "metal"  # substrate-path findings: erc_substrate
+                findings.append(finding)
     return findings
 
 
@@ -2150,7 +1619,7 @@ def _net_connectivity_findings(
 
     A multi-island finding carries **where** each island is (issue #2194):
     an ``islands[]`` entry per island in the same ``cluster_id`` order
-    :func:`_match_net_clusters` returns (see :func:`_island_entry` for the
+    :func:`match_net_clusters` returns (see :func:`_island_entry` for the
     per-island shape), plus a top-level ``bbox`` spanning all of them. The
     count alone is only the alarm -- without per-island locations a caller
     has to rebuild this module's own connectivity graph by hand just to find
@@ -2201,7 +1670,7 @@ def _net_connectivity_findings(
             matches[decl["name"]] = []
             clusters_by_name[decl["name"]] = set()
             continue
-        matched = _match_net_clusters(circuit, decl["name"])
+        matched = match_net_clusters(circuit, decl["name"])
         matches[decl["name"]] = matched
         clusters_by_name[decl["name"]] = {net.cluster_id for net in matched}
         state = _unlabelled_state(l2n, decl, unlabelled, device_connected)
@@ -2292,501 +1761,6 @@ def _net_connectivity_findings(
     return findings, declared_nets, net_exclusions
 
 
-def _tie_findings(
-    l2n: Any, circuit: Any, tie_layers: list[dict[str, Any]]
-) -> list[dict[str, Any]]:
-    """``erc.missing_tie`` findings (issue #861), driven by the optional
-    ``ties`` spec section.
-
-    For every physically distinct well/tub shape (each merged polygon of a
-    tie's ``well_layer`` -- narrowed to the shapes this tie's class
-    selection keeps, issue #2339 -- or of its caller-asserted
-    ``well_boxes``, issue #2255; this function cannot and need not tell the
-    forms apart, since the region arrives already resolved from
-    :func:`_extract_connectivity`), a tap (the
-    derived ``tap_layer`` ∩ ``tap_requires`` region, clipped to the well
-    itself) must be drawn
-    inside it *and* at least one such tap must be electrically connected --
-    via the tie connectivity graph, where the tap is wired to
-    ``connect_to``'s ``stackup`` region during registration, see
-    :func:`_extract_connectivity` -- to the declared ``net``. Both failure
-    modes are reported under the same rule id: no tap drawn in the well at
-    all, or taps present but none of them wired to the declared net.
-
-    Which taps reach the declared net is answered once per tie, by asking
-    the graph for the declared net's *own* polygons on the tap layer
-    (``LayoutToNetlist.polygons_of_net``) and then intersecting that set
-    against each well shape (issue #2169). This replaces the previous
-    single ``probe_net`` of whichever tap happened to come first: with the
-    well no longer acting as a blanket conductor merging every tap in it
-    into one net (see :func:`_extract_connectivity`), taps in the same well
-    are genuinely independent, so a well with one untied and one correctly
-    tied tap must still pass -- and it stays a single region operation per
-    well rather than a probe per tap.
-    """
-    if not tie_layers:
-        return []
-
-    # Imported lazily, matching this module's/the codebase's convention (see
-    # `load_layout`'s docstring) -- needed here for `kdb.Region(polygon)`.
-    import klayout.db as kdb
-
-    findings: list[dict[str, Any]] = []
-    for tie in tie_layers:
-        tied_taps = kdb.Region()
-        for net in _match_net_clusters(circuit, tie["net"]):
-            tied_taps += l2n.polygons_of_net(net, tie["tap_index"])
-        tied_taps = tied_taps.merged()
-
-        for well_poly in tie["well_region"].merged().each():
-            poly_region = kdb.Region(well_poly)
-            tap_here = tie["tap_region"].interacting(poly_region)
-            if tap_here.is_empty():
-                findings.append(
-                    _finding(
-                        "erc.missing_tie",
-                        (
-                            f"well/tub region has no {tie['name']!r} tap "
-                            "contact drawn inside it"
-                        ),
-                        net=tie["net"],
-                        layer=tie["name"],
-                        bbox=_bbox_dict(well_poly.bbox()),
-                    )
-                )
-                continue
-
-            if tied_taps.interacting(poly_region).is_empty():
-                findings.append(
-                    _finding(
-                        "erc.missing_tie",
-                        (
-                            "well/tub tap is not connected to declared net "
-                            f"{tie['net']!r}"
-                        ),
-                        net=tie["net"],
-                        layer=tie["name"],
-                        bbox=_bbox_dict(well_poly.bbox()),
-                    )
-                )
-    return findings
-
-
-def _degenerate_tie_reasons(tie_layers: list[dict[str, Any]]) -> dict[str, str]:
-    """The declared ties whose ``erc.missing_tie`` verdict is unfalsifiable
-    (issues #2199, #2255, #2339 and #2377), each mapped to the stable
-    ``erc_coverage.skipped[].reason`` naming *why* -- reported as skipped
-    work by :func:`_connectivity_coverage` rather than as a check that
-    passed.
-
-    There is no device recognition here: a tap and an ordinary source/drain
-    contact drawn on the same diffusion/contact layer are the *same
-    geometry* to this module. So a tie whose derived tap region is just
-    "whatever that layer happens to draw inside the well" reports the well
-    as tied as soon as **any** contact in it reaches the declared net --
-    which, for a PMOS row whose sources sit on VDD, is every well, every
-    time, regardless of whether a tap was ever drawn. The verdict is not
-    wrong so much as it is not about taps; the reproduction in issue #2199
-    is the same spec and the same GDS answering "tied" for ``vdd`` and
-    "untied" for ``vss``.
-
-    A tie is **tap-degenerate** (:data:`REASON_DEGENERATE_TAP_DECLARATION`)
-    when all three hold:
-
-    - the spec did not affirm ``tap_is_dedicated`` -- a tap-only layer
-      (sky130's ``tap``) needs no narrowing and is a real tap by
-      construction;
-    - the declared narrowing removed **nothing** from the drawn
-      ``tap_layer`` inside the well (``tap_narrowed``, measured in
-      :func:`_extract_connectivity`). Omitting ``tap_requires`` is the
-      usual way to land here, but a ``tap_requires`` that happens to
-      intersect the whole drawn layer in *this* stream (an implant drawn
-      over every contact, not only the taps) is exactly as unfalsifiable,
-      so the test is geometric rather than a check for the key's presence;
-    - the resulting tap region is non-empty. An empty one asserts nothing
-      about taps either -- but it cannot pass: every well in it is reported
-      as having no tap drawn, which is an honest finding, not a silent
-      clean.
-
-    A tie is **well-degenerate** (:data:`REASON_DEGENERATE_WELL_ASSERTION`,
-    issue #2255) when it *asserted* its substrate region (``well_layer:
-    null`` + ``well_boxes``) instead of naming drawn geometry, and that
-    region covers the whole top-cell extent to within
-    :data:`_WELL_ASSERTION_MIN_UNCOVERED_FRACTION` (measured in
-    :func:`_extract_connectivity`, where both regions exist). "The entire
-    die is the substrate" collapses :func:`_tie_findings`'s per-well loop to
-    one polygon spanning everything, so the check degrades to "does any
-    contact anywhere reach the declared net?" -- satisfied by every PMOS
-    source sitting on the rail, tap or not. The same unfalsifiable pass as
-    the tap case, one level up. A tie with a *drawn* ``well_layer`` is never
-    well-degenerate however much of the die that layer covers: a blanket
-    drawn well is a fact about the stream, not an unverifiable claim, and
-    rejecting it would break every spec written before this test existed.
-
-    A tie is **selection-degenerate**
-    (:data:`REASON_DEGENERATE_WELL_SELECTION`, issue #2339) when it
-    *declared* a well-side class selection -- ``well_requires`` /
-    ``well_excludes`` (marker layers) or ``well_requires_boxes`` /
-    ``well_excludes_boxes`` (literal geometry, issue #2540), one test for all
-    four -- that did not actually partition the drawn
-    ``well_layer``: it kept every merged shape on it (the selection
-    distinguishes nothing, so the entry grades the other bias class against
-    its own ``net`` exactly as an unselected tie would -- the false
-    ``erc.missing_tie`` the key exists to remove is still reported, just
-    unexplained), or it kept none of them (the per-well loop runs zero
-    times, so a zero-finding report means "nothing was examined", which is
-    the absence-of-evidence pass every test in this function rejects).
-    Unlike the tap test, this one is gated on the key having been *declared*:
-    a tie with no well-side selector claims every shape on the layer, which
-    is the strongest claim available and the meaning of every spec written
-    before this key existed. The measurement itself is geometric, in
-    :func:`_select_well_class`, so a selector that happens to keep
-    everything in *this* stream is as degenerate as one that names the well
-    layer itself -- and a box list that matches no shape of the drawn layer
-    at all lands on the "kept none" endpoint, not on a silent pass.
-
-    A tie's well region is **empty** (:data:`REASON_EMPTY_WELL_REGION`,
-    issue #2377) when it names a *drawn* ``well_layer`` (never ``well_boxes``
-    -- an asserted region cannot be empty, see :func:`_tie_well_region`) and
-    that layer draws **no geometry at all** in the stream: a typo'd
-    layer/datatype, a PDK whose tub layer number changed, or a GDS written
-    without the tub layer. Measured before :func:`_select_well_class` even
-    runs, so it is distinct from -- and takes priority over --
-    :data:`REASON_DEGENERATE_WELL_SELECTION`: that reason means "the layer
-    is there but the declared class selector kept none of it"; this one
-    means "the layer itself contributed nothing, before any selection was
-    applied". Both collapse :func:`_tie_findings`'s per-well loop to zero
-    iterations, which is exactly the absence-of-evidence pass every test in
-    this function exists to reject.
-
-    **The well tests are applied first**, and win when more than one holds,
-    because the tap measurement is taken *inside* the well region:
-    ``tap_narrowed`` is ``(drawn_tap ∩ well) - tap_sites``, so an
-    unfalsifiable well makes the tap-side answer a statement about the die
-    rather than about a tap. Reporting "narrow your tap" for a declaration
-    whose actual defect is "you claimed the whole die" (or "your well layer
-    draws nothing") would send a reader to fix the wrong half.
-
-    Deliberately *not* a change to ``erc_findings``: the same findings are
-    emitted for the same geometry as before. What changes is that the
-    envelope now says the check could not be performed, instead of letting
-    ``erc_status: "clean"`` stand for it.
-    """
-    reasons: dict[str, str] = {}
-    for tie in tie_layers:
-        if tie["well_degenerate"]:
-            reasons[tie["name"]] = REASON_DEGENERATE_WELL_ASSERTION
-        elif tie["well_region_empty"]:
-            reasons[tie["name"]] = REASON_EMPTY_WELL_REGION
-        elif tie["well_selection_degenerate"]:
-            reasons[tie["name"]] = REASON_DEGENERATE_WELL_SELECTION
-        elif (
-            not tie["tap_is_dedicated"]
-            and not tie["tap_narrowed"]
-            and not tie["tap_region"].is_empty()
-        ):
-            reasons[tie["name"]] = REASON_DEGENERATE_TAP_DECLARATION
-    return reasons
-
-
-#: The four ``ties[]`` keys that *select* which merged shapes of a drawn
-#: ``well_layer`` an entry is about -- the marker-layer pair (issue #2339) and
-#: its literal-geometry counterpart (issue #2540). Named once, because two
-#: separate places must agree on the same answer to "did this spec declare a
-#: well-side selection at all?": :func:`_select_well_class` (which returns the
-#: region untouched and never degenerate when none was declared) and
-#: :func:`_has_well_selection`'s callers.
-_WELL_SELECTION_KEYS = (
-    "well_requires",
-    "well_excludes",
-    "well_requires_boxes",
-    "well_excludes_boxes",
-    "well_requires_cells",
-    "well_excludes_cells",
-)
-
-
-def _has_well_selection(tie: dict[str, Any]) -> bool:
-    """Whether this tie *declared* a well-side class selection in any of its
-    four spellings (:data:`_WELL_SELECTION_KEYS`).
-
-    The degeneracy test for a selection is presence-gated, unlike the tap
-    one: a tie with no well-side selector claims every shape on its layer,
-    which is the strongest claim available and exactly what every spec
-    written before issue #2339 means -- see
-    :data:`REASON_DEGENERATE_WELL_SELECTION`.
-    """
-    return any(tie[key] for key in _WELL_SELECTION_KEYS)
-
-
-def _boxes_region(
-    kdb: Any, layout: Any, boxes: list[tuple[float, float, float, float]]
-) -> Any:
-    """The merged region a ``ties[]`` micrometre-box list names -- the one
-    conversion behind every literal-geometry key on that entry
-    (``tap_boxes``, ``well_boxes``, ``well_requires_boxes`` /
-    ``well_excludes_boxes``), so the three callers cannot drift on how a
-    caller's coordinates become geometry.
-
-    ``[left, bottom, right, top]`` micrometres go through the same
-    :func:`~klayout_tools._layout.clip_box` conversion ``klt clip`` uses, and
-    the boxes are merged, so adjacent or overlapping boxes become one polygon
-    -- which is load-bearing for ``well_boxes`` (each merged polygon must
-    independently hold a tap) and harmless for the selection keys, which only
-    ever ask whether a well shape interacts with the union.
-    """
-    from ._layout import clip_box as _clip_box
-
-    region = kdb.Region()
-    for box_um in boxes:
-        region += kdb.Region(_clip_box(kdb, box_um, layout.dbu))
-    return region.merged()
-
-
-def _cells_region(
-    kdb: Any, layout: Any, top_cell: Any, layer: tuple[int, int], names: list[str]
-) -> Any:
-    """The merged region of ``layer`` geometry drawn **directly** in instances
-    of the named cells, in top-cell coordinates (issue #4373).
-
-    Walks the hierarchy once and keeps each polygon whose owning cell is one of
-    ``names``, transformed by the instance's accumulated transformation -- so
-    rotation, mirroring and arrays need no per-placement input. Geometry in a
-    named cell's *children* belongs to the child cell and is not matched.
-
-    A name absent from the layout is an :class:`ErcError`, not an empty
-    selection: a misspelt cell would otherwise select nothing and read as a
-    quiet degenerate tie.
-    """
-    wanted = set(names)
-    known = {cell.name for cell in layout.each_cell()}
-    missing = sorted(wanted - known)
-    if missing:
-        raise ErcError(
-            f"ties[].well_requires_cells/well_excludes_cells names cell(s) "
-            f"{missing} that are not in the layout"
-        )
-    layer_index = layout.find_layer(layer[0], layer[1])
-    region = kdb.Region()
-    if layer_index is None:
-        return region
-    iterator = top_cell.begin_shapes_rec(layer_index)
-    while not iterator.at_end():
-        if iterator.cell().name in wanted:
-            polygon = iterator.shape().polygon
-            if polygon is not None:
-                region.insert(polygon.transformed(iterator.trans()))
-        iterator.next()
-    return region.merged()
-
-
-def _well_assertion_coverage_entry(
-    kdb: Any,
-    layout: Any,
-    top_cell: Any,
-    tie: dict[str, Any],
-    asserted: Any,
-) -> dict[str, Any]:
-    """Issue #2427: how much of the stream's drawn tap geometry a
-    ``well_boxes`` assertion leaves outside every asserted polygon.
-
-    The degeneracy test (:func:`_tie_well_region`) only asks whether the
-    assertion is indistinguishable from the whole top-cell extent. It cannot
-    see an assertion going *stale* as a layout grows devices outside it --
-    those fall outside every asserted polygon, so ``_tie_findings`` never
-    examines them. This is the number that makes that visible across
-    revisions. Reporting only: it feeds no verdict and no skip.
-
-    ``drawn_tap_area_um2`` is the merged drawn area of the tie's declared
-    ``tap_layer`` (before any ``tap_requires``/``tap_boxes`` narrowing -- the
-    drawn device-contact geometry, independent of the caller's claims);
-    ``uncovered_tap_area_um2`` the part of it outside the asserted region.
-    ``uncovered_tap_fraction`` is ``null`` when no tap geometry is drawn.
-    ``extent_uncovered_fraction`` is the same ratio the degeneracy test uses
-    (top-cell extent outside the assertion), for context.
-    """
-    scale = layout.dbu * layout.dbu
-    drawn = _region(layout, top_cell, tie["tap_layer"]).merged()
-    drawn_area = drawn.area()
-    uncovered_area = (drawn - asserted).area()
-    extent = kdb.Region(top_cell.bbox())
-    extent_area = extent.area()
-    return {
-        "id": work_id("erc.missing_tie", tie["name"]),
-        "tap_layer": f"{tie['tap_layer'][0]}/{tie['tap_layer'][1]}",
-        "drawn_tap_area_um2": round(drawn_area * scale, 6),
-        "uncovered_tap_area_um2": round(uncovered_area * scale, 6),
-        "uncovered_tap_fraction": (
-            round(uncovered_area / drawn_area, 6) if drawn_area > 0 else None
-        ),
-        "extent_uncovered_fraction": (
-            round((extent - asserted).area() / extent_area, 6)
-            if extent_area > 0
-            else None
-        ),
-    }
-
-
-def _tie_well_region(
-    kdb: Any,
-    layout: Any,
-    top_cell: Any,
-    tie: dict[str, Any],
-) -> tuple[Any, bool]:
-    """This tie's well/substrate region and whether a caller-asserted one is
-    degenerate -- ``(well_region, well_degenerate)``.
-
-    Two sources, decided by :func:`_parse_well_declaration` at spec-validation
-    time, not here:
-
-    - a drawn ``well_layer`` (every tie before issue #2255) -- the merged
-      layer region, exactly as before, never degenerate (see
-      :func:`_degenerate_tie_reasons`);
-    - ``well_complement_of`` (issue #3750) -- the top-cell extent minus the
-      named drawn layers, for a bulk substrate with no drawn well shape.
-      Degenerate by the same test as ``well_boxes`` (the named layers draw
-      nothing, so the "substrate" is the whole die) and also when they
-      cover the whole die (nothing left to check);
-    - ``well_boxes`` (issue #2255) -- the union of the caller's asserted
-      micrometre boxes, for a native-substrate block that draws no well/tub
-      layer at all. Degenerate when it covers the top cell's own extent to
-      within :data:`_WELL_ASSERTION_MIN_UNCOVERED_FRACTION`, i.e. when the
-      claim is indistinguishable from "the whole die".
-
-    The assertion is measured against ``top_cell.bbox()`` rather than against
-    the die/frame or a caller-supplied extent because that bounding box is
-    the one bound this module can derive from the stream itself -- the same
-    "verify against geometry, not against the caller's word" discipline
-    ``tap_narrowed`` applies on the tap side.
-
-    Split out of :func:`_extract_connectivity` to keep that function under
-    the repo's C901 complexity ratchet.
-    """
-    if tie["well_complement_of"]:
-        # Issue #3750: the substrate is everything outside the named well
-        # layers. Derived from the stream, so it follows the layout.
-        extent = kdb.Region(top_cell.bbox())
-        wells = kdb.Region()
-        for well_layer in tie["well_complement_of"]:
-            wells += _region(layout, top_cell, well_layer)
-        asserted = (extent - wells.merged()).merged()
-        if asserted.is_empty():
-            # Wells cover the whole die: no substrate left to check.
-            return asserted, True
-    elif tie["well_boxes"]:
-        asserted = _boxes_region(kdb, layout, tie["well_boxes"])
-        extent = kdb.Region(top_cell.bbox())
-    else:
-        return _region(layout, top_cell, tie["well_layer"]).merged(), False
-
-    extent_area = extent.area()
-    if extent_area <= 0:
-        # A top cell with no geometry at all: there is no extent to be
-        # distinguishable from, so no assertion about it can be falsified.
-        return asserted, True
-    uncovered = (extent - asserted).area()
-    degenerate = uncovered <= _WELL_ASSERTION_MIN_UNCOVERED_FRACTION * extent_area
-    return asserted, degenerate
-
-
-def _select_well_class(
-    kdb: Any,
-    layout: Any,
-    top_cell: Any,
-    tie: dict[str, Any],
-    well_region: Any,
-) -> tuple[Any, bool]:
-    """This tie's well region narrowed to the *class* of well shapes it
-    declares -- ``(selected_region, selection_degenerate)``, issues #2339 and
-    #2540.
-
-    A shape of the drawn ``well_layer`` is kept when it interacts with
-    geometry on every ``well_requires`` layer, with none of the
-    ``well_excludes`` layers, with the union of ``well_requires_boxes`` (when
-    that key is non-empty) and with none of the ``well_excludes_boxes`` union.
-    With none of the four declared (every spec before issue #2339) the region
-    is returned untouched and never degenerate: a tie with no well-side
-    selector claims every shape on the layer, which is the strongest claim
-    available, not the weakest.
-
-    **Boxes are a union, layers are a conjunction**, and both follow from what
-    a caller is saying. Each ``well_requires`` *layer* is a separate condition
-    a shape must satisfy (``Comp ∩ Nplus``-style reasoning, one layer at a
-    time), whereas a box *list* is one region named in pieces -- the same
-    union every other literal-geometry key on this entry forms
-    (:func:`_boxes_region`). So three ``well_requires_boxes`` boxes select the
-    shapes touching *any* of them (three wells of this class), not the shapes
-    touching all three (which for disjoint boxes is none).
-
-    ``well_requires_boxes``/``well_excludes_boxes`` (issue #2540) exist because
-    the marker form is only reachable for a stream that draws a layer
-    separating the classes. A single drawn tub carrying two deliberately
-    differently-biased classes with no such layer has nothing to name: every
-    marker-driven selection over it keeps every shape or none, i.e. is
-    degenerate by the test below, and the alternatives are a false
-    ``erc.missing_tie`` on every well of the undeclared class or a
-    ``well_boxes`` substitution the parser rejects beside a drawn
-    ``well_layer``. The box form is the same escape hatch ``tap_boxes`` (issue
-    #2234) is on the tap side, and composes with the marker form exactly as
-    ``tap_boxes`` composes with ``tap_requires``.
-
-    **Selection, not intersection** -- and that is the whole design, not an
-    implementation detail. ``tap_requires`` narrows the tap by ``&``-ing
-    layers together, because a tap *is* the boolean its PDK draws it as.
-    A well is not: the unit :func:`_tie_findings` checks is one merged shape
-    of the drawn layer, and the marker that identifies a well's class (a PDK
-    device marker over the bipolar it contains, say) generally covers only
-    part of that shape. Intersecting would replace the tub with the marker's
-    own footprint, shrinking the region the tap must fall inside
-    (``tap_sites = tap_region & well_region``) and reporting the tub's real,
-    correctly-wired tap ring as "no tap contact drawn inside it" -- the same
-    class of false ``erc.missing_tie`` this key exists to remove. Keeping
-    whole shapes also keeps each finding's ``bbox`` the well the layout
-    actually draws.
-
-    ``interacting`` (touch or overlap) rather than ``overlapping`` (area
-    only) matches how :func:`_tie_findings` already tests a tap against its
-    well, so "inside it" means one thing throughout this module.
-
-    The degeneracy verdict is measured here, where both regions exist (as
-    ``tap_narrowed`` and ``well_degenerate`` are): a *declared* selection
-    that keeps every drawn shape, or keeps none of them, did not partition
-    anything -- see :data:`REASON_DEGENERATE_WELL_SELECTION` and
-    :func:`_degenerate_tie_reasons`. One test for all four keys, so a box list
-    matching no shape of the drawn layer lands on the "kept none" endpoint
-    rather than reading as a clean run over an empty set.
-    """
-    if not _has_well_selection(tie):
-        return well_region, False
-
-    selected = well_region
-    for required in tie["well_requires"]:
-        selected = selected.interacting(_region(layout, top_cell, required))
-    for excluded in tie["well_excludes"]:
-        selected = selected.not_interacting(_region(layout, top_cell, excluded))
-    if tie["well_requires_boxes"]:
-        selected = selected.interacting(
-            _boxes_region(kdb, layout, tie["well_requires_boxes"])
-        )
-    if tie["well_excludes_boxes"]:
-        selected = selected.not_interacting(
-            _boxes_region(kdb, layout, tie["well_excludes_boxes"])
-        )
-    # Issue #4373: cell-name selectors, evaluated in each instance's frame.
-    well_layer = tie["well_layer"]
-    if tie["well_requires_cells"]:
-        selected = selected.interacting(
-            _cells_region(kdb, layout, top_cell, well_layer, tie["well_requires_cells"])
-        )
-    if tie["well_excludes_cells"]:
-        selected = selected.not_interacting(
-            _cells_region(kdb, layout, top_cell, well_layer, tie["well_excludes_cells"])
-        )
-    selected = selected.merged()
-    degenerate = selected.is_empty() or (well_region - selected).is_empty()
-    return selected, degenerate
-
-
 def _warn_label_layer_empty(verb: str, name: str, label_layer: str) -> None:
     """The stderr warning printed once per ``stackup`` entry whose declared
     ``label_layer`` carries **zero** text objects in the analysed top cell
@@ -2808,17 +1782,16 @@ def _warn_label_layer_empty(verb: str, name: str, label_layer: str) -> None:
     file still sees it (JSON goes to stdout only -- ``docs/json-contract.md``).
     ``verb`` is the calling command (``"klt erc"``), so the line names the
     tool the caller actually ran."""
-    print(
+    _warn.warn(
         f"{verb}: warning: stackup entry {name!r} declares label_layer "
         f"{label_layer}, but that layer carries no text anywhere in the "
         "analysed top cell -- nets matched through it resolve zero islands "
         "(erc.unconnected_net) and its gates[].net reads null. Check the "
-        "label layer/datatype.",
-        file=sys.stderr,
+        "label layer/datatype."
     )
 
 
-def _register_label_layer(
+def register_label_layer(
     l2n: Any,
     layout: Any,
     top_cell: Any,
@@ -2865,37 +1838,6 @@ def _register_label_layer(
     l2n.connect(conductor_region, label_texts)
 
 
-class _ActiveIndex:
-    """Bbox-indexed copy of the whole-layout active region (issue #2751).
-
-    ``(net_poly & whole_active).merged()`` visits every active polygon in the
-    chip once per candidate net -- candidates x active polygons, quadratic in
-    design size. Here the active polygons are loaded once into a scratch
-    cell, and :meth:`intersect` pulls only those whose bounding box touches
-    the net's own poly bbox through the shape tree's spatial query before
-    intersecting. Active polygons outside that window cannot intersect the
-    net's poly, so the result is geometrically identical to the whole-layout
-    boolean (same merged polygons, same area, same ``gates[]``).
-    """
-
-    def __init__(self, active_region: Any) -> None:
-        import klayout.db as kdb
-
-        self._kdb = kdb
-        self._layout = kdb.Layout()
-        self._cell = self._layout.create_cell("ACTIVE")
-        self._layer = self._layout.layer(0, 0)
-        self._cell.shapes(self._layer).insert(active_region)
-
-    def intersect(self, poly_region: Any) -> Any:
-        if poly_region.is_empty():
-            return poly_region
-        local = self._kdb.Region(
-            self._cell.begin_shapes_rec_touching(self._layer, poly_region.bbox())
-        )
-        return (poly_region & local).merged()
-
-
 def _extract_connectivity(
     layout: Any,
     top_cell: Any,
@@ -2905,6 +1847,7 @@ def _extract_connectivity(
     device_cuts: dict[str, Any],
     verb: str | None,
     label_layers: list[dict[str, Any]] | None = None,
+    allow_empty: bool = False,
 ) -> tuple[Any, Any, dict[str, int], list[dict[str, Any]]]:
     """Build, extract, and return one ``LayoutToNetlist`` connectivity graph
     over the declared ``stackup``/``vias`` -- plus, when ``ties`` is
@@ -2917,13 +1860,13 @@ def _extract_connectivity(
     ``erc.unconnected_net`` without that warning. ``label_layers``, when
     given, collects the measured text count of every declared label layer
     in stackup order (``provenance.label_layers``, issue #2415; see
-    :func:`_register_label_layer`), so a JSON consumer sees the same
+    :func:`register_label_layer`), so a JSON consumer sees the same
     condition without reading stderr.
 
     Returns ``(l2n, circuit, layer_index, tie_layers)``.
 
     **A declared device body is not a wire (issue #2183).** ``device_cuts``
-    (from :func:`_device_body_cuts`, ``{}`` when the spec declares no
+    (from :func:`device_body_cuts`, ``{}`` when the spec declares no
     ``devices[]``) maps a ``stackup``/``vias`` role to the merged region of
     the device bodies drawn on it; each role's conductor region is
     registered with that region subtracted, so a rail-to-rail poly-resistor
@@ -2933,28 +1876,10 @@ def _extract_connectivity(
     with ``devices[]`` omitted, ``device_cuts`` is empty and every region
     below is the raw drawn layer, exactly as before.
 
-    **A declared well is never a conductor here (issue #2169).** The
-    previous model registered the whole ``well_layer`` region, self-
-    connected it (``l2n.connect(well_region)``) and connected it to the tap
-    layer, which made a blanket well -- one plan-view polygon spanning
-    whole standard-cell rows -- conduct to *every* shape that merely
-    overlapped it, not only to the shapes actually tied to it. On a routed
-    design that collapsed the entire layout into one or two electrical
-    islands: a false ``erc.supply_short`` between VDD and VSS, and a
-    ``gates[]`` list collapsed to a single entry (which silently invalidated
-    every antenna ratio in the same report).
-
-    Instead, a tie contributes exactly one conductor: its **tap sites** --
-    ``tap_layer`` intersected with every ``tap_requires`` layer (the
-    ``Comp ∩ Nplus``-style boolean a real PDK tap is drawn as), further
-    intersected with the union of ``tap_boxes`` when the spec asserts them
-    (issue #2234), and then clipped to the well itself, since a tap is by
-    definition inside the well it taps. Those sites are wired up to
-    ``connect_to``'s ``stackup`` region exactly as before, so a tap still
-    reaches (or fails to reach) the declared supply net through real
-    routing. The well contributes only *where the taps are*, never across
-    its own extent, and taps in the same well are not shorted to each other
-    through it.
+    Each tie registers the full derived tap conductor (tap diffusion narrowed
+    by its markers and boxes, clipped to its well). The well itself supplies
+    only a boundary. A contact-qualified tie reaches its stackup role at cuts
+    overlapping both conductors. A tie with no named via connects by overlap.
 
     **A well need not be drawn at all (issue #2255).** A tie declaring
     ``well_layer: null`` + ``well_boxes`` -- a native-substrate block, whose
@@ -2989,20 +1914,21 @@ def _extract_connectivity(
     layer_index: dict[str, int] = {}
     regions: dict[str, Any] = {}
     for entry in stackup:
-        conductor_region = _cut_device_bodies(
+        conductor_region = cut_device_bodies(
             _region(layout, top_cell, entry["layer"]), device_cuts.get(entry["name"])
         )
         regions[entry["name"]] = conductor_region
         layer_index[entry["name"]] = l2n.register(conductor_region, entry["name"])
         l2n.connect(conductor_region)
-        _register_label_layer(
+        register_label_layer(
             l2n, layout, top_cell, entry, conductor_region, verb, label_layers
         )
 
     for via in vias:
-        via_region = _cut_device_bodies(
+        via_region = cut_device_bodies(
             _region(layout, top_cell, via["layer"]), device_cuts.get(via["name"])
         )
+        regions[via["name"]] = via_region
         l2n.register(via_region, via["name"])
         l2n.connect(via_region)
         role_a, role_b = via["between"]
@@ -3059,9 +1985,10 @@ def _extract_connectivity(
         if tie["tap_boxes"]:
             tap_region = tap_region & _boxes_region(kdb, layout, tie["tap_boxes"])
         tap_sites = (tap_region & well_region).merged()
-        tap_index = l2n.register(tap_sites, f"{tie['name']}__tap")
-        l2n.connect(tap_sites)
-        l2n.connect(tap_sites, regions[tie["connect_to"]])
+        # Measure disjointness on the same regions used for connectivity.
+        tap_index, connect_target_disjoint = _register_tie_join(
+            l2n, regions, tie, tap_sites
+        )
         tie_layers.append(
             {
                 **tie,
@@ -3077,6 +2004,12 @@ def _extract_connectivity(
                 "tap_narrowed": not (
                     (drawn_tap & well_region).merged() - tap_sites
                 ).is_empty(),
+                # Issue #7419: whether the `connect_to` role's conductor
+                # region interacts with any tap site of this tie -- measured
+                # above, where both regions exist; always `False` for a
+                # `through` tie, whose join is contact-qualified and out of
+                # scope. Read by `_degenerate_tie_reasons`.
+                "connect_target_disjoint": connect_target_disjoint,
                 # Whether this tie's tap region was derived (at least in
                 # part) from a caller assertion rather than pure PDK-marker
                 # narrowing -- read by `_connectivity_coverage` to grade a
@@ -3128,7 +2061,7 @@ def _extract_connectivity(
         raise ErcError(f"connectivity extraction failed: {exc}") from exc
 
     circuit = l2n.netlist().circuit_by_name(top_cell.name)
-    if circuit is None:
+    if circuit is None and not allow_empty:
         raise ErcError(
             f"no circuit named '{top_cell.name}' in the extracted connectivity graph"
         )
@@ -3141,18 +2074,18 @@ def _parse_erc_spec(spec_path: str) -> tuple[Any, ...]:
     the two entry points cannot drift.
 
     Returns ``(spec, stackup, stackup_names, vias, nets_decl, ties,
-    ties_disclosure, devices, spec_antenna_limits)``; raises :class:`ErcError`
+    ties_disclosure, devices, spec_antenna_limits, keepouts)``; raises :class:`ErcError`
     on any defect.
     """
-    spec = _load_spec_json(spec_path, ErcError)
-    _reject_unknown_keys(
+    spec = load_spec_json(spec_path, ErcError)
+    reject_unknown_keys(
         spec, _SPEC_KEYS + (FLOATING_GATE_ALLOWED_KEY,), spec_path, "", ErcError
     )
     stackup = _validate_stackup(spec, spec_path)
     stackup_names = [entry["name"] for entry in stackup]
     vias = _validate_vias(spec, spec_path, stackup_names)
     nets_decl = _validate_nets(spec, spec_path, stackup_names)
-    ties = _validate_ties(spec, spec_path, stackup_names)
+    ties = _validate_ties(spec, spec_path, stackup_names, vias)
     # `ties` first, deliberately: #2541's `undeclared_classes` is validated
     # against the declared tie names, so a spec that declares and discloses
     # the same class is rejected as the self-contradiction it is.
@@ -3163,7 +2096,7 @@ def _parse_erc_spec(spec_path: str) -> tuple[Any, ...]:
     # #2260), so it lives in `_devices.py` and takes the flat list of
     # conductor role names -- `stackup` first, then `vias` -- this module
     # would otherwise assemble internally.
-    devices = _validate_devices(
+    devices = validate_devices(
         spec,
         spec_path,
         stackup_names + [via["name"] for via in vias],
@@ -3181,6 +2114,7 @@ def _parse_erc_spec(spec_path: str) -> tuple[Any, ...]:
         ties_disclosure,
         devices,
         spec_antenna_limits,
+        parse_keepouts(spec, spec_path, stackup_names),
     )
 
 
@@ -3194,7 +2128,9 @@ def validate_erc_spec(spec_path: str) -> dict[str, Any]:
     :class:`ErcError` (with the same field-path message ``run_erc`` gives)
     for a missing/unreadable file or any malformed declaration.
     """
-    _, stackup, _, vias, nets_decl, ties, _, devices, _ = _parse_erc_spec(spec_path)
+    _, stackup, _, vias, nets_decl, ties, _, devices, _, keepouts = _parse_erc_spec(
+        spec_path
+    )
     return {
         "schema_version": SCHEMA_VERSION,
         "mode": "validate_spec",
@@ -3206,6 +2142,7 @@ def validate_erc_spec(spec_path: str) -> dict[str, Any]:
             "nets": len(nets_decl),
             "ties": len(ties),
             "devices": len(devices),
+            **({"keepouts": len(keepouts)} if keepouts is not None else {}),
         },
     }
 
@@ -3314,8 +2251,8 @@ def run_erc(
 
     ``pdk`` (optional, e.g. ``"sky130"``) selects the antenna-ratio limit
     table each non-gate ``stackup`` level's ``antenna_ratio`` is compared
-    against -- see :data:`_SKY130_ANTENNA_RATIO_MAX_EGAR`. Omit it to still
-    get every level's derived ``antenna_ratio``, just with ``verdict``
+    against -- see :data:`~klayout_tools.erc_antenna._SKY130_ANTENNA_RATIO_MAX_EGAR`.
+    Omit it to still get every level's derived ``antenna_ratio``, just with ``verdict``
     ``"unchecked"`` everywhere (no PDK limit to compare against).
 
     ``deck`` (optional, e.g. ``"gf180mcu"``, issue #2204) selects a curated
@@ -3419,7 +2356,7 @@ def run_erc(
             "pass --findings-only for the erc_findings-only read, or --pdk "
             "for the antenna verdict, but not both"
         )
-    antenna_limits = _resolve_antenna_limits(pdk)
+    pdk_limits = _resolve_antenna_limits(pdk)
     deck_obj = _resolve_deck(deck)
 
     (
@@ -3431,10 +2368,11 @@ def run_erc(
         ties,
         ties_disclosure,
         devices,
-        spec_antenna_limits,
+        spec_limits,
+        keepouts,
     ) = _parse_erc_spec(spec_path)
     fg_allowed = validate_floating_gate_allowed(spec, spec_path)
-    antenna_limits = _merge_antenna_limits(antenna_limits, pdk, spec_antenna_limits)
+    antenna_limits = _merge_antenna_limits(pdk_limits, pdk, spec_limits, stackup_names)
 
     layout = load_layout(file, ErcError)
     top_cells = select_top_cells(layout, top, ErcError)
@@ -3446,26 +2384,10 @@ def run_erc(
     top_cell = top_cells[0]
     dbu = layout.dbu
 
-    # Two graphs, deliberately (issue #2169). The *primary* graph carries
-    # only what the caller declared as real routing -- `stackup` + `vias` --
-    # and is the sole source of `gates[]`, the antenna-ratio model, and the
-    # `nets[]`-driven findings. The `ties[]` declarations are extracted
-    # separately below, so a mis-declared well/tap layer can no longer
-    # silently collapse `gates[]` (and with it every antenna ratio in the
-    # same report) or invent an `erc.supply_short` between two rails that
-    # are not actually shorted: with `ties` omitted or declared, these
-    # outputs are identical by construction, not merely by convention.
-    # `devices[]` (issue #2183): the declared device bodies, resolved once
-    # and subtracted from their own role in *both* graphs below -- a drawn
-    # resistor body is not a wire in the tie graph either. Empty (and so a
-    # no-op) whenever the spec declares no `devices`.
-    # `role_layers` (role name -> its declared `(layer, datatype)`) is what
-    # lets `_device_body_cuts` report the area each declaration *actually*
-    # subtracted -- `marker ∩ that role's own drawn region` -- rather than
-    # the marker layer's own area (issue #2226). `--deck` reuses the same
-    # map below for its exact-layer-equality matching rule.
-    role_layers = _conductor_role_layers(stackup, vias)
-    device_cuts, devices_applied = _device_body_cuts(
+    # The antenna/net graph and the separate tie graph both subtract device
+    # bodies from their own role. Geometry keepouts inspect the raw role layers.
+    role_layers = conductor_role_layers(stackup, vias)
+    device_cuts, devices_applied = device_body_cuts(
         layout, top_cell, devices, role_layers, verb="klt erc"
     )
 
@@ -3507,6 +2429,7 @@ def run_erc(
         device_cuts,
         verb="klt erc",
         label_layers=label_layers,
+        allow_empty=keepouts is not None and not nets_decl and not ties,
     )
 
     gate_role = stackup[0]["name"]
@@ -3539,8 +2462,9 @@ def run_erc(
     # `power_nets`, no name match is needed to find "a gate": any net whose
     # geometry touches the declared gate role qualifies. Sorted by
     # `cluster_id` for deterministic, reproducible output.
+    nets = circuit.each_net() if circuit is not None else ()
     candidates = sorted(
-        (net for net in circuit.each_net() if net.cluster_id != 0),
+        (net for net in nets if net.cluster_id != 0),
         key=lambda net: net.cluster_id,
     )
 
@@ -3556,6 +2480,7 @@ def run_erc(
     # directly off the connectivity graph on the `findings_only` one (issue
     # #2219). Same answer either way; see `_gate_is_floating`.
     gate_floating: list[bool] = []
+    gf180_violations: list[tuple[dict[str, Any], Any]] = []
     for net in candidates:
         gate_poly_region = l2n.polygons_of_net(net, gate_layer_index).merged()
 
@@ -3565,10 +2490,11 @@ def run_erc(
         # and is correctly excluded below by the existing zero-area skip.
         # Falls back to raw poly-net area (today's behaviour) when
         # `active_layer` is omitted.
-        if active_index is not None:
-            gate_area_region = active_index.intersect(gate_poly_region)
-        else:
-            gate_area_region = gate_poly_region
+        gate_area_region = (
+            active_index.intersect(gate_poly_region)
+            if active_index
+            else gate_poly_region
+        )
         gate_area_um2 = gate_area_region.area() * dbu2_um2
         if gate_area_um2 <= 0:
             continue
@@ -3607,12 +2533,18 @@ def run_erc(
         )
         gate_regions.append(gate_poly_region)
         gate_floating.append(is_floating)
+        if pdk == "gf180mcu" and gates[-1]["antenna_verdict"] == "violate":
+            gf180_violations.append((gates[-1], net))
+
+    _gf180.annotate_contacted_diffusion(
+        gf180_violations, layout, top_cell, stackup, vias, active_region, l2n
+    )
 
     # (issue #2896) A passive-only cell (poly resistors, MoM/MiM caps, no
     # transistor) has no gates by construction, but its declared supplies and
     # ties are still worth checking. Zero gates is an error only when the
     # spec asks for nothing but antenna work.
-    if not gates and not nets_decl and not ties:
+    if not gates and not nets_decl and not ties and keepouts is None:
         raise ErcError(
             f"no net in '{file}' has any geometry on the declared gate role "
             f"{gate_role!r} (stackup[0], layer {stackup[0]['layer'][0]}/"
@@ -3625,7 +2557,8 @@ def run_erc(
 
     # ERC finding checks (issue #861, Phase 1c) -- see this module's
     # docstring, "ERC finding checks", for what each rule detects.
-    erc_findings: list[dict[str, Any]] = []
+    keepout_outcome = evaluate_keepouts(layout, top_cell, role_layers, keepouts)
+    erc_findings = list(keepout_outcome.findings)
     floating = list(zip(gates, gate_regions, gate_floating, strict=True))
     excused, fg_echo = excuse_floating_gates(floating, fg_allowed, dbu, _bbox_dict)
     erc_findings.extend(_floating_gate_findings(floating, gate_role, excused))
@@ -3640,43 +2573,37 @@ def run_erc(
     )
     erc_findings.extend(connectivity_findings)
 
-    # The tie graph (issue #2169): a second extraction, built only when the
-    # spec actually declares `ties[]`, that adds each tie's derived tap
-    # conductor on top of the same stackup/vias. Kept separate from the
-    # primary graph above so the `erc.missing_tie` answer can depend on tap
-    # geometry without any `ties[]` declaration -- correct, over-broad, or
-    # outright wrong -- being able to reach `gates[]`, the antenna ratios,
-    # or the `nets[]` findings already computed.
+    # Extract the tap conductors in a separate graph (#2169) so ties cannot
+    # affect gates, antenna ratios or the net findings already computed.
+    tie_layers: list[dict[str, Any]] = []
     degenerate_ties: dict[str, str] = {}
     asserted_ties: set[str] = set()
     well_asserted_ties: set[str] = set()
     well_assertion_coverage: list[dict[str, Any]] = []
+    substrate_outcome = SubstrateOutcome(missing=[NO_TIES_MISSING])
     if ties:
         tie_l2n, tie_circuit, _, tie_layers = _extract_connectivity(
             layout, top_cell, stackup, vias, ties, device_cuts, verb=None
         )
         erc_findings.extend(_tie_findings(tie_l2n, tie_circuit, tie_layers))
         degenerate_ties = _degenerate_tie_reasons(tie_layers)
-        # Issue #2234: a non-degenerate tie whose tap region was derived (at
-        # least in part) from a caller assertion (`tap_boxes`) rather than
-        # pure PDK-marker narrowing -- graded `checked_by_assertion` by
-        # `_connectivity_coverage` below, distinct from a bare
-        # `tap_requires`/`tap_is_dedicated` pass.
+        substrate_outcome = run_substrate_pass(
+            layout=layout, top_cell=top_cell, deck=deck_obj, deck_name=deck,
+            common_native_substrate=spec.get("common_native_substrate", False),
+            tie_l2n=tie_l2n,
+            tie_circuit=tie_circuit, tie_layers=tie_layers, nets_decl=nets_decl,
+            degenerate_ties=degenerate_ties, erc_findings=erc_findings,
+        )  # fmt: skip
+        # Issue #2234: non-degenerate ties whose tap region rests on a caller
+        # assertion (`tap_boxes`) -- graded `checked_by_assertion`.
         asserted_ties = {
             tie["name"]
             for tie in tie_layers
             if tie["tap_asserted"] and tie["name"] not in degenerate_ties
         }
-        # Issues #2255/#2540: the same distinction one level up -- a
-        # non-degenerate tie whose *well* side rested on caller-named
-        # coordinates, either because the region itself was asserted
-        # (`well_layer: null` + `well_boxes`, for a block that draws no
-        # well/tub layer at all) or because the drawn layer's shapes were
-        # selected by literal boxes (`well_requires_boxes`/
-        # `well_excludes_boxes`, for a two-class tub no drawn layer
-        # separates). Its own `checked_by_well_assertion` list, never folded
-        # into the tap-side one: asserting which drawn geometry is the tap
-        # and naming the well side in coordinates are different claims.
+        # Issues #2255/#2540: the well-side analogue (asserted `well_boxes`
+        # region, or drawn shapes selected by literal boxes); its own
+        # `checked_by_well_assertion` list, never folded into the tap-side one.
         well_asserted_ties = {
             tie["name"]
             for tie in tie_layers
@@ -3788,7 +2715,7 @@ def run_erc(
     erc_coverage = _connectivity_coverage(
         gates,
         nets_decl,
-        ties,
+        tie_layers,
         degenerate_ties,
         asserted_ties,
         ties_disclosure,
@@ -3802,6 +2729,8 @@ def run_erc(
         well_assertion_coverage,
         compact,
         excused,
+        substrate_outcome,
+        keepout_outcome,
     )
     erc_rollup = coverage_rollup(
         {"coverage": erc_coverage}, failed=bool(erc_finding_count)
@@ -3828,7 +2757,7 @@ def run_erc(
     # `provenance.deck` (issue #2204): `--deck` names a curated extraction
     # deck (see `_resolve_deck`), so this is populated exactly the way every
     # other `--deck`-taking verb populates it (`deck_name`/`deck_path` -->
-    # `build_provenance`'s own `_deck_block`), unlike `provenance.pdk`
+    # `build_provenance`'s own `deck_block`), unlike `provenance.pdk`
     # above, which is hand-built because `klt erc` resolves no filesystem
     # PDK at all. `None` when `--deck` was omitted, matching every other
     # verb's conditional `deck` population -- and this module's own
@@ -3901,13 +2830,16 @@ def run_erc(
     # a real supply defect; its #2401 warning is stderr-only. Always
     # present; `[]` when no stackup role declares a `label_layer`.
     provenance["label_layers"] = label_layers
+    provenance.update(substrate_provenance(substrate_outcome))  # issues #5342/#5343
 
     # (issue #2965) Opt-in `--compact` summary of the per-gate scaffolding
     # this run omitted. Built before `gates` is emptied below.
     compact_block = (
         {
             "gate_count": len(gates),
-            "antenna_levels_skipped": sum(len(g["levels"]) - 1 for g in gates),
+            "antenna_levels_skipped": sum(
+                map(coverage_work_count, coverage["skipped"])
+            ),
             "antenna_reference_levels": len(gates),
             "floating_gate_checked": len(gates),
             "skipped_reason": REASON_FINDINGS_ONLY,
@@ -3922,6 +2854,7 @@ def run_erc(
         "file": env_provenance.repo_relative_path(
             file, repo_root=env_provenance.repo_root_for(file)
         ),
+        "top": top_cell.name,
         "spec": spec_path,
         "pdk": pdk,
         # (issue #2219) Whether the per-gate antenna accumulation was
@@ -3975,36 +2908,6 @@ def run_erc(
 # --------------------------------------------------------------------------- #
 
 
-def _input_hash_check(
-    field: str, expected: str | None, echoed: Any, report_path: str
-) -> dict[str, Any]:
-    """One :func:`~klayout_tools._report_verify.hash_check` entry for an input
-    path the committed report echoes back (``file``/``spec``).
-
-    Hashes via :func:`~klayout_tools._provenance.content_hash` because the
-    recorded ``provenance.*.content_hash`` values are ``sha256:``-prefixed
-    (``klt lvs``'s ``environment.*_sha256`` are bare, which is why its
-    ``_input_hash_check`` cannot be reused). An echoed path naming no existing
-    file gets the same ``input_not_found`` block ``klt lvs --check`` attaches
-    (issue #2595), so ``actual: null`` is not mistaken for a moved hash.
-    """
-    path = echoed if isinstance(echoed, str) and echoed else None
-    check = hash_check(field, expected, content_hash(path))
-    if path is None or os.path.isfile(path):
-        return check
-    found_relative_to_report: str | None = None
-    if not os.path.isabs(path):
-        candidate = os.path.join(os.path.dirname(os.path.abspath(report_path)), path)
-        if os.path.isfile(candidate):
-            found_relative_to_report = os.path.abspath(candidate)
-    check["input_not_found"] = {
-        "path": path,
-        "resolved": os.path.abspath(path),
-        "found_relative_to_report": found_relative_to_report,
-    }
-    return check
-
-
 def check_erc_report(report_path: str) -> dict[str, Any]:
     """``klt erc --check`` (cheap mode, issue #3060): verify a previously
     committed ``klt erc --format json`` report at ``report_path`` still
@@ -4014,14 +2917,18 @@ def check_erc_report(report_path: str) -> dict[str, Any]:
     (``committed["spec"]``) exactly as echoed back by the original run and
     compares each against ``provenance.input.content_hash`` /
     ``provenance.spec.content_hash``; when the report used ``--deck``, also
-    re-hashes that deck's source against ``provenance.deck.content_hash``.
-    Each mismatch names which input moved. A report with no recorded hash
-    never counts as a match
-    (:func:`klayout_tools._report_verify.hash_check`).
+    re-hashes its rule sources against ``provenance.deck.content_hash``. A
+    missing recorded hash fails the check.
 
     Relative echoed paths are re-hashed relative to the current working
-    directory -- the same convention (and the same ``input_not_found``
-    diagnostic) ``klt lvs --check`` uses.
+    directory -- the same convention ``klt lvs --check`` uses -- and an
+    echoed path that names no existing file carries the additive
+    ``input_not_found`` block ``klt drc``/``klt lvs`` attach (issue #6655):
+    the five keys ``path``/``resolved``/``found_relative_to_report``/
+    ``resolved_against``/``hint`` (``klt lvs`` adds a sixth,
+    ``resolved_repo_root``, which ERC does not emit), with the hint naming
+    only the report's directory, because ``--check`` is mutually exclusive
+    with the positional inputs and so offers no override flag to name.
 
     The result additionally carries the informational ``advisories`` list
     (klt/klayout version drift) ``klt lvs --check`` emits; it never affects
@@ -4034,27 +2941,34 @@ def check_erc_report(report_path: str) -> dict[str, Any]:
 
     committed = _load_committed_report(report_path, ErcError)
     checks = [
-        _input_hash_check(
+        # Issue #6655: the shared input_hash_check, so an echoed `file`/`spec`
+        # naming no existing file carries the five-key `input_not_found`
+        # block `klt drc` attaches (`klt lvs`'s adds `resolved_repo_root`,
+        # via `include_repo_root`, which ERC leaves off). `override_hint=None`:
+        # `--check` is mutually exclusive with the positional inputs, so
+        # there is no override flag for the hint to name.
+        input_hash_check(
             "provenance.input.content_hash",
             get_path(committed, ("provenance", "input", "content_hash")),
-            resolve_committed_path(committed.get("file"), report_path=report_path),
+            committed.get("file"),
             report_path,
+            hasher=content_hash,
+            override_hint=None,
         ),
-        _input_hash_check(
+        input_hash_check(
             "provenance.spec.content_hash",
             get_path(committed, ("provenance", "spec", "content_hash")),
             committed.get("spec"),
             report_path,
+            hasher=content_hash,
+            override_hint=None,
         ),
     ]
     deck = get_path(committed, ("provenance", "deck"))
     if isinstance(deck, dict) and deck.get("name") is not None:
+        actual = deck_content_hash(deck["name"])
         checks.append(
-            hash_check(
-                "provenance.deck.content_hash",
-                deck.get("content_hash"),
-                content_hash(deck_source_path(deck["name"])),
-            )
+            hash_check("provenance.deck.content_hash", deck.get("content_hash"), actual)
         )
     result = build_check_result(report_path=report_path, checks=checks)
     result["advisories"] = version_drift_advisories(committed)
@@ -4062,23 +2976,11 @@ def check_erc_report(report_path: str) -> dict[str, Any]:
 
 
 def rerun_erc_report(report_path: str) -> dict[str, Any]:
-    """``klt erc --check <report> --rerun`` (full mode, issue #3060): verify a
-    previously committed ``klt erc --format json`` report by re-running ERC
-    from the ``file``/``spec``/``pdk``/``findings_only``/``antenna_tables_omitted``
-    it echoes (and the
-    ``--deck`` named by ``provenance.deck``, when there is one) and diffing
-    the fresh report against the committed one.
+    """Rerun the saved file, spec, PDK, top, deck and report options (#3060).
 
-    Diffs via :func:`klayout_tools._report_verify.diff_verdict_fields`,
-    excluding :data:`klayout_tools._report_verify.VOLATILE_PROVENANCE_PATHS`.
-
-    **Known limitation**: ``--top`` is not echoed in the report, so ``--rerun``
-    always runs with ``top=None``; a report from a multi-top-cell stream then
-    fails with the ordinary ambiguous-top-cell :class:`ErcError`. Use
-    ``--check`` (cheap mode) in that case.
-
-    Raises :class:`ErcError` for a missing/unparseable committed report, one
-    missing ``file``/``spec`` to rerun, or any error the rerun itself raises.
+    Reports written before #7022 use automatic top selection. They can
+    replay a single-top stream and omit the new top field from their diff.
+    Missing inputs and cell lookup failures raise :class:`ErcError`.
     """
     committed = _load_committed_report(report_path, ErcError)
     file_path = resolve_committed_path(committed.get("file"), report_path=report_path)
@@ -4086,15 +2988,23 @@ def rerun_erc_report(report_path: str) -> dict[str, Any]:
         raise ErcError(f"committed report has no 'file' field to rerun: {report_path}")
     if not committed.get("spec"):
         raise ErcError(f"committed report has no 'spec' field to rerun: {report_path}")
+    if "top" in committed and not isinstance(committed["top"], str):
+        raise ErcError("committed report field 'top' must name a cell")
     deck = get_path(committed, ("provenance", "deck"))
     fresh = run_erc(
         file_path,
         committed["spec"],
-        top=None,
+        top=committed.get("top"),
         pdk=committed.get("pdk"),
         deck=deck.get("name") if isinstance(deck, dict) else None,
         findings_only=bool(committed.get("findings_only")),
         omit_antenna_tables=bool(committed.get("antenna_tables_omitted")),
         compact="compact" in committed,
     )
-    return build_rerun_result(report_path=report_path, committed=committed, fresh=fresh)
+    return rerun_result_for(
+        "erc",
+        report_path,
+        committed=committed,
+        fresh=fresh,
+        extra_exclude=() if "top" in committed else (("top",),),
+    )

@@ -154,7 +154,14 @@ Phase timing has three explicit forms, distinguished by `loom.timing_source`
   so parallel builders in one wave each complete their own. A re-dispatch of
   the same phase closes the earlier still-open begin as `loom.result=superseded`
   (`worked` absent); a begin never followed by its checkpoint is closed at
-  execution end as `exit_unobserved` / `terminal_observed` (`worked` absent).
+  execution end with `loom.timing_source=terminal_observed` (`worked` absent).
+  When that close saw the step end (a step-dispatched attempt closed by
+  `SweepRegistry::close_step_span`, #14407) the phase and attempt mirror it:
+  the same `loom.result` as the step's `loom.sweep` root, plus the launch's
+  `loom.runtime` and, for a known engine, `loom.engine`. When the close saw
+  nothing (a kill, orphan recovery, host loss), a step a roll stopped, or a step
+  that exited with no observed status and no outcome line, the result is
+  `exit_unobserved` and no runtime is stamped.
 - **Completion only** (`checkpoint_write_observed` / `checkpoint_poll_observed`):
   a checkpoint with no observed start — an older orchestrator prompt or binary
   without `begin`, a phase skipped without a dispatch (e.g. an already-curated
@@ -224,6 +231,37 @@ target, so its `loom.role_attempt` root — present only when the tick launched
 `loom.runtime.usage` spans with `scope=execution` under the tick's own root
 (#9303). All of this is best-effort after the tick's child has exited; it
 never fails the tick.
+
+A launched tick's `loom.role_attempt` also carries `loom.model` (#16148): the
+model its launch resolved, copied at the close off the `loom.runtime.run`
+child the launcher opened under the attempt — the profile's model for a
+native harness (OpenCode, Pi, Kimi), the `--model` or env-tier model for a
+Claude or Codex adapter. It is the same key the run and usage spans carry, so
+`GROUP BY loom.model` on `loom.role_attempt` splits outcomes by model with no
+join. Absent, never empty, when the launch named none (an adapter left on its
+CLI's own default) or the attempt's run spans disagree; `loom.role_draw.model`
+beside it stays the draw's *selection*, not the launch.
+
+A launched **Judge** role-runner `loom.role_attempt` (#12362) also says whether
+the tick did anything, from local state only (its pick journal and role log;
+no forge read):
+
+- `loom.found_work` — `"true"` when the tick won a PR claim (or its prompt named
+  a PR) or wrote a verdict, else `"false"`; never absent on a launched Judge
+  tick. `loom.attempt.worked` says the interval was a real session; this says
+  the session reviewed something.
+- `loom.noop_reason` — set when `loom.found_work="false"`: the session's own
+  `LOOM_STEP_OUTCOME` reason when it printed one, else `no_claim_no_verdict`.
+- `loom.judge_verdict` — the **observed** verdict (`approved` or
+  `changes_requested`), taken from the `forge verdict-labels` write and the
+  PR's `loom:verdict-sha` marker word; **absent** when the tick wrote none. It
+  is no longer derived from the checkpoint phase (before #12362 a
+  `judge-rejected` checkpoint read as `rejected`, which is not the marker's
+  word), so sweep-checkpoint Judge spans carry no `loom.judge_verdict` until a
+  sidecar for sweep sessions lands; `loom.result` is unchanged.
+- `loom.head_sha` — the head that verdict was written against.
+- `loom.pr_number` — from the verdict write when neither the prompt nor a claim
+  named a PR.
 
 Role attempts and their runtime spans additionally carry a measured host
 memory state at each observed boundary — span begin and span end — as
@@ -340,14 +378,20 @@ record before accepting new work. Queue failures
 retain the cursor and context. After every child and root completion is durably
 queued, the daemon retires that execution's context and journal.
 
-The queue remains bounded: its existing drop-oldest policy and drop counter still
-apply under sustained overload. A crash between queue persistence and cursor
+The queue remains bounded: its drop-oldest policy and drop counter still
+apply under sustained overload, but a full queue gives up the oldest record
+that is not a role outcome/usage span first — `loom.role_attempt`,
+`loom.runtime.run`, `loom.runtime.usage` and `loom.dispatch.step` go only when
+nothing else is queued (#13538). A crash between queue persistence and cursor
 persistence can replay a span with the same IDs. Backends may retain duplicate
 rows; count distinct execution/trace identities when comparing accepted issues.
 
 Parent process completion, cancellation and reaping close observed work. An exit
 that Loom could not observe stays `exit_unobserved`; it does not inherit a
-successful sweep result. A separately persisted supervisor identity protects
+successful sweep result. The one exception is a step's own end (#14407): the
+close that records the step's `loom.sweep` result also sets the same result and
+the launch's `loom.runtime` / `loom.engine` on that step's phase and attempt
+spans, since the step's end *was* observed. A separately persisted supervisor identity protects
 execution results between worker exit, reaping, and independent verification.
 Lock-based restart adoption renews that supervisor using the authoritative sweep
 ID before exposing the registry to telemetry. Recovery checks identities and

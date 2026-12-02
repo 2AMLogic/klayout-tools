@@ -44,6 +44,9 @@ small ASCII rawfile the ``.control`` block writes after the analysis::
     write <corner_dir>/settled_<k>.raw <the three vectors>
 
 so ``local`` and ``remote``/``batch`` workers return the same numbers.
+The rawfile itself is removed once it is reduced, so a corner kept with
+``options.keep_artifacts: true`` does not carry it either (issue #8425);
+only a rawfile whose extraction failed stays, as diagnostic evidence.
 
 Response shape (additive, no ``schema_version`` bump)
 -----------------------------------------------------
@@ -61,12 +64,13 @@ from __future__ import annotations
 
 import bisect
 import math
-import os
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import sim_crossings, sim_cycle_mean
+from . import sim_crossings, sim_cycle_mean, sim_measurement_kind, sim_window
+from ._jsonnum import is_finite_number, is_int
 from .sim_errors import SimError
+from .sim_forms import other_forms, validate_exclusive_form
 
 #: Reason tokens a failed ``settled`` entry's diagnostic message leads with.
 ERROR_CODES = (
@@ -87,27 +91,10 @@ _SIGNAL_KEYS = frozenset({"signal", "tol_pct"})
 
 _VECTOR_PREFIX = "__klt_settled_"
 
-#: Every other measurement form an entry must not also declare.
-_FORMS = (
-    "spice",
-    "expr",
-    "crossings",
-    "cycle_mean",
-    "energy",
-    "stress",
-    "noise",
-    "transfer",
-    "tian",
-    "snm",
-    "search",
-    "eye",
-    "step_resolution",
-)
-
 
 def is_settled(spec: dict[str, Any]) -> bool:
     """Whether a ``measurements[]`` entry is declared with ``settled``."""
-    return spec.get("settled") is not None
+    return sim_measurement_kind.declares(spec, "settled")
 
 
 def settled_measurements(
@@ -151,12 +138,7 @@ def _validate_tracked(name: Any, key: str, body: Any) -> None:
         )
     sim_crossings._validate_signal(name, body.get("signal"))
     tol = body.get("tol_pct")
-    if (
-        isinstance(tol, bool)
-        or not isinstance(tol, (int, float))
-        or not math.isfinite(tol)
-        or tol < 0
-    ):
+    if not is_finite_number(tol) or tol < 0:
         raise SimError(
             f"measurement '{name}': settled.{key}.tol_pct is required and "
             f"must be a finite number >= 0, in percent (got {tol!r})"
@@ -166,19 +148,17 @@ def _validate_tracked(name: Any, key: str, body: Any) -> None:
 def validate_settled_spec(name: Any, body: Any) -> None:
     """Validate one ``measurements[].settled`` object, raising
     :class:`~klayout_tools.sim.SimError` with a corrective message."""
-    if not isinstance(body, dict):
-        raise SimError(
-            f"measurement '{name}': 'settled' must be an object, e.g. "
+    sim_measurement_kind.validate_form_object(
+        name,
+        body,
+        form="settled",
+        allowed_keys=_ALLOWED_KEYS,
+        example=(
             '{"clock": "v(clk)", "level": 0.9, "cycles": 8, '
             '"mean": {"signal": "v(vout)", "tol_pct": 1.0}, '
             '"peak": {"signal": "i(l1)", "tol_pct": 5.0}}'
-        )
-    unknown = sorted(set(body) - _ALLOWED_KEYS)
-    if unknown:
-        raise SimError(
-            f"measurement '{name}': unknown settled key(s) {unknown}; "
-            f"allowed: {sorted(_ALLOWED_KEYS)}"
-        )
+        ),
+    )
     sim_crossings._validate_signal(name, body.get("clock"))
     sim_crossings._validate_level(name, body.get("level"))
     edge = body.get("edge", "rise")
@@ -188,43 +168,31 @@ def validate_settled_spec(name: Any, body: Any) -> None:
             f"{list(sim_cycle_mean.CYCLE_EDGES)} (got {edge!r})"
         )
     cycles = body.get("cycles")
-    if (
-        not isinstance(cycles, int)
-        or isinstance(cycles, bool)
-        or not 1 <= cycles <= sim_cycle_mean.MAX_CYCLES
-    ):
+    if not is_int(cycles) or not 1 <= cycles <= sim_cycle_mean.MAX_CYCLES:
         raise SimError(
             f"measurement '{name}': settled.cycles is required and must be "
             f"an integer in [1, {sim_cycle_mean.MAX_CYCLES}] (got {cycles!r})"
         )
     _validate_tracked(name, "mean", body.get("mean"))
     _validate_tracked(name, "peak", body.get("peak"))
-    sim_crossings._window_bound(name, body, "from")
+    sim_window.window_bound(name, body, "from", form="settled")
 
 
-def validate_form_exclusive(spec: dict[str, Any]) -> bool:
-    """For an entry declaring ``settled``: refuse any other form beside it and
-    validate the body. Returns ``True`` for such an entry."""
-    if not is_settled(spec):
-        return False
-    name = spec.get("name")
-    if name is None:
-        raise SimError("each request.measurements[] entry requires 'name'")
-    others = [form for form in _FORMS if spec.get(form) is not None]
-    if others:
-        raise SimError(
-            f"measurement '{name}' declares 'settled' together with "
-            f"'{others[0]}': they are alternative forms of a measurement -- "
-            "declare exactly one (use a separate measurements[] entry for "
-            "the other)"
-        )
+def _validate_exclusive_body(name: Any, spec: dict[str, Any]) -> None:
     if spec.get("optional") is True:
         raise SimError(
             f"measurement '{name}': 'optional' is not supported on "
             "'settled' (a missing series is a read failure, not absent data)"
         )
     validate_settled_spec(name, spec["settled"])
-    return True
+
+
+def validate_form_exclusive(spec: dict[str, Any]) -> bool:
+    """For an entry declaring ``settled``: refuse any other form beside it and
+    validate the body. Returns ``True`` for such an entry."""
+    return validate_exclusive_form(
+        spec, "settled", other_forms("settled"), _validate_exclusive_body
+    )
 
 
 def validate_settled_context(
@@ -235,13 +203,13 @@ def validate_settled_context(
     declared = settled_measurements(measurements_spec)
     if not declared:
         return
-    kind = str(analysis.get("kind", "")).lower()
-    if kind != "tran":
-        raise SimError(
-            f"measurement '{declared[0]['name']}' declares 'settled', which "
-            "compares transient windows and so requires "
-            f'analysis.kind "tran" (got {analysis.get("kind")!r})'
-        )
+    sim_measurement_kind.require_analysis_kind(
+        declared,
+        analysis,
+        form="settled",
+        required="tran",
+        explanation="compares transient windows",
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -249,9 +217,13 @@ def validate_settled_context(
 # --------------------------------------------------------------------------- #
 
 
+#: Prefix of the rawfile each settled measurement writes per corner.
+_RAWFILE_PREFIX = "settled"
+
+
 def rawfile_path(corner_dir: str, index: int) -> str:
     """Where settled measurement number ``index`` writes its rawfile."""
-    return os.path.join(corner_dir, f"settled_{index}.raw")
+    return sim_measurement_kind.rawfile_path(corner_dir, _RAWFILE_PREFIX, index)
 
 
 def control_lines(
@@ -323,8 +295,8 @@ def window_peak(
     """Maximum ``|value|`` of the piecewise-linear signal over
     ``[t_start, t_end]``, endpoints interpolated at their exact times."""
     peak = max(
-        abs(sim_cycle_mean._value_at(scale, values, t_start)),
-        abs(sim_cycle_mean._value_at(scale, values, t_end)),
+        abs(sim_window.value_at(scale, values, t_start)),
+        abs(sim_window.value_at(scale, values, t_end)),
     )
     lo = bisect.bisect_right(scale, t_start)
     hi = bisect.bisect_left(scale, t_end)
@@ -382,7 +354,7 @@ def compute_settled(
             ),
         )
     windows: list[dict[str, float]] = []
-    for k in range(total):
+    for k in range(max(0, total - MAX_REPORTED_WINDOWS), total):
         t_start, t_end = edges[k * cycles], edges[(k + 1) * cycles]
         windows.append(
             {
@@ -402,7 +374,7 @@ def compute_settled(
         mean_delta_pct=mean_delta,
         peak_delta_pct=peak_delta,
         windows_total=total,
-        windows=windows[-MAX_REPORTED_WINDOWS:],
+        windows=windows,
     )
 
 
@@ -416,54 +388,41 @@ def extract_corner_settleds(
 ) -> dict[int, SettledOutcome]:
     """``{position in measurements_spec: outcome}`` for every settled entry of
     one finished corner. Never raises: any rawfile problem becomes that
-    measurement's own ``error``."""
-    outcomes: dict[int, SettledOutcome] = {}
-    index = 0
-    for position, spec in enumerate(measurements_spec):
-        if not is_settled(spec):
-            continue
-        outcomes[position] = _extract_one(spec, rawfile_path(corner_dir, index))
-        index += 1
-    return outcomes
+    measurement's own ``error``. An extracted
+    rawfile is removed (issue #8425); one whose extraction failed stays."""
+    return sim_measurement_kind.extract_indexed(
+        measurements_spec,
+        corner_dir,
+        prefix=_RAWFILE_PREFIX,
+        predicate=is_settled,
+        extractor=sim_measurement_kind.discard_on_success(_extract_one),
+    )
 
 
 def _extract_one(spec: dict[str, Any], raw_path: str) -> SettledOutcome:
-    from .sim import parse_ascii_rawfile
-
     body = spec["settled"]
     name = spec["name"]
-    if not os.path.isfile(raw_path):
-        return SettledOutcome(
-            code="settled_vector_missing",
-            error=(
-                f"measurement '{name}': its clock ({body['clock']!r}), mean "
-                f"signal ({body['mean']['signal']!r}) or peak signal "
-                f"({body['peak']['signal']!r}) did not resolve against this "
-                "transient's saved vectors (no rawfile was written) -- check "
-                "the node/branch names"
-            ),
-        )
-    try:
-        waveform = parse_ascii_rawfile(raw_path)
-    except (SimError, ValueError) as exc:
-        return SettledOutcome(
-            code="settled_vector_missing",
-            error=f"measurement '{name}': could not read its settled rawfile: {exc}",
-        )
-    points = waveform["points"]
-    if len(waveform["variables"]) < 4 or not points:
-        return SettledOutcome(
-            code="settled_vector_missing",
-            error=f"measurement '{name}': its vectors yielded no samples",
-        )
+    columns, error = sim_measurement_kind.read_real_columns(
+        raw_path,
+        name=name,
+        columns=4,
+        missing_error=(
+            f"measurement '{name}': its clock ({body['clock']!r}), mean "
+            f"signal ({body['mean']['signal']!r}) or peak signal "
+            f"({body['peak']['signal']!r}) did not resolve against this "
+            "transient's saved vectors (no rawfile was written) -- check "
+            "the node/branch names"
+        ),
+        empty_error=(f"measurement '{name}': its vectors yielded no samples"),
+        rawfile_label="settled rawfile",
+    )
+    if columns is None:
+        return SettledOutcome(code="settled_vector_missing", error=error)
     outcome = compute_settled(
-        [point[0] for point in points],
-        [point[1] for point in points],
-        [point[2] for point in points],
-        [point[3] for point in points],
+        *columns,
         level=float(body["level"]),
         edge=body.get("edge", "rise"),
-        start=sim_crossings._window_bound(name, body, "from"),
+        start=sim_window.window_bound(name, body, "from", form="settled"),
         cycles=body["cycles"],
         mean_tol_pct=float(body["mean"]["tol_pct"]),
         peak_tol_pct=float(body["peak"]["tol_pct"]),

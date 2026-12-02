@@ -22,6 +22,7 @@ fi
 CHAMPION_MD="$PROMPT_DIR/champion-pr-merge.md"
 
 source "$TEST_DIR/lib/assert.sh"
+# Local assert_contains kept: uses grep -qF matching; shared helper uses a bash substring match.
 assert_contains() { if grep -qF -- "$2" <<<"$1"; then pass "$3"; else fail "$3 (missing '$2' in: $1)"; fi; }
 assert_lacks() { if grep -qF -- "$2" <<<"$1"; then fail "$3 (unexpected '$2' in: $1)"; else pass "$3"; fi; }
 count_of() { grep -cF -- "$2" <<<"$1"; }
@@ -61,7 +62,9 @@ run() {
         export STUB_LOG="$WORK/log" LIVE NOTE_POSTED; : >"$STUB_LOG"
         PR_NUMBER=555; GH_READ=gh_read
         PR_JSON='{"headRefOid":"abc1234","comments":[]}'
-        HOLD_BODY=""; MANUAL_RELEASE_SINCE_HOLD=false
+        # The sticky-hold precheck's outputs for "never held" — including
+        # HOLD_HEAD, which the head-scoped idempotency guard reads (#14833).
+        HOLD_BODY=""; HOLD_HEAD=""; MANUAL_RELEASE_SINCE_HOLD=false
         CONCERN_BULLET='- **Blast radius**: rewrites the merge gate.'
         BLOCKER_NUMBERS=""
         eval "$HOLD_BEHAVIOR" >/dev/null 2>&1

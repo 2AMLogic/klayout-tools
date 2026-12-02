@@ -1,3 +1,6 @@
+---
+disable-model-invocation: true
+---
 # Sweep — Wave lifecycle (Modes A and B only — issue-set)
 
 > **Reference file for [`sweep.md`](sweep.md)**, the `/loom:sweep` dispatcher.
@@ -143,7 +146,7 @@ For each issue `N` in the wave, before any role skill is invoked:
      fi
      ```
    - **Step 1a — daemon self-claim check (#3823, flag added #4111). MANDATORY: evaluate this FIRST, for every issue in the wave, before the claim-CAS probe immediately below — not only when a `loom:building` label happens to be noticed on `N`.** Two equivalent signals, either sufficient on its own:
-     - `--claim-owned N` was present in this invocation's `$ARGUMENTS` (stripped during argument classification — see "Optional flags"), where `N` is the issue currently being pre-flighted; OR
+     - `--claim-owned N` was present in this invocation's arguments (stripped during argument classification — see "Optional flags"), where `N` is the issue currently being pre-flighted; OR
      - the env var `LOOM_SWEEP_CLAIM_OWNED` is set and equals `N`.
 
      If either is true for `N`: `SweepRegistry::dispatch` flipped `loom:issue → loom:building` on the forge *immediately before spawning THIS session* (for immediate external visibility of the claim), and told this session so directly through two independent channels — the flag is literally part of the prompt this session is reading, the env var is in this session's own process environment. The `loom:building` label on `N` is therefore **this session's OWN daemon claim**, full stop. **Do NOT skip (sole exception: the `loom:epic` skip above). Do NOT run the claim-CAS probe below for this issue.** Proceed straight to step 2 as if you had just claimed `N` yourself, and do **not** reason further about `loom:building` label timing, `loom-daemon status` output, PID tables, or worktree presence to "double-check" whether another worker owns it — issue #4111 is precisely a daemon-dispatched child that built a plausible, evidence-citing case that it was racing a competing worker using those exact signals, while the conclusive `--claim-owned`/`LOOM_SWEEP_CLAIM_OWNED` marker for its own issue sat unread the entire time. Once either signal names `N`, no other signal can override that ownership.
@@ -339,8 +342,11 @@ Each builder is responsible for:
 Per builder, not per wave: one post-wave check would make the risk window wave-sized and the culprit unknown; per `TaskOutput`, the `--label` names it in the quarantine log. Keep the per-wave check as a final pass (Backstop, below).
 
 **Assert the Builder's cwd before it edits anything.** Before the Builder
-subagent prompt does any Write/Edit/Bash file mutation, it MUST capture
-`WORKTREE_ABS="$(cd .loom/worktrees/issue-N && pwd)"` and verify both: the
+subagent prompt does any Write/Edit/Bash file mutation, it MUST resolve the
+configured worktree root and capture `WORKTREE_ABS` in one shell invocation —
+`source ./.loom/scripts/lib/worktree-root.sh || exit 1`, then
+`WORKTREE_ROOT_DIR=$(loom_worktree_root "$(pwd -P)") || exit 1`, then
+`WORKTREE_ABS="$(cd "$WORKTREE_ROOT_DIR/issue-N" && pwd)"` — and verify both: the
 `.loom-managed` sentinel is present at `$WORKTREE_ABS`, and `git -C
 "$WORKTREE_ABS" rev-parse --show-toplevel` equals `$WORKTREE_ABS` — then use
 `$WORKTREE_ABS` (never a bare repo-relative path) for every subsequent
@@ -407,17 +413,21 @@ If the builder failed (no PR opened), do NOT write a checkpoint — leave the ch
 
 **Genuine no-op conclusion vs. builder failure (#6670, first in-repo caller #6740).** No PR opened is not automatically a failure — distinguish two cases before deciding what to do next:
 
-- **Builder failure** (build error, test failure, unrecoverable conflict, crash) — no PR, and no `.no-changes-needed` marker in the issue's worktree (`.loom/worktrees/issue-N/.no-changes-needed`). Leave the checkpoint as described above and fall through to "Per-builder failure isolation" below.
+- **Builder failure** (build error, test failure, unrecoverable conflict, crash) — no PR, and no `.no-changes-needed` marker in the issue's worktree (at `$WORKTREE_ROOT_DIR/issue-N/.no-changes-needed`, once the root is resolved as in step 1 below). Leave the checkpoint as described above and fall through to "Per-builder failure isolation" below.
 - **Genuine no-op** — the worktree carries an untracked `.no-changes-needed` marker (builder.md → "Signaling No Changes Needed"): the builder investigated and deliberately concluded no code changes are required this pass, rather than crashing or erroring out. This is a self-reported "no actionable delta this pass" conclusion — exactly the shape `autonomous.workFinder.noopCooldown` (#6670) exists to suppress immediate re-dispatch on (see `daemon-reference.md` → "No-op re-dispatch cooldown (#6670)"). Handle it as its own outcome, distinct from a failure:
-  1. **Before releasing the claim**, record the no-op so the work finder does not immediately re-offer the same candidate:
+  1. **Before releasing the claim**, record the no-op so the work finder does not immediately re-offer the same candidate. The marker lives under the root `worktree.sh` created the worktree at — not `.loom/worktrees` once `LOOM_WORKTREE_ROOT` / `worktree.root` is set (#15902) — so resolve it with the same `source` + `loom_worktree_root` idiom as `judge.md` / `doctor.md`, in the same shell as the call that reads it (step 2's block re-resolves for the same reason: an unset `WORKTREE_ROOT_DIR` reads `/issue-N/…` and posts an empty reason):
      ```bash
-     ./.loom/scripts/record-noop-release.sh N --reason "$(head -c 200 .loom/worktrees/issue-N/.no-changes-needed)"
+     source ./.loom/scripts/lib/worktree-root.sh || exit 1
+     WORKTREE_ROOT_DIR=$(loom_worktree_root "$(pwd -P)") || exit 1
+     ./.loom/scripts/record-noop-release.sh N --reason "$(head -c 200 "$WORKTREE_ROOT_DIR/issue-N/.no-changes-needed")"
      ```
      This call is best-effort and defensive, mirroring `build-gate.sh`'s `dispatch-backoff record` arm (#6192): a missing, unreachable, or older `loom-daemon` makes it a silent no-op and never fails the sweep.
   2. **Release the claim** back to `loom:issue` — do NOT close the issue (the marker records "nothing to do this pass," not "this issue is resolved"). **Exception — split parent (#13635):** if `loom-daemon forge parent split-state --parent N` exits `0` (children exist and all are closed) or `2` (children unreadable, fail closed), do NOT add `loom:issue`: only `gh issue edit N --remove-label "loom:building"`, and say in the comment that the children carry the code, so Curator can close it as already covered. Returning it to `loom:issue` is what let the same tracker be re-dispatched.
      ```bash
+     source ./.loom/scripts/lib/worktree-root.sh || exit 1
+     WORKTREE_ROOT_DIR=$(loom_worktree_root "$(pwd -P)") || exit 1
      gh issue edit N --remove-label "loom:building" --add-label "loom:issue"
-     ./.loom/scripts/post-comment.sh N --body "Builder found no actionable changes this pass: $(head -c 200 .loom/worktrees/issue-N/.no-changes-needed). Releasing the claim; a self-reported no-op cooldown was recorded so this issue is not immediately re-offered (#6670)."
+     ./.loom/scripts/post-comment.sh N --body "Builder found no actionable changes this pass: $(head -c 200 "$WORKTREE_ROOT_DIR/issue-N/.no-changes-needed"). Releasing the claim; a self-reported no-op cooldown was recorded so this issue is not immediately re-offered (#6670)."
      ```
      (A Builder run as a daemon *step* gets this comment from the daemon instead, once per step id: `targeted-role-invocation.md` → "Who posts the reason comment". Do not post it for a step-engine run.)
   3. **Do NOT write a `builder-done` checkpoint** — leave it at the previous phase, exactly like the failure path. The marker is untracked and never committed, so nothing about this outcome is durable on the branch itself; the checkpoint staying at `curator-done` is what lets a future sweep pass re-evaluate the issue fresh (the noop-cooldown window from step 1, not the checkpoint, is what actually suppresses the immediate re-dispatch).
@@ -492,7 +502,14 @@ This section is the single home for the opt-in `--auto-stack` behavior. It is en
 # and EXCLUDES the `- [ ]` task-list form (not a stacking declaration).
 # Two-stage (#4508): select matching lines, tolerant of markdown emphasis/colon
 # before the first #N, then extract every #N on those lines.
-echo "$BODY" | grep -E '(Depends on|Requires)[*_:[:space:]]*#[0-9]+' | grep -oE '#[0-9]+' | tr -d '#' | sort -u
+# The sed stage between them is the #14732/#14750 parent-reference rule, identical
+# to champion-common.md's extract_blocker_refs: a reference introduced by
+# `Part of` (case-insensitive, optionally followed by the one bounded word `Epic`)
+# names the issue's PARENT, not a stacking edge, and is masked before extraction —
+# keys off the introducing phrase, never the number, and admits no wider word run.
+echo "$BODY" | grep -E '(Depends on|Requires)[*_:[:space:]]*#[0-9]+' \
+  | sed -E 's/[Pp][Aa][Rr][Tt] [Oo][Ff][*_:.[:space:]]*([Ee][Pp][Ii][Cc][*_:.[:space:]]*)?([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)?#[0-9]+/ /g' \
+  | grep -oE '#[0-9]+' | tr -d '#' | sort -u
 ```
 
 A matched `#A` becomes a **stacking edge only when `#A` is also a member of this sweep invocation's own deduplicated candidate list.** A `Depends on #A` naming an issue **outside** the candidate set is left completely untouched — it is not an edge, it does not stack, and it flows through the existing `loom:blocked` handling exactly as today (this feature never touches out-of-set references). This "same-candidate-set only" restriction is load-bearing: it is what keeps auto-stack scoped to one sweep's own resolved set and prevents it from silently reaching out to arbitrary external issues.

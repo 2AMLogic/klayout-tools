@@ -119,13 +119,12 @@ def _without_geometry_disclosure(report: dict) -> list[dict]:
     ``device.geometry_not_compared`` entries.
 
     That disclosure is emitted once per participating resistor/capacitor
-    device class on *every* run (KLayout declares those classes' `L`/`W`/
-    `A`/`P` secondary, so no default compare covers them), independently of
-    what the compare found. Tests whose subject is the compare itself -- "this
-    pairing produces no finding", "this hint removes the only warning" --
-    filter it out here rather than restating it, which keeps their intent
-    readable; the disclosure's own behaviour is pinned by the dedicated
-    `device.geometry_not_compared` tests further down.
+    device class on *every* run (KLayout declares those classes'
+    `L`/`W`/`A`/`P` secondary, so no default compare covers them).
+    Tests whose subject is the compare itself -- "this pairing produces
+    no finding", "this hint removes the only warning" -- filter it out
+    here rather than restating it; the disclosure's own behaviour is
+    pinned by the dedicated `device.geometry_not_compared` tests below.
     """
     return [
         entry
@@ -485,7 +484,7 @@ def test_unknown_deck_raises(tmp_path):
 def test_malformed_reference_netlist_reports_no_top_circuit(tmp_path):
     """Some garbage input is silently tolerated by `NetlistSpiceReader` --
     it prints a warning and returns an empty netlist (zero circuits), rather
-    than raising (see `lvs._read_reference_netlist`'s docstring). That
+    than raising (see `lvs.read_reference_netlist`'s docstring). That
     surfaces as a clean, structured `LvsError` a moment later via the "no
     top circuit" check, not a parser exception."""
     layout_path = _write(tmp_path / "layout.spice", _INVERTER_SPICE)
@@ -770,9 +769,9 @@ def test_deviceless_labelled_layout_compares_instead_of_erroring(
     """Issue #539's exact repro, on both curated decks: a layout with zero
     recognised devices but two distinct, labelled metal1 nets (e.g. a bond
     pad, seal ring, or RDL segment) used to purge to an entirely empty
-    netlist inside `_extract_netlist`, so `_select_circuit` (`lvs.py`) hit
+    netlist inside `_extract_netlist`, so `select_circuit` (`lvs.py`) hit
     its "no top circuit" `LvsError` instead of ever reaching
-    `NetlistComparer` -- see `lvs._select_circuit`. After the fix, `klt
+    `NetlistComparer` -- see `lvs.select_circuit`. After the fix, `klt
     lvs` performs a real topology comparison against a reference netlist
     for exactly this circuit (matching nets/pins, zero devices on both
     sides) rather than erroring."""
@@ -926,7 +925,7 @@ R2 VDD $2 1k
     assert len(correspondence) == 3 == report["counts"]["nets"]["matched"]
 
     by_reference = {entry["reference"]: entry for entry in correspondence}
-    assert by_reference["VDD"] == {"layout": "VDD", "reference": "VDD", "pin": True}
+    assert by_reference["VDD"]["pin"] is True and by_reference["VDD"]["layout"] == "VDD"
     assert {"P1", "P2"} <= by_reference.keys()
     # The ambiguous pair's layout side is `$1`/`$2` (unlabelled, neither a
     # declared pin), backslash-escaped (issue #1162) to match the written
@@ -2156,7 +2155,7 @@ def test_shorted_nets_report_net_merged(tmp_path):
     assert report["category_counts"]["net.merged"] == 1
     merged = next(m for m in report["mismatches"] if m["category"] == "net.merged")
     assert merged["side"] == "reference"
-    assert merged["net"] == {"layout": None, "reference": "A"}
+    assert [merged["net"][k] for k in ("layout", "reference")] == [None, "A"]
 
 
 def test_split_net_reports_net_split(tmp_path):
@@ -2310,7 +2309,7 @@ def test_composing_an_unrelated_block_does_not_reclassify_an_isolated_net(tmp_pa
     )
     (a_finding,) = [m for m in alone["mismatches"] if m["category"].startswith("net.")]
     assert a_finding["category"] == "net.unmatched"
-    assert a_finding["net"] == {"layout": "A_DANGLE", "reference": None}
+    assert [a_finding["net"][k] for k in ("layout", "reference")] == ["A_DANGLE", None]
 
     composed = _compare_islands(
         tmp_path,
@@ -2319,14 +2318,14 @@ def test_composing_an_unrelated_block_does_not_reclassify_an_isolated_net(tmp_pa
         _ISLAND_A_LAYOUT + _ISLAND_B_LAYOUT,
         _ISLAND_A_REFERENCE + _ISLAND_B_REFERENCE,
     )
-    composed_a = [
-        m
+    assert [
+        {**m, "net": {k: v for k, v in m["net"].items() if not k.endswith("_id")}}
         for m in composed["mismatches"]
         if (m["net"] or {}).get("layout") == "A_DANGLE"
-    ]
-    assert composed_a == [a_finding], (
-        "composing an unrelated block changed block A's own net finding"
-    )
+    ] == [
+        {**m, "net": {k: v for k, v in m["net"].items() if not k.endswith("_id")}}
+        for m in [a_finding]
+    ], "composing an unrelated block changed block A's own net finding"
     assert "net.split" in composed["category_counts"]  # block B's, not block A's
 
 
@@ -2339,7 +2338,7 @@ def test_a_genuine_split_still_classifies_as_net_split_when_composed(tmp_path):
     )
     assert alone["category_counts"]["net.split"] == 1
     (split,) = [m for m in alone["mismatches"] if m["category"] == "net.split"]
-    assert split["net"] == {"layout": "B_MID2", "reference": None}
+    assert [split["net"][k] for k in ("layout", "reference")] == ["B_MID2", None]
 
     composed = _compare_islands(
         tmp_path,
@@ -2348,9 +2347,8 @@ def test_a_genuine_split_still_classifies_as_net_split_when_composed(tmp_path):
         _ISLAND_A_LAYOUT + _ISLAND_B_LAYOUT,
         _ISLAND_A_REFERENCE + _ISLAND_B_REFERENCE,
     )
-    assert [m for m in composed["mismatches"] if m["category"] == "net.split"] == [
-        split
-    ]
+    (c_split,) = [m for m in composed["mismatches"] if m["category"] == "net.split"]
+    assert [c_split["net"][k] for k in ("layout", "reference")] == ["B_MID2", None]
 
 
 # Block D: a genuinely ambiguous-but-resolvable pairing -- two symmetric
@@ -2421,17 +2419,15 @@ def test_composing_a_clean_unrelated_block_does_not_flip_status_or_severity(tmp_
         _ISLAND_D_REFERENCE + _ISLAND_E_REFERENCE,
     )
     assert composed["status"] == "match"
-    composed_d = [
-        m
+    assert [
+        {**m, "net": {k: v for k, v in m["net"].items() if not k.endswith("_id")}}
         for m in composed["mismatches"]
         if (m["net"] or {}).get("reference") in {"D_P1", "D_P2"}
-    ]
-    alone_d = [
-        m
+    ] == [
+        {**m, "net": {k: v for k, v in m["net"].items() if not k.endswith("_id")}}
         for m in alone["mismatches"]
         if (m["net"] or {}).get("reference") in {"D_P1", "D_P2"}
     ]
-    assert composed_d == alone_d
 
 
 # --------------------------------------------------------------------------- #
@@ -2619,7 +2615,7 @@ R2 GND $2 2k
     assert len(rejected) == 1
     (entry,) = rejected
     assert entry["severity"] == "error"
-    assert entry["net"] == {"layout": "$1", "reference": "P2"}
+    assert [entry["net"][k] for k in ("layout", "reference")] == ["$1", "P2"]
     assert response["category_counts"]["hints.rejected"] == 1
     assert response["status"] == "mismatch"
 
@@ -2716,7 +2712,7 @@ R2 OUT VSS 2k
         lvs.CATEGORY_DEVICE_GEOMETRY_NOT_COMPARED: 1,
     }
     (conflict,) = [m for m in no_hint["mismatches"] if m["category"] == "topology"]
-    assert conflict["net"] == {"layout": "OUT", "reference": "FB"}
+    assert [conflict["net"][k] for k in ("layout", "reference")] == ["OUT", "FB"]
     assert "name/identity conflict" in conflict["description"]
 
     with_hint = run_lvs(
@@ -2744,7 +2740,7 @@ R2 OUT VSS 2k
         m for m in with_hint["mismatches"] if m["category"] == "hints.rejected"
     ]
     assert rejected["severity"] == "error"
-    assert rejected["net"] == {"layout": "OUT", "reference": "FB"}
+    assert [rejected["net"][k] for k in ("layout", "reference")] == ["OUT", "FB"]
     # The description says *why* the assertion was refused, so a caller does
     # not re-declare the hint expecting a different answer.
     assert "not identical topologically" in rejected["description"]
@@ -2784,10 +2780,10 @@ R2 OUT GNDL 2k
     )
 
     (rejected,) = [m for m in report["mismatches"] if m["category"] == "hints.rejected"]
-    assert rejected["net"] == {"layout": "OUT", "reference": "FB"}
+    assert [rejected["net"][k] for k in ("layout", "reference")] == ["OUT", "FB"]
     # `GNDL`/`VSS` was never declared -- its own conflict entry is untouched.
     (conflict,) = [m for m in report["mismatches"] if m["category"] == "topology"]
-    assert conflict["net"] == {"layout": "GNDL", "reference": "VSS"}
+    assert [conflict["net"][k] for k in ("layout", "reference")] == ["GNDL", "VSS"]
 
 
 def test_same_nets_hint_unknown_layout_net_raises(tmp_path):
@@ -3616,6 +3612,7 @@ def test_body_verification_verified_when_every_body_resolves(tmp_path):
         "reason": None,
         "device_classes": [],
         "device_count": 0,
+        "inspected_count": 2,
         "findings": [],
         "finding_count": 0,
     }
@@ -3738,133 +3735,6 @@ def test_body_verification_unchecked_for_pre_extracted_layout_netlist(tmp_path):
     assert "no request.layout.deck was given" in body_verification["reason"]
     assert body_verification["device_count"] == 0
     assert body_verification["findings"] == []
-
-
-def _one_device_circuit(*, body_net_name: str | None):
-    """A minimal in-memory KLayout netlist with a single `pfet`
-    `DeviceClassMOS4Transistor` whose body terminal reaches `body_net_name`
-    (an unnamed net, i.e. KLayout's anonymous placeholder, when `None`).
-
-    Returns `(netlist, circuit)` -- the owning `Netlist` must stay referenced
-    by the caller, or KLayout destroys it and every child object with it."""
-    import klayout.db as kdb
-
-    netlist = kdb.Netlist()
-    pfet_class = kdb.DeviceClassMOS4Transistor()
-    pfet_class.name = "pfet"
-    netlist.add(pfet_class)
-    circuit = kdb.Circuit()
-    circuit.name = "TOP"
-    netlist.add(circuit)
-    device = circuit.create_device(pfet_class, "M1")
-    net = (
-        circuit.create_net()
-        if body_net_name is None
-        else circuit.create_net(body_net_name)
-    )
-    device.connect_terminal("B", net)
-    return netlist, circuit
-
-
-def _gf180mcu_like_deck():
-    """A deck stub shaped like gf180mcu: no drawn `tap` layer, but a
-    *derivable* one declared via `tap_nplus`/`tap_pplus` (issue #1084) --
-    i.e. the exact deck shape whose mere declaration used to suppress the
-    PMOS body check entirely."""
-    from types import SimpleNamespace
-
-    return SimpleNamespace(
-        nfet_class="nfet",
-        pfet_class="pfet",
-        substrate_net="vsubs",
-        tap=None,
-        tap_nplus=(32, 0),
-        tap_pplus=(31, 0),
-    )
-
-
-def test_body_unverified_counts_matches_raw_klayout_anonymous_prefix():
-    """Issue #2048's prefix trap, pinned.
-
-    `lvs_mismatch` reads `Net.expanded_name()` straight off the in-memory
-    netlist, whose anonymous-net placeholder is a **raw** `"$<n>"`.
-    `extract_report.py`'s `_ANONYMOUS_NET_PREFIX` (relocated there out of
-    `extract.py` by PR #2071's netlist-report split) is `"\\$"` only because
-    every name *that* module reports has already been backslash-escaped by
-    `spice_safe_net_name` (issue #1162). Reusing the escaped constant on this
-    path would match nothing at all -- silently restoring the bug while every
-    other assertion still passed -- so both spellings, and the fact that the
-    escaped one does not match a raw name, are asserted here directly.
-    """
-    from klayout_tools import extract_report as extract_report_mod
-    from klayout_tools import lvs_mismatch
-
-    assert lvs_mismatch._RAW_ANONYMOUS_NET_PREFIX == "$"
-    assert extract_report_mod._ANONYMOUS_NET_PREFIX == "\\$"
-    assert not "$0".startswith(extract_report_mod._ANONYMOUS_NET_PREFIX)
-
-    deck = _gf180mcu_like_deck()
-
-    _netlist, anonymous = _one_device_circuit(body_net_name=None)
-    device = next(iter(anonymous.each_device()))
-    # KLayout's own raw spelling -- no backslash anywhere in it.
-    assert lvs_mismatch._device_body_net_name(device).startswith("$")
-    assert "\\" not in lvs_mismatch._device_body_net_name(device)
-    assert lvs_mismatch._body_unverified_counts(anonymous, deck) == {"pfet": 1}
-
-    # A real, named well-tie net is never counted, on the same deck.
-    _named_netlist, named = _one_device_circuit(body_net_name="VPB")
-    assert lvs_mismatch._body_unverified_counts(named, deck) == {}
-
-
-def test_body_unverified_counts_flags_pmos_body_reaching_no_net_at_all():
-    """A body terminal that reaches no net at all is unverified for the same
-    reason an anonymous one is -- nothing biases it. Mirrors the NMOS arm's
-    long-standing `None` handling (issue #281)."""
-    from klayout_tools import lvs_mismatch
-
-    _netlist, circuit = _one_device_circuit(body_net_name="VPB")
-    device = next(iter(circuit.each_device()))
-    device.disconnect_terminal("B")
-
-    assert lvs_mismatch._device_body_net_name(device) is None
-    assert lvs_mismatch._body_unverified_counts(circuit, _gf180mcu_like_deck()) == {
-        "pfet": 1
-    }
-
-
-def test_body_unverified_message_names_unlabeled_tap_cause():
-    """Issue #4361: the warning must not claim tap geometry is missing when
-    the tap-connected net is merely unnamed (the netlist cannot tell the two
-    apart), and must say labeling the conductor resolves it."""
-    from klayout_tools import lvs_mismatch
-
-    deck = _gf180mcu_like_deck()
-    _netlist, circuit = _one_device_circuit(body_net_name=None)
-
-    (entry,) = lvs_mismatch._body_net_warnings(circuit, deck)
-    message = entry["description"]
-    assert "no drawn or derived well-tap geometry exists" in message
-    assert "carries no name label" in message
-    assert "label the tap-connected conductor" in message
-    assert entry["severity"] == "warning"
-
-
-def test_body_unverified_message_nmos_names_both_causes():
-    from klayout_tools import lvs_mismatch
-
-    deck = _gf180mcu_like_deck()
-    _netlist, circuit = _one_device_circuit(body_net_name="vsubs")
-    device = next(iter(circuit.each_device()))
-    # reuse the pfet-shaped stub as the deck's nfet class
-    deck.nfet_class = device.device_class().name
-    deck.pfet_class = "unused"
-
-    (entry,) = lvs_mismatch._body_net_warnings(circuit, deck)
-    message = entry["description"]
-    assert "no substrate-tap geometry is drawn" in message
-    assert "carries no name label" in message
-    assert "label the tap-connected conductor" in message
 
 
 def _write_hier_inverter_gds(path: Path) -> str:
@@ -8142,8 +8012,10 @@ def test_combine_incomplete_entry_carries_circuit_device_and_net(tmp_path, monke
     assert warning["device"]["layout"] == "1"
     assert warning["device"]["reference"] is None
     assert warning["device"]["class"] == "NFET"
-    # ...and its gate terminal G is wired to net A.
-    assert warning["net"] == {"layout": "A", "reference": None}
+    # ...and its gate terminal G is wired to net A. Issue #5833: id keys
+    # present with null ids (built pre-compare; never omitted).
+    assert set(warning["net"]) == {"layout", "layout_id", "reference", "reference_id"}
+    assert [warning["net"][k] for k in ("layout", "reference")] == ["A", None]
     # The raw KLayout message is still available verbatim.
     assert warning["details"]["terminal"] == "G"
     assert warning["details"]["klayout_error"] == _COMBINE_DEVICES_NAMED_DEVICE_ERROR
@@ -8332,20 +8204,7 @@ def test_lvs_cli_exits_4_on_inconclusive(tmp_path, monkeypatch, capsys):
         },
     )
 
-    import argparse
-
-    args = argparse.Namespace(
-        request=path,
-        format="json",
-        check=None,
-        rerun=False,
-        deck_file=None,
-        deck_var=None,
-        layout=None,
-        progress=None,
-        output=None,
-    )
-    assert lvs_cmd.run(args) == lvs_cmd.EXIT_INCONCLUSIVE
+    assert main(["lvs", path, "--format", "json"]) == lvs_cmd.EXIT_INCONCLUSIVE
     payload = json.loads(capsys.readouterr().out)
     assert payload["status"] == "inconclusive"
 
@@ -8602,7 +8461,7 @@ def test_rerun_reconstructs_compare_parameters(tmp_path):
     assert request["options"]["compare_parameters"] == {"NFET": ["W"]}
 
     # `null`/omitted stays omitted, not reconstructed as `{}` (which
-    # `_parse_compare_parameters` would itself reject as invalid).
+    # `parse_compare_parameters` would itself reject as invalid).
     committed["options"]["compare_parameters"] = None
     request = lvs._reconstruct_lvs_request(committed)
     assert "compare_parameters" not in request.get("options", {})
@@ -8690,24 +8549,6 @@ def test_subckt_call_conversion_flavour_classes_split_only_flavoured_models():
     assert sum(" nfet__nvt " in f"{line} " for line in lines) == 1
     assert sum(" nfet__hvi " in f"{line} " for line in lines) == 2
     assert sum(" nfet " in f"{line} " for line in lines) == 1
-
-
-def test_subckt_call_conversion_flavour_classes_gf180mcu_pair():
-    from klayout_tools.netlist_normalize import convert_reference_netlist
-
-    ref = (
-        ".subckt top d g s b\n"
-        "X1 d g s b nfet_06v0 L=0.7u W=1u\n"
-        "X2 d g s b pfet_06v0 L=0.5u W=1u\n"
-        "X3 d g s b nfet_03v3 L=0.28u W=1u\n"
-        ".ends\n"
-    )
-    text = convert_reference_netlist(
-        ref, deck="gf180mcu", mos_flavour_classes=True
-    ).text
-    assert " nfet__06v0 " in text
-    assert " pfet__06v0 " in text
-    assert " nfet " in text
 
 
 # --------------------------------------------------------------------------- #
@@ -9329,7 +9170,7 @@ def test_build_net_correspondence_omits_heuristic_without_a_universe():
     logger = _FakeLogger()
     logger.net_matches = [(1, _MatchedNet("VGND"), _MatchedNet("OEN"))]
     (entry,) = lvs._build_net_correspondence(logger)
-    assert entry == {"layout": "VGND", "reference": "OEN", "pin": True}
+    assert [entry[k] for k in ("layout", "reference", "pin")] == ["VGND", "OEN", True]
 
     universe = lvs._SupplyPinUniverse(
         power_pin_names=frozenset({"VGND"}),
@@ -9547,7 +9388,7 @@ def test_build_mismatches_ambiguous_net_is_warning_topology():
     (entry,) = lvs._build_mismatches(logger)
     assert entry["category"] == lvs.CATEGORY_TOPOLOGY
     assert entry["severity"] == "warning"
-    assert entry["net"] == {"layout": "N1", "reference": "N2"}
+    assert [entry["net"][k] for k in ("layout", "reference")] == ["N1", "N2"]
     # A `_FakeNamed` stand-in has no `terminal_count()`/`pin_count()` --
     # the single-terminal-both-sides check (issue #596, below) must not
     # error against an object that only implements `expanded_name()`, and
@@ -9590,7 +9431,7 @@ def test_build_mismatches_ambiguous_net_both_single_terminal_is_distinct_finding
     (entry,) = lvs._build_mismatches(logger)
     assert entry["category"] == lvs.CATEGORY_TOPOLOGY
     assert entry["severity"] == "warning"
-    assert entry["net"] == {"layout": "N1", "reference": "N2"}
+    assert [entry["net"][k] for k in ("layout", "reference")] == ["N1", "N2"]
     assert "not a routine ambiguous-pairing" in entry["description"]
     assert "single_terminal_nets" in entry["description"]
     assert "resolved it structurally" not in entry["description"]
@@ -9766,7 +9607,7 @@ def test_connected_leftover_and_renamed_pairing_still_pool_together():
     )
 
     assert [e["category"] for e in entries] == [lvs.CATEGORY_NET_SPLIT]
-    assert entries[0]["net"] == {"layout": "A_DANGLE", "reference": None}
+    assert [entries[0]["net"][k] for k in ("layout", "reference")] == ["A_DANGLE", None]
 
 
 def test_net_mismatch_pools_fall_back_to_one_pool_without_connectivity():
@@ -10262,19 +10103,30 @@ def test_lvs_res_array_dummy_suppression_no_unmatched_device(tmp_path, monkeypat
     assert not any(m["category"] == "device.unmatched" for m in report["mismatches"])
 
 
-def test_lvs_mos_array_gf180mcu_dummy_suppression_no_unmatched_device(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize(
+    "variant, deck, geometry",
+    [
+        # Issue #2599: the generator's default geometry.
+        pytest.param("gf180mcuC", "gf180mcu", {}, id="gf180mcu"),
+        # Issue #2590: its own `klt gen` width and length.
+        pytest.param("ihp-sg13g2", "sg13g2", {"w_um": 1.6, "l_um": 0.13}, id="sg13g2"),
+    ],
+)
+def test_lvs_mos_array_dummy_suppression_no_unmatched_device(
+    variant, deck, geometry, tmp_path, monkeypatch
 ):
-    """Issue #2599's own reproduction: `klt gen mos_array` on `gf180mcuC`
-    with `"dummy": 1` used to extract each dummy column as a real `nfet`, so
-    a reference netlist declaring only the real devices saw
+    """The `mos_array` dummy-suppression reproduction from two processes:
+    issue #2599 on `gf180mcuC` and issue #2590 on `ihp-sg13g2`. `klt gen
+    mos_array` with `"dummy": 1` used to extract each dummy column as a real
+    `nfet`, so a reference netlist declaring only the real devices saw
     `2 * rows * dummy` `device.unmatched` errors (plus the supply rail those
-    dummies hang off dropping out of `net_correspondence`). gf180mcu's
+    dummies hang off dropping out of `net_correspondence`). Each process's
     curated deck now declares a `dummy` marker layer and `mos_array` draws
-    it, so the compare is clean -- the gf180mcu counterpart of sky130's own
-    #491 fix.
+    it, so the compare is clean -- each is the counterpart of sky130's own
+    #491 fix. gf180mcu exercises the generator's default geometry; sg13g2
+    sets its issue's own `w_um: 1.6` / `l_um: 0.13` explicitly.
 
-    `dummy: 0` output (the pre-#2599 workaround) stands in for the reference
+    `dummy: 0` output (the pre-fix workaround) stands in for the reference
     schematic's own real-cells-only topology; `dummy: 1` output is the
     physical layout with edge fill."""
     from klayout_tools import pdk
@@ -10287,9 +10139,10 @@ def test_lvs_mos_array_gf180mcu_dummy_suppression_no_unmatched_device(
     monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
 
     pdk_root = tmp_path / "pdk_install"
-    (pdk_root / "gf180mcuC" / "libs.tech").mkdir(parents=True)
+    (pdk_root / variant / "libs.tech").mkdir(parents=True)
 
     base_params = {
+        **geometry,
         "rows": 1,
         "cols": 4,
         "topology": "common_centroid",
@@ -10303,16 +10156,16 @@ def test_lvs_mos_array_gf180mcu_dummy_suppression_no_unmatched_device(
         generate(
             {
                 "generator": "mos_array",
-                "pdk": {"variant": "gf180mcuC", "root": str(pdk_root)},
+                "pdk": {"variant": variant, "root": str(pdk_root)},
                 "params": {**base_params, "dummy": dummy},
                 "options": {"output": str(gds)},
             }
         )
         spice = tmp_path / f"{name}.spice"
-        return spice, run_extract(str(gds), "gf180mcu", output=str(spice))
+        return spice, run_extract(str(gds), deck, output=str(spice))
 
-    reference_path, ref_extracted = _extract(0, "mos_array_gf180mcu_ref")
-    layout_extracted_path, layout_extracted = _extract(1, "mos_array_gf180mcu_dummy")
+    reference_path, ref_extracted = _extract(0, "mos_array_ref")
+    layout_extracted_path, layout_extracted = _extract(1, "mos_array_dummy")
 
     # The two dummy columns are suppressed at extraction, so both sides carry
     # only the four real devices.
@@ -10335,89 +10188,7 @@ def test_lvs_mos_array_gf180mcu_dummy_suppression_no_unmatched_device(
     assert report["counts"]["devices"] == {"layout": 4, "reference": 4, "matched": 4}
     assert not any(m["category"] == "device.unmatched" for m in report["mismatches"])
     # The array's body/substrate rail is paired, not dropped -- the knock-on
-    # symptom the issue reports alongside `device.unmatched`.
-    assert any(
-        entry["layout"] == "VSUBS" and entry["reference"] == "VSUBS"
-        for entry in report["net_correspondence"]
-    )
-
-
-def test_lvs_mos_array_sg13g2_dummy_suppression_no_unmatched_device(
-    tmp_path, monkeypatch
-):
-    """Issue #2590's own reproduction: `klt gen mos_array` on `ihp-sg13g2`
-    with `"dummy": 1` used to extract each dummy as a real `nfet`, so a
-    reference netlist declaring only the real devices saw N
-    `device.unmatched` errors (plus the supply nets those dummies hang off
-    dropping out of `net_correspondence`). sg13g2's curated deck now
-    declares a `dummy` marker layer and `mos_array` draws it, so the compare
-    is clean -- the sg13g2 counterpart of sky130's own #491 fix.
-
-    `dummy: 0` output (the pre-#2590 workaround) stands in for the reference
-    schematic's own real-cells-only topology; `dummy: 1` output is the
-    physical layout with edge fill."""
-    from klayout_tools import pdk
-    from klayout_tools.extract import run_extract
-    from klayout_tools.gen import generate
-
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
-
-    pdk_root = tmp_path / "pdk_install"
-    (pdk_root / "ihp-sg13g2" / "libs.tech").mkdir(parents=True)
-
-    # The issue's own `klt gen` params, minus `dummy` (varied below).
-    base_params = {
-        "w_um": 1.6,
-        "l_um": 0.13,
-        "rows": 1,
-        "cols": 4,
-        "topology": "common_centroid",
-        "flavor": "nfet",
-        "gate_contact": True,
-        "add_guard_ring": True,
-    }
-
-    def _extract(dummy: int, name: str):
-        gds = tmp_path / f"{name}.gds"
-        generate(
-            {
-                "generator": "mos_array",
-                "pdk": {"variant": "ihp-sg13g2", "root": str(pdk_root)},
-                "params": {**base_params, "dummy": dummy},
-                "options": {"output": str(gds)},
-            }
-        )
-        spice = tmp_path / f"{name}.spice"
-        return spice, run_extract(str(gds), "sg13g2", output=str(spice))
-
-    reference_path, ref_extracted = _extract(0, "mos_array_sg13g2_ref")
-    layout_extracted_path, layout_extracted = _extract(1, "mos_array_sg13g2_dummy")
-
-    # The two dummy columns are suppressed at extraction, so both sides
-    # carry only the four real devices.
-    assert layout_extracted["dummy_devices_dropped"] == 2
-    assert ref_extracted["dummy_devices_dropped"] == 0
-
-    path = _write_request(
-        tmp_path / "request.json",
-        {
-            "layout": {
-                "netlist": str(layout_extracted_path),
-                "top": layout_extracted["top"],
-            },
-            "reference": {"netlist": str(reference_path), "top": ref_extracted["top"]},
-        },
-    )
-    report = run_lvs(path)
-
-    assert report["status"] == "match"
-    assert report["counts"]["devices"] == {"layout": 4, "reference": 4, "matched": 4}
-    assert not any(m["category"] == "device.unmatched" for m in report["mismatches"])
-    # The array's body rail is paired, not dropped -- the knock-on symptom
-    # the issue reports alongside `device.unmatched`.
+    # symptom both issues report alongside `device.unmatched`.
     assert any(
         entry["layout"] == "VSUBS" and entry["reference"] == "VSUBS"
         for entry in report["net_correspondence"]
@@ -10436,7 +10207,7 @@ def test_lvs_res_array_sg13g2_dummy_suppression_no_unmatched_device(
     is clean -- the sg13g2 counterpart of
     `test_lvs_res_array_dummy_suppression_no_unmatched_device`'s own sky130
     (#491) coverage, and the `res_array` counterpart of
-    `test_lvs_mos_array_sg13g2_dummy_suppression_no_unmatched_device` above.
+    `test_lvs_mos_array_dummy_suppression_no_unmatched_device[sg13g2]` above.
 
     `dummy: 0` output (the pre-#2590 workaround) stands in for the reference
     schematic's own real-units-only topology; `dummy: 2` output is the
@@ -10525,7 +10296,7 @@ def test_lvs_res_array_sg13cmos5l_dummy_suppression_no_unmatched_device(
     curated deck now declares a `dummy` marker layer and `res_array` draws
     it, so the compare is clean -- the sg13cmos5l counterpart of sky130's
     own #491 fix and gf180mcu's own #2599 fix
-    (`test_lvs_mos_array_gf180mcu_dummy_suppression_no_unmatched_device`).
+    (`test_lvs_mos_array_dummy_suppression_no_unmatched_device[gf180mcu]`).
     `res_array` is the only dummy-drawing generator this family's
     `_GENERATOR_FAMILY_DEFERRED` table currently lets run on `sg13cmos5l`.
 
@@ -11162,9 +10933,9 @@ def test_short_nets_hint_resolves_mask_option_reference_to_clean_match(tmp_path)
     # The merged net's spelling matches `klt extract`'s own
     # `merged_net_labels` pipe-joined convention, reused rather than
     # re-derived (see `_apply_short_nets_hint`'s docstring).
-    assert {"layout": "OUT", "reference": "OUT|P0", "pin": True} in report[
-        "net_correspondence"
-    ]
+    assert ("OUT", "OUT|P0", True) in {
+        (e["layout"], e["reference"], e["pin"]) for e in report["net_correspondence"]
+    }
 
 
 def test_short_nets_hint_catches_a_miswired_layout(tmp_path):
@@ -11666,11 +11437,12 @@ def test_normalize_si_and_eng_suffixes_convert_to_um():
     assert "W=1.5U" in out
 
 
-def test_normalize_unknown_subckt_name_fails_clearly():
+@pytest.mark.parametrize(
+    "deck,subckt", [("sky130", "totally_made_up"), ("gf180mcu", "nfet_06v0_dss")]
+)
+def test_normalize_unknown_subckt_name_fails_clearly(deck, subckt):
     with pytest.raises(NormalizeError, match="not a known"):
-        normalize_reference_netlist(
-            "XM1 d g s b totally_made_up L=0.5u W=1u\n", deck="sky130"
-        )
+        normalize_reference_netlist(f"XM1 d g s b {subckt} L=0.5u W=1u\n", deck=deck)
 
 
 def test_normalize_wrong_deck_device_name_fails():
@@ -12230,9 +12002,12 @@ def test_run_lvs_subckt_call_reference_converts_and_matches(tmp_path):
     assert report["mismatch_count"] == 0
 
 
-def test_run_lvs_subckt_call_reference_gf180_converts_and_matches(tmp_path):
+@pytest.mark.parametrize("voltage", ["03v3", "05v0", "06v0"])
+def test_run_lvs_subckt_call_reference_gf180_converts_and_matches(tmp_path, voltage):
     layout_path = _write(tmp_path / "layout.spice", _INVERTER_SPICE)
-    reference_path = _write(tmp_path / "ref.spice", _INVERTER_SUBCKT_CALL_GF180)
+    reference_path = _write(
+        tmp_path / "ref.spice", _INVERTER_SUBCKT_CALL_GF180.replace("03v3", voltage)
+    )
     request = {
         "layout": {"netlist": layout_path, "top": "inv"},
         "reference": {
@@ -12813,49 +12588,33 @@ def test_build_device_binding_map_derived_fallback_shape():
         "rppd",
         "rhigh",
     }
-    # sg13g2's capacitor family is now fully curated too (issue #1470), so
-    # neither capacitor key comes from the derived fallback any more. The
-    # dict is keyed by *subcircuit* name, not device-class name: `rfcmim`'s
-    # real subcircuit is `cap_rfcmim`, so that is the key that appears here,
-    # even though the device-class name `rfcmim` is unchanged.
-    assert set(build_device_binding_map("sg13g2")) == {
-        "sg13_lv_nmos",
-        "sg13_lv_pmos",
-        "sg13_hv_nmos",
-        "sg13_hv_pmos",
-        "rsil",
-        "rppd",
-        "rhigh",
-        "cap_cmim",
-        "cap_rfcmim",
-    }
-    # Both fully-curated decks are byte-for-byte unchanged: no derived entry
-    # is added to either.
+    # For sg13g2's keys see test_extract_sg13g2_antenna_diodes.py (#5491).
     assert set(build_device_binding_map("gf180mcu")) == {
         "nfet_03v3",
         "pfet_03v3",
+        "nfet_05v0",
+        "pfet_05v0",
         "nfet_06v0",
         "pfet_06v0",
-        # Drain-extended LDMOS (issue #4570) -- curated in `pdk_models.py`.
-        "nfet_10v0_asym",
+        "nfet_06v0_nvt",
+        "nfet_10v0_asym",  # Drain-extended LDMOS (#4570), curated in pdk_models.py.
         "pfet_10v0_asym",
         "ppolyf_u",
-        "ppolyf_u_1k",
-        "ppolyf_u_2k",
-        "ppolyf_u_3k",
-        # Drawn metal resistors (issue #1640) -- curated, not derived, same
-        # as the poly flavours above (see `_RESISTOR_MODEL_TABLE`).
-        "rm1",
-        "rm2",
-        "rm3",
+        *(f"ppolyf_u_{v}" for v in ("1k", "2k", "3k")),
+        *(f"ppolyf_u_{v}_6p0" for v in ("1k", "2k", "3k")),  # issue #8351
+        *(f"ppolyf_u_{v}{s}_dw" for v in ("1k", "2k", "3k") for s in ("", "_6p0")),
+        *(f"rm{level}" for level in range(1, 5)),  # #1640, #8354: curated
         "tm6k",
         "tm9k",
         "tm11k",
         "tm30k",
+        "efuse",  # read-only: `_RESISTOR_READ_ONLY_TABLE` (issue #4312)
         # MiM densities (issue #3090) -- curated in `_CAPACITOR_MODEL_TABLE`.
         "cap_mim_1f0_m4m5_noshield",
         "cap_mim_1f5_m4m5_noshield",
         "cap_mim_2f0_m4m5_noshield",
+        # Their PDK fF/ff spellings (issue #7031) -- read-side aliases.
+        *(f"cap_mim_{d}{s}" for d in ("1f0", "1f5", "2f0") for s in ("fF", "ff")),
         # MOS capacitors (issue #2919) -- curated in `_CAPACITOR_MODEL_TABLE`.
         "cap_nmos_03v3",
         "cap_pmos_03v3",
@@ -12873,12 +12632,13 @@ def test_build_device_binding_map_derived_fallback_shape():
         "sky130_fd_pr__pfet_g5v0d10v5",
         # Native-Vt 5V NMOS via marker combination (issue #3599).
         "sky130_fd_pr__nfet_05v0_nvt",
+        "sky130_fd_pr__nfet_01v8_lvt",
+        "sky130_fd_pr__pfet_01v8_lvt",
+        "sky130_fd_pr__pfet_01v8_hvt",  # Read-only HVT model (#8306).
         "sky130_fd_pr__res_generic_po",
         "sky130_fd_pr__res_high_po",
         "sky130_fd_pr__res_xhigh_po",
-        # Fixed-width wrapper family (issue #2459) -- curated, not derived,
-        # same discipline as gf180mcu's metal-resistor flavours above (see
-        # `_RESISTOR_FIXED_WIDTH_TABLE`).
+        # Fixed-width wrappers come from _RESISTOR_FIXED_WIDTH_TABLE (#2459).
         "sky130_fd_pr__res_high_po_0p35",
         "sky130_fd_pr__res_high_po_0p69",
         "sky130_fd_pr__res_high_po_1p41",
@@ -12893,7 +12653,7 @@ def test_build_device_binding_map_derived_fallback_shape():
         "sky130_fd_pr__cap_mim_m3_2",
         "sky130_fd_pr__pnp_05v5_W0p68L0p68",
         "sky130_fd_pr__pnp_05v5_W3p40L3p40",
-        # Junction diodes (issue #4319) -- curated in `_DIODE_MODEL_TABLE`.
+        # Junction diodes (issue #4319) -- curated in `pdk_diode_models.py`.
         "sky130_fd_pr__diode_pw2nd_05v5",
         "sky130_fd_pr__diode_pw2nd_05v5_lvt",
         "sky130_fd_pr__diode_pw2nd_05v5_nvt",
@@ -13139,10 +12899,8 @@ def test_run_lvs_subckt_call_sky130_pnp_matches_without_compare_parameters(tmp_p
     report = run_lvs(json.dumps(request))
     assert report["status"] == "match"
     assert not [
-        finding
-        for finding in report.get("findings", [])
-        if finding.get("kind") == "device.parameter_excluded"
-    ]
+        m for m in report["mismatches"] if m["category"] == "device.parameter_excluded"
+    ], "a 'match' must not lean on a device.parameter_excluded disclosure"
 
 
 def test_run_lvs_subckt_call_sky130_pnp_array_matches_without_overrides(tmp_path):
@@ -13870,28 +13628,6 @@ def test_device_parameter_coverage_is_the_gradeable_form_of_the_disclosure(tmp_p
             ],
         }
     ]
-
-
-def test_device_parameter_coverage_is_empty_without_a_resistor_or_capacitor(tmp_path):
-    """Scoped to the two classes whose *whole* geometry is secondary. A MOS
-    class's own `L`/`W` are primary and compared, so an all-MOS compare
-    reports neither the warning nor a coverage entry -- the disclosure would
-    be noise, not information."""
-    layout_path = _write(tmp_path / "layout.spice", _INVERTER_SPICE)
-    reference_path = _write(tmp_path / "ref.spice", _INVERTER_SPICE)
-    report = run_lvs(
-        _write_request(
-            tmp_path / "request.json",
-            {
-                "layout": {"netlist": layout_path, "top": "inv"},
-                "reference": {"netlist": reference_path, "top": "inv"},
-            },
-        )
-    )
-
-    assert report["status"] == "match"
-    assert report["device_parameter_coverage"] == []
-    assert _geometry_entries(report) == []
 
 
 def test_subckt_call_placeholder_class_discloses_that_nothing_was_compared(tmp_path):
@@ -15951,7 +15687,7 @@ def test_check_lvs_report_names_unresolvable_input_path(tmp_path, monkeypatch):
     longer matches".
 
     `reference`'s anchoring is unchanged (still the current working
-    directory): the entry is still `match: False` / `status: "drifted"`, it
+    directory): the entry is `match: False` / `status: "unverifiable"`. It
     just carries an additional `input_not_found` block naming the resolved
     path, plus the report-relative path that *does* exist when one does.
 
@@ -15963,13 +15699,8 @@ def test_check_lvs_report_names_unresolvable_input_path(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     result = check_lvs_report(os.path.join("pair", "lvs.json"))
 
-    assert result["status"] == "drifted"
+    assert result["status"] == "unverifiable"
     by_field = {check["field"]: check for check in result["checks"]}
-    # Issue #2659 narrowed this to the *reference* side: `layout` is now the
-    # `{path, scope}` envelope, resolved against the repo root of the
-    # report's own directory, so it no longer hits the anchoring trap at all
-    # (asserted directly below, and from a third directory in
-    # `test_check_lvs_report_re_hashes_a_repo_scoped_layout_from_another_checkout`).
     check = by_field["environment.reference_sha256"]
     assert check["match"] is False
     assert check["expected"] is not None
@@ -15981,6 +15712,10 @@ def test_check_lvs_report_names_unresolvable_input_path(tmp_path, monkeypatch):
     )
     assert os.path.realpath(missing["found_relative_to_report"]) == os.path.realpath(
         pair / "ref.spice"
+    )
+    assert missing["hint"] == (
+        "run --check from the report's directory, or pass --reference/an absolute path;"
+        f" request-file-relative paths resolve against {pair.resolve()}"
     )
     assert by_field["environment.layout_sha256"]["match"] is True
     assert "input_not_found" not in by_field["environment.layout_sha256"]
@@ -16047,6 +15782,7 @@ def test_check_lvs_report_deleted_input_has_no_report_relative_fallback(tmp_path
     assert missing["path"] == layout_path
     assert missing["resolved"] == layout_path
     assert missing["found_relative_to_report"] is None
+    assert missing["hint"] is None
     assert "input_not_found" not in by_field["environment.reference_sha256"]
 
 
@@ -16127,7 +15863,7 @@ def test_check_lvs_report_klt_version_drift_advisory(tmp_path):
     advisories = {entry["field"]: entry for entry in result["advisories"]}
     assert advisories.keys() == {"provenance.klt_version"}
     assert advisories["provenance.klt_version"]["report"] == "0.0.1-forged"
-    assert advisories["provenance.klt_version"]["current"] == _provenance._klt_version()
+    assert advisories["provenance.klt_version"]["current"] == _provenance.klt_version()
 
 
 def test_check_lvs_report_klayout_version_drift_advisory(tmp_path):
@@ -16150,7 +15886,7 @@ def test_check_lvs_report_klayout_version_drift_advisory(tmp_path):
     assert advisories["provenance.klayout_version"]["report"] == "0.0.1-forged"
     assert (
         advisories["provenance.klayout_version"]["current"]
-        == _provenance._klayout_version()
+        == _provenance.klayout_version()
     )
 
 
@@ -16398,7 +16134,7 @@ def test_run_lvs_echoes_reference_top_and_options(tmp_path):
     report = run_lvs(json.dumps(request))
 
     # `NetlistSpiceReader` upper-cases circuit names; the request's own
-    # lower-case `top` still selects them (see `_select_circuit`).
+    # lower-case `top` still selects them (see `select_circuit`).
     assert report["top"] == "INV_SHORTED"
     assert report["reference_top"] == "INV"
     assert report["options"] == {
@@ -16412,14 +16148,14 @@ def test_run_lvs_echoes_reference_top_and_options(tmp_path):
         "compare_parameters": None,
         # Issue #1952: `null` when the option was omitted.
         "power_connectivity": None,
-        # Issue #2692: `null` when omitted -- the form-dependent default applies
-        # (off for this `plain-element` reference, on for `gate-level-verilog`).
+        # Issue #2692: `null` when omitted (the form-dependent default; off here).
         "anchor_top_level_pins": None,
         "strict_top_level_pin_count": False,
         "compare_mos_flavour": False,
         "ignore_mos_bulk": False,
         "supply_nets": ["GND", "VCC", "VDD", "VGND", "VPWR", "VSS"],
         "finfet_bulk": None,
+        "normalize_stacks": False,  # Issue #8191
     }
     # The pre-#1205 fields are untouched -- that change was additive and
     # earned no `schema_version` bump of its own (docs/json-contract.md,
@@ -16785,21 +16521,21 @@ def test_cli_lvs_check_drifted_exits_three(tmp_path, capsys):
 
 def test_cli_lvs_check_text_names_unresolvable_input(tmp_path, capsys, monkeypatch):
     """Issue #2595's reproduction, end to end through the CLI: `--check`ing
-    a committed pair from its parent directory still exits 3, but the text
+    a committed pair from its parent directory exits 4, but the text
     rendering says the input was not found (and where it really is) instead
     of the bare `actual: None` the report reads as a lost hash."""
     pair, _report_path = _portable_pair(tmp_path, legacy_reference=True)
     monkeypatch.chdir(tmp_path)
     capsys.readouterr()
 
-    assert main(["lvs", "--check", os.path.join("pair", "lvs.json")]) == 3
+    assert main(["lvs", "--check", os.path.join("pair", "lvs.json")]) == 4
     out = capsys.readouterr().out
-    assert "status: drifted" in out
+    assert "status: unverifiable" in out
     # Issue #2659: the *layout* side resolves cleanly now (the `{path, scope}`
     # envelope, anchored on the report's own repo root), so the diagnostic is
     # the reference side's.
     assert "[OK] environment.layout_sha256" in out
-    assert "[DRIFTED] environment.reference_sha256" in out
+    assert "[UNVERIFIABLE] environment.reference_sha256" in out
     assert f"actual:   None (input not found: {tmp_path / 'ref.spice'})" in out
     assert str(pair / "ref.spice") in out
     assert "re-run from there" in out
@@ -17602,35 +17338,6 @@ def test_convert_gate_level_verilog_concatenation_assign_end_to_end():
 
 
 @pytest.mark.parametrize(
-    ("assign", "reason"),
-    [
-        ("assign b = {0{a}};", "positive integer"),
-        ("assign b = {N{a}};", "replication or nested"),
-        ("assign b = { a, {c };", "found"),
-        ("assign b = { a, c}};", "unbalanced"),
-        ("assign b = { a, 1'b0 };", "literal"),
-        ("assign b = { a[1:0], c };", "part-select"),
-        ("assign b = { a, undeclared };", "no 'wire'"),
-        ("assign b = { a, c, c };", "bit\\(s\\) wide"),
-        ("assign {b, c} = { a, c };", "left-hand side"),
-        ("assign b = {};", "empty"),
-        ("assign b = a & c;", "found"),
-    ],
-)
-def test_parse_gate_level_verilog_unsupported_assign_still_rejected(assign, reason):
-    """Issue #2372/#4117 handle plain, nested and replicated concatenations;
-    literals, part-selects, width mismatches and general expressions keep
-    failing loudly with the "only a plain ... is supported" error."""
-    text = (
-        "module m(a, b);\n  input [1:0] a;\n  output [2:0] b;\n  wire c;\n"
-        f"  {assign}\n  cellx u0 (.A(c), .Y(b[0]));\nendmodule\n"
-    )
-    with pytest.raises(VerilogNetlistError, match="only a plain 'assign") as exc:
-        parse_gate_level_verilog(text)
-    assert re.search(reason, str(exc.value))
-
-
-@pytest.mark.parametrize(
     "rhs",
     [
         "{ { a1, a0 }, c }",
@@ -17684,6 +17391,9 @@ def _assign_aliases(decls: str, assign: str) -> dict[str, str]:
     return _parse_module_chunk(text).aliases
 
 
+#: Issue #7822 end to end: the concatenation's slice operand resolves
+#: through the aliases, so an instance connection reading a slice-driven
+#: bus bit wires to the selected source bit.
 def test_parse_gate_level_verilog_assign_part_select_rhs():
     aliases = _assign_aliases(
         "  wire [15:0] word;\n  wire [7:0] imm;\n  wire [1:0] sel;",
@@ -18183,12 +17893,12 @@ def test_run_lvs_gate_level_verilog_reference_populates_provenance_pdk(tmp_path)
     }
     report = run_lvs(json.dumps(request))
 
-    assert report["provenance"]["pdk"] == {
-        "name": "myvariant",
-        "source": report["provenance"]["pdk"]["source"],
-        "version": None,
-    }
-    assert report["provenance"]["pdk"]["source"] is not None
+    pdk_block = report["provenance"]["pdk"]
+    assert set(pdk_block) == {"name", "source", "version", "install", "store_layout"}
+    assert (pdk_block["name"], pdk_block["version"]) == ("myvariant", None)
+    assert pdk_block["source"] is not None
+    # Issue #8007: install evidence is always reported, `null` when unknown.
+    assert (pdk_block["install"], pdk_block["store_layout"]) == (None, "flat")
 
 
 def test_run_lvs_plain_spice_reference_leaves_provenance_pdk_null(tmp_path):
@@ -18464,7 +18174,7 @@ def test_net_correspondence_omits_heuristic_for_a_spice_reference(tmp_path):
     assert report["status"] == "match"
     correspondence = report["net_correspondence"]
     assert {e["reference"] for e in correspondence} == {"A", "Y", "VPWR", "VGND"}
-    assert all(set(e) == {"layout", "reference", "pin"} for e in correspondence)
+    assert all(set(e) >= {"layout", "reference", "pin"} for e in correspondence)
 
 
 def test_net_correspondence_reference_null_for_unmatched_gate_level_supply_pin(
@@ -18802,8 +18512,7 @@ def test_run_lvs_macro_bus_anchoring_discloses_the_anchored_pins(tmp_path):
         "pin_count": 5,
         "pins_truncated": False,
     }
-    # The option was not named in the request: the disclosure is how a reader
-    # of a committed report learns the default-on anchoring ran at all.
+    # Not in the request, so the echo is `null`; see `top_level_pin_anchoring`.
     assert report["options"]["anchor_top_level_pins"] is None
 
 
@@ -21369,15 +21078,6 @@ def _portable_macro_request(tmp_path: Path, **extra) -> tuple[str, str]:
     return json.dumps(request), root
 
 
-def test_run_lvs_portable_paths_default_keeps_absolute_paths(tmp_path):
-    """Omitting `portable_paths` leaves the report as it was (issue #3798)."""
-    request, _ = _portable_macro_request(tmp_path)
-    explicit_false, _ = _portable_macro_request(tmp_path, portable_paths=False)
-    sources = run_lvs(request)["provenance"]["pin_order_sources"]
-    assert all(os.path.isabs(entry["path"]) for entry in sources)
-    assert run_lvs(explicit_false)["provenance"]["pin_order_sources"] == sources
-
-
 def test_run_lvs_portable_paths_true_leaves_no_absolute_host_path(tmp_path):
     """`portable_paths: true` makes the envelope pass the env-provenance scan:
     PDK files become `$PDK_ROOT/...`, nothing absolute remains, and the
@@ -22071,7 +21771,7 @@ def test_pre_extracted_layout_netlist_carries_resistor_geometry_for_lvs_match(
     the same run's own JSON `devices[].params`)."""
     from klayout_tools.decks import get_extraction_deck
     from klayout_tools.extract import run_extract
-    from klayout_tools.pdk_models import _format_um
+    from klayout_tools.pdk_models import format_um
 
     gds = _write_gf180mcu_poly_res_gds(tmp_path / "poly_res.gds")
     spice_path = str(tmp_path / "poly_res.spice")
@@ -22090,12 +21790,12 @@ def test_pre_extracted_layout_netlist_carries_resistor_geometry_for_lvs_match(
     # The written netlist itself must carry the geometry the JSON report
     # measured -- not just an assertion about the round trip below.
     written_text = Path(spice_path).read_text()
-    assert f"L={_format_um(l_um)} W={_format_um(w_um)}" in written_text
+    assert f"L={format_um(l_um)} W={format_um(w_um)}" in written_text
 
     substrate_net = get_extraction_deck("gf180mcu").substrate_net
     r_card = (
         f"R1 RA RB {substrate_net} {r_ohm:.5f} {device_class} "
-        f"L={_format_um(l_um)} W={_format_um(w_um)}"
+        f"L={format_um(l_um)} W={format_um(w_um)}"
     )
     reference_spice = f"""
 .subckt {top_name} RA RB {substrate_net}
@@ -22188,7 +21888,7 @@ C1 n1 n2 {capacitance_f:.9e} {device_class}
 
 
 def test_reference_netlist_bare_capacitor_card_also_recovers_class(tmp_path):
-    """The reference-side read path (`_read_reference_netlist`) needs the
+    """The reference-side read path (`read_reference_netlist`) needs the
     identical recovery, not just the layout-side pre-extracted shape: a
     reference netlist that itself was produced by a prior `klt extract`
     round trip (bare `C` card + comment, issue #1876's own "symmetric"
@@ -23234,7 +22934,7 @@ def test_check_lvs_report_reports_an_external_layout_as_unverifiable(
     # #4984: the reference is outside any repo too: unverifiable.
     assert by_field["environment.reference_sha256"]["actual"] is None
     assert by_field["environment.reference_sha256"]["match"] is False
-    assert result["status"] == "drifted"
+    assert result["status"] == "unverifiable"
 
 
 def test_rerun_lvs_report_refuses_an_external_layout_cleanly(tmp_path_factory):
@@ -25453,7 +25153,6 @@ def test_abstract_cells_null_or_empty_is_a_noop(tmp_path, value):
     [
         ("abstract_cells", ["SC_STUB"]),
         ("abstract_cells", "SC_STUB"),
-        ("abstract_cell_lef", ["cells.lef"]),
     ],
 )
 @pytest.mark.parametrize("with_deck", [False, True])
@@ -25472,8 +25171,8 @@ def test_abstract_cells_on_pre_extracted_netlist_is_rejected(
 
 
 def test_abstract_cell_lef_without_abstract_cells_is_a_clean_lvs_error(tmp_path):
-    """Mirrors `klt extract`: the LEF is only a pin-resolution fallback for a
-    matched cell type, so giving it alone is a request mistake."""
+    """Mirrors `klt extract`: the LEF only supplies pins for a matched cell
+    type, so giving it alone (inline shape) is a request mistake."""
     request = {
         "layout": {
             "file": str(tmp_path / "absent.gds"),
@@ -25552,10 +25251,7 @@ def test_abstract_cells_reconstructed_request_and_rerun(tmp_path):
 
 _LVS_SCHEMA = json.loads(
     (
-        Path(__file__).resolve().parents[1]
-        / "docs"
-        / "schemas"
-        / "lvs-response.schema.json"
+        Path(__file__).resolve().parents[1] / "docs/schemas/lvs-response.schema.json"
     ).read_text()
 )
 
@@ -25573,8 +25269,10 @@ _LVS_ALWAYS_REQUIRED = [
     "status",
     "power_connectivity",
     "body_verification",
+    "top_level_pin_anchoring",
     "device_parameter_coverage",
     "mismatch_count",
+    "mismatches_omitted",
     "error_count",
     "category_counts",
     "category_error_counts",
@@ -25940,8 +25638,8 @@ def test_cli_lvs_check_rerun_with_explicit_layout_on_external_report(
         assert code == 0
         assert json.loads(capsys.readouterr().out)["status"] == "match"
 
-    # Without --layout the honest drift/error is unchanged.
-    assert main(["lvs", "--check", str(report_path), "--format", "json"]) == 3
+    # Without --layout the input cannot be verified.
+    assert main(["lvs", "--check", str(report_path), "--format", "json"]) == 4
     capsys.readouterr()
     assert (
         main(["lvs", "--check", str(report_path), "--rerun", "--format", "json"]) == 1

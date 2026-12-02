@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # test-spawn-codex-session-exec.sh — the session-exec invocation's shape
-# (issue #8518), split out of test-spawn-codex.sh (over the file-size ratchet
-# threshold; new assertions go in a sibling, per file-size-policy.md).
+# (issue #8518), split out of test-spawn-codex.sh.
 #
 # What #8518 fixed: `docker exec` inherits neither the caller's cwd nor its
 # environment, so the released invocation started Codex in the image's WORKDIR
@@ -18,6 +17,16 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SPAWN_CODEX="$(cd "$SCRIPT_DIR/.." && pwd)/spawn-codex.sh"
+
+# The suite's result must not depend on the caller's session (#15140, #15188).
+# A daemon-dispatched Builder exports LOOM_ROLE, LOOM_MODEL,
+# LOOM_CODEX_AUTH_MODE_CHECK and LOOM_RUNTIME (model-pin, auth-mode and
+# forwarded-variable cases read them); CI's runner has none of them. Scrub them
+# once here. Every case that needs one sets it on its own run_* / env line, and
+# the per-case `env -u` lists below stay as belt and braces. LOOM_DAEMON_BIN is
+# the caller's managed/probed daemon, never this suite's subject.
+unset LOOM_ROLE LOOM_MODEL LOOM_CODEX_AUTH_MODE_CHECK LOOM_RUNTIME LOOM_DAEMON_BIN
+
 # THIS checkout's build, up front, or nothing (#10662): the boundary below is
 # the real `loom-daemon session-exec posture`, and spawn-codex.sh execs it.
 # shellcheck source=lib/require-daemon-bin.sh
@@ -109,6 +118,50 @@ assert_contains "--env LOOM_SWEEP_ID=sweep-1" "$line" "LOOM_SWEEP_ID is forwarde
 assert_contains "--env CARGO_PROFILE_DEV_DEBUG=line-tables-only" "$line" "the #11190 debuginfo cap is forwarded into the container"
 assert_not_contains "never-forward-me" "$line" \
     "an ambient provider credential in the host env is never forwarded"
+
+# The dispatcher's lease context crosses with its claim marker, so the session
+# reads the lease its dispatcher published as its own; and the commit identity
+# git resolves on the host crosses as GIT_AUTHOR_*/GIT_COMMITTER_* (the session
+# image has no global git config).
+IDENT_HOME="$TMPROOT/ident-home"
+mkdir -p "$IDENT_HOME"
+printf '[user]\n\tname = fleet-bot[bot]\n\temail = 1+fleet-bot[bot]@users.noreply.example.invalid\n' > "$IDENT_HOME/.gitconfig"
+out="$(cd "$WS" && env -u CODEX_HOME -u LOOM_CODEX_PROFILE \
+    -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL -u GIT_COMMITTER_NAME -u GIT_COMMITTER_EMAIL \
+    LOOM_SWEEP_NICE=0 LOOM_CODEX_NO_EXEC=1 LOOM_WORKSPACE="$WS" \
+    LOOM_CODEX_HOME="$PROFILE" HOME="$IDENT_HOME" GIT_CONFIG_NOSYSTEM=1 \
+    LOOM_SWEEP_CLAIM_OWNED=20 LOOM_SWEEP_LEASE_RENEW_DISPATCHED=20 LOOM_LEASE_HOST_ID=fleet-host-7 \
+    LOOM_LEASE_PUBLISH_HOSTNAME=1 \
+    bash "$SPAWN_CODEX" -p "hi" 2>&1 || true)"
+line="$(printf '%s\n' "$out" | grep '^spawn-codex would-exec:' || true)"
+assert_contains "--env LOOM_SWEEP_CLAIM_OWNED=20" "$line" "the claim marker is forwarded into the container"
+assert_contains "--env LOOM_SWEEP_LEASE_RENEW_DISPATCHED=20" "$line" "the dispatch's lease-renewal marker is forwarded with it"
+assert_contains "--env LOOM_LEASE_HOST_ID=fleet-host-7" "$line" "the dispatcher's lease host id is forwarded with it"
+assert_contains "--env LOOM_LEASE_PUBLISH_HOSTNAME=1" "$line" "the raw-publish opt-in travels with the lease host id (#13998): publish and compare must agree on the same form"
+assert_contains "--env GIT_AUTHOR_NAME=fleet-bot[bot]" "$line" "the host's git user.name is forwarded as the author name"
+assert_contains "--env GIT_COMMITTER_NAME=fleet-bot[bot]" "$line" "…and as the committer name"
+assert_contains "--env GIT_AUTHOR_EMAIL=1+fleet-bot[bot]@users.noreply.example.invalid" "$line" "the host's git user.email is forwarded as the author email"
+assert_contains "--env GIT_COMMITTER_EMAIL=1+fleet-bot[bot]@users.noreply.example.invalid" "$line" "…and as the committer email"
+
+# An identity already exported wins over the host config; with neither, none is invented.
+out="$(cd "$WS" && env -u CODEX_HOME -u LOOM_CODEX_PROFILE \
+    -u GIT_AUTHOR_EMAIL -u GIT_COMMITTER_NAME -u GIT_COMMITTER_EMAIL \
+    LOOM_SWEEP_NICE=0 LOOM_CODEX_NO_EXEC=1 LOOM_WORKSPACE="$WS" \
+    LOOM_CODEX_HOME="$PROFILE" HOME="$IDENT_HOME" GIT_CONFIG_NOSYSTEM=1 \
+    GIT_AUTHOR_NAME=explicit-author \
+    bash "$SPAWN_CODEX" -p "hi" 2>&1 || true)"
+line="$(printf '%s\n' "$out" | grep '^spawn-codex would-exec:' || true)"
+assert_contains "--env GIT_AUTHOR_NAME=explicit-author" "$line" "an exported GIT_AUTHOR_NAME wins over the host config"
+assert_contains "--env GIT_COMMITTER_NAME=fleet-bot[bot]" "$line" "…while the unset committer name still comes from it"
+out="$(cd "$WS" && env -u CODEX_HOME -u LOOM_CODEX_PROFILE \
+    -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL -u GIT_COMMITTER_NAME -u GIT_COMMITTER_EMAIL \
+    LOOM_SWEEP_NICE=0 LOOM_CODEX_NO_EXEC=1 LOOM_WORKSPACE="$WS" \
+    LOOM_CODEX_HOME="$PROFILE" HOME="$TMPROOT/no-ident-home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+    bash "$SPAWN_CODEX" -p "hi" 2>&1 || true)"
+line="$(printf '%s\n' "$out" | grep '^spawn-codex would-exec:' || true)"
+assert_contains " -- codex exec " "$line" "a host with no git identity still dispatches"
+assert_not_contains "GIT_AUTHOR" "$line" "…and no identity is invented for the container"
+assert_not_contains "GIT_COMMITTER" "$line" "…for author or committer"
 
 # A non-adopted profile is untouched: bare-metal, no docker, no --workdir.
 GOOD="$TMPROOT/profiles/bare"
@@ -311,9 +364,103 @@ assert_not_contains "GH_CONFIG_DIR" "$line" "a private-clone container keeps its
 OLD_DAEMON="$TMPROOT/old-daemon"
 printf '#!/usr/bin/env bash\necho "error: unrecognized subcommand '"'"'posture'"'"'" >&2; exit 2\n' > "$OLD_DAEMON"
 chmod +x "$OLD_DAEMON"
-out="$(session_run "$(state true "$HOST_LABEL")" env LOOM_DAEMON_SELF_BIN="$OLD_DAEMON" bash "$SPAWN_CODEX" -p "hi")"
+
+# #15986: both session-exec hard-floor refusals name the floor, read back from
+# spawn-codex.sh's own `requires-daemon: session-exec >=` marker rather than a
+# second copy of the version, so the gate's version and the message's version
+# are the same string. The expected value is pulled independently of the
+# script's own sed (awk over the marker), so a bumped marker moves both. One
+# read serves both refusals and takes the FIRST marker, so both markers must
+# keep naming the same floor.
+SESSION_EXEC_FLOOR="$(awk '/^[[:space:]]*#[[:space:]]*requires-daemon: session-exec >= /{print $5; exit}' "$SPAWN_CODEX")"
+assert_contains "floor-count=1" "floor-count=$(grep -E '^[[:space:]]*#[[:space:]]*requires-daemon: session-exec >= ' "$SPAWN_CODEX" | awk '{print $5}' | sort -u | wc -l | tr -d ' ')" \
+    "both session-exec markers name one floor, so the one read serves both refusals"
+
+# posture_refusal / protocol_refusal <spawn-codex.sh> -- run one hard-floor
+# refusal against a (variant) copy of spawn-codex.sh with the old daemon; each
+# prints the run's stderr then "rc=<code>".
+posture_refusal() { session_run "$(state true "$HOST_LABEL")" env LOOM_DAEMON_SELF_BIN="$OLD_DAEMON" bash "$1" -p "hi"; }
+# The protocol probe sits past the LOOM_CODEX_NO_EXEC preview exit, so this one
+# runs for real; with no docker to verify posture against (`docker-unavailable`)
+# the protocol probe is the first daemon call on the session path.
+protocol_refusal() {
+    session_run "$(state true "$HOST_LABEL")" env -u LOOM_CODEX_NO_EXEC \
+        LOOM_CODEX_SESSION_DOCKER="$TMPROOT/no-such-docker" LOOM_DAEMON_SELF_BIN="$OLD_DAEMON" \
+        bash "$1" -p "hi"
+}
+
+out="$(posture_refusal "$SPAWN_CODEX")"
 assert_contains "rc=78" "$out" "a daemon predating session-exec posture exits 78"
 assert_not_contains "would-exec:" "$out" "…and never dispatches with the sandbox off"
+assert_contains "has no 'session-exec posture'; session-exec requires loom-daemon >= $SESSION_EXEC_FLOOR — update Loom" "$out" \
+    "…and the refusal names the floor from this file's own marker, inside the existing wording (#15986)"
+
+out="$(protocol_refusal "$SPAWN_CODEX")"
+assert_contains "rc=78" "$out" "a daemon predating session-exec protocol exits 78"
+assert_not_contains "would-exec:" "$out" "…and nothing is dispatched"
+assert_contains "requires an updated loom-daemon (>= $SESSION_EXEC_FLOOR) with session-exec supervision; update Loom before retrying" "$out" \
+    "…and the refusal names the floor from the same marker, inside the existing wording (#15986)"
+
+# variant_scripts <name> <sed-script> [nolib] -- a sibling of the scripts dir
+# whose spawn-codex.sh is a copy with its markers rewritten; everything else is
+# symlinked, so the copy resolves the same libs as the original. `nolib` leaves
+# out the lib/ link, for a run without lib/locate-daemon-bin.sh.
+variant_scripts() {
+    local dir="$TMPROOT/$1" f
+    mkdir -p "$dir"
+    for f in "$SCRIPT_DIR"/../*; do
+        [[ "${f##*/}" != spawn-codex.sh ]] || continue
+        [[ "${3:-}" != nolib || "${f##*/}" != lib ]] || continue
+        ln -s "$f" "$dir/${f##*/}"
+    done
+    sed "$2" "$SPAWN_CODEX" > "$dir/spawn-codex.sh"
+}
+
+# The message tracks the marker with no other edit: a bumped marker moves it.
+variant_scripts bumped 's/^\([[:space:]]*#[[:space:]]*requires-daemon: session-exec >= \)[0-9][0-9.]*/\19.9.9/'
+out="$(posture_refusal "$TMPROOT/bumped/spawn-codex.sh")"
+assert_contains "rc=78" "$out" "posture: a bumped marker still exits 78"
+assert_contains "session-exec requires loom-daemon >= 9.9.9 — update Loom" "$out" "posture: …and the refusal moves with the marker"
+out="$(protocol_refusal "$TMPROOT/bumped/spawn-codex.sh")"
+assert_contains "rc=78" "$out" "protocol: a bumped marker still exits 78"
+assert_contains "requires an updated loom-daemon (>= 9.9.9) with session-exec supervision" "$out" "protocol: …and the refusal moves with the marker"
+
+# ...and so does a marker reformatted with the whitespace the gate's grammar
+# accepts between its tokens — any run of spaces or tabs, not only single
+# spaces (#15995): the floor read is lib/locate-daemon-bin.sh's one marker
+# parser, so it cannot drift narrower than check-daemon-subcommand-versions.sh.
+variant_scripts spaced $'s/^[[:space:]]*#[[:space:]]*requires-daemon: session-exec >= [0-9][0-9.]*/\t#\t requires-daemon:\t session-exec\t>=\t9.9.9/'
+out="$(posture_refusal "$TMPROOT/spaced/spawn-codex.sh")"
+assert_contains "rc=78" "$out" "posture: a tab/space-run marker still exits 78"
+assert_contains "session-exec requires loom-daemon >= 9.9.9 — update Loom" "$out" "posture: …and a marker the gate accepts still names its floor (#15995)"
+out="$(protocol_refusal "$TMPROOT/spaced/spawn-codex.sh")"
+assert_contains "rc=78" "$out" "protocol: a tab/space-run marker still exits 78"
+assert_contains "requires an updated loom-daemon (>= 9.9.9) with session-exec supervision" "$out" "protocol: …and a marker the gate accepts still names its floor (#15995)"
+
+# An unreadable marker keeps the version-less wording and still refuses (78):
+# the read must never turn a refusal into a `set -e` abort.
+variant_scripts unmarked '/^[[:space:]]*#[[:space:]]*requires-daemon: session-exec >= /d'
+out="$(posture_refusal "$TMPROOT/unmarked/spawn-codex.sh")"
+assert_contains "rc=78" "$out" "posture: an unreadable marker still exits 78"
+assert_contains "has no 'session-exec posture' — update Loom" "$out" "posture: …with the version-less wording"
+assert_not_contains "session-exec requires loom-daemon" "$out" "posture: …and names no floor"
+out="$(protocol_refusal "$TMPROOT/unmarked/spawn-codex.sh")"
+assert_contains "rc=78" "$out" "protocol: an unreadable marker still exits 78"
+assert_contains "requires an updated loom-daemon with session-exec supervision; update Loom before retrying" "$out" "protocol: …with the version-less wording"
+assert_not_contains "loom-daemon (" "$out" "protocol: …and names no floor"
+
+# Without lib/locate-daemon-bin.sh — sourced only when it is present — there
+# is no marker parser to ask (#15995): both refusals keep the version-less
+# wording and still exit 78, rather than a `set -e` abort on the missing helper.
+variant_scripts nolib '' nolib
+out="$(posture_refusal "$TMPROOT/nolib/spawn-codex.sh")"
+assert_contains "rc=78" "$out" "posture: no lib/locate-daemon-bin.sh still exits 78"
+assert_contains "has no 'session-exec posture' — update Loom" "$out" "posture: …with the version-less wording when the lib is absent"
+assert_not_contains "command not found" "$out" "posture: …and never aborts on the missing helper"
+out="$(protocol_refusal "$TMPROOT/nolib/spawn-codex.sh")"
+assert_contains "rc=78" "$out" "protocol: no lib/locate-daemon-bin.sh still exits 78"
+assert_contains "requires an updated loom-daemon with session-exec supervision; update Loom before retrying" "$out" "protocol: …with the version-less wording when the lib is absent"
+assert_not_contains "command not found" "$out" "protocol: …and never aborts on the missing helper"
 
 # Bare-metal dispatch is unchanged: the requested sandbox is forwarded as before.
 out="$(cd "$WS" && env -u CODEX_HOME -u LOOM_CODEX_PROFILE \

@@ -23,7 +23,7 @@ path in the R network, and the IR-drop and EM verdicts are computed on a
 rail that does not exist. So the schema fragment, its validation, the
 geometry subtraction, and the area accounting all live here, once, and a
 caller can hand the *same* ``devices[]`` declaration to either verb --
-following the precedent ``_paths.py``'s own ``_validate_via_entries``
+following the precedent ``_paths.py``'s own ``validate_via_entries``
 already set for the identically-shaped ``vias[]`` fragment. (The geometry
 half of this needs ``_layout.region``, and ``_paths.py`` is deliberately
 free of any ``klayout.db``/layout dependency -- hence a module of its own
@@ -46,11 +46,11 @@ warning -- passed in, exactly as ``_paths.py``'s helpers take
 
 from __future__ import annotations
 
-import sys
 from typing import Any
 
+from . import _warn
 from ._layout import region as _region
-from ._paths import _parse_layer_datatype, _reject_unknown_keys
+from ._paths import parse_layer_datatype, reject_unknown_keys
 
 
 def _validate_device_entry(
@@ -61,18 +61,18 @@ def _validate_device_entry(
     error_cls: type[Exception],
 ) -> dict[str, Any]:
     """One ``devices[]`` entry (issue #2183). Split out of
-    :func:`_validate_devices` to keep that function under the repo's C901
+    :func:`validate_devices` to keep that function under the repo's C901
     complexity ratchet."""
     if not isinstance(entry, dict):
         raise error_cls(f"spec '{spec_path}': devices[{index}] must be a JSON object")
-    _reject_unknown_keys(
+    reject_unknown_keys(
         entry, ("name", "body_layer", "on"), spec_path, f"devices[{index}]", error_cls
     )
     for key in ("body_layer", "on"):
         if key not in entry:
             raise error_cls(f"spec '{spec_path}': devices[{index}] missing {key!r}")
 
-    body_layer = _parse_layer_datatype(
+    body_layer = parse_layer_datatype(
         str(entry["body_layer"]), spec_path, f"devices[{index}].body_layer", error_cls
     )
     on = str(entry["on"])
@@ -89,7 +89,7 @@ def _validate_device_entry(
     }
 
 
-def _validate_devices(
+def validate_devices(
     spec: dict[str, Any],
     spec_path: str,
     conductor_names: list[str],
@@ -140,11 +140,11 @@ def _validate_devices(
     return entries
 
 
-def _conductor_role_layers(
+def conductor_role_layers(
     stackup: list[dict[str, Any]], vias: list[dict[str, Any]]
 ) -> dict[str, tuple[int, int]]:
     """``stackup``/``vias`` role name -> declared ``(layer, datatype)``, in
-    declaration order -- the map :func:`_device_body_cuts` resolves each
+    declaration order -- the map :func:`device_body_cuts` resolves each
     declared role's own conductor region from, so it can report the area a
     ``devices[]`` entry *actually* subtracted (issue #2226).
 
@@ -176,17 +176,16 @@ def _warn_device_body_missed_role(
     (JSON goes to stdout only -- ``docs/json-contract.md``). ``verb`` is the
     calling command (``"klt erc"``, ``"klt power"``), so the line names the
     tool the caller actually ran."""
-    print(
+    _warn.warn(
         f"{verb}: warning: devices[] entry {name!r} declares body_layer "
         f"{body_layer} on role {role!r}, but that marker layer carries "
         f"geometry which does not overlap the region drawn for {role!r} -- "
         "the carve-out subtracted nothing (body_area_um2: 0.0). Check the "
-        "'on' role and the marker's layer/datatype.",
-        file=sys.stderr,
+        "'on' role and the marker's layer/datatype."
     )
 
 
-def _device_body_cuts(
+def device_body_cuts(
     layout: Any,
     top_cell: Any,
     devices: list[dict[str, Any]],
@@ -220,7 +219,7 @@ def _device_body_cuts(
     layer is absent from this layout, drawn on a different datatype, or
     declared ``on`` the wrong role.
 
-    ``role_layers`` (from :func:`_conductor_role_layers`) supplies each
+    ``role_layers`` (from :func:`conductor_role_layers`) supplies each
     declared role's own ``(layer, datatype)`` so that conductor region can
     be resolved here; it is read once per role that a declaration actually
     names. The intersection is computed per declaration against the role's
@@ -263,7 +262,7 @@ def _device_body_cuts(
     return cuts, applied
 
 
-def _cut_device_bodies(region: Any, cut: Any | None) -> Any:
+def cut_device_bodies(region: Any, cut: Any | None) -> Any:
     """``region`` minus the declared device bodies on the same role (issue
     #2183), or ``region`` unchanged when this role declares none."""
     if cut is None:

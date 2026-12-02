@@ -1,13 +1,13 @@
-"""Define ``klt characterize``: SPICE-driven NLDM timing characterization of
-one standard cell at one PVT corner (issue #2502, split from #2498).
+"""Define ``klt characterize``: SPICE-driven NLDM timing characterization of one
+standard cell (or a batch) at one PVT corner (issue #2502, split from #2498).
 
 ``klt`` could already *consume* a Liberty model from three verbs
 (``synthesize``, ``place-and-route``, ``post_route_sta``, all through
 ``pdk_cells.resolve_liberty_for_cell_library``) and ``native/statime`` could
-*parse* one, but nothing in the tree produced one -- characterization was
-the last stage of the cell flow with no open answer. This module is that
-answer's first increment: one cell, one corner, delay and transition time
-only.
+*parse* one, but nothing in the tree produced one -- characterization was the
+last stage of the cell flow with no open answer. This module is that answer:
+one corner, delay, transition time, internal energy and -- for a sequential
+cell -- clock/enable-to-output and setup/hold constraint arcs.
 
 Pure library: :func:`run_characterize` returns plain Python data (a
 JSON-serialisable ``dict``) and never prints -- serialisation and
@@ -26,18 +26,20 @@ hand-rolled-simulation-grid pattern ``klt sim``'s corner matrix exists to
 replace; as written, a 7x7 grid of a two-input cell is a single-corner,
 single-unit ``local``-backend run.
 
-Scope of this increment -- what the emitted ``.lib`` deliberately does
-**not** contain (issue #2503 owns the first two):
+Scope -- what the emitted ``.lib`` deliberately does **not** contain:
 
-- no power/energy tables (``rise_power``/``fall_power``/``leakage_power``);
-- one cell per invocation (no multi-cell batch mode), and one corner per
-  invocation (no multi-corner ``.lib``);
-- no sequential-cell constraint arcs (``setup``/``hold``/``recovery``): a
-  cell whose output ``function`` references anything that is not a declared
-  input pin is refused with a named error, never characterized as if it were
-  combinational (see :mod:`klayout_tools.characterize_arcs`);
-- no ``when``-qualified arc/power splitting, no ``bus``/``bundle`` pins, no
-  input-pin (hidden) internal power.
+- one corner per invocation (no multi-corner ``.lib``);
+- no ``ff``/``latch`` **state** groups, no latch time borrowing or
+  min-pulse-width;
+- no ``when``-qualified splitting, ``bus``/``bundle`` pins or hidden input-pin power.
+
+Power/energy tables (issue #2503) and batch mode have since shipped. A sequential cell
+is characterized when it declares ``cell.clock_pin`` (edge-triggered: clock-to-output,
+issue #4755, and setup/hold for ``cell.constrained_pins``, issue #4756) or
+``cell.enable_pin`` (latch: transparent, enable-to-output and setup/hold arcs, issue
+#5521); ``cell.async_pins`` on a clocked cell adds async set/reset arcs and their
+``recovery``/``removal`` constraints (issue #5520); with neither it is refused by
+name (see :mod:`klayout_tools.characterize_arcs`).
 
 Input **pin capacitance is measured** (issue #2512) -- one extra probe
 instance per input pin on the same deck, emitted as the pin's
@@ -56,45 +58,56 @@ See ``docs/cli/characterize.md`` for the request/response contract.
 
 from __future__ import annotations
 
-import json
 import os
 import re
+from functools import partial
 from typing import Any
 
-from . import liberty_writer, sim
-from ._paths import _load_request_json, _resolve_relative, fold_spice_continuations
-from ._provenance import INPUT_ROLE_NETLIST, build_provenance
+from . import liberty_writer
+from ._jsonnum import is_finite_number
+from ._paths import load_request_json, resolve_relative
+from ._provenance import INPUT_ROLE_NETLIST, build_provenance, sha256_file
+from ._spice_text import fold_spice_continuations, strip_spice_inline_comment
 from .characterize_arcs import DerivedArc, FunctionError, derive_arcs
-from .characterize_cards import _POWER_CARDS, measurement_cards, power_cards
+from .characterize_capacity import capacity_shard, with_batch_passthrough
+from .characterize_cards import (
+    _POWER_CARDS,
+    measurement_cards,
+    power_cards,
+    slug,
+    spice_number,
+)
 from .characterize_constraints import (
     ConstraintError,
     resolve_constrained_pins,
     resolve_constraint_options,
-    run_constraints,
+    run_sequential_constraints,
 )
 from .characterize_instances import (
     _capacitance_instance_lines,
     _capacitance_side_state,
     _full_side_state,
+    _instance_lines,
     _leakage_instance_lines,
     _leakage_states,
-    _metered_rail_nodes,
     _rail_nodes,
 )
+from .characterize_leg import best_effort_pdk, make_deck_runner, resolve_resume
 from .characterize_osdi import resolve_osdi_preload
+from .characterize_pool import run_cells_partitioned
+from .characterize_probe import probe_netlist_cells as _probe_netlist_cells
 from .characterize_sequential import (
     SequentialSpecError,
-    clock_pwl_line,
-    data_pwl_line,
+    derive_latch_arcs,
     derive_sequential_arcs,
+    resolve_async_pins,
     resolve_sequential,
-    stimulus_schedule,
 )
+from .characterize_split import resolve_split_grid, run_cell_legs
+from .characterize_stimulus import stimulus_schedule
 from .env_provenance import repo_relative_path
-from .pdk import PdkNotFoundError, find_pdk
 
-#: Version of this command's JSON response shape (per-command, per
-#: ``docs/json-contract.md``).
+#: Version of this command's JSON response shape (per ``docs/json-contract.md``).
 SCHEMA_VERSION = 1
 
 #: Name of the native extension whose Liberty reader the round-trip check
@@ -132,6 +145,7 @@ POWER_TABLES = ("rise_power", "fall_power")
 
 #: Every per-arc table in the response, in report order.
 TABLE_NAMES = tuple(name for name, _ in _TABLES) + POWER_TABLES
+_CLOSURE_ENV_KEYS = ("netlist_closure", "netlist_closure_error")  # issue #2799
 
 
 class CharacterizeError(Exception):
@@ -156,6 +170,11 @@ def run_characterize(
     keep_artifacts: bool | None = None,
     cells: list[str] | tuple[str, ...] | None = None,
     compare_to: str | None = None,
+    resume: bool | None = None,
+    capacity_wait_s: float | None = None,
+    timeout_s: float | None = None,
+    keep_going: bool = False,
+    split_grid: int | None = None,
 ) -> dict[str, Any]:
     """Characterize one cell -- or a batch of cells -- at one corner and emit
     one NLDM ``.lib`` covering all of them.
@@ -181,25 +200,35 @@ def run_characterize(
     simulation artifacts under ``<outdir>/cells/<cell>/``). ``lib_path``
     overrides the emitted Liberty path (default: ``<outdir>/<library
     name>.lib``, or the request's own ``output.lib``). ``backend``/
-    ``keep_artifacts`` are forwarded to ``klt sim``.
+    ``keep_artifacts`` are forwarded to ``klt sim``. ``capacity_wait_s``
+    (issue #5348; ``--wait-for-capacity``) is forwarded to every ``klt sim``
+    call -- each cell's main sim and each constraint deck -- so a
+    ``batch_no_capacity`` burst can be waited out; omitted, it is not passed.
 
-    Raises :class:`CharacterizeError` for every failure mode; never returns
-    a partially-populated table, and a batch run in which any one cell fails
-    emits nothing (the error names the cell).
+    ``resume`` (#5350, else ``options.resume``): see :mod:`characterize_leg`.
+    ``split_grid`` (#5410): :mod:`characterize_split`. ``timeout_s`` (#5380)
+    overrides ``options.timeout_s``; ``keep_going``
+    (#5380, batch) lists failed cells in ``failed_cells``, emitting the rest.
+    Raises :class:`CharacterizeError` for every failure mode; a batch run in
+    which a cell fails emits nothing unless ``keep_going``.
     """
+    batch_shard = capacity_shard(capacity_wait_s, backend)
     request = _load_request(request_path)
     request_dir = os.path.dirname(os.path.abspath(request_path)) or os.getcwd()
     batch = "cells" in request
-    if cells and not batch:
+    if (cells or keep_going) and not batch:
         raise CharacterizeError(
-            "--cell selects cells out of a batch request's `cells` array; this "
-            "request uses the single-cell `cell` form"
+            "--cell/--keep-going select among a batch request's `cells` array; "
+            "this request uses the single-cell `cell` form"
         )
 
     corner = _resolve_corner(request)
     grid = _resolve_grid(request)
     thresholds = _resolve_thresholds(request)
-    options = _resolve_options(request, grid, thresholds, request_dir, backend=backend)
+    options = _resolve_options(
+        request, grid, thresholds, request_dir, backend, timeout_s, split_grid
+    )
+    resume = resolve_resume(request, resume)
 
     # Resolve *every* cell before simulating *any*: a typo in the fifth
     # cell's pin list must not cost the first four cells' simulation time.
@@ -215,31 +244,39 @@ def run_characterize(
     work_dir = _resolve_outdir(outdir, request, request_dir)
     os.makedirs(work_dir, exist_ok=True)
 
-    results: list[dict[str, Any]] = []
-    for cell, arcs in resolved:
-        cell_dir = (
-            os.path.join(work_dir, "cells", _slug(cell["name"])) if batch else work_dir
-        )
+    def _run_one(index: int) -> dict[str, Any]:
+        cell, arcs = resolved[index]
+        cell_dir = os.path.join(work_dir, "cells", slug(cell["name"]))
         try:
-            results.append(
-                _characterize_cell(
-                    cell=cell,
-                    arcs=arcs,
-                    corner=corner,
-                    grid=grid,
-                    thresholds=thresholds,
-                    options=options,
-                    request=request,
-                    request_dir=request_dir,
-                    work_dir=cell_dir,
-                    backend=backend,
-                    keep_artifacts=keep_artifacts,
-                )
+            return _characterize_cell(
+                cell=cell,
+                arcs=arcs,
+                corner=corner,
+                grid=grid,
+                thresholds=thresholds,
+                options=options,
+                request=request,
+                request_dir=request_dir,
+                work_dir=cell_dir if batch else work_dir,
+                backend=backend,
+                keep_artifacts=keep_artifacts,
+                resume=resume,
+                batch_shard=batch_shard,
             )
         except CharacterizeError as exc:
             if not batch:
                 raise
             raise CharacterizeError(f"cell '{cell['name']}': {exc}") from exc
+
+    results, failed_cells = run_cells_partitioned(
+        _run_one,
+        [cell["name"] for cell, _ in resolved],
+        backend,
+        request,
+        capacity_wait_s,
+        CharacterizeError,
+        keep_going,
+    )
 
     library = _build_library(
         request=request,
@@ -292,11 +329,9 @@ def run_characterize(
             ) from exc
 
     return _build_response(
-        request_path=request_path,
         grid=grid,
         corner=corner,
         thresholds=thresholds,
-        options=options,
         results=results,
         library=library,
         emitted_path=emitted_path,
@@ -304,6 +339,7 @@ def run_characterize(
         comparison=comparison,
         request=request,
         batch=batch,
+        failed_cells=failed_cells,
     )
 
 
@@ -320,6 +356,8 @@ def _characterize_cell(
     work_dir: str,
     backend: str | None,
     keep_artifacts: bool | None,
+    resume: bool = False,
+    batch_shard: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run one cell's whole grid (timing, power, and leakage) as a single
     ``klt sim`` request and reshape the results into tables.
@@ -328,7 +366,8 @@ def _characterize_cell(
     is this function in a loop, each cell in its own ``work_dir``.
     """
     os.makedirs(work_dir, exist_ok=True)
-    plan = _build_stimulus_plan(
+    build_plan = partial(
+        _build_stimulus_plan,
         cell=cell,
         corner=corner,
         grid=grid,
@@ -336,98 +375,63 @@ def _characterize_cell(
         options=options,
         arcs=arcs,
     )
-    testbench_path = os.path.join(work_dir, "testbench.spice")
-    with open(testbench_path, "w", encoding="utf-8") as handle:
-        handle.write(plan["netlist_text"])
-
-    sim_request = _build_sim_request(
+    build_request = partial(
+        _build_sim_request,
         request=request,
         request_dir=request_dir,
-        testbench_path=testbench_path,
         corner=corner,
-        plan=plan,
         options=options,
         keep_artifacts=keep_artifacts,
     )
-    sim_request_path = os.path.join(work_dir, "sim-request.json")
-    with open(sim_request_path, "w", encoding="utf-8") as handle:
-        json.dump(sim_request, handle, indent=2)
-        handle.write("\n")
+
+    legs = run_cell_legs(
+        work_dir=work_dir,
+        split_grid=options["split_grid"],
+        slew_count=len(grid["input_transition_ns"]),
+        build_plan=lambda rows: build_plan(slew_rows=rows),
+        build_request=build_request,
+        extract=_extract_measurements,
+        error_cls=CharacterizeError,
+        backend=backend,
+        resume=resume,
+        batch_shard=batch_shard,
+    )
+    plan = legs.plan_metadata
+    tables = _build_tables(plan, grid, legs.values, thresholds)
+    _check_settle_margin(grid, tables, options)
+    power_tables = _build_power_tables(plan, grid, legs.values, corner)
+    leakage = _build_leakage(plan, legs.values, corner)
+    pin_capacitance = _build_pin_capacitance(plan, legs.values, corner)
+
+    run_deck = make_deck_runner(
+        work_dir=work_dir,
+        window=plan["window"],
+        build_request=build_request,
+        extract=_extract_measurements,
+        error_cls=CharacterizeError,
+        backend=backend,
+        resume=resume,
+        batch_shard=batch_shard,
+    )
 
     try:
-        sim_report = sim.run_sim(
-            sim_request_path,
-            artifacts_dir=os.path.join(work_dir, "sim"),
-            backend=backend,
+        async_arcs, constraints = run_sequential_constraints(
+            cell=cell,
+            arcs=arcs,
+            grid=grid,
+            rail_nodes=_rail_nodes(cell),
+            vdd=corner["supply_v"],
+            thresholds=thresholds,
+            ramps_ns=options["ramps_ns"],
+            settle_ns=options["settle_ns"],
+            options=options["constraint"],
+            run_deck=run_deck,
         )
-    except sim.SimError as exc:
-        raise CharacterizeError(f"simulation failed: {exc}") from exc
-
-    sim_report_path = os.path.join(work_dir, "sim-report.json")
-    with open(sim_report_path, "w", encoding="utf-8") as handle:
-        json.dump(sim_report, handle, indent=2)
-        handle.write("\n")
-
-    values = _extract_measurements(sim_report, sim_report_path)
-    tables = _build_tables(plan, grid, values, thresholds)
-    _check_settle_margin(plan, grid, tables, options)
-    power_tables = _build_power_tables(plan, grid, values, corner)
-    leakage = _build_leakage(plan, values, corner)
-    pin_capacitance = _build_pin_capacitance(plan, values, corner)
-
-    def run_deck(text: str, measurements: list, label: str, stop_ns: float) -> dict:
-        deck_dir = os.path.join(work_dir, "constraints", label)
-        os.makedirs(deck_dir, exist_ok=True)
-        deck_path = os.path.join(deck_dir, "testbench.spice")
-        with open(deck_path, "w", encoding="utf-8") as handle:
-            handle.write(text)
-        deck_plan = {
-            "measurements": measurements,
-            "window": {**plan["window"], "stop_ns": stop_ns},
-        }
-        deck_request = _build_sim_request(
-            request=request,
-            request_dir=request_dir,
-            testbench_path=deck_path,
-            corner=corner,
-            plan=deck_plan,
-            options=options,
-            keep_artifacts=keep_artifacts,
-        )
-        request_path = os.path.join(deck_dir, "sim-request.json")
-        with open(request_path, "w", encoding="utf-8") as handle:
-            json.dump(deck_request, handle, indent=2)
-            handle.write("\n")
-        try:
-            report = sim.run_sim(
-                request_path,
-                artifacts_dir=os.path.join(deck_dir, "sim"),
-                backend=backend,
-            )
-        except sim.SimError as exc:
-            raise CharacterizeError(f"constraint simulation failed: {exc}") from exc
-        return _extract_measurements(report, request_path, allow_missing=True)
-
-    constraints = None
-    if cell["constrained_pins"]:
-        try:
-            constraints = run_constraints(
-                cell=cell,
-                arcs=arcs,
-                grid_ns=grid["input_transition_ns"],
-                rail_nodes=_rail_nodes(cell),
-                vdd=corner["supply_v"],
-                thresholds=thresholds,
-                ramps_ns=options["ramps_ns"],
-                settle_ns=options["settle_ns"],
-                load_pf=min(grid["output_load_pf"]),
-                options=options["constraint"],
-                run_deck=run_deck,
-            )
-        except ConstraintError as exc:
-            raise CharacterizeError(str(exc)) from exc
+    except ConstraintError as exc:
+        raise CharacterizeError(str(exc)) from exc
 
     return {
+        "async_arcs": async_arcs,
         "constraints": constraints,
         "cell": cell,
         "arcs": arcs,
@@ -436,10 +440,10 @@ def _characterize_cell(
         "power_tables": power_tables,
         "leakage": leakage,
         "pin_capacitance": pin_capacitance,
-        "testbench_path": testbench_path,
-        "sim_request_path": sim_request_path,
-        "sim_report_path": sim_report_path,
-        "sim_report": sim_report,
+        "testbench_path": legs.testbench_path,
+        "sim_request_path": legs.sim_request_path,
+        "sim_report_path": legs.sim_report_path,
+        "sim_report": legs.sim_report,
     }
 
 
@@ -449,7 +453,7 @@ def _characterize_cell(
 
 
 def _load_request(request_path: str) -> dict[str, Any]:
-    data = _load_request_json(request_path, CharacterizeError)
+    data = load_request_json(request_path, CharacterizeError)
     if not isinstance(data, dict):
         raise CharacterizeError(
             f"request '{request_path}' must be a JSON object, not {type(data).__name__}"
@@ -545,7 +549,7 @@ def _resolve_cell_spec(
             f"{where}.netlist is required (a SPICE file defining the "
             "cell's .subckt -- post-extraction where available)"
         )
-    netlist_path = _resolve_relative(netlist, request_dir)
+    netlist_path = resolve_relative(netlist, request_dir)
     if not os.path.isfile(netlist_path):
         raise CharacterizeError(f"cell netlist not found: {netlist_path}")
 
@@ -555,13 +559,18 @@ def _resolve_cell_spec(
     pins = _resolve_pins(spec, subckt, where)
     power = _resolve_power_pins(spec, terminals, pins, where)
     try:
-        clock_pin, clock_edge, static_inputs = resolve_sequential(spec, pins, where)
+        clock_pin, clock_edge, static_inputs, latch = resolve_sequential(
+            spec, pins, where
+        )
     except SequentialSpecError as exc:
         raise CharacterizeError(str(exc)) from exc
 
     try:
         constrained_pins = resolve_constrained_pins(spec, pins, clock_pin, where)
-    except ConstraintError as exc:
+        async_pins = resolve_async_pins(
+            spec, pins, clock_pin, static_inputs, constrained_pins, where
+        )
+    except (ConstraintError, SequentialSpecError) as exc:
         raise CharacterizeError(str(exc)) from exc
 
     declared = {pin["name"] for pin in pins} | set(power.values())
@@ -596,8 +605,13 @@ def _resolve_cell_spec(
         "where": where,
         "clock_pin": clock_pin,
         "clock_edge": clock_edge,
+        # True when `clock_pin` came from `enable_pin`: the cell is a
+        # level-sensitive latch, `clock_edge` is the enable's opening edge,
+        # and setup/hold reference its closing edge (issue #5521).
+        "latch": latch,
         "static_inputs": static_inputs,
         "constrained_pins": constrained_pins,
+        "async_pins": async_pins,
     }
 
 
@@ -714,9 +728,8 @@ def _read_subckt_terminals(netlist_path: str, subckt: str) -> tuple[str, ...]:
     """Return ``subckt``'s terminal names, in declaration order.
 
     The order is load-bearing: a SPICE ``X`` instance line is positional, so
-    the generated testbench binds nodes by the position each terminal
-    appears in here, never by the order the request happens to list pins in.
-    """
+    the generated testbench binds nodes by the position each terminal appears
+    in here, never by the order the request happens to list pins in."""
     try:
         with open(netlist_path, encoding="utf-8", errors="replace") as handle:
             lines = handle.read().splitlines()
@@ -724,7 +737,7 @@ def _read_subckt_terminals(netlist_path: str, subckt: str) -> tuple[str, ...]:
         raise CharacterizeError(f"could not read '{netlist_path}': {exc}") from exc
 
     for line in fold_spice_continuations(lines):
-        match = _SUBCKT_RE.match(line.split("$")[0])
+        match = _SUBCKT_RE.match(strip_spice_inline_comment(line))
         if match is None:
             continue
         if match.group(1) != subckt:
@@ -755,12 +768,12 @@ def _resolve_corner(request: dict[str, Any]) -> dict[str, Any]:
             "`.lib` reports as its operating_conditions)"
         )
     supply_v = spec.get("supply_v")
-    if not isinstance(supply_v, (int, float)) or isinstance(supply_v, bool):
+    if not is_finite_number(supply_v):
         raise CharacterizeError("request.corner.supply_v is required (volts)")
     if supply_v <= 0:
         raise CharacterizeError("request.corner.supply_v must be positive")
     temperature_c = spec.get("temperature_c")
-    if not isinstance(temperature_c, (int, float)) or isinstance(temperature_c, bool):
+    if not is_finite_number(temperature_c):
         raise CharacterizeError("request.corner.temperature_c is required (Celsius)")
     process = spec.get("process")
     if process is not None and not isinstance(process, str):
@@ -769,7 +782,7 @@ def _resolve_corner(request: dict[str, Any]) -> dict[str, Any]:
             '(e.g. "mos_tt") or omitted'
         )
     nom_process = spec.get("nom_process", 1.0)
-    if not isinstance(nom_process, (int, float)) or isinstance(nom_process, bool):
+    if not is_finite_number(nom_process):
         raise CharacterizeError("request.corner.nom_process must be a number")
     return {
         "name": name,
@@ -797,13 +810,9 @@ def _resolve_axis(raw: Any, field: str) -> tuple[float, ...]:
         raise CharacterizeError(
             f"{field} is required: a non-empty, strictly ascending array of grid values"
         )
-    values: list[float] = []
-    for index, entry in enumerate(raw):
-        if not isinstance(entry, (int, float)) or isinstance(entry, bool):
-            raise CharacterizeError(f"{field}[{index}] must be a number")
-        if entry <= 0:
-            raise CharacterizeError(f"{field}[{index}] must be positive")
-        values.append(float(entry))
+    values = [
+        _positive_number(entry, f"{field}[{index}]") for index, entry in enumerate(raw)
+    ]
     if any(
         later <= earlier for earlier, later in zip(values, values[1:], strict=False)
     ):
@@ -825,7 +834,7 @@ def _resolve_thresholds(request: dict[str, Any]) -> liberty_writer.Thresholds:
     resolved: dict[str, float] = {}
     for field_name in defaults.__dataclass_fields__:
         value = spec.get(field_name, getattr(defaults, field_name))
-        if not isinstance(value, (int, float)) or isinstance(value, bool):
+        if not is_finite_number(value):
             raise CharacterizeError(f"request.thresholds.{field_name} must be a number")
         resolved[field_name] = float(value)
     unknown = sorted(set(spec) - set(defaults.__dataclass_fields__))
@@ -854,6 +863,8 @@ def _resolve_options(
     thresholds: liberty_writer.Thresholds,
     request_dir: str,
     backend: str | None = None,
+    timeout_s: float | None = None,
+    split_grid: int | None = None,
 ) -> dict[str, Any]:
     spec = request.get("options") or {}
     if not isinstance(spec, dict):
@@ -878,7 +889,8 @@ def _resolve_options(
     step_ns = _positive_number(step_ns, "request.options.tran_step_ns")
 
     timeout_s = _positive_number(
-        spec.get("timeout_s", DEFAULT_TIMEOUT_S), "request.options.timeout_s"
+        spec.get("timeout_s", DEFAULT_TIMEOUT_S) if timeout_s is None else timeout_s,
+        "request.options.timeout_s" if timeout_s is None else "--timeout-s",
     )
     keep_artifacts = spec.get("keep_artifacts", False)
     if not isinstance(keep_artifacts, bool):
@@ -892,6 +904,7 @@ def _resolve_options(
         "settle_ns": settle_ns,
         "tran_step_ns": step_ns,
         "timeout_s": timeout_s,
+        "split_grid": resolve_split_grid(spec, split_grid, CharacterizeError),
         "keep_artifacts": keep_artifacts,
         "ramps_ns": tuple(ramps),
         "osdi_preload": resolve_osdi_preload(request, spec, request_dir, backend),
@@ -918,8 +931,9 @@ def _resolve_arcs_for(
     if override is not None:
         return _arcs_from_request(override, cell, where)
     if cell["clock_pin"] is not None:
+        derive = derive_latch_arcs if cell["latch"] else derive_sequential_arcs
         try:
-            return derive_sequential_arcs(cell)
+            return derive(cell)
         except SequentialSpecError as exc:
             raise CharacterizeError(str(exc)) from exc
 
@@ -1039,7 +1053,7 @@ def _optional_positive(value: Any, field: str) -> float | None:
 
 
 def _positive_number(value: Any, field: str) -> float:
-    if not isinstance(value, (int, float)) or isinstance(value, bool):
+    if not is_finite_number(value):
         raise CharacterizeError(f"{field} must be a number")
     if value <= 0:
         raise CharacterizeError(f"{field} must be positive")
@@ -1078,8 +1092,11 @@ def _build_stimulus_plan(
     thresholds: liberty_writer.Thresholds,
     options: dict[str, Any],
     arcs: tuple[DerivedArc, ...],
+    slew_rows: frozenset[int] | None = None,
 ) -> dict[str, Any]:
     """Generate the single-deck testbench and its ``.meas`` card set.
+
+    ``slew_rows`` (#5410): only those slew rows (``None`` = all).
 
     One cell instance per (arc, input transition, output load) triple, each
     with a private ramp source and load capacitor on a private input/output
@@ -1135,7 +1152,7 @@ def _build_stimulus_plan(
     # `_build_sim_request`), which `klt sim` emits as `pre_osdi` lines in the
     # `.control` block it generates itself (issue #2513).
     lines.append(f".include {cell['netlist_path']}")
-    lines.append(f"Vdd vdd 0 DC {_spice_number(vdd)}")
+    lines.append(f"Vdd vdd 0 DC {spice_number(vdd)}")
 
     rail_nodes = _rail_nodes(cell)
 
@@ -1160,6 +1177,8 @@ def _build_stimulus_plan(
     for arc_index, arc in enumerate(arcs):
         side_state = _full_side_state(arc, cell)
         for slew_index, transition_ns in enumerate(grid["input_transition_ns"]):
+            if slew_rows is not None and slew_index not in slew_rows:
+                continue
             ramp_ns = ramps[slew_index]
             for load_index, load_pf in enumerate(grid["output_load_pf"]):
                 tag = f"a{arc_index}s{slew_index}l{load_index}"
@@ -1249,7 +1268,7 @@ def _build_stimulus_plan(
                     "name": f"{tag}_{suffix}",
                     "spice": (
                         f".meas tran {tag}_{suffix} INTEG i(Vcm{tag}) "
-                        f"FROM={_spice_number(start)}n TO={_spice_number(stop)}n"
+                        f"FROM={spice_number(start)}n TO={spice_number(stop)}n"
                     ),
                     "unit": "C",
                 }
@@ -1279,7 +1298,7 @@ def _build_stimulus_plan(
                 "name": f"{tag}_i",
                 "spice": (
                     f".meas tran {tag}_i AVG i(Vpl{tag}) "
-                    f"FROM=0 TO={_spice_number(stop_ns)}n"
+                    f"FROM=0 TO={spice_number(stop_ns)}n"
                 ),
                 "unit": "A",
             }
@@ -1301,92 +1320,6 @@ def _build_stimulus_plan(
     }
 
 
-def _instance_lines(
-    *,
-    tag: str,
-    cell: dict[str, Any],
-    arc: DerivedArc,
-    side_state: tuple[tuple[str, bool], ...],
-    rail_nodes: dict[str, str],
-    vdd: float,
-    ramp_ns: float,
-    load_pf: float,
-    rise_start: float,
-    fall_start: float,
-    clock_times: dict[str, float] | None = None,
-    clock_edge: str = "rising",
-) -> list[str]:
-    side_map = dict(side_state)
-    low_map = dict(arc.fall_side_inputs)
-    node_of: dict[str, str] = {}
-    data_sources: list[str] = []
-    for pin in cell["pins"]:
-        name = pin["name"]
-        if pin["direction"] == "output":
-            node_of[name] = f"o_{tag}_{_slug(name)}"
-        elif name == arc.related_pin:
-            node_of[name] = f"i_{tag}"
-        elif clock_times is not None and low_map.get(name, False) != side_map[name]:
-            node_of[name] = f"d_{tag}_{_slug(name)}"
-            data_sources.append(
-                data_pwl_line(
-                    f"V{tag}d_{_slug(name)}",
-                    node_of[name],
-                    low=low_map[name],
-                    high=side_map[name],
-                    vdd=vdd,
-                    ramp_ns=ramp_ns,
-                    times=clock_times,
-                )
-            )
-        else:
-            node_of[name] = "vdd" if side_map[name] else "0"
-
-    metered = _metered_rail_nodes(tag, cell, rail_nodes)
-    nodes = [
-        node_of.get(terminal) or metered[terminal] for terminal in cell["terminals"]
-    ]
-    if clock_times is None:
-        source = (
-            f"V{tag} i_{tag} 0 PWL(0 0 "
-            f"{_spice_number(rise_start)}n 0 "
-            f"{_spice_number(rise_start + ramp_ns)}n {_spice_number(vdd)} "
-            f"{_spice_number(fall_start)}n {_spice_number(vdd)} "
-            f"{_spice_number(fall_start + ramp_ns)}n 0)"
-        )
-    else:
-        source = clock_pwl_line(
-            f"V{tag}",
-            f"i_{tag}",
-            vdd=vdd,
-            ramp_ns=ramp_ns,
-            times=clock_times,
-            edge=clock_edge,
-        )
-    lines = [
-        source,
-        *data_sources,
-        # 0 V ammeters: i(Vpd) is the current the supply delivers INTO the
-        # cell's vdd pin, i(Vpg) the current flowing OUT of its gnd pin.
-        f"Vpd{tag} vdd pd_{tag} DC 0",
-        f"Vpg{tag} pg_{tag} 0 DC 0",
-        f"X{tag} {' '.join(nodes)} {cell['subckt']}",
-    ]
-    for output in cell["output_pins"]:
-        lines.append(
-            f"C{tag}_{_slug(output)} {node_of[output]} 0 {_spice_number(load_pf)}p"
-        )
-    return lines
-
-
-def _spice_number(value: float) -> str:
-    return liberty_writer.format_number(value, precision=10)
-
-
-def _slug(name: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_]", "_", name)
-
-
 # --------------------------------------------------------------------------- #
 # Simulation
 # --------------------------------------------------------------------------- #
@@ -1403,8 +1336,8 @@ def _build_sim_request(
     keep_artifacts: bool | None,
 ) -> dict[str, Any]:
     window = plan["window"]
-    step = _spice_number(window["step_ns"])
-    stop = _spice_number(window["stop_ns"])
+    step = spice_number(window["step_ns"])
+    stop = spice_number(window["stop_ns"])
     corners: dict[str, Any] = {
         "supply_v": {"vdd": [corner["supply_v"]]},
         "temperature_c": [corner["temperature_c"]],
@@ -1449,7 +1382,7 @@ def _build_sim_request(
     netlist_source = request.get("netlist_source")
     if netlist_source is not None:
         sim_request["netlist_source"] = netlist_source
-    return sim_request
+    return with_batch_passthrough(sim_request, request)
 
 
 def _rebase_models(models: dict[str, Any], request_dir: str) -> dict[str, Any]:
@@ -1472,7 +1405,7 @@ def _rebase_models(models: dict[str, Any], request_dir: str) -> dict[str, Any]:
         return models
     if models.get("pdk") is not None or models.get("pdk_root") is not None:
         return models
-    return {**models, "lib": _resolve_relative(lib, request_dir)}
+    return {**models, "lib": resolve_relative(lib, request_dir)}
 
 
 def _extract_measurements(
@@ -1773,7 +1706,6 @@ def _build_pin_capacitance(
 
 
 def _check_settle_margin(
-    plan: dict[str, Any],
     grid: dict[str, tuple[float, ...]],
     tables: dict[int, dict[str, liberty_writer.Table2D]],
     options: dict[str, Any],
@@ -1936,6 +1868,10 @@ def _build_liberty_cell(
             )
         )
 
+    # Forced (async preset/clear) arcs ride the same output pins.
+    for name, forced in (result.get("async_arcs") or {}).get("liberty", {}).items():
+        arcs_by_output.setdefault(name, []).extend(forced)
+
     measured_caps = result["pin_capacitance"]
     constraint_arcs = (result.get("constraints") or {}).get("liberty", {})
     pins = []
@@ -2000,7 +1936,7 @@ def _resolve_outdir(
         raise CharacterizeError("request.output must be an object")
     declared = spec.get("outdir")
     if isinstance(declared, str) and declared.strip():
-        return _resolve_relative(declared, request_dir)
+        return resolve_relative(declared, request_dir)
     return os.path.join(request_dir, DEFAULT_OUTDIR_NAME)
 
 
@@ -2016,7 +1952,7 @@ def _resolve_lib_path(
     else:
         declared = (request.get("output") or {}).get("lib")
         if isinstance(declared, str) and declared.strip():
-            resolved = _resolve_relative(declared, request_dir)
+            resolved = resolve_relative(declared, request_dir)
         else:
             resolved = os.path.join(work_dir, f"{library.name}.lib")
     parent = os.path.dirname(resolved)
@@ -2108,46 +2044,6 @@ def roundtrip_check_cells(
     }
 
 
-def _probe_netlist_cells(
-    cells: list[tuple[str, tuple[str, ...], tuple[str, ...]]],
-) -> str:
-    """A structural wrapper instantiating each cell once (``u0``, ``u1``,
-    ...). A single cell keeps its own pin names as the module's ports (the
-    #2502 shape); several cells get per-instance ``u<i>_<pin>`` ports so no
-    two instances share a net."""
-    single = len(cells) == 1
-
-    def port(index: int, pin: str) -> str:
-        return pin if single else f"u{index}_{pin}"
-
-    inputs = [
-        port(index, pin) for index, (_, ins, _) in enumerate(cells) for pin in ins
-    ]
-    outputs = [
-        port(index, pin) for index, (_, _, outs) in enumerate(cells) for pin in outs
-    ]
-    lines = [
-        "/* Generated by `klt characterize` -- a wrapper instantiating each",
-        " * characterized cell once, whose only purpose is to make",
-        " * native/statime's Liberty reader parse and interpolate the emitted",
-        " * .lib. Not a design. */",
-        f"module klt_characterize_probe({', '.join(inputs + outputs)});",
-    ]
-    for name in inputs:
-        lines.append(f"  input {name};")
-        lines.append(f"  wire {name};")
-    for name in outputs:
-        lines.append(f"  output {name};")
-        lines.append(f"  wire {name};")
-    for index, (cell_name, ins, outs) in enumerate(cells):
-        lines.append(f"  {cell_name} u{index} (")
-        connections = [f"    .{pin}({port(index, pin)})" for pin in ins + outs]
-        lines.append(",\n".join(connections))
-        lines.append("  );")
-    lines.append("endmodule")
-    return "\n".join(lines) + "\n"
-
-
 # --------------------------------------------------------------------------- #
 # Response
 # --------------------------------------------------------------------------- #
@@ -2166,12 +2062,11 @@ def _cell_entry(result: dict[str, Any]) -> dict[str, Any]:
     cell, its arcs with all six tables, its leakage states, and its own
     simulation run."""
     cell = result["cell"]
+    async_arcs = cell["async_pins"]
     tables = result["tables"]
     power_tables = result["power_tables"]
-    sim_report = result["sim_report"]
-    corner_entry = sim_report["corners"][0]
-    environment = sim_report.get("environment") or {}
-    window = result["plan"]["window"]
+    corner_entry = result["sim_report"]["corners"][0]
+    environment = result["sim_report"].get("environment") or {}
     return {
         "cell": {
             "name": cell["name"],
@@ -2211,6 +2106,9 @@ def _cell_entry(result: dict[str, Any]) -> dict[str, Any]:
             for index, arc in enumerate(result["arcs"])
         ],
         "leakage": result["leakage"],
+        # Present only for a cell that declares `async_pins` (issue #5520),
+        # which is what keeps a request without them byte-identical.
+        **({"async_arcs": result["async_arcs"]["entries"]} if async_arcs else {}),
         "constraints": (result.get("constraints") or {}).get("entries", []),
         "simulation": {
             "testbench": result["testbench_path"],
@@ -2221,9 +2119,11 @@ def _cell_entry(result: dict[str, Any]) -> dict[str, Any]:
             "runtime_s": corner_entry["runtime_s"],
             "engine": environment.get("engine"),
             "engine_version": environment.get("engine_version"),
+            "engine_build": environment.get("engine_build"),
+            **{k: environment[k] for k in _CLOSURE_ENV_KEYS if k in environment},
             "window": {
-                "settle_ns": window["rise_start_ns"],
-                "tran_step_ns": window["step_ns"],
+                "settle_ns": result["plan"]["window"]["rise_start_ns"],
+                "tran_step_ns": result["plan"]["window"]["step_ns"],
             },
         },
     }
@@ -2231,11 +2131,9 @@ def _cell_entry(result: dict[str, Any]) -> dict[str, Any]:
 
 def _build_response(
     *,
-    request_path: str,
     grid: dict[str, tuple[float, ...]],
     corner: dict[str, Any],
     thresholds: liberty_writer.Thresholds,
-    options: dict[str, Any],
     results: list[dict[str, Any]],
     library: liberty_writer.Library,
     emitted_path: str,
@@ -2243,6 +2141,7 @@ def _build_response(
     comparison: dict[str, Any] | None,
     request: dict[str, Any],
     batch: bool,
+    failed_cells: list[dict[str, str]],
 ) -> dict[str, Any]:
     grid_points = len(grid["input_transition_ns"]) * len(grid["output_load_pf"])
     arc_count = sum(len(result["arcs"]) for result in results)
@@ -2298,15 +2197,15 @@ def _build_response(
         "leakage": single["leakage"] if single else None,
         "cells": entries,
         "liberty": {
-            # Plain absolute string, not the `{path, scope}` envelope: this is
-            # a *generated artifact a caller chains onward* (into `klt sta`'s
-            # `pdk.liberty`, say), the same role `klt extract`'s
-            # `netlist_path` and `klt sim`'s `corners[].artifacts.*` fill --
-            # see docs/json-contract.md's "Path fields: envelope vs.
-            # plain string" table, which lists both shapes and which fields
-            # use each. `cell.netlist` above is an *input* and does use the
-            # envelope, matching `klt sim`'s own `netlist`.
+            # Plain absolute string, not the `{path, scope}` envelope: this
+            # is a *generated artifact a caller chains onward*, the same
+            # role `klt extract`'s `netlist_path` and `klt sim`'s
+            # `corners[].artifacts.*` fill -- see docs/json-contract.md's
+            # "Path fields: envelope vs. plain string" table. `cell.netlist`
+            # above is an *input* and does use the envelope, matching
+            # `klt sim`'s own `netlist`.
             "path": emitted_path,
+            "sha256": sha256_file(emitted_path),
             "library_name": library.name,
             "cell_count": len(library.cells),
             "time_unit": library.time_unit,
@@ -2320,8 +2219,9 @@ def _build_response(
         },
         "simulation": single["simulation"] if single else None,
         "comparison": comparison,
+        "failed_cells": failed_cells,
         "provenance": build_provenance(
-            pdk=_best_effort_pdk(request),
+            pdk=best_effort_pdk(request),
             # Batch mode pins the first cell's netlist -- the whole batch in
             # the common case of one library-wide SPICE file; every
             # `cells[].cell.netlist` names its own file regardless.
@@ -2329,25 +2229,3 @@ def _build_response(
             input_role=INPUT_ROLE_NETLIST,
         ),
     }
-
-
-def _best_effort_pdk(request: dict[str, Any]) -> dict[str, Any] | None:
-    """Resolve ``request.models.pdk``/``pdk_root`` for the provenance block,
-    or ``None``.
-
-    Best-effort by design, matching ``klt sim``'s own treatment of the same
-    field: a request pointing straight at a model library with no PDK
-    variant is legitimate, and a PDK that no longer resolves must not fail a
-    run whose simulation already completed.
-    """
-    models = request.get("models")
-    if not isinstance(models, dict):
-        return None
-    variant = models.get("pdk")
-    root = models.get("pdk_root")
-    if variant is None and root is None:
-        return None
-    try:
-        return find_pdk(variant=variant, root=root)
-    except PdkNotFoundError:
-        return None

@@ -43,6 +43,8 @@ from __future__ import annotations
 import os
 import re
 
+from ._text import read_text as _read_text
+
 #: One SDF hierarchical path token: escaped characters or anything that is
 #: neither whitespace nor a paren.
 _SDF_PATH_TOKEN = r"((?:\\.|[^\s()\\])+)"
@@ -73,16 +75,17 @@ def _sdf_divider(text: str) -> str:
     return match.group(1) if match else "."
 
 
-def _split_sdf_path(token: str, divider: str) -> list[str]:
+def _split_sdf_path(token: str, divider: str, *, unescape: bool = False) -> list[str]:
     """Split an SDF path on every *unescaped* ``divider``, keeping each
-    component's own escapes intact."""
+    component's own escapes intact -- or, with ``unescape``, dropping the
+    backslash of each escape and keeping only the escaped character."""
     parts: list[str] = []
     current: list[str] = []
     index = 0
     while index < len(token):
         char = token[index]
         if char == "\\" and index + 1 < len(token):
-            current.append(token[index : index + 2])
+            current.append(token[index + 1] if unescape else token[index : index + 2])
             index += 2
             continue
         if char == divider:
@@ -162,14 +165,6 @@ def _rewrite_sdf_paths(text: str, divider: str, mapping: dict[str, str]) -> str:
         lambda m: m.group(1) + _path(m.group(2)) + m.group(3) + _path(m.group(4)),
         text,
     )
-
-
-def _read_text(path: str) -> str | None:
-    try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
-            return handle.read()
-    except OSError:
-        return None
 
 
 def _rewrite_sources(

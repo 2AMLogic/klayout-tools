@@ -23,13 +23,13 @@ from __future__ import annotations
 import json
 import os
 import shlex
-import shutil
 import sys
 from pathlib import Path
 
 import klayout.db as kdb
 import pytest
 
+from helpers.tool_probes import SKIP_NO_NGSPICE as _SKIP_NO_NGSPICE
 from klayout_tools import output_lock, sim
 from klayout_tools.cli import main
 from klayout_tools.pex import (
@@ -60,17 +60,6 @@ from klayout_tools.pex import (
     _validate_tie_nets,
     run_pex,
 )
-
-#: `KLT_SKIP_NGSPICE_TESTS=1` (local-only, set by `npm run check:ci` -- never
-#: by CI) opts a host with ngspice installed out of this slow tier too; see
-#: `tests/test_extract.py`'s `HAVE_NGSPICE` for the full rationale (issue #1651).
-HAVE_NGSPICE = shutil.which("ngspice") is not None and (
-    os.environ.get("KLT_SKIP_NGSPICE_TESTS") != "1"
-)
-_SKIP_NO_NGSPICE = pytest.mark.skipif(
-    not HAVE_NGSPICE, reason="ngspice is not installed on this machine"
-)
-
 
 # --------------------------------------------------------------------------- #
 # `.include`/`.inc` DUT-swap mechanics
@@ -523,6 +512,8 @@ def test_build_delta_rows_single_testbench_bare_spec_row():
     assert rows == [
         {
             "spec_row": "vout",
+            "testbench": None,
+            "measurement": "vout",
             "corner_id": "tt/1.800V/27C",
             "schematic_value": 1.0,
             "extracted_value": 1.1,
@@ -611,21 +602,6 @@ def test_unextracted_delta_rows_carry_per_side_status():
     (row,) = _unextracted_delta_rows(spec_row_prefix=None, schematic_report=schematic)
     assert row["schematic_status"] == "fail"
     assert row["extracted_status"] == "error"
-
-
-def test_build_delta_rows_multi_testbench_prefixes_spec_row():
-    schematic = _sim_report(
-        [{"corner_id": "tt/1.800V/27C", "measurements": [_measurement(1.0)]}]
-    )
-    extracted = _sim_report(
-        [{"corner_id": "tt/1.800V/27C", "measurements": [_measurement(1.1)]}]
-    )
-    rows = _build_delta_rows(
-        spec_row_prefix="gain-tb",
-        schematic_report=schematic,
-        extracted_report=extracted,
-    )
-    assert rows[0]["spec_row"] == "gain-tb.vout"
 
 
 def test_build_delta_rows_missing_schematic_corner_is_error():
@@ -2331,7 +2307,7 @@ def _prepared_models(tmp_path: Path, models: dict) -> tuple[dict, Path, Path]:
 def test_prepare_extracted_request_pdk_relative_lib_resolves_via_pdk(tmp_path):
     """Issue #1395: a `{"pdk": ..., "lib": "<relative>"}` models block must
     keep resolving against the *PDK-variant* directory on the extracted-side
-    leg, exactly as `sim._resolve_models_lib` does for the schematic-side
+    leg, exactly as `sim.resolve_models_lib` does for the schematic-side
     leg. Before the fix, `_prepare_extracted_request` unconditionally joined
     the relative `lib` against the *request file's* directory, producing
     `<request-dir>/libs.tech/combined/sky130.lib.spice` and a
@@ -2348,10 +2324,10 @@ def test_prepare_extracted_request_pdk_relative_lib_resolves_via_pdk(tmp_path):
 
     # The extracted-side copy must resolve to the same library the original
     # request does -- not to a request-dir-relative join.
-    assert sim._resolve_models_lib(
+    assert sim.resolve_models_lib(
         extracted_models, request_dir=str(work_dir)
-    ) == sim._resolve_models_lib(models, request_dir=str(request_dir))
-    assert sim._resolve_models_lib(extracted_models, request_dir=str(work_dir)) == str(
+    ) == sim.resolve_models_lib(models, request_dir=str(request_dir))
+    assert sim.resolve_models_lib(extracted_models, request_dir=str(work_dir)) == str(
         lib_path
     )
     assert str(request_dir) not in json.dumps(extracted_models)
@@ -2375,7 +2351,7 @@ def test_prepare_extracted_request_literal_relative_lib_still_resolved_eagerly(
     lib_path.write_text(".lib tt\n.endl tt\n")
 
     assert extracted_models["lib"] == str(lib_path)
-    assert sim._resolve_models_lib(extracted_models, request_dir=str(work_dir)) == str(
+    assert sim.resolve_models_lib(extracted_models, request_dir=str(work_dir)) == str(
         lib_path
     )
 
@@ -2383,7 +2359,7 @@ def test_prepare_extracted_request_literal_relative_lib_still_resolved_eagerly(
 def test_prepare_extracted_request_env_var_lib_left_expandable(tmp_path, monkeypatch):
     """Regression guard for the documented workaround shape
     (`"$PDK_ROOT/<variant>/<path>"`, no `models.pdk`): env-var expansion
-    happens in `_resolve_relative`, so the eagerly-resolved copy must still
+    happens in `resolve_relative`, so the eagerly-resolved copy must still
     point at the same absolute file."""
     install_root = tmp_path / "install"
     lib_path = _make_fake_pdk_install(install_root)
@@ -2393,14 +2369,14 @@ def test_prepare_extracted_request_env_var_lib_left_expandable(tmp_path, monkeyp
         tmp_path, {"lib": "$PDK_ROOT/sky130A/libs.tech/combined/sky130.lib.spice"}
     )
 
-    assert sim._resolve_models_lib(extracted_models, request_dir=str(work_dir)) == str(
+    assert sim.resolve_models_lib(extracted_models, request_dir=str(work_dir)) == str(
         lib_path
     )
 
 
 def test_prepare_extracted_request_absolute_lib_with_pdk_left_untouched(tmp_path):
     """An already-absolute `lib` alongside `models.pdk` must survive
-    verbatim (`_resolve_models_lib`'s own `os.path.isabs` check)."""
+    verbatim (`resolve_models_lib`'s own `os.path.isabs` check)."""
     install_root = tmp_path / "install"
     lib_path = _make_fake_pdk_install(install_root)
     models = {"pdk": "sky130A", "pdk_root": str(install_root), "lib": str(lib_path)}
@@ -2408,7 +2384,7 @@ def test_prepare_extracted_request_absolute_lib_with_pdk_left_untouched(tmp_path
     extracted_models, _request_dir, work_dir = _prepared_models(tmp_path, models)
 
     assert extracted_models["lib"] == str(lib_path)
-    assert sim._resolve_models_lib(extracted_models, request_dir=str(work_dir)) == str(
+    assert sim.resolve_models_lib(extracted_models, request_dir=str(work_dir)) == str(
         lib_path
     )
 
@@ -2561,7 +2537,7 @@ def test_run_pex_outdir_relative_with_dotdot_does_not_double_the_path(tmp_path):
     once. Before the fix, `work_dir` in `run_pex` was `artifacts_dir` used
     verbatim (never made absolute) -- the still-relative `../...` string got
     written into the extracted-request JSON's `netlist` field, then
-    `run_sim`/`_resolve_relative` re-joined it against an *already-resolved*
+    `run_sim`/`resolve_relative` re-joined it against an *already-resolved*
     request directory, doubling the `reports/klt-pex-artifacts/<name>`
     segment and raising "netlist not found". Resolving `work_dir` to an
     absolute path up front (mirroring the fallback branch, which already
@@ -3027,7 +3003,7 @@ def test_run_pex_parasitic_integrity_none_without_the_field(
                 entry.pop("integrity", None)
         return report
 
-    monkeypatch.setattr(pex_module, "run_extract", strip_integrity)
+    monkeypatch.setattr(pex_module.pex_runset, "run_extract", strip_integrity)
 
     dut = _write_schematic_dut(tmp_path / "schematic_dut.spice")
     tb = _write_testbench(tmp_path / "testbench.spice", dut)
@@ -3108,7 +3084,7 @@ def test_run_pex_substrate_tie_ohms_forwarded_to_extraction(
         seen.append(kwargs.get("substrate_tie_ohms", "missing"))
         return real_run_extract(*args, **kwargs)
 
-    monkeypatch.setattr(pex_module, "run_extract", _spy)
+    monkeypatch.setattr(pex_module.pex_runset, "run_extract", _spy)
     dut = _write_schematic_dut(tmp_path / "schematic_dut.spice")
     tb = _write_testbench(tmp_path / "testbench.spice", dut)
     request = _write_request(tmp_path / "request.json", tb)
@@ -3706,12 +3682,7 @@ def _install_two_call_fake_run_sim(monkeypatch):
 
 
 def test_run_pex_deck_options_threaded_through_to_extraction(tmp_path, monkeypatch):
-    """Issue #1558, Gap 1: `deck_options` (`klt pex --deck-option`) reaches
-    `run_extract`, so the extraction selects the *requested* flavour rather
-    than the deck's default -- proven against the acceptance bar itself: the
-    netlist `klt pex` extracts is byte-for-byte the one a standalone `klt
-    extract --deck-option ... --parasitics` writes for the same layout
-    (`netlist_sha256`), and is *not* the default-flavour one."""
+    """PEX and standalone extraction select the same device flavour (#1558)."""
     from klayout_tools.extract import run_extract
 
     layout, request = _mim_pex_inputs(tmp_path)
@@ -3735,11 +3706,13 @@ def test_run_pex_deck_options_threaded_through_to_extraction(tmp_path, monkeypat
     assert deck["options"] == {
         "metal_top": "9K",
         "mim_cap": "cap_mim_1f0_m4m5_noshield",
+        "parasitic_corner": "nominal",
         "poly_res": "1k",
     }
     assert deck["options_explicit"] == {
         "metal_top": False,
         "mim_cap": True,
+        "parasitic_corner": False,
         "poly_res": False,
     }
 
@@ -3851,6 +3824,7 @@ def test_run_pex_without_deck_options_still_extracts_the_deck_default(
     assert deck["options_explicit"] == {
         "metal_top": False,
         "mim_cap": False,
+        "parasitic_corner": False,
         "poly_res": False,
     }
     default_flavour = run_extract(
@@ -5085,8 +5059,8 @@ def resistor_layout_unread_purpose(tmp_path):
 
 
 def _capture_run_extract_kwargs(monkeypatch) -> list[dict]:
-    """Wrap `pex.run_extract` (still calling the real one) and record every
-    call's keyword arguments."""
+    """Wrap the extracted leg's `run_extract` (still calling the real one)
+    and record its kwargs -- dispatched via `pex_runset` since #6606."""
     import klayout_tools.pex as pex_module
 
     real = pex_module.run_extract
@@ -5096,7 +5070,7 @@ def _capture_run_extract_kwargs(monkeypatch) -> list[dict]:
         calls.append(kwargs)
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(pex_module, "run_extract", _recording_run_extract)
+    monkeypatch.setattr(pex_module.pex_runset, "run_extract", _recording_run_extract)
     return calls
 
 
@@ -6376,6 +6350,8 @@ def test_build_delta_rows_without_flag_carries_no_device_only_keys():
     )
     assert set(row) == {
         "spec_row",
+        "testbench",
+        "measurement",
         "corner_id",
         "schematic_value",
         "extracted_value",
@@ -6597,6 +6573,7 @@ def test_run_pex_extract_only_reports_extraction_without_measuring(
     assert report["reference_netlist_sha256"] is None
     assert report["pin_count_mismatch"] is None
     assert report["flat_dut_mismatch"] is None
+    assert report["pin_order_mismatch"] is None
     assert report["model_mismatch"] is None
 
 
@@ -6604,7 +6581,6 @@ def test_run_pex_extract_only_reports_extraction_without_measuring(
     ("kwargs", "needle"),
     [
         ({"measure_command": ["true"]}, "--measure-command"),
-        ({"reference_netlist": "x.spice"}, "--reference-netlist"),
         ({"measure_timeout_s": 5.0}, "--measure-timeout-s"),
         ({"device_only_leg": True}, "--device-only-leg"),
         ({"flatten_schematic": True}, "--flatten-schematic"),
@@ -6761,6 +6737,7 @@ def test_run_pex_resistance_graph_writes_selected_resistance(tmp_path):
     assert echo["r_cut_ohm"] == 0.0
     (net,) = echo["nets"]
     assert net["resistance_source"] == "graph"
+    assert net["fallback_reason"] is None
     assert net["selected_resistance_ohm"] < net["legacy_resistance_ohm"]
     assert sum(_netlist_resistors(base_out)) == pytest.approx(
         net["legacy_resistance_ohm"], rel=1e-3
@@ -6769,32 +6746,6 @@ def test_run_pex_resistance_graph_writes_selected_resistance(tmp_path):
         net["selected_resistance_ohm"], rel=1e-3
     )
     assert graph["extraction"]["netlist_sha256"] != base["extraction"]["netlist_sha256"]
-
-
-def test_run_pex_resistance_graph_legacy_net_keeps_legacy_value(tmp_path):
-    """Without a per-cut resistance the strapped net is `unsupported`: the
-    source stays `legacy` and the written netlist is unchanged."""
-    base, _ = _pex_strapped(tmp_path, "strapped", "base")
-    graph, _ = _pex_strapped(tmp_path, "strapped", "graph", resistance_graph=True)
-
-    (net,) = graph["extraction"]["resistance_graph"]["nets"]
-    assert net["resistance_source"] == "legacy"
-    assert net["selected_resistance_ohm"] == net["legacy_resistance_ohm"]
-    assert graph["extraction"]["netlist_sha256"] == base["extraction"]["netlist_sha256"]
-
-
-def test_run_pex_resistance_graph_r_cut_zero_is_forwarded(tmp_path, monkeypatch):
-    calls = _capture_run_extract_kwargs(monkeypatch)
-    _pex_strapped(
-        tmp_path,
-        "single_level",
-        "g",
-        resistance_graph=True,
-        resistance_graph_r_cut_ohm=0,
-    )
-    assert calls[0]["resistance_graph"] is True
-    assert calls[0]["resistance_graph_r_cut_ohm"] == 0
-    assert calls[0]["emit_selected_resistance"] is True
 
 
 def test_run_pex_resistance_graph_default_passes_no_graph_request(

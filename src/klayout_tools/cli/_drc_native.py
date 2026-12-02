@@ -9,7 +9,45 @@ from __future__ import annotations
 import argparse
 
 from .. import pdk
+from .._drc_gf180_3lm import configure_prelude
+from ..drc import DrcError
 from ..pdk_native_drc import native_drc_main_script
+from ._parsing import parse_deck_options
+
+
+def _family_variant(args: argparse.Namespace) -> tuple[str | None, str | None]:
+    """``(variant, error)``: the PDK variant constrained to ``--deck``'s family
+    (issue #5211). ``error`` carries the :class:`pdk.PdkNotFoundError` message
+    when no install of the deck's family exists (or ``--pdk`` is another
+    family); a deck-less or unknown-family request is unconstrained."""
+    deck_name = getattr(args, "deck", None)
+    if not deck_name:
+        return args.pdk, None
+    try:
+        info = pdk.find_pdk_for_deck(deck_name, variant=args.pdk, root=args.pdk_root)
+    except pdk.PdkNotFoundError as exc:
+        return None, str(exc)
+    return info.get("variant", args.pdk), None
+
+
+def native_family_error(args: argparse.Namespace) -> str | None:
+    """Why the native engine cannot run for ``--deck`` (issue #5211), or
+    ``None``. ``--deck-file`` bypasses the constraint."""
+    if args.deck_file is not None:
+        return None
+    return _family_variant(args)[1]
+
+
+def no_deck_message(args: argparse.Namespace) -> str:
+    """The ``DrcError`` text for ``--engine klayout`` finding no deck script."""
+    family_error = native_family_error(args)
+    if family_error is not None:
+        return f"no PDK-native klayout DRC deck: {family_error}"
+    return (
+        "no PDK-native klayout DRC deck script found for this PDK "
+        "variant -- pass --deck-file to point at one directly (see "
+        "docs/cli/drc.md, 'Engine' -> 'klayout')"
+    )
 
 
 def resolve_native_deck(
@@ -24,17 +62,28 @@ def resolve_native_deck(
     and version floor apply unless the caller set them (``--deck-var`` and
     ``--min-klayout-version`` override). ``native_deck`` is the additive
     report block, ``None`` when the family script was not used.
-    """
-    from .drc_cmd import _parse_deck_vars  # lazy: drc_cmd imports this module
 
-    deck_vars = _parse_deck_vars(args.deck_var)
+    Repeatable ``--deck-var NAME=VALUE`` (issue #1302) becomes the
+    ``deck_vars`` mapping the engine threads through as extra ``-rd`` script
+    globals. It is parsed by the shared
+    :func:`._parsing.parse_deck_options` (issue #6738), so ``klt drc``,
+    ``klt lvs`` and ``klt extract`` accept one spelling and raise
+    :class:`DrcError` (a clean exit 1) for a malformed entry. Only the
+    klayout engine reaches this resolver, so under ``--engine curated`` the
+    flag is ignored, not rejected -- the treatment ``--deck-file`` and
+    ``--timeout-s`` get too.
+    """
+    deck_vars = parse_deck_options(args.deck_var, DrcError, flag="--deck-var") or {}
     min_version = args.min_klayout_version
     if args.deck_file is not None:
         return args.deck_file, deck_vars, min_version, None
-    deck_file = pdk.drc_deck_file(variant=args.pdk, root=args.pdk_root)
+    variant, error = _family_variant(args)
+    if error is not None:
+        return None, deck_vars, min_version, None
+    deck_file = pdk.drc_deck_file(variant=variant, root=args.pdk_root)
     if deck_file is not None:
         return deck_file, deck_vars, min_version, None
-    found = native_drc_main_script(variant=args.pdk, root=args.pdk_root)
+    found = native_drc_main_script(variant=variant, root=args.pdk_root)
     if found is None:
         return None, deck_vars, min_version, None
     defaulted = {k: v for k, v in found["deck_vars"].items() if k not in deck_vars}
@@ -50,11 +99,20 @@ def resolve_native_deck(
         "min_klayout_version": min_version,
         "min_klayout_version_defaulted": floor_defaulted,
     }
+    configure_prelude(native, deck_vars)
     return found["deck_file"], deck_vars, min_version, native
 
 
 def attach_native_deck(result: dict, native: dict | None) -> dict:
-    """Add the additive ``native_deck`` report block when one was resolved."""
+    """Add the additive ``native_deck`` report block when one was resolved.
+
+    Its ``deck_file`` is the ``$PDK_ROOT/<relative>`` token the native report
+    itself recorded (issue #8493) whenever that report ran, so an
+    ``--engine both`` envelope and its ``reports.native`` side agree."""
     if native is not None and isinstance(result, dict):
-        result["native_deck"] = native
+        side = (result.get("reports") or {}).get("native") or {}
+        run = side.get("native_deck") if isinstance(side, dict) else None
+        if isinstance(run, dict) and "deck_file" in run:
+            native = {**native, "deck_file": run["deck_file"]}
+        result["native_deck"] = {**native, **result.get("native_deck", {})}
     return result

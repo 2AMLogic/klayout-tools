@@ -1,7 +1,9 @@
 """Run a DRC deck headless against a GDSII/OASIS stream.
 
 Pure library: :func:`run_drc` returns plain Python data (a ``dict`` of
-JSON-serialisable primitives) and never prints, mirroring ``layers.py``.
+JSON-serialisable primitives) and never writes to stdout or the report,
+mirroring ``layers.py``; its one output is the slow-rule progress line
+:mod:`klayout_tools.drc_rule_progress` prints to stderr (issue #8307).
 
 Headless invariant (default engine, :func:`run_drc`): uses only the pip
 ``klayout`` package's batch database API (``klayout.db``) — specifically
@@ -44,15 +46,15 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import env_provenance
-from ._layout import load_layout
+from ._drc_edge_pair_hull import _edge_pair_hull_points
+from ._layout import cells_in_hierarchy, load_layout
 from ._layout import select_top_cells as _select_top_cells
-from ._paths import _load_request_json
 from ._paths import load_request_arg as _shared_load_request_arg
+from ._paths import load_request_json
 from ._paths import validate_request_shape as _shared_validate_request_shape
 from ._provenance import build_provenance, content_hash
 from ._report_verify import (
     build_check_result,
-    build_rerun_result,
     get_path,
     resolve_committed_path,
 )
@@ -75,53 +77,46 @@ from .decks import (
     get_marker_blind_layers,
     get_nominal_dbu,
     get_unchecked_rules,
-    get_unmodeled_rules,
     get_unmodeled_voltage_markers,
 )
+from .decks.sky130_cuts import CUT_SELECTION_LAYERS
+from .decks.unmodeled_notes import unmodeled_coverage
+from .drc_attribution import attribute_to_instance as _attribute_to_instance
+from .drc_attribution import attribute_violation
+from .drc_butted_diffusion import butted_fields, select_not_butted, validate_butted
 from .drc_check_kinds import (
     _ANTENNA_CHECKS,
     _AREA_CHECKS,
     _COMP_COVERAGE_CHECKS,
     _DENSITY_CHECKS,
     _GRID_CHECKS,
+    _MAX_BOUND_CHECKS,
+    _SINGLE_LAYER_CHECKS,
     _TAP_DISTANCE_CHECKS,
+    _TWO_LAYER_CHECKS,
     _VERTEX_CHECKS,
     rule_threshold_fields,
 )
-from .drc_report_check import _report_hash_checks
-from .layers import layers_report
+from .drc_edge_band import edge_band_fields, run_edge_band_check, validate_edge_band
+from .drc_implant_extension import run_implant_extension, validate_implant_extension
+from .drc_layer_selection import (
+    cell_other_region,
+    cell_primary_region,
+    select_other_region,
+    selection_empties_every_top_cell,
+)
+from .drc_report_check import (
+    drc_rerun_result,
+    report_checks,
+    resolve_report_deck,
+)
+from .drc_rule_progress import run_rules as _run_rules
+from .drc_sg13g2_implant import implant_coverage
+from .drc_text_exempt import text_exempt
+from .drc_violation_cap import cap_report_violations, source_cell_rollup
 from .metrics import is_registered
 from .pdk import PdkNotFoundError, find_pdk_for_deck
 
-# Check kinds that operate on a single region (no other_layer).
-# "isolated" (issue #1654) dispatches to `Region.isolated_check`, which
-# -- unlike "space" (`Region.space_check`) -- measures spacing between
-# *different* polygons of a merged region only, never a concave notch
-# carved into one polygon. It exists as a first-class check kind so a rule
-# transcribed from a source rule whose real semantics is `isolated` (e.g.
-# sky130's `nwell.2a`, see `decks/sky130.py`'s `nwell.space.1`) can use the
-# primitive that actually matches it, instead of the strictly-stricter
-# `"space"` substitute. Already used internally for gf180mcu's
-# `mim.space.1` peer check (see `peer_edge_pairs` below) before this issue
-# exposed it as a `DrcRule.check` option.
-_SINGLE_LAYER_CHECKS = {"width", "space", "notch", "isolated"}
-# Check kinds `DrcRule.threshold_max_dbu` (issue #2370) is meaningful for --
-# i.e. the ones whose published rule can carry an *upper* size bound
-# alongside the lower one `threshold_dbu` already expresses (gf180mcu's
-# `CO.1` fixed 0.22x0.22um contact, `Vn.1` fixed 0.26x0.26um via). Only
-# "width" today; kept as a set (rather than an `== "width"` test) so the
-# validation error message can name the admissible kinds the same way every
-# other check-kind error in this module does. See
-# `_validate_threshold_max`/`_run_width_max_check` below.
-_MAX_BOUND_CHECKS = {"width"}
-# Check kinds that compare a region against another region (other_layer required).
-_TWO_LAYER_CHECKS = {
-    "separation",
-    "enclosing",
-    "enclosed",
-    "overlap",
-    "enclosing_adjacent",
-}
 # Two-layer check kinds where the "enclosed" layer can lie entirely outside
 # the "enclosing" layer -- a case `Region.enclosing_check`/`enclosed_check`
 # never reports (they only measure *facing edges*, so zero spatial overlap
@@ -144,18 +139,16 @@ _NET_SPACE_CHECKS = {"net_space"}
 
 
 def _spec_layers(rule: DrcRule) -> set[tuple[int, int]]:
-    """Layers referenced by a rule's ``region_spec`` / ``net_spec``, if any."""
-    layers: set[tuple[int, int]] = set()
-    for spec in (rule.region_spec, rule.net_spec):
-        if spec is not None:
-            layers.update(spec.layers())
-    return layers
+    """Layers referenced by the rule's spec descriptors, if any."""
+    region_specs = (rule.region_spec, rule.net_spec, rule.text_exempt)
+    edge_specs = (rule.band_spec, rule.butted_spec, rule.extension_spec)
+    specs = region_specs + edge_specs
+    return {layer for spec in specs if spec is not None for layer in spec.layers()}
 
 
-# Every `DerivedLayer.mode` `run_drc()` knows how to derive a region for --
-# see that class's docstring for each one's derivation. Validated per rule
-# (rather than assumed) so a deck typo fails loudly with the rule id instead
-# of silently falling through to the default derivation.
+# Every `DerivedLayer.mode` `run_drc()` knows how to derive a region for -- see
+# that class's docstring for each one's derivation. Validated per rule (rather than
+# assumed) so a deck typo fails loudly with the rule id, never silently deriving.
 _DERIVED_LAYER_MODES = {
     "sized_intersection",
     "overlapping",
@@ -169,13 +162,13 @@ _DERIVED_LAYER_MODES = {
 _DERIVED_CONTEXTS = {None, "near", "far"}
 
 # Every `DrcRule.other_layer_selection` value `run_drc()` knows how to apply
-# (issue #2688) -- validated per rule for the same "fail loudly, never
+# (issues #2688, #7970) -- validated per rule for the same "fail loudly, never
 # silently check a different population" reason as `_DERIVED_LAYER_MODES`.
-_OTHER_LAYER_SELECTIONS = {"squares"}
+_OTHER_LAYER_SELECTIONS = {"squares", "not_butted"}
 
 # Every `DrcRule.layer_selection` value (the primary-layer counterpart of
 # `_OTHER_LAYER_SELECTIONS`, issues #2943/#3139).
-_LAYER_SELECTIONS = {"squares"}
+_LAYER_SELECTIONS = {"squares", *CUT_SELECTION_LAYERS}
 
 # `run_drc()`'s own field name -> its declared METRICS2.1-style name in
 # `metrics.py`'s registry (issue #1847, adopting the #247 registry beyond its
@@ -253,7 +246,7 @@ def load_request(request_path: str) -> dict[str, Any]:
     (user-authored input, never emitted by this tool) -- when one *is*
     present, ``cli/drc_cmd.py`` checks it against :data:`REQUEST_SCHEMA`.
     """
-    request = _load_request_json(request_path, DrcError)
+    request = load_request_json(request_path, DrcError)
     return _validate_request_shape(request, "request file")
 
 
@@ -317,11 +310,23 @@ INAPPLICABLE_REASON_NO_APPLICABLE_GEOMETRY = "no_applicable_geometry"
 SKIP_REASON_GRID_NOT_REPRESENTABLE = "grid_not_representable"
 
 #: The curated engine's second ``coverage.inapplicable[].reason`` (issue
-#: #3587): a ``"comp_coverage"`` rule whose checked layer *is* drawn but whose
-#: checked region is empty once the rule's marker exemption is applied (every
-#: COMP polygon is under an exempting marker), so there was nothing for it to
-#: constrain. Distinct from
-#: :data:`INAPPLICABLE_REASON_NO_APPLICABLE_GEOMETRY` (checked layer absent).
+#: #3587): a rule whose checked layer *is* drawn but whose own checked region
+#: came out empty anyway, so there was nothing for it to constrain. Distinct
+#: from :data:`INAPPLICABLE_REASON_NO_APPLICABLE_GEOMETRY` (checked layer
+#: absent from the stream) -- the layer is present here, and that difference
+#: is the actionable one: it is what says "look for the sibling rule family
+#: that *does* cover the geometry class this stream actually draws".
+#:
+#: Two narrowings reach it, both grading the region the check itself measures:
+#:
+#: - a ``"comp_coverage"`` rule's marker exemption (issue #3587): every COMP
+#:   polygon sits under an exempting marker -- see
+#:   :func:`_run_comp_coverage_check`;
+#: - a rule's ``layer_selection`` (issue #5435): the selection selects away
+#:   all of the layer's geometry in every top cell (sg13g2's
+#:   ``layer_selection="squares"`` contact rules against a stream whose Cont
+#:   population is entirely bars) -- see
+#:   :func:`~klayout_tools.drc_layer_selection.selection_empties_every_top_cell`.
 INAPPLICABLE_REASON_EMPTY_CHECKED_REGION = "inapplicable_empty_checked_region"
 
 
@@ -658,9 +663,8 @@ def _derived_region_unscoped(
         # is measured against the joined outline, not either layer's seam.
         return base_region + intersect_region
     if derived.mode in ("overlapping", "not_interacting"):
-        # Marker-scoped whole-polygon selection (#1110): here `sized_by_um`
-        # is a guard band around the *marker* (`intersect_with`), not around
-        # `base`.
+        # Marker-scoped whole-polygon selection (#1110): here `sized_by_um` is a guard
+        # band around the *marker* (`intersect_with`), not around `base`.
         marker_region = (
             intersect_region.sized(size_dbu) if size_dbu else intersect_region
         )
@@ -675,36 +679,6 @@ def _derived_region_unscoped(
     # `intersect_with` that already touch the *unsized* `base` region
     # somewhere, clipped to `base`'s outline oversized by `sized_by_um`.
     return intersect_region.interacting(base_region) & (base_region.sized(size_dbu))
-
-
-def _select_other_region(rule: DrcRule, other_region: Any) -> Any:
-    """Apply ``rule.other_layer_selection`` to the resolved ``other_layer``
-    region; returned unchanged when no selection is set.
-
-    ``"squares"`` (#2688) is whole-polygon square selection: the complement
-    of the DRC-DSL ``non_squares`` selector, applied to the *merged* layer
-    so two abutting squares forming a bar count as the bar they are.
-    Non-square shapes (contact bars) are dropped from both the margin check
-    and the #318 escape term.
-    """
-    if rule.other_layer_selection == "squares":
-        return other_region.merged().squares()
-    return other_region
-
-
-def _select_primary_region(rule: DrcRule, region: Any) -> Any:
-    """Apply ``rule.layer_selection`` to the rule's own ``layer`` region;
-    returned unchanged when no selection is set.
-
-    ``"squares"`` mirrors :func:`_select_other_region`: the *merged* layer
-    filtered by ``Region.squares()``, so a contact bar -- or a row of
-    abutting legal contacts that merges into one strip -- is dropped
-    (``cont_sq = cont.not(cont.non_squares)`` in the IHP runset) rather than
-    measured as a single oversized contact.
-    """
-    if rule.layer_selection == "squares":
-        return region.merged().squares()
-    return region
 
 
 def _rule_outside_voltage_gate(
@@ -812,10 +786,17 @@ def _classify_skipped_rules(
     categories, unchanged: it is the pre-contract spelling of "did not run",
     and this classification is additive to it.
 
-    ``empty_checked_region_ids`` (issue #3587) names the ``"comp_coverage"``
-    rules whose checked layer is drawn but whose checked region came out empty
-    (:data:`INAPPLICABLE_REASON_EMPTY_CHECKED_REGION`): a rule constraining
-    nothing in this stream, so inapplicable rather than skipped.
+    ``empty_checked_region_ids`` (issues #3587, #5435) names the rules whose
+    checked layer *is* drawn but whose own checked region came out empty
+    anyway (:data:`INAPPLICABLE_REASON_EMPTY_CHECKED_REGION`): a
+    ``"comp_coverage"`` rule whose marker exemption exempted every polygon,
+    or a rule whose ``layer_selection`` selected all of them away. Either way
+    it constrains nothing in this stream, so inapplicable rather than
+    skipped -- and, unlike the absent-layer case above, the rule's layer is
+    present, which is the signal that some sibling rule family may be the one
+    that covers the geometry this stream does draw. Decided by the caller
+    from the same region the check measures, never from layer presence, so
+    this adapter takes the ids as given rather than re-deriving them.
 
     Returns ``(skipped, inapplicable)``, each a list of ``{"id", "reason"}``
     records sorted by rule id.
@@ -1083,8 +1064,12 @@ def list_deck_rules(deck_name: str) -> dict[str, Any]:
                 },
                 "scope": rule.scope or None,
                 **rule_threshold_fields(rule, nominal_dbu_um),
+                **edge_band_fields(rule, nominal_dbu_um),
+                **butted_fields(rule),
             }
         )
+        if rule.layer_selection:
+            rules[-1]["layer_selection"] = rule.layer_selection
         if rule.scope:
             scope_counts[rule.scope] = scope_counts.get(rule.scope, 0) + 1
         check_counts[rule.check] = check_counts.get(rule.check, 0) + 1
@@ -1209,27 +1194,6 @@ def _apply_waivers(
     return kept, rule_counts, fields
 
 
-def _source_cell_rollup(
-    violations: list[dict[str, Any]], waived: list[dict[str, Any]] | None
-) -> list[dict[str, Any]]:
-    """Per-``source_cell`` x rule counts (issue #4520), sorted by cell (the
-    unattributed ``None`` cell last) then rule. ``waived`` entries are counted
-    in a separate ``waived_count`` so a policy decision on waiving a third-party
-    macro can be made from the report alone."""
-    counts: dict[tuple[str | None, str], list[int]] = {}
-    for index, group in enumerate((violations, waived or [])):
-        for entry in group:
-            slot = counts.setdefault((entry.get("source_cell"), entry["rule"]), [0, 0])
-            slot[index] += 1
-    ordered = sorted(
-        counts.items(), key=lambda kv: (kv[0][0] is None, kv[0][0] or "", kv[0][1])
-    )
-    return [
-        {"source_cell": cell, "rule": rule, "count": kept, "waived_count": waived_n}
-        for (cell, rule), (kept, waived_n) in ordered
-    ]
-
-
 def _runset_correspondence(
     deck: list[DrcRule], violations: list[dict[str, Any]], waived: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
@@ -1256,6 +1220,7 @@ class _DrcSetup:
     waivers: Any
     pdk_info: dict[str, Any] | None
     layout: Any
+    nominal_dbu_um: float
     dbu_scale: float
     top_cells: list[Any]
     deck_layer_tuples: set[tuple[int, int]]
@@ -1266,6 +1231,7 @@ class _DrcSetup:
     # for a default run.
     tile: tuple[int, int] | None = None
     tile_windows: dict[str, tuple[str, Any]] = field(default_factory=dict)
+    top: str | None = None
 
 
 @dataclass
@@ -1401,20 +1367,16 @@ def _restrict_to_tile_centre(state: _DrcState, setup: _DrcSetup) -> None:
 
 def _deck_layer_tuples(deck: Any) -> set[tuple[int, int]]:
     """Every (layer, datatype) any rule in ``deck`` references."""
-    # Deck-static: every (layer, datatype) any rule in this deck references,
-    # regardless of what's actually present in `path`.
     deck_layer_tuples: set[tuple[int, int]] = set()
     for rule in deck:
         deck_layer_tuples.add(rule.layer)
         if rule.other_layer is not None:
             deck_layer_tuples.add(rule.other_layer)
-        deck_layer_tuples.update(_spec_layers(rule))
+        if rule.layer_selection:
+            deck_layer_tuples.update(CUT_SELECTION_LAYERS.get(rule.layer_selection, ()))
+        deck_layer_tuples.update(_spec_layers(rule) | set(rule.other_layer_subtract))
         if rule.derived_layer is not None:
-            # `rule.layer` is only the derived rule's *reporting* identity
-            # (see DerivedLayer's docstring) -- the layer(s) actually read
-            # to compute the checked region are these, independent of
-            # whether either happens to equal `rule.layer`. `"holes"` mode
-            # (#1976) reads only `base` -- `intersect_with` is `None` for it.
+            # Derived rules also read their source layers.
             deck_layer_tuples.add(rule.derived_layer.base)
             if rule.derived_layer.intersect_with is not None:
                 deck_layer_tuples.add(rule.derived_layer.intersect_with)
@@ -1469,29 +1431,22 @@ def _prepare_drc(
 
     layout = load_layout(path, DrcError)
 
-    # `deck`'s threshold_dbu values are authored against nominal_dbu_um, not
-    # necessarily this layout's own dbu (see DrcRule's docstring / #172) —
-    # rescale so the same physical distance is checked regardless of the
-    # stream's database unit.
-    dbu_scale = nominal_dbu_um / layout.dbu
-
     top_cells = _select_top_cells(layout, top, DrcError)
+    if top is not None:
+        # Each rule looks up its inputs in this private layout. Remove layers
+        # absent from the selected hierarchy so execution and coverage share
+        # the same presence test, including for missing enclosure layers.
+        scope_cells = cells_in_hierarchy(layout, top_cells[0])
+        for index in layout.layer_indexes():
+            if all(cell.shapes(index).is_empty() for cell in scope_cells):
+                layout.delete_layer(index)
     tile_windows: dict[str, tuple[str, Any]] = {}
     if tile is not None:
         top_cells, tile_windows = _tile_top_cells(layout, top_cells, tile)
 
     deck_layer_tuples = _deck_layer_tuples(deck)
 
-    # Reuse layers.py's existing per-layer enumeration (used today by
-    # `klt layers`) for stream-layer enumeration, rather than a second
-    # `kdb.Layout` layer walk -- see #189. `top=top` keeps this scoped to the
-    # same cells `top_cells` above was just restricted to, so a scoped run's
-    # `coverage` reflects only what was actually checked, not the whole
-    # stream's layer usage.
-    stream_layer_tuples = {
-        (entry["layer"], entry["datatype"])
-        for entry in layers_report(path, top=top)["layers"]
-    }
+    stream_layer_tuples = {(info.layer, info.datatype) for info in layout.layer_infos()}
     return _DrcSetup(
         deck_name=deck_name,
         deck=deck,
@@ -1501,12 +1456,14 @@ def _prepare_drc(
         waivers=waivers,
         pdk_info=pdk_info,
         layout=layout,
-        dbu_scale=dbu_scale,
+        nominal_dbu_um=nominal_dbu_um,
+        dbu_scale=nominal_dbu_um / layout.dbu,  # deck units to layout units (#172)
         top_cells=top_cells,
         deck_layer_tuples=deck_layer_tuples,
         stream_layer_tuples=stream_layer_tuples,
         tile=tile,
         tile_windows=tile_windows,
+        top=top,
     )
 
 
@@ -1519,7 +1476,7 @@ def _record_violation(
     points: list[list[int]] | None,
 ) -> None:
     """Append one ``violations[]`` entry for ``rule`` and bump its count."""
-    source_cell, source_path = _attribute_to_instance(cell, bbox)
+    source_cell, source_path = attribute_violation(rule, cell, bbox)
     state.violations.append(
         {
             "rule": rule.id,
@@ -1631,14 +1588,12 @@ def _cell_check_regions(
 
     base_region = None
     if rule.derived_layer is not None:
-        # Virtual/derived region (#345, marker-scoped modes #1110) --
-        # see `DerivedLayer`'s docstring for each mode's full
-        # derivation and why an unscoped check against either raw
-        # input layer would be wrong, not just conservative.
-        # `sized_by_um` is a real micrometre distance, rescaled
-        # against this layout's own `dbu` directly (unlike
-        # `rule.threshold_dbu`, which is rescaled via `dbu_scale`
-        # against the deck's nominal dbu).
+        # Virtual/derived region (#345, marker-scoped modes #1110) -- see
+        # `DerivedLayer`'s docstring for each mode's full derivation and why an
+        # unscoped check against either raw input layer would be wrong, not just
+        # conservative. `sized_by_um` is a real micrometre distance, rescaled against
+        # this layout's own `dbu` directly (unlike `rule.threshold_dbu`, which is
+        # rescaled via `dbu_scale` against the deck's nominal dbu).
         base_region = _cell_region_or_empty(cell, base_index)
         region = _derived_region(
             rule,
@@ -1649,23 +1604,19 @@ def _cell_check_regions(
             _context_region(cell, layout, rule, stage=2),
         )
     else:
-        region = _select_primary_region(
-            rule,
-            kdb.Region(cell.begin_shapes_rec(layer_index))
-            if layer_index is not None
-            else kdb.Region(),  # absent conductor (#2726)
-        )
+        region = cell_primary_region(rule, cell, layer_index)
     other_region = (
-        _select_other_region(rule, kdb.Region(cell.begin_shapes_rec(other_index)))
+        select_other_region(rule, cell_other_region(rule, cell, layout, other_index))
         if other_index is not None
         else (kdb.Region() if rule.require_containment else None)
     )
+    if rule.other_layer_selection == "not_butted":
+        other_region = select_not_butted(rule, cell, layout, other_region, base_region)
 
-    # Supplementary edge pairs reported under the same rule id,
-    # alongside whatever `_run_check` returns -- the same additive
-    # pattern `_run_check`'s own `outside_region` escape term already
-    # uses (#318). Only ever set for the derived+`"separation"`
-    # same-drawn-layer case (issue #1033).
+    # Supplementary edge pairs reported under the same rule id, alongside whatever
+    # `_run_check` returns -- the same additive pattern `_run_check`'s own
+    # `outside_region` escape term already uses (#318). Only ever set for the
+    # derived+`"separation"` same-drawn-layer case (issue #1033).
     peer_edge_pairs: Any | None = None
 
     if (
@@ -1678,7 +1629,9 @@ def _cell_check_regions(
             rule, other_region, base_region, dbu_scale
         )
 
-    return region, other_region, base_region, peer_edge_pairs
+    # Issue #5442: whole checked polygons interacting with a text-recognised
+    # device drop out here, as the PDK runset's own operand drops them.
+    return text_exempt(rule, cell, region), other_region, base_region, peer_edge_pairs
 
 
 def _record_polygons(
@@ -1748,17 +1701,15 @@ def _edge_pairs_for_rule(
     other_region: Any,
 ) -> tuple[Any, Any]:
     """``(edge_pairs, outside_region)`` for an edge-pair-reporting ``rule``."""
+    if rule.extension_spec is not None:
+        return run_implant_extension(cell, setup, rule, region, other_region)
+    if rule.band_spec is not None or rule.butted_spec is not None:
+        return run_edge_band_check(cell, setup, rule, region, other_region)
     if rule.check in _NET_SPACE_CHECKS:
         return _run_net_space_check(cell, setup.layout, rule, setup.dbu_scale), None
     if rule.check in _VERTEX_CHECKS:
-        # Vertex checks (issue #2642). Dispatched here rather than
-        # inside `_run_check` because neither reads `threshold_dbu`
-        # (and `"ongrid"` needs the layout's own `dbu`, which
-        # `_run_check`'s `dbu_scale` has already divided out) -- but
-        # both return the same `EdgePairs` shape, so everything
-        # downstream (bbox/polygon extraction, `rule_counts`,
-        # `violations[]`) is reused verbatim. Neither kind has an
-        # `outside_region` term.
+        # Vertex checks use the layout grid directly and return edge pairs
+        # without an outside region (#2642).
         return _run_vertex_check(region, rule, setup.layout.dbu), None
     return _run_check(region, other_region, rule, setup.dbu_scale)
 
@@ -1838,31 +1789,30 @@ def _evaluate_rule(rule: DrcRule, setup: _DrcSetup, state: _DrcState) -> None:
     cell -- or record it in ``state.rules_skipped`` when an input is absent."""
     layout = setup.layout
 
-    # A `threshold_max_dbu` (#2370) attached to a check kind with no
-    # upper-bound branch is a deck-authoring mistake that must fail
-    # loudly, including on a stream where this rule's layer is absent
-    # (below) and the check itself never runs -- see
-    # `_validate_threshold_max`.
+    # A `threshold_max_dbu` (#2370) attached to a check kind with no upper-bound
+    # branch is a deck-authoring mistake that must fail loudly, including on a
+    # stream where this rule's layer is absent (below) and the check itself
+    # never runs -- see `_validate_threshold_max`.
     _validate_threshold_max(rule)
     _validate_require_containment(rule)
     _validate_other_layer_selection(rule)
     _validate_layer_selection(rule)
+    validate_edge_band(rule)
+    validate_implant_extension(rule)
 
     # Gates that skip a rule before any layer resolution below -- see
-    # `_rule_skipped_before_evaluation` for each one and why. Like a
-    # missing `layer`/`other_layer`, they land the rule in
-    # `coverage.rules_skipped`; `_classify_skipped_rules` decides which
-    # reason code each one reports.
+    # `_rule_skipped_before_evaluation` for each one and why. Like a missing
+    # `layer`/`other_layer`, they land the rule in `coverage.rules_skipped`;
+    # `_classify_skipped_rules` decides which reason code each one reports.
     if _rule_skipped_before_evaluation(rule, layout):
         state.rules_skipped.append(rule.id)
         return
 
-    # For a `derived_layer` rule (#345), the region actually checked is
-    # computed from two *different* drawn layers (`derived_layer.base`/
-    # `intersect_with`) rather than `rule.layer`'s own raw shapes -- see
-    # `DerivedLayer`'s docstring. `rule.layer` itself is resolved only for
-    # `coverage`/`layer_label` reporting below, never used to build the
-    # checked region in this branch.
+    # For a `derived_layer` rule (#345), the region actually checked is computed from
+    # two *different* drawn layers (`derived_layer.base`/`intersect_with`) rather than
+    # `rule.layer`'s own raw shapes -- see `DerivedLayer`'s docstring. `rule.layer`
+    # itself is resolved only for `coverage`/`layer_label` reporting below, never used
+    # to build the checked region in this branch.
     if _dispatch_region_rule(
         rule,
         layout,
@@ -1915,6 +1865,16 @@ def _evaluate_rule(rule: DrcRule, setup: _DrcSetup, state: _DrcState) -> None:
         ):
             state.rules_skipped.append(rule.id)
             return
+
+    # The rule's input layers all resolved, but a `layer_selection` can
+    # still leave it nothing to measure: the selected primary region may be
+    # empty in every top cell (issue #5435). That is a coverage hole, not a
+    # pass -- grade it `inapplicable` with the same reason #3587 uses for an
+    # empty checked region, and do not record it as checked.
+    if selection_empties_every_top_cell(rule, layout, setup.top_cells):
+        state.rules_skipped.append(rule.id)
+        state.empty_checked_region_ids.add(rule.id)
+        return
 
     # Every return above is a skip; reaching here means this rule's
     # input layer(s) all resolved, so it is about to be evaluated against
@@ -2001,7 +1961,7 @@ def _voltage_domain_warnings(
         for rule in setup.deck:
             if _rule_outside_voltage_gate(rule, marker, skipped_rule_ids):
                 continue
-            unscoped_layers |= _rule_input_layers(rule)
+            unscoped_layers |= _voltage_warning_layers(rule)
         unscoped_layers &= stream_layer_tuples
         unscoped_layers.discard(marker)
         if any(
@@ -2025,19 +1985,11 @@ def _build_coverage(setup: _DrcSetup, state: _DrcState) -> dict[str, Any]:
     layers_checked = deck_layer_tuples & stream_layer_tuples
     layers_in_stream_without_rules = stream_layer_tuples - deck_layer_tuples
 
-    # Deck-static, like `deck_layers` above: every distinct non-empty
-    # DrcRule.scope this deck's rules declare, regardless of what's actually
-    # present in `path` (#566).
-    deck_scope = sorted({rule.scope for rule in deck if rule.scope})
+    voltage_domain_warnings = _voltage_domain_warnings(
+        setup, set(rules_skipped) | omitted_ids
+    )
 
-    # A rule omitted from a `--rules` subset (issue #2768) applied no
-    # threshold either, exactly like a skipped one.
-    skipped_rule_ids = set(rules_skipped) | omitted_ids
-    voltage_domain_warnings = _voltage_domain_warnings(setup, skipped_rule_ids)
-
-    # Issue #3012: foundry rules the deck knows but cannot evaluate, named so
-    # a `clean` cannot be read as covering them. Only when the rule's layer
-    # is actually in the stream.
+    # Unimplemented foundry rules for layers present in the stream (#3012).
     unchecked_rules = [
         {"rule": rule_id, "layer": _layer_str(layer), "description": description}
         for rule_id, (layer, description) in sorted(
@@ -2046,31 +1998,22 @@ def _build_coverage(setup: _DrcSetup, state: _DrcState) -> dict[str, Any]:
         if layer in stream_layer_tuples
     ]
 
-    # Issue #3815: area-marker layers the deck accepts but does not model, so
-    # a result identical with and without the marker is not read as
-    # marker-aware. Informational only, like `unchecked_rules`.
+    # Area markers the deck accepts but does not model (#3815).
     marker_blind_layers_in_stream = sorted(
         _layer_str(layer)
         for layer in get_marker_blind_layers(deck_name)
         if layer in stream_layer_tuples
     )
 
-    # Issue #2110: the two common-coverage categories this engine's single
-    # "a layer it reads is absent" skip splits into -- see
-    # `_classify_skipped_rules` for why an empty assessment domain is
-    # inapplicable work rather than a skipped request, and why anything else
-    # stays a disclosed skip.
     skipped_records, inapplicable_records = _classify_skipped_rules(
         deck, rules_skipped, setup.layout, frozenset(state.empty_checked_region_ids)
     )
-    # Issue #2768: every deliberately omitted rule is requested work that did
-    # not run -- a skip, never inapplicable, even when its layers are absent
-    # (the full registered deck is what a DRC verdict is about).
+    # Omitted rules count as skipped work even with absent layers (#2768).
     skipped_records += [
         {"id": rule_id, "reason": SKIP_REASON_NOT_SELECTED}
         for rule_id in sorted(omitted_ids)
     ]
-    return {
+    coverage = {
         "deck_layers": [_layer_str(t) for t in sorted(deck_layer_tuples)],
         "layers_checked": [_layer_str(t) for t in sorted(layers_checked)],
         "layers_in_stream_without_rules": [
@@ -2080,14 +2023,11 @@ def _build_coverage(setup: _DrcSetup, state: _DrcState) -> dict[str, Any]:
         "rules_skipped": sorted(rules_skipped),
         "voltage_domain_warnings": voltage_domain_warnings,
         "unchecked_rules": unchecked_rules,
+        **implant_coverage(setup),
         "marker_blind_layers_in_stream": marker_blind_layers_in_stream,
-        "deck_scope": deck_scope,
-        # Issue #3031: deck-static, like `deck_scope` -- official rule ids the
-        # deck knowingly does not transcribe.
-        "unmodeled_rules": get_unmodeled_rules(deck_name),
-        # Issue #1996: the shared roll-up, so a reader (`klt signoff`) can
-        # refuse a "clean" verdict measured over nothing without re-deriving
-        # that emptiness from `rules_skipped` vs. the deck's own rule count.
+        "deck_scope": sorted({rule.scope for rule in deck if rule.scope}),
+        **unmodeled_coverage(deck_name),  # + `unmodeled_notes` where declared
+        # Shared coverage rollup used by klt signoff (#1996).
         **build_check_coverage(
             checked=sorted(rules_checked),
             skipped=skipped_records,
@@ -2097,6 +2037,16 @@ def _build_coverage(setup: _DrcSetup, state: _DrcState) -> dict[str, Any]:
             ),
         ),
     }
+    checked_ids = set(rules_checked)
+    approximated_rules = [
+        {"rule": rule.id, **note}
+        for rule in sorted(deck, key=lambda rule: rule.id)
+        if rule.id in checked_ids
+        for note in (rule.approximations or ())
+    ]
+    if approximated_rules:
+        coverage["approximated_rules"] = approximated_rules
+    return coverage
 
 
 def _assemble_report(
@@ -2141,7 +2091,7 @@ def _assemble_report(
     if setup.waivers is not None or any(
         v.get("source_cell") is not None for v in (*violations, *waived_entries)
     ):
-        waiver_fields["source_cell_rollup"] = _source_cell_rollup(
+        waiver_fields["source_cell_rollup"] = source_cell_rollup(
             violations, waived_entries
         )
     runset_notes = _runset_correspondence(setup.deck, violations, waived_entries)
@@ -2178,6 +2128,7 @@ def _assemble_report(
             if setup.tile is None
             else {"tile": {"columns": setup.tile[0], "rows": setup.tile[1]}}
         ),
+        **({} if setup.top is None else {"top": setup.top}),
     }
     report["provenance"] = build_provenance(
         deck_name=setup.deck_name,
@@ -2205,6 +2156,7 @@ def run_drc(
     tile: str | tuple[int, int] | None = None,
     negative_control: str | None = None,
     negative_control_categories: list[str] | None = None,
+    max_violations: int | None = None,
 ) -> dict[str, Any]:
     """Run ``deck_name``'s rules against the layout at ``path``.
 
@@ -2215,11 +2167,14 @@ def run_drc(
             "schema_version": 3,
             "file": {"path": <repo-relative path>, "scope": "repo"},
             "deck": <deck name>,
+            "top": <cell name>,  # only when `top` is given (issue #7000)
             "dbu_um": <database unit in micrometres, float>,
             "status": "clean" | "clean_partial" | "violations" | "not_checked",
             "violation_count": <int>,
             "rule_counts": {<rule id>: <int>, ...},
             "metrics": {"drc__error__count": <int>},
+            "violations_truncated": True,  # only when `max_violations` bit (#8215)
+            "violations_serialized": <int>,  # only with `violations_truncated`
             "violations": [
                 {
                     "rule": str, "description": str, "check": str,
@@ -2245,9 +2200,12 @@ def run_drc(
                 ],
                 "marker_blind_layers_in_stream": ["<layer>/<datatype>", ...],
                 "deck_scope": [<scope identifier>, ...],
-                "unmodeled_rules": [<official rule id>, ...],
+                "unmodeled_rules": [<official rule id>, ...],  # + unmodeled_notes
                 "nothing_checked": bool,
                 "nothing_checked_reasons": [<reason code>, ...],
+                "approximated_rules": [
+                    {"rule": str, "class": str, "description": str}, ...
+                ],
             },
             "rule_selection": {  # only when `rules` is given (issue #2768)
                 "selectors": [str, ...], "selected": [<rule id>, ...],
@@ -2302,6 +2260,14 @@ def run_drc(
     placement's world bbox, so they attribute to the correct occurrence (the
     shared ``source_cell``/``source_path`` name the reused definition; the
     distinct ``bbox`` locates the specific placement).
+
+    The exception is a native physical-layer ``"ongrid"`` marker (issue
+    #6447): a vertex of the *merged* region can land on a child's boundary
+    without the child drawing anything off-grid there. It is attributed to
+    the one placement whose own source edges supply the offending
+    coordinate(s) at that point (:mod:`klayout_tools.drc_attribution`), and
+    both fields are ``None`` when that evidence is absent, conflicting or
+    unprovable.
 
     ``coverage`` reports what was actually checked, purely additive to the
     JSON contract (see ``docs/json-contract.md``; no ``schema_version``
@@ -2400,6 +2366,10 @@ def run_drc(
     own table of contents surfaces that gap. A deck rule with no ``scope``
     set (the default, ``""``) contributes nothing to this list.
 
+    ``coverage.approximated_rules`` (#5805) lists approximations declared by
+    checked rules, sorted by rule id, even on a run with zero violations.
+    The key is omitted when no checked rule declares an approximation.
+
     Every ``DrcRule.threshold_dbu`` in ``deck_name`` is authored against that
     deck's nominal dbu (see :func:`klayout_tools.decks.get_nominal_dbu`), not
     against whatever dbu ``path`` happens to use. Before any
@@ -2407,13 +2377,12 @@ def run_drc(
     ``nominal_dbu_um / layout.dbu`` so the same physical geometry produces
     identical violations regardless of the input stream's database unit.
 
-    ``top`` (issue #554) restricts the cells checked -- and the
-    ``coverage.layers_in_stream_without_rules``/``layers_checked``
-    denominator, which is recomputed from the same scope via
-    ``layers_report(path, top=top)`` -- to one named top cell, instead of
-    every top cell in the stream (today's default, unchanged when omitted).
+    ``top`` (issue #554) restricts rule evaluation and coverage to the named
+    cell and its descendants. When omitted, every top cell is checked.
     A named cell absent from the stream is a :class:`DrcError`, matching
-    ``klt ring-check --top``.
+    ``klt ring-check --top``. A given ``top`` is recorded verbatim as the
+    top-level ``top`` field (issue #7000) for :func:`rerun_drc_report` to
+    replay; an unscoped run omits the field.
 
     ``pdk_variant``/``pdk_root`` (the ``--pdk``/``--pdk-root`` flags, issue
     #1901) resolve no rule content -- this curated engine's rules come
@@ -2457,12 +2426,29 @@ def run_drc(
 
     ``negative_control`` (issue #4320, ``--negative-control``) names a
     known-bad layout the same deck is run over *first*, with the same
-    ``top``/``rules``/pdk options but no waivers (a waiver must not hide the
-    control's violations). A fixture with no violation, or one missing a
+    ``rules``/pdk options but no waivers (a waiver must not hide the
+    control's violations). ``top`` is the real layout's scope: a fixture
+    without that cell but with exactly one top cell of its own is checked on
+    that cell (issue #8218) and the block records it as ``"top"``; any other
+    error the fixture run raises is prefixed ``negative control '<path>':``.
+    A fixture with no violation, or one missing a
     ``negative_control_categories`` rule id, raises :class:`DrcError` (code
     ``negative_control_failed``) and no verdict is reached for ``path``. On
     success the report gains the native engine's ``negative_control`` block;
     it is absent without the flag, so a default report is unchanged.
+
+    ``max_violations`` (issue #8215, ``--max-violations``) caps what is
+    *serialized*, never what is *counted*: the klayout engine's #4464
+    contract, now shared by both engines. Applied last, after every count
+    above was taken over the full post-waiver list, it trims ``violations``
+    to its first ``N`` entries (``0`` = summary-only) while
+    ``violation_count``, ``rule_counts``, ``metrics``, ``status``,
+    ``coverage``, ``source_cell_rollup`` and ``waived``/``waived_*`` keep the
+    true totals; the control run is never capped and ``waived`` is not
+    capped. A capped report gains ``violations_truncated: True`` and
+    ``violations_serialized``; both are absent otherwise, and a run without
+    the flag is byte-identical to before. See
+    :mod:`klayout_tools.drc_violation_cap`.
 
     Raises :class:`DrcError` if the file is missing/unreadable, the deck
     name is unknown, ``top`` names a cell absent from the stream, a rule is
@@ -2479,65 +2465,31 @@ def run_drc(
     tile_pair = parse_tile(tile) if isinstance(tile, str) else tile
     control_result = None
     if negative_control is not None:
-        control_result = _run_curated_negative_control(
+        # Function-level: `drc_negative_control` imports this module.
+        from .drc_negative_control import run_curated_control
+
+        control_result = run_curated_control(
             negative_control,
+            deck_name,
+            top,
+            pdk_variant,
+            pdk_root,
+            rules,
             negative_control_categories,
-            deck_name=deck_name,
-            top=top,
-            pdk_variant=pdk_variant,
-            pdk_root=pdk_root,
-            rules=rules,
         )
     setup = _prepare_drc(
         path, deck_name, top, pdk_variant, pdk_root, rules, waivers_file, tile_pair
     )
     state = _DrcState()
 
-    # Issue #2768: a rule left out of a `--rules` subset is never dispatched
-    # -- not run-and-filtered (see `_dispatched_rules`). It is recorded
-    # separately from `rules_skipped` (absent-layer skips) so the omission
-    # cannot be reclassified as inapplicable work.
-    for rule in _dispatched_rules(setup.deck, setup.omitted_ids):
-        _evaluate_rule(rule, setup, state)
+    # Deck order, timed per rule (`drc_rule_progress`, #8307); a `--rules`
+    # omission never reaches the loop (#2768, see `run_rules`).
+    _run_rules(_dispatched_rules(setup.deck, setup.omitted_ids), setup, state)
 
     report = _assemble_report(path, setup, state, waivers_file)
     if control_result is not None:
         report["negative_control"] = control_result
-    return report
-
-
-def _run_curated_negative_control(
-    control_path: str,
-    categories: list[str] | None,
-    **run_kwargs: Any,
-) -> dict[str, Any]:
-    """Run the same curated deck over a known-bad fixture and require
-    findings (issue #4320), mirroring the native engine's control: proof the
-    deck can fail on this stream's own layers, so a clean verdict on the real
-    layout is not vacuous. Raises :class:`DrcError` (code
-    ``negative_control_failed``) on no violations or a missing category."""
-    control = run_drc(control_path, **run_kwargs)
-    found = sorted({v["rule"] for v in control["violations"]})
-    missing = sorted(set(categories or []) - set(found))
-    if control["violation_count"] < 1 or missing:
-        detail = (
-            f"missing expected categories {missing}"
-            if control["violation_count"] and missing
-            else "no violations reported"
-        )
-        raise DrcError(
-            f"negative control {control_path!r} failed on the same deck: "
-            f"{detail} -- the deck may not have executed its rules, so a "
-            "clean verdict on the real layout cannot be trusted",
-            code=CODE_NEGATIVE_CONTROL_FAILED,
-        )
-    return {
-        "file": control_path,
-        "status": "passed",
-        "violation_count": control["violation_count"],
-        "rules_found": found,
-        "expected_categories": sorted(categories or []),
-    }
+    return cap_report_violations(report, max_violations)
 
 
 def drc_exit_code(report: dict[str, Any]) -> int:
@@ -2561,135 +2513,90 @@ def drc_exit_code(report: dict[str, Any]) -> int:
 
 
 def check_drc_report(
-    report_path: str, *, input_path: str | None = None
+    report_path: str,
+    *,
+    input_path: str | None = None,
+    deck_path: str | None = None,
+    pdk_root: str | None = None,
 ) -> dict[str, Any]:
     """``klt drc --check`` (cheap mode, issue #1106): verify a previously
     committed ``klt drc --format json`` report at ``report_path`` still
-    reproduces, without re-running the DRC engine at all.
+    reproduces, without re-running the DRC engine.
 
     Re-hashes the input layout stream (``committed["file"]``) and the deck
-    (:func:`_deck_path_for_report`) named in the committed report and
-    compares each against the ``sha256:``-prefixed digest already recorded
-    in its own ``provenance.input.content_hash``/``provenance.deck
-    .content_hash`` -- reusing :func:`klayout_tools._provenance
-    .sha256_file`/its internal ``sha256:``-prefixing convention, never
-    reimplementing hashing (see ``_provenance.py``). Returns the shared
-    ``--check`` payload built by
-    :func:`klayout_tools._report_verify.build_check_result`: ``status:
-    "match"`` when both hashes agree, ``"drifted"`` (naming which one moved)
-    otherwise. A recorded hash that is itself ``None`` (a report predating
-    issue #331, before ``provenance.input``/``deck.content_hash`` existed)
-    never counts as a match -- see
-    :func:`klayout_tools._report_verify.hash_check`'s docstring.
-
-    Raises :class:`DrcError` for a missing/unparseable committed report
-    (:func:`klayout_tools._report_verify.load_committed_report`) -- never a
-    traceback.
+    (:func:`resolve_report_deck`; ``deck_path`` = ``--deck-file`` wins; a
+    ``$PDK_ROOT/`` deck token expands against ``pdk_root`` = ``--pdk-root``
+    first, issue #8493) and compares each against the ``sha256:`` digest
+    recorded in ``provenance.input.content_hash``/``provenance.deck
+    .content_hash`` (:func:`klayout_tools._report_verify.hash_check`; a
+    ``None`` recorded hash never matches). Returns the shared ``--check``
+    payload of :func:`~klayout_tools._report_verify.build_check_result`:
+    ``status: "match"`` or ``"drifted"`` (naming which hash moved). Raises
+    :class:`DrcError` for a missing/unparseable committed report.
     """
     committed = _load_committed_report(report_path, DrcError)
-    if committed.get("mode") == "crosscheck":
-        # Issue #4986: an ``--engine both`` envelope nests each engine's own
-        # report under ``reports.<engine>``; check each with the same logic,
-        # naming fields with the engine prefix. A null native side (engine
-        # failed / unavailable) is skipped, never reported as drift.
-        reports = committed.get("reports")
-        reports = reports if isinstance(reports, dict) else {}
-        checks = []
-        for engine in ("curated", "native"):
-            sub = reports.get(engine)
-            if isinstance(sub, dict):
-                checks.extend(
-                    _report_hash_checks(
-                        sub,
-                        report_path=report_path,
-                        input_path=input_path,
-                        prefix=f"reports.{engine}.",
-                    )
-                )
-        if not checks:
-            raise DrcError(
-                f"crosscheck report has no embedded 'reports.curated' report "
-                f"to check: {report_path}"
-            )
-    else:
-        checks = _report_hash_checks(
-            committed, report_path=report_path, input_path=input_path, prefix=""
+    checks = report_checks(
+        committed,
+        report_path=report_path,
+        input_path=input_path,
+        deck_path=deck_path,
+        pdk_root=pdk_root,
+    )
+    if not checks:
+        raise DrcError(
+            f"crosscheck report has no embedded 'reports.curated' report "
+            f"to check: {report_path}"
         )
     return build_check_result(report_path=report_path, checks=checks)
 
 
-def _recorded_rule_selectors(committed: dict[str, Any]) -> list[str] | None:
-    """The ``--rules`` selectors a committed curated report was run with
-    (issue #2768), or ``None`` for a full-deck report (no ``rule_selection``
-    key -- including every report predating the flag).
-
-    Raises :class:`DrcError` for a present but malformed block rather than
-    silently replaying it as a full run, which would turn a recorded subset
-    into a full-deck claim.
-    """
-    selection = committed.get("rule_selection")
-    if selection is None:
-        return None
-    selectors = selection.get("selectors") if isinstance(selection, dict) else None
-    if (
-        not isinstance(selectors, list)
-        or not selectors
-        or not all(isinstance(token, str) and token.strip() for token in selectors)
-    ):
-        raise DrcError(
-            "committed report's 'rule_selection.selectors' must be a non-empty "
-            "list of rule selector strings to replay the selection"
-        )
-    return parse_rule_selectors(selectors)
-
-
-def _recorded_tile(committed: dict[str, Any]) -> tuple[int, int] | None:
-    """The ``(columns, rows)`` a committed report's ``tile`` echo records
-    (issue #4226), or ``None`` for a report that carries none."""
-    recorded = committed.get("tile")
-    if not isinstance(recorded, dict):
-        return None
-    cols, rows = recorded.get("columns"), recorded.get("rows")
-    if isinstance(cols, int) and isinstance(rows, int):
-        return cols, rows
-    return None
-
-
 def rerun_drc_report(
-    report_path: str, *, input_path: str | None = None
+    report_path: str,
+    *,
+    input_path: str | None = None,
+    deck_path: str | None = None,
+    pdk_variant: str | None = None,
+    pdk_root: str | None = None,
 ) -> dict[str, Any]:
     """``klt drc --check <report> --rerun`` (full mode, issue #1106):
     verify a previously committed ``klt drc --format json`` report at
     ``report_path`` by actually re-running the DRC deck it names and
     diffing the fresh report against the committed one.
 
-    Re-runs against exactly the ``file``/``deck``/``engine`` the committed
-    report itself names -- :func:`run_drc_klayout_engine` when
-    ``committed["engine"] == "klayout"``, :func:`run_drc` (the curated
-    engine) otherwise -- replaying a curated ``--rules`` subset's recorded
-    ``rule_selection.selectors`` (issue #2768, :func:`_recorded_rule_selectors`).
-    **Known limitation**: neither the curated nor the
-    ``klayout`` engine's report records which ``--top`` (if any) the
-    original run used, so ``--rerun`` always re-checks every top cell
-    (``top=None``) -- a report originally scoped to one top cell via
-    ``--top`` will legitimately drift under ``--rerun`` if the stream has
-    others. Use ``--check`` (cheap mode) to avoid this if that matters.
+    Replays the recorded file and deck using the original engine: the recorded
+    ``top`` cell for both engines (default: all tops for curated, a single top
+    for KLayout), the negative control for both engines (issue #8217, its file
+    resolved as recorded), and rule selectors and tile for curated reruns.
 
     Diffs the fresh report against the committed one via
-    :func:`klayout_tools._report_verify.diff_verdict_fields`, excluding
-    :data:`klayout_tools._report_verify.VOLATILE_PROVENANCE_PATHS`
-    (``provenance.klt_version``/``klayout_version``/``pdk.version`` --
-    fields that legitimately vary between runs of identical inputs).
-    ``status: "drifted"`` names every other field that changed, including a
-    changed ``violation_count``/``violations`` (the DRC-outcome-changed
-    case) as well as a changed ``provenance.input.content_hash`` (the
-    input-moved case ``--check`` also catches, redundantly but harmlessly
-    here since this mode always re-hashes as a side effect of re-running).
+    :func:`klayout_tools.drc_report_check.drc_rerun_result`, whose
+    ``DRC_RERUN_EXCLUDE_PATHS`` covers volatile provenance versions, the
+    host-local binary path and hash, ``repeat``, and the per-run native output
+    and retained files. ``status: "drifted"`` reports every other difference,
+    including violations and the input content hash ``--check`` also verifies.
 
     Raises :class:`DrcError` for a missing/unparseable committed report, a
     report missing ``file``/``deck`` to rerun, or any error the rerun itself
     raises (bad file, unknown deck, engine error) -- never a traceback.
+
+    Explicit ``--pdk`` and ``--pdk-root`` flags select the fresh run's PDK;
+    ``--pdk-root`` also places a ``$PDK_ROOT/`` deck token first (issue
+    #8493), ahead of the recorded variant's install and the host's own roots.
+    Without flags, replay uses the recorded variant. For a native 3LM run
+    originally given an explicit root, replay recovers that install from the
+    deck path; other runs use the usual root search. A report with no recorded
+    PDK or override keeps null PDK provenance, even with ``$PDK`` set.
     """
+    # Replay helpers live in `.drc_rerun_replay` (this module's size
+    # ceiling), function-level like the `drc_klayout_engine` import below.
+    from .drc_rerun_replay import (
+        _recorded_rule_selectors,
+        _recorded_tile,
+        _rerun_pdk_selection,
+        recorded_native_deck_vars,
+        shared_rerun_kwargs,
+    )
+
     committed = _load_committed_report(report_path, DrcError)
     if committed.get("mode") == "crosscheck":
         raise DrcError(
@@ -2706,23 +2613,40 @@ def rerun_drc_report(
     if not deck:
         raise DrcError(f"committed report has no 'deck' field to rerun: {report_path}")
 
+    if deck_path is not None and committed.get("engine") != "klayout":
+        raise DrcError(
+            "--deck-file cannot be combined with --check --rerun on a curated report"
+        )
+    shared_kwargs = shared_rerun_kwargs(committed)
+    eff_variant, eff_root = _rerun_pdk_selection(committed, pdk_variant, pdk_root)
     if committed.get("engine") == "klayout":
+        # Issue #5709: same resolver as --check (override, recorded, packaged).
+        deck, missing = resolve_report_deck(committed, deck_path, pdk_root)
+        if missing is not None:
+            raise DrcError(
+                f"deck not found: {missing['resolved']} (packaged name "
+                f"{missing['name']!r}); {missing['hint']}"
+            )
+        if deck is None:
+            raise DrcError(
+                f"committed report has no resolvable deck to rerun: {report_path}"
+            )
+        from ._drc_gf180_3lm import recorded_pdk_root, replay_prelude_kwargs
         from .drc_klayout_engine import _rerun_assertion_kwargs, run_drc_klayout_engine
 
-        # A committed report carrying `engine_deck_errors` was produced with
-        # `--allow-deck-errors` (issue #1941); re-running it strictly would
-        # fail the verification outright rather than diffing it, so the
-        # rerun reproduces the original invocation's own error tolerance.
+        native_kwargs = replay_prelude_kwargs(committed, deck)
+        if native_kwargs and pdk_variant is None and pdk_root is None:
+            eff_root = recorded_pdk_root(committed, deck, eff_variant)
+        native_kwargs["deck_vars"] = recorded_native_deck_vars(committed)
         fresh = run_drc_klayout_engine(
             file_path,
             deck,
-            top=None,
             allow_deck_errors=bool(committed.get("engine_deck_errors")),
-            # Issue #2697: reproduce the original coverage assertion too,
-            # or a committed `clean` would always drift to `coverage_unknown`.
-            # Issue #2806: dispatched on its `kind`; a set assertion replays
-            # its embedded names, never the original manifest file.
+            pdk_variant=eff_variant,
+            pdk_root=eff_root,
             **_rerun_assertion_kwargs(committed),
+            **native_kwargs,
+            **shared_kwargs,
         )
     else:
         # Issue #2768: a committed `--rules` subset replays its own recorded
@@ -2732,81 +2656,17 @@ def rerun_drc_report(
         fresh = run_drc(
             file_path,
             deck,
-            top=None,
+            pdk_variant=eff_variant,
+            pdk_root=eff_root,
             rules=_recorded_rule_selectors(committed),
             # Issue #3483: replay the waivers the committed report applied.
             waivers_file=get_path(committed, ("provenance", "waivers", "file")),
             # Issue #4226: replay the abutment context the report was run in.
             tile=_recorded_tile(committed),
+            **shared_kwargs,
         )
 
-    return build_rerun_result(report_path=report_path, committed=committed, fresh=fresh)
-
-
-def _attribute_to_instance(
-    top_cell: Any, bbox: Any
-) -> tuple[str | None, list[str] | None]:
-    """Map a violation ``bbox`` (in ``top_cell`` coordinates) back to the
-    innermost placed instance whose own bounding box fully contains it.
-
-    Returns a ``(source_cell, source_path)`` pair. ``source_cell`` is the
-    cell-definition name of that innermost instance and ``source_path`` is
-    the chain of cell names from ``top_cell``'s direct child down to it
-    (inclusive). Both are ``None`` when no single placed instance contains
-    ``bbox`` -- i.e. the violation is top-level geometry, or its bbox
-    straddles an instance boundary (a spacing/enclosure violation *between*
-    two placements belongs to neither), so the caller's top-cell attribution
-    is the only honest answer.
-
-    This never touches the flattened geometry the check actually ran on: it
-    is a pure, additive lookup over the instance tree, spatially restricted
-    to ``bbox`` via ``Cell.begin_instances_rec_touching`` so it stays cheap
-    even for macros with hundreds of thousands of placements. The instance
-    tree is walked depth-first by KLayout; among every candidate whose world
-    bbox contains the violation, the *deepest* one (longest instance path)
-    wins, with a deterministic tie-break (smallest world-bbox area, then
-    lexicographic path) so repeated runs and different KLayout builds agree.
-    """
-    best_depth = -1
-    best_area: int | None = None
-    best_path: list[str] | None = None
-
-    it = top_cell.begin_instances_rec_touching(bbox)
-    while not it.at_end():
-        inst_cell = it.inst_cell()
-        world = (it.trans() * it.inst_trans()) * inst_cell.bbox()
-        # Full containment (not mere touching): the violation must sit wholly
-        # inside this placement for it to be the origin. `begin_..._touching`
-        # over-returns edge-touching neighbours, so filter explicitly.
-        if (
-            world.left <= bbox.left
-            and world.bottom <= bbox.bottom
-            and world.right >= bbox.right
-            and world.top >= bbox.top
-        ):
-            path = [ie.inst().cell.name for ie in it.path()]
-            path.append(inst_cell.name)
-            depth = len(path)
-            area = world.width() * world.height()
-            if (
-                depth > best_depth
-                or (depth == best_depth and best_area is not None and area < best_area)
-                or (
-                    depth == best_depth
-                    and best_area is not None
-                    and area == best_area
-                    and best_path is not None
-                    and path < best_path
-                )
-            ):
-                best_depth = depth
-                best_area = area
-                best_path = path
-        it.next()
-
-    if best_path is None:
-        return None, None
-    return best_path[-1], best_path
+    return drc_rerun_result(report_path=report_path, committed=committed, fresh=fresh)
 
 
 def _run_check(
@@ -3029,17 +2889,12 @@ def _run_enclosing_adjacent_check(
     return kdb.EdgePairs(), bad_cuts
 
 
-def _rule_input_layers(rule: DrcRule) -> set[tuple[int, int]]:
-    """The ``(layer, datatype)`` pairs whose *shapes* ``rule`` actually reads.
+def _voltage_warning_layers(rule: DrcRule) -> set[tuple[int, int]]:
+    """Layers whose overlap with a voltage marker can trigger a warning (#1110).
 
-    Distinct from ``run_drc``'s own ``deck_layer_tuples`` (which also carries
-    every rule's ``layer`` unconditionally, since that is the rule's
-    reporting identity in ``violations[].layer``/``coverage`` even when the
-    checked region is derived from two other drawn layers): a
-    ``derived_layer`` rule reads ``derived_layer.base``/``intersect_with``,
-    *not* ``layer``. Used by the ``coverage.voltage_domain_warnings`` gate
-    (issue #1110), which must reason about which geometry a rule really
-    applied a threshold to.
+    A derived rule contributes its source layers. Subtraction masks only
+    select geometry on the other operand, so their shapes alone cannot
+    trigger the warning.
     """
     layers = set()
     if rule.derived_layer is not None:
@@ -3144,24 +2999,22 @@ def _validate_derived_layer(rule: DrcRule) -> None:
 
 def _validate_other_layer_selection(rule: DrcRule) -> None:
     """Reject a :class:`~klayout_tools.decks.DrcRule` whose
-    ``other_layer_selection`` this engine cannot apply (issue #2688): an
-    unknown value, or one set on a rule with no ``other_layer`` to select
-    from. Same "fail loudly with the rule id" contract as
-    :func:`_validate_derived_layer` (which owns the ``"union"``-needs-
-    ``intersect_with`` check alongside the other ``derived_layer`` mode
-    validation).
+    butted-diffusion settings, ``other_layer_selection``, or
+    ``other_layer_subtract`` cannot be applied. Each error names the rule.
     """
+    validate_butted(rule)
     selection = rule.other_layer_selection
-    if selection is not None:
-        if selection not in _OTHER_LAYER_SELECTIONS:
-            raise DrcError(
-                f"rule '{rule.id}': unknown other_layer_selection "
-                f"'{selection}' (known: {', '.join(sorted(_OTHER_LAYER_SELECTIONS))})"
-            )
-        if rule.other_layer is None:
-            raise DrcError(
-                f"rule '{rule.id}': other_layer_selection requires other_layer"
-            )
+    if selection is not None and selection not in _OTHER_LAYER_SELECTIONS:
+        raise DrcError(
+            f"rule '{rule.id}': unknown other_layer_selection '{selection}' "
+            f"(known: {', '.join(sorted(_OTHER_LAYER_SELECTIONS))})"
+        )
+    for name, value in (
+        ("other_layer_selection", selection),
+        ("other_layer_subtract", rule.other_layer_subtract),
+    ):
+        if value and rule.other_layer is None:
+            raise DrcError(f"rule '{rule.id}': {name} requires other_layer")
 
 
 def _validate_layer_selection(rule: DrcRule) -> None:
@@ -3264,29 +3117,6 @@ def _run_width_max_check(region: Any, rule: DrcRule, dbu_scale: float) -> Any | 
         return None
     max_d = round(rule.threshold_max_dbu * dbu_scale)
     return region.merged().with_bbox_max(0, max_d + 1, True)
-
-
-def _edge_pair_hull_points(edge_pair: Any) -> list[list[int]] | None:
-    """``violations[].polygon`` for one ``EdgePair`` violation marker: the
-    hull points of the quadrilateral spanning its two edges, or ``None`` when
-    the marker has no renderable outline.
-
-    Two ways a marker has none, both reported as ``null`` per the contract in
-    ``docs/cli/drc.md``:
-
-    - ``EdgePair.polygon(0)`` raises (a degenerate pair KLayout declines to
-      turn into a polygon at all) -- the long-standing case;
-    - it returns a polygon whose hull is *empty*, which is what a fully
-      degenerate single-point marker yields -- ``"ongrid"``'s per-vertex
-      markers are exactly that (issue #2642). Normalized to ``None`` here
-      rather than emitted as an empty array, which would be a third,
-      undocumented shape for this field.
-    """
-    try:
-        points = [[pt.x, pt.y] for pt in edge_pair.polygon(0).each_point_hull()]
-    except Exception:
-        return None
-    return points or None
 
 
 def _run_vertex_check(region: Any, rule: DrcRule, dbu: float) -> Any:

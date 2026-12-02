@@ -34,14 +34,13 @@ whose message starts with a ``[<reason>]`` token from :data:`ERROR_CODES`.
 
 from __future__ import annotations
 
-import os
-import re
 from dataclasses import dataclass
 from typing import Any
 
-from . import sim_raw, sim_transfer
+from . import sim_measurement_kind, sim_transfer
 from .sim_errors import SimError
-from .sim_forms import validate_exclusive_form
+from .sim_forms import normalize_selector as normalize_selector
+from .sim_forms import other_forms, validate_exclusive_form
 
 #: The six first-crossing metric tokens, exactly
 #: :mod:`klayout_tools.sim_transfer`'s names. Unchanged by issue #3088.
@@ -80,31 +79,17 @@ ERROR_CODES = (
 
 _ALLOWED_KEYS = frozenset({"num", "den", "metric"})
 
-#: Single-ended ``v(node)``: one non-empty token without whitespace, control
-#: characters, commas or parentheses.
-_SELECTOR_RE = re.compile(r"^[vV]\(([^\s\x00-\x1f\x7f,()]+)\)$")
-
 _VECTOR_PREFIX = "__klt_xfer_"
-
-_FORMS = ("spice", "expr", "crossings", "cycle_mean", "energy", "stress")
 
 
 def is_transfer(spec: dict[str, Any]) -> bool:
-    return spec.get("transfer") is not None
+    return sim_measurement_kind.declares(spec, "transfer")
 
 
 def transfer_measurements(
     measurements_spec: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     return [spec for spec in measurements_spec if is_transfer(spec)]
-
-
-def normalize_selector(selector: Any) -> str | None:
-    """``"v(node)"`` lower-cased, or ``None`` when not an accepted selector."""
-    if not isinstance(selector, str):
-        return None
-    match = _SELECTOR_RE.match(selector)
-    return None if match is None else f"v({match.group(1).lower()})"
 
 
 def _pair(spec: dict[str, Any]) -> tuple[str, str]:
@@ -115,12 +100,9 @@ def _pair(spec: dict[str, Any]) -> tuple[str, str]:
 def unique_pairs(measurements_spec: list[dict[str, Any]]) -> list[tuple[str, str]]:
     """Distinct normalized ``(num, den)`` pairs, in first-declared order --
     also the order their deck lines and rawfiles are numbered in."""
-    pairs: list[tuple[str, str]] = []
-    for spec in transfer_measurements(measurements_spec):
-        pair = _pair(spec)
-        if pair not in pairs:
-            pairs.append(pair)
-    return pairs
+    return sim_measurement_kind.unique_keys(
+        transfer_measurements(measurements_spec), _pair
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -135,30 +117,22 @@ def validate_form_exclusive(spec: dict[str, Any]) -> bool:
     return validate_exclusive_form(
         spec,
         "transfer",
-        _FORMS,
+        other_forms("transfer"),
         lambda name, spec: validate_transfer_spec(name, spec["transfer"]),
     )
 
 
 def validate_transfer_spec(name: Any, body: Any) -> None:
-    if not isinstance(body, dict):
-        raise SimError(
-            f"measurement '{name}': 'transfer' must be an object, e.g. "
-            '{"num": "v(out)", "den": "v(in)", "metric": "phase_margin_deg"}'
-        )
-    unknown = sorted(set(body) - _ALLOWED_KEYS)
-    if unknown:
-        raise SimError(
-            f"measurement '{name}': unknown transfer key(s) {unknown}; "
-            f"allowed: {sorted(_ALLOWED_KEYS)}"
-        )
-    for key in ("num", "den"):
-        if normalize_selector(body.get(key)) is None:
-            raise SimError(
-                f"measurement '{name}': transfer.{key} must be a single-ended "
-                f'"v(node)" selector with one node token (no whitespace, '
-                f"comma or parenthesis); got {body.get(key)!r}"
-            )
+    sim_measurement_kind.validate_form_object(
+        name,
+        body,
+        form="transfer",
+        allowed_keys=_ALLOWED_KEYS,
+        example='{"num": "v(out)", "den": "v(in)", "metric": "phase_margin_deg"}',
+    )
+    sim_measurement_kind.require_voltage_selectors(
+        name, body, ("num", "den"), form="transfer"
+    )
     if body.get("metric") not in ALL_METRICS:
         raise SimError(
             f"measurement '{name}': transfer.metric must be one of "
@@ -174,22 +148,16 @@ def validate_transfer_context(
     declared = transfer_measurements(measurements_spec)
     if not declared:
         return
-    kind = str(analysis.get("kind", "")).lower()
-    if kind != "ac":
-        raise SimError(
-            f"measurement '{declared[0]['name']}' declares 'transfer', which "
-            f'needs an AC sweep and so requires analysis.kind "ac" (got '
-            f"{analysis.get('kind')!r})"
-        )
-    seen: set[str] = set()
-    for spec in measurements_spec:
-        key = str(spec.get("name")).lower()
-        if key in seen:
-            raise SimError(
-                f"duplicate measurement name '{spec.get('name')}': names must "
-                "be unique when measurements[] declares a transfer entry"
-            )
-        seen.add(key)
+    sim_measurement_kind.require_analysis_kind(
+        declared,
+        analysis,
+        form="transfer",
+        required="ac",
+        explanation="needs an AC sweep",
+    )
+    sim_measurement_kind.require_unique_measurement_names(
+        measurements_spec, form="a transfer entry"
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -197,8 +165,12 @@ def validate_transfer_context(
 # --------------------------------------------------------------------------- #
 
 
+#: Prefix of the rawfile each transfer measurement writes per corner.
+_RAWFILE_PREFIX = "transfer"
+
+
 def rawfile_path(corner_dir: str, index: int) -> str:
-    return os.path.join(corner_dir, f"transfer_{index}.raw")
+    return sim_measurement_kind.rawfile_path(corner_dir, _RAWFILE_PREFIX, index)
 
 
 def control_lines(
@@ -283,26 +255,17 @@ def _analyze_pair(raw_path: str, want_margins: bool) -> _PairAnalysis | Transfer
     """Metrics for one pair's rawfile, or a pair-level failure outcome (the
     caller prefixes the measurement name). ``analyze_margins`` runs only when
     an entry on the pair asks for a margin metric."""
-    if not os.path.isfile(raw_path):
-        return TransferOutcome(
-            code="transfer_vector_missing",
-            error=(
-                "its num or den vector did not resolve against this AC "
-                "analysis's saved vectors (no rawfile was written) -- check "
-                "the node names, and that options.save_mode does not omit them"
-            ),
-        )
-    try:
-        raw = sim_raw.read_complex_ascii_rawfile(raw_path)
-    except sim_raw.RawFileError as exc:
-        return TransferOutcome(
-            code="transfer_raw_invalid", error=f"could not read its rawfile: {exc}"
-        )
-    if len(raw.names) != 3 or not raw.points:
-        return TransferOutcome(
-            code="transfer_raw_invalid",
-            error="its rawfile must hold a frequency axis, num and den with samples",
-        )
+    raw, error = sim_measurement_kind.read_complex_rawfile(
+        raw_path,
+        form="transfer",
+        columns=3,
+        vector_desc="num or den",
+        analysis_label="AC",
+        expected_columns="a frequency axis, num and den",
+    )
+    if error is not None:
+        return TransferOutcome(code=error[0], error=error[1])
+    assert raw is not None
     freqs = [z.real for z in raw.column(0)]
     try:
         metrics = sim_transfer.analyze_transfer(freqs, raw.column(1), raw.column(2))

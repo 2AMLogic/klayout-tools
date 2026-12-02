@@ -14,12 +14,11 @@ into a LEF abstract OpenROAD can place as a hard macro
 (``klt place-and-route``, #425) alongside its own standard cells.
 
 Reuses ``socket_check.py``'s own descriptor loader/validator
-(``_load_descriptor``) rather than duplicating ~150 lines of shape
-validation -- an intentional cross-module import of a private helper, the
-same precedent ``gen_compose.py`` already set importing ``gen.py``'s
-``_PDK_ROLE_LAYERS``/``_pdk_family`` (each verb module stays self-contained
-for *its own* logic, but a shared, already-tested validator is reused rather
-than copy-pasted).
+(:func:`klayout_tools.socket_check.load_socket_descriptor`) rather than
+duplicating ~150 lines of shape validation -- a public cross-module import
+under the ``lef_abstract -> socket_check`` group edge (each verb module stays
+self-contained for *its own* logic, but a shared, already-tested validator is
+reused rather than copy-pasted).
 
 Translation from socket descriptor to LEF ``MACRO``
 ------------------------------------------------------
@@ -43,7 +42,7 @@ Translation from socket descriptor to LEF ``MACRO``
   ``(34, 10)``), which on some PDKs is a different datatype than the one
   the actual metal is drawn on (e.g. gf180mcu's ``(34, 0)``) -- both
   resolve to the same LEF layer (e.g. ``Metal1``), so searching every
-  sibling datatype (mirroring :func:`_resolve_obs`'s existing per-LEF-layer
+  sibling datatype (mirroring the OBS pipeline's existing per-LEF-layer
   union across datatypes) finds the real geometry a single-datatype search
   would silently miss (issue #1614). Falls back to a **synthesized** box
   (``width_um``/``height_um`` if declared, else the resolved tech LEF
@@ -85,21 +84,17 @@ from typing import Any
 
 from . import env_provenance
 from ._layout import load_layout, resolve_top_cell
-from ._provenance import build_provenance
-from .lef_header import read_lef_header
-from .pdk import (
-    PdkNotFoundError,
-    find_pdk,
-    lef_files,
-    load_gds_to_lef_layer_map,
-    resolve_klayout_layer_map,
+from ._provenance import INPUT_ROLE_LAYOUT, INPUT_ROLE_SOURCE, build_provenance
+from .lef_abstract_no_layout import (
+    resolve_dbu_um,
+    resolve_tech_context,
 )
+from .lef_abstract_pins import group_pins_by_name, unroutable_pins
+from .lef_abstract_resource import resolve_obs_regions, routing_resource
 from .socket_check import (
-    GROUND_NAME_TOKENS,
-    POWER_NAME_TOKENS,
     SocketCheckError,
-    _load_descriptor,
     classify_pin_by_name,
+    load_socket_descriptor,
 )
 
 #: Bumped only on a non-additive (breaking) change to this command's own
@@ -112,14 +107,6 @@ from .socket_check import (
 #: ``provenance.input`` layout can be re-verified by `klt signoff` from any
 #: checkout. ``socket`` and ``output`` stay plain strings.
 SCHEMA_VERSION = 2
-
-#: The supply-pin name heuristic (``_GROUND_TOKENS``/``_POWER_TOKENS``) and
-#: :func:`_classify_pin` live in :mod:`klayout_tools.socket_check` since
-#: issue #2839 (as :func:`~klayout_tools.socket_check.classify_pin_by_name`),
-#: so `klt socket-check`'s ``power_ports`` check and this command's emitted
-#: ``PIN USE`` share one classification and can never disagree.
-_GROUND_TOKENS = GROUND_NAME_TOKENS
-_POWER_TOKENS = POWER_NAME_TOKENS
 
 #: Fallback synthesized-pin square size (micrometres) when neither the
 #: descriptor's ``width_um``/``height_um`` nor a resolved tech-LEF routing
@@ -143,7 +130,7 @@ class LefAbstractError(Exception):
 
 
 def run_lef_abstract(
-    layout_path: str,
+    layout_path: str | None,
     socket_path: str,
     *,
     macro_name: str,
@@ -156,92 +143,35 @@ def run_lef_abstract(
     pdk_root: str | None = None,
     obs_mode: str = "detailed",
 ) -> dict[str, Any]:
-    """Emit a LEF abstract for the block at ``layout_path`` per its socket
-    descriptor at ``socket_path``, writing it to ``output_path``.
+    """Write a LEF abstract to ``output_path`` and return a report dictionary.
 
-    Returns a dict matching the documented JSON schema (see
-    ``docs/cli/socket-check.md``'s LEF translation section)::
+    Use the layout at ``layout_path`` and the socket descriptor at ``socket_path``.
+    For a descriptor-only black box, pass ``layout_path=None`` and omit ``top``.
 
-        {
-            "schema_version": 1,
-            "file": {"path", "scope"},  # layout_path, issue #2703
-            "socket": <socket_path>,
-            "output": <output_path>,
-            "macro_name": <macro_name>,
-            "class": <macro_class>,
-            "site": None,
-            "symmetry": [...],
-            "size_um": {"width": <float>, "height": <float>},
-            "cell_library": <cell_library>,
-            "tech_lef": <resolved tech LEF path>,
-            "pins": [
-                {"name", "direction", "use", "layer", "geometry_source",
-                 "rects_um": [[x0, y0, x1, y1], ...]},
-                ...
-            ],
-            "pin_count": <int>,
-            "unroutable_pins": [
-                {"name": <str>, "layer": [<gds_layer>, <gds_datatype>]}, ...
-            ],
-            "obs_mode": "detailed" | "coarse",
-            "obs": [{"layer": str, "shape_count": int}, ...],
-            "obs_shape_count": <int>,
-            "warnings": [...],
-            "self_check": {
-                "status": "pass" | "fail",
-                "findings": [{"code", "message", "line", "macro", "pin"}, ...],
-                "missing_macros": [...],
-                "unexpected_macros": [...],
-            },
-            "power_pins": {...},   # issue #2839, see check_power_pins
-            "provenance": {...},
-        }
+    The structural self-check reads the written LEF back from disk. Check
+    ``report["self_check"]["status"] == "pass"`` before using the file. On
+    structural failure, the function returns the report and leaves the LEF
+    on disk for diagnosis. See the Response section of
+    ``docs/cli/lef-abstract.md#response`` for the report fields and an example.
 
-    ``power_pins`` (issue #2839) is :func:`check_power_pins`'s supply-pin
-    verdict over the same read-back bytes. It never changes the exit code
-    unless the CLI's ``--require-power-pins`` asks it to.
-
-    ``self_check`` (issue #2769) is :func:`check_lef_structure` run on the
-    file read back from ``output_path`` after writing -- the on-disk bytes,
-    not this function's in-memory pin data -- against the expected macro
-    ``{macro_name}`` and the descriptor's own declared pins. A ``"fail"``
-    still returns the report (the file is left on disk for diagnosis); a
-    caller must gate consumption of the LEF on ``self_check.status``. A
-    structural pass says nothing about routability or P&R acceptance, and a
-    PORT-less (``geometry_source: "none"``) or synthesized pin is not a
-    structural failure.
-
-    ``unroutable_pins`` (issue #464) is a programmatically-checkable echo of
-    every ``pins[]`` entry emitted with ``geometry_source: "none"`` -- a pin
-    whose declared ``layer`` did not resolve to a ``TYPE ROUTING`` tech-LEF
-    layer, so no ``PORT`` at all was written for it (see the "Pins" section
-    of this module's own docstring). ``[]`` on a run with no such pins. This
-    is purely a *promotion* of information already present per-pin in
-    ``pins[].geometry_source``/``warnings[]`` -- a caller composing this
-    command's output into ``klt place-and-route``'s own ``request.macros``
-    field can check this array directly instead of grepping ``warnings[]``
-    strings, or rely on ``klt place-and-route`` itself, which independently
-    cross-checks the emitted LEF's own ``PIN`` blocks against the netlist's
-    actual wiring before invoking OpenROAD (see that command's "Hard-macro
-    placement" docs section) -- either signal reflects the same underlying
-    condition.
-
-    ``obs_mode`` (issue #4283) selects the obstruction granularity:
-    ``"detailed"`` (default) emits every merged routing-layer region;
-    ``"coarse"`` emits, per routing LEF layer, the merged region's bounding
-    rectangle minus the declared pin ports, so the OBS size is O(pins)
-    rather than O(shapes). Echoed as the additive ``obs_mode`` report field.
-
-    Raises :class:`LefAbstractError` for a missing/unreadable layout or
-    socket descriptor, an invalid ``obs_mode``, an ambiguous/missing top cell,
-    an unresolvable PDK or tech LEF for ``cell_library``, a write failure, or
-    a failure to read the written file back for its self-check.
+    Raises ``LefAbstractError`` if the layout or socket descriptor cannot be
+    read, the descriptor or an option such as ``obs_mode`` is invalid, the
+    top cell is missing or ambiguous, the PDK or tech LEF cannot be
+    resolved, or the output file cannot be written or read back.
     """
-    layout = load_layout(layout_path, LefAbstractError)
-    top_cell = resolve_top_cell(layout, top, LefAbstractError, path=layout_path)
+    # Issue #5714: ``layout_path=None`` is the layout-free (``--no-layout``)
+    # mode -- a black-box abstract emitted from the socket descriptor alone.
+    layout: Any = None
+    top_cell: Any = None
+    if layout_path is None:
+        if top is not None:
+            raise LefAbstractError("top has no meaning without a layout")
+    else:
+        layout = load_layout(layout_path, LefAbstractError)
+        top_cell = resolve_top_cell(layout, top, LefAbstractError, path=layout_path)
 
     try:
-        descriptor = _load_descriptor(socket_path)
+        descriptor = load_socket_descriptor(socket_path)
     except SocketCheckError as exc:
         raise LefAbstractError(str(exc)) from exc
 
@@ -254,36 +184,10 @@ def run_lef_abstract(
     if symmetry is not None and not all(isinstance(s, str) and s for s in symmetry):
         raise LefAbstractError("symmetry must be a list of non-empty strings")
 
-    try:
-        pdk_info = find_pdk(variant=pdk_variant, root=pdk_root)
-    except PdkNotFoundError as exc:
-        raise LefAbstractError(str(exc)) from exc
-
-    lefs = lef_files(cell_library, variant=pdk_info["variant"], root=pdk_info["root"])
-    tech_lef = lefs["tech_lef"]
-    if tech_lef is None:
-        raise LefAbstractError(
-            f"tech LEF not found for standard-cell library '{cell_library}' "
-            f"under resolved PDK install '{pdk_info['variant']}' at "
-            f"'{pdk_info['root']}'"
-        )
-    tech_header = read_lef_header(tech_lef)
-    routing_layers = {
-        layer["name"]: layer
-        for layer in tech_header["layers"]
-        if layer["type"] == "ROUTING"
-    }
-
-    layer_map_path, _layer_map_resolution = resolve_klayout_layer_map(pdk_info)
-    if layer_map_path is None:
-        raise LefAbstractError(
-            f"no KLayout GDS<->LEF layer map found for resolved PDK install "
-            f"'{pdk_info['variant']}' -- cannot translate socket descriptor "
-            "layers into LEF layer names"
-        )
-    gds_to_lef = load_gds_to_lef_layer_map(layer_map_path)
-
-    dbu_um = layout.dbu
+    pdk_info, tech_lef, tech_header, routing_layers, gds_to_lef = resolve_tech_context(
+        cell_library, pdk_variant, pdk_root, LefAbstractError
+    )
+    dbu_um = resolve_dbu_um(layout, tech_header, tech_lef, LefAbstractError)
     outline = descriptor["outline"]
     origin_x_dbu = round(outline["x0"] / dbu_um)
     origin_y_dbu = round(outline["y0"] / dbu_um)
@@ -303,7 +207,7 @@ def run_lef_abstract(
         warnings=warnings,
     )
 
-    obs_report = _resolve_obs(
+    obs_regions = resolve_obs_regions(
         layout=layout,
         top_cell=top_cell,
         gds_to_lef=gds_to_lef,
@@ -313,10 +217,17 @@ def run_lef_abstract(
         origin_y_dbu=origin_y_dbu,
         width_dbu=round(width_um / dbu_um),
         height_dbu=round(height_um / dbu_um),
-        dbu_um=dbu_um,
         obs_mode=obs_mode,
     )
+    obs_report = [
+        (name, [_polygon_to_um_shape(poly, dbu_um) for poly in region.each_merged()])
+        for name, region in sorted(obs_regions.items())
+    ]
 
+    try:
+        pin_groups = group_pins_by_name(pins_report)
+    except ValueError as exc:  # issue #8336: same-named pins that disagree
+        raise LefAbstractError(str(exc)) from exc
     _write_lef(
         output_path=output_path,
         macro_name=macro_name,
@@ -324,7 +235,7 @@ def run_lef_abstract(
         symmetry=symmetry or [],
         width_um=width_um,
         height_um=height_um,
-        pins=pins_report,
+        pin_groups=pin_groups,
         obs=obs_report,
     )
 
@@ -343,13 +254,15 @@ def run_lef_abstract(
         deck_name=cell_library,
         deck_path=tech_lef,
         pdk=pdk_info,
-        input_path=layout_path,
+        input_path=layout_path if layout_path is not None else socket_path,
+        # Layout-free mode pins the descriptor (role "source") instead.
+        input_role=INPUT_ROLE_SOURCE if layout_path is None else INPUT_ROLE_LAYOUT,
     )
 
     return {
         "schema_version": SCHEMA_VERSION,
         # `{path, scope}` (issue #2703): the layout `provenance.input` hashes.
-        "file": env_provenance.repo_relative_path(layout_path),
+        "file": env_provenance.repo_relative_path(layout_path),  # None -> absent
         "socket": socket_path,
         "output": output_path,
         "macro_name": macro_name,
@@ -375,13 +288,23 @@ def run_lef_abstract(
             for pin in pins_report
         ],
         "pin_count": len(pins_report),
-        "unroutable_pins": _unroutable_pins(pins_report, descriptor["pins"]),
+        "unroutable_pins": unroutable_pins(pins_report),
         "obs_mode": obs_mode,
         "obs": [
             {"layer": layer_name, "shape_count": len(shapes)}
             for layer_name, shapes in obs_report
         ],
         "obs_shape_count": sum(len(shapes) for _layer_name, shapes in obs_report),
+        # Issue #5677: per-routing-layer feedthrough figure computed from
+        # the same final OBS regions written above -- additive, no bump.
+        "routing_resource": routing_resource(
+            regions_by_layer=obs_regions,
+            routing_layers=routing_layers,
+            width_dbu=round(width_um / dbu_um),
+            height_dbu=round(height_um / dbu_um),
+            dbu_um=dbu_um,
+            warnings=warnings,
+        ),
         "warnings": warnings,
         "self_check": self_check,
         "power_pins": power_pins,
@@ -415,8 +338,8 @@ def _invert_gds_to_lef(
     Used by :func:`_resolve_pins` to search every GDS datatype that shares a
     pin's resolved LEF layer *name* for drawn geometry -- not just the
     single ``(layer, datatype)`` the socket descriptor's ``pins[].layer``
-    happens to declare -- mirroring :func:`_resolve_obs`'s existing
-    per-LEF-layer union across every GDS datatype. Necessary because a PDK
+    happens to declare -- mirroring the OBS pipeline's own per-LEF-layer
+    union across every GDS datatype. Necessary because a PDK
     can (and open_pdks' own gf180mcu convention does) put a routing layer's
     drawn metal and its pin/net text label on two different datatypes of
     the same LEF layer; see issue #1614.
@@ -479,8 +402,8 @@ def _resolve_pins(
     """Resolve each descriptor pin's LEF layer, direction/use, and port
     geometry. Returns ``(pins_report, pin_boxes_by_lef_layer_dbu)`` -- the
     second value (macro-local dbu boxes, keyed by LEF layer name) is reused
-    by :func:`_resolve_obs` to subtract declared pin geometry back out of
-    the obstruction region.
+    by :func:`~klayout_tools.lef_abstract_resource.resolve_obs_regions` to
+    subtract declared pin geometry back out of the obstruction region.
     """
     import klayout.db as kdb
 
@@ -530,7 +453,11 @@ def _resolve_pins(
         y_dbu = round(pin["y"] / dbu_um)
         point = kdb.Point(x_dbu, y_dbu)
 
-        drawn_boxes = _match_drawn_boxes(layout, top_cell, search_layers, point)
+        drawn_boxes = (
+            _match_drawn_boxes(layout, top_cell, search_layers, point)
+            if layout is not None
+            else []
+        )
 
         if drawn_boxes:
             geometry_source = "drawn"
@@ -543,7 +470,9 @@ def _resolve_pins(
                     pin, lef_layer, routing_layers, x_dbu, y_dbu, dbu_um
                 )
             ]
-            if len(search_layers) > 1:
+            if layout is None:
+                searched_desc = "no layout (declaration-only abstract)"
+            elif len(search_layers) > 1:
                 sibling_desc = ", ".join(
                     f"{layer}/{datatype}" for layer, datatype in search_layers[1:]
                 )
@@ -639,23 +568,6 @@ def _warn_oversize_pin_rects(
             )
 
 
-def _unroutable_pins(
-    pins_report: list[dict[str, Any]], descriptor_pins: list[dict[str, Any]]
-) -> list[dict[str, Any]]:
-    """Issue #464's top-level ``unroutable_pins[]`` echo: every emitted pin
-    with ``geometry_source: "none"`` (no ``PORT`` at all), paired with its
-    original *declared* GDS ``(layer, datatype)`` -- the same information
-    the per-pin ``warnings[]`` string already reports in prose, promoted to
-    a structured, programmatically-checkable field. Name-sorted, matching
-    ``pins_report``'s own sort order."""
-    descriptor_layer_by_name = {pin["name"]: pin["layer"] for pin in descriptor_pins}
-    return [
-        {"name": pin["name"], "layer": list(descriptor_layer_by_name[pin["name"]])}
-        for pin in pins_report
-        if pin["geometry_source"] == "none"
-    ]
-
-
 def _pin_classification(pin: dict[str, Any]) -> tuple[str, str]:
     direction = pin.get("direction")
     use = pin.get("use")
@@ -694,78 +606,6 @@ def _synthesized_pin_box(
 # --------------------------------------------------------------------------- #
 # OBS
 # --------------------------------------------------------------------------- #
-
-
-def _resolve_obs(
-    *,
-    layout: Any,
-    top_cell: Any,
-    gds_to_lef: dict[tuple[int, int], str],
-    routing_layers: dict[str, dict[str, Any]],
-    pin_boxes_by_layer: dict[str, list[tuple[int, int, int, int]]],
-    origin_x_dbu: int,
-    origin_y_dbu: int,
-    width_dbu: int,
-    height_dbu: int,
-    dbu_um: float,
-    obs_mode: str = "detailed",
-) -> list[tuple[str, list[dict[str, Any]]]]:
-    """Build the obstruction geometry: every shape drawn on a GDS layer that
-    maps to a routing-type LEF layer, unioned per LEF layer, shifted into
-    macro-local coordinates, clipped to the outline, and with the declared
-    pin ports subtracted back out.
-
-    Returns ``[(lef_layer_name, [shape, ...]), ...]``, sorted by layer name,
-    skipping layers with no resulting geometry. Each ``shape`` is already
-    converted to **micrometres** (macro-local) so :func:`_write_lef` never
-    touches ``kdb`` objects: ``{"kind": "rect", "rect_um": [x0, y0, x1, y1]}``
-    for an axis-aligned box (the common case), or ``{"kind": "polygon",
-    "points_um": [[x, y], ...]}`` for anything else (e.g. an L-shaped region
-    left after subtracting a pin's port) -- LEF's ``OBS``/``PORT`` sections
-    accept both a ``RECT`` and a ``POLYGON`` statement.
-    """
-    import klayout.db as kdb
-
-    regions_by_layer: dict[str, Any] = {}
-    for layer_index in layout.layer_indexes():
-        info = layout.get_info(layer_index)
-        lef_layer = gds_to_lef.get((info.layer, info.datatype))
-        if lef_layer is None or lef_layer not in routing_layers:
-            continue
-        region = kdb.Region(top_cell.begin_shapes_rec(layer_index))
-        if region.is_empty():
-            continue
-        regions_by_layer.setdefault(lef_layer, kdb.Region()).__iadd__(region)
-
-    outline_box_dbu = kdb.Box(
-        origin_x_dbu, origin_y_dbu, origin_x_dbu + width_dbu, origin_y_dbu + height_dbu
-    )
-    local_outline_box = kdb.Box(0, 0, width_dbu, height_dbu)
-    translation = kdb.Trans(kdb.Vector(-origin_x_dbu, -origin_y_dbu))
-
-    result: list[tuple[str, list[dict[str, Any]]]] = []
-    for lef_layer in sorted(regions_by_layer):
-        region = regions_by_layer[lef_layer]
-        region.merge()
-        region = region & kdb.Region(outline_box_dbu)
-        region = region.transformed(translation)
-        if obs_mode == "coarse" and not region.is_empty():
-            # Issue #4283: one bounding rectangle per layer; the pin
-            # subtraction below keeps declared ports unblocked.
-            region = kdb.Region(region.bbox())
-
-        pin_boxes = pin_boxes_by_layer.get(lef_layer)
-        if pin_boxes:
-            pin_region = kdb.Region([kdb.Box(*box) for box in pin_boxes])
-            region = region - pin_region
-        region.merge()
-        region &= kdb.Region(local_outline_box)
-
-        shapes = [_polygon_to_um_shape(poly, dbu_um) for poly in region.each_merged()]
-        if shapes:
-            result.append((lef_layer, shapes))
-
-    return result
 
 
 def _polygon_to_um_shape(polygon: Any, dbu_um: float) -> dict[str, Any]:
@@ -826,7 +666,7 @@ def _write_lef(
     symmetry: list[str],
     width_um: float,
     height_um: float,
-    pins: list[dict[str, Any]],
+    pin_groups: list[list[dict[str, Any]]],
     obs: list[tuple[str, list[dict[str, Any]]]],
 ) -> None:
     lines: list[str] = [
@@ -843,18 +683,16 @@ def _write_lef(
     if symmetry:
         lines.append(f"  SYMMETRY {' '.join(symmetry)} ;")
 
-    for pin in pins:
-        lines.append(f"  PIN {pin['name']}")
-        lines.append(f"    DIRECTION {pin['direction']} ;")
-        lines.append(f"    USE {pin['use']} ;")
-        if pin["rects_um"]:
-            lines.append("    PORT")
-            lef_layer = pin["lef_layer"]
-            lines.append(f"      LAYER {lef_layer} ;")
-            for x0, y0, x1, y1 in pin["rects_um"]:
-                lines.append(_rect_line(x0, y0, x1, y1))
+    for group in pin_groups:
+        name = group[0]["name"]
+        lines.append(f"  PIN {name}")
+        lines.append(f"    DIRECTION {group[0]['direction']} ;")
+        lines.append(f"    USE {group[0]['use']} ;")
+        for pin in (pin for pin in group if pin["rects_um"]):
+            lines += ["    PORT", f"      LAYER {pin['lef_layer']} ;"]
+            lines += [_rect_line(*rect) for rect in pin["rects_um"]]
             lines.append("    END")
-        lines.append(f"  END {pin['name']}")
+        lines.append(f"  END {name}")
 
     for lef_layer, shapes in obs:
         if not shapes:

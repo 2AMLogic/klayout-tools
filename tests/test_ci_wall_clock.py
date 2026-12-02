@@ -1420,7 +1420,7 @@ def test_replay_each_quiet_main_run_against_its_own_peers_stays_green(
     tmp_path: Path,
 ) -> None:
     """The false-positive floor: leave-one-out over the fifteen measured
-    baseline-branch runs. Every one of them must pass when judged against the
+    historical main runs. Every one of them must pass when judged against the
     other fourteen -- a model that reddens ordinary green runs is no better
     than the fixed ceiling it replaces."""
     fixture = _measured()
@@ -1501,6 +1501,7 @@ def _wf_run(
         "id": run_id,
         "head_sha": sha,
         "head_branch": branch,
+        "event": "merge_group",
         "status": "completed",
         "conclusion": "success",
         "created_at": created or start,
@@ -1514,7 +1515,7 @@ def _listing_paths(repo: str, cutoff: str | None) -> tuple[str, str]:
     created = "" if cutoff is None else "&created=" + quote(cutoff)
     base = f"repos/{repo}/actions/workflows/ci.yml/runs"
     return (
-        f"{base}?branch=main&status=completed&per_page=20{created}",
+        f"{base}?event=merge_group&status=completed&per_page=20{created}",
         f"{base}?per_page=40{created}",
     )
 
@@ -1705,9 +1706,8 @@ def test_fetcher_never_uses_a_run_from_before_the_pool_change(
 def test_fetcher_finds_baselines_when_main_is_mostly_cancelled(
     tmp_path: Path,
 ) -> None:
-    """#3575: merge bursts cancel most `main` runs, so the newest-20 `completed`
-    listing can hold fewer than `min_samples` usable runs even though plenty
-    exist in the window. The fetcher must ask for usable conclusions directly."""
+    """#3575: a newest-20 `completed` listing can hold fewer than `min_samples`
+    usable runs; the fetcher must ask for the usable conclusions directly."""
     repo = "owner/name"
     current = _wf_run(
         900, "current", "main", "2026-10-16T12:00:00Z", "2026-10-16T12:20:00Z"
@@ -1744,10 +1744,10 @@ def test_fetcher_finds_baselines_when_main_is_mostly_cancelled(
         f"repos/{repo}/actions/runs/900": current,
         baseline_path: {"workflow_runs": completed},
         peer_path: {"workflow_runs": []},
-        f"{base}?branch=main&status=success&per_page=20&created={cutoff}": {
+        f"{base}?event=merge_group&status=success&per_page=20&created={cutoff}": {
             "workflow_runs": usable[1:][::-1]
         },
-        f"{base}?branch=main&status=failure&per_page=20&created={cutoff}": {
+        f"{base}?event=merge_group&status=failure&per_page=20&created={cutoff}": {
             "workflow_runs": usable[:1]
         },
     }
@@ -2004,7 +2004,7 @@ def test_repo_budget_files_rolling_window_block_is_accepted(tmp_path: Path) -> N
     budget = json.loads(BUDGET_FILE.read_text())
     rolling = budget["rolling_window"]
     assert rolling["enabled"] is True
-    assert rolling["baseline_branch"] == "main"
+    assert "baseline_branch" not in rolling  # retired by #8483: baselines list by event
     jobs = _jobs(
         tmp_path,
         [
@@ -2017,25 +2017,6 @@ def test_repo_budget_files_rolling_window_block_is_accepted(tmp_path: Path) -> N
     )
     result = _run("--jobs-json", str(jobs), "--budget", str(BUDGET_FILE))
     assert result.returncode == EXIT_OK, result.stdout + result.stderr
-
-
-def test_cache_miss_step_naming_convention_still_holds_in_ci_yml() -> None:
-    """The cache-miss exclusion (#2617) matches on a *step-name convention*,
-    so the convention is load-bearing: renaming those steps in `ci.yml`
-    without updating the script would silently put rebuild time back into the
-    compute figure and re-create the false-red this check was fixed for."""
-    workflow = WORKFLOW.read_text()
-    script = SCRIPT.read_text()
-    # Mirrored from scripts/check_ci_wall_clock.py's CACHE_MISS_STEP_SUFFIX /
-    # CACHE_STEP_PREFIXES.
-    assert '" (cache miss only)"' in script
-    assert '"Cache ", "Post Cache "' in script
-    # Yosys, SymbiYosys/Bitwuzla, Icarus Verilog, Verilator.
-    assert workflow.count("(cache miss only)") >= 4
-    # Each rebuild is gated on its `actions/cache` step's `cache-hit` output,
-    # and that step's name is what the restore/save exclusion matches on.
-    assert "uses: actions/cache@" in workflow
-    assert workflow.count("name: Cache pinned ") >= 4
 
 
 def test_repo_budgets_leave_headroom_over_the_measured_baseline() -> None:

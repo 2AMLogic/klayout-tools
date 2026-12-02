@@ -199,22 +199,16 @@ def test_gf180mcu_mos_provenance_cites_lvs_deck():
 
 
 def test_gf180mcu_resistor_provenance_cites_lvs_deck():
-    """Every one of gf180mcu's curated resistor entries carries a
-    `provenance` citing the real `res_extraction.lvs` device-class name its
-    `sheet_rho_ohm_sq` was transcribed from (issue #904, extended to the
-    drawn metal-resistor family -- `rm1`/`rm2`/`rm3`/`tm9k` (this deck's own
-    default `metal_top` flavour) -- by issue #1640)."""
-    by_name = {r.name: r for r in GF180MCU_DECK.resistors}
-    assert set(by_name) == {
-        "ppolyf_u",
-        "ppolyf_u_1k",
-        "rm1",
-        "rm2",
-        "rm3",
-        "tm9k",
-    }
+    """Every curated gf180mcu resistor entry but the eFuse (see
+    `test_lvs_gf180mcu_efuse.py`) cites the real `res_extraction.lvs` device-class
+    name its `sheet_rho_ohm_sq` came from (issues #904, #1640, #8351, #8354,
+    #8355: the Dualgate and DNWELL high-sheet poly siblings)."""
+    by_name = {r.name: r for r in GF180MCU_DECK.resistors if r.name != "efuse"}
+    rm = [f"rm{level}" for level in range(1, 5)]
+    poly = [f"ppolyf_u_1k{v}{w}" for v in ("", "_6p0") for w in ("", "_dw")]
+    assert set(by_name) == {"ppolyf_u", *poly, *rm, "tm9k"}
 
-    for resistor in GF180MCU_DECK.resistors:
+    for resistor in by_name.values():
         assert resistor.provenance is not None
         assert (
             resistor.provenance.source_repo
@@ -226,10 +220,8 @@ def test_gf180mcu_resistor_provenance_cites_lvs_deck():
         )
 
     assert by_name["ppolyf_u"].provenance.rule_id == "gf180mcu_fd_pr__ppolyf_u"
-    assert by_name["ppolyf_u_1k"].provenance.rule_id == "gf180mcu_fd_pr__ppolyf_u_1k"
-    assert by_name["rm1"].provenance.rule_id == "gf180mcu_fd_pr__rm1"
-    assert by_name["rm2"].provenance.rule_id == "gf180mcu_fd_pr__rm2"
-    assert by_name["rm3"].provenance.rule_id == "gf180mcu_fd_pr__rm3"
+    for name in poly + rm:
+        assert by_name[name].provenance.rule_id == f"gf180mcu_fd_pr__{name}"
     assert by_name["tm9k"].provenance.rule_id == "gf180mcu_fd_pr__tm9k"
 
 
@@ -1086,6 +1078,7 @@ def _make_gf180mcu_metal_resistor_layout(
         ("rm1", 34, 11),  # Metal1 / metal1_res
         ("rm2", 36, 12),  # Metal2 / metal2_res
         ("rm3", 42, 13),  # Metal3 / metal3_res
+        ("rm4", 46, 14),  # Metal4 / metal4_res (issue #8354)
         ("tm9k", 81, 15),  # Metal5 / metal5_res (this deck's own top_metal)
     ],
 )
@@ -1098,8 +1091,8 @@ def test_golden_pair_gf180mcu_metal_resistor_r_ohm_matches_provenance_coefficien
     counterpart of `test_golden_pair_sky130_res_generic_mN_r_ohm_matches_
     provenance_coefficient` above, one golden pair per rule_id so this
     module's own coverage-discipline test
-    (`test_golden_pairs_cover_every_provenanced_device_rule`) sees all four
-    new rule_ids exercised."""
+    (`test_golden_pairs_cover_every_provenanced_device_rule`) sees every
+    metal rule_id exercised (`rm4`: issue #8354)."""
     resistor = next(r for r in GF180MCU_DECK.resistors if r.name == name)
     assert resistor.provenance is not None
     assert resistor.provenance.rule_id == f"gf180mcu_fd_pr__{name}"
@@ -1339,11 +1332,7 @@ _GOLDEN_PAIR_TESTED_RULE_IDS: dict[str, frozenset[str]] = {
             "sky130_fd_pr__res_generic_po",
             "sky130_fd_pr__res_high_po_0p35",
             "sky130_fd_pr__res_xhigh_po_0p35",
-            "sky130_fd_pr__res_generic_m1",
-            "sky130_fd_pr__res_generic_m2",
-            "sky130_fd_pr__res_generic_m3",
-            "sky130_fd_pr__res_generic_m4",
-            "sky130_fd_pr__res_generic_m5",
+            *(f"sky130_fd_pr__res_generic_m{level}" for level in range(1, 6)),
             "sky130_fd_pr__model__cap_mim",
             "sky130_fd_pr__model__cap_mim_m4",
             "sky130_fd_pr__pnp_05v5_W0p68L0p68",
@@ -1363,10 +1352,11 @@ _GOLDEN_PAIR_TESTED_RULE_IDS: dict[str, frozenset[str]] = {
             "gf180mcu_fd_pr__pfet_03v3",
             "gf180mcu_fd_pr__ppolyf_u",
             "gf180mcu_fd_pr__ppolyf_u_1k",
-            "gf180mcu_fd_pr__rm1",
-            "gf180mcu_fd_pr__rm2",
-            "gf180mcu_fd_pr__rm3",
+            "gf180mcu_fd_pr__ppolyf_u_1k_6p0",  # golden: test_gf180mcu_ppolyf_6p0.py
+            *(f"gf180mcu_fd_pr__ppolyf_u_1k{v}_dw" for v in ("", "_6p0")),  # #8355
+            *(f"gf180mcu_fd_pr__rm{level}" for level in range(1, 5)),
             "gf180mcu_fd_pr__tm9k",
+            "gf180mcu_fd_pr__efuse",  # golden pair: test_lvs_gf180mcu_efuse.py
             "cap_mim_2f0fF",
             "BJT.3",
             "gf180mcu_fd_pr__diode_nd2ps_06v0",

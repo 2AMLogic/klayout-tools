@@ -27,7 +27,7 @@ from .sim_batch_contract import (
 )
 from .sim_batch_contract_preflight import (
     _job_stderr_capture_prefix,
-    _runner_preflight_script,
+    runner_preflight_script,
 )
 from .sim_batch_contract_spec import (
     BatchJobInput,
@@ -37,6 +37,7 @@ from .sim_batch_contract_spec import (
 from .sim_batch_contract_worker import (
     _worker_capture_command,
 )
+from .sim_batch_job_timeout import caller_poll_timeout_s
 
 if TYPE_CHECKING:
     pass
@@ -48,7 +49,8 @@ def _build_batch_job_spec(
     *,
     corner_count: int,
     timeout_s: float,
-    keep_artifacts: bool,
+    job_timeout_s: float | None = None,
+    max_launch_attempts: int | None = None,
     request_dir: str | None = None,
     client_version: str | None = None,
     version_check: str = "enforce",
@@ -62,9 +64,11 @@ def _build_batch_job_spec(
     expansion, ordering, measurement extraction, or pass/fail
     classification), pointed at the uploaded request document and
     **redirected to a file under ``$EDA_OUTPUT_DIR``** -- see this module's
-    docstring on why stdout cannot be used. When the caller wants artifacts,
-    ``--outdir`` is pointed inside ``$EDA_OUTPUT_DIR`` too, so the harness's
-    ``outputs/`` collection picks them up with no second channel.
+    docstring on why stdout cannot be used. ``--outdir`` is always pointed
+    inside ``$EDA_OUTPUT_DIR`` too (#4369), so the harness's ``outputs/``
+    collection picks the artifacts up with no second channel; whether they
+    reach the caller's artifact dir is the client side's keep-or-discard
+    decision.
 
     ``cores_per_job`` is the same per-corner sizing assumption
     ``remote_launcher.select_instance_type`` derives its instance size from
@@ -91,6 +95,12 @@ def _build_batch_job_spec(
     rewritten worker request uploaded as ``request.json``. ``pdk_variant``
     still comes from ``models.pdk`` -- image selection is unchanged and
     independent of where the model files come from.
+
+    ``job_timeout_s`` (issue #5544) is the caller's stated whole-job wall
+    bound (``request.batch.job_timeout_s``): it **is** ``timeout_seconds``,
+    instead of the fully-serial worst case -- and it applies to every shard
+    of a split run, which all carry the same stated bound. ``timeout_s``
+    keeps its single meaning, the per-unit engine timeout.
     """
     models = remote_request.get("models") or {}
     staged = sim_staging.stage_sim_job(
@@ -103,10 +113,8 @@ def _build_batch_job_spec(
     )
     command = (
         _job_stderr_capture_prefix()
-        + _runner_preflight_script(
-            client_version
-            if client_version is not None
-            else _provenance._klt_version(),
+        + runner_preflight_script(
+            client_version if client_version is not None else _provenance.klt_version(),
             enforce=version_check == "enforce",
             capture=_worker_capture_command(
                 remote_request, [asset.name for asset in staged.model_assets]
@@ -131,7 +139,8 @@ def _build_batch_job_spec(
         command += ' ${EDA_PHYSICAL_CORES:+--max-workers "$EDA_PHYSICAL_CORES"}'
     # Always collect the per-corner engine logs: without them a deck abort
     # (`could not find a valid modelname`) never reaches the report (#4369).
-    # Only `keep_artifacts` installs them into the caller's artifact dir.
+    # Whether they are installed into the caller's artifact dir is decided
+    # client-side, from the request's artifact-retention option.
     command += f' --outdir "$EDA_OUTPUT_DIR/{BATCH_ARTIFACTS_DIRNAME}"'
     # stdout -> report.json (the success channel); stderr was teed into
     # stderr.log from the job command's first line (see
@@ -143,8 +152,13 @@ def _build_batch_job_spec(
         pdk_variant=models.get("pdk"),
         pdk_root=models.get("pdk_root"),
         cores_per_job=ASSUMED_THREADS_PER_CORNER,
+        max_launch_attempts=max_launch_attempts,
         timeout_seconds=int(
-            math.ceil(_default_batch_job_timeout_s(corner_count, timeout_s))
+            math.ceil(
+                job_timeout_s
+                if job_timeout_s is not None
+                else default_batch_job_timeout_s(corner_count, timeout_s)
+            )
         ),
         inputs=(
             *(
@@ -165,7 +179,7 @@ def _build_batch_job_spec(
     )
 
 
-def _default_batch_job_timeout_s(
+def default_batch_job_timeout_s(
     corner_count: int, per_corner_timeout_s: float
 ) -> float:
     """``job.json``'s ``timeout_seconds``: the fully-serial worst case
@@ -178,21 +192,26 @@ def _default_batch_job_timeout_s(
     fires. The harness clamps it down to its own ``MAX_JOB_SECONDS``, never
     up, so an over-large value here is safe *for the harness* -- but the job
     is then killed at that ceiling, which is what
-    :func:`_assess_job_ceiling` warns about before submission (issue #2833).
+    :func:`assess_job_ceiling` warns about before submission (issue #2833).
     """
     return per_corner_timeout_s * max(1, corner_count) + _BATCH_JOB_OVERHEAD_S
 
 
 def _default_batch_poll_timeout_s(
-    corner_count: int, per_corner_timeout_s: float
+    corner_count: int,
+    per_corner_timeout_s: float,
+    job_timeout_s: float | None = None,
 ) -> float:
     """Default wall-clock budget :func:`poll_status` waits for a terminal
     ``status.json``: the job's own timeout plus
     :data:`_BATCH_PROVISION_SLACK_S` for Spot capacity acquisition, boot,
     and cloud-init (none of which have started when the client begins
-    polling). Overridable via ``request.batch.poll_timeout_s``.
-    """
+    polling). Overridable via ``request.batch.poll_timeout_s``. When the
+    caller states the job's own wall bound (``job_timeout_s``, issue
+    #5544), that bound is the job's timeout and the slack is added to it."""
+    if job_timeout_s is not None:
+        return caller_poll_timeout_s(job_timeout_s)
     return (
-        _default_batch_job_timeout_s(corner_count, per_corner_timeout_s)
+        default_batch_job_timeout_s(corner_count, per_corner_timeout_s)
         + _BATCH_PROVISION_SLACK_S
     )

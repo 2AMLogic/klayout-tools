@@ -6,6 +6,8 @@ from __future__ import annotations
 import hashlib
 import re
 
+from ._verilog_netlist_expr import ParsedVerilogModule
+
 _UNSAFE_RE = re.compile(r"[^A-Za-z0-9_]")
 
 
@@ -29,13 +31,13 @@ def module_name_map(names: list[str]) -> dict[str, str]:
     return mapping
 
 
-def apply_module_names(modules: list[dict[str, object]]) -> dict[str, str]:
+def apply_module_names(modules: list[ParsedVerilogModule]) -> dict[str, str]:
     """Rename, in place, each parsed module and every instantiation of it per
     :func:`module_name_map`; returns that mapping."""
-    mapping = module_name_map([str(m["name"]) for m in modules])
+    mapping = module_name_map([m["name"] for m in modules])
     for module in modules if mapping else ():
-        module["name"] = mapping.get(str(module["name"]), module["name"])
-        for inst in module["instances"]:  # type: ignore[attr-defined]
+        module["name"] = mapping.get(module["name"], module["name"])
+        for inst in module["instances"]:
             inst["cell"] = mapping.get(inst["cell"], inst["cell"])
     return mapping
 
@@ -46,8 +48,13 @@ def reference_module_names(path: str, form: str) -> dict[str, dict[str, str]]:
     every other form or when none was mapped, so it splats into the report."""
     if form != "gate-level-verilog":
         return {}
+    with open(path, encoding="utf-8") as handle:
+        return reference_module_names_from_text(handle.read())
+
+
+def reference_module_names_from_text(text: str) -> dict[str, dict[str, str]]:
+    """Report the module names mapped when converting this Verilog source."""
     from .verilog_netlist import _parse_with_names
 
-    with open(path, encoding="utf-8") as handle:
-        names = _parse_with_names(handle.read())[1]
+    names = _parse_with_names(text)[1]
     return {"reference_module_names": names} if names else {}

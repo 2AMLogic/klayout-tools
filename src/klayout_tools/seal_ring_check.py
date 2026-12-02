@@ -9,6 +9,8 @@ from __future__ import annotations
 from typing import Any
 
 from ._layout import load_layout
+from ._provenance import build_provenance
+from .env_provenance import repo_relative_path
 from .ring_check import RingCheckError, _assert_annulus, _select_top_cells
 
 # ---------------------------------------------------------------------------
@@ -96,9 +98,12 @@ def run_seal_ring_check(
         status = "not_checked"
 
     return {
-        "schema_version": 1,
+        # schema_version 2 (issue #5650): `file` re-shaped from the raw input
+        # string to the anchored `{path, scope}` object -- a breaking change.
+        # The additive `provenance` block alone would not have bumped it.
+        "schema_version": 2,
         "mode": "pdk",
-        "file": layout_path,
+        "file": repo_relative_path(layout_path),
         "pdk": pdk,
         "dbu_um": dbu,
         "status": status,
@@ -109,6 +114,12 @@ def run_seal_ring_check(
         "not_checked_rules": [
             r["id"] for r in rule_info if r["status"] == "not_checked"
         ],
+        # The seal-ring rule table is built in (no installed PDK directory is
+        # resolved), so name that honestly -- same shape as `klt erc`.
+        "provenance": build_provenance(
+            pdk={"variant": pdk, "resolved_via": "built-in", "version": None},
+            input_path=layout_path,
+        ),
     }
 
 
@@ -230,7 +241,7 @@ def _seal_corner_length(
     from .seal_ring_rules import SG13G2_EDGESEAL
 
     edges = _seal_layer(kdb, layout, cell, SG13G2_EDGESEAL).edges()
-    diag = edges.with_angle(45, False) + edges.with_angle(135, False)
+    diag = edges.with_angle(kdb.Edges.DiagonalEdges, False)
     limit = round((rule.threshold_um or 0.0) / dbu)
     short = diag.with_length(0, limit, False)
     return [
@@ -250,23 +261,21 @@ def _seal_single_ring(
 ) -> list[dict[str, Any]]:
     from .seal_ring_rules import SG13G2_EDGESEAL
 
-    rings = [
-        p
-        for p in _seal_layer(kdb, layout, cell, SG13G2_EDGESEAL).each()
-        if p.holes() > 0
-    ]
-    if len(rings) <= 1:
+    # The deck counts merged EdgeSeal polygons interacting with the chip extent.
+    seal = _seal_layer(kdb, layout, cell, SG13G2_EDGESEAL)
+    count = seal.count()
+    if count <= 1:
         return []
     return [
         _seal_violation(
             rule,
             cell,
             _label(SG13G2_EDGESEAL),
-            f"{len(rings)} seal rings in one top cell; only one allowed",
+            f"{count} separate EdgeSeal polygons in one top cell; only one allowed",
             p.bbox(),
             p,
         )
-        for p in rings
+        for p in seal.each()
     ]
 
 

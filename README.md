@@ -46,8 +46,8 @@ an agent needs instead:
 
 ## Status
 
-Early alpha — [v0.5.0 is on PyPI](https://pypi.org/project/klayout-tools/)
-(44 verbs at release; see [`docs/cli/`](docs/cli/) for the set). The
+Early alpha — [v0.9.2 is on PyPI](https://pypi.org/project/klayout-tools/);
+`main` has 70 verbs (see [`docs/cli/`](docs/cli/) for the set). The
 pattern is proven (see the kicad-tools [gallery](https://kicad-tools.org) of
 boards designed end-to-end by agents); this repo is where it meets silicon.
 See [ROADMAP.md](ROADMAP.md) for the build order and [CLAUDE.md](CLAUDE.md)
@@ -68,6 +68,28 @@ pip install klayout-tools
 `klt` is now on `PATH`. Either install provides the `klayout` **Python
 module** only — `klt drc --engine klayout` additionally needs a system KLayout
 application with `klayout` on `PATH` (<https://www.klayout.de/build.html>).
+Engine-version compatibility (supported/tested `klayout` versions, and what
+happens below the `klayout>=0.30` floor):
+[Engine version compatibility](docs/design/klayout-engine-version-pin.md#engine-version-compatibility).
+
+> **A `klayout-tools` pin pins klt only, not the KLayout engine.** The
+> dependency is a floor (`klayout>=0.30`), so the same `klayout-tools==X`
+> resolves a different `klayout` wheel as point releases ship, and a report's
+> `provenance.klayout_version` is not reproducible from the klt pin alone. To
+> pin the engine axis too, add uv's own override — it composes with
+> `--python` and with extras (`"klayout-tools[extra]==X"`):
+>
+> ```bash
+> uvx --from "klayout-tools==X" --with "klayout==Y" klt ...
+> ```
+>
+> Use the `klayout_version` a committed report recorded, or
+> `klt version --format json`'s `klayout_version_expected` for a build's
+> tested-against engine. `klt env-provenance check-engine report.json` then
+> checks a committed report's recorded engine against the environment that
+> would re-derive it. Details:
+> [Pinning the KLayout engine version](docs/cli/version.md#pinning-the-klayout-engine-version).
+
 For the latest development version, install from
 source instead:
 
@@ -113,6 +135,7 @@ for the version pins and the full contract.
 klt layers design.gds                    # enumerate layers, JSON out
 klt cells design.gds --top               # cell hierarchy
 klt drc design.gds --deck sky130        # run a DRC deck, structured results
+klt diff a.gds b.gds                     # same layout? order-insensitive compare for regenerate-and-compare gates (byte hashes drift across klt upgrades)
 klt precheck design.gds --grid-um 0.005  # off-grid/zero-area/naming hygiene checks
 klt ring-check design.gds --layers '[[22,0],[34,0]]'  # guard/tap ring is a closed annulus
 klt seam-check row.gds --tiling TILE --layer 68/20 --band 0,0,30,2  # abutting cells tile and the rail is continuous across seams
@@ -171,13 +194,14 @@ klt deck path --deck asap7              # installed path of the ASAP7 DRC-DSL sc
 klt env-provenance emit                  # committable environment provenance: repo-relative paths, pseudonymous host id, no login
 klt env-provenance scan records/*.md     # flag home-directory absolute paths leaked into committed evidence records
 klt env-provenance lint-envelope r.json  # flag ANY absolute host path in a committed JSON envelope, by field
+klt env-provenance check-engine r.json   # does a committed report's recorded KLayout engine match the one this environment would use?
 klt version --format json                # which build is this: version, commit, release or not
 ```
 
 Every verb is documented in [`docs/cli/`](docs/cli/) (`klt yield-campaign`
-shares the `yield.md` / `yield-sensitivity.md` pages). PyPI 0.5.0 shipped
-with 44 verbs; the from-source install above tracks `main`, which may be
-ahead of the latest release.
+shares the `yield.md` / `yield-sensitivity.md` pages). The latest release is
+PyPI 0.9.2; `main` has 70 verbs, and the from-source install above tracks
+`main`, so it may be ahead of the release.
 
 ## Development
 

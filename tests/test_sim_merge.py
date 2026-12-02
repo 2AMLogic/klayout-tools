@@ -12,6 +12,8 @@ import copy
 import hashlib
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -113,6 +115,20 @@ def _stable_corner(corner: dict) -> dict:
         k: corner[k]
         for k in ("corner_id", "process", "status", "measurements", "diagnostics")
     }
+
+
+def test_saved_report_merger_imports_without_runners():
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; import klayout_tools.sim_merge; "
+            "assert not {'klayout_tools.sim', 'klayout_tools.sim_batch', "
+            "'klayout_tools.sim_remote'}.intersection(sys.modules)",
+        ],
+        check=True,
+        timeout=30,
+    )
 
 
 def test_merge_equals_single_request_over_the_same_grid(
@@ -282,6 +298,19 @@ def test_monte_carlo_report_is_not_mergeable(tmp_path, shard_reports):
     sampled["tt"]["environment"]["monte_carlo"] = {"n": 2, "seed": 1}
     paths = [_write(tmp_path, f"{k}.report", r) for k, r in sampled.items()]
     with pytest.raises(sim_merge.MergeError, match="Monte Carlo") as excinfo:
+        sim_merge.merge_reports(_plan(tmp_path, shard_reports), paths)
+    assert excinfo.value.exit_code == 1
+
+
+def test_derive_report_is_not_mergeable(tmp_path, shard_reports):
+    # Issue #7184: a cross-corner entry rolled up over no corner would read
+    # as a pass, so the merge refuses it instead (#7225 re-derives).
+    derived = copy.deepcopy(shard_reports)
+    derived["tt"]["measurements"].append(
+        {"name": "rng", "derive": {"axis": "params.code"}, "status": "pass"}
+    )
+    paths = [_write(tmp_path, f"{k}.report", r) for k, r in derived.items()]
+    with pytest.raises(sim_merge.MergeError, match="cross-corner derive") as excinfo:
         sim_merge.merge_reports(_plan(tmp_path, shard_reports), paths)
     assert excinfo.value.exit_code == 1
 

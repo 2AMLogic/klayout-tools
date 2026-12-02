@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from .sim_echo_checks import OFFHOST_BACKENDS
 from .sim_errors import SimError
 
 
@@ -46,7 +47,48 @@ def _with_max_concurrent_override(
     }
 
 
-def _with_pdk_root_override(
+def _with_forwarded_budget(
+    request: dict[str, Any],
+    options: dict[str, Any],
+    backend: str,
+    budget_s: float,
+) -> dict[str, Any]:
+    """Return ``request`` with ``budget_s`` written into a copy of its options.
+
+    Issue #3167: `_build_remote_request` forwards ``request["options"]`` to the
+    worker, so a CLI ``--budget-s`` must be written into a copy of it (never
+    the caller's dict) or the off-host worker never sees it. On-host backends
+    consume ``budget_s`` directly and get ``request`` back unchanged.
+    """
+    if backend not in OFFHOST_BACKENDS:
+        return request
+    return {**request, "options": {**options, "wall_clock_budget_s": budget_s}}
+
+
+def with_forwarded_max_workers(
+    request: dict[str, Any], backend: str, max_workers: int | None
+) -> dict[str, Any]:
+    """Write the resolved ``max_workers`` into a copy of ``request.options``
+    for the ``batch`` backend (issue #8348).
+
+    ``run_sim`` resolves ``--max-workers`` over ``options.max_workers``, but
+    the batch job is staged from the *request* (`_prepare_batch_job_spec`),
+    so the argument has to travel inside it -- through the one-job,
+    sharded, ``--submit-only`` and ``--batch-set`` member paths alike. The
+    staged cap then replaces the job's ``--max-workers "$EDA_PHYSICAL_CORES"``
+    default. ``remote`` passes its argument to `_build_remote_request`
+    itself; local backends read the argument directly. A request whose own
+    option already holds the value comes back unchanged.
+    """
+    options = request.get("options") or {}
+    if backend != "batch" or max_workers is None:
+        return request
+    if options.get("max_workers") == max_workers:
+        return request
+    return {**request, "options": {**options, "max_workers": max_workers}}
+
+
+def with_pdk_root_override(
     request: dict[str, Any], pdk_root: str | None
 ) -> dict[str, Any]:
     """Fold the ``--pdk-root`` CLI override into ``request.models.pdk_root``
@@ -77,12 +119,32 @@ def _with_capacity_wait_override(
     S3 write."""
     if capacity_wait_s is None:
         return request
-    from .sim_batch import _resolve_capacity_wait_s
+    from .sim_batch import resolve_capacity_wait_s
 
-    value = _resolve_capacity_wait_s({"capacity_wait_s": capacity_wait_s})
+    value = resolve_capacity_wait_s({"capacity_wait_s": capacity_wait_s})
     return {
         **request,
         "batch": {**(request.get("batch") or {}), "capacity_wait_s": value},
+    }
+
+
+def _with_capacity_retries_override(
+    request: dict[str, Any], capacity_retries: int | None
+) -> dict[str, Any]:
+    """Fold the ``--capacity-retries`` CLI value into the batch config for a
+    sharded single request (issue #5567), leaving the loaded request
+    untouched. Validated by the resolver the batch config uses, so a bad
+    value is refused before any S3 write. The CLI value overrides any
+    ``batch.capacity_retries`` the request file carries, which the batch
+    config resolves the same way as ``batch.capacity_wait_s``."""
+    if capacity_retries is None:
+        return request
+    from .sim_batch import resolve_capacity_retries
+
+    value = resolve_capacity_retries({"capacity_retries": capacity_retries})
+    return {
+        **request,
+        "batch": {**(request.get("batch") or {}), "capacity_retries": value},
     }
 
 
@@ -104,22 +166,71 @@ def _with_timeout_override(
     }
 
 
-def _refuse_corner_only_flags(
+def refuse_corner_only_flags(
     request: dict[str, Any],
     pdk_root: str | None,
     timeout_s: float | None,
     collect_partial: bool,
 ) -> None:
     """Refuse the corner-request-only flags on a command-list or deck-list
-    request (``--pdk-root`` #4758, ``--timeout-s`` #5036, ``--collect-partial``)."""
+    request (``--pdk-root`` #4758, ``--timeout-s`` #5036); ``--collect-partial``
+    is refused on a command list only (a deck list shards since #5378)."""
     if "commands" not in request and "decks" not in request:
         return
     if pdk_root is not None:
         raise SimError("--pdk-root only applies to corner requests (with `models`)")
     if timeout_s is not None:
         raise SimError("--timeout-s only applies to corner requests (with `models`)")
-    if collect_partial:
+    if collect_partial and "decks" not in request:
         raise SimError(
-            "--collect-partial only applies to corner requests (with `models`)",
+            "--collect-partial only applies to corner requests (with `models`) "
+            "and deck-list requests (`decks`)",
             code="collect_partial_requires_attach",
+        )
+
+
+def _refuse_corner_only_deck_flags(
+    budget_s: float | None,
+    plot_dir: str | None,
+    fail_fast_probe: bool | None,
+    fail_on_diagnostic: list[str] | tuple[str, ...] | None,
+) -> None:
+    """Refuse, by name, the corner-only flags a deck-list request has no
+    machinery for (see ``sim._dispatch_deck_request``)."""
+    if budget_s is not None:
+        raise SimError(
+            "--budget-s/options.wall_clock_budget_s is not supported for "
+            "deck-list requests -- bound each unit with decks[].timeout_s "
+            "instead"
+        )
+    if plot_dir is not None:
+        raise SimError(
+            "--plot writes waveform artifacts, which deck-list requests do not produce"
+        )
+    if fail_fast_probe:
+        raise SimError(
+            "--fail-fast-probe calibrates the corner engine, which "
+            "deck-list requests do not run"
+        )
+    if fail_on_diagnostic:
+        raise SimError(
+            "--fail-on-diagnostic grades corner diagnostics, which "
+            "deck-list requests do not produce"
+        )
+
+
+def _check_capacity_wait_applies(
+    capacity_wait_s: Any, backend: str, attach_job_id: Any
+) -> None:
+    """Refuse ``--wait-for-capacity`` where it has nothing to wait for."""
+    if capacity_wait_s is None:
+        return
+    if backend != "batch":
+        raise SimError(
+            f"--wait-for-capacity requires backend 'batch' (got '{backend}')"
+        )
+    if attach_job_id is not None:
+        raise SimError(
+            "--wait-for-capacity cannot be combined with --attach: attach "
+            "launches nothing, so there is no capacity to wait for"
         )

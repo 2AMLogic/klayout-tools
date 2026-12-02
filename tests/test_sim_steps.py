@@ -13,24 +13,16 @@ from __future__ import annotations
 
 import copy
 import json
-import os
-import shutil
 from pathlib import Path
 
 import pytest
 
 from helpers.subprocess_fakes import fake_completed
+from helpers.tool_probes import SKIP_NO_NGSPICE as _SKIP_NO_NGSPICE
 from klayout_tools import sim, sim_measurement_results, sim_remote, sim_steps
 
 pytestmark = pytest.mark.usefixtures(
     "real_build_identity_git", "bare_name_ngspice_resolution"
-)
-
-HAVE_NGSPICE = shutil.which("ngspice") is not None and (
-    os.environ.get("KLT_SKIP_NGSPICE_TESTS") != "1"
-)
-_SKIP_NO_NGSPICE = pytest.mark.skipif(
-    not HAVE_NGSPICE, reason="ngspice is not installed on this machine"
 )
 
 #: A resistive divider: v(out) = vin * 2/3 with no load, so every number
@@ -1121,7 +1113,7 @@ def test_resume_reuses_a_completed_step_corner(tmp_path, monkeypatch):
     path = _write_request(tmp_path, request)
     artifacts = tmp_path / "artifacts"
     analysis, specs = _resolve(request)
-    points = sim._expand_corners(request["corners"], [])
+    points = sim.expand_corners(request["corners"], [])
     fingerprint = sim._checkpoint_fingerprint(
         netlist_path=str(body),
         models_lib=None,
@@ -1699,7 +1691,6 @@ _TRAN = '(kind "tran")'
         ("search", {}, "for a bisection/threshold-search measurement"),
         ("optional", True, "for a measurement that may legitimately be absent"),
         ("cycle_mean", {}, f"{_TRAN} for a cycle-aligned mean"),
-        ("eye", {}, f"{_TRAN} for an eye measurement"),
         ("noise", {}, '(kind "noise") for a noise-spectrum measurement'),
     ],
 )

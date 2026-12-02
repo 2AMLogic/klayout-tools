@@ -2,6 +2,7 @@
 to keep that module under its file-size ceiling). Pure formatting: each
 function prints one section of the human-readable report."""
 
+from ..coverage_work import coverage_work_count
 from ..drc import SKIP_REASON_NOT_SELECTED
 from ..env_provenance import render_path_field
 
@@ -30,10 +31,13 @@ def _print_coverage_gaps(coverage: dict) -> None:
         if record.get("reason") != SKIP_REASON_NOT_SELECTED
     ]
     if skipped_requested:
-        print(f"skipped requested rules: {len(skipped_requested)}")
+        skipped_count = sum(map(coverage_work_count, skipped_requested))
+        print(f"skipped requested rules: {skipped_count}")
         for record in skipped_requested:
             print(f"  {record['id']}: {record['reason']}")
 
+    for warning in coverage.get("implant_warnings", []):
+        print(f"warning: {warning['cell']}: {warning['description']}")
     unchecked_layers = coverage["layers_in_stream_without_rules"]
     if unchecked_layers:
         print(f"unchecked layers in stream: {len(unchecked_layers)}")
@@ -45,6 +49,13 @@ def _print_coverage_gaps(coverage: dict) -> None:
         print(
             f"warning: {len(unmodeled)} foundry rule(s) not enforced by this "
             f"deck: {_abbreviate(unmodeled)} (see coverage.unmodeled_rules)"
+        )
+    # Issue #8663: the abbreviated list above can elide a whole family of
+    # checks, so each deck-declared note states that family in words.
+    for note in coverage.get("unmodeled_notes") or []:
+        print(
+            f"warning: {note['description']} "
+            f"(rules: {', '.join(note['rules'])}; see coverage.unmodeled_notes)"
         )
 
 
@@ -71,6 +82,11 @@ def _print_coverage_assertion(assertion: dict | None) -> None:
             f"({assertion.get('expected')} expected, "
             f"{assertion.get('observed')} declared)"
         )
+    if "omitted_decks" in assertion:  # issue #8338
+        omitted = assertion["omitted_decks"]
+        print("  omitted decks: " + (", ".join(omitted) if omitted else "unknown"))
+    if assertion.get("unsatisfied_reason"):
+        print(f"  reason: {assertion['unsatisfied_reason']}")
 
 
 def _print_rule_selection(selection: dict | None) -> None:
@@ -165,6 +181,9 @@ def _print_crosscheck_text(report: dict) -> None:
     print(f"file: {report['file']}")
     print(f"status: {report['status']}")
     print(f"comparison: {comparison['state']}")
+    # Issue #5720: which not_comparable cause applies; absent on other states.
+    if comparison.get("reason"):
+        print(f"  reason: {comparison['reason']}")
     error = comparison.get("error")
     if error:
         print(f"  native run did not complete: {error['message']}")

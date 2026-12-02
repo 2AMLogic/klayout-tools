@@ -92,11 +92,11 @@ SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from klayout_tools._paths import _resolve_relative  # noqa: E402
+from klayout_tools._paths import resolve_relative  # noqa: E402
 from klayout_tools._provenance import sha256_file  # noqa: E402
 from klayout_tools._vendor import mutation_variants as _mutation_variants  # noqa: E402
 from klayout_tools.eval import EvalError, _load_json_arg, run_eval  # noqa: E402
-from klayout_tools.sim import SimError, _resolve_models_lib  # noqa: E402
+from klayout_tools.sim import SimError, resolve_models_lib  # noqa: E402
 
 DEFAULT_TASKS_DIR = REPO_ROOT / "benchmarks" / "design-agent" / "tasks"
 DEFAULT_SCHEMA_PATH = (
@@ -375,10 +375,8 @@ def _apply_mutant_edits(
     (``_all_offsets``/``_line_at`` to locate and uniqueness-check the anchor,
     ``MutationVariantPlan._resolve_one`` to resolve it to an exact byte span,
     ``_replace_exact`` to splice it) exactly as
-    ``functional_verification._resolve_mutation_proposals`` does, rather than
-    re-deriving byte-exact replacement here. Two deliberate differences from
-    that caller, both because a *netlist* mutant is a different unit than an
-    RTL proposal:
+    ``functional_verification_mutation_proposals._resolve_mutation_proposals`` does.
+    A *netlist* mutant differs from an RTL proposal in two ways:
 
     * **Whole-file anchor uniqueness.** ``_resolve_one`` requires the anchor
       to be unique on a declared line; issue #2254's requirement 1 is
@@ -892,12 +890,12 @@ def _reference_solution_dependency_files(
 
         netlist = request_doc.get("netlist")
         if isinstance(netlist, str):
-            files.append(Path(_resolve_relative(netlist, request_dir)))
+            files.append(Path(resolve_relative(netlist, request_dir)))
 
         models = request_doc.get("models")
         if isinstance(models, dict):
             try:
-                files.append(Path(_resolve_models_lib(models, request_dir)))
+                files.append(Path(resolve_models_lib(models, request_dir)))
             except SimError:
                 pass
 
@@ -1173,12 +1171,6 @@ def _extract_agent_envelope(stdout: str) -> tuple[str, dict[str, int] | None]:
     if isinstance(payload.get("result"), str):
         return payload["result"], usage
     return stdout, usage
-
-
-def _extract_agent_text(stdout: str) -> str:
-    """The agent's final response text alone -- :func:`_extract_agent_envelope`
-    without its token-usage leg, for callers that only want the text."""
-    return _extract_agent_envelope(stdout)[0]
 
 
 def _invoke_agent_with_usage(
@@ -1592,7 +1584,7 @@ def _build_live_agent_descriptor(
         # `models.pdk`/`models.pdk_root` is set (every shipped task's own
         # convention as of #1736), `lib` is deliberately relative to the
         # *resolved PDK variant directory*, per docs/cli/sim.md's
-        # `_resolve_models_lib`, never to this reference directory; rewriting
+        # `resolve_models_lib`, never to this reference directory; rewriting
         # it here would silently point `klt sim` at a nonexistent path under
         # `reference_dir` instead of letting it resolve via $PDK_ROOT.
         if (
@@ -1833,7 +1825,7 @@ def run_attempt(
     error: str | None = None
     try:
         descriptor_arg, candidate_arg = provider(task, attempt_index, repo_root)
-    except Exception as exc:  # noqa: BLE001 -- see docstring: any provider failure is a scored attempt failure, never a crash
+    except Exception as exc:  # see docstring: provider failure is scored, never a crash
         error = f"candidate provider failed: {exc}"
     else:
         cached = None
@@ -2628,7 +2620,7 @@ def _invoke_round_provider(
     try:
         before = _child_directories(scratch_root)
         descriptor_arg, candidate_arg = provider(round_task, round_index, repo_root)
-    except Exception as exc:  # noqa: BLE001 -- see run_attempt's identical rationale
+    except Exception as exc:  # -- see run_attempt's identical rationale
         return (
             None,
             None,

@@ -1,0 +1,86 @@
+name: Tiny Tapeout DRC sample
+
+# AC2 of #5084: run on every PR so a corpus regression fails that build.
+# Two operator-named designs; PAL is actually 1x2 in the pinned live index.
+# Budget: measured 3.1 minutes DRC, bounded to 5 minutes per design; 15 minutes
+# includes dependency install and paced network fetch. No extract/LVS (#5893).
+#
+# A push to `main` whose commit already has a `completed`/`success`
+# `merge_group` run of THIS workflow skips the sample (#8483, the same
+# operator-approved exception and the same fail-closed probe as ci.yml; see
+# that file's header). No `schedule:` here: the only cache this workflow
+# saves is uv's, and setup-uv's key carries no workflow, ref or event
+# component, so ci.yml's daily run re-saves the very entry this job restores.
+on:
+  pull_request:
+  merge_group:
+    types: [checks_requested]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tt-corpus-sample-${{ github.workflow }}-${{ github.event.pull_request.number || github.event.merge_group.head_sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  main-coverage:
+    name: Merge-group coverage probe
+    # Runs on every event; only a `push` asks the forge, fail-closed (#8483).
+    # Job-level permissions replace the workflow's; the runs listing needs
+    # `actions: read`. Nothing here pushes, so the checkout keeps no credential.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      covered: ${{ steps.probe.outputs.covered }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Did this commit already pass the merge queue?
+        id: probe
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-merge-group-coverage.sh tt-corpus-sample.yml
+
+  tt-drc-sample:
+    name: Pinned gf180mcuD DRC sample
+    # `!cancelled()`: a plain `if:` implies `success()`, so a red probe job
+    # would skip the sample rather than run it (a skipped check must not read
+    # as a pass).
+    needs: main-coverage
+    if: "!cancelled() && needs.main-coverage.outputs.covered != 'true'"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install the checkout and headless KLayout wheel
+        run: uv sync --locked
+
+      - name: Fetch pinned sample and require clean DRC for every design
+        run: uv run --frozen python scripts/tt_corpus_sample.py
+
+      - name: Upload provenance, per-design times, and DRC envelopes
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: tt-gf0p2-drc-sample
+          path: |
+            .cache/tt-drc-sample/fetch.json
+            .cache/tt-drc-sample/run.json
+            .cache/tt-drc-sample/cache/manifests/
+            .cache/tt-drc-sample/results/**/*.json
+          if-no-files-found: error

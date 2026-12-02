@@ -11,6 +11,14 @@ Environment:
 
 The check is skipped outside a git checkout and, under pytest-xdist, runs on
 the controller only.
+
+A second tripwire (issue #8502) fails the session at startup unless the
+``klayout_tools`` that this conftest imported came from this checkout's
+``src/``: an interpreter whose editable install points at another checkout
+(the primary ``.venv`` run from a worktree) would otherwise test that other
+checkout's source and report it as this one's result. The check is skipped
+when the checkout has no ``src/klayout_tools`` (a copied conftest) and, under
+pytest-xdist, runs on the controller only.
 """
 
 import os
@@ -21,8 +29,28 @@ from types import SimpleNamespace
 
 import pytest
 
+import klayout_tools
 from klayout_tools import _paths as paths_module
-from klayout_tools import _version_scheme, build_identity
+from klayout_tools import _version_scheme, build_identity, sim_batch_image
+
+
+@pytest.fixture(scope="session")
+def built_wheel(tmp_path_factory):
+    """Build the distribution once for tests that exercise its installed layout."""
+    uv = shutil.which("uv")
+    if uv is None:
+        pytest.skip("needs the `uv` CLI to build a wheel")
+    out = tmp_path_factory.mktemp("dist")
+    build = subprocess.run(
+        [uv, "build", "--wheel", "--out-dir", str(out)],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        timeout=600,
+    )
+    assert build.returncode == 0, f"uv build failed:\n{build.stdout}\n{build.stderr}"
+    (wheel,) = out.glob("*.whl")
+    return wheel
 
 
 @pytest.fixture
@@ -52,7 +80,8 @@ def bare_name_ngspice_resolution(monkeypatch):
     would otherwise fail on a host with no ``ngspice``. Opt in per module with
     ``pytestmark = pytest.mark.usefixtures("bare_name_ngspice_resolution")``.
     Every other name still goes through the real ``which``, so tests gated on
-    their own ``shutil.which("ngspice")`` skip are unaffected.
+    the shared ngspice probe (``tests/helpers/tool_probes.py``, evaluated at
+    import time) are unaffected.
     """
     real_which = shutil.which
 
@@ -72,6 +101,8 @@ def _no_host_sim_backend_default(monkeypatch):
     and submit a real Spot job; the tests that exercise the host default set
     it themselves.
     """
+    # Unit tests resolve fleet configs without accessing a host's live AWS profile.
+    monkeypatch.setattr(sim_batch_image, "read_batch_runner_images", lambda *args: [])
     monkeypatch.delenv("KLT_SIM_BACKEND", raising=False)
     # The same for `klt netlist`'s host default (issue #3182): a host that
     # keeps xschem off itself sets KLT_NETLIST_BACKEND=batch, and a local
@@ -111,6 +142,7 @@ def _tripwire_active(config):
 
 
 def pytest_sessionstart(session):
+    _check_import_origin(session.config)
     if not _tripwire_active(session.config):
         return
     snapshot = _untracked_paths()
@@ -139,3 +171,30 @@ def pytest_sessionfinish(session, exitstatus):
     )
     if int(session.exitstatus) == 0:
         session.exitstatus = 1
+
+
+# --- import-origin tripwire (issue #8502) -------------------------------------
+
+_SRC_ROOT = _REPO_ROOT / "src"
+
+
+def _check_import_origin(config):
+    if hasattr(config, "workerinput"):
+        return
+    expected = _SRC_ROOT.resolve()
+    # A conftest copied into a checkout without this layout has nothing to
+    # compare against.
+    if not (expected / "klayout_tools").is_dir():
+        return
+    imported = Path(klayout_tools.__file__).resolve()
+    if imported.is_relative_to(expected):
+        return
+    raise pytest.UsageError(
+        "klayout_tools was imported from\n"
+        f"  {imported}\n"
+        "but this checkout's tests exercise\n"
+        f"  {expected / 'klayout_tools'}\n"
+        "(issue #8502): the run would silently test another checkout's source. "
+        'Re-run with PYTHONPATH="$PWD/src" or from an environment installed '
+        "for this checkout."
+    )

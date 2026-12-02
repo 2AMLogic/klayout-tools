@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "recipes": [
+    {
+      "name": "abc-area-map",
+      "script": "area.abc",
+      "sha256": "f7ab4fd5aaa2fca7ecbd4809d8f92a17cfcf543e063b26214e359e5c5bdad191"
+    },
+    {
+      "name": "default",
+      "script": null,
+      "sha256": null
+    },
+    {
+      "name": "rewrite-area",
+      "script": "rewrite-area.abc",
+      "sha256": "c11740c484f80ae5186d8d0a7bbe739e5387bc3a1595d17fcd5f9357915e8735"
+    },
+    {
+      "name": "delay-recovery",
+      "script": "delay-recovery.abc",
+      "sha256": "3f3be024567dd9290d5ab8a7feae083331338ba99c81219034be4327928cbac5"
+    }
+  ]
+}

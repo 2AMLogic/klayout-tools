@@ -130,12 +130,45 @@ def test_activ_too_close_to_seal_fails_seal_b(tmp_path):
     assert v["bbox"]["top"] <= 382 * _UM
 
 
+def test_activ_beside_another_activ_island_inside_seal_fails_seal_b(tmp_path):
+    shapes = _clean_shapes()
+    shapes[_ACTIV] = _box(180, 382, 220, 390) + _box(185, 375, 215, 379)
+    report = run_seal_ring_check(_write(tmp_path / "a.gds", shapes), "sg13g2")
+
+    (hit,) = [v for v in report["violations"] if v["rule"] == "Seal.b"]
+    assert "Seal.b_activ" in hit["description"]
+    assert hit["bbox"] == {
+        "left": 181126,
+        "bottom": 379000,
+        "right": 218874,
+        "top": 382000,
+    }
+
+
 def test_short_corner_fails_seal_k(tmp_path):
     shapes = _clean_shapes()
     shapes[_EDGESEAL] = _ring(chamfer=10)  # diagonal ~14 um < 21 um
     report = run_seal_ring_check(_write(tmp_path / "a.gds", shapes), "sg13g2")
 
-    assert _status(report, "Seal.k") == "fail"
+    boxes = [v["bbox"] for v in report["violations"] if v["rule"] == "Seal.k"]
+    assert sorted((b["left"], b["bottom"], b["right"], b["top"]) for b in boxes) == [
+        (0, 0, 10000, 10000),
+        (0, 390000, 10000, 400000),
+        (390000, 0, 400000, 10000),
+        (390000, 390000, 400000, 400000),
+    ]
+
+
+def test_two_solid_edgeseal_fragments_fail_seal_m(tmp_path):
+    shapes = _clean_shapes()
+    shapes[_EDGESEAL] = _box(0, 0, 20, 20) + _box(50, 0, 70, 20)
+    report = run_seal_ring_check(_write(tmp_path / "a.gds", shapes), "sg13g2")
+
+    boxes = [v["bbox"] for v in report["violations"] if v["rule"] == "Seal.m"]
+    assert sorted((b["left"], b["bottom"], b["right"], b["top"]) for b in boxes) == [
+        (0, 0, 20000, 20000),
+        (50000, 0, 70000, 20000),
+    ]
 
 
 def test_two_rings_fail_seal_m(tmp_path):
@@ -197,6 +230,31 @@ def test_cli_requires_layers_or_pdk(tmp_path):
 def test_unknown_pdk_raises(tmp_path):
     with pytest.raises(RingCheckError):
         run_seal_ring_check(_write(tmp_path / "a.gds", _clean_shapes()), "nope")
+
+
+def test_pdk_mode_envelope_has_provenance_and_anchored_file(tmp_path):
+    path = _write(tmp_path / "a.gds", _clean_shapes())
+
+    report = run_seal_ring_check(path, "sg13g2")
+
+    assert report["schema_version"] == 2
+    assert report["file"] == {"path": None, "scope": "external"}
+    assert str(tmp_path) not in json.dumps(report)
+    prov = report["provenance"]
+    assert prov["pdk"]["name"] == "sg13g2"
+    assert prov["pdk"]["source"] == "built-in"
+    assert prov["deck"] is None
+    assert prov["input"]["role"] == "layout"
+
+
+def test_pdk_not_checked_carries_envelope(tmp_path):
+    path = _write(tmp_path / "a.gds", _clean_shapes())
+
+    report = run_seal_ring_check(path, "sky130")
+
+    assert report["status"] == "not_checked"
+    assert report["schema_version"] == 2
+    assert "provenance" in report
 
 
 def test_layers_mode_output_unchanged(tmp_path):

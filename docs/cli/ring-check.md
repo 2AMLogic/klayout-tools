@@ -27,13 +27,13 @@ klt ring-check <file> (--layers <json> | --pdk <pdk>) [--region <json>] [--top <
 - `--top` -- optional. The top cell to check when the stream has more than
   one; omit to check every top cell. A named cell that is absent exits `1`.
 - `--ignore-enclosed` -- optional, off by default. See ["A guard/tap ring
-  usually encloses geometry -- `--ignore-enclosed`"](#a-guardtap-ring-usually-encloses-geometry---ignore-enclosed)
+  usually encloses geometry -- `--ignore-enclosed`"](#a-guardtap-ring-usually-encloses-geometry------ignore-enclosed)
   below; without it, a ring that encloses same-layer geometry (the normal
   case for a ring drawn around a real device) reports `"broken"` even though
   the ring itself is unbroken.
 - `--cells` -- optional, repeatable. An **exact** cell name; restricts the
   ring geometry to the selected cells' subtrees. See ["Scoping the ring to
-  named cells"](#scoping-the-ring-to-named-cells---cells). Omit for no scope
+  named cells"](#scoping-the-ring-to-named-cells------cells). Omit for no scope
   (existing behaviour, unchanged). An empty/whitespace name or a name absent
   from the stream exits `1`.
 - `--format` -- `text` (default, a human-readable summary) or `json`.
@@ -50,7 +50,7 @@ The tool never draws or fixes a seal ring.
 
 | PDK | Checked | Not checked |
 | --- | --- | --- |
-| `sg13g2` (IHP) | `Seal.n` (EdgeSeal enclosed by unbroken Passiv ring), `Seal.b` (Activ space to EdgeSeal-metal1..5/topmetal1..2/activ/psd, 4.9 um), `Seal.k` (45-degree EdgeSeal edge >= 21 um), `Seal.m` (one ring per top cell), plus `Seal.continuity` (EdgeSeal 39/0 is one closed annulus -- a klayout-tools assertion, `source.kind: klayout_tools_derived`, not a kit rule). Source: `libs.tech/klayout/tech/drc/rule_decks/beol/6_10_sealring.drc`. | `Seal.l` (no structures outside EdgeSeal.boundary): listed as `not_checked`. `Seal.m` is approximated per top cell; the kit decks use the CHIP marker. |
+| `sg13g2` (IHP) | `Seal.n` (EdgeSeal enclosed by unbroken Passiv ring), `Seal.b` (Activ space to EdgeSeal-metal1..5/topmetal1..2/activ/psd, 4.9 um), `Seal.k` (45-degree EdgeSeal edge >= 21 um), `Seal.m` (at most one merged EdgeSeal polygon per top cell), plus `Seal.continuity` (EdgeSeal 39/0 is one closed annulus -- a klayout-tools assertion, `source.kind: klayout_tools_derived`, not a kit rule). Source: `libs.tech/klayout/tech/drc/rule_decks/beol/6_10_sealring.drc`. | `Seal.l` (no structures outside EdgeSeal.boundary): listed as `not_checked`. The kit counts disjoint EdgeSeal polygons within the chip extent, including solid fragments. |
 | `sky130` | nothing | The kit ships only a Magic reference generator (`libs.tech/magic/seal_ring_generator`), no rule table or stream cell: `status: "not_checked"`. |
 | `gf180mcu` | nothing | The kit ships a seal-ring pycell generator (`libs.tech/klayout/tech/pymacros/sealring_cells`) but no published rule table: `status: "not_checked"`. |
 
@@ -217,7 +217,7 @@ exactly one hole** -- a proper closed annulus. Every other outcome is a
 
 With `--ignore-enclosed` set, this classification runs on a reduced polygon
 list: any polygon lying strictly inside another polygon's hole is dropped
-first (see [`--ignore-enclosed`](#a-guardtap-ring-usually-encloses-geometry---ignore-enclosed)
+first (see [`--ignore-enclosed`](#a-guardtap-ring-usually-encloses-geometry------ignore-enclosed)
 above), so `polygon_count`/`hole_count` in a resulting violation reflect that
 reduced set, not the raw merge.
 
@@ -252,8 +252,8 @@ both.
 
 ```json
 {
-  "schema_version": 1,
-  "file": "guard_ring.gds",
+  "schema_version": 2,
+  "file": { "path": "guard_ring.gds", "scope": "repo" },
   "layers": [[22, 0], [34, 0]],
   "region_um": null,
   "cells": null,
@@ -273,7 +273,14 @@ both.
       "bbox": { "left": 16000, "bottom": 8000, "right": 20000, "top": 12000 },
       "polygon": [[16000, 8000], [16000, 12000], [20000, 12000], [20000, 8000]]
     }
-  ]
+  ],
+  "provenance": {
+    "klt_version": "0.8.0",
+    "klayout_version": "0.30.13",
+    "pdk": null,
+    "deck": null,
+    "input": { "content_hash": "sha256:…", "role": "layout" }
+  }
 }
 ```
 
@@ -281,8 +288,9 @@ both.
 
 | Field             | Type                          | Description                                                                 |
 | ----------------- | ----------------------------- | --------------------------------------------------------------------------- |
-| `schema_version`  | integer                       | Version of this command's JSON shape (starts at `1`).                       |
-| `file`            | string                        | The input layout path exactly as provided on the command line.              |
+| `schema_version`  | integer                       | Version of this command's JSON shape (`2` since issue #5650, when `file` became an anchored object; `1` emitted a raw string). |
+| `file`            | object                        | The input layout as `{path, scope}`: `{"path": "<repo-relative POSIX path>", "scope": "repo"}` in-repo, `{"path": null, "scope": "external"}` outside (no absolute path is emitted). Same shape as `klt drc`'s `file`. |
+| `provenance`      | object                        | Additive. The shared `provenance` block (`klt_version`, `klayout_version`, `pdk`, `deck`, `input.content_hash`/`input.role`). In `--pdk` mode `provenance.pdk` is `{"name": "<name>", "source": "built-in", "version": null}`; in `--layers` mode it is `null`. |
 | `layers`          | array\<[int, int]\>           | The `--layers` set, as `[layer, datatype]` pairs, in the order given.       |
 | `region_um`       | array\<number\> \| null       | The `--region` clip window `[left, bottom, right, top]` in micrometres, or `null` when omitted. |
 | `cells`           | array\<string\> \| null    | Additive. The effective `--cells` scope (de-duplicated, in the order given), or `null` when no scope was requested. |

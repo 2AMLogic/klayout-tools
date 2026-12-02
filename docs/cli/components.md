@@ -5,7 +5,7 @@ across a caller-selected set of conductor and via layers -- no PDK deck, no
 device recognition.
 
 ```
-klt components <file> --conductors <json> [--vias <json>] [--label-layers <json>] [--region <json>] [--top <cell>] [--format text|json]
+klt components <file> --conductors <json> [--vias <json>] [--label-layers <json>] [--region <json>] [--top <cell>] [--probe <spec>] [--format text|json]
 ```
 
 - `<file>` -- path to a GDSII (`.gds`) or OASIS (`.oas`) file. KLayout
@@ -49,6 +49,10 @@ klt components <file> --conductors <json> [--vias <json>] [--label-layers <json>
 - `--top` -- optional. The top cell to report on when the stream has more
   than one; omit to report every top cell. A named cell that is absent exits
   `1`.
+- `--probe` -- optional, repeatable. A point-to-component lookup as
+  `'name=<id>,layer=<conductor>,x=<um>,y=<um>'` -- see
+  ["Point-to-component probes"](#point-to-component-probes---probe-issue-5552)
+  below.
 - `--format` -- `text` (default, a human-readable summary) or `json`.
 
 ## Boolean qualifiers (`and` / `not`)
@@ -122,6 +126,200 @@ This engine never calls a device extractor and never purges "floating" nets:
 an isolated, unnamed, device-free island with no via and no label still
 survives as its own reported component.
 
+## Point-to-component probes (`--probe`, issue #5552)
+
+Ask which component a point lands on, answered on the very connectivity graph
+this report is built from:
+
+```bash
+klt components assembled.gds \
+  --conductors '[{"name": "li", "layer": [67, 20]}, {"name": "m1", "layer": [68, 20]}]' \
+  --vias '[{"name": "mcon", "layer": [67, 44], "between": ["li", "m1"]}]' \
+  --probe 'name=vdd_pad_a,layer=m1,x=12.4,y=-4.0' \
+  --probe 'name=vdd_pad_b,layer=m1,x=40.0,y=-4.0' \
+  --format json
+```
+
+`--probe` is repeatable; every key (`name`, `layer`, `x`, `y`) is required and
+`name` must be unique. `x`/`y` are micrometres in the top cell's frame and may
+be negative. This is the **same spec grammar** `klt extract --probe` takes --
+with one difference: `layer` here is the `name` of one `--conductors` entry,
+not a deck layer role, because this verb has no deck.
+
+**Why `bbox_um` is not enough.** Two interleaved nets running the length of a
+cell have almost identical bounding boxes, and `labels` only helps where the
+point of interest carries its own unique text (a sub-block pad usually does
+not). Clipping with `--region` around the point loses the component's
+whole-layout identity. A probe returns the id of the component the report
+itself lists, so **two pads prove they are one island when they share
+`component_id`** -- which is what catches a pad that is geometrically placed
+but not electrically joined. Extraction + LVS reports that only as a net
+mismatch; a probe names the pad.
+
+**Not found is not an error.** `found: false` with `component_id: null` is the
+answer for a point on empty space, a point on a *different* conductor only
+(the named conductor is what is probed, so an unrelated net crossing overhead
+on another layer never matches), and a point outside the `--region` crop. The
+command still exits `0`, so a caller can assert on `probes[]` directly.
+
+**On a polygon edge.** The underlying hit test is *inclusive*: a point
+exactly on a shape's edge resolves to that shape's component, and so does a
+point one database unit outside it (two database units out is `found:
+false`). A probe answers "which island is here", not "is this coordinate
+inside that polygon" -- use `klt drc` for geometry assertions at that
+precision.
+
+**Hierarchy.** Every layer is flattened into the top cell's frame before
+connectivity is computed (the same `begin_shapes_rec` flattening the rest of
+this report uses), so a conductor shape drawn inside an instanced child cell
+is part of a top-cell component and a probe at that point returns that
+component's id. There are no subcircuits in this graph to disagree with.
+
+**One top cell.** `component_id` is `"<cell>:<index>"`, scoped to one cell's
+component numbering, so `--probe` needs a single top cell in scope: on a
+multi-top stream, pass `--top` (the error says so).
+
+**JSON.**
+
+```json
+{
+  "probes": [
+    { "name": "vdd_pad_a", "layer": "m1", "x_um": 12.4, "y_um": -4.0,
+      "found": true, "component_id": "TOP:3" },
+    { "name": "vdd_pad_b", "layer": "m1", "x_um": 40.0, "y_um": -4.0,
+      "found": false, "component_id": null }
+  ]
+}
+```
+
+**Compared with `klt extract --probe`.** That flag answers point-to-*net* on a
+device-extraction deck (`--deck sky130|gf180mcu`; see
+[`docs/cli/extract.md`](extract.md#point-to-net-probes---probe-issue-2986)). Where
+a deck exists and purge semantics are acceptable, it is the richer answer --
+it names the net. This flag is the deck-free equivalent: it takes an arbitrary
+conductor/via stack with `and`/`not` qualifiers, and because this engine never
+purges, a floating island still has a `component_id` (the extractor would have
+removed that net and reported `found: false`).
+
+## Kelvin-tap verification (force vs. sense)
+
+A Kelvin (four-terminal) resistor draws its force and sense taps as
+**separate Metal1 islands, each with its own contacts, on the same poly
+head**. `klt lvs` / `klt extract` cannot verify that as four terminals, and
+this is by design: the gf180mcu deck's resistor extractor takes the whole
+`Poly2.not(RES_MK)` head as its contact layer and defines one terminal per
+contact polygon, so every contact on one end joins into one net carrying
+both labels (`F|S`). That join is the correct connectivity answer for a
+two-terminal device model — the deck models no head resistance, so force
+and sense *are* one node to it.
+
+The layout property Kelvin sensing actually needs is different: **the sense
+island is not strapped to the force island by metal.** That is what the two
+`klt components` stacks below check. The layer numbers are gf180mcu's
+(`src/klayout_tools/decks/gf180mcu.py`); the coordinates are those of the
+minimal macro `tests/test_components_kelvin_recipe.py` builds — a 20 × 2 µm
+Poly2 bar whose middle 8 µm is the `RES_MK` body, one force and one sense
+Metal1 pad on each head — which runs both commands verbatim, so the recipe
+cannot drift from the engine. Substitute your own tap coordinates. On a
+larger layout, compare the four probed IDs within each report. Other
+conductor islands can increase `component_count`.
+
+### Metal-only stack
+
+Metal1, Metal2 and Via1 only — no poly. Every tap is its own component
+unless metal strapped them. **Assert: the four taps land in four different
+`component_id`s**. The minimal macro has four components. Probe each tap on
+its own pad. `fl`/`sl` are the left force/sense taps and `sr`/`fr` are the
+right sense/force taps.
+
+```bash
+klt components kelvin.gds \
+  --conductors '[{"name": "metal1", "layer": [34, 0]}, {"name": "metal2", "layer": [36, 0]}]' \
+  --vias '[{"name": "via1", "layer": [35, 0], "between": ["metal1", "metal2"]}]' \
+  --probe 'name=fl,layer=metal1,x=1.5,y=1.0' \
+  --probe 'name=sl,layer=metal1,x=4.5,y=1.0' \
+  --probe 'name=sr,layer=metal1,x=15.5,y=1.0' \
+  --probe 'name=fr,layer=metal1,x=18.5,y=1.0' \
+  --format json
+```
+
+Metal2 is in the stack so that a Metal2 bridge with a Via1 on each tap
+counts as a strap. Metal2 merely crossing overhead, with no via, does not
+([overlap is not connection](#overlap-vs-connection-what-this-engine-actually-asserts)).
+
+### Head-joined stack
+
+The metal-only stack plus the resistor **heads** — Poly2 with the `RES_MK`
+body removed, so the two ends stay separate — joined to Metal1 by Contact.
+Each sense now merges with exactly its own force, through the head. **Assert:
+`fl` and `sl` share a `component_id`, `sr` and `fr` share another, and the
+two differ**. The minimal macro has two components.
+
+```bash
+klt components kelvin.gds \
+  --conductors '[{"name": "metal1", "layer": [34, 0]}, {"name": "metal2", "layer": [36, 0]}, {"name": "head", "layer": [30, 0], "not": [[110, 5]]}]' \
+  --vias '[{"name": "via1", "layer": [35, 0], "between": ["metal1", "metal2"]}, {"name": "contact", "layer": [33, 0], "between": ["metal1", "head"]}]' \
+  --probe 'name=fl,layer=metal1,x=1.5,y=1.0' \
+  --probe 'name=sl,layer=metal1,x=4.5,y=1.0' \
+  --probe 'name=sr,layer=metal1,x=15.5,y=1.0' \
+  --probe 'name=fr,layer=metal1,x=18.5,y=1.0' \
+  --format json
+```
+
+This stack is what catches a **misplaced sense pad**. A sense pad whose
+contact lands on the body (`RES_MK`) instead of the head is outside the
+`not` mask, so its probe still returns `found: true` with a `component_id`
+— a caller asserting only `found` would accept it — but it shares no
+component with its force, so the assertion above fails. The metal-only stack
+alone calls that layout clean.
+
+### Negative control: a strap
+
+Draw a Metal1 bar over one end's force and sense pads and run the metal-only
+command again. Those two taps share a `component_id` while the other end
+stays split. On the minimal macro, `component_count` drops from four to three.
+
+```json
+{
+  "component_count": 3,
+  "probes": [
+    { "name": "fl", "found": true, "component_id": "TOP:0" },
+    { "name": "sl", "found": true, "component_id": "TOP:0" }
+  ]
+}
+```
+
+The head-joined command is unchanged by the strap — those two were already
+one through the head. Same-layer *touching* is a strap too: a sense island
+abutting its force island merges with it.
+
+### What this proves, and what it does not
+
+- **`klt lvs`** — with the reference naming each end by its force pin only
+  (`layout.declared_pins` + `layout.rename_declared_pins` fold the sense
+  label into it, as described in the [LVS request fields](lvs.md#request)
+  and the [`klt extract` declared pin set](extract.md#declared-pin-set---pins-514))
+  — proves device count, `W`/`L` and end identity. It is blind to a
+  force–sense strap.
+- **The metal-only probe** proves force/sense isolation. The head-joined
+  probe proves each sense tap really lands on its own end's head.
+- **Neither proves a four-terminal device compare**: the deck's device is
+  two-terminal by construction, and no `klt lvs` request field reconciles a
+  four-terminal reference. A deck option splitting one head's metal islands
+  into distinct terminals was rejected in issue #8335 — they share one poly
+  head, so a connectivity extractor cannot separate them without a
+  head-resistance model.
+- **The metal-only stack detects Metal1/Via1/Metal2 straps, not a
+  contact-level bridge.** A single Contact spanning both islands is not in
+  that stack, so the four metal tap IDs remain distinct. A pass proves
+  *metal* isolation, never contact isolation, which is a `klt drc`
+  question.
+
+The same two-stack shape applies to gf180mcu's other resistor classes
+(`ppolyf_u_1k`, `rm1`–`rm3`, the dummy variants) and to other PDKs' marked
+resistors: substitute the deck's own body, marker, contact and metal layers.
+Only `ppolyf_u` is transcribed here.
+
 ## JSON schema (the contract)
 
 **JSON is the API.** Human-readable text output is a courtesy; the JSON
@@ -165,7 +363,8 @@ exit codes).
       "labels": [],
       "touches_crop_boundary": false
     }
-  ]
+  ],
+  "probes": []
 }
 ```
 
@@ -183,6 +382,7 @@ exit codes).
 | `dbu_um`          | number (float)           | The input layout's database unit in micrometres, same semantics as `klt layers`.                 |
 | `component_count` | integer                  | `len(components)`.                                                                                |
 | `components`      | array\<object\>          | One entry per connected component. Sorted by `(cell, bbox.left, bbox.bottom, bbox.right, bbox.top)` for deterministic output. |
+| `probes`          | array\<object\>          | Additive field (issue #5552). One entry per `--probe`, in request order; always present, `[]` when none was given. See ["`probes[]` entries"](#probes-entries) below. |
 
 ### `components[]` entries
 
@@ -196,12 +396,23 @@ exit codes).
 | `labels`                | array\<string\>   | Sorted, de-duplicated text strings from any `--label-layers` entry whose text touches this component's geometry. When a `--label-layers` entry declares `conductor`, only that conductor's own shapes in this component are considered (a text on a different conductor's layer that merely overlaps in XY, with no via joining them, is never attributed here); a `--label-layers` entry with no `conductor` matches against every conductor/via layer present in the component. `[]` when no `--label-layers` were given or none touched. |
 | `touches_crop_boundary` | boolean           | `true` when this component's (clipped) bounding box touches the `--region` crop window's edge -- it may continue outside the cropped view. Always `false` when `--region` was omitted. |
 
+### `probes[]` entries
+
+| Field          | Type             | Description                                                                                      |
+| -------------- | ---------------- | ------------------------------------------------------------------------------------------------ |
+| `name`         | string           | The probe's `name` as given, echoed back. Unique within one run.                                 |
+| `layer`        | string           | The probed conductor's `name` as given -- one of `conductors[].name`.                            |
+| `x_um`         | number (float)   | The probe's `x` as given, in micrometres in the top cell's frame.                                |
+| `y_um`         | number (float)   | The probe's `y` as given, in micrometres in the top cell's frame.                                |
+| `found`        | boolean          | `true` exactly when some `components[]` entry owns a shape of the named conductor at that point. `false` for empty space, for a point on a different conductor only, and for a point outside the `--region` crop -- never an error. |
+| `component_id` | string \| null   | The `components[].id` of the component owning that shape, or `null` when `found` is `false`. Always resolvable in this same report's `components[]`. |
+
 ## Exit codes
 
 | Code | Meaning                                                                                                    |
 | ---- | ------------------------------------------------------------------------------------------------------------ |
 | `0`  | Ran successfully -- the components report was produced (even an empty one; this is a report, not a pass/fail check). |
-| `1`  | Failed to run -- bad layout file, malformed `--conductors`/`--vias`/`--label-layers`, an unknown conductor name referenced by a via or by a `--label-layers` entry's `conductor` field, unknown `--top` cell, or malformed `--region`. |
+| `1`  | Failed to run -- bad layout file, malformed `--conductors`/`--vias`/`--label-layers`, an unknown conductor name referenced by a via, by a `--label-layers` entry's `conductor` field or by a `--probe`'s `layer`, unknown `--top` cell, malformed `--region`, a malformed `--probe` spec (missing/unknown/repeated key, non-numeric coordinate, duplicate `name`), or `--probe` with more than one top cell in scope. |
 | `2`  | Usage error (missing argument, bad `--format` value) -- from argparse.                                        |
 
 Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive

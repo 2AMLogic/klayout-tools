@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://2amlogic.com/klayout-tools/schemas/drc-response.schema.json",
-  "title": "klt drc --format json success response, version 2",
-  "description": "Success payload of `klt drc`. Three shapes carry the top-level `schema_version`: a verdict report (3) (curated engine, or `--engine klayout`) carrying `status`/`violations`/`coverage`, and the non-verdict `--list-rules` listing (`mode: \"list_rules\"`, 2), which carries neither, and the `--engine both` cross-check (`mode: \"crosscheck\"`), which embeds two verdict reports unchanged under `reports` plus a `comparison` block. Error envelopes are governed by the shared error contract (docs/json-contract.md) and are out of scope. The `coverage` block `$ref`s coverage.schema.json (the shared work records); resolve it through the sibling file or a schema registry. See docs/cli/drc.md.",
+  "title": "klt drc --format json success response",
+  "description": "Success payload of `klt drc`. Four shapes carry the top-level `schema_version`: a verdict report (3) (curated engine, or `--engine klayout`) carrying `status`/`violations`/`coverage`; the non-verdict `--list-rules` listing (`mode: \"list_rules\"`, 2), which carries none of those; the non-verdict `--engine klayout --list-rule-categories` listing (`mode: \"list_rule_categories\"`, 3, issue #5444), which carries none of those either; and the `--engine both` cross-check (`mode: \"crosscheck\"`), which embeds two verdict reports unchanged under `reports` plus a `comparison` block. Error envelopes are governed by the shared error contract (docs/json-contract.md) and are out of scope. The `coverage` block `$ref`s coverage.schema.json (the shared work records); resolve it through the sibling file or a schema registry. See docs/cli/drc.md.",
   "type": "object",
   "required": ["schema_version"],
   "properties": {
@@ -11,6 +11,7 @@
   "oneOf": [
     {"$ref": "#/$defs/verdict_report"},
     {"$ref": "#/$defs/list_rules_report"},
+    {"$ref": "#/$defs/list_rule_categories_report"},
     {"$ref": "#/$defs/crosscheck_report"}
   ],
   "additionalProperties": true,
@@ -32,7 +33,9 @@
           }
         },
         "deck": {"type": "string", "description": "Curated engine: the deck name (e.g. `sky130`). `--engine klayout`: the deck script's own path."},
+        "top": {"type": "string", "description": "Present only when `--top` named the cell to check (issue #7000): the exact requested top-cell name, recorded verbatim — including on a single-top stream — so `klt drc --check --rerun` replays the recorded scope. Absent on an unscoped run; a report without it reruns with the engine's default scope."},
         "engine": {"type": "string", "enum": ["curated", "klayout"], "description": "`klayout` on a `--engine klayout` report; the curated engine omits it."},
+        "environment": {"type": "object", "description": "`--engine klayout` reports only (the curated engine omits it); always present for that engine (issues #4950/#5844), including a run that tolerated a failed deck via `--allow-deck-errors`: `klayout_binary` is the resolved override path when `--klayout-binary`/`$KLT_KLAYOUT_BINARY` was in force, else the PATH-resolved absolute path of the `klayout` that ran (the bare name when nothing on PATH resolves). `klayout_binary_sha256` (issue #8141) is the lowercase bare-hex SHA-256 of that file -- two builds of one version print the same `-v`, so only the digest tells them apart -- or `null` when the recorded path is not a readable existing file (the bare-name fallback); it hashes whatever the recorded path names, so a wrapper script on `PATH` hashes the wrapper. A `--list-rule-categories` listing records `klayout_binary` only.", "properties": {"klayout_binary": {"type": "string"}, "klayout_binary_sha256": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"}}, "additionalProperties": true},
         "dbu_um": {"type": "number", "description": "Database unit in micrometres; violation coordinates are integers in this unit."},
         "status": {"$ref": "#/$defs/status"},
         "violation_count": {"type": "integer", "minimum": 0},
@@ -48,7 +51,7 @@
           "properties": {"drc__error__count": {"type": "integer", "minimum": 0}},
           "additionalProperties": true
         },
-        "violations_truncated": {"const": true, "description": "`--engine klayout` with `--max-violations N` only (issue #4464): present, `true`, when more than N violations were found so `violations` holds just the first N. Absent on an uncapped or not-exceeded run."},
+        "violations_truncated": {"const": true, "description": "A `--max-violations N` run (either engine; issue #4464 for `--engine klayout`, #8215 for `--engine curated`): present, `true`, when more than N violations were found (after waivers, on the curated engine) so `violations` holds just the first N. Absent on an uncapped or not-exceeded run."},
         "violations_serialized": {"type": "integer", "minimum": 0, "description": "Present with `violations_truncated`: `len(violations)`. `violation_count` stays the true total."},
         "violations": {"type": "array", "description": "Equals `violation_count` entries unless `violations_truncated`.", "items": {"$ref": "#/$defs/violation"}},
         "coverage": {
@@ -62,6 +65,9 @@
         "tile": {"$ref": "#/$defs/tile"},
         "engine_deck_errors": {"$ref": "#/$defs/engine_deck_errors"},
         "coverage_assertion": {"$ref": "#/$defs/coverage_assertion"},
+        "deck_output": {"$ref": "#/$defs/deck_output"},
+        "repeat": {"$ref": "#/$defs/repeat"},
+        "deck_artifacts": {"$ref": "#/$defs/deck_artifacts"},
         "native_deck": {
           "type": "object",
           "description": "`--engine klayout`/`both` without `--deck-file`, when the PDK's family main script (gf180mcu `tech/drc/gf180mcu.drc`) was resolved (issue #4002). Absent otherwise.",
@@ -79,7 +85,7 @@
       },
       "if": {"required": ["engine"], "properties": {"engine": {"const": "klayout"}}},
       "then": {
-        "description": "Native-KLayout report: no `metrics`; `coverage` additionally lists the RDB `rule_categories`. `engine_deck_errors` appears only when --allow-deck-errors tolerated a failed deck run; `coverage_assertion` only when --expect-rule-categories(-file) was given.",
+        "description": "Native-KLayout report: no `metrics`; `coverage` additionally lists the RDB `rule_categories`. `engine_deck_errors` appears only when --allow-deck-errors tolerated a failed deck run; `coverage_assertion` only when --expect-rule-categories(-file) was given; current producers include `deck_output` (issue #6613) on every native report as execution evidence. Older reports may omit it.",
         "properties": {
           "coverage": {"required": ["rule_categories"]},
           "rule_selection": false,
@@ -87,13 +93,14 @@
         }
       },
       "else": {
-        "description": "Curated report: `metrics` is always present; `rule_selection` only for a `--rules` run; the klayout-only fields never appear.",
+        "description": "Curated report: `metrics` is always present; `rule_selection` only for a `--rules` run; the klayout-only fields never appear. `violations_truncated`/`violations_serialized` appear on a `--max-violations N` run that capped the list, as on either engine (#8215).",
         "required": ["metrics"],
         "properties": {
           "engine_deck_errors": false,
           "coverage_assertion": false,
-          "violations_truncated": false,
-          "violations_serialized": false
+          "deck_output": false,
+          "repeat": false,
+          "deck_artifacts": false
         }
       },
       "additionalProperties": true
@@ -115,7 +122,8 @@
             "layout_content_hash": {"type": ["string", "null"]},
             "pdk": {"type": ["object", "null"]},
             "klt_version": {"type": ["string", "null"]},
-            "klayout_version": {"type": ["string", "null"]},
+            "klayout_version": {"type": ["string", "null"], "description": "KLayout version of the curated engine (the pip wheel)."},
+            "native_klayout_version": {"type": ["string", "null"], "description": "KLayout version of the native engine (the standalone binary's own `-v`); may differ from klayout_version."},
             "curated_deck": {"type": ["object", "null"]},
             "native_deck": {"type": ["object", "null"]}
           },
@@ -126,6 +134,11 @@
           "required": ["state", "groups", "unmapped"],
           "properties": {
             "state": {"type": "string", "enum": ["agree_clean", "agree_violations", "disagreement", "not_comparable", "native_unavailable", "engine_failed"]},
+            "reason": {
+              "type": "string",
+              "enum": ["mapping_empty", "group_not_covered", "unmapped_rules_ran"],
+              "description": "Which `not_comparable` cause applies (issue #5720): `mapping_empty` (no group defined for this deck), `group_not_covered` (a mapped group's rules did not all run on both sides), `unmapped_rules_ran` (groups covered, but rules outside the mapping ran on either side). Present on `state: \"not_comparable\"` only; precedence most-fundamental first. See docs/cli/drc.md."
+            },
             "granularity": {"type": "string"},
             "error": {"type": "object", "required": ["message"], "properties": {"message": {"type": "string"}}},
             "groups": {
@@ -187,6 +200,50 @@
       },
       "additionalProperties": true
     },
+    "list_rule_categories_report": {
+      "description": "`--engine klayout --list-rule-categories` (issue #5444): the rule categories the native deck declares, derived by running it under `deck_vars` against a tool-generated EMPTY layout -- independent of any layout being signed off, so it is non-circular input for `--expect-rule-categories-file`. Non-verdict: no `status`, `violations` or `coverage`, and `klt signoff` refuses it as evidence.",
+      "type": "object",
+      "required": ["schema_version", "mode", "engine", "deck_file", "deck_vars", "basis", "rule_category_count", "rule_categories", "limitations", "provenance"],
+      "properties": {
+        "schema_version": {"type": "integer", "const": 3},
+        "mode": {"type": "string", "const": "list_rule_categories"},
+        "engine": {"type": "string", "const": "klayout"},
+        "deck_file": {"type": "string", "description": "The resolved deck script path the listing was made from."},
+        "deck_vars": {
+          "type": "object",
+          "description": "The effective `-rd` script globals the deck ran under, including any defaulted by `--pdk` family resolution. The listing is valid only for this set.",
+          "additionalProperties": {"type": "string"}
+        },
+        "basis": {"type": "string", "const": "empty_layout_run", "description": "How the set was derived. A stable token, so a consumer can tell this derivation from any future one without parsing `limitations`."},
+        "rule_category_count": {"type": "integer", "minimum": 1, "description": "`len(rule_categories)`. Never 0: a report declaring no category fails closed (exit 1)."},
+        "rule_categories": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "description": "Sorted, deduplicated category names, exactly as `--expect-rule-categories-file` wants them.",
+          "items": {"type": "string"}
+        },
+        "limitations": {
+          "type": "array",
+          "minItems": 1,
+          "description": "What this listing does NOT establish -- notably that a category declared only inside a geometry-dependent branch is absent. Fixed per release, never derived from the deck, so a consumer can rely on it being present.",
+          "items": {
+            "type": "object",
+            "required": ["category", "text"],
+            "properties": {
+              "category": {"type": "string"},
+              "text": {"type": "string"}
+            },
+            "additionalProperties": true
+          }
+        },
+        "warnings": {"type": "array", "description": "Same shape a run emits (issue #3816): present only when the deck reads caller-supplied `-rd` globals and no `--deck-var` supplied any of them -- the one way this listing is silently wrong in the same direction a run is.", "items": {"type": "object"}},
+        "environment": {"type": "object", "description": "Always present for this engine (issues #4950/#5844): `klayout_binary` is the resolved override path when `--klayout-binary`/`$KLT_KLAYOUT_BINARY` was in force, else the PATH-resolved absolute path of the `klayout` that ran (the bare name when nothing on PATH resolves).", "properties": {"klayout_binary": {"type": "string"}}, "additionalProperties": true},
+        "native_deck": {"type": "object", "description": "Same additive block a run records (issue #4002) when the PDK's family main script was resolved."},
+        "provenance": {"$ref": "#/$defs/provenance"}
+      },
+      "additionalProperties": true
+    },
     "status": {
       "description": "Verdict token (coverage rollup). `clean`/`clean_partial` exit 0, `violations` exits 3, `not_checked`/`coverage_unknown` exit 4. `malformed_coverage` is mapped by the rollup table but not reachable from a producer that builds its coverage block through the shared helper.",
       "type": "string",
@@ -218,6 +275,12 @@
           },
           "additionalProperties": true
         },
+        "values": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"type": "string"},
+          "description": "Verbatim non-geometry RDB item values in document order, including any KLayout tags. Omitted when the finding has none. Rerun comparison includes these evidence strings."
+        },
         "polygon": {
           "type": ["array", "null"],
           "items": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}
@@ -234,6 +297,15 @@
         "layers_in_stream_without_rules": {"$ref": "#/$defs/strings"},
         "rules_checked": {"$ref": "#/$defs/strings"},
         "rules_skipped": {"$ref": "#/$defs/strings"},
+        "implant_warnings": {
+          "description": "SG13G2 selected cells with unimplanted source/drain active under the curated well checks.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["cell", "description"],
+            "properties": {"cell": {"type": "string"}, "description": {"type": "string"}}
+          }
+        },
         "voltage_domain_warnings": {
           "type": "array",
           "items": {
@@ -318,7 +390,9 @@
       "required": ["kind", "satisfied"],
       "properties": {
         "kind": {"type": "string", "enum": ["expected_rule_categories", "expected_rule_category_names"]},
-        "satisfied": {"type": "boolean"}
+        "satisfied": {"type": "boolean"},
+        "omitted_decks": {"type": ["array", "null"], "items": {"type": "string"}, "description": "Issue #8338: present only on a narrowed GF180 native selection; the decks the selection excluded (`null` when the registry could not be read)."},
+        "unsatisfied_reason": {"const": "unmeasured_deck_selection", "description": "Issue #8338: a matching assertion withheld because the narrowed selection's omitted decks or starts were not measured, or a selected deck never started."}
       },
       "oneOf": [
         {
@@ -340,6 +414,69 @@
           "required": ["kind", "expected_names", "observed_names", "missing_names", "unexpected_names", "satisfied"]
         }
       ],
+      "additionalProperties": true
+    },
+    "deck_artifact_file": {
+      "type": "object",
+      "required": ["sha256", "bytes"],
+      "properties": {
+        "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "bytes": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": false
+    },
+    "deck_artifacts": {
+      "description": "Raw files from this native KLayout execution, retained on explicit request. File names are relative to dir.",
+      "type": "object",
+      "required": ["dir", "files"],
+      "properties": {
+        "dir": {"type": "string"},
+        "files": {
+          "type": "object",
+          "required": ["report.lyrdb", "deck-stdout.log", "deck-stderr.log"],
+          "properties": {
+            "report.lyrdb": {"$ref": "#/$defs/deck_artifact_file"},
+            "deck-stdout.log": {"$ref": "#/$defs/deck_artifact_file"},
+            "deck-stderr.log": {"$ref": "#/$defs/deck_artifact_file"}
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "deck_output": {
+      "description": "The deck's own captured stdout, kept as additive execution evidence on every `--engine klayout` run that produced a report (issue #6613) -- citable, never a verdict change. `stdout` holds the whole log (work-dir paths scrubbed to a placeholder) or, past the 500-line cap, its tail; `line_count` counts the whole captured stdout, so `truncated: true` means `line_count - 500` lines were dropped. Excluded from the `--rerun` diff.",
+      "type": "object",
+      "required": ["stdout", "truncated", "line_count"],
+      "properties": {
+        "stdout": {"type": "string"},
+        "truncated": {"type": "boolean"},
+        "line_count": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": true
+    },
+    "repeat": {
+      "description": "`--engine klayout --repeat N` only (issue #8141): the deck was run `N` times, each in a fresh KLayout process. `stable` is `true` when every run serialized the same `rule_counts`/`violations` (`distinct_marker_sets: 1`); `runs[i]` carries run `i+1`'s `violation_count` and `marker_set_sha256` (the bare-hex SHA-256 of the canonical JSON of those two fields). The rest of the report is run 1's, unchanged, so `status` and the exit code never follow this block; an unstable set also warns on stderr. Compared fields are the serialized ones: under `--max-violations` a difference past the cap shows only through `violation_count`/`rule_counts`. Absent without the flag, and on every `--check --rerun` replay (a single run); excluded from the `--rerun` diff.",
+      "type": "object",
+      "required": ["requested", "stable", "distinct_marker_sets", "runs"],
+      "properties": {
+        "requested": {"type": "integer", "minimum": 1, "maximum": 50},
+        "stable": {"type": "boolean"},
+        "distinct_marker_sets": {"type": "integer", "minimum": 1},
+        "runs": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["violation_count", "marker_set_sha256"],
+            "properties": {
+              "violation_count": {"type": "integer", "minimum": 0},
+              "marker_set_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+            },
+            "additionalProperties": true
+          }
+        }
+      },
       "additionalProperties": true
     },
     "listed_rule": {
@@ -369,12 +506,13 @@
       "additionalProperties": true
     },
     "provenance": {
-      "description": "Shared reproducibility block. `klayout_version_mismatch` is emitted on verdict reports only.",
+      "description": "Shared reproducibility block. `klayout_version_mismatch` is emitted on verdict reports only. For `--engine klayout`, `klayout_version` is the standalone application that ran the deck and `klayout_module_version` (additive, issue #5660) is the pip wheel in klt's own env; for every other engine `klayout_version` is the wheel and `klayout_module_version` is absent.",
       "type": "object",
       "required": ["klt_version", "klayout_version", "pdk", "deck", "input"],
       "properties": {
         "klt_version": {"type": ["string", "null"]},
-        "klayout_version": {"type": ["string", "null"]},
+        "klayout_version": {"type": ["string", "null"], "description": "The KLayout engine that produced this run: the standalone application's own `-v` version for `--engine klayout` (issue #5660), else `klayout.__version__` (the pip wheel, which is the engine for `--engine curated`/`klt lvs`). `null` when unresolvable (no wheel importable, or a soft-failed binary probe with no `--min-klayout-version` declared)."},
+        "klayout_module_version": {"type": ["string", "null"], "description": "Additive (issue #5660), `--engine klayout` only: `klayout.__version__`, the pip wheel in klt's own environment -- recorded so the wheel's version is not lost, without presenting it as the engine that ran the deck."},
         "pdk": {
           "type": ["object", "null"],
           "required": ["name", "source", "version"],

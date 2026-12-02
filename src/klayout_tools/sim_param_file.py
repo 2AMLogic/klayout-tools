@@ -1,7 +1,7 @@
 """``models.param_file`` (issue #4759): a SPICE parameter file (e.g. gf180mcu's
 ``libs.tech/ngspice/design.ngspice``) ``.include``d ahead of the ``.lib``
 cards. Split out of ``sim.py`` / ``sim_staging.py`` to keep the file-size
-ratchet; ``sim.py`` re-exports :func:`_corner_lib_lines`.
+ratchet; ``sim.py`` re-exports :func:`corner_lib_lines`.
 """
 
 from __future__ import annotations
@@ -12,18 +12,21 @@ from typing import Any
 
 from ._provenance import sha256_file
 from .sim_errors import SimError
+from .sim_model_paths import resolve_lib_ref
 
 
 def resolve_param_file(
     points: list[Any],
     models: dict[str, Any],
     request_dir: str,
-    resolve_lib_ref: Callable[[str, dict[str, Any], str], str],
+    resolve_lib_ref: Callable[[str, dict[str, Any], str], str] = resolve_lib_ref,
 ) -> str | None:
     """Resolve ``models.param_file`` with ``models.lib``'s own rule
     (``resolve_lib_ref``), existence-check it up front, and record the absolute
     path on every point. ``None`` when the request does not set the field
-    (points and decks are then untouched)."""
+    (points and decks are then untouched). The default ``resolve_lib_ref`` is
+    :func:`klayout_tools.sim_model_paths.resolve_lib_ref`; a caller may pass
+    its own."""
     ref = models.get("param_file")
     if ref is None:
         return None
@@ -49,7 +52,7 @@ def param_file_environment(
     }
 
 
-def _corner_lib_lines(point: Any, models_lib: str | None) -> list[str]:
+def corner_lib_lines(point: Any, models_lib: str | None) -> list[str]:
     """The ``.lib`` cards selecting this corner's model sections, in
     declaration order -- the one place every generated deck
     (``_write_corner_deck``, ``_write_xyce_deck``, and

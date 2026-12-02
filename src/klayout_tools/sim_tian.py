@@ -68,11 +68,12 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from . import sim_transfer
+from . import sim_measurement_kind, sim_transfer
+from ._jsonnum import is_finite_number
 from .sim_errors import SimError
-from .sim_forms import validate_exclusive_form
+from .sim_forms import normalize_selector as _normalize_voltage
+from .sim_forms import other_forms, validate_exclusive_form
 from .sim_passes import PassResult
-from .sim_transfer_meas import normalize_selector as _normalize_voltage
 
 #: Every accepted ``tian.metric`` token.
 METRICS = (
@@ -118,18 +119,6 @@ _ALLOWED_KEYS = frozenset(
 _SERIES_KEYS = frozenset({"load_node", "source"})
 
 _CURRENT_RE = re.compile(r"^[iI]\(([^\s\x00-\x1f\x7f,()]+)\)$")
-
-#: Every other measurement form an entry must not also declare.
-_OTHER_FORMS = (
-    "spice",
-    "expr",
-    "crossings",
-    "cycle_mean",
-    "energy",
-    "stress",
-    "noise",
-    "transfer",
-)
 
 
 def is_tian(spec: dict[str, Any]) -> bool:
@@ -196,26 +185,24 @@ def validate_form_exclusive(spec: dict[str, Any]) -> bool:
     return validate_exclusive_form(
         spec,
         "tian",
-        _OTHER_FORMS,
+        other_forms("tian"),
         lambda name, spec: validate_tian_spec(name, spec["tian"]),
     )
 
 
 def validate_tian_spec(name: Any, body: Any) -> None:
-    if not isinstance(body, dict):
-        raise SimError(
-            f"measurement '{name}': 'tian' must be an object, e.g. "
+    sim_measurement_kind.validate_form_object(
+        name,
+        body,
+        form="tian",
+        allowed_keys=_ALLOWED_KEYS,
+        example=(
             '{"voltage_pass": "inj_v", "current_pass": "inj_i", '
             '"tv": "v(fv)", "ti": "i(vfi)", "metric": "phase_margin_deg"}, or '
             '"series_injection": {"load_node": "b", "source": "vinj"} in '
             "place of tv/ti"
-        )
-    unknown = sorted(set(body) - _ALLOWED_KEYS)
-    if unknown:
-        raise SimError(
-            f"measurement '{name}': unknown tian key(s) {unknown}; "
-            f"allowed: {sorted(_ALLOWED_KEYS)}"
-        )
+        ),
+    )
     for key in ("voltage_pass", "current_pass"):
         value = body.get(key)
         if not isinstance(value, str) or not value:
@@ -249,12 +236,7 @@ def _validate_from(name: Any, body: dict[str, Any]) -> None:
             "alternative ways to choose the start: declare one"
         )
     value = body[given[0]]
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, (int, float))
-        or not math.isfinite(value)
-        or value <= 0
-    ):
+    if not is_finite_number(value) or value <= 0:
         raise SimError(
             f"measurement '{name}': tian.{given[0]} must be a finite number "
             f"> 0 (got {value!r})"
@@ -320,15 +302,9 @@ def validate_tian_context(
                     f"is not an analysis.passes name (declared: "
                     f"{sorted(p['name'] for p in passes)})"
                 )
-    seen: set[str] = set()
-    for spec in measurements_spec:
-        key = str(spec.get("name")).lower()
-        if key in seen:
-            raise SimError(
-                f"duplicate measurement name '{spec.get('name')}': names must "
-                "be unique when measurements[] declares a tian entry"
-            )
-        seen.add(key)
+    sim_measurement_kind.require_unique_measurement_names(
+        measurements_spec, form="a tian entry"
+    )
 
 
 # --------------------------------------------------------------------------- #

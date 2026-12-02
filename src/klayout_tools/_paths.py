@@ -1,14 +1,16 @@
 """Shared path-resolution, request-loading and small text helpers used across
 the ``klt`` verb modules.
 
-Offers: ``_resolve_relative`` (anchor a user-supplied path at the request's
-directory), ``_load_request_json`` / ``_load_spec_json`` (read a JSON
-request or spec file), ``validate_request_shape`` / ``load_request_arg``
-(request dispatch and shape checks), ``_parse_layer_datatype`` and
-``_validate_via_entries`` (spec parsing), ``_tcl_net_list`` and
-``_count_spef_nets_annotated`` (OpenSTA Tcl helpers), ``resolve_tool_binary``
-(``options.<tool>_binary`` -> ``$KLT_<TOOL>_BINARY`` -> ``PATH``), and
-``fold_spice_continuations`` (SPICE ``+`` continuation fold).
+Offers: ``resolve_relative`` (anchor a user-supplied path at the request's
+directory), ``load_request_json`` / ``load_spec_json`` (read a JSON request or
+spec file), ``validate_request_shape`` / ``load_request_arg`` (request dispatch
+and shape checks), ``parse_layer_datatype``, ``validate_via_entries`` and
+``reject_unknown_keys`` (spec parsing), ``tcl_net_list`` and
+``count_spef_nets_annotated`` (OpenSTA Tcl helpers), ``resolve_tool_binary``
+(``options.<tool>_binary`` -> ``$KLT_<TOOL>_BINARY`` -> ``PATH``).
+
+SPICE line pre-processing (``+`` continuation folding and ``;``/``$`` inline
+comments) used to live here too; it now has its own module, ``_spice_text``.
 """
 
 from __future__ import annotations
@@ -21,8 +23,10 @@ import sys
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
+from ._layer_spec import parse_layer_datatype_strict
 
-def _resolve_relative(path: str, base_dir: str) -> str:
+
+def resolve_relative(path: str, base_dir: str) -> str:
     """Expand env vars/``~`` in ``path``; join relative paths against ``base_dir``."""
     expanded = os.path.expanduser(os.path.expandvars(path))
     if os.path.isabs(expanded):
@@ -65,7 +69,7 @@ def resolve_tool_binary(
     next source: an override the caller believes is in force but is not
     would be worse than not supporting one at all. A value containing a
     path separator is resolved against ``request_dir`` first (via
-    :func:`_resolve_relative`); a bare name is looked up on ``PATH``.
+    :func:`resolve_relative`); a bare name is looked up on ``PATH``.
 
     When nothing resolves (no override given, and no ``fallback_names``
     entry is on ``PATH``): raises ``error_cls`` naming every fallback tried
@@ -86,7 +90,7 @@ def resolve_tool_binary(
             continue
         candidate = value
         if os.sep in value or (os.altsep and os.altsep in value):
-            candidate = _resolve_relative(value, request_dir)
+            candidate = resolve_relative(value, request_dir)
         resolved = shutil.which(candidate)
         if resolved is None:
             raise error_cls(
@@ -112,7 +116,28 @@ def resolve_tool_binary(
     )
 
 
-def _load_request_json(request_path: str, error_cls: type[Exception]) -> Any:
+def _read_json_file(
+    path: str, *, noun: str, missing: str, error_cls: type[Exception]
+) -> Any:
+    """The checks, UTF-8 ``json.load`` and error wrapping shared by
+    :func:`load_request_json` and :func:`load_spec_json`. ``noun`` names the
+    file in the read/parse messages; ``missing`` prefixes the missing-file one."""
+    if not os.path.exists(path):
+        raise error_cls(f"{missing}: {path}")
+    if os.path.isdir(path):
+        raise error_cls(f"not a file: {path}")
+
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, UnicodeDecodeError) as exc:
+        raise error_cls(f"could not read {noun} '{path}': {exc}") from exc
+    except ValueError as exc:
+        # json's over-long-int parse error is a plain ValueError (issue #6233).
+        raise error_cls(f"{noun} '{path}' is not valid JSON: {exc}") from exc
+
+
+def load_request_json(request_path: str, error_cls: type[Exception]) -> Any:
     """Read ``request_path`` and decode it as JSON, raising ``error_cls`` for
     every failure mode a ``load_request`` needs to report: missing file, a
     directory instead of a file, an unreadable/undecodable file, or invalid
@@ -120,44 +145,27 @@ def _load_request_json(request_path: str, error_cls: type[Exception]) -> Any:
 
     Returns whatever :func:`json.load` produced, unvalidated -- callers
     still own the "is this a JSON object" and "are the required fields
-    present" checks, since those (and their exact wording) are genuinely
-    module-specific and some callers reuse them across non-file request
-    sources (stdin, inline JSON) that never reach this function.
+    present" checks (their exact wording is module-specific, and some
+    callers reuse them across stdin/inline sources that never reach here).
     """
-    if not os.path.exists(request_path):
-        raise error_cls(f"file not found: {request_path}")
-    if os.path.isdir(request_path):
-        raise error_cls(f"not a file: {request_path}")
-
-    try:
-        with open(request_path, encoding="utf-8") as handle:
-            return json.load(handle)
-    except (OSError, UnicodeDecodeError) as exc:
-        raise error_cls(f"could not read request file: {exc}") from exc
-    except json.JSONDecodeError as exc:
-        raise error_cls(f"request file is not valid JSON: {exc}") from exc
+    return _read_json_file(
+        request_path, noun="request", missing="file not found", error_cls=error_cls
+    )
 
 
-def _load_spec_json(spec_path: str, error_cls: type[Exception]) -> dict[str, Any]:
+def load_spec_json(spec_path: str, error_cls: type[Exception]) -> dict[str, Any]:
     """Read ``spec_path`` and decode it as a JSON object, raising
     ``error_cls`` for every failure mode ``erc.py``/``power.py``/``mom.py``'s
-    ``run_*`` entry points need to report: missing file, a directory instead
-    of a file, an unreadable/undecodable file, or a JSON value that isn't an
-    object.
+    ``run_*`` entry points report: missing file, a directory instead of a
+    file, an unreadable/undecodable file, invalid JSON, or a non-object.
 
-    Unlike :func:`_load_request_json`, this also enforces "is this a JSON
-    object" itself -- all three ``_load_spec`` callers needed that exact
-    check, so it is folded in here rather than left to each caller.
+    Unlike :func:`load_request_json`, this also enforces "is this a JSON
+    object" itself -- all three callers need that exact check, folded in
+    here rather than left to each caller.
     """
-    if not os.path.exists(spec_path):
-        raise error_cls(f"spec file not found: {spec_path}")
-    if os.path.isdir(spec_path):
-        raise error_cls(f"not a file: {spec_path}")
-    try:
-        with open(spec_path) as f:
-            spec = json.load(f)
-    except (OSError, json.JSONDecodeError) as exc:
-        raise error_cls(f"could not read spec '{spec_path}': {exc}") from exc
+    spec = _read_json_file(
+        spec_path, noun="spec", missing="spec file not found", error_cls=error_cls
+    )
     if not isinstance(spec, dict):
         raise error_cls(f"spec '{spec_path}' must be a JSON object")
     return spec
@@ -166,7 +174,7 @@ def _load_spec_json(spec_path: str, error_cls: type[Exception]) -> dict[str, Any
 ANNOTATION_KEY = "_comment"
 
 
-def _reject_unknown_keys(
+def reject_unknown_keys(
     obj: dict[str, Any],
     allowed: Iterable[str],
     spec_path: str,
@@ -213,30 +221,26 @@ def _reject_unknown_keys(
     )
 
 
-def _parse_layer_datatype(
+def parse_layer_datatype(
     raw: str, spec_path: str, field: str, error_cls: type[Exception]
 ) -> tuple[int, int]:
     """Parse a ``"<layer>/<datatype>"`` string into an ``(layer, datatype)``
     int pair, raising ``error_cls`` with ``field`` named in the message for
-    anything malformed (wrong shape, non-integer parts).
+    anything malformed (wrong shape, non-integer parts, signed numbers).
     """
-    parts = raw.split("/")
-    malformed = error_cls(
-        f"spec '{spec_path}': {field} must be '<layer>/<datatype>' with "
-        f"integer layer/datatype (got {raw!r})"
-    )
-    if len(parts) != 2:
-        raise malformed
     try:
-        return int(parts[0]), int(parts[1])
-    except ValueError as exc:
-        raise malformed from exc
+        return parse_layer_datatype_strict(raw)
+    except ValueError:
+        raise error_cls(
+            f"spec '{spec_path}': {field} must be '<layer>/<datatype>' with "
+            f"integer layer/datatype (got {raw!r})"
+        ) from None
 
 
 ViaEntry = tuple[int, dict[str, Any], str, tuple[int, int], tuple[str, str]]
 
 
-def _validate_via_entries(
+def validate_via_entries(
     spec: dict[str, Any],
     spec_path: str,
     stackup_names: list[str],
@@ -248,7 +252,7 @@ def _validate_via_entries(
     """Validate the ``"vias"`` array shared shape used by ``erc.py``'s and
     ``power.py``'s ``_validate_vias``: default/type-check ``spec["vias"]``,
     require each entry be a JSON object containing ``required_keys``, parse
-    ``"layer"`` via :func:`_parse_layer_datatype`, check that ``"between"``
+    ``"layer"`` via :func:`parse_layer_datatype`, check that ``"between"``
     names two distinct entries from ``stackup_names``, and reject duplicate
     via/stackup names (tracked cumulatively against ``stackup_names``).
 
@@ -271,7 +275,7 @@ def _validate_via_entries(
     for i, entry in enumerate(raw):
         if not isinstance(entry, dict):
             raise error_cls(f"spec '{spec_path}': vias[{i}] must be a JSON object")
-        _reject_unknown_keys(
+        reject_unknown_keys(
             entry,
             ("name", "layer", "between", *extra_allowed_keys),
             spec_path,
@@ -282,7 +286,7 @@ def _validate_via_entries(
             if key not in entry:
                 raise error_cls(f"spec '{spec_path}': vias[{i}] missing {key!r}")
 
-        layer = _parse_layer_datatype(
+        layer = parse_layer_datatype(
             str(entry["layer"]), spec_path, f"vias[{i}].layer", error_cls
         )
 
@@ -308,7 +312,7 @@ def _validate_via_entries(
     return results
 
 
-def _tcl_net_list(names: Iterable[str]) -> str:
+def tcl_net_list(names: Iterable[str]) -> str:
     """Render ``names`` as a brace-quoted Tcl list body (each name wrapped
     ``{...}``, whitespace-joined) -- the standard Tcl idiom for embedding
     arbitrary literal strings in a generated script without word-splitting
@@ -322,7 +326,7 @@ def _tcl_net_list(names: Iterable[str]) -> str:
     return " ".join("{" + name + "}" for name in names)
 
 
-def _count_spef_nets_annotated(
+def count_spef_nets_annotated(
     stdout: str, *, begin: str, end: str, pattern: re.Pattern[str]
 ) -> tuple[int, int, int, int] | None:
     """``(nets_annotated, nets_total, design_nets_annotated,
@@ -352,36 +356,6 @@ def _count_spef_nets_annotated(
     )
 
 
-def fold_spice_continuations(lines: list[str]) -> list[str]:
-    """Fold SPICE ``+`` continuation lines onto the entry they continue.
-
-    ``lines`` is whatever a caller's own pre-pass has already produced (raw
-    lines, comment-stripped lines, or comment-stripped-and-filtered lines --
-    this function does not care). For each entry, if it starts with ``+``
-    (after left-stripping) *and* there is already a previous entry to fold
-    onto, that previous entry is replaced with itself plus a single space
-    plus the continuation's own content (the ``+`` and any leading/trailing
-    whitespace around it dropped); otherwise the entry is appended as-is.
-
-    A ``+``-prefixed entry with nothing preceding it to fold onto (the first
-    entry in ``lines`` starts with ``+``, or every entry before it was
-    itself folded away) is appended verbatim, ``+`` prefix intact, rather
-    than raising or being silently dropped -- callers that want an orphan
-    continuation line dropped (as ``op_sanity.py`` does) filter such
-    unfolded ``+``-prefixed entries out of this function's return value
-    themselves; callers that want it kept as a literal line (``pex.py``,
-    ``netlist_normalize.py``) use the return value as-is.
-    """
-    folded: list[str] = []
-    for line in lines:
-        stripped = line.lstrip()
-        if stripped.startswith("+") and folded:
-            folded[-1] = f"{folded[-1]} {stripped[1:].strip()}"
-        else:
-            folded.append(line)
-    return folded
-
-
 def validate_request_shape(
     data: Any,
     source: str,
@@ -403,10 +377,9 @@ def validate_request_shape(
     return data
 
 
-#: How many leading bytes :func:`looks_like_request_document` reads off a
-#: candidate file to decide whether it is a JSON document. A request document
-#: may legitimately start with whitespace/newlines before its opening ``{``,
-#: so this is generous relative to the single byte actually needed.
+#: Leading bytes :func:`looks_like_request_document` reads off a candidate
+#: file to decide whether it is a JSON document -- generous (vs the single
+#: byte actually needed) because a request may open with whitespace.
 _REQUEST_SNIFF_BYTES = 512
 
 
@@ -415,44 +388,35 @@ def looks_like_request_document(value: str) -> bool:
     input *file* path?
 
     ``klt drc``/``klt extract`` (issue #1867) accept either shape in the same
-    positional slot -- unlike ``klt lvs``, whose positional has only ever been
-    a request document, they predate the convention and already take a layout
-    path there. argparse cannot disambiguate two optional positionals (the
-    first one always wins), so the two forms share one slot and are told apart
-    by *value shape*, never by argument position:
+    positional slot -- they predate the convention and already take a layout
+    path there. argparse cannot disambiguate two optional positionals, so the
+    two forms share one slot and are told apart by *value shape*, never by
+    argument position:
 
     - ``"-"`` -- always a request document read from stdin. A layout stream is
       never read from stdin (KLayout's reader needs a seekable file).
-    - an *existing* file whose first non-whitespace byte is ``{`` -- a request
-      document file. A GDSII stream starts with the binary record header
-      ``00 06 00 02`` and an OASIS stream with ``%SEMI-OASIS``, so no layout
-      this tool can read can be mistaken for one. This check is gated on
-      ``os.path.isfile`` running *first*, so a real layout whose bare
-      filename happens to start with ``{`` (e.g. ``{weird}.gds``, issue
-      #1922) is still routed here for content-sniffing rather than being
-      misread as inline JSON from its name alone.
-    - otherwise, a value whose first non-whitespace character is ``{`` -- an
-      inline JSON object string (or a mistyped/nonexistent path that merely
-      looks like one).
+    - an *existing* file whose first non-whitespace byte is ``{`` -- a
+      request document file (no readable layout starts with ``{``: GDSII
+      starts ``00 06 00 02``, OASIS ``%SEMI-OASIS``). Gated on
+      ``os.path.isfile`` running *first*, so a layout named ``{weird}.gds``
+      (issue #1922) is still content-sniffed, not misread as inline JSON.
+    - otherwise, a value whose first non-whitespace character is ``{`` --
+      inline JSON (or a mistyped/nonexistent path that merely looks like one).
 
-    Everything else (including a path that does not exist and does not start
-    with ``{``) is a layout path, so an unreadable/mistyped layout path still
-    produces the same "file not found" error it always has, rather than a
-    JSON parse error.
+    Everything else (a path that does not exist and does not start with
+    ``{``) is a layout path, so a mistyped one still gets the usual "file
+    not found" error rather than a JSON parse error.
     """
     if value == "-":
         return True
     if os.path.isfile(value):
         # An existing file always wins over the bare-string shape check --
-        # e.g. a layout named "{weird}.gds" must be content-sniffed, not
-        # misclassified as inline JSON just because its name starts with
-        # "{".
+        # e.g. "{weird}.gds" must be content-sniffed, not misread as JSON.
         try:
             with open(value, "rb") as handle:
                 head = handle.read(_REQUEST_SNIFF_BYTES)
         except OSError:
-            # Unreadable: fall through to the layout-path reader, which
-            # reports the read failure in its own vocabulary.
+            # Unreadable: fall through to the layout-path reader's error.
             return False
         return head.decode("utf-8", errors="replace").lstrip()[:1] == "{"
     return value.lstrip()[:1] == "{"
@@ -464,33 +428,42 @@ def load_request_arg(
     error_cls: type[Exception],
     required_fields: tuple[str, ...],
     load_request_fn: Callable[[str], dict[str, Any]],
+    base_dir: str | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Resolve a CLI ``request`` argument into a request dict plus the
     directory relative paths inside it should resolve against.
 
     ``value`` is one of three forms (the convention shared by ``klt lvs``
-    and ``klt functional-verification``):
+    and ``klt functional-verification``): ``"-"`` reads the request JSON
+    document from stdin; a path to an existing, readable file is read via
+    the caller's ``load_request_fn``; anything else is parsed as an inline
+    JSON object string, mirroring ``gen.py``'s ``load_params_arg`` (an
+    existing file always wins first, so this only applies once
+    ``os.path.isfile`` has said no). Relative paths resolve against the
+    file's own directory for the file form, the cwd otherwise.
 
-    - ``"-"`` -- read the request JSON document from stdin. Relative paths
-      inside it resolve against the current working directory, since there
-      is no request *file* to anchor them to.
-    - a path to an existing, readable file -- read and parse that file via
-      the caller's own ``load_request_fn`` (unchanged). Relative paths
-      resolve against the file's own directory, exactly as before.
-    - anything else -- parsed as an inline JSON object string. This mirrors
-      ``klt gen --params``'s ``load_params_arg`` (``gen.py``): an existing
-      file always wins first, so this only applies once ``os.path.isfile``
-      has already said no. Relative paths resolve against the current
-      working directory, same as the stdin form.
+    ``base_dir``, when given, overrides that form-derived anchor for every
+    form; it must exist and be a directory, else ``error_cls`` is raised --
+    never a silent fallback. The request document itself is still read from
+    ``value``; the override changes where relative paths resolve, not where
+    the request is loaded from.
 
     Raises ``error_cls`` for any read/parse/shape failure -- the same
     exception type ``load_request_fn`` raises, so callers do not need to
     distinguish the three forms.
     """
+
+    def _anchor(default: str) -> str:
+        if base_dir is None:
+            return default
+        if not os.path.isdir(base_dir):
+            raise error_cls(f"base directory '{base_dir}' is not a directory")
+        return os.path.abspath(base_dir)
+
     if value == "-":
         try:
             data = json.load(sys.stdin)
-        except json.JSONDecodeError as exc:
+        except ValueError as exc:
             raise error_cls(f"stdin request is not valid JSON: {exc}") from exc
         return (
             validate_request_shape(
@@ -499,18 +472,18 @@ def load_request_arg(
                 error_cls=error_cls,
                 required_fields=required_fields,
             ),
-            os.getcwd(),
+            _anchor(os.getcwd()),
         )
 
     if os.path.isfile(value):
-        return load_request_fn(value), os.path.dirname(os.path.abspath(value))
+        return load_request_fn(value), _anchor(os.path.dirname(os.path.abspath(value)))
 
     if os.path.isdir(value):
         raise error_cls(f"not a file: {value}")
 
     try:
         data = json.loads(value)
-    except json.JSONDecodeError as exc:
+    except ValueError as exc:
         raise error_cls(
             f"request '{value}' is neither an existing file (file not "
             f"found) nor valid inline JSON: {exc}"
@@ -522,5 +495,5 @@ def load_request_arg(
             error_cls=error_cls,
             required_fields=required_fields,
         ),
-        os.getcwd(),
+        _anchor(os.getcwd()),
     )

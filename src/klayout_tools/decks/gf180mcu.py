@@ -22,8 +22,8 @@ the canonical source repository for this issue:
     the opposite way round from ``NP.3b``/``NP.3c``. Only ``NP.1``/``NP.2``/
     ``NP.3a``/``NP.5a``/``NP.5b`` and their ``PP.*`` mirrors are
     transcribed; the per-context splits (``NP.3b``-``NP.3e``, ``NP.4a``/
-    ``NP.4b``, ``NP.5c``/``NP.5d``, ``NP.6``-``NP.12``, and the ``PP.*``
-    equivalents) each key off a ``DNWELL``/``LVPWELL``/``SAB``/butting-edge
+    ``NP.4b``, ``NP.5c``, ``NP.6``-``NP.12``, and the ``PP.*`` equivalents)
+    each key off a ``DNWELL``/``LVPWELL``/``SAB``/butting-edge
     context this deck's curated layer set does not draw.
   - ``drm_07_13.rst`` / ``tables_clear/21_Contact_56.csv`` — 7.12 Contact (``CO.*``)
   - ``drm_07_14.rst`` / ``tables_clear/22_Metaln_58.csv`` — 7.13 Metaln (``Mn.*``,
@@ -250,13 +250,15 @@ are always the real, unmodified DRM values:
   ``v5_xtor`` (112/1) half, which this deck's curated layer set does not
   draw -- so ``Comp`` marked only by ``v5_xtor`` is checked here against the
   3.3V column, exactly as it was before the ``Dualgate`` split.
-- ``comp.width.mv.1``: the PDK deck's ``DF.1a_MV`` additionally excludes the
-  LDMOS drain markers ``mvsd`` (210/0) / ``mvpsd`` (11/39). Both markers are
-  now curated layers (issue #4569, ``MDN.1``/``MDN.14``/``MDP.6``), but a
-  ``DerivedLayer`` selects against one marker and cannot subtract two, so
-  the exclusion is still not modelled: a 5V LDMOS drift region is checked
-  here where the official rule would not check it (conservative: a false
-  positive, never a missed violation).
+- ``comp.width.mv.1``: the PDK deck's ``DF.1a_MV`` excludes the
+  LDMOS drain markers ``mvsd`` (210/0) / ``mvpsd`` (11/39) by boolean
+  clip (``comp_56v.not(mvsd.or(mvpsd))``). Both markers are curated
+  layers (issue #4569, ``MDN.1``/``MDN.14``/``MDP.6``); since issue
+  #5719 the exclusion is modelled with ``DerivedLayer``'s whole-polygon
+  context stage, which matches the official clip wherever the PDK's own
+  LDMOS PCells draw (marked drain COMP lies fully under the marker) but
+  drops a marker-straddling polygon whole where the official rule would
+  check its clipped remainder.
 - ``poly2.space.1``: the official ``PL.3a`` splits into "space on COMP" vs.
   "space on field" sub-cases (context our engine can't distinguish without
   a boolean layer expression); both sub-cases share the same 3.3V value
@@ -289,85 +291,66 @@ are always the real, unmodified DRM values:
   be flagged even though the real DRM's ``Vn.2b`` would flag them (the same
   class of context-collapsing approximation as ``nwell.space.1`` below).
 - ``nwell.space.1``: the official ``NW.2a``/``NW.2b`` split Nwell-to-Nwell
-  spacing by net-potential context (``NW.2a`` 0.6um for equipotential wells
-  that may later be merged, ``NW.2b`` 1.4um for wells at different
-  potentials); our engine has no connectivity/netlist information, only
-  geometry, so it cannot distinguish the two contexts. Approximated using
-  the less strict ``NW.2a`` (equipotential) value across the whole ``Nwell``
-  drawn layer — this means two Nwell shapes at genuinely different
-  potentials, spaced between 0.6um and 1.4um apart, will **not** be flagged
-  even though the real DRM's ``NW.2b`` would flag them.
+  spacing by net-potential context (``NW.2a`` 0.6um equipotential,
+  ``NW.2b`` 1.4um at different potentials); with no netlist the engine
+  cannot tell the two apart, so the less strict ``NW.2a`` value covers the
+  whole ``Nwell`` layer: differently-potentiated wells 0.6-1.4um apart are
+  **not** flagged, though the real DRM's ``NW.2b`` would flag them.
 - ``nwell.enclosing.comp.1``: the official ``DF.4d`` scopes to NCOMP (the
   ``comp`` drawn layer where it overlaps ``Nplus``, i.e. specifically an
   Nwell tap) rather than all of ``comp``; approximated as Nwell enclosing
-  the whole ``comp`` drawn layer, since isolating NCOMP requires the same
-  boolean layer expression (``comp AND Nplus``) our engine does not
-  evaluate.
+  the whole ``comp`` drawn layer, since isolating NCOMP needs the boolean
+  layer expression (``comp AND Nplus``) our engine does not evaluate.
 - ``nplus.space.pcomp.1``/``pplus.space.ncomp.1``: the official ``NP.3a``/
   ``PP.3a`` are one of four well-context splits of the same
   implant-to-opposite-diffusion spacing rule -- ``NP.3b``/``NP.3c`` (and
   their ``PP.*`` mirrors) publish the same 0.16um where the opposite COMP
   sits within 0.43um of an ``LVPWELL``/``Nwell`` edge but a looser 0.08um
   further away, selected by a ``DNWELL``/``LVPWELL`` boolean our engine
-  cannot evaluate. Approximated by applying the stricter 0.16um everywhere
-  (the conservative direction: a 0.08-0.16um gap in the far context is
-  over-flagged, no real violation is missed) -- note this is the *opposite*
-  choice from ``nwell.space.1``/``via*.space.1`` above, which take the less
-  strict value of their own splits, because here the geometric context that
-  selects the looser value is the rarer one. Both also drop the PDK deck's
-  own butted-COMP exclusion (``nplus.not_interacting(ncomp_butted)``, the
-  zero-space ``NP.3d``/``NP.3e`` cases), so a deliberately butted NCOMP/
-  PCOMP pair is flagged here where the official rule permits it. The
-  *checked region* is the real ``PCOMP``/``NCOMP`` boolean via
-  :class:`~klayout_tools.decks.DerivedLayer`, not raw ``Comp`` -- see the
-  rules' own comments for why an unscoped version would be actively wrong.
-  **Well-distance split (issue #3484):** the ``PCOMP`` side of ``NP.3`` is no
-  longer collapsed -- ``nplus.space.pcomp.1`` is the near-well half (a
-  ``PCOMP`` within 0.429um of an ``Nwell``, or touching a ``Dnwell``, at
-  0.16um) and ``nplus.space.pcomp.far.1`` (``NP.3cii``, 0.08um) the exact
-  complement, selected with ``DerivedLayer.context``. The ``Dnwell``/
-  ``LVPWELL`` relaxation ``NP.3bii`` is still not expressed (strict). The
-  mirrored ``pplus.space.ncomp.1`` keeps the flat 0.16um.
+  cannot evaluate. The *checked region* is the real ``PCOMP``/``NCOMP``
+  boolean via :class:`~klayout_tools.decks.DerivedLayer`, not raw ``Comp``
+  -- see the rules' own comments for why an unscoped version would be
+  actively wrong. **Well-distance split (issue #3484):** the ``PCOMP`` side
+  of ``NP.3`` is the near-well half (``nplus.space.pcomp.1``, a ``PCOMP``
+  within 0.429um of an ``Nwell`` or touching a ``Dnwell``, at 0.16um) and
+  ``nplus.space.pcomp.far.1`` (``NP.3cii``, 0.08um) the exact complement,
+  selected whole-polygon with ``DerivedLayer.context``. On the ``NCOMP``
+  side (issue #7970) ``pplus.space.ncomp.1`` follows the pinned deck's own
+  boolean selection through ``band_spec``. In a pure Nwell only Pplus inside
+  the well is measured, at 0.08um in the interior and 0.16um in the band.
+  PP.3a measures the full implant for NCOMP outside pure wells or under LVPWELL.
+  The DNWELL branches (``NP.3bii``, ``PP.3b``) stay strict. All three rules measure
+  against the implant polygons the foundry rules do
+  (``other_layer_selection="not_butted"``, issue #7970): the implant of a
+  butted NCOMP/PCOMP pair (``ncomp_butted``, ``pcomp_butted``; zero-space
+  ``NP.3d``/``NP.3e``) is excluded whole, where it used to be flagged.
 - ``nplus.enclosing.poly2.1``/``pplus.enclosing.poly2.1``: the official
   ``NP.5a``/``PP.5a`` scope to ``ngate``/``pgate``, which the PDK deck's own
   ``main.drc`` derives from four drawn layers plus two well/marker
   subtractions (``ngate = (comp AND nplus).not(nwell OR dnwell_n) AND
   ((poly2 AND comp).not(res_mk))``, and the ``pgate`` mirror) --
   ``DerivedLayer`` expresses a two-layer boolean only; approximated with the
-  two-layer gate region (``poly2 AND comp``), so
-  *every* transistor gate is measured against both implants. A gate of one
-  channel type drawn within 0.23um of the opposite implant is therefore
-  flagged where the official rule would not look at it -- conservative (a
-  false positive on geometry no ``NP.5a``/``PP.5a`` violation can hide in),
-  never a missed violation.
-- ``nplus.enclosing.comp.1``/``pplus.enclosing.comp.1``: the official
-  ``NP.5b``/``PP.5b`` exclude butting edges (``nplus.edges.not
-  (nplus_butted_edges)``) and are relaxed to as little as 0.02um by the
-  ``NP.5c``/``NP.5d`` (``PP.5c``/``PP.5d``) well-context splits for a tap
-  further than 0.43um from an ``LVPWELL``/``Nwell`` edge; neither
-  sub-threshold split is expressible here, so the strict 0.16um is applied
-  to every NCOMP/PCOMP edge this rule actually checks -- **except** (issue
-  #3484) for ``pplus.enclosing.comp.1``'s PCOMP, which is now split by
-  ``DerivedLayer.context``: PCOMP within 0.429um of an ``Nwell`` or touching a
-  ``Dnwell`` stays on the strict 0.16um, the rest moves to
-  ``pplus.enclosing.comp.far.1`` (``PP.5di``, 0.02um). ``NP.5c``/``NP.5d`` and
-  ``PP.5ci`` remain unexpressed (strict). They also measure
-  with KLayout's default ``euclidian`` metric where the official rules use
-  ``projection`` -- again the conservative direction (a corner distance the
-  official rule ignores can be reported, never the reverse). **Unlike
-  ``NP.5b``, whose two sub-cases both resolve to the same 0.16um regardless
-  of well context, ``PP.5b`` itself only ever applies to a PCOMP shape
-  "(1) Inside NWELL (2) outside LVPWELL but inside DNWELL"** -- a PCOMP
-  shape with no ``Nwell``/``Dnwell`` context anywhere instead falls under
-  ``PP.5di``/``PP.5dii`` at the much looser 0.02-0.16um range above,
-  structurally incapable of being correctly checked at a flat 0.16um
-  (issue #2634, confirmed a false positive on ordinary ``ppolyf_u_*``
-  poly-resistor P+ substrate taps against a real fetched
-  ``rule_decks/pplus.drc``). ``pplus.enclosing.comp.1`` therefore also
-  carries ``requires_any_layer=((21, 0), (12, 0))`` (``Nwell``, ``Dnwell``):
-  a layout drawing neither anywhere skips the whole rule rather than
-  misapplying it, while a layout drawing either keeps the approximations
-  above unchanged. ``nplus.enclosing.comp.1`` needs no equivalent gate.
+  two-layer gate region (``poly2 AND comp``), so *every* transistor gate is
+  measured against both implants. A gate of one channel type drawn within
+  0.23um of the opposite implant is therefore flagged where the official rule
+  would not look at it -- conservative (a false positive on geometry no
+  ``NP.5a``/``PP.5a`` violation can hide in), never a missed violation.
+- ``nplus.enclosing.comp.1`` checks NCOMP edges within 0.429um of a pure
+  Nwell boundary at 0.16um (``NP.5di``) and edges deeper inside at 0.02um
+  (``NP.5dii``). On the remaining edges, ``NP.5b`` measures projection
+  against Nplus segments that do not coincide with PCOMP. The Nwell band
+  excludes Pplus-coincident NCOMP edges (#7987). The DNWELL/LVPWELL split
+  (``NP.5c``) retains its strict threshold.
+- ``pplus.enclosing.comp.1`` measures ``PP.5b`` against Pplus edge portions
+  inside Nwell or inside DNWELL and outside LVPWELL. It excludes portions
+  coincident with NCOMP. For PCOMP wholly outside DNWELL, ``PP.5dii``
+  checks portions within 0.429um of a pure Nwell. Both expressions use
+  projection at 0.16um. In the remaining far portion,
+  ``pplus.enclosing.comp.far.1`` drops Nplus-coincident PCOMP edges and
+  measures visible Pplus enclosure by projection at 0.02um (``PP.5di``).
+  The strict fallback still covers in-band Nplus-coincident edges and
+  portions inside both DNWELL and LVPWELL or straddling the DNWELL boundary
+  (#7969). The strict rule requires Nwell or DNWELL somewhere in the layout.
 - ``comp.coverage.1`` (``DF.12``): evaluated flat (no deep/hierarchical
   mode) on merged regions, as the upstream ``comp.rb`` expression
   ``comp.not_interacting(schottky_diode).not(nplus).not(pplus)``. A COMP
@@ -393,7 +376,8 @@ are always the real, unmodified DRM values:
   covered by neither; **D7** only upstream's ``flat`` mode was compared, not
   its ``deep``/tiled modes. ``DF.13`` measures with octagon steps and
   ``DF.14`` with a Euclidean separation, so the two rules do not share one
-  boundary metric.
+  boundary metric. Checked rules report D1 and D3 in
+  ``coverage.approximated_rules`` (issue #5805), even with zero violations.
 - ``bjt.separation.comp.1``: the official ``BJT.3`` scopes to COMP
   "unrelated" to the BJT device (i.e. excludes COMP that is itself part of
   the same bipolar device, a connectivity/netlist notion); our engine has no
@@ -530,28 +514,36 @@ from __future__ import annotations
 
 import dataclasses
 
+from ..drc_butted_diffusion import ButtedEdgeSpec
+from ..drc_edge_band import EdgeBandSpec
+from ..drc_implant_extension import ImplantExtensionSpec
 from . import (
     BipolarDevice,
     CapacitorDevice,
     CapacitorFlavour,
     CapacitorVariant,
     CompCoverageSpec,
-    CutRC,
     DerivedLayer,
     DiodeDevice,
     DrcRule,
     ExtractionDeck,
-    LayerRC,
     MosCapacitorDevice,
     MOSFlavour,
-    ParasiticsDeck,
     ResistorDevice,
     ResistorFlavour,
     RuleProvenance,
     TapDistanceSpec,
     UnsupportedDeviceMarker,
 )
+from .extraction_resistor_well import ResistorWell
 from .gf180mcu_bond_pad import BOND_PAD_GUIDELINE_UNMODELED_RULES
+from .gf180mcu_lvs_provenance import (
+    _GF180MCU_MOS_LVS_SOURCE_PATH,
+    _gf180mcu_lvs_provenance,
+)
+from .gf180mcu_parasitics import PARASITICS  # noqa: F401  (size-split re-export, #5742)
+from .gf180mcu_unmodeled import UNMODELED_DUALGATE_RULES
+from .gf180mcu_untranscribed import UNTRANSCRIBED_RULES
 
 # `RuleProvenance.source_repo`/`.commit` shared by every gf180mcu width/space
 # rule's provenance below (issue #747, piloted on this deck's 26 width/space
@@ -655,6 +647,76 @@ def _gf180mcu_klayout_deck_provenance(source_file: str, rule_id: str) -> RulePro
 # docstring).
 NOMINAL_DBU_UM = 0.001
 
+
+def _tap_distance_spec(
+    well_domain: str, voltage: str, max_distance_um: float
+) -> TapDistanceSpec:
+    return TapDistanceSpec(
+        well_domain=well_domain,
+        voltage=voltage,
+        max_distance_um=max_distance_um,
+        nwell=(21, 0),
+        dnwell=(12, 0),
+        lvpwell=(204, 0),
+        nplus=(32, 0),
+        pplus=(31, 0),
+        res_mk=(110, 5),
+        dualgate=(55, 0),
+        v5_xtor=(112, 1),
+    )
+
+
+def _routing_metal_rules() -> list[DrcRule]:
+    # DRM 7.13 Metaln gives the same minimum for width (Mn.1) and spacing (Mn.2a).
+    scope = "7.13 Metaln"
+    metals = (
+        ("metal1", 34, 230),
+        ("metal2", 36, 280),
+        ("metal3", 42, 280),
+        ("metal4", 46, 280),
+        ("metal5", 81, 280),
+    )
+    return [
+        DrcRule(
+            id=f"{metal}.{check}.1",
+            description=f"minimum {metal} {measurement}",
+            layer=(gds_layer, 0),
+            check=check,
+            threshold_dbu=threshold_dbu,
+            scope=scope,
+            provenance=_gf180mcu_provenance(scope, rule_id),
+        )
+        for metal, gds_layer, threshold_dbu in metals
+        for check, measurement, rule_id in (
+            ("width", "width", "Mn.1"),
+            ("space", "spacing", "Mn.2a"),
+        )
+    ]
+
+
+# D1 and D3 from the module's known approximations, disclosed per checked rule.
+_TAP_DISTANCE_APPROXIMATIONS = (
+    {
+        "class": "whole_polygon_selection",
+        "description": (
+            "D1: selection is of whole active polygons that do not interact "
+            "with the tap reach region, so a long active with one end near a "
+            "tap is legal; the check under-reports monotonically and a "
+            "violation count of 0 does not establish the DRM DF.13/DF.14 "
+            "every-point-within-distance form"
+        ),
+    },
+    {
+        "class": "non_complement_voltage_selection",
+        "description": (
+            "D3: the lv (touching neither v5_xtor nor dualgate) and mv "
+            "(overlapping dualgate) selections are not complements; active "
+            "touching v5_xtor without dualgate is evaluated by neither "
+            "voltage column"
+        ),
+    },
+)
+
 DECK: list[DrcRule] = [
     DrcRule(
         id="poly2.width.1",
@@ -691,6 +753,7 @@ DECK: list[DrcRule] = [
         check="enclosing",
         threshold_dbu=70,  # 0.07 um
         # DRM 7.12 Contact, rule "CO.3": "Poly2 overlap of contact" -> 0.07um
+        other_layer_subtract=((108, 5),),  # PDK deck's `contact.not(sramcore)` (#7960)
         scope="7.12 Contact",  # DRM section this rule is transcribed from (#566)
         provenance=_gf180mcu_provenance("7.12 Contact", "CO.3"),
     ),
@@ -726,23 +789,80 @@ DECK: list[DrcRule] = [
         # column), the `_MV` half of the pair `comp.width.1` above is the
         # `_LV` half of (issue #1110, closing issue #552's DRC gap). The
         # checked region is whole `Comp` polygons that overlap `Dualgate`
-        # (55/0) -- the PDK's own `comp_56v` derivation. Approximation: the
-        # PDK deck's `DF.1a_MV` additionally excludes polygons under the
-        # LDMOS drain markers `mvsd` (210/0) / `mvpsd` (11/39). Both markers
-        # are curated layers since issue #4569, but a `DerivedLayer` selects
-        # against one marker and cannot subtract two, so a 5V LDMOS drift
-        # region drawn on those markers is still checked here where the
-        # official rule would not check it (the conservative direction -- a
-        # false positive, never a missed violation). Threshold value
-        # unmodified.
+        # (55/0) -- the PDK's own `comp_56v` derivation -- with the LDMOS
+        # drain markers excluded (issue #5719): the PDK deck checks
+        # `comp_56v.not(mvsd.or(mvpsd))`, a boolean clip against the joined
+        # `mvsd` (210/0) / `mvpsd` (11/39) regions. `DerivedLayer` has no
+        # boolean-subtraction mode, so the exclusion is the whole-polygon
+        # context stage (issue #3484) instead: a `Comp` polygon touching
+        # either marker is dropped entire. Both derivations agree everywhere
+        # the PDK's own LDMOS PCells actually draw -- `nfet_10v0_asym`'s
+        # marked drain polygons lie fully under the marker, where dropping
+        # whole and clipping agree exactly; before #5719 that PCell's
+        # 0.22um drain stripe was a `comp.width.mv.1` false positive the
+        # caller cannot edit. The documented divergence: a polygon
+        # straddling a marker boundary is dropped whole where the official
+        # rule would still check its outside part -- rare geometry (the
+        # PDK draws drift COMP fully under the marker), accepted over the
+        # status quo's false-positive direction on uneditable PCell
+        # geometry. Context layers absent from the stream contribute an
+        # empty region and never skip the rule, so layouts drawing no LDMOS
+        # markers are checked exactly as before. Threshold value unmodified.
         derived_layer=DerivedLayer(
             base=(22, 0),  # Comp
             sized_by_um=0.0,  # unsized marker, as in the PDK's own deck
             intersect_with=(55, 0),  # Dualgate
             mode="overlapping",
+            # The 10V LDMOS drain markers, joined (boolean OR) and matched
+            # whole-polygon -- see the comment above for why "far" is the
+            # faithful shape this engine can give the PDK's `.not(...)` clip.
+            context_layers=((210, 0), (11, 39)),  # MVSD, MVPSD
+            context_sized_by_um=0.0,
+            context="far",
         ),
         scope="7.5 Comp",  # DRM section this rule is transcribed from (#566)
         provenance=_gf180mcu_klayout_deck_provenance("comp", "DF.1a_MV"),
+    ),
+    DrcRule(
+        id="comp.width.moscap.1",
+        description="minimum COMP width under the MOS-capacitor marker (MOSCAP)",
+        layer=(22, 0),  # Comp
+        check="width",
+        threshold_dbu=1000,  # 1.0 um
+        # DRM 7.5 Comp, rule "DF.1c": "Min. COMP Width for MOSCAP." -> 1.0
+        # (issue #5719 -- before it this rule was neither checked nor
+        # disclosed, so a MOSCAP-marked `Comp` island below 1 um reported
+        # `status: clean` with nothing in the coverage block to warn the
+        # caller, while `MOS_CAP_MK` itself read under
+        # `coverage.layers_in_stream_without_rules`). The checked region is
+        # the boolean AND of `Comp` and the MOS-capacitor marker
+        # `MOS_CAP_MK` (166/5) -- the PDK deck's own
+        # `comp.and(mos_cap_mk)` -- which `DerivedLayer`'s default
+        # `"sized_intersection"` mode expresses exactly: whole marker
+        # polygons touching `Comp`, clipped to `Comp`'s unsized outline.
+        # Unlike the marker-scoped *selection* modes this derivation is
+        # deliberately a clip -- the official rule measures the width of
+        # the clipped shape, marker-cut edges included -- so the
+        # whole-polygon modes would diverge here, not be conservative. A
+        # stream drawing no `MOS_CAP_MK` derives an empty region and skips
+        # the rule like any other missing-layer rule. Not a `DF.1a`-style
+        # `_LV`/`_MV` pair: the PDK deck publishes a single 1 um value,
+        # conditioned on nothing but the marker. `klt gen mos_array`'s own
+        # `w_um` floor (0.42 um) is below this minimum, so the generator
+        # cannot currently emit a MOSCAP-marked device that passes it
+        # (raising the floor is generator work, out of scope for #5719).
+        derived_layer=DerivedLayer(
+            base=(22, 0),  # Comp
+            sized_by_um=0.0,  # unsized marker, as in the PDK's own deck
+            intersect_with=(166, 5),  # MOS_CAP_MK
+        ),
+        scope="7.5 Comp",  # DRM section this rule is transcribed from (#566)
+        provenance=_gf180mcu_klayout_deck_provenance("comp", "DF.1c"),
+        # DF.1c publishes a single value (no 3.3V/5V/6V column split), and
+        # the PDK's own executable deck conditions it on nothing but the
+        # MOS-capacitor marker, so it cannot have read the wrong voltage
+        # column -- see `DrcRule.voltage_independent`.
+        voltage_independent=True,
     ),
     DrcRule(
         id="comp.space.1",
@@ -801,7 +921,10 @@ DECK: list[DrcRule] = [
         other_layer=(33, 0),  # Contact
         check="enclosing",
         threshold_dbu=70,  # 0.07 um
-        # DRM 7.12 Contact, rule "CO.4": "COMP overlap of contact" -> 0.07um
+        # DRM 7.12 Contact, rule "CO.4": "COMP overlap of contact" -> 0.07um.
+        # The PDK deck's CO.4 operand is `contact.not(sramcore)`, both terms
+        # (#7954): a contact inside `SramCore` (108/5) is outside this rule.
+        other_layer_subtract=((108, 5),),
         scope="7.12 Contact",  # DRM section this rule is transcribed from (#566)
         provenance=_gf180mcu_provenance("7.12 Contact", "CO.4"),
     ),
@@ -839,6 +962,7 @@ DECK: list[DrcRule] = [
         layer=(34, 0),  # Metal1 -- the conductor *above* the cut
         other_layer=(33, 0),  # Contact
         check="enclosing",
+        require_containment=True,  # #5915: cut lands on Metal1 only
         threshold_dbu=5,  # 0.005 um
         # DRM 7.12 Contact, rule "CO.6": "Metal1 overlap of contact" ->
         # 0.005um. Re-derived from the PDK's own executable rule deck (see
@@ -891,6 +1015,7 @@ DECK: list[DrcRule] = [
         layer=(34, 0),  # Metal1
         other_layer=(35, 0),  # Via1
         check="enclosing",
+        require_containment=True,  # #5915: cut lands on Metal1 only
         threshold_dbu=0,  # 0.0 um
         # DRM 7.14 Vian (n = 1 to 5), rule "V1.3a": "metal1 overlap of via1"
         # -> 0.0um, i.e. the cut must land on metal1 but needs no margin.
@@ -909,6 +1034,7 @@ DECK: list[DrcRule] = [
         layer=(36, 0),  # Metal2
         other_layer=(35, 0),  # Via1
         check="enclosing",
+        require_containment=True,  # #5915: cut lands on Metal2 only
         threshold_dbu=10,  # 0.01 um
         # DRM 7.14 Vian (n = 1 to 5), rule "V1.4a": "metal2 overlap of via1"
         # -> 0.01um. Re-derived from `rule_decks/via1.drc`, whose V1.4a is
@@ -949,6 +1075,7 @@ DECK: list[DrcRule] = [
         layer=(36, 0),  # Metal2
         other_layer=(38, 0),  # Via2
         check="enclosing",
+        require_containment=True,  # #5915: cut lands on Metal2 only
         threshold_dbu=10,  # 0.01 um
         # DRM 7.14 Vian (n = 1 to 5), rule "V2.3b": "metal2 overlap of via2"
         # -> 0.01um. Re-derived from `rule_decks/via2.drc`, whose V2.3b is
@@ -962,6 +1089,7 @@ DECK: list[DrcRule] = [
         layer=(42, 0),  # Metal3
         other_layer=(38, 0),  # Via2
         check="enclosing",
+        require_containment=True,  # #5915: cut lands on Metal3 only
         threshold_dbu=10,  # 0.01 um
         # DRM 7.14 Vian (n = 1 to 5), rule "V2.4a": "metal3 overlap of via2"
         # -> 0.01um. Re-derived from `rule_decks/via2.drc` (same
@@ -999,6 +1127,7 @@ DECK: list[DrcRule] = [
         layer=(42, 0),  # Metal3
         other_layer=(40, 0),  # Via3
         check="enclosing",
+        require_containment=True,  # #5915: cut lands on Metal3 only
         threshold_dbu=10,  # 0.01 um
         # DRM 7.14 Vian (n = 1 to 5), rule "V3.3b": "metal3 overlap of via3"
         # -> 0.01um. Re-derived from `rule_decks/via3.drc` (same
@@ -1011,6 +1140,7 @@ DECK: list[DrcRule] = [
         layer=(46, 0),  # Metal4
         other_layer=(40, 0),  # Via3
         check="enclosing",
+        require_containment=True,  # #5915: cut lands on Metal4 only
         threshold_dbu=10,  # 0.01 um
         # DRM 7.14 Vian (n = 1 to 5), rule "V3.4a": "metal4 overlap of via3"
         # -> 0.01um. Re-derived from `rule_decks/via3.drc`.
@@ -1071,6 +1201,7 @@ DECK: list[DrcRule] = [
         layer=(81, 0),  # Metal5
         other_layer=(41, 0),  # Via4
         check="enclosing",
+        require_containment=True,  # #5915: cut lands on Metal5 only
         threshold_dbu=10,  # 0.01 um
         # DRM 7.14 Vian (n = 1 to 5), rule "V4.4a": "metal5 overlap of via4"
         # -> 0.01um. Re-derived from `rule_decks/via4.drc`. Scoped, like
@@ -1078,106 +1209,7 @@ DECK: list[DrcRule] = [
         # (Metal5 as the conductor above Via4).
         provenance=_gf180mcu_klayout_deck_provenance("via", "V4.4a"),
     ),
-    DrcRule(
-        id="metal1.width.1",
-        description="minimum metal1 width",
-        layer=(34, 0),  # Metal1
-        check="width",
-        threshold_dbu=230,  # 0.23 um
-        # DRM 7.13 Metaln (n = 1 to 5), rule "Mn.1": "Width" -> 0.23 (n = 1)
-        scope="7.13 Metaln",  # DRM section this rule is transcribed from (#566)
-        provenance=_gf180mcu_provenance("7.13 Metaln", "Mn.1"),
-    ),
-    DrcRule(
-        id="metal1.space.1",
-        description="minimum metal1 spacing",
-        layer=(34, 0),  # Metal1
-        check="space",
-        threshold_dbu=230,  # 0.23 um
-        # DRM 7.13 Metaln (n = 1 to 5), rule "Mn.2a": "Space" -> 0.23 (n = 1)
-        scope="7.13 Metaln",  # DRM section this rule is transcribed from (#566)
-        provenance=_gf180mcu_provenance("7.13 Metaln", "Mn.2a"),
-    ),
-    DrcRule(
-        id="metal2.width.1",
-        description="minimum metal2 width",
-        layer=(36, 0),  # Metal2
-        check="width",
-        threshold_dbu=280,  # 0.28 um
-        # DRM 7.13 Metaln (n = 1 to 5), rule "Mn.1": "Width" -> 0.28 (2 <= n <= 5)
-        scope="7.13 Metaln",  # DRM section this rule is transcribed from (#566)
-        provenance=_gf180mcu_provenance("7.13 Metaln", "Mn.1"),
-    ),
-    DrcRule(
-        id="metal2.space.1",
-        description="minimum metal2 spacing",
-        layer=(36, 0),  # Metal2
-        check="space",
-        threshold_dbu=280,  # 0.28 um
-        # DRM 7.13 Metaln (n = 1 to 5), rule "Mn.2a": "Space" -> 0.28 (2 <= n <= 5)
-        scope="7.13 Metaln",  # DRM section this rule is transcribed from (#566)
-        provenance=_gf180mcu_provenance("7.13 Metaln", "Mn.2a"),
-    ),
-    DrcRule(
-        id="metal3.width.1",
-        description="minimum metal3 width",
-        layer=(42, 0),  # Metal3
-        check="width",
-        threshold_dbu=280,  # 0.28 um
-        # DRM 7.13 Metaln (n = 1 to 5), rule "Mn.1": "Width" -> 0.28 (2 <= n <= 5)
-        scope="7.13 Metaln",  # DRM section this rule is transcribed from (#566)
-        provenance=_gf180mcu_provenance("7.13 Metaln", "Mn.1"),
-    ),
-    DrcRule(
-        id="metal3.space.1",
-        description="minimum metal3 spacing",
-        layer=(42, 0),  # Metal3
-        check="space",
-        threshold_dbu=280,  # 0.28 um
-        # DRM 7.13 Metaln (n = 1 to 5), rule "Mn.2a": "Space" -> 0.28 (2 <= n <= 5)
-        scope="7.13 Metaln",  # DRM section this rule is transcribed from (#566)
-        provenance=_gf180mcu_provenance("7.13 Metaln", "Mn.2a"),
-    ),
-    DrcRule(
-        id="metal4.width.1",
-        description="minimum metal4 width",
-        layer=(46, 0),  # Metal4
-        check="width",
-        threshold_dbu=280,  # 0.28 um
-        # DRM 7.13 Metaln (n = 1 to 5), rule "Mn.1": "Width" -> 0.28 (2 <= n <= 5)
-        scope="7.13 Metaln",  # DRM section this rule is transcribed from (#566)
-        provenance=_gf180mcu_provenance("7.13 Metaln", "Mn.1"),
-    ),
-    DrcRule(
-        id="metal4.space.1",
-        description="minimum metal4 spacing",
-        layer=(46, 0),  # Metal4
-        check="space",
-        threshold_dbu=280,  # 0.28 um
-        # DRM 7.13 Metaln (n = 1 to 5), rule "Mn.2a": "Space" -> 0.28 (2 <= n <= 5)
-        scope="7.13 Metaln",  # DRM section this rule is transcribed from (#566)
-        provenance=_gf180mcu_provenance("7.13 Metaln", "Mn.2a"),
-    ),
-    DrcRule(
-        id="metal5.width.1",
-        description="minimum metal5 width",
-        layer=(81, 0),  # Metal5
-        check="width",
-        threshold_dbu=280,  # 0.28 um
-        # DRM 7.13 Metaln (n = 1 to 5), rule "Mn.1": "Width" -> 0.28 (2 <= n <= 5)
-        scope="7.13 Metaln",  # DRM section this rule is transcribed from (#566)
-        provenance=_gf180mcu_provenance("7.13 Metaln", "Mn.1"),
-    ),
-    DrcRule(
-        id="metal5.space.1",
-        description="minimum metal5 spacing",
-        layer=(81, 0),  # Metal5
-        check="space",
-        threshold_dbu=280,  # 0.28 um
-        # DRM 7.13 Metaln (n = 1 to 5), rule "Mn.2a": "Space" -> 0.28 (2 <= n <= 5)
-        scope="7.13 Metaln",  # DRM section this rule is transcribed from (#566)
-        provenance=_gf180mcu_provenance("7.13 Metaln", "Mn.2a"),
-    ),
+    *_routing_metal_rules(),
     DrcRule(
         id="metaltop.width.1",
         description="minimum metaltop width (standard 6K angstrom thickness)",
@@ -1363,19 +1395,7 @@ DECK: list[DrcRule] = [
         layer=(22, 0),  # Comp -- the checked layer
         check="tap_distance",
         threshold_dbu=0,  # no dbu threshold: the distance is in the spec
-        region_spec=TapDistanceSpec(
-            well_domain="inside",
-            voltage="lv",
-            max_distance_um=20.0,
-            nwell=(21, 0),
-            dnwell=(12, 0),
-            lvpwell=(204, 0),
-            nplus=(32, 0),
-            pplus=(31, 0),
-            res_mk=(110, 5),
-            dualgate=(55, 0),
-            v5_xtor=(112, 1),
-        ),
+        region_spec=_tap_distance_spec("inside", "lv", 20.0),
         # DRM 7.5 Comp, rule "DF.13": "Max distance of Nwell tap (NCOMP inside
         # Nwell) from (PCOMP inside Nwell)" (3.3V column, 20 um). Re-derived from
         # the PDK's executable `comp.rb` (pactive not interacting
@@ -1383,6 +1403,7 @@ DECK: list[DrcRule] = [
         # approximations" note on `comp.tap_distance.nwell.lv.1`.
         scope="7.5 Comp",  # DRM section this rule is transcribed from (#566)
         provenance=_gf180mcu_klayout_deck_provenance("comp", "DF.13_LV"),
+        approximations=list(_TAP_DISTANCE_APPROXIMATIONS),  # D1/D3 (#5805)
     ),
     DrcRule(
         id="comp.tap_distance.psub.lv.1",
@@ -1393,19 +1414,7 @@ DECK: list[DrcRule] = [
         layer=(22, 0),  # Comp -- the checked layer
         check="tap_distance",
         threshold_dbu=0,  # no dbu threshold: the distance is in the spec
-        region_spec=TapDistanceSpec(
-            well_domain="outside",
-            voltage="lv",
-            max_distance_um=20.0,
-            nwell=(21, 0),
-            dnwell=(12, 0),
-            lvpwell=(204, 0),
-            nplus=(32, 0),
-            pplus=(31, 0),
-            res_mk=(110, 5),
-            dualgate=(55, 0),
-            v5_xtor=(112, 1),
-        ),
+        region_spec=_tap_distance_spec("outside", "lv", 20.0),
         # DRM 7.5 Comp, rule "DF.14": "Max distance of substrate tap (PCOMP
         # outside Nwell) from (NCOMP outside Nwell)" (3.3V column, 20 um).
         # Re-derived from the PDK's executable `comp.rb` (nactive minus a diamond
@@ -1413,6 +1422,7 @@ DECK: list[DrcRule] = [
         # docstring's "Known approximations" note on `comp.tap_distance.psub.lv.1`.
         scope="7.5 Comp",  # DRM section this rule is transcribed from (#566)
         provenance=_gf180mcu_klayout_deck_provenance("comp", "DF.14_LV"),
+        approximations=list(_TAP_DISTANCE_APPROXIMATIONS),  # D1/D3 (#5805)
     ),
     DrcRule(
         id="comp.tap_distance.nwell.mv.1",
@@ -1423,19 +1433,7 @@ DECK: list[DrcRule] = [
         layer=(22, 0),  # Comp -- the checked layer
         check="tap_distance",
         threshold_dbu=0,  # no dbu threshold: the distance is in the spec
-        region_spec=TapDistanceSpec(
-            well_domain="inside",
-            voltage="mv",
-            max_distance_um=15.0,
-            nwell=(21, 0),
-            dnwell=(12, 0),
-            lvpwell=(204, 0),
-            nplus=(32, 0),
-            pplus=(31, 0),
-            res_mk=(110, 5),
-            dualgate=(55, 0),
-            v5_xtor=(112, 1),
-        ),
+        region_spec=_tap_distance_spec("inside", "mv", 15.0),
         # DRM 7.5 Comp, rule "DF.13": "Max distance of Nwell tap (NCOMP inside
         # Nwell) from (PCOMP inside Nwell)" (5V/6V column, 15 um). Re-derived
         # from the PDK's executable `comp.rb` (pactive overlapping dualgate and
@@ -1443,6 +1441,7 @@ DECK: list[DrcRule] = [
         # "Known approximations" note on `comp.tap_distance.nwell.mv.1`.
         scope="7.5 Comp",  # DRM section this rule is transcribed from (#566)
         provenance=_gf180mcu_klayout_deck_provenance("comp", "DF.13_MV"),
+        approximations=list(_TAP_DISTANCE_APPROXIMATIONS),  # D1/D3 (#5805)
     ),
     DrcRule(
         id="comp.tap_distance.psub.mv.1",
@@ -1453,19 +1452,7 @@ DECK: list[DrcRule] = [
         layer=(22, 0),  # Comp -- the checked layer
         check="tap_distance",
         threshold_dbu=0,  # no dbu threshold: the distance is in the spec
-        region_spec=TapDistanceSpec(
-            well_domain="outside",
-            voltage="mv",
-            max_distance_um=15.0,
-            nwell=(21, 0),
-            dnwell=(12, 0),
-            lvpwell=(204, 0),
-            nplus=(32, 0),
-            pplus=(31, 0),
-            res_mk=(110, 5),
-            dualgate=(55, 0),
-            v5_xtor=(112, 1),
-        ),
+        region_spec=_tap_distance_spec("outside", "mv", 15.0),
         # DRM 7.5 Comp, rule "DF.14": "Max distance of substrate tap (PCOMP
         # outside Nwell) from (NCOMP outside Nwell)" (5V/6V column, 15 um).
         # Re-derived from the PDK's executable `comp.rb` (nactive overlapping
@@ -1474,6 +1461,7 @@ DECK: list[DrcRule] = [
         # `comp.tap_distance.psub.mv.1`.
         scope="7.5 Comp",  # DRM section this rule is transcribed from (#566)
         provenance=_gf180mcu_klayout_deck_provenance("comp", "DF.14_MV"),
+        approximations=list(_TAP_DISTANCE_APPROXIMATIONS),  # D1/D3 (#5805)
     ),
     DrcRule(
         id="nplus.width.1",
@@ -1553,20 +1541,12 @@ DECK: list[DrcRule] = [
         # zero-distance violation on every single NMOS in any layout -- the
         # "actively wrong, not merely conservative" class of approximation
         # `mim.enclosing.via4.1`'s own note describes, not an acceptable one.
-        # Two approximations remain, both documented in the module
-        # docstring's "known approximations" list: (a) the well context is
-        # collapsed -- NP.3b/NP.3c publish the same 0.16 for PCOMP near a
-        # well edge but a looser 0.08 further away, and our engine cannot
-        # evaluate the `lvpwell`/`dnwell` boolean context that selects
-        # between them, so the stricter 0.16 is applied everywhere
-        # (conservative: over-flags a 0.08-0.16 gap in the far context,
-        # never misses a real violation); (b) the PDK deck excludes `Nplus`
-        # interacting with a butted NCOMP (`np3_nplus =
-        # nplus.not_interacting(ncomp_butted)`, the NP.3d/NP.3e zero-space
-        # butting cases), which needs a three-layer boolean our engine has
-        # no vocabulary for -- so a deliberately butted NCOMP/PCOMP pair is
-        # flagged here where the official rule permits it. Threshold value
-        # unmodified.
+        # The near-well half of NP.3 (`NP.3a`/`NP.3ci`; the far half is
+        # `nplus.space.pcomp.far.1` below), measured against the deck's
+        # `nplus.not_interacting(ncomp_butted)`: the implant of a butted NCOMP/
+        # PCOMP pair is excluded whole (NP.3d/NP.3e permit zero space there) --
+        # `not_butted` (#7970). `Dnwell`/`LVPWELL` unexpressed. Threshold unmodified.
+        other_layer_selection="not_butted",
         derived_layer=DerivedLayer(
             base=(31, 0),  # Pplus, unsized -- `pcomp = comp AND pplus`
             sized_by_um=0.0,
@@ -1609,8 +1589,9 @@ DECK: list[DrcRule] = [
         # Errs strict: the DNWELL branches (`NP.3bii`, inside LVPWELL) are not
         # relaxed (any PCOMP within reach of a `Dnwell` stays on the 0.16
         # near rule), and selection is whole-polygon, so a PCOMP only partly
-        # within reach stays on the near rule. Same butting approximation as
-        # the near rule.
+        # within reach stays on the near rule. Same butted-pair exclusion as
+        # the near rule (`not_butted`, issue #7970).
+        other_layer_selection="not_butted",
         derived_layer=DerivedLayer(
             base=(31, 0),  # Pplus, unsized -- `pcomp = comp AND pplus`
             sized_by_um=0.0,
@@ -1673,27 +1654,33 @@ DECK: list[DrcRule] = [
         other_layer=(32, 0),  # Nplus -- the enclosing side of the `enclosed` check
         check="enclosed",
         threshold_dbu=160,  # 0.16 um
-        # DRM 7.8 Nplus, rule "NP.5b": "Extension beyond COMP for the COMP
-        # (1) inside LVPWELL (2) outside Nwell and DNWELL" -> 0.16 (issue
-        # #2369), i.e. `ncomp.edges.enclosed(nplus_edges, 0.16.um,
-        # projection)` in `rule_decks/nplus.drc`. Spelled the same way here:
-        # the checked region is the real NCOMP boolean (`Comp` AND `Nplus`,
-        # via `DerivedLayer`) and the enclosing `other_layer` is `Nplus`, so
-        # only diffusion this implant actually covers is measured -- an
-        # unscoped `Nplus`-encloses-`Comp` check would instead flag every
-        # PCOMP that happens to touch `Nplus` (and, via the zero-overlap
-        # escape term, the whole of any COMP polygon shared by a butted
-        # NCOMP/PCOMP pair). Two approximations: (a) the PDK deck excludes
-        # butting edges (`np5b_nplus_slct = nplus.edges.not
-        # (nplus_butted_edges)`) and scopes by well context (NP.5c/NP.5d
-        # relax the extension to 0.02 for a tap far from an LVPWELL/Nwell
-        # edge), neither expressible here, so the strict 0.16 is applied to
-        # every NCOMP edge including a butted one; (b) the official check
-        # uses the `projection` metric while our `enclosed_check` uses
-        # KLayout's default `euclidian`, which additionally measures
-        # corner-to-corner distances -- the conservative direction (it can
-        # report a corner the official rule ignores, never the reverse).
-        # Threshold value unmodified.
+        # DRM 7.8 Nplus, rule "NP.5b": "Extension beyond COMP for the COMP (1)
+        # inside LVPWELL (2) outside Nwell and DNWELL" -> 0.16 (issue #2369),
+        # i.e. `ncomp.edges.enclosed(np5b_nplus, 0.16.um, projection)` in
+        # `rule_decks/nplus.drc`. Spelled the same way here: the checked region
+        # is the real NCOMP boolean (`Comp` AND `Nplus`, via `DerivedLayer`)
+        # and the enclosing `other_layer` is `Nplus`, so only diffusion this
+        # implant actually covers is measured -- an unscoped
+        # `Nplus`-encloses-`Comp` check would instead flag every PCOMP that
+        # happens to touch `Nplus` (and, via the zero-overlap escape term, the
+        # whole of any COMP polygon shared by a butted NCOMP/PCOMP pair).
+        # `band_spec` (issue #7955) adds the deck's `NP.5di`/`NP.5dii` split
+        # per edge: within 0.429um of the boundary of a pure Nwell (one
+        # touching no DNWELL) this 0.16 stands, deeper inside only 0.02 is
+        # required. `butted_spec` (issue #7970) gives `NP.5b` its operand and
+        # metric on the edges outside that split: `Nplus` edges coincident
+        # with a PCOMP edge are not measured, the rest is measured by
+        # `projection`. Remaining approximations: this module's docstring.
+        band_spec=EdgeBandSpec(
+            context_layers=((21, 0),),  # Nwell
+            exclude_layers=((12, 0),),  # DNWELL
+            band_width_um=0.429,
+            inner_threshold_dbu=20,  # 0.02 um, NP.5dii
+            mask_layers=((31, 0),),  # Pplus edges; the interior's `Nplus` too
+        ),
+        butted_spec=ButtedEdgeSpec(  # NP.5b: `nplus.edges.not(nplus_butted_edges)`
+            side="other", mask_layers=((31, 0),), mask_intersect=(22, 0)
+        ),
         derived_layer=DerivedLayer(
             base=(32, 0),  # Nplus, unsized -- `ncomp = comp AND nplus`
             sized_by_um=0.0,
@@ -1754,10 +1741,20 @@ DECK: list[DrcRule] = [
         # mirror is *not* a pure transposition of the Nplus table: PP.3b/
         # PP.3c order their sub-cases the other way round from NP.3b/NP.3c,
         # which is why each side is transcribed from its own DRM table.
-        # Same two approximations as its Nplus twin (collapsed well context,
-        # butting cases PP.3d/PP.3e not excluded) -- see that rule's comment
-        # and the module docstring's "known approximations" list. Threshold
-        # value unmodified.
+        # `PP.3ci` holds an NCOMP part at least 0.429um inside a pure `Nwell`
+        # to 0.08; PP.3cii measures the outer band at 0.16. Both clip the
+        # selected Pplus to the pure well. PP.3a measures the full selected
+        # implant against NCOMP under LVPWELL or outside pure wells at 0.16.
+        # The separate DNWELL statements (PP.3b) remain unexpressed.
+        other_layer_selection="not_butted",
+        band_spec=EdgeBandSpec(
+            context_layers=((21, 0),),  # Nwell
+            exclude_layers=((12, 0),),  # DNWELL
+            band_width_um=0.429,
+            inner_threshold_dbu=80,  # 0.08 um, PP.3ci
+            band_metrics="euclidian",
+            strict_layers=((204, 0),),  # LVPWELL
+        ),
         derived_layer=DerivedLayer(
             base=(32, 0),  # Nplus, unsized -- `ncomp = comp AND nplus`
             sized_by_um=0.0,
@@ -1806,50 +1803,35 @@ DECK: list[DrcRule] = [
         other_layer=(31, 0),  # Pplus -- the enclosing side of the `enclosed` check
         check="enclosed",
         threshold_dbu=160,  # 0.16 um
-        # DRM 7.9 Pplus, rule "PP.5b": "Extension beyond COMP for COMP (1)
-        # Inside NWELL (2) outside LVPWELL but inside DNWELL" -> 0.16 (issue
-        # #2369), i.e. `pcomp.edges.enclosed(pplus_edges, 0.16.um,
-        # projection)` in `rule_decks/pplus.drc`. The `Pplus` mirror of
-        # `nplus.enclosing.comp.1` above, with PCOMP (`Comp` AND `Pplus`) as
-        # the derived checked region, and carrying the same two
-        # approximations (butting edges not excluded, `euclidian` rather
-        # than `projection` metric). Threshold value unmodified.
-        #
-        # UNLIKE `nplus.enclosing.comp.1` above, this rule's 0.16um
-        # threshold is NOT context-independent -- confirmed a false
-        # positive by issue #2634. The official `PP.5b` only covers `Pplus`
-        # "(1) Inside NWELL (2) outside LVPWELL but inside DNWELL"
-        # (`pp5b_pplus = pp5b_pplus_slct.and(nwell).join(
-        # pp5b_pplus_slct.not(lvpwell).and(dnwell))` in `pplus.drc`); a
-        # `PCOMP` shape with no `Nwell`/`Dnwell` context anywhere instead
-        # falls under `PP.5di`/`PP.5dii` ("outside DNWELL"), whose own
-        # threshold is only 0.02um unless the shape sits within 0.429um of
-        # a pure (non-`Dnwell`-overlapping) `Nwell` -- exactly the ordinary
-        # poly-resistor P+ substrate-tap case gf180-ldo's `divider`/
-        # `passives` cells hit, each already DRC-clean on the PDK's own
-        # deck. (`nplus.enclosing.comp.1`'s mirror, `NP.5b`, has no such
-        # split: its own two sub-cases -- "(1) inside LVPWELL (2) outside
-        # Nwell and DNWELL" -- both resolve to the same 0.16um, verified
-        # directly against a real fetched `rule_decks/{nplus,pplus}.drc`:
-        # the identical 0.11um-extension geometry reports 0 `PP.5b` findings
-        # but 4 `NP.5b` findings.) Modelling `PP.5di`/`PP.5dii`'s own
-        # 0.429um-proximity split needs a three-input derivation this
-        # engine's `DerivedLayer` has no mode for (see its docstring), so
-        # `requires_any_layer` below narrows scope instead: a layout that
-        # draws neither `Nwell` nor `Dnwell` anywhere has no PCOMP shape
-        # `PP.5b` can apply to, so the whole rule is skipped rather than
-        # misapplied at this flat, too-strict threshold. A layout that
-        # draws either layer anywhere keeps this rule's pre-#2634 behaviour
-        # unchanged (still approximate per the two approximations above,
-        # just no longer firing on well-free layouts).
+        # DRM 7.9 Pplus, rules "PP.5b" and "PP.5dii": "Extension beyond COMP"
+        # (issue #2369), i.e. `pcomp.edges.enclosed(pp5b_pplus, 0.16.um,
+        # projection)` and `pp_5d_background.enclosing(pp_5dii_foreground,
+        # 0.16.um, projection)` in `rule_decks/pplus.drc`. The `Pplus` mirror
+        # of `nplus.enclosing.comp.1` above, with PCOMP (`Comp` AND `Pplus`)
+        # as the derived checked region. `extension_spec` (issue #7969) measures
+        # both expressions on the *edges* of that region, one marker per
+        # offending edge portion: `PP.5dii` holds a PCOMP wholly outside DNWELL
+        # to this 0.16 only where its edges are not Nplus-coincident and lie
+        # within 0.429um of a pure Nwell -- the rest of the same tap is
+        # `pplus.enclosing.comp.far.1` below -- and `PP.5b` holds every PCOMP
+        # edge to this 0.16 against the Pplus edge portions that are not
+        # NCOMP-coincident and lie inside Nwell, or outside LVPWELL and inside
+        # DNWELL. The well-free gate and the approximations left are in this
+        # module's docstring.
         requires_any_layer=((21, 0), (12, 0)),  # Nwell, Dnwell
+        extension_spec=ImplantExtensionSpec(
+            nwell=(21, 0),  # Nwell
+            dnwell=(12, 0),  # Dnwell -- a well touching it is not "pure"
+            band_um=0.429,  # the PDK deck's own `sized(0.429.um)`
+            selection="near",
+            comp=(22, 0),  # Comp -- `ncomp = comp AND nplus` marks a butted edge
+            nplus=(32, 0),  # Nplus -- `PP.5dii` drops the PCOMP edges it coincides with
+            lvpwell=(204, 0),  # LVPWELL
+        ),
         derived_layer=DerivedLayer(
             base=(31, 0),  # Pplus, unsized -- `pcomp = comp AND pplus`
             sized_by_um=0.0,
             intersect_with=(22, 0),  # Comp
-            context_layers=((21, 0), (12, 0)),  # Nwell, Dnwell
-            context_sized_by_um=0.429,  # the PDK deck's own `sized(0.429.um)`
-            context="near",
         ),
         scope="7.9 Pplus",  # DRM section this rule is transcribed from (#566)
         provenance=_gf180mcu_klayout_deck_provenance("pplus", "PP.5b"),
@@ -1862,7 +1844,7 @@ DECK: list[DrcRule] = [
         id="pplus.enclosing.comp.far.1",
         description=(
             "minimum Pplus implant extension beyond PCOMP (p-type diffusion) "
-            "at least 0.429um from any Nwell/Dnwell"
+            "on the edges outside DNWELL and more than 0.429um from a Nwell"
         ),
         layer=(31, 0),  # Pplus -- reporting identity, shared with the rules above
         other_layer=(31, 0),  # Pplus -- the enclosing side of the `enclosed` check
@@ -1870,22 +1852,23 @@ DECK: list[DrcRule] = [
         threshold_dbu=20,  # 0.02 um
         # DRM 7.9 Pplus, rule "PP.5di": "Extension beyond COMP: For Outside
         # DNWELL (i) For Pplus to NWELL space >= 0.43um for Pfield or LVPWELL
-        # tap" -> 0.02 (issue #3484), i.e. `pcomp.outside(dnwell).edges.not(
-        # nplus_edges).not(nwell_n_dn.sized(0.429.um))` enclosed by Pplus
-        # edges at 0.02 in `rule_decks/pplus.drc`. The far half of the split
-        # whose near half is `pplus.enclosing.comp.1` above
-        # (`DerivedLayer.context`; the strict `PP.5dii`/`PP.5b` 0.16 stays
-        # there). Errs strict exactly like `nplus.space.pcomp.far.1`: PCOMP
-        # within reach of any `Dnwell` (the `PP.5ci`/`PP.5cii` branches) is
-        # not relaxed, and selection is whole-polygon. Euclidian metric where
-        # the official rule is `projection`, as for the near rule.
+        # tap" -> 0.02 (issue #3484), i.e. `pp_5d_background.enclosing(
+        # pp_5di_foreground, 0.02.um, projection)` in `rule_decks/pplus.drc`.
+        # The complement of `PP.5dii` on the same PCOMP edges (issue #7969):
+        # the edges of a PCOMP wholly outside DNWELL more than 0.429um from a
+        # pure Nwell. Portions inside the band use the strict rule. The far
+        # check drops Nplus-coincident PCOMP edges and measures by projection.
+        butted_spec=ButtedEdgeSpec(side="checked", mask_layers=((32, 0),)),
+        extension_spec=ImplantExtensionSpec(
+            nwell=(21, 0),  # Nwell
+            dnwell=(12, 0),  # Dnwell
+            band_um=0.429,  # the PDK deck's own `sized(0.429.um)`
+            selection="far",
+        ),
         derived_layer=DerivedLayer(
             base=(31, 0),  # Pplus, unsized -- `pcomp = comp AND pplus`
             sized_by_um=0.0,
             intersect_with=(22, 0),  # Comp
-            context_layers=((21, 0), (12, 0)),  # Nwell, Dnwell
-            context_sized_by_um=0.429,
-            context="far",
         ),
         scope="7.9 Pplus",  # DRM section this rule is transcribed from (#566)
         provenance=_gf180mcu_klayout_deck_provenance("pplus", "PP.5di"),
@@ -2454,136 +2437,10 @@ _EFUSE_UNMODELED_RULES: dict[str, str] = {
     "EF.22b": "edge-length test on the derived `anode` region",
 }
 
-#: Upstream `esd.rb` / `guard_ring.rb` rule ids this deck knowingly does not
-#: transcribe, with the reason each is out of reach of the existing check kinds
-#: (issue #3792). `UNMODELED_RULES` below surfaces every key (plus the MT30/MSLOT
-#: ids) as `coverage.unmodeled_rules` (informational, not graded, so `status` stays
-#: `clean`). Remove an id when its rule is added.
-UNTRANSCRIBED_RULES: dict[str, str] = {
-    "ESD.3a": "measured to NCOMP, a derived layer (COMP inside Nplus), not a drawn one",
-    "ESD.3b": (
-        "`esd.not_outside(pcomp)`: PCOMP is derived and the rule is a "
-        "min/max-space polygon selector"
-    ),
-    "ESD.4a": (
-        "edge-to-edge enclosure of NCOMP edges filtered by `not_interacting(pcomp)`"
-    ),
-    "ESD.6": "needs `tgate` edges (MOS gate recognition) and a projection check",
-    "ESD.7": "`esd.not_outside(pcomp)`: PCOMP is derived",
-    "ESD.9": "`esd.not_overlapping(dualgate)`: no polygon-selector check kind",
-    "ESD.10": "needs LVS_IO (119/5) and a COMP & ESD derivation",
-    "ESD.pl": "needs `tgate` edges (MOS gate recognition) on Dualgate poly",
-    "GR.1": (
-        "`guard_ring_mk.not_in(comp.interacting(guard_ring_mk))`: no "
-        "polygon-selector check kind"
-    ),
-    "GR.3": "`guard_ring_comp.not_in(pplus)`: no polygon-selector check kind",
-    "GR.4": "metal width restricted to `not_outside(guard_ring_mk)` shapes",
-    "GR.6": "COMP width restricted to `not_outside(guard_ring_mk)` shapes",
-    "GR.11": "`guard_ring_mk.not_interacting(pad)`: no polygon-selector check kind",
-    # `ldnmos.rb` / `ldpmos.rb` (issue #4569); transcribed: MDN.1, MDN.14, MDP.6
-    "MDN.2a": "connectivity-aware `conn_space` (same-potential MVSD space)",
-    "MDN.2b": "connectivity-aware `conn_space` (different-potential MVSD space)",
-    "MDN.3a": (
-        "`mvsd.enclosed(poly_mdn)` on the derived `poly_mdn` (Poly2 & "
-        "LDMOS_XTOR & Dualgate & NCOMP)"
-    ),
-    "MDN.3b": "max channel length on the derived `ldnmos` region (`poly_mdn - mvsd`)",
-    "MDN.4a": "channel width on the derived `ldnmos` gate-end edges",
-    "MDN.4b": "channel width on the derived `ldnmos` gate-end edges",
-    "MDN.5ai": (
-        "derived PCOMP/NCOMP interaction "
-        "(`pcomp_mdn.not_interacting(ncomp)`) and MVSD polygon output"
-    ),
-    "MDN.5aii": (
-        "derived PCOMP/NCOMP interaction (`pcomp_mdn.interacting(ncomp)`) "
-        "and MVSD polygon output"
-    ),
-    "MDN.5b": "spacing from the derived `ldnmos_source` region",
-    "MDN.5c": "sized-extents and `separation(pcomp)` selector on derived NCOMP",
-    "MDN.6": "Boolean union of NCOMP/Poly2/MVSD minus Dualgate; NCOMP is derived",
-    "MDN.6a": (
-        "`ncomp_ld.enclosed(dualgate)`: NCOMP is a derived layer (COMP inside Nplus)"
-    ),
-    "MDN.7": "derived NCOMP/NGATE Boolean union minus LDMOS_XTOR",
-    "MDN.7a": (
-        "`dualgate.not_outside(ldmos_xtor)` polygon selector plus a "
-        "`dualgate & mvsd` term"
-    ),
-    "MDN.8a": "connectivity-aware `conn_separation` (same-potential Nwell)",
-    "MDN.8b": "connectivity-aware `conn_separation` (different-potential Nwell)",
-    "MDN.9": "separation to `ncomp.not_interacting(mvsd)`: NCOMP is derived",
-    "MDN.10a": (
-        "width on `poly2 & dualgate & ldmos_xtor.interacting(mvsd)`, a derived region"
-    ),
-    "MDN.10b": "edge selection on derived NCOMP and Poly2 edges",
-    "MDN.10c": "min/max (`!=`) enclosure of derived NCOMP edges",
-    "MDN.10d": "min/max field-poly space on derived NCOMP and sized regions",
-    "MDN.10ei": "separation from `pcomp.not_interacting(ncomp)`: derived PCOMP/NCOMP",
-    "MDN.10eii": "separation from `pcomp.interacting(ncomp)`: derived PCOMP/NCOMP",
-    "MDN.10f": "`interacting(..., 2)` count selector on derived Poly2 minus Nplus",
-    "MDN.11": (
-        "min/max overlap on the derived LDMOS_XTOR & MVSD & COMP & Poly2 & Nplus region"
-    ),
-    "MDN.12": "enclosure of derived NCOMP in the drain direction (`transparent` mode)",
-    "MDN.13a": "finger-length selector on the derived `poly_mdn - mvsd` region",
-    "MDN.13b": "count selectors on derived source/drain regions",
-    "MDN.13c": "count selectors on derived source/drain regions",
-    "MDN.13d": "`pcomp.holes` guard-ring covering count selectors",
-    "MDN.15a": "width on the derived `comp & ldmos_xtor & dualgate & mvsd` region",
-    "MDN.15b": (
-        "`contact.interacting(ncomp_mdn & mvsd) - (ncomp & mvsd)`: derived NCOMP"
-    ),
-    "MDN.17": "`pcomp.holes` guard-ring recommendation on derived regions",
-    "MDP.1": (
-        "`mvpsd.enclosed(poly_mdp)` on the derived `poly_mdp` (Poly2 & "
-        "PCOMP inside LDMOS_XTOR)"
-    ),
-    "MDP.1a": "max channel length on the derived `ldpmos` region",
-    "MDP.2": "channel width on the derived `ldpmos` gate-end edges",
-    "MDP.3": "non-broken Nplus guard-ring (`nplus.holes`) polygon selectors",
-    "MDP.3ai": "separation from `ncomp.not_interacting(pcomp)`: derived NCOMP/PCOMP",
-    "MDP.3aii": "separation from `ncomp.interacting(pcomp)`: derived NCOMP/PCOMP",
-    "MDP.3b": "separation between derived NCOMP and PCOMP-in-DNWELL regions",
-    "MDP.3c": "`separation(pcomp.inside(dnwell))` selector on derived NCOMP",
-    "MDP.3d": "metal-gap edge-length test on derived NCOMP",
-    "MDP.4": "guard-ring edge/metal-gap test on derived PCOMP",
-    "MDP.4a": "separation between derived PCOMP and `dnwell & dualgate & ldmos_xtor`",
-    "MDP.4b": "DNWELL edge `centers` and `pcomp.holes` selectors",
-    "MDP.5": "Boolean union of PCOMP/Poly2/MVPSD minus Dualgate; PCOMP is derived",
-    "MDP.5a": (
-        "`pcomp.inside(ldmos_xtor).enclosed(dualgate & ldmos_xtor)`: PCOMP is derived"
-    ),
-    "MDP.6a": "`ldmos_xtor.not_covering(dualgate)`: no polygon-selector check kind",
-    "MDP.7": "separation to `nwell.outside(ldmos_xtor)`: polygon selector on Nwell",
-    "MDP.8": (
-        "separation to `ncomp.outside(ldmos_xtor)`: derived NCOMP and polygon selector"
-    ),
-    "MDP.9a": (
-        "width on `poly2.inside(dnwell & dualgate & ldmos_xtor)`, a derived region"
-    ),
-    "MDP.9b": "edge selection on derived Poly2 edges",
-    "MDP.9c": "min/max (`== 0.2um`) enclosure of COMP by derived Poly2 edges",
-    "MDP.9d": "min/max field-poly space on derived sized MVPSD & PCOMP region",
-    "MDP.9ei": "separation from the derived non-butted NCOMP region",
-    "MDP.9eii": "separation from the derived butted NCOMP region",
-    "MDP.9f": "`interacting(..., 2)` count selector on derived Poly2 minus Pplus",
-    "MDP.10": "min/max (`== 0.4um`) MVPSD overlap of the derived channel region",
-    "MDP.10a": "connectivity-aware `conn_space` (different-potential MVPSD space)",
-    "MDP.10b": "connectivity-aware `conn_space` (same-potential MVPSD space)",
-    "MDP.11": "enclosure of PCOMP edges by MVPSD edges: PCOMP is derived",
-    "MDP.12": "DNWELL enclosure of derived NCOMP guard ring",
-    "MDP.13a": "finger-length selector on derived Poly2 & PCOMP region",
-    "MDP.13b": "count selectors on derived source/drain regions",
-    "MDP.13c": "count selectors on derived source/drain regions",
-    "MDP.15": (
-        "separation between DNWELLs selected by `covering(mvpsd)` polygon selector"
-    ),
-    "MDP.16a": "width on the derived `comp.inside(mvpsd)` region",
-    "MDP.16b": "`contact.interacting(pcomp inside mvpsd)` selector: derived PCOMP",
-    "MDP.17a": "latch-up guard-ring recommendation on derived MVPSD/NCOMP regions",
-    "MDP.17c": "latch-up guard-ring recommendation on derived DNWELL/NCOMP regions",
-}
+# `UNTRANSCRIBED_RULES` (the esd.rb/guard_ring.rb/MDN./MDP. untranscribed
+# disclosures) lives in :mod:`.gf180mcu_untranscribed` -- data only, split
+# out for the per-file size ratchet; re-exported here, so importers of
+# `klayout_tools.decks.gf180mcu.UNTRANSCRIBED_RULES` are unaffected.
 
 
 #: Official gf180mcu DRM rule ids this curated deck knowingly does *not*
@@ -2690,58 +2547,8 @@ LAYER_NAMES: dict[tuple[int, int], str] = {
     (210, 0): "MVSD",
     (11, 39): "MVPSD",
     (226, 0): "LDMOS_XTOR",
+    (108, 5): "SramCore",
 }
-
-#: Official gf180mcu rule ids this curated deck knowingly does *not*
-#: transcribe (issue #3791): the Dualgate (`dualgate.drc`) rules that need
-#: compound/cross-layer expressions `DrcRule` cannot evaluate (DV.1, DV.3,
-#: DV.6-DV.9) and the 5V/6V `_MV` columns of the Comp/Poly2/Nwell/LPW
-#: families, of which only DF.1a/DF.3a/DF.13/DF.14 are transcribed. Listed as
-#: `coverage.unmodeled_rules` so a `clean` verdict on a Dualgate layout is not
-#: read as full 5V/6V coverage. Remove an id here when its rule is added.
-_UNMODELED_DUALGATE_RULES: tuple[str, ...] = (
-    "DF.15a_MV",
-    "DF.15b_MV",
-    "DF.16_MV",
-    "DF.17_MV",
-    "DF.19_MV",
-    "DF.1b_MV",
-    "DF.2a_MV",
-    "DF.3c_MV",
-    "DF.4a_MV",
-    "DF.4b_MV",
-    "DF.4c_MV",
-    "DF.4d_MV",
-    "DF.4e_MV",
-    "DF.5_MV",
-    "DF.6_MV",
-    "DF.7_MV",
-    "DF.8_MV",
-    "DV.1",
-    "DV.3",
-    "DV.6",
-    "DV.7",
-    "DV.8",
-    "DV.9",
-    "LPW.1_MV",
-    "LPW.2a_MV",
-    "LPW.2b_MV",
-    "NW.1a_MV",
-    "NW.1b_MV",
-    "NW.2a_MV",
-    "NW.2b_MV",
-    "NW.5_MV",
-    "NW.6_MV",
-    "NW.7_MV",
-    "PL.1_MV",
-    "PL.1a_MV",
-    "PL.2_MV",
-    "PL.3b_MV",
-    "PL.4_MV",
-    "PL.5a_MV",
-    "PL.5b_MV",
-    "PL.7_MV",
-)
 
 #: Everything this deck knowingly does not transcribe (`coverage.unmodeled_rules`):
 #: ESD/guard-ring #3792, 10V LDMOS #4569, MT/MSLOT #3796, Metal1-5 EOL #3968,
@@ -2753,7 +2560,7 @@ UNMODELED_RULES: tuple[str, ...] = tuple(
             *_EFUSE_UNMODELED_RULES,
             *_MT_MSLOT_UNMODELED_RULES,
             *_METAL_EOL_UNMODELED_RULES,
-            *_UNMODELED_DUALGATE_RULES,
+            *UNMODELED_DUALGATE_RULES,
             *BOND_PAD_GUIDELINE_UNMODELED_RULES,
         )
     )
@@ -2797,16 +2604,16 @@ UNMODELED_VOLTAGE_MARKERS: dict[tuple[int, int], str] = {
     (55, 0): (
         "Dualgate (55/0) marks gf180mcu's 5V/6V thick-oxide voltage domain. "
         "This curated deck models it for the DF.1a/DF.3a COMP width/space "
-        "rules, the Dualgate DV.2/DV.5 width/space rules (issue #3791) and "
+        "rules, the Dualgate DV.2/DV.5 width/space rules (issue #3791), "
         "(issue #1111) MOS device recognition/model binding "
-        "(nfet_06v0/pfet_06v0 under --pdk) only; the other Dualgate DV rules "
-        "and _MV columns are listed in coverage.unmodeled_rules, and every "
-        "other DRC rule still "
-        "applies the 3.3V/_LV thresholds regardless of Dualgate's presence "
-        "(e.g. DF.6 COMP extend beyond gate 0.24 vs. 0.40, PL.5a/PL.5b field "
-        "poly to COMP 0.10 vs. 0.30 -- all in um, and neither transcribed in "
-        "this deck yet). The DF.13/DF.14 tap-distance rules read it as the "
-        "MV (15 um) selector (comp.tap_distance.{nwell,psub}.mv.1)."
+        "(nfet_06v0/pfet_06v0 under --pdk) and (issue #8351) the "
+        "ppolyf_u_{1k,2k,3k}_6p0 poly-resistor selection; the other Dualgate "
+        "DV rules and _MV columns are listed in coverage.unmodeled_rules, and "
+        "every other DRC rule still applies the 3.3V/_LV thresholds regardless "
+        "of Dualgate's presence (e.g. DF.6 COMP extend beyond gate 0.24 vs. "
+        "0.40, PL.5a/PL.5b field poly to COMP 0.10 vs. 0.30 -- all in um, and "
+        "neither transcribed in this deck yet). The DF.13/DF.14 tap-distance rules "
+        "read it as the MV (15 um) selector (comp.tap_distance.{nwell,psub}.mv.1)."
     ),
 }
 
@@ -2910,9 +2717,9 @@ UNMODELED_VOLTAGE_MARKERS: dict[tuple[int, int], str] = {
 # distinguish -- there is no per-instance layer marking "this cap uses the
 # 1.5fF option" the way `requires`/`excludes` narrows other device classes
 # below). `topmin1_metal` for `5LM` is `Metal4` (46/0, `metal4.not(metal4_res)`
-# in the official deck; this curated deck does not model `metal4_res`, the
-# separately-marked-resistor exclusion -- an unmodelled, narrow gap, mirrors
-# the "curated starter subset" scope guard elsewhere in this file).
+# in the official deck; this curated deck does not subtract `metal4_res` from
+# the plate (it extracts `rm4` separately, #8354) -- an unmodelled, narrow gap,
+# mirrors the "curated starter subset" scope guard elsewhere in this file).
 #
 # `top_plate`/`bottom_plate` are `FuseTop`/`Metal4`. `Metal4` is part of this
 # deck's `metals` connectivity stack (#220) -- `extract.py`'s bottom-plate
@@ -2946,12 +2753,10 @@ UNMODELED_VOLTAGE_MARKERS: dict[tuple[int, int], str] = {
 #                          poly mark; this is the layer the DRC deck's own
 #                          `hres.drc` rule file keys off)
 #
-# The one resistor device modelled below is `ppolyf_u` -- the DRM's "P+ poly,
-# unsalicided" precision resistor (DRM chapter "10.0 Analog Device Related
-# Rules", and `magic/gf180mcuD.tech`'s device list comment
-# "#  ppolyf_u  resistor (P+ poly, unsalicided)"). The official KLayout LVS
-# deck derives and extracts it (`lvs/rule_decks/res_derivations.lvs` +
-# `res_extraction.lvs`) as:
+# `ppolyf_u` is the DRM's "P+ poly, unsalicided" precision resistor
+# ("10.0 Analog Device Related Rules"; also `magic/gf180mcuD.tech`). KLayout
+# LVS derives and extracts it in `lvs/rule_decks/res_derivations.lvs` and
+# `res_extraction.lvs`:
 #
 #     ppoly_exclude   = comp.join(res_exclude).join(nplus)
 #     ppolyf_u_layer  = pplus.and(poly2).and(sab).and(res_mk)
@@ -2989,10 +2794,10 @@ UNMODELED_VOLTAGE_MARKERS: dict[tuple[int, int], str] = {
 #   ldmos_xtor, schottky_diode) is **not** modelled -- none of those layers
 #   are in this curated starter subset. A resistor-marked poly segment also
 #   carrying one of them extracts as `ppolyf_u` rather than being excluded.
-# - The terminal ("C") region is `Poly2` minus the recognised body rather
-#   than upstream's `poly2.not(res_mk).not(plfuse)`; the two agree except on
-#   marked poly this deck does not recognise as a resistor, which stays
-#   ordinary connected poly here rather than being cut out of connectivity.
+# - The terminal ("C") region starts as Poly2 minus the recognised body.
+#   Unrecognised marked poly stays connected. SB.10 (`poly2.enclosing.sab.1`)
+#   requires 220 nm of Poly2 around SAB. Both poly entries declare that
+#   enclosure to keep leads separate (#5889, docs/cli/extract.md).
 #
 # `ppolyf_u_1k` (issue #299): the high-sheet-rho flavour `ppolyf_u`'s own
 # `excludes` above rules out. The official LVS deck's own `res_derivations.lvs`
@@ -3013,40 +2818,20 @@ UNMODELED_VOLTAGE_MARKERS: dict[tuple[int, int], str] = {
 #     when '3k'  extract_devices(resistor_with_bulk('ppolyf_u_3k', 3000, BResistor), ..)
 #     end
 #
-# i.e. a drawn `Resistor`-marked poly segment is geometrically identical
-# regardless of which of the three sheet-rho values it is meant to model --
-# the same "no per-instance layer marking distinguishes the option" situation
-# `EXTRACTION_DECK.capacitors`' MiM density note above already documents for
-# `POLY_RES`'s sibling `MIM_CAP` option. Wiring all three as separate
-# `ResistorDevice` entries would therefore have every one of them recognise
-# the *same* drawn shape and each cut it out of `poly` in turn -- three
-# duplicate `R` devices across one physical resistor, not three selectable
-# flavours a layout can actually distinguish between. So exactly **one**
-# `ResistorDevice` entry is wired below, mirroring the upstream deck's own
-# structure (one region, one `case POLY_RES` selection at build time, never
-# three simultaneous devices) -- but, unlike before issue #595, that one
-# entry now carries all three named flavours via `flavour_option="poly_res"`/
-# `flavours=(...)`, so a caller who knows their design was built against the
-# `2k`/`3k` interpretation can select it explicitly
-# (`klt extract --deck-option poly_res=2k`) instead of being stuck with
-# whichever flavour the deck happens to default to. The **default** stays the
-# PDK's own default absent an override: `gf180mcu.lvs` sets
-# `POLY_RES = $poly_res || '1k'` when the invoking flow does not override it,
-# and (like the MiM density default cited above) this is independently
-# confirmed as the default *this specific PDK build* ships by open_pdks'
-# `gf180mcu.json` variant-description string, `"...2fF MiM + 1k high sheet
-# rho poly"`. Selecting `2k`/`3k` only ever changes this entry's *reported*
-# name/sheet-rho -- it is still exactly one recognised device per drawn
-# segment, never three, and a caller who never passes `--deck-option
-# poly_res=...` sees the identical `ppolyf_u_1k`-at-1000-ohm/sq extraction
-# this deck reported before #595, byte-for-byte.
+# The three values share one drawn geometry (like `MIM_CAP` above), so one
+# entry carries all three via `flavour_option="poly_res"` (#595). Default: the
+# PDK's `POLY_RES = $poly_res || '1k'` (open_pdks: "...1k high sheet rho poly").
+# Like upstream it requires `SAB` + `Resistor`, not `Pplus`.
 #
-# Unlike the base `ppolyf_u` entry, `ppolyf_u_h` above does **not** `.and()`
-# `Pplus`: the official H-POLY-RES derivation recognises this flavour off
-# `SAB`/`RES_MK`/`Resistor` alone (narrowed only by `not(comp)`/`not(nplus)`/
-# `not(dnwell)`), so `ppolyf_u_1k` below mirrors that by requiring `SAB` +
-# `Resistor` (its own high-sheet-rho marker) without also requiring `Pplus`,
-# deliberately not adding a stricter condition the real deck does not apply.
+# `ppolyf_u_1k_6p0` (issue #8351): upstream splits that body on `dualgate`
+# (55/0) -- `ppolyf_u_h` is `.not(dualgate)`, `ppolyf_u_6p0_h` is
+# `.and(dualgate)` -- and extracts the latter as `ppolyf_u_{1k,2k,3k}_6p0`.
+# Inside DNWELL (#8355, `CONSIDER_DN_DW_FEATURES`) `ppolyf_u[_6p0]_dw_h =
+# poly2.and(res_mk).and(dnwell).and(resistor)...` (no SAB) extracts as
+# `ppolyf_u_<n>k[_6p0]_dw` with `'W' => dnwell`. Each of the four is its own
+# `poly_res` family, so a reference mixing them is satisfiable. DNWELL is
+# judged per whole body (`ResistorWell`): a body crossing its edge is
+# neither, as upstream's one-head fragments extract nothing.
 #
 # Drawn metal resistors `rm1`/`rm2`/`rm3` and the `tm6k`/`tm9k`/`tm11k`/
 # `tm30k` top-metal flavour set (issue #1640, the gf180mcu counterpart of
@@ -3097,6 +2882,16 @@ UNMODELED_VOLTAGE_MARKERS: dict[tuple[int, int], str] = {
 # `+rsh_rm1=0.09` / `+rsh_tm6k=60e-3` etc. process-corner parameters (see
 # below), which agree bit-for-bit.
 #
+# `rm4` (issue #8354) is newer than that pin: at `f6eeac7` (this module's
+# `_GF180MCU_LVS_COMMIT`) `res_derivations.lvs` adds `rm4_res =
+# metal4.and(metal4_res)` (`metal4_res` 110/14) and `res_extraction.lvs`
+# extracts `resistor('rm4', 0.09, NResistor)` `unless METAL_LEVEL` is
+# `4LM`/`3LM`/`2LM`, and `sm141064.ngspice` declares `.subckt rm4` with
+# `rsh_rm4=0.09`. On 4LM, Metal4 is the top metal, so the PDK reports a
+# marked Metal4 strip as `tm*` there; this 5LM deck reports it as `rm4`
+# (measured: 6x1 um strip, `tm11k` 0.24 ohm native 4LM vs `rm4` 0.54 ohm
+# native 5LM/6LM and here). `rm5` (marked Metal5 on 6LM) is not modelled.
+#
 # Marker layers, from `layers_definitions.lvs`:
 #
 #     metal1_res  110/11  (`metal1_res = get_polygons(110, 11)`)
@@ -3126,13 +2921,13 @@ UNMODELED_VOLTAGE_MARKERS: dict[tuple[int, int], str] = {
 # here where upstream would cut it -- a narrow, undrawn-in-practice corner
 # (a resistor terminal and a MiM cap plate sharing the same Metal5 polygon).
 #
-# `rm1`/`rm2`/`rm3`/`tm6k`/`tm9k`/`tm11k`/`tm30k` open research item
+# `rm1`-`rm4`/`tm6k`/`tm9k`/`tm11k`/`tm30k` open research item
 # (resolves this issue's own open item 1, mirroring #1621's identical gate
 # for sky130): **unlike** sky130's `res_generic_mN` bare-`.model`-only
 # carve-out, gf180mcu's own vendored ngspice model tree
 # (`libs.tech/ngspice/sm141064.ngspice`, the same file
 # `pdk_models.py`'s module docstring already cites for `ppolyf_u`) declares a
-# real two-terminal `.subckt` for **every one** of these seven device names,
+# real two-terminal `.subckt` for **every one** of these eight device names,
 # confirmed by direct inspection of a real fetched `gf180mcuB` install:
 #
 #     .subckt rm1 1 2 r_length=l r_width=w dtemp=0 par=1 s=1
@@ -3140,7 +2935,7 @@ UNMODELED_VOLTAGE_MARKERS: dict[tuple[int, int], str] = {
 #       rb 1 2 r='r_temp*r_n*(r_rsh0+...)'
 #     .ends rm1
 #
-# (and identically-shaped `.subckt rm2`/`rm3`/`tm6k`/`tm9k`/`tm11k`/`tm30k`
+# (and identically-shaped `.subckt rm2`-`rm4`/`tm6k`/`tm9k`/`tm11k`/`tm30k`
 # blocks), each keyed by the same `r_length`/`r_width` call-site parameter
 # convention `ppolyf_u`/`ppolyf_u_1k` already use (`_RESISTOR_PARAM_STYLE`).
 # Further cross-checked against the same install's reference CDL testcases
@@ -3150,7 +2945,7 @@ UNMODELED_VOLTAGE_MARKERS: dict[tuple[int, int], str] = {
 # `+rsh_rm1=0.09` / `+rsh_tm6k=60e-3` process-corner parameters (in
 # `sm141064.ngspice`, same file) agree with `res_extraction.lvs`'s own
 # `0.09`/`0.06` literals above. So -- unlike sky130's five metal-resistor
-# classes -- all seven of these gf180mcu classes **do** get a
+# classes -- all eight of these gf180mcu classes **do** get a
 # `_RESISTOR_MODEL_TABLE` binding entry (see `pdk_models.py`).
 #
 # `tm6k`/`tm9k`/`tm11k`/`tm30k` share *identical* recognition geometry
@@ -3257,56 +3052,55 @@ UNMODELED_VOLTAGE_MARKERS: dict[tuple[int, int], str] = {
 #   disambiguation benefit (the marked diffusion side already decides
 #   whether the device exists).
 
-# `RuleProvenance` for `EXTRACTION_DECK`'s device-recognition entries (issue
-# #904, Epic #711 Phase 3a -- the gf180mcu counterpart of sky130's own
-# `_sky130_lvs_provenance`/issue #868). `source_repo`/`commit` are the same
-# companion KLayout LVS deck repo/pin this module's own resistor/capacitor/
-# diode derivation comments above already cite ("a real fetched PDK install:
-# volare enable gf180mcu c6d73a35f524070e85faff4a6a9eef49553ebc2b") --
-# distinct from `_GF180MCU_PDK_COMMIT` (`de3240d`), which pins the *DRM*
-# repo the DRC-side rules above transcribe from, and from
-# `_GF180MCU_KLAYOUT_DRC_DECK_COMMIT` (different repo *and*, since issue
-# #3429, a different pin: the DRC-side re-derivation cites `f6eeac7` against
-# the *DRC* rule decks, `klayout/tech/drc/...`, not the LVS ones below).
-#
-# **Re-pinned from `c6d73a3` to `f6eeac7` (issue #3540, 2026-10-16).** The LVS
-# rule decks did not survive the #3429 re-pin unchanged (`libs.tech/klayout/lvs/
-# rule_decks/` moved to `libs.tech/klayout/tech/lvs/rule_decks/`, poly resistors
-# split into `*_sub`/`*_nwell` variants, the `metal1`/`metaltop` terminals became
-# `*_con`), so every entry below was re-read against `f6eeac7`.
-_GF180MCU_LVS_REPO = "google/globalfoundries-pdk-libs-gf180mcu_fd_pv"
-# Re-pinned to open_pdks `f6eeac7` (issue #3540, child B of #3420): the LVS rule
-# decks moved to `libs.tech/klayout/tech/lvs/rule_decks/` and were re-read there
-# (entry-by-entry table: PR for #3540). Unlike the derivation comments above,
-# which describe the `c6d73a3` tree they were originally transcribed from, every
-# `source_path`/`rule_id` handed to `_gf180mcu_lvs_provenance` is verified
-# against `f6eeac7`.
-_GF180MCU_LVS_COMMIT = "f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7"
 
-
-def _gf180mcu_lvs_provenance(source_path: str, rule_id: str) -> RuleProvenance:
-    """Build a :class:`RuleProvenance` for a gf180mcu LVS device-recognition
-    entry (issue #904) -- `source_repo`/`commit` shared across every
-    `EXTRACTION_DECK` device entry (see the module-level constants above),
-    `source_path`/`rule_id` (the official upstream device-class name, e.g.
-    `"gf180mcu_fd_pr__ppolyf_u"`) per call."""
-    return RuleProvenance(
-        source_repo=_GF180MCU_LVS_REPO,
-        source_path=source_path,
-        rule_id=rule_id,
-        commit=_GF180MCU_LVS_COMMIT,
+def _poly_res_flavours(suffix: str) -> tuple[ResistorFlavour, ...]:
+    """The `poly_res` 1k/2k/3k flavours of `ppolyf_u_<n>k<suffix>` (#595, #8351)."""
+    return tuple(
+        ResistorFlavour(value=v, name=f"ppolyf_u_{v}{suffix}", sheet_rho_ohm_sq=rho)
+        for v, rho in (("1k", 1000.0), ("2k", 2000.0), ("3k", 3000.0))
     )
 
 
-# The official KLayout LVS deck's own per-device-family file, following the
-# naming convention of the sibling `res_`/`diode_`/`mimcap_` families, all under
-# `libs.tech/klayout/tech/lvs/rule_decks/`. Verified against the real
-# `mos_extraction.lvs` at `f6eeac7` (issue #3540): it holds the
-# `extract_devices(mos4('nfet_03v3'|'pfet_03v3'|'nfet_06v0'|'pfet_06v0', ...))`
-# calls these entries cite (previously inferred, lower-confidence).
-_GF180MCU_MOS_LVS_SOURCE_PATH = (
-    "libs.tech/klayout/tech/lvs/rule_decks/mos_extraction.lvs"
+# DNWELL (12/0) and its contacted n-tap, `general_derivations.lvs`'s
+# `ntap_dw = ncomp.not(lvpwell).and(dnwell).not(res_mk)` (#8355).
+_DNWELL_OUTSIDE = ResistorWell((12, 0))
+_DNWELL_INSIDE = ResistorWell(
+    (12, 0),
+    inside=True,
+    tap_requires=((22, 0), (32, 0)),  # Comp, Nplus
+    tap_excludes=((204, 0), (110, 5)),  # LVPWELL, RES_MK
+    tap_not_interacting=((30, 0),),  # Poly2: gated N+ is a MOS, not a tap
 )
+
+
+def _high_sheet_poly(dualgate: bool, inside: bool) -> ResistorDevice:
+    """`ppolyf_u_1k[_6p0][_dw]`, the runset's `ppolyf_u[_6p0][_dw]_h`.
+
+    SAB is required outside DNWELL only (the `_dw` bodies drop `.and(sab)`);
+    Dualgate selects the 6.0 V area (#8351); a body crossing the DNWELL edge
+    is neither (#8355). W is the substrate outside, the DNWELL net inside."""
+    suffix = ("_6p0" if dualgate else "") + ("_dw" if inside else "")
+    dualgate_layer = ((55, 0),)  # Dualgate
+    return ResistorDevice(
+        name=f"ppolyf_u_1k{suffix}",  # gf180mcu_fd_pr__ppolyf_u_1k* ('1k' default)
+        body=(30, 0),  # Poly2
+        marker=(110, 5),  # RES_MK
+        sheet_rho_ohm_sq=1000.0,  # res_extraction.lvs 'when 1k'
+        requires=(() if inside else ((49, 0),))  # SAB
+        + ((62, 0),)  # Resistor
+        + (dualgate_layer if dualgate else ()),
+        excludes=((22, 0), (32, 0))  # Comp (a gate), Nplus (npolyf_*)
+        + (() if dualgate else dualgate_layer),
+        bulk_to_substrate=not inside,  # 'W' => sub outside, 'W' => dnwell inside
+        terminal_enclosure_um=0.22,
+        flavour_option="poly_res",
+        flavours=_poly_res_flavours(suffix),
+        well=_DNWELL_INSIDE if inside else _DNWELL_OUTSIDE,
+        provenance=_gf180mcu_lvs_provenance(
+            "libs.tech/klayout/tech/lvs/rule_decks/res_extraction.lvs",
+            f"gf180mcu_fd_pr__ppolyf_u_1k{suffix}",
+        ),
+    )
 
 
 # MOS capacitors (issue #2919): `cap_nmos_*`/`cap_pmos_*`, a poly-over-COMP
@@ -3327,8 +3121,8 @@ _GF180MCU_MOS_LVS_SOURCE_PATH = (
 #   `capacitor(...)` area coefficients are 4.4e-15 F/um^2 (03v3) and 2.3e-15
 #   F/um^2 (06v0).
 # - `moscap_exclude` marker set: transcribed below as `_MOS_CAP_EXCLUDES`,
-#   minus `lvs_source` (100/8): this curated deck deliberately reads nothing
-#   else on layer number 100 (its `dummy` convention marker is 100/50, see
+#   minus `lvs_source` (100/8): this deck reads nothing else on layer 100
+#   besides the eFuse anode marker (#4312) and its `dummy` marker (100/50, see
 #   `test_gf180mcu_dummy_marker_does_not_collide_with_any_read_layer`), and an
 #   LVS-source annotation over a MOS capacitor is not modelled.
 #
@@ -3427,51 +3221,44 @@ EXTRACTION_DECK = ExtractionDeck(
     # comment and `ExtractionDeck.dummy`'s docstring in `decks/extraction.py`
     # for the extractor-side machinery this field drives, which shipped in
     # #295/#462 and needs no change here). Without it, `klt gen mos_array`/
-    # `res_array`/`bjt_array`'s own `"dummy": N` param drew edge-fill devices
-    # on this family that `klt lvs` could then only report as
-    # `device.unmatched`, with knock-on `topology` conflicts on whichever
-    # supply rail the dummy units tie to.
+    # `res_array`/`bjt_array`'s `"dummy": N` param drew edge-fill devices on
+    # this family that `klt lvs` could only report as `device.unmatched`,
+    # with knock-on `topology` conflicts on the supply rail they tie to.
     #
     # gf180mcu has no *native* per-device dummy-recognition mark either. The
     # only dummy-adjacent purposes in its own layer table are (a) the
     # per-conductor density-fill purposes `<Layer>_Dummy` (datatype 4 on
-    # `COMP`/`Poly2`/`Metal1`..`MetalTop`), which is where generated *fill
-    # shapes themselves* are drawn rather than a marker laid over a real
-    # device, and (b) the fill-*exclusion* region markers `NDMY` (111/5) /
-    # `PMNDMY` (152/5), whose DRM section 10.8 `DE.*` rules ("design rules
-    # for dummy exclude layers") make them a density/DRC concept, not a
-    # device-recognition mark the way `DRC_BJT` (127/5) or `RES_MK` (110/5)
-    # are. That is the identical "no native mark, curated substitute"
+    # `COMP`/`Poly2`/`Metal1`..`MetalTop`), where generated *fill shapes
+    # themselves* are drawn rather than a marker laid over a real device, and
+    # (b) the fill-*exclusion* markers `NDMY` (111/5) / `PMNDMY` (152/5),
+    # whose DRM section 10.8 `DE.*` rules make them a density/DRC concept,
+    # not a device-recognition mark like `DRC_BJT` (127/5) or `RES_MK`
+    # (110/5). That is the identical "no native mark, curated substitute"
     # situation sky130's own `(83, 20)` comment documents.
     #
-    # `(100, 50)` therefore reuses gf180mcu's own *LVS-only annotation*
-    # layer number -- 100, the `LVS_*` family (`LVS_RF` 100/5, `LVS_Drain`
-    # 100/7, `LVS_Source` 100/8): layers that exist purely to annotate
-    # extraction/LVS and that no per-layer design rule keys off, the
-    # structural analogue of the `marker.*` layer number sky130's `(83, 20)`
-    # reuses. Datatype 50 is assigned no purpose at all. Verified against
-    # the same real fetched install this deck's MiM/resistor/diode
-    # provenance already cites (`volare enable gf180mcu
-    # c6d73a35f524070e85faff4a6a9eef49553ebc2b`): across
-    # `libs.tech/klayout/tech/gf180mcu.lyp`,
+    # `(100, 50)` therefore reuses gf180mcu's *LVS-only annotation* layer
+    # number -- 100, the `LVS_*` family (`LVS_RF` 100/5, `LVS_Drain` 100/7,
+    # `LVS_Source` 100/8): layers that exist purely to annotate extraction/LVS
+    # and that no per-layer design rule keys off, the structural analogue of
+    # the `marker.*` number sky130's `(83, 20)` reuses. Datatype 50 is
+    # assigned no purpose at all. Verified against the same real fetched
+    # install this deck's MiM/resistor/diode provenance already cites
+    # (`volare enable gf180mcu c6d73a35f524070e85faff4a6a9eef49553ebc2b`):
+    # across `libs.tech/klayout/tech/gf180mcu.lyp`,
     # `libs.tech/klayout/drc/rule_decks/layers_def.drc` and
     # `libs.tech/klayout/lvs/rule_decks/layers_definitions.lvs`, layer 100
     # carries exactly three assigned datatypes -- 5, 7 and 8 -- and all four
-    # shipped variants (`gf180mcuA`/`B`/`C`/`D`) agree on that set. Datatype
-    # 50 leaves generous headroom above upstream's low, contiguous 5..8
-    # block, so an upstream purpose extension does not immediately collide.
-    # This deck reserves it as an extraction-only, deck-local marker: no
-    # official gf180mcu purpose string, and no rule in this module's own
-    # `DECK` references layer 100 at all, so `klt drc --deck gf180mcu` never
-    # checks it.
+    # shipped variants (`gf180mcuA`/`B`/`C`/`D`) agree. Datatype 50 leaves
+    # headroom above upstream's low, contiguous 5..8 block, so an upstream
+    # purpose extension does not immediately collide. This deck reserves it
+    # as an extraction-only, deck-local marker: no official purpose string,
+    # and no rule in this module's own `DECK` references layer 100, so `klt
+    # drc --deck gf180mcu` never checks it.
     #
-    # Verified non-colliding against every layer this `EXTRACTION_DECK`
-    # otherwise reads (`ExtractionDeck.connectivity_layers` -- the
-    # `active`/`poly`/`nwell`/`contact` core, the `metals`/`vias`/
-    # `metal_labels` stacks, `tap_nplus`/`tap_pplus`/`substrate_isolation`/
-    # `poly_label`, and every `bipolars`/`capacitors`/`resistors`/`diodes`/
-    # `mos_flavours` recognition layer): none of them is on layer 100 at
-    # all. `tests/test_extract.py` asserts that non-collision directly.
+    # Non-colliding with every other layer `EXTRACTION_DECK` reads
+    # (`ExtractionDeck.connectivity_layers`): the only other layer-100 member
+    # is the eFuse anode marker `lvs_source` (100/8, issue #4312), and
+    # `tests/test_extract.py` asserts that directly.
     dummy=(100, 50),
     # Full Metal1-Metal5 routing stack (#220). Before this, `metals` stopped
     # at Metal1, so anything drawn above it was invisible to the connectivity
@@ -3565,23 +3352,21 @@ EXTRACTION_DECK = ExtractionDeck(
             top_plate_via=(41, 0),  # Via4
             top_plate_via_metal=(81, 0),  # Metal5
             # Caller-selectable MiM density (issue #1151), the capacitor
-            # sibling of `ppolyf_u_1k`'s own `flavour_option="poly_res"`
-            # below -- see the module docstring's note above this entry for
-            # the full derivation of the three `flavours` coefficients and
-            # why one drawn geometry has three PDK-offered density
-            # interpretations here. `klt extract --deck-option
+            # sibling of `ppolyf_u_1k`'s `flavour_option="poly_res"` below --
+            # see the module docstring's note above this entry for the three
+            # `flavours` coefficients and why one drawn geometry has three
+            # PDK-offered interpretations. `klt extract --deck-option
             # mim_cap=cap_mim_1f0_m4m5_noshield` (or `...1f5...`) selects a
-            # sibling density explicitly; omitting `--deck-option` keeps
-            # today's `cap_mim_2f0_m4m5_noshield` default, byte-for-byte.
-            # `f6eeac7` (issue #3540): `mimcap_extraction.lvs` no longer branches
-            # on `MIM_OPTION`/`METAL_LEVEL` and names its devices `cap_mim_1f0fF`/
-            # `cap_mim_1f5fF`/`cap_mim_2f0fF` (so `provenance.rule_id` below is
-            # `cap_mim_2f0fF`); `MIM_OPTION` now only selects the virtual bottom
-            # plate in `mimcap_derivations.lvs` (default `'B'`, `topmin1_metal`,
-            # which is what this deck models for its Metal5 top). The
-            # `*_m4m5_noshield` names here are this deck's own extracted-netlist
-            # device names (the previous deck's names, kept for netlist
-            # stability); only the citation moved.
+            # sibling explicitly; no option keeps today's
+            # `cap_mim_2f0_m4m5_noshield` default, byte-for-byte.
+            # `f6eeac7` (issue #3540): `mimcap_extraction.lvs` no longer
+            # branches on `MIM_OPTION`/`METAL_LEVEL` and names its devices
+            # `cap_mim_1f0fF`/`cap_mim_1f5fF`/`cap_mim_2f0fF` (so
+            # `provenance.rule_id` below is `cap_mim_2f0fF`); `MIM_OPTION`
+            # now only selects the virtual bottom plate (default `'B'`,
+            # `topmin1_metal`, what this deck models for its Metal5 top).
+            # The `*_m4m5_noshield` names are this deck's own device names
+            # (kept for netlist stability); only the citation moved.
             flavour_option="mim_cap",
             flavours=(
                 CapacitorFlavour(
@@ -3612,10 +3397,9 @@ EXTRACTION_DECK = ExtractionDeck(
     resistors=(
         # `f6eeac7` (issue #3540): `res_derivations.lvs` splits every poly
         # resistor into `*_sub` / `*_nwell` body variants (`W` => `sub` vs.
-        # `nwell_con`; `npolyf_u/s`, `ppolyf_u/s`, ...) under the same device
-        # name and value. This deck keeps ONE entry per device with
-        # `bulk_to_substrate=True`: an acknowledged approximation -- the
-        # resistance value and device name are identical either way, only the
+        # `nwell_con`) under the same device name and value. This deck keeps
+        # ONE entry per device with `bulk_to_substrate=True`: an acknowledged
+        # approximation -- value and name are identical either way; only the
         # bulk terminal of a poly resistor drawn over Nwell differs.
         ResistorDevice(
             name="ppolyf_u",  # gf180mcu_fd_pr__ppolyf_u
@@ -3633,99 +3417,63 @@ EXTRACTION_DECK = ExtractionDeck(
                 (12, 0),  # DNWELL -> the `_dw` (deep-nwell) device variants
             ),
             bulk_to_substrate=True,  # upstream extracts it with 'W' => sub
+            terminal_enclosure_um=0.22,
             provenance=_gf180mcu_lvs_provenance(
                 "libs.tech/klayout/tech/lvs/rule_decks/res_extraction.lvs",
                 "gf180mcu_fd_pr__ppolyf_u",
             ),
         ),
-        # High-sheet-rho flavour (issue #299, made caller-selectable by
-        # #595), see the module docstring's `ppolyf_u_1k` note above for the
-        # full derivation. `sheet_rho_ohm_sq`/`name` below are the PDK's own
-        # '1k' default (used whenever a caller passes no `poly_res`
-        # `deck_options` override); `flavours` additionally declares the
-        # `2k`/`3k` siblings selectable via `flavour_option="poly_res"`
-        # (`klt extract --deck-option poly_res=2k`) -- see
-        # `ResistorDevice.flavour_option`'s own docstring for why this is a
-        # deck-option selection rather than a `requires`/`excludes` split:
-        # all three share *identical* drawn geometry, so there is no layer a
-        # deck could key off to tell them apart on its own.
+        # High-sheet-rho poly (#299, #595): 3.3 V / Dualgate (#8351), outside /
+        # inside DNWELL (#8355); see `_high_sheet_poly` and the docstring note.
+        *(
+            _high_sheet_poly(dualgate, inside)
+            for inside in (False, True)
+            for dualgate in (False, True)
+        ),
+        # eFuse (issue #4312): `efuse_extraction.lvs` extracts anode, link and
+        # cathode from one poly2 bar inside `efuse_mk` (the split-terminal
+        # `anode_marker` form) and `ignore_parameter`s the link's `R`, so `klt
+        # lvs` leaves it out of the compare by default (`ignored_parameters`).
         ResistorDevice(
-            name="ppolyf_u_1k",  # gf180mcu_fd_pr__ppolyf_u_1k (POLY_RES='1k' default)
+            name="efuse",  # gf180mcu_fd_pr__efuse (subckt "efuse")
             body=(30, 0),  # Poly2
-            marker=(110, 5),  # RES_MK
-            sheet_rho_ohm_sq=1000.0,  # res_extraction.lvs 'when 1k', see above
-            requires=(
-                (49, 0),  # SAB      -- unsalicided, same as the base ppolyf_u
-                (62, 0),  # Resistor -- the high-sheet-rho marker itself
-            ),
-            excludes=(
-                (22, 0),  # Comp   -- a marked gate is a transistor
-                (32, 0),  # Nplus  -> npolyf_* devices, not this one
-                (12, 0),  # DNWELL -> the `_dw` (deep-nwell) device variants
-            ),
-            bulk_to_substrate=True,  # upstream extracts it with 'W' => sub
-            flavour_option="poly_res",
-            flavours=(
-                ResistorFlavour(
-                    value="1k", name="ppolyf_u_1k", sheet_rho_ohm_sq=1000.0
-                ),
-                ResistorFlavour(
-                    value="2k", name="ppolyf_u_2k", sheet_rho_ohm_sq=2000.0
-                ),
-                ResistorFlavour(
-                    value="3k", name="ppolyf_u_3k", sheet_rho_ohm_sq=3000.0
-                ),
-            ),
+            marker=(125, 5),  # plfuse -- the link
+            sheet_rho_ohm_sq=28.5714,  # efuse_extraction.lvs
+            requires=((80, 5),),  # efuse_mk -- the scope
+            anode_marker=(100, 8),  # lvs_source
+            ignored_parameters=("R",),
             provenance=_gf180mcu_lvs_provenance(
-                "libs.tech/klayout/tech/lvs/rule_decks/res_extraction.lvs",
-                "gf180mcu_fd_pr__ppolyf_u_1k",
+                "libs.tech/klayout/tech/lvs/rule_decks/efuse_extraction.lvs",
+                "gf180mcu_fd_pr__efuse",
             ),
         ),
-        # Drawn metal resistors `rm1`/`rm2`/`rm3` (issue #1640, mirroring
-        # sky130's `res_generic_m1`..`res_generic_m5`, issue #1621) -- see the
-        # module docstring's derivation note above this section for the full
-        # `res_derivations.lvs`/`res_extraction.lvs` transcription. Each is a
-        # plain 2-terminal `resistor(...)` (no bulk terminal), so
-        # `bulk_to_substrate` stays the default `False`.
-        ResistorDevice(
-            name="rm1",  # gf180mcu_fd_pr__rm1 (subckt "rm1")
-            body=(34, 0),  # Metal1
-            marker=(110, 11),  # metal1_res
-            sheet_rho_ohm_sq=0.09,  # res_extraction.lvs: resistor('rm1', 0.09, ...)
-            provenance=_gf180mcu_lvs_provenance(
-                "libs.tech/klayout/tech/lvs/rule_decks/res_extraction.lvs",
-                "gf180mcu_fd_pr__rm1",
-            ),
-        ),
-        ResistorDevice(
-            name="rm2",  # gf180mcu_fd_pr__rm2 (subckt "rm2")
-            body=(36, 0),  # Metal2
-            marker=(110, 12),  # metal2_res
-            sheet_rho_ohm_sq=0.09,  # res_extraction.lvs: resistor('rm2', 0.09, ...)
-            provenance=_gf180mcu_lvs_provenance(
-                "libs.tech/klayout/tech/lvs/rule_decks/res_extraction.lvs",
-                "gf180mcu_fd_pr__rm2",
-            ),
-        ),
-        ResistorDevice(
-            name="rm3",  # gf180mcu_fd_pr__rm3 (subckt "rm3")
-            body=(42, 0),  # Metal3
-            marker=(110, 13),  # metal3_res
-            sheet_rho_ohm_sq=0.09,  # res_extraction.lvs: resistor('rm3', 0.09, ...)
-            provenance=_gf180mcu_lvs_provenance(
-                "libs.tech/klayout/tech/lvs/rule_decks/res_extraction.lvs",
-                "gf180mcu_fd_pr__rm3",
-            ),
+        # Drawn metal resistors `rm1`-`rm4` (issue #1640, mirroring sky130's
+        # `res_generic_m1`..`m5`, #1621; `rm4` issue #8354) -- see the module
+        # docstring's derivation note above. Plain 2-terminal `resistor(...)`
+        # each (`res_extraction.lvs`: `resistor('rmN', 0.09, NResistor)`): no
+        # bulk terminal, so `bulk_to_substrate` stays `False`. Metal4 is a
+        # routing level on this deck's 5LM stack, so `rm4` is unconditional
+        # like `rm1`-`rm3` (upstream gates it off only on 2LM/3LM/4LM).
+        *(
+            ResistorDevice(
+                name=f"rm{level}",  # gf180mcu_fd_pr__rmN (subckt "rmN")
+                body=(metal, 0),  # MetalN
+                marker=(110, 10 + level),  # metalN_res
+                sheet_rho_ohm_sq=0.09,
+                provenance=_gf180mcu_lvs_provenance(
+                    "libs.tech/klayout/tech/lvs/rule_decks/res_extraction.lvs",
+                    f"gf180mcu_fd_pr__rm{level}",
+                ),
+            )
+            for level, metal in ((1, 34), (2, 36), (3, 42), (4, 46))
         ),
         # Top-metal thickness flavour set `tm6k`/`tm9k`/`tm11k`/`tm30k`
-        # (issue #1640, mirroring `ppolyf_u_1k`'s own `flavour_option=
-        # "poly_res"` above, issue #595) -- see the module docstring's
-        # derivation note above this section for why this is one
-        # `ResistorDevice` entry with a caller-selectable flavour, not four
-        # always-on entries. `body`/`marker` are this curated deck's own
-        # already-established "top_metal = Metal5" convention (the module
-        # docstring note above explains the 6LM/MetalTop approximation this
-        # makes). Default flavour is `tm9k` (0.04 ohm/sq), matching
+        # (issue #1640, mirroring `ppolyf_u_1k`'s `flavour_option="poly_res"`
+        # above, issue #595) -- see the module docstring's derivation note
+        # for why this is one entry with a caller-selectable flavour, not
+        # four always-on entries. `body`/`marker` follow this deck's
+        # "top_metal = Metal5" convention (see that note for the 6LM/MetalTop
+        # approximation); default flavour `tm9k` (0.04 ohm/sq), matching
         # `gf180mcu.lvs`'s own `METAL_TOP = $metal_top || '9K'` default.
         ResistorDevice(
             name="tm9k",  # gf180mcu_fd_pr__tm9k (subckt "tm9k", METAL_TOP='9K' default)
@@ -3823,13 +3571,11 @@ EXTRACTION_DECK = ExtractionDeck(
     # diode/resistor citations use, e.g. `gf180mcu_fd_io.spice`'s own
     # `X5 n56 IE VSS VSS nfet_06v0 ...` instantiation).
     mos_flavours=(
-        # Drain-extended LDMOS (issue #4570): declared *before* `Dualgate`
-        # because the LDMOS sits inside it, and an island is claimed by the
-        # first flavour that matches. Mirrors `mos_derivations.lvs`'s
-        # `ngate_ldmos`/`ps_ldmos`/`nd_ldmos` (NMOS: `mvsd` 210/0 drain side,
-        # `ldmos_xtor` 226/0) and `pgate_ldmos`/`pd_ldmos` (PMOS: `mvpsd`
-        # 11/39 drain side, inside DNWELL with no Nwell) -- `nfet_10v0_asym` /
-        # `pfet_10v0_asym` with distinct source/drain terminals.
+        # Drain-extended LDMOS (issue #4570), declared before `Dualgate` (it
+        # sits inside it). Mirrors `mos_derivations.lvs`'s `*_ldmos` NMOS
+        # (`mvsd` 210/0 drain, `ldmos_xtor` 226/0) and PMOS (`mvpsd` 11/39, in
+        # DNWELL, no Nwell) derivations. #8438: the NMOS ones subtract DNWELL
+        # (`mos_derivations.lvs:109-113`; MDN.14 forbids MVSD on DNWELL).
         MOSFlavour(
             marker=(210, 0),  # MVSD
             flavour="10v0_asym_n",
@@ -3838,6 +3584,7 @@ EXTRACTION_DECK = ExtractionDeck(
             not_markers=((11, 39),),  # MVPSD (ldnmos_exclude)
             nfet_only=True,
             drain_marker=(210, 0),
+            exclude_layers=((12, 0),),  # DNWELL
         ),
         MOSFlavour(
             marker=(11, 39),  # MVPSD
@@ -3848,6 +3595,27 @@ EXTRACTION_DECK = ExtractionDeck(
             pfet_only=True,
             drain_marker=(11, 39),
             body=(12, 0),  # DNWELL
+        ),
+        # Native-Vt NMOS (issue #8334): `mos_derivations.lvs` L101
+        # `ngate_nat = ngate_6v_n_dw.and(nat)`, extracted by
+        # `mos_extraction.lvs` L153 as `mos4('nfet_06v0_nvt')`. Declared
+        # *before* `06v0` because the native device is drawn inside Dualgate
+        # and flavours claim in declaration order. `ngate_6v_n_dw` is the
+        # Dualgate NMOS gate outside `nwell OR dnwell_n`: `nfet_only` covers
+        # Nwell (21/0) and `not_markers` covers DNWELL (12/0), a separate
+        # layer, so a DNWELL-enclosed NAT gate falls through to `06v0`.
+        MOSFlavour(
+            marker=(5, 0),  # NAT
+            flavour="06v0_nvt",
+            description=(
+                "gf180mcu 6V native-Vt NMOS nfet_06v0_nvt (NAT 5/0 AND Dualgate 55/0)"
+            ),
+            nfet_provenance=_gf180mcu_lvs_provenance(
+                _GF180MCU_MOS_LVS_SOURCE_PATH, "gf180mcu_fd_pr__nfet_06v0_nvt"
+            ),
+            and_markers=((55, 0),),  # Dualgate
+            not_markers=((12, 0),),  # DNWELL
+            nfet_only=True,
         ),
         MOSFlavour(
             marker=(55, 0),  # Dualgate
@@ -3941,156 +3709,5 @@ EXTRACTION_DECK = dataclasses.replace(
     capacitor_variants=(
         CapacitorVariant("mim_option", "B", EXTRACTION_DECK.capacitors),
         CapacitorVariant("mim_option", "A", _MIM_OPTION_A_CAPACITORS),
-    ),
-)
-
-# --------------------------------------------------------------------------- #
-# `klt extract --parasitics` first-order lumped-RC coefficients
-# --------------------------------------------------------------------------- #
-#
-# Sourced, citable values transcribed from the *public* gf180mcu magic
-# technology file `gf180mcu/magic/gf180mcu.tech` in fossi-foundation/open-pdks
-# (GPLv3 -- the same upstream the DRC decks are transcribed from), nominal
-# corner (the `variants ()` block). Sheet resistances come from that file's
-# `resist <layer> <milliohms per square>` entries; area/fringe capacitances
-# from its `defaultareacap` (aF/um^2) and `defaultperimeter` (aF/um) entries.
-# The .tech header credits GlobalFoundries' PDS_035_03; nothing NDA'd. Values
-# remain order-of-magnitude and uncalibrated-to-silicon: calibrating
-# parasitic-extraction accuracy against silicon is an explicit non-goal of
-# this first cut (issue #216 "Non-goals"). `metals` is index-aligned with
-# EXTRACTION_DECK's `metals` stack: index 0 is Metal1. Values expressed as
-# (sheet ohms/square, area cap fF/um^2, fringe cap fF/um).
-PARASITICS = ParasiticsDeck(
-    # No diffusion role (issue #226): the M cards' AS/AD/PS/PD already feed the
-    # device model's junction capacitance, so an area/perimeter cap term on the
-    # Comp source/drain diffusion here would double-count it. gf180mcu.tech
-    # comments its own active-layer cap out for the same reason.
-    diffusion=None,
-    # Poly2 gate/interconnect. sheet from `resist (allpolynonres)/active 7300`
-    # (7300 milliohm/sq = 7.3 ohm/sq); area from `defaultareacap` poly2
-    # (110.67 aF/um^2).
-    poly=LayerRC(sheet_res_ohm_sq=7.3, cap_area_ff_um2=0.11067, cap_perim_ff_um=0.05),
-    metals=(
-        # Metal1. perim from `defaultperimeter` Metal1 (39.431 aF/um).
-        LayerRC(
-            sheet_res_ohm_sq=0.09,
-            sheet_res_high_ohm_sq=0.104,
-            sheet_res_low_ohm_sq=0.076,
-            cap_area_ff_um2=0.03,
-            cap_perim_ff_um=0.039431,
-        ),
-        # Metal2 (issue #547). sheet from `resist (allm2)/metal2 90`
-        # (unconditional -- M2 is never the top/thick metal in any gf180mcu
-        # stack option); area/perim from `defaultareacap`/`defaultperimeter`
-        # allm2 metal2 (15.016 aF/um^2, 33.298 aF/um).
-        LayerRC(
-            sheet_res_ohm_sq=0.09,
-            sheet_res_high_ohm_sq=0.104,
-            sheet_res_low_ohm_sq=0.076,
-            cap_area_ff_um2=0.015016,
-            cap_perim_ff_um=0.033298,
-        ),
-        # Metal3 (issue #547). sheet from `resist (allm3)/metal3 90`, the
-        # `#ifdef METALS4 || METALS5 || METALS6` row -- this deck's 5-metal
-        # stack (`EXTRACTION_DECK.metals` has 5 entries) means M3 is not the
-        # top metal, so it takes the fixed 90 milliohm/sq row rather than the
-        # THICKMET-dependent one reserved for a 3-metal-only stack. area/perim
-        # from `defaultareacap`/`defaultperimeter` allm3 metal3 (10.094
-        # aF/um^2, 30.021 aF/um) -- unconditional; thickness options only vary
-        # M3's sheet resistance, never its cap coefficients.
-        LayerRC(
-            sheet_res_ohm_sq=0.09,
-            sheet_res_high_ohm_sq=0.104,
-            sheet_res_low_ohm_sq=0.076,
-            cap_area_ff_um2=0.010094,
-            cap_perim_ff_um=0.030021,
-        ),
-        # Metal4 (issue #547). sheet from `resist (allm4)/metal4 90`, the
-        # `#ifdef METALS5 || METALS6` row (same reasoning as Metal3 -- not the
-        # top metal in a 5-level stack). area/perim from
-        # `defaultareacap`/`defaultperimeter` allm4 metal4 (7.602 aF/um^2,
-        # 28.153 aF/um).
-        LayerRC(
-            sheet_res_ohm_sq=0.09,
-            sheet_res_high_ohm_sq=0.104,
-            sheet_res_low_ohm_sq=0.076,
-            cap_area_ff_um2=0.007602,
-            cap_perim_ff_um=0.028153,
-        ),
-        # Metal5 (issue #547, revised by #572 and again by #3540), the top
-        # metal of this 5-level stack. sheet from the resolved, pre-built
-        # `gf180mcuD.tech` for the pinned PDK commit
-        # f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7 (nominal `variants ()`
-        # corner block, line 3347): `resist (allm5)/metal5    40` (40
-        # milliohm/sq = 0.04 ohm/sq). At the earlier pin
-        # c6d73a35f524070e85faff4a6a9eef49553ebc2b that same resolved row read
-        # 60 (the other two corner blocks 70 -> 49 and 50 -> 31), which #572
-        # adopted over #571's 40 taken from the unresolved generic
-        # `gf180mcu.tech`; f6eeac7's resolved file now carries 40, matching
-        # the value #572 rejected, so 0.04 here is a re-pin delta rather than
-        # a return to #571's derivation. No other `resist`/`defaultareacap`/
-        # `defaultperimeter`/`defaultoverlap allm[2-5]` row changed between
-        # the two pins. area/perim from `defaultareacap`/`defaultperimeter`
-        # allm5 metal5 (5.798 aF/um^2, 30.386 aF/um) -- unconditional across
-        # every THICKMET option.
-        LayerRC(
-            sheet_res_ohm_sq=0.04,
-            sheet_res_high_ohm_sq=0.049,
-            sheet_res_low_ohm_sq=0.031,
-            cap_area_ff_um2=0.005798,
-            cap_perim_ff_um=0.030386,
-        ),
-    ),
-    # `defaultoverlap` vertical plate-coupling coefficients (issue #760,
-    # Extract Stage 2a): entry `i` is the coefficient between `metals[i]`
-    # (lower plate) and `metals[i+1]` (upper plate), so a fully-populated
-    # table has `len(metals) - 1` = 4 entries for this 5-level stack.
-    #
-    # Transcribed from the resolved, pre-built `gf180mcuD.tech` for the
-    # pinned PDK commit f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7 (values
-    # re-checked unchanged from c6d73a3, issue #3540), nominal
-    # `variants ()` corner block -- the same source and corner Metal5's
-    # sheet resistance above is cited from (issue #572), chosen over the
-    # generic `gf180mcu.tech` because only the resolved file has the
-    # `#ifdef METALS5` Metal4/Metal5 rows already selected for this deck's
-    # actual 5-level stack. Only `allmN metalN allmM metalM` rows are used
-    # (metal-over-metal); the same blocks' `... nwell well` / `...
-    # allpolynonres active` rows describe metal-over-substrate/poly overlap,
-    # which the existing `cap_area_ff_um2` ground term already covers.
-    #
-    # Magic states these in aF/um^2; divided by 1000 to fF/um^2, matching
-    # `cap_area_ff_um2`'s convention above.
-    metal_overlaps=(
-        # Metal1 (idx0) <-> Metal2 (idx1): `defaultoverlap allm2 metal2
-        # allm1 metal1 59.027`.
-        0.059027,
-        # Metal2 (idx1) <-> Metal3 (idx2): `defaultoverlap allm3 metal3
-        # allm2 metal2 59.027`.
-        0.059027,
-        # Metal3 (idx2) <-> Metal4 (idx3): `defaultoverlap allm4 metal4
-        # allm3 metal3 59.027`.
-        0.059027,
-        # Metal4 (idx3) <-> Metal5 (idx4): `defaultoverlap allm5 metal5
-        # allm4 metal4 39.351`.
-        0.039351,
-    ),
-    # Per-cut via resistance and the interconnect-resistance corners (issue
-    # #3053), from the same resolved `gf180mcuD.tech` / pinned PDK commit
-    # f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7 as Metal5 above. Magic states
-    # `contact` rows in milliohm per cut; divided by 1000. Nominal: `variants
-    # ()` block (L3355-3358); high-R: `variants (hrhc),(hrlc)` (L3404-3407,
-    # 15000 = 15 ohm, 3.3x nominal); low-R: `variants (lrhc),(lrlc)`
-    # (L3453-3456, 0 -- an ideal short, stored as published, not clamped; see
-    # `CutRC`). The high/low *metal* sheet resistances are on `metals` above
-    # (L3390-3396 / L3439-3445). `lower_metal_index` is the Metal level the
-    # cut lands on: m2c = Metal1->Metal2, m3c = Metal2->Metal3, via3 =
-    # Metal3->Metal4, via4 = Metal4->Metal5. `mimcc` (MiM cap contact, also
-    # 4.5 ohm) and the diffusion/poly contacts (`ndc` ... `pc`) are not
-    # curated: they are not between two metals of this stack.
-    cuts=(
-        CutRC("m2c", 0, nominal_ohm=4.5, high_ohm=15.0, low_ohm=0.0),
-        CutRC("m3c", 1, nominal_ohm=4.5, high_ohm=15.0, low_ohm=0.0),
-        CutRC("via3", 2, nominal_ohm=4.5, high_ohm=15.0, low_ohm=0.0),
-        CutRC("via4", 3, nominal_ohm=4.5, high_ohm=15.0, low_ohm=0.0),
     ),
 )

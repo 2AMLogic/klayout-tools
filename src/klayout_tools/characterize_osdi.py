@@ -9,6 +9,8 @@ from __future__ import annotations
 from typing import Any
 
 from . import sim, sim_staging
+from .sim_osdi_pin import osdi_pdk_root_pin
+from .sim_osdi_pin import resolve_osdi_preload as _resolve_preload
 
 
 def resolve_osdi_preload(
@@ -43,13 +45,19 @@ def resolve_osdi_preload(
     from .characterize import CharacterizeError
 
     skip: dict[int, str] = {}
-    if (backend or request.get("backend")) in sim._OFFHOST_BACKENDS:
+    if (backend or request.get("backend")) in sim.OFFHOST_BACKENDS:
         skip = sim_staging.runner_resolved_osdi(
             {"models": request.get("models"), "options": spec}, request_dir
         )
     try:
         resolved = iter(
-            sim._resolve_osdi_preload(spec, request_dir, skip_indices=frozenset(skip))
+            _resolve_preload(
+                spec,
+                request_dir,
+                skip_indices=frozenset(skip),
+                pdk_root=osdi_pdk_root_pin(request),
+                pdk_variant=(request.get("models") or {}).get("pdk"),
+            )
         )
     except sim.SimError as exc:
         raise CharacterizeError(str(exc)) from exc

@@ -1,6 +1,12 @@
 """Unit tests for the shared `klayout_tools.cli.output` envelope helper."""
 
+import collections.abc
+import io
 import json
+import sys
+import typing
+
+import pytest
 
 from klayout_tools.cli.output import (
     ERROR_EXIT_CODE,
@@ -8,6 +14,7 @@ from klayout_tools.cli.output import (
     emit_error,
     emit_success,
     render_check_text,
+    render_table,
 )
 
 
@@ -38,6 +45,74 @@ def test_emit_success_text_delegates_to_renderer(capsys):
     assert out == "rendered!\n"
     # Text format never emits raw JSON.
     assert "{" not in out
+
+
+#: Text no Windows-1252 stdout can encode (issue #5573: a claimant's free text).
+_UNENCODABLE = "レビュー待ち"
+_ESCAPED = "\\u30ec\\u30d3\\u30e5\\u30fc\\u5f85\\u3061"
+
+
+def _legacy_stdout(monkeypatch, errors="strict"):
+    """Swap in a cp1252 stdout with the given handler; return ``(bytes, stream)``."""
+    raw = io.BytesIO()
+    stream = io.TextIOWrapper(raw, encoding="cp1252", errors=errors, write_through=True)
+    monkeypatch.setattr(sys, "stdout", stream)
+    return raw, stream
+
+
+def test_emit_success_text_escapes_what_a_strict_stdout_cannot_encode(monkeypatch):
+    """The render survives, in full, with the unencodable characters as
+    ``\\uXXXX`` escapes and the encodable ones (``ü``) untouched; the
+    stream's own handler is restored afterwards."""
+    raw, stream = _legacy_stdout(monkeypatch)
+
+    def renderer(p):
+        print("before")
+        print(f"{p['note']} ü")
+        print("after")
+
+    emit_success({"note": _UNENCODABLE}, "text", text_renderer=renderer)
+
+    assert raw.getvalue().decode("cp1252") == f"before\n{_ESCAPED} ü\nafter\n"
+    assert stream.errors == "strict"
+
+
+def test_emit_success_text_restores_the_handler_when_the_renderer_raises(monkeypatch):
+    _, stream = _legacy_stdout(monkeypatch)
+
+    def renderer(p):
+        raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError, match="boom"):
+        emit_success({}, "text", text_renderer=renderer)
+
+    assert stream.errors == "strict"
+
+
+def test_emit_success_text_keeps_a_handler_the_caller_chose(monkeypatch):
+    """``PYTHONIOENCODING=cp1252:replace`` is the caller's explicit choice:
+    it is honoured (``?``), not overridden by the escape fallback."""
+    raw, stream = _legacy_stdout(monkeypatch, errors="replace")
+
+    emit_success(
+        {"note": _UNENCODABLE},
+        "text",
+        text_renderer=lambda p: print(p["note"]),
+    )
+
+    assert raw.getvalue() == b"??????\n"
+    assert stream.errors == "replace"
+
+
+def test_emit_success_json_keeps_the_original_string_on_a_legacy_stdout(monkeypatch):
+    """The JSON is the contract: ASCII-escaped on the wire, so a strict legacy
+    stdout carries it without loss and without any fallback."""
+    raw, _ = _legacy_stdout(monkeypatch)
+    payload = {"schema_version": 1, "note": _UNENCODABLE}
+
+    emit_success(payload, "json", text_renderer=lambda p: None)
+
+    assert json.loads(raw.getvalue().decode("cp1252")) == payload
 
 
 def test_emit_error_json_shape_and_exit_code(capsys):
@@ -106,6 +181,24 @@ def test_emit_error_exit_code_is_overridable_without_changing_envelope(capsys):
 def test_emit_error_exit_code_defaults_to_error_exit_code(capsys):
     assert emit_error("layers", "boom", "text") == ERROR_EXIT_CODE == 1
     capsys.readouterr()
+
+
+def test_render_table_rows_is_a_read_only_sequence():
+    """``rows`` is annotated ``Sequence``, not ``list``: the renderer never
+    mutates it, and ``list`` is invariant, so every caller passing a
+    fixed-arity tuple list tripped mypy (issue #8543)."""
+    hints = typing.get_type_hints(render_table)
+    assert hints["rows"].__origin__ is collections.abc.Sequence
+
+
+def test_render_table_accepts_a_tuple_of_rows_like_a_list(capsys):
+    rows = (("a", "1"), ("bb", "22"))
+
+    render_table(("name", "n"), rows, left_aligned={0})
+
+    tuple_out = capsys.readouterr().out
+    render_table(("name", "n"), list(rows), left_aligned={0})
+    assert capsys.readouterr().out == tuple_out
 
 
 def test_render_check_text_plain_check_list(capsys):

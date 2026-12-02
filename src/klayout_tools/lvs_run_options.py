@@ -15,7 +15,6 @@ from .lvs import (
     LvsError,
     _parse_anchor_top_level_pins,
     _parse_compare_mos_flavour,
-    _parse_compare_parameters,
     _parse_layout_abstract_cells,
     _parse_layout_def_net_names,
     _parse_layout_def_pins,
@@ -27,10 +26,13 @@ from .lvs_combine import (
     _parse_combine_devices_max_attempts,
     _parse_combine_devices_per_circuit,
 )
+from .lvs_compare_parameters import parse_compare_parameters
 from .lvs_finfet import prepare_finfet_request
+from .lvs_layout_short_nets import parse_layout_short_nets
 from .lvs_mismatch import _parse_parameter_tolerance
 from .lvs_mos_options import parse_ignore_mos_bulk
 from .lvs_power import _parse_power_connectivity
+from .lvs_replay import _layout_conversion_echo
 from .lvs_supply import parse_supply_nets
 from .lvs_timeout import parse_compare_timeout
 
@@ -45,6 +47,7 @@ class _LvsRunOptions:
 
     deck_options: Any
     label_layers: Any
+    join_same_named_nets: bool
     layout_abstraction: Any
     def_net_names: Any
     def_pins: Any
@@ -52,6 +55,7 @@ class _LvsRunOptions:
     options: Any
     finfet_layout: Any
     finfet_bulk: Any
+    normalize_stacks: bool
     keep_extracted: Any
     combine_devices: Any
     combine_device_classes: Any
@@ -73,6 +77,38 @@ class _LvsRunOptions:
     compare_timeout_s: Any
     flatten_layout: Any
     netgen_setup_echo: Any
+    layout_short_nets: Any
+    layout_conversion_echo: Any
+
+
+def _parse_flatten_reference(
+    options: dict[str, Any], default: bool
+) -> bool | list[str]:
+    """``options.flatten_reference``: a bool, or a list of circuit-name globs
+    to keep un-flattened (issue #5322; e.g. pin-only stubs of abstracted
+    cells). A non-empty list means "flatten everything except these"."""
+
+    value = options.get("flatten_reference", default)
+    if isinstance(value, list):
+        if not all(isinstance(g, str) and g for g in value):
+            raise LvsError(
+                "options.flatten_reference list must contain only non-empty "
+                "circuit-name glob strings"
+            )
+        return list(value) if value else False
+    return bool(value)
+
+
+def _parse_join_same_named_nets(layout_spec: dict[str, Any]) -> bool:
+    value = layout_spec.get("join_same_named_nets", False)
+    if not isinstance(value, bool):
+        raise LvsError("request.layout.join_same_named_nets must be a boolean")
+    if value and not (layout_spec.get("file") and layout_spec.get("deck")):
+        raise LvsError(
+            "request.layout.join_same_named_nets requires inline extraction "
+            "with request.layout.file and request.layout.deck"
+        )
+    return value
 
 
 def _parse_lvs_run_options(
@@ -112,9 +148,9 @@ def _parse_lvs_run_options(
     # extraction-only rule. `None` when omitted/`null`.
     label_layers = _parse_layout_label_layers(layout_spec)
     # Issue #2853: `layout.abstract_cells`/`abstract_cell_lef` mirror `klt
-    # extract --abstract-cells`/`--abstract-cell-lef` for inline extraction
-    # only -- see `_parse_layout_abstract_cells` for the shape and the
-    # extraction-only rule.
+    # extract --abstract-cells`/`--abstract-cell-lef`. `abstract_cells` is
+    # inline-extraction only; `abstract_cell_lef` is also accepted alone on
+    # the `layout.netlist` shape, disclosure-only (#5842) -- see the parser.
     layout_abstraction = _parse_layout_abstract_cells(layout_spec, request_dir)
     # Issue #4347: `layout.def_net_names`/`def_pins` mirror `klt extract
     # --def-net-names`/`--def-pins` for inline extraction only.
@@ -125,8 +161,9 @@ def _parse_lvs_run_options(
     # Issue #2813: a FinFET extraction deck's devices are only correct with
     # their geometry-counted `nfin` compared exactly -- every request shape or
     # option that would drop or relax it is refused up front, and the
-    # nfin-preserving reference reader is selected below.
-    finfet_layout, finfet_bulk = prepare_finfet_request(
+    # nfin-preserving reference reader is selected below. `normalize_stacks`
+    # (issue #8191) is parsed in the same call and refused on a planar deck.
+    finfet_layout, finfet_bulk, normalize_stacks = prepare_finfet_request(
         layout_spec, reference_spec, options, engine
     )
     keep_extracted = bool(options.get("keep_extracted", False))
@@ -176,10 +213,10 @@ def _parse_lvs_run_options(
     parameter_tolerance = _parse_parameter_tolerance(options)
     # Issue #1928: the resolved `{<device-class>: [<parameter>, ...]}`
     # mapping, or `None` when the option was omitted -- see
-    # `_parse_compare_parameters`. Class/parameter names are validated once
-    # each netlist is resolved (`_apply_compare_parameters`, further down),
+    # `parse_compare_parameters`. Class/parameter names are validated once
+    # each netlist is resolved (`apply_compare_parameters`, further down),
     # the same two-stage split `options.combine_devices`'s list shape uses.
-    compare_parameters = _parse_compare_parameters(options)
+    compare_parameters = parse_compare_parameters(options)
     # Issue #1952: the per-cell-instance power/ground pin-to-net check that
     # pairs with a signal-only `reference.form: "gate-level-verilog"`
     # compare -- see `_power_connectivity_report`. Parsed unconditionally
@@ -201,7 +238,7 @@ def _parse_lvs_run_options(
         anchor_top_level_pins_requested,
         anchor_top_level_pins_echo,
     ) = _parse_anchor_top_level_pins(options, engine)
-    strict_top_level_pin_count = _parse_strict_top_level_pin_count(options, engine)
+    strict_top_level_pin_count = _parse_strict_top_level_pin_count(options)
     compare_mos_flavour = _parse_compare_mos_flavour(
         options, engine, layout_spec, reference_spec
     )
@@ -213,11 +250,9 @@ def _parse_lvs_run_options(
     # layout netlist otherwise can never structurally match it).
     # Issue #4462: a FinFET layout is extracted flat at the transistor level,
     # so a gate-level reference (expanded to cell bodies) defaults to flat too.
-    flatten_reference = bool(
-        options.get(
-            "flatten_reference",
-            finfet_layout and reference_spec.get("form") == "gate-level-verilog",
-        )
+    flatten_reference = _parse_flatten_reference(
+        options,
+        bool(finfet_layout and reference_spec.get("form") == "gate-level-verilog"),
     )
     # Issue #4165: opt-in deadline for the `klayout` engine's compare.
     compare_timeout_s = parse_compare_timeout(options, engine)
@@ -228,9 +263,17 @@ def _parse_lvs_run_options(
     # exactly as it was given. `null` for every `"klayout"`-engine run (and
     # for a netgen run that let netgen use its own trivial default setup).
     netgen_setup_echo = options.get("netgen_setup")
+    # Issue #5632: `hints.layout_short_nets` -- the layout-side dual of
+    # `hints.short_nets`, applied by `_resolve_layout_stage` before flatten
+    # and combine. Parsed unconditionally here (the same discipline
+    # `ignore_mos_bulk` above follows) so a malformed value is a clean
+    # request error for every engine, with the netgen rejection inside the
+    # parser.
+    layout_short_nets = parse_layout_short_nets(request.get("hints") or {}, engine)
     return _LvsRunOptions(
         deck_options=deck_options,
         label_layers=label_layers,
+        join_same_named_nets=_parse_join_same_named_nets(layout_spec),
         layout_abstraction=layout_abstraction,
         def_net_names=def_net_names,
         def_pins=def_pins,
@@ -238,6 +281,7 @@ def _parse_lvs_run_options(
         options=options,
         finfet_layout=finfet_layout,
         finfet_bulk=finfet_bulk,
+        normalize_stacks=normalize_stacks,
         keep_extracted=keep_extracted,
         combine_devices=combine_devices,
         combine_device_classes=combine_device_classes,
@@ -259,4 +303,6 @@ def _parse_lvs_run_options(
         compare_timeout_s=compare_timeout_s,
         flatten_layout=flatten_layout,
         netgen_setup_echo=netgen_setup_echo,
+        layout_short_nets=layout_short_nets,
+        layout_conversion_echo=_layout_conversion_echo(layout_spec),
     )

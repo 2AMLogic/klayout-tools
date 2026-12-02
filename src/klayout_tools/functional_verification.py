@@ -118,25 +118,23 @@ implemented deliberately rather than rediscovered:
 
 9. **A bit-selected top-level-port ``INTERCONNECT`` entry can poison a
    sibling entry on the same net** (issue #1619, live on Icarus 13.0) --
-   distinct from finding 7's *scalar* bare-port fix, and only reachable once
-   that fix let a *vector* port bit (``y[0]``, ``a[0]``) resolve at all. Two
-   separate mechanisms, depending on which side of the entry carries the
-   bit-selected port -- see the module comment above
-   :func:`_split_sdf_bus_port_interconnects` for the full write-up and
-   `docs/design/sdf-annotate-feasibility-spike.md` §3.7 for the live
-   evidence: (a) as a *destination*, order-dependent -- fixed by deferring
-   every such entry to its own, later ``$sdf_annotate`` call
-   (:func:`_split_sdf_bus_port_interconnects`); (b) as a *source* feeding a
-   ``specify``-bearing destination -- fails even in total isolation,
-   unfixable by reordering, and confirmed sensitive to the testbench itself
-   (a no-op test resolves cleanly; any test that actually drives the DUT and
-   awaits a trigger does not) -- left unfixed and pinned down by
-   ``test_integration_real_icarus_sdf_bus_port_input_fanout_stays_
-   unresolvable`` rather than silently reported as "annotated" or masked.
-   The issue's own "wrapper double-binds the net identity" hypothesis is
-   refuted by shape (a) alone: reordering the entries (bit-selected-port
-   entry last instead of first) resolves everything, which a genuine
-   identity double-bind would not fix.
+   distinct from finding 7's *scalar* bare-port fix, and only reachable
+   once that fix let a *vector* port bit (``y[0]``, ``a[0]``) resolve.
+   Two separate mechanisms, depending on which side of the entry carries
+   the bit-selected port -- full write-up in the module comment above
+   :func:`_split_sdf_bus_port_interconnects` and
+   `docs/design/sdf-annotate-feasibility-spike.md` §3.7:
+   (a) as a *destination*, order-dependent -- fixed by deferring every
+   such entry to its own, later ``$sdf_annotate`` call; (b) as a *source*
+   -- the one-modpath-per-port-net cap (issue #5705, raw
+   ``iverilog``/``vvp`` 13.0): on a fanout-above-1 net ``$sdf_annotate``
+   annotates only the last-declared instance's destination and rejects
+   the rest, deterministically -- unfixable by reordering, left unfixed,
+   pinned down by ``test_integration_real_icarus_sdf_bus_port_input_
+   fanout_stays_unresolvable`` rather than silently reported as
+   "annotated" or masked. The "wrapper double-binds the net identity"
+   hypothesis is refuted by shape (a): reordering (bit-selected entry
+   last) resolves everything, which a genuine double-bind would not.
 
 10. **A run that fails on every test case under ``options.sdf`` -- often
     with the design's outputs reading a constant zero -- while the
@@ -176,8 +174,8 @@ implemented deliberately rather than rediscovered:
     (:data:`SDF_ALIAS_PORT_DROPPED_CLASS`,
     :func:`_drop_sdf_zero_delay_alias_port_interconnects`). The exemption
     is bounded by the entry's own delay value, not by the diagnostic text:
-    an entry with a non-zero value at *any* corner is left in place and
-    still fails the gate loudly. See the module comment above
+    a nonzero delay at any corner on a separately assigned output bit
+    is refused before the build. See the module comment above
     :func:`_drop_sdf_zero_delay_alias_port_interconnects` for the full
     write-up, including why Icarus's ``<file>:<line>:`` locator cannot be
     mapped back to an entry (its line counter is cumulative across
@@ -198,61 +196,120 @@ support, the marker is gone, and CI now covers 3.10 through 3.14.)
 
 from __future__ import annotations
 
+import functools
 import importlib.metadata
 import json  # noqa: F401 -- tests reach it as fv.json
 import os
 import re
-import shutil
 import subprocess
 import sys
-import xml.etree.ElementTree as ElementTree
 from typing import Any
 
+from ._artifact_envelope import ANCHOR_CWD as ANCHOR_CWD
+from ._artifact_envelope import RepoRoot
 from ._artifact_envelope import hashed_path_envelope as _hashed_path_envelope
-from ._paths import _load_request_json
+from ._artifact_envelope import path_envelope as _path_envelope
+from ._artifact_envelope import source_defines_envelope as _source_defines_envelope
+from ._jsonnum import is_int
 from ._paths import load_request_arg as _shared_load_request_arg
+from ._paths import load_request_json
 from ._paths import validate_request_shape as _shared_validate_request_shape
-from ._provenance import sha256_file
-from .env_provenance import find_repo_root, repo_relative_path
+from .env_provenance import find_repo_root
+from .env_provenance import repo_relative_path as repo_relative_path
+from .functional_verification_base import (  # noqa: F401 - public re-exports
+    DEFAULT_SDF_CORNER,
+    DEFAULT_SDF_ENTRIES,
+    SDF_ALIAS_PORT_DROPPED_CLASS,
+    SDF_ANNOTATE_MODULE,
+    SDF_BENIGN_DIAGNOSTIC_SUBSTRINGS,
+    SDF_BUILD_ARGS,
+    SDF_BUS_BIT_MODPATH_DROPPED_CLASS,
+    SDF_CORNERS,
+    SDF_DIAGNOSTIC_LINE_RE,
+    SDF_DIAGNOSTIC_MARKERS,
+    SDF_ENGINES,
+    SDF_ENTRIES_MODES,
+    SDF_IFNONE_EDGE_MODPATH_DROPPED_CLASS,
+    SDF_IOPATH_DROPPED_CLASS,
+    SDF_MIN_ICARUS_MAJOR,
+    SDF_OMITTED_ANNOTATION_MARKER,
+    SDF_PHYSICAL_ONLY_DROPPED_CLASS,
+    SDF_SPLICED_LOG_HEADER_RE,
+    SDF_WRAPPER_DUT_INSTANCE,
+    SDF_WRAPPER_MODULE,
+    FunctionalVerificationError,
+)
+from .functional_verification_from_synthesize import (  # noqa: F401
+    _resolve_sources,
+    has_from_synthesize,
+)
 from .functional_verification_initial_state import (
     INITIAL_STATE_MODULE,
     SEED_PLUSARG,
     build_initial_state_verilog,
     count_d_nets,
 )
+from .functional_verification_pdk import (
+    _resolve_defines,
+)
+from .functional_verification_python_runtime import (
+    _check_icarus_python_runtime,
+    _interpreter_mismatch_hint,
+)
+from .functional_verification_results import (  # noqa: F401 -- preserve earlier import paths
+    _SIM_TIME_UNIT_NS_EXPONENT,
+    _executed_result_counts,
+    _extract_random_seed_property,
+    _maybe_float,
+    _testcase_properties,
+    _testcase_sim_time_ns,
+    parse_results_xml,
+)
+from .functional_verification_run_inputs import resolve_run_inputs, with_run_inputs
 from .functional_verification_sdf import (
-    _check_sdf_engine_capability,
-    _collect_sdf_alias_port_bits,
-    _collect_sdf_physical_only_instances,
-    _drop_sdf_bit_selected_bus_iopaths,
-    _drop_sdf_non_interconnect_entries,
-    _drop_sdf_unsupported_edge_modpath_iopaths,
-    _drop_sdf_zero_delay_alias_port_interconnects,
-    _drop_sdf_zero_delay_bus_port_source_interconnects,
-    _drop_sdf_zero_delay_physical_only_interconnects,
-    _normalize_sdf_header_triples,
-    _parse_toplevel_parameters,
-    _parse_toplevel_ports,
-    _reject_sdf_escaped_divider_interconnects,
-    _reject_sdf_mis_scoped_top_cell,
+    _check_sdf_engine_capability,  # noqa: F401 -- tests reach it as fv._check_sdf_engine_capability
+    _collect_sdf_alias_port_bits,  # noqa: F401 -- tests reach it as fv._collect_sdf_alias_port_bits
+    _collect_sdf_physical_only_instances,  # noqa: F401 -- tests reach it as fv._collect_sdf_physical_only_instances
+    _drop_sdf_non_interconnect_entries,  # noqa: F401 -- tests reach it as fv._drop_sdf_non_interconnect_entries
+    _drop_sdf_zero_delay_alias_port_interconnects,  # noqa: F401 -- tests reach it as fv._drop_sdf_zero_delay_alias_port_interconnects
+    _drop_sdf_zero_delay_bus_port_source_interconnects,  # noqa: F401 -- tests reach it as fv._drop_sdf_zero_delay_bus_port_source_interconnects
+    _drop_sdf_zero_delay_physical_only_interconnects,  # noqa: F401 -- tests reach it as fv._drop_sdf_zero_delay_physical_only_interconnects
+    _normalize_sdf_header_triples,  # noqa: F401 -- tests reach it as fv._normalize_sdf_header_triples
+    _parse_toplevel_ports,  # noqa: F401 -- tests reach it as fv._parse_toplevel_ports
+    _reject_sdf_escaped_divider_interconnects,  # noqa: F401 -- tests reach it as fv._reject_sdf_escaped_divider_interconnects
     _reject_sdf_with_functional_models,
     _resolve_sdf_option,
-    _scan_sdf_diagnostics,
-    _sdf_scope_reference,  # noqa: F401 -- reached via _fv by the verilog_top module
-    _split_sdf_bus_port_interconnects,
-    _write_sdf_annotate_shim,
+    _scan_sdf_diagnostics,  # noqa: F401 -- tests reach it as fv._scan_sdf_diagnostics
+    _sdf_scope_reference,  # noqa: F401 -- tests reach it as fv._sdf_scope_reference
+    _split_sdf_bus_port_interconnects,  # noqa: F401 -- tests reach it as fv._split_sdf_bus_port_interconnects
     _write_sdf_dut_wrapper,  # noqa: F401
 )
-from .functional_verification_sdf_instance import _reject_sdf_unresolvable_scopes
-from .functional_verification_sdf_rename import (
-    _apply_sdf_escaped_divider_rename,
-    _sdf_renamed_report,
+from .functional_verification_sdf_pipeline import (
+    SDF_BENIGN_DIAGNOSTIC_REASONS,  # noqa: F401 -- tests reach it as fv.SDF_BENIGN_DIAGNOSTIC_REASONS
+    _sdf_annotate_scope,
+    _sdf_dropped_report,  # noqa: F401 -- tests reach it as fv._sdf_dropped_report
+    _sdf_extend_sources,  # noqa: F401 -- tests reach it as fv._sdf_extend_sources
+    prepare_sdf_annotation,
+    verify_sdf_diagnostics,
 )
-from .reset_coverage import ResetCoverageError, sequential_elements
+from .functional_verification_sdf_steps import (
+    SDF_BUS_PORT_SOURCE_DROPPED_CLASS,  # noqa: F401 -- tests reach it as fv.SDF_BUS_PORT_SOURCE_DROPPED_CLASS
+    _sdf_refusal_error,  # noqa: F401 -- tests reach it as fv._sdf_refusal_error
+)
+from .functional_verification_sdf_units import (
+    _check_sdf_time_units,
+    _sdf_annotation_report,
+)
+from .functional_verification_tools import (
+    _ENGINE_VERSION_COMMANDS,
+    _check_required_tool,
+)
+from .request_paths import RequestPaths
+from .verilog_cell_models import sequential_elements
 
 #: Bumped only on a non-additive (breaking) change to this command's own
 #: JSON shape -- see docs/json-contract.md.
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 4
 
 #: ``"icarus"`` first: it is the documented default, per the spike's own
 #: CI-cost finding (~0.7 s vs. Verilator's ~8 s for the worked example).
@@ -268,317 +325,13 @@ COVERAGE_BUILD_ARGS = ("--coverage", "--trace")
 #: ``[unit, precision]``, passed to *both* build and test (see gotcha 3).
 DEFAULT_TIMESCALE = ("1ns", "1ps")
 
-#: Only Icarus has an SDF back-annotation path through this flow: Verilator
-#: has no ``$sdf_annotate`` at all (spike §4.1). ``options.sdf`` on any other
-#: engine is a request error, mirroring ``options.coverage`` + ``icarus``.
-SDF_ENGINES = ("icarus",)
 
-#: The extra elaboration root that carries the ``$sdf_annotate`` call. A
-#: cocotb regression's ``hdl_toplevel`` *is* the DUT (driven from Python),
-#: so there is no Verilog testbench module to host an ``initial`` block --
-#: elaborating a second, otherwise-empty root alongside the DUT supplies one
-#: without touching the netlist, the testbench, or the DUT's own hierarchy.
-#: cocotb's own Icarus runner already uses this exact shape for its
-#: ``cocotb_iverilog_dump`` waveform module.
-SDF_ANNOTATE_MODULE = "klt_sdf_annotate"
-
-#: The generated transparent pass-through wrapper module (issue #1056's
-#: fix -- see :func:`_write_sdf_dut_wrapper`), and the name it instantiates
-#: the real DUT under. Both are elaborated in place of ``hdl_toplevel``
-#: *only* for an ``options.sdf`` build; every other build path (baseline
-#: gate-level, RTL, coverage) still passes the real ``hdl_toplevel`` straight
-#: through, unaffected.
-SDF_WRAPPER_MODULE = "klt_sdf_dut_wrapper"
-SDF_WRAPPER_DUT_INSTANCE = "klt_sdf_dut"
-
-#: ``iverilog`` flags an SDF-annotated build requires, all three verified
-#: live (spike §3.1/§3.2/§2.1): without ``-gspecify`` Icarus omits every
-#: specify block *and* the ``$sdf_annotate`` call itself, then runs at zero
-#: delay and exits ``0``; without ``-ginterconnect`` every ``INTERCONNECT``
-#: entry -- which is exactly what a post-route SDF carries -- fails at run
-#: time; and ``-s <module>`` is what makes the generated shim a second
-#: elaboration root rather than dead code.
-SDF_BUILD_ARGS = ("-gspecify", "-ginterconnect", "-s", SDF_ANNOTATE_MODULE)
-
-#: ``options.sdf.corner`` values, mapping 1:1 onto ``iverilog -T``. Corner
-#: selection is a *compile-time* flag for Icarus, not an ``$sdf_annotate``
-#: argument: Icarus ignores every argument past the second ("$sdf_annotate
-#: currently only uses the first two argument", its own wording), so a
-#: request that named a corner there would be silently ignored (spike §3.5).
-SDF_CORNERS = ("min", "typ", "max")
-
-#: Icarus's own default when ``-T`` is not passed; named explicitly so the
-#: response's echo is never ambiguous about which corner was simulated.
-DEFAULT_SDF_CORNER = "typ"
-
-#: ``options.sdf.entries`` values (issue #2364). ``"all"`` (the default, and
-#: the only behavior before this field existed) annotates every delay entry
-#: the SDF carries -- ``IOPATH`` module-path delays and ``INTERCONNECT`` net
-#: delays alike. ``"interconnect"`` drops every non-``INTERCONNECT`` delay
-#: entry from the SDF text before annotation, counted as its own
-#: :data:`SDF_IOPATH_DROPPED_CLASS` ``environment.sdf.dropped`` class: the
-#: net-delay back-annotation configuration #2364's isolation table validated
-#: on a timing-clean sky130A design (positive setup/hold slack, TNS 0), where
-#: ``INTERCONNECT``-only annotation simulates correctly while any SDF
-#: carrying ``IOPATH`` entries kills the design even at a 10x-relaxed clock
-#: period -- an annotation-mechanism kill, not a timing outcome.
-SDF_ENTRIES_MODES = ("all", "interconnect")
-
-#: See :data:`SDF_ENTRIES_MODES`; the explicit default keeps the response's
-#: echo unambiguous about which entry population was annotated.
-DEFAULT_SDF_ENTRIES = "all"
-
-#: Every SDF problem Icarus hits -- an unopenable file, an instance it cannot
-#: find, an ``IOPATH`` the cell's ``specify`` block does not declare, an
-#: ``INTERCONNECT`` without ``-ginterconnect`` -- is reported with one of
-#: these prefixes and then **survived**: the annotation is dropped, `vvp`
-#: exits ``0``, and cocotb duly reports the zero-delay verdict as a pass.
-#: Scanning for them is the only thing standing between "re-verified with
-#: real post-route delays" and "re-ran at zero delay and nobody noticed"
-#: (spike §3.3, where a 50-flop netlist annotated 0 flops and still reported
-#: the expected verdicts).
-SDF_DIAGNOSTIC_MARKERS = ("SDF WARNING", "SDF ERROR")
-
-#: ...with two deliberate exemptions, both of which fire on *correct* input:
-#:
-#: - ``TIMINGCHECK not supported`` -- Icarus implements SDF delays but not
-#:   SDF timing checks (spike §3.4), and a real ``write_sdf`` emits
-#:   ``TIMINGCHECK`` sections alongside ``IOPATH``/``INTERCONNECT``. Failing
-#:   on this would reject every real post-route SDF; the delays it *does*
-#:   apply are unaffected. The consequence worth knowing (no setup/hold
-#:   violation reporting on this path -- that is OpenSTA's job) is documented
-#:   in ``docs/cli/functional-verification.md``.
-#: - ``NEGATIVE_CONSTRAINT``/``PATHPULSE`` &c. are **not** exempted: only the
-#:   timing-check family is, because only it is both benign and unavoidable.
-SDF_BENIGN_DIAGNOSTIC_SUBSTRINGS = ("TIMINGCHECK",)
-
-#: The shape Icarus gives *every* SDF diagnostic it emits: the marker, then
-#: a ``<file>:<line-number>:`` locator, then the message -- true of all four
-#: failure modes the spike captured live (§3.3) and of the ``$sdf_annotate``
-#: argument warning (§3.6). A marker-bearing transcript line that does *not*
-#: have this shape is not a diagnostic Icarus wrote; it is a corrupted one
-#: (issue #1136 -- see :func:`_scan_sdf_diagnostics`), so the classification
-#: below is applied only to lines that match.
-SDF_DIAGNOSTIC_LINE_RE = re.compile(r"^SDF (?:WARNING|ERROR): .+?:\d+: .+$")
-
-#: cocotb's log-line header (``<sim-time><unit> <LEVEL> <logger>``), e.g.
-#: ``590.00ns INFO     cocotb.klt_sdf_dut_wrapper``. A marker-bearing line that
-#: *contains* one is a stdout splice even when it still matches
-#: :data:`SDF_DIAGNOSTIC_LINE_RE` (issue #2996, extending #1136's rule past
-#: the locator): the cut landed inside the message, or inside the path with
-#: the spliced-in line's own ``<file>:<line>:`` satisfying the locator. Keying
-#: on the interleaved writer's signature rather than on a second locator
-#: makes the result independent of path length and of which log line lands.
-SDF_SPLICED_LOG_HEADER_RE = re.compile(
-    r"\s\d+(?:\.\d+)?\s?(?:fs|ps|ns|us|ms|s)\s+"
-    r"(?:DEBUG|INFO|WARNING|ERROR|CRITICAL)\s+\S+"
-)
-
-#: The ``environment.sdf.dropped`` class counting the zero-delay
-#: ``INTERCONNECT`` entries removed before annotation because their
-#: destination is a top-level port bit the netlist drives through an
-#: ``assign`` alias -- issue #2285's counted exemption, the second member of
-#: this shape after #1102's ``timingcheck``. Unlike ``timingcheck`` this
-#: class is *not* derived from a diagnostic substring: the entries are
-#: dropped from the SDF text up front
-#: (:func:`_drop_sdf_zero_delay_alias_port_interconnects`), so Icarus never
-#: emits a diagnostic for them at all.
-SDF_ALIAS_PORT_DROPPED_CLASS = "zero_delay_alias_port_interconnect"
-
-#: The ``environment.sdf.dropped`` class counting the zero-delay
-#: ``INTERCONNECT`` entries removed before annotation because they run from
-#: a bit-selected top-level input port onto a pin of a *physical-only*
-#: instance -- a router-inserted antenna diode (or any filler/tapcell whose
-#: model is timing-empty), whose elaborated Verilog has no ``specify`` block
-#: and no output pin at all, so no modpath the entry could annotate exists.
-#: Issue #2363's counted exemption, kept distinct from
-#: :data:`SDF_ALIAS_PORT_DROPPED_CLASS` because the mechanism, the matched
-#: endpoint, and the condition all differ -- a caller reading
-#: ``environment.sdf.dropped`` needs to tell the two apart. Like the alias
-#: class (and unlike ``timingcheck``) it is not derived from a diagnostic
-#: substring: the entries are dropped from the SDF text up front
-#: (:func:`_drop_sdf_zero_delay_physical_only_interconnects`), so Icarus
-#: never emits a diagnostic for them at all.
-SDF_PHYSICAL_ONLY_DROPPED_CLASS = "zero_delay_physical_only_interconnect"
-
-#: ``INTERCONNECT`` entries removed before annotation because they run from a
-#: bit-selected top-level input port (any destination not already claimed by
-#: :data:`SDF_PHYSICAL_ONLY_DROPPED_CLASS`) and carry zero delay at every
-#: corner. Icarus can fail to insert an intermodpath for such a source
-#: (``Could not find intermodpath!``); an all-zero entry models no delay, so
-#: dropping it cannot change simulated timing. Issue #2984's counted
-#: exemption; a non-zero entry of the same shape is left in place and still
-#: fails loudly. Pre-dropped from the SDF text, not derived from a
-#: diagnostic substring.
-SDF_BUS_PORT_SOURCE_DROPPED_CLASS = "zero_delay_bus_port_source_interconnect"
-
-#: The ``environment.sdf.dropped`` class counting the non-``INTERCONNECT``
-#: delay entries -- on a real ``write_sdf`` output, the ``IOPATH`` population
-#: -- removed before annotation because the request selected
-#: ``options.sdf.entries: "interconnect"`` (issue #2364's supported, counted
-#: exemption). Unlike the two zero-delay classes above this drop is
-#: *requested* rather than derived from an Icarus limitation: the caller
-#: asked for net-delay back-annotation only, so the count tells a consumer
-#: how many module-path delay entries that choice set aside. Like them it is
-#: not derived from a diagnostic substring -- the entries are dropped from
-#: the SDF text up front
-#: (:func:`_drop_sdf_non_interconnect_entries`), so Icarus never emits a
-#: diagnostic for them at all. Only present on a run that selected the mode
-#: *and* whose SDF carried at least one non-``INTERCONNECT`` delay entry.
-SDF_IOPATH_DROPPED_CLASS = "iopath_interconnect_only"
-
-#: The ``environment.sdf.dropped`` class counting the ``IOPATH`` entries
-#: removed before annotation because their arc's only module paths in the
-#: cell's own Verilog model are ``ifnone`` + edge-sensitive -- the gf180mcu
-#: models' XOR/XNOR/MUX-select shape, ``ifnone (posedge A1 => (Z:A1))``.
-#: Icarus discards every such path at elaboration (``sorry: ifnone with an
-#: edge-sensitive path is not supported``), so the arc has no modpath an
-#: ``IOPATH`` could match and each entry would otherwise fail with ``Unable
-#: to match ModPath`` (issue #2885). Like the zero-delay classes it is decided
-#: from the SDF text and the run's own sources up front
-#: (:func:`_drop_sdf_unsupported_edge_modpath_iopaths`), so Icarus never
-#: emits a diagnostic for these entries. Unlike them, the caller does lose
-#: real timing -- the arc simulates with no module-path delay -- so this
-#: class alone also carries an ``arcs`` list naming every dropped
-#: ``{celltype, from, to}`` arc.
-SDF_IFNONE_EDGE_MODPATH_DROPPED_CLASS = "iopath_ifnone_edge_modpath"
-
-#: The ``environment.sdf.dropped`` class counting the bit-selected ``IOPATH``
-#: entries removed before annotation because the cell's Verilog model reaches
-#: that bus output only through a whole-vector module path (a hard macro's
-#: ``(A_CLK *> A_DOUT)``), which registers no per-bit modpath for OpenSTA's
-#: per-bit ``IOPATH A_CLK A_DOUT[0]`` entries to match (issue #2958). Like
-#: :data:`SDF_IFNONE_EDGE_MODPATH_DROPPED_CLASS` it carries an ``arcs`` list
-#: naming every dropped ``{celltype, from, to}`` arc, since those arcs simulate
-#: without the SDF's delay.
-SDF_BUS_BIT_MODPATH_DROPPED_CLASS = "iopath_bus_bit_modpath"
-
-#: A human-readable reason per dropped class, surfaced in
-#: ``environment.sdf.dropped`` (issue #1102) so a caller can explain *why* a
-#: class was dropped without re-deriving it from this module's own comments.
-#: Keyed by the lowercased :data:`SDF_BENIGN_DIAGNOSTIC_SUBSTRINGS` member
-#: whose diagnostics were filtered out, plus
-#: :data:`SDF_ALIAS_PORT_DROPPED_CLASS` (issue #2285) for the one class that
-#: is dropped from the SDF text instead of from the transcript.
-SDF_BENIGN_DIAGNOSTIC_REASONS: dict[str, str] = {
-    "timingcheck": (
-        "Icarus Verilog implements SDF delay annotation (IOPATH/INTERCONNECT) "
-        "but not SDF TIMINGCHECK -- every TIMINGCHECK section in the SDF is "
-        "dropped, so $setup/$hold/$width checks run against the cell "
-        "library's own placeholder timing, not the characterised limits in "
-        "the SDF"
-    ),
-    SDF_ALIAS_PORT_DROPPED_CLASS: (
-        "Icarus Verilog cannot insert an intermodpath onto a top-level port "
-        "bit the gate-level netlist drives through a Verilog 'assign' alias "
-        "(the shape a P&R backend produces for a constant/tie-cell-driven "
-        "output: 'assign uio_oe[0] = net0;'), so every INTERCONNECT entry "
-        "with such a destination fails with 'Could not find intermodpath!'. "
-        "Entries whose every min:typ:max delay value is zero model no delay "
-        "at any corner, so they are removed before annotation and counted "
-        "here instead of failing the run -- a non-zero-delay entry on the "
-        "same destination is left in place and still fails loudly"
-    ),
-    SDF_PHYSICAL_ONLY_DROPPED_CLASS: (
-        "Icarus Verilog cannot insert an intermodpath for an INTERCONNECT "
-        "entry that runs from a bit-selected top-level input port onto a pin "
-        "of a physical-only instance (a router-inserted antenna diode, or a "
-        "filler/tapcell whose model carries no timing) -- such an entry "
-        "fails with 'Could not find intermodpath!'. The destination's "
-        "elaborated model has no specify block and no output pin at all, so "
-        "there is no modpath the entry could ever annotate and no logic that "
-        "observes the pin; entries whose every min:typ:max delay value is "
-        "zero are therefore removed before annotation and counted here "
-        "instead of failing the run -- a non-zero-delay entry on the same "
-        "destination is left in place and still fails loudly"
-    ),
-    SDF_BUS_PORT_SOURCE_DROPPED_CLASS: (
-        "Icarus Verilog can fail to insert an intermodpath for an "
-        "INTERCONNECT entry whose source is a bit-selected top-level input "
-        "port -- such an entry fails with 'Could not find intermodpath!'. "
-        "Entries whose every min:typ:max delay value is zero model no delay "
-        "at any corner, so they are removed before annotation and counted "
-        "here instead of failing the run -- a non-zero-delay entry on the "
-        "same source is left in place and still fails loudly"
-    ),
-    SDF_IOPATH_DROPPED_CLASS: (
-        "The request selected options.sdf.entries: 'interconnect' "
-        "(net-delay back-annotation only), so every non-INTERCONNECT delay "
-        "entry -- on a real write_sdf output, the IOPATH module-path "
-        "delays -- was removed from the SDF text before annotation and "
-        "counted here. This drop is requested, not derived from an Icarus "
-        "limitation: on a timing-clean design (positive setup/hold slack at "
-        "the SDF's own corner) IOPATH annotation on the sky130 "
-        "specify-branch models kills the design in Icarus even at a "
-        "10x-relaxed clock period, while INTERCONNECT-only annotation "
-        "simulates correctly (issue #2364) -- this mode makes that "
-        "configuration first-class and honestly reported instead of "
-        "hand-filtered. A run that did not select the mode never carries "
-        "this class"
-    ),
-    SDF_IFNONE_EDGE_MODPATH_DROPPED_CLASS: (
-        "The cell's own Verilog model declares this arc only through "
-        "'ifnone' edge-sensitive module paths (e.g. 'ifnone (posedge A1 => "
-        "(Z:A1))', the shape gf180mcu models give XOR/XNOR inputs and MUX "
-        "selects), which Icarus Verilog does not support: it discards every "
-        "such path at elaboration ('sorry: ifnone with an edge-sensitive path "
-        "is not supported'), so no IOPATH entry -- unqualified or "
-        "edge-qualified -- can match it ('Unable to match ModPath'). Those "
-        "IOPATH entries were removed before annotation and counted here, and "
-        "'arcs' names every affected cell arc. Removing them cannot change "
-        "simulated timing relative to annotating them, but the listed arcs "
-        "simulate with NO module-path delay at all (neither the SDF's nor "
-        "the model's placeholder): their characterised cell delay is not "
-        "represented in this run. An IOPATH that fails to match any other "
-        "arc is left in place and still fails loudly"
-    ),
-    SDF_BUS_BIT_MODPATH_DROPPED_CLASS: (
-        "The cell's own Verilog model declares this output as a bus and "
-        "reaches it only through a whole-vector module path (e.g. '(A_CLK *> "
-        "A_DOUT)', a hard macro's shape), which registers no per-bit modpath "
-        "in Icarus Verilog: a per-bit 'IOPATH A_CLK A_DOUT[0]' entry (OpenSTA's "
-        "write_sdf output) is a syntax error unescaped and 'Unable to match "
-        "ModPath' escaped, so it can never annotate. Those IOPATH entries "
-        "were removed before annotation and counted here, and 'arcs' names "
-        "every affected cell arc (the bus, bit-select dropped). The listed "
-        "arcs simulate with the model's own module-path delay, not the SDF's "
-        "per-bit delay: their characterised cell delay is not represented in "
-        "this run. An IOPATH onto a bus with a bit-indexed model path, a "
-        "scalar port, or a cell with no model is left in place and still "
-        "fails loudly"
-    ),
-}
-
-#: Not an ``SDF``-prefixed diagnostic at all, but the single most dangerous
-#: line on this path (spike §3.1): with ``-gspecify`` missing, Icarus drops
-#: the annotation call as an ordinary compile-time ``warning:`` among
-#: hundreds of others and the run is otherwise indistinguishable from a
-#: successful annotation. This module always passes ``-gspecify``, so it must
-#: never appear -- and if it ever does (a cocotb backend that reorders or
-#: drops build args, say), that is a silent zero-delay run, caught here.
-SDF_OMITTED_ANNOTATION_MARKER = "Omitting $sdf_annotate"
-
-#: Minimum Icarus *major* version that has ``-ginterconnect`` at all (issue
-#: #1004's live finding on Icarus 12.0, folded in here rather than deferred).
-#: The spike's GO verdict was captured on Icarus 13.0 -- this repo's own
-#: pinned build -- and on 12.0 (Ubuntu noble's distro package) ``iverilog``
-#: rejects the flag outright: ``Unknown/Unsupported Language generation
-#: interconnect``, exit 255. Since ``-ginterconnect`` is *mandatory* for a
-#: post-route SDF (every ``INTERCONNECT`` entry fails without it), an older
-#: Icarus cannot serve this request at all; probing the resolved version and
-#: saying so is strictly better than letting a raw compiler error surface
-#: from four layers down.
-SDF_MIN_ICARUS_MAJOR = 13
-
-#: The exact transcript signature cocotb's ``libembed`` emits when its
-#: compiled VPI module was ``dlopen``'d by a different CPython than the one
-#: cocotb was built for (issue #1103's live finding) -- e.g. a ``cp312``
-#: wheel loaded inside a CPython 3.14 simulator subprocess. The pre-flight
-#: ``WHEEL``-tag check (:func:`_check_cocotb_abi_compatibility`) catches this
-#: *before* the runner is invoked in the common case; these markers are the
-#: fallback for whatever that check doesn't cover (unreadable wheel metadata,
-#: a mismatch pattern the tag comparison misses), scanned only once
-#: ``results.xml`` is confirmed missing.
+#: Transcript markers of the Python cocotb *loaded* inside the simulator
+#: disagreeing with its compiled VPI module (issue #1103: a ``cp312`` wheel in
+#: a CPython 3.14 simulator subprocess). The second is only the embed
+#: function's name in older cocotb log lines, so neither is proof alone. The
+#: pre-flights (wheel-tag check, Icarus runtime probe) run first; these cover
+#: what they leave open, scanned once ``results.xml`` is confirmed missing.
 INTERPRETER_MISMATCH_MARKERS = (
     "Unexpected sys.executable value",
     "_embed_init_python",
@@ -607,39 +360,12 @@ DEFAULT_MUTATION_TIMEOUT_S = 600.0
 #: never itself a source of an unbounded wait.
 _MUTATION_KILL_GRACE_S = 5.0
 
-_ENGINE_VERSION_COMMANDS = {
-    "icarus": (["iverilog", "-V"], re.compile(r"Icarus Verilog version (\S+)")),
-    "verilator": (["verilator", "--version"], re.compile(r"Verilator (\S+)")),
-}
-
 _COVERAGE_SUMMARY_RE = re.compile(
     r"^\s*(line|toggle|branch|expr)\s*:\s*([0-9.]+)%", re.MULTILINE
 )
 
 
-class FunctionalVerificationError(Exception):
-    """Raised when a regression cannot be *trusted to have run*: a missing/
-    malformed request, an unresolvable RTL source or testbench module, an
-    unsupported engine, ``options.coverage`` requested on an engine that has
-    no coverage path, a missing cocotb/simulator install, a build or
-    elaboration error, a simulator crash, or a run that produced no
-    ``results.xml``.
-
-    The CLI turns this into a clean stderr message + exit code 1, never a
-    traceback. A run that *did* complete and reported failing tests is not
-    an error -- it is ``status: "fail"`` + exit code 3 (see this module's
-    docstring and ``docs/cli/functional-verification.md``).
-
-    ``code`` is an optional stable machine-readable classification the CLI
-    passes through as ``error.code`` (``None`` for every error without one).
-    """
-
-    code: str | None = None
-
-    def __init__(self, message: str = "", *, code: str | None = None) -> None:
-        super().__init__(message)
-        if code is not None:
-            self.code = code
+_rpath = RequestPaths(FunctionalVerificationError)
 
 
 # ---------------------------------------------------------------------------
@@ -647,19 +373,26 @@ class FunctionalVerificationError(Exception):
 # ---------------------------------------------------------------------------
 
 
-_REQUIRED_REQUEST_FIELDS = ("sources", "hdl_toplevel", "testbench")
+# "sources" is checked in _resolve_sources: options.from_synthesize may omit it.
+_REQUIRED_REQUEST_FIELDS = ("hdl_toplevel", "testbench")
 
 
 def _validate_request_shape(data: Any, source: str) -> dict[str, Any]:
-    """Shared shape check for a JSON-decoded request, however it was sourced
-    (file, inline JSON, stdin). ``source`` is folded into the "must be a JSON
-    object" error for context."""
-    return _shared_validate_request_shape(
+    """Shared shape check for a JSON-decoded request, however sourced;
+    ``source`` is folded into the "must be a JSON object" error."""
+    doc = _shared_validate_request_shape(
         data,
         source,
         error_cls=FunctionalVerificationError,
         required_fields=_REQUIRED_REQUEST_FIELDS,
     )
+    return _require_sources(doc)
+
+
+def _require_sources(doc: dict[str, Any]) -> dict[str, Any]:
+    if "sources" not in doc and not has_from_synthesize(doc.get("options")):
+        raise FunctionalVerificationError("request is missing required field: sources")
+    return doc
 
 
 def load_request(request_path: str) -> dict[str, Any]:
@@ -669,26 +402,31 @@ def load_request(request_path: str) -> dict[str, Any]:
     Raises :class:`FunctionalVerificationError` if the file is missing/
     unreadable, not valid JSON, or missing a required top-level field
     (``sources``, ``hdl_toplevel``, ``testbench``). Does not require a
-    ``schema`` field, matching ``klt lvs``/``klt sim``/``klt synthesize``'s
-    own ``load_request`` (user-authored input, never emitted by this tool).
+    ``schema`` field (user-authored input, never emitted by this tool).
     """
-    request = _load_request_json(request_path, FunctionalVerificationError)
+    request = load_request_json(request_path, FunctionalVerificationError)
     return _validate_request_shape(request, "request file")
 
 
-def load_request_arg(value: str) -> tuple[dict[str, Any], str]:
+def load_request_arg(
+    value: str, base_dir: str | None = None
+) -> tuple[dict[str, Any], str]:
     """Resolve the CLI ``request`` argument into a request dict plus the
     directory relative paths inside it should resolve against -- the same
-    three forms ``klt lvs``'s own ``request`` argument accepts (a path to a
-    JSON file, ``"-"`` for stdin, or an inline JSON object string), so this
-    verb composes into ``klt eval``'s descriptor unchanged.
+    three forms ``klt lvs``'s own ``request`` argument accepts, so this
+    verb composes into ``klt eval``'s descriptor unchanged. ``base_dir``
+    optionally overrides that anchor so a request archived beside an
+    evidence record re-runs from the directory its paths were written
+    against (issue #5673); it must exist and be a directory.
     """
-    return _shared_load_request_arg(
+    doc, request_dir = _shared_load_request_arg(
         value,
         error_cls=FunctionalVerificationError,
         required_fields=_REQUIRED_REQUEST_FIELDS,
         load_request_fn=load_request,
+        base_dir=base_dir,
     )
+    return _require_sources(doc), request_dir
 
 
 # ---------------------------------------------------------------------------
@@ -696,55 +434,16 @@ def load_request_arg(value: str) -> tuple[dict[str, Any], str]:
 # ---------------------------------------------------------------------------
 
 
-def _resolve_sources(sources: Any, request_dir: str) -> list[str]:
-    """Validate ``request.sources`` and resolve each entry to an absolute,
-    readable path (relative to ``request_dir`` -- the same convention every
-    other request-taking verb uses)."""
-    if not isinstance(sources, list) or not sources:
-        raise FunctionalVerificationError(
-            "request.sources must be a non-empty array of paths"
-        )
-    if not all(isinstance(entry, str) and entry for entry in sources):
-        raise FunctionalVerificationError(
-            "request.sources entries must be non-empty strings"
-        )
-
-    resolved: list[str] = []
-    for entry in sources:
-        path = entry if os.path.isabs(entry) else os.path.join(request_dir, entry)
-        if not os.path.isfile(path):
-            raise FunctionalVerificationError(f"RTL source not found: {entry}")
-        try:
-            with open(path, "rb"):
-                pass
-        except OSError as exc:
-            raise FunctionalVerificationError(
-                f"could not read RTL source '{entry}': {exc}"
-            ) from exc
-        resolved.append(os.path.abspath(path))
-    return resolved
-
-
 def _resolve_testbench(
-    testbench: Any, request_dir: str
-) -> tuple[str, str, str | list[str] | None]:
-    """Validate ``request.testbench`` and return
-    ``(module, module_dir, testcase)``.
+    testbench: Any, request_dir: str, *, require_module: bool = True
+) -> tuple[str, list[str], str | list[str] | None]:
+    """Resolve a cocotb module name, ordered search directories, and selected testcases.
 
-    ``module`` is a Python *module name* (``"test_gcd"``), not a path -- it is
-    what cocotb's ``Runner.test(test_module=...)`` imports. By default the
-    module's file is located next to the request
-    (``<request_dir>/<module>.py``) so a missing testbench is a clear
-    request-level error here rather than a ``ModuleNotFoundError`` raised deep
-    inside the simulator process (where, verified live, cocotb still exits
-    ``0`` and simply writes no ``results.xml``).
-
-    An optional ``testbench.search_path`` overrides *where* ``module`` is
-    looked up -- resolved absolute-or-relative-to-``request_dir`` the same way
-    ``_resolve_sources()`` resolves each ``request.sources`` entry -- so one
-    unmodified testbench module can be shared by several requests that live in
-    different directories. When omitted, behavior is unchanged: the module is
-    resolved next to the request.
+    A run needs the module in a directory on ``testbench.search_path`` (defaulting
+    to the request directory). An offline check only validates the declaration.
+    During execution this check catches a missing module before cocotb imports
+    it inside the simulator. In that case cocotb can exit zero and write no
+    ``results.xml``, leaving no test results to grade.
     """
     if not isinstance(testbench, dict):
         raise FunctionalVerificationError("request.testbench must be a JSON object")
@@ -760,31 +459,9 @@ def _resolve_testbench(
             f"path: {module!r}"
         )
 
-    search_path = testbench.get("search_path")
-    if search_path is not None:
-        if not isinstance(search_path, str) or not search_path:
-            raise FunctionalVerificationError(
-                "request.testbench.search_path must be a non-empty string when given"
-            )
-        search_dir = (
-            search_path
-            if os.path.isabs(search_path)
-            else os.path.join(request_dir, search_path)
-        )
-    else:
-        search_dir = request_dir
-
-    module_path = os.path.join(search_dir, f"{module}.py")
-    if not os.path.isfile(module_path):
-        location = (
-            "request.testbench.search_path"
-            if search_path is not None
-            else "next to the request"
-        )
-        raise FunctionalVerificationError(
-            f"testbench module not found: expected '{module_path}' "
-            f"(request.testbench.module names a Python module resolved via {location})"
-        )
+    module_dirs = resolve_testbench_search_dirs(
+        testbench.get("search_path"), request_dir, module, require_module=require_module
+    )
 
     testcase = testbench.get("testcase")
     if testcase is not None:
@@ -806,11 +483,11 @@ def _resolve_testbench(
                 "strings, or null"
             )
 
-    return module, os.path.dirname(os.path.abspath(module_path)), testcase
+    return module, module_dirs, testcase
 
 
 def _resolve_options(
-    options: Any, engine: str, request_dir: str
+    options: Any, engine: str, request_dir: str, *, require_include_dirs: bool = True
 ) -> tuple[
     bool,
     tuple[str, str],
@@ -882,16 +559,16 @@ def _resolve_options(
         resolved_timescale = (timescale[0], timescale[1])
 
     random_seed = options.get("random_seed")
-    if random_seed is not None and (
-        isinstance(random_seed, bool) or not isinstance(random_seed, int)
-    ):
+    if random_seed is not None and (not is_int(random_seed)):
         raise FunctionalVerificationError(
             "request.options.random_seed must be an integer when given"
         )
 
     defines = _resolve_defines(options.get("defines"))
     build_args = _resolve_build_args(options.get("build_args"))
-    includes = _resolve_includes(options.get("includes"), request_dir)
+    includes = _resolve_includes(
+        options.get("includes"), request_dir, require_dirs=require_include_dirs
+    )
     sdf = _resolve_sdf_option(options.get("sdf"), engine, request_dir)
     _reject_sdf_with_functional_models(sdf, defines)
 
@@ -919,11 +596,7 @@ def _resolve_initial_state_seeds(mode: str, seeds: Any) -> list[int]:
                 "request.options.initial_state.seeds is only valid with mode 'random'"
             )
         return []
-    if (
-        not isinstance(seeds, list)
-        or not seeds
-        or any(isinstance(s, bool) or not isinstance(s, int) for s in seeds)
-    ):
+    if not isinstance(seeds, list) or not seeds or any(not is_int(s) for s in seeds):
         raise FunctionalVerificationError(
             "request.options.initial_state.seeds must be a non-empty "
             "array of integers when mode is 'random'"
@@ -936,7 +609,7 @@ def _resolve_initial_state_seeds(mode: str, seeds: Any) -> list[int]:
 
 
 def _resolve_initial_state(
-    options: Any, engine: str, request_dir: str
+    options: Any, engine: str, request_dir: str, *, require_netlist: bool = True
 ) -> dict[str, Any] | None:
     """Validate ``request.options.initial_state`` (issue #2998); ``None`` when
     the key is absent. Shape: ``{"mode": "x" | "random", "seeds": [int, ...],
@@ -990,9 +663,11 @@ def _resolve_initial_state(
             f"'{engine}' cannot force cell-model pins hierarchically"
         )
     netlist_path = (
-        netlist if os.path.isabs(netlist) else os.path.join(request_dir, netlist)
+        _rpath(netlist, request_dir, "request.options.initial_state.netlist")
+        if require_netlist
+        else netlist
     )
-    if not os.path.isfile(netlist_path):
+    if require_netlist and not os.path.isfile(netlist_path):
         raise FunctionalVerificationError(
             f"request.options.initial_state.netlist '{netlist_path}' not found"
         )
@@ -1013,16 +688,9 @@ class _Report(dict):
     local_paths: dict[str, str | None]
 
 
-def _path_envelope(path: str | None) -> dict[str, Any]:
-    """``path`` as the committable ``{path, scope}`` shape (never absolute)."""
-    root = find_repo_root()
-    if path is not None and root is None:
-        return {"path": None, "scope": "external"}
-    return repo_relative_path(path, repo_root=root)
-
-
 def _initial_state_run_specs(
     initial_state: dict[str, Any] | None,
+    plusargs: list[str],
     *,
     engine: str,
     output_dir: str,
@@ -1030,17 +698,12 @@ def _initial_state_run_specs(
     test_log: str,
 ) -> list[dict[str, Any]]:
     """One regression normally; one per seed for ``initial_state.mode:
-    "random"`` -- same build, a different ``+klt_init_seed`` plusarg and its
-    own results/transcript files."""
+    "random"``. Per-spec ``plusargs``: user entries, then ``+klt_init_seed``."""
     if initial_state is None or initial_state["mode"] != "random":
-        return [
-            {
-                "seed": None,
-                "results_xml": results_xml,
-                "test_log": test_log,
-                "plusargs": [],
-            }
-        ]
+        single = dict(
+            seed=None, results_xml=results_xml, test_log=test_log, plusargs=plusargs
+        )
+        return [single]
     return [
         {
             "seed": seed,
@@ -1048,7 +711,7 @@ def _initial_state_run_specs(
                 output_dir, f"results_{engine}_init_seed{seed}.xml"
             ),
             "test_log": os.path.join(output_dir, f"test_{engine}_init_seed{seed}.log"),
-            "plusargs": [f"+{SEED_PLUSARG}={seed}"],
+            "plusargs": [*plusargs, f"+{SEED_PLUSARG}={seed}"],
         }
         for seed in initial_state["seeds"]
     ]
@@ -1063,10 +726,9 @@ def _parse_run_results(
     try:
         return parse_results_xml(spec_xml)
     except FunctionalVerificationError as exc:
-        # The pre-flight ABI check catches the common case up front; this
-        # is the fallback for whatever it doesn't -- only fires when
-        # `results.xml` is confirmed missing, so a genuinely unparseable or
-        # unreadable results file keeps its own unaugmented message.
+        # Fallback for what the pre-flights (wheel-tag check, Icarus runtime
+        # probe) leave open; only when `results.xml` is confirmed missing, so
+        # a genuinely unparseable results file keeps its own message.
         diagnostic = None
         if not os.path.isfile(spec_xml):
             diagnostic = _scan_interpreter_mismatch_diagnostics(
@@ -1075,10 +737,7 @@ def _parse_run_results(
         if diagnostic is None:
             raise
         raise FunctionalVerificationError(
-            f"{exc} -- probable cause: the {engine} transcript contains "
-            f"{diagnostic!r}, which usually means the installed cocotb was "
-            "built for a different CPython than the one running klt (an "
-            "ABI-mismatched wheel)"
+            f"{exc} -- {_interpreter_mismatch_hint(engine, diagnostic)}"
         ) from exc
 
 
@@ -1098,47 +757,20 @@ def _run_spec_test(engine_runner, spec: dict[str, Any], **kwargs: Any) -> None:
     )
 
 
-def _collect_run_results(
-    run_specs: list[dict[str, Any]], *, engine: str, module: str, build_log: str
-) -> tuple[list[dict[str, Any]], tuple[int, int, int], list[dict[str, Any]]]:
-    """Parse every run's results: ``(tests, (passed, failed, skipped),
-    per-seed run reports)``. A seeded run's tests carry ``initial_state_seed``
-    (issue #2998)."""
-    tests: list[dict[str, Any]] = []
-    totals = [0, 0, 0]
-    run_reports: list[dict[str, Any]] = []
-    for spec in run_specs:
-        spec_tests = _parse_run_results(spec, engine=engine, build_log=build_log)
-        counts = _executed_result_counts(spec_tests, module)
-        totals = [total + count for total, count in zip(totals, counts, strict=True)]
-        if spec["seed"] is not None:
-            for test in spec_tests:
-                test["initial_state_seed"] = spec["seed"]
-            run_reports.append(
-                {
-                    "seed": spec["seed"],
-                    "status": "fail" if counts[1] else "pass",
-                    "results_xml": _hashed_path_envelope(spec["results_xml"]),
-                }
-            )
-        tests.extend(spec_tests)
-    return tests, (totals[0], totals[1], totals[2]), run_reports
-
-
 def _initial_state_echo(
     initial_state: dict[str, Any] | None,
     info: dict[str, Any],
     runs: list[dict[str, Any]],
+    repo_root: RepoRoot,
 ) -> dict[str, Any] | None:
     """``environment.initial_state`` (additive, issue #2998): ``None`` unless
-    requested; ``seeds`` is the effective seed list (empty for mode "x") and
-    ``runs`` has one entry per seed."""
+    requested; ``seeds`` the effective seeds (empty for "x"), ``runs`` per seed."""
     if initial_state is None:
         return None
     return {
         "mode": initial_state["mode"],
         "seeds": initial_state["seeds"],
-        "netlist": initial_state["netlist"],
+        "netlist": _hashed_path_envelope(initial_state["netlist"], repo_root=repo_root),
         "clock": info["clock"],
         "state_elements": info["state_elements"],
         "d_nets": info["d_nets"],
@@ -1183,18 +815,16 @@ def _write_initial_state_shim(
     sources: list[str],
     hdl_toplevel: str,
     output_dir: str,
+    scope: str,
+    renamed: list[dict[str, str]],
 ) -> tuple[str, dict[str, Any]]:
-    """Derive the state elements of ``hdl_toplevel`` from the netlist and
-    write the generated ``klt_initial_state`` shim; returns ``(path, info)``
-    with ``info = {"state_elements", "d_nets", "clock"}``. A sequential cell
-    or hard macro the force-D drive cannot reach is a request error naming it
-    (the issue's "all flops" contract), never a silent skip."""
-    try:
-        elements, unsupported = sequential_elements(
-            initial_state["netlist"], sources, hdl_toplevel
-        )
-    except ResetCoverageError as exc:
-        raise FunctionalVerificationError(f"options.initial_state: {exc}") from exc
+    """Find flops in the original netlist and drive their elaborated names."""
+    elements, unsupported = sequential_elements(
+        initial_state["netlist"],
+        sources,
+        hdl_toplevel,
+        error_cls=lambda m: FunctionalVerificationError(f"options.initial_state: {m}"),
+    )
     if unsupported:
         shown = ", ".join(
             f"{u['instance']} ({u['cell']}: {u['reason']})" for u in unsupported[:5]
@@ -1209,14 +839,19 @@ def _write_initial_state_shim(
             "sequential cell (per request.sources' cell models)"
         )
     clock = _choose_initial_state_clock(elements, initial_state["clock"])
+    aliases = {entry["from"]: entry["to"] for entry in renamed}
+    if aliases:
+        for element in elements:
+            instance = element["instance"]
+            element["instance"] = aliases.get(instance, instance)
     path = os.path.join(output_dir, f"{INITIAL_STATE_MODULE}.v")
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(
             build_initial_state_verilog(
                 mode=initial_state["mode"],
                 elements=elements,
-                scope=hdl_toplevel,
-                clock=clock,
+                scope=scope,
+                clock=aliases.get(clock, clock),
             )
         )
     info = {
@@ -1225,34 +860,6 @@ def _write_initial_state_shim(
         "clock": clock,
     }
     return path, info
-
-
-def _resolve_defines(defines: Any) -> dict[str, str | None]:
-    """Validate the optional ``request.options.defines`` object and return it
-    unchanged (or ``{}`` when omitted).
-
-    Forwarded to ``Runner.build(defines=...)`` -- cocotb's own ``Runner``
-    accepts string values; a ``None`` value defines the macro with no value
-    (e.g. ``` `define USE_POWER_PINS ```). cocotb 2.x cannot serialise
-    ``None`` itself, so :func:`_run_build` emits those as ``-DNAME`` build args.
-    """
-    if defines is None:
-        return {}
-    if not isinstance(defines, dict):
-        raise FunctionalVerificationError(
-            "request.options.defines must be a JSON object of string -> string|null"
-        )
-    for key, value in defines.items():
-        if not isinstance(key, str) or not key:
-            raise FunctionalVerificationError(
-                "request.options.defines keys must be non-empty strings"
-            )
-        if value is not None and not isinstance(value, str):
-            raise FunctionalVerificationError(
-                f"request.options.defines[{key!r}] must be a string or null "
-                f"-- got a {type(value).__name__}"
-            )
-    return defines
 
 
 def _resolve_source_defines(
@@ -1285,7 +892,7 @@ def _resolve_source_defines(
                 "request.options.source_defines keys must be non-empty strings"
             )
         path = os.path.abspath(
-            key if os.path.isabs(key) else os.path.join(request_dir, key)
+            _rpath(key, request_dir, "request.options.source_defines key")
         )
         if path not in sources:
             raise FunctionalVerificationError(
@@ -1386,7 +993,9 @@ def _resolve_build_args(build_args: Any) -> list[str]:
     return list(build_args)
 
 
-def _resolve_includes(includes: Any, request_dir: str) -> list[str]:
+def _resolve_includes(
+    includes: Any, request_dir: str, *, require_dirs: bool = True
+) -> list[str]:
     """Validate the optional ``request.options.includes`` array and resolve
     each entry to an absolute directory path (relative to ``request_dir`` --
     the same convention :func:`_resolve_sources`/:func:`_resolve_testbench`
@@ -1404,9 +1013,11 @@ def _resolve_includes(includes: Any, request_dir: str) -> list[str]:
             "request.options.includes must be an array of non-empty strings"
         )
 
+    if not require_dirs:
+        return includes
     resolved: list[str] = []
     for entry in includes:
-        path = entry if os.path.isabs(entry) else os.path.join(request_dir, entry)
+        path = _rpath(entry, request_dir, "request.options.includes entry")
         if not os.path.isdir(path):
             raise FunctionalVerificationError(f"include directory not found: {entry}")
         resolved.append(os.path.abspath(path))
@@ -1417,12 +1028,11 @@ def _scan_interpreter_mismatch_diagnostics(*log_paths: str) -> str | None:
     """The first line in ``log_paths`` naming cocotb's ABI-mismatch failure
     mode (issue #1103), or ``None``.
 
-    Fallback for whatever :func:`_check_cocotb_abi_compatibility`'s pre-flight
-    ``WHEEL``-tag check doesn't catch. This diagnostic-only fallback never
-    raises: a missing/unreadable transcript contributes nothing, the same
-    posture :func:`_log_tail` takes. The affirmative SDF annotation gate
-    separately requires readable transcripts (issue #2130).
-    """
+    Fallback for whatever the pre-flights (the ``WHEEL``-tag check, the Icarus
+    runtime probe) don't settle. This diagnostic-only fallback never raises: a
+    missing/unreadable transcript contributes nothing, the same posture
+    :func:`_log_tail` takes; the SDF annotation gate needs readable
+    transcripts (issue #2130)."""
     for log_path in log_paths:
         try:
             with open(log_path, encoding="utf-8", errors="replace") as handle:
@@ -1494,6 +1104,8 @@ def _resolve_env(env: Any, *, verilog_top: bool = False) -> dict[str, str]:
                 f"request.env[{key!r}] must be a string -- got a {type(value).__name__}"
             )
 
+    _reject_env_pythonpath(env)
+
     if verilog_top and env:
         raise FunctionalVerificationError(
             "request.env cannot be combined with testbench.verilog_top -- "
@@ -1514,23 +1126,13 @@ def _resolve_requires_tools(
     Each entry is ``{"name": str, "version": str|null, "sha256": str|null}``.
     ``name`` is looked up with ``shutil.which`` on ``request.env["PATH"]`` when
     that is set (else the ambient ``PATH``); ``version`` is a substring match on
-    the tool's ``--version`` output; ``sha256`` is compared with the resolved
-    binary's digest. Every unmet tool is listed in one ``missing_tool`` error.
-    Returns the ``environment.tools`` echo (``[]`` when omitted).
+    the first non-empty line from the probe (``-V`` for Icarus, otherwise
+    ``--version``; issue #7094); ``sha256`` is
+    compared with the resolved binary's digest. Every unmet tool is listed in
+    one ``missing_tool`` error. Returns the ``environment.tools`` echo (``[]``
+    when omitted).
     """
-    if requires_tools is None:
-        return []
-    if not isinstance(requires_tools, list):
-        raise FunctionalVerificationError(
-            "request.requires_tools must be a JSON array of "
-            '{"name": ..., "version": ..., "sha256": ...} objects'
-        )
-
-    entries = [
-        _parse_requires_tool_entry(index, entry)
-        for index, entry in enumerate(requires_tools)
-    ]
-
+    entries = _requires_tool_entries(requires_tools)
     search_path = env.get("PATH")
     run_env = {**os.environ, **env}
     tools: list[dict[str, Any]] = []
@@ -1547,6 +1149,23 @@ def _resolve_requires_tools(
     if unmet:
         raise _MissingToolError(unmet)
     return tools
+
+
+def _requires_tool_entries(
+    requires_tools: Any,
+) -> list[tuple[str, str | None, str | None]]:
+    if requires_tools is None:
+        return []
+    if not isinstance(requires_tools, list):
+        raise FunctionalVerificationError(
+            "request.requires_tools must be a JSON array of "
+            '{"name": ..., "version": ..., "sha256": ...} objects'
+        )
+
+    return [
+        _parse_requires_tool_entry(index, entry)
+        for index, entry in enumerate(requires_tools)
+    ]
 
 
 def _parse_requires_tool_entry(
@@ -1576,76 +1195,9 @@ def _parse_requires_tool_entry(
     return name, entry.get("version"), entry.get("sha256")
 
 
-def _check_required_tool(
-    name: str,
-    want_version: str | None,
-    want_sha256: str | None,
-    search_path: str | None,
-    run_env: dict[str, str],
-) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-    """Resolve one tool; return ``(tool_echo, unmet)``. ``tool_echo`` is
-    ``None`` when the binary was not found; ``unmet`` is ``None`` when every
-    requested constraint holds."""
-    resolved = shutil.which(name, path=search_path)
-    if resolved is None:
-        missing: dict[str, Any] = {
-            "name": name,
-            "wanted": "on PATH",
-            "found": None,
-            "reason": "not found",
-        }
-        return None, missing
-    observed = _tool_version_output(resolved, run_env)
-    try:
-        digest = sha256_file(resolved)
-    except OSError:
-        digest = None
-    tool: dict[str, Any] = {
-        "name": name,
-        "path": resolved,
-        "version": observed,
-        "sha256": digest,
-    }
-    problems = []
-    if want_version is not None and (observed is None or want_version not in observed):
-        problems.append(f"version {want_version!r} not in --version output")
-    if want_sha256 is not None and digest != want_sha256.lower():
-        problems.append(f"sha256 {want_sha256} != {digest}")
-    if not problems:
-        return tool, None
-    unmet: dict[str, Any] = {
-        "name": name,
-        "wanted": {"version": want_version, "sha256": want_sha256},
-        "found": {"path": resolved, "version": observed, "sha256": digest},
-        "reason": "; ".join(problems),
-    }
-    return tool, unmet
-
-
-def _tool_version_output(path: str, env: dict[str, str]) -> str | None:
-    """First non-empty line of ``<path> --version`` (stdout, else stderr);
-    ``None`` if it cannot run. A non-zero exit still counts when it printed."""
-    try:
-        proc = subprocess.run(
-            [path, "--version"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            env=env,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    for stream in (proc.stdout, proc.stderr):
-        for line in (stream or "").splitlines():
-            if line.strip():
-                return line.strip()
-    return None
-
-
 class _MissingToolError(FunctionalVerificationError):
     """``missing_tool``: one or more ``request.requires_tools`` unmet. The CLI
-    surfaces ``details`` as ``error.details``."""
+    surfaces ``details`` flat on ``error`` (``error.unmet_tools``)."""
 
     def __init__(self, unmet: list[dict[str, Any]]) -> None:
         listing = "; ".join(f"{u['name']} ({u['reason']})" for u in unmet)
@@ -1654,224 +1206,6 @@ class _MissingToolError(FunctionalVerificationError):
             code="missing_tool",
         )
         self.details = {"unmet_tools": unmet}
-
-
-# ---------------------------------------------------------------------------
-# `results.xml` parsing -- the only source of truth for the verdict
-# ---------------------------------------------------------------------------
-
-
-def parse_results_xml(results_xml: str) -> list[dict[str, Any]]:
-    """Parse a cocotb ``results.xml`` into the contract's ``tests[]`` list.
-
-    Structure (spike section 4, captured live): a ``<testcase>`` with no
-    child element is a pass, a ``<failure>`` child is a failure, a
-    ``<skipped>`` child is a skip. ``error_type``/``error_message`` are taken
-    verbatim from the ``<failure>`` element's own attributes and are present
-    only on failing entries.
-
-    Simulated time comes from :func:`_testcase_sim_time_ns`, which reads
-    *both* JUnit shapes cocotb has emitted (the 2.0.x ``sim_time_ns``
-    attribute and the 2.1.0 ``<properties>`` block) -- see that function.
-
-    Raises :class:`FunctionalVerificationError` if the file is missing or
-    unparseable -- either means the run produced no trustworthy evidence.
-    """
-    if not os.path.isfile(results_xml):
-        raise FunctionalVerificationError(
-            f"simulation produced no results file '{results_xml}' -- the "
-            "regression did not run to completion"
-        )
-    try:
-        tree = ElementTree.parse(results_xml)  # noqa: S314 - cocotb results.xml generated in the verb-owned sim build dir
-    except ElementTree.ParseError as exc:
-        raise FunctionalVerificationError(
-            f"results file '{results_xml}' is not parseable XML: {exc}"
-        ) from exc
-    except OSError as exc:
-        raise FunctionalVerificationError(
-            f"could not read results file '{results_xml}': {exc}"
-        ) from exc
-
-    tests: list[dict[str, Any]] = []
-    for testsuite in tree.iter("testsuite"):
-        for testcase in testsuite.iter("testcase"):
-            entry: dict[str, Any] = {
-                "name": testcase.get("name"),
-                "status": "passed",
-                "sim_time_ns": _testcase_sim_time_ns(testcase),
-                "real_time_s": _maybe_float(testcase.get("time")),
-            }
-            failure = testcase.find("failure")
-            skipped = testcase.find("skipped")
-            if failure is not None:
-                entry["status"] = "failed"
-                entry["error_type"] = failure.get("error_type") or failure.get("type")
-                entry["error_message"] = (
-                    failure.get("error_msg")
-                    or failure.get("message")
-                    or (failure.text or "").strip()
-                    or None
-                )
-            elif skipped is not None:
-                entry["status"] = "skipped"
-            tests.append(entry)
-    return tests
-
-
-def _executed_result_counts(
-    tests: list[dict[str, Any]], module: str
-) -> tuple[int, int, int]:
-    """Count parsed outcomes, refusing regressions that verified nothing."""
-    if not tests:
-        raise FunctionalVerificationError(
-            f"testbench module '{module}' registered no tests -- the run "
-            "verified nothing (a regression with zero @cocotb.test() "
-            "functions is not a pass)"
-        )
-    passed = sum(1 for test in tests if test["status"] == "passed")
-    failed = sum(1 for test in tests if test["status"] == "failed")
-    skipped = sum(1 for test in tests if test["status"] == "skipped")
-    if passed + failed == 0:
-        raise FunctionalVerificationError(
-            f"testbench module '{module}': all tests were skipped -- "
-            "zero executed tests verified nothing; this regression is not a pass"
-        )
-    return passed, failed, skipped
-
-
-def _maybe_float(value: str | None) -> float | None:
-    """``float(value)``, or ``None`` when the attribute is absent or not a
-    number -- an unparseable timing attribute must never sink a run whose
-    pass/fail verdict is otherwise perfectly well defined."""
-    if value is None:
-        return None
-    try:
-        return float(value)
-    except ValueError:
-        return None
-
-
-# cocotb's own simulator-time unit tokens, as they appear in the
-# `<property name="sim_time_unit" value="..."/>` element of a cocotb >= 2.1.0
-# `results.xml`, mapped to the power of ten that converts that unit to
-# nanoseconds. `sec` is cocotb's own spelling for seconds; `s` is accepted
-# too so a future/alternate spelling still resolves rather than nulling out.
-_SIM_TIME_UNIT_NS_EXPONENT: dict[str, int] = {
-    "fs": -6,
-    "ps": -3,
-    "ns": 0,
-    "us": 3,
-    "ms": 6,
-    "s": 9,
-    "sec": 9,
-}
-
-
-def _testcase_properties(testcase: ElementTree.Element) -> dict[str, str]:
-    """``{name: value}`` for the ``<properties>`` block cocotb >= 2.1.0 hangs
-    off each ``<testcase>``.
-
-    Only the testcase's *own* direct ``<properties>/<property>`` children are
-    read -- never a ``<testsuite>``-level property (where cocotb 2.0.x put
-    ``random_seed``, see :func:`_extract_random_seed_property`) -- so a
-    per-suite property can never be mistaken for a per-test one. A property
-    missing either attribute is skipped rather than raising.
-    """
-    properties: dict[str, str] = {}
-    for prop in testcase.iterfind("properties/property"):
-        name = prop.get("name")
-        value = prop.get("value")
-        if name is not None and value is not None:
-            properties[name] = value
-    return properties
-
-
-def _testcase_sim_time_ns(testcase: ElementTree.Element) -> float | None:
-    """Simulated time for one ``<testcase>``, in nanoseconds, across both
-    JUnit XML shapes cocotb has emitted (issue #2592).
-
-    cocotb 2.0.x put the value on the element itself::
-
-        <testcase name="test_gcd_known_pairs" time="0.0056" sim_time_ns="520.0" />
-
-    cocotb 2.1.0 restructured its JUnit writer and moved the timing facts into
-    a child ``<properties>`` block instead, with the unit reported separately::
-
-        <testcase name="test_gcd_known_pairs" time="0.014">
-          <properties>
-            <property name="sim_time_unit" value="ns" />
-            <property name="sim_time_duration" value="520.0" />
-          </properties>
-        </testcase>
-
-    The 2.0.x attribute is tried **first** and used unchanged when present, so
-    nothing that parses today -- including stored historical ``results.xml``
-    evidence -- changes behaviour. Only when the attribute is absent is
-    ``sim_time_duration`` read and scaled by the sibling ``sim_time_unit``;
-    the unit is never assumed to be ``ns``, since cocotb reports whatever
-    unit the run actually used.
-
-    Never raises. A ``<testcase>`` carrying neither the attribute nor a
-    usable ``<properties>`` block (a test that never ran, or a unit token
-    this mapping does not recognise -- guessing a scale would be worse than
-    reporting nothing) degrades to ``None``, exactly as before: a purely
-    informational timing field must never sink a run whose pass/fail verdict
-    is otherwise perfectly well defined.
-    """
-    attribute = _maybe_float(testcase.get("sim_time_ns"))
-    if attribute is not None:
-        return attribute
-
-    properties = _testcase_properties(testcase)
-    duration = _maybe_float(properties.get("sim_time_duration"))
-    if duration is None:
-        return None
-    unit = (properties.get("sim_time_unit") or "").strip().lower()
-    exponent = _SIM_TIME_UNIT_NS_EXPONENT.get(unit)
-    if exponent is None:
-        return None
-    if exponent == 0:
-        return duration
-    if exponent > 0:
-        return duration * float(10**exponent)
-    # Divide rather than multiply by a fractional scale: `520000 / 1000` is
-    # exact where `520000 * 1e-3` is not.
-    return duration / float(10**-exponent)
-
-
-def _extract_random_seed_property(results_xml: str) -> int | None:
-    """The effective ``random_seed`` cocotb's regression manager used for
-    this run, read back out of ``results.xml``'s own
-    ``<property name="random_seed" value="...">`` element (spike section 4,
-    captured live -- every ``results.xml`` this verb produces carries one).
-
-    This is the authoritative echo for ``environment.random_seed``: cocotb
-    always logs the seed it actually used, whether or not
-    ``request.options.random_seed`` pinned one explicitly (an unpinned run
-    still gets a randomly-generated seed, itself worth knowing so that
-    *specific* run can be reproduced later by feeding this value back in as
-    ``request.options.random_seed``).
-
-    Never raises -- a missing/unparseable/absent property degrades to
-    ``None``, since this purely-informational field must never sink a run
-    whose pass/fail verdict (from :func:`parse_results_xml`) is otherwise
-    perfectly well defined.
-    """
-    try:
-        tree = ElementTree.parse(results_xml)  # noqa: S314 - cocotb results.xml generated in the verb-owned sim build dir
-    except (ElementTree.ParseError, OSError):
-        return None
-    for prop in tree.iter("property"):
-        if prop.get("name") == "random_seed":
-            value = prop.get("value")
-            if value is None:
-                return None
-            try:
-                return int(value)
-            except ValueError:
-                return None
-    return None
 
 
 # ---------------------------------------------------------------------------
@@ -2054,7 +1388,7 @@ def _run_test(
     *,
     engine: str,
     module: str,
-    module_dir: str,
+    module_dirs: list[str],
     hdl_toplevel: str,
     testcase: str | list[str] | None,
     random_seed: int | None,
@@ -2067,6 +1401,7 @@ def _run_test(
     waves: bool = False,
     plusargs: list[str] | None = None,
     extra_env: dict[str, str] | None = None,
+    probe_dir: str | None = None,
 ) -> None:
     """``Runner.test()``, with the simulator's own exit code deliberately
     discarded (spike section 4): a :class:`SystemExit` here means only "the
@@ -2074,10 +1409,10 @@ def _run_test(
     from "one test failed" to "nothing ran". The verdict comes from
     :func:`parse_results_xml` instead, which the caller runs next.
 
-    ``module_dir`` is prepended to ``sys.path`` for the duration of the call
-    because ``Runner._set_env`` propagates the *calling* process's ``sys.path``
-    to the simulator as ``PYTHONPATH`` (verified live) -- there is no
-    ``test_module`` search-path parameter to use instead.
+    Cocotb forwards ``sys.path`` as the simulator's ``PYTHONPATH``. Prepend
+    ``module_dirs`` in order, except that a single directory already on the
+    path keeps its position. The runtime probe adds its scratch directory
+    ahead of that same path for its own test module.
 
     ``random_seed``, when given, is forwarded to ``Runner.test()``'s own
     ``seed`` parameter, which sets ``COCOTB_RANDOM_SEED`` in the simulator
@@ -2104,10 +1439,15 @@ def _run_test(
     simulator to dump a waveform this run -- see :func:`_find_trace_artifact`
     for where each engine writes it.
     """
-    inserted = module_dir not in sys.path
-    if inserted:
-        sys.path.insert(0, module_dir)
+    original_path = sys.path
+    if len(module_dirs) > 1 or (module_dirs and module_dirs[0] not in original_path):
+        sys.path = [
+            *module_dirs,
+            *(path for path in original_path if path not in module_dirs),
+        ]
     try:
+        if probe_dir is not None:
+            sys.path = [probe_dir, *sys.path]
         engine_runner.test(
             test_module=module,
             hdl_toplevel=hdl_toplevel,
@@ -2136,11 +1476,7 @@ def _run_test(
             f"{engine} simulation failed: {exc} ({_log_tail(log_path)})"
         ) from exc
     finally:
-        if inserted:
-            try:
-                sys.path.remove(module_dir)
-            except ValueError:  # pragma: no cover - defensive
-                pass
+        sys.path = original_path
 
 
 def _engine_version(engine: str) -> str | None:
@@ -2192,7 +1528,7 @@ def _find_coverage_dat(test_dir: str, build_dir: str) -> str | None:
 
 
 def collect_coverage(
-    *, test_dir: str, build_dir: str, info_path: str
+    *, test_dir: str, build_dir: str, info_path: str, repo_root: str | None = None
 ) -> dict[str, Any]:
     """Post-process Verilator's ``coverage.dat`` into the contract's
     ``coverage`` block (spike section 5).
@@ -2249,7 +1585,7 @@ def collect_coverage(
         "toggle_pct": percentages.get("toggle"),
         "branch_pct": percentages.get("branch"),
         "expr_pct": percentages.get("expr"),
-        "info_path": info_path,
+        "info_path": _hashed_path_envelope(info_path, repo_root=repo_root),
     }
 
 
@@ -2305,17 +1641,8 @@ def _find_trace_artifact(
 def _resolve_trace(
     *, hdl_toplevel: str, build_dir: str, test_dir: str
 ) -> dict[str, Any]:
-    """Build the response's ``trace`` block -- ``{"path", "format",
-    "size_bytes"}``, the identical shape ``klt wave build``'s own ``trace``
-    field already uses (``docs/schemas/wave-build-response.schema.json``),
-    so the object this verb hands back can be dropped straight into a
-    ``klt wave build`` request's own ``trace`` field unchanged.
-
-    Raises :class:`FunctionalVerificationError` when ``options.trace`` was
-    requested but the run produced no waveform file -- a requested-and-
-    missing trace would otherwise be indistinguishable from "not requested"
-    (``null``), the same posture :func:`collect_coverage` already takes for
-    a requested-and-missing ``coverage.dat``.
+    """Report waveform path, format and byte count. A wave-build request
+    takes the path and format. A requested but missing waveform is an error.
     """
     found = _find_trace_artifact(
         hdl_toplevel=hdl_toplevel, build_dir=build_dir, test_dir=test_dir
@@ -2330,241 +1657,15 @@ def _resolve_trace(
     return {"path": path, "format": fmt, "size_bytes": os.path.getsize(path)}
 
 
-def _apply_sdf_header_normalization(sdf_path: str, output_dir: str) -> str:
-    """Issue #1880's always-on first step of
-    :func:`run_functional_verification`'s SDF-normalization pipeline: fill
-    the empty member of any ``VOLTAGE``/``TEMPERATURE``/``PROCESS`` header
-    triple (OpenSTA's ``write_sdf`` writes them as ``min::max``) so
-    ``iverilog -T typ`` does not reject the header with ``Chosen value not
-    defined``. See :func:`_normalize_sdf_header_triples`.
-
-    Returns ``sdf_path`` unchanged when the header needed nothing (a run on
-    such an SDF is byte-identical to before), else the normalized-copy path.
-    Nothing is dropped, so no ``environment.sdf.dropped`` class is recorded:
-    Icarus selects no delay from these fields. A separate function for the
-    same cyclomatic-complexity reason ``_apply_sdf_physical_only_drop``'s
-    docstring records.
-    """
-    normalized = _normalize_sdf_header_triples(sdf_path)
-    if normalized is None:
-        return sdf_path
-    new_path = os.path.join(output_dir, "klt_sdf_header_normalized.sdf")
-    with open(new_path, "w", encoding="utf-8") as handle:
-        handle.write(normalized)
-    return new_path
-
-
-def _apply_sdf_interconnect_only_drop(
-    annotate_source_path: str,
-    output_dir: str,
-    sdf_pre_dropped_counts: dict[str, int],
-    entries: str,
-) -> str:
-    """Issue #2364's ``options.sdf.entries: "interconnect"`` mode, applied as
-    the first entry-level step (after :func:`_apply_sdf_header_normalization`)
-    of :func:`run_functional_verification`'s SDF-normalization pipeline: when
-    the request selected net-delay back-annotation only, every
-    non-``INTERCONNECT`` delay entry (on a real ``write_sdf`` output, the
-    ``IOPATH`` population) is removed from the SDF text before
-    ``$sdf_annotate`` and counted under :data:`SDF_IOPATH_DROPPED_CLASS` --
-    a requested, honestly-counted configuration rather than a hand-filtered
-    SDF, validated on a timing-clean sky130A design where ``IOPATH``
-    annotation kills the design even at a 10x-relaxed clock while
-    ``INTERCONNECT``-only annotation simulates correctly.
-
-    Returns the path :func:`run_functional_verification` should hand to the
-    next normalization step -- ``annotate_source_path`` unchanged when the
-    mode was not selected (or nothing matched), or the filtered-copy path
-    otherwise. The count is recorded into ``sdf_pre_dropped_counts`` in place
-    rather than returned separately, so this call site is a single expression
-    with no branch of its own in ``run_functional_verification`` -- pulled
-    out into its own function for the same cyclomatic-complexity reason
-    ``_apply_sdf_physical_only_drop``'s own docstring records.
-    """
-    if entries != "interconnect":
-        return annotate_source_path
-    iopath_drop = _drop_sdf_non_interconnect_entries(annotate_source_path)
-    if iopath_drop is None:
-        return annotate_source_path
-    iopath_text, iopath_dropped_count = iopath_drop
-    new_path = os.path.join(output_dir, "klt_sdf_interconnect_only.sdf")
-    with open(new_path, "w", encoding="utf-8") as handle:
-        handle.write(iopath_text)
-    sdf_pre_dropped_counts[SDF_IOPATH_DROPPED_CLASS] = iopath_dropped_count
-    return new_path
-
-
-def _apply_sdf_unsupported_edge_modpath_drop(
-    annotate_source_path: str,
-    output_dir: str,
-    sources: list[str],
-    sdf_pre_dropped_counts: dict[str, int],
-    sdf_pre_dropped_arcs: dict[str, list[dict[str, str]]],
-) -> str:
-    """Issue #2885's ``ifnone`` edge-sensitive-modpath ``IOPATH`` drop,
-    applied as one step of :func:`run_functional_verification`'s
-    SDF-normalization pipeline: an ``IOPATH`` entry onto a cell arc whose
-    only module paths in the request's own cell models are ``ifnone`` +
-    edge-sensitive (which Icarus discards at elaboration) cannot match any
-    modpath, so it is removed from the SDF text before ``$sdf_annotate`` and
-    counted under :data:`SDF_IFNONE_EDGE_MODPATH_DROPPED_CLASS`, with the
-    distinct dropped arcs recorded alongside it.
-
-    Returns the path the next normalization step should read --
-    ``annotate_source_path`` unchanged when nothing was dropped, or a new
-    normalized-copy path otherwise. The count and arcs are recorded into the
-    two dicts in place, for the same cyclomatic-complexity reason
-    :func:`_apply_sdf_physical_only_drop`'s own docstring records.
-    """
-    edge_drop = _drop_sdf_unsupported_edge_modpath_iopaths(
-        annotate_source_path, sources
-    )
-    if edge_drop is None:
-        return annotate_source_path
-    edge_text, edge_count, edge_arcs = edge_drop
-    new_path = os.path.join(output_dir, "klt_sdf_ifnone_edge_modpath_dropped.sdf")
-    with open(new_path, "w", encoding="utf-8") as handle:
-        handle.write(edge_text)
-    sdf_pre_dropped_counts[SDF_IFNONE_EDGE_MODPATH_DROPPED_CLASS] = edge_count
-    sdf_pre_dropped_arcs[SDF_IFNONE_EDGE_MODPATH_DROPPED_CLASS] = edge_arcs
-    return new_path
-
-
-def _apply_sdf_bus_bit_modpath_drop(
-    annotate_source_path: str,
-    output_dir: str,
-    sources: list[str],
-    sdf_pre_dropped_counts: dict[str, int],
-    sdf_pre_dropped_arcs: dict[str, list[dict[str, str]]],
-) -> str:
-    """Issue #2958's bit-selected-bus ``IOPATH`` drop, applied as one step of
-    :func:`run_functional_verification`'s SDF-normalization pipeline: a
-    per-bit ``IOPATH`` onto a bus output the cell's model reaches only
-    through a whole-vector module path cannot match any modpath, so it is
-    removed from the SDF text before ``$sdf_annotate`` and counted under
-    :data:`SDF_BUS_BIT_MODPATH_DROPPED_CLASS`, with the distinct dropped arcs
-    recorded alongside it.
-
-    Returns the path the next normalization step should read --
-    ``annotate_source_path`` unchanged when nothing was dropped. Count and
-    arcs are recorded into the two dicts in place, as in
-    :func:`_apply_sdf_unsupported_edge_modpath_drop`.
-    """
-    bus_drop = _drop_sdf_bit_selected_bus_iopaths(annotate_source_path, sources)
-    if bus_drop is None:
-        return annotate_source_path
-    bus_text, bus_count, bus_arcs = bus_drop
-    new_path = os.path.join(output_dir, "klt_sdf_bus_bit_modpath_dropped.sdf")
-    with open(new_path, "w", encoding="utf-8") as handle:
-        handle.write(bus_text)
-    sdf_pre_dropped_counts[SDF_BUS_BIT_MODPATH_DROPPED_CLASS] = bus_count
-    sdf_pre_dropped_arcs[SDF_BUS_BIT_MODPATH_DROPPED_CLASS] = bus_arcs
-    return new_path
-
-
-def _sdf_dropped_report(
-    sdf_dropped_counts: dict[str, int],
-    sdf_pre_dropped_arcs: dict[str, list[dict[str, str]]],
-) -> dict[str, dict[str, Any]]:
-    """``environment.sdf.dropped``: per class, ``{count, reason}`` -- plus
-    ``arcs`` for a class that recorded the specific cell arcs it dropped
-    (issue #2885's :data:`SDF_IFNONE_EDGE_MODPATH_DROPPED_CLASS` and issue
-    #2958's :data:`SDF_BUS_BIT_MODPATH_DROPPED_CLASS`; additive,
-    absent on every other class)."""
-    report: dict[str, dict[str, Any]] = {}
-    for klass, count in sorted(sdf_dropped_counts.items()):
-        entry: dict[str, Any] = {
-            "count": count,
-            "reason": SDF_BENIGN_DIAGNOSTIC_REASONS.get(klass, ""),
-        }
-        if klass in sdf_pre_dropped_arcs:
-            entry["arcs"] = sdf_pre_dropped_arcs[klass]
-        report[klass] = entry
-    return report
-
-
-def _apply_sdf_physical_only_drop(
-    annotate_source_path: str,
-    output_dir: str,
-    sources: list[str],
-    hdl_toplevel: str,
-    ports: list[tuple[str, int, str]],
-    sdf_pre_dropped_counts: dict[str, int],
-) -> str:
-    """Issue #2363's physical-only-destination SDF-text drop, applied as one
-    step of :func:`run_functional_verification`'s SDF-normalization pipeline
-    (parallel to the inline #2285 alias-port drop just above its own call
-    site): a zero-delay ``INTERCONNECT`` entry from a bit-selected top-level
-    input port onto a pin of a *physical-only* instance (a router-inserted
-    antenna diode, or any filler/tapcell whose model has no ``specify``
-    block and no output pin) cannot be annotated by Icarus at all, so it is
-    removed from the SDF text before ``$sdf_annotate`` and counted under
-    :data:`SDF_PHYSICAL_ONLY_DROPPED_CLASS` instead of failing the run.
-
-    Returns the path :func:`run_functional_verification` should hand to
-    ``$sdf_annotate`` next -- ``annotate_source_path`` unchanged when
-    nothing was dropped, or a new normalized-copy path otherwise. The count
-    is recorded into ``sdf_pre_dropped_counts`` in place rather than
-    returned separately, so this call site is a single expression with no
-    branch of its own in ``run_functional_verification`` -- pulled out into
-    its own function specifically to keep that already-baselined function's
-    cyclomatic complexity (`complexity-baseline.json`) from growing further.
-    """
-    physical_only_drop = _drop_sdf_zero_delay_physical_only_interconnects(
-        annotate_source_path,
-        {name for direction, width, name in ports if width and direction == "input"},
-        _collect_sdf_physical_only_instances(sources, hdl_toplevel),
-    )
-    if physical_only_drop is None:
-        return annotate_source_path
-    physical_only_text, physical_only_count = physical_only_drop
-    new_path = os.path.join(output_dir, "klt_sdf_physical_only_dropped.sdf")
-    with open(new_path, "w", encoding="utf-8") as handle:
-        handle.write(physical_only_text)
-    sdf_pre_dropped_counts[SDF_PHYSICAL_ONLY_DROPPED_CLASS] = physical_only_count
-    return new_path
-
-
-def _apply_sdf_bus_port_source_drop(
-    annotate_source_path: str,
-    output_dir: str,
-    ports: list[tuple[str, str, str]],
-    sdf_pre_dropped_counts: dict[str, int],
-) -> str:
-    """Issue #2984's zero-delay bit-selected-input-source SDF-text drop, the
-    sibling of :func:`_apply_sdf_physical_only_drop` and kept as its own
-    function for the same reason (no new branch in
-    :func:`run_functional_verification`). Runs after the physical-only pass,
-    so entries that pass claimed keep their class and are not double counted.
-    Counts under :data:`SDF_BUS_PORT_SOURCE_DROPPED_CLASS`.
-
-    Returns ``annotate_source_path`` unchanged when nothing was dropped, or
-    a new normalized-copy path otherwise.
-    """
-    drop = _drop_sdf_zero_delay_bus_port_source_interconnects(
-        annotate_source_path,
-        {name for direction, width, name in ports if width and direction == "input"},
-    )
-    if drop is None:
-        return annotate_source_path
-    text, count = drop
-    new_path = os.path.join(output_dir, "klt_sdf_bus_port_source_dropped.sdf")
-    with open(new_path, "w", encoding="utf-8") as handle:
-        handle.write(text)
-    sdf_pre_dropped_counts[SDF_BUS_PORT_SOURCE_DROPPED_CLASS] = count
-    return new_path
-
-
 # ---------------------------------------------------------------------------
 # entry point
 # ---------------------------------------------------------------------------
 
 
 def _resolve_output_dir(request_dir: str, output_dir: str | None) -> str:
-    """Directory run artifacts are written to: ``output_dir`` (relative paths
-    resolve against the cwd, not the request directory) or, by default,
-    ``<request_dir>/.klt/functional-verification``.
-    """
+    """Directory run artifacts are written to: ``output_dir`` (relative
+    paths resolve against the cwd) or, by default,
+    ``<request_dir>/.klt/functional-verification``."""
     if output_dir:
         return os.path.abspath(output_dir)
     return os.path.join(request_dir, ".klt", "functional-verification")
@@ -2579,46 +1680,90 @@ def _resolve_engine(request_doc: dict[str, Any]) -> str:
     return engine
 
 
-def run_functional_verification(
-    request: str, output_dir: str | None = None
-) -> dict[str, Any]:
-    """Run the cocotb regression declared by ``request``.
+def _prepare_output_dir(
+    output_dir: str, results_xml: str, build_dir: str, *, coverage_requested: bool
+) -> None:
+    """Create ``output_dir`` and remove the stale artifacts a previous run
+    may have left there, so none can be mistaken for this run's evidence if
+    the build fails outright."""
+    try:
+        os.makedirs(output_dir, exist_ok=True)
+    except OSError as exc:
+        raise FunctionalVerificationError(
+            f"could not create output directory '{output_dir}': {exc}"
+        ) from exc
+    try:
+        os.remove(results_xml)
+    except OSError:
+        pass
+    if not coverage_requested:
+        return
+    # Same staleness guard for coverage.dat: a leftover file from a prior
+    # run must never be picked up by _find_coverage_dat() if this run's
+    # test process crashes after results.xml is written but before a
+    # fresh coverage.dat is flushed. Only the coverage-requested path
+    # reads coverage.dat, so the removal only needs to happen here.
+    for candidate in (
+        os.path.join(output_dir, "coverage.dat"),
+        os.path.join(output_dir, "logs", "coverage.dat"),
+        os.path.join(build_dir, "coverage.dat"),
+    ):
+        try:
+            os.remove(candidate)
+        except OSError:
+            pass
 
-    ``request`` accepts the same three forms every other ``klt`` request
-    argument does (see :func:`load_request_arg`): a path to a request JSON
-    file, ``"-"`` to read the request from stdin, or an inline JSON object
-    string.
+
+def run_functional_verification(
+    request: str,
+    output_dir: str | None = None,
+    base_dir: str | None = None,
+    *,
+    pdk_variant: str | None = None,
+    pdk_root: str | None = None,
+) -> dict[str, Any]:
+    """Run the cocotb regression declared by ``request`` -- accepting the
+    same three forms every other ``klt`` request argument does (see
+    :func:`load_request_arg`).
+
+    ``base_dir`` optionally overrides that anchor (issue #5673): every
+    relative path (and the default artifact directory) resolves against
+    it, as the stdin form anchored there would; it must be a directory.
 
     Returns a dict matching the documented JSON schema (see
     ``docs/cli/functional-verification.md``). Raises
     :class:`FunctionalVerificationError` for anything that prevents a
-    trustworthy verdict from being produced at all -- a failing *test* is
-    never an error, it is ``status: "fail"`` in the returned report (which
-    the CLI turns into exit code 3).
+    trustworthy verdict -- a failing *test* is ``status: "fail"`` (exit 3).
 
-    Artifacts (the build directory, the raw ``results.xml``, the engine
-    transcripts, and any coverage ``.info``) are written to
-    ``.klt/functional-verification/`` next to the request file -- the same
-    "next to the input" default ``klt sim``/``klt synthesize`` already use --
-    and kept, never deleted.
+    Artifacts (build directory, raw ``results.xml``, engine transcripts,
+    coverage ``.info``) are written to ``.klt/functional-verification/``
+    next to the request file (or under ``base_dir``) -- the same default
+    ``klt sim``/``klt synthesize`` use -- and kept, never deleted.
     """
-    request_doc, request_dir = load_request_arg(request)
+    request_doc, request_dir = load_request_arg(request, base_dir=base_dir)
     output_dir = _resolve_output_dir(request_dir, output_dir)
+    # Issue #6762: every `{path, scope}` envelope in the report is relative to
+    # the *request's* repo, never the cwd's, so one run yields one report.
+    repo_root = find_repo_root(request_dir)
 
     engine = _resolve_engine(request_doc)
 
-    sources = _resolve_sources(request_doc["sources"], request_dir)
-
     hdl_toplevel = request_doc["hdl_toplevel"]
-    if not isinstance(hdl_toplevel, str) or not hdl_toplevel:
-        raise FunctionalVerificationError(
-            "request.hdl_toplevel must be a non-empty string"
-        )
+    # Issue #5684: verify the synthesized netlist before anything is built.
+    # Issue #5782: the CLI's --pdk/--pdk-root merge over request.pdk here.
+    sources, run_inputs = resolve_run_inputs(
+        request_doc,
+        request_dir,
+        hdl_toplevel,
+        functools.partial(_path_envelope, repo_root=repo_root),
+        pdk_variant=pdk_variant,
+        pdk_root=pdk_root,
+    )
 
     verilog_tb = _resolve_verilog_top(
         request_doc["testbench"], sources, engine, request_doc.get("options")
     )
-    module, module_dir, testcase = _resolve_testbench_target(
+    module, module_dirs, testcase, plusargs = _resolve_testbench_target(
         verilog_tb, request_doc["testbench"], request_dir
     )
     (
@@ -2631,16 +1776,16 @@ def run_functional_verification(
         sdf,
         trace_requested,
     ) = _resolve_options(request_doc.get("options"), engine, request_dir)
+    run_inputs.pin_sdf(sdf)
+    # Caller defines override PDK defaults (#5782). _resolve_options checked
+    # only caller-supplied defines for a conflict with SDF. A derived
+    # FUNCTIONAL exists only when sdf is None, so merging unconditionally
+    # cannot reintroduce that conflict.
+    defines = {**run_inputs.pdk_defines, **defines}
     _check_verilog_top_sdf(verilog_tb, sdf, request_doc.get("parameters"))
     initial_state = _resolve_initial_state(
         request_doc.get("options"), engine, request_dir
     )
-    if initial_state is not None and sdf is not None:
-        raise FunctionalVerificationError(
-            "options.initial_state cannot currently be combined with "
-            "options.sdf -- not yet designed (the SDF build elaborates a "
-            "generated wrapper as the root and scans a single transcript)"
-        )
     parameters = _resolve_parameters(request_doc.get("parameters"))
     env = _resolve_env(request_doc.get("env"), verilog_top=verilog_tb is not None)
     tools = _resolve_requires_tools(request_doc.get("requires_tools"), env)
@@ -2649,37 +1794,12 @@ def run_functional_verification(
     )
 
     build_dir = os.path.join(output_dir, f"sim_build_{engine}")
-    try:
-        os.makedirs(output_dir, exist_ok=True)
-    except OSError as exc:
-        raise FunctionalVerificationError(
-            f"could not create output directory '{output_dir}': {exc}"
-        ) from exc
-
     results_xml = os.path.join(output_dir, f"results_{engine}.xml")
     build_log = os.path.join(output_dir, f"build_{engine}.log")
     test_log = os.path.join(output_dir, f"test_{engine}.log")
-    # A stale artifact from a previous run must never be mistaken for this
-    # run's evidence if the build below fails outright.
-    try:
-        os.remove(results_xml)
-    except OSError:
-        pass
-    if coverage_requested:
-        # Same staleness guard for coverage.dat: a leftover file from a prior
-        # run must never be picked up by _find_coverage_dat() if this run's
-        # test process crashes after results.xml is written but before a
-        # fresh coverage.dat is flushed. Only the coverage-requested path
-        # reads coverage.dat, so the removal only needs to happen here.
-        for candidate in (
-            os.path.join(output_dir, "coverage.dat"),
-            os.path.join(output_dir, "logs", "coverage.dat"),
-            os.path.join(build_dir, "coverage.dat"),
-        ):
-            try:
-                os.remove(candidate)
-            except OSError:
-                pass
+    _prepare_output_dir(
+        output_dir, results_xml, build_dir, coverage_requested=coverage_requested
+    )
 
     # Build args are computed, not selected from a constant (spike §4.2's
     # one structural change): coverage and SDF annotation each contribute
@@ -2691,232 +1811,53 @@ def run_functional_verification(
     build_args: list[str] = []
     # The Verilog toplevel actually passed to `-s`/cocotb's `hdl_toplevel`
     # for this build+test -- the real DUT unless `options.sdf` swaps in the
-    # generated wrapper below (issue #1056).
+    # generated wrapper (issue #1056).
     build_hdl_toplevel = hdl_toplevel
-    # `environment.sdf.dropped` classes decided *before* the run, by the
-    # SDF-text normalization passes below, rather than by the post-run
-    # transcript scan (issue #2285). Merged with the scan's own counts once
-    # the run is over.
+    # `environment.sdf.dropped` classes decided *before* the run, by
+    # `prepare_sdf_annotation`'s SDF-text normalization passes, rather than by
+    # the post-run transcript scan (issue #2285). Merged with the scan's own
+    # counts once the run is over.
     sdf_pre_dropped_counts: dict[str, int] = {}
     # Per-class dropped cell arcs, for a class that names them (issue #2885).
     sdf_pre_dropped_arcs: dict[str, list[dict[str, str]]] = {}
     # Instances renamed by issue #2897's escaped-divider rewrite, reported
     # as `environment.sdf.renamed` (absent when empty).
     sdf_renamed: list[dict[str, str]] = []
+    sdf_output_concat: list[dict[str, Any]] = []
+    # What `$sdf_annotate` actually reads (normalized/split copies).
+    sdf_paths: list[str] = []
     if coverage_requested:
         build_args += list(COVERAGE_BUILD_ARGS)
     if sdf is not None:
-        # Before generating anything: is this host's Icarus new enough to
-        # have `-ginterconnect` at all? (issue #1004 -- 12.0 does not, and
-        # fails the build with a message that names neither SDF nor this
-        # request field.)
-        _check_sdf_engine_capability(_engine_version(engine))
-        # Issue #1890: an escaped identifier containing a literal
-        # occurrence of the SDF's own DIVIDER character in an INTERCONNECT
-        # entry crashes vvp outright (a genuine Icarus upstream limitation)
-        # -- caught here, before any build artifact is written, rather than
-        # surfacing as a bare SIGABRT core dump four layers down. Narrowed
-        # by issue #2897 to a *pin/port* of that shape: an *instance* of
-        # that shape is renamed below instead.
-        _reject_sdf_escaped_divider_interconnects(sdf["file"])
-        # Issue #4521: an SDF rooted at a child of the annotation scope
-        # (a bench wrapping the netlist) also aborts vvp -- named here.
-        _reject_sdf_mis_scoped_top_cell(
-            sdf["file"], sources, hdl_toplevel, sdf.get("scope")
-        )
-        # Issue #3740: an INTERCONNECT endpoint naming an instance the
-        # netlist does not have aborts vvp the same way -- caught here too.
-        _reject_sdf_unresolvable_scopes(
-            sdf["file"], sources, hdl_toplevel, sdf.get("scope")
-        )
-        if parameters:
-            # cocotb's own Icarus parameter-override syntax is always
-            # `-P<hdl_toplevel>.<name>=<value>` (its Runner, not this
-            # module, formats it) -- once `hdl_toplevel` becomes the
-            # generated wrapper below, that would silently target the
-            # wrapper (which declares no parameters) instead of the real
-            # DUT rather than erroring, so the combination is rejected up
-            # front instead of risking a parameter override that looks
-            # applied but was not.
-            raise FunctionalVerificationError(
-                "request.parameters cannot currently be combined with "
-                "options.sdf on Icarus: the top-level-port workaround "
-                "(issue #1056) elaborates a generated wrapper module as the "
-                "new -s root, and cocotb's own parameter-override syntax "
-                "would then target that wrapper instead of the real DUT"
-            )
-        # The transparent pass-through wrapper (issue #1056) that makes the
-        # DUT a nested child instance rather than its own elaboration root
-        # -- required for Icarus to resolve a bare top-level-port
-        # `INTERCONNECT` endpoint at all -- plus the generated second
-        # elaboration root carrying the `$sdf_annotate` call itself, and the
-        # three flags that make it do anything -- plus `-T <corner>`, which
-        # is how Icarus selects a member of each SDF `min:typ:max` triplet
-        # (a compile-time flag, not an `$sdf_annotate` argument; see
-        # `SDF_CORNERS`).
-        ports = _parse_toplevel_ports(sources, hdl_toplevel)
-        wrapper_parameters = _parse_toplevel_parameters(sources, hdl_toplevel)
-        wrapper_path = os.path.join(output_dir, f"{SDF_WRAPPER_MODULE}.v")
-
-        # Issue #2364: `options.sdf.entries: "interconnect"` -- net-delay
-        # back-annotation only, as the first entry-level normalization step.
-        # On a timing-clean design (positive setup/hold slack at the SDF's own
-        # corner) IOPATH annotation on the sky130 specify-branch models
-        # kills the design in Icarus even at a 10x-relaxed clock period,
-        # while INTERCONNECT-only annotation simulates correctly, so that
-        # configuration is a first-class, counted mode rather than something
-        # a caller hand-filters off-tool. A run that did not select the mode
-        # never drops anything and is byte-identical to before.
-        # Issue #1880: OpenSTA's `write_sdf` header carries VOLTAGE/
-        # TEMPERATURE/PROCESS as `min::max` triples with an empty typ member,
-        # which `iverilog -T typ` (the default corner) rejects as `Chosen
-        # value not defined`. Always-on, header-only, and a no-op on an SDF
-        # whose header is already complete.
-        # Issue #2897: an instance name that is an escaped identifier
-        # containing a literal `.` (or the SDF's own DIVIDER) -- a flattened
-        # `generate` array's `\g[0].sub.u1` -- crashes vvp in an
-        # INTERCONNECT endpoint and fails to resolve in a CELL's INSTANCE,
-        # under either DIVIDER. Renamed to a plain identifier consistently
-        # in build-dir copies of the SDF and of every source declaring it
-        # (the caller's own files are untouched); reported as
-        # `environment.sdf.renamed`. A no-op on any other SDF.
-        annotate_source_path, sources, sdf_renamed = _apply_sdf_escaped_divider_rename(
-            sdf["file"], sources, output_dir
-        )
-        annotate_source_path = _apply_sdf_header_normalization(
-            annotate_source_path, output_dir
-        )
-        annotate_source_path = _apply_sdf_interconnect_only_drop(
-            annotate_source_path, output_dir, sdf_pre_dropped_counts, sdf["entries"]
-        )
-        # Issue #2885: an IOPATH onto a cell arc whose only module paths are
-        # `ifnone` + edge-sensitive (gf180mcu's XOR/XNOR/MUX-select shape)
-        # has no modpath to match -- Icarus discards those paths at
-        # elaboration -- so it is removed here and counted (with the arcs
-        # named) in `environment.sdf.dropped` instead of failing the run as
-        # `Unable to match ModPath`. Any other IOPATH mismatch is left in
-        # place and still fails the diagnostic gate loudly. A no-op (the
-        # SDF is not even read) when no source mentions `ifnone`.
-        annotate_source_path = _apply_sdf_unsupported_edge_modpath_drop(
-            annotate_source_path,
-            output_dir,
-            sources,
-            sdf_pre_dropped_counts,
-            sdf_pre_dropped_arcs,
-        )
-        # Issue #2958: a per-bit IOPATH onto a bus output the cell model
-        # reaches only through a whole-vector module path (a hard macro's
-        # `(CLK *> DOUT)`) has no per-bit modpath to match, so it is removed
-        # here and counted (arcs named) like the #2885 drop above. A no-op
-        # (the SDF is not even read) when no source declares a bus output
-        # alongside a `specify` block.
-        annotate_source_path = _apply_sdf_bus_bit_modpath_drop(
-            annotate_source_path,
-            output_dir,
-            sources,
-            sdf_pre_dropped_counts,
-            sdf_pre_dropped_arcs,
-        )
-        # Issue #1619: a bit-selected top-level-port INTERCONNECT entry
-        # (any real design's bus ports produce these) can poison a sibling
-        # INTERCONNECT entry on its own net within one $sdf_annotate call.
-        # Deferring those entries to their own, later call (see the module
-        # comment above :func:`_split_sdf_bus_port_interconnects` for which
-        # of the two confirmed mechanisms this actually fixes) is a no-op
-        # for a design with only scalar top-level ports (#1069's own case)
-        # -- `sdf_paths` stays a single-element list in that case.
-        # Issue #2285: an `INTERCONNECT` entry whose destination is a
-        # top-level port bit the netlist drives through an `assign` alias
-        # (a P&R backend's tie-cell shape, `assign uio_oe[0] = net0;`)
-        # cannot be annotated by Icarus at all -- and cannot be made
-        # annotatable by rewriting the endpoint either (verified live; see
-        # the module comment above
-        # :func:`_drop_sdf_zero_delay_alias_port_interconnects`). When such
-        # an entry is zero-delay at every corner, dropping it cannot change
-        # any simulated timing, so it is removed from the SDF text here and
-        # counted in `environment.sdf.dropped` instead of failing the run.
-        # A non-zero-delay entry is left in place and still fails the
-        # diagnostic gate loudly.
-        alias_port_bits = _collect_sdf_alias_port_bits(sources, hdl_toplevel)
-        alias_drop = _drop_sdf_zero_delay_alias_port_interconnects(
-            annotate_source_path, alias_port_bits
-        )
-        if alias_drop is not None:
-            alias_text, alias_dropped_count = alias_drop
-            annotate_source_path = os.path.join(output_dir, "klt_sdf_alias_dropped.sdf")
-            with open(annotate_source_path, "w", encoding="utf-8") as handle:
-                handle.write(alias_text)
-            sdf_pre_dropped_counts[SDF_ALIAS_PORT_DROPPED_CLASS] = alias_dropped_count
-
-        vector_ports = {name for _, width, name in ports if width}
-
-        # Issue #2363: an `INTERCONNECT` entry from a bit-selected top-level
-        # input port onto a pin of a *physical-only* instance -- a
-        # router-inserted antenna diode, or any filler/tapcell whose model
-        # is timing-empty -- is shape (b) of the #1619/#1857 spike and
-        # cannot be annotated by Icarus at all. Unlike the general shape (b)
-        # case (which stays failing, pinned by
-        # `test_integration_real_icarus_sdf_bus_port_input_fanout_stays_
-        # unresolvable`), this destination's elaborated model carries no
-        # `specify` block and no output pin, so there is no modpath the
-        # entry could ever annotate. When such an entry is zero-delay at
-        # every corner, dropping it cannot change any simulated timing, so
-        # it is removed here and counted in `environment.sdf.dropped`
-        # instead of failing the run. A non-zero-delay entry is left in
-        # place and still fails the diagnostic gate loudly.
-        annotate_source_path = _apply_sdf_physical_only_drop(
-            annotate_source_path,
-            output_dir,
-            sources,
-            hdl_toplevel,
-            ports,
-            sdf_pre_dropped_counts,
-        )
-
-        # Issue #2984: the remaining zero-delay sub-shape of shape (b) -- the
-        # same bit-selected-input-port source with a destination that is not
-        # physical-only. Zero-delay entries model no delay at any corner, so
-        # dropping them is timing-neutral; non-zero ones stay and still fail.
-        annotate_source_path = _apply_sdf_bus_port_source_drop(
-            annotate_source_path, output_dir, ports, sdf_pre_dropped_counts
-        )
-
-        split = _split_sdf_bus_port_interconnects(annotate_source_path, vector_ports)
-        if split is None:
-            sdf_paths = [annotate_source_path]
-        else:
-            safe_text, deferred_text = split
-            safe_path = os.path.join(output_dir, "klt_sdf_safe.sdf")
-            deferred_path = os.path.join(output_dir, "klt_sdf_deferred_bus_ports.sdf")
-            with open(safe_path, "w", encoding="utf-8") as handle:
-                handle.write(safe_text)
-            with open(deferred_path, "w", encoding="utf-8") as handle:
-                handle.write(deferred_text)
-            sdf_paths = [safe_path, deferred_path]
-
-        shim_path = os.path.join(output_dir, f"{SDF_ANNOTATE_MODULE}.v")
-        _write_sdf_annotate_shim(
-            shim_path,
-            sdf_paths=sdf_paths,
-            scope=_sdf_annotate_scope(verilog_tb, sdf.get("scope")),
-        )
-        sources, build_hdl_toplevel = _sdf_extend_sources(
-            verilog_tb,
-            sources,
-            wrapper_path=wrapper_path,
-            shim_path=shim_path,
+        # The engine version is probed here, on the SDF branch only, so a
+        # monkeypatch of this module's `_engine_version` still takes effect;
+        # `prepare_sdf_annotation` receives the resolved value.
+        prepared = prepare_sdf_annotation(
+            sdf,
+            engine_version=_engine_version(engine),
+            sources=sources,
             hdl_toplevel=hdl_toplevel,
-            ports=ports,
-            wrapper_parameters=wrapper_parameters,
+            verilog_tb=verilog_tb,
+            parameters=parameters,
+            output_dir=output_dir,
+            pre_dropped_counts=sdf_pre_dropped_counts,
+            pre_dropped_arcs=sdf_pre_dropped_arcs,
         )
-        build_args += [*SDF_BUILD_ARGS, "-T", sdf["corner"]]
+        sources = prepared.sources
+        build_hdl_toplevel = prepared.build_hdl_toplevel
+        build_args += prepared.build_args
+        sdf_paths = prepared.sdf_paths
+        sdf_renamed = prepared.renamed
+        sdf_output_concat = prepared.output_concat
     initial_state_info: dict[str, Any] = {}
     if initial_state is not None:
         shim_path, initial_state_info = _write_initial_state_shim(
             initial_state,
-            sources=sources,
+            sources=run_inputs.source_paths,
             hdl_toplevel=hdl_toplevel,
             output_dir=output_dir,
+            scope=_sdf_annotate_scope(None) if sdf is not None else hdl_toplevel,
+            renamed=sdf_renamed,
         )
         sources = [*sources, shim_path]
         build_args += ["-s", INITIAL_STATE_MODULE]
@@ -2927,29 +1868,48 @@ def run_functional_verification(
         sources, source_defines, output_dir
     )
     includes = [*includes, *scoped_include_dirs]
+    if sdf is not None:
+        _check_sdf_time_units(
+            sdf,
+            sdf_paths,
+            sources,
+            verilog_tb["dut_instance"] if verilog_tb else hdl_toplevel,
+            timescale[0] if verilog_tb is None else None,
+            includes,
+            defines,
+            user_build_args,
+            build_dir if verilog_tb is None else None,
+        )
 
     if verilog_tb is not None:
-        return _run_verilog_top(
-            verilog_tb,
-            engine=engine,
-            hdl_toplevel=hdl_toplevel,
-            sources=sources,
-            build_args=build_args,
-            defines=defines,
-            includes=includes,
-            build_dir=build_dir,
-            build_log=build_log,
-            test_log=test_log,
-            sdf=sdf,
-            sdf_pre_dropped_counts=sdf_pre_dropped_counts,
-            sdf_pre_dropped_arcs=sdf_pre_dropped_arcs,
-            sdf_renamed=sdf_renamed,
-            source_defines=source_defines,
-            tools=tools,
+        return with_run_inputs(
+            _run_verilog_top(
+                verilog_tb,
+                engine=engine,
+                hdl_toplevel=hdl_toplevel,
+                sources=sources,
+                build_args=build_args,
+                defines=defines,
+                includes=includes,
+                build_dir=build_dir,
+                build_log=build_log,
+                test_log=test_log,
+                sdf=sdf,
+                sdf_pre_dropped_counts=sdf_pre_dropped_counts,
+                sdf_pre_dropped_arcs=sdf_pre_dropped_arcs,
+                sdf_renamed=sdf_renamed,
+                source_defines=source_defines,
+                tools=tools,
+                repo_root=repo_root,
+            ),
+            run_inputs,
         )
 
     runner_module = _import_runner()
     _check_cocotb_abi_compatibility()
+    _check_icarus_python_runtime(
+        runner_module, engine, module_dirs, env, timescale, output_dir
+    )
     engine_runner = _run_build(
         runner_module,
         engine=engine,
@@ -2966,6 +1926,7 @@ def run_functional_verification(
     )
     run_specs = _initial_state_run_specs(
         initial_state,
+        plusargs,
         engine=engine,
         output_dir=output_dir,
         results_xml=results_xml,
@@ -2977,7 +1938,7 @@ def run_functional_verification(
             spec,
             engine=engine,
             module=module,
-            module_dir=module_dir,
+            module_dirs=module_dirs,
             hdl_toplevel=build_hdl_toplevel,
             testcase=testcase,
             random_seed=random_seed,
@@ -2989,54 +1950,42 @@ def run_functional_verification(
             waves=trace_requested,
         )
     results_xml = run_specs[0]["results_xml"]
+    test_log = run_specs[0]["test_log"]
 
-    sdf_dropped_counts: dict[str, int] = {}
-    if sdf is not None:
-        # The hard gate (spike §3.3): every SDF failure mode -- unopenable
-        # file, unmatched instance, unmatched IOPATH, INTERCONNECT without
-        # `-ginterconnect` -- is *non-fatal*. Icarus prints a line, drops
-        # that annotation, and `vvp` exits 0; the regression then reports a
-        # perfectly clean PASS derived from a zero-delay run. Scanning both
-        # transcripts is the only signal there is, and it runs before the
-        # verdict is parsed so an annotation failure is reported as one
-        # rather than as a (misleadingly green) result.
-        diagnostics, scanned_dropped_counts = _scan_sdf_diagnostics(build_log, test_log)
-        # The two dropped-class sources are disjoint by construction: the
-        # transcript scan counts diagnostic *lines* Icarus emitted, while
-        # `sdf_pre_dropped_counts` counts SDF *entries* removed before the
-        # run (issue #2285), for which Icarus emits nothing at all.
-        sdf_dropped_counts = {**sdf_pre_dropped_counts, **scanned_dropped_counts}
-        if diagnostics:
-            shown = " | ".join(diagnostics[:5])
-            more = f" (+{len(diagnostics) - 5} more)" if len(diagnostics) > 5 else ""
-            raise FunctionalVerificationError(
-                f"SDF back-annotation of '{sdf['file']}' did not fully apply: "
-                f"{len(diagnostics)} diagnostic(s) in the {engine} transcript "
-                f"-- {shown}{more}. The simulator exits 0 after skipping an "
-                "annotation it cannot apply, so this run's verdict would have "
-                "been a zero-delay one reported as if it were annotated."
-            )
+    # Icarus exits successfully even when annotation fails, so the shared
+    # gate checks every seed's transcript before the test verdict is accepted.
+    sdf_dropped_counts = verify_sdf_diagnostics(
+        sdf,
+        engine,
+        build_log,
+        [spec["test_log"] for spec in run_specs],
+        sdf_pre_dropped_counts,
+        sdf_pre_dropped_arcs,
+    )
 
     tests, (passed_count, failed_count, skipped_count), run_reports = (
         _collect_run_results(
-            run_specs, engine=engine, module=module, build_log=build_log
+            run_specs,
+            engine=engine,
+            module=module,
+            build_log=build_log,
+            repo_root=repo_root,
         )
     )
+    run_inputs.normalize_failure_messages(tests, request_dir)
 
     coverage = None
+    coverage_info_path = None
     if coverage_requested:
+        coverage_info_path = os.path.join(output_dir, "coverage.info")
         coverage = collect_coverage(
             test_dir=output_dir,
             build_dir=build_dir,
-            info_path=os.path.join(output_dir, "coverage.info"),
+            info_path=coverage_info_path,
+            repo_root=repo_root,
         )
 
-    # Additive (Epic #1585 Phase 3, issue #1845): `null` on a run that did
-    # not ask for a trace, an object -- `{"path", "format", "size_bytes"}`,
-    # the identical shape `klt wave build`'s own `trace` field already uses
-    # -- on one that did. Resolved *after* the verdict/coverage above so a
-    # missing waveform (options.trace requested but unproducible) is never
-    # mistaken for the run's own pass/fail outcome.
+    # Resolve a requested waveform after the run verdict and coverage are known.
     trace = None
     if trace_requested:
         trace = _resolve_trace(
@@ -3062,33 +2011,30 @@ def run_functional_verification(
                 "engine_version": _engine_version(engine),
                 "tools": tools,
                 "cocotb_version": _cocotb_version(),
-                "results_xml": _hashed_path_envelope(results_xml),
-                # Additive (issue #3013): the simulator/cocotb console transcript
-                # and the build transcript the run wrote, named by path (never
-                # inlined) like `results_xml`.
-                "test_log": _hashed_path_envelope(test_log),
-                "build_log": _hashed_path_envelope(build_log),
+                "results_xml": _hashed_path_envelope(results_xml, repo_root=repo_root),
+                # Additive (issue #3013): the simulator/cocotb console and build
+                # transcripts, named by path (never inlined) like `results_xml`.
+                "test_log": _hashed_path_envelope(test_log, repo_root=repo_root),
+                "build_log": _hashed_path_envelope(build_log, repo_root=repo_root),
                 "random_seed": _extract_random_seed_property(results_xml),
-                # Additive (issue #3290): `options.source_defines` keyed by the
-                # request.sources entry as resolved to an absolute path; `{}`
-                # when absent.
-                "source_defines": source_defines,
+                # Retyped (issue #5784) to [{source, defines}]; `[]` when absent.
+                "source_defines": _source_defines_envelope(source_defines, repo_root),
                 # Additive (issue #4338): `request.env` as given; `{}` when absent.
                 "env": env,
-                # Additive (issue #2998): `null` unless the request set
-                # `options.initial_state`. `seeds` echoes the effective seeds
-                # (empty for mode "x"); `runs` has one entry per seed.
+                # Additive (issue #5697): `request.parameters` echo; `{}` when absent.
+                "parameters": parameters,
+                "plusargs": plusargs,  # additive, issue #6906; `[]` when absent
+                # Additive (#2998): `null` unless `options.initial_state` was set;
+                # `seeds` the effective seeds (empty for mode "x"), `runs` one per seed.
                 "initial_state": _initial_state_echo(
-                    initial_state, initial_state_info, run_reports
+                    initial_state, initial_state_info, run_reports, repo_root
                 ),
                 # Additive (issue #1002, spike §4.2 item 5): `null` on an
                 # ordinary run, an object on an SDF-annotated one -- so a caller
                 # can tell an annotated run from an unannotated one *from the
                 # JSON*, without reading a transcript. `annotated: true` is
-                # load-bearing rather than redundant: reaching this point at all
-                # means the diagnostic scan above found nothing *actionable*,
-                # i.e. every non-benign diagnostic class applied cleanly.
-                #
+                # load-bearing: reaching this point means the diagnostic scan
+                # above found nothing *actionable* (nothing non-benign left).
                 # `annotated: true` alone cannot distinguish "every delay and
                 # every timing check applied" from "every IOPATH applied and
                 # every TIMINGCHECK section was dropped" -- the normal case on
@@ -3096,83 +2042,64 @@ def run_functional_verification(
                 # #1102). `partial`/`dropped` make that distinction
                 # machine-readable: `partial` is true whenever any benign class
                 # was filtered out of the diagnostic gate above, and `dropped`
-                # names each such class with the count of diagnostic lines
-                # filtered and a human-readable reason
-                # (:data:`SDF_BENIGN_DIAGNOSTIC_REASONS`). An ordinary fully
-                # -clean run reports `partial: false` and `dropped: {}`.
+                # names each class with its filtered-line count and a
+                # human-readable reason (:data:`SDF_BENIGN_DIAGNOSTIC_REASONS`).
                 "sdf": (
                     None
                     if sdf is None
-                    else {
-                        "file": sdf["file"],
-                        "corner": sdf["corner"],
-                        # Additive (issue #2364): echoes the request's entry
-                        # population -- "all" (every delay entry) or
-                        # "interconnect" (net delays only, every non-INTERCONNECT
-                        # delay entry dropped and counted in `dropped`). Absent
-                        # on no older reader's contract: the field is new, and a
-                        # consumer that ignores unknown keys (the JSON contract's
-                        # additive rule) is unaffected.
-                        "entries": sdf["entries"],
-                        **({"scope": sdf["scope"]} if "scope" in sdf else {}),
-                        "annotated": True,
-                        "partial": bool(sdf_dropped_counts),
-                        "dropped": _sdf_dropped_report(
-                            sdf_dropped_counts, sdf_pre_dropped_arcs
-                        ),
-                        # Additive (issue #2897): `{from, to}` per escaped-
-                        # divider instance renamed for annotation.
-                        **_sdf_renamed_report(sdf_renamed),
-                    }
+                    else _sdf_annotation_report(
+                        sdf,
+                        repo_root,
+                        sdf_dropped_counts,
+                        sdf_pre_dropped_arcs,
+                        sdf_renamed,
+                        sdf_output_concat,
+                    )
                 ),
             },
         }
     )
+    with_run_inputs(report, run_inputs)
     report.local_paths = {
+        "coverage_info_path": coverage_info_path,
         "results_xml": results_xml,
         "test_log": test_log,
         "build_log": build_log,
+        "sdf": None if sdf is None else sdf["file"],
+        "initial_state_netlist": (
+            None if initial_state is None else initial_state["netlist"]
+        ),
     }
     return report
 
 
 # Re-exports of the subsystems split out of this module. Imported last so the
 # sibling modules (which reach back into this one lazily via ``_fv``) find
-# every name they need already defined; ``klayout_tools.functional_verification.<name>``
-# stays a working import path for every moved name.
+# every name they need already defined.
 from .functional_verification_mutation import (  # noqa: E402, F401
-    _write_mutant_combined_log,
     run_functional_verification_with_mutations,
 )
 from .functional_verification_mutation_proposals import (  # noqa: E402, F401
-    _MUTATION_PROPOSAL_REQUIRED_FIELDS,
-    _MUTATION_PROPOSALS_REQUIRED_FIELDS,
-    _load_mutation_proposals_json,
     _ProposalRecord,
-    _resolve_mutation_proposals,
     _validate_mutation_scope,
     _validate_proposal_indices,
     load_mutation_proposals,
 )
 from .functional_verification_mutation_variant import (  # noqa: E402, F401
     _build_and_test_variant,
-    _first_new_failure,
-    _kill_process_tree,
-    _mutation_subprocess_entry,
     _run_isolated_variant,
 )
+from .functional_verification_run_results import (  # noqa: E402
+    _collect_run_results,
+)
+from .functional_verification_search_path import (  # noqa: E402
+    _reject_env_pythonpath,
+    resolve_testbench_search_dirs,
+)
 from .functional_verification_verilog_top import (  # noqa: E402, F401
-    _VERILOG_TOP_REJECTED_OPTIONS,
-    VERILOG_TOP_FIELDS,
     _check_verilog_top_sdf,
     _reject_verilog_top_mutations,
-    _reject_verilog_top_options,
     _resolve_testbench_target,
     _resolve_verilog_top,
     _run_verilog_top,
-    _sdf_annotate_scope,
-    _sdf_extend_sources,
-    _verilog_top_error,
-    _verilog_top_fields,
-    _verilog_top_sdf_gate,
 )

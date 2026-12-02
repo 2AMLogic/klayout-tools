@@ -30,10 +30,8 @@ from __future__ import annotations
 
 import json
 import os
-import threading
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from .output_lock import OutputLockError
@@ -45,20 +43,25 @@ from .sim_batch import (
 )
 from .sim_batch_observer import JobObserver, observe_batch_jobs
 from .sim_batch_plan import preflight_batch_request
+from .sim_batch_receipt import COLLECTED_NETLIST_MISMATCH
+from .sim_batch_worker_engine_build import portable_batch_report
+from .sim_set_runtime import (
+    NOT_LAUNCHED_CODE,  # noqa: F401  (re-exported)
+    REPORT_FILENAME,
+    SET_INTERRUPTED_CODE,  # noqa: F401  (re-exported)
+    _Manifest,
+    _MemberScheduler,
+    _record_job,
+    _ShardTracker,
+)
 
 SET_SCHEMA_VERSION = 1
 
 #: Default bound on requests in flight at once (``--max-in-flight``).
 DEFAULT_MAX_IN_FLIGHT = 4
 
-#: Name of the per-request report written into each request's own directory.
-REPORT_FILENAME = "report.json"
-
 #: Name of the incrementally-updated request -> directory/job map (issue #3520).
 MANIFEST_FILENAME = "set-manifest.json"
-
-#: Schema version of the manifest file.
-MANIFEST_SCHEMA_VERSION = 1
 
 #: Refusal codes ``capacity_retries`` re-submits; every other code is terminal.
 CAPACITY_CODES = frozenset({BATCH_NO_CAPACITY_CODE, BATCH_CONCURRENCY_CAP_CODE})
@@ -66,30 +69,64 @@ CAPACITY_CODES = frozenset({BATCH_NO_CAPACITY_CODE, BATCH_CONCURRENCY_CAP_CODE})
 #: Base backoff (seconds) between capacity retries; doubles per attempt.
 CAPACITY_RETRY_BACKOFF_S = 5.0
 
+#: Seconds between the set's checks for a stalled / interrupted member.
+SET_POLL_INTERVAL_S = 1.0
+
 
 def _request_dirs(paths: list[str], outdir: str | None) -> list[str]:
     """One distinct artifacts directory per request.
 
+    The member directory stem strips a trailing ``.request.json`` from the
+    request basename (the repo's own request naming convention, so
+    ``foo.request.json`` -> ``foo``) before falling back to
+    :func:`os.path.splitext` (``foo.sim.json`` -> ``foo.sim``); an empty stem
+    (a request literally named ``.request.json``) becomes ``request-<index>``.
+
     ``outdir`` given: ``<outdir>/<stem>``; else the single-request default
     (``.klt/sim/`` next to the request file) with ``<stem>`` appended, so
     requests sharing a directory never contend for one output lock. A repeated
-    stem gets its index appended.
+    stem gets its index appended. Each member's ``report.json`` sits in its
+    directory, so ``requests[].report`` is the authoritative path to it.
     """
     dirs: list[str] = []
     seen: set[str] = set()
     for index, path in enumerate(paths):
-        stem = os.path.splitext(os.path.basename(path))[0] or f"request-{index}"
+        name = os.path.basename(path)
+        if name.endswith(".request.json"):
+            stem = name[: -len(".request.json")]
+        else:
+            stem = os.path.splitext(name)[0]
+        stem = stem or f"request-{index}"
         base = (
             outdir
             if outdir is not None
             else os.path.join(os.path.dirname(os.path.abspath(path)), ".klt", "sim")
         )
         candidate = os.path.join(base, stem)
-        if os.path.abspath(candidate) in seen:
-            candidate = os.path.join(base, f"{stem}-{index}")
-        seen.add(os.path.abspath(candidate))
+        suffix = index
+        while os.path.realpath(candidate) in seen:
+            candidate = os.path.join(base, f"{stem}-{suffix}")
+            suffix += 1
+        seen.add(os.path.realpath(candidate))
         dirs.append(candidate)
     return dirs
+
+
+def _check_aggregate_destination(aggregate_path: str | None, dirs: list[str]) -> None:
+    if not aggregate_path:
+        return
+    aggregate = os.path.realpath(aggregate_path)
+    for directory in dirs:
+        member = os.path.join(directory, REPORT_FILENAME)
+        if aggregate == os.path.realpath(member) or (
+            os.path.exists(aggregate)
+            and os.path.exists(member)
+            and os.path.samefile(aggregate, member)
+        ):
+            raise SimError(
+                f"--report-out '{aggregate_path}' would overwrite "
+                f"member report '{member}'"
+            )
 
 
 def _job_ids(report: dict[str, Any]) -> list[str]:
@@ -122,106 +159,6 @@ def _entry_exit_code(status: str) -> int:
     return 0
 
 
-class _Manifest:
-    """Thread-safe, atomically rewritten ``set-manifest.json``."""
-
-    def __init__(self, path: str, paths: list[str], dirs: list[str]) -> None:
-        self.path = path
-        self._lock = threading.Lock()
-        self._entries: list[dict[str, Any]] = [
-            {
-                "index": i,
-                "request": request,
-                "dir": dirs[i],
-                "status": "pending",
-                "job_id": None,
-                "job_ids": [],
-                "attempts": 0,
-            }
-            for i, request in enumerate(paths)
-        ]
-        self._flush()
-
-    def update(self, index: int, **fields: Any) -> None:
-        with self._lock:
-            self._entries[index].update(fields)
-            self._flush()
-
-    def append_job(self, index: int, job_id: str) -> list[str]:
-        with self._lock:
-            ids = self._entries[index]["job_ids"]
-            if job_id not in ids:
-                ids.append(job_id)
-            self._flush()
-            return list(ids)
-
-    def _flush(self) -> None:
-        os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
-        tmp = f"{self.path}.tmp"
-        with open(tmp, "w", encoding="utf-8") as handle:
-            json.dump(
-                {
-                    "schema_version": MANIFEST_SCHEMA_VERSION,
-                    "requests": self._entries,
-                },
-                handle,
-                indent=2,
-            )
-            handle.write("\n")
-        os.replace(tmp, self.path)
-
-
-def _record_job(manifest: _Manifest | None, index: int) -> Callable[[str], None]:
-    """Issue #4971: write each job id into the manifest the moment it exists,
-    so a client killed mid-poll leaves the request -> job id mapping on disk."""
-
-    def _on_job(job_id: str) -> None:
-        if manifest is None:
-            return
-        ids = manifest.append_job(index, job_id)
-        manifest.update(
-            index, status="running", job_id=ids[0] if len(ids) == 1 else None
-        )
-
-    return _on_job
-
-
-class _ShardTracker:
-    """Issue #5014: what this client observed of each batch job (shard) of one
-    member -- last state and how many times it saw ``interrupted``. Observed
-    only; relaunches by the fleet's ``reconcile`` are never inferred."""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._jobs: dict[str, dict[str, Any]] = {}
-
-    def on_state(self, job_id: str, state: str) -> None:
-        with self._lock:
-            job = self._jobs.setdefault(
-                job_id, {"last_state": state, "interrupted_observations": 0}
-            )
-            job["last_state"] = state
-            if state == "interrupted":
-                job["interrupted_observations"] += 1
-
-    def summary(self, report: dict[str, Any] | None) -> list[dict[str, Any]]:
-        """Per-shard rows (job id order of first sight); shards a
-        ``--collect-partial`` read left unfinished carry the state it read."""
-        with self._lock:
-            jobs = {k: dict(v) for k, v in self._jobs.items()}
-        remote = ((report or {}).get("environment") or {}).get("remote") or {}
-        for shard in remote.get("unfinished_shards") or ():
-            if isinstance(shard, dict) and shard.get("job_id"):
-                jobs.setdefault(
-                    str(shard["job_id"]),
-                    {
-                        "last_state": str(shard.get("state") or "unknown"),
-                        "interrupted_observations": 0,
-                    },
-                )
-        return [{"job_id": job_id, **row} for job_id, row in jobs.items()]
-
-
 def _run_one(
     index: int,
     path: str,
@@ -232,8 +169,10 @@ def _run_one(
     capacity_retries: int = 0,
     sleep: Callable[[float], None] = time.sleep,
     collect_partial: bool = False,
+    tracker: _ShardTracker | None = None,
+    portable_base: str | None = None,
 ) -> dict[str, Any]:
-    tracker = _ShardTracker()
+    tracker = tracker if tracker is not None else _ShardTracker()
     shard_map = os.path.join(directory, BATCH_SHARDS_FILENAME)
     attach_kwargs: dict[str, Any] = (
         {"attach_job_id": shard_map, "collect_partial": True}
@@ -257,7 +196,13 @@ def _run_one(
         if manifest:
             manifest.update(index, status="running", attempts=attempt)
         try:
-            observer = JobObserver(path, _record_job(manifest, index), tracker.on_state)
+            record = _record_job(manifest, index)
+
+            def _on_job(job_id: str, _record: Callable[[str], None] = record) -> None:
+                _record(job_id)
+                tracker.on_job(job_id)
+
+            observer = JobObserver(path, _on_job, tracker.on_state)
             with observe_batch_jobs(observer):
                 report = run(
                     path,
@@ -272,6 +217,7 @@ def _run_one(
             if code in CAPACITY_CODES and attempt <= capacity_retries:
                 sleep(CAPACITY_RETRY_BACKOFF_S * 2 ** (attempt - 1))
                 continue
+            entry["exit_code"] = 4 if code == COLLECTED_NETLIST_MISMATCH else 1
             entry["error"] = {"message": str(exc), "code": code}
         except Exception as exc:  # one request must never sink its siblings
             entry["error"] = {"message": f"{type(exc).__name__}: {exc}", "code": None}
@@ -283,7 +229,10 @@ def _run_one(
     os.makedirs(directory, exist_ok=True)
     report_path = os.path.join(directory, REPORT_FILENAME)
     with open(report_path, "w", encoding="utf-8") as handle:
-        json.dump(report, handle, indent=2)
+        payload = portable_batch_report(
+            report, enabled=portable_base is not None, backend="batch"
+        )
+        json.dump(payload, handle, indent=2)
         handle.write("\n")
     job_ids = _job_ids(report)
     entry.update(
@@ -291,7 +240,9 @@ def _run_one(
         exit_code=_entry_exit_code(report["status"]),
         job_id=job_ids[0] if len(job_ids) == 1 else None,
         job_ids=job_ids,
-        report=report_path,
+        report=os.path.relpath(report_path, portable_base)
+        if portable_base is not None
+        else report_path,
         shards=tracker.summary(report),
     )
     if _client_interrupted(report):
@@ -344,6 +295,46 @@ def print_set_text(report: dict) -> None:
         print("\n".join([line, *shard_text_lines(entry)]))
 
 
+def _launch_budget(capacity_wait_s: Any) -> float | None:
+    """The pending-job budget (issue #5324): ``capacity_wait_s`` when it is a
+    positive number, else ``None`` (no bound -- the pre-existing behaviour)."""
+    if isinstance(capacity_wait_s, bool) or not isinstance(
+        capacity_wait_s, int | float
+    ):
+        return None
+    return float(capacity_wait_s) if capacity_wait_s > 0 else None
+
+
+def _execute_members(
+    paths: list[str],
+    manifest: _Manifest,
+    workers: int,
+    launch_budget: float | None,
+    run_member: Callable[[int, _ShardTracker], dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Run every member on at most ``workers`` daemon threads and return one
+    entry per member, always (issue #5324).
+
+    A member whose job sits ``pending`` past ``launch_budget`` becomes a
+    ``not_launched`` entry and its blocked thread is abandoned (daemon, so it
+    cannot hold the process open) while a replacement worker keeps the
+    concurrency; an interrupt (``KeyboardInterrupt``/``SystemExit``) turns every
+    unfinished member into a ``set_interrupted`` entry instead of exiting
+    silently.
+
+    Issue #5849: the replacement is admitted only while no abandoned member
+    still holds a ``pending`` job -- the set then holds no more fleet capacity
+    than it has member threads. A job that never launches cannot starve the
+    set: past one more ``launch_budget`` the unstarted members become
+    ``not_launched`` entries instead of being submitted -- but, once no live
+    member remains to run them (#6278); while another member is still running,
+    its worker keeps draining the unstarted members at the reduced
+    concurrency."""
+    return _MemberScheduler(
+        paths, manifest, launch_budget, SET_POLL_INTERVAL_S, run_member
+    ).run(workers)
+
+
 def run_sim_set(
     request_paths: list[str],
     *,
@@ -355,6 +346,8 @@ def run_sim_set(
     preflight: Callable[..., Any] | None = None,
     dry_run: bool = False,
     collect_partial: bool = False,
+    portable_paths: bool = False,
+    aggregate_path: str | None = None,
     **run_kwargs: Any,
 ) -> dict[str, Any]:
     """Run ``request_paths`` with at most ``max_in_flight`` in flight; return
@@ -392,6 +385,10 @@ def run_sim_set(
     if isinstance(capacity_retries, bool) or capacity_retries < 0:
         raise SimError(f"--capacity-retries must be >= 0 (got {capacity_retries!r})")
 
+    dirs = _request_dirs(request_paths, outdir)
+    protected_aggregate = aggregate_path if portable_paths else None
+    _check_aggregate_destination(protected_aggregate, dirs)
+
     if preflight is None and run is run_sim:
         preflight = preflight_batch_request
     if preflight is not None:
@@ -422,30 +419,39 @@ def run_sim_set(
             ],
         }
 
-    dirs = _request_dirs(request_paths, outdir)
     manifest_dir = outdir if outdir is not None else os.path.dirname(dirs[0])
+    reference_dir = (
+        os.path.dirname(os.path.abspath(aggregate_path))
+        if aggregate_path
+        else manifest_dir
+    )
     manifest = _Manifest(
         os.path.join(manifest_dir, MANIFEST_FILENAME), request_paths, dirs
     )
     workers = min(max_in_flight, len(request_paths))
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = [
-            pool.submit(
-                _run_one,
-                i,
-                path,
-                dirs[i],
-                run,
-                run_kwargs,
-                manifest,
-                capacity_retries,
-                sleep,
-                collect_partial,
-            )
-            for i, path in enumerate(request_paths)
-        ]
-        requests = [future.result() for future in futures]
+    launch_budget = _launch_budget(run_kwargs.get("capacity_wait_s"))
+    requests = _execute_members(
+        request_paths,
+        manifest,
+        workers,
+        launch_budget,
+        lambda i, tracker: _run_one(
+            i,
+            request_paths[i],
+            dirs[i],
+            run,
+            run_kwargs,
+            manifest,
+            capacity_retries,
+            sleep,
+            collect_partial,
+            tracker,
+            reference_dir if portable_paths else None,
+        ),
+    )
 
+    # A previously absent file can now resolve through a filesystem case alias.
+    _check_aggregate_destination(protected_aggregate, dirs)
     errored = sum(1 for r in requests if r["status"] == "error")
     failed = sum(1 for r in requests if r["status"] == "fail")
     worst = max((r["exit_code"] for r in requests), default=0)

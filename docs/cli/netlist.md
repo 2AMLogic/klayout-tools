@@ -7,14 +7,18 @@ on the SPICE side: it produces the netlist `klt sim` simulates and (eventually)
 `klt lvs` compares a layout against.
 
 ```
-klt netlist <schematic> -o <netlist> [--check] [--block] [--timeout-s <s>] [--rcfile <path>] [--symbol-path <dir>]... [--pdk <variant>] [--pdk-root <path>] [--xschem-binary <path>] [--backend local|batch] [--batch-root <dir>] [--batch-include <glob>]... [--batch-exclude <glob>]... [--format text|json]
+klt netlist <schematic> (-o <netlist> | --output-dir <dir>) [--check] [--block] [--timeout-s <s>] [--rcfile <path>] [--symbol-path <dir>]... [--pdk <variant>] [--pdk-root <path>] [--xschem-binary <path>] [--backend local|batch] [--batch-root <dir>] [--batch-include <glob>]... [--batch-exclude <glob>]... [--format text|json]
 ```
 
 - `<schematic>` — path to the xschem schematic to netlist (`.sch`). Checked
   for existence/readability **before** any subprocess is launched.
-- `-o`, `--output` — **required**. Where the SPICE netlist goes: the artifact
-  a repo commits. Under `--check` this file is *read and compared*, never
+- `-o`, `--output` — write the top-level SPICE netlist to this file. Under `--check` this file is *read and compared*, never
   written. Parent directories are created as needed.
+- `--output-dir DIR` — publish the original bytes of the top-level netlist and
+  any fresh per-symbol `.spice` files under their xschem basenames. Choose one
+  destination. Directory export requires local generation and accepts
+  `--no-provenance-header`. It rejects `--check`, `--block`,
+  `--relative-paths`, and `--canonical-wrap`.
 - `--check` — do not write anything. Regenerate into a temp directory and
   diff against the committed file at `--output`, reporting `status: "match"`
   (exit `0`) or `"drifted"` (exit `3`). See
@@ -54,6 +58,32 @@ klt netlist <schematic> -o <netlist> [--check] [--block] [--timeout-s <s>] [--rc
   while keeping a repo-level root (see "What is uploaded").
 - `--format` — `text` (default, a human-readable summary) or `json`.
 
+### Export a split hierarchy
+
+For a project rcfile with `set split_files 1`, use the directory destination
+to keep the subcircuit definitions alongside the top-level deck.
+
+```bash
+klt netlist driver.sch --rcfile project.xschemrc --backend local \
+  --output-dir build/netlists --format json
+```
+
+A run that generates `driver.spice`, `a.spice`, and `b.spice` reports
+`"produced_files": ["a.spice", "b.spice", "driver.spice"]`. The `output` and
+`netlist.path` fields name `build/netlists/driver.spice`. Its size and hash
+describe xschem's original bytes. No provenance header or port rewrite is
+applied. Other files already in the destination stay in place.
+
+Directory export checks every delivered deck for unresolved symbols and
+unevaluated `expr(...)` before replacing any destination file. A child error
+identifies its filename and line. With `--allow-unevaluated-expr`, the
+warning for a child includes its basename in `file` and its bytes are
+preserved. Unresolved symbols still prevent publication.
+
+With `--output FILE`, local generation still post-processes the top-level
+netlist. If xschem also writes split siblings, the `split_netlists_omitted`
+warning lists their basenames in `files` and echoes them to stderr.
+
 ## Why this verb exists
 
 Every block repo on the open flow (xschem + ngspice) was hand-rolling the same
@@ -63,7 +93,7 @@ wrapper and rediscovering the same tool behaviours, one of which is silent
 | Behaviour | What a hand-rolled wrapper does wrong | What `klt netlist` does |
 | --- | --- | --- |
 | Omitting `-x` **hangs** instead of failing | A command line without `-x` starts the GUI, writes a plausible-looking netlist, then never exits | The flag set is not caller-supplied — `-n -s -q -x -r` is always passed |
-| Batch netlisting **exits non-zero on success** | `set -e` kills the script, or the script swallows `$?` and then has no error signal at all | The exit status is recorded, not trusted; the verdict is the fresh output file |
+| Batch netlisting **exits non-zero on success** | `set -e` kills the script, or the script swallows `$?` and then has no error signal at all | A fresh output file can pass with a non-zero exit. A disk-undo failure rejects the export. |
 | A committed netlist **drifts silently** | Nothing asks whether the committed netlist still matches the schematics | `--check` regenerates and diffs, exit `3` on drift |
 
 ### The forced flag set
@@ -156,12 +186,36 @@ downgrades this one gate to a warning: the netlist is written (or, with
 `--check`, compared) as xschem produced it and the run exits `0`/`3` as usual.
 The condition is never silent: a `klt netlist: warning:` line goes to stderr
 and `--format json` gains an additive `warnings` array (present only when
-non-empty) with an entry
+non-empty; entries are discriminated by their `code`, see the next section)
+with an entry
 `{"code": "unevaluated_expr", "line": N, "snippet": "...", "xschem_version": "..."}`
 for the first offending line. A netlist with no `expr(` is unchanged. It works
 with `--block`, does **not** relax the `unresolved_symbol` gate, and combined
 with `--backend batch` is a usage error (exit `1`) — the runner applies the
 gate itself.
+
+### `pdk_variant_unestablished` — a defaulted PDK variant is a warning, not a fact
+
+When no PDK variant was selected (`--pdk` and `$PDK` both unset) and the
+resolved root holds more than one variant, the variant `klt netlist` resolves
+is a sorted first-match default — a guess, not something the run can stand
+behind (issue #5639). A provenance record asserting the guess would be worse
+than none, so the netlist is still written, the exit code is unchanged, but
+the run never asserts it as fact:
+
+- the `** klt-netlist-inputs:` record line carries `"pdk_variant": null`
+  (the other fields are unaffected);
+- the additive `warnings` array gains an entry
+  `{"code": "pdk_variant_unestablished", "variant": "<default taken>", "alternative_variants": ["..."], "root": "<abs root>", "message": "..."}`
+  naming the default and the alternatives;
+- a `klt netlist: warning:` line goes to stderr, in both output formats.
+
+Passing `--pdk <variant>` — as `--backend batch` already requires — or
+exporting `$PDK` records that variant and silences the warning. A
+single-variant root, and a run with no PDK in play (`pdk_variant` was already
+`null` there), behave exactly as before. This is never a gate: `--check`'s
+`status` is unchanged, and on a committed netlist written before this
+behaviour only `drift.inputs.changed` gains `pdk_variant`.
 
 ## An unresolved symbol is a failure, not a netlist
 
@@ -198,17 +252,18 @@ print `Error: Net shorted: A - B`, so `--erc` exits `1` with
 
 ## Success is the output file, not the exit status
 
-`xschem -n -s -q -x` returns a **non-zero** status after a *successful* batch
-netlist. So the verdict is not `$?`; it is:
+`xschem -n -s -q -x` can return a **non-zero** status after a successful batch
+netlist. The export requires a file in the private output directory with an
+mtime at or after launch. This keeps `--check` from comparing against a stale
+file from an earlier run. A one-second tolerance accommodates filesystems with
+whole-second mtime granularity.
 
-> a file exists in the private output directory **and** its mtime is at or
-> after the moment xschem was launched.
-
-Both halves matter. Existence alone would accept a netlist left behind by an
-earlier run — the exact drift failure `--check` exists to catch, re-introduced
-one layer down. (A one-second tolerance is allowed on the mtime comparison,
-because HFS+ and some network/container filesystems carry whole-second mtime
-granularity.)
+xschem uses undo snapshots while walking a hierarchy. If it reports a snapshot
+write or restore failure, a fresh deck can still contain the top-level instance
+and `.end` while omitting the child definition. `klt netlist` exits 1, quotes
+the diagnostic (for example, `gzip: stdout: No space left on device`), and
+leaves the destination untouched. Subcircuits supplied by an external
+`.include` remain valid.
 
 xschem's exit status is still reported, in `xschem.exit_status`, alongside
 `xschem.exit_status_trusted: false` — so a consumer reading the payload is
@@ -264,6 +319,8 @@ are mapped back to the local checkout), and `--check` reports `match` against a
 committed netlist written either way. `netlist.content_hash` / `netlist.bytes`
 describe the rewritten text; no JSON field is added or changed.
 
+**`--check` text output labels its hashes** (issue #5743). The `netlist:` line becomes `netlist (generated, not compared): …` (it describes the raw generated bytes), and is followed by `committed:` (`drift.committed_content_hash`, equal to `sha256sum` of the `-o` file) and `compared:` (`drift.compared_content_hash`, `-` when drifted or absent). Generate-mode output is unchanged.
+
 **The comparison is also independent of `+` continuation layout** (issue
 #3324). Before comparing, each `+` continuation line is joined onto its
 predecessor and whitespace runs are collapsed (comment lines are left as
@@ -280,10 +337,51 @@ When the files match only because of this, `drift.layout_differs` is `true`. Thi
 real `.subckt`, pass `--block`, which `--check` applies before comparing
 ([Block mode](#block-mode-an-includable-subckt)).
 
-**Generation inputs are recorded** (issue #4945). The line is a stable, strippable contract; pass `--no-provenance-header` (issue #5085) to omit it, so the written netlist is byte-identical to xschem's own export (for projects that hash-pin committed netlists). The payload reports `provenance_header` (`true` by default), and `netlist.content_hash` and `netlist.bytes` describe the bytes actually written. `--check` is unaffected, and a headerless committed netlist still checks cleanly. Not supported with `--backend batch`. A written netlist starts with
+**`--canonical-wrap` (issue #5715)** makes the *written* netlist
+layout-independent too: every `+` continuation line is folded onto the card it
+continues and whitespace runs inside non-comment lines are collapsed to single
+spaces — exactly the layout `--check` compares — so two hosts whose xschem
+builds wrap long cards differently write byte-identical files from the same
+schematic. Comment lines are left byte-intact: the informational
+`**.subckt <name> <ports...>` port order is not rewritten and a `+` line is
+never joined onto a comment. Non-comment lines are preserved token for token,
+with whitespace runs collapsed to single spaces — including runs inside a
+quoted expression, so `ad='int((nf+1)/2)  *  w/nf * 0.29'` is written back
+as `ad='int((nf+1)/2) * w/nf * 0.29'` (issue #6099). The fold is idempotent,
+so canonical output is a fixed point of the comparison: a netlist written with
+the flag still checks `match` (with or without the flag on the checking run).
+It is honoured under `--backend batch` too, applied client-side after the
+runner's paths are mapped back. Default off, like the other write-side flags:
+without it no written byte changes. In generate mode the payload reports
+`canonical_wrap` (`false` by default), and `netlist.content_hash` /
+`netlist.bytes` describe the folded bytes.
+
+Three parts of a written netlist are a property of the **host or the
+checkout** rather than of the circuit, and `--check` forgives all three. Each
+has its own opt-in write-side flag:
+
+| Host/checkout-dependent surface | Written without a flag | Write-side flag |
+| --- | --- | --- |
+| `+` continuation wrapping | the host xschem's wrap column | `--canonical-wrap` (issue #5715) |
+| `** sch_path:` / `** sym_path:` absolute paths | this checkout's absolute paths | `--relative-paths` (issue #5046) |
+| `** klt-netlist-inputs:` line (embeds `xschem_version`) | this xschem build's version | `--no-provenance-header` (issue #5085) |
+
+So `klt netlist <sch> -o out.spice --canonical-wrap --relative-paths
+--no-provenance-header` is the form whose regenerations are byte-identical
+across hosts and checkouts. The combination is required: the provenance
+header embeds `xschem_version`, so with the header enabled two hosts running
+different xschem builds differ on that line whatever the wrapping. Without
+the flags the written netlist keeps the generating host's form, and
+`--check` still forgives all three surfaces when comparing.
+
+**Single-file generation records its inputs** (issue #4945). Pass `--no-provenance-header` (issue #5085) to omit the header. Single-file generation still rewrites comma-joined bus ports. Use `--output-dir` for exact xschem bytes. The payload reports `provenance_header` (`true` by default), and `netlist.content_hash` and `netlist.bytes` describe the bytes actually written. `--check` is unaffected, and a headerless committed netlist still checks cleanly. Not supported with `--backend batch`. A written netlist starts with
 one comment line, `** klt-netlist-inputs: {"pdk_variant": ..., "rcfile": ...,
 "xschem_version": ...}`: the xschem version, the `--rcfile` *basename* (its
-directory is checkout-specific) and the PDK variant that produced it. xschem's
+directory is checkout-specific) and the PDK variant that produced it —
+recorded as `null` when the variant was defaulted, not selected (no
+`--pdk`/`$PDK` with more than one variant under the resolved root; see the
+[`pdk_variant_unestablished`](#pdk_variant_unestablished--a-defaulted-pdk-variant-is-a-warning-not-a-fact)
+warning). xschem's
 own output carries no such record, so klt writes it. `--check` excludes that
 line from the comparison and from `drift.diff`, and compares it with the
 current inputs in `drift.inputs`; `drift.reason` then says whether the inputs
@@ -479,7 +577,8 @@ already has its own `.end`, so a second one would terminate it early.
 pair is uncommented, and the trailing `.end` is dropped. When xschem wrapped a
 long port list onto commented continuation lines (`*+ ...`) directly after the
 header, those lines are rewritten to real `+` continuations so the `.subckt`
-card carries the whole port list. The result carries a
+card carries the whole port list. The cell's **subcircuit parameters are
+restored** onto that header (see below). The result carries a
 `block` object in the JSON payload:
 
 | Field | Type | Description |
@@ -488,12 +587,172 @@ card carries the whole port list. The result carries a
 | `subckt_uncommented` | boolean | Whether a commented `**.subckt` header was found and uncommented. |
 | `ends_uncommented` | boolean | Whether a commented `**.ends` was found and uncommented. |
 | `trailing_end_removed` | boolean | Whether a trailing `.end` line was found and dropped. |
-| `warning` | string \| null | Set when any of the above was *not* found — the export may not have been shaped like a testbench netlist. The netlist is still written as xschem produced it; this is a warning, not an error. |
+| `warning` | string \| null | Set when any of the above was *not* found — the export may not have been shaped like a testbench netlist — when the cell's symbol attributes could not be read for its subcircuit parameters, or when the emitted port order is not the schematic's (see [Where the port order comes from](#where-the-port-order-comes-from)). The netlist is still written as xschem produced it; this is a warning, not an error. |
+| `port_order` | object \| null | `null` when the emitted ports are the ones the schematic declares, in that order, and when the two cannot be compared (see below). Otherwise `{"schematic": [...], "emitted": [...], "symbol": "<path>" \| null}` — the pin names in schematic file order, the ports on the emitted card, and the sibling `.sym` the order came from. Additive (issue #5473); `schema_version` stays `1`. |
 
-This is purely a post-processing step on the netlist text; it does not change
-the xschem invocation (`--block` adds no xschem flags). Under `--check`,
-the transform runs before the comparison, so a committed block artifact is
-diffed against the transformed (not the raw testbench-shaped) regeneration.
+`--block` adds no xschem flags: it does not change the xschem invocation.
+Under `--check`, the whole transform runs before the comparison, so a
+committed block artifact is diffed against the transformed (not the raw
+testbench-shaped) regeneration. A committed block netlist whose header lacks
+the subcircuit parameters therefore reports `"drifted"` — regenerate it. That
+is the same rule as the [port-list rewrite](#port-list-form-and-symbol-references).
+
+### Where the port order comes from
+
+A `.subckt` card's port order is the positional contract of every
+`subckt-call` instantiation and every LVS reference of the block: permute it
+and each positional caller is mis-wired until something electrical catches
+it, several steps downstream. It is worth knowing exactly what sets it.
+Measured against xschem 3.4.7:
+
+- **A sibling `<stem>.sym` decides it.** When the schematic has one, the top
+  sheet's ports are *that symbol's* pins, in the symbol's pin order — not the
+  schematic's. To change the order, reorder the symbol's pins.
+- **Without a sibling symbol, the pin instances decide it**, in the order
+  they are stored in the `.sch` *file* — not canvas position, not `name=pN`
+  numbering. Reordering them in the file reorders the card.
+- **`sim_pinnumber` overrides the file order** when every pin carries it —
+  but only in the no-symbol case: with a sibling symbol the symbol's order
+  wins and `sim_pinnumber` on the schematic pins is ignored.
+- **A schematic pin the sibling symbol does not declare is dropped** from the
+  `.subckt` card entirely, and the run still succeeds.
+
+A comment next to the pin declarations asserting that *their* order sets the
+terminal order is therefore false for any block that has a symbol — which is
+every block a parent sheet instantiates.
+
+`klt netlist --block` does not rewrite the header to the schematic's order:
+the emitted card has to stay the card xschem writes for the same cell when a
+parent instantiates it, or the block would disagree with its own callers. It
+**reports** the difference instead, in `block.port_order` and
+`block.warning`:
+
+```
+block: WARNING: --block emitted a '.subckt' port order that is not the pin
+order declared by cell.sch: the schematic declares 'vdda vssa inp outp bias'
+and the header carries 'vdda vssa inp bias outp'. The top sheet's ports come
+from the pin order of the sibling symbol cell.sym, ...
+```
+
+Generation still exits `0` in every case above — this is a warning, not a
+failure. When the ports *are* the schematic's, in that order, nothing is
+printed and `port_order` is `null`.
+
+Four cases are reported as **not comparable** (`port_order: null`, no
+warning) rather than risking a false alarm on a contract this important: a
+pin label that is not a plain scalar name (a bus `a[3:0]` or a comma list,
+which xschem expands onto the header in a form this comparison does not
+model); a sheet whose ports come from custom pin symbols rather than
+xschem's `ipin`/`opin`/`iopin` devices, which reads as having no pins at
+all; an emitted port the schematic never declared, which means a pin was not
+read far more often than it means the symbol grew one; and an export that
+was not shaped like a testbench netlist, where the file's first `.subckt` is
+some nested cell's rather than the top sheet's.
+
+### Subcircuit parameters on the restored header
+
+A cell declares its subcircuit parameters in the `template` attribute of its
+*symbol* attributes — the top-level `K {...}` element of its `.sym`, or of the
+`.sch` itself (or, for a `.sym` written without a `K` element at all, its
+`G {...}` element). When a parent sheet instantiates the cell, xschem writes
+those parameters onto the child's `.subckt` card. The top sheet gets none:
+xschem comments its wrapper out (a top sheet is a deck, and a deck declares no
+parameters), and xschem's own netlist post-processing skips every commented
+line, so the `**.subckt` header never reaches the step that would add them.
+
+Under `--block` the premise is inverted — the sheet *is* a cell, one a
+testbench instantiates and overrides parameters on — so `klt netlist` restores
+them. Without them the export is silently unusable: the instance lines inside
+the block still reference the parameter names, so `.include`-ing it fails at
+parse time with `unknown parameter`, and a caller overriding one at the call
+site has nothing to override.
+
+```
+.subckt stage1 A B wstv=0.42 lstv=2 cld=0.5f
+```
+
+The goal is parity: **for a template whose every value is a single token —
+which is what real symbol templates carry — the restored card is the card
+xschem itself writes for that cell when a parent instantiates it**, verified
+against xschem 3.4.7 rather than derived from its rules. Parity stops where
+xschem's own card is not loadable — the unusable-value limit below. The rules
+follow xschem's, so:
+
+- **Source precedence** is what a parent would use — the sibling `<stem>.sym`
+  next to the schematic when it exists, otherwise the schematic's own `K {}`
+  block. A sibling symbol whose `template` holds no parameters means *no*
+  parameters, even when the `.sch` has some: the symbol is what a parent reads.
+- **A sibling `.sym` with no `K` element is read from its `G {...}` element**,
+  which is where a symbol written before xschem split the two apart keeps its
+  attributes. A `.sym` that *has* a `K` element is read from it whatever is in
+  `G {}` — including an empty `K {}`, which means no parameters, and in either
+  order — and `file_version` does not enter into it: a `file_version=1.2`
+  `.sym` carrying its attributes in `G {}` has its `template` read exactly
+  like a 1.1 one. The schematic itself is never read from `G {}`. All of this
+  is xschem 3.4.7's own behavior, measured rather than inferred.
+- **Parameters land after the pin list**, in `template` order, and after the
+  *last* `+` continuation line's ports when the header was wrapped — never in
+  the middle of the port list.
+- **`name=` and `spiceprefix=` are dropped**, as is any token named by the
+  symbol's own `extra=` attribute, and the first ` m=<digits>` (xschem treats
+  `m` as a multiplier, not a parameter).
+- **Nothing is doubled.** A header that already carries a `key=value` token is
+  left exactly as xschem wrote it.
+- **A cell with no `template`** (or one holding only `name=`) produces the same
+  bytes it did before this existed.
+- **Reading the symbol never fails the run.** An unreadable or unparsable
+  `.sym` leaves the header as xschem produced it and says so in
+  `block.warning`.
+
+Four limits are worth stating.
+
+- Bare `key=value` text in a `G {...}` element is **not** a parameter source,
+  in a `.sch` or a `.sym`: only a `template` attribute is, so reading a
+  `K`-less `.sym` from `G {}` picks up its `template` and nothing else.
+  xschem ignores bare assignments for every cell, so a block built from them
+  would disagree with the same cell netlisted as a child — move such
+  parameters into the symbol `template`, which is also what makes them work
+  from a parent sheet.
+- A parameter *value* containing a **comma** (`f=max(1,2)`) is left intact,
+  deliberately unlike xschem, which spaces commas across the whole `.subckt`
+  card and would corrupt the expression.
+- A parameter whose value is one **SPICE cannot spell as a parameter
+  default** is **left off the card**, and `block.warning` names it. Such a
+  value only arises from a quoted or backslash-escaped `template` value, as in
+  `template="name=x1 note=\"a b\" w=2"`. The unusable shapes, each measured
+  against ngspice, are: whitespace or a second `=` **outside** braces
+  (`note=a b`, `a=b=c` — the tail lands as a stray token and `.include`-ing
+  the block fails with `Formula() error`), an empty value (`note=`), and an
+  unbalanced brace (`Missing }`). Inside braces both are fine, so an
+  expression default is restored untouched — `f={a + b}`, `f={a==b}` and
+  `f={a>1?2:3}` all survive and evaluate.
+
+  This is the one place parity is deliberately dropped, because xschem's own
+  card is unusable too: it truncates the parameter list at the whitespace,
+  losing both that value's tail *and* every parameter after it (`note=a`, no
+  `w=2`). Every other parameter is still restored, so the header stays
+  loadable; a device referencing the omitted name still fails on `unknown
+  parameter`, but loudly, with the warning naming it.
+- A **multi-line** `template` is restored onto one line. xschem instead
+  continues the tail onto a bare second line with no `+`, which SPICE does not
+  read as a continuation; klt's single-line form is the valid one. The
+  parameters and their order are identical.
+
+Under [`--backend batch`](#batch-backend) this runs on the runner through the
+same code path, with no batch-specific behaviour — but the sibling `.sym` is
+only found if it was uploaded, so keep it inside `--batch-root` (and inside
+any `--batch-include` globs you narrow with).
+
+### What `--block` does and does not restore
+
+| Restored | Left as xschem wrote it |
+| --- | --- |
+| The first commented `**.subckt` / `**.ends` pair, uncommented | Anything in the sheet's `G {}`, `V {}`, `S {}` or `E {}` elements |
+| Commented `*+` continuation lines of that header, as real `+` continuations | `.GLOBAL` lines and other deck-level content |
+| The cell's `template` subcircuit parameters, each value a single token | `*.ipin` / `*.opin` comment lines |
+| Removal of the trailing `.end` | Nested sub-block `.subckt` cards (xschem already writes their parameters) |
+| — | A `template` parameter whose value contains whitespace: omitted from the card and named in `block.warning` |
+| — | The **port order**, which stays xschem's: reported in `block.port_order` and `block.warning`, never rewritten ([above](#where-the-port-order-comes-from)) |
 
 ## Port-list form and symbol references
 
@@ -539,6 +798,15 @@ resolves its own `$PDK_ROOT`.
   unresolvable PDK is silently skipped.
 - No PDK in play: no `pdk` field, exactly as before.
 
+With no `--pdk`/`$PDK` and more than one variant under the resolved root, the
+resolved variant is a first-match default, and the run says so rather than
+recording it as provenance: `pdk.variant_established` is `false`, the
+generation-inputs record says `"pdk_variant": null`, and a
+`pdk_variant_unestablished` entry is appended to `payload.warnings` with a
+matching `klt netlist: warning:` line on stderr (issue #5639; details above).
+This warning is independent of #2680's declared-root mismatch warning — an
+rcfile declaring the other variant's directory fires both.
+
 ## JSON output
 
 ```json
@@ -572,11 +840,15 @@ resolves its own `$PDK_ROOT`.
 | --- | --- | --- |
 | `schema_version` | integer | Version of this command's JSON shape (starts at `1`). |
 | `schematic` | string | The input schematic path exactly as provided on the command line. |
-| `output` | string | The `--output` path exactly as provided. Written in `generate` mode; read and compared in `check` mode. |
+| `output` | string | The supplied `--output` path, or the top-level netlist path in `--output-dir`. |
+| `produced_files` | array of strings | Directory generation only. Sorted basenames of the netlists delivered by this run. |
 | `mode` | `"generate"` \| `"check"` | Which mode ran (`"check"` iff `--check` was passed). |
 | `status` | `"generated"` \| `"match"` \| `"drifted"` | `"generated"` in `generate` mode; `"match"`/`"drifted"` in `check` mode. |
+| `canonical_wrap` | boolean | **`generate` mode only**: whether `--canonical-wrap` folded the written netlist onto the layout `--check` compares (issue #5715). Absent in `check` mode. |
 | `xschem` | object | How xschem was invoked and what it returned — see below. |
 | `netlist` | object | Identity of the netlist this run produced — see below. |
+| `instances` | array\<object\> | One entry per device instance in the netlist this run produced, in file order — see below and [The device multiplier](#the-device-multiplier-two-forms-both-load-bearing). Additive (issue #5687). |
+| `instances_truncated` | boolean | Whether `instances` was cut off at its cap. |
 | `pdk` | object | **Only when a PDK resolved** (see [PDK-root consistency](#pdk-root-consistency)); absent otherwise. Additive. |
 | `block` | object | **Only when `--block` was passed** (see [Block mode](#block-mode-an-includable-subckt)); absent otherwise. Additive. |
 | `drift` | object | **`check` mode only** (absent in `generate` mode) — see below. |
@@ -603,7 +875,39 @@ resolves its own `$PDK_ROOT`.
 | `path` | string \| null | Where the netlist is. `null` in `check` mode: the regenerated copy lives in a temp directory removed before returning, so naming it would hand the caller a path that no longer exists — `content_hash` is the durable identity in that mode. |
 | `bytes` | integer | Size of the produced netlist. |
 | `lines` | integer | Newline count. |
-| `content_hash` | string | `sha256:<hex>` of the produced netlist's bytes. |
+| `content_hash` | string | `sha256:<hex>` of the produced netlist's bytes. In `check` mode these are the raw bytes just generated (provenance header and `** klt-netlist-inputs:` record included), which are never written and are **not** what the verdict compared: it is not a verification handle and it varies with the generation directory and generator version. `bytes` / `lines` describe the same generated bytes. To reconcile with a file or pin across checkouts use `drift.committed_content_hash` (the `-o` file on disk) or `drift.compared_content_hash` (the normalized body both sides matched on). Issue #5743. |
+
+### `instances`
+
+One entry per device instance in the netlist this run produced, in file order
+— in **both** modes: `generate`, and `--check` (where it is derived from the
+**regenerated** side, the one `--check` actually compared, never from the
+committed file) — and under **both** backends: local, and `--backend batch`
+(where the collected netlist the runner produced is the regenerated side).
+`+` continuation lines are folded onto their card first (the
+same shared primitive `--check`'s layout normalization uses), so a parameter
+xschem wrapped onto a continuation line is present here — the whole point of
+the block, since `grep '^XM2'` on the written netlist shows neither form of
+the multiplier (see [The device multiplier](#the-device-multiplier-two-forms-both-load-bearing)).
+Comments, `.`-directives and `.control` … `.endc` blocks are not instances: a
+code symbol's ngspice commands (`run`, `write out.raw`, `let vgs = 0.5`) are
+skipped as a block, so they never inflate `instances` or appear as a device
+(`.control` / `.endc` match case-insensitively; a `.control` with no `.endc`
+skips through the end of the deck).
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `name` | string | The instance's first token (`XM2`). |
+| `card` | string | The instance's logical card with `+` continuations folded onto one line. |
+| `model` | string \| null | The token immediately before the first `key=value` parameter (SPICE's positional prefix — nodes — ends where named parameters begin, which is how xschem's `format=` output shapes every device card); `null` for a card with no named parameters (a bare `R1 a b 1k`). |
+| `params` | object | Every `key=value` on the folded card, values verbatim as written; the last one wins on a duplicate key. |
+| `multiplier` | object | The two device-multiplier forms resolved, tri-state: `{"m": <value or null>, "mult": <value or null>, "agree": <bool or null>}`. `agree` is `true` when both forms are present and numerically equal, `false` when both are present and differ, `null` when fewer than two are present **or** a value is not numeric (an `expr(...)` or a SPICE-suffixed literal like `6u`, say — a suffix is a scale factor, `6u` is `6e-6`, so a suffixed form is never called equal to an unsuffixed one) — so a consumer can tell "disagree" from "not applicable" without re-parsing, and a non-numeric value can never crash the block. |
+
+The array is capped at `INSTANCES_CAP` (1000) entries; a deck above the cap
+truncates the array and sets the sibling `instances_truncated` flag (the
+`diagnostics.*_truncated` convention), so a large deck cannot balloon the
+payload unboundedly. A deck with no device instances carries `instances: []`,
+never an absent key, in either backend.
 
 ### `pdk`
 
@@ -617,6 +921,8 @@ resolves its own `$PDK_ROOT`.
 | `consistent` | boolean \| null | Whether `rcfile_pdk_root` matches `root`; `null` when there is nothing to compare. |
 | `warning` | string \| null | Mismatch explanation when `consistent` is `false`. |
 | `ambiguity_warning` | string \| null | `klt pdk`'s multiple-installs warning, when applicable. |
+| `variant_established` | boolean | `false` when the variant was defaulted, not selected (no `--pdk`/`$PDK` and the root holds more than one) — the record's `pdk_variant` is then `null`. Additive (issue #5639). |
+| `unestablished_warning` | object \| null | The `pdk_variant_unestablished` entry also carried in `payload.warnings`; `null` when the variant was established. Additive (issue #5639). |
 
 ### `drift` (`--check` only)
 
@@ -625,9 +931,10 @@ resolves its own `$PDK_ROOT`.
 | `committed_present` | boolean | Whether a file existed at `--output`. `false` reports `status: "drifted"`. |
 | `committed_bytes` | integer \| null | Size of the committed netlist, or `null` when absent. |
 | `committed_content_hash` | string \| null | `sha256:<hex>` of the committed netlist, or `null` when absent. |
+| `compared_content_hash` | string \| null | `sha256:<hex>` of the normalized body that both sides reduced to when the verdict is `"match"` (path-comment directories reduced to basenames, `+` continuations joined, whitespace runs collapsed, the inputs record excluded), so two checkouts that agree report the same value whatever their header or path comments say. With `--ignore-comments` and a match that relied on it (`comments_differ` is `true`), it is the hash of the comment-stripped body instead. `null` on `"drifted"` and when no committed file exists. Additive (issue #5743); no `schema_version` bump. |
 | `path_comments_differ` | boolean | `true` when the files differ only in the directories of xschem's `** sch_path:` / `** sym_path:` comments, which `--check` ignores (status is then `"match"`). Additive (issue #3010). |
 | `layout_differs` | boolean | `true` when the files match only after `--check` ignored `+` continuation layout, whitespace runs, or the port order of the `**.subckt` comment line (issue #3743). Additive (issue #3324). |
-| `subckt_port_order` | array\<object\> | One `{subckt, committed, regenerated}` entry per `.subckt` card whose port set is unchanged but whose port order differs, when that is the *only* drift (typically a different xschem build). Status stays `"drifted"` (port order is the positional contract of `subckt-call` and LVS), and `reason` names the local xschem version and warns to recheck positional callers. `[]` otherwise, including a missing file or any other drift. Additive (issue #4524). |
+| `subckt_port_order` | array\<object\> | One `{subckt, committed, regenerated}` entry per `.subckt` card whose port set is unchanged but whose port order differs, when that is the *only* drift. Status stays `"drifted"` (port order is the positional contract of `subckt-call` and LVS), and `reason` names the local xschem version, says where the order comes from — the sibling `.sym`'s pin order for a `--block` top sheet that has one, otherwise the cell's symbol or its schematic's pins, with a different xschem build as a further possible cause (issue #5473) — and warns to recheck positional callers. `[]` otherwise, including a missing file or any other drift. Additive (issue #4524). |
 | `inputs` | object | `{committed, fresh, changed}` (issue #4945). `fresh` is the current `{xschem_version, rcfile, pdk_variant}`; `committed` is the record parsed from the committed netlist's `** klt-netlist-inputs:` line, or `null` for a legacy netlist or a missing file; `changed` lists the keys whose values differ (`[]` = none, `null` = no committed record to compare). `reason` quotes the changes. Additive; no `schema_version` bump. |
 | `diff` | array\<string\> | Unified diff lines, committed → regenerated. `[]` on `"match"`. Capped at 200 lines. |
 | `diff_truncated` | boolean | Whether `diff` was cut off at the cap. |
@@ -647,12 +954,63 @@ The fields `klt sim` reports for a batch job (`provider`, `job_id`,
 | `input_files` | integer | How many files the uploaded tree held. |
 | `input_bytes` | integer | Their uncompressed total. |
 
+## The device multiplier: two forms, both load-bearing
+
+A wide sky130 device instance is emitted with its parameters wrapped onto `+`
+continuation lines and its multiplier emitted **twice**:
+
+```
+XM2 n1 n2 n3 n4 sky130_fd_pr__nfet_01v8 L=1 W=2 ... sd=0
++ mult=6 m=6
+```
+
+Both the wrapping and the `mult=`/`m=` pairing are the **PDK symbol's own
+`format=` attribute** (`sky130A/libs.tech/xschem/sky130_fd_pr/nfet_01v8.sym`
+embeds the literal `+` breaks and the pair) — not a choice `klt netlist`
+makes. `klt` does not reflow xschem's bytes: `--check`'s byte comparison and
+`--no-provenance-header`'s byte-identity both depend on the export being
+exactly what xschem wrote.
+
+The two forms are not redundant, and neither is safe to drop:
+
+- **`m=` is the one that drives.** It is SPICE's own subcircuit-instance
+  multiplier. sky130's device subcircuits declare `mult` and **do not forward
+  it** to the inner primitive (`m = {mult}` appears on no primitive line in
+  `models_fet.spice`), so a netlist carrying only `mult=N` would simulate a
+  **1×** device with no diagnostic from anyone.
+- **`mult=` is the one that de-rates mismatch.** It is consumed inside the
+  subcircuit, in the mismatch sigma denominator
+  (`AGAUSS(0,1.0,1)/sqrt(l*w*mult)`, feeding `delvto`), gated on
+  `MC_MM_SWITCH` (default `0`): inert in a nominal run, **live in a mismatch
+  Monte Carlo run**. Dropping it overstates mismatch by `sqrt(N)`.
+
+`mult=N m=N` — what the symbols emit when a multiplier is set — is a correct,
+non-redundant pair: `m` supplies the drive, `mult` supplies the mismatch
+de-rating, and the two should agree. (Checking that the pair agrees is issue
+#5779's lint; it must never suggest a form is removable.)
+
+**Reviewing a multiplier?** Don't grep the netlist — `grep '^XM2'` shows
+neither form (they sit one line down), `git diff | grep '^[+-]XM2'` shows no
+change when only the multiplier changed, and `grep -lE '<model>.* m='` over a
+tree matches nothing, because `m=` is never on the same line as the model
+name. Read the structured view instead:
+
+```console
+$ klt netlist <sch> -o <spice> --block --format json \
+    | jq '.instances[] | select(.name=="XM2") | .multiplier'
+{
+  "m": "6",
+  "mult": "6",
+  "agree": true
+}
+```
+
 ## Exit codes
 
 | Code | Meaning |
 | --- | --- |
 | `0` | The netlist was exported (`status: "generated"`), or `--check` found the committed netlist still matches (`"match"`). |
-| `1` | Failed to run — unreadable schematic, missing `--rcfile`, xschem not found or unlaunchable, xschem hung (timeout, after SIGTERM→SIGKILL escalation), no fresh output file, or an unwritable `--output`. Under `--backend batch`, also every batch failure (see [Batch backend](#batch-backend)), with `error.code` set. |
+| `1` | Failed to run — unreadable schematic, missing `--rcfile`, xschem not found or unlaunchable, xschem hung (timeout, after SIGTERM→SIGKILL escalation), disk-undo failure, no fresh output file, or an unwritable `--output`. Under `--backend batch`, also every batch failure (see [Batch backend](#batch-backend)), with `error.code` set. |
 | `2` | Usage error (missing `--output`, bad `--format` value) — from argparse. |
 | `3` | `--check` found the committed netlist drifted (or is absent). |
 
