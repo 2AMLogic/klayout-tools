@@ -447,7 +447,7 @@ def _validate_floorplan(floorplan: Any) -> dict[str, Any]:
         raise PlaceAndRouteError("request.floorplan must be a JSON object")
 
     method = floorplan.get("method")
-    if method not in _FLOORPLAN_METHOD_FIELDS:
+    if not isinstance(method, str) or method not in _FLOORPLAN_METHOD_FIELDS:
         raise PlaceAndRouteError(
             "request.floorplan.method must be one of: "
             + ", ".join(sorted(_FLOORPLAN_METHOD_FIELDS))
