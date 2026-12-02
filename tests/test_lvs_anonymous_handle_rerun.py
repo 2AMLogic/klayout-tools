@@ -28,7 +28,6 @@ from helpers.evidence_reports import base_report as _base_report
 from klayout_tools import evidence_canonicalize as ec
 from klayout_tools.cli import main
 from klayout_tools.lvs import rerun_lvs_report, run_lvs
-from klayout_tools.lvs_replay import ANONYMOUS_LAYOUT_DEVICE
 
 _TOLERATED = "device.parameter_tolerated"
 _EXCLUDED = "device.parameter_excluded"
@@ -112,7 +111,7 @@ def test_raw_report_keeps_its_handles() -> None:
     assert committed == committed_before
     assert fresh == fresh_before
     assert result["fresh"]["mismatches"][0]["device"]["layout"] == "\\$4"
-    assert canonical["mismatches"][0]["device"]["layout"] == ANONYMOUS_LAYOUT_DEVICE
+    assert canonical["mismatches"][0]["device"]["layout"] == {"anonymous": True}
 
 
 def test_view_is_idempotent() -> None:
@@ -169,6 +168,17 @@ def test_added_or_missing_disclosure_still_drifts() -> None:
     assert _drift(one, two)
     assert _drift(two, one)
     assert not _views_equal(one, two)
+
+
+@pytest.mark.parametrize("category", [[], {}])
+def test_unrecognized_category_is_compared_verbatim(category: Any) -> None:
+    committed = _report(["$70"])
+    fresh = copy.deepcopy(committed)
+    committed["mismatches"][0]["category"] = category
+    view = ec.canonicalize(committed, "lvs")
+    assert view["mismatches"][0] == committed["mismatches"][0]
+    assert "mismatches.0.category" in _drift(committed, fresh)
+    assert not _views_equal(committed, fresh)
 
 
 def test_other_categories_keep_their_comparison_rule() -> None:
@@ -309,10 +319,14 @@ def test_e2e_named_reference_or_class_edit_still_drifts(
     ]
 
 
+@pytest.mark.parametrize("name", ["CNAMED", "$<anonymous>"])
 def test_e2e_explicit_layout_name_edit_still_drifts(
-    mim_case: dict[str, Any], tmp_path: Path
+    mim_case: dict[str, Any], tmp_path: Path, name: str
 ) -> None:
-    path = _commit(mim_case, _edited(mim_case, "layout", "CNAMED"))
+    path = _commit(mim_case, _edited(mim_case, "layout", name))
+    assert ec.canonicalize_file(str(path), "lvs") != ec.canonicalize(
+        mim_case["report"], "lvs"
+    )
     result = rerun_lvs_report(str(path))
     assert [entry["field"] for entry in result["drift"]] == [
         f"mismatches.{mim_case['index']}.device.layout"

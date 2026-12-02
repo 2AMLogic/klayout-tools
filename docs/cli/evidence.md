@@ -252,7 +252,7 @@ by name *at every depth* — `run_id`, `script_path`, `blackbox_path`,
 `engine_logs`, `elapsed_s`, … — plus `extract`'s `net_id` strip and
 anonymous-`$N` net renaming, and `lvs`'s anonymous layout-device handle in
 `device.parameter_tolerated`/`device.parameter_excluded` entries read as
-`$<anonymous>`, issue #8736). Verdict-bearing fields are untouched.
+the JSON object `{"anonymous": true}`, issue #8736). Verdict-bearing fields are untouched.
 
 Guarantees:
 

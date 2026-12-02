@@ -6593,7 +6593,8 @@ no analogous host-local path field.
 One field is normalized rather than excluded (issue #8736): in a
 `device.parameter_tolerated` or `device.parameter_excluded` entry,
 `device.layout` holding KLayout's anonymous device handle (`\$70`, `$4`) is
-compared as the placeholder `$<anonymous>`. KLayout allocates those handles
+compared as the JSON object `{"anonymous": true}`. Explicit names remain strings.
+KLayout allocates those handles
 per run, so an unchanged replay could renumber them and report `drifted`.
 Only the comparison view changes: the report itself (and the embedded
 `fresh` report) keeps the real handle for diagnosis, and a named layout

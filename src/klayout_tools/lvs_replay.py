@@ -299,14 +299,13 @@ def _layout_conversion_replay(
 #: The two categories whose ``device.layout`` may carry KLayout's anonymous
 #: per-run device counter (issue #8736). Every other mismatch category keeps
 #: its existing comparison rule.
-_ANONYMOUS_HANDLE_CATEGORIES = frozenset(
-    {"device.parameter_tolerated", "device.parameter_excluded"}
+_ANONYMOUS_HANDLE_CATEGORIES = (
+    "device.parameter_tolerated",
+    "device.parameter_excluded",
 )
 #: KLayout's anonymous device handle: ``$<n>`` raw, or ``\\$<n>`` once passed
 #: through ``spice_safe_net_name`` (the spelling LVS reports carry).
 _ANONYMOUS_HANDLE = re.compile(r"\\?\$\d+")
-#: What an anonymous handle reads as in the comparison view only.
-ANONYMOUS_LAYOUT_DEVICE = "$<anonymous>"
 
 
 def _canonicalize_lvs_report_for_rerun_diff(report: dict[str, Any]) -> dict[str, Any]:
@@ -314,8 +313,8 @@ def _canonicalize_lvs_report_for_rerun_diff(report: dict[str, Any]) -> dict[str,
     report (issue #8736): ``device.layout`` of every
     ``device.parameter_tolerated`` / ``device.parameter_excluded`` disclosure
     that holds an anonymous handle (``\\$70``) reads as
-    :data:`ANONYMOUS_LAYOUT_DEVICE`. KLayout allocates those handles per run, so
-    an unchanged replay could renumber them and report ``drifted``.
+    a JSON object distinct from every named string. KLayout allocates handles
+    per run, so an unchanged replay could renumber them and report ``drifted``.
 
     Only that one field changes: list length and order, the reference device,
     class, parameter and values stay compared, and a named layout device is
@@ -336,7 +335,7 @@ def _canonicalize_lvs_report_for_rerun_diff(report: dict[str, Any]) -> dict[str,
             and isinstance(device.get("layout"), str)
             and _ANONYMOUS_HANDLE.fullmatch(device["layout"])
         ):
-            entry = {**entry, "device": {**device, "layout": ANONYMOUS_LAYOUT_DEVICE}}
+            entry = {**entry, "device": {**device, "layout": {"anonymous": True}}}
             changed = True
         normalized.append(entry)
     return {**report, "mismatches": normalized} if changed else report
