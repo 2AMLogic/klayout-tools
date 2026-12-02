@@ -1,0 +1,312 @@
+"""Single-body serpentine (folded) poly resistor for ``res_array`` (issue #8605).
+
+``params.runs`` > 1 draws **one** continuous poly body of ``runs`` parallel
+runs joined by poly bridges, with a contacted head at each end of the body --
+the same device the schematic declares, in a compact footprint. It is the
+single-device alternative to ``series: true`` + ``rows`` (issue #5555), which
+chains k unit resistors (k head pairs, k extracted devices) and needs ``klt
+lvs`` ``combine_devices``.
+
+Geometry (unit-local um, origin at the first run's lower-left head corner)::
+
+    +-----------------------+          run n-1  \\ even ``runs``: both heads
+    | head B                |                    /   sit on the near (x = 0) side
+    |   +-------------------+          bridge between runs, alternating
+    +---+                                        far / near end
+    +---+-------------------+          ...
+    | head A                |          run 0
+    +-----------------------+
+
+How ``klt extract`` measures the body (verified, issue #8605): KLayout's
+resistor extractor takes area ``A`` and perimeter ``P`` of the recognised
+``poly.res`` region and reports ``L = (P + sqrt(P^2 - 16 A)) / 4``. For a
+constant-width rectilinear strip ``A = L w`` and ``P = 2 L + 2 w``, so ``L``
+comes out exact whatever the number of bends: the extracted length is
+``sum(run lengths) + sum(gaps between runs)`` (a bridge adds only the gap it
+spans, as it sits inside the runs' own x range). The generator therefore sizes
+the runs and gaps in integer manufacturing-grid steps so that sum equals the
+requested ``length_um`` exactly.
+
+This module imports nothing from ``gen`` at import time (the unit-head
+geometry helper is imported at call time, as ``gen_describe`` does).
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+from .gen_base import MIN_SAME_LAYER_SPACING_UM, GenError
+
+#: PDK families whose ``runs > 1`` serpentine is characterised end to end
+#: (curated DRC clean, one extracted device of the requested L, LVS match).
+#: Any other family is refused rather than silently drawn straight.
+_PDK_RES_SERPENTINE_FAMILIES = frozenset({"sky130"})
+
+#: The shortest run, in body widths. A run shorter than this is barely longer
+#: than the bridge that joins it (a bridge is one body width wide), so the
+#: slot between two runs would be shallower than it is wide and the body stops
+#: being a strip.
+_MIN_RUN_WIDTHS = 2.0
+
+
+def _res_serpentine_resolve_defaults(
+    raw_params: dict[str, Any], resolved: dict[str, Any]
+) -> None:
+    """Default ``num``/``dummy`` to the one body a serpentine is.
+
+    ``num`` (4) and ``dummy`` (1) default to an array. A request that sets
+    ``runs`` > 1 and says nothing about them means one serpentine with no
+    dummies; an *explicit* conflicting value is left for
+    :func:`_res_serpentine_validate` to reject."""
+    if resolved.get("runs", 1) <= 1:
+        return
+    if "num" not in raw_params:
+        resolved["num"] = 1
+    if "dummy" not in raw_params:
+        resolved["dummy"] = 0
+
+
+def _res_serpentine_validate(params: dict[str, Any]) -> None:
+    """Request-shape checks for ``params.runs`` (PDK-agnostic, like the rest
+    of ``_res_array_validate``)."""
+    runs = params.get("runs", 1)
+    if runs < 1:
+        raise GenError("generator 'res_array': params.runs must be >= 1")
+    if runs == 1:
+        return
+    if runs % 2:
+        raise GenError(
+            f"generator 'res_array': params.runs={runs} is odd -- an odd run "
+            "count leaves the two heads on opposite sides, so it is refused "
+            "instead of silently relocating a head; use an even params.runs"
+        )
+    conflicts = [
+        (name, params.get(name), want)
+        for name, want in (
+            ("num", 1),
+            ("dummy", 0),
+            ("rows", 1),
+            ("series", False),
+            ("metal_level", 0),
+        )
+        if params.get(name, want) != want
+    ]
+    if conflicts:
+        detail = ", ".join(f"params.{n}={v!r} (must be {w!r})" for n, v, w in conflicts)
+        raise GenError(
+            f"generator 'res_array': params.runs={runs} draws one serpentine "
+            f"body and cannot be combined with {detail}"
+        )
+
+
+def _res_serpentine_check_family(family: str, params: dict[str, Any]) -> None:
+    """Refuse ``runs`` > 1 on a PDK family it is not characterised on."""
+    if params.get("runs", 1) <= 1 or family in _PDK_RES_SERPENTINE_FAMILIES:
+        return
+    raise GenError(
+        f"generator 'res_array': params.runs={params['runs']} (a serpentine "
+        "body) is only supported on "
+        f"{', '.join(sorted(_PDK_RES_SERPENTINE_FAMILIES))}, not on PDK "
+        f"family '{family}'"
+    )
+
+
+def _res_serpentine_prepare(
+    family: str,
+    params: dict[str, Any],
+    pdk_info: dict[str, Any],
+    mfg_grid: float,
+    end_contact_um: tuple[float, float],
+    head_len_um: float,
+) -> float:
+    """Refuse an unsupported ``runs`` request *before* the PCell is built and
+    return the step the PCell counts run/gap lengths in (``0.0`` when
+    ``runs`` is 1). Building the layout here surfaces a too-short-run error as
+    a plain :class:`GenError` instead of one raised inside KLayout's PCell
+    ``produce`` (which also prints a trace to stderr)."""
+    _res_serpentine_check_family(family, params)
+    if params.get("runs", 1) <= 1:
+        return 0.0
+    from .pdk_output_dbu import resolve_output_dbu
+
+    grid_um = _res_serpentine_grid_um(
+        mfg_grid, params.get("snap", True), resolve_output_dbu(pdk_info) or 0.001
+    )
+    _res_serpentine_layout(
+        params["length_um"],
+        params["width_um"],
+        params["spacing_um"],
+        params["runs"],
+        end_contact_um,
+        head_len_um,
+        grid_um,
+    )
+    return grid_um
+
+
+def _res_serpentine_grid_um(mfg_grid: float, snap: bool, dbu: float) -> float:
+    """The step run and gap lengths are counted in: the poly manufacturing
+    grid when ``snap`` (the requested length is already on it), else the
+    database unit -- so the drawn body length is exact on the grid the
+    request itself lives on."""
+    return mfg_grid if snap and mfg_grid > 0.0 else dbu
+
+
+def _res_serpentine_layout(
+    length_um: float,
+    width_um: float,
+    spacing_um: float,
+    runs: int,
+    end_contact_um: tuple[float, float],
+    head_len_um: float,
+    grid_um: float,
+) -> dict[str, Any]:
+    """The serpentine body for ``runs`` (even, >= 2) runs and a total body
+    length of ``length_um``, shaped like :func:`gen._res_array_layout`'s
+    result (one ``cells`` entry, no dummies or jumpers) so ``_ResArrayPCell``
+    draws it through its ordinary box/mask loop.
+
+    The body length is ``sum(runs) + sum(gaps)``. Counting in ``grid_um``
+    steps, every run gets the same length and the gaps absorb the remainder
+    (fewer than ``runs`` steps, one extra step on that many of the
+    ``runs - 1`` gaps), so the sum is exactly ``length_um`` on the grid. The
+    run-to-run gap is ``spacing_um``, widened to keep the two contacted heads
+    (which stand ``pad_height - width`` taller than the body)
+    :data:`MIN_SAME_LAYER_SPACING_UM` apart."""
+    from .gen import _res_unit_layout
+
+    ew, eh = end_contact_um
+    probe = _res_unit_layout(length_um, width_um, 0.0, 0.0, ew, eh, 0.0, head_len_um)
+    gap_floor_um = max(
+        spacing_um, probe["pad_height_um"] - width_um + MIN_SAME_LAYER_SPACING_UM
+    )
+    gap_steps = math.ceil(gap_floor_um / grid_um - 1e-9)
+    total_steps = math.floor(length_um / grid_um + 0.5 + 1e-9)
+    run_steps = (total_steps - (runs - 1) * gap_steps) // runs
+    run_um = round(run_steps * grid_um, 9)
+    if run_steps < 1 or run_um < _MIN_RUN_WIDTHS * width_um - 1e-9:
+        raise GenError(
+            f"generator 'res_array': params.runs={runs} is too many for "
+            f"params.length_um={length_um:g} at params.width_um={width_um:g}: "
+            f"each run would be {max(run_um, 0.0):g}um long, below the "
+            f"{_MIN_RUN_WIDTHS:g} x width = {_MIN_RUN_WIDTHS * width_um:g}um "
+            f"bend minimum once the {runs - 1} run gap(s) of >= "
+            f"{gap_steps * grid_um:g}um are taken out -- lower params.runs or "
+            "lengthen the resistor"
+        )
+    extra = total_steps - runs * run_steps - (runs - 1) * gap_steps
+    gaps_um = [
+        round((gap_steps + (1 if k < extra else 0)) * grid_um, 9)
+        for k in range(runs - 1)
+    ]
+
+    unit = _res_unit_layout(run_um, width_um, 0.0, 0.0, ew, eh, 0.0, head_len_um)
+    boxes = unit["boxes_um"]
+    head_um = boxes["marker"][0][0]  # contacted head length along the body axis
+    far_um = head_um + run_um
+    pad_y0, pad_y1 = unit["pad_y0_um"], unit["pad_y0_um"] + unit["pad_height_um"]
+    run_y0 = [0.0]
+    for gap in gaps_um:
+        run_y0.append(run_y0[-1] + width_um + gap)
+    head_runs = (0, runs - 1)
+
+    poly, marker, contact, metal = [], [], [], []
+    for i, y0 in enumerate(run_y0):
+        poly.append((0.0 if i in head_runs else head_um, y0, far_um, y0 + width_um))
+        marker.append((head_um, y0, far_um, y0 + width_um))
+    for i in range(runs - 1):
+        bx0 = far_um - width_um if i % 2 == 0 else head_um
+        bridge = (bx0, run_y0[i] + width_um, bx0 + width_um, run_y0[i + 1])
+        poly.append(bridge)
+        marker.append(bridge)
+    for i in head_runs:
+        y0 = run_y0[i]
+        if unit["pad_height_um"] > width_um:
+            poly.append((0.0, y0 + pad_y0, head_um, y0 + pad_y1))
+        contact.append(_shift_y(boxes["contact"][0], y0))
+        metal.append(_shift_y(boxes["metal"][0], y0))
+
+    return {
+        "unit": {
+            "total_len_um": far_um,
+            "height_um": width_um,
+            "pad_height_um": unit["pad_height_um"],
+            "pad_y0_um": pad_y0,
+            "boxes_um": {
+                "poly": poly,
+                "contact": contact,
+                "metal": metal,
+                "marker": marker,
+            },
+            "a_xy": (head_um / 2.0, run_y0[0] + width_um / 2.0),
+            "b_xy": (head_um / 2.0, run_y0[-1] + width_um / 2.0),
+        },
+        "cells": [{"idx": 0, "x0_um": 0.0, "y0_um": 0.0, "direction": 1}],
+        "dummy_cells": [],
+        "jumpers": [],
+        "spacing_um": gap_floor_um,
+        # One body: a precision mask encloses all of it (heads included).
+        "mask_bbox_um": (0.0, run_y0[0] + pad_y0, far_um, run_y0[-1] + pad_y1),
+        "serpentine": {
+            "runs": runs,
+            "run_length_um": run_um,
+            "gaps_um": gaps_um,
+            "head_length_um": head_um,
+            "body_length_um": round(runs * run_um + sum(gaps_um), 9),
+            "requested_length_um": length_um,
+            "bbox_um": {
+                "x0": 0.0,
+                "y0": run_y0[0] + pad_y0,
+                "x1": far_um,
+                "y1": run_y0[-1] + pad_y1,
+            },
+        },
+    }
+
+
+def _shift_y(
+    box: tuple[float, float, float, float], dy: float
+) -> tuple[float, float, float, float]:
+    return (box[0], box[1] + dy, box[2], box[3] + dy)
+
+
+def _res_serpentine_ports(
+    info: dict[str, Any], metal_layer: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """The two head pads, ``R0_A`` (first run) and ``R0_B`` (last run), both
+    facing the same (west) side."""
+    unit = info["unit"]
+    return [
+        {
+            "name": f"R0_{suffix}",
+            "net": None,
+            "layer": metal_layer,
+            "x_um": xy[0],
+            "y_um": xy[1],
+            "width_um": unit["pad_height_um"],
+            "direction_deg": 180,
+        }
+        for suffix, xy in (("A", unit["a_xy"]), ("B", unit["b_xy"]))
+    ]
+
+
+def _res_serpentine_note(info: dict[str, Any], params: dict[str, Any]) -> str:
+    """The ``drc_hints.notes`` disclosure of what was drawn and why."""
+    s = info["serpentine"]
+    notes = (
+        f"runs={s['runs']}: one continuous serpentine body of "
+        f"{s['body_length_um']:g}um (= {s['runs']} runs of "
+        f"{s['run_length_um']:g}um + {len(s['gaps_um'])} gaps of "
+        f"{min(s['gaps_um']):g}-{max(s['gaps_um']):g}um), width "
+        f"{params['width_um']:g}um, contacted heads R0_A/R0_B on the same "
+        "side; params.length_um is the total body length, as the straight "
+        "path's is"
+    )
+    if info["spacing_um"] > params["spacing_um"]:
+        notes += (
+            f"; spacing_um widened from {params['spacing_um']:g}um to "
+            f"{info['spacing_um']:g}um to keep the contacted heads "
+            f"{MIN_SAME_LAYER_SPACING_UM:g}um apart"
+        )
+    return notes

@@ -96,6 +96,13 @@ from .gen_layer_params import (
 )
 from .gen_pitch import _pitch_hints_and_warnings
 from .gen_res_head import _res_end_contact_um, _res_head_len_um, _res_head_note
+from .gen_res_serpentine import (
+    _res_serpentine_grid_um,
+    _res_serpentine_layout,
+    _res_serpentine_note,
+    _res_serpentine_ports,
+    _res_serpentine_validate,
+)
 from .gen_ring_layout import standalone_ring_cut_params, standalone_ring_layout
 from .gen_ring_ports import _ring_ports
 from .gen_snap import _GRID_DBU_UM, _grid_snapped, _mfg_grid_neighbours
@@ -879,6 +886,7 @@ def _res_array_validate(params: dict[str, Any]) -> None:
             "family the request eventually resolves to (see "
             "_metal_res_layers for the per-family/level support check)"
         )
+    _res_serpentine_validate(params)
 
 
 def _res_array_ports(
@@ -1054,11 +1062,84 @@ def _res_array_apply_snap_report(
     )
 
 
+def _res_serpentine_describe(
+    params: dict[str, Any], dbu: float, pdk_info: dict[str, Any]
+) -> dict[str, Any]:
+    """``res_array`` describe for ``params.runs`` > 1 (issue #8605): one
+    serpentine body, ports ``R0_A``/``R0_B`` on the same side, and the
+    achieved body length / run / gap record in ``drc_hints.serpentine``."""
+    family = _pdk_family(pdk_info["variant"])
+    flavor = params.get("flavor", _DEFAULT_RES_FLAVOR)
+    end_contact = _res_end_contact_um(family, flavor)
+    head_len_um = _res_head_len_um(family, flavor)
+    roles = _PDK_ROLE_LAYERS[family]
+    grid_um = _res_serpentine_grid_um(
+        mfg_grid_um(family, roles.get("poly")), params.get("snap", True), dbu
+    )
+    info = _res_serpentine_layout(
+        params["length_um"],
+        params["width_um"],
+        params["spacing_um"],
+        params["runs"],
+        end_contact,
+        head_len_um,
+        grid_um,
+    )
+    metal_layer = {
+        "layer": roles["metal"][0],
+        "datatype": roles["metal"][1],
+        "name": None,
+    }
+    notes = [_res_serpentine_note(info, params)]
+    if end_contact[0] > 0.0:
+        notes.append(
+            f"flavor '{flavor}' on PDK family '{family}' draws rectangular "
+            f"{end_contact[0]}um x {end_contact[1]}um end contacts (licon.1b/c "
+            "precision-resistor exception) on "
+            f"{info['unit']['pad_height_um']}um-tall poly/local-metal end pads"
+            + _res_head_note(head_len_um)
+        )
+    drawn_um = info["serpentine"]["body_length_um"]
+    warnings = _mfg_grid_warnings(
+        "res_array", family, params, checks=(("length_um", "poly"),)
+    ) + _res_short_length_warnings(family, params)
+    if abs(drawn_um - params["length_um"]) > 1e-9:
+        warnings.append(
+            f"generator 'res_array': params.runs={params['runs']} drew a body "
+            f"length of {_fmt_um(drawn_um)} for params.length_um="
+            f"{_fmt_um(params['length_um'])} (counted in {_fmt_um(grid_um)} "
+            "steps) -- the extracted L will be the drawn value"
+        )
+    snapped = _grid_snapped(
+        dbu, params["length_um"], params["width_um"], info["spacing_um"]
+    )
+    return {
+        "device_count": 1,
+        "ports": _res_serpentine_ports(info, metal_layer),
+        "drc_hints": {
+            "min_spacing_um": info["spacing_um"],
+            "foreign_clearance_um": MIN_SAME_LAYER_SPACING_UM,
+            "matched_group_id": "res_array:1",
+            "snapped_to_grid": snapped,
+            "notes": notes,
+            "serpentine": info["serpentine"],
+        },
+        "warnings": (
+            ["one or more dimensions were rounded to the technology grid"]
+            if snapped
+            else []
+        )
+        + warnings,
+    }
+
+
 def _res_array_describe(
     params: dict[str, Any], dbu: float, pdk_info: dict[str, Any]
 ) -> dict[str, Any]:
     from .gen import _res_array_layout
 
+    if params.get("runs", 1) > 1:
+        return _res_serpentine_describe(params, dbu, pdk_info)
     family = _pdk_family(pdk_info["variant"])
     metal_level = params.get("metal_level", 0)
     floors = (

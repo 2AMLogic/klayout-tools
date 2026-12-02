@@ -70,6 +70,7 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         _res_array_layout,
     )
     from klayout_tools.gen_res_head import _res_flavor_mask_box_um
+    from klayout_tools.gen_res_serpentine import _res_serpentine_layout
 
     class _ResArrayPCell(kdb.PCellDeclarationHelper):
         """Unit resistor/capacitor array (spike section 4's family 2): a row
@@ -121,6 +122,17 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "one logical series resistor; default False draws "
                 "independent units (issue #2997)",
                 default=False,
+            )
+            self.param(
+                "runs",
+                self.TypeInt,
+                "Draw ONE serpentine poly body of this many parallel runs "
+                "(an even number >= 2) joined by poly bridges, both contacted "
+                "heads on the same side, instead of straight units; "
+                "length_um is then the total body length and the cell "
+                "extracts as one device. Default 1 draws straight units "
+                "(issue #8605)",
+                default=1,
             )
             self.param(
                 "flavor",
@@ -321,6 +333,15 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "0.0 keeps the generic enclosure-derived head",
                 hidden=True,
             )
+            # Issue #8605: the step a serpentine's run/gap lengths are counted
+            # in (the poly mfg grid under `snap`); 0.0 = the layout's dbu.
+            _declare_double_param(
+                self,
+                "res_run_grid_um",
+                "Step (um) the serpentine run and gap lengths are counted in "
+                "-- 0.0 uses the layout database unit",
+                hidden=True,
+            )
             self.param(
                 "res_poly_heads_only",
                 self.TypeBoolean,  # type: ignore[attr-defined]
@@ -343,22 +364,33 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             li_poly = self.layout.layer(self.poly_layer)
             li_contact = self.layout.layer(self.contact_layer)
             li_metal = self.layout.layer(self.metal_layer)
-            info = _res_array_layout(
-                self.length_um,
-                self.width_um,
-                self.spacing_um,
-                self.num,
-                self.dummy,
-                self.rows,
-                self.metal_res_via_min_w_um,
-                self.metal_res_via_enclosure_min_um,
-                self.metal_res_via_space_min_um,
-                self.end_contact_w_um,
-                self.end_contact_h_um,
-                getattr(self, "res_contact_space_um"),  # noqa: B009
-                getattr(self, "res_head_len_um"),  # noqa: B009
-                self.res_poly_heads_only,  # type: ignore[attr-defined]
-            )
+            if self.runs > 1:
+                info = _res_serpentine_layout(
+                    self.length_um,
+                    self.width_um,
+                    self.spacing_um,
+                    self.runs,
+                    (self.end_contact_w_um, self.end_contact_h_um),
+                    getattr(self, "res_head_len_um"),  # noqa: B009
+                    getattr(self, "res_run_grid_um") or dbu,  # noqa: B009
+                )
+            else:
+                info = _res_array_layout(
+                    self.length_um,
+                    self.width_um,
+                    self.spacing_um,
+                    self.num,
+                    self.dummy,
+                    self.rows,
+                    self.metal_res_via_min_w_um,
+                    self.metal_res_via_enclosure_min_um,
+                    self.metal_res_via_space_min_um,
+                    self.end_contact_w_um,
+                    self.end_contact_h_um,
+                    getattr(self, "res_contact_space_um"),  # noqa: B009
+                    getattr(self, "res_head_len_um"),  # noqa: B009
+                    self.res_poly_heads_only,  # type: ignore[attr-defined]
+                )
             unit_boxes = info["unit"]["boxes_um"]
             all_cells = info["cells"] + info["dummy_cells"]
             for c in all_cells:

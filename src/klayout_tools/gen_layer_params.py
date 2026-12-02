@@ -55,6 +55,7 @@ from .gen_layer_tables import (  # noqa: F401
     UNIT_MIN_W_UM,
 )
 from .gen_res_head import _res_end_contact_um, _res_head_len_um
+from .gen_res_serpentine import _res_serpentine_prepare
 from .pdk_families import pdk_variant_family
 
 #: Per-PDK-family clearance (um) the unit device's gate-poly landing pad
@@ -2166,6 +2167,16 @@ def _resistor_layer_params(
     resolved["res_contact_space_um"] = sab_contact_space_um
     # Issue #5704: sky130 high/xhigh end-head length (licon.1c + li.5).
     resolved["res_head_len_um"] = _res_head_len_um(family, flavor)
+    # Issue #8605: `params.runs` > 1 -- refuse an unsupported family / too-short
+    # run now (not inside the PCell) and pass the PCell its length step.
+    resolved["res_run_grid_um"] = _res_serpentine_prepare(
+        family,
+        params,
+        pdk_info,
+        mfg_grid_um(family, _PDK_ROLE_LAYERS[family].get("poly")),
+        (end_w_um, end_h_um),
+        resolved["res_head_len_um"],
+    )
     return resolved
 
 

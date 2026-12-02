@@ -269,6 +269,7 @@ from .gen_pcells import (
 )
 from .gen_pdk_cell import _PDK_CELL_SPEC
 from .gen_pitch import _clamp_pitch_override
+from .gen_res_serpentine import _res_serpentine_resolve_defaults
 from .gen_ring_layout import (
     _guard_ring_layer_params,
     _ring_layout,
@@ -3363,6 +3364,8 @@ def _resolve_params(
             resolved[name] = pdecl.default
     if spec.name == "esd_device":
         _esd_device_resolve_total_width(raw_params, resolved)
+    if spec.name == "res_array":
+        _res_serpentine_resolve_defaults(raw_params, resolved)  # issue #8605
     if spec.name in ("guard_ring", "well_island"):
         _validate_standalone_ring_implant_gap(spec.name, resolved, pdk_info, spec.dbu)
     if spec.name == "diode":
