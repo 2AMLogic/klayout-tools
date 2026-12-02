@@ -160,33 +160,45 @@ def _wide_ldmos(width_um: float, mirrored: bool) -> kdb.Layout:
 # drain become one polygon, and no device is derived. A wider stripe leaves two
 # slabs (4 um channel, stripe's lower edge 1.5 um up it).
 _CROSSING = {
-    "0.735": (0.735, 0),
-    "0.740": (0.74, 0),
-    "0.745": (0.745, 2),
-    "1.0": (1.0, 2),
+    "0.735": (0.735, []),
+    "0.740": (0.74, []),
+    "0.745": (0.745, [1.5, 1.755]),
+    "1.0": (1.0, [1.5, 1.5]),
 }
 
 
 @pytest.mark.parametrize("mirror", [False, True])
 @pytest.mark.parametrize("case", sorted(_CROSSING))
 def test_thin_dnwell_stripe_crossing_gate_matches_stock(tmp_path, case, mirror):
-    thickness, expected = _CROSSING[case]
+    thickness, widths = _CROSSING[case]
     layout = _add_dnwell(_wide_ldmos(4.0, mirror), -2.0, 1.5, 5.0, 1.5 + thickness)
     report = _run(layout, tmp_path)
-    assert sum(report["device_counts"].values()) == expected
+    assert sum(report["device_counts"].values()) == len(widths)
+    assert sorted(d["params"]["w_um"] for d in report["devices"]) == pytest.approx(
+        widths
+    )
     assert all(d["nets"]["b"] == "vsubs" for d in report["devices"])
     kinds = [e["kind"] for e in report["unsupported_devices"]]
-    assert kinds == (["ldmos"] if expected == 0 else [])
-    if expected == 0:
+    assert kinds == ([] if widths else ["ldmos"])
+    if not widths:
         assert report["unsupported_devices"][0]["marker"] == "226/0"
 
 
+_BOTTOM_OVERLAPS = [(0.005, 3.995), (1.0, 3.0), (2.0, 2.0), (3.995, 0.005)]
+
+
 @pytest.mark.parametrize("mirror", [False, True])
-def test_dnwell_over_bottom_two_um_narrows_the_finger(tmp_path, mirror):
-    layout = _add_dnwell(_wide_ldmos(4.0, mirror), -2.0, -1.0, 5.0, 2.0)
+@pytest.mark.parametrize(("covered_um", "expected_w"), _BOTTOM_OVERLAPS)
+def test_dnwell_over_bottom_narrows_the_finger(
+    tmp_path, mirror, covered_um, expected_w
+):
+    layout = _add_dnwell(_wide_ldmos(4.0, mirror), -2.0, -1.0, 5.0, covered_um)
     report = _run(layout, tmp_path)
     assert sum(report["device_counts"].values()) == 1
     assert report["unsupported_devices"] == []
+    assert [d["params"]["w_um"] for d in report["devices"]] == pytest.approx(
+        [expected_w]
+    )
 
 
 # The operator's five controls (issue comment): only DNWELL's position

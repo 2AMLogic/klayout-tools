@@ -96,17 +96,22 @@ Both Quick Install call sites now run `wire_quick_install_guard_hooks`, which ca
   (`provision_loom_dispatcher` is Full-Install-only), so on a quick-only machine these
   entries stay a silent no-op until a Full Install / `loom update` creates
   `~/.local/share/loom` — or `LOOM_HOME` points at a checkout.
-- **`ensure_project_hook_wiring`** — re-asserts the project-level
-  `${CLAUDE_PROJECT_DIR}/.loom/hooks/<name>` entries for every hook copy actually
-  present on disk. This is the layer that is guaranteed live on the quick path. It is a
+- **`ensure_project_hook_wiring`** — re-asserts a project-level entry for every hook
+  copy actually present on disk. Since #15741 the entry is the launcher command: it
+  routes through `.loom/hooks/hook-wiring.sh`, with an inline fallback that reports a
+  broken install and denies a missing PreToolUse guard. A bare
+  `${CLAUDE_PROJECT_DIR}/.loom/hooks/<name>` entry from an earlier install is upgraded
+  to it in place. This is the layer that is guaranteed live on the quick path. It is a
   **no-op** on a post-Phase-6 (migrated, copy-free) repo, where the machine-level path
   is the one true path.
 
 The two compose to **exactly one** firing path in either configuration — copies present
 ⇒ project entry runs, wrapper defers; copies absent ⇒ no project entry written, wrapper
 execs the machine hook. It is re-asserted on every install rather than made
-strip-proof: the uninstaller matches on the `.loom/hooks/` command prefix, not on
-provenance, so no project-level entry can survive an uninstall by design.
+strip-proof: the uninstaller matches on the `.loom/hooks/` command prefix (quoted
+or unquoted) and on the launcher commands' own markers, not on provenance, so no
+project-level entry Loom writes can survive an uninstall by design (#15764); a
+hand-written entry that merely names a Loom hook still can.
 
 If you want the machine-level end state (no per-repo copies at all), run
 `loom migrate` (Phase 6 / #4254) — it untracks the legacy copies, after which
@@ -1858,6 +1863,10 @@ The config read is best-effort: a missing, empty, or malformed `.loom/config.jso
 - Anything under the **worktree root** — resolved with the same precedence as `loom_worktree_root()`: `LOOM_WORKTREE_ROOT` env → `.loom/config.json → worktree.root` → the default `<repo>/.loom/worktrees`. This admits an external scratch volume (e.g. `worktree.root: "/Volumes/scratch/wt"`).
 - The **ephemeral allowlist**: system temp roots and the Claude scratchpad.
 
+**Relative targets and `cd` (#15112):** a relative `rm` target is resolved against the directory in effect at that point of the command — a preceding `cd <literal path>` (unquoted `~/…` / `$HOME/…` also resolve) wins over the session cwd, but only while every operator between the `cd` and the `rm` is `&&`; after a `;`, newline, `|`, `||` or `&` the `cd` is not trusted and the target keeps the session-cwd verdict (this also holds when a later literal `cd` follows the break, e.g. `cd build ; cd src && rm -rf x`; this never denies by itself).
+
+When the guard denies a relative target because it cannot establish the working directory, it uses the rule `rm-scope-unresolved-var` (#15218). The message identifies a non-literal `cd` argument (a variable, command substitution, glob, `cd -`, bare `cd`, or a path with whitespace), unsupported `cd` syntax such as a redirection with a separate operand, or a relative `cd` that needs a plain absolute session working directory. For an `rm` inside an unquoted heredoc’s `$( … )`, the guard cannot establish the substitution’s working directory when the command text contains the word `cd` anywhere. If the scanner has no more specific reason, the message advises using an absolute `rm` target.
+
 **Ephemeral allowlist prefixes**. `normalize_abs_path()` is **lexical only** — it does **not** resolve symlinks — so on macOS each temp root is listed in **both** its symlink form and its `/private` target:
 
 | Symlink form | `/private` target |
@@ -2140,7 +2149,7 @@ LOOM_FORCE_SCOPE=all git reset --hard HEAD~1   # ASK
 
 ### Primary-Checkout Mutation Guard (`guards.primaryCheckoutMutation` / `LOOM_GUARD_PRIMARY_CHECKOUT_MUTATION`)
 
-**An agent step never commits or switches branches in a workspace's primary
+**An agent step never commits or switches branches in its workspace's primary
 checkout (#13589).** A stray `git commit` / `git checkout <branch>` there parks
 the primary clone off the default branch (observed on loom-worker-4,
 2026-11-04) and holds fleet sync with a `wrong-branch` hold (self-heal: #13588).
@@ -2148,22 +2157,163 @@ Builder and Doctor work in `.loom/worktrees/issue-<N>`.
 
 - **Agent step** = `LOOM_SWEEP_ID` or `LOOM_WORKTREE_PATH` is exported (set by
   the dispatcher). An operator's interactive session has neither and is untouched.
+- **The workspace's primary checkout** (#15483) shares the canonical common Git
+  directory of the repository at `LOOM_WORKSPACE` and uses that directory as
+  its own Git directory. The dispatcher can set `LOOM_WORKSPACE` to any linked
+  worktree because all worktrees of the repository share its common directory.
+  Linked worktrees have distinct per-worktree Git directories. A separate
+  Git directory can live outside the primary checkout, even inside an
+  independent repository. Only the workspace's primary checkout is in scope.
+- **Registered roots' primary checkouts too** (#15499). On a multi-workspace
+  host a sibling Loom workspace's primary clone is a repository other than
+  `LOOM_WORKSPACE`'s, and a stray commit there parks it off the default branch
+  exactly as in the agent's own. The guard therefore also protects the primary
+  checkout of every root the machine workspace registry lists — the daemon's
+  `~/.loom/workspaces.json`, or `$LOOM_WORKSPACES_PATH` when set
+  (`loom-daemon/src/workspace_registry.rs`). A repository is a registered
+  root's when its Git common directory is the root's, so a symlinked root, a
+  root with a separate Git directory, and a root that is itself a linked
+  worktree path (its clone behind it) all resolve; the path string is never
+  compared. A missing, unreadable or malformed registry means no extra roots —
+  the verdict is then exactly what it was without one — never an error or a
+  deny. The registry is read only after a command has matched the mutation
+  prefilter and resolved to a primary checkout outside `LOOM_WORKSPACE`, so no
+  other path pays for it.
+- **Fail closed when `LOOM_WORKSPACE` is unusable** — unset, empty, relative,
+  not an existing directory, or not inside a working tree (a bare repository) —
+  the guard applies to *every* primary checkout. No `.loom/` marker is
+  consulted: a scaffold reproduction legitimately copies files under `.loom/`.
 - **Denied** (tier: deny, since headless runs cannot answer an ask) when the
-  resolved cwd — honouring `cd X &&` and `git -C X` — is a primary checkout:
+  resolved cwd — honouring `cd X &&` and `git -C X` — is that primary checkout:
   `git commit`, `git switch <x>`/`-c`, `git checkout -b|-B <x>`, `--detach`,
   and `git checkout <branch|sha>`. The message names
   `./.loom/scripts/worktree.sh <issue-number>` and this toggle.
-- **Allowed**: everything inside a linked worktree; checkout/switch whose target
+- **Denied, #14973** (review sessions parking primary checkouts on PR heads):
+  `git fetch origin pull/N/head:prN && git checkout prN` and the
+  `refs/review/prN` variant — a `git checkout <target>` whose target is no ref
+  git can name and no path at hook time (the ref is created by the same
+  compound command, or does not exist at all, as with a `FETCH_HEAD` chained
+  after a fetch) — and `gh [global flags] pr checkout <N>` (including
+  `gh --repo owner/repo pr checkout 7` and the `-R owner/repo` / `-Rowner/repo`
+  / `--repo=owner/repo` forms, #15003), which fetches the PR head and
+  moves the checkout onto it. git errors on a pathspec matching no tracked
+  file, so denying these costs no working invocation.
+- **Denied, #15003**: `git checkout -` — a bare `-` is the `@{-1}`
+  previous-branch switch even when a file literally named `-` exists in the
+  working tree (restoring that file takes `git checkout -- -`, which stays
+  allowed).
+- **Allowed**: everything inside a linked worktree; anything in a repository
+  that is neither the workspace's nor a registered root's (an unregistered
+  clone is a stranger, as before); checkout/switch whose target
   is `main`/`master` (the Auditor's `git checkout -B main origin/main`);
-  `git checkout -- <path>` and `git checkout <path>` file restores; `-h/--help`;
-  read-only git. `worktree.sh`, `check-main-clean.sh --quarantine`,
+  `git checkout -- <path>` and `git checkout <path>` file restores (a path
+  present in the working tree, or tracked — including one deleted from the
+  worktree), quoted or unquoted. Quote removal preserves literal characters in
+  filenames, including the dollar sign in `prices$.md`. An unconditional
+  literal assignment (including `export`) can establish the target of the next
+  command, even after an earlier command such as `pwd`. For example,
+  `pwd; BR=main; git checkout "$BR"` is allowed, including when the commands
+  appear on consecutive lines. An intervening command discards earlier
+  bindings. Assignments whose execution or value the guard cannot establish
+  leave the target unknown. Checkout also accepts a path list on stdin through
+  either spelling of `--pathspec-from-file`. The help exception requires a
+  help flag in every possible interpretation of the arguments. For GitHub CLI,
+  the final help value must be known and true. Also allowed are
+  read-only git commands. `worktree.sh`, `check-main-clean.sh --quarantine`,
   `resync-installed.sh`, `merge-pr.sh` and `scripts/version.sh` are unaffected:
   the hook only sees the top-level command text, not their internal git calls.
-- **Decision-log tag**: `primary-checkout-mutation:<commit|switch|checkout>`.
+- **Allowed, #15487** (documentation-only multi-line commands): a multi-line
+  command that is *nothing but* inert text is exempt from the scan above, so a
+  doc, fixture or verdict body that merely quotes `git commit` / `git checkout`
+  / `gh pr checkout` is no longer denied in a primary checkout during an agent
+  step. `primary_checkout_document_only()` recognises exactly the shapes
+  below, each a WHOLE-COMMAND allowlist that fails closed — the heredoc ones
+  are decided by the catastrophic tier's #9870 file-write mask,
+  `mask_catastrophic_filesink_heredocs`, called in its `primary-checkout` role:
+  - **`cat > <path> <<'DELIM'` … `DELIM` file-write blocks** (also `>>` and
+    `cat <<'DELIM' > <path>`). Every line is blank or part of a closed block.
+    The opener line is, in full, one bare `cat` with exactly one `>`/`>>`
+    redirect and exactly one heredoc (`<<-` accepted). The delimiter is quoted
+    (`'DELIM'` or `"DELIM"`, letters/digits/underscore) and the block is closed
+    by a line that is exactly `DELIM`. The target is a literal path drawn from
+    `[A-Za-z0-9_./+@%,:-]` with no `dev`, `proc` or `..` component, proven inert
+    on disk: absent, or a plain regular file — a symlink, FIFO, socket, device
+    or directory never qualifies.
+  - **Stdin-fed writers, `[./].loom/scripts/<script>` or a bare `gh`, whose
+    opener line is in full `<command> … --body-file - <<'DELIM'`** (#15504):
+    the body is read from stdin, never executed. Three commands qualify, and
+    each must be the **first** block (an earlier file write could replace its
+    script or binary); `cat` blocks may follow it. Same quoted-delimiter and
+    closing rules, and `--body-file -` must be the last words before the
+    heredoc.
+    - `[./].loom/scripts/post-verdict.sh <n> approved|changes-requested <sha>`
+      — the Judge's verdict body. Between `<sha>` and `--body-file -` it takes
+      the two flags every approval carries (judge.md, #12614) as a closed set,
+      in any order: `--review-started <RFC 3339>` and
+      `--issue-body-sha <n>=<hex>`, the latter repeatable. `--bogus`,
+      `--acknowledged-comment`, `--reviews-reconciled`, `--overrules-prior`, a
+      non-hex `<sha>`, a date-only timestamp or a flag placed before `<n>` all
+      leave the line unmatched.
+    - `gh issue create …` and `[./].loom/scripts/create-issue.sh …` — issue
+      filing (the latter is the mandated form, #5047). Before `--body-file -`
+      come literal option words only (the grammar of the `--body` shape below).
+    Every option word on these lines is literal and **may not contain `<`**:
+    the delimiter is read from the first `<<` on the line, so a `<` inside a
+    word would aim that read into the word — and, with a "terminator" placed
+    after the real one, mask a line the shell still executes.
+  - **One issue/PR/comment writer whose single-quoted `--body` value spans
+    lines** (#15504): `gh issue create`, `gh issue comment`, `gh pr create` or
+    `[./].loom/scripts/create-issue.sh`. The whole command is that command plus
+    option words only: a bare word drawn from `[A-Za-z0-9_./:@%+=,-]`, a
+    double-quoted word of that class plus blanks, or a single-quoted word that
+    fits on one line — so no `$`, backtick, `;`, `&`, `|`, `<`, `>`, `(`, `)`
+    or other shell metacharacter outside the body, no env-assignment or `cd`
+    prefix, and nothing before or after it (it cannot be combined with the two
+    heredoc shapes). The body is one single-quoted string — no `'` inside it —
+    and is the only part that may span lines.
+
+  Anything else keeps the decision the normal scan gave it before #15487: the
+  text stays visible, and a `git commit` / `git checkout` / `git switch` /
+  `gh pr checkout` it resolves as a command in the primary checkout is denied.
+  That covers a trailing or chained real command (`EOF` followed by
+  `git checkout <x>`; `--body '…' && git commit`; `--body '…'; gh pr checkout
+  7`; `<<'EOF' && git commit` on the opener line), an unquoted or
+  backslash-escaped delimiter, an interpreter sink (`bash <<'EOF'`,
+  `python3 - <<'EOF'`, `bash -c '…'`) or any other non-`cat` sink (`tee`,
+  `sudo cat`), a command substitution or `$` variable in a target or option
+  word, `--body-file <path>` where `-` (stdin) is required, a file-write block
+  placed before a stdin-fed writer, a path other than `[./].loom/scripts/…`,
+  and a redirect beyond the `cat` opener's single `>`/`>>` (`cat > f 2> err
+  <<'EOF'`, `EOF 2> err`, `--body '…' > out.txt`). Pinned by the `#15487` and
+  `#15504` blocks of
+  `tests/hooks/test-guard-destructive-primary-checkout.sh`: allow assertions
+  "quoted cat heredoc contains checkout examples", "quoted verdict stdin
+  contains a commit table row", "verdict flags are a set in any order and
+  --issue-body-sha repeats", "single-quoted multiline gh issue body contains a
+  checkout example", "create-issue.sh --body carries a checkout example", "gh
+  issue create reads a checkout example from stdin" and "create-issue.sh reads
+  a checkout example from stdin"; deny assertions "checkout after the heredoc
+  terminator", "commit chained after the closing body quote", "PR checkout
+  after a semicolon", "quoted heredoc fed to bash executes", "multiline bash -c
+  argument executes", "unquoted cat heredoc keeps its existing decision",
+  "verdict: unknown flag", "verdict: non-hex sha", "verdict: a file write
+  before it could replace its script", "gh issue create: '<' in a quoted word
+  plus a fake terminator after the real one" and "gh issue create: a file write
+  before it could replace gh".
+- **Not scanned**: a directory the same command creates. The hook runs before
+  the command, so `mkdir -p x && cd x && git init && git commit` is judged on
+  the pre-command filesystem and `x` does not exist yet. A real workspace's
+  directory always exists, so this is not a gap in its protection; it only
+  means the first commit of a fixture created in one command is never denied,
+  and a later commit in that fixture is judged by the rules above.
+- **Decision-log tag**:
+  `primary-checkout-mutation:<commit|switch|checkout|gh-pr-checkout>`.
 - **Toggle**: `LOOM_GUARD_PRIMARY_CHECKOUT_MUTATION=0` (env, agent's own
   environment) or `"guards": {"primaryCheckoutMutation": false}` in
   `.loom/config.json`. Default on.
-- Tests: `tests/hooks/test-guard-destructive-primary-checkout.sh`.
+- Tests: `tests/hooks/test-guard-destructive-primary-checkout.sh`, which
+  exports `LOOM_WORKSPACES_PATH` to a scratch file so no case ever reads the
+  operator's real registry.
 
 ### Stash-Stack Scope Guard (`guards.stashScope` / `LOOM_GUARD_STASH_SCOPE`)
 
@@ -2647,18 +2797,22 @@ A headless sweep runs under `--dangerously-skip-permissions`, where the guard `P
 If you are a dispatched agent and you are about to trust a test suite's output — especially one that exercises guard-hook / force-push / reset-hard behavior — check first:
 
 ```bash
-env | grep -E '^LOOM_(FORCE_SCOPE|GUARD_DECISION_LOG)='
+env | grep -E '^LOOM_(FORCE_SCOPE|GUARD_DECISION_LOG|SWEEP_ID|WORKTREE_PATH|WORKSPACE|ROLE)='
 ```
 
-If either is set and the suite under test asserts guard defaults, re-run it with the ambient overrides stripped before drawing any conclusion from the result:
+If any is set and the suite under test asserts guard defaults, re-run it with them all stripped before drawing any conclusion from the result:
 
 ```bash
-env -u LOOM_FORCE_SCOPE -u LOOM_GUARD_DECISION_LOG <test-suite-command>
+env -u LOOM_FORCE_SCOPE -u LOOM_GUARD_DECISION_LOG -u LOOM_SWEEP_ID -u LOOM_WORKTREE_PATH -u LOOM_WORKSPACE -u LOOM_ROLE <test-suite-command>
 ```
 
-This is also called out directly in the dispatched agent's own brief — see `defaults/roles/builder.md` → "Build Verification During Implementation" — rather than left as a fact an agent has to already know to look up here.
+Three of these are read by the primary-checkout mutation guard (see "Primary-Checkout Mutation Guard" above), not as behaviour overrides: `LOOM_SWEEP_ID` and `LOOM_WORKTREE_PATH` mark an agent step, `LOOM_WORKSPACE` names the workspace (#15483). With a marker ambient the guard denies `git commit` in a primary checkout — which is what a guard suite's fixture repository typically is — so a suite's `git commit -m <prose>` allow-assertions there are denied instead (#15496). With `LOOM_WORKSPACE` ambient, a suite that asserts a commit in a primary checkout is denied during an agent step gets the opposite verdict for a fixture outside the ambient workspace, because only the workspace's own checkout — and, since #15499, a registered root's — is in scope.
 
-**Other dispatcher-exported `LOOM_*` vars (#5388 survey)**: `loom-daemon-start.sh` / `sweep_registry/dispatch.rs` also export `LOOM_WORKSPACE`, `LOOM_WORK_FINDER`, `LOOM_MAIN_HEALTH_GATE`, `LOOM_PID_FILE`, `LOOM_TERMINAL_ID`, `LOOM_SWEEP_CLAIM_OWNED`, `LOOM_RUNTIME`, `LOOM_ROLE`, `BG_WAIT_CEILING_ENV`, and the experiment allowlist (`LOOM_MODEL_EXPERIMENT`, `LOOM_MODEL_EXPERIMENT_CANARY`, `LOOM_TRANSCRIPT_ARCHIVE`) into every dispatched child. None of these are read by a *managed repo's own* tooling — they are Loom-internal dispatch/orchestration knobs a repo's test suite has no reason to assert against, unlike `LOOM_FORCE_SCOPE`/`LOOM_GUARD_DECISION_LOG` which name-collide with values a repo's **own installed guard hook** (shipped by Loom into every managed repo) reads and whose factory defaults a repo's own suite plausibly tests. If a future dispatcher-exported var is likewise consumed by shipped repo tooling with an assertable default, treat it the same way — surface it in this doc's "Known consequence" and in the Builder brief, not just as an env-var reference table entry.
+`LOOM_ROLE` is read the same way. The dispatcher exports it into every dispatched child to name the acting role, and the shipped guards key off it: `_wt_readonly_role_active` in `guard-destructive-generic.sh` lets a role with no Write/Edit tool `cp` into the main checkout's well-known `dist/` scratch directory (the #6021 carve-out under "Worktree Isolation Guard Opt-Out" above), and the per-role tool restriction ("Per-role tool restriction (#8256)" above) consults that role's tool policy for every command. A suite that asserts the *factory-default* verdict for either — e.g. `test-guard-destructive-write-confinement.sh` asserting that the `dist/` write is denied with no `LOOM_ROLE` set — gets the opposite verdict under an ambient `LOOM_ROLE=judge`. Loom's own `tests/hooks` harness unsets `LOOM_WORKSPACE` and `LOOM_ROLE` for these reasons, along with every other variable in the command above; run another repo's guard suite with the whole set stripped before trusting a failure.
+
+This is also called out directly in the dispatched agent's own briefs — see `defaults/roles/builder.md` → "Build Verification During Implementation", and the same strip command in `defaults/roles/judge.md` and `defaults/roles/doctor.md` — rather than left as a fact an agent has to already know to look up here.
+
+**Other dispatcher-exported `LOOM_*` vars (#5388 survey)**: `loom-daemon-start.sh` / `sweep_registry/dispatch.rs` also export `LOOM_WORK_FINDER`, `LOOM_MAIN_HEALTH_GATE`, `LOOM_PID_FILE`, `LOOM_TERMINAL_ID`, `LOOM_SWEEP_CLAIM_OWNED`, `LOOM_RUNTIME`, `BG_WAIT_CEILING_ENV`, and the experiment allowlist (`LOOM_MODEL_EXPERIMENT`, `LOOM_MODEL_EXPERIMENT_CANARY`, `LOOM_TRANSCRIPT_ARCHIVE`) into every dispatched child. None of these are read by a *managed repo's own* tooling — they are Loom-internal dispatch/orchestration knobs a repo's test suite has no reason to assert against, unlike `LOOM_FORCE_SCOPE`/`LOOM_GUARD_DECISION_LOG` which name-collide with values a repo's **own installed guard hook** (shipped by Loom into every managed repo) reads and whose factory defaults a repo's own suite plausibly tests. (`LOOM_WORKSPACE` was on this list until #15483, when the shipped primary-checkout mutation guard began to read it; `LOOM_ROLE` was on it by mistake — the shipped guards read it (#6021, #8256) — both are in the strip command above.) If a future dispatcher-exported var is likewise consumed by shipped repo tooling with an assertable default, treat it the same way — surface it in this doc's "Known consequence" and in the Builder brief, not just as an env-var reference table entry.
 
 **Standing per-trigger review policy** — a periodic support role (the **Auditor**, see `.loom/roles/auditor.md`) tails `.loom/logs/guard-decisions.log`, dedups by `pattern`, and files **one issue per distinct trigger** observed in autonomous runs, proposing to either (a) **allowlist / refine** the guard for the in-scope op or (b) **confirm it stays flagged**. Over time this converges the guard to dangerous-only. The dedup + summarize one-liner:
 

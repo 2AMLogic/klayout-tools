@@ -24,7 +24,7 @@ When working on issues, you should **create worktrees on-demand** to isolate you
 ### IMPORTANT: Use the Worktree Helper Script
 
 **Always use `./.loom/scripts/worktree.sh <issue-number>` to create worktrees.** This helper script ensures:
-- Correct path (`.loom/worktrees/issue-{number}`)
+- Correct path (`$WORKTREE_ROOT_DIR/issue-{number}`; worktree root default `.loom/worktrees`, or the `LOOM_WORKTREE_ROOT` / `worktree.root` override)
 - Prevents nested worktrees
 - Consistent branch naming
 - Sandbox compatibility
@@ -40,8 +40,8 @@ git worktree add .loom/worktrees/issue-84 -b feature/issue-84 main
 ### Why This Matters
 
 1. **Prevents Nested Worktrees**: Helper detects if you're already in a worktree and prevents double-nesting
-2. **Sandbox-Compatible**: Worktrees inside `.loom/worktrees/` stay within workspace
-3. **Gitignored**: `.loom/worktrees/` is already gitignored
+2. **Sandbox-Compatible**: Worktrees under the worktree root (default `.loom/worktrees/`) stay within workspace
+3. **Gitignored**: the default `.loom/worktrees/` is already gitignored
 4. **Consistent Naming**: `issue-{number}` naming matches GitHub issues
 5. **Safety Checks**: Validates issue numbers, checks for existing directories
 
@@ -53,12 +53,15 @@ gh issue edit 84 --remove-label "loom:issue" --add-label "loom:building"
 
 # 2. Create worktree using helper
 ./.loom/scripts/worktree.sh 84
-# -> Creates: .loom/worktrees/issue-84
+# -> Creates: .loom/worktrees/issue-84   (default root; an override places it under <worktree-root>/issue-84)
 # -> Branch: feature/issue-84
 
-# 3. Capture the worktree ABSOLUTE path ONCE (see warning below)
-WORKTREE_ABS="$(cd .loom/worktrees/issue-84 && pwd)"
-# -> e.g. /Users/you/repo/.loom/worktrees/issue-84
+# 3. Capture the worktree ABSOLUTE path ONCE (see warning below) — resolve the
+#    worktree root the way worktree.sh placed it, in the same shell invocation
+source ./.loom/scripts/lib/worktree-root.sh || exit 1
+WORKTREE_ROOT_DIR=$(loom_worktree_root "$(pwd -P)") || exit 1
+WORKTREE_ABS="$(cd "$WORKTREE_ROOT_DIR/issue-84" && pwd)"
+# -> e.g. /Users/you/repo/.loom/worktrees/issue-84 under the default root
 
 # 3a. Assert it's really a managed worktree BEFORE any edit — the same two
 #     checks guard-worktree-paths.sh applies to every Edit/Write/Bash write
@@ -94,9 +97,12 @@ silently contaminating main (#3513, recurrence of #2802).
 
 **Do this instead:**
 
-1. Capture the worktree's absolute path **once**, right after creating it:
+1. Capture the worktree's absolute path **once**, right after creating it —
+   resolve the worktree root and `cd` in the same shell invocation:
    ```bash
-   WORKTREE_ABS="$(cd .loom/worktrees/issue-N && pwd)"
+   source ./.loom/scripts/lib/worktree-root.sh || exit 1
+   WORKTREE_ROOT_DIR=$(loom_worktree_root "$(pwd -P)") || exit 1
+   WORKTREE_ABS="$(cd "$WORKTREE_ROOT_DIR/issue-N" && pwd)"
    ```
 2. Use absolute paths for **every** file-mutating operation thereafter:
    - **Write / Edit tools** — pass the full path `"$WORKTREE_ABS/path/to/file"`.
@@ -144,6 +150,51 @@ The worktree helper script prevents common errors:
 
 This on-demand approach prevents worktree clutter and reduces resource usage.
 
+## Shelving work and recovering edits
+
+Linked worktrees share `refs/stash`. Two Builders using raw `git stash` can
+pop or drop each other's edits (#4821).
+
+- **Save a patch.** Run `./.loom/scripts/worktree.sh snapshot <issue-number>`.
+  It writes staged and unstaged tracked changes to
+  `<worktree-root>/.snapshots/issue-<N>-<timestamp>.patch` and leaves your
+  edits in place. Add `--include-untracked` to capture new text files too.
+  A `Binary files … differ` line contains no bytes for `git apply` to restore.
+  Keep a separate, verified copy of each such file before removing the worktree.
+- **Compare against a clean baseline.** Run
+  `./.loom/scripts/worktree.sh stash-push <issue-number>`. It saves tracked
+  edits under `refs/loom/stash-baseline/issue-<N>` and resets that worktree
+  to HEAD. Add `--include-untracked` to move new files aside too. Run the
+  baseline check in the issue worktree, then run
+  `./.loom/scripts/worktree.sh stash-pop <issue-number>` to restore the edits
+  and any files moved aside, even if the check failed (#5217).
+- **Compare against a baseline in the main checkout.** Use
+  `./.loom/scripts/worktree.sh stash-push main` and
+  `./.loom/scripts/worktree.sh stash-pop main`. This pair uses
+  `refs/loom/stash-baseline/main` and leaves the shared stack alone (#6076).
+
+Inside a managed worktree with a second managed worktree active, the guard
+denies raw stash creation (`git stash`, `git stash push`, `git stash save`)
+before anything changes. Its message gives the helper commands for your issue.
+Raw `git stash pop`, `drop`, and `clear` ask for confirmation when the stack
+is at risk, including in main. A headless Builder cannot answer that prompt (#5754).
+
+### Replay quarantined edits
+
+`check-main-clean.sh --quarantine` uses the shared stash to rescue edits from
+the main checkout. On exit 4, use the **commit SHA** printed on the
+`Rescue ref` line so another stash cannot change which edits you replay.
+Inspect the paths. If they all belong to the issue, apply the patch in its
+worktree.
+
+```bash
+git -C "<MAIN_ROOT>" stash show --include-untracked --name-status "<rescue-sha>"
+git -C "<MAIN_ROOT>" stash show --include-untracked --binary -p "<rescue-sha>" |
+  git -C "<WORKTREE_ABS>" apply -
+```
+
+A raw `git stash pop` in main would put the edits back in the checkout you just cleaned.
+
 ## Handling Merge Conflicts in Worktrees
 
 When your feature branch has conflicts with main, you have two options depending on the severity of divergence.
@@ -186,13 +237,15 @@ if [ "$BRANCH_UPDATE" = rebase ]; then git push "$LEASE" origin "HEAD:$BRANCH"; 
 If conflicts are too complex or main has changed significantly:
 
 ```bash
-git diff HEAD > ~/my-changes.patch            # 1. optional: save your work as a patch
+git diff --binary HEAD > ~/my-changes.patch   # 1. save tracked changes (copy untracked files separately)
 cd /path/to/main/repo                         # 2. back to the main repository
-git worktree remove .loom/worktrees/issue-XX --force   # 3. remove the stale worktree
+source ./.loom/scripts/lib/worktree-root.sh || exit 1   # resolve the worktree root (default .loom/worktrees)
+WORKTREE_ROOT_DIR=$(loom_worktree_root "$(pwd -P)") || exit 1
+git worktree remove "$WORKTREE_ROOT_DIR/issue-XX" --force   # 3. remove the stale worktree
 git branch -D feature/issue-XX                # 4. delete the old branch
 git fetch origin main                         # 5. fetch latest main
 ./.loom/scripts/worktree.sh XX                # 6. fresh worktree from updated main
-cd .loom/worktrees/issue-XX                   # 7. re-apply: cherry-pick, patch, or reimplement
+cd "$WORKTREE_ROOT_DIR/issue-XX"              # 7. re-apply: cherry-pick, patch, or reimplement
 ```
 
 **When to use this approach:**
@@ -216,22 +269,6 @@ cd .loom/worktrees/issue-XX                   # 7. re-apply: cherry-pick, patch,
 **Don't create branches directly in main**
 - Always use `./.loom/scripts/worktree.sh` to create branches
 - Prevents nested worktree issues
-
-**Don't use `git stash` for ad-hoc WIP handling in a worktree**
-- Stash (`refs/stash`) is **shared across every linked worktree**: parallel
-  builders can pop each other's WIP, silently swapping or overwriting it
-  (kicad-tools PRs #4524/#4526).
-- Use `./.loom/scripts/worktree.sh snapshot <issue-number>` instead — a patch
-  under `<worktree-root>/.snapshots/issue-<N>-<timestamp>.patch`, scoped to
-  your worktree.
-- For a "clean baseline vs. my diff" comparison — temporarily clearing your
-  fix to re-run a lint/test baseline, then restoring it — `snapshot` is *not*
-  enough (it captures a patch but does not reset the working tree). Use
-  `./.loom/scripts/worktree.sh stash-push <issue-number>`, run the baseline
-  check, then `./.loom/scripts/worktree.sh stash-pop <issue-number>` (#5217).
-  It anchors your WIP to a **per-issue** ref
-  (`refs/loom/stash-baseline/issue-<N>`), never `refs/stash`, so no concurrent
-  builder's stash can land between your push and pop.
 
 **Don't leave a detached process running after your session ends**
 - It outlives the sweep, holds files open in a worktree that is auto-removed on
@@ -324,6 +361,8 @@ loom-claim release "$ISSUE_NUMBER" "$AGENT_ID"
 ```bash
 #!/bin/bash
 AGENT_ID="${AGENT_ID:-builder-$$}"
+source ./.loom/scripts/lib/worktree-root.sh || exit 1   # worktree root (default .loom/worktrees)
+WORKTREE_ROOT_DIR=$(loom_worktree_root "$(pwd -P)") || exit 1
 
 while true; do
   # Check for stop signal
@@ -344,7 +383,7 @@ while true; do
 
       # Create worktree and do work
       ./.loom/scripts/worktree.sh "$ISSUE_NUMBER"
-      cd ".loom/worktrees/issue-$ISSUE_NUMBER"
+      cd "$WORKTREE_ROOT_DIR/issue-$ISSUE_NUMBER"
 
       # ... implement feature ...
       # ... run tests ...

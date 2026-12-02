@@ -98,7 +98,7 @@ assert_grep 'if ! work_log_has_issue' "$GUIDE_MD" \
 # still "bounded by date, not just a fixed --limit" in substance.
 assert_grep 'search_range="\$\{date_field\}:>=\$\{start\}"' "$GUIDE_MD" \
     "the closed-issue query is bounded by date, not just a fixed --limit"
-assert_grep '\^- \\\*\\\*Issue #\$\{1\}\\\*\\\* ' "$GUIDE_MD" \
+assert_grep '\^- \\\*\\\*Issue #\$\{1\}\(\\\*\\\* \| \\\(closed\\\)\\\*\\\*:\)' "$GUIDE_MD" \
     "work_log_has_issue() is anchored to the bullet lead-in, not a bare substring scan (#6087)"
 assert_grep 'fetch_closed_issues_complete "\$since"' "$GUIDE_MD" \
     "update_work_log() passes \$since as the date-window start into the closed-issue fetch"
@@ -117,13 +117,15 @@ fi
 # work_log_has_issue().
 # ---------------------------------------------------------------------------
 
-# work_log_has_issue(), verbatim in behavior (post-#6087): anchored to the
-# bullet lead-in (`^- **Issue #N** `), not a bare substring scan of the whole
-# file — see Test 5 below for the title-substring false-positive regression
-# this anchoring fixes.
+# work_log_has_issue(), verbatim in behavior (post-#6087, post-#15820):
+# anchored to the bullet lead-in and to whichever text follows the number
+# (`^- **Issue #N** ` or `^- **Issue #N (closed)**:`), not a bare substring
+# scan of the whole file — see Test 5 below for the title-substring
+# false-positive regression this anchoring fixes, and Test 6 for the
+# second-spelling regression, which runs the REAL function from guide.md.
 work_log_has_issue() {
     local n="$1" work_log="$2"
-    grep -qE "^- \*\*Issue #${n}\*\* " "$work_log" 2>/dev/null
+    grep -qE "^- \*\*Issue #${n}(\*\* | \(closed\)\*\*:)" "$work_log" 2>/dev/null
 }
 
 # Mirror of update_work_log()'s fixed issue path: $1 = the closed-issue JSON
@@ -313,6 +315,97 @@ if work_log_has_issue "6058" "$WORK_LOG5"; then
     pass "work_log_has_issue() still correctly finds #6058's own genuine bullet entry"
 else
     fail "work_log_has_issue() failed to find #6058's own genuine bullet entry"
+fi
+
+# ---------------------------------------------------------------------------
+# Test 6: THE #15820 REGRESSION — run against the REAL work_log_has_issue()
+# extracted from guide.md, never a copy. The check used to anchor on the
+# `** ` right after the number, which is only one of the two spellings a
+# closed-issue bullet is written in:
+#     - **Issue #1302** (closed): Title    (the documented write format)
+#     - **Issue #1302 (closed)**: Title    (also written by real ticks)
+# The second read as "absent", so the next tick re-appended it as a duplicate
+# (14 in one downstream PR). Both spellings must count as recorded, while the
+# #6087 guarantees hold: a longer number that merely extends it (#13021), or
+# a number that only appears inside ANOTHER entry's title, is not a hit.
+# ---------------------------------------------------------------------------
+echo ""
+echo "Test 6: both closed-issue bullet spellings count as recorded (#15820), against the real function from guide.md"
+
+extract_fn() { awk -v n="$1" '$0 ~ "^"n"\\(\\) \\{" {p=1} p {print} p && /^}/ {exit}' "$GUIDE_MD"; }
+REAL_FN="$SANDBOX/real_fn.sh"
+{ extract_fn work_log_has_pr; extract_fn work_log_has_issue; } > "$REAL_FN"
+if [[ "$(grep -c '^work_log_has_' "$REAL_FN")" -eq 2 ]]; then
+    pass "the real work_log_has_pr() and work_log_has_issue() were extracted from guide.md"
+else
+    fail "could not extract the real presence checks from guide.md"
+fi
+
+# The extracted functions read "$DOCS_WT/WORK_LOG.md" and ignore any extra
+# argument, so each fixture is its own directory. Usage: real_has <fn> <docs_wt> <n>
+real_has() { (source "$REAL_FN"; DOCS_WT="$2" "$1" "$3"); }
+
+WT6="$SANDBOX/wt6"; mkdir -p "$WT6"
+cat > "$WT6/WORK_LOG.md" <<'EOF'
+# Work Log
+
+### 2026-11-25
+
+- **Issue #1302 (closed)**: Honor --image in fpga/play_song.py render instead of silently rendering R1 for --image r2
+- **Issue #1294** (closed): a spelling the check always recognised
+- **Issue #1305** (closed): a title that mentions Issue #1317
+- **PR #1302**: a merged PR sharing the number
+EOF
+
+if real_has work_log_has_issue "$WT6" 1302; then
+    pass "spelling \`- **Issue #1302 (closed)**: T\` is reported as present"
+else
+    fail "spelling \`- **Issue #1302 (closed)**: T\` is reported as ABSENT (the #15820 duplicate bug)"
+fi
+if real_has work_log_has_issue "$WT6" 1294; then
+    pass "spelling \`- **Issue #1294** (closed): T\` is still reported as present"
+else
+    fail "spelling \`- **Issue #1294** (closed): T\` is no longer reported as present"
+fi
+if real_has work_log_has_issue "$WT6" 1317; then
+    fail "work_log_has_issue() false-positived on #1317 (it appears only inside #1305's title text)"
+else
+    pass "work_log_has_issue() correctly reports #1317 as NOT present (only appears inside #1305's title)"
+fi
+
+WT7="$SANDBOX/wt7"; mkdir -p "$WT7"
+cat > "$WT7/WORK_LOG.md" <<'EOF'
+# Work Log
+
+### 2026-11-25
+
+- **Issue #13021** (closed): a longer number
+- **Issue #13021 (closed)**: the same longer number in the second spelling
+EOF
+if real_has work_log_has_issue "$WT7" 1302; then
+    fail "work_log_has_issue(1302) matched a #13021 bullet"
+else
+    pass "work_log_has_issue(1302) does not match a #13021 bullet in either spelling"
+fi
+if real_has work_log_has_issue "$WT7" 13021; then
+    pass "work_log_has_issue(13021) still finds the longer number's own bullet"
+else
+    fail "work_log_has_issue(13021) failed to find the longer number's own bullet"
+fi
+
+# What a tick would append, modeled on update_work_log()'s issue path: only
+# the genuinely unrecorded issue survives the presence check.
+APPENDED6=""
+for n in 1302 1294 1317; do
+    real_has work_log_has_issue "$WT6" "$n" || APPENDED6="$APPENDED6 $n"
+done
+assert_eq "$APPENDED6" " 1317" \
+    "a tick appends only the unrecorded issue (#1317); neither recorded spelling is re-appended as a duplicate"
+
+if real_has work_log_has_pr "$WT6" 1302; then
+    pass "work_log_has_pr() is unchanged: still finds \`- **PR #1302**: T\`"
+else
+    fail "work_log_has_pr() no longer finds \`- **PR #1302**: T\`"
 fi
 
 # ---------------------------------------------------------------------------
