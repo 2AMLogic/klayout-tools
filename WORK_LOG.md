@@ -11,6 +11,50 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-02
 
+- **PR #8603**: refactor(arith-gen): separate prefix graphs from Verilog emission
+- **PR #8676**: fix(lvs): echo hints.same_nets as same_nets_applied and replay it on --check --rerun
+- **PR #8595**: fix(ingest-canary): stop at the first resolvable reports/LATEST pointer
+- **PR #8666**: feat(gf180mcu): extract DNWELL high-sheet poly resistors as ppolyf_u_<n>k[_6p0]_dw
+- **PR #8658**: Decouple simulation worker pool sizing from the runner
+- **PR #8391**: fix(sim): keep a completion record so --resume re-reports finished sharded batch runs
+- **PR #8594**: feat(lvs): answer substrate body pins from a flat NMOS bulk-net analysis
+- **PR #8646**: fix: inset cap_array bottom-plate port and draw each gen-compose landing pad once
+- **PR #8650**: feat(array-check): verify ordered rows of mixed unit cells
+- **PR #8654**: fix(gen): reject unknown voltage_flavor names on tabled PDK families
+- **PR #8637**: fix: derive omitted rows[].spacing_um from neighbours' declared clearance
+- **PR #8644**: docs: document vendor PCell library availability per PDK family
+- **PR #8655**: ci: gate relative docs links on resolvable #fragments and repair 17 broken ones
+- **PR #8590**: feat(action): publish the rendered layout to a rolling release via publish-release-tag
+- **PR #8639**: fix(lvs): remove the converted subckt-call layout netlist when a later check raises
+- **PR #8643**: refactor(equiv): split Yosys runner and report helpers into leaf modules
+- **PR #8568**: feat(lvs): compare GF180 pad boundaries with the stock runset
+- **PR #8638**: refactor: split socket_check into descriptor and power-port modules
+- **PR #8632**: feat: draw a single-body serpentine poly resistor with res_array params.runs
+- **PR #8635**: perf(sim): read the netlist once per step and pass alter validation
+- **PR #8533**: refactor(components): share conductor and via graph extraction
+- **PR #8627**: docs(layout-plan-execute): add mixed-block workflow with two PMOS body nets
+- **Issue #8591** (closed): Split arith_gen.py into prefix-graph and Verilog-emitter modules, retire size/complexity/type baselines
+- **Issue #8670** (closed): LVS replay drops internal same_nets hints needed to pair rounded resistor values
+- **Issue #8586** (closed): ingest-canary: reports/LATEST fall-through picks a sibling block's run when the first pointer names a GDS-less run
+- **Issue #8355** (closed): gf180mcu: correctly extract high-sheet-resistance poly resistors at DNWELL boundaries and inside DNWELL
+- **Issue #8325** (closed): lvs power_connectivity: check abstracted standard cells' substrate body pins (VPW/VNB), follow-up to #8319
+- **Issue #8379** (closed): klt sim --batch-set --resume: a member whose sharded run completed is re-run from scratch (shard map deleted on completion, no completion record for resume)
+- **Issue #8640** (closed): Decouple simulation worker pool sizing from the simulation runner
+- **Issue #8616** (closed): gen-compose via-drop pad at cap_array C<i>_BOT protrudes past the met3 bottom plate: the PDK sky130A.lydrc reports m3.3ab where klt drc --deck sky130 is clean (no wide-metal spacing rule)
+- **Issue #8621** (closed): array-check: assert one pitch and orientation across a row of different unit cells
+- **Issue #8622** (closed): gen mos_array: an unknown voltage_flavor name is reported as 'no marker layer for the PDK family' and draws no marker
+- **Issue #8613** (closed): layout-plan execute: rows[].spacing_um defaults to 0.0 um, so a row's groups touch (own drc_hints say 0.40 um) and the router fails on those gaps; the vertical rows[].margin_um has derived its default since #1170
+- **Issue #8620** (closed): gen --pdk-pcell: a PDK's own PCell library is unreachable when it imports gdsfactory (sky130A)
+- **Issue #8629** (closed): No CI check validates in-repo Markdown cross-reference fragments
+- **Issue #8352** (closed): lvs: layout.form subckt-call temp netlist can leak when a check between conversion and read raises
+- **Issue #8580** (closed): klt verify action: publish the rendered layout and its commit/DRC state to a rolling release
+- **Issue #8630** (closed): Break the equiv/equiv_sequential import cycle by splitting equiv.py into Yosys-runner and report modules
+- **Issue #8427** (closed): lvs: klayout-runset engine has no abstract_cells / black-box support for foundry IO pad cells
+- **Issue #8584** (closed): Split socket_check.py into descriptor and power-port modules, retire size/complexity/type baselines
+- **Issue #8618** (closed): Reuse netlist declarations across AC and DC alter checks in simulation steps and passes
+- **Issue #8605** (closed): gen: no folded (serpentine) poly resistor generator for long high-value resistors
+- **Issue #8532** (closed): Deduplicate conductor/via loops and split LayoutToNetlist graph out of components.py
+- **Issue #8606** (closed): Document placement, routing and well ties for mixed-device blocks with two PMOS body nets
 - **PR #8399**: fix(sim): key the resume fingerprint on the netlist's include closure
 - **PR #8626**: fix: derive cap_array plate from netlist A/P in layout-plan execute
 - **PR #8339**: fix: run the transition proof after a sequential stage-1 timeout
