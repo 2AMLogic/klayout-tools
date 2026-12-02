@@ -979,7 +979,10 @@ to fail that way). Set `KLT_KLAYOUT_PROBE_TIMEOUT_S` to a finite number of
 seconds `> 0` and `<= 600` to allow more time; unset or empty keeps the
 `15` s default. Both probes honor it — the strict `--min-klayout-version`
 check and the soft probe that runs without one — and `--list-rule-categories`
-resolves the binary through the same preflight.
+resolves the binary through the same preflight. The soft probe is shared
+(issue #8726) with `klt env-provenance check-engine` and with the
+`provenance.runset.klayout_application_version` probe of `klt lvs --engine
+klayout-runset` / `klt extract` runsets, so the variable budgets those too.
 
 When the strict probe times out, the error names the budget it used, the
 host's 1-minute load average and logical CPU count (where the platform

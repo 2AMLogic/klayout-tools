@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from klayout_tools import lvs
 from klayout_tools.lvs import LvsError
 from klayout_tools.netlist_digest import build_netlist_digest
 from klayout_tools.netlist_normalize import NormalizeError
@@ -180,3 +181,154 @@ def test_digest_ambiguous_top_raises(tmp_path):
     )
     with pytest.raises(LvsError, match="top circuits"):
         build_netlist_digest(path)
+
+
+# --- model_flavour metadata (#8614) -----------------------------------------
+
+_MIXED_SKY130 = Path(__file__).parent / "data" / "glitch_filter_mixed_sky130.spice"
+
+
+def _by_key(digest: dict) -> dict:
+    return {(d["name"], d["device_class"]): d for d in digest["devices"]}
+
+
+def test_digest_carries_no_model_flavour_unless_asked():
+    # Byte-identical default: existing callers see the same digest as before.
+    digest = build_netlist_digest(
+        str(_MIXED_SKY130), top="glitch_filter", form="subckt-call", deck="sky130"
+    )
+    assert all("model_flavour" not in d for d in digest["devices"])
+
+
+def test_digest_model_flavour_marks_each_device_under_its_base_class():
+    digest = build_netlist_digest(
+        str(_MIXED_SKY130),
+        top="glitch_filter",
+        form="subckt-call",
+        deck="sky130",
+        model_flavours=True,
+    )
+    plain = build_netlist_digest(
+        str(_MIXED_SKY130), top="glitch_filter", form="subckt-call", deck="sky130"
+    )
+    # Same devices, same base classes, same order -- the flavour is an extra key.
+    assert [(d["name"], d["device_class"]) for d in digest["devices"]] == [
+        (d["name"], d["device_class"]) for d in plain["devices"]
+    ]
+    by_key = _by_key(digest)
+    # `1` names a PFET, a resistor and a capacitor at once; the key is
+    # (name, class), so only the transistor carries a flavour.
+    assert by_key[("1", "PFET")]["model_flavour"] == "hvi"
+    assert by_key[("2", "NFET")]["model_flavour"] == "hvi"
+    assert by_key[("3", "PFET")]["model_flavour"] == "hvi"
+    assert by_key[("4", "NFET")]["model_flavour"] == "hvi"
+    assert by_key[("1", "RES_XHIGH_PO")]["model_flavour"] is None
+    assert by_key[("1", "SKY130_FD_PR__MODEL__CAP_MIM")]["model_flavour"] is None
+
+
+def test_digest_model_flavour_is_none_for_an_ordinary_model(tmp_path):
+    path = tmp_path / "ordinary.spice"
+    path.write_text(
+        ".subckt one D G S\n"
+        "XM1 D G S S sky130_fd_pr__nfet_01v8 L=0.5 W=1 nf=1 mult=1 m=1\n"
+        "XM2 D G S S sky130_fd_pr__nfet_01v8_lvt L=0.5 W=1 nf=1 mult=1 m=1\n"
+        ".ends\n"
+    )
+    digest = build_netlist_digest(
+        str(path), top="one", form="subckt-call", deck="sky130", model_flavours=True
+    )
+    by_key = _by_key(digest)
+    assert by_key[("1", "NFET")]["model_flavour"] is None
+    assert by_key[("2", "NFET")]["model_flavour"] == "lvt"
+
+
+def test_digest_model_flavour_is_absent_for_a_plain_element_netlist(tmp_path):
+    # `mos_flavour_classes` only exists for the subckt-call form: a plain
+    # element carries no model name to read a flavour from, so nothing is
+    # claimed about it either way.
+    path = tmp_path / "plain.spice"
+    path.write_text(".subckt one D G S\nM1 D G S S nfet L=0.5U W=1U\n.ends\n")
+    digest = build_netlist_digest(str(path), top="one", model_flavours=True)
+    assert all("model_flavour" not in d for d in digest["devices"])
+
+
+def test_digest_preserves_mapped_flavour_on_its_own_device(tmp_path):
+    # `device_map` can name a class that is spelled like a flavoured one
+    # (`NFET__HVI`) before any flavour is applied. An ordinary `NFET` that
+    # shares its name with such a device must not inherit that class's suffix,
+    # and a real 5 V device keeps its own flavour.
+    path = tmp_path / "overlap.spice"
+    path.write_text(
+        ".subckt pair D G S D2 G2 S2 D3 G3 S3\n"
+        "XM1 D G S S sky130_fd_pr__nfet_01v8 L=0.5 W=1\n"
+        "XM2 D3 G3 S3 S3 sky130_fd_pr__nfet_g5v0d10v5 L=0.5 W=1\n"
+        "X1 D2 G2 S2 S2 my_hv_wrapper L=0.5 W=1\n"
+        ".ends\n"
+    )
+    digest = build_netlist_digest(
+        str(path),
+        top="pair",
+        form="subckt-call",
+        deck="sky130",
+        device_map={"my_hv_wrapper": "nfet__hvi"},
+        model_flavours=True,
+    )
+    flavours = {key: d["model_flavour"] for key, d in _by_key(digest).items()}
+    assert flavours == {
+        ("1", "NFET"): None,
+        ("1", "NFET__HVI"): "hvi",
+        ("2", "NFET"): "hvi",
+    }
+
+
+def test_digest_ignores_a_mos_qualifier_on_a_mapped_resistor(tmp_path):
+    path = _write(
+        tmp_path / "res.spice",
+        ".subckt r A B\nXR1 A B my_res L=1u W=1u\n.ends\n",
+    )
+    digest = build_netlist_digest(
+        path,
+        form="subckt-call",
+        device_map={"my_res": {"kind": "resistor", "class": "nfet__hvi"}},
+        model_flavours=True,
+    )
+    assert _by_key(digest)[("1", "NFET__HVI")]["model_flavour"] is None
+
+
+@pytest.mark.parametrize(
+    ("second_call", "diagnostic"),
+    [
+        pytest.param("", "has 0 devices, the plain read 1", id="device-count"),
+        pytest.param(
+            "XM2 D G S S sky130_fd_pr__nfet_g5v0d10v5 L=0.5 W=1",
+            "reads back as '2' (NFET__HVI)",
+            id="device-name",
+        ),
+        pytest.param(
+            "XM1 D G S S sky130_fd_pr__pfet_g5v0d10v5 L=0.5 W=1",
+            "reads back as '1' (PFET__HVI)",
+            id="device-class",
+        ),
+    ],
+)
+def test_digest_rejects_inconsistent_model_flavour_reads(
+    tmp_path, monkeypatch, second_call, diagnostic
+):
+    circuit = ".subckt one D G S\n{}\n.ends\n"
+    plain = _write(
+        tmp_path / "plain.spice",
+        circuit.format("XM1 D G S S sky130_fd_pr__nfet_g5v0d10v5 L=0.5 W=1"),
+    )
+    changed = _write(tmp_path / "changed.spice", circuit.format(second_call))
+    read = lvs.read_reference_netlist
+
+    # Simulate the input changing between reads while using the real SPICE parser.
+    def read_revision(path, **kwargs):
+        return read(changed if kwargs.get("mos_flavour_classes") else path, **kwargs)
+
+    monkeypatch.setattr(lvs, "read_reference_netlist", read_revision)
+    with pytest.raises(LvsError, match="cannot pair them") as exc:
+        build_netlist_digest(
+            plain, top="one", form="subckt-call", deck="sky130", model_flavours=True
+        )
+    assert diagnostic in str(exc.value)

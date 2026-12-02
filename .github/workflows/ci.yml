@@ -2324,6 +2324,11 @@ jobs:
           echo "key=pdks-ciel-${CIEL_VERSION}-${OPEN_PDKS_COMMIT}-sky130-$(slug "$SKY130_LIBS")-gf180mcu-$(slug "$GF180MCU_LIBS")" >> "$GITHUB_OUTPUT"
 
       - name: Restore cached PDK store
+        # On 2026-12-02 the main cache entry was 190,552,015 bytes compressed
+        # (181.7 MiB). An exact-key hit in run 46881619985 took 3 s to restore
+        # and 1 s to enable both PDKs (4 s total). We keep the cache because
+        # it fits the 300 MiB budget in #8475 and the warm run took less time
+        # to provision both PDKs than the 5 s cold enable in run 46793829995.
         id: pdk-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
