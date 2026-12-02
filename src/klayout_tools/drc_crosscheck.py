@@ -197,9 +197,7 @@ def _overall_state(groups: list[dict[str, Any]], unmapped: dict[str, list[str]])
     return STATE_AGREE_CLEAN
 
 
-def _not_comparable_reason(
-    groups: list[dict[str, Any]], unmapped: dict[str, list[str]]
-) -> str:
+def _not_comparable_reason(groups: list[dict[str, Any]]) -> str:
     """Which of the three ``not_comparable`` causes applies (issue #5720).
     Called only for a ``not_comparable`` state; precedence
     ``mapping_empty`` -> ``group_not_covered`` -> ``unmapped_rules_ran``."""
@@ -240,7 +238,7 @@ def compare_reports(
         # Issue #5720: say *which* not_comparable cause applies. Absent on
         # every other state -- those states already carry their own cause
         # (agreement/disagreement) or error message (native-side failures).
-        comparison["reason"] = _not_comparable_reason(groups, unmapped)
+        comparison["reason"] = _not_comparable_reason(groups)
     return comparison
 
 

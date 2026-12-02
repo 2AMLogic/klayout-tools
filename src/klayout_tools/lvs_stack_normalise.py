@@ -395,7 +395,6 @@ def _permute_stages(analysis: _Analysis) -> int:
                     analysis,
                     chain,
                     path[old_pos],
-                    path[old_pos + 1],
                     path[new_pos],
                     path[new_pos + 1],
                 )
@@ -407,12 +406,11 @@ def _rehome(
     analysis: _Analysis,
     chain: _Chain,
     lo: int,
-    hi: int,
     new_lo: int,
     new_hi: int,
 ) -> None:
-    """Move a chain from between ``(lo, hi)`` to between ``(new_lo,
-    new_hi)``: the end that sat on ``lo`` goes to ``new_lo``."""
+    """Move a chain to between ``(new_lo, new_hi)``: the end that sat on
+    ``lo`` goes to ``new_lo``, the other end to ``new_hi``."""
     on_lo = chain if chain.nets[0] == lo else chain.reversed()
     on_lo.devs[0].obj.connect_terminal(on_lo.prev[0], analysis.net(new_lo))
     on_lo.devs[-1].obj.connect_terminal(on_lo.next[-1], analysis.net(new_hi))
