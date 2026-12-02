@@ -163,8 +163,8 @@ class BlobCache:
         digest = None if refresh else self._urls.get(url)
         if digest is not None and self.blob_path(digest).is_file():
             return self.blob_path(digest).read_bytes(), digest, True
-        data = self._transport(url)
         self.network_requests += 1
+        data = self._transport(url)
         digest = hashlib.sha256(data).hexdigest()
         path = self.blob_path(digest)
         path.parent.mkdir(parents=True, exist_ok=True)
