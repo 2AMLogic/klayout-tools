@@ -212,9 +212,10 @@ their `<name>-<aspect>` variants such as `lvs-device-coverage/` -- a
 check's control and fixture trees are never the block's layout, issue
 #8578) for the flatter `layout/<block>/<block>.gds` shape `gf180-bandgap`
 uses. `ingest-canary.py --check-manifest` prints the resulting
-`with layout: N, without layout: M` counts over `blocks/*/output/
-layout.json` (a block counts as with layout only when its recorded
-`source.path` passes that same rule). **Refreshing a
+`with layout: N, without layout: M` counts over the manifest slugs using their
+`blocks/<slug>/output/layout.json`. An entry awaiting its first ingest counts
+as without layout. An entry with a layout file and an eligible source path
+counts as with layout. **Refreshing a
 canary's render as its layout advances is just re-running the same
 command** — no separate refresh mechanism exists or is needed; see
 `scripts/ingest-canary.py`'s module docstring for the full detection logic

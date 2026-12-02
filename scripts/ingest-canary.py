@@ -97,7 +97,7 @@ import subprocess
 import sys
 import time
 from datetime import datetime, timezone
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -126,6 +126,11 @@ SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from _canary_layout_inventory import (  # noqa: E402
+    POINTER_RUN_DIR_NAME,
+    is_excluded_search_dir,
+    layout_counts,
+)
 from _gallery_common import (  # noqa: E402
     attach_overview_render,
     infer_layer_names,
@@ -148,25 +153,6 @@ IN_DESIGN_STATUS = "in design — simulation evidence"
 _GDS_GLOBS = ("*.gds", "*.gds.gz", "*.oas")
 _LAYOUT_SEARCH_DIRS = ("layout", "gds", ".")
 
-# Directory names never worth descending into while hunting for the block's
-# own layout GDS -- issue #896. `reports`/`fixed-offset-variants`/`mim-
-# overlay-feasibility` hold historical run archives or feasibility probes
-# (many GDS files, none of them the current block), `drc`/`lvs` hold DRC/LVS
-# *report* trees (which may themselves contain unrelated fixture GDS, e.g.
-# gf180-bandgap's `layout/drc/fixtures/trivial_poly_res.gds`), and
-# `renders` holds this same pipeline's own PNG output on a re-run.
-# `erc`/`controls` (issue #8578): a check's control/fixture trees are named
-# after the check or hold a `controls/` sub-tree -- sg13g2-stdcells'
-# `layout/erc/controls/missing-tie-nwell-inv1.gds` is an intentional ERC
-# control that sorted ahead of its four real library cells under
-# `layout/gds/`, so a successful render showed the wrong layout.
-_EXCLUDED_SEARCH_DIR_NAMES = frozenset(
-    {"reports", "fixtures", "drc", "lvs", "renders", "output", "erc", "controls"}
-)
-# The one excluded name a legitimate pick can contain: `_find_via_latest_pointer`
-# reads `reports/<run>/` on purpose, while the recursive search never enters
-# it. `_find_via_latest_pointer` spells the directory out itself.
-_POINTER_RUN_DIR_NAME = "reports"
 # How many directory levels to descend below a `_LAYOUT_SEARCH_DIRS` entry
 # when no `reports/LATEST` pointer is found (gf180-bandgap's
 # `layout/bandgap_top/bandgap_top.gds` is one level deep).
@@ -789,8 +775,8 @@ def _find_via_latest_pointer(d: Path) -> Path | None:
     layout run archives) can't slow this down or get matched by accident.
     """
     for pointer in sorted(
-        d.glob(_POINTER_RUN_DIR_NAME + "/" + _LATEST_POINTER_NAME)
-    ) + sorted(d.glob("*/" + _POINTER_RUN_DIR_NAME + "/" + _LATEST_POINTER_NAME)):
+        d.glob(POINTER_RUN_DIR_NAME + "/" + _LATEST_POINTER_NAME)
+    ) + sorted(d.glob("*/" + POINTER_RUN_DIR_NAME + "/" + _LATEST_POINTER_NAME)):
         if not pointer.is_file():
             continue
         run_name = pointer.read_text().strip()
@@ -805,22 +791,9 @@ def _find_via_latest_pointer(d: Path) -> Path | None:
     return None
 
 
-def _is_excluded_search_dir(name: str) -> bool:
-    """True for a directory named after an excluded tree or after one of its
-    `<name>-<aspect>` variants: `lvs-device-coverage`, `lvs-recheck`,
-    `erc-records`, `erc-reports` are a check's fixture/record trees exactly
-    as `lvs/` and `erc/` are (issue #8578 -- sg13g2-mixer's
-    `layout/lvs-device-coverage/cap_cmim/` device-coverage fixtures were
-    staged as "the mixer" because the exact-name test let the tree through).
-    """
-    return name in _EXCLUDED_SEARCH_DIR_NAMES or (
-        name.partition("-")[0] in _EXCLUDED_SEARCH_DIR_NAMES
-    )
-
-
 def _find_via_recursive_search(d: Path) -> Path | None:
     """Bounded recursive fallback: walk up to `_MAX_SEARCH_DEPTH` directory
-    levels below `d`, skipping `_EXCLUDED_SEARCH_DIR_NAMES` subtrees (report
+    levels below `d`, skipping excluded subtrees (report
     archives, DRC/LVS/ERC fixture and record trees, this pipeline's own
     render output), and return the best GDS among every candidate found this
     way. Covers gf180-bandgap's flatter `layout/bandgap_top/bandgap_top.gds`
@@ -833,7 +806,7 @@ def _find_via_recursive_search(d: Path) -> Path | None:
         if depth >= _MAX_SEARCH_DEPTH:
             dirnames[:] = []
             continue
-        dirnames[:] = [n for n in dirnames if not _is_excluded_search_dir(n)]
+        dirnames[:] = [n for n in dirnames if not is_excluded_search_dir(n)]
         for name in filenames:
             if any(fnmatch.fnmatch(name, pat) for pat in _GDS_GLOBS):
                 candidates.append(Path(dirpath) / name)
@@ -866,47 +839,6 @@ def find_layout_gds(repo_dir: Path) -> Path | None:
         if found is not None:
             return found
     return None
-
-
-def is_layout_source_path(path: str) -> bool:
-    """True when a `layout.json` `source.path` names a file this selector is
-    allowed to pick: no directory component in `_EXCLUDED_SEARCH_DIR_NAMES`
-    -- except `reports/`, which the recursive search never enters, so a
-    `reports/<run>/` component can only have come from the `LATEST` pointer
-    (sky130-bandgap's `layout/bandgap-core/reports/<run>/…_routed.gds`).
-
-    False for a block staged from a check-control/fixture tree before that
-    name was excluded (issue #8578): its render succeeded, but on the wrong
-    file, so the counts line must not report it as "with layout"."""
-    blocked = {
-        part
-        for part in PurePosixPath(path).parent.parts
-        if _is_excluded_search_dir(part)
-    }
-    return blocked <= {_POINTER_RUN_DIR_NAME}
-
-
-def layout_counts(blocks_dir: Path = DEFAULT_BLOCKS_DIR) -> tuple[int, int]:
-    """`(with_layout, without_layout)` over every `blocks_dir/*/output/
-    layout.json`, offline. A block is "with layout" when `layout_file` is
-    set and its `source.path` passes `is_layout_source_path`; anything else
-    -- in-design, a control/fixture pick, unreadable JSON -- is without. A
-    manifest entry with no `blocks/<slug>/` directory is in neither count.
-    """
-    layout_jsons = sorted(blocks_dir.glob("*/output/layout.json"))
-    with_layout = 0
-    for path in layout_jsons:
-        try:
-            layout = json.loads(path.read_text())
-        except (OSError, ValueError):
-            continue
-        if not isinstance(layout, dict) or not layout.get("layout_file"):
-            continue
-        source = layout.get("source")
-        source_path = source.get("path", ".") if isinstance(source, dict) else "."
-        if is_layout_source_path(str(source_path)):
-            with_layout += 1
-    return with_layout, len(layout_jsons) - with_layout
 
 
 def _stage_gds(gds_path: Path, block_dir: Path) -> Path:
@@ -1267,12 +1199,13 @@ def _run_manifest_maintenance(args: argparse.Namespace) -> int:
             )
             print(f"ingest-canary: wrote {len(synced)} entries to {manifest_path}")
         if args.check_manifest:
-            with_layout, without_layout = layout_counts(args.blocks_dir)
+            entries = load_manifest(manifest_path)
+            with_layout, without_layout = layout_counts(args.blocks_dir, entries)
             print(
                 f"ingest-canary: with layout: {with_layout}, "
                 f"without layout: {without_layout}"
             )
-            problems = check_manifest(load_manifest(manifest_path), public)
+            problems = check_manifest(entries, public)
             for problem in problems:
                 print(f"ingest-canary: {problem}", file=sys.stderr)
             if problems:
@@ -1333,11 +1266,8 @@ def main(argv: list[str] | None = None) -> int:
         "--check-manifest",
         action="store_true",
         help=(
-            "Drift check, no ingest: exit 1 when a public canary repo of "
-            f"{CANARY_ORG} is missing from the manifest (--manifest, default "
-            "blocks/canaries.json) or a listed repo is no longer public. "
-            "Also prints the offline with/without-layout counts over "
-            "blocks/*/output/layout.json (--blocks-dir)."
+            f"Check --manifest against the public {CANARY_ORG} canaries (exit 1 on "
+            "drift), and count entries with and without a layout in --blocks-dir."
         ),
     )
     parser.add_argument(
