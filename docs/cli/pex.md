@@ -1090,7 +1090,7 @@ SPICE-global); see the `substrate_dc_tie` sub-field table in
 
 `klt extract --parasitics` now emits one `R<net>_dctie <net> 0 1e+12` shunt
 per synthesized substrate net **inside the extracted `.SUBCKT` body** — see
-[`extract.md`](extract.md#substrate-dc-reference-issue-1263). Because the
+[`extract.md`](extract.md#substrate-dc-reference-issue-1263-node-scope-issue-1503). Because the
 tie lives in the extracted artifact rather than in `klt pex`'s
 testbench-assembly step, both legs behave predictably and nothing in this
 command's own contract changes:
@@ -2096,7 +2096,7 @@ older fleet runner is refused pre-launch instead of returning counts.
 Issue #871 (Phase 2b of epic #706, merged before this command existed) taught
 `klt signoff`'s envelope-kind detector a **provisional, Curator-proposed**
 `pex` shape ahead of this command's own definition (see
-[`signoff.md`](signoff.md#item-7-is-kind-restricted-klt-pex)) — its own
+[`signoff.md`](signoff.md#item-7-is-kind-restricted-per-block-kind)) — its own
 worked examples show `klt pex extracted.spice schematic.spice --format json`,
 i.e. **two already-produced netlists** as input. This command's actual
 Acceptance Criteria (and Epic #709's Phase 1a goal) instead take a **routed
@@ -2584,7 +2584,7 @@ authoritative. See [`docs/json-contract.md`](../json-contract.md#exit-codes)'s
 
 `klt signoff`'s tier-verdict mode (`--manifest`, Epic #706) grades T1 item 7
 ("Post-layout verification") only against a citation that classifies as kind
-`"pex"` — see [`signoff.md`](signoff.md#item-7-is-kind-restricted-klt-pex).
+`"pex"` — see [`signoff.md`](signoff.md#item-7-is-kind-restricted-per-block-kind).
 This command's `--format json` output classifies as that kind (a top-level
 `delta[]` list plus `reference_netlist`) and passes item 7 on `status:
 "pass"`, exactly as that document describes.

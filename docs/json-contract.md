@@ -2888,7 +2888,7 @@ depends on its meaning staying fixed:
   `1`, naming the accepted values) rather than byte-hashing it.
 
 Field-level schema, path rules, examples and exit codes:
-[`cli/signoff.md`](cli/signoff.md#attesting-items-1-9-and-10---attest-issue-2844).
+[`cli/signoff.md`](cli/signoff.md#attesting-items-1-8-9-and-10---attest-issues-2844-4311).
 
 Two behaviours worth knowing when running `--attest` or grading a manifest:
 
