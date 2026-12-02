@@ -264,7 +264,7 @@ Request fields (in addition to `layout.file` [+ `layout.top`] and
 
 | Field | Meaning |
 |---|---|
-| `deck_file` | Required. Path to the runset script (resolved like other request paths). Echoed as given (issue #5795); a relative `--deck-file` keeps the caller's string in both `deck_file` echoes. |
+| `deck_file` | Required. Path to the runset script (resolved like other request paths). Echoed as given (issue #5795); a relative `--deck-file` keeps the caller's string in both `deck_file` echoes. An absolute deck inside a PDK install is echoed as the `"$PDK_ROOT/<relative>"` token in both echoes (issue #8493; see "klayout-runset"). |
 | `deck_vars` | Optional `{name: value}` appended as `-rd name=value`. `input`, `schematic`, `report`, `top`, `topcell` are set by the engine and may not be overridden. |
 | `options.runset_timeout_s` | Wall-clock budget (default 600). |
 | `options.klayout_binary` | Binary override; else `$KLT_KLAYOUT_BINARY`, else `klayout` on `PATH`. A missing binary is an actionable error (exit 1); the default engine stays pip-only. |
@@ -532,6 +532,150 @@ order, names and findings — and necessarily carries the same named limit;
 electrically the two are the same report, and the label-ordered
 normalisation proposed in #6914 resolves both identically.
 
+**gf180mcu 5LM: a top-metal resistor's connections are not verified (issue
+#8371).** On a 5LM `METAL_LEVEL` the pinned open_pdks `f6eeac7` runset
+extracts a `tm*` resistor (`tm6k`/`tm9k`/`tm11k`/`tm30k`) with its
+terminals on nets that never reach the metal below, so
+`"engine": "klayout-runset"` cannot verify a top-metal resistor's **named or
+lower-metal connections**. The failure points in opposite directions for the
+two layouts measured. For a standalone `tm*` resistor on Metal5, with no
+connection down to Metal4, it can still compare the resistor's internal
+topology and reject a real internal open, but it can return `status: match`
+(exit 0) with both external pins unmatched — a false pass. That `match` is the
+hazard: it reads as a checked interface when none of the named terminals was
+checked. For a bank that also holds `rm4` and reaches the Metal5 resistor
+through Via4 the direction is reversed, a false failure: the stock runset
+rejected the intact three-resistor chain built on that bank
+([reporter's control](https://github.com/2AMLogic/klayout-tools/issues/8371#issuecomment-7296638536)),
+so a correct layout on such a bank can fail the compare.
+[Measured by the reporter](https://github.com/2AMLogic/klayout-tools/pull/8374#issuecomment-7297377464)
+on klt at `6c8e121249b5` (a docs-only head over main `277db2309`) with the
+stock runset, for the standalone Metal5-only case (LEFT/RIGHT labels on Metal5
+`81/10`, conductor `81/0`, resistor marker `110/15`, no connection down to
+Metal4, a reference declaring LEFT and RIGHT; identical verdicts with
+`deck_vars.top_lvl_pins` false **and** true, so neither setting helps here):
+
+| Layout | Stock result | What the report compared |
+| --- | --- | --- |
+| One intact `tm11k` | match, exit 0 | 1 device, 2 nets matched; zero layout pins vs two reference pins, two `pin.unmatched` warnings |
+| Same, RIGHT label deleted | match, exit 0 | Same counts and warnings — the missing port label went undetected |
+| Same, marker deleted | mismatch, exit 3 | Missing device, two unmatched nets |
+| Two `tm11k` in series on Metal5 | match, exit 0 | Both devices and all three nets matched; 0 of 2 named pins matched |
+| Same pair, internal Metal5 wire cut | mismatch, exit 3 | Four layout nets vs three reference nets |
+
+The defect is in the upstream deck,
+which klt runs unmodified by design: no klt-side patch layer, option or
+warning is planned, and the real fix belongs in open_pdks / the gf180mcu
+LVS deck. Scoped to 5LM only; 4LM and 6LM were not examined.
+
+*The mechanism — read, not executed* — against the pinned install's
+`libs.tech/klayout/tech/lvs/rule_decks/` (`~/.ciel/gf180mcuB`, `SOURCES` =
+open_pdks `f6eeac7dad08`; its `gf180mcu.lvs` and `general_connections.lvs`
+hash to the same `sha256` values the reporter's run recorded, so the lines
+below are the files that were measured). `layers_definitions.lvs:570-572`
+sets `top_via = via4` and `top_metal = metal5` for 5LM;
+`general_derivations.lvs:114` derives
+`top_metal_con = metal5_con.not(fusetop)`, a new region object.
+`general_connections.lvs:56-57` (the `5LM, 6LM` case) connects
+`via4_n_cap` — `via4.not(fusetop)`, `general_derivations.lvs:87`, a
+different region object from `top_via` — to `metal4_con` and `metal5_con`,
+while `:84` connects only `top_via` to `top_metal_con`. No `connect()` joins
+`top_via`/`top_metal_con` to `metal4_con`, and `res_extraction.lvs:362-374`
+takes every `tm*` contact from `top_metal_con` (`'C' => top_metal_con`;
+`rm4` at `:349` takes its own from `metal4_con`), so each `tm*` terminal
+is cut off from the metal below (two `tm*` resistors on Metal5 do reach each
+other) — KLayout's connection graph keys on region objects,
+which is why the overlapping but distinct `via4` / `via4_n_cap` regions do
+not join.
+[Measured by the reporter](https://github.com/2AMLogic/klayout-tools/issues/8371#issuecomment-7296484403)
+on a two-resistor 5LM/11K cell (a Metal4 `rm4` LEFT–MID and a Metal5
+`tm11k` MID–RIGHT, all three ports on Metal4) with the stock runset: `rm4`
+extracted normally (LEFT–MID) while the Metal5 resistor came out as
+`tm11k` on two anonymous nets. Both measurements are the reporter's
+observations, not something CI re-runs.
+
+*The supported route: the curated deck with named pin anchoring (issue
+#8462).* A layout mixing `tm*` with `rm4` compares on the default
+`"klayout"` engine (`--deck gf180mcu`, plus `layout.deck_options.metal_top`
+for a non-default top metal such as `11K`), whose deck binds the `tm*`
+flavour set to Metal5/`metal5_res` (`decks/gf180mcu.py`) and, since #8362
+(`c417cb7bf`), carries `rm4` beside `rm1`-`rm3`. It is the only engine that
+reads both classes in one run: `"klayout-runset"` cannot verify the Metal5
+terminals (above), and no klt-side patch of the runset is planned. The
+recorded request, measured on `main` at `9554cb80d` and enforced by
+`tests/test_lvs_gf180mcu_rm4_tm.py`:
+
+```json
+{
+  "layout": {"file": "res.gds", "deck": "gf180mcu", "top": "RES",
+             "deck_options": {"metal_top": "11K"}},
+  "reference": {"netlist": "ref.spice", "top": "RES",
+                "form": "subckt-call", "deck": "gf180mcu"},
+  "options": {"anchor_top_level_pins": true,
+              "compare_parameters": {"rm4": ["L", "W"], "tm11k": ["L", "W"]}}
+}
+```
+
+Run as `klt lvs REQUEST.json --format json -o report.json`, with `ref.spice`
+holding one card per class (`.subckt RES M4LEFT M4RIGHT M5LEFT M5RIGHT`,
+`R1 M4LEFT M4RIGHT rm4 l=6u w=1u`, `R2 M5LEFT M5RIGHT tm11k l=6u w=1u`).
+The same marked Metal4 strip and marked Metal5 strip, each labelled at both
+ends, read `status: match` with 2/2 devices, 4/4 nets and 4/4 named pins. An
+alternating Metal4 / Via4 / Metal5 chain of four marked runs joined by single
+minimum Via4 cuts (the `vdaisy_v4` shape) matches four series cards
+alternating the two classes (4/4 devices, 5/5 nets, 2/2 pins), and so does
+the two-resistor series cell whose shared MID net and RIGHT port each cross
+one Via4.
+
+Both options are requirements of this path, not optional strengthenings —
+each one left out is a measured false pass:
+
+- **`options.anchor_top_level_pins: true`.** `subckt-call` references
+  default it to off ("Top-level pin anchoring" below), and the two
+  resistors are topologically interchangeable 2-terminal devices. With it
+  off, a reference that swaps the classes (`tm11k` on the Metal4 nets, `rm4`
+  on the Metal5 nets) read `status: match` (exit 0) with every pin paired by
+  permutation, and so did a deleted Via4 under the series cell's RIGHT port:
+  the correspondence left the physical port unmatched and paired an
+  anonymous internal net with the reference RIGHT.
+  `options.strict_top_level_pin_count: true` alone also exited 0, since both
+  interfaces still name three pins. With anchoring on, the class swap, the
+  deleted via (an unmatched device and an unmatched net — in the chain and
+  under the RIGHT port alike), an open Metal4 body and a missing Metal5
+  resistor marker all exit 3.
+- **`options.compare_parameters` naming `L` and `W` for the resistor
+  classes.** Resistor geometry takes no part in the default compare
+  (`device.geometry_not_compared`, below), so a `tm11k` card at `l=12u`
+  against a 6 um body read `status: match` without it; with it the same
+  card is a `device.property` mismatch on `l_um` (exit 3). Name only classes
+  present on at least one side — a class found in neither netlist is a
+  request error.
+
+The Metal5 flavour is selected by `metal_top`, never guessed: with
+`deck_options` unset the deck default is `9K`, so the same strip extracts as
+`tm9k` — a `tm9k` reference matches and a `tm11k` one is a
+`device.flavour_mismatch` and a `device.class` mismatch (exit 3) although
+both flavours share 0.04 Ω/□. The anchoring option belongs to this path
+only: the runset engine refuses `anchor_top_level_pins`.
+
+*A patched runset copy is an experiment, not a supported fix.* `deck_file`
+accepts any runset script, so a caller may point it at a patched copy of
+the install. Two cautions. (1) `provenance.runset.content_hash` is the
+SHA-256 of the entry script alone, so a change to a `rule_decks/*.lvs`
+include leaves it unchanged: stock and patched trees both reported
+`sha256:09a4f1f1…` while their `general_connections.lvs` differed. Record
+the copy's revision, or the hash of every include you changed, alongside
+the report. (2) The reporter's copy, with one additional 5LM connection
+(`connect(via4_n_cap, top_metal_con)`), extracted the intact bank
+correctly (MID–RIGHT, `tm11k`) but accepted a disconnected terminal at a
+top-level port: with the right Via4 deleted it reported 2 of 3 pins matched
+and exit 0, even with `deck_vars.top_lvl_pins=true`. Only after a third
+resistor on RIGHT made that via an internal connection did it reject the
+missing via (exit 3, two net and one device error) and match the intact
+chain (3 devices, 4 nets, 4 pins) that the stock runset rejects. The
+installed runset was untouched. For the two-terminal fault the curated
+deck with anchoring is the verified workaround.
+
 **An empty extraction is graded, not an error (issue #4081).** When the runset
 extracts zero devices from the layout its compare step never runs, so the
 `.lvsdb` has no cross-reference. If the extracted netlist is also device-free,
@@ -611,7 +755,8 @@ fields downstream consumers can key on: `engine`, `provenance.runset`
 `coverage`, `device_census`.
 
 `--check` re-hashes the layout, reference and runset
-(`provenance.runset.content_hash`). `--check --rerun` replays the request and
+(`provenance.runset.content_hash`), placing a `$PDK_ROOT/` `deck_file` token
+on the verifying host first (issue #8493, below). `--check --rerun` replays the request and
 needs the same standalone `klayout`; it never falls back to another engine.
 CLI: `klt lvs --deck-file PATH` and repeatable `--deck-var NAME=VALUE`
 (issue #3206) fill `deck_file`/`deck_vars`. Following the repo's request-vs-flag
@@ -626,7 +771,15 @@ directory and is echoed as the caller wrote it (issue #5795): `deck_file` and
 `provenance.runset.deck_file` preserve the caller-given relative string — the
 same verbatim form the `layout`/`reference` echoes already keep — while an
 absolute `--deck-file`, or a `deck_file` set in the request document, echoes
-the resolved path exactly as before. `--check`/`--check --rerun` of a report
+the resolved path exactly as before, except that a runset inside a PDK
+install (the variant tree `klt pdk find` resolves it under) is written as the
+`"$PDK_ROOT/<relative>"` token in both echoes, so a committed report does not
+move with the PDK's mount point (issue #8493; a runset outside any install,
+and a value that is already a token, are echoed unchanged). `--check` and
+`--check --rerun` place that token against `$PDK_ROOT`, then the store
+install of the variant the token names; `klt signoff`'s runset re-hash does
+the same. A token no root can place is the usual `input_not_found` /
+`deck_file not found` diagnostic, naming the token. `--check`/`--check --rerun` of a report
 whose echoes are relative must run from the same directory those paths
 resolve against — the CWD-anchor caveat the relative `layout`/`reference`
 echoes already carry. `environment.klayout_binary` records the binary's
@@ -1730,6 +1883,12 @@ These PDK wrappers connect the same four terminals to the 6 V models and
 pass through explicit W/L. Both spellings resolve to `nfet__06v0` or
 `pfet__06v0` when `options.compare_mos_flavour` is enabled. Extraction
 continues to write `nfet_06v0` and `pfet_06v0` for Dualgate devices.
+
+The native-Vt NMOS `nfet_06v0_nvt` (issue #8334) is also recognised, with no
+`reference.device_map`. It converts to plain `nfet` by default, so a regular
+6 V NFET still matches it. With `options.compare_mos_flavour` it becomes
+`nfet__06v0_nvt`, and a layout drawn without `NAT` (5/0) is a
+`device.unmatched` mismatch.
 
 **Unit suffixes matter.** `NetlistSpiceReader` interprets a bare numeric
 literal for a MOS `W`/`L` parameter as plain SI (metres) per the SPICE
@@ -3241,7 +3400,7 @@ each resolves relative paths inside the document.
 | ----- | ---- | ----------- |
 | `schema` | string | Request contract identifier (not required — `load_request` does not validate it, matching `klt sim`'s convention for user-authored input). |
 | `engine` | string | Engine selector: `"klayout"` (default) or `"netgen"` — see "Engine" above. |
-| `portable_paths` | boolean \| omitted | Additive field (issue #3798, mirroring `klt place-and-route`'s from #3820). With the default `false`, paths retain their emitted form. Since #5812, `provenance.pin_order_sources[].path` for a file under the resolved PDK root is always the `"$PDK_ROOT/<relative>"` string, never an absolute host path (a `reference.pin_order_files` entry outside the PDK root stays absolute). `true` rewrites every absolute host path in the *returned* report (the compare still runs on the real paths) — the `layout`/`reference` echoes, `provenance.pin_order_sources[].path`, `environment.extracted_netlist`, `environment.netgen_binary`, and paths embedded in messages — so it can be committed as evidence and passes `klt env-provenance lint-envelope`: inside the repo → `{"path": "<repo-relative>", "scope": "repo"}`; outside it (or no git root) → `{"path": null, "scope": "external"}`; under the PDK root → a `"$PDK_ROOT/<relative>"` string. For `engine: "klayout-runset"` it also rewrites `deck_file` and `provenance.runset.deck_file`, and `environment.klayout_binary` is the binary's basename string in default mode too (issue #5795; the version stays in `environment.engine_version` and `provenance.runset.klayout_application_version`). Limitation: `klt lvs --check` of a portable report reports `unverifiable` for recorded digests whose rewritten input paths cannot be resolved; keep a default-mode report if you need `--check`/`--rerun`. Not a boolean → `LvsError`. No `schema_version` bump. |
+| `portable_paths` | boolean \| omitted | Additive field (issue #3798, mirroring `klt place-and-route`'s from #3820). With the default `false`, paths retain their emitted form. Since #5812, `provenance.pin_order_sources[].path` for a file under the resolved PDK root is always the `"$PDK_ROOT/<relative>"` string, never an absolute host path (a `reference.pin_order_files` entry outside the PDK root stays absolute); since #8493 the `klayout-runset` engine's `deck_file` and `provenance.runset.deck_file` are written the same way for a runset inside a PDK install. `true` rewrites every absolute host path in the *returned* report (the compare still runs on the real paths) — the `layout`/`reference` echoes, `provenance.pin_order_sources[].path`, `environment.extracted_netlist`, `environment.netgen_binary`, and paths embedded in messages — so it can be committed as evidence and passes `klt env-provenance lint-envelope`: inside the repo → `{"path": "<repo-relative>", "scope": "repo"}`; outside it (or no git root) → `{"path": null, "scope": "external"}`; under the PDK root → a `"$PDK_ROOT/<relative>"` string. For `engine: "klayout-runset"` it also rewrites an absolute `deck_file` and `provenance.runset.deck_file` (a `$PDK_ROOT/` token is already portable and is left as is), and `environment.klayout_binary` is the binary's basename string in default mode too (issue #5795; the version stays in `environment.engine_version` and `provenance.runset.klayout_application_version`). Limitation: `klt lvs --check` of a portable report reports `unverifiable` for recorded digests whose rewritten input paths cannot be resolved; keep a default-mode report if you need `--check`/`--rerun`. Not a boolean → `LvsError`. No `schema_version` bump. |
 | `omit_mismatches` | boolean \| omitted | Additive field (issue #5610, the request-document counterpart of `klt lvs --omit-mismatches`, mirroring `klt erc --omit-antenna-tables`). Default `false`: the response is unchanged apart from the always-present `mismatches_omitted: false` echo. `true` emits the response's `mismatches[]` as `[]` (the key stays present; it is schema-required) beside `mismatches_omitted: true`, so a failing flat compare's report stays small enough to commit verbatim — while `status`, `mismatch_count`, `error_count`, `category_counts`, `category_error_counts` and the exit code keep their full-run values: the compare still runs in full and the per-category tally still runs over the full list, only the per-entry echo is dropped. Applied for every engine (`"klayout"`, `"netgen"`, `"klayout-runset"`). The `--omit-mismatches` flag wins over this field when both name it; a non-boolean value is an application error (exit 1). `klt lvs --check` verifies such a report as-is (cheap mode never reads `mismatches[]`), and `--check --rerun` replays the omission from the report's own `mismatches_omitted` echo. No `schema_version` bump. |
 | `layout` | object | The layout side — see "`layout` shapes" below. Exactly one of `file`/`netlist` is required. |
 | `layout.deck_options` | object\<string, string\> | Optional `{"<key>": "<value>"}` pairs, the JSON-request-document counterpart of `klt extract --deck-option <key>=<value>` (issue #600/#595) — selects a caller-visible sheet-rho flavour of a shared-geometry resistor family (e.g. gf180mcu's `poly_res`, one of `1k`/`2k`/`3k`). Honored for both `layout` shapes wherever `layout.deck` is given — inline extraction (`layout.file`) and the pre-extracted `layout.netlist` shape (issue #585). Omitting it (or giving `{}`) resolves every deck exactly as before this field existed. An unrecognised key or value is an application error (exit 1), not a silent no-op or a silently-kept default; giving it without `layout.deck` is likewise an application error (there is no deck to apply it to). The fully resolved mapping — every option key the deck declares, including those it applied by default because `deck_options` did not name them (issue #2394) — is recorded under `provenance.deck.options`, alongside `provenance.deck.options_explicit`/`options_hash`; see "`layout` shapes" below and the `provenance` row further down. |

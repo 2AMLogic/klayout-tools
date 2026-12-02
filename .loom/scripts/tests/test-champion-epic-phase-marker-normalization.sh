@@ -49,8 +49,21 @@
 #      closed-count, so phase-completion is still correctly detected even
 #      when the existing issue predates the numeric-only convention.
 #   5. The shipped markdown defines `canonicalize_phase()` at both call
-#      sites, widens both `--search` queries to the epic-number prefix, and
-#      still emits only canonical numeric markers at both creation sites.
+#      sites, fetches the candidate set the same way at both, and still
+#      emits only canonical numeric markers at both creation sites.
+#
+# Added for #15856 (title-identified phase children): a phase child filed
+# directly -- by the operator or another role -- can carry the
+# `loom:epic-phase` label and an exact `[Epic #N] Phase M` title but no body
+# marker. A body `--search` for the marker cannot return it, so both call
+# sites now fetch EVERY `loom:epic-phase` issue unfiltered and take each
+# candidate's own phase token from its marker, else from its anchored title
+# (digits only, full parent number). The marker-prefixed sections below still
+# exercise the marker branch through the mirrored filter; the title cases run
+# the shipped markdown's REAL filter statements, extracted into a temp file, so
+# a mirror drifting from the doc cannot pass them. The same unfiltered page is
+# cut at --limit=500, so the completion proof additionally requires a page that
+# was not truncated (PHASE_PAGE_FULL), pinned and run below.
 #
 # Usage:
 #   ./.loom/scripts/tests/test-champion-epic-phase-marker-normalization.sh
@@ -98,10 +111,12 @@ canonicalize_phase() {
     fi
 }
 
-# Mirrors the candidate-filter loop shared by both call sites: given a JSON
-# array of candidate issues (each with .number, .state, .body) and a target
-# EPIC_NUMBER/PHASE, keep only the issues whose own marker phase token
-# canonicalizes to the same phase.
+# Mirrors the MARKER branch of the candidate-filter loop shared by both call
+# sites: given a JSON array of candidate issues (each with .number, .state,
+# .body) and a target EPIC_NUMBER/PHASE, keep only the issues whose own marker
+# phase token canonicalizes to the same phase. The title branch added by
+# #15856 is not mirrored here; run_doc_snippet below exercises it through the
+# shipped markdown's own filter statement.
 filter_existing_phase_issues() {
     local epic_number="$1" phase="$2" candidates_json="$3"
     local canonical_phase
@@ -244,15 +259,23 @@ assert_doc_contains "$CHAMPION_EPIC_MD" \
     "champion-epic.md documents the #6967 phase-marker-normalization fix"
 
 echo
-echo "--- Doc pins: both call sites widen the --search query to the epic-number prefix only ---"
+echo "--- Doc pins: both call sites fetch the candidate set unfiltered and narrow locally ---"
 
-assert_doc_contains "$CHAMPION_EPIC_MD" \
+# #6967 widened the --search to the epic-number prefix; #15856 drops the
+# --search altogether, because no body search can return a phase child whose
+# body has no marker. The exact-literal-phase-suffix search, and the
+# epic-number-prefix search it became, must both stay gone.
+unfiltered_count=$(grep -cF -- "--json number,title,state,body \\" "$CHAMPION_EPIC_MD" || true)
+assert_eq "2" "$unfiltered_count" \
+    "both call sites (Step 2.75 and Detecting Phase Completion) request number,title,state,body from the same unfiltered loom:epic-phase list"
+
+labeled_count=$(grep -cF -- "  --label=\"loom:epic-phase\" \\" "$CHAMPION_EPIC_MD" || true)
+assert_eq "2" "$labeled_count" \
+    "both call sites keep the loom:epic-phase label on the candidate list: a title match without the label is not a phase child (#15856)"
+
+assert_doc_lacks "$CHAMPION_EPIC_MD" \
     '--search="loom:epic:$EPIC_NUMBER:phase in:body"' \
-    "at least one call site's --search query drops the exact :\$PHASE suffix"
-
-search_prefix_count=$(grep -cF -- '--search="loom:epic:$EPIC_NUMBER:phase in:body"' "$CHAMPION_EPIC_MD" || true)
-assert_eq "2" "$search_prefix_count" \
-    "both call sites (Step 2.75 and Detecting Phase Completion) widen their --search query the same way"
+    "neither call site still narrows the candidate list with a body search that cannot return a title-only phase child (#15856)"
 
 assert_doc_lacks "$CHAMPION_EPIC_MD" \
     '--search="loom:epic:$EPIC_NUMBER:phase:$PHASE in:body"' \
@@ -268,6 +291,150 @@ assert_doc_contains "$CHAMPION_EPIC_MD" \
 assert_doc_contains "$CHAMPION_EPIC_MD" \
     '<!-- loom:epic:<epic-number>:phase:<N+1> -->' \
     "Creating Next Phase Issues emits the canonical numeric marker (N+1, never a letter form)"
+
+echo
+echo "--- Title-identified phase children (#15856): the shipped filters, extracted and run ---"
+
+TMP_DIR="$(mktemp -d)"; trap 'rm -rf "$TMP_DIR"' EXIT
+
+# Pull the REAL statements out of the shipped markdown: canonicalize_phase()
+# (identical at both call sites), Step 2.75's EXISTING_PHASE_ISSUES filter
+# loop, and "Detecting Phase Completion"'s PHASE_ISSUES filter loop together
+# with its OPEN_COUNT/CLOSED_COUNT lines.
+awk '/^canonicalize_phase\(\) \{/{f=1} f{print} f&&/^\}/{exit}' "$CHAMPION_EPIC_MD" > "$TMP_DIR/canon.sh"
+awk '/^EXISTING_PHASE_ISSUES=\$\(printf/{f=1} f{print} f&&/^done \| jq -s/{exit}' "$CHAMPION_EPIC_MD" > "$TMP_DIR/filter-275.sh"
+awk '/^PHASE_ISSUES=\$\(printf/{f=1} f{print} f&&/^CLOSED_COUNT=/{exit}' "$CHAMPION_EPIC_MD" > "$TMP_DIR/filter-dpc.sh"
+for f in canon.sh filter-275.sh filter-dpc.sh; do
+    if [[ -s "$TMP_DIR/$f" ]]; then pass "extracted $f from champion-epic.md"
+    else fail "could not extract $f from $CHAMPION_EPIC_MD"; fi
+done
+
+# run_doc_snippet <snippet> <epic> <phase> <candidates-json>
+# Prints "<numbers kept> <open> <closed>": the issue numbers the shipped filter
+# kept, then its own OPEN_COUNT/CLOSED_COUNT ("-" where the snippet carries none).
+run_doc_snippet() {
+    EPIC_NUMBER="$2" PHASE="$3" CANDIDATE_PHASE_ISSUES="$4" bash -c '
+        source "$1"
+        CANONICAL_PHASE=$(canonicalize_phase "$PHASE")
+        source "$2"
+        result="${PHASE_ISSUES:-${EXISTING_PHASE_ISSUES:-[]}}"
+        printf "%s %s %s\n" "$(printf "%s\n" "$result" | jq -c "[.[].number] | sort")" "${OPEN_COUNT:--}" "${CLOSED_COUNT:--}"
+    ' _ "$TMP_DIR/canon.sh" "$1"
+}
+
+echo
+echo "--- Detecting Phase Completion: a phase found through titles alone ---"
+
+title_closed_only=$(jq -n '[
+  {number: 801, title: "[Epic #372] Phase 1: alpha", state: "CLOSED", body: "Part of #372 (Phase 1)"},
+  {number: 802, title: "[Epic #372] Phase 1: beta", state: "CLOSED", body: ""}
+]')
+assert_eq "[801,802] 0 2" "$(run_doc_snippet "$TMP_DIR/filter-dpc.sh" 372 1 "$title_closed_only")" \
+    "a closed-only phase identified by titles alone reads complete (OPEN_COUNT=0, CLOSED_COUNT>0)"
+
+title_one_open=$(jq -n '[
+  {number: 801, title: "[Epic #372] Phase 1: alpha", state: "CLOSED", body: ""},
+  {number: 802, title: "[Epic #372] Phase 1: beta", state: "OPEN", body: ""}
+]')
+assert_eq "[801,802] 1 1" "$(run_doc_snippet "$TMP_DIR/filter-dpc.sh" 372 1 "$title_one_open")" \
+    "one still-open title-identified child keeps the phase incomplete (OPEN_COUNT>0)"
+
+title_and_marker=$(jq -n '[
+  {number: 803, title: "[Epic #372] Phase 2: gamma", state: "CLOSED", body: "<!-- loom:epic:372:phase:2 -->\nPart of #372 (Phase 2)"}
+]')
+assert_eq "[803] 0 1" "$(run_doc_snippet "$TMP_DIR/filter-dpc.sh" 372 2 "$title_and_marker")" \
+    "a child carrying BOTH the marker and the title counts once"
+
+marker_plus_title=$(jq -n '[
+  {number: 803, title: "[Epic #372] Phase 2: gamma", state: "CLOSED", body: "<!-- loom:epic:372:phase:2 -->"},
+  {number: 804, title: "[Epic #372] Phase 2: delta", state: "CLOSED", body: ""},
+  {number: 805, title: "no phase in this title", state: "OPEN", body: "<!-- loom:epic:372:phase:2 -->"}
+]')
+assert_eq "[803,804,805] 1 2" "$(run_doc_snippet "$TMP_DIR/filter-dpc.sh" 372 2 "$marker_plus_title")" \
+    "marker children and title children of one phase are unioned, each issue once"
+
+echo
+echo "--- Detecting Phase Completion: negative cases are not phase children ---"
+
+phase_ten=$(jq -n '[{number: 810, title: "[Epic #372] Phase 10: ten", state: "CLOSED", body: ""}]')
+assert_eq "[] 0 0" "$(run_doc_snippet "$TMP_DIR/filter-dpc.sh" 372 1 "$phase_ten")" \
+    "Phase 10 does not count toward phase 1"
+assert_eq "[810] 0 1" "$(run_doc_snippet "$TMP_DIR/filter-dpc.sh" 372 10 "$phase_ten")" \
+    "Phase 10 counts toward phase 10"
+
+other_parents=$(jq -n '[
+  {number: 811, title: "[Epic #37] Phase 1: shorter parent", state: "CLOSED", body: ""},
+  {number: 812, title: "[Epic #3720] Phase 1: longer parent", state: "CLOSED", body: ""}
+]')
+assert_eq "[] 0 0" "$(run_doc_snippet "$TMP_DIR/filter-dpc.sh" 372 1 "$other_parents")" \
+    "a shorter or longer parent number is not epic #372"
+
+prose=$(jq -n '[{number: 813, title: "Follow-up to [Epic #372] Phase 1 -- not a phase issue", state: "CLOSED", body: ""}]')
+assert_eq "[] 0 0" "$(run_doc_snippet "$TMP_DIR/filter-dpc.sh" 372 1 "$prose")" \
+    "a prose mention that is not at the title start is not a phase child"
+
+leading_space=$(jq -n '[{number: 816, title: " [Epic #372] Phase 1: leading space", state: "CLOSED", body: ""}]')
+assert_eq "[] 0 0" "$(run_doc_snippet "$TMP_DIR/filter-dpc.sh" 372 1 "$leading_space")" \
+    "a leading space before the prefix is not the exact title form"
+
+letter_forms=$(jq -n '[
+  {number: 814, title: "[Epic #372] Phase B: letter phase", state: "CLOSED", body: ""},
+  {number: 815, title: "[Epic #372] Phase 1A: letter suffix", state: "CLOSED", body: ""}
+]')
+assert_eq "[] 0 0" "$(run_doc_snippet "$TMP_DIR/filter-dpc.sh" 372 2 "$letter_forms")" \
+    "a letter phase in a title stays marker-only (not read as phase 2)"
+assert_eq "[] 0 0" "$(run_doc_snippet "$TMP_DIR/filter-dpc.sh" 372 1 "$letter_forms")" \
+    "a letter-suffixed phase in a title is not a digits-only phase"
+
+echo
+echo "--- Detecting Phase Completion: the marker decides when both forms disagree ---"
+
+disagree=$(jq -n '[{number: 820, title: "[Epic #372] Phase 2: retitled", state: "CLOSED", body: "<!-- loom:epic:372:phase:3 -->"}]')
+assert_eq "[] 0 0" "$(run_doc_snippet "$TMP_DIR/filter-dpc.sh" 372 2 "$disagree")" \
+    "the title's phase is not read once the marker names another phase (phase 2 sees nothing)"
+assert_eq "[820] 0 1" "$(run_doc_snippet "$TMP_DIR/filter-dpc.sh" 372 3 "$disagree")" \
+    "the marker's phase wins, and the issue is counted once (phase 3)"
+
+echo
+echo "--- Step 2.75 existence check: the same union, so it cannot create a duplicate set ---"
+
+mixed=$(jq -n '[
+  {number: 79,  title: "[Epic 372] Phase 1 issue", state: "CLOSED", body: "<!-- loom:epic:372:phase:1 -->"},
+  {number: 501, title: "[Epic 372] Phase B issue", state: "CLOSED", body: "<!-- loom:epic:372:phase:B -->"},
+  {number: 830, title: "[Epic #372] Phase 2: title only", state: "CLOSED", body: ""},
+  {number: 831, title: "[Epic #372] Phase 2: title and marker", state: "OPEN", body: "<!-- loom:epic:372:phase:2 -->"},
+  {number: 832, title: "[Epic #3720] Phase 2: other epic", state: "OPEN", body: ""},
+  {number: 900, title: "[Epic #999] Phase 2 issue (different epic)", state: "OPEN", body: "<!-- loom:epic:999:phase:2 -->"}
+]')
+assert_eq "[501,830,831] - -" "$(run_doc_snippet "$TMP_DIR/filter-275.sh" 372 2 "$mixed")" \
+    "phase 2 already exists through the letter marker, the title-only child and the child carrying both (once each)"
+assert_eq "[] 0 0" "$(run_doc_snippet "$TMP_DIR/filter-dpc.sh" 372 4 "$mixed")" \
+    "a phase with no child in either form still reads as not materialized"
+
+echo
+echo "--- Detecting Phase Completion: a truncated candidate page cannot prove completion (#15856) ---"
+
+# Unfiltered, the candidate page is the repository's newest 500 loom:epic-phase
+# issues; a full page may have cut the phase's open child.
+awk '/^PHASE_PAGE_FULL=/{print; exit}' "$CHAMPION_EPIC_MD" > "$TMP_DIR/page-full.sh"
+if [[ -s "$TMP_DIR/page-full.sh" ]]; then pass "extracted page-full.sh from champion-epic.md"
+else fail "could not extract PHASE_PAGE_FULL from $CHAMPION_EPIC_MD"; fi
+
+# page_flag <rows> -> the shipped statement's PHASE_PAGE_FULL for that many candidates
+page_flag() {
+    CANDIDATE_PHASE_ISSUES="$(jq -nc "[range($1) | {number: (9000 + .), title: \"[Epic #372] Phase 1: row\", state: \"CLOSED\", body: \"\"}]")" \
+        bash -c 'source "$1"; printf "%s\n" "$PHASE_PAGE_FULL"' _ "$TMP_DIR/page-full.sh"
+}
+assert_eq "no" "$(page_flag 499)" "499 candidates is not a truncated page"
+assert_eq "yes" "$(page_flag 500)" "500 candidates is a full page (cut at --limit)"
+
+assert_doc_contains "$CHAMPION_EPIC_MD" \
+    '&& [ "$PHASE_PAGE_FULL" = no ]; then' \
+    "phase completion additionally requires a candidate page that was not truncated"
+
+assert_doc_contains "$CHAMPION_EPIC_MD" \
+    'total$PAGE_NOTE — not yet complete.' \
+    "a progress update posted from a truncated page says its counts are a lower bound"
 
 echo
 echo "Results: $TESTS_PASSED/$TESTS_RUN passed, $TESTS_FAILED failed"

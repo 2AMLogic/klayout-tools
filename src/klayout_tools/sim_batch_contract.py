@@ -190,6 +190,8 @@ REQUEST_FEATURE_MIN_RUNNER_VERSION: dict[str, str | None] = {
     # _RELEASED_FEATURE_DETECTORS) when a release contains it, so --dry-run
     # refuses an older runner pre-submit.
     "lossless supply_v corner_id spelling": None,
+    # #8348, d04612718: untagged; pin-time steps are in docs/cli/sim.md (feature table)
+    "options.mem_per_worker_mb": None,
 }
 
 #: Upper bound on how much of the collected stderr file recovery reads (its
