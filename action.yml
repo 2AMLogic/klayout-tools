@@ -652,6 +652,14 @@ runs:
                            f"run{deck}")
                 else:
                     drc = f"`{status}` (violation_count={count}){deck}"
+                native = report.get("native_deck")
+                selection = native.get("deck_selection") if isinstance(native, dict) else None
+                if isinstance(selection, dict) and "requested" in selection:
+                    requested = selection["requested"]
+                    if requested is None:
+                        drc += ", PDK default selection"
+                    elif isinstance(requested, str):
+                        drc += f", `decks={requested}`"
 
         # Compare the producer's digest to the commit, even if the workspace
         # layout has since changed or disappeared.

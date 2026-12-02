@@ -307,6 +307,41 @@ def test_violations_come_from_drc_json_and_still_publish(tmp_path: Path) -> None
 
 
 @pytest.mark.parametrize(
+    ("requested", "status", "count", "verdict"),
+    [
+        ("all", "violations", 3, "**3 violations**"),
+        ("all,-cup", "violations", 3, "**3 violations**"),
+        (
+            "density",
+            "clean_partial",
+            0,
+            "partial coverage -- clean on the rules that ran, but some rules that "
+            "could have found something did not run",
+        ),
+        (None, "coverage_unknown", 0, "`coverage_unknown` (violation_count=0)"),
+    ],
+)
+def test_native_drc_verdict_names_the_reported_deck_selection(
+    tmp_path: Path, requested: str | None, status: str, count: int, verdict: str
+) -> None:
+    report = {
+        "status": status,
+        "violation_count": count,
+        "deck": "gf180mcu.drc",
+        "native_deck": {"deck_selection": {"requested": requested}},
+        "provenance": {
+            "input": {"content_hash": "sha256:" + hashlib.sha256(COMMITTED).hexdigest()}
+        },
+    }
+    run = publish(tmp_path, drc=report)
+    assert run.code == 0, run.err
+    selection = (
+        f"`decks={requested}`" if requested is not None else "PDK default selection"
+    )
+    assert drc_line(run.notes) == f"- **DRC:** {verdict} (gf180mcu.drc), {selection}"
+
+
+@pytest.mark.parametrize(
     ("kwargs", "expected"),
     [
         ({"verbs": "render"}, "- **DRC:** not run"),
