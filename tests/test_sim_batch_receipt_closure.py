@@ -24,6 +24,7 @@ from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim, sim_batch_receipt
 from klayout_tools import sim_batch as sb
 from klayout_tools.sim import SimError
+from klayout_tools.sim_batch_netlist import BatchNetlist
 from klayout_tools.sim_batch_receipt import check_attach_receipt
 from test_sim_batch import (
     _batch_request,
@@ -415,7 +416,10 @@ def test_receipt_empty_closure_key_is_evidence_and_a_missing_field_is_not(
     _install_fake_batch_transport(monkeypatch, runner=runner)
     _write_body(tmp_path)
     kwargs = _receipt_job_kwargs(
-        tmp_path, runner, request={"netlist": "body.spice"}, netlist_closure=[]
+        tmp_path,
+        runner,
+        request={"netlist": "body.spice"},
+        batch_netlist=BatchNetlist.capture({}, str(tmp_path / "body.spice")),
     )
     sb._run_batch_job(**kwargs)
     artifacts = kwargs["artifacts_dir"]
@@ -424,22 +428,24 @@ def test_receipt_empty_closure_key_is_evidence_and_a_missing_field_is_not(
     with_include = [{"sha256": "0" * 64}]
     units = sim_batch_receipt.units_digest(_corner_points(1))
 
+    deck_sha = _receipt(artifacts)["netlist_sha256"]
+
     def resumable(closure):
         return sim_batch_receipt.resumable_job_id(
             artifacts,
             request,
             1,
             True,
-            None,
+            deck_sha,
             units_sha256=units,
             netlist_closure=closure,
         )
 
     assert _receipt(artifacts)["netlist_closure"] == []
-    assert check_attach_receipt(artifacts, "job-1", request, None, [])
+    assert check_attach_receipt(artifacts, "job-1", request, deck_sha, [])
     assert resumable([]) == "job-1"
     with pytest.raises(SimError) as error:
-        check_attach_receipt(artifacts, "job-1", request, None, with_include)
+        check_attach_receipt(artifacts, "job-1", request, deck_sha, with_include)
     assert error.value.code == REFUSED
     assert resumable(with_include) is None
 
@@ -447,7 +453,8 @@ def test_receipt_empty_closure_key_is_evidence_and_a_missing_field_is_not(
     del legacy["netlist_closure"]
     receipt_path.write_text(json.dumps(legacy))
     assert (
-        check_attach_receipt(artifacts, "job-1", request, None, with_include) is False
+        check_attach_receipt(artifacts, "job-1", request, deck_sha, with_include)
+        is False
     )
     assert resumable(with_include) == "job-1"
 
@@ -463,14 +470,14 @@ def test_unverifiable_closure_entries_never_reattach(tmp_path):
     )
     request = {"netlist": "body.spice", "models": {"pdk_root": str(pdk)}}
     netlist = str(tmp_path / "body.spice")
-    submitted = sim_batch_receipt.closure_identity(request, netlist)
+    submitted = BatchNetlist.capture(request, netlist).closure_key()
     assert [set(entry) for entry in submitted] == [{"host_resolved", "reason", "nonce"}]
     identity = {
         "job_id": "job-7",
         **sim_batch_receipt.corner_receipt_identity(request, None, submitted),
     }
     (tmp_path / sb.BATCH_RECEIPT_FILENAME).write_text(json.dumps(identity))
-    later = sim_batch_receipt.closure_identity(request, netlist)
+    later = BatchNetlist.capture(request, netlist).closure_key()
     assert later != submitted  # the same deck, keyed again: no match
 
     with pytest.raises(SimError) as error:

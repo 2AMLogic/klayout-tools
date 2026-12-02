@@ -12686,8 +12686,9 @@ pin the closure:
   over the submitted inputs, as an ordered list of `{"sha256"}` entries, one
   per included file in resolution order, top deck excluded (`[]` for a deck
   without includes). An include this host cannot read (a `$PDK_ROOT/...`
-  target, a missing file) is keyed so it matches no later run. Receipts
-  written before this issue have no such field and verify nothing.
+  target, a missing file) is keyed so it matches no later run. Each single-job
+  upload uses the bytes captured for its receipt, including verbatim leaf files.
+  Receipts written before this issue have no such field and verify nothing.
 - **`--attach <job_id>` checks it first.** A matching receipt whose
   `netlist_closure` differs from the closure of the files on disk now refuses
   with `error.code: "resume_fingerprint_mismatch"` (exit `1`) before any
@@ -12695,13 +12696,14 @@ pin the closure:
   (restore the original files), as an edited top deck. An unchanged closure
   collects with zero launches. `--resume` applies the same rule to implicit
   reuse: a changed closure submits afresh and grades the edited deck instead
-  of re-attaching.
+  of re-attaching. Attach captures the source and staged inputs before polling.
+  Resume takes receipt evidence from the receipt that selected the job.
 - **The runner's report decides when the receipt cannot.** No receipt (an
   empty artifacts dir, one for another job), an unreadable one, or one
   predating the field lets collection proceed under the existing rules. If
-  the runner's own report carries include digests, they are compared with the
-  staged inputs (the rewritten directives and flattened names, not the source
-  files) and a conflict refuses with `error.code:
+  the runner's own report carries include digests, the client checks them even
+  when the separate top-deck digest is absent. It compares them with the staged
+  inputs (including rewritten directives and flattened names) and a conflict refuses with `error.code:
   "batch_netlist_digest_mismatch"` (exit `1`; a `--batch-set` member records
   `exit_code: 4`, as for a top-deck mismatch) after exactly one collection,
   before anything is graded or a passing report is written. A legacy runner

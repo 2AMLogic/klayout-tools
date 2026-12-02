@@ -49,6 +49,7 @@ from .sim_batch import (
 from .sim_batch import (
     refuse_hosts_over_units as refuse_hosts_over_units,
 )
+from .sim_batch_netlist import BatchNetlist, job_netlist
 from .sim_batch_plan import plan_batch_job
 from .sim_batch_shards import (  # noqa: F401
     ShardFingerprint,
@@ -132,6 +133,7 @@ def submit_only(
     shard_fingerprint: ShardFingerprint | None = None,
     hosts: int | None = None,
     netlist_sha256: str | None = None,
+    batch_netlist: BatchNetlist | None = None,
 ) -> dict[str, Any]:
     """Upload and launch one batch job, then return its identity at once.
 
@@ -184,6 +186,7 @@ def submit_only(
             hosts=hosts,
             job_ceiling=job_ceiling,
         )
+    batch_netlist = job_netlist(request, netlist_path, batch_netlist, netlist_sha256)
     try:
         spec = _prepare_batch_job_spec(
             request,
@@ -194,6 +197,7 @@ def submit_only(
             keep_artifacts=keep_artifacts,
             want_waveforms=want_waveforms,
             request_dir=request_dir,
+            captured_netlist=batch_netlist.require_staged(),
         )
     except BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
@@ -203,8 +207,8 @@ def submit_only(
         spec=spec,
         receipt_identity=sim_batch_receipt.corner_receipt_identity(
             request,
-            netlist_sha256,
-            sim_batch_receipt.closure_identity(request, netlist_path),
+            batch_netlist.sha256,
+            batch_netlist.closure_key(),
         ),
         unit_count=len(corner_points),
         job_ceiling=job_ceiling,

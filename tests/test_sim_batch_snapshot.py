@@ -1,0 +1,164 @@
+"""Input and receipt changes across single-job submission and collection (#8400)."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from klayout_tools import sim
+from klayout_tools import sim_batch as sb
+from test_sim_batch_receipt_closure import (
+    MISMATCH,
+    _collections,
+    _divider,
+    _receipt,
+    _runner_report,
+    _source,
+    _staged,
+    _submitted_job,
+)
+
+
+@pytest.mark.parametrize("start, during_poll", [(900, 1000), (1000, 900)])
+def test_attach_uses_the_inputs_captured_before_polling(
+    tmp_path, monkeypatch, start, during_poll
+):
+    runner, path, artifacts = _divider(tmp_path, monkeypatch, nested=True)
+    job = _submitted_job(runner, path, artifacts)
+    leaf = tmp_path / "sub/load.inc"
+    leaf.write_text(f"R2 out 0 {start}\n")
+    poll = sb._poll_status_interruptibly
+
+    def edit_then_poll(*args, **kwargs):
+        leaf.write_text(f"R2 out 0 {during_poll}\n")
+        return poll(*args, **kwargs)
+
+    monkeypatch.setattr(sb, "_poll_status_interruptibly", edit_then_poll)
+    kwargs = dict(artifacts_dir=str(tmp_path / "fresh"), attach_job_id=job)
+    if start == 900:
+        with pytest.raises(sim.SimError) as error:
+            sim.run_sim(str(path), **kwargs)
+        assert error.value.code == MISMATCH
+    else:
+        env = sim.run_sim(str(path), **kwargs)["environment"]
+        assert [e["sha256"] for e in env["netlist_closure"]] == _source(
+            1000, nested=True
+        )
+        assert env["remote"]["netlist_closure_verified_by"] == "worker"
+    assert _collections(runner) == 1
+    assert not runner.argvs_matching("launch")
+
+
+@pytest.mark.parametrize("client_ohms", [900, 1000])
+def test_worker_closure_is_checked_without_separate_deck_digest(
+    tmp_path, monkeypatch, client_ohms
+):
+    runner, path, artifacts = _divider(tmp_path, monkeypatch, nested=True)
+    job = _submitted_job(runner, path, artifacts)
+    (tmp_path / "sub/load.inc").write_text(f"R2 out 0 {client_ohms}\n")
+    worker = json.loads(runner.outputs["report.json"])
+    del worker["environment"]["netlist_sha256"]
+    runner.outputs["report.json"] = json.dumps(worker)
+    kwargs = dict(artifacts_dir=str(tmp_path / "fresh"), attach_job_id=job)
+    if client_ohms == 900:
+        with pytest.raises(sim.SimError) as error:
+            sim.run_sim(str(path), **kwargs)
+        assert error.value.code == MISMATCH
+    else:
+        env = sim.run_sim(str(path), **kwargs)["environment"]
+        assert env["remote"]["netlist_closure_verified_by"] == "worker"
+    assert _collections(runner) == 1
+    assert not runner.argvs_matching("launch")
+
+
+@pytest.mark.parametrize("submit_only", [False, True])
+def test_materialized_bytes_and_receipt_share_the_source_snapshot(
+    tmp_path, monkeypatch, submit_only
+):
+    runner, path, artifacts = _divider(tmp_path, monkeypatch, nested=True)
+    leaf = tmp_path / "sub/load.inc"
+    leaf.write_text("R2 out 0 900\n")
+    runner.outputs = {"report.json": _runner_report(900, _staged(900))}
+    materialize = sb.BatchJobInput.materialize
+    uploaded = {}
+
+    def edit_then_materialize(item, root):
+        if item.name == "load.inc":
+            leaf.write_text("R2 out 0 1000\n")
+        materialize(item, root)
+        uploaded[item.name] = (Path(root) / item.name).read_bytes()
+
+    monkeypatch.setattr(sb.BatchJobInput, "materialize", edit_then_materialize)
+    sim.run_sim(str(path), artifacts_dir=artifacts, submit_only=submit_only)
+
+    assert uploaded["load.inc"] == b"R2 out 0 900\n"
+    assert uploaded["parts.inc"] == b'.include "load.inc"\n'
+    assert _receipt(artifacts)["netlist_closure"] == [
+        {"sha256": digest} for digest in _source(900, nested=True)[1:]
+    ]
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_resume_carries_evidence_from_the_receipt_that_selected_the_job(
+    tmp_path, monkeypatch, legacy
+):
+    runner, path, artifacts = _divider(tmp_path, monkeypatch)
+    runner.outputs = {"report.json": _runner_report(1000, _staged(1000), closure=False)}
+    sim.run_sim(str(path), artifacts_dir=artifacts)
+    receipt_path = Path(artifacts) / sb.BATCH_RECEIPT_FILENAME
+    written = _receipt(artifacts)
+    old = {k: v for k, v in written.items() if k != "netlist_closure"}
+    receipt_path.write_text(json.dumps(old if legacy else written))
+    collect = sb.collect_outputs
+
+    def replace_receipt(*args, **kwargs):
+        replacement = written if legacy else old
+        receipt_path.write_text(json.dumps({**replacement, "job_id": "another-job"}))
+        return collect(*args, **kwargs)
+
+    monkeypatch.setattr(sb, "collect_outputs", replace_receipt)
+    runner.calls.clear()
+    env = sim.run_sim(str(path), artifacts_dir=artifacts, resume=True)["environment"]
+    assert env["netlist_closure_scope"] == (
+        "client-at-collection" if legacy else "staged"
+    )
+    assert env["remote"].get("netlist_closure_verified_by") == (
+        None if legacy else "receipt"
+    )
+    assert _collections(runner) == 1
+    assert not runner.argvs_matching("launch")
+
+
+def test_captured_netlist_keeps_raw_bytes_and_reserves_names_for_model_files(tmp_path):
+    from klayout_tools.sim_batch_netlist import BatchNetlist
+
+    deck = tmp_path / "body.spice"
+    deck.write_bytes(b'.include "from-deck/shared.lib"\r\n')
+    source = tmp_path / "from-deck/shared.lib"
+    source.parent.mkdir()
+    raw = b"* non-UTF-8 comment: \xb5\r\nR2 out 0 900\r\n"
+    source.write_bytes(raw)
+    (tmp_path / "shared.lib").write_text(".lib tt\n.endl tt\n")
+    request = {"models": {"lib": "shared.lib"}, "options": {"stage_model_inputs": True}}
+    captured = BatchNetlist.capture(request, str(deck))
+    source.unlink()
+    deck.unlink()
+
+    spec = sb._build_batch_job_spec(
+        request,
+        str(deck),
+        corner_count=1,
+        timeout_s=10,
+        request_dir=str(tmp_path),
+        captured_netlist=captured.require_staged(),
+    )
+    output = tmp_path / "inputs"
+    for item in spec.inputs:
+        item.materialize(str(output))
+
+    assert (output / "netlist.cir").read_bytes() == b'.include "shared.lib"\r\n'
+    assert (output / "shared.lib").read_bytes() == raw
+    worker_request = json.loads((output / "request.json").read_bytes())
+    model_name = worker_request["models"]["lib"]
+    assert model_name != "shared.lib"
+    assert (output / model_name).read_bytes() == (tmp_path / "shared.lib").read_bytes()

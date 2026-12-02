@@ -87,13 +87,13 @@ import os
 import re
 import shlex
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
-from ._provenance import sha256_file, sha256_file_required
+from ._provenance import sha256_file_required
 from .sim_errors import SimError
 from .sim_param_file import declared_model_refs, rewrite_model_refs
-from .sim_provenance import staged_asset_json
+from .sim_provenance import closure_entries, staged_asset_json
 
 #: A ``.include``/``.inc`` directive line -- ngspice's two spellings, target
 #: either quoted or bare. Deliberately the same shape ``pex.py``'s own
@@ -207,6 +207,7 @@ class StagedFile:
     #: ``content`` rewrote it (``local_path`` is ``None`` then). Lets a
     #: caller digest the *original* bytes (issue #2799).
     source_path: str | None = None
+    source_bytes: bytes | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -350,6 +351,7 @@ def stage_netlist(
     netlist_staged_name: str,
     reserved_names: Sequence[str] = (),
     roots: Sequence[str] = (),
+    capture_bytes: bool = False,
 ) -> StagedNetlist:
     """Resolve ``netlist_path``'s ``.include``/``.inc`` closure and return
     every file the job must carry, with each staged file's own directives
@@ -366,6 +368,7 @@ def stage_netlist(
     stager = _Stager(
         reserved_names=(*reserved_names, netlist_staged_name), roots=tuple(roots)
     )
+    stager.capture_bytes = capture_bytes
     return _stage_netlist_with(stager, netlist_path, netlist_staged_name)
 
 
@@ -405,22 +408,12 @@ def netlist_closure(
 
     Raises :class:`IncludeStagingError` when the closure cannot be resolved.
     """
-    from . import env_provenance
-
     staged = stage_netlist(
         netlist_path,
         netlist_staged_name="netlist.cir",
         roots=host_resolved_roots(request),
     )
-    entries: list[dict[str, Any]] = []
-    for item in staged.files:
-        source = item.source_path or item.local_path
-        entry = dict(env_provenance.repo_relative_path(source, repo_root=repo_root))
-        entry["sha256"] = sha256_file(source)
-        entries.append(entry)
-    for target, reason in staged.host_resolved_detail:
-        entries.append({"target": target, "sha256": None, "unhashed_reason": reason})
-    return entries
+    return closure_entries(staged, repo_root)
 
 
 def _normalized_netlist_text(text: str) -> str:
@@ -507,6 +500,7 @@ def stage_sim_job(
     netlist_staged_name: str,
     reserved_names: Sequence[str] = (),
     backend: str,
+    captured_netlist: StagedNetlist | None = None,
 ) -> StagedSimJob:
     """Stage one off-host `klt sim` job: the netlist's include closure
     (always) and -- only when
@@ -532,7 +526,16 @@ def stage_sim_job(
         roots=host_resolved_roots(request),
     )
     try:
-        netlist = _stage_netlist_with(stager, netlist_path, netlist_staged_name)
+        if captured_netlist is None:
+            netlist = _stage_netlist_with(stager, netlist_path, netlist_staged_name)
+        else:
+            netlist = captured_netlist
+            # Model inputs share the flat filename namespace and staging caps.
+            stager.used_names.update(item.staged_name for item in netlist.includes)
+            stager.total_files = len(netlist.includes)
+            stager.total_bytes = sum(
+                len(item.source_bytes or b"") for item in netlist.includes
+            )
         if not opted_in:
             return StagedSimJob(netlist=netlist, request=request)
         if request_dir is None:
@@ -775,9 +778,11 @@ def _rewrite_worker_request(
     return worker
 
 
-def staged_input_sha256(content: str | None, local_path: str | None) -> str:
+def staged_input_sha256(content: str | bytes | None, local_path: str | None) -> str:
     if content is not None:
-        return hashlib.sha256(content.encode("utf-8")).hexdigest()
+        return hashlib.sha256(
+            content.encode("utf-8") if isinstance(content, str) else content
+        ).hexdigest()
     assert local_path is not None
     return sha256_file_required(local_path)
 
@@ -805,6 +810,8 @@ class _Stager:
     diamond -- or an outright cycle -- resolves to one upload and
     terminates), and the running file/byte totals the caps are checked
     against."""
+
+    capture_bytes = False
 
     def __init__(self, *, reserved_names: Sequence[str], roots: Sequence[str]) -> None:
         self.used_names: set[str] = set(reserved_names)
@@ -924,7 +931,7 @@ class _Stager:
                 local_path=local_path,
                 source_path=local_path,
             )
-        text, decodable = _read_text(local_path)
+        text, decodable, raw_bytes = _read_source(local_path)
         lines = text.splitlines(keepends=True)
         rewritten: list[str] = []
         changed = False
@@ -939,18 +946,13 @@ class _Stager:
             rewritten.append(new_body + ending)
             changed = True
 
-        if not changed:
-            return StagedFile(
-                staged_name=item.staged_name,
-                label=label,
-                local_path=local_path,
-                source_path=local_path,
-            )
         return StagedFile(
             staged_name=item.staged_name,
             label=label,
-            content="".join(rewritten),
+            content="".join(rewritten) if changed else None,
+            local_path=None if changed else local_path,
             source_path=local_path,
+            source_bytes=raw_bytes if self.capture_bytes else None,
         )
 
     def _rewrite_line(
@@ -1189,23 +1191,21 @@ def resolve_include_target(
 
 
 def _read_text(path: str) -> tuple[str, bool]:
-    """``(text, decodable)`` for ``path``: UTF-8 when it decodes, else a
-    lossy latin-1 read flagged ``False``.
+    text, decodable, _ = _read_source(path)
+    return text, decodable
 
-    A non-UTF-8 file is still *scanned* (so "has no includes, upload it
-    verbatim" keeps working for, say, a latin-1 comment header) but can
-    never be rewritten -- :meth:`_Stager.process` raises instead of writing
-    back a re-encoded body.
-    """
+
+def _read_source(path: str) -> tuple[str, bool, bytes]:
+    """Return scanned text, UTF-8 validity and the original bytes."""
     try:
         with open(path, "rb") as handle:
             raw = handle.read()
     except OSError as exc:
         raise IncludeStagingError(f"cannot read netlist file '{path}': {exc}") from exc
     try:
-        return raw.decode("utf-8"), True
+        return raw.decode("utf-8"), True, raw
     except UnicodeDecodeError:
-        return raw.decode("latin-1"), False
+        return raw.decode("latin-1"), False, raw
 
 
 def _unquote(target: str) -> str:

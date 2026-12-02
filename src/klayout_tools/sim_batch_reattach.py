@@ -19,6 +19,7 @@ from .sim_errors import SimError
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .sim_batch import BatchConfig, _ShardManifest
+    from .sim_batch_netlist import BatchNetlist
 
 #: Grace applied to a resumed re-attach (issue #5371): the prior run already
 #: waited out ``interrupted_grace_s``, so a job still ``interrupted`` is
@@ -201,12 +202,12 @@ def _try_reattach_shard(
 def _resume_or_submit_one_job(
     *,
     config: BatchConfig,
-    resume_job_id: str | None,
+    resume_job: sim_batch_receipt.ResumableJob | None,
     resume_grace_s: float,
     **job_kwargs: Any,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """Run the single-job (unsharded) batch path, re-attaching to
-    ``resume_job_id`` when ``--resume`` recorded one and submitting afresh
+    the selected receipt's job when ``--resume`` recorded one and submitting afresh
     otherwise (issue #5459).
 
     This gives the one-job path the policy :func:`_try_reattach_shard` already
@@ -225,18 +226,19 @@ def _resume_or_submit_one_job(
     """
     from .sim_batch import _run_batch_job, new_job_id
 
-    if resume_job_id is not None:
+    if resume_job is not None:
         result = _try_reattach_job(
             lambda: _run_batch_job(
                 config=_resume_attach_config(config, resume_grace_s),
-                job_id=resume_job_id,
+                job_id=resume_job.job_id,
                 attach=True,
                 **job_kwargs,
             ),
-            job_id=resume_job_id,
+            job_id=resume_job.job_id,
         )
         if result is not None:
-            _note_receipt_verification(result[2], job_kwargs)
+            if resume_job.closure_verified:
+                sim_batch_receipt.note_closure_verification(result[2], "receipt")
             return result
     return _run_batch_job(
         config=config, job_id=new_job_id(), attach=False, **job_kwargs
@@ -249,7 +251,7 @@ def attach_recorded_job(
     job_id: str,
     corner_points: list[Any],
     netlist_path: str,
-    netlist_sha256: str | None,
+    batch_netlist: BatchNetlist,
     timeout_s: float,
     keep_artifacts: bool,
     want_waveforms: bool,
@@ -270,8 +272,8 @@ def attach_recorded_job(
         artifacts_dir,
         job_id,
         request,
-        netlist_sha256,
-        sim_batch_receipt.closure_identity(request, netlist_path),
+        batch_netlist.sha256,
+        batch_netlist.closure_key(),
     )
     try:
         corners, engine_version, environment = _run_batch_job(
@@ -287,21 +289,10 @@ def attach_recorded_job(
             measurements_spec=measurements_spec,
             request_dir=request_dir,
             attach=True,
+            batch_netlist=batch_netlist,
         )
     except BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
     if receipt_verified:
         sim_batch_receipt.note_closure_verification(environment, "receipt")
     return corners, engine_version, environment
-
-
-def _note_receipt_verification(
-    environment: dict[str, Any] | None, job_kwargs: dict[str, Any]
-) -> None:
-    """Stamp a re-attached job's environment when the submit receipt recorded
-    the include-closure key the resumed request carries (issue #8400): that
-    is what binds the report's closure to the submitted inputs when the
-    runner itself reported none. A fresh submit never reaches this."""
-    closure = job_kwargs.get("netlist_closure")
-    if sim_batch_receipt.receipt_closure_verified(job_kwargs["artifacts_dir"], closure):
-        sim_batch_receipt.note_closure_verification(environment, "receipt")

@@ -136,6 +136,7 @@ from .sim_batch_hints import (
     with_runner_hints,
 )
 from .sim_batch_log import read_collected_log
+from .sim_batch_netlist import BatchNetlist, job_netlist
 from .sim_batch_pdk import _client_pdk_stamp as _client_pdk_stamp
 from .sim_batch_pdk import _compare_pdk_stamps as _compare_pdk_stamps
 from .sim_batch_reattach import (
@@ -149,7 +150,7 @@ from .sim_batch_reattach import (
     _try_reattach_shard,
     attach_recorded_job,
 )
-from .sim_batch_receipt import attached_staged_digests, check_collected_netlist
+from .sim_batch_receipt import check_collected_netlist
 from .sim_batch_transport import (
     _RETRYABLE_LAUNCH_CODES,
     LAUNCH_LIMIT_EXHAUSTED,
@@ -2479,6 +2480,7 @@ def _prepare_batch_job_spec(
     want_waveforms: bool,
     explicit_points: list[CornerPoint] | None = None,
     request_dir: str | None = None,
+    captured_netlist: sim_staging.StagedNetlist | None = None,
 ) -> BatchJobSpec:
     """Build one job's :class:`BatchJobSpec` from the client's request --
     the shared front half of :func:`_run_batch_job` and the submit-only path
@@ -2505,6 +2507,7 @@ def _prepare_batch_job_spec(
         max_launch_attempts=config.max_launch_attempts,
         request_dir=request_dir,
         version_check=config.runner_version_check,
+        captured_netlist=captured_netlist,
     )
 
 
@@ -2853,8 +2856,7 @@ def _run_batch_job(
     attach: bool = False,
     now: Callable[[], str] = _utc_now,
     receipt_name: str | None = None,
-    netlist_sha256: str | None = None,
-    netlist_closure: Sequence[dict[str, Any]] | None = None,
+    batch_netlist: BatchNetlist | None = None,
     on_phase: Callable[[str], None] | None = None,
     launch_if_unlaunched: bool = False,
     launch_kwargs: dict[str, Any] | None = None,
@@ -2881,6 +2883,7 @@ def _run_batch_job(
     """
     notify = on_phase if on_phase is not None else _ignore_phase
     if attach:
+        snapshot = batch_netlist or BatchNetlist.capture(request, netlist_path)
         if not job_exists(config, job_id, runner=runner):
             raise BatchError(
                 f"no batch job {job_id!r} in the configured bucket under "
@@ -2916,7 +2919,7 @@ def _run_batch_job(
             measurements_spec=measurements_spec,
             runner=runner,
             sleep=sleep,
-            expected_inputs=lambda: attached_staged_digests(request, netlist_path),
+            expected_inputs=snapshot.staged_digests,
             timestamps=attach_timestamps,
             now=now,
             attach=True,
@@ -2930,6 +2933,7 @@ def _run_batch_job(
         timeout_s=timeout_s,
         keep_artifacts=keep_artifacts,
         want_waveforms=want_waveforms,
+        captured_netlist=batch_netlist.require_staged() if batch_netlist else None,
         explicit_points=_points_to_push(request, corner_points, explicit_points),
         request_dir=request_dir,
     )
@@ -2939,8 +2943,7 @@ def _run_batch_job(
         "client_status_terminal_at": None,
         "client_collected_at": None,
     }
-    staged_digest = sim_batch_receipt.submitted_netlist_sha256(spec, netlist_sha256)
-    staged_includes = sim_batch_receipt.submitted_include_digests(spec)
+    expected = sim_batch_receipt.submitted_digests(spec)
     submit_job(config, job_id, spec, runner=runner)
     notify("submitted")
     sim_batch_observer.report_submitted(job_id)
@@ -2958,7 +2961,12 @@ def _run_batch_job(
         BATCH_RECEIPT_FILENAME if receipt_name is None else receipt_name,
     )
     receipt = sim_batch_receipt.new_receipt(
-        config, job_id, request, corner_points, netlist_sha256, netlist_closure
+        config,
+        job_id,
+        request,
+        corner_points,
+        batch_netlist.sha256 if batch_netlist else None,
+        batch_netlist.closure_key() if batch_netlist else None,
     )
     _write_batch_receipt(receipt_path, receipt)
     return _poll_and_collect(
@@ -2973,7 +2981,7 @@ def _run_batch_job(
         sleep=sleep,
         timestamps=timestamps,
         now=now,
-        expected_inputs=lambda: (staged_digest, staged_includes),
+        expected_inputs=lambda: expected,
         receipt_path=receipt_path,
         receipt=receipt,
         on_state=on_state,
@@ -3149,6 +3157,7 @@ def _run_batch(
     collect_partial: bool = False,
     shard_fingerprint: str | Callable[[], str] | None = None,
     netlist_sha256: str | None = None,
+    batch_netlist: BatchNetlist | None = None,
     explicit_points: list[CornerPoint] | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """The ``batch`` backend: submit the whole corner matrix to 2am's EDA
@@ -3160,29 +3169,10 @@ def _run_batch(
     and asks 2am's launch script to acquire diversified Spot capacity for
     it.
 
-    ``analysis``/``measurements_spec``/``models_lib``/``max_workers`` are
-    accepted for signature parity with the other backends
-    (``measurements_spec`` is additionally *used*, to shape an unrun-corner
-    report when a job fails); the rest are already embedded in ``request``
-    or resolved by the job instance itself, exactly as for ``remote``.
-
-    ``deadline``/``initial_ppid``/``probe_abort`` are
-    likewise accepted but not honored, for the same reason ``_run_remote``
-    does not honor them (``checkpoint`` only supplies the resume fingerprint
-    for a split reroute's shard map, issue #3300): the corner dispatch loop
-    runs in a *different* process on a machine this function only observes
-    through ``status.json`` (``run_sim`` records the returned reports into
-    the resume checkpoint after dispatch, skipping ``lost_shard`` corners --
-    issue #3367). The batch path's own wall-clock
-    bound is ``request.batch.poll_timeout_s``, whose overrun reports every
-    unit through the same unrun-corner shape.
-
-    Before submitting, the job's conservative bound is checked against the
-    fleet's whole-job ceiling (:func:`assess_job_ceiling`, issue #2833):
-    ``"enforce"`` refuses an overlong job, the default ``"warn"`` submits
-    with a stderr warning, and either way the assessment is reported as
-    ``environment.remote.job_ceiling``. The ``hosts > 1`` path
-    (:func:`_run_batch_fleet`) is unchanged.
+    The request carries the analysis and models to the worker. On job failure,
+    ``measurements_spec`` shapes the unrun corners. The client's poll bound is
+    ``request.batch.poll_timeout_s``. Before submission, the job ceiling is
+    enforced or reported as configured (issue #2833).
 
     ``shard_fingerprint`` (issue #3896) is the request's resume fingerprint for
     a split reroute that has no checkpoint (a run without ``--resume``): it
@@ -3223,7 +3213,9 @@ def _run_batch(
             job_id=attach_job_id,
             corner_points=corner_points,
             netlist_path=netlist_path,
-            netlist_sha256=netlist_sha256,
+            batch_netlist=job_netlist(
+                request, netlist_path, batch_netlist, netlist_sha256
+            ),
             timeout_s=timeout_s,
             keep_artifacts=keep_artifacts,
             want_waveforms=want_waveforms,
@@ -3268,23 +3260,22 @@ def _run_batch(
             }
         return corners, engine_version, environment
     # Issue #8400: the receipt's closure key decides whether --resume may re-attach.
-    netlist_closure = sim_batch_receipt.closure_identity(request, netlist_path)
+    batch_netlist = job_netlist(request, netlist_path, batch_netlist, netlist_sha256)
     try:
         corners, engine_version, environment = _resume_or_submit_one_job(
             config=config,
             resume_grace_s=_RESUME_INTERRUPTED_GRACE_S,
-            netlist_sha256=netlist_sha256,
-            resume_job_id=sim_batch_receipt.resumable_job_id(
+            resume_job=sim_batch_receipt.resumable_job(
                 artifacts_dir,
                 request,
                 len(corner_points),
                 checkpoint is not None,
-                netlist_sha256,
+                batch_netlist.sha256,
                 units_sha256=sim_batch_receipt.units_digest(corner_points),
                 require_units_digest=explicit_points is not None,
-                netlist_closure=netlist_closure,
+                netlist_closure=batch_netlist.closure_key(),
             ),
-            netlist_closure=netlist_closure,
+            batch_netlist=batch_netlist,
             corner_points=corner_points,
             explicit_points=explicit_points,
             netlist_path=netlist_path,
