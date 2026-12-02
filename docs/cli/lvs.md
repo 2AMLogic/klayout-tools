@@ -6689,13 +6689,15 @@ mirrors `klt drc --rerun`'s:
 }
 ```
 
-**Known limitations** (best-effort, not a byte-exact replay of the original
-request): the pre-extracted-netlist-with-deck combo (`layout.netlist` +
-`layout.deck`, issue #585) is indistinguishable from plain `layout.file`
-inline extraction from the response alone — both populate `provenance.deck`
-— so `--rerun` always reconstructs `layout.file`; in that specific combo it
-fails loudly (a clean error, not a silent wrong answer) since the named path
-is actually a SPICE netlist, not a layout stream. A `"subckt-call"`
+For a pre-extracted SPICE layout with a deck, `--rerun` reopens the
+recorded netlist and reapplies the deck. The report identifies this input
+through `environment.layout_netlist_closure` or
+`environment.layout_netlist_closure_error`. A `--layout` override uses
+the same input form. A deck-qualified plain netlist report written before
+these fields were recorded (#8424) falls back to the layout stream reader.
+Regenerate that report from the original request to enable full replay.
+
+A `"subckt-call"`
 reference **is** replayed (issue #2673): the report's `reference_conversion`
 echo carries `form`, `deck` and `device_map`, so `--rerun` re-converts the
 reference and rebuilds the proven placeholder-value exclusions on both

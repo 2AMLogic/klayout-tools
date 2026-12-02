@@ -477,8 +477,10 @@
         "klayout_tools.gen_pcells.pdk_cell",
         "klayout_tools.gen_pcells._common_params",
         "klayout_tools.gen_pcells._diff_pair_dummy",
+        "klayout_tools.gen_pcells._mos_array_attrs",
         "klayout_tools.gen_pcells._mos_array_ring_mv",
         "klayout_tools.gen_pcells._mos_array_shapes",
+        "klayout_tools.gen_pcells._res_array_attrs",
         "klayout_tools.gen_pcells._ring_frame_params",
         "klayout_tools.gen_pcells._ring_shapes",
         "klayout_tools.gen_pcells.mos_array",
@@ -919,7 +921,8 @@
       "description": "`klt render` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.render_cmd",
-        "klayout_tools.render"
+        "klayout_tools.render",
+        "klayout_tools.render_fit"
       ]
     },
     "report": {

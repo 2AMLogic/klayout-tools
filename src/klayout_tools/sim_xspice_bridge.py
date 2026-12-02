@@ -53,8 +53,7 @@ XSPICE_BRIDGE_WIDTH_CODE = "xspice_bridge_width_exceeded"
 #: The XSPICE bridge code models the bound applies to.
 BRIDGE_MODEL_KINDS = ("dac_bridge", "adc_bridge")
 
-#: Cap on the include closure the corner path follows, matching ``sim.py``'s
-#: ``_MAX_DECLARATION_FILES``: past it the scan stops, never raises.
+#: Match ``sim_alter_scan._MAX_DECLARATION_FILES``. At the cap the scan stops.
 _MAX_CLOSURE_FILES = 256
 
 #: Offending cards listed by name before the message falls back to a count.
