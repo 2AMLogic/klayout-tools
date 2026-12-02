@@ -232,10 +232,6 @@
       "lines": 3679
     },
     {
-      "path": "src/klayout_tools/drc_klayout_engine.py",
-      "lines": 1586
-    },
-    {
       "path": "src/klayout_tools/env_provenance.py",
       "lines": 708
     },
@@ -374,10 +370,6 @@
     {
       "path": "src/klayout_tools/mom.py",
       "lines": 716
-    },
-    {
-      "path": "src/klayout_tools/netlist.py",
-      "lines": 1054
     },
     {
       "path": "src/klayout_tools/netlist_batch.py",

@@ -1,6 +1,11 @@
-"""Caller-vouched rule-category coverage assertions for the klayout engine.
+"""Caller-vouched rule-category coverage assertions for the klayout engine:
+argument validation, the ``--expect-rule-categories-file`` manifest loader,
+the evaluators and the narrowed-selection gate.
 
-Split out of ``drc_klayout_engine`` (file-size ratchet, issue #8338).
+Split out of ``drc_klayout_engine`` (file-size ratchet, issues #8338 and
+#8696). The public :func:`load_rule_category_manifest` and the internal
+:func:`_rerun_assertion_kwargs` remain importable from
+:mod:`klayout_tools.drc_klayout_engine`, which re-exports them.
 """
 
 from __future__ import annotations
@@ -8,6 +13,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from ._jsonnum import is_int
 from .drc import DrcError
 
 #: ``coverage_assertion.kind`` of the count assertion (issue #2697).
@@ -127,4 +133,142 @@ def evaluate_category_assertion(
             expected, rule_categories, deck_errored, expected_names
         ),
         selection,
+    )
+
+
+def _validate_expected_rule_categories(value: Any) -> None:
+    """Reject anything but ``None`` or a positive ``int`` (issue #2697)."""
+    if value is None:
+        return
+    if not is_int(value) or value < 1:
+        raise DrcError(
+            "expected_rule_categories (--expect-rule-categories) must be a "
+            f"positive integer (got {value!r})"
+        )
+
+
+def _validate_expected_rule_category_names(
+    value: Any, expected_count: Any = None
+) -> list[str] | None:
+    """Normalize the exact-set assertion's ``expected_rule_category_names``
+    (issue #2806) into a sorted, deduplicated list, or ``None`` when omitted.
+
+    Accepts any list/tuple/set/frozenset of non-empty strings, compared
+    exactly (case-sensitive, no stripping, no glob interpretation -- the
+    manifest loader :func:`load_rule_category_manifest` has already trimmed
+    its lines). A bare string, an empty collection, a non-string or a
+    blank name raises :class:`DrcError`, as does combining it with the count
+    assertion ``expected_count`` -- the two are mutually exclusive.
+    """
+    if value is None:
+        return None
+    if expected_count is not None:
+        raise DrcError(
+            "expected_rule_categories (--expect-rule-categories) and "
+            "expected_rule_category_names (--expect-rule-categories-file) "
+            "are mutually exclusive -- pass one rule-category assertion"
+        )
+    if not isinstance(value, (list, tuple, set, frozenset)):
+        raise DrcError(
+            "expected_rule_category_names (--expect-rule-categories-file) "
+            f"must be a list of rule category names (got {type(value).__name__})"
+        )
+    names: set[str] = set()
+    for name in value:
+        if not isinstance(name, str) or not name.strip():
+            raise DrcError(
+                "expected_rule_category_names (--expect-rule-categories-file) "
+                f"must contain only non-empty strings (got {name!r})"
+            )
+        names.add(name)
+    if not names:
+        raise DrcError(
+            "expected_rule_category_names (--expect-rule-categories-file) "
+            "must name at least one rule category (got an empty set)"
+        )
+    return sorted(names)
+
+
+def load_rule_category_manifest(path: str) -> list[str]:
+    """Read an ``--expect-rule-categories-file`` manifest (issue #2806):
+    UTF-8 text, one exact rule category name per line. Surrounding
+    whitespace is trimmed, blank lines are ignored and duplicates are
+    deduplicated; there is no comment syntax and no glob expansion, so a
+    line ``# M1.a`` names the category ``# M1.a``. Returns the sorted,
+    deduplicated names.
+
+    Raises :class:`DrcError` for an unreadable file, invalid UTF-8, or a
+    manifest that resolves to no names at all -- all before KLayout is
+    ever launched.
+    """
+    try:
+        with open(path, "rb") as handle:
+            raw = handle.read()
+    except OSError as exc:
+        raise DrcError(
+            f"could not read rule-category manifest "
+            f"(--expect-rule-categories-file) '{path}': {exc.strerror or exc}"
+        ) from exc
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise DrcError(
+            f"rule-category manifest (--expect-rule-categories-file) '{path}' "
+            f"is not valid UTF-8: {exc}"
+        ) from exc
+    if text.startswith("﻿"):
+        text = text[1:]
+    names = {line.strip() for line in text.splitlines()}
+    names.discard("")
+    if not names:
+        raise DrcError(
+            f"rule-category manifest (--expect-rule-categories-file) '{path}' "
+            "names no rule categories (empty or blank-only file)"
+        )
+    return sorted(names)
+
+
+def _rerun_assertion_kwargs(committed: dict[str, Any]) -> dict[str, Any]:
+    """The ``run_drc_klayout_engine`` keyword reproducing a committed
+    report's ``coverage_assertion`` on ``--rerun`` (issues #2697/#2806),
+    dispatched on ``kind``. A set assertion replays its embedded
+    ``expected_names`` -- the original manifest file is not needed. A
+    malformed assertion raises :class:`DrcError` rather than leaking an
+    array into the count path."""
+    assertion = committed.get("coverage_assertion")
+    if assertion is None:
+        return {}
+    if not isinstance(assertion, dict):
+        raise DrcError(
+            "committed report's 'coverage_assertion' is malformed (expected "
+            f"an object, got {type(assertion).__name__})"
+        )
+    kind = assertion.get("kind", COVERAGE_ASSERTION_COUNT_KIND)
+    if kind == COVERAGE_ASSERTION_COUNT_KIND:
+        expected = assertion.get("expected")
+        if not is_int(expected) or expected < 1:
+            raise DrcError(
+                "committed report's 'coverage_assertion.expected' is "
+                f"malformed (expected a positive integer, got {expected!r})"
+            )
+        return {"expected_rule_categories": expected}
+    if kind == COVERAGE_ASSERTION_NAMES_KIND:
+        names = assertion.get("expected_names")
+        if not isinstance(names, list):
+            raise DrcError(
+                "committed report's 'coverage_assertion.expected_names' is "
+                f"malformed (expected a list of names, got {names!r})"
+            )
+        try:
+            resolved = _validate_expected_rule_category_names(names)
+        except DrcError as exc:
+            raise DrcError(
+                "committed report's 'coverage_assertion.expected_names' is "
+                f"malformed: {exc}"
+            ) from exc
+        return {"expected_rule_category_names": resolved}
+    raise DrcError(
+        f"committed report's 'coverage_assertion.kind' {kind!r} is not "
+        f"recognized (expected {COVERAGE_ASSERTION_COUNT_KIND!r} or "
+        f"{COVERAGE_ASSERTION_NAMES_KIND!r})"
     )

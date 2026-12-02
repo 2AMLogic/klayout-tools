@@ -54,7 +54,7 @@ from ._check_result import fmt_layer as _fmt_layer
 from ._check_result import skipped as _skipped
 from ._layout import cells_in_hierarchy, load_layout
 from ._layout import select_top_cells as _select_top_cells
-from ._paths import _load_request_json
+from ._paths import load_request_json
 from .socket_descriptor import (
     POWER_PORT_EDGES,
     SOCKET_SCHEMA,
@@ -284,7 +284,7 @@ def load_socket_descriptor(path: str) -> dict[str, Any]:
     Raises :class:`SocketCheckError` for a missing/unreadable file, invalid
     JSON, a non-object top level, or any field that fails validation.
     """
-    return validate_socket_descriptor(_load_request_json(path, SocketCheckError))
+    return validate_socket_descriptor(load_request_json(path, SocketCheckError))
 
 
 # --------------------------------------------------------------------------- #
