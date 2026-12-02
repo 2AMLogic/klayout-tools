@@ -19,6 +19,18 @@ This keeps the contract additive: an already-shipped command's documented
 fields are never renamed, removed, or nested as part of adopting this
 contract.
 
+### GF180 runset LVS pad boundaries
+
+For runset LVS with nonempty `layout.abstract_cells`, `abstract_cells` echoes the
+globs and `abstracted_cells` lists matched cell types (empty when none matched).
+Each entry reports the cell, instance count, expected ports including `SUB`,
+pin count, resolution source, missing layout labels, and `runset_ports` as
+observed on the layout and reference sides of the saved comparison.
+`abstract_cell_verification` discloses `interiors_verified: false` and
+`equivalent_parent_net_swaps_detected: false` when an instance was abstracted.
+The errors `abstract_cell.missing_port` and `abstract_cell.unexpected_port`
+identify their cell and port in `details` and prevent a match. [LVS runset contract](cli/lvs.md)
+
 ## Success shape
 
 ```json

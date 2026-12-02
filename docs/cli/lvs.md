@@ -269,6 +269,21 @@ Request fields (in addition to `layout.file` [+ `layout.top`] and
 | `options.runset_timeout_s` | Wall-clock budget (default 600). |
 | `options.klayout_binary` | Binary override; else `$KLT_KLAYOUT_BINARY`, else `klayout` on `PATH`. A missing binary is an actionable error (exit 1); the default engine stays pip-only. |
 
+For `gf180mcu.lvs`, `layout.abstract_cells` accepts one case-sensitive cell-name
+glob or an array of globs. The layout top stays visible. Each matched pad is
+replaced in temporary layout and reference inputs by one GF180 NMOS anchor
+per named CDL port. The stock runset compares the parent wiring and the pad
+boundary. For `gf180mcu_fd_io__asig_5p0` that boundary has six ports
+(`ASIG5V`, `DVDD`, `DVSS`, `VDD`, `VSS`, and the runset's substrate `SUB`).
+The report lists the patterns and matched cell types. A missing labelled
+reference port produces an error finding naming the cell and port.
+
+Pad interiors are unverified. An open pin or a swap between distinguishable
+parent nets can fail the comparison. A swap between topologically equivalent
+parent nets can still match, as disclosed in `abstract_cell_verification`.
+The separate opt-in name-binding mode is tracked in
+[#8560](https://github.com/2AMLogic/klayout-tools/issues/8560).
+
 `hints`, `parameter_tolerance`, `layout.deck`/`layout.netlist` and any
 `reference.form` are refused (the runset does its own extraction and the
 reference must already be in the runset's SPICE dialect); no field is silently

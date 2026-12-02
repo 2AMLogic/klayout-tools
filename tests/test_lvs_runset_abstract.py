@@ -1,0 +1,324 @@
+"""Boundary-only GF180 LVS, using independent die-side loads and a stock deck."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+from pathlib import Path
+
+import klayout.db as kdb
+import pytest
+
+from klayout_tools.lvs import LvsError, run_lvs
+
+CELL = "gf180mcu_fd_io__asig_5p0"
+PINS = ("ASIG5V", "DVDD", "DVSS", "VDD", "VSS")
+METALS = (34, 36, 42, 46, 81)
+VIAS = (35, 38, 40, 41)
+
+# Synthetic extraction. The tail is the stock gf180 comparison sequence.
+DECK = """
+source($input, $topcell)
+schematic($schematic)
+report_lvs($report)
+deep
+active = input(22, 0) & input(32, 0)
+poly = input(30, 0)
+cut = input(33, 0)
+metal = input(34, 0)
+gate = active & poly
+sd = active - poly
+sub = input(23, 5)
+extract_devices(mos4("nfet_03v3"),
+                {"SD"=>sd,"G"=>gate,"tS"=>sd,"tD"=>sd,"tG"=>poly,"W"=>sub})
+connect(sd, cut)
+connect(poly, cut)
+connect(cut, metal)
+connect(metal, metal)
+connect(metal, labels(34, 10))
+connect_global(sub, "SUB")
+align
+netlist.make_top_level_pins if $top_lvl_pins
+schematic.make_top_level_pins if $top_lvl_pins
+netlist.simplify if $simplify
+netlist.combine_devices if $combine
+netlist.purge_nets if $purge_nets
+netlist.purge if $purge
+compare
+"""
+
+
+def _load(top, layout, x, y, width, transform):
+    def box(layer, x1, y1, x2, y2):
+        top.shapes(layout.layer(layer, 0)).insert(
+            kdb.Box(x + x1, y + y1, x + x2, y + y2).transformed(transform)
+        )
+
+    box(22, 0, -width // 2, 3000, width // 2)
+    box(32, -200, -width // 2 - 200, 3200, width // 2 + 200)
+    box(30, 1250, -width // 2 - 500, 1750, width // 2 + 500)
+    for left in (300, 1390, 2480):
+        box(33, left, -110, left + 220, 110)
+    box(34, 100, -600, 3000, 600)
+
+
+def _foundry():
+    roots = [Path.home() / ".ciel/gf180mcuD"]
+    for key in ("PDK_ROOT", "KLT_PDK_ROOT"):
+        if os.environ.get(key):
+            base = Path(os.environ[key])
+            roots[:0] = [base / "gf180mcuD", base]
+    for pdk in roots:
+        library = pdk / "libs.ref/gf180mcu_fd_io"
+        if library.is_dir():
+            return pdk, library
+    pytest.skip("gf180mcu_fd_io library absent")
+
+
+def _pad(layout, tmp, foundry, omit):
+    if foundry:
+        pdk, lib = _foundry()
+        layout.read(str(lib / "gds" / "gf180mcu_fd_io.gds"))
+        if omit:
+            for layer in METALS:
+                idx = layout.find_layer(layer, 10)
+                if idx is not None:
+                    labels = layout.cell(CELL).shapes(idx)
+                    for shape in list(labels.each()):
+                        if shape.is_text() and shape.text.string == omit:
+                            labels.erase(shape)
+        lef = (lib / "lef" / f"{CELL}.lef").read_text()
+        boxes = {}
+        for pin, body in re.findall(r"^  PIN (\S+)(.*?)^  END \1$", lef, re.M | re.S):
+            coords = re.search(r"LAYER Metal5 ;\s+RECT ([^;]+);", body).group(1).split()
+            boxes[pin] = kdb.DBox(*map(float, coords)).to_itype(layout.dbu)
+        cdl = (lib / "cdl" / "gf180mcu_fd_io.cdl").read_text()
+        sub = re.search(rf"(?ims)^\.subckt\s+{CELL}\b.*?^\.ends[^\n]*", cdl).group()
+        return (
+            layout.cell(CELL),
+            boxes,
+            sub,
+            pdk / "libs.tech/klayout/tech/lvs/gf180mcu.lvs",
+        )
+    pad = layout.create_cell(CELL)
+    # Internal geometry below the bottom access gives the anchor a full cell footprint.
+    pad.shapes(layout.layer(22, 0)).insert(kdb.Box(0, 0, 600, 115000))
+    boxes = {}
+    for i, pin in enumerate(PINS):
+        y = 20000 + i * 20000
+        boxes[pin] = kdb.Box(0, y - 1200, 16000, y + 1200)
+        pad.shapes(layout.layer(34, 0)).insert(boxes[pin])
+        if pin != omit:
+            pad.shapes(layout.layer(34, 10)).insert(kdb.Text(pin, kdb.Trans(9000, y)))
+    deck = tmp / "gf180mcu.lvs"
+    deck.write_text(DECK)
+    return (
+        pad,
+        boxes,
+        f".SUBCKT {CELL} {' '.join(PINS)}\nRignored VDD VSS 11k\n.ENDS",
+        deck,
+    )
+
+
+def _request(tmp, case="intact", *, equal=False, foundry=False, multi=False, omit=None):
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    pad, boxes, pad_ref, deck = _pad(layout, tmp, foundry, omit)
+    top = layout.create_cell("DIE")
+    metal = METALS[-1] if foundry else METALS[0]
+    ref_names = []
+    cards = []
+    transforms = [kdb.Trans()]
+    if multi:
+        transforms.extend(
+            [kdb.Trans(kdb.Trans.R90, 600000, 0), kdb.Trans(kdb.Trans.M90, 1000000, 0)]
+        )
+    for j, trans in enumerate(transforms):
+        top.insert(kdb.CellInstArray(pad.cell_index(), trans))
+        nets = [f"N{j}_{p}" for p in PINS]
+        ref_names.extend(nets)
+        cards.append(f"X{j} {' '.join(nets)} {CELL}")
+        for i, pin in enumerate(PINS):
+            logical = {3: 4, 4: 3}.get(i, i) if case == "swap" else i
+            width = 2000 if equal else (logical + 1) * 2000
+            center = boxes[pin].center()
+            x = 110000 + i * 10000 if foundry else 74000
+            wire = top.shapes(layout.layer(metal, 0))
+            edge = 90000 if foundry else 35000
+            wire.insert(
+                kdb.Box(center.x, center.y - 200, edge, center.y + 200).transformed(
+                    trans
+                )
+            )
+            wire.insert(
+                kdb.Box(
+                    edge + (1800 if case == "open" and i == 3 else 0),
+                    center.y - 200,
+                    x + 2200,
+                    center.y + 200,
+                ).transformed(trans)
+            )
+            pt = kdb.Point(x + 1500, center.y)
+            if foundry:
+                for via in VIAS:
+                    top.shapes(layout.layer(via, 0)).insert(
+                        kdb.Box(
+                            pt.x - 100, pt.y - 100, pt.x + 100, pt.y + 100
+                        ).transformed(trans)
+                    )
+                for layer in METALS:
+                    top.shapes(layout.layer(layer, 0)).insert(
+                        kdb.Box(
+                            pt.x - 250, pt.y - 250, pt.x + 250, pt.y + 250
+                        ).transformed(trans)
+                    )
+            _load(top, layout, x, center.y, width, trans)
+            top.shapes(layout.layer(metal, 10)).insert(
+                kdb.Text(nets[logical], kdb.Trans(x, center.y)).transformed(trans)
+            )
+            name = nets[i]
+            w = 2000 if equal else (i + 1) * 2000
+            cards.append(
+                f"M{j}_{i} {name} {name} {name} SUB nfet_03v3 W={w / 1000}u L=.5u"
+            )
+    gds = tmp / "die.gds"
+    top.write(str(gds))
+    (tmp / "pads.cdl").write_text(pad_ref + "\n")
+    spice = tmp / "die.cdl"
+    spice.write_text(
+        "\n".join(
+            [
+                ".include 'pads.cdl'",
+                ".SUBCKT DIE " + " ".join(ref_names) + " SUB",
+                *cards,
+                ".ENDS",
+                ".END",
+                "",
+            ]
+        )
+    )
+    return {
+        "engine": "klayout-runset",
+        "deck_file": str(deck),
+        "deck_vars": {
+            "run_mode": "deep",
+            "metal_level": "5LM",
+            "metal_top": "9K",
+            "top_lvl_pins": True,
+        },
+        "layout": {"file": str(gds), "top": "DIE", "abstract_cells": CELL},
+        "reference": {"netlist": str(spice), "top": "DIE"},
+    }
+
+
+@pytest.mark.parametrize(
+    ("case", "equal", "expected"),
+    [
+        ("intact", False, "match"),
+        ("swap", False, "mismatch"),
+        ("open", False, "mismatch"),
+        ("swap", True, "match"),
+        ("open", True, "mismatch"),
+    ],
+)
+def test_standard_contract(tmp_path, case, equal, expected):
+    if not shutil.which("klayout"):
+        pytest.skip("KLayout batch binary absent")
+    report = run_lvs(json.dumps(_request(tmp_path, case, equal=equal)))
+    assert report["status"] == expected
+    assert report["abstract_cells"] == [CELL]
+    assert report["abstracted_cells"][0]["ports"] == [*PINS, "SUB"]
+    assert report["abstract_cell_verification"] == {
+        "interiors_verified": False,
+        "equivalent_parent_net_swaps_detected": False,
+    }
+
+
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [("intact", "match"), ("swap", "mismatch"), ("open", "mismatch")],
+)
+def test_stock_foundry_pad(tmp_path, case, expected):
+    req = _request(tmp_path, case, foundry=True)
+    (tmp_path / "request.json").write_text(json.dumps(req))
+    report = run_lvs(json.dumps(req))
+    assert report["status"] == expected
+    assert not [
+        m
+        for m in report["mismatches"]
+        if m["category"] == "abstract_cell.missing_port" and case != "open"
+    ]
+    assert report["abstracted_cells"][0]["ports"] == [*PINS, "SUB"]
+    if case == "intact":
+        assert report["abstracted_cells"][0]["runset_ports"] == {
+            side: sorted((*PINS, "SUB")) for side in ("layout", "reference")
+        }
+
+
+def test_missing_label_and_transformed_instances(tmp_path):
+    if not shutil.which("klayout"):
+        pytest.skip("KLayout batch binary absent")
+    assert (
+        run_lvs(json.dumps(_request(tmp_path, multi=True)))["abstracted_cells"][0][
+            "instance_count"
+        ]
+        == 3
+    )
+    report = run_lvs(json.dumps(_request(tmp_path, omit="DVDD")))
+    assert report["status"] == "mismatch"
+    assert report["abstracted_cells"][0]["missing_layout_labels"] == ["DVDD"]
+    assert any(
+        m["details"] == {"cell": CELL, "port": "DVDD"} for m in report["mismatches"]
+    )
+
+
+def test_patterns_and_unsupported_deck(tmp_path):
+    from klayout_tools.lvs_runset_abstract import prepare_abstract_inputs
+
+    req = _request(tmp_path)
+    inp = req["layout"]["file"]
+    ref = req["reference"]["netlist"]
+    for patterns in [["unknown*"], ["DIE"]]:
+        _, _, echo = prepare_abstract_inputs(
+            inp, ref, "DIE", patterns, req["deck_file"], tmp_path
+        )
+        assert echo == {"abstract_cells": patterns, "abstracted_cells": []}
+    with pytest.raises(LvsError, match="gf180mcu"):
+        prepare_abstract_inputs(inp, ref, "DIE", [CELL], "other.lvs", tmp_path)
+
+
+def test_foundry_shared_pad_and_missing_label(tmp_path):
+    req = _request(tmp_path, foundry=True, multi=True)
+    (tmp_path / "shared.json").write_text(json.dumps(req))
+    report = run_lvs(json.dumps(req))
+    assert report["status"] == "match"
+    assert report["abstracted_cells"][0]["instance_count"] == 3
+    req = _request(tmp_path, foundry=True, omit="DVDD")
+    (tmp_path / "missing.json").write_text(json.dumps(req))
+    report = run_lvs(json.dumps(req))
+    assert report["status"] == "mismatch"
+    assert report["abstracted_cells"][0]["missing_layout_labels"] == ["DVDD"]
+
+
+def test_reference_cell_and_invalid_patterns(tmp_path):
+    from klayout_tools.lvs_runset_abstract import prepare_abstract_inputs
+
+    req = _request(tmp_path)
+    ref = tmp_path / "incomplete.cdl"
+    ref.write_text(".subckt DIE P\n.ends\n")
+    with pytest.raises(LvsError, match=CELL):
+        prepare_abstract_inputs(
+            req["layout"]["file"],
+            str(ref),
+            "DIE",
+            [CELL],
+            req["deck_file"],
+            str(tmp_path),
+        )
+    if not shutil.which("klayout"):
+        pytest.skip("KLayout batch binary absent")
+    req["layout"]["abstract_cells"] = [1]
+    with pytest.raises(LvsError, match="string"):
+        run_lvs(json.dumps(req))
