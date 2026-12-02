@@ -21,7 +21,9 @@
 #   2. the WHOLE check_and_unblock against a stubbed gh + loom-daemon with
 #      the #14710 fixture (two terminal deps + one open cross-repo draft PR):
 #      no `gh issue edit`, no unblock comment. The positive case (all
-#      terminal) still unblocks, and a trusted hold-restore note still skips.
+#      terminal) still unblocks, a trusted hold-restore note still skips, and
+#      (#16111) a newer reason-only park record over the resolved deps keeps
+#      the hold.
 #   3. static pins: check_and_unblock delegates to resolve_dep_states and no
 #      longer carries the inline dep-state read; park-record.md's PR-side
 #      check_and_unblock_prs does the same.
@@ -68,11 +70,17 @@ PARK_DEPS="$(printf '%s\n%s\n%s' "$DRAFT_DEP" 'example-org/tool-repo#575' 'examp
 # test-guide-park-record-precedence.sh's stub):
 #   dep-recheck-fingerprint dep-states -> $STUB_DEPSTATES, exit $STUB_DEPSTATES_RC
 #   park-record parse                  -> stdin drained, $STUB_PARK_OUT, exit $STUB_PARK_RC
+#   park-record parse --json           -> stdin drained, $STUB_PARK_JSON, exit $STUB_PARK_RC
+#                                        (#16111: check_and_unblock's reason-only gate)
 #   forge trusted-comments             -> $STUB_COMMENTS
 #   forge parent split-state           -> exit 1 (NOT_SPLIT)
 #   anything else                      -> exit 2, loudly.
 STUB_DEPSTATES=''; STUB_DEPSTATES_RC=0
 STUB_PARK_OUT=''; STUB_PARK_RC=0
+# The fixture's own records as the daemon reports them: three blocker records,
+# all undated (`at=x` in the body), no reason-only one.
+STUB_PARK_JSON_DEFAULT="$(jq -nc --arg park "$PARK_DEPS" '{records:[$park | split("\n")[] | {blocker:(sub("^[^#]*#";"") | tonumber), blocker_repo:(sub("#[0-9]+$";"")), by:"builder", at:"x", reason:"upstream", transient:null}], blockers:($park | split("\n")), withdrawn:[], declared:true}')"
+STUB_PARK_JSON="$STUB_PARK_JSON_DEFAULT"
 STUB_COMMENTS='[]'
 loom-daemon() {
     case "$1 ${2:-}" in
@@ -81,6 +89,10 @@ loom-daemon() {
             return "$STUB_DEPSTATES_RC" ;;
         "park-record parse")
             cat >/dev/null
+            if [[ "$*" == *' --json'* ]]; then
+                [[ -z "$STUB_PARK_JSON" ]] || printf '%s\n' "$STUB_PARK_JSON"
+                return "$STUB_PARK_RC"
+            fi
             [[ -z "$STUB_PARK_OUT" ]] || printf '%s\n' "$STUB_PARK_OUT"
             return "$STUB_PARK_RC" ;;
         "forge trusted-comments") printf '%s\n' "$STUB_COMMENTS" ;;
@@ -296,6 +308,28 @@ UNKNOWN=''"; STUB_DEPSTATES_RC=0
     check_and_unblock >/dev/null 2>&1
     assert_eq "0" "$(wc -l <"$WRITES" | tr -d ' ')" \
         "unreadable daemon read: no label edit anywhere in the sweep"
+
+    # J: #16111 — the same all-terminal deps, but the body's newest park
+    # record is a reason-only one written after the blockers: the hold stays
+    # (no label edit, no comment) and the sweep says so on stdout.
+    STUB_DEPSTATES="ALL_RESOLVED=true
+RESOLVED='example-org/tool-repo#575 $DRAFT_DEP example-org/loom-mirror#13762'
+OPEN=''
+UNKNOWN=''"; STUB_DEPSTATES_RC=0
+    STUB_PARK_JSON="$(jq -c '.records += [{blocker:null,blocker_repo:null,by:"curator",at:"2026-11-30T14:08:37Z",reason:"attended: telemetry store",transient:null}]' <<<"$STUB_PARK_JSON_DEFAULT")"
+    : >"$WRITES"; : >"$COMMENTS"
+    out="$(check_and_unblock 2>/dev/null)"
+    assert_eq "0" "$(wc -l <"$WRITES" | tr -d ' ')" \
+        "newer reason-only park over resolved deps: no label edit (#16111)"
+    assert_eq "0" "$(wc -l <"$COMMENTS" | tr -d ' ')" \
+        "newer reason-only park over resolved deps: no unblock comment (#16111)"
+    if grep -q "newer reason-only park record remains" <<<"$out"; then
+        pass "newer reason-only park over resolved deps: kept-parked line on stdout (#16111)"
+    else
+        fail "newer reason-only park over resolved deps: no kept-parked line on stdout (#16111): $out"
+    fi
+    STUB_PARK_JSON="$STUB_PARK_JSON_DEFAULT"
+    STUB_DEPSTATES=''; STUB_DEPSTATES_RC=0
 done
 
 cd "$REPO_ROOT" || true

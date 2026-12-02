@@ -349,10 +349,16 @@ def _prove(
     paths: dict[str, str | None],
 ) -> TransitionOutcome:
     """Write the comparison circuit and script, run ``sat`` and classify its
-    verdict. Never raises: every failure is an outcome to fall back from."""
+    verdict. A circuit with nothing to assert proves nothing, so an empty
+    comparison list is ``unsupported`` before any proof artifact is written.
+    Never raises: every failure is an outcome to fall back from."""
 
     gold, gate, pairs = mapped
     miter, comparisons = build_miter(gold, gate, pairs)
+    if not comparisons:
+        return _fallback(
+            "unsupported", "the comparison circuit asserts nothing", elapsed, paths
+        )
     miter_path = os.path.join(output_dir, MITER_JSON)
     script_path = os.path.join(output_dir, PROOF_SCRIPT)
     paths["miter_path"], paths["script_path"] = miter_path, script_path

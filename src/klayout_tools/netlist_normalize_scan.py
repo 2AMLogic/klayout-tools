@@ -208,7 +208,7 @@ def detect_subckt_call_devices(text: str) -> list[str]:
     evidence of the simulation form. Only ``klt extract --pdk`` emits MOS
     ``X`` cards (issue #2972).
     """
-    from .netlist_normalize import _split_params, _tokenize, known_device_subckt_names
+    from .netlist_normalize import known_device_subckt_names, split_params, tokenize
 
     known = known_device_subckt_names()
     defined: set[str] = set()
@@ -228,8 +228,8 @@ def detect_subckt_call_devices(text: str) -> list[str]:
         first = stripped.split(None, 1)[0]
         if not first or first[0] not in "Xx":
             continue
-        tokens = _tokenize(line)
-        positional, _params = _split_params(tokens[1:])
+        tokens = tokenize(line)
+        positional, _params = split_params(tokens[1:])
         if not positional:
             continue
         subckt_name = positional[-1]

@@ -24,6 +24,7 @@ import pytest
             "m._spef_sta_script_lines(checkpoint_in='c.odb', liberty_path='c.lib', "
             "clock_port=None, clock_period_ns=None, spef_path='c.spef', net_names=[])",
         ),
+        ("stage_output", "m._extract_stage_metrics('floorplan', {}, None, None)"),
     ],
 )
 def test_consumer_keeps_orchestrator_unloaded(name, call):
@@ -41,7 +42,7 @@ def test_consumer_keeps_orchestrator_unloaded(name, call):
         f"{action}\n"
         "assert 'klayout_tools.place_and_route' not in sys.modules\n"
     )
-    if name in {"script", "pins", "route_overflow"}:
+    if name in {"script", "pins", "route_overflow", "stage_output"}:
         script += "assert 'klayout_tools.place_and_route_request' not in sys.modules"
     if name in {"base", "cell_libraries"}:
         script += (

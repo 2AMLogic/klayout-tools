@@ -177,11 +177,10 @@ from .signoff_tier_text import (
     _print_partition_boundary,
     _print_structural_rows,
     input_verified_statement,
+    print_unverified_graded_citations,
     print_upstream_source,
 )
-from .signoff_tier_text import (
-    status_marker as _status_marker,
-)
+from .signoff_tier_text import status_marker as _status_marker
 
 EXIT_PASS = 0
 EXIT_FAIL = 3
@@ -677,6 +676,7 @@ def _print_tier_report_text(result: dict, palette: Palette) -> None:
         _print_justified_gaps(item)
         _print_structural_rows(item)
         _print_group_coverage(item)
+        print_unverified_graded_citations(item)
         print_corner_box(item)
         citation = item["citation"]
         if citation:

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import copy
 import json
+import os
 import shlex
+from collections.abc import Iterator
 from typing import Any
 
 from . import _batch_common, sim_batch
@@ -23,6 +26,39 @@ STAGE_DIRNAME = ".klt/place-and-route"
 BATCH_JOB_TOOL = "openroad"
 
 BATCH_THREADS_EXCEED_VCPUS_CODE = "batch_threads_exceed_vcpus"
+
+
+def declared_input_fields(
+    request: dict[str, Any],
+) -> Iterator[tuple[dict[str, Any], str]]:
+    """Yield the request fields whose files the batch packager needs."""
+    yield request, "netlist"
+    for macro in request.get("macros") or []:
+        if isinstance(macro, dict):
+            for key in ("lef", "gds"):
+                if isinstance(macro.get(key), str) and macro[key]:
+                    yield macro, key
+    floor = request.get("floorplan")
+    if isinstance(floor, dict) and floor.get("method") == "def":
+        if isinstance(floor.get("def_path"), str) and floor["def_path"]:
+            yield floor, "def_path"
+
+
+def unit_request(
+    request: dict[str, Any], corner: str | None, request_dir: str | None = None
+) -> dict[str, Any]:
+    """Stage one worker request using archive-relative paths for absolute inputs."""
+    unit = copy.deepcopy(request)
+    if corner is not None:
+        unit["pdk"].pop("rebuild_corners", None)
+        unit["pdk"]["corner"] = corner
+    unit.pop("backend", None)
+    if request_dir is not None:
+        root = os.path.realpath(request_dir)
+        for owner, key in declared_input_fields(unit):
+            if os.path.isabs(owner[key]):
+                owner[key] = os.path.relpath(os.path.realpath(owner[key]), root)
+    return unit
 
 
 def _thread_preflight(threads: int | str) -> str:

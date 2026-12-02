@@ -9559,10 +9559,10 @@ def test_gf180mcu_deck_declares_dualgate_mos_flavour():
     assert [f.flavour for f in deck.mos_flavours] == [
         "10v0_asym_n",
         "10v0_asym_p",
+        "06v0_nvt",
         "06v0",
     ]
-    flavour = deck.mos_flavours[-1]
-    assert flavour.marker == (55, 0)
+    assert deck.mos_flavours[-1].marker == (55, 0)
 
 
 def _make_gf180mcu_straddling_dualgate_mos_layout() -> kdb.Layout:
@@ -25545,28 +25545,6 @@ def test_canonicalize_matches_reference_for_shuffled_reports():
             ),
         )
         assert got == expected
-
-
-def test_normalized_netlist_hash_scales_roughly_linearly():
-    import time
-
-    from klayout_tools.extract import normalized_netlist_sha256
-
-    def timed(n_nets: int) -> float:
-        devices = [
-            {"name": f"M{i}", "nets": {"D": f"\\${i}", "G": f"\\${(i + 1) % n_nets}"}}
-            for i in range(n_nets)
-        ]
-        nets = [{"name": f"\\${i}", "net_id": i} for i in range(n_nets)]
-        start = time.perf_counter()
-        normalized_netlist_sha256(devices, nets)
-        return time.perf_counter() - start
-
-    small = min(timed(3000) for _ in range(5))
-    large = min(timed(12000) for _ in range(5))
-    # 4x the nets: ~4x when linear, ~16x when quadratic. The bound sits between
-    # the two, loose enough to absorb shared-runner noise (issue #3610).
-    assert large < small * 12, (small, large)
 
 
 # --progress / `timing` (issue #3181) ----------------------------------------

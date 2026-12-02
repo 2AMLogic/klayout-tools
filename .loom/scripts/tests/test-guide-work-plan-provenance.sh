@@ -33,11 +33,8 @@ extract() { awk -v re="^$1\\\\(\\\\) \\\\{" '$0 ~ re {f=1} f{print} /^\}/{if(f) 
 
 VPP="$(extract verify_plan_provenance)"
 SPB="$(extract splice_plan_body)"
-HELPERS="$(extract open_pr_linkage_rows; extract open_pr_annotation)"
+HELPERS="$(awk -f "$SCRIPT_DIR/lib/guide-plan-helpers.awk" "$GUIDE_MD")" || exit 1
 [[ -n "$VPP" && -n "$SPB" && -n "$HELPERS" ]] || { echo "FATAL: helpers not found in guide.md"; exit 1; }
-# #14785: verify_plan_provenance() gates the open-PR listing through the
-# same open_pr_linkage_rows()/open_pr_annotation() helpers the render uses,
-# so they must be in scope wherever the gate runs.
 eval "$HELPERS"
 pass "helpers extracted from $GUIDE_MD"
 
@@ -124,10 +121,16 @@ if [[ "$2" == list ]]; then
       # on empty input without consuming a value) must not pass a bare title.
       [[ "${EMPTY_REFS:-}" == 1 ]] && exit 0
       [[ "${WS_REFS:-}" == 1 ]] && { printf '  \n\t '; exit 0; }
+      [[ "${UNICODE_REFS:-}" == 1 ]] && { printf '\u00a0\u2003\u3000'; exit 0; }
+      [[ "${MALFORMED_REFS:-}" == 1 ]] && { printf '[{"number": 1, "labels": [{"name": "loom:pr"}], '; exit 0; }
       rows="${VERIFY_PRS:-$APPROVED_PRS}"
       if [[ -n "$state" ]]; then
         rows="$(printf '%s' "$rows" | jq --arg s "$state" '[.[] | select((.state // "open") == $s)]')"
       fi
+    fi
+    if [[ "$1 $3 $4" == "pr --state open" ]]; then
+      [[ "${EMPTY_OPENPR:-}" == 1 ]] && exit 0
+      [[ "${WS_OPENPR:-}" == 1 ]] && { printf ' \n\t'; exit 0; }
     fi
     # Apply the requested field projection before the actual gh --jq filter.
     jq -r --arg fields "$fields" \
@@ -274,8 +277,62 @@ PATH="$JQ16_DIR:$PATH" WS_REFS=1 no "$BARE_ROW" "whitespace-only refs lookup acc
 VERIFY_PRS="$(jq -c 'map(if .number == 1 then .closingIssuesReferences = [] else . end)' <<<"$APPROVED_PRS")" \
   ok "$BARE_ROW" "explicit empty closingIssuesReferences accepted for a bare row"
 # A held PR may appear in both sections, with refs only in Approved.
-ok "$approved_body"$'\n## Operator Attention: Merge-Risk-Hold Pileup\n- **#1**: Add widget' "same PR in Approved and operator hold sections"
+held_sections=$'## Approved (Awaiting Merge)\n- **#1**: Add widget — closes #7, #42 *(held)*'
+held_sections+=$'\n## Operator Attention: Merge-Risk-Hold Pileup\n- **#1**: Add widget *(held)*'
+VERIFY_PRS="$(jq 'map(if .number == 1 then .labels += [{"name":"loom:operator"}] else . end)' <<<"$APPROVED_PRS")" \
+  ok "$held_sections" "same held PR in Approved and Operator Attention, with closing refs only in Approved"
 no $'## Ready\n- **#1**: Add widget — closes #7, #42'
+
+echo "Test 2e (#15976): the presence predicate (first-non-whitespace regex form)"
+assert_eq 0 "$(grep -c '//\[\[:space:\]\]' <<<"$VPP")" "no \${var//[[:space:]]/} whole-inventory scan remains in verify_plan_provenance"
+refused_with() {
+  local msg="$1" err rc
+  err="$(verify_plan_provenance "$2" 2>&1 >/dev/null)"; rc=$?
+  if [[ $rc -ne 0 && "$err" == *"$msg"* ]]; then pass "rejected with its message: ${3:-$2}"
+  else fail "expected rejection with '$msg' (rc=$rc, stderr='$err'): ${3:-$2}"; fi
+}
+pred_inputs=(
+  "empty" 1 ""
+  "whitespace-only (space/newline/tab/CR/FF/VT)" 1 $' \n\t\r\f\v'
+  "Unicode-whitespace-only (NBSP/EM SPACE/IDEOGRAPHIC SPACE/NEL)" "" $'\u00a0\u2003\u3000\u0085'
+  "whitespace then a value" 0 $' \n\t[1]'
+  "nonempty" 0 "[1]"
+  "Unicode whitespace then a value" 0 $'\u2003[1]'
+)
+for site in openpr_inv approved_json; do
+  pred="$(grep -oF "[[ \"\$$site\" =~ [^[:space:]] ]]" <<<"$VPP")"
+  assert_eq "[[ \"\$$site\" =~ [^[:space:]] ]]" "$pred" "$site presence check uses the first-non-whitespace regex form"
+  [[ -n "$pred" ]] || continue
+  for ((k = 0; k < ${#pred_inputs[@]}; k += 3)); do
+    desc="${pred_inputs[k]}" want="${pred_inputs[k + 1]}" sample="${pred_inputs[k + 2]}"
+    legacy_rc=0; [ -n "${sample//[[:space:]]/}" ] || legacy_rc=1
+    eval "$site=\$sample; $pred"; cur_rc=$?
+    if [[ -n "$want" ]]; then
+      assert_eq "$want $want" "$legacy_rc $cur_rc" "[$site] $desc: both forms return $want"
+    else
+      assert_eq "$legacy_rc" "$cur_rc" "[$site] $desc: regex form agrees with the substitution form"
+    fi
+  done
+done
+REFMSG="provenance: cannot verify closing refs of #1 in $GUIDE_REPO"
+OPRMSG="provenance: cannot verify open-PR linkage of #1 in $GUIDE_REPO"
+PATH="$JQ16_DIR:$PATH" EMPTY_REFS=1 refused_with "$REFMSG" "$BARE_ROW" "zero-byte refs inventory fails closed (jq 1.6)"
+PATH="$JQ16_DIR:$PATH" WS_REFS=1 refused_with "$REFMSG" "$BARE_ROW" "whitespace-only (newline/tab) refs inventory fails closed (jq 1.6)"
+WS_REFS=1 refused_with "$REFMSG" "$BARE_ROW" "whitespace-only refs inventory fails closed with the same message"
+UNICODE_REFS=1 refused_with "$REFMSG" "$BARE_ROW" "Unicode-whitespace-only refs inventory fails closed"
+MALFORMED_REFS=1 refused_with "$REFMSG" "$BARE_ROW" "malformed (truncated JSON) refs inventory fails closed"
+VERIFY_PRS='[]' refused_with "$REFMSG" "$BARE_ROW" "incomplete inventory (row's PR missing) fails closed"
+OPR_ROW=$'## Issues with Open PRs (Not Dispatchable)\n- **#1**: Add widget — open PR #9 (approved)'
+EMPTY_OPENPR=1 refused_with "$OPRMSG" "$OPR_ROW" "zero-byte open-PR inventory fails closed"
+WS_OPENPR=1 refused_with "$OPRMSG" "$OPR_ROW" "whitespace-only open-PR inventory fails closed"
+ok "$OPR_ROW" "valid open-PR listing row still accepted (nonempty inventory)"
+VERIFY_PRS="$APPROVED_PRS" ok "$approved_body" "valid Approved rows still accepted"
+VERIFY_PRS="$APPROVED_PRS" ok "$RENDERED" "the full valid render is still accepted"
+VERIFY_PRS="$APPROVED_PRS" no "${approved_body/Add widget/Add widget *(curated)*}" "wrong tag on an Approved row still rejected"
+VERIFY_PRS="$APPROVED_PRS" no $'## Operator Attention: Merge-Risk-Hold Pileup\n- **#1**: Add widget *(curated)*' \
+  "wrong tag on an Operator Attention row still rejected"
+VERIFY_PRS="$APPROVED_PRS" no $'## Operator Attention: Merge-Risk-Hold Pileup\n- **#1**: Add widget' \
+  "dropped *(held)* tag on an Operator Attention row still rejected"
 
 echo "Test 3: splice_plan_body"
 eval "$SPB"

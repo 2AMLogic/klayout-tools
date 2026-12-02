@@ -287,10 +287,10 @@ def test_a_butted_edge_in_the_strict_part_of_a_mixed_tap_is_not_measured(tmp_pat
 
 
 def test_the_far_pplus_enclosure_rule_keeps_its_shielding(tmp_path):
-    """``PP.5di`` reads the same shielded region check. A second ``Pplus``
-    sliver whose far edge is 19nm from the PCOMP's right edge -- behind the
-    implant enclosing it -- adds no fifth marker to the four a 10nm
-    extension gives."""
+    """The curated far rule keeps the enclosing implant's four visible pairs.
+    The pinned PP.5di table pairs the right PCOMP edge a second time with
+    the Pplus sliver at 1019 nm. The curated enclosure shields that sliver.
+    """
     shapes = [(COMP, (0, 0, 1000, 1000)), (PPLUS, (-10, -10, 1010, 1010))]
 
     baseline = _boxes(_run_pair(tmp_path, shapes, [PP_ENC_FAR]), PP_ENC_FAR)

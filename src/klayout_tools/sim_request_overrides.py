@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from .sim_echo_checks import OFFHOST_BACKENDS
 from .sim_errors import SimError
 
 
@@ -44,6 +45,47 @@ def _with_max_concurrent_override(
             "max_concurrent_jobs": max_concurrent_jobs,
         },
     }
+
+
+def _with_forwarded_budget(
+    request: dict[str, Any],
+    options: dict[str, Any],
+    backend: str,
+    budget_s: float,
+) -> dict[str, Any]:
+    """Return ``request`` with ``budget_s`` written into a copy of its options.
+
+    Issue #3167: `_build_remote_request` forwards ``request["options"]`` to the
+    worker, so a CLI ``--budget-s`` must be written into a copy of it (never
+    the caller's dict) or the off-host worker never sees it. On-host backends
+    consume ``budget_s`` directly and get ``request`` back unchanged.
+    """
+    if backend not in OFFHOST_BACKENDS:
+        return request
+    return {**request, "options": {**options, "wall_clock_budget_s": budget_s}}
+
+
+def with_forwarded_max_workers(
+    request: dict[str, Any], backend: str, max_workers: int | None
+) -> dict[str, Any]:
+    """Write the resolved ``max_workers`` into a copy of ``request.options``
+    for the ``batch`` backend (issue #8348).
+
+    ``run_sim`` resolves ``--max-workers`` over ``options.max_workers``, but
+    the batch job is staged from the *request* (`_prepare_batch_job_spec`),
+    so the argument has to travel inside it -- through the one-job,
+    sharded, ``--submit-only`` and ``--batch-set`` member paths alike. The
+    staged cap then replaces the job's ``--max-workers "$EDA_PHYSICAL_CORES"``
+    default. ``remote`` passes its argument to `_build_remote_request`
+    itself; local backends read the argument directly. A request whose own
+    option already holds the value comes back unchanged.
+    """
+    options = request.get("options") or {}
+    if backend != "batch" or max_workers is None:
+        return request
+    if options.get("max_workers") == max_workers:
+        return request
+    return {**request, "options": {**options, "max_workers": max_workers}}
 
 
 def with_pdk_root_override(

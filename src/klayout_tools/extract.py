@@ -171,7 +171,6 @@ from .decks import (
     ExtractionDeck,
     InvalidDeckOptionError,
     MosCapacitorDevice,
-    MOSFlavour,
     ParasiticsDeck,
     UnknownExtractionDeckError,
     deck_content_hash,
@@ -207,6 +206,7 @@ from .extract_abstract import (
     _wire_abstract_cells,
     lef_layer_probe_roles,
     load_abstract_cell_lefs,
+    nwell_body_binding_lines,
 )
 from .extract_abstract import _sanitize_instance_name as _sanitize_instance_name
 from .extract_abstract_poly import connect_terminal_poly, terminal_poly
@@ -260,8 +260,10 @@ from .extract_detect_substrate_label import (
 )
 from .extract_flavour import (
     _extract_flavour_devices,
+    _flavour_mos_regions,
     _flavour_split_island,
     apportion_shared_sd,
+    connect_flavour_gates,
 )
 from .extract_inductors import connect_inductors, cut_inductor_windings
 from .extract_layer_coverage import capture_layout_coverage
@@ -1701,6 +1703,7 @@ def run_extract(
                     "cell": str, "instance_count": int, "pin_count": int,
                     "resolution_source": "in_cell_labels" | "lef_abstract",
                     "lef_path": str | None,
+                    "nwell_body_pins": [str, ...],  # only when non-empty
                 },
                 ...
             ],
@@ -2674,14 +2677,11 @@ def run_extract(
         pin_renames=pin_renames,
         warnings=warnings,
         pin_order=getattr(declared_pins, "order", ()),
+        nwell_body_binding_lines=nwell_body_binding_lines(abstracted_cells),
     )
 
-    # `--subcircuit` (issue #2245): a *second*, independent deck carrying one
-    # named `.SUBCKT <cell>` for the sub-cell's own extracted devices. Run
-    # strictly after the flat netlist above has been written and hashed --
-    # `slice_subcircuit` mutates the live circuit destructively, and the whole
-    # point of the flag is that the flat output stays byte-for-byte what it
-    # would have been without it.
+    # Write and hash the flat result before --subcircuit slices the live
+    # circuit. The separate deck contains the selected cell's devices (#2245).
     subcircuit_report = _write_subcircuit_deck(
         kdb,
         netlist,
@@ -3437,6 +3437,7 @@ def extract_netlist_from_layout(
     dotted_renames_out: list[tuple[str, str, str]] | None = None,
     layout_coverage: dict[str, Any] | None = None,
     join_same_named_nets: bool = False,
+    detect_dead_metal: bool = True,
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -3625,10 +3626,9 @@ def extract_netlist_from_layout(
     #798) forward to :func:`_extract_netlist`, which runs the cross-check while
     ``l2n`` is alive; ``None`` skips it and ``mom_crosscheck`` is then ``None``.
 
-    Shared by :func:`run_extract` and ``klt lvs``'s inline-extraction path (per
-    ``docs/design/lvs-extraction-spike.md`` section 2b), which compares with
-    ``NetlistComparer`` rather than writing SPICE. ``join_same_named_nets`` lets
-    that path request implicit joins between identically labelled top-level nets.
+    Shared by :func:`run_extract` and ``klt lvs``'s inline ``NetlistComparer`` path
+    (``docs/design/lvs-extraction-spike.md`` 2b), which may join same-named top nets
+    (``join_same_named_nets``) and skips dead metal (``detect_dead_metal``, #8453).
 
     Raises :class:`ExtractError` for a bad file, unknown deck, invalid
     ``deck_options``/``label_layers`` entry, or missing/ambiguous top cell, with
@@ -3839,6 +3839,7 @@ def extract_netlist_from_layout(
         probes=probes,
         probe_results=probe_results,
         dotted_renames_out=dotted_renames_out,
+        detect_dead_metal=detect_dead_metal,
     )
 
     # `klt extract --substrate-spreading <net>` (issue #2561): the closed-form
@@ -5483,50 +5484,6 @@ def _pfet_only_islands(
     return islands
 
 
-def _flavour_mos_regions(
-    layout: kdb.Layout,
-    top_cell: kdb.Cell,
-    flavour: MOSFlavour,
-    claimed: kdb.Region,
-    nwell: kdb.Region,
-    poly: kdb.Region,
-) -> tuple[
-    tuple[kdb.Region, kdb.Region],
-    tuple[kdb.Region, kdb.Region],
-    tuple[kdb.Region, kdb.Region] | None,
-]:
-    """Split one flavour's claimed active into ``((n_gate, p_gate), (n_sd,
-    p_sd), terminals)``. ``terminals`` is the ``(source, drain)`` region pair
-    for a ``drain_marker`` flavour (issue #4570), else ``None``.
-
-    The ordinary split is NMOS outside ``nwell`` / PMOS inside it; a
-    ``pfet_only`` flavour is all PMOS (the LDPMOS has no ``Nwell`` over it). A
-    ``drain_marker`` flavour cuts the gate back by the marker and hands the
-    marker-covered diffusion (including the part under the cut-away gate, so
-    the drain stays adjacent to the gate) to the drain terminal -- the same
-    ``tS``/``tD`` derivation the PDK's own ``ns_ldmos``/``nd_ldmos`` use.
-    """
-    import klayout.db as kdb
-
-    if flavour.pfet_only:
-        n_active, p_active = kdb.Region(), claimed
-    else:
-        n_active, p_active = claimed - nwell, claimed & nwell
-    n_gate, p_gate = n_active & poly, p_active & poly
-    n_sd, p_sd = n_active - poly, p_active - poly
-    if flavour.drain_marker is None:
-        return (n_gate, p_gate), (n_sd, p_sd), None
-    drain_marker = _region(layout, top_cell, flavour.drain_marker)
-    n_gate, p_gate = n_gate - drain_marker, p_gate - drain_marker
-    gate = n_gate + p_gate
-    sd = (claimed - gate).merged()
-    source = sd - drain_marker
-    drain = sd & drain_marker
-    if flavour.pfet_only:
-        return (n_gate, p_gate), (kdb.Region(), sd), (source, drain)
-    return (n_gate, p_gate), (sd, kdb.Region()), (source, drain)
-
-
 def _extract_connected_netlist(
     l2n: kdb.LayoutToNetlist, join_same_named_nets: bool
 ) -> None:
@@ -5575,6 +5532,7 @@ def _extract_netlist(
     substrate_spreading_net: str | None = None,
     dotted_renames_out: list[tuple[str, str, str]] | None = None,
     join_same_named_nets: bool = False,
+    detect_dead_metal: bool = True,
 ) -> tuple[
     kdb.Netlist,
     list[str],
@@ -5658,10 +5616,9 @@ def _extract_netlist(
     ``unmodelled_poly`` is the JSON response's field (issue #324) -- see
     :func:`_detect_unmodelled_poly_bodies` -- always a list, one entry per
     poly component flagged by the unmodelled-device diagnostic, empty when
-    ``warnings`` carries no unmodelled-device entry. ``dead_metal`` is the
-    JSON response's field (issue #676) -- see :func:`_detect_dead_metal` --
-    one entry per routing-stack cluster that joins no surviving net, empty
-    on a layout whose every metal/via shape is netted.
+    ``warnings`` carries no unmodelled-device entry. ``dead_metal`` (issue #676,
+    :func:`_detect_dead_metal`) has one entry per routing-stack cluster on no
+    surviving net; ``[]`` if none, or if ``detect_dead_metal`` is off (#8453).
 
     ``net_label_positions`` (issue #1540) is ``{net.cluster_id: [{"text",
     "x_um", "y_um"}, ...], ...}`` -- every drawn text-label shape (on any of
@@ -6156,8 +6113,9 @@ def _extract_netlist(
     # also carries distinct source/drain terminal regions, index-aligned here
     # (`None` for every ordinary flavour).
     flavour_terminals: list[tuple[kdb.Region, kdb.Region] | None] = []
+    flavour_recognition_sd: list[kdb.Region | None] = []
     for flavour, claimed in zip(deck.mos_flavours, flavour_active, strict=True):
-        f_gate, f_sd, terminals = _flavour_mos_regions(
+        f_gate, f_sd, terminals, recognition = _flavour_mos_regions(
             layout, top_cell, flavour, claimed, nwell, poly
         )
         flavour_nfet_gate.append(f_gate[0])
@@ -6165,6 +6123,7 @@ def _extract_netlist(
         flavour_nfet_sd.append(f_sd[0])
         flavour_pfet_sd.append(f_sd[1])
         flavour_terminals.append(terminals)
+        flavour_recognition_sd.append(recognition)
 
     # Unmodelled-device diagnostic (issue #288, split by marker presence in
     # #299, resistor-body/routing false positives narrowed in #324):
@@ -6458,10 +6417,9 @@ def _extract_netlist(
     # class), so KLayout folds these devices into the same
     # `DeviceClassMOS4Transistor` the default pass above created --
     # `devices[].class`/`device_counts` are unaffected by isolation
-    # scoping, only each device's own "W"/body net identity is. Applies
-    # only to this deck's *default* (non-`mos_flavours`) NMOS recognition
-    # -- see `ExtractionDeck.substrate_isolation`'s docstring for the
-    # documented flavour/isolation interaction gap.
+    # scoping, only each device's own "W"/body net identity is. The
+    # `mos_flavours` passes below apply the same split to flavoured NMOS
+    # gates (issue #8337).
     for index, (sd_region, gate_region, body_region) in enumerate(
         zip(nfet_sd_isolated, nfet_gate_isolated, nfet_body_isolated, strict=True)
     ):
@@ -6494,26 +6452,32 @@ def _extract_netlist(
     # newly-added devices are identified without needing any geometric
     # correlation back to a device after the fact.
     #
-    # A flavoured NMOS device's own "W" terminal is always `nfet_body` (the
-    # deck-wide outside/global identity) below, never one of
-    # `nfet_body_isolated` -- issue #1128's per-isolated-region scoping is
-    # not applied to `mos_flavours` geometry. A flavoured transistor whose
-    # active island happens to sit inside an isolation region still resolves
-    # to `deck.substrate_net`, exactly as every NMOS device did before
-    # #1128 existed: a known, documented residual gap (see
-    # `ExtractionDeck.substrate_isolation`'s docstring), not a regression.
-    for flavour, f_nfet_sd, f_nfet_gate, f_pfet_sd, f_pfet_gate, terminals in zip(
+    # A flavoured NMOS "W" terminal takes the default class's isolation
+    # split (issue #8337): a gate whose active touches `isolation_islands[i]`
+    # binds `nfet_body_isolated[i]`, any other `nfet_body`. The gate layers
+    # registered for it are connected below (`flavour_isolated_gates`).
+    flavour_isolated_gates: list[kdb.Region] = []
+    for (
+        flavour,
+        f_nfet_sd,
+        f_nfet_gate,
+        f_pfet_sd,
+        f_pfet_gate,
+        terminals,
+        recognition,
+    ) in zip(
         deck.mos_flavours,
         flavour_nfet_sd,
         flavour_nfet_gate,
         flavour_pfet_sd,
         flavour_pfet_gate,
         flavour_terminals,
+        flavour_recognition_sd,
         strict=True,
     ):
         circuit = l2n.netlist().circuit_by_name(top_cell.name)
         before_ids = {device.id() for device in circuit.each_device()}
-        _extract_flavour_devices(
+        flavour_isolated_gates += _extract_flavour_devices(
             l2n,
             deck,
             flavour,
@@ -6521,6 +6485,8 @@ def _extract_netlist(
             terminals,
             nfet_body,
             flavour_body.get(flavour.flavour, nwell),
+            (isolation_islands, nfet_body_isolated),
+            recognition,
         )
         for device in l2n.netlist().circuit_by_name(top_cell.name).each_device():
             if device.id() not in before_ids:
@@ -6968,6 +6934,8 @@ def _extract_netlist(
         l2n.connect(f_pfet_gate)
         l2n.connect(f_nfet_gate, poly)
         l2n.connect(f_pfet_gate, poly)
+    # Per-island flavoured NMOS gate layers (issue #8337); usually empty.
+    connect_flavour_gates(l2n, flavour_isolated_gates, poly)
     # Same connectivity again, this time against the isolation-split "SD"/
     # "G" regions actually passed to `extract_devices` above (issue #1128):
     # KLayout ties a device terminal's connectivity to the *exact*
@@ -7694,11 +7662,9 @@ def _extract_netlist(
         netlist, deck, apply_resistor_fixed_offset=apply_resistor_fixed_offset
     )
 
-    # Dead metal (issue #676): routing-stack geometry left on no surviving
-    # net. Like the parasitics pass below, this must run *here* -- after the
-    # purge (so "the nets a caller actually sees" is the yardstick) but while
-    # `l2n` still owns the shape database `polygons_of_net` reads.
-    dead_metal = _detect_dead_metal(
+    # Dead metal (#676): after the purge; `klt lvs` skips it as unused (#8453).
+    detect = _detect_dead_metal if detect_dead_metal else _dead_metal.skipped
+    dead_metal = detect(
         l2n,
         netlist.circuit_by_name(top_cell.name),
         layout,

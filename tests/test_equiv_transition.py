@@ -320,12 +320,14 @@ class _FakeYosys:
         self,
         proof_stdout: str,
         *,
+        design: dict = _DESIGN,
         kill: str | None = None,
         write_design: bool = True,
         fail_analysis: bool = False,
         kill_stage1: bool = False,
     ) -> None:
         self.proof_stdout = proof_stdout
+        self.design = design
         self.kill = kill
         self.write_design = write_design
         self.fail_analysis = fail_analysis
@@ -357,7 +359,7 @@ class _FakeYosys:
         with open(script_path, encoding="utf-8") as handle:
             line = next(ln for ln in handle if ln.startswith("write_json "))
         Path(line.split(maxsplit=1)[1].strip()).write_text(
-            json.dumps(_DESIGN), encoding="utf-8"
+            json.dumps(self.design), encoding="utf-8"
         )
 
 
@@ -371,8 +373,8 @@ def _side(source: str) -> dict:
     }
 
 
-def _run(tmp_path: Path, fake: _FakeYosys) -> TransitionOutcome:
-    outcome = run_transition_check(
+def _run_outcome(tmp_path: Path, fake: _FakeYosys) -> TransitionOutcome:
+    return run_transition_check(
         gold=_side("gold.v"),
         gate=_side("gate.v"),
         port_map={},
@@ -381,6 +383,10 @@ def _run(tmp_path: Path, fake: _FakeYosys) -> TransitionOutcome:
         yosys_binary="yosys",
         run_yosys=fake,
     )
+
+
+def _run(tmp_path: Path, fake: _FakeYosys) -> TransitionOutcome:
+    outcome = _run_outcome(tmp_path, fake)
     # The block carries the outcome's own elapsed time (issue #8204), so a
     # caller can split a run's total between its stages.
     assert outcome.block["elapsed_s"] == outcome.elapsed_s
