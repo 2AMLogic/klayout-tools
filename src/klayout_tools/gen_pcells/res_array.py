@@ -66,6 +66,7 @@ def _layout_info(pcell: Any, dbu: float, res_array_layout: Any) -> dict[str, Any
             (pcell.end_contact_w_um, pcell.end_contact_h_um),
             pcell.res_head_len_um,
             pcell.res_run_grid_um or dbu,
+            pcell.res_poly_min_space_um,
         )
     return res_array_layout(
         pcell.length_um,
@@ -374,6 +375,14 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "res_run_grid_um",
                 "Step (um) the serpentine run and gap lengths are counted in "
                 "-- 0.0 uses the layout database unit",
+                hidden=True,
+            )
+            # Issue #8651: the deck's minimum poly spacing, floor of a headless gap.
+            _declare_double_param(
+                self,
+                "res_poly_min_space_um",
+                "Minimum poly spacing (um) between two headless serpentine "
+                "runs -- 0.0 keeps only the requested spacing_um",
                 hidden=True,
             )
             self.param(

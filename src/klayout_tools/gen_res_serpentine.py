@@ -41,6 +41,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from .decks.plain_rules import largest_plain_rule_um
 from .gen_base import MIN_SAME_LAYER_SPACING_UM, GenError
 from .gen_layer_params import (
     _DEFAULT_RES_FLAVOR,
@@ -135,7 +136,9 @@ def _res_array_layer_params(
     raised inside KLayout's ``produce`` (which also prints a trace to stderr).
     The step the PCell counts run/gap lengths in is passed as the hidden
     ``res_run_grid_um`` (poly manufacturing grid under ``snap``, else the
-    database unit); the straight path leaves it at the PCell's ``0.0``."""
+    database unit) and the deck's poly spacing minimum -- the floor of a
+    headless body-to-body gap -- as the hidden ``res_poly_min_space_um``
+    (issue #8651); the straight path leaves both at the PCell's ``0.0``."""
     family = pdk_family(pdk_info["variant"])
     _res_serpentine_check_family(family, params)
     resolved = _resistor_layer_params(pdk_info, params)
@@ -148,6 +151,7 @@ def _res_array_layer_params(
         params.get("snap", True),
         resolve_output_dbu(pdk_info) or 0.001,
     )
+    poly_min_space_um = _res_serpentine_poly_min_space_um(family)
     _res_serpentine_layout(
         params["length_um"],
         params["width_um"],
@@ -156,9 +160,20 @@ def _res_array_layer_params(
         (resolved["end_contact_w_um"], resolved["end_contact_h_um"]),
         resolved["res_head_len_um"],
         grid_um,
+        poly_min_space_um,
     )
     resolved["res_run_grid_um"] = grid_um
+    resolved["res_poly_min_space_um"] = poly_min_space_um
     return resolved
+
+
+def _res_serpentine_poly_min_space_um(family: str) -> float:
+    """The curated deck's largest plain same-layer spacing minimum on the
+    body poly layer (sky130 ``poly.space.1``, 0.21um) -- what two headless
+    runs of a serpentine must keep between them (issue #8651) -- or ``0.0``
+    when the family's deck declares none."""
+    found = largest_plain_rule_um(family, PDK_ROLE_LAYERS[family].get("poly"), "space")
+    return round(found[0], 9) if found else 0.0
 
 
 def _res_serpentine_grid_um(mfg_grid: float, snap: bool, dbu: float) -> float:
@@ -169,6 +184,34 @@ def _res_serpentine_grid_um(mfg_grid: float, snap: bool, dbu: float) -> float:
     return mfg_grid if snap and mfg_grid > 0.0 else dbu
 
 
+def _res_serpentine_gap_floors_um(
+    spacing_um: float,
+    width_um: float,
+    runs: int,
+    pad_height_um: float,
+    poly_min_space_um: float,
+) -> list[float]:
+    """Floor (um, before grid rounding) of each of the ``runs - 1`` run-to-run
+    gaps, from the shapes that face each other across it (issue #8651).
+
+    A contacted head's end pad stands ``overhang = (pad_height - width) / 2``
+    past the body on both sides. ``runs == 2`` puts one such pad on each side
+    of the only gap, so that gap clears ``2 * overhang`` plus
+    :data:`MIN_SAME_LAYER_SPACING_UM` -- the floor every gap used to get. In a
+    longer fold the two contacted heads (runs ``0`` and ``runs - 1``) each
+    face a headless body run across the first and the last gap, and the pad
+    (``x in [0, head]``) and that run (``x in [head, far]``) only meet at a
+    corner: those two gaps clear ``overhang`` plus the margin, and every
+    interior gap (headless run to headless run) only the deck's minimum poly
+    spacing. A wider ``spacing_um`` raises any of them."""
+    overhang_um = (pad_height_um - width_um) / 2.0
+    head_side_um = max(spacing_um, overhang_um + MIN_SAME_LAYER_SPACING_UM)
+    if runs == 2:
+        return [max(spacing_um, 2.0 * overhang_um + MIN_SAME_LAYER_SPACING_UM)]
+    body_um = max(spacing_um, poly_min_space_um)
+    return [head_side_um] + [body_um] * (runs - 3) + [head_side_um]
+
+
 def _res_serpentine_layout(
     length_um: float,
     width_um: float,
@@ -177,6 +220,7 @@ def _res_serpentine_layout(
     end_contact_um: tuple[float, float],
     head_len_um: float,
     grid_um: float,
+    poly_min_space_um: float = 0.0,
 ) -> dict[str, Any]:
     """The serpentine body for ``runs`` (even, >= 2) runs and a total body
     length of ``length_um``, shaped like :func:`gen._res_array_layout`'s
@@ -186,20 +230,24 @@ def _res_serpentine_layout(
     The body length is ``sum(runs) + sum(gaps)``. Counting in ``grid_um``
     steps, every run gets the same length and the gaps absorb the remainder
     (fewer than ``runs`` steps, one extra step on that many of the
-    ``runs - 1`` gaps), so the sum is exactly ``length_um`` on the grid. The
-    run-to-run gap is ``spacing_um``, widened to keep the two contacted heads
-    (which stand ``pad_height - width`` taller than the body)
-    :data:`MIN_SAME_LAYER_SPACING_UM` apart."""
+    ``runs - 1`` gaps), so the sum is exactly ``length_um`` on the grid. Each
+    gap is its own :func:`_res_serpentine_gap_floors_um` floor (``spacing_um``
+    widened only where a contacted head demands it) rounded up to the grid;
+    ``poly_min_space_um`` is the deck's minimum poly spacing."""
     from .gen import _res_unit_layout
 
     ew, eh = end_contact_um
     probe = _res_unit_layout(length_um, width_um, 0.0, 0.0, ew, eh, 0.0, head_len_um)
-    gap_floor_um = max(
-        spacing_um, probe["pad_height_um"] - width_um + MIN_SAME_LAYER_SPACING_UM
-    )
-    gap_steps = math.ceil(gap_floor_um / grid_um - 1e-9)
+    floors_um = [
+        round(floor_um, 9)
+        for floor_um in _res_serpentine_gap_floors_um(
+            spacing_um, width_um, runs, probe["pad_height_um"], poly_min_space_um
+        )
+    ]
+    gap_steps = [math.ceil(floor_um / grid_um - 1e-9) for floor_um in floors_um]
+    gap_steps_total = sum(gap_steps)
     total_steps = math.floor(length_um / grid_um + 0.5 + 1e-9)
-    run_steps = (total_steps - (runs - 1) * gap_steps) // runs
+    run_steps = (total_steps - gap_steps_total) // runs
     run_um = round(run_steps * grid_um, 9)
     if run_steps < 1 or run_um < _MIN_RUN_WIDTHS * width_um - 1e-9:
         raise GenError(
@@ -207,14 +255,14 @@ def _res_serpentine_layout(
             f"params.length_um={length_um:g} at params.width_um={width_um:g}: "
             f"each run would be {max(run_um, 0.0):g}um long, below the "
             f"{_MIN_RUN_WIDTHS:g} x width = {_MIN_RUN_WIDTHS * width_um:g}um "
-            f"bend minimum once the {runs - 1} run gap(s) of >= "
-            f"{gap_steps * grid_um:g}um are taken out -- lower params.runs or "
-            "lengthen the resistor"
+            f"bend minimum once the {runs - 1} run gap(s) totalling >= "
+            f"{round(gap_steps_total * grid_um, 9):g}um are taken out -- lower "
+            "params.runs or lengthen the resistor"
         )
-    extra = total_steps - runs * run_steps - (runs - 1) * gap_steps
+    extra = total_steps - runs * run_steps - gap_steps_total
     gaps_um = [
-        round((gap_steps + (1 if k < extra else 0)) * grid_um, 9)
-        for k in range(runs - 1)
+        round((steps + (1 if k < extra else 0)) * grid_um, 9)
+        for k, steps in enumerate(gap_steps)
     ]
 
     unit = _res_unit_layout(run_um, width_um, 0.0, 0.0, ew, eh, 0.0, head_len_um)
@@ -261,13 +309,15 @@ def _res_serpentine_layout(
         "cells": [{"idx": 0, "x0_um": 0.0, "y0_um": 0.0, "direction": 1}],
         "dummy_cells": [],
         "jumpers": [],
-        "spacing_um": gap_floor_um,
+        # The smallest gap floor: what `drc_hints.min_spacing_um` reports.
+        "spacing_um": min(floors_um),
         # One body: a precision mask encloses all of it (heads included).
         "mask_bbox_um": (0.0, run_y0[0] + pad_y0, far_um, run_y0[-1] + pad_y1),
         "serpentine": {
             "runs": runs,
             "run_length_um": run_um,
             "gaps_um": gaps_um,
+            "gap_floors_um": floors_um,
             "head_length_um": head_um,
             "body_length_um": round(runs * run_um + sum(gaps_um), 9),
             "requested_length_um": length_um,
@@ -319,13 +369,35 @@ def _res_serpentine_note(info: dict[str, Any], params: dict[str, Any]) -> str:
         "side; params.length_um is the total body length, as the straight "
         "path's is"
     )
-    if info["spacing_um"] > params["spacing_um"]:
-        notes += (
-            f"; spacing_um widened from {params['spacing_um']:g}um to "
-            f"{info['spacing_um']:g}um to keep the contacted heads "
+    return notes + _res_serpentine_widening_note(s, params["spacing_um"])
+
+
+def _res_serpentine_widening_note(s: dict[str, Any], requested_um: float) -> str:
+    """The ``spacing_um`` widening disclosure: which gaps a floor raised above
+    the request, and why -- ``""`` when every gap got what was asked."""
+    floors = s["gap_floors_um"]
+    raised = [floor_um > requested_um + 1e-9 for floor_um in floors]
+    if not any(raised):
+        return ""
+    if s["runs"] == 2:
+        return (
+            f"; spacing_um widened from {requested_um:g}um to "
+            f"{floors[0]:g}um to keep the contacted heads "
             f"{MIN_SAME_LAYER_SPACING_UM:g}um apart"
         )
-    return notes
+    parts = []
+    if raised[0]:
+        parts.append(
+            f"to {floors[0]:g}um at the 2 head-adjacent gaps (keeping the "
+            f"contacted head pads {MIN_SAME_LAYER_SPACING_UM:g}um from the "
+            "next run)"
+        )
+    if any(raised[1:-1]):
+        parts.append(
+            f"to {floors[1]:g}um at the {len(floors) - 2} interior gap(s) (the "
+            "curated deck's minimum poly spacing)"
+        )
+    return f"; spacing_um widened from {requested_um:g}um " + " and ".join(parts)
 
 
 def _res_serpentine_describe(
@@ -356,6 +428,7 @@ def _res_serpentine_describe(
         end_contact,
         head_len_um,
         grid_um,
+        _res_serpentine_poly_min_space_um(family),
     )
     metal_pair = roles["metal"]
     if metal_pair is None:
@@ -381,9 +454,8 @@ def _res_serpentine_describe(
             f"{_fmt_um(params['length_um'])} (counted in {_fmt_um(grid_um)} "
             "steps) -- the extracted L will be the drawn value"
         )
-    snapped = _grid_snapped(
-        dbu, params["length_um"], params["width_um"], info["spacing_um"]
-    )
+    floors_um = info["serpentine"]["gap_floors_um"]
+    snapped = _grid_snapped(dbu, params["length_um"], params["width_um"], *floors_um)
     return {
         "device_count": 1,
         "ports": _res_serpentine_ports(info, metal_layer),

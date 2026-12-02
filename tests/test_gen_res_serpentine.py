@@ -19,6 +19,7 @@ from klayout_tools import gen, pdk
 from klayout_tools.drc import run_drc
 from klayout_tools.extract import run_extract
 from klayout_tools.gen import GenError, generate, list_generators
+from klayout_tools.gen_base import MIN_SAME_LAYER_SPACING_UM
 from klayout_tools.gen_res_serpentine import _res_serpentine_layout
 from klayout_tools.layout_plan_execute import execute_layout_plan_document
 from klayout_tools.lvs import run_lvs
@@ -81,17 +82,23 @@ def _region(gds, role):
     return kdb.Region(top.begin_shapes_rec(layout.layer(*pair))).merged(), layout.dbu
 
 
-# (flavor, width_um, length_um, runs). 600um at 1.41um is the issue's
-# reproducer (res_xhigh_po_1p41, ~425 squares); `high` and `generic` repeat it
-# at their own sheet rho. The 6-run row exercises a body with interior runs
-# (both near-end and far-end bridges).
+# (flavor, width_um, length_um, runs, spacing_um). 600um at 1.41um is the
+# issue's reproducer (res_xhigh_po_1p41, ~425 squares); `high` and `generic`
+# repeat it at their own sheet rho. 6 runs exercises a body with interior runs
+# (both near-end and far-end bridges). `spacing_um=None` is the default (0.5);
+# 0.21um is the curated deck's poly spacing minimum (poly.space.1), the
+# tightest legal interior gap of a narrowed fold (issue #8651).
 _CASES = [
-    pytest.param("xhigh", 1.41, 600.0, 2, id="xhigh-2runs"),
-    pytest.param("xhigh", 1.41, 600.0, 4, id="xhigh-4runs"),
-    pytest.param("xhigh", 0.35, 120.0, 2, id="xhigh-narrowest-width"),
-    pytest.param("high", 1.41, 600.0, 2, id="high-2runs"),
-    pytest.param("generic", 1.0, 300.0, 2, id="generic-2runs"),
-    pytest.param("generic", 1.0, 300.0, 6, id="generic-6runs"),
+    pytest.param("xhigh", 1.41, 600.0, 2, None, id="xhigh-2runs"),
+    pytest.param("xhigh", 1.41, 600.0, 4, None, id="xhigh-4runs"),
+    pytest.param("xhigh", 1.41, 600.0, 6, 0.21, id="xhigh-6runs-min-spacing"),
+    pytest.param("xhigh", 1.41, 600.0, 4, 0.21, id="xhigh-4runs-min-spacing"),
+    pytest.param("xhigh", 0.35, 120.0, 2, None, id="xhigh-narrowest-width"),
+    pytest.param("high", 1.41, 600.0, 2, None, id="high-2runs"),
+    pytest.param("high", 1.41, 600.0, 4, 0.21, id="high-4runs-min-spacing"),
+    pytest.param("generic", 1.0, 300.0, 2, None, id="generic-2runs"),
+    pytest.param("generic", 1.0, 300.0, 4, 0.21, id="generic-4runs-min-spacing"),
+    pytest.param("generic", 1.0, 300.0, 6, None, id="generic-6runs"),
 ]
 
 
@@ -132,9 +139,11 @@ def _lvs(gds, reference, ref_opts, flavor, **options):
     return run_lvs(json.dumps(request))
 
 
-@pytest.mark.parametrize(("flavor", "width_um", "length_um", "runs"), _CASES)
+@pytest.mark.parametrize(
+    ("flavor", "width_um", "length_um", "runs", "spacing_um"), _CASES
+)
 def test_serpentine_is_drc_clean_one_device_of_requested_l_and_lvs_match(
-    tmp_path, pdk_root, flavor, width_um, length_um, runs
+    tmp_path, pdk_root, flavor, width_um, length_um, runs, spacing_um
 ):
     """The issue's three acceptance checks on one generated cell: curated DRC
     clean (no rule waived), ONE extracted device whose L is the requested
@@ -147,6 +156,7 @@ def test_serpentine_is_drc_clean_one_device_of_requested_l_and_lvs_match(
         width_um=width_um,
         length_um=length_um,
         runs=runs,
+        **({} if spacing_um is None else {"spacing_um": spacing_um}),
     )
 
     assert report["device_count"] == 1
@@ -213,13 +223,18 @@ def test_serpentine_hits_the_requested_length_exactly_when_runs_do_not_divide_it
     tmp_path, pdk_root
 ):
     """123.455um in 4 runs is not a whole number of grid steps per run: the
-    gaps absorb the remainder (some one step wider) so the extracted L is
-    still exactly the request, not rounded to a multiple of the runs."""
+    gaps absorb the remainder (one gap one step wider than its own floor, the
+    rest exactly at theirs) so the extracted L is still exactly the request,
+    not rounded to a multiple of the runs."""
     output, report = _gen(
         tmp_path, pdk_root, flavor="high", width_um=0.35, length_um=123.455, runs=4
     )
     hint = report["drc_hints"]["serpentine"]
-    assert len(set(hint["gaps_um"])) == 2  # the remainder lives in the gaps
+    deltas = [
+        round(g - f, 9)
+        for g, f in zip(hint["gaps_um"], hint["gap_floors_um"], strict=True)
+    ]
+    assert deltas.count(0.005) == 1 and set(deltas) <= {0.0, 0.005}
     assert 4 * hint["run_length_um"] + sum(hint["gaps_um"]) == pytest.approx(123.455)
 
     assert run_drc(str(output), "sky130")["status"] == "clean"
@@ -227,17 +242,44 @@ def test_serpentine_hits_the_requested_length_exactly_when_runs_do_not_divide_it
     assert got_l == pytest.approx(123.455, abs=1e-9)
 
 
+@pytest.mark.parametrize("spacing_um", [0.5, 0.1])  # 0.1 is below poly.space.1
 @pytest.mark.parametrize("length_um", [100.0, 123.455, 599.995, 600.0, 1000.005])
 @pytest.mark.parametrize("runs", [2, 4, 6, 10])
-def test_serpentine_layout_body_length_is_exact_on_the_grid(length_um, runs):
+def test_serpentine_layout_body_length_is_exact_on_the_grid(
+    length_um, runs, spacing_um
+):
     """Pure geometry: runs + gaps always sum to the requested length, every
-    gap clears the heads, and the grid-step counts are whole numbers."""
-    info = _res_serpentine_layout(length_um, 0.69, 0.5, runs, (0.19, 2.0), 2.16, 0.005)
+    gap is its own floor rounded up to the grid (plus at most the one
+    remainder step), and the grid-step counts are whole numbers. The floors
+    come from the shapes facing each gap (issue #8651): two contacted heads
+    for ``runs == 2``, a head pad and a headless run on the two outer gaps of
+    a longer fold, and the deck's poly spacing minimum between headless runs."""
+    width_um, poly_min_space_um = 0.69, 0.21
+    info = _res_serpentine_layout(
+        length_um,
+        width_um,
+        spacing_um,
+        runs,
+        (0.19, 2.0),
+        2.16,
+        0.005,
+        poly_min_space_um,
+    )
     s = info["serpentine"]
     assert s["body_length_um"] == pytest.approx(length_um, abs=1e-9)
     assert len(s["gaps_um"]) == runs - 1
-    assert min(s["gaps_um"]) >= info["spacing_um"] - 1e-9
-    assert max(s["gaps_um"]) - min(s["gaps_um"]) <= 0.005 + 1e-9
+    overhang_um = (info["unit"]["pad_height_um"] - width_um) / 2.0
+    head_side_um = max(spacing_um, overhang_um + MIN_SAME_LAYER_SPACING_UM)
+    body_um = max(spacing_um, poly_min_space_um)
+    expected = (
+        [max(spacing_um, 2.0 * overhang_um + MIN_SAME_LAYER_SPACING_UM)]
+        if runs == 2
+        else [head_side_um] + [body_um] * (runs - 3) + [head_side_um]
+    )
+    assert s["gap_floors_um"] == pytest.approx(expected)
+    for gap_um, floor_um in zip(s["gaps_um"], s["gap_floors_um"], strict=True):
+        assert gap_um >= max(spacing_um, floor_um) - 1e-9
+        assert gap_um - floor_um <= 0.005 + 1e-9  # at most the one remainder step
     assert s["run_length_um"] / 0.005 == pytest.approx(
         round(s["run_length_um"] / 0.005)
     )

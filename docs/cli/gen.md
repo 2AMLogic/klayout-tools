@@ -1148,9 +1148,10 @@ is needed, and `klt drc --deck sky130` is clean with no rule waived. Heads,
 contacts and the flavour's implant/precision masks are the straight unit's;
 the precision masks (`rpm`/`urpm`/`psdm`) enclose the whole body. As
 everywhere in this table's "yes" cells, *clean* means this repo's **curated**
-sky130 deck, not the foundry's signoff deck: the default run gap is the
-head-clearance floor below, not a foundry-derived spacing, so pass a wider
-`spacing_um` where margin matters (a 4µm gap was measured clean as well).
+sky130 deck, not the foundry's signoff deck: the default run gaps are the
+head-clearance and poly-spacing floors below, not a foundry-derived spacing
+design, so pass a wider `spacing_um` where margin matters (a 4µm gap was
+measured clean as well).
 
 ```json
 {
@@ -1171,17 +1172,26 @@ head-clearance floor below, not a foundry-derived spacing, so pass a wider
   runs)` however many bridges it has. The generator counts runs and gaps in
   manufacturing-grid steps (the poly `ongrid` step under `snap`, else the
   database unit): every run gets the same length and the gaps absorb the
-  remainder (a gap is at most one step wider than another), so the drawn body
+  remainder (each gap is its own floor plus at most one step), so the drawn body
   length equals `length_um` and the extracted `L` equals it exactly. The
   achieved split is reported in `drc_hints.serpentine` (`runs`,
-  `run_length_um`, `gaps_um`, `head_length_um`, `body_length_um`,
-  `requested_length_um`, `bbox_um`); a body that differs from the request
-  (only possible with `snap: false` and an off-grid `length_um`) also raises a
-  `warnings[]` entry.
-- **`spacing_um` is the run-to-run gap**, widened (and disclosed in
-  `drc_hints.notes`) when the contacted heads — taller than the body on
-  `high`/`xhigh` — would otherwise sit closer than `0.4`µm: `1.19`µm at
-  `xhigh`/`1.41`µm. `drc_hints.min_spacing_um` reports the value used.
+  `run_length_um`, `gaps_um`, `gap_floors_um`, `head_length_um`,
+  `body_length_um`, `requested_length_um`, `bbox_um`); a body that differs from
+  the request (only possible with `snap: false` and an off-grid `length_um`)
+  also raises a `warnings[]` entry.
+- **`spacing_um` is the run-to-run gap**, and the floor under each gap comes
+  from the shapes facing it (issue #8651). `runs: 2` puts the two contacted
+  heads — taller than the body on `high`/`xhigh` — face to face across the
+  only gap, which is widened (and disclosed in `drc_hints.notes`) to keep
+  them `0.4`µm apart: `1.19`µm at `xhigh`/`1.41`µm. A longer fold has each
+  head facing a headless run across its two outer gaps, which keep the head
+  pad `0.4`µm from that run (`0.795`µm at `xhigh`/`1.41`µm), while every
+  interior gap is only floored at the curated deck's minimum poly spacing
+  (`poly.space.1`, `0.21`µm). The same `600`µm `xhigh`/`1.41`µm body is
+  therefore `8.23`µm high in four runs of `0.795`/`0.21`/`0.795`µm gaps
+  rather than the `10.01`µm a uniform `1.19`µm gap gives.
+  `drc_hints.min_spacing_um` reports the smallest floor used;
+  `drc_hints.serpentine.gap_floors_um` reports every gap's.
 - **Compare lengths.** `klt lvs` compares topology only by default; to verify
   `L`/`W` against the schematic request them with `options.compare_parameters`
   (for example `{"res_xhigh_po": ["L", "W"]}`), as for any resistor.
