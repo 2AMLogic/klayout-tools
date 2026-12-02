@@ -535,7 +535,7 @@ def _validate_macro_entry(
             raise PlaceAndRouteError(f"{label}.{key} is required and must be a number")
 
     orientation = macro.get("orientation", "R0")
-    if orientation not in _MACRO_ORIENTATIONS:
+    if not isinstance(orientation, str) or orientation not in _MACRO_ORIENTATIONS:
         raise PlaceAndRouteError(
             f"{label}.orientation must be one of: "
             + ", ".join(sorted(_MACRO_ORIENTATIONS))

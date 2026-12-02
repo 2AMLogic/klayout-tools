@@ -248,10 +248,6 @@
       "lines": 1586
     },
     {
-      "path": "src/klayout_tools/economy.py",
-      "lines": 856
-    },
-    {
       "path": "src/klayout_tools/env_provenance.py",
       "lines": 708
     },
@@ -269,7 +265,7 @@
     },
     {
       "path": "src/klayout_tools/erc.py",
-      "lines": 3513
+      "lines": 3010
     },
     {
       "path": "src/klayout_tools/erc_spec.py",
@@ -533,7 +529,7 @@
     },
     {
       "path": "src/klayout_tools/sim.py",
-      "lines": 8961
+      "lines": 8820
     },
     {
       "path": "src/klayout_tools/sim_batch.py",
