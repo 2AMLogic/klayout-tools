@@ -434,11 +434,9 @@ def _pad_other_block_contact_reason(
 
     On an endpoint block, a pad is allowed to join its own terminal. Reject
     contact with a different component when another logical net has a declared
-    port on that same-layer polygon. Unlabelled components on an endpoint do
-    not establish ownership -- unless every own port of the net on that block
-    is label-derived: there the block's extracted connectivity says what is
-    foreign, so ``endpoints.label_metal`` rejects contact with any of it
-    (#8716). Bystanders retain the whole-block contact check.
+    port on that same-layer polygon. At a label-derived landing the block's
+    extracted connectivity also identifies foreign components, including
+    unlabelled metal (#8716). Bystanders retain the whole-block contact check.
     The separate #1520 self-notch check still checks spacing on the same wire.
 
     Returns the rejection wording naming the pad, the block and the net --
@@ -455,7 +453,9 @@ def _pad_other_block_contact_reason(
             fetch = endpoints.label_metal.get(other_block)
             if endpoint is not None and pad_layer not in endpoint and fetch is None:
                 continue
-            geometry = geometry_for(other_block, pad_layer, scale)
+            geometry = geometry_for(
+                other_block, pad_layer, drawing_dbu if fetch else scale
+            )
             if geometry is None:
                 continue
             dbu = geometry["dbu"]
@@ -471,7 +471,7 @@ def _pad_other_block_contact_reason(
                 hit = geometry["region"].interacting(pad_region)
                 port = contacted_port(hit, dbu, endpoint.get(pad_layer, []))
                 if port is None and fetch is not None:
-                    reason = fetch(pad_layer, dbu, pad_region)
+                    reason = fetch(pad_layer, dbu, pad_region, drop)
                     if reason is not None:
                         return reason
                 if port is None:

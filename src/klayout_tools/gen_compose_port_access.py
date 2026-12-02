@@ -38,6 +38,7 @@ from ._jsonnum import is_finite_number, is_int
 from .decks import UnknownDeckError, get_extraction_deck
 from .gen import GenError
 from .gen_compose_base import GenComposeError
+from .gen_compose_dbu import dbu_matches
 from .gen_compose_port_search import _foreign_metal, _search_landing
 from .gen_compose_routing import (
     _pdk_family,
@@ -296,18 +297,63 @@ class LabelNets:
     Kept past derivation (#8716) so a later pad check can tell a port's own
     metal from foreign metal on *any* plane of the block: a default landing
     draws a via ladder whose pads meet metal only the extracted connectivity
-    can attribute. ``ports`` maps each requested label to its extracted net;
-    every region is in the block's own frame at its own ``dbu``.
+    can attribute. Each port maps to its net, layer and label coordinates
+    in the macro frame on this extraction grid.
     """
 
-    def __init__(self, nets: MacroNets, ports: dict[str, Any]):
-        self.nets = nets
-        self.ports = ports
-        self.dbu = nets.dbu
+    def __init__(
+        self, block_id: str, layout: Any, cell: Any, spec: dict[str, Any], variant: str
+    ) -> None:
+        self.block_id = block_id
+        self.spec = spec
+        self.variant = variant
+        self.nets = MacroNets(layout, cell, variant)
+        labels = _label_candidates(layout, cell, spec["layers"])
+        self.ports = {}
+        for entry in spec["names"]:
+            name = entry["name"]
+            if name not in labels:
+                raise GenComposeError(
+                    f"blocks '{block_id}': ports_from_labels name '{name}' matches "
+                    "no text label on the listed layers"
+                )
+            self.ports[name] = _resolve_label(self.nets, name, labels[name])
+        self._name_by_net: dict[int, str] = {}
+        for name in sorted(self.ports):
+            self._name_by_net.setdefault(self.ports[name][0].cluster_id, name)
+        self._grids: dict[float, LabelNets] = {}
+
+    def on_grid(self, dbu: float, gds_path: str) -> LabelNets:
+        """Extract after rescaling the hierarchy, as the writer places it.
+        Flattening a magnified child on the source grid can round an edge or
+        join conductors that are still separate on the output grid.
+        """
+        from .gen_compose import _rescale_block_layout
+
+        if dbu_matches(dbu, self.nets.dbu):
+            return self
+        if dbu not in self._grids:
+            layout = self.nets.layout.dup()
+            cell = layout.cell(self.nets.cell.name)
+            _rescale_block_layout(layout, cell, dbu, self.block_id, gds_path)
+            self._grids[dbu] = LabelNets(
+                self.block_id, layout, cell, self.spec, self.variant
+            )
+        return self._grids[dbu]
 
     def foreign_metal(self, names: Iterable[str], layer: _LayerPair) -> Any:
         """Metal on ``layer`` outside the nets of the label-derived ``names``."""
-        return _foreign_metal(self.nets, (self.ports[name] for name in names), layer)
+        return _foreign_metal(self.nets, (self.ports[name][0] for name in names), layer)
+
+    def contacted_label(self, hit: Any, layer: _LayerPair) -> str | None:
+        """Look up a contacted polygon's net even when its label is on another plane."""
+        names = []
+        for polygon in hit.each():
+            vertex = polygon.point_hull(0)
+            net = self.nets.probe(layer, vertex.x, vertex.y)
+            if net is not None and net.cluster_id in self._name_by_net:
+                names.append(self._name_by_net[net.cluster_id])
+        return min(names, default=None)
 
 
 def _resolve_label(
@@ -366,21 +412,14 @@ def derive_label_ports(
     src_layout, src_cell = _load_block_cell(
         block_id, {"gds_path": gds_path, "cell_name": cell_name}
     )
-    labels = _label_candidates(src_layout, src_cell, spec["layers"])
-    nets = MacroNets(src_layout, src_cell, variant)
+    label_nets = LabelNets(block_id, src_layout, src_cell, spec, variant)
+    nets = label_nets.nets
     ports: list[dict[str, Any]] = []
     reports: list[dict[str, Any]] = []
     warnings: list[str] = []
-    nets_by_name: dict[str, Any] = {}
     for entry in spec["names"]:
         name = entry["name"]
-        if name not in labels:
-            raise GenComposeError(
-                f"blocks '{block_id}': ports_from_labels name '{name}' matches "
-                "no text label on the listed layers"
-            )
-        net, metal, x, y = _resolve_label(nets, name, labels[name])
-        nets_by_name[name] = net
+        net, metal, x, y = label_nets.ports[name]
         dbu = nets.dbu
         landing = None
         if entry["access"] is not None:
@@ -435,4 +474,4 @@ def derive_label_ports(
                 },
             }
         )
-    return ports, reports, warnings, LabelNets(nets, nets_by_name)
+    return ports, reports, warnings, label_nets

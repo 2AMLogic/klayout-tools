@@ -252,7 +252,7 @@ def test_pad_near_another_nets_port_on_its_endpoint_block(
 LI1_PIN, MET1_PIN, MCON, MET3 = (67, 5), (68, 5), (67, 44), (70, 20)
 
 
-def _compose_labelled(
+def _labelled_request(
     tmp_path,
     *,
     b_box=(0, 0.9, 4.0, 1.04),
@@ -304,54 +304,59 @@ def _compose_labelled(
         names = [{"name": "A", "access": a_access}, *names[1:]]
     pin_layers = [{"layer": 67, "datatype": 5}]
     output = str(tmp_path / "top.gds")
-    result = compose(
-        {
-            "pdk": {"variant": "sky130A", "root": str(tmp_path / "pdk")},
-            "blocks": [
-                {
-                    "id": "u1",
-                    "orientation": u1_orientation,
-                    "cell": {
-                        "gds_path": u1,
-                        "cell_name": "u1",
-                        "ports_from_labels": {
-                            "layers": pin_layers + [{"layer": 68, "datatype": 5}],
-                            "names": names,
-                        },
+    return {
+        "pdk": {"variant": "sky130A", "root": str(tmp_path / "pdk")},
+        "blocks": [
+            {
+                "id": "u1",
+                "orientation": u1_orientation,
+                "cell": {
+                    "gds_path": u1,
+                    "cell_name": "u1",
+                    "ports_from_labels": {
+                        "layers": pin_layers + [{"layer": 68, "datatype": 5}],
+                        "names": names,
                     },
-                },
-                {
-                    "id": "u2",
-                    "cell": {
-                        "gds_path": u2,
-                        "cell_name": "u2",
-                        "ports_from_labels": {"layers": pin_layers, "names": ["Y"]},
-                    },
-                },
-            ],
-            "placement": {
-                "strategy": "explicit",
-                "order": ["u1", "u2"],
-                "target_bbox_um": {
-                    "u1": {"x": u1_at[0], "y": u1_at[1]},
-                    "u2": {"x": 10, "y": 0},
                 },
             },
-            "connectivity": [
-                {
-                    "net": "A",
-                    "pins": [
-                        {"block": "u1", "port": "A"},
-                        {"block": "u2", "port": "Y"},
-                    ],
-                }
-            ],
-            "routing": {"layer_role": "metal4", "width_um": 0.3},
-            "options": {"cell_name": "top", "output": output},
+            {
+                "id": "u2",
+                "cell": {
+                    "gds_path": u2,
+                    "cell_name": "u2",
+                    "ports_from_labels": {"layers": pin_layers, "names": ["Y"]},
+                },
+            },
+        ],
+        "placement": {
+            "strategy": "explicit",
+            "order": ["u1", "u2"],
+            "target_bbox_um": {
+                "u1": {"x": u1_at[0], "y": u1_at[1]},
+                "u2": {"x": 10, "y": 0},
+            },
         },
-        request_dir=str(tmp_path),
-    )
-    return result, run_extract(output, "sky130", top="top")
+        "connectivity": [
+            {
+                "net": "A",
+                "pins": [
+                    {"block": "u1", "port": "A"},
+                    {"block": "u2", "port": "Y"},
+                ],
+            }
+        ],
+        "routing": {"layer_role": "metal4", "width_um": 0.3},
+        "options": {"cell_name": "top", "output": output},
+    }
+
+
+def _run_labelled(tmp_path, request):
+    result = compose(request, request_dir=str(tmp_path))
+    return result, run_extract(request["options"]["output"], "sky130", top="top")
+
+
+def _compose_labelled(tmp_path, **kwargs):
+    return _run_labelled(tmp_path, _labelled_request(tmp_path, **kwargs))
 
 
 def _routed_labels(extracted):

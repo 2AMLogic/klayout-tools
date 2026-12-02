@@ -4,33 +4,29 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Callable
+from functools import cache
 from typing import TYPE_CHECKING, Any
 
 import klayout.db as kdb
 
 from ._unionfind import UnionFind
 from .gen_compose_base import _ORIENTATION_KDB_ARGS, _port_has_geometry
-from .gen_compose_dbu import _integer_ratio, dbu_matches
 
 if TYPE_CHECKING:
     from .gen_compose_port_access import LabelNets
 
 PortLocations = dict[tuple[int, int], list[tuple[str, float, float]]]
 
-#: ``(pad_layer, dbu, pad_region) -> reason | None`` against one endpoint
-#: block's foreign metal, for a net whose pads are checked there (#8716).
-LabelMetal = Callable[[tuple[int, int], float, Any], "str | None"]
+#: Contact on one endpoint block; the drop identifies a ladder's landing site.
+LabelMetal = Callable[[tuple[int, int], float, Any, dict | None], "str | None"]
 
 
 class EndpointBlocks:
     """What a pad of one net must clear on each block hosting its pins.
 
     ``ports`` (issue #7666): the other nets' declared ports, by block and
-    layer. ``label_metal`` (issue #8716): per block whose own ports of this
-    net are all ``ports_from_labels``-derived, the :data:`LabelMetal` lookup
-    against the metal the block's extracted connectivity keeps outside this
-    net. A hand-declared port has no extracted net to exclude, so there the
-    lookup is absent and unlabelled components still establish no ownership.
+    layer. ``label_metal`` checks the extracted connectivity at label-derived
+    landing sites, including blocks that also have hand-declared pins (#8716).
     """
 
     def __init__(
@@ -38,6 +34,18 @@ class EndpointBlocks:
     ):
         self.ports = ports
         self.label_metal = label_metal
+
+
+def _port_locations(block: dict, names: set[str], offset: dict) -> PortLocations:
+    locations: PortLocations = defaultdict(list)
+    for name in sorted(names):
+        port = block["ports"].get(name)
+        if _port_has_geometry(port):
+            layer = port["layer"]
+            locations[layer["layer"], layer["datatype"]].append(
+                (name, port["x_um"] + offset["x"], port["y_um"] + offset["y"])
+            )
+    return locations
 
 
 def endpoint_pad_ports(
@@ -63,24 +71,11 @@ def endpoint_pad_ports(
         endpoints: dict[str, PortLocations] = {}
         label_metal: dict[str, LabelMetal] = {}
         for block in {pin["block"] for pin in entry["pins"]}:
-            own: list[str] = []
-            foreign: PortLocations = defaultdict(list)
-            for name in sorted(pins_by_block[block]):
-                if nets.find((block, name)) == own_net:
-                    own.append(name)
-                    continue
-                port = blocks[block]["ports"].get(name)
-                if not _port_has_geometry(port):
-                    continue
-                layer = port["layer"]
-                foreign[layer["layer"], layer["datatype"]].append(
-                    (
-                        name,
-                        port["x_um"] + offsets[block]["x"],
-                        port["y_um"] + offsets[block]["y"],
-                    )
-                )
-            endpoints[block] = foreign
+            names = pins_by_block[block]
+            own = {name for name in names if nets.find((block, name)) == own_net}
+            endpoints[block] = _port_locations(
+                blocks[block], names - own, offsets[block]
+            )
             fetch = _label_metal_fetch(
                 entry["net"], block, blocks[block], offsets[block], own
             )
@@ -101,87 +96,63 @@ def contacted_port(
     return None
 
 
-def _composed_frame(
-    region: Any, src_dbu: float, dbu: float, block: dict, offset: dict
-) -> Any:
-    """A region of a block's own cell, placed as the writer places the block.
-
-    Rescaled from ``src_dbu`` onto ``dbu`` by the exact integer ratio
-    :func:`reconcile_block_dbu` uses, then oriented and translated like
-    :func:`read_block_layer_geometry`, so a pad compared against it meets the
-    same geometry the composed GDS carries. ``None`` when the two dbus admit
-    no such ratio (the writer rejects that block).
-    """
-    if region.is_empty():
-        return region
-    if not dbu_matches(src_dbu, dbu):
-        coarse, fine = max(src_dbu, dbu), min(src_dbu, dbu)
-        ratio = _integer_ratio(coarse, fine)
-        if ratio is None:
-            return None
-        scale = float(ratio) if src_dbu > dbu else 1.0 / ratio
-        region = region.transformed(kdb.ICplxTrans(scale))
-    rot, mirrx = _ORIENTATION_KDB_ARGS[block.get("orientation", "none")]
-    return region.transformed(
-        kdb.Trans(rot, mirrx, round(offset["x"] / dbu), round(offset["y"] / dbu))
-    )
-
-
 def _label_metal_fetch(
     net_label: str,
     block_id: str,
     block: dict[str, Any],
     offset: dict,
-    own: list[str],
+    own: set[str],
 ) -> LabelMetal | None:
-    """The :data:`LabelMetal` lookup for one endpoint block of ``net_label``,
-    or ``None`` where it cannot apply: the block's ports did not come from
-    ``ports_from_labels``, or one of this net's own ports on it is
-    hand-declared.
-
-    A default landing sits at the label and draws a pad on every plane of its
-    ladder. Only the block's extracted connectivity says whether the metal a
-    pad meets already belongs to the port's net, so the pad is rejected on
-    contact (:func:`contacted_port`'s polygon test, after the
-    ``kdb.Region.interacting`` share-a-point predicate) with anything the
-    extraction keeps outside ``own`` -- the same subtraction the access
-    search's obstacles make, with a labelled component named in the reason
-    even when the request routes nothing to it. Foreign metal is computed
-    once per ``(pad_layer, dbu)`` and placed in the composed frame on the
-    writer's grid.
-    """
+    """Check pad contact against the writer-grid extraction in the macro's frame."""
     label_nets: LabelNets | None = block.get("label_nets")
-    if label_nets is None or any(name not in label_nets.ports for name in own):
+    if label_nets is None:
+        return None
+    derived = own.intersection(label_nets.ports)
+    if not derived:
         return None
     ports = block["ports"]
-    cache: dict[tuple[tuple[int, int], float], tuple[Any, PortLocations]] = {}
+    # A manual pin has no extracted component to exclude. On mixed blocks
+    # apply the check to ladders at the derived sites, including a coincident
+    # pin, without assigning metal to an independent manual landing.
+    mixed = len(derived) != len(own)
 
-    def fetch(pad_layer, dbu, pad_region):
-        if (pad_layer, dbu) not in cache:
-            foreign = _composed_frame(
-                label_nets.foreign_metal(own, pad_layer),
-                label_nets.dbu,
-                dbu,
-                block,
-                offset,
+    @cache
+    def derived_sites(dbu):
+        return {
+            kdb.Point(
+                round((ports[name]["x_um"] + offset["x"]) / dbu),
+                round((ports[name]["y_um"] + offset["y"]) / dbu),
             )
-            if foreign is None:
-                return None
-            cache[pad_layer, dbu] = (
-                foreign,
-                [
-                    (name, port["x_um"] + offset["x"], port["y_um"] + offset["y"])
-                    for name, port in sorted(ports.items())
-                    if name not in own
-                    and _port_has_geometry(port)
-                    and (port["layer"]["layer"], port["layer"]["datatype"]) == pad_layer
-                ],
-            )
-        foreign, named = cache[pad_layer, dbu]
-        hit = foreign.interacting(pad_region)
+            for name in derived
+        }
+
+    declared = _port_locations(
+        block, ports.keys() - label_nets.ports.keys() - own, offset
+    )
+
+    @cache
+    def on_layer(pad_layer, dbu):
+        grid = label_nets.on_grid(dbu, block["gds_path"])
+        rot, mirror = _ORIENTATION_KDB_ARGS[block.get("orientation", "none")]
+        placement = kdb.Trans(
+            rot, mirror, round(offset["x"] / dbu), round(offset["y"] / dbu)
+        )
+        return grid, grid.foreign_metal(derived, pad_layer), placement
+
+    def fetch(pad_layer, dbu, pad_region, drop):
+        if mixed and (
+            drop is None
+            or drop["block_id"] != block_id
+            or pad_region.bbox().center() not in derived_sites(dbu)
+        ):
+            return None
+        grid, foreign, placement = on_layer(pad_layer, dbu)
+        hit = foreign.interacting(pad_region.transformed(placement.inverted()))
         if hit.is_empty():
             return None
-        port = contacted_port(hit, dbu, named)
+        port = grid.contacted_label(hit, pad_layer)
+        if port is None and pad_layer in declared:
+            port = contacted_port(hit.transformed(placement), dbu, declared[pad_layer])
         where = (
             f"port '{block_id}.{port}' on its endpoint block"
             if port

@@ -3309,16 +3309,19 @@ rejected too, since no via ladder reaches the label's metal from it (issue
 role. `routing.layer_role` and `connectivity[]` overrides do not affect this
 search.
 
-**Default landing (no `access`).** The port sits at the label and the router
-draws the via ladder there. Every pad of that ladder, on every plane it lands
-on, is checked against the block's own metal on that plane through the same
-extraction: a pad that touches metal the connectivity keeps outside the port's
-own net fails the leg (`routed: false`, with a `drc_hints.notes[]` reason
-naming the labelled net it would merge with -- even one the request routes
-nothing to -- and the pad's layer) instead of composing a clean report over a
-short `klt extract` reads as one node (issue #8716). Metal already tied to the
-port's own net, by a pre-existing cut, may be landed on; `access` relocates the
-landing past the foreign metal.
+**Default landing (no `access`).** The port sits at the label. On each plane
+of its via ladder, the router checks the pad against the block's metal and
+connectivity on the output GDS grid. This includes a derived landing on a
+block that also has a hand-declared pin on the routed net. The pad may touch
+metal already connected to the port through an existing via.
+
+If a pad touches a separate conductor, the router can retry on a higher
+plane under the usual plane-climb rules. If the leg cannot route, it reports
+`routed: false`. The reason in `drc_hints.notes[]` identifies the pad layer
+and the foreign port when the contacted net has a known name, even if its
+label is on another layer or the request routes nothing to it. For unlabelled
+metal the reason identifies the endpoint block. Use `access` to search for a
+clear landing on the port's net (issue #8716).
 
 **Cut arrays (`via_array`).** `[rows, cols]` makes every hop of the ladder a
 rows x cols cut array centred on the landing point, at a pitch of the cut side
