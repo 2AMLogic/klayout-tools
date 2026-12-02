@@ -42,6 +42,20 @@ not `klt --version`, if you need to detect this kind of drift. See
   as does a `connect: "parallel"`/`stack: 2` bank (its netlist device is the
   whole bank, not a unit).
 
+- **`klt sim --resume` leaves a shard map `--attach` can read** (issue #8440,
+  2026-12-02, no JSON shape change — `batch-shards.json` `schema_version`
+  unchanged): a resumed sharded `batch` run re-split the outstanding units into
+  replacement shards that took indices `0..hosts-1` and overwrote the entries of
+  the shards it had just harvested. The map then described part of the request,
+  so `--attach <batch-shards.json> --collect-partial` given the original request
+  recovered none of the completed units (all `lost_shard`), and a second
+  interruption lost the record of the shards that had finished. The map now
+  keeps the harvested shards after the replacement ones, and `--attach` groups
+  shards by each entry's recorded `units` (checked against `units_sha256`)
+  instead of slicing the request by `hosts`, so contiguous and scattered
+  completed shards are both recovered, in request order, with nothing submitted.
+  `hosts` counts every listed shard; an unresumed map reads exactly as before.
+
 - **`klt sim --resume` / `--attach` no longer reuse Monte Carlo samples drawn
   from another seed** (issue #8390, 2026-11-30, no JSON shape change — `klt
   sim` `schema_version` unchanged): the resume fingerprint keyed the corner
