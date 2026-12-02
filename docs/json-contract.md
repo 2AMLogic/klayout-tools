@@ -2659,6 +2659,11 @@ whether it held. Two variants, distinguished by `kind`:
   integer `expected`/`observed` keys, so a consumer must dispatch on `kind`
   rather than read `expected` blindly.
 
+On a narrowed GF180 native selection (issue #8338) either kind also
+carries `omitted_decks` (`[<str>]`, or `null` when the registry was
+unreadable), and a match whose selection was not fully measured records
+`satisfied: false` with `unsatisfied_reason: "unmeasured_deck_selection"`.
+
 A satisfied assertion of either kind marks the declared categories checked
 and clears the `unmeasured_rule_execution` sentinel; it is caller-supplied
 evidence, not proof of execution (see `docs/cli/drc.md`, "Engine" →
