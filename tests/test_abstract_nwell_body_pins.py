@@ -230,6 +230,30 @@ def test_label_only_extraction_claims_no_nwell_binding(tmp_path):
     assert "cannot be told apart" in excluded["reason"]
 
 
+@pytest.mark.parametrize("metal_name", ["DECOY", "VPWR"])
+def test_misplaced_well_label_over_metal_claims_no_nwell_binding(tmp_path, metal_name):
+    """A `well_label` (64/5) `VPB` text parked off the well, over parent met1
+    named ``metal_name`` (issue #8369): its `nwell` probe misses and the pin
+    can only land through the cross-layer fallback, so it stays unbound -- a
+    rail-named landing must not become a checked `match`."""
+    layout = _synthetic_row()
+    top = layout.cell("top")
+    layout.cell(_SYN_CELL).shapes(layout.layer(64, 5)).insert(
+        kdb.Text("VPB", kdb.Trans(2000, 3300))
+    )
+    top.shapes(layout.layer(68, 20)).insert(kdb.Box(1900, 3200, 6100, 3400))
+    top.shapes(layout.layer(68, 5)).insert(kdb.Text(metal_name, kdb.Trans(2000, 3300)))
+    report, lef = _extract(tmp_path, layout, "sky130", _SYN_CELL, _SYN_LEF)
+    assert all("nwell_body_pins" not in c for c in report["abstracted_cells"])
+    assert NWELL_BODY_BINDING_MARKER not in Path(report["netlist_path"]).read_text()
+    power = _lvs(
+        tmp_path, report, lef, _SYN_CELL, _SYN_PINS, ("A", "Y"), 2, {"VPB": "VPWR"}
+    )
+    assert power["well_pin_method"] is None
+    assert power["unchecked_expected_pins"] == ["VPB"]
+    assert not [f for f in power["findings"] if f["pin"] == "VPB"]
+
+
 def test_label_only_extraction_without_lef_claims_no_nwell_binding(tmp_path):
     report = run_extract(
         _write(tmp_path, _rail_labelled_row(broken_well=True)),

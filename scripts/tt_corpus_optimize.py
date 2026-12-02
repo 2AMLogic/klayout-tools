@@ -15,6 +15,13 @@ prepare requires a fresh directory and retains both requests, reports and
 mapped netlists. Artifact paths are relative to pairs.json. candidate_count
 is raw synthesis evidence for the checker. Only report emits optimized_count
 and delta. Without --verdicts it records every design as excluded.
+
+After each side maps, prepare also times a digest-checked copy of its netlist
+with klt sta under the clock rate the sample records, and keeps the report
+as <side>_sta_report or the reason as <side>_timing_exclusion_reason; a timing
+failure never excludes the pair. report re-verifies those reports and emits
+baseline_worst_slack_ns on every row it can, and optimized_worst_slack_ns with
+slack_delta_ns only for a proven pair. OpenROAD must be on PATH.
 """
 
 from __future__ import annotations
@@ -39,6 +46,7 @@ AREA_SCRIPT = b"strash\ndch -f\nmap -a\n"
 ABC_SCRIPT = {"path": "area.abc", "sha256": hashlib.sha256(AREA_SCRIPT).hexdigest()}
 REQUEST_DIFF = {"synthesis": {"abc_script": ABC_SCRIPT["path"]}}
 SIDES = ("baseline", "candidate")
+CANDIDATE_SLACK = "optimized_worst_slack_ns"
 
 
 def write_json(path: Path, value: dict) -> None:
@@ -50,6 +58,14 @@ def write_json(path: Path, value: dict) -> None:
 
 def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def pinned_openroad(pins: dict) -> str:
+    """The OpenROAD the baseline's slacks were measured with."""
+    version = (pins or {}).get("openroad")
+    if not isinstance(version, str) or not version:
+        raise ValueError("baseline pins lack an OpenROAD identity")
+    return version
 
 
 def map_design(run: Path, row: dict, blob: Path, pins: dict, side: str) -> dict:
@@ -79,12 +95,7 @@ def map_design(run: Path, row: dict, blob: Path, pins: dict, side: str) -> dict:
         and row["baseline_area_um2"] != area
     ):
         raise ValueError("baseline synthesis did not reproduce pinned area_um2")
-    run_id = report["run_id"]
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", run_id):
-        raise ValueError("invalid synthesis run_id")
-    netlist = work / ".klt" / "synthesize" / run_id / f"{top}_synth.v"
-    if sha256(netlist) != report["netlist_sha256"]:
-        raise ValueError(f"{side} netlist differs from its synthesis report")
+    netlist = baseline.mapped_netlist(work, report, top)
     return {
         "top": top,
         f"{side}_netlist": netlist.relative_to(run).as_posix(),
@@ -95,9 +106,32 @@ def map_design(run: Path, row: dict, blob: Path, pins: dict, side: str) -> dict:
     }
 
 
+def time_side(run: Path, row: dict, side: str, pins: dict) -> dict:
+    """Time one mapped side under the indexed clock, keeping the klt sta report."""
+    key = f"{side}_timing_exclusion_reason"
+    period = baseline.clock_period_ns(row.get("clock_hz"))
+    if period is None:
+        return {key: "no positive indexed clock_hz"}
+    sta_dir = run / row["macro"] / f"{side}_sta"
+    try:
+        digest = row[f"{side}_sha256"]
+        openroad = pinned_openroad(pins)
+        sta_report = baseline.time_netlist(
+            run / row[f"{side}_netlist"], digest, row["top"], period, sta_dir
+        )
+        baseline.admitted_slack(sta_report, row["top"], digest, pins, openroad)
+    except baseline.EXCLUSIONS as exc:
+        return {key: str(exc).replace(str(run) + "/", "")}
+    report_file = sta_dir / "report.json"
+    write_json(report_file, sta_report)
+    return {f"{side}_sta_report": report_file.relative_to(run).as_posix()}
+
+
 def prepare(snapshot: dict, cache: Path, run: Path) -> dict:
     run.mkdir(parents=True)
     rows = []
+    # The baseline's OpenROAD times; it does not synthesize.
+    synthesis_pins = {k: v for k, v in snapshot["pins"].items() if k != "openroad"}
     for project in snapshot["designs"]:
         row = project.copy()
         rows.append(row)
@@ -115,10 +149,9 @@ def prepare(snapshot: dict, cache: Path, run: Path) -> dict:
                 raise ValueError("invalid pinned source archive digest")
             for side in SIDES:
                 row.update(
-                    map_design(
-                        run, row, cache / "blobs" / digest, snapshot["pins"], side
-                    )
+                    map_design(run, row, cache / "blobs" / digest, synthesis_pins, side)
                 )
+                row.update(time_side(run, row, side, snapshot["pins"]))
         except (
             OSError,
             KeyError,
@@ -214,13 +247,64 @@ def accepted_measurements(pair: dict, checked: dict, directory: Path) -> dict:
     }
 
 
-def result_row(pair: dict, proofs: list[dict], directory: Path, deck: str) -> dict:
+def verified_slack(pair: dict, side: str, directory: Path, pins: dict) -> float:
+    """Re-verify one stored klt sta report against its netlist digest and the pins."""
+    reason = pair.get(f"{side}_timing_exclusion_reason")
+    path = pair.get(f"{side}_sta_report")
+    if not isinstance(path, str) or not path:
+        raise ValueError(reason or f"missing {side} timing report")
+    digest = pair[f"{side}_sha256"]
+    report_path = directory / path
+    if baseline.sha256(report_path.parent / baseline.STA_NETLIST) != digest:
+        raise ValueError(f"{side} timing netlist changed since klt sta")
+    sta_report = json.loads(report_path.read_text())
+    slack, _ = baseline.admitted_slack(
+        sta_report, pair["top"], digest, pins, pinned_openroad(pins)
+    )
+    return slack
+
+
+def timing_fields(pair: dict, directory: Path, pins: dict, verdict: str) -> dict:
+    """Worst setup slack beside the counts, from the stored klt sta reports.
+
+    The baseline slack stands on its own. The candidate slack and the signed
+    delta, candidate minus baseline, are admitted only for a proven pair; any
+    other outcome names what is missing in timing_exclusion_reason.
+    """
+    slacks = {}
+    reasons = []
+    for side in SIDES:
+        try:
+            slacks[side] = verified_slack(pair, side, directory, pins)
+        except (OSError, KeyError, ValueError, TypeError) as exc:
+            reasons.append(f"{side}: {exc}")
+    if verdict != "equivalent":
+        reasons.append(
+            f"candidate: slack withheld for a pair whose verdict is {verdict}"
+        )
+    fields = {}
+    if "baseline" in slacks:
+        fields["baseline_worst_slack_ns"] = slacks["baseline"]
+    if reasons:
+        return {**fields, "timing_exclusion_reason": "; ".join(reasons)}
+    delta = Decimal(str(slacks["candidate"])) - Decimal(str(slacks["baseline"]))
+    return {
+        **fields,
+        CANDIDATE_SLACK: slacks["candidate"],
+        "slack_delta_ns": float(delta),
+    }
+
+
+def result_row(
+    pair: dict, proofs: list[dict], directory: Path, deck: str, pins: dict
+) -> dict:
     keys = (
         "macro",
         "repo",
         "commit",
         "license",
         "source_sha256",
+        "clock_hz",
         "top",
         "baseline_count",
         "baseline_area_um2",
@@ -236,16 +320,19 @@ def result_row(pair: dict, proofs: list[dict], directory: Path, deck: str) -> di
         verdict = proof["verdict"]
         if verdict not in ("equivalent", "not-equivalent", "unestablished"):
             raise ValueError(f"unknown formal verdict: {verdict!r}")
+        timing = timing_fields(pair, directory, pins, verdict)
         if verdict != "equivalent":
             return {
                 **row,
                 "verdict": verdict,
                 "exclusion_reason": proof.get("exclusion_reason") or verdict,
+                **timing,
             }
         return {
             **row,
             "verdict": verdict,
             **accepted_measurements(pair, proof, directory),
+            **timing,
         }
     except (OSError, KeyError, ValueError, TypeError) as exc:
         row["exclusion_reason"] = str(exc)
@@ -260,14 +347,23 @@ def results(pairs: Path, verdicts: Path | None) -> dict:
             proofs[proof["macro"], proof["commit"]].append(proof)
     deck = ((manifest["pins"] or {}).get("deck") or {}).get("content_hash", "")
     rows = [
-        result_row(pair, proofs[pair["macro"], pair["commit"]], pairs.parent, deck)
+        result_row(
+            pair,
+            proofs[pair["macro"], pair["commit"]],
+            pairs.parent,
+            deck,
+            manifest["pins"],
+        )
         for pair in manifest["designs"]
     ]
     reported = sum("optimized_count" in row for row in rows)
+    timed = sum(CANDIDATE_SLACK in row for row in rows)
     return {
         **manifest,
         "reported": reported,
         "excluded": len(rows) - reported,
+        "timing_reported": timed,
+        "timing_excluded": len(rows) - timed,
         "designs": rows,
     }
 

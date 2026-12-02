@@ -101,7 +101,7 @@ def effective_init(
     return {"source": "home", "lines": None, "sha256": _digest(home)}
 
 
-def warning_for(block: dict[str, Any] | None, *, declared: bool) -> str | None:
+def warning_for(block: dict[str, Any] | None) -> str | None:
     """The stderr warning for ``block``, or ``None`` when no
     ``$HOME/.spiceinit`` is in play (the ordinary case)."""
     if not block or block["source"] in ("runner", "none"):
@@ -124,8 +124,8 @@ def warning_for(block: dict[str, Any] | None, *, declared: bool) -> str | None:
     )
 
 
-def warn(block: dict[str, Any] | None, *, declared: bool) -> None:
-    message = warning_for(block, declared=declared)
+def warn(block: dict[str, Any] | None) -> None:
+    message = warning_for(block)
     if message is not None:
         _warn.warn(message)
 
@@ -143,7 +143,7 @@ def record(
         engine=engine,
         offhost=offhost,
     )
-    warn(block, declared=bool(declared))
+    warn(block)
     return block
 
 

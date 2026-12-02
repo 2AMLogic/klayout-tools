@@ -2634,6 +2634,8 @@ klt signoff --attest 2 --input layout/top.gds --inventory evidence/item2-inv.jso
 
 `checks` is a non-empty list with the same entry shape as item 10 (`name`,
 `argv` run directly with no shell, optional `cwd`, `timeout_s`, `local_only`).
+`takes_candidate` is refused here (exit `1`): the stream attestation mints no
+candidate envelope to hand a command.
 Each command runs after the built-in checks and is recorded in
 `attestation.checks[]` as a `role: "audit"` command check (argv, cwd,
 `exit_status`, `passed`); any non-zero exit makes the envelope `fail` (exit
@@ -2929,12 +2931,17 @@ an inventory the author did not write.
 | | `unbenched_rows`: list of `{"row": "<id>", "issue": <positive int>}` | no | one `unbenched_row` check per entry (role `row`), **passing**: the gap and its owner issue are visible to the grader, not refused. Empty/duplicate `row` or a non-positive `issue` is refused (exit `1`). Whether bench-less rows should fail T1 item 9 is a grading-policy decision this producer does not make. *First ships in 0.9.0; 0.8.0 refuses `unbenched_rows` as an unknown field.* |
 | | `pins`: `{"pdk": {"name", "revision"} \| {"none": true, "reason"}, "tools": {<tool>: <version \| {"from", "key"}>} }` | checked, not structurally required | `pdk.name` and `pdk.revision` non-empty, or, for a partition whose cold start consumes no PDK, the explicit no-PDK form `{"none": true, "reason": "<non-empty>"}` (`pin`, role `pdk`; `none` mixed with `name`/`revision`, or with an empty `reason`, fails; an absent `pdk` still fails -- silence never means "no PDK"; a `pdk` of the wrong type, e.g. a string, fails with an additive `reason` naming the type error rather than reading as missing); `tools` a non-empty map of non-empty versions (`pin`, role `tools`). A missing pin is a **failed check**, not a malformed inventory. Each of `pdk.name`, `pdk.revision` and every `tools.<tool>` value may be a **literal** (checked for shape only -- klt never compares a literal with the thing it names) or a `{"from", "key"}` **reference** resolved from a repo JSON file at attest and `--check` time (issue #5563). Starting in the first release after `v0.9.2`, a declared `tools.klt` is the one exception to shape-only: it also gets a `pin` check with role `tool_version` against the running build. See the item-9 example below. |
 | **10** Repo hygiene | `hygiene`: list of paths — each entry a literal path, a `{"glob": "<pattern>"}` object (schema 2), or a `{"path", "attest": "presence"\|"content"\|"yaml", "select"?}` object (mixing is fine) | yes, non-empty | each file exists (`present`, role `hygiene`); a `"presence"` entry omits `content_hash`, so content edits are not drift; a `"yaml"` entry (optional `select`, item 10 only) binds the canonical parse (`sha256-canonical-yaml-v1`), so comments and reformatting are not drift while a change to the canonical representation of the selected content is |
-| | `checks`: list of `{name, argv, cwd?, local_only?, timeout_s?}` | yes, non-empty | each exits `0` (`command`, role `audit`); `name` must be unique |
+| | `checks`: list of `{name, argv, cwd?, local_only?, takes_candidate?, timeout_s?}` | yes, non-empty | each exits `0` (`command`, role `audit`); `name` must be unique |
 
 A **command** is `{"argv": ["prog", "arg", ...], "cwd": "<repo-relative dir>", "local_only": false}`.
 `local_only` is optional (boolean, default `false`; anything else is refused,
 exit `1`). It marks a command that needs a toolchain the `--check` runner may
 not have (xschem, a PDK): see "CI usage" below.
+`takes_candidate` is optional (boolean, default `false`; anything else is
+refused, exit `1`). It marks a command that audits the committed baseline: it
+runs after every unflagged command, with the envelope being minted staged for
+it as `$KLT_ATTEST_CANDIDATE`. Item 2 refuses it. See "A command that audits
+the committed baseline" below.
 `documented_argv` is optional and accepted **only** on an item-9 `cold_start`
 (a non-empty list of non-empty strings; anything else, including the key on an
 item-1 `derived[].check`, an item-8 `envelope_checks` entry or an item-2/10
@@ -2985,7 +2992,9 @@ live-only; `output_tail` and `hint` are absent unless the check failed in
 this run, while `duration_s` marks every command this run launched. `cwd`
 defaults to the repository root. A command that cannot
 be launched or times out fails its check with `exit_status: null` and
-`error: "launch_failed"`/`"timeout"`.
+`error: "launch_failed"`/`"timeout"`; a `takes_candidate` command that passed
+while its own run moved the envelope it audited fails with `exit_status: 0`
+and `error: "candidate_mismatch"`.
 
 **Path rules.** Every path, including a command's `cwd`, is
 repository-relative. The repository is the nearest ancestor of the inventory
@@ -3766,26 +3775,27 @@ other `--attest` the command runs, and gates, at mint time.
 This makes one case circular. A check that also verifies committed evidence
 *downstream* of the item-10 envelope (a lint for record freshness, or for
 envelope-to-manifest pins) fails whenever a record citing that envelope is
-stale, and such a record cannot be re-minted until the envelope exists. There
-are three ways out:
+stale, and such a record cannot be re-minted until the envelope exists.
+**The supported flow is to let the audit see the envelope being minted**:
+mark that check `takes_candidate: true` (issue #8413). It then runs after
+every unflagged command, with the envelope `--attest` is about to write
+staged for it as `$KLT_ATTEST_CANDIDATE`, and gates exactly as before -- the
+minted envelope must equal the one the audit saw, or the attestation fails
+(see "A command that audits the committed baseline" below). Evaluating the
+project's own record against that candidate is the audit's job; `klt`
+supplies the candidate and nothing else. Reaching the fixed point by hand --
+predicting the passing envelope, committing it, and requiring the real
+`--attest` to reproduce it -- is not a supported flow.
 
-1. Keep the downstream-verifying lint out of the item-10 `checks[]` inventory
-   and run it in CI instead.
-2. Keep it in the inventory and follow the required order: mint item 10 first,
-   on a tree whose baseline still holds, then re-mint the downstream records
-   that cite the new envelope.
-3. When no such tree is left, run the record → envelope → record sequence
-   below.
-
-**Editing an inventoried file leaves no tree for way out no. 2 (issue
-#5538).** Way out no. 2 needs a moment at which the committed record still
-holds. An edit to an inventoried file (or to the inventory itself, which is
-what adding one means) removes it: the envelope must be re-minted and the
-record that cites it goes stale in the same moment. `--attest` then refuses
-to write, because the record it checks is stale, and the record cannot be
-regraded to a correct value, because it grades an envelope that has not been
-rewritten yet. Break the cycle by running the two producers in this order,
-from the deadlocked tree:
+An audit that cannot take the candidate keeps the record → envelope → record
+sequence below (issue #5538). It needs a moment at which the committed record
+still holds, and **editing an inventoried file leaves no such tree**: an edit
+to an inventoried file (or to the inventory itself, which is what adding one
+means) makes the envelope stale and the record that cites it stale in the
+same moment. `--attest` then refuses to write, because the record it checks
+is stale, and the record cannot be regraded to a correct value, because it
+grades an envelope that has not been rewritten yet. Break the cycle by
+running the two producers in this order, from the deadlocked tree:
 
 1. **Regenerate the record.** It grades the item `unmet` with
    `reason: "stale_evidence"` — the honest verdict for an envelope that has
@@ -3812,6 +3822,51 @@ Exit `3` on this shape otherwise reads like any other failing check, so a
 worded conditionally — *if* that record cites this envelope — because the
 manifest named in `argv` is deliberately not parsed; an unrelated failing
 record check therefore gets advice that is still accurate.
+
+#### A command that audits the committed baseline (`takes_candidate`, issue #8413)
+
+A command may declare `"takes_candidate": true` on an item-9 `cold_start`,
+an item-10 `checks[]` entry, an item-1 `derived[].check` or an item-8
+`envelope_checks` entry (optional boolean, default `false`; anything else is
+refused, exit `1`, naming the field). Item 2 refuses it (exit `1`). It marks
+a check that audits the *committed* baseline — one that re-hashes the
+committed envelope against the tree, or re-derives a record that pins the
+envelope's `status` / `passed_count` — and could therefore never pass while
+the envelope is being re-minted. With the flag, `--attest` mints in two
+passes:
+
+1. Every unflagged command runs as usual, once. Each flagged command is not
+   run yet; its check stands in as passed. The envelope assembled this way is
+   the **candidate**: byte for byte what `-o` would write if every flagged
+   command passed and nothing moved.
+2. The candidate's bytes are written to a run-scoped scratch file outside the
+   repository, and each flagged command runs with that file's absolute path in
+   `$KLT_ATTEST_CANDIDATE` (removed when the run ends, on success, failure
+   and timeout alike). The command reads it and evaluates its own record or
+   pin against *that* envelope. It gates exactly as before: a non-zero exit,
+   a launch failure or a timeout fails its check and the envelope (exit `3`,
+   nothing written).
+3. The envelope is assembled again, re-measuring every inventoried file, the
+   input binding and the pins *after* the flagged commands ran, and compared
+   byte for byte with the candidate. Equal: `-o` is the envelope the audit
+   saw. Different — the audit's own run moved an inventoried file — and every
+   flagged check is re-emitted with `exit_status: 0`, `passed: false` and
+   `error: "candidate_mismatch"`, so `status` is `fail` (exit `3`, nothing
+   written). A pass is only ever minted when the audit saw exactly the
+   envelope that gets written.
+
+The flag is recorded on the emitted `attestation.checks[]` entry as
+`"takes_candidate": true`, so it is part of the envelope and of `--check`
+drift; on a carried `local_only` check it is taken from the current
+inventory, like `documented_argv`, so toggling it is drift. `argv` is
+unchanged — the scratch path never enters the envelope — and an unflagged
+command never sees `KLT_ATTEST_CANDIDATE`, not even one inherited from a
+nested attest. **Execution order moves:** flagged commands run after every
+unflagged one, while declaration order inside the envelope does not. An
+inventory without the flag mints the bytes it always did. `--check` takes the
+same path and diffs the result against the committed envelope; a flagged
+`local_only` command is carried, not run, under `--check` and
+`--skip-local-only`, and takes no candidate.
 
 #### Reusing a run from earlier in the same CI job: the ledger (issue #8481)
 
@@ -3847,6 +3902,9 @@ command's working directory and budget exactly as the inventory names them
 (defaults `.` and `1800`); run it from inside the checkout. Every command an
 `--attest` launches while the variable is set is recorded the same way, so a
 second `--attest` in the job reuses the first one's runs without a wrapper.
+
+Commands marked `takes_candidate` always run against the staged envelope. Their
+results are excluded from the cross-process ledger.
 
 **Fail-closed identity.** A record is served only when *all* of these equal
 what was written after the launch that produced it: the checkout (its real

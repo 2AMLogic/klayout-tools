@@ -209,6 +209,9 @@ def _run_command(
     key = (tuple(spec["argv"]), spec["cwd"])
     for channel in (_failed_output, _durations, _reused, _recorded):
         channel.pop(key, None)
+    if spec.get("takes_candidate"):
+        # The staged envelope is an input outside the ledger's tree fingerprint.
+        return _launch(root, spec, key)
     if not reuse:
         return _launch_and_record(root, spec, key)
     recorded = ledger.consult(root, spec)
@@ -243,7 +246,7 @@ def _launch(
             stderr=subprocess.STDOUT,
             timeout=spec.get("timeout_s", _COMMAND_EVIDENCE_TIMEOUT_S),
             check=False,
-            env=command_env(),
+            env=command_env(bool(spec.get("takes_candidate"))),
         )
     except subprocess.TimeoutExpired:
         record_duration(key, started)
@@ -274,9 +277,14 @@ CommandOutcome = tuple[int | None, str | None]
 
 
 def new_command_runner() -> Callable[[str, Mapping[str, Any]], CommandOutcome]:
-    """Share consecutive matching launches within this attestation build."""
+    """Share consecutive matching launches within this attestation build.
+
+    ``takes_candidate`` (issue #8413) is part of the match: a flagged command
+    reads the staged candidate envelope and an unflagged one must never see
+    it, so two declarations with equal ``argv`` but different flags are two
+    launches, in either order."""
     reset_command_side_channels()
-    previous: tuple[str, str, tuple[str, ...], float] | None = None
+    previous: tuple[str, str, tuple[str, ...], float, bool] | None = None
     outcome: CommandOutcome = (None, None)
 
     def run(root: str, spec: Mapping[str, Any]) -> CommandOutcome:
@@ -286,6 +294,7 @@ def new_command_runner() -> Callable[[str, Mapping[str, Any]], CommandOutcome]:
             spec["cwd"],
             tuple(spec["argv"]),
             spec.get("timeout_s", _COMMAND_EVIDENCE_TIMEOUT_S),
+            bool(spec.get("takes_candidate")),
         )
         if key != previous:
             outcome = _run_command(root, spec)

@@ -255,10 +255,16 @@ def test_every_job_except_the_unconditional_ones_skips_through_the_probe(
             assert COVERED not in job.get("if", ""), name
             continue
         assert "main-coverage" in _needs(job), name
-        assert job["if"].strip() in (
-            f"!cancelled() && {COVERED}",
-            f"always() && {COVERED}",
-        ), name
+        if name in {"native", "native-statime", "native-techmap", "native-wave"}:
+            assert job["if"] == (
+                f"!cancelled() && {COVERED} "
+                "&& needs.native-changes.outputs.changed != 'false'"
+            ), name
+        else:
+            assert job["if"].strip() in (
+                f"!cancelled() && {COVERED}",
+                f"always() && {COVERED}",
+            ), name
 
 
 def test_the_coverage_probe_runs_on_every_event_and_only_reads():

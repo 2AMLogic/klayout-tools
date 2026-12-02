@@ -17,6 +17,7 @@ import sys
 
 import pytest
 
+from klayout_tools import signoff_attest_command as attest_command
 from klayout_tools.signoff_attest import build_attestation, render_envelope
 from test_signoff_attest_command_dedupe import _arm, _divider
 from test_signoff_attest_ledger import (
@@ -285,3 +286,17 @@ def test_a_skipped_local_only_command_neither_reads_nor_writes_the_ledger(
     )
     assert ac_entry.read_bytes() == before  # neither read nor rewritten
     assert len(_entries(ledger)) == 2  # only tran's launch was recorded
+
+
+def test_candidate_audit_stays_outside_the_run_ledger(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    consult = Mock(wraps=attest_command.ledger.consult)
+    record = Mock(wraps=attest_command.ledger.record)
+    monkeypatch.setattr(attest_command.ledger, "consult", consult)
+    monkeypatch.setattr(attest_command.ledger, "record", record)
+    _ledger(tmp_path, monkeypatch)
+    spec = {"argv": [sys.executable, "-c", "pass"], "cwd": ".", "takes_candidate": True}
+    assert attest_command._run_command(str(tmp_path), spec) == (0, None)
+    consult.assert_not_called()
+    record.assert_not_called()
