@@ -12636,11 +12636,11 @@ def test_build_device_binding_map_derived_fallback_shape():
         "sky130_fd_pr__nfet_05v0_nvt",
         "sky130_fd_pr__nfet_01v8_lvt",
         "sky130_fd_pr__pfet_01v8_lvt",
+        "sky130_fd_pr__pfet_01v8_hvt",  # Read-only HVT model (#8306).
         "sky130_fd_pr__res_generic_po",
         "sky130_fd_pr__res_high_po",
         "sky130_fd_pr__res_xhigh_po",
-        # Fixed-width wrapper family (issue #2459) -- curated, not derived
-        # (see `_RESISTOR_FIXED_WIDTH_TABLE`), like the flavours above.
+        # Fixed-width wrappers come from _RESISTOR_FIXED_WIDTH_TABLE (#2459).
         "sky130_fd_pr__res_high_po_0p35",
         "sky130_fd_pr__res_high_po_0p69",
         "sky130_fd_pr__res_high_po_1p41",
