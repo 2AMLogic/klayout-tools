@@ -49,10 +49,7 @@ def geometry_dbox(cellview: Any) -> Any:
         if index not in reachable:
             continue
         current = layout.cell(index)
-        box = kdb.Box()
-        for layer_index in layer_indexes:
-            for shape in current.shapes(layer_index).each(flags):
-                box += shape.bbox()
+        box = _own_shapes_box(current, layer_indexes, flags)
         for inst in current.each_inst():
             child = boxes.get(inst.cell_index)
             if child is None or child.empty():
@@ -68,6 +65,18 @@ def geometry_dbox(cellview: Any) -> Any:
     if extent is None or extent.empty():
         return None
     return extent.to_dtype(layout.dbu)
+
+
+def _own_shapes_box(cell: Any, layer_indexes: list[int], flags: int) -> Any:
+    """The bounding box of ``cell``'s own (not its children's) non-text
+    shapes, in the cell's coordinates."""
+    import klayout.db as kdb
+
+    box = kdb.Box()
+    for layer_index in layer_indexes:
+        for shape in cell.shapes(layer_index).each(flags):
+            box += shape.bbox()
+    return box
 
 
 def _instance_box(array: Any, child: Any, exact: Any) -> Any:

@@ -18,6 +18,7 @@ import pytest
 
 from klayout_tools.cli import main
 from klayout_tools.render import RenderError, render_report
+from klayout_tools.render_fit import geometry_dbox
 
 #: `zoom_box()` snaps to whole pixels; 1 um is far below any effect asserted.
 _TOL_UM = 0.5
@@ -191,6 +192,45 @@ def test_geometry_fit_is_exact_at_any_rotation(tmp_path, angle, mag, arrayed):
 
     assert fitted["actual_extent"] == pytest.approx(
         cropped["actual_extent"], abs=_TOL_UM
+    )
+
+
+def test_repeated_rotated_placements_reuse_one_exact_measurement():
+    """Non-orthogonal placements sharing a rotation are measured once and
+    shifted per placement (PR #8732 review): the cached result must still
+    match the flattened geometry for placements at different offsets, and a
+    mirrored placement at the same angle must not reuse the unmirrored one."""
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    top = layout.create_cell("TOP")
+    child = layout.create_cell("C")
+    metal = layout.layer(68, 20)
+    child.shapes(metal).insert(kdb.DBox(0, 0, 1, 1))
+    child.shapes(metal).insert(kdb.DBox(100, 100, 101, 101))
+    child.shapes(metal).insert(kdb.DBox(100, 0, 101, 1))
+    for x, y, mirror in ((0, 0, False), (-400, 250, False), (350, -120, True)):
+        top.insert(
+            kdb.DCellInstArray(
+                child.cell_index(), kdb.DCplxTrans(1.0, 30.0, mirror, x, y)
+            )
+        )
+    top.shapes(metal).insert(kdb.DText("far", 900, 900))
+
+    class _CellView:
+        cell = top
+
+        def layout(self):
+            return layout
+
+    got = geometry_dbox(_CellView())
+
+    top.flatten(True)
+    flat = kdb.Box()
+    for shape in top.shapes(metal).each(kdb.Shapes.SAll - kdb.Shapes.STexts):
+        flat += shape.bbox()
+    want = flat.to_dtype(layout.dbu)
+    assert (got.left, got.bottom, got.right, got.top) == pytest.approx(
+        (want.left, want.bottom, want.right, want.top), abs=0.002
     )
 
 
