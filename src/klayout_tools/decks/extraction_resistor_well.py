@@ -10,7 +10,10 @@ conductor is cut into heads:
   terminal is then the well conductor itself, never the substrate
   placeholder. The well joins its contacted tap, which is
   ``AND(tap_requires) AND layer - OR(tap_excludes)`` read from the drawn
-  layers, and the tap joins ``contact``.
+  layers, less every tap shape touching a ``tap_not_interacting`` layer (a
+  gated diffusion is a MOS source/channel/drain, never a tap). The tap
+  joins ``contact``. The well is set up only when an inside body was
+  recognised, so a layout without one keeps its nets.
 
 A body crossing the well boundary passes neither test, so an outside/inside
 sibling pair extracts no device for it. A plain ``excludes`` subtraction
@@ -38,6 +41,7 @@ class ResistorWell:
     inside: bool = False
     tap_requires: tuple[tuple[int, int], ...] = ()
     tap_excludes: tuple[tuple[int, int], ...] = ()
+    tap_not_interacting: tuple[tuple[int, int], ...] = ()
 
     def __post_init__(self) -> None:
         if self.inside and not self.tap_requires:
@@ -45,7 +49,12 @@ class ResistorWell:
 
     def layers(self) -> tuple[tuple[int, int], ...]:
         """Every drawn layer this declaration reads."""
-        return (self.layer, *self.tap_requires, *self.tap_excludes)
+        return (
+            self.layer,
+            *self.tap_requires,
+            *self.tap_excludes,
+            *self.tap_not_interacting,
+        )
 
 
 def check_resistor_well(resistor: Any) -> None:

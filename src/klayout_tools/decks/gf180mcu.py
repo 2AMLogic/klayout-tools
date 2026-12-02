@@ -3069,6 +3069,7 @@ _DNWELL_INSIDE = ResistorWell(
     inside=True,
     tap_requires=((22, 0), (32, 0)),  # Comp, Nplus
     tap_excludes=((204, 0), (110, 5)),  # LVPWELL, RES_MK
+    tap_not_interacting=((30, 0),),  # Poly2: gated N+ is a MOS, not a tap
 )
 
 
@@ -3077,8 +3078,7 @@ def _high_sheet_poly(dualgate: bool, inside: bool) -> ResistorDevice:
 
     SAB is required outside DNWELL only (the `_dw` bodies drop `.and(sab)`);
     Dualgate selects the 6.0 V area (#8351); a body crossing the DNWELL edge
-    is neither (#8355). W is the substrate outside, the DNWELL net inside.
-    """
+    is neither (#8355). W is the substrate outside, the DNWELL net inside."""
     suffix = ("_6p0" if dualgate else "") + ("_dw" if inside else "")
     dualgate_layer = ((55, 0),)  # Dualgate
     return ResistorDevice(

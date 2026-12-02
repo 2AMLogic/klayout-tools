@@ -13,7 +13,7 @@ terminal.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING
 
 from ._layout import region as _region
@@ -55,12 +55,17 @@ def classify_bodies(
 
 
 def _well_tap(layout: kdb.Layout, top_cell: kdb.Cell, well: ResistorWell) -> kdb.Region:
-    """``AND(tap_requires) AND layer - OR(tap_excludes)`` from drawn layers."""
+    """``AND(tap_requires) AND layer - OR(tap_excludes)`` from drawn layers,
+    less each merged tap shape touching a ``tap_not_interacting`` layer: a
+    diffusion a gate crosses is a MOS source/channel/drain, not a tap."""
     tap = _region(layout, top_cell, well.layer)
     for layer in well.tap_requires:
         tap = tap & _region(layout, top_cell, layer)
     for layer in well.tap_excludes:
         tap = tap - _region(layout, top_cell, layer)
+    tap = tap.merged()
+    for layer in well.tap_not_interacting:
+        tap = tap.not_interacting(_region(layout, top_cell, layer))
     return tap
 
 
@@ -71,10 +76,12 @@ def register_resistor_wells(
     deck: ExtractionDeck,
     contact: kdb.Region,
     flavour_body: Mapping[str, kdb.Region],
+    recognised: Iterable[ResistorDevice],
 ) -> dict[ResistorWell, tuple[kdb.Region, kdb.Region]]:
     """Register and connect the conductor of each distinct inside-well
-    declaration in ``deck.resistors``. Returns ``{declaration: (conductor,
-    tap)}``.
+    declaration among the ``recognised`` resistor entries (those with a
+    body). Returns ``{declaration: (conductor, tap)}``. A layout with no
+    inside-well body registers nothing, so its nets are unchanged.
 
     The conductor is connected to its tap, the tap to ``contact``. A MOS
     flavour whose ``body`` is the same layer (gf180mcu's LDPMOS DNWELL,
@@ -82,7 +89,7 @@ def register_resistor_wells(
     The returned regions must stay referenced while ``l2n`` is alive.
     """
     wells: dict[ResistorWell, tuple[kdb.Region, kdb.Region]] = {}
-    for spec in deck.resistors:
+    for spec in recognised:
         well = spec.well
         if well is None or not well.inside or well in wells:
             continue

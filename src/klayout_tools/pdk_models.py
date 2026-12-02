@@ -1060,7 +1060,7 @@ _RESISTOR_MODEL_TABLE: dict[tuple[str, str], dict[str, str]] = {
 #: ``efuse`` (#4312, ``.subckt efuse in out pblow=0``) takes no geometry. The
 #: six DNWELL high-sheet names (#8355) are runset-only (no ``sm141064.ngspice``
 #: model) and keep ``r_length``/``r_width``, so R comes from geometry.
-_GF180_DW = (f"ppolyf_u_{v}{s}_dw" for v in ("1k", "2k", "3k") for s in ("", "_6p0"))
+_GF180_DW = [f"ppolyf_u_{v}{s}_dw" for v in ("1k", "2k", "3k") for s in ("", "_6p0")]
 _RESISTOR_READ_ONLY_TABLE: dict[tuple[str, str], dict[str, str]] = {
     ("gf180mcu", "gf180mcu"): {"efuse": "efuse", **{n: n for n in _GF180_DW}},
 }

@@ -6868,7 +6868,7 @@ def _extract_netlist(
     # body is never `connect`ed: that is what stops it being a short. `W` is
     # the substrate placeholder, or an inside-well entry's well (#8355).
     resistor_wells = register_resistor_wells(
-        l2n, layout, top_cell, deck, contact, flavour_body
+        l2n, layout, top_cell, deck, contact, flavour_body, (r[0] for r in resistors)
     )
     for index, (spec, body, terminal, split) in enumerate(resistors):
         l2n.register(body, f"res{index}_body")

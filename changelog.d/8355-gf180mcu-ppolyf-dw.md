@@ -6,8 +6,9 @@
   selected by `poly_res` as the foundry runset does with
   `consider_dn_dw_features=true`. SAB is not required inside DNWELL. Its
   third terminal `w` is the DNWELL net, which a contacted N+ tap (Comp and
-  Nplus inside DNWELL, outside LVPWELL and RES_MK) names; it is no longer the
-  substrate. A body that crosses the DNWELL edge used to extract as a shorter
+  Nplus inside DNWELL, outside LVPWELL and RES_MK, and not touching Poly2)
+  names; it is no longer the substrate. The well and tap are only set up when
+  a `_dw` body exists, so layouts without one keep their nets. A body that crosses the DNWELL edge used to extract as a shorter
   substrate resistor (750 or 500 ohm for a 1,000 ohm body). It now extracts no
   resistor, like the runset, and the existing unclaimed-marker warning
   reports it. A well beside the body or touching its edge leaves the
