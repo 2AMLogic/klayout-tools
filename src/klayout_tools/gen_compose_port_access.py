@@ -22,19 +22,23 @@ The derived port is reported on the net's own layer, so the router's existing
 via-drop ladder draws the stack at the chosen point; the search only decides
 *where* that is legal. The search is grid-based, bounded and deterministic:
 candidates are ranked by distance to the label (ties by ``x`` then ``y``).
+The extraction itself is returned too (:class:`LabelNets`): a port derived
+without an ``access`` block lands at its label, and the ladder's intermediate
+pads are checked against the block's foreign metal through it (#8716).
 
 Loading the source cell defers to the composer when layout geometry is needed.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 from ._jsonnum import is_finite_number, is_int
 from .decks import UnknownDeckError, get_extraction_deck
 from .gen import GenError
 from .gen_compose_base import GenComposeError
-from .gen_compose_port_search import _search_landing
+from .gen_compose_port_search import _foreign_metal, _search_landing
 from .gen_compose_routing import (
     _pdk_family,
 )
@@ -286,6 +290,26 @@ class MacroNets:
         return shapes
 
 
+class LabelNets:
+    """The extraction behind one ``ports_from_labels`` block's derived ports.
+
+    Kept past derivation (#8716) so a later pad check can tell a port's own
+    metal from foreign metal on *any* plane of the block: a default landing
+    draws a via ladder whose pads meet metal only the extracted connectivity
+    can attribute. ``ports`` maps each requested label to its extracted net;
+    every region is in the block's own frame at its own ``dbu``.
+    """
+
+    def __init__(self, nets: MacroNets, ports: dict[str, Any]):
+        self.nets = nets
+        self.ports = ports
+        self.dbu = nets.dbu
+
+    def foreign_metal(self, names: Iterable[str], layer: _LayerPair) -> Any:
+        """Metal on ``layer`` outside the nets of the label-derived ``names``."""
+        return _foreign_metal(self.nets, (self.ports[name] for name in names), layer)
+
+
 def _resolve_label(
     nets: MacroNets, name: str, entries: list[tuple[_LayerPair, int, int]]
 ) -> tuple[Any, _LayerPair, int, int]:
@@ -331,10 +355,12 @@ def derive_label_ports(
     spec: dict[str, Any],
     variant: str,
     pad_override_um: float | None = None,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str], LabelNets]:
     """Resolve ``spec`` (from :func:`parse_ports_from_labels`) against the
-    cell in ``gds_path``. Returns ``(ports, reports, warnings)`` in
-    ``names`` order, in the block's own (un-oriented, un-translated) frame."""
+    cell in ``gds_path``. Returns ``(ports, reports, warnings, label_nets)``
+    in ``names`` order, in the block's own (un-oriented, un-translated)
+    frame; ``label_nets`` is the extraction the ports were resolved through,
+    kept for the pad checks :mod:`.gen_compose_pad_ports` runs later."""
     from .gen_compose import _load_block_cell
 
     src_layout, src_cell = _load_block_cell(
@@ -345,6 +371,7 @@ def derive_label_ports(
     ports: list[dict[str, Any]] = []
     reports: list[dict[str, Any]] = []
     warnings: list[str] = []
+    nets_by_name: dict[str, Any] = {}
     for entry in spec["names"]:
         name = entry["name"]
         if name not in labels:
@@ -353,6 +380,7 @@ def derive_label_ports(
                 "no text label on the listed layers"
             )
         net, metal, x, y = _resolve_label(nets, name, labels[name])
+        nets_by_name[name] = net
         dbu = nets.dbu
         landing = None
         if entry["access"] is not None:
@@ -407,4 +435,4 @@ def derive_label_ports(
                 },
             }
         )
-    return ports, reports, warnings
+    return ports, reports, warnings, LabelNets(nets, nets_by_name)

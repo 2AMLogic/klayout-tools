@@ -3309,6 +3309,17 @@ rejected too, since no via ladder reaches the label's metal from it (issue
 role. `routing.layer_role` and `connectivity[]` overrides do not affect this
 search.
 
+**Default landing (no `access`).** The port sits at the label and the router
+draws the via ladder there. Every pad of that ladder, on every plane it lands
+on, is checked against the block's own metal on that plane through the same
+extraction: a pad that touches metal the connectivity keeps outside the port's
+own net fails the leg (`routed: false`, with a `drc_hints.notes[]` reason
+naming the labelled net it would merge with -- even one the request routes
+nothing to -- and the pad's layer) instead of composing a clean report over a
+short `klt extract` reads as one node (issue #8716). Metal already tied to the
+port's own net, by a pre-existing cut, may be landed on; `access` relocates the
+landing past the foreign metal.
+
 **Cut arrays (`via_array`).** `[rows, cols]` makes every hop of the ladder a
 rows x cols cut array centred on the landing point, at a pitch of the cut side
 plus the via layer's `space` rule (rounded up to twice the manufacturing grid so
