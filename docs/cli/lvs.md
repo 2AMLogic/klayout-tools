@@ -6281,6 +6281,18 @@ status: drifted
 ```
 
 A missing include is `unverifiable` (exit 4), like any other missing input.
+So is an include the report hashed but recorded `scope: "external"` with no
+path (issue #8547) -- one outside the report's git repository, for which no
+repo-relative path can be written. Its content *was* pinned, so `--check`
+does not file it under `skipped` as never covered: its `checks[]` entry has
+`actual: null`, `status: "unverifiable"` and a `reason`, and unless another
+check drifted the report is `unverifiable` (exit 4), whether or not that
+include changed. The trade-off is deliberate: a report whose layout netlist
+includes a file outside the repository exits 4 under plain `--check` even
+when untouched. To verify such a report, re-anchor the walk with
+`--layout <netlist>`, and add `--reference <ref>` when the top-level inputs
+are outside the repository too (their recorded paths are equally
+unresolvable).
 Without `--layout`, recorded includes are checked at their recorded paths.
 With `--layout <B>`, the include directives are re-walked from `<B>` by the
 same resolver the report was produced with (relative includes resolve from
@@ -6291,9 +6303,9 @@ and an include that cannot be read leaves the report `unverifiable`. Coverage th
 additive `skipped` list (`{"field", "reason"}` entries, the shape `klt sim
 --check` uses) and does not change `status`, which is decided by the checks
 that ran, exactly the top-level-only check such a report always had. That
-covers a recorded `layout_netlist_closure_error`, an include recorded unhashed
-(a `$VAR` or `$PDK_ROOT` target), and a `scope: "external"` include with no
-path in this checkout. A report with neither key (a `layout.file` report, or
+covers a recorded `layout_netlist_closure_error` and an include recorded
+unhashed (a `$VAR` or `$PDK_ROOT` target): no hash was ever recorded for
+those. A report with neither key (a `layout.file` report, or
 one written before #8424) checks exactly as before and has no `skipped` key.
 `--rerun` does not count a fresh report's added closure as drift against such
 a report.
