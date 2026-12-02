@@ -15,8 +15,8 @@ The two verification entry points take the request loader / proof runner as
 arguments (:func:`check_equiv_report_with`, :func:`rerun_equiv_report_with`),
 so the public ``equiv.check_equiv_report`` / ``equiv.rerun_equiv_report``
 stay thin wrappers that pass their own module-level ``load_request_arg`` /
-``run_equiv`` -- no import of ``equiv`` and no ``_paths._load_request_json``
-grant needed here.
+``run_equiv`` -- no import of ``equiv`` and no ``_paths.load_request_json``
+import needed here.
 """
 
 from __future__ import annotations
