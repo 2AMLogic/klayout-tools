@@ -703,6 +703,7 @@
         "klayout_tools.cli.pdk_cmd",
         "klayout_tools.cli.pdk_expect",
         "klayout_tools.cli.pdk_osdi_cmd",
+        "klayout_tools.cli.pdk_text",
         "klayout_tools.pdk_osdi",
         "klayout_tools.decks",
         "klayout_tools.decks.asap7",
