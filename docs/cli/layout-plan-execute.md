@@ -498,9 +498,11 @@ The top cell's text is the block's interface and nothing else:
   can be used as a block without editing its labels. KLayout's SPICE reader
   upper-cases every net name, so the spelling is read from the header text
   itself, including a port continued onto a `+` line and ahead of any
-  `name=value` parameters. A header that cannot be read from the netlist file
-  (the circuit comes from an `.include`) or whose ports do not line up with the
-  reader's pins falls back to the upper-case digest name.
+  `name=value` parameters. KLayout decodes SPICE quotes and escapes, so
+  `"d1"` labels the GDS `d1`, and `\$1` labels it `$1`. A header that cannot be
+  read from the netlist file (the circuit comes from an `.include`) or whose
+  ports do not line up with the reader's pins falls back to the upper-case
+  digest name.
 - **Internal nets get none.** A routed net that is not a port (`RC`, `RCB` in the
   glitch-filter fixture) is still routed, and still appears in `nets[]`, but is
   not labelled: it extracts as an anonymous net and `klt lvs` matches it by
@@ -514,7 +516,9 @@ The top cell's text is the block's interface and nothing else:
   `routing.nets` override key uses the digest's upper-case net name (`VBIAS`,
   `VDD33`); only the text written into the stream follows the header. A
   prebuilt digest without port spellings still executes, labelling its ports by
-  the names it has.
+  the names it has. If two distinct nets share a canonical key (for example
+  `Out.A` and `Out_A` both become `OUT_A`), validation reports the ambiguous
+  key before generating a layout.
 
 `pins[].labelled` is read back from the labels actually written, not from what
 was requested. For a promoted port it is `true` when a label exists in the stream

@@ -28,7 +28,7 @@ private-symbol grant.
 ``nets[]``: ``{"name", "is_pin", "terminals": [{"device", "terminal"}, ...]}``,
 plus ``"port_name"`` on a port net whose ``.subckt`` header spelling could be
 read (issue #8617): ``name`` is KLayout's upper-cased canonical key, ``port_name``
-is the token the header wrote (``flag_in`` for ``FLAG_IN``). It is absent for
+is the header's spelling after SPICE quoting and escaping are decoded. It is absent for
 an internal net and whenever the header cannot be read from the file itself
 (a circuit pulled in through ``.include``) or its tokens do not line up with
 the circuit's pins, so a consumer falls back to ``name``.
@@ -82,51 +82,61 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any
 
-from ._spice_text import logical_lines
-from ._spice_tokens import spice_nodes, split_spice_tokens
+from ._spice_text import fold_spice_continuations
+from ._spice_tokens import split_spice_tokens
 from ._text import read_text
 from .extract_base import spice_safe_net_name
 
 if TYPE_CHECKING:
     import klayout.db as kdb
 
-#: A ``.subckt`` header card (comments already stripped, ``+`` folded).
-_SUBCKT_HEADER = re.compile(r"^\.subckt\s+(?P<body>\S.*)$", re.IGNORECASE)
+#: The circuit name can itself be quoted. Leave the port list intact for KLayout.
+_SUBCKT_HEADER = re.compile(
+    r"""^\.subckt\s+("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\S+)\s*(.*)$""",
+    re.IGNORECASE,
+)
 
 
-def _net_digest_name(net: kdb.Net) -> str:
-    return spice_safe_net_name(net.expanded_name())
-
-
-def _header_port_tokens(path: str, circuit_name: str) -> list[str] | None:
-    """The port tokens ``circuit_name``'s ``.subckt`` header spells in the
-    file at ``path``, in header order; ``None`` when no such header is there.
-
-    ``NetlistSpiceReader`` upper-cases every name it reads, so the reader's
-    own circuit and net names cannot say how the netlist spelled a port. The
-    header text can. The circuit is matched case-insensitively, and ignoring
-    the ``(PARAMS)`` suffix KLayout appends to a header that carries
-    parameters. Ports end at the first ``name=value`` or ``params:`` token.
-    A circuit defined in an ``.include``d file has no header in ``path``;
-    that is ``None`` here, not an error.
-    """
+def _header_port_tokens(
+    path: str, circuit_name: str, reader: kdb.NetlistSpiceReaderDelegate
+) -> list[str] | None:
+    """Recover the selected header's positional tokens in their original case."""
     text = read_text(path)
     if text is None:
         return None
-    wanted = circuit_name.split("(", 1)[0].lower()
-    for line in logical_lines(text):
-        match = _SUBCKT_HEADER.match(line)
-        if match is None:
-            continue
-        tokens = split_spice_tokens(match.group("body"))
-        if tokens and tokens[0].lower() == wanted:
-            ports: list[str] = []
-            for token in tokens[1:]:
-                if "=" in token or token.lower() in ("params:", "param:"):
-                    break
-                ports.append(token)
-            return spice_nodes(ports)
+    wanted = circuit_name.split("(", 1)[0].upper()
+    # Fold before interpreting comments: a semicolon inside a quoted name
+    # is data, and KLayout reads a comment before a continuation as one tail.
+    for card in fold_spice_continuations(text.splitlines()):
+        match = _SUBCKT_HEADER.match(card.lstrip())
+        if match and reader.translate_net_name(match[1].upper()) == wanted:
+            return _source_port_tokens(match[2], reader)
     return None
+
+
+def _source_port_tokens(
+    fields: str, reader: kdb.NetlistSpiceReaderDelegate
+) -> list[str]:
+    """KLayout parses header arguments just like element components. Its tokens
+    retain quotes and escapes but are upper-cased. Take the corresponding span
+    of source for each positional argument before the parameter tail.
+    """
+    ports = []
+    pos = 0
+    positional = reader.parse_element_components(fields, {}).strings
+    for field in positional:
+        while pos < len(fields) and fields[pos].isspace():
+            pos += 1
+        token = fields[pos : pos + len(field)]
+        if token.upper() != field:
+            # With assignments between ports the positional fields are no
+            # longer a prefix. Recover exact token spellings where available,
+            # keeping KLayout's positional list as the interface in all cases.
+            source = {t.upper(): t for t in reversed(split_spice_tokens(fields))}
+            return [source.get(name, name) for name in positional]
+        ports.append(token)
+        pos += len(field)
+    return ports
 
 
 def _port_spellings(circuit: kdb.Circuit, path: str) -> dict[str, str] | None:
@@ -134,20 +144,23 @@ def _port_spellings(circuit: kdb.Circuit, path: str) -> dict[str, str] | None:
     or could not be reconciled with the reader. An empty mapping is a known
     interface with no connected ports.
     """
-    tokens = _header_port_tokens(path, circuit.name)
+    import klayout.db as kdb
+
+    reader = kdb.NetlistSpiceReaderDelegate()
+    tokens = _header_port_tokens(path, circuit.name, reader)
     if tokens is None:
         return None
     # A .global can add pins in KLayout. Resolve the declared tokens by pin
-    # name, then follow each pin to its net (the digest's connectivity key).
+    # name, then follow each pin to its net (its identity before canonicalization).
     pins = {pin.name(): pin for pin in circuit.each_pin()}
     spellings: dict[str, str] = {}
     for token in tokens:
-        pin = pins.get(token.upper())
+        pin = pins.get(reader.translate_net_name(token.upper()))
         if pin is None:
             return None
         net = circuit.net_for_pin(pin.id())
         if net is not None:
-            spellings.setdefault(_net_digest_name(net), token)
+            spellings.setdefault(net.expanded_name(), reader.translate_net_name(token))
     return spellings
 
 
@@ -158,7 +171,7 @@ def _device_digest(device: kdb.Device) -> dict[str, Any]:
     for terminal_def in device_class.terminal_definitions():
         net = device.net_for_terminal(terminal_def.id())
         terminals[terminal_def.name] = (
-            _net_digest_name(net) if net is not None else None
+            spice_safe_net_name(net.expanded_name()) if net is not None else None
         )
 
     params: dict[str, float] = {}
@@ -183,15 +196,15 @@ def _net_digest(net: kdb.Net, port_spellings: dict[str, str]) -> dict[str, Any]:
     ]
     terminals.sort(key=lambda entry: (entry["device"], entry["terminal"]))
 
-    name = _net_digest_name(net)
+    reader_name = net.expanded_name()
     entry: dict[str, Any] = {
-        "name": name,
+        "name": spice_safe_net_name(reader_name),
         "is_pin": net.pin_count() > 0,
         "terminals": terminals,
     }
     # Additive (#8617): only a port whose header spelling was recovered.
-    if entry["is_pin"] and name in port_spellings:
-        entry["port_name"] = port_spellings[name]
+    if reader_name in port_spellings:
+        entry["port_name"] = port_spellings[reader_name]
     return entry
 
 

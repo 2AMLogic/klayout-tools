@@ -423,10 +423,23 @@ def test_port_spelling_ignores_a_trailing_parameter_tail(tmp_path):
     }
 
 
-def test_port_spelling_is_dropped_when_header_and_reader_disagree(tmp_path):
-    # KLayout drops a `+` continuation that follows an inline `;` comment, so
-    # it sees three ports where the header scan lists four. The scanned
-    # interface can't be resolved because Flag_F has no matching pin.
+def test_port_spelling_with_assignment_between_quoted_ports(tmp_path):
+    path = _write(
+        tmp_path / "params.spice",
+        '.global Extra\n.subckt Block "In.A" w=1u "Out B"\n'
+        'R1 "In.A" Extra 1k\nR2 Extra "Out B" 1k\n.ends\n',
+    )
+    digest = build_netlist_digest(path)
+    assert digest["has_declared_interface"]
+    assert {n["name"]: n.get("port_name") for n in digest["nets"]} == {
+        "IN_A": "In.A",
+        "OUT B": "Out B",
+        "EXTRA": None,
+    }
+
+
+def test_port_spelling_ends_at_a_comment_before_a_continuation(tmp_path):
+    # The comment consumes the rest of the folded card, including Flag_F.
     path = _write(
         tmp_path / "skewed.spice",
         ".subckt Skewed In_A out_b GND ; comment\n"
@@ -436,8 +449,11 @@ def test_port_spelling_is_dropped_when_header_and_reader_disagree(tmp_path):
     )
     digest = build_netlist_digest(path, top="skewed")
     pins = [n for n in digest["nets"] if n["is_pin"]]
-    assert {n["name"] for n in pins} == {"IN_A", "OUT_B", "GND"}
-    assert all("port_name" not in n for n in pins)
+    assert {n["name"]: n["port_name"] for n in pins} == {
+        "IN_A": "In_A",
+        "OUT_B": "out_b",
+        "GND": "GND",
+    }
 
 
 def test_port_spellings_skip_disconnected_pins_and_handle_unreadable_header(tmp_path):
@@ -456,5 +472,7 @@ def test_port_spellings_skip_disconnected_pins_and_handle_unreadable_header(tmp_
     path.write_text(".subckt Block Signal Spare\n.ends\n")
 
     assert _port_spellings(circuit, str(path)) == {"SIGNAL": "Signal"}
+    path.write_text(".subckt Block Signal Missing\n.ends\n")
+    assert _port_spellings(circuit, str(path)) is None
     path.unlink()
     assert _port_spellings(circuit, str(path)) is None

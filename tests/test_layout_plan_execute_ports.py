@@ -11,6 +11,7 @@ import klayout.db as kdb
 import pytest
 
 from klayout_tools import pdk
+from klayout_tools.layout_plan import LayoutPlanError
 from klayout_tools.layout_plan_execute import (
     execute_layout_plan,
     execute_layout_plan_document,
@@ -143,6 +144,42 @@ def test_execute_labels_exactly_the_declared_ports_in_source_spelling(
     assert all(net["routed"] for net in response["nets"])
     assert {pin["net"] for pin in response["pins"]} == set(_SPELLING)
     assert all(pin["labelled"] for pin in response["pins"])
+
+
+@pytest.mark.parametrize(
+    ("token", "label"),
+    [('"d1"', "d1"), (r"\$1", "$1"), ("'Bus A'", "Bus A"), ('"a;B=c,d"', "a;B=c,d")],
+)
+def test_quoted_or_escaped_port_keeps_global_internal(tmp_path, pdk_root, token, label):
+    netlist = ".global S3\n" + _MIXED_CASE_NETLIST.replace("d1", token)
+    request = _gate_rail_request(tmp_path, pdk_root, netlist)
+    response = execute_layout_plan_document(request, request_dir=str(tmp_path))
+
+    assert _top_texts(response["gds_path"]) == {label: 1, "Vbias": 1, "D2": 1, "d3": 1}
+    assert len(response["pins"]) == 4
+    assert all(pin["labelled"] for pin in response["pins"])
+
+
+def test_colliding_routing_keys_are_reported_before_writing_gds(tmp_path, pdk_root):
+    netlist = _MIXED_CASE_NETLIST.replace("d1", "Out.A").replace("D2", "Out_A")
+    request = _gate_rail_request(tmp_path, pdk_root, netlist)
+    digest = build_netlist_digest(request["netlist"]["path"], top="gate_rail")
+    assert sorted(
+        net["port_name"] for net in digest["nets"] if net["name"] == "OUT_A"
+    ) == ["Out.A", "Out_A"]
+
+    with pytest.raises(LayoutPlanError, match="ambiguous canonical net name 'OUT_A'"):
+        execute_layout_plan_document(request, request_dir=str(tmp_path))
+    assert not (tmp_path / "gate_rail_0.gds").exists()
+
+    # An older digest has already lost the original spellings, but still
+    # contains two records claiming the same routing key.
+    for net in digest["nets"]:
+        net.pop("port_name", None)
+    digest.pop("has_declared_interface")
+    with pytest.raises(LayoutPlanError, match="ambiguous canonical net name 'OUT_A'"):
+        execute_layout_plan(request, digest, request_dir=str(tmp_path))
+    assert not (tmp_path / "gate_rail_0.gds").exists()
 
 
 def test_canonical_routing_overrides_still_resolve_mixed_case_ports(tmp_path, pdk_root):
