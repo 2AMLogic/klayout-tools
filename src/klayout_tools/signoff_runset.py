@@ -45,6 +45,7 @@ from typing import Any
 
 from ._jsonnum import is_int
 from ._provenance import sha256_file
+from ._report_verify import resolve_committed_path
 
 RUNSET_ENGINE = "klayout-runset"
 
@@ -279,14 +280,16 @@ def check_runset(envelope: dict[str, Any]) -> tuple[str | None, bool]:
     """Return ``(refusal, rehash_unverifiable)`` for a passing LVS report.
 
     The flag is true only when the recorded hash is pinned and no live
-    digest is available. Curated-deck reports need neither check.
+    digest is available. Curated-deck reports need neither check. A
+    ``$PDK_ROOT/`` ``deck_file`` token (issue #8493) is placed on this host
+    first, like ``klt lvs --check`` does.
     """
     if not is_runset_report(envelope):
         return None, False
     recorded = runset_block(envelope).get("content_hash")
     if not isinstance(recorded, str) or recorded not in PINNED_RUNSETS:
         return REASON_RUNSET_NOT_PINNED, False
-    deck_file = envelope.get("deck_file")
+    deck_file = resolve_committed_path(envelope.get("deck_file"))
     try:
         live = sha256_file(deck_file) if isinstance(deck_file, str) else None
     except OSError:

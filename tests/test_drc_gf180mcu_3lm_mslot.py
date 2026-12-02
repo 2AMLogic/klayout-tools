@@ -110,7 +110,18 @@ def test_saved_slot_report_replays_and_detects_changed_prelude(
     assert main([*args, "--deck-var", "decks=mslot", "--format", "json"]) == 4
     report_file = tmp_path / "native.json"
     report_file.write_text(capsys.readouterr().out)
-    check = ["drc", layout, "--check", str(report_file), "--format", "json"]
+    # The deck is recorded as a $PDK_ROOT token (#8493): place it at the stub
+    # install, not at whatever gf180mcuA this host keeps in its store.
+    check = [
+        "drc",
+        layout,
+        "--check",
+        str(report_file),
+        "--pdk-root",
+        root,
+        "--format",
+        "json",
+    ]
     assert main(check) == 0
     entries = json.loads(capsys.readouterr().out)["checks"]
     assert any("preludes" in entry["field"] and entry["match"] for entry in entries)
@@ -248,9 +259,8 @@ def test_extracted_native_report_replays(tmp_path, monkeypatch, capsys):
     assert native["native_deck"]["deck_selection"]["requested"] == "mslot"
     saved = tmp_path / "native.json"
     saved.write_text(json.dumps(native))
-    assert (
-        main(["drc", layout, "--check", str(saved), "--rerun", "--format", "json"]) == 0
-    )
+    replay = ["drc", layout, "--check", str(saved), "--rerun", "--pdk-root", root]
+    assert main([*replay, "--format", "json"]) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "match"
 
 
@@ -281,7 +291,17 @@ def test_rerun_executes_recorded_negative_control(tmp_path, monkeypatch, capsys)
     assert main(args) == 4
     saved = tmp_path / "native.json"
     saved.write_text(capsys.readouterr().out)
-    check = ["drc", narrow, "--check", str(saved), "--rerun", "--format", "json"]
+    check = [
+        "drc",
+        narrow,
+        "--check",
+        str(saved),
+        "--rerun",
+        "--pdk-root",
+        root,
+        "--format",
+        "json",
+    ]
     assert main(check) == 0
     replay = json.loads(capsys.readouterr().out)
     assert replay["fresh"]["negative_control"]["expected_categories"] == ["W.1"]

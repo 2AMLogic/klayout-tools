@@ -1917,10 +1917,10 @@ def _reconstruct_runset_request(
     reference: str | None = None,
 ) -> dict[str, Any]:
     """Issue #2849: replay a ``klayout-runset`` report from its own echo
-    (``layout``/``reference``/``top``/``deck_file``/``deck_vars``/``options``).
-    Re-running needs the same standalone ``klayout`` application; there is no
-    fallback to another engine. ``reference`` (issue #5845) overrides the
-    echoed reference path -- the ``--reference`` counterpart of ``layout``."""
+    (``layout``/``reference``/``top``/``deck_file``/``deck_vars``/``options``;
+    a ``$PDK_ROOT/`` ``deck_file`` token is placed here, #8493), on the same
+    standalone ``klayout`` -- no fallback engine. ``reference`` (#5845) is the
+    ``--reference`` counterpart of ``layout``, overriding the echoed path."""
     layout_spec: dict[str, Any] = {"file": layout or committed.get("layout")}
     if committed.get("top"):
         layout_spec["top"] = committed["top"]
@@ -1934,7 +1934,7 @@ def _reconstruct_runset_request(
         "engine": RUNSET_ENGINE,
         "layout": layout_spec,
         "reference": reference_spec,
-        "deck_file": committed.get("deck_file"),
+        "deck_file": resolve_committed_path(committed.get("deck_file")),
     }
     for key in ("deck_vars", "options"):
         if committed.get(key):
