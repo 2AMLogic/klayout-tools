@@ -152,6 +152,10 @@ def test_a_successful_rerun_of_the_merge_group_run_covers(probe):
             id="a-push-run-is-not-a-merge-group-run",
         ),
         pytest.param(
+            {"workflow_runs": [_run(1, head_sha="a" * 40)]},
+            id="a-merge-group-run-for-another-commit",
+        ),
+        pytest.param(
             {"workflow_runs": [{"status": "completed", "conclusion": "success"}]},
             id="entry-without-event-id-or-url",
         ),
