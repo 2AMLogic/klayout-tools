@@ -2815,11 +2815,7 @@ def _resolve_layout(
         raise LvsError("request.layout must have exactly one of 'file' or 'netlist'")
     if not has_file and not has_netlist:
         raise LvsError("request.layout requires 'file' or 'netlist'")
-    from .lvs_layout_form import (
-        _discard_temp,
-        _parse_layout_form,
-        _prepare_layout_netlist,
-    )
+    from .lvs_layout_form import _parse_layout_form, _prepared_layout_netlist
 
     layout_form = _parse_layout_form(layout_spec)
 
@@ -2990,55 +2986,56 @@ def _resolve_layout(
         raise LvsError(
             f"could not parse layout netlist '{layout_netlist_path}': {exc}"
         ) from exc
-    layout_netlist_text, read_layout_path = _prepare_layout_netlist(
+    # Issue #8352: the converted temp netlist (``layout.form == "subckt-call"``)
+    # is removed when this block exits, whichever check or read below raises.
+    with _prepared_layout_netlist(
         layout_form, layout_netlist_path, layout_netlist_text, layout_spec, deck_options
-    )
-    recovered_capacitor_classes = parse_capacitor_class_comments(layout_netlist_text)
-    _reject_bare_deck_x_cards(
-        layout_netlist_text,
-        layout_netlist_path,
-        reference_deck_name,
-        layout_spec.get("deck"),
-    )
-    # run_lvs validates layout.deck and its options after X-card recovery.
-    custom_device_classes: dict[str, str] = {}
-    resistor_classes: dict[str, str] = {}
-    inductor_classes: dict[str, str] = {}
-    deck_name = layout_spec.get("deck")
-    if deck_name:
-        try:
-            layout_deck_for_recovery = get_extraction_deck(deck_name, deck_options)
-        except (UnknownExtractionDeckError, InvalidDeckOptionError):
-            layout_deck_for_recovery = None
-        if layout_deck_for_recovery is not None:
-            custom_device_classes = custom_device_classes_for_deck(
-                layout_deck_for_recovery
-            )
-            resistor_classes = resistor_classes_for_deck(layout_deck_for_recovery)
-            inductor_classes = inductor_classes_for_deck(layout_deck_for_recovery)
-    netlist = kdb.Netlist()
-    reader = make_capacitor_class_recovery_reader(
-        recovered_capacitor_classes,
-        custom_device_classes=custom_device_classes,
-        resistor_classes=resistor_classes,
-        inductor_classes=inductor_classes,
-        defined_subckt_names=recovery_subckt_names(
+    ) as (layout_netlist_text, read_layout_path):
+        recovered_capacitor_classes = parse_capacitor_class_comments(
+            layout_netlist_text
+        )
+        _reject_bare_deck_x_cards(
             layout_netlist_text,
             layout_netlist_path,
-            custom_device_classes.keys()
-            | resistor_classes.keys()
-            | inductor_classes.keys(),
-        ),
-    )
-    try:
-        netlist.read(read_layout_path, reader)
-    except Exception as exc:
-        raise LvsError(
-            f"could not parse layout netlist '{layout_netlist_path}': {exc}"
-        ) from exc
-    finally:
-        if read_layout_path != layout_netlist_path:
-            _discard_temp(read_layout_path)
+            reference_deck_name,
+            layout_spec.get("deck"),
+        )
+        # run_lvs validates layout.deck and its options after X-card recovery.
+        custom_device_classes: dict[str, str] = {}
+        resistor_classes: dict[str, str] = {}
+        inductor_classes: dict[str, str] = {}
+        deck_name = layout_spec.get("deck")
+        if deck_name:
+            try:
+                layout_deck_for_recovery = get_extraction_deck(deck_name, deck_options)
+            except (UnknownExtractionDeckError, InvalidDeckOptionError):
+                layout_deck_for_recovery = None
+            if layout_deck_for_recovery is not None:
+                custom_device_classes = custom_device_classes_for_deck(
+                    layout_deck_for_recovery
+                )
+                resistor_classes = resistor_classes_for_deck(layout_deck_for_recovery)
+                inductor_classes = inductor_classes_for_deck(layout_deck_for_recovery)
+        netlist = kdb.Netlist()
+        reader = make_capacitor_class_recovery_reader(
+            recovered_capacitor_classes,
+            custom_device_classes=custom_device_classes,
+            resistor_classes=resistor_classes,
+            inductor_classes=inductor_classes,
+            defined_subckt_names=recovery_subckt_names(
+                layout_netlist_text,
+                layout_netlist_path,
+                custom_device_classes.keys()
+                | resistor_classes.keys()
+                | inductor_classes.keys(),
+            ),
+        )
+        try:
+            netlist.read(read_layout_path, reader)
+        except Exception as exc:
+            raise LvsError(
+                f"could not parse layout netlist '{layout_netlist_path}': {exc}"
+            ) from exc
 
     # Issue #2854: no inline extraction ran for the pre-extracted
     # `layout.netlist` shape, so there is no `pin_renames` block to report
