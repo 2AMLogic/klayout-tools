@@ -262,7 +262,11 @@ from .lvs_gate_level_prune import (
     _reference_power_only_masters,  # noqa: F401
 )
 from .lvs_hierarchy import _hierarchy_mismatch_warnings
-from .lvs_include_closure import closure_check_result, closure_rerun_excludes
+from .lvs_include_closure import (
+    closure_check_result,
+    closure_rerun_excludes,
+    has_layout_netlist_closure,
+)
 from .lvs_known_limits import note_known_limit
 from .lvs_label_coverage import REFERENCE_PORT_ALIAS_CATEGORY  # noqa: F401
 from .lvs_mismatch import (
@@ -1976,15 +1980,10 @@ def _reconstruct_lvs_request(
     ``layout_path``/``reference_path`` (issues #2699/#5845) override the
     recorded layout/reference the same way.
 
-    Reconstructs the fields the response actually echoes: ``engine``,
-    ``layout`` (``file``+``deck``[+``deck_options``][+``label_layers``,
-    issue #2686, from the report's own ``label_layers`` echo][+
-    ``top_cell_pins``/``declared_pins``/``pin_source_cells``/
-    ``rename_declared_pins``, issue #8203, from their own echoes] when
-    ``provenance.deck`` is populated, else ``netlist`` -- the pre-extracted
-    ``layout.netlist`` shape is unambiguous *without* a deck, since only
-    ``layout.file`` and the ``layout.netlist``+``layout.deck`` combo, issue
-    #585, populate ``provenance.deck`` at all), ``reference.netlist``,
+    Reconstructs the recorded engine, layout, and reference netlist. The
+    layout uses its recorded deck, explicit options, label layers and pin
+    configuration. A deckless layout or a layout with recorded netlist
+    closure evidence replays as ``layout.netlist``. It also reconstructs
     each side's own resolved top (``layout.top`` from ``report["top"]``,
     ``reference.top`` from ``report["reference_top"]``), and the whole
     compare-shaping ``options`` block (``combine_devices``/
@@ -2009,12 +2008,9 @@ def _reconstruct_lvs_request(
 
     **Known limitations** (still not reconstructible from the response
     alone, so silently omitted -- ``--rerun`` is best-effort, not a
-    byte-exact replay): the ``layout.netlist``+``layout.deck`` combo (issue
-    #585) is indistinguishable from plain ``layout.file`` inline extraction
-    (both populate ``provenance.deck``), so this always reconstructs
-    ``layout.file`` -- that combo then fails loudly (a clean
-    :class:`LvsError` from the layout loader, not a silent wrong answer)
-    since the recorded "layout" is actually a SPICE netlist. A
+    byte-exact replay): a deck-qualified plain netlist report predating
+    the layout include-closure fields (#8424) replays as a layout stream
+    and can raise a layout-reader error. A
     ``"subckt-call"`` reference is replayed from the ``reference_conversion``
     echo (issue #2673; older reports stay best-effort), as is a
     ``"gate-level-verilog"`` one (issue #4353); ``reference.device_bulk`` is
@@ -2041,7 +2037,8 @@ def _reconstruct_lvs_request(
 
     layout_spec: dict[str, Any] = {"top": top} if top else {}
     if has_deck:
-        layout_spec["file"] = layout
+        layout_key = "netlist" if has_layout_netlist_closure(committed) else "file"
+        layout_spec[layout_key] = layout
         layout_spec["deck"] = deck["name"]
         # Issue #2394: replay only the options the *caller* pinned, not the
         # resolved set `provenance.deck.options` now records -- re-pinning a
