@@ -63,12 +63,14 @@
       "description": "The exact fields klt gen/klt gen-compose already accept -- one resolver, no exception for plans. Validated for shape only at Phase B; resolution against an installed PDK is deferred to plan execution (Phase C).",
       "properties": {
         "variant": {
-          "type": "string",
-          "minLength": 1
+          "type": ["string", "null"],
+          "minLength": 1,
+          "description": "Omit it or pass null (the default) to leave the variant unset; a non-null value is a non-empty string (minLength applies to strings only). The normalized plan echoes an unset variant as null, so a response's pdk block can be resubmitted as a request unchanged (issue #8699)."
         },
         "root": {
-          "type": "string",
-          "minLength": 1
+          "type": ["string", "null"],
+          "minLength": 1,
+          "description": "Omit it or pass null (the default) to leave the PDK root unset; a non-null value is a non-empty string (minLength applies to strings only). Echoed as null when unset, exactly like variant (issue #8699)."
         }
       }
     },
@@ -125,14 +127,15 @@
             "description": "Which existing klt gen generator produces this group's geometry (docs/cli/gen.md's existing set -- resistor_strip, mos_array, res_array, cap_array, guard_ring, well_island, diff_pair, bjt_array, bond_pad, esd_device). A plan invents no new generator; naming one klt gen does not have is an application error, exit code 1."
           },
           "topology": {
-            "type": "string",
+            "type": ["string", "null"],
             "enum": [
               "array",
               "common_centroid",
               "interdigitated",
-              "single"
+              "single",
+              null
             ],
-            "description": "The matching pattern for this group. \"array\"/\"common_centroid\" map onto the topology param mos_array/bjt_array already accept; diff_pair always lays out \"common_centroid\". \"interdigitated\"/\"single\" are proposed values no generator supports yet -- declaring either (on any generator) is flagged as an application error, exit code 1, not silently accepted. See docs/cli/layout-plan.md."
+            "description": "The matching pattern for this group, or null when no topology is declared -- omit the key or pass null. \"array\"/\"common_centroid\" map onto the topology param mos_array/bjt_array already accept; diff_pair always lays out \"common_centroid\". \"interdigitated\"/\"single\" are proposed values no generator supports yet -- declaring either (on any generator) is flagged as an application error, exit code 1, not silently accepted. The normalized plan echoes an undeclared topology as null, so a response's device_groups[] can be resubmitted as a request unchanged (issue #8699). See docs/cli/layout-plan.md."
           },
           "orientation": {
             "type": "string",
