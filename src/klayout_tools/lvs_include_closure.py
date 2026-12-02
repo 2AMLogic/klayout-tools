@@ -230,11 +230,17 @@ def closure_check_result(
     return result
 
 
+def has_layout_netlist_closure(committed: dict[str, Any]) -> bool:
+    """Both the closure and its recording-error field identify a layout netlist."""
+    environment = committed.get("environment")
+    return isinstance(environment, dict) and (
+        CLOSURE_KEY in environment or CLOSURE_ERROR_KEY in environment
+    )
+
+
 def closure_rerun_excludes(committed: dict[str, Any]) -> set[tuple[str, ...]]:
     """``--rerun`` drift paths to ignore: a report written before issue #8424
     carries neither key, and the fresh report's added closure is not drift."""
-    environment = committed.get("environment")
-    environment = environment if isinstance(environment, dict) else {}
-    if CLOSURE_KEY in environment or CLOSURE_ERROR_KEY in environment:
+    if has_layout_netlist_closure(committed):
         return set()
     return {("environment", CLOSURE_KEY), ("environment", CLOSURE_ERROR_KEY)}
