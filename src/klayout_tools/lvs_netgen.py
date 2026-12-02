@@ -499,15 +499,15 @@ def _run_netgen_lvs(
             # anything (e.g. a malformed netlist file) -- verified empirically
             # for this issue (see the design-doc addendum). No report file at
             # all means no trustworthy verdict is possible; surface netgen's
-            # own stdout (its errors go there, not to the log file) rather
-            # than a bare "no report" message.
+            # own output rather than a bare "no report" message -- BOTH streams
+            # (issue #8717: `-batch` always banners stdout, so the old stdout-
+            # preferring `or` chain hid every stderr-only diagnostic). Issue
+            # #1969: this text becomes the error envelope's `message`, so each
+            # stream gets the same `_strip_ansi` fold-in sanitization.
+            streams = (completed.stdout or "", completed.stderr or "")
             raise LvsError(
-                "netgen did not produce a report file -- it likely failed to "
-                "read one of the input netlists. netgen's own output:\n"
-                # Issue #1969: netgen's text reaches the caller here too (as
-                # the error envelope's `message`), so it gets the same
-                # fold-in sanitization `_parse_netgen_report` applies.
-                + _strip_ansi(completed.stdout or completed.stderr or "").strip()
+                "netgen did not produce a report file. netgen's own output:\n"
+                + "\n".join(text for s in streams if (text := _strip_ansi(s).strip()))
             )
         try:
             with open(log_path, encoding="utf-8", errors="replace") as handle:
