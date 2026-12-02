@@ -19,6 +19,18 @@ This keeps the contract additive: an already-shipped command's documented
 fields are never renamed, removed, or nested as part of adopting this
 contract.
 
+### GF180 runset LVS pad boundaries
+
+For runset LVS with nonempty `layout.abstract_cells`, `abstract_cells` echoes the
+globs and `abstracted_cells` lists matched cell types (empty when none matched).
+Each entry reports the cell, instance count, expected ports including `SUB`,
+pin count, resolution source, missing layout labels, and `runset_ports` as
+observed on the layout and reference sides of the saved comparison.
+`abstract_cell_verification` discloses `interiors_verified: false` and
+`equivalent_parent_net_swaps_detected: false` when an instance was abstracted.
+The errors `abstract_cell.missing_port` and `abstract_cell.unexpected_port`
+identify their cell and port in `details` and prevent a match. [LVS runset contract](cli/lvs.md)
+
 ## Success shape
 
 ```json
@@ -228,6 +240,30 @@ bound with. `code:
 engine_killed` is unchanged; neither basis names a victim unit or an RSS. A
 kill that matches no basis carries no `memory_kill`. No `schema_version`
 bump. See [`docs/cli/sim.md`](cli/sim.md)'s "Memory-kill classification".
+
+On `backend: batch`, a request that sets `options.mem_per_worker_mb` also
+gains an additive `environment.remote.job_ceiling.instance_memory` object
+(issue #8457; the `--dry-run` report carries it under its top-level
+`job_ceiling`): the pre-submit assessment of the declared demand --
+`options.max_workers` × `mem_per_worker_mb`, pool `1` when `max_workers` is
+unset -- against the installed memory of every instance type the fleet's
+read-only `admission` preview says a launch would be admitted to request
+(2am#9011), looked up with one `aws ec2 describe-instance-types` call. Keys:
+`assessed`, `basis` (always `"installed_memory"`), `check` (the request's
+`batch.job_ceiling_check`; `split` behaves as `warn`), `mem_per_worker_mb`,
+`pool`, `pool_basis` (`"options.max_workers"` or `"default_one"`),
+`required_mib`, and -- only when `assessed` is `true` -- `candidates`
+(`[{type, memory_mib, fits}]`), `fits` (`"all"` / `"some"` / `"none"`),
+`observed_at` and `warning` (absent when every candidate fits); when
+`assessed` is `false`, `reason` names the read that could not be made and
+the submit proceeded. A demand exceeding *every* candidate is refused
+before any S3 write under `"enforce"` with
+`error.code: "batch_instance_memory_exceeded"`, and warned under `"warn"`
+and `"split"`; a demand fitting only some candidates is warned in every
+mode, never refused. Without the option the key is absent and no fleet
+read is made. The admitted set is the one at query time. No
+`schema_version` bump. See [`docs/cli/sim.md`](cli/sim.md)'s "Batch:
+pre-submit instance-memory assessment".
 
 `klt sim` also gains an additive `environment.device_multiplier` (issue
 #5779): the device-multiplier lint's findings for instances whose vendor
@@ -1176,6 +1212,18 @@ when `"geometry"`; unknown values are `unanchored_evidence`); `local_only`
 were not run. See
 [`docs/cli/signoff.md`](cli/signoff.md)'s "Items 1 and 2: attesting that
 the artifact was regenerated".
+
+Issue #8413 adds `takes_candidate` (boolean) on an attestation-inventory
+command of items 1, 8, 9 and 10 — item 2 refuses it — also echoed on the
+emitted `attestation.checks[]` entry, and the `error` value
+`candidate_mismatch` on such an entry: the command exited `0` while its own
+run changed the envelope it was handed to audit (`exit_status` is `0`,
+`passed` is `false`). Such a command runs after every unflagged one with the
+envelope being minted staged for it as `$KLT_ATTEST_CANDIDATE`; the scratch
+path never enters the envelope. Additive, no `schema_version` bump; an
+inventory without the flag mints the bytes it always did. See
+[`docs/cli/signoff.md`](cli/signoff.md)'s "A command that audits the
+committed baseline".
 
 Issue #5460 adds an optional `check` object to a `drift[]` entry of the
 `klt signoff --attest --check` response, naming the `attestation.checks[]`

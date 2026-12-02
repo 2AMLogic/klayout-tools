@@ -15295,30 +15295,30 @@ def test_compose_rejects_higher_plane_ring_escape_when_pad_lands_inside_ring_tra
 # --------------------------------------------------------------------------- #
 
 
-def test_landing_pad_side_um_for_layer_floors_to_the_deck_area_rule(pdk_root):
+def test_landing_pad_side_um_for_pair_floors_to_the_deck_area_rule(pdk_root):
     # met1/met2's own area rules (0.083/0.0676um^2) are already below
     # `_VIA_LANDING_SIZE_UM`'s own 0.1764um^2 -- the pre-#2072 fixed pad
     # stays unchanged there. met3/met4 (0.240um^2 each) and met5 (4.0um^2)
-    # all exceed it, so the resolved side must grow to clear them.
-    from klayout_tools.gen_compose_routing import _landing_pad_side_um_for_layer
-
-    variant = "sky130A"
-    assert _landing_pad_side_um_for_layer(variant, (68, 20)) == pytest.approx(0.42)
-    assert _landing_pad_side_um_for_layer(variant, (69, 20)) == pytest.approx(0.42)
-    # met3.area.1 / met4.area.1: 0.240um^2 -> side sqrt(0.240) ~= 0.4899um.
+    # all exceed it, so the resolved side must grow to clear them. The via
+    # layer is absent from every deck, so no enclosure floor masks them.
     import math
+    from functools import partial
 
-    met3_side = _landing_pad_side_um_for_layer(variant, (70, 20))
+    from klayout_tools.gen_compose_layer_rules import _landing_pad_side_um_for_pair
+
+    side = partial(_landing_pad_side_um_for_pair, via_layer=(-1, -1), via_side=0.0)
+    assert side("sky130A", (68, 20)) == pytest.approx(0.42)
+    assert side("sky130A", (69, 20)) == pytest.approx(0.42)
+    # met3.area.1 / met4.area.1: 0.240um^2 -> side sqrt(0.240) ~= 0.4899um.
+    met3_side = side("sky130A", (70, 20))
     assert met3_side == pytest.approx(math.sqrt(0.240))
     assert met3_side > 0.42
-    met4_side = _landing_pad_side_um_for_layer(variant, (71, 20))
-    assert met4_side == pytest.approx(math.sqrt(0.240))
+    assert side("sky130A", (71, 20)) == pytest.approx(math.sqrt(0.240))
     # met5.area.1: 4.0um^2 -> side 2.0um.
-    met5_side = _landing_pad_side_um_for_layer(variant, (72, 20))
-    assert met5_side == pytest.approx(2.0)
+    assert side("sky130A", (72, 20)) == pytest.approx(2.0)
 
 
-def test_landing_pad_side_um_for_layer_ignores_holes_area_rule(pdk_root):
+def test_landing_pad_area_floor_ignores_holes_area_rule(pdk_root):
     # met1.holes_area.1 (0.14um^2, `derived_layer` set, checks an interior
     # void of the merged region -- never satisfiable by drawing a bigger
     # *solid* square) must not be picked up as if it were met1.area.1

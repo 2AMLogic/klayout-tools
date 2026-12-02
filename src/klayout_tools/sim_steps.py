@@ -92,6 +92,7 @@ from typing import Any
 
 from . import sim_derive, sim_eye, sim_step_evidence
 from ._jsonnum import is_finite_number
+from .sim_alter_scan import AlterNetlistScan
 from .sim_errors import SimError
 from .sim_op_args import default_op_args
 from .sim_step_evidence import step_outcomes as step_outcomes
@@ -880,16 +881,11 @@ def validate_alter_targets(
     -- issue #2867)."""
     if not is_steps_analysis(analysis):
         return
-    from .sim import _param_only_targets, _top_level_waveform_sources
-
     supply_targets = {
         key.strip().lower() for point in corner_points for key in point.supply_v
     }
-    try:
-        with open(netlist_path, encoding="utf-8") as handle:
-            waveforms = _top_level_waveform_sources(handle.read())
-    except (OSError, UnicodeDecodeError):
-        waveforms = {}
+    scan = AlterNetlistScan(netlist_path)
+    waveforms = scan.waveforms
     for step in analysis["steps"]:
         for target, value in step["alter"]:
             if not is_ac_alter_target(target):
@@ -904,14 +900,14 @@ def validate_alter_targets(
             if not is_ac_alter_target(target)
         }
     )
-    params = _param_only_targets(netlist_path, step_targets) if step_targets else {}
+    params = scan.param_only_targets(step_targets) if step_targets else {}
     ac_targets = [
         (target[: -len(_AC_SUFFIX)], f"step {step['name']!r}: alter target {target!r}")
         for step in analysis["steps"]
         for target, _value in step["alter"]
         if is_ac_alter_target(target)
     ]
-    check_ac_alter_targets_exist(netlist_path, ac_targets)
+    scan.check_ac_targets_exist(ac_targets)
     for step in analysis["steps"]:
         for target, _value in step["alter"]:
             if target in params:
@@ -922,35 +918,6 @@ def validate_alter_targets(
                     "the deck was parsed, so the step would silently solve at "
                     "the nominal value) -- alter the source or element itself"
                 )
-
-
-def check_ac_alter_targets_exist(
-    netlist_path: str, targets: list[tuple[str, str]]
-) -> None:
-    """Reject a missing AC source only when the whole include tree was readable.
-    Each pair gives the source name and its request location for diagnostics."""
-    if not targets:
-        return
-    from .sim import _included_elements, _netlist_declarations
-
-    try:
-        with open(netlist_path, encoding="utf-8") as handle:
-            decl = _netlist_declarations(handle.read())
-    except (OSError, UnicodeDecodeError):
-        return
-    known = set(decl.elements)
-    if decl.includes:
-        included = _included_elements(netlist_path, decl.includes)
-        if included is None:
-            return
-        known |= included
-    for source, location in targets:
-        if source.strip().lower() not in known:
-            raise SimError(
-                f"{location} names no element in "
-                "the netlist -- ngspice would ignore it and solve at the "
-                "nominal AC magnitude"
-            )
 
 
 def _check_alter_target(

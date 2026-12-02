@@ -216,7 +216,7 @@ entry is `{bbox_um, instance_count, row_area_um2, placed_area_um2,
 utilization}` (`utilization = placed_area_um2 / row_area_um2`, area-weighted
 into `mean_utilization` across all detected rows).
 
-Detection heuristic (see `economy.py`'s `_row_utilization` docstring for the
+Detection heuristic (see `economy_rows.py`'s `row_utilization` docstring for the
 full algorithm): direct instances are clustered by placed bottom-y
 coordinate within half the layout-wide modal instance height of each other;
 a cluster is only reported as a row when at least 2 instances share it, at

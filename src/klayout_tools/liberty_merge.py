@@ -162,7 +162,7 @@ def _collect(paths: list[str], texts: list[str]) -> tuple[str, list[str], list[s
                 single_condition=first_condition_count == condition_count == 1,
             )
             first_fields, other_fields, clash = voltage.reconcile(
-                first_path, first_fields, path, other_fields, file_header, text
+                first_fields, path, other_fields, file_header, text
             )
             mismatch = clash or header_mismatch(
                 first_path, first_fields, texts[0], path, other_fields, text

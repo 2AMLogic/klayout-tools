@@ -7,12 +7,13 @@ the top metal), the PDK's native runset applies ``MT.1`` = 0.44um and
 (its ``metal5.width.1`` is 0.28um, its ``metaltop.width.1`` sits on
 MetalTop ``(53, 0)``, and ``MT.4`` sits in its ``UNTRANSCRIBED`` list),
 so both floors are keyed by variant instead. They compose as a ``max``
-in *both* pad-size resolvers: `_landing_pad_side_um_for_layer` (the
-landing-search predictor) and `_landing_pad_floor_um` /
+in `_landing_pad_floor_um` / `_landing_pad_side_um_for_pair` /
 `resolve_landing_pad_sizes` (the path that sizes the pads `compose()`
-actually draws). Mirrors
-``test_gen_compose.py``'s own
-``test_landing_pad_side_um_for_layer_floors_to_the_deck_area_rule`` (#2072),
+actually draws). The layer-floor cases below call the pair resolver with
+a via layer absent from every deck and a zero via side, so no enclosure
+floor can mask a broken baseline, deck area rule, or `MT.1`/`MT.4` floor.
+Mirrors ``test_gen_compose.py``'s own
+``test_landing_pad_side_um_for_pair_floors_to_the_deck_area_rule`` (#2072),
 kept here as a focused sibling because that file is size-ratcheted.
 """
 
@@ -37,6 +38,12 @@ from test_gen_compose import _make_install as _make_install
 from test_gen_compose import both_pdk_root as both_pdk_root
 
 _MET5 = (81, 0)  # gf180mcu 5LM top metal
+_ABSENT_VIA = (-1, -1)  # matches no curated deck rule, so no enclosure floor
+
+
+def _layer_side(variant, layer):
+    """The pair resolver's side for ``layer`` with via enclosure isolated out."""
+    return layer_rules._landing_pad_side_um_for_pair(variant, layer, _ABSENT_VIA, 0.0)
 
 
 def test_gf180mcu_5lm_top_metal_landing_pad_floors_to_native_mt4():
@@ -46,7 +53,7 @@ def test_gf180mcu_5lm_top_metal_landing_pad_floors_to_native_mt4():
     # 0.44um MT.1 width floor, so the area floor is what sizes the pad
     # (#6645; the isolated 0.44um pad was 0.1936um^2, below MT.4).
     for variant in ("gf180mcuC", "gf180mcuD"):
-        side = layer_rules._landing_pad_side_um_for_layer(variant, (81, 0))
+        side = _layer_side(variant, (81, 0))
         assert side == pytest.approx(0.75)
         assert side > 0.44
 
@@ -56,7 +63,7 @@ def test_mt1_width_floor_still_sizes_the_pad_without_mt4(monkeypatch):
     # -- with the MT.4 table emptied, 0.44um is what sizes the pad.
     monkeypatch.setattr(top_metal_floors, "_TOP_METAL_LANDING_AREA_FLOOR_UM2", {})
     for variant in ("gf180mcuC", "gf180mcuD"):
-        side = layer_rules._landing_pad_side_um_for_layer(variant, (81, 0))
+        side = _layer_side(variant, (81, 0))
         assert side == pytest.approx(0.44)
         assert side > 0.42
 
@@ -67,39 +74,26 @@ def test_gf180mcu_other_variants_and_metals_stay_at_their_prior_sides():
     # the top metal) and every non-top-metal layer -- Metal4 ``(46, 0)``
     # here -- keep the pre-#6612 sizes exactly.
     for variant in ("gf180mcuA", "gf180mcuB", "gf180mcuC", "gf180mcuD"):
-        assert layer_rules._landing_pad_side_um_for_layer(
-            variant, (46, 0)
-        ) == pytest.approx(0.42)
+        assert _layer_side(variant, (46, 0)) == pytest.approx(0.42)
     for variant in ("gf180mcuA", "gf180mcuB"):
-        assert layer_rules._landing_pad_side_um_for_layer(
-            variant, (81, 0)
-        ) == pytest.approx(0.42)
+        assert _layer_side(variant, (81, 0)) == pytest.approx(0.42)
 
 
 def test_sky130_and_sg13g2_sides_are_unchanged():
     # The same values test_gen_compose.py's own #2072 area-floor test
     # asserts -- the width floor must not disturb any other family.
-    assert layer_rules._landing_pad_side_um_for_layer(
-        "sky130A", (67, 20)
-    ) == pytest.approx(0.42)  # li1
-    assert layer_rules._landing_pad_side_um_for_layer(
-        "sky130A", (70, 20)
-    ) == pytest.approx(math.sqrt(0.240))  # met3.area.1
-    assert layer_rules._landing_pad_side_um_for_layer(
-        "sky130A", (72, 20)
-    ) == pytest.approx(2.0)  # met5.area.1 (also sky130's top_metal)
+    assert _layer_side("sky130A", (67, 20)) == pytest.approx(0.42)  # li1
+    # met3.area.1 / met5.area.1 (also sky130's top_metal)
+    assert _layer_side("sky130A", (70, 20)) == pytest.approx(math.sqrt(0.240))
+    assert _layer_side("sky130A", (72, 20)) == pytest.approx(2.0)
     for layer in ((8, 0), (10, 0), (30, 0)):  # Metal1..Metal3
-        assert layer_rules._landing_pad_side_um_for_layer(
-            "ihp-sg13g2", layer
-        ) == pytest.approx(0.42)
+        assert _layer_side("ihp-sg13g2", layer) == pytest.approx(0.42)
 
 
 def test_unresolvable_variant_degrades_to_the_baseline():
     # No family/deck resolution, no exception -- the pre-#2072/#6612 fixed
     # baseline, exactly like the deck-driven floors degrade.
-    assert layer_rules._landing_pad_side_um_for_layer(
-        "unknown", (81, 0)
-    ) == pytest.approx(0.42)
+    assert _layer_side("unknown", (81, 0)) == pytest.approx(0.42)
 
 
 def test_variant_floors_are_a_max_not_a_replacement(monkeypatch):
@@ -114,25 +108,21 @@ def test_variant_floors_are_a_max_not_a_replacement(monkeypatch):
         lambda _: [replace(rule, layer=(81, 0), area_min_dbu2=160_000)],
     )
     # 0.16um^2 -> sqrt 0.4um < 0.42um baseline -> the MT.4 side wins.
-    assert layer_rules._landing_pad_side_um_for_layer(
-        "gf180mcuD", (81, 0)
-    ) == pytest.approx(0.75)
+    assert _layer_side("gf180mcuD", (81, 0)) == pytest.approx(0.75)
     monkeypatch.setattr(
         layer_rules,
         "get_deck",
         lambda _: [replace(rule, layer=(81, 0), area_min_dbu2=810_000)],
     )
     # 0.81um^2 -> sqrt 0.9um > 0.75um -> the area side wins.
-    assert layer_rules._landing_pad_side_um_for_layer(
-        "gf180mcuD", (81, 0)
-    ) == pytest.approx(0.9)
+    assert _layer_side("gf180mcuD", (81, 0)) == pytest.approx(0.9)
 
 
 # --------------------------------------------------------------------------- #
 # The drawing path: the floor must reach the pads compose() actually draws
 # (#6612 review finding -- `resolve_landing_pad_sizes` sizes the drawn
-# pads through `_landing_pad_floor_um`, not through
-# `_landing_pad_side_um_for_layer`)
+# pads through `_landing_pad_floor_um`; the layer-only predictor that once
+# carried the floor without reaching the pads was retired in #8018)
 # --------------------------------------------------------------------------- #
 
 

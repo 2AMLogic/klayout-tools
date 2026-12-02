@@ -1099,6 +1099,8 @@ The cause is in the KLayout engine (`Region#drc(separation(...))` in 0.30.12
 builds), **is not diagnosed, and has not been reported upstream**. klt's part
 is detection and provenance; an upstream report is an operator step.
 
+<a name="sky130a-m3-enclosure"></a>
+
 **A diagnosed, fixed counterpart: false `m3.4` on clean sky130A geometry with
 KLayout 0.30.10 (issue #8394).** The native sky130A deck's `m3.4` is
 `m3.enclosing(via2, 0.065, euclidian)` on `m3 = polygons("70/20")` and
