@@ -166,13 +166,20 @@ def test_one_unwritable_log_keeps_other_stream_and_primary_failure(
     tmp_path, monkeypatch, failed_file
 ):
     real_open = Path.open
+    real_link = os.link
 
     def fail_one(path, *args, **kwargs):
         if path.name == failed_file and args == ("xb",):
             raise PermissionError(13, "Permission denied", str(path))
         return real_open(path, *args, **kwargs)
 
+    def fail_link(src, dst, *args, **kwargs):
+        if Path(dst).name == failed_file:
+            raise PermissionError(13, "Permission denied", str(dst))
+        return real_link(src, dst, *args, **kwargs)
+
     monkeypatch.setattr(Path, "open", fail_one)
+    monkeypatch.setattr(os, "link", fail_link)
     result = _invoke(tmp_path, monkeypatch, exit_code=17)
     record = result.engine_log
     assert result.returncode == 17
@@ -183,6 +190,7 @@ def test_one_unwritable_log_keeps_other_stream_and_primary_failure(
     directory = tmp_path / "openroad-logs" / record["invocation_id"]
     other = "stderr.log" if failed_file == "stdout.log" else "stdout.log"
     assert directory.joinpath(other).read_text().startswith("full std")
+    assert not directory.joinpath("invocation.json.tmp").exists()
     with pytest.raises(EngineError, match="original engine diagnosis") as exc:
         with result.diagnostics(EngineError):
             raise EngineError("original engine diagnosis")

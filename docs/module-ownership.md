@@ -111,6 +111,8 @@ The `place_and_route` verb runs placement, global/detail routing, and post-PnR o
 - **place_and_route_cmd** (`cli/place_and_route_cmd.py`): CLI interface, JSON envelope and request document handling
 - **place_and_route** (`place_and_route.py`): Core place-and-route engine coordination (tool invocation, flow control)
 - **place_and_route_request** (`place_and_route_request.py`): Request validation — the pure validators/resolvers for the request document plus `PlaceAndRouteError` (issue #3699); re-exported from `place_and_route`
+- **place_and_route_pdn_presets** (`place_and_route_pdn_presets.py`): Data-only table of named per-platform PDN preset recipes for `request.power.preset` (issue #2123), each transcribed and cited from its platform's own PDN config; re-exported from `place_and_route_request`
+- **place_and_route_power_request** (`place_and_route_power_request.py`): `request.power` validation — preset resolution, power/ground net names, strap and via-stack connect geometry, and the `tapcell` distance override (issues #1091, #1133, #2123, #3051); re-exported from `place_and_route_request`
 - **place_and_route_gds_merge** (`place_and_route_gds_merge.py`): Post-PnR GDS file merging, port cleanup, and design finalization
 - **place_and_route_min_area** (`place_and_route_min_area.py`): Post-route minimum-**area** repair pass over the merged GDS — floors routed metal against the resolved PDK family's own `*.area.*` deck rules and reports what it could not repair safely (issue #2139); called only from `place_and_route_gds_merge._merge_def_to_gds`
 - **place_and_route_sta** (`place_and_route_sta.py`): Post-routing static timing analysis integration (timing closure, slew/delay annotation)
@@ -166,6 +168,14 @@ The `synthesize` verb maps RTL to a standard-cell netlist against a resolved lib
 - **synthesize** (`synthesize.py`): Core synthesis engine — request/PDK/liberty resolution, `.ys` script generation and Yosys invocation, `stat`/ABC/`sta` report parsing, the `klt equiv` acceptance gate, and the timing-restructuring pass
 - **synthesize_arithmetic** (`synthesize_arithmetic.py`): Arithmetic-architecture selection subsystem (`request.arithmetic`, issue #1722) — `$add` width probing, per-architecture adder generation and its `klt equiv` proof, per-candidate trial synthesis, and the winner-selection rule
 
+### trajectory
+
+The `trajectory` verb turns an append-only JSONL optimization-trajectory log into a Markdown milestone table and a self-contained objective-vs-turn SVG plot (issue #388).
+
+- **trajectory_cmd** (`cli/trajectory_cmd.py`): CLI interface, JSON envelope output, `--plot` SVG file writing
+- **trajectory** (`trajectory.py`): JSONL log reading/validation (`read_log`), the `klt eval` envelope → record bridge (`record_from_eval`, `append_record`; issue #437), milestone detection (`detect_milestones`) and the single `build_trajectory` entry point
+- **trajectory_render** (`trajectory_render.py`): Pure-stdlib Markdown table and SVG plot renderers (`render_markdown_table`, `render_plot_svg`); a leaf module split out of `trajectory.py` (issue #8561) and re-exported from it under the same names
+
 ### yield
 
 `klt yield` turns a Monte Carlo sample set plus spec limits into a yield estimate (confidence interval, Cpk/sigma-to-spec).
@@ -191,7 +201,7 @@ Both fit the single-implementation-module pattern (see "Single-File Verbs" below
 
 The following verbs have all their implementation in a single module (`src/klayout_tools/<verb>.py`) with a corresponding CLI module (`src/klayout_tools/cli/<verb>_cmd.py`):
 
-arith_gen, cells, clip, components, design_centering, draw, drc, economy, env_provenance, equiv, erc, eval, interface_check, kb, layers, layout_metrics, lef_abstract, mom, pex, power, power_intent, precheck, render, report, reset_coverage, ring_check, seam_check, socket_check, stats, tap_distance, techmap, trajectory, version, wave, yield_campaign, yield_sensitivity
+arith_gen, cells, clip, components, design_centering, draw, drc, economy, env_provenance, equiv, erc, eval, interface_check, kb, layers, layout_metrics, lef_abstract, mom, pex, power, power_intent, precheck, render, report, reset_coverage, ring_check, seam_check, socket_check, stats, tap_distance, techmap, version, wave, yield_campaign, yield_sensitivity
 
 These verbs follow the simpler pattern: a single implementation module (e.g., `extract.py`) paired with a CLI command module (e.g., `cli/extract_cmd.py`).
 

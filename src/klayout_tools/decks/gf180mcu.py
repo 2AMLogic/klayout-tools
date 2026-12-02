@@ -2603,16 +2603,16 @@ UNMODELED_VOLTAGE_MARKERS: dict[tuple[int, int], str] = {
     (55, 0): (
         "Dualgate (55/0) marks gf180mcu's 5V/6V thick-oxide voltage domain. "
         "This curated deck models it for the DF.1a/DF.3a COMP width/space "
-        "rules, the Dualgate DV.2/DV.5 width/space rules (issue #3791) and "
+        "rules, the Dualgate DV.2/DV.5 width/space rules (issue #3791), "
         "(issue #1111) MOS device recognition/model binding "
-        "(nfet_06v0/pfet_06v0 under --pdk) only; the other Dualgate DV rules "
-        "and _MV columns are listed in coverage.unmodeled_rules, and every "
-        "other DRC rule still "
-        "applies the 3.3V/_LV thresholds regardless of Dualgate's presence "
-        "(e.g. DF.6 COMP extend beyond gate 0.24 vs. 0.40, PL.5a/PL.5b field "
-        "poly to COMP 0.10 vs. 0.30 -- all in um, and neither transcribed in "
-        "this deck yet). The DF.13/DF.14 tap-distance rules read it as the "
-        "MV (15 um) selector (comp.tap_distance.{nwell,psub}.mv.1)."
+        "(nfet_06v0/pfet_06v0 under --pdk) and (issue #8351) the "
+        "ppolyf_u_{1k,2k,3k}_6p0 poly-resistor selection; the other Dualgate "
+        "DV rules and _MV columns are listed in coverage.unmodeled_rules, and "
+        "every other DRC rule still applies the 3.3V/_LV thresholds regardless "
+        "of Dualgate's presence (e.g. DF.6 COMP extend beyond gate 0.24 vs. "
+        "0.40, PL.5a/PL.5b field poly to COMP 0.10 vs. 0.30 -- all in um, and "
+        "neither transcribed in this deck yet). The DF.13/DF.14 tap-distance rules "
+        "read it as the MV (15 um) selector (comp.tap_distance.{nwell,psub}.mv.1)."
     ),
 }
 

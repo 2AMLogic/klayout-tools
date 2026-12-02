@@ -6,6 +6,8 @@ import json
 from collections.abc import Iterator
 from pathlib import Path
 
+from _canary_layout_streams import file_within
+
 
 def recorded_component(repo_dir: Path, block_dir: Path, repo: str) -> Path | None:
     """Recover a component from a staged stream or an empty-run card."""
@@ -47,11 +49,23 @@ def components_under(root: Path) -> Iterator[Path]:
         yield pointer.parent.parent
 
 
-def current_run(component: Path) -> Path | None:
-    """Read the component's LATEST pointer if it names an existing run."""
+def current_run(component: Path, repo_dir: Path) -> Path | None:
+    """Read the component's LATEST pointer if it names an existing run.
+
+    The pointer file and the run directory must both resolve inside the
+    checkout, and the name must be a relative path without `..`. Anything
+    else (empty, missing, escaping) is unresolvable, so the search goes on.
+    """
     pointer = component / "reports" / "LATEST"
-    if pointer.is_file():
-        name = pointer.read_text().strip()
-        if name and (run := pointer.parent / name).is_dir():
+    if not file_within(pointer, repo_dir):
+        return None
+    try:
+        name = Path(pointer.read_text(encoding="utf-8").strip())
+        if not name.parts or name.is_absolute() or ".." in name.parts:
+            return None
+        run = pointer.parent / name
+        if run.is_dir() and run.resolve().is_relative_to(repo_dir.resolve()):
             return run
+    except (OSError, ValueError, RuntimeError):
+        pass
     return None

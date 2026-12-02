@@ -25,6 +25,7 @@ from pathlib import Path
 
 import pytest
 
+from klayout_tools._provenance import content_hash
 from test_ingest_canary import _SKIP_NO_NETWORK, _make_layout, ic
 
 REPO_ROOT = Path(__file__).parent.parent
@@ -334,6 +335,39 @@ def test_recorded_component(tmp_path, card, component):
     found = ic.recorded_component(repo_dir, block_dir, "2AMLogic/some-block")
 
     assert found == (None if component is None else repo_dir / component)
+
+
+def test_resolved_gds_less_run_precedes_the_layout_evidence_archive(tmp_path):
+    """The passing-evidence archive is the last resort when no pointer
+    resolves. A pointer that resolves to a run with no stream is already the
+    block's answer, so the archive is not borrowed for it."""
+    repo = tmp_path / "repo"
+    pointer = _make_run(repo / "layout", "bandgap-core").parent / "LATEST"
+    archive = repo / "verification/records/gds-signoff/artifacts/20261011-a/top.gds"
+    archive.parent.mkdir(parents=True)
+    _make_layout().write(str(archive))
+    evidence = repo / "manifests/evidence/layout-gds.json"
+    evidence.parent.mkdir(parents=True)
+    evidence.write_text(
+        json.dumps(
+            {
+                "status": "pass",
+                "provenance": {
+                    "input": {
+                        "path": {
+                            "scope": "repo",
+                            "path": archive.relative_to(repo).as_posix(),
+                        },
+                        "content_hash": content_hash(str(archive)),
+                    }
+                },
+            }
+        )
+    )
+
+    assert ic.find_layout_gds(repo) is None
+    pointer.unlink()
+    assert ic.find_layout_gds(repo) == archive
 
 
 # Immutable upstream revisions the live tests pin. In sky130-bandgap's, the

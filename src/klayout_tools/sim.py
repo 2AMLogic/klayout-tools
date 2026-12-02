@@ -75,7 +75,6 @@ real failure.
 from __future__ import annotations
 
 import contextlib
-import functools
 import json
 import math
 import os
@@ -231,6 +230,7 @@ from .sim_checkpoint import (  # noqa: F401 -- keep runner checkpoint imports wo
     _checkpoint_path,
     _load_checkpoint,
     restore_checkpoint,
+    resume_fingerprint,
 )
 from .sim_convergence_retry import (
     DEFAULT_CONVERGENCE_RETRY as DEFAULT_CONVERGENCE_RETRY,
@@ -2107,9 +2107,7 @@ def _dispatch_deck_request(
     # --submit-only / --attach apply -- under the corner path's own
     # refusals, all before the first S3 write.
     if submit_only:
-        _refuse_unsupported_submit_only(
-            resolved_backend, 1 if hosts is None else hosts, resume, plot_dir
-        )
+        _refuse_unsupported_submit_only(resolved_backend, resume, plot_dir)
         if not resume and plot_dir is None:
             refuse_sharded_deck_submit(hosts)
     _apply_attach(
@@ -2191,10 +2189,10 @@ def _dispatch_deck_request(
 
 
 def _refuse_unsupported_submit_only(
-    backend: str, hosts: int, resume: bool | None, plot_dir: str | None
+    backend: str, resume: bool | None, plot_dir: str | None
 ) -> None:
     """``--submit-only`` is one batch job: refuse everything else by name,
-    before the first S3 write (issue #3073). ``hosts`` is unused (#5281)."""
+    before the first S3 write (issue #3073)."""
     reason = None
     if backend != "batch":
         reason = f"requires backend 'batch' (resolved backend: '{backend}')"
@@ -3132,8 +3130,8 @@ def _run_sim_corners(
         "stimulus_lines": stimulus_lines,
     }
     # The checkpoint, run history and shard map share one digest of these inputs.
-    shard_fingerprint = functools.cache(
-        functools.partial(_checkpoint_fingerprint, **fingerprint_inputs)
+    shard_fingerprint = resume_fingerprint(
+        request, fingerprint_inputs, local=backend not in OFFHOST_BACKENDS
     )
     pre_completed, loaded_engine_version, checkpoint = _open_resume_checkpoint(
         checkpoint_path, resume=bool(resume), fingerprint=shard_fingerprint
@@ -3413,7 +3411,7 @@ def _run_sim_corners(
         )
 
     if submit_only:
-        _refuse_unsupported_submit_only(backend, hosts, resume, plot_dir)
+        _refuse_unsupported_submit_only(backend, resume, plot_dir)
         refuse_hosts_over_units(hosts, len(dispatch_points))
         return _submit_batch_only(
             hosts=hosts,

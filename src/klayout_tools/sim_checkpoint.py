@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
 import threading
-from collections.abc import Sequence
+import uuid
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from . import sim_analysis_overrides as _sao
 from . import sim_mismatch_scale
-from ._provenance import sha256_file
+from ._provenance import sha256_file, sha256_file_required
 from .sim_corner_point import CornerPoint
 from .sim_transient_noise import key_in_fingerprint
 
@@ -98,6 +100,30 @@ def _key_in_mc_seed_options(
             payload[key] = sorted(values)
 
 
+def _key_in_mc_seeds(
+    payload: dict[str, Any], corner_points: Sequence[CornerPoint]
+) -> None:
+    """Issue #8390: corner IDs carry no seeds, so a resume under another
+    ``monte_carlo.seed`` (or ``seed_mode``/``seed_scope``/``vary``) would
+    reuse samples drawn from the old seed. Keys one digest over each sample's
+    drawn ``process_seed``/``mismatch_seed``/``rndseed``, in corner order.
+    Only when some point is a Monte Carlo sample, so a non-MC fingerprint is
+    unchanged; an existing MC checkpoint or shard map stops matching once."""
+    rows = [
+        [
+            point.corner_id,
+            point.mc_seed.get("process_seed"),
+            point.mc_seed.get("mismatch_seed"),
+            point.mc_seed.get("rndseed"),
+        ]
+        for point in corner_points
+        if point.mc_seed
+    ]
+    if rows:
+        blob = json.dumps(rows, separators=(",", ":")).encode("utf-8")
+        payload["mc_seeds"] = hashlib.sha256(blob).hexdigest()
+
+
 def _checkpoint_fingerprint(
     *,
     netlist_path: str,
@@ -116,6 +142,7 @@ def _checkpoint_fingerprint(
     transient_noise_seed: int | None = None,
     stimulus_lines: tuple[str, ...] = (),
     pdk_requirement: dict[str, Any] | None = None,
+    netlist_closure: Sequence[dict[str, Any]] = (),
 ) -> str:
     """A SHA-256 fingerprint of everything that determines what a sweep's
     corners actually run -- the basis for deciding whether an on-disk
@@ -157,10 +184,13 @@ def _checkpoint_fingerprint(
         payload["save_mode"] = save_mode
     # These optional waveforms and stimuli affect the measurements a corner
     # returns. Omit empty sequences to preserve older checkpoint fingerprints.
+    # Issue #8395: so does the include closure (`netlist_sha256` covers the
+    # top deck only); it is empty for a deck without includes.
     for key, values in (
         ("save_vectors", save_vectors),
         ("complex_vectors", complex_vectors),
         ("stimulus", stimulus_lines),
+        ("netlist_closure", netlist_closure),
     ):
         if values:
             payload[key] = list(values)
@@ -171,6 +201,7 @@ def _checkpoint_fingerprint(
         payload["ngspice_options"] = ngspice_options
     key_in_fingerprint(payload, transient_noise_seed)
     _key_in_mc_seed_options(payload, corner_points)
+    _key_in_mc_seeds(payload, corner_points)
     _key_in_mc_mismatch_scale(payload, corner_points)
     if any(point.nodeset for point in corner_points):
         # Issue #3036: an initial guess can change which solution a
@@ -194,6 +225,79 @@ def _checkpoint_fingerprint(
         ]
     blob = json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
     return hashlib.sha256(blob).hexdigest()
+
+
+def netlist_closure_key(
+    request: dict[str, Any],
+    netlist_path: str,
+    *,
+    local: bool = False,
+) -> list[dict[str, Any]]:
+    """The resume identity of ``netlist_path``'s include closure (issue #8395),
+    empty when the deck includes nothing (its fingerprint stays the
+    pre-#8395 value, so existing checkpoints and shard maps still resume).
+
+    Resolved by the off-host stager's walk
+    (:func:`sim_local_closure.local_closure`), in its resolution order, skipping the
+    top deck (``netlist_sha256`` already covers it) -- but in its
+    ``local_identity`` mode: the off-host-only refusals (the 64-file/32 MiB
+    caps, an absolute `.lib` outside ``$PDK_ROOT``) say nothing about what a
+    local run reads, and letting them end the walk would blank out the hashing
+    of the whole ``.include`` chain. A file read here is keyed
+    ``{"sha256"}`` -- verified bytes, no path, so moving the tree keeps the key.
+    A directive left to the executing host is read on *this* host when
+    ``local``: expanded as the deck writer does (the local runner gets no
+    pin, so ``$PDK_ROOT`` is this host's environment) and keyed
+    ``{"sha256"}`` for the file and its transitive closure, so editing or
+    deleting it changes the key. Off-host its bytes cannot be
+    verified: it is keyed ``{"host_resolved", "reason", "nonce"}``, which
+    matches no earlier run, so a saved map or checkpoint is never reused on
+    the strength of a target string. A genuinely unreadable closure (a missing
+    include) is keyed ``[{"unresolved": <reason>, "nonce": <random>}]``: it
+    differs from every resolved key *and from itself on the next run*, so
+    recorded measurements never stand in for a closure that was not verified.
+    """
+    from . import sim_local_closure, sim_staging
+
+    try:
+        staged = sim_local_closure.local_closure(
+            netlist_path, roots=sim_staging.host_resolved_roots(request)
+        )
+        key: list[dict[str, Any]] = [
+            {"sha256": sha256_file_required(item.source_path or item.local_path or "")}
+            for item in staged.includes
+        ]
+        if local:
+            key += sim_local_closure.host_resolved_key(
+                [target for target, _ in staged.host_resolved_detail],
+                roots=sim_staging.host_resolved_roots(request),
+            )
+        else:
+            key += [
+                {"host_resolved": target, "reason": reason, "nonce": uuid.uuid4().hex}
+                for target, reason in staged.host_resolved_detail
+            ]
+    except (sim_staging.IncludeStagingError, OSError) as exc:
+        return [{"unresolved": str(exc), "nonce": uuid.uuid4().hex}]
+    return key
+
+
+def resume_fingerprint(
+    request: dict[str, Any],
+    inputs: dict[str, Any],
+    *,
+    local: bool = False,
+) -> Callable[[], str]:
+    """The run's one shared resume fingerprint (checkpoint, run history and
+    shard map), computed lazily and once: :func:`_checkpoint_fingerprint`
+    over ``inputs`` plus the netlist's include closure (issue #8395)."""
+
+    @functools.cache
+    def fingerprint() -> str:
+        closure = netlist_closure_key(request, inputs["netlist_path"], local=local)
+        return _checkpoint_fingerprint(**inputs, netlist_closure=closure)
+
+    return fingerprint
 
 
 def _load_checkpoint(

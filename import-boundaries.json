@@ -78,6 +78,7 @@
         "klayout_tools.cli._batch_parser_args",
         "klayout_tools.cli._deck_hash_parser_args",
         "klayout_tools.cli._doc_paths",
+        "klayout_tools.cli._extract_passthrough_args",
         "klayout_tools.cli._parsing",
         "klayout_tools.cli._request_document",
         "klayout_tools.cli._request_file",
@@ -194,6 +195,7 @@
         "klayout_tools.drc_negative_control",
         "klayout_tools.drc_report_check",
         "klayout_tools.drc_rerun_replay",
+        "klayout_tools.drc_rule_progress",
         "klayout_tools.drc_sg13g2_implant",
         "klayout_tools.drc_text_exempt",
         "klayout_tools.drc_violation_cap"
@@ -575,6 +577,7 @@
         "klayout_tools.layout_plan_execute",
         "klayout_tools.layout_plan_fields",
         "klayout_tools.layout_plan_flavors",
+        "klayout_tools.layout_plan_groups",
         "klayout_tools.layout_plan_ports",
         "klayout_tools.layout_plan_routing"
       ]
@@ -831,6 +834,7 @@
         "klayout_tools.place_and_route_m4_grid",
         "klayout_tools.place_and_route_min_area",
         "klayout_tools.place_and_route_pdn_fit",
+        "klayout_tools.place_and_route_pdn_presets",
         "klayout_tools.place_and_route_pin_conductor",
         "klayout_tools.place_and_route_pin_connectivity",
         "klayout_tools.place_and_route_power_stack",
@@ -840,6 +844,7 @@
         "klayout_tools.place_and_route_rerun",
         "klayout_tools.place_and_route_power_audit",
         "klayout_tools.place_and_route_power_pins",
+        "klayout_tools.place_and_route_power_request",
         "klayout_tools.place_and_route_reports",
         "klayout_tools._dont_use",
         "klayout_tools.place_and_route_request",
@@ -966,6 +971,8 @@
         "klayout_tools._report_verify_diff",
         "klayout_tools._report_verify_exclude",
         "klayout_tools._report_verify_hints",
+        "klayout_tools.sdf_syntax",
+        "klayout_tools.sdf_time_unit",
         "klayout_tools._spice_number",
         "klayout_tools._spice_text",
         "klayout_tools._spice_tokens",
@@ -1044,6 +1051,7 @@
         "klayout_tools.signoff_attest_stream",
         "klayout_tools.signoff_attest_text",
         "klayout_tools.signoff_base",
+        "klayout_tools.signoff_candidate",
         "klayout_tools.signoff_characterization",
         "klayout_tools.signoff_classify",
         "klayout_tools.signoff_composition",
@@ -1143,6 +1151,7 @@
         "klayout_tools.sim_ac_waveform",
         "klayout_tools.sim_batch_history",
         "klayout_tools.sim_batch_resume",
+        "klayout_tools.sim_batch_resume_status",
         "klayout_tools.sim_batch_shards",
         "klayout_tools.sim_batch_unstarted",
         "klayout_tools.sim_batch_features",
@@ -1154,6 +1163,7 @@
         "klayout_tools.sim_batch_image",
         "klayout_tools.sim_batch_job_timeout",
         "klayout_tools.sim_batch_knobs",
+        "klayout_tools.sim_batch_memory",
         "klayout_tools.sim_batch_plan",
         "klayout_tools.sim_batch_observer",
         "klayout_tools.sim_batch_receipt",
@@ -1199,6 +1209,7 @@
         "klayout_tools.sim_homotopy",
         "klayout_tools.sim_form_signals",
         "klayout_tools.sim_injected",
+        "klayout_tools.sim_local_closure",
         "klayout_tools.sim_merge",
         "klayout_tools.sim_mismatch_activity",
         "klayout_tools.sim_mismatch_declarations",
@@ -1334,6 +1345,7 @@
         "klayout_tools._sta_period_maps",
         "klayout_tools._sta_request_diag",
         "klayout_tools._sta_sdc_check",
+        "klayout_tools._sta_sdf_request",
         "klayout_tools._sta_sdc_multicycle",
         "klayout_tools._sta_spef_inputs",
         "klayout_tools._sta_timing_derate",
@@ -1395,7 +1407,8 @@
       "description": "`klt trajectory` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.trajectory_cmd",
-        "klayout_tools.trajectory"
+        "klayout_tools.trajectory",
+        "klayout_tools.trajectory_render"
       ]
     },
     "version": {

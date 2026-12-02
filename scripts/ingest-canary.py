@@ -84,7 +84,6 @@ Clones are cached (fetched, not re-cloned) under `.cache/canary-repos/`
 from __future__ import annotations
 
 import argparse
-import fnmatch
 import json
 import os
 import re
@@ -122,6 +121,13 @@ SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from _canary_layout_streams import (  # noqa: E402
+    file_within,
+    find_via_layout_evidence,
+    is_layout_name,
+    run_layout,
+    select_best_gds,
+)
 from _canary_pointer import (  # noqa: E402
     components_under,
     current_run,
@@ -147,7 +153,6 @@ from klayout_tools.render import RenderError, render_report  # noqa: E402,F401
 SCHEMA_VERSION = 1
 IN_DESIGN_STATUS = "in design — simulation evidence"
 
-_GDS_GLOBS = ("*.gds", "*.gds.gz", "*.oas")
 _LAYOUT_SEARCH_DIRS = ("layout", "gds", ".")
 
 # Directory names never worth descending into while hunting for the block's
@@ -164,7 +169,6 @@ _EXCLUDED_SEARCH_DIR_NAMES = frozenset(
 # when no `reports/LATEST` pointer is found (gf180-bandgap's
 # `layout/bandgap_top/bandgap_top.gds` is one level deep).
 _MAX_SEARCH_DEPTH = 3
-_ROUTED_GDS_RE = re.compile(r"_routed(?!.*_inner)", re.IGNORECASE)
 
 
 class IngestError(Exception):
@@ -725,49 +729,7 @@ def build_signals(sim_dir: Path) -> dict[str, Any] | None:
 # --------------------------------------------------------------------------- #
 
 
-def _select_best_gds(candidates: list[Path], *, strict: bool = False) -> Path | None:
-    """Among multiple GDS candidates in one directory, prefer a
-    `*_routed*.gds` (excluding `*_inner*`) match -- the fully assembled,
-    pad-ring/guard-ring-closed block -- over sub-block exports like
-    `amp_input_pair.gds`/`pnp_ctat.gds` that a `compose`/`draw` step also
-    writes into the same report directory.
-
-    A single unambiguous candidate is used as-is, *unless* it is itself an
-    `_inner` variant under `strict` mode -- a lone `*_inner.gds` with no
-    sibling non-`_inner` file is a pre-pad-ring/guard-ring intermediate,
-    not something safe to stage as "the" block layout. With multiple
-    candidates and no `*_routed*` match: `strict=False` (the default, used
-    for a plain `layout/*.gds`-style directory) falls back to alphabetical
-    first, matching this function's original behavior. `strict=True` (used
-    for a `reports/<run>/` directory, which is known to routinely hold
-    heterogeneous sub-block exports alongside the assembled block) instead
-    returns `None` -- silently staging a sub-block export as "the layout"
-    would be worse than reporting `IN_DESIGN_STATUS` for that run and
-    trying the next search location.
-    """
-    if not candidates:
-        return None
-    routed = [p for p in candidates if _ROUTED_GDS_RE.search(p.stem)]
-    if routed:
-        return sorted(routed)[0]
-    if len(candidates) == 1:
-        sole = candidates[0]
-        if not (strict and "_inner" in sole.stem.lower()):
-            return sole
-    if strict:
-        return None
-    return sorted(candidates)[0]
-
-
-def _gds_candidates_in_dir(d: Path) -> list[Path]:
-    """Non-recursive GDS glob directly inside `d`."""
-    candidates: list[Path] = []
-    for pattern in _GDS_GLOBS:
-        candidates.extend(p for p in d.glob(pattern) if p.is_file())
-    return candidates
-
-
-def _find_via_recursive_search(d: Path) -> Path | None:
+def _find_via_recursive_search(d: Path, repo_dir: Path) -> Path | None:
     """Bounded recursive fallback: walk up to `_MAX_SEARCH_DEPTH` directory
     levels below `d`, skipping `_EXCLUDED_SEARCH_DIR_NAMES` subtrees (report
     archives, DRC/LVS fixture/report trees, this pipeline's own render
@@ -784,17 +746,19 @@ def _find_via_recursive_search(d: Path) -> Path | None:
             continue
         dirnames[:] = [n for n in dirnames if n not in _EXCLUDED_SEARCH_DIR_NAMES]
         for name in filenames:
-            if any(fnmatch.fnmatch(name, pat) for pat in _GDS_GLOBS):
-                candidates.append(Path(dirpath) / name)
-    return _select_best_gds(candidates)
+            if is_layout_name(name):
+                path = Path(dirpath) / name
+                if file_within(path, repo_dir):
+                    candidates.append(path)
+    return select_best_gds(candidates)
 
 
-def _run_layout(component: Path) -> tuple[Path | None, Path] | None:
+def _run_layout(component: Path, repo_dir: Path) -> tuple[Path | None, Path] | None:
     """A resolved run is authoritative even when it has no usable stream."""
-    run = current_run(component)
+    run = current_run(component, repo_dir)
     if run is None:
         return None
-    return _select_best_gds(_gds_candidates_in_dir(run), strict=True), component
+    return run_layout(run), component
 
 
 def _locate_layout(
@@ -803,23 +767,26 @@ def _locate_layout(
     """Return the stream and the component whose run determined the answer."""
     roots = [repo_dir / sub for sub in _LAYOUT_SEARCH_DIRS]
     if prefer is not None and (prefer in roots or prefer.parent in roots):
-        if (result := _run_layout(prefer)) is not None:
+        if (result := _run_layout(prefer, repo_dir)) is not None:
             return result
     for root in roots:
         if not root.is_dir():
             continue
         for component in components_under(root):
-            if (result := _run_layout(component)) is not None:
+            if (result := _run_layout(component, repo_dir)) is not None:
                 return result
-        if (stream := _find_via_recursive_search(root)) is not None:
+        if (stream := _find_via_recursive_search(root, repo_dir)) is not None:
             return stream, None
-    return None, None
+    return find_via_layout_evidence(repo_dir), None
 
 
 def find_layout_gds(repo_dir: Path, prefer: Path | None = None) -> Path | None:
     """Prefer the recorded run across layout/, gds/ and the repo root.
     Otherwise try each root's current runs, then its bounded flat search.
-    A resolved run with no strict-usable stream returns None.
+    A resolved run with no strict-usable stream returns None (its
+    build.json can designate the top when several exports remain). If every
+    location misses, try the exact path and digest in the repository's
+    passing layout evidence.
     """
     stream, _ = _locate_layout(repo_dir, prefer)
     return stream

@@ -35,14 +35,18 @@ description alone):
    actually carry a length/width-style parameter in the Phase A digest *and*
    map one netlist device onto one generated unit device: ``mos_array``/
    ``diff_pair``/``esd_device`` (MOS ``L``/``W`` -> ``l_um``/``w_um``, or
-   ``finger_width_um`` for ``esd_device``) and ``res_array`` (resistor
-   ``L``/``W`` -> ``length_um``/``width_um``). ``resistor_strip`` (the
-   phase-1, PDK-agnostic reference generator ``res_array`` superseded, see
-   ``docs/cli/gen.md``) draws its ``num`` unit resistors as **one** 2-port
+   ``finger_width_um`` for ``esd_device``), ``res_array`` (resistor
+   ``L``/``W`` -> ``length_um``/``width_um``) and ``cap_array`` (capacitor
+   ``A``/``P`` solved back to ``plate_w_um``/``plate_h_um``, the larger
+   root first -- the digest keeps no ``W``/``L``; a ``cap_array`` bank,
+   ``connect="parallel"``/``stack`` > 1, is one netlist device for the
+   whole bank, so it derives nothing and warns, issue #8615). ``resistor_strip``
+   (the phase-1, PDK-agnostic reference generator ``res_array`` superseded,
+   see ``docs/cli/gen.md``) draws its ``num`` unit resistors as **one** 2-port
    (``P1``/``P2``) composite cell with no per-unit port at all, so it has no
    per-device mapping to derive sizing (or connectivity, scope decision 3
-   below) from either -- same treatment as ``guard_ring``/``cap_array``/
-   ``bond_pad``. ``bjt_array`` gets no netlist-derived sizing either -- a
+   below) from either -- same treatment as ``guard_ring``/``bond_pad``.
+   ``bjt_array`` gets no netlist-derived sizing either -- a
    real schematic-flow bipolar device (sky130's fixed-geometry ``pnp_05v5``
    family) carries no length/width call-site parameter at all (see
    ``netlist_normalize.py``'s own "Device family coverage" note), so there
@@ -126,7 +130,7 @@ description alone):
    ``nets`` (#5094, :mod:`layout_plan_routing`) are the only keys
    :data:`_ALLOWED_ROUTING_KEYS` recognises; an unrecognised
    ``request.routing`` key is a usage error, mirroring
-   ``layout_plan._ALLOWED_PDK_KEYS``/``_ALLOWED_NETLIST_KEYS``. Every other
+   ``layout_plan_fields._ALLOWED_PDK_KEYS``/``_ALLOWED_NETLIST_KEYS``. Every other
    request field is untouched -- Phase B's validator already ignores
    unknown top-level keys (``additionalProperties: true``), so a document
    carrying ``routing`` still validates unchanged against Phase B's schema.
@@ -184,11 +188,11 @@ from ._paths import _resolve_relative
 from .gen import GenError, _pdk_family, _resolve_expected_device_class, generate
 from .gen_compose import GenComposeError, compose, translate_bbox
 from .layout_plan_diff_pair import apply_diff_pair_unit_w_um, apply_strap_splits
-from .layout_plan_fields import ingest_netlist
+from .layout_plan_fields import ingest_netlist, parse_netlist
 from .layout_plan_ports import (
-    _netlist_derived_size_params,
     apply_derived_flavors,
     apply_gate_contact,
+    derive_group_size_params,
     device_owned_port_names,
     diff_pair_leg_error,
     extract_raw_params_by_id,
@@ -209,7 +213,7 @@ SCHEMA_VERSION = 1
 _DEFAULT_ROUTING = {"layer_role": "metal", "width_um": 0.17}
 
 #: Allowed keys in ``request.routing`` -- mirrors
-#: ``klayout_tools.layout_plan._ALLOWED_PDK_KEYS``/``_ALLOWED_NETLIST_KEYS``:
+#: ``klayout_tools.layout_plan_fields._ALLOWED_PDK_KEYS``/``_ALLOWED_NETLIST_KEYS``:
 #: an unrecognised key is a usage error rather than a silent drop. Kept in
 #: sync with ``gen_compose.compose()``'s own ``routing`` field handling --
 #: see the module docstring's scope decision 7.
@@ -246,7 +250,7 @@ _INVERT_EDGE = {"top": "bottom", "bottom": "top", "left": "right", "right": "lef
 #: (``gen.py``'s ``_build_pcell_classes()`` -- grep the two ``"topology"``
 #: PCellDeclarationHelper params there) -- see :func:`_resolve_group_params`.
 #: ``diff_pair`` is deliberately excluded even though
-#: ``layout_plan._GENERATOR_TOPOLOGY_SUPPORT`` accepts a
+#: ``layout_plan_groups._GENERATOR_TOPOLOGY_SUPPORT`` accepts a
 #: ``device_groups[].topology: "common_centroid"`` declaration against it:
 #: ``diff_pair`` always draws a common-centroid cross-quad pattern and takes
 #: no ``params.topology`` of its own (``docs/cli/gen.md``), so a declared
@@ -361,27 +365,14 @@ def _resolve_group_params(
     :func:`extract_raw_params_by_id`) layered on top, every divergence
     between the two surfaced as a ``warnings[]`` entry (never silent, per
     the spike's own precedence rule).
-    """
-    warnings: list[str] = []
-    derived: dict[str, float] = {}
 
-    for device_ref in group["devices"]:
-        key = (device_ref["name"], device_ref["device_class"])
-        digest_device = digest_devices_by_key.get(key)
-        if digest_device is None:
-            continue
-        for gen_param, value in _netlist_derived_size_params(
-            group["generator"], digest_device["params"]
-        ).items():
-            if gen_param not in derived:
-                derived[gen_param] = value
-            elif abs(derived[gen_param] - value) > 1e-9:
-                warnings.append(
-                    f"device_groups (id '{group['id']}'): devices disagree on "
-                    f"netlist-derived '{gen_param}' (device '{device_ref['name']}' "
-                    f"reports {value}, an earlier device in this group already "
-                    f"resolved {derived[gen_param]}) -- using {derived[gen_param]}"
-                )
+    The derivation (including the ``cap_array`` plate solve and its bank /
+    not-derivable ``warnings[]``, issue #8615) is
+    :func:`~klayout_tools.layout_plan_ports.derive_group_size_params`.
+    """
+    derived, warnings = derive_group_size_params(
+        group, digest_devices_by_key, overrides
+    )
 
     resolved: dict[str, Any] = dict(derived)
     # gate_contact (#5093): derived from gate-net fan-out; overrides win below.
@@ -403,7 +394,7 @@ def _resolve_group_params(
     #
     # A generator outside `_TOPOLOGY_PARAM_GENERATORS` (today, only
     # `diff_pair`) that still declares a topology is left alone here: Phase
-    # B's own `layout_plan._GENERATOR_TOPOLOGY_SUPPORT` already limits which
+    # B's own `layout_plan_groups._GENERATOR_TOPOLOGY_SUPPORT` already limits which
     # generator/value pairs reach this point at all, and the one pair it
     # allows through for such a generator -- `diff_pair`/`common_centroid`
     # -- is a plan-level assertion that already matches what `diff_pair`
@@ -835,7 +826,7 @@ def _resolve_placement(
     **Inter-row margin (issue #1170).** Before stacking a row on top of the
     previous one, an inter-row margin is added to ``cumulative_y``: a row's
     own explicit ``rows[].margin_um`` (parsed by
-    :func:`klayout_tools.layout_plan._parse_rows`) wins when set (``0.0`` is
+    :func:`klayout_tools.layout_plan_fields.parse_rows`) wins when set (``0.0`` is
     a legitimate, explicit "stack flush" choice, distinct from "unset");
     otherwise it defaults to the tallest ``min_spacing_um_by_group`` value
     declared by any group in either the previous row or this row, so a
@@ -1155,7 +1146,7 @@ def execute_layout_plan_document(
             "request is missing required field: netlist"
         )
 
-    netlist_spec = layout_plan._parse_netlist(request["netlist"])
+    netlist_spec = parse_netlist(request["netlist"])
     resolved_path = _resolve_relative(netlist_spec["path"], request_dir or os.getcwd())
 
     digest = ingest_netlist(netlist_spec, resolved_path)
