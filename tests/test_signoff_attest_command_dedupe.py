@@ -140,16 +140,21 @@ def test_envelope_bytes_are_the_same_with_and_without_reuse(tmp_path, monkeypatc
         pytest.param(lambda same, other: {"argv": other}, id="argv"),
         pytest.param(lambda same, other: {"cwd": "tb"}, id="cwd"),
         pytest.param(lambda same, other: {"timeout_s": 60}, id="timeout"),
+        pytest.param(lambda same, other: {"takes_candidate": True}, id="candidate"),
     ],
 )
-def test_a_different_argv_cwd_or_timeout_executes_again(tmp_path, differs):
+def test_a_different_argv_cwd_timeout_or_candidate_flag_executes_again(
+    tmp_path, differs
+):
     repo = _repo(tmp_path)
     same = _launch(repo, "x")
     other = _launch(repo, "y")
     tran = {"name": "tran", "argv": same, **differs(same, other)}
     envelope = build_attestation(9, _inv(repo, [{"name": "ac", "argv": same}, tran]))
 
-    assert len(_trace(repo)) == 2  # a different cwd or timeout is a different command
+    # A different cwd, timeout or candidate flag is a different command (#8413:
+    # only the flagged launch is handed the candidate envelope).
+    assert len(_trace(repo)) == 2
     assert [c["passed"] for c in _commands(envelope)] == [True, True]
 
 
