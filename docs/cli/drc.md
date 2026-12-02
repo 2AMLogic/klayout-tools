@@ -1054,6 +1054,144 @@ The cause is in the KLayout engine (`Region#drc(separation(...))` in 0.30.12
 builds), **is not diagnosed, and has not been reported upstream**. klt's part
 is detection and provenance; an upstream report is an operator step.
 
+**A diagnosed, fixed counterpart: false `m3.4` on clean sky130A geometry with
+KLayout 0.30.10 (issue #8394).** The native sky130A deck's `m3.4` is
+`m3.enclosing(via2, 0.065, euclidian)` on `m3 = polygons("70/20")` and
+`via2 = polygons("69/44")`, neither merged. On a clean inverter from the
+pinned LibreLane corpus (`klayout.drc/002-drc_vios` — the corpus's case names
+are reversed, `002` is the zero-violation case — top cell `inverter`, GDS
+SHA-256 `6cdba62a07b90be705b47160cefecf33a6b93cbde970aaa8a29532ca569f77fb`)
+the standalone application reported four `m3.4` markers on 0.30.10 and none on
+0.30.11 or 0.30.12. Measured 2026-12-01 on one Ubuntu 24.04 host with the
+one-rule deck alone, `threads(1)`, one fresh process per run, in both modes
+of the PDK deck (`deep`, and flat):
+
+| Build (`klayout -v`) | Binary SHA-256 | Raw `m3`, flat / deep | `m3.merged`, flat / deep |
+| -------------------- | -------------- | --------------------: | -----------------------: |
+| Ubuntu 24, `klayout 0.30.10-1 amd64` | `884889834e29683111aa22987d3ac7c740ed8c3fd046061061c6861a3cac0e3b` | 4 / 4 | 0 / 0 |
+| Ubuntu 24, `klayout 0.30.11-1 amd64` | `b942897c46b03cbcd5979a936041c4b882efb07b1ac5c3aa70e4ad3966d627f7` | 0 / 0 | 0 / 0 |
+| Ubuntu 24, `klayout 0.30.12-1 amd64` | `1e67b171e2582f584cff1e719244bc14a9f24dda04d3228cab1a1c0af4005395` | 0 / 0 | 0 / 0 |
+
+The geometry is clean and the markers are the engine's. Each of the four
+0.30.10 markers pairs a 200 nm via2 edge with the top or bottom edge of a
+*raw* metal3 polygon 50 nm away — a 284 nm sub-segment of a longer unmerged
+polygon edge. Every one of those metal edges has zero length in common with
+the boundary of `m3.merged`, and a 2 nm square centred on its midpoint lies
+entirely inside the merged metal3. Independently, sizing all 58 via2
+polygons by 65 nm leaves zero area outside merged metal3. The deck is not
+blind on any build: a one-via layout with a real 50 nm metal3 enclosure is
+flagged on all four sides (4 markers) and a 100 nm enclosure is accepted (0)
+on 0.30.10, 0.30.11 and 0.30.12 alike, raw or merged, flat or deep. The whole
+native deck agrees through `klt drc --engine klayout` with LibreLane's
+switches: `violations` with 4 findings, all `m3.4`, on 0.30.10; 0 on 0.30.11
+and 0.30.12.
+
+The disposition is **fixed upstream, as measured: 0.30.11 is the first tested
+build after 0.30.10 with zero**. KLayout's `Changelog` records under 0.30.10
+(2026-07-25) "DRC two-layer checks now do not necessarily require merging for
+the first input … the error markers may be split according to partial input
+polygons", and under 0.30.11 (2026-08-23) the two reversals: [KLayout
+#2416](https://github.com/KLayout/klayout/issues/2416) (fix
+[#2418](https://github.com/KLayout/klayout/pull/2418), "two-layer DRC check
+without merged first input produces separation violations that 0.30.9 does
+not report") and [KLayout
+#2423](https://github.com/KLayout/klayout/issues/2423) (fix
+[#2425](https://github.com/KLayout/klayout/pull/2425), "DRC regression
+(separation check)"), both closed against milestone 0.30.11.
+
+What upstream reports, and how it compares with what was observed here. Kept
+apart so the inference is not read as a finding:
+
+- **#2416 (reported):** `separation` checks on an unmerged first input, IHP
+  SG13G2 with net-property constraints; adding an explicit `.merged` to the first input
+  restores the 0.30.9 result. Its report ties that to the 0.30.10 change that
+  stopped merging the first input of two-layer checks.
+- **#2423, `enclosing` case (reported):** a `DF.6_MV` (`enclosing`) marker, with
+  `PL.5a_MV` / `PL.5b_MV` (`separation`), on a gf180mcu cell. Per [its
+  reporter](https://github.com/KLayout/klayout/issues/2423#issuecomment-5329588450)
+  flat mode is unchanged (7 / 7 on 0.30.9 / 0.30.10) and only deep mode
+  changes (7 to 10), and "adding `.merged` to the first input of all three
+  rules changes nothing, so this is not the #2416 path". The [#2423
+  author](https://github.com/KLayout/klayout/issues/2423#issuecomment-5355826571)
+  reports the three markers gone on their full-chip design with #2425.
+- **sky130A `m3.4` here (observed):** an `enclosing` check; the false markers
+  appear in flat and in deep mode on 0.30.10, and an explicit `m3.merged` gives
+  zero in both, the opposite of the #2423 `DF.6_MV` signature on both
+  measured axes (flat, merged control). The markers are sub-segments of raw
+  metal3 edges inside merged metal3.
+- **Inferred, not stated upstream:** that the sky130A `m3.4` markers come from
+  the #2416 / #2418 path (an unmerged first input in a two-layer check, split
+  markers) rather than the #2423 / #2425 deep-mode path. The merged-input
+  control and flat-and-deep behaviour point to #2416 / #2418, but both fixes
+  shipped in 0.30.11, so the measured version boundary cannot tell them apart.
+  Upstream does not mention this rule or deck.
+
+klt does not patch the deck (it is open_pdks') and, as for #8141, an upstream
+report is an operator step. For klt users:
+
+- **Which builds:** 0.30.10 is the only build measured to produce the false
+  `m3.4`, and on this fixture the boundary is closed on both sides. Through
+  `klt drc` on the same pinned inverter, deck and variables, 0.30.9 gives 0
+  findings (exit `0`), 0.30.10 gives 4, all `m3.4` (exit `3`), and 0.30.11
+  gives 0 again, each application on the libraries of its own Ubuntu package
+  ([measured 2026-12-01](https://github.com/2AMLogic/klayout-tools/pull/8402#issuecomment-7301692329)).
+  The one-rule deck isolates the same 0 / 4 / 0 flat and deep, explicitly
+  merging metal3 gives zero in all six runs, and the 50 nm / 100 nm fault
+  control behaves identically on all three builds. The 0.30.9 package
+  SHA-256 is
+  `a5e50f194edc6893caa26b0b76764a9c2b3ab4a9f8fa5a9ca0fe471381d702eb`; the
+  vendor's download page publishes MD5, not SHA-256, and this file's MD5
+  matches it. The table above has no 0.30.9 row
+  because that run recorded the package digest, not the launcher's. A
+  KLayout 0.30.14 build (IIC-OSIC-TOOLS 2026.11) also gave 0 / 0 on the
+  one-rule deck
+  ([measured](https://github.com/2AMLogic/klayout-tools/issues/8394#issuecomment-7299919560)),
+  and the macOS 0.30.10 build reproduced the false marker on the whole deck,
+  per the Doctor's record on PR #8294, which carries no binary digest.
+  Builds older than 0.30.9 were not measured here and, by upstream's
+  account, predate the change.
+- **The guard is the existing floor:** `--min-klayout-version 0.30.12`
+  (request field `min_klayout_version`) — the version this repo measures the
+  sky130A deck on and the floor its LibreLane step rows use. Measured: with
+  `KLT_KLAYOUT_BINARY` on the 0.30.10 build, the run fails with
+  `klayout_version_too_old` (exit `1`, empty stdout) and the deck is never
+  launched. 0.30.11 also clears this rule, and the whole deck is measured
+  on it, not only this one rule: a 0.30.11 launcher on 0.30.11 libraries
+  gave 0 findings, and all 33 LibreLane step-layout and metrics cases pass
+  with the floor lowered to `0.30.11`
+  ([measured](https://github.com/2AMLogic/klayout-tools/pull/8294#issuecomment-7299932785)).
+  That zero is not a `clean` on its own: a zero-finding native run without
+  an independent category assertion is `coverage_unknown` (exit `4`), and a
+  negative control alone leaves it there (measured on 0.30.11:
+  `coverage_unknown`, exit `4`). The full procedure is
+  [`--list-rule-categories`](#--list-rule-categories) on the same deck and
+  `--deck-var` set to produce a manifest, then
+  `--expect-rule-categories-file <manifest>` together with
+  [`--negative-control`](#negative-control) on the real run — with the
+  independent 256-category manifest and the same control, 0.30.11 gave
+  `clean`, exit `0`.
+- **Without a floor,** the signature is unmistakable: only `m3.4` fires, and
+  the same deck with `m3.merged` is clean. Check
+  `environment.klayout_binary_sha256` before trusting either verdict — the
+  digest identifies the launcher only, hashing the file the recorded path
+  names and no loaded library — and read the next bullet before trusting a
+  0.30.10 `clean`: a launcher that reports `clean` on this geometry is not
+  running 0.30.10's engine. The digest cannot tell that mixed run from a
+  genuine one: a 0.30.10 launcher on the installed 0.30.12 libraries gave
+  the same `-v` and the same recorded digest as genuine 0.30.10 and, with
+  the same manifest and control, reported `clean`. The library path is
+  what tells the two apart: the extracted tree's `usr/lib/klayout` in
+  `LD_LIBRARY_PATH`, per the next bullet.
+- **Reproducing without touching the host:** `dpkg-deb -x` the vendor
+  package into a scratch directory and point `KLT_KLAYOUT_BINARY` at it
+  (package SHA-256: 0.30.10
+  `558ea6d6729cd119041481d22099a5c080ef59e3ebc17da9aa301d11a7faf407`,
+  0.30.11 `772eb2c597dc8ec054800841246fcbf6f3440581caee53663dc93afd135027b3`).
+  Set `LD_LIBRARY_PATH` to the extracted tree's `usr/lib/klayout`: the
+  launcher's RUNPATH is the installed `/usr/lib/klayout`, so without it a
+  0.30.10 launcher silently runs on whatever libraries are installed — on
+  this host 0.30.12's, reporting 0 while `klayout -v` still says 0.30.10.
+
 **`--deck-var NAME=VALUE` (issue #1302, repeatable).** Passes an additional
 `-rd NAME=VALUE` script global to the `klayout` subprocess, beyond the
 always-set `input`/`report` pair — e.g. `--deck-var feol=true --deck-var
