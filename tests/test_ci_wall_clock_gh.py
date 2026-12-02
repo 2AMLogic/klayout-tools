@@ -13,6 +13,11 @@ These tests pin the fix: a 502 that clears returns the payload, a 502 that
 persists raises `FetchError` after the bound (and the fetcher still exits 0
 with an empty history), and a 403/404 is never retried. All against fake `gh`
 executables -- never a live Actions API.
+
+Also pins the budget counter's thread-safety (#8490): the history fetcher
+now issues its per-run `/jobs` reads concurrently through `get_many`, so
+`GhClient.get`'s check-and-increment runs from several threads at once and
+must stay exact.
 """
 
 from __future__ import annotations
@@ -20,6 +25,9 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import quote
 
@@ -29,11 +37,7 @@ REPO_ROOT = Path(__file__).parent.parent
 FETCH_SCRIPT = REPO_ROOT / "scripts" / "fetch_ci_wall_clock_history.py"
 
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
-from ci_wall_clock_gh import (  # noqa: E402
-    RETRY_ATTEMPTS,
-    FetchError,
-    GhClient,
-)
+from ci_wall_clock_gh import RETRY_ATTEMPTS, FetchError, GhClient  # noqa: E402
 
 SERVER_ERROR_502 = "gh: Server Error (HTTP 502)"
 
@@ -346,3 +350,64 @@ def test_fetcher_never_takes_a_push_run_as_a_baseline(tmp_path: Path) -> None:
     assert roles.get(800) == ["baseline"]
     assert roles.get(700) == ["same-tree"]
     assert 801 not in roles  # a push run is never a baseline, whatever the listing says
+
+
+# --------------------------------------------------------------------------
+# #8490: the budget counter under concurrent reads
+# --------------------------------------------------------------------------
+
+
+def test_concurrent_reads_keep_the_api_call_budget_exact() -> None:
+    """`get_many` runs `GhClient.get` from several threads at once, so the
+    budget check-and-increment must be atomic. Unlocked, two workers can
+    read the same `calls` and one increment is lost -- the fetch would then
+    make more `gh` calls than `--max-api-calls` allows. The window between
+    that read and write is too narrow for a test to hit by chance, so the
+    double widens it: incrementing its `calls` counter yields the GIL
+    between the read and the write, standing in for a preemption inside
+    the check, and every fake call waits for the other three workers so
+    all four land on it together, sixty rounds running. A budget four short
+    of the path count is spent to the last call in round 59, so round 60
+    must be refused whole.
+
+    The four threads call `client.get` directly rather than going through
+    `get_many`: since #8499 `get_many` never starts a read its budget
+    cannot see through, so it would not put four reads on a nearly spent
+    budget -- which is exactly the contention the lock has to survive."""
+    gate = threading.Barrier(4)
+
+    class _YieldingCounter(int):
+        def __add__(self, other: int) -> int:
+            time.sleep(0.001)
+            return int.__add__(self, other)
+
+    class _YieldingGh(GhClient):
+        def __init__(self, gh: str, timeout: int, max_calls: int) -> None:
+            super().__init__(gh, timeout, max_calls, retry_sleep=0)
+
+        @property
+        def calls(self) -> int:
+            return _YieldingCounter(self._calls)
+
+        @calls.setter
+        def calls(self, value: int) -> None:
+            self._calls = value
+
+        def _attempt(self, path: str) -> object:
+            gate.wait(timeout=10)
+            return {}
+
+    paths = [f"repos/o/n/actions/runs/{i}/jobs?per_page=100" for i in range(240)]
+    client = _YieldingGh("gh", 30, 236)
+
+    def _get(path: str) -> object | FetchError:
+        try:
+            return client.get(path)
+        except FetchError as exc:
+            return exc
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(_get, paths))
+    assert client.calls == 236
+    assert results[:236] == [{}] * 236
+    assert all(isinstance(r, FetchError) for r in results[236:])

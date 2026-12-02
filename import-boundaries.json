@@ -209,7 +209,9 @@
         "klayout_tools.economy_gaps",
         "klayout_tools.economy_leaves",
         "klayout_tools.economy_pnr",
-        "klayout_tools.economy_whatif"
+        "klayout_tools.economy_rows",
+        "klayout_tools.economy_whatif",
+        "klayout_tools.economy_whitespace"
       ]
     },
     "em": {
@@ -231,6 +233,7 @@
       "modules": [
         "klayout_tools.cli.env_provenance_cmd",
         "klayout_tools.env_provenance",
+        "klayout_tools.env_provenance_check_engine",
         "klayout_tools.env_provenance_json_stream",
         "klayout_tools.env_provenance_scrub",
         "klayout_tools.env_provenance_walk"
@@ -259,6 +262,7 @@
       "modules": [
         "klayout_tools.cli.erc_cmd",
         "klayout_tools.erc",
+        "klayout_tools.erc_antenna",
         "klayout_tools.erc_antenna_gf180mcu",
         "klayout_tools.erc_antenna_names",
         "klayout_tools.erc_disclosure",
@@ -452,6 +456,7 @@
         "klayout_tools.gen_pcells._common_params",
         "klayout_tools.gen_pcells._mos_array_ring_mv",
         "klayout_tools.gen_pcells._mos_array_shapes",
+        "klayout_tools.gen_pcells._ring_frame_params",
         "klayout_tools.gen_pcells._ring_shapes",
         "klayout_tools.gen_pcells.mos_array",
         "klayout_tools.gen_pcells.res_array",
@@ -517,7 +522,8 @@
       "description": "`klt kb` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.kb_cmd",
-        "klayout_tools.kb"
+        "klayout_tools.kb",
+        "klayout_tools.kb_recheck"
       ]
     },
     "array_check": {
@@ -599,6 +605,7 @@
         "klayout_tools.lvs_gate_level",
         "klayout_tools.lvs_gate_level_convert",
         "klayout_tools.lvs_gate_level_preparation",
+        "klayout_tools.lvs_gate_level_prune",
         "klayout_tools.lvs_hierarchy",
         "klayout_tools.lvs_known_limits",
         "klayout_tools.lvs_label_coverage",
@@ -614,6 +621,7 @@
         "klayout_tools.lvs_pin_anchors",
         "klayout_tools.lvs_pin_options",
         "klayout_tools.lvs_power",
+        "klayout_tools.lvs_power_pins",
         "klayout_tools.lvs_reference_stage",
         "klayout_tools.lvs_report",
         "klayout_tools.lvs_replay",
@@ -746,6 +754,7 @@
         "klayout_tools.pdk_output_dbu",
         "klayout_tools.pdk_pcell",
         "klayout_tools.pdk_pcell_checks",
+        "klayout_tools.pdk_root_token",
         "klayout_tools.pdk_spice_cards",
         "klayout_tools.pdk_spice_writer",
         "klayout_tools.pdk_stackup",
@@ -1262,6 +1271,7 @@
         "klayout_tools.sim_window",
         "klayout_tools.sim_windowed",
         "klayout_tools.sim_xspice_bridge",
+        "klayout_tools.sim_xyce_log",
         "klayout_tools.sim_xyce_refusals"
       ]
     },

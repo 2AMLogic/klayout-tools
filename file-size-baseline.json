@@ -248,10 +248,6 @@
       "lines": 1586
     },
     {
-      "path": "src/klayout_tools/economy.py",
-      "lines": 856
-    },
-    {
       "path": "src/klayout_tools/env_provenance.py",
       "lines": 708
     },
@@ -269,7 +265,7 @@
     },
     {
       "path": "src/klayout_tools/erc.py",
-      "lines": 3513
+      "lines": 3010
     },
     {
       "path": "src/klayout_tools/erc_spec.py",
@@ -352,10 +348,6 @@
       "lines": 642
     },
     {
-      "path": "src/klayout_tools/kb.py",
-      "lines": 597
-    },
-    {
       "path": "src/klayout_tools/layout_plan.py",
       "lines": 875
     },
@@ -377,7 +369,7 @@
     },
     {
       "path": "src/klayout_tools/lvs.py",
-      "lines": 5426
+      "lines": 5425
     },
     {
       "path": "src/klayout_tools/lvs_combine.py",
@@ -386,10 +378,6 @@
     {
       "path": "src/klayout_tools/lvs_finfet.py",
       "lines": 534
-    },
-    {
-      "path": "src/klayout_tools/lvs_gate_level.py",
-      "lines": 957
     },
     {
       "path": "src/klayout_tools/lvs_mismatch.py",
@@ -541,7 +529,7 @@
     },
     {
       "path": "src/klayout_tools/sim.py",
-      "lines": 8961
+      "lines": 8820
     },
     {
       "path": "src/klayout_tools/sim_batch.py",
@@ -833,7 +821,7 @@
     },
     {
       "path": "tests/test_kb_cmd.py",
-      "lines": 1352
+      "lines": 1019
     },
     {
       "path": "tests/test_layers.py",

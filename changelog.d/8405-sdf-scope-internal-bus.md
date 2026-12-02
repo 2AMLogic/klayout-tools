@@ -1,0 +1,1 @@
+- Fixed scoped SDF annotation of internal bus connections with Icarus. The zero-delay drop now uses the annotated DUT's nets and instance pins even when the bench reuses those names. (#8405)

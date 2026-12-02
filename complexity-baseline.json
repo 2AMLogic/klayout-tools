@@ -94,11 +94,6 @@
       "complexity": 14
     },
     {
-      "file": "src/klayout_tools/cli/kb_cmd.py",
-      "function": "_print_show_text",
-      "complexity": 14
-    },
-    {
       "file": "src/klayout_tools/cli/lvs_cmd.py",
       "function": "_print_text",
       "complexity": 12
@@ -147,11 +142,6 @@
       "file": "src/klayout_tools/drc_klayout_engine.py",
       "function": "_parse_klayout_rdb_report",
       "complexity": 13
-    },
-    {
-      "file": "src/klayout_tools/economy.py",
-      "function": "_row_utilization",
-      "complexity": 14
     },
     {
       "file": "src/klayout_tools/equiv_replay.py",
@@ -409,11 +399,6 @@
       "complexity": 12
     },
     {
-      "file": "src/klayout_tools/kb.py",
-      "function": "_recheck_measured_errors",
-      "complexity": 12
-    },
-    {
       "file": "src/klayout_tools/layout_metrics.py",
       "function": "layout_metrics_report",
       "complexity": 12
@@ -471,11 +456,6 @@
     {
       "file": "src/klayout_tools/lvs.py",
       "function": "_aggregate_lvs_findings",
-      "complexity": 12
-    },
-    {
-      "file": "src/klayout_tools/lvs_gate_level.py",
-      "function": "_apply_gate_level_port_aliases",
       "complexity": 12
     },
     {

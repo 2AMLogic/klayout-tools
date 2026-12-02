@@ -230,10 +230,7 @@ from .lvs_combine import (
     _validate_combine_device_classes,
 )
 from .lvs_compare_parameters import apply_compare_parameters
-from .lvs_coverage import (
-    _coverage_kind,
-    _geometry_disclosure_kind,
-)
+from .lvs_coverage import _coverage_kind, _geometry_disclosure_kind
 from .lvs_deck_defaults import apply_deck_ignored_parameters
 from .lvs_finfet import (
     bulk_disclosures,
@@ -243,30 +240,27 @@ from .lvs_finfet import (
     sliced_reference_file,
 )
 from .lvs_gate_level import (
-    _apply_gate_level_port_aliases,  # noqa: F401
     _gate_level_power_pin_evidence,  # noqa: F401
     _gate_level_power_pin_evidence_detail,  # noqa: F401
     _gate_level_power_pin_names,  # noqa: F401
     _is_power_only_circuit,  # noqa: F401
     _layout_supply_net_names,  # noqa: F401
-    _name_or_none,  # noqa: F401
-    _prune_power_only_circuits,  # noqa: F401
-    _reference_power_only_masters,  # noqa: F401
     _reference_signal_pin_names,  # noqa: F401
-    _subcircuit_parent_name,  # noqa: F401
-    _subcircuit_ref_name,  # noqa: F401
     _supply_pin_universe,  # noqa: F401
 )
 from .lvs_gate_level_convert import (
-    _convert_gate_level_reference as _convert_gate_level_reference,
-)
-from .lvs_gate_level_convert import (
+    _convert_gate_level_reference,  # noqa: F401
     _gate_level_port_case_fold_warnings,
 )
 from .lvs_gate_level_preparation import (
     _convert_reference_text,
     _prepare_reference_stage,
     _read_reference_text,
+)
+from .lvs_gate_level_prune import (
+    _apply_gate_level_port_aliases,  # noqa: F401
+    _prune_power_only_circuits,  # noqa: F401
+    _reference_power_only_masters,  # noqa: F401
 )
 from .lvs_hierarchy import _hierarchy_mismatch_warnings
 from .lvs_known_limits import note_known_limit
@@ -292,6 +286,11 @@ from .lvs_mos_options import (
     apply_ignore_mos_bulk,
     parse_ignore_mos_bulk,  # noqa: F401
 )
+from .lvs_net_identity import (
+    _name_or_none,  # noqa: F401
+    _subcircuit_parent_name,  # noqa: F401
+    _subcircuit_ref_name,  # noqa: F401
+)
 from .lvs_netgen_branch import _run_netgen_engine_branch
 from .lvs_pin_anchors import (
     _apply_top_level_pin_anchors,
@@ -303,12 +302,15 @@ from .lvs_pin_options import (  # noqa: F401 -- _parse_layout_rename_declared_pi
     _parse_layout_rename_declared_pins,
     parse_layout_pin_options,
 )
+from .lvs_power import _nwell_layer_lef_pins as _nwell_layer_lef_pins
+from .lvs_power import _power_connectivity_report as _power_connectivity_report
+from .lvs_power import _power_connectivity_unchecked as _power_connectivity_unchecked
 from .lvs_power import (
-    _power_connectivity_report,
-    _power_connectivity_unchecked,
-    _well_layer_lef_pins,
-    _with_stub_power_connectivity_reason,
+    _stub_gate_level_power_connectivity as _stub_gate_level_power_connectivity,
 )
+from .lvs_power import _well_layer_lef_pins as _well_layer_lef_pins
+from .lvs_power import _with_stub_power_connectivity_reason
+from .lvs_power_pins import netlist_nwell_body_bindings as netlist_nwell_body_bindings
 from .lvs_reference_stage import _read_reference_stage
 from .lvs_replay import (
     _anchor_top_level_pins_replay_options,
@@ -1282,6 +1284,7 @@ def run_lvs(
         power_only_pruning_warnings,
         combine_per_circuit_warnings,
         preparation=reference_preparation,
+        layout_abstracted_cells=layout_abstracted_cells,
     )
     anchor_top_level_pins = ref_stage.anchor_top_level_pins
     power_connectivity = ref_stage.power_connectivity
@@ -1918,10 +1921,10 @@ def _reconstruct_runset_request(
     reference: str | None = None,
 ) -> dict[str, Any]:
     """Issue #2849: replay a ``klayout-runset`` report from its own echo
-    (``layout``/``reference``/``top``/``deck_file``/``deck_vars``/``options``).
-    Re-running needs the same standalone ``klayout`` application; there is no
-    fallback to another engine. ``reference`` (issue #5845) overrides the
-    echoed reference path -- the ``--reference`` counterpart of ``layout``."""
+    (``layout``/``reference``/``top``/``deck_file``/``deck_vars``/``options``;
+    a ``$PDK_ROOT/`` ``deck_file`` token is placed here, #8493), on the same
+    standalone ``klayout`` -- no fallback engine. ``reference`` (#5845) is the
+    ``--reference`` counterpart of ``layout``, overriding the echoed path."""
     layout_spec: dict[str, Any] = {"file": layout or committed.get("layout")}
     if committed.get("top"):
         layout_spec["top"] = committed["top"]
@@ -1935,7 +1938,7 @@ def _reconstruct_runset_request(
         "engine": RUNSET_ENGINE,
         "layout": layout_spec,
         "reference": reference_spec,
-        "deck_file": committed.get("deck_file"),
+        "deck_file": resolve_committed_path(committed.get("deck_file")),
     }
     for key in ("deck_vars", "options"):
         if committed.get(key):
@@ -3322,34 +3325,6 @@ def read_reference_netlist(
             except OSError:
                 pass
     return netlist
-
-
-def _stub_gate_level_power_connectivity(
-    enabled: bool,
-    layout_netlist: Any,
-    reference_netlist: Any,
-    reference_pin_orders: Any,
-    *,
-    expected_nets: Any,
-    layout_abstraction: Any,
-) -> Any:
-    """Issue #1952 power/ground report for a stub-form gate-level reference
-    (or the "disabled" disclosure)."""
-    if not enabled:
-        return _power_connectivity_unchecked(
-            "disabled by options.power_connectivity: false"
-        )
-    return _power_connectivity_report(
-        layout_netlist,
-        reference_netlist,
-        reference_pin_orders,
-        expected_nets=expected_nets,
-        # Issue #4363: LEF pins drawn on a pwell/nwell layer are
-        # disclosed in `excluded_pins`, not cross-checked.
-        well_layer_pins=_well_layer_lef_pins(
-            layout_abstraction.lef_paths if layout_abstraction is not None else ()
-        ),
-    )
 
 
 #: `<library>`'s pin-order source, in resolution order (issue #1336) --

@@ -11,6 +11,7 @@ import pytest
     [
         ("netlist_digest", ""),
         ("lvs_gate_level", ""),
+        ("lvs_gate_level_prune", ""),
         ("netlist_capacitor_recovery", "m._mom_feed_code(None)"),
         ("netlist_resistor_recovery", "m.resistor_classes_for_deck(None)"),
         ("extract_batch", "m.argv_request({'file': '/tmp/a.gds', 'deck': 'sky130'})"),

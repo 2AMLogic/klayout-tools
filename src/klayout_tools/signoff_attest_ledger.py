@@ -62,6 +62,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
+from ._jsonnum import is_int, is_number
 from .signoff_base import _COMMAND_EVIDENCE_TIMEOUT_S
 
 #: Names the job-scoped ledger directory. Unset or blank: the ledger is inert.
@@ -387,7 +388,7 @@ def _same_identity(entry: Mapping[str, Any], identity: Identity) -> bool:
     ``timeout_s`` compared as a number (``60`` and ``60.0`` name one
     budget)."""
     timeout = entry.get("timeout_s")
-    if not isinstance(timeout, (int, float)) or isinstance(timeout, bool):
+    if not is_number(timeout):
         return False
     recorded = {key: entry.get(key) for key in ("root", "head", "argv", "cwd")}
     return {**recorded, "timeout_s": float(timeout)} == identity.as_json()
@@ -411,10 +412,5 @@ def _outcome(entry: Mapping[str, Any]) -> CommandOutcome | None:
     status that is not an integer."""
     status, error = entry.get("exit_status"), entry.get("error")
     if error is None:
-        return (status, None) if _is_exit_status(status) else None
+        return (status, None) if is_int(status) else None
     return (None, error) if status is None and error in _ERRORS else None
-
-
-def _is_exit_status(value: Any) -> bool:
-    """An ``int`` that is not a ``bool``; negative is a death by signal."""
-    return isinstance(value, int) and not isinstance(value, bool)
