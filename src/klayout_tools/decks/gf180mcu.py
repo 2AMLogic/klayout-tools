@@ -536,6 +536,10 @@ from . import (
     UnsupportedDeviceMarker,
 )
 from .gf180mcu_bond_pad import BOND_PAD_GUIDELINE_UNMODELED_RULES
+from .gf180mcu_lvs_provenance import (
+    _GF180MCU_MOS_LVS_SOURCE_PATH,
+    _gf180mcu_lvs_provenance,
+)
 from .gf180mcu_parasitics import PARASITICS  # noqa: F401  (size-split re-export, #5742)
 from .gf180mcu_unmodeled import UNMODELED_DUALGATE_RULES
 from .gf180mcu_untranscribed import UNTRANSCRIBED_RULES
@@ -2712,9 +2716,9 @@ UNMODELED_VOLTAGE_MARKERS: dict[tuple[int, int], str] = {
 # distinguish -- there is no per-instance layer marking "this cap uses the
 # 1.5fF option" the way `requires`/`excludes` narrows other device classes
 # below). `topmin1_metal` for `5LM` is `Metal4` (46/0, `metal4.not(metal4_res)`
-# in the official deck; this curated deck does not model `metal4_res`, the
-# separately-marked-resistor exclusion -- an unmodelled, narrow gap, mirrors
-# the "curated starter subset" scope guard elsewhere in this file).
+# in the official deck; this curated deck does not subtract `metal4_res` from
+# the plate (it extracts `rm4` separately, #8354) -- an unmodelled, narrow gap,
+# mirrors the "curated starter subset" scope guard elsewhere in this file).
 #
 # `top_plate`/`bottom_plate` are `FuseTop`/`Metal4`. `Metal4` is part of this
 # deck's `metals` connectivity stack (#220) -- `extract.py`'s bottom-plate
@@ -2813,40 +2817,20 @@ UNMODELED_VOLTAGE_MARKERS: dict[tuple[int, int], str] = {
 #     when '3k'  extract_devices(resistor_with_bulk('ppolyf_u_3k', 3000, BResistor), ..)
 #     end
 #
-# i.e. a drawn `Resistor`-marked poly segment is geometrically identical
-# regardless of which of the three sheet-rho values it is meant to model --
-# the same "no per-instance layer marking distinguishes the option" situation
-# `EXTRACTION_DECK.capacitors`' MiM density note above already documents for
-# `POLY_RES`'s sibling `MIM_CAP` option. Wiring all three as separate
-# `ResistorDevice` entries would therefore have every one of them recognise
-# the *same* drawn shape and each cut it out of `poly` in turn -- three
-# duplicate `R` devices across one physical resistor, not three selectable
-# flavours a layout can actually distinguish between. So exactly **one**
-# `ResistorDevice` entry is wired below, mirroring the upstream deck's own
-# structure (one region, one `case POLY_RES` selection at build time, never
-# three simultaneous devices) -- but, unlike before issue #595, that one
-# entry now carries all three named flavours via `flavour_option="poly_res"`/
-# `flavours=(...)`, so a caller who knows their design was built against the
-# `2k`/`3k` interpretation can select it explicitly
-# (`klt extract --deck-option poly_res=2k`) instead of being stuck with
-# whichever flavour the deck happens to default to. The **default** stays the
-# PDK's own default absent an override: `gf180mcu.lvs` sets
-# `POLY_RES = $poly_res || '1k'` when the invoking flow does not override it,
-# and (like the MiM density default cited above) this is independently
-# confirmed as the default *this specific PDK build* ships by open_pdks'
-# `gf180mcu.json` variant-description string, `"...2fF MiM + 1k high sheet
-# rho poly"`. Selecting `2k`/`3k` only ever changes this entry's *reported*
-# name/sheet-rho -- it is still exactly one recognised device per drawn
-# segment, never three, and a caller who never passes `--deck-option
-# poly_res=...` sees the identical `ppolyf_u_1k`-at-1000-ohm/sq extraction
-# this deck reported before #595, byte-for-byte.
+# The three values share one drawn geometry (like `MIM_CAP` above), so one
+# entry carries all three via `flavour_option="poly_res"` (#595); three
+# entries would each cut the same shape. The default stays the PDK's own
+# `POLY_RES = $poly_res || '1k'` (open_pdks: "...1k high sheet rho poly").
+# Like upstream it requires `SAB` + `Resistor`, not `Pplus`.
 #
-# Unlike the base `ppolyf_u` entry, `ppolyf_u_h` above does **not** `.and()`
-# `Pplus`: the official H-POLY-RES derivation recognises this flavour off
-# `SAB`/`RES_MK`/`Resistor` alone (narrowed only by `not(comp)`/`not(nplus)`/
-# `not(dnwell)`), so `ppolyf_u_1k` below mirrors that by requiring `SAB` +
-# `Resistor` (its own high-sheet-rho marker) without also requiring `Pplus`,
-# deliberately not adding a stricter condition the real deck does not apply.
+# `ppolyf_u_1k_6p0` (issue #8351): upstream splits that body on `dualgate`
+# (55/0) -- `ppolyf_u_h` is `.not(dualgate)`, `ppolyf_u_6p0_h` is
+# `.and(dualgate)` -- and extracts the latter as `ppolyf_u_{1k,2k,3k}_6p0`
+# under the same `case POLY_RES`. So `ppolyf_u_1k` excludes Dualgate and a
+# sibling entry requires it, with its own `poly_res` flavours: every
+# selection keeps the 3.3 V and 6 V classes distinct, and a reference mixing
+# the two is a different-geometry pair, not one unsatisfiable family.
+# Inside DNWELL (`_dw`, `_6p0_dw`) both still extract nothing (#8355).
 #
 # Drawn metal resistors `rm1`/`rm2`/`rm3` and the `tm6k`/`tm9k`/`tm11k`/
 # `tm30k` top-metal flavour set (issue #1640, the gf180mcu counterpart of
@@ -2897,6 +2881,16 @@ UNMODELED_VOLTAGE_MARKERS: dict[tuple[int, int], str] = {
 # `+rsh_rm1=0.09` / `+rsh_tm6k=60e-3` etc. process-corner parameters (see
 # below), which agree bit-for-bit.
 #
+# `rm4` (issue #8354) is newer than that pin: at `f6eeac7` (this module's
+# `_GF180MCU_LVS_COMMIT`) `res_derivations.lvs` adds `rm4_res =
+# metal4.and(metal4_res)` (`metal4_res` 110/14) and `res_extraction.lvs`
+# extracts `resistor('rm4', 0.09, NResistor)` `unless METAL_LEVEL` is
+# `4LM`/`3LM`/`2LM`, and `sm141064.ngspice` declares `.subckt rm4` with
+# `rsh_rm4=0.09`. On 4LM, Metal4 is the top metal, so the PDK reports a
+# marked Metal4 strip as `tm*` there; this 5LM deck reports it as `rm4`
+# (measured: 6x1 um strip, `tm11k` 0.24 ohm native 4LM vs `rm4` 0.54 ohm
+# native 5LM/6LM and here). `rm5` (marked Metal5 on 6LM) is not modelled.
+#
 # Marker layers, from `layers_definitions.lvs`:
 #
 #     metal1_res  110/11  (`metal1_res = get_polygons(110, 11)`)
@@ -2926,13 +2920,13 @@ UNMODELED_VOLTAGE_MARKERS: dict[tuple[int, int], str] = {
 # here where upstream would cut it -- a narrow, undrawn-in-practice corner
 # (a resistor terminal and a MiM cap plate sharing the same Metal5 polygon).
 #
-# `rm1`/`rm2`/`rm3`/`tm6k`/`tm9k`/`tm11k`/`tm30k` open research item
+# `rm1`-`rm4`/`tm6k`/`tm9k`/`tm11k`/`tm30k` open research item
 # (resolves this issue's own open item 1, mirroring #1621's identical gate
 # for sky130): **unlike** sky130's `res_generic_mN` bare-`.model`-only
 # carve-out, gf180mcu's own vendored ngspice model tree
 # (`libs.tech/ngspice/sm141064.ngspice`, the same file
 # `pdk_models.py`'s module docstring already cites for `ppolyf_u`) declares a
-# real two-terminal `.subckt` for **every one** of these seven device names,
+# real two-terminal `.subckt` for **every one** of these eight device names,
 # confirmed by direct inspection of a real fetched `gf180mcuB` install:
 #
 #     .subckt rm1 1 2 r_length=l r_width=w dtemp=0 par=1 s=1
@@ -2940,7 +2934,7 @@ UNMODELED_VOLTAGE_MARKERS: dict[tuple[int, int], str] = {
 #       rb 1 2 r='r_temp*r_n*(r_rsh0+...)'
 #     .ends rm1
 #
-# (and identically-shaped `.subckt rm2`/`rm3`/`tm6k`/`tm9k`/`tm11k`/`tm30k`
+# (and identically-shaped `.subckt rm2`-`rm4`/`tm6k`/`tm9k`/`tm11k`/`tm30k`
 # blocks), each keyed by the same `r_length`/`r_width` call-site parameter
 # convention `ppolyf_u`/`ppolyf_u_1k` already use (`_RESISTOR_PARAM_STYLE`).
 # Further cross-checked against the same install's reference CDL testcases
@@ -2950,7 +2944,7 @@ UNMODELED_VOLTAGE_MARKERS: dict[tuple[int, int], str] = {
 # `+rsh_rm1=0.09` / `+rsh_tm6k=60e-3` process-corner parameters (in
 # `sm141064.ngspice`, same file) agree with `res_extraction.lvs`'s own
 # `0.09`/`0.06` literals above. So -- unlike sky130's five metal-resistor
-# classes -- all seven of these gf180mcu classes **do** get a
+# classes -- all eight of these gf180mcu classes **do** get a
 # `_RESISTOR_MODEL_TABLE` binding entry (see `pdk_models.py`).
 #
 # `tm6k`/`tm9k`/`tm11k`/`tm30k` share *identical* recognition geometry
@@ -3057,56 +3051,13 @@ UNMODELED_VOLTAGE_MARKERS: dict[tuple[int, int], str] = {
 #   disambiguation benefit (the marked diffusion side already decides
 #   whether the device exists).
 
-# `RuleProvenance` for `EXTRACTION_DECK`'s device-recognition entries (issue
-# #904, Epic #711 Phase 3a -- the gf180mcu counterpart of sky130's own
-# `_sky130_lvs_provenance`/issue #868). `source_repo`/`commit` are the same
-# companion KLayout LVS deck repo/pin this module's own resistor/capacitor/
-# diode derivation comments above already cite ("a real fetched PDK install:
-# volare enable gf180mcu c6d73a35f524070e85faff4a6a9eef49553ebc2b") --
-# distinct from `_GF180MCU_PDK_COMMIT` (`de3240d`), which pins the *DRM*
-# repo the DRC-side rules above transcribe from, and from
-# `_GF180MCU_KLAYOUT_DRC_DECK_COMMIT` (different repo *and*, since issue
-# #3429, a different pin: the DRC-side re-derivation cites `f6eeac7` against
-# the *DRC* rule decks, `klayout/tech/drc/...`, not the LVS ones below).
-#
-# **Re-pinned from `c6d73a3` to `f6eeac7` (issue #3540, 2026-10-16).** The LVS
-# rule decks did not survive the #3429 re-pin unchanged (`libs.tech/klayout/lvs/
-# rule_decks/` moved to `libs.tech/klayout/tech/lvs/rule_decks/`, poly resistors
-# split into `*_sub`/`*_nwell` variants, the `metal1`/`metaltop` terminals became
-# `*_con`), so every entry below was re-read against `f6eeac7`.
-_GF180MCU_LVS_REPO = "google/globalfoundries-pdk-libs-gf180mcu_fd_pv"
-# Re-pinned to open_pdks `f6eeac7` (issue #3540, child B of #3420): the LVS rule
-# decks moved to `libs.tech/klayout/tech/lvs/rule_decks/` and were re-read there
-# (entry-by-entry table: PR for #3540). Unlike the derivation comments above,
-# which describe the `c6d73a3` tree they were originally transcribed from, every
-# `source_path`/`rule_id` handed to `_gf180mcu_lvs_provenance` is verified
-# against `f6eeac7`.
-_GF180MCU_LVS_COMMIT = "f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7"
 
-
-def _gf180mcu_lvs_provenance(source_path: str, rule_id: str) -> RuleProvenance:
-    """Build a :class:`RuleProvenance` for a gf180mcu LVS device-recognition
-    entry (issue #904) -- `source_repo`/`commit` shared across every
-    `EXTRACTION_DECK` device entry (see the module-level constants above),
-    `source_path`/`rule_id` (the official upstream device-class name, e.g.
-    `"gf180mcu_fd_pr__ppolyf_u"`) per call."""
-    return RuleProvenance(
-        source_repo=_GF180MCU_LVS_REPO,
-        source_path=source_path,
-        rule_id=rule_id,
-        commit=_GF180MCU_LVS_COMMIT,
+def _poly_res_flavours(suffix: str) -> tuple[ResistorFlavour, ...]:
+    """The `poly_res` 1k/2k/3k flavours of `ppolyf_u_<n>k<suffix>` (#595, #8351)."""
+    return tuple(
+        ResistorFlavour(value=v, name=f"ppolyf_u_{v}{suffix}", sheet_rho_ohm_sq=rho)
+        for v, rho in (("1k", 1000.0), ("2k", 2000.0), ("3k", 3000.0))
     )
-
-
-# The official KLayout LVS deck's own per-device-family file, following the
-# naming convention of the sibling `res_`/`diode_`/`mimcap_` families, all under
-# `libs.tech/klayout/tech/lvs/rule_decks/`. Verified against the real
-# `mos_extraction.lvs` at `f6eeac7` (issue #3540): it holds the
-# `extract_devices(mos4('nfet_03v3'|'pfet_03v3'|'nfet_06v0'|'pfet_06v0', ...))`
-# calls these entries cite (previously inferred, lower-confidence).
-_GF180MCU_MOS_LVS_SOURCE_PATH = (
-    "libs.tech/klayout/tech/lvs/rule_decks/mos_extraction.lvs"
-)
 
 
 # MOS capacitors (issue #2919): `cap_nmos_*`/`cap_pmos_*`, a poly-over-COMP
@@ -3450,24 +3401,33 @@ EXTRACTION_DECK = ExtractionDeck(
                 (22, 0),  # Comp   -- a marked gate is a transistor
                 (32, 0),  # Nplus  -> npolyf_* devices, not this one
                 (12, 0),  # DNWELL -> the `_dw` (deep-nwell) device variants
+                (55, 0),  # Dualgate -> the `_6p0` entry below (issue #8351)
             ),
             bulk_to_substrate=True,  # upstream extracts it with 'W' => sub
             terminal_enclosure_um=0.22,
             flavour_option="poly_res",
-            flavours=(
-                ResistorFlavour(
-                    value="1k", name="ppolyf_u_1k", sheet_rho_ohm_sq=1000.0
-                ),
-                ResistorFlavour(
-                    value="2k", name="ppolyf_u_2k", sheet_rho_ohm_sq=2000.0
-                ),
-                ResistorFlavour(
-                    value="3k", name="ppolyf_u_3k", sheet_rho_ohm_sq=3000.0
-                ),
-            ),
+            flavours=_poly_res_flavours(""),
             provenance=_gf180mcu_lvs_provenance(
                 "libs.tech/klayout/tech/lvs/rule_decks/res_extraction.lvs",
                 "gf180mcu_fd_pr__ppolyf_u_1k",
+            ),
+        ),
+        # 6.0 V-area sibling (issue #8351): the same body inside Dualgate,
+        # upstream's `ppolyf_u_6p0_h`; see the module docstring's note.
+        ResistorDevice(
+            name="ppolyf_u_1k_6p0",  # gf180mcu_fd_pr__ppolyf_u_1k_6p0
+            body=(30, 0),  # Poly2
+            marker=(110, 5),  # RES_MK
+            sheet_rho_ohm_sq=1000.0,  # res_extraction.lvs 'when 1k'
+            requires=((49, 0), (62, 0), (55, 0)),  # SAB, Resistor, Dualgate
+            excludes=((22, 0), (32, 0), (12, 0)),  # Comp, Nplus, DNWELL (#8355)
+            bulk_to_substrate=True,
+            terminal_enclosure_um=0.22,
+            flavour_option="poly_res",
+            flavours=_poly_res_flavours("_6p0"),
+            provenance=_gf180mcu_lvs_provenance(
+                "libs.tech/klayout/tech/lvs/rule_decks/res_extraction.lvs",
+                "gf180mcu_fd_pr__ppolyf_u_1k_6p0",
             ),
         ),
         # eFuse (issue #4312): `efuse_extraction.lvs` extracts anode, link and
@@ -3487,39 +3447,25 @@ EXTRACTION_DECK = ExtractionDeck(
                 "gf180mcu_fd_pr__efuse",
             ),
         ),
-        # Drawn metal resistors `rm1`/`rm2`/`rm3` (issue #1640, mirroring sky130's
-        # `res_generic_m1`..`m5`, #1621) -- see the module docstring's derivation
-        # note above. Plain 2-terminal `resistor(...)` each: no bulk terminal, so
-        # `bulk_to_substrate` stays `False`.
-        ResistorDevice(
-            name="rm1",  # gf180mcu_fd_pr__rm1 (subckt "rm1")
-            body=(34, 0),  # Metal1
-            marker=(110, 11),  # metal1_res
-            sheet_rho_ohm_sq=0.09,  # res_extraction.lvs: resistor('rm1', 0.09, ...)
-            provenance=_gf180mcu_lvs_provenance(
-                "libs.tech/klayout/tech/lvs/rule_decks/res_extraction.lvs",
-                "gf180mcu_fd_pr__rm1",
-            ),
-        ),
-        ResistorDevice(
-            name="rm2",  # gf180mcu_fd_pr__rm2 (subckt "rm2")
-            body=(36, 0),  # Metal2
-            marker=(110, 12),  # metal2_res
-            sheet_rho_ohm_sq=0.09,  # res_extraction.lvs: resistor('rm2', 0.09, ...)
-            provenance=_gf180mcu_lvs_provenance(
-                "libs.tech/klayout/tech/lvs/rule_decks/res_extraction.lvs",
-                "gf180mcu_fd_pr__rm2",
-            ),
-        ),
-        ResistorDevice(
-            name="rm3",  # gf180mcu_fd_pr__rm3 (subckt "rm3")
-            body=(42, 0),  # Metal3
-            marker=(110, 13),  # metal3_res
-            sheet_rho_ohm_sq=0.09,  # res_extraction.lvs: resistor('rm3', 0.09, ...)
-            provenance=_gf180mcu_lvs_provenance(
-                "libs.tech/klayout/tech/lvs/rule_decks/res_extraction.lvs",
-                "gf180mcu_fd_pr__rm3",
-            ),
+        # Drawn metal resistors `rm1`-`rm4` (issue #1640, mirroring sky130's
+        # `res_generic_m1`..`m5`, #1621; `rm4` issue #8354) -- see the module
+        # docstring's derivation note above. Plain 2-terminal `resistor(...)`
+        # each (`res_extraction.lvs`: `resistor('rmN', 0.09, NResistor)`): no
+        # bulk terminal, so `bulk_to_substrate` stays `False`. Metal4 is a
+        # routing level on this deck's 5LM stack, so `rm4` is unconditional
+        # like `rm1`-`rm3` (upstream gates it off only on 2LM/3LM/4LM).
+        *(
+            ResistorDevice(
+                name=f"rm{level}",  # gf180mcu_fd_pr__rmN (subckt "rmN")
+                body=(metal, 0),  # MetalN
+                marker=(110, 10 + level),  # metalN_res
+                sheet_rho_ohm_sq=0.09,
+                provenance=_gf180mcu_lvs_provenance(
+                    "libs.tech/klayout/tech/lvs/rule_decks/res_extraction.lvs",
+                    f"gf180mcu_fd_pr__rm{level}",
+                ),
+            )
+            for level, metal in ((1, 34), (2, 36), (3, 42), (4, 46))
         ),
         # Top-metal thickness flavour set `tm6k`/`tm9k`/`tm11k`/`tm30k`
         # (issue #1640, mirroring `ppolyf_u_1k`'s `flavour_option="poly_res"`
@@ -3625,13 +3571,11 @@ EXTRACTION_DECK = ExtractionDeck(
     # diode/resistor citations use, e.g. `gf180mcu_fd_io.spice`'s own
     # `X5 n56 IE VSS VSS nfet_06v0 ...` instantiation).
     mos_flavours=(
-        # Drain-extended LDMOS (issue #4570): declared *before* `Dualgate`
-        # because the LDMOS sits inside it, and an island is claimed by the
-        # first flavour that matches. Mirrors `mos_derivations.lvs`'s
-        # `ngate_ldmos`/`ps_ldmos`/`nd_ldmos` (NMOS: `mvsd` 210/0 drain side,
-        # `ldmos_xtor` 226/0) and `pgate_ldmos`/`pd_ldmos` (PMOS: `mvpsd`
-        # 11/39 drain side, inside DNWELL with no Nwell) -- `nfet_10v0_asym` /
-        # `pfet_10v0_asym` with distinct source/drain terminals.
+        # Drain-extended LDMOS (issue #4570), declared before `Dualgate` (it
+        # sits inside it). Mirrors `mos_derivations.lvs`'s `*_ldmos` NMOS
+        # (`mvsd` 210/0 drain, `ldmos_xtor` 226/0) and PMOS (`mvpsd` 11/39, in
+        # DNWELL, no Nwell) derivations. #8438: the NMOS ones subtract DNWELL
+        # (`mos_derivations.lvs:109-113`; MDN.14 forbids MVSD on DNWELL).
         MOSFlavour(
             marker=(210, 0),  # MVSD
             flavour="10v0_asym_n",
@@ -3640,6 +3584,7 @@ EXTRACTION_DECK = ExtractionDeck(
             not_markers=((11, 39),),  # MVPSD (ldnmos_exclude)
             nfet_only=True,
             drain_marker=(210, 0),
+            exclude_layers=((12, 0),),  # DNWELL
         ),
         MOSFlavour(
             marker=(11, 39),  # MVPSD
@@ -3650,6 +3595,27 @@ EXTRACTION_DECK = ExtractionDeck(
             pfet_only=True,
             drain_marker=(11, 39),
             body=(12, 0),  # DNWELL
+        ),
+        # Native-Vt NMOS (issue #8334): `mos_derivations.lvs` L101
+        # `ngate_nat = ngate_6v_n_dw.and(nat)`, extracted by
+        # `mos_extraction.lvs` L153 as `mos4('nfet_06v0_nvt')`. Declared
+        # *before* `06v0` because the native device is drawn inside Dualgate
+        # and flavours claim in declaration order. `ngate_6v_n_dw` is the
+        # Dualgate NMOS gate outside `nwell OR dnwell_n`: `nfet_only` covers
+        # Nwell (21/0) and `not_markers` covers DNWELL (12/0), a separate
+        # layer, so a DNWELL-enclosed NAT gate falls through to `06v0`.
+        MOSFlavour(
+            marker=(5, 0),  # NAT
+            flavour="06v0_nvt",
+            description=(
+                "gf180mcu 6V native-Vt NMOS nfet_06v0_nvt (NAT 5/0 AND Dualgate 55/0)"
+            ),
+            nfet_provenance=_gf180mcu_lvs_provenance(
+                _GF180MCU_MOS_LVS_SOURCE_PATH, "gf180mcu_fd_pr__nfet_06v0_nvt"
+            ),
+            and_markers=((55, 0),),  # Dualgate
+            not_markers=((12, 0),),  # DNWELL
+            nfet_only=True,
         ),
         MOSFlavour(
             marker=(55, 0),  # Dualgate

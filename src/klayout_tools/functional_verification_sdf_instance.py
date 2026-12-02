@@ -13,8 +13,10 @@ guard (#3740) and the empty-``INSTANCE`` mis-scope guard (#4521) never see
 it.
 
 Also home to what the SDF preflight guards and drop passes share: the
-gate-level module lookup (:func:`_find_gate_level_module`) and the scope
-context both unresolvable-instance guards read (:func:`_load_sdf_scope_context`).
+gate-level module lookup (:func:`_find_gate_level_module`), the scope
+context both unresolvable-instance guards read (:func:`_load_sdf_scope_context`),
+and the scope module's ports the SDF-path drop passes read
+(:func:`_sdf_scope_and_ports`, issue #8380).
 """
 
 from __future__ import annotations
@@ -163,6 +165,41 @@ def _load_sdf_scope_context(
     if divider not in (".", "/"):
         return None
     return text, scope_module, names, divider
+
+
+def _sdf_scope_and_ports(
+    source_paths: list[str],
+    hdl_toplevel: str,
+    scope: str | None,
+    toplevel_ports: list[tuple[str, str, str]],
+) -> tuple[str, list[tuple[str, str, str]]]:
+    """The module and ports SDF paths are relative to: those of the module ``scope``
+    names under ``hdl_toplevel``, since a bit-selected port in an
+    ``INTERCONNECT`` endpoint is a port of the SDF's root module -- the
+    netlist (the DUT) when a bench wraps it, never of the bench (issue
+    #8380: a DUT input the bench ties off is not a bench port at all).
+
+    Returns ``(hdl_toplevel, toplevel_ports)`` -- the parsed ports of
+    ``hdl_toplevel`` -- whenever the scope module *is* ``hdl_toplevel``
+    (no scope: the exact pre-#8380 set), cannot be resolved, or declares a
+    header that parser refuses: a normalization pass must never turn a
+    previously passing run into a new refusal.
+    """
+    from .functional_verification_sdf import (
+        _parse_toplevel_ports,
+        _read_verilog_source_texts,
+        _resolve_sdf_scope_module,
+    )
+
+    scope_module = _resolve_sdf_scope_module(
+        _read_verilog_source_texts(source_paths), hdl_toplevel, scope
+    )
+    if scope_module is None or scope_module == hdl_toplevel:
+        return hdl_toplevel, toplevel_ports
+    try:
+        return scope_module, _parse_toplevel_ports(source_paths, scope_module)
+    except FunctionalVerificationError:
+        return hdl_toplevel, toplevel_ports
 
 
 def _sdf_unresolvable_cell_instances(

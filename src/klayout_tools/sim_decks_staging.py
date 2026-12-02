@@ -9,12 +9,16 @@ every unit of a grid is shipped **once**.
 The staged name is internal -- the deck runner copies each file to its
 declared in-unit destination before the engine runs -- so only transport
 safety matters here, never what the engine sees.
+
+:func:`worker_options` is the other half of the worker request document:
+which ``options`` the off-host job ships for the worker to re-read.
 """
 
 from __future__ import annotations
 
 import os
 from collections.abc import Iterable
+from typing import Any
 
 from . import _provenance, sim_staging
 
@@ -22,6 +26,30 @@ from . import _provenance, sim_staging
 #: :func:`_alloc_staged_name` always starts a name with ``u<index>``, so
 #: this prefix cannot collide with a per-unit name.
 _SHARED_STAGED_PREFIX = "sha-"
+
+#: Request options the off-host worker re-reads from the staged request.
+#: ``ngspice_init`` ships (issue #5738) so the worker's own local-parallel
+#: deck run materializes it, and so the generic runner feature detector
+#: (``_uses_option("ngspice_init")``, min runner 0.7.0) sees it in the
+#: request document the job actually runs. ``mem_per_worker_mb`` ships
+#: (issue #8373) so the worker's pool obeys the memory cap the client
+#: validated instead of silently ignoring it; the worker applies it to its
+#: own memory, where the pool runs.
+WORKER_OPTION_KEYS = (
+    "timeout_s",
+    "max_workers",
+    "ngspice_binary",
+    "ngspice_init",
+    "mem_per_worker_mb",
+)
+
+
+def worker_options(options: dict[str, Any]) -> dict[str, Any]:
+    """The ``options`` block of the staged worker request: every
+    :data:`WORKER_OPTION_KEYS` entry the request set, verbatim."""
+    return {
+        key: options[key] for key in WORKER_OPTION_KEYS if options.get(key) is not None
+    }
 
 
 def _alloc_staged_name(used: set[str], tag: str, kind: str, base: str) -> str:

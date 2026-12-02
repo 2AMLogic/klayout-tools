@@ -1980,9 +1980,9 @@ def test_cli_klayout_engine_real_binary_resolves_sg13cmos5l_via_pdk_flags(
     payload = json.loads(capsys.readouterr().out)
     assert payload["status"] == "coverage_unknown"
     assert payload["violation_count"] == 0
-    assert payload["deck"] == str(
-        pdk_root / "libs.tech" / "klayout" / "tech" / "drc" / "ihp-sg13cmos5l.drc"
-    )
+    # A flat install (--pdk-root names the variant dir itself): the deck is
+    # relative to that root, tokenised since #8493.
+    assert payload["deck"] == "$PDK_ROOT/libs.tech/klayout/tech/drc/ihp-sg13cmos5l.drc"
 
 
 # --------------------------------------------------------------------------- #

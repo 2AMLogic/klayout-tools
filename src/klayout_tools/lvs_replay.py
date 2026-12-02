@@ -9,13 +9,14 @@ Portable conversion inputs are resolved on the verifying host.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from ._report_verify import get_path, resolve_committed_path
 from .lvs_base import LvsError
 from .pdk import PdkNotFoundError, find_pdk
-from .place_and_route_portable import PDK_ROOT_TOKEN, portable_response
+from .pdk_root_token import expand_pdk_root_token, is_pdk_root_token
+from .place_and_route_portable import portable_response
 
 
 def _validate_omit_mismatches(value: Any) -> bool:
@@ -111,18 +112,11 @@ def _reference_conversion_replay(committed: dict[str, Any]) -> dict[str, Any]:
     return spec
 
 
-def _pdk_token(path: Any) -> bool:
-    return isinstance(path, str) and (
-        path == PDK_ROOT_TOKEN or path.startswith(f"{PDK_ROOT_TOKEN}/")
-    )
-
-
 def _resolve_conversion_path(
     path: Any, field: str, report_path: str, pdk_root: str | None
 ) -> Any:
-    if _pdk_token(path) and pdk_root is not None:
-        suffix = path.removeprefix(PDK_ROOT_TOKEN).removeprefix("/")
-        return os.path.join(pdk_root, suffix) if suffix else pdk_root
+    if is_pdk_root_token(path) and pdk_root is not None:
+        return expand_pdk_root_token(path, pdk_root)
     if isinstance(path, dict):
         resolved = resolve_committed_path(path, report_path=report_path)
         if resolved is None:
@@ -147,12 +141,12 @@ def rerun_with_conversion_paths(
     files = ref.get("pin_order_files", [])
     paths = [root, *files]
     if ref.get("form") != "gate-level-verilog" or not any(
-        isinstance(path, dict) or _pdk_token(path) for path in paths
+        isinstance(path, dict) or is_pdk_root_token(path) for path in paths
     ):
         return run(request)
     pdk_root = None
     variant = ref.get("pdk")
-    if any(_pdk_token(path) for path in paths):
+    if any(is_pdk_root_token(path) for path in paths):
         resolved_variant = variant or get_path(committed, ("provenance", "pdk", "name"))
         try:
             install = find_pdk(variant=resolved_variant)
@@ -230,3 +224,39 @@ def _anchor_top_level_pins_replay_options(echoed: dict[str, Any]) -> dict[str, A
 def _supply_nets_replay_options(echoed: dict[str, Any]) -> dict[str, Any]:
     names = echoed.get("supply_nets")
     return {"supply_nets": list(names)} if isinstance(names, list) else {}
+
+
+def _layout_conversion_echo(layout_spec: Mapping[str, Any]) -> dict[str, Any]:
+    """``{"layout_conversion": {...}}`` for ``layout.form: "subckt-call"``
+    (issue #8306), else ``{}`` -- the layout twin of
+    :func:`_reference_conversion_echo`, so ``--check --rerun`` can replay the
+    conversion. Absent otherwise, keeping every other report byte-identical."""
+    if layout_spec.get("form") != "subckt-call":
+        return {}
+    return {
+        "layout_conversion": {
+            "form": "subckt-call",
+            "deck": layout_spec.get("deck"),
+            "device_map": layout_spec.get("device_map"),
+            "deck_options": layout_spec.get("deck_options"),
+        }
+    }
+
+
+def _layout_conversion_replay(
+    committed: dict[str, Any], layout_spec: dict[str, Any], layout: Any
+) -> dict[str, Any]:
+    """``layout_spec`` extended to replay a committed report's
+    ``layout_conversion`` echo (issue #8306): the recorded layout is then the
+    pre-extracted netlist, not a GDS. Unchanged for a report without one."""
+    echoed = committed.get("layout_conversion")
+    if not isinstance(echoed, dict) or echoed.get("form") != "subckt-call":
+        return layout_spec
+    spec = {k: v for k, v in layout_spec.items() if k != "file"}
+    spec.update({"netlist": layout, "form": "subckt-call"})
+    if echoed.get("deck") is not None:
+        spec["deck"] = echoed["deck"]
+    for key in ("device_map", "deck_options"):
+        if isinstance(echoed.get(key), dict):
+            spec[key] = dict(echoed[key])
+    return spec

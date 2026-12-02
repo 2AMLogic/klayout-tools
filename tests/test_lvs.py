@@ -12596,18 +12596,16 @@ def test_build_device_binding_map_derived_fallback_shape():
         "pfet_05v0",
         "nfet_06v0",
         "pfet_06v0",
-        # Drain-extended LDMOS (issue #4570) -- curated in `pdk_models.py`.
-        "nfet_10v0_asym",
+        "nfet_06v0_nvt",
+        "nfet_10v0_asym",  # Drain-extended LDMOS (#4570), curated in pdk_models.py.
         "pfet_10v0_asym",
         "ppolyf_u",
         "ppolyf_u_1k",
         "ppolyf_u_2k",
         "ppolyf_u_3k",
-        # Drawn metal resistors (issue #1640) -- curated, not derived, same
-        # as the poly flavours above (see `_RESISTOR_MODEL_TABLE`).
-        "rm1",
-        "rm2",
-        "rm3",
+        *(f"ppolyf_u_{v}_6p0" for v in ("1k", "2k", "3k")),  # issue #8351
+        # Drawn metal resistors (#1640, #8354): curated, see `_RESISTOR_MODEL_TABLE`.
+        *(f"rm{level}" for level in range(1, 5)),
         "tm6k",
         "tm9k",
         "tm11k",
@@ -12638,11 +12636,11 @@ def test_build_device_binding_map_derived_fallback_shape():
         "sky130_fd_pr__nfet_05v0_nvt",
         "sky130_fd_pr__nfet_01v8_lvt",
         "sky130_fd_pr__pfet_01v8_lvt",
+        "sky130_fd_pr__pfet_01v8_hvt",  # Read-only HVT model (#8306).
         "sky130_fd_pr__res_generic_po",
         "sky130_fd_pr__res_high_po",
         "sky130_fd_pr__res_xhigh_po",
-        # Fixed-width wrapper family (issue #2459) -- curated, not derived
-        # (see `_RESISTOR_FIXED_WIDTH_TABLE`), like the flavours above.
+        # Fixed-width wrappers come from _RESISTOR_FIXED_WIDTH_TABLE (#2459).
         "sky130_fd_pr__res_high_po_0p35",
         "sky130_fd_pr__res_high_po_0p69",
         "sky130_fd_pr__res_high_po_1p41",

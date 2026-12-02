@@ -103,8 +103,9 @@ def run_check(args: argparse.Namespace) -> int:
             # so the fresh run resolves `provenance.pdk` the way a fresh run
             # would, instead of always drifting `fresh: null` against a
             # PDK-resolved committed report. Cheap mode below stays
-            # hash-only: it resolves no PDK at all, so the flags have no
-            # meaning there and are neither consumed nor rejected.
+            # hash-only: it resolves no PDK, so `--pdk` is neither consumed
+            # nor rejected there; `--pdk-root` only places a `$PDK_ROOT/`
+            # deck token (issue #8493).
             result = rerun_drc_report(
                 args.check,
                 input_path=args.file,
@@ -114,7 +115,10 @@ def run_check(args: argparse.Namespace) -> int:
             )
         else:
             result = check_drc_report(
-                args.check, input_path=args.file, deck_path=args.deck_file
+                args.check,
+                input_path=args.file,
+                deck_path=args.deck_file,
+                pdk_root=args.pdk_root,
             )
     except DrcError as exc:
         return emit_error("drc", str(exc), args.format, **vars(exc))

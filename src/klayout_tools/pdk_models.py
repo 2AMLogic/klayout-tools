@@ -221,10 +221,9 @@ MOS_FLAVOUR_PROPERTY = "mos_flavour"
 #: `libs.tech/magic/sky130A.tech:3975` (`calma HVI 75 20`).
 _MOS_MODEL_FLAVOURS: dict[tuple[str, str], dict[str, dict[str, str]]] = {
     ("gf180mcu", "gf180mcu"): {
-        "06v0": {
-            "nfet": "nfet_06v0",
-            "pfet": "pfet_06v0",
-        },
+        "06v0": {"nfet": "nfet_06v0", "pfet": "pfet_06v0"},
+        # Native-Vt NMOS (#8334, `mos4('nfet_06v0_nvt')`); no native PMOS.
+        "06v0_nvt": {"nfet": "nfet_06v0_nvt"},
         # Drain-extended LDMOS (issue #4570); the PDK's own `mos_extraction.lvs`
         # extracts them as `mos4('nfet_10v0_asym')` / `mos4('pfet_10v0_asym')`.
         "10v0_asym_n": {
@@ -265,14 +264,14 @@ _MOS_MODEL_FLAVOURS: dict[tuple[str, str], dict[str, dict[str, str]]] = {
         },
     },
     ("sky130", "sky130"): {
-        # Native-Vt NMOS only (issue #3599, `sky130.lvs` L1214/1226/2081);
-        # deliberately no "pfet" entry -- there is no native PMOS.
+        # nvt: no "pfet" (no native PMOS; #3599). hvt: PMOS only, read-side (#8306).
         "nvt": {"nfet": "sky130_fd_pr__nfet_05v0_nvt"},
         "hvi": {
             "nfet": "sky130_fd_pr__nfet_g5v0d10v5",
             "pfet": "sky130_fd_pr__pfet_g5v0d10v5",
         },
         "lvt": {p: f"sky130_fd_pr__{p}_01v8_lvt" for p in ("nfet", "pfet")},
+        "hvt": {"pfet": "sky130_fd_pr__pfet_01v8_hvt"},
     },
 }
 
@@ -1006,23 +1005,23 @@ _RESISTOR_MODEL_TABLE: dict[tuple[str, str], dict[str, str]] = {
     },
     ("gf180mcu", "gf180mcu"): {
         "ppolyf_u": "ppolyf_u",
-        # All three high-sheet-rho flavours (issue #595): which one a given
-        # extraction reports is chosen by `--deck-option poly_res={1k,2k,3k}`,
-        # so every selectable flavour needs its own binding entry or the
-        # selected device class silently falls through to a bare `R` card.
-        "ppolyf_u_1k": "ppolyf_u_1k",
-        "ppolyf_u_2k": "ppolyf_u_2k",
-        "ppolyf_u_3k": "ppolyf_u_3k",
+        # Every `poly_res={1k,2k,3k}` flavour (#595) of both voltage areas
+        # (`_6p0` = Dualgate, #8351; ngspice ships no `ppolyf_u_3k_6p0`).
+        **{
+            f"ppolyf_u_{v}{s}": f"ppolyf_u_{v}{s}"
+            for v in ("1k", "2k", "3k")
+            for s in ("", "_6p0")
+        },
         # Drawn metal resistors (issue #1640, the gf180mcu counterpart of
-        # sky130's res_generic_m1..m5, #1621) -- **unlike** that sky130
-        # family, all seven of these classes have a real `.subckt` in the
-        # vendored `sm141064.ngspice` (verified against a real fetched
-        # `gf180mcuB` install; see the module docstring's own note above and
-        # `decks/gf180mcu.py`'s module-level derivation comment for the full
-        # citation), so every one gets a binding entry here.
+        # sky130's res_generic_m1..m5, #1621; `rm4` issue #8354) -- **unlike**
+        # that sky130 family, all eight of these classes have a real `.subckt`
+        # in the vendored `sm141064.ngspice` (verified against real fetched
+        # `gf180mcuB` installs; full citation in `decks/gf180mcu.py`'s
+        # module-level derivation comment), so every one is bound here.
         "rm1": "rm1",
         "rm2": "rm2",
         "rm3": "rm3",
+        "rm4": "rm4",
         # All four top-metal-thickness flavours (issue #1640, mirroring
         # poly_res's own all-flavours-bound discipline above): selected by
         # `--deck-option metal_top={6K,9K,11K,30K}`.

@@ -165,6 +165,7 @@ from . import sim_bin_range as sim_bin_range
 from . import sim_cause as sim_cause
 from . import sim_environment_report as sim_env_report
 from . import sim_memory_cap as sim_memory_cap
+from . import sim_memory_kill as sim_memory_kill
 from . import sim_netlist_identity as sim_netlist_identity
 from . import sim_op_check as sim_op_check
 from . import sim_peak_rss as sim_peak_rss
@@ -214,7 +215,6 @@ from .sim_batch import (
     attach_engine_build_comparison,
     attach_staged_model_comparison,
 )
-from .sim_batch import _resolve_batch_config as _resolve_batch_config
 from .sim_batch_async import (
     SUBMIT_ONLY_UNSUPPORTED_CODE,
     refuse_hosts_over_units,
@@ -346,6 +346,7 @@ from .sim_netlist_includes import (
     absolutize_relative_include as _absolutize_relative_include,
 )
 from .sim_netlist_includes import expand_netlist_includes as _expand_netlist_includes
+from .sim_netlist_source import SUPPORTED_NETLIST_SOURCES, gate_level_caveat
 from .sim_osdi_pin import osdi_pdk_root_pin, resolve_request_osdi
 from .sim_osdi_settle import (
     finalize_osdi_preload,
@@ -361,6 +362,10 @@ from .sim_pin_settle import (
 )
 from .sim_process_legs import attach_process_leg_check
 from .sim_spiceinit import with_thread_pin as _with_thread_pin
+from .sim_xyce_log import SIMULATION_ABORTED_RE as _XYCE_SIMULATION_ABORTED_RE
+from .sim_xyce_log import classify_diagnostics as _classify_xyce_diagnostics
+from .sim_xyce_log import extract_version as _extract_xyce_version
+from .sim_xyce_log import parse_measurements as _parse_xyce_measurements
 
 from .sim_analysis_overrides import (  # isort: skip
     AO_LABEL as _AO_LABEL,  # noqa: F401
@@ -547,7 +552,7 @@ assert is_registered(_CORNER_INCONCLUSIVE_COUNT_METRIC_NAME)
 DIAGNOSTIC_CODES: frozenset[str] = frozenset(
     {
         # ngspice/Xyce log classifiers (`_DIAGNOSTIC_PATTERNS`,
-        # `_XYCE_DIAGNOSTIC_PATTERNS`).
+        # `sim_xyce_log.DIAGNOSTIC_PATTERNS`).
         "singular_matrix",
         "timestep_too_small",
         "nonconvergence",
@@ -662,16 +667,6 @@ _GRADING_MARKER_CODES: frozenset[str] = frozenset(
 #: what *is* supported rather than silently degrading. See
 #: ``_run_corner``'s ``engine`` branch and docs/design/xyce-oracle.md.
 SUPPORTED_ENGINES = ("ngspice", "xyce")
-
-#: Recognised values for the optional ``request.netlist_source`` field --
-#: caller-declared provenance of ``request.netlist``: a pre-layout schematic
-#: netlist (S6 in the stage graph), a post-layout extracted netlist (S9),
-#: or a gate-level netlist (structural netlist plus timing library,
-#: issue #5638). Mirrors the caller-declares-intent pattern already used
-#: for ``engine``/``backend`` -- rather than auto-detecting provenance from
-#: the netlist file itself (a schematic and an extracted netlist can look
-#: syntactically identical). See docs/cli/sim.md and docs/design/design-pipeline.md.
-SUPPORTED_NETLIST_SOURCES = ("schematic", "extracted", "gate-level")
 
 #: Execution backends behind ``run_sim``. ``local`` runs the corner matrix
 #: sequentially in-process (the original behaviour). ``local-parallel`` fans
@@ -3913,7 +3908,8 @@ def _run_sim_corners(
         "corners": corners,
     }
     netlist_digests.pin_provenance_input(report["provenance"])
-    # Additive/optional (#2901 runner feature, #4976 bin-range preflight).
+    # Additive/optional (#2901 runner feature, #4976 bin-range preflight,
+    # #8340 gate-level caveat).
     diag_candidates = (
         *remote_diagnostics,
         sim_spiceinit.report_init_diagnostic(
@@ -3921,6 +3917,7 @@ def _run_sim_corners(
         ),
         bin_diagnostic,
         save_diagnostic,
+        gate_level_caveat(request, netlist_path, engine, repo_root),
     )
     if top_diags := [d for d in diag_candidates if d]:
         report["diagnostics"] = top_diags
@@ -4221,9 +4218,9 @@ def _build_dry_run_report(
         report["job_ceiling"] = job_ceiling
     if published_runner is not None:
         report["published_runner"] = published_runner
-    if dry_diags := [
-        d for d in (feature_diagnostic, bin_range_diagnostic, save_diagnostic) if d
-    ]:
+    gate_diag = gate_level_caveat(request, netlist_path, engine, None)
+    diags = (feature_diagnostic, bin_range_diagnostic, save_diagnostic, gate_diag)
+    if dry_diags := [d for d in diags if d]:
         report["diagnostics"] = dry_diags
     return report
 
@@ -4912,11 +4909,12 @@ def _run_local(
     ``(per_corner_reports, engine_version, remote_environment)``. A calibration
     probe can cancel the sweep before scheduling. In that case each pending
     corner receives the probe diagnostic in input order. Otherwise the scheduler
-    tracks the engine version from the last corner that reports one.
+    tracks the engine version from the last corner that reports one. ``request``
+    is read only for ``options.mem_per_worker_mb`` (issue #8357).
     """
-    del request  # unused by either local scheduling strategy, see docstring
     workers = _resolve_max_workers(max_workers) if parallel else 1
     measure_peak_rss = not concurrent_shards and min(workers, len(corner_points)) <= 1
+    memory_kill_context = sim_memory_kill.bind_context(workers, request)
 
     if probe_abort is not None:
         if parallel:
@@ -4938,6 +4936,7 @@ def _run_local(
         return _run_corner_with_retry(
             point=point,
             measure_peak_rss=measure_peak_rss,
+            memory_kill_context=memory_kill_context,
             netlist_path=netlist_path,
             models_lib=models_lib,
             analysis=analysis,
@@ -5795,7 +5794,7 @@ def _parse_engine_measurements(log_text: str, engine: str) -> dict[str, float]:
 def _classify_engine_diagnostics(
     log_text: str, netlist_path: str, engine: str
 ) -> list[dict[str, Any]]:
-    """Engine-dispatched log diagnostics -- ``_XYCE_DIAGNOSTIC_PATTERNS``
+    """Engine-dispatched log diagnostics -- ``sim_xyce_log.DIAGNOSTIC_PATTERNS``
     for Xyce, ``_DIAGNOSTIC_PATTERNS`` (plus its netlist-aware refinement)
     for ngspice."""
     if engine == "xyce":
@@ -6093,6 +6092,7 @@ def _run_corner(
     stimulus_lines: tuple[str, ...] = (),
     threads_per_worker: int | None = None,
     pdk_root: str | None = None,
+    memory_kill_context: sim_memory_kill.Context | None = None,
 ) -> tuple[dict[str, Any], str | None]:
     """Run one corner point through the selected engine's batch binary and
     classify the result.
@@ -6123,6 +6123,8 @@ def _run_corner(
     the ngspice corner's ``.spiceinit`` (#2520). The simulator runs with
     that directory as its cwd, so init and relative include paths resolve
     there for both retained artifacts and temporary runs.
+
+    ``memory_kill_context`` (issue #8357): see :mod:`sim_memory_kill`.
     """
     measurements_spec, limit_echoes = sim_supply_relative.resolve_limits(
         measurements_spec, point.supply_v
@@ -6171,6 +6173,7 @@ def _run_corner(
         stderr_text = ""
         engine_exit_code: int | None = None
         engine_killed_by_signal: str | None = None
+        oom_watch = sim_memory_kill.Watch(memory_kill_context)
         launched = False
         try:
             completed = subprocess.run(
@@ -6198,6 +6201,7 @@ def _run_corner(
                 }
             )
         runtime_s = round(started.elapsed(), 3)
+        oom_watch.stop(engine_killed_by_signal)
 
         log_text = _read_log_file(log_path)
 
@@ -6223,17 +6227,7 @@ def _run_corner(
             output_tail = _prepend_engine_log_error(output_tail, log_text)
             tail_suffix = f"; last output:\n{output_tail}" if output_tail else ""
             if engine_killed_by_signal is not None:
-                diagnostics.append(
-                    {
-                        "severity": "error",
-                        "code": "engine_killed",
-                        "message": (
-                            f"{engine_name} was killed by {engine_killed_by_signal} "
-                            "(not by the harness timeout) -- e.g. the OOM killer, "
-                            "a host reaper, or a reclaimed worker" + tail_suffix
-                        ),
-                    }
-                )
+                diagnostics.append(oom_watch.engine_killed(engine_name, tail_suffix))
                 engine_aborted = True
             classified = _classify_engine_diagnostics(log_text, netlist_path, engine)
             diagnostics.extend(classified)
@@ -6546,6 +6540,7 @@ def _run_corner(
         # never launched.
         "engine_exit_code": engine_exit_code,
         "engine_killed_by_signal": engine_killed_by_signal,
+        **sim_memory_kill.corner_field(oom_watch.report),  # issue #8357
         "measurements": measurement_results,
         "diagnostics": diagnostics,
         "artifacts": artifacts,
@@ -7550,141 +7545,6 @@ def _engine_build_with_comparison(
 #: runtime dependency of ``klt`` itself. Tests monkeypatch this name (the
 #: same seam the ngspice path's literal ``"ngspice"`` argv entry provides).
 XYCE_BINARY = "Xyce"
-
-#: Xyce stamps ``***** This is version XyceNF Release 7.10.0`` (the NF/NORAD
-#: distribution labels itself ``XyceNF``; the open-source build reads
-#: ``Xyce Release ...``) into the log file ``-l`` writes -- unlike ngspice,
-#: whose banner lands on stdout. Version is read from the log for exactly
-#: that reason; see ``_run_corner``.
-_XYCE_VERSION_RE = re.compile(
-    r"^\*+ This is version Xyce(?:NF)? Release ([\w.]+)", re.MULTILINE
-)
-
-#: Xyce's own "this run never completed" trailer (``Simulation aborted due
-#: to error. There are N MSG_FATAL ...``) -- the abort-marker
-#: `_recovered_from_stepping` checks for this engine.
-_XYCE_SIMULATION_ABORTED_RE = re.compile(
-    r"Simulation aborted due to error", re.IGNORECASE
-)
-
-#: A successful Xyce ``.measure`` scalar line, in the "Measure Functions"
-#: log section. Xyce upper-cases the measurement name and appends
-#: analysis-specific trailers after the value, all of which are ignored:
-#: ::
-#:
-#:     VMAX = 9.691320e-01 at time = 6.544640e-09
-#:     VOUT_MID = 5.000000e-01 for AT = 2.500000e+00
-#:     TPHL = 1.391548e-09 with targ = 3.641548e-09 and trig = 2.250000e-09
-#:     VOUT_FINAL = 9.000024e-03
-_XYCE_MEAS_VALUE_RE = re.compile(
-    r"^([A-Za-z_]\w*)\s*=\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)"
-    r"(?:\s|$)"
-)
-
-#: A failed Xyce ``.measure`` line: ``TPHL = FAILED with targ = not found
-#: and trig = not found``. Like ngspice's ``... failed!``, the failed name
-#: is excluded from the parsed values (the caller treats an absent name as
-#: "no value" -> ``status: "error"``).
-_XYCE_MEAS_FAILED_RE = re.compile(r"^([A-Za-z_]\w*)\s*=\s*FAILED\b", re.IGNORECASE)
-
-
-def _extract_xyce_version(log_text: str) -> str | None:
-    match = _XYCE_VERSION_RE.search(log_text or "")
-    return match.group(1) if match else None
-
-
-def _xyce_measure_section(log_text: str) -> str:
-    """The text of Xyce's ``***** Measure Functions *****`` log section, or
-    ``""`` when the run produced none (a section-scoped parse, rather than
-    scanning the whole log, so unrelated ``name = value``-shaped lines
-    elsewhere in Xyce's verbose output can never masquerade as a
-    measurement). The section ends at the next ``*****`` banner.
-    """
-    marker = log_text.find("Measure Functions")
-    if marker < 0:
-        return ""
-    rest = log_text[marker:]
-    banner = rest.find("\n*****")
-    return rest[:banner] if banner >= 0 else rest
-
-
-def _parse_xyce_measurements(log_text: str) -> dict[str, float]:
-    """Parse ``.measure`` scalar results from the Xyce log's "Measure
-    Functions" section.
-
-    Xyce upper-cases measurement names in its own output; the returned
-    dict's keys are lower-cased so the caller's case-insensitive lookup
-    (see ``_run_corner``) can match the request's ``measurements[].name``
-    verbatim. A failed measurement (``NAME = FAILED ...``) is excluded, the
-    same "absent means error" convention `_parse_measurements` follows for
-    ngspice's ``... failed!`` lines.
-    """
-    values: dict[str, float] = {}
-    failed: set[str] = set()
-    for raw_line in _xyce_measure_section(log_text).splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
-        failed_match = _XYCE_MEAS_FAILED_RE.match(line)
-        if failed_match:
-            failed.add(failed_match.group(1).lower())
-            continue
-        value_match = _XYCE_MEAS_VALUE_RE.match(line)
-        if value_match:
-            name, value = value_match.groups()
-            values[name.lower()] = float(value)
-    for name in failed:
-        values.pop(name, None)
-    return values
-
-
-#: Ordered diagnostic classifiers for the Xyce log -- the Xyce-native
-#: counterpart of ``_DIAGNOSTIC_PATTERNS``, matched against what XyceNF
-#: 7.10.0 actually emits (not transcriptions of ngspice's text). Order
-#: matters, most specific first: a fatal netlist parse error usually also
-#: produces a trailing abort banner, and the more specific code should win.
-#:
-#: - ``Netlist error``: Xyce's fatal parse/topology failures (e.g. the
-#:   bare-``.endl`` library syntax divergence this engine's docs record).
-#: - ``Numerically singular matrix found by Amesos``: Xyce's singular-matrix
-#:   narration (it "returns zero solution to nonlinear solver!" and
-#:   continues) -- downgradeable per ``_recovered_from_stepping`` when every
-#:   requested measurement still came back.
-#: - ``Time step too small``: the classic transient nonconvergence death.
-#: - ``Simulation aborted due to error``: the generic fatal trailer, for
-#:   solver/method failures none of the more specific patterns caught.
-_XYCE_DIAGNOSTIC_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("netlist", re.compile(r"^\s*Netlist error", re.IGNORECASE | re.MULTILINE)),
-    (
-        "singular_matrix",
-        re.compile(r"Numerically singular matrix", re.IGNORECASE),
-    ),
-    (
-        "nonconvergence",
-        re.compile(r"Time step too small|failed to converge", re.IGNORECASE),
-    ),
-    ("unknown", re.compile(r"Simulation aborted due to error", re.IGNORECASE)),
-)
-
-
-def _classify_xyce_diagnostics(log_text: str) -> list[dict[str, str]]:
-    """Classify structured diagnostics from a Xyce log, per
-    ``_XYCE_DIAGNOSTIC_PATTERNS`` (one match per code, same shape and
-    severity conventions as :func:`classify_diagnostics`).
-    """
-    diagnostics: list[dict[str, str]] = []
-    for code, pattern in _XYCE_DIAGNOSTIC_PATTERNS:
-        match = pattern.search(log_text)
-        if match is None:
-            continue
-        diagnostics.append(
-            {
-                "severity": "error",
-                "code": code,
-                "message": _line_containing(log_text, match.start()),
-            }
-        )
-    return diagnostics
 
 
 # --------------------------------------------------------------------------- #

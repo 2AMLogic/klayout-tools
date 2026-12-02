@@ -22,9 +22,10 @@ it -- the same convention :mod:`klayout_tools.sim_window` established.
 
 from __future__ import annotations
 
+import contextlib
 import os
 from collections.abc import Callable
-from typing import Any, TypeVar
+from typing import Any, Protocol, TypeVar
 
 from . import sim_raw
 from .sim_errors import SimError
@@ -32,6 +33,13 @@ from .sim_forms import normalize_selector
 
 OutcomeT = TypeVar("OutcomeT")
 KeyT = TypeVar("KeyT")
+
+
+class _HasError(Protocol):
+    error: str | None
+
+
+ErrorOutcomeT = TypeVar("ErrorOutcomeT", bound=_HasError)
 
 
 def declares(spec: dict[str, Any], key: str) -> bool:
@@ -92,6 +100,35 @@ def rawfile_path(corner_dir: str, prefix: str, index: int) -> str:
     ASCII rawfile -- the on-disk name its ``.control`` ``write`` line and
     its ``extract_corner_*`` read-back must agree on."""
     return os.path.join(corner_dir, f"{prefix}_{index}.raw")
+
+
+def discard_rawfile(path: str) -> None:
+    """Best-effort removal of an already-extracted measurement rawfile
+    (issue #8425). A failed unlink -- read-only corner directory, file
+    already gone -- is never the measurement's business, so it is ignored."""
+    with contextlib.suppress(OSError):
+        os.remove(path)
+
+
+def discard_on_success(
+    extractor: Callable[[dict[str, Any], str], ErrorOutcomeT],
+) -> Callable[[dict[str, Any], str], ErrorOutcomeT]:
+    """Wrap an :func:`extract_indexed` ``extractor`` so its rawfile is
+    removed once the reduction succeeded (``outcome.error is None``) -- the
+    reduced value is in the report, so a kept corner (``options.keep_artifacts:
+    true``) need not carry a whole-waveform dump per entry (issue #8425). A
+    rawfile whose extraction failed (unresolved signal, malformed or empty
+    file, a reduction error) stays, as the evidence behind that measurement's
+    diagnostic. Only for forms whose rawfile is a private intermediate: never
+    for one an ``artifacts`` field publishes."""
+
+    def run(spec: dict[str, Any], raw_path: str) -> ErrorOutcomeT:
+        outcome = extractor(spec, raw_path)
+        if outcome.error is None:
+            discard_rawfile(raw_path)
+        return outcome
+
+    return run
 
 
 def extract_indexed(
