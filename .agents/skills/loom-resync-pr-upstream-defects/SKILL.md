@@ -45,7 +45,9 @@ from the PR body's own account:
    `RESYNC_PR_SCOPE=clean` below.
 3. `loom_commit` is in `2AMLogic/loom`'s `main` history (`behind` or
    `identical` below) and every copied file is byte-identical to that
-   release: the dry-run exits `0`.
+   release: the dry-run exits `0`, or exits `2` as a manifest prune alone —
+   its summary line counts `0 file(s) would be updated`, `0 blocked`, and as many
+   removals as `would prune manifest entry` lines (table below).
 
 ```bash
 # _resync_list <file> -- a .loom/resync-ignore or .loom-retired.list with
@@ -118,25 +120,47 @@ PR_NUMBER=<number>
 # Run in the checked-out PR head (the pr-<N> worktree).
 LOOM_COMMIT=$(jq -r .loom_commit .loom/install-metadata.json)
 # 0. Provenance -- "behind" or "identical": the release is in 2AMLogic/loom's
-#    main history, not a side branch.
+#    main history, not a side branch. One scratch parent, $SCRATCH, holds the
+#    extracted release and step 2's staging dir; step 2 removes it (#16243).
 gh api "repos/2AMLogic/loom/compare/main...$LOOM_COMMIT" --jq .status
-REL=$(mktemp -d) && gh api "repos/2AMLogic/loom/tarball/$LOOM_COMMIT" | tar -xz -C "$REL" && REL=$(printf '%s\n' "$REL"/*/)
+SCRATCH=$(mktemp -d) && gh api "repos/2AMLogic/loom/tarball/$LOOM_COMMIT" | tar -xz -C "$SCRATCH" && REL=$(printf '%s\n' "$SCRATCH"/*/)
 # 1. Scope -- every changed file is resync output, none of it the repo's own.
 gh api "repos/{owner}/{repo}/pulls/$PR_NUMBER/files" --paginate --jq '.[] | [.status, .filename] | @tsv' | resync_pr_scope "$REL"
-# 2. Bytes -- exit 0: every copied file matches the release. Exit 2: the files
-#    it lists differ. Any other exit: not proven.
-./.loom/scripts/resync-installed.sh --dry-run --output "$(mktemp -d)/staging" --source "$REL"; echo "rc=$?"
+# 2. Bytes -- exit 0: every copied file matches the release. Exit 2: read the
+#    final `DRY RUN:` summary line (a counted update/remove/blocked: blocking;
+#    only counted prunes: not). Any other exit: not proven. The rm comes after the
+#    echo has read rc.
+./.loom/scripts/resync-installed.sh --dry-run --output "$SCRATCH/staging" --source "$REL"; echo "rc=$?"
+rm -rf "$SCRATCH"
 ```
 
 `--output` is required from the `pr-<N>` worktree: a bare run there is refused
 (#4563), and a dry-run removes its staging worktree itself. Read the **exit
-code**, not the `would …` lines: the `.gitignore`/`.gitattributes`
-housekeeping is previewed on every run, including an in-sync one.
+code** first: `0` proves the bytes. On `2`, read the summary line
+`DRY RUN: U file(s) would be updated, R would be removed, …, B blocked` — the
+exit code is that arithmetic, and a prune alone also exits `2`. The table
+decides on the counters, never on a verb: `would create` counts in `U`, and some
+installer-rendered lines (`would update … (Loom-managed label block)`, `would
+remove hooks/<name> (canonical Repo Skills guard present)`) move no counter, so
+they cannot cause the `2`. `would add` / `would set` / `would refresh`
+housekeeping is previewed on every run and counts nothing. The prune-only test:
+`U` is `0`, `B` is `0`, and `R` equals the number of `would prune manifest
+entry` lines.
+
+Everything the block creates sits under `$SCRATCH`, and only the last line
+removes it. Keep that `rm` after the `echo`: `$?` is read by the `echo` before
+the `rm` runs, so the `rc=` printed is the dry-run's, never the `rm`'s. The
+block is pasted step by step, not run as a script, so nothing removes
+`$SCRATCH` for you when a step aborts — if step 0 or 1 fails, or you stop
+before step 2, run `rm -rf "$SCRATCH"` yourself. The release tree alone is
+~92 MB, and the `TMPDIR` of a shared dispatch worker is never swept between
+sessions (#16243).
 
 | Result | Meaning | Verdict |
 |---|---|---|
 | `compare` `behind`/`identical`, scope `clean`, dry-run `0` | every copied file in the diff is upstream-identical | a defect in a `PAYLOAD` file is **not blocking**: file it upstream (below), link it, approve |
-| dry-run `2` | a copied file differs from the release | blocking, as today — name the files the dry-run lists |
+| `compare` `behind`/`identical`, scope `clean`, dry-run `2` with `U=0`, `B=0` and `R` = the number of `would prune manifest entry` lines | every copied file in the diff is upstream-identical; `.loom/install-metadata.json` names a file already gone on disk and retired upstream, and that bookkeeping prune counts toward exit `2` (#14012, #16286) | as the `0` row — a defect in a `PAYLOAD` file is **not blocking**: file it upstream (below), link it, approve — and cite the pruned entries in the verdict |
+| dry-run `2` with `U>0`, `B>0`, or `R` above the prune lines (any other `2`) | a copied file differs from or is missing against the release (`would update` / `would create`), a retired file is still present (`would remove`), or a local fix was withheld (`blocked`) | blocking, as today — name the files those lines list |
 | a `REPO_OWNED` or `OFF_SURFACE` line | the PR changes a repo-owned file, or something the resync never writes | blocking, as today (`.loom/docs/repo-owned-files.md`) |
 | a `compare` status other than `behind`/`identical`, any other exit, or the release or file list could not be read | not proven | blocking, as today — say what could not be read |
 
@@ -192,11 +216,12 @@ the operator: file upstream and hand the PR back to review. Run the proof
 above in the checked-out PR head, then:
 
 Scope `clean`, a `compare` status of `behind` or `identical`, and dry-run
-exit `0` — read the exit code, not the `would …` housekeeping lines. A
-`REPO_OWNED` or `OFF_SURFACE` file, a hunk the installer does not write in a
-`MANAGED` file ("Rule and proof" above says what belongs in each), a file the
-dry-run lists, or CI red is ordinary feedback: handle it as usual, and this
-section does not apply.
+exit `0` — or exit `2` that is a manifest prune alone ("Rule and proof" above
+gives the counter test). A `REPO_OWNED` or
+`OFF_SURFACE` file, a hunk the installer does not write in a `MANAGED` file
+("Rule and proof" above says what belongs in each), a counted `would update` /
+`would create` / `would remove` or `blocked`, or CI red is ordinary feedback: handle it as
+usual, and this section does not apply.
 
 Never edit the installed copy, and never pin the file for this case: the
 ruling excluded pinning.

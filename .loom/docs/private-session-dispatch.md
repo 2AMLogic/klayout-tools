@@ -225,26 +225,58 @@ Two paths reclaim inside a seat volume, with different rules (#14483 vs
   `autonomous.worktreeReaper.scratchReclaim.cloneMaxAgeHours` (default `168`,
   i.e. 7 days; env override `LOOM_SCRATCH_RECLAIM_CLONE_MAX_AGE_HOURS`, passed
   to `private-workspace seat-reclaim` as `--clone-max-age-secs`, default
-  `604800`, #16005). It never quarantines and
+  `604800`, #16005), and — after a second, longer window — removes such an
+  evicted clone whole, `.git` included (#16145, below). It never quarantines and
   never takes a backup; a worktree it cannot prove finished is preserved
   with a reason (dirty, unpublished, open PR, closed-unmerged, grace not
   passed, state unreadable). Likewise, an additional clone's working tree is
   evicted only when the same cleanliness/unpublished check as
   `accounts session recover` passes — no linked worktree, no dirty files, no
-  unpublished branch, and no stranded detached commit — and its recorded
-  `work/.identity/<slug>.json` last-preparation timestamp is at least
-  `cloneMaxAgeHours` old (clock-skewed future timestamps are never evicted);
-  otherwise the clone is preserved and the report names why (`linked worktree
-  in use`, `uncommitted changes in clone`, `unpushed commits on branch …`,
-  `unpushed commits on detached HEAD`, `clone used recently, grace period not
-  passed`). Eviction removes only the working tree, records
-  `.git/info/loom-tree-evicted`, and keeps `.git` (and any `#14680` mirror
-  alternate) intact; each eviction is exported as a typed `reaper.removal`
-  span (`kind = "tree"`, path `work/<slug>`, freed `bytes`) and folded into
-  `PHASE_RECLAIM`. The next `prepare_target` on that clone re-materializes the
-  working tree from `.git` before running `clean_worktrees`, while
-  `accounts session recover` and `accounts session rebind` treat an evicted
-  clone as clean. Additional repositories are already cloned lazily on first
+  unpublished branch, no stranded detached commit, and no stash (#16145) — and
+  its recorded `work/.identity/<slug>.json` last-preparation timestamp is at
+  least `cloneMaxAgeHours` old (clock-skewed future timestamps are never
+  evicted); otherwise the clone is preserved and the report names why (`linked
+  worktree in use`, `uncommitted changes in clone`, `unpushed commits on
+  branch …`, `unpushed commits on detached HEAD`, `stash in clone`, `clone used
+  recently, grace period not passed`). Eviction removes only the working tree,
+  records `.git/info/loom-tree-evicted`, and keeps `.git` (and any `#14680`
+  mirror alternate) intact; each eviction is exported as a typed
+  `reaper.removal` span (`kind = "tree"`, path `work/<slug>`, freed `bytes`)
+  and folded into `PHASE_RECLAIM`. The next `prepare_target` on that clone
+  re-materializes the working tree from `.git` before running
+  `clean_worktrees`, while `accounts session recover` and `accounts session
+  rebind` treat an evicted clone as clean.
+- **Whole idle clone removal** (#16145). An additional clone whose tree an
+  earlier pass evicted (`.git/info/loom-tree-evicted` still present) and whose
+  last preparation is older still — at least
+  `autonomous.worktreeReaper.scratchReclaim.cloneRemoveAfterHours` (default
+  `720`, i.e. 30 days; env override `LOOM_SCRATCH_RECLAIM_CLONE_REMOVE_AFTER_HOURS`,
+  passed to `private-workspace seat-reclaim` as `--clone-remove-after-secs`,
+  default `2592000`) — is removed **whole**: `work/<slug>` with its `.git`,
+  and its `work/.identity/<slug>.json` record with it. The same cleanliness
+  gates as the tree eviction apply first (no linked worktree, dirty files,
+  unpublished branch, stranded detached commit or stash), so only a clone
+  whose every byte is reproducible from origin goes; a clone with a stash is
+  kept whole, where the tree eviction alone would have kept the stash in
+  `.git`. Removal renames the clone to `work/.removing-<slug>` first, then
+  drops the record, then deletes the directory — so a failure in the last step
+  leaves the seat re-clonable and the next pass finishes the residue (never
+  followed through a symlink). It is one `reaper.removal` span (`kind =
+  "clone"`, path `work/<slug>`, the whole clone's `bytes`) in
+  `PHASE_RECLAIM`, and the per-seat line and walk summary count it
+  (`… {} clone(s)`) with its bytes folded into the seat's total. The next
+  `prepare_target` for that repository writes a fresh identity record and
+  clones again, so the step runs normally. **Cost of that re-preparation:**
+  without `#14680` mirrors it is a full network clone of the repository
+  through the Git read relay (#14935); with a mirror the clone is made with
+  `--reference-if-able` against the host mirror, so the fetch carries only
+  what that mirror lacks. The primary clone (`/workspace/repo`) is never
+  removed. **Off switches:** `cloneMaxAgeHours: 0` disables the working-tree
+  eviction and `cloneRemoveAfterHours: 0` the whole-clone removal, each on
+  its own (config or env; a clone can only be removed after its tree was
+  evicted, so with the tree window off and the clone window on, only clones
+  evicted earlier are ever removed). Additional repositories are already
+  cloned lazily on first
   job use rather than pre-cloned at registration time, and the single primary
   clone (`/workspace/repo`) keeps its working tree materialized because
   `bundle::observe` and `worker_setup::setup` read

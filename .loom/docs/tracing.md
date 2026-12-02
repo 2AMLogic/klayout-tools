@@ -308,7 +308,8 @@ instead, from what the launch site observed:
 | `launch-failed` | the launcher could not be spawned; no child ran |
 | `wait-failed` | polling the child for its exit failed |
 | `timeout-ceiling` | the role timeout fired and the child was terminated (a load-saturated ceiling is `skipped_load` instead) |
-| `killed-by-signal` | the child was ended by a signal; the message names it |
+| `killed-by-signal` | the child was ended by a signal; the message names it. Not when its scope ran into its `MemoryMax`: that is `memory-ceiling` |
+| `memory-ceiling` | a SIGKILL-shaped death (signal 9, or 137) whose scope the kernel OOM-killed, or that had a limit and touched it (#16273), read from the scope's cgroup at the death (else its last sample); the close also carries `loom.scope.peak_bytes` and `loom.scope.limit_bytes`, the `scope.memory` record's own keys. Deterministic, so it counts toward the launch-failure hold |
 | `toolless-launch`, `sandbox-unavailable` | exit 0, but the launch offered no `loom_*` tools (#8448) or the sandbox refused every tool call (#10003) |
 | `session-down`, `session-mount-stale` | a `session-exec` refusal (#10455, #10364) named in the adapter's terminal record; it outranks `preflight-no-cli-start` and matches `loom.admission.reason` |
 | `preflight-auth-failed`, `preflight-mcp-failed`, `preflight-token-selection-failed`, `preflight-no-cli-start` | the adapter died before its CLI started (`# LOOM_CLI_START` never written) |
@@ -357,7 +358,11 @@ session exit: `loom.result` is the same `success`/`failure` its
 `loom.exit_code` when known, `loom.story_points` when the item is sized
 (#12957), and on a failure a `loom.failure_class` of
 `timeout-ceiling`, `cancelled`, `step-outcome-failed` (the session's
-`LOOM_STEP_OUTCOME class=failed`), `exit-<code>` or `exit-unobserved`. A step a
+`LOOM_STEP_OUTCOME class=failed`), `exit-<code>` or `exit-unobserved`. A step
+that exited 137 behind a scope the kernel OOM-killed, or that touched its
+`MemoryMax`, closes as `memory-ceiling` instead (#16273) — never `exit-137` —
+with `loom.scope.peak_bytes` and `loom.scope.limit_bytes` beside the class,
+and its `role_tick.outcome` says the same. A step a
 roll stopped closes as `interrupted_by_roll`. Orphan recovery leaves a step's
 span alone while the step's claim lock still names it and its leader or its
 process group lives, so `process_lost` on a step means the step really died
