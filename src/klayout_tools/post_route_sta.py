@@ -45,9 +45,9 @@ cross-module import between verb modules in this repo is of a *public* name
 never a private one. ``run_openroad``, ``count_violations``,
 ``openroad_version``, ``write_script``, ``format_engine_error``,
 ``read_metrics``, and (issue #1703) the SPEF net-name-correlation Tcl
-helpers ``_tcl_net_list``/``_count_spef_nets_annotated`` do not break that
+helpers ``tcl_net_list``/``count_spef_nets_annotated`` do not break that
 convention: they were byte-identical (modulo exception class / label /
-docstring length, or -- for ``_count_spef_nets_annotated`` -- module-local
+docstring length, or -- for ``count_spef_nets_annotated`` -- module-local
 marker constants) between this module and ``place_and_route.py`` with no
 caller-visible behavioral difference worth preserving per-copy, so they
 were consolidated into the shared ``_openroad_engine``/``_openroad_io``/
@@ -55,8 +55,8 @@ were consolidated into the shared ``_openroad_engine``/``_openroad_io``/
 following the same precedent as ``_paths.py`` (issue #642). Those are
 shared utility modules, not verb modules, so calling their helpers -- public
 from ``_openroad_engine``/``_openroad_io`` since issue #8051 retired the
-last grandfathered private imports, still underscore-prefixed from
-``_paths.py`` -- does not violate the convention above. ``_resolve_liberty``
+last grandfathered private imports, and public from ``_paths.py`` since
+issue #8056 -- does not violate the convention above. ``_resolve_liberty``
 (this module's own thin wrapper, below) follows the same precedent one level
 further: its body is a one-line call into
 :func:`klayout_tools.pdk_cells.resolve_liberty_for_cell_library`, a *public* name
@@ -282,9 +282,9 @@ from ._openroad_engine import (
 from ._openroad_io import format_engine_error, read_metrics, write_script
 from ._openroad_mount_hint import mount_namespace_hint
 from ._paths import (
-    _count_spef_nets_annotated,
-    _load_request_json,
-    _tcl_net_list,
+    count_spef_nets_annotated,
+    load_request_json,
+    tcl_net_list,
     validate_request_shape,
 )
 from ._power_activity import power_activity_lines as _power_activity_lines
@@ -362,20 +362,15 @@ from .post_route_sta_clock_propagation import (  # noqa: F401 -- re-exported nam
     _clock_sink_count_lines,
     _parse_clock_latency,
 )
-from .post_route_sta_electrical import (
-    _ELECTRICAL_NET_PREFIX,
-    _ELECTRICAL_OK,
+from .post_route_sta_electrical import (  # noqa: F401 -- re-exported names
     _ELECTRICAL_UNSUPPORTED,
     _MAX_CAP_BEGIN,
     _MAX_CAP_END,
     _MAX_SLEW_BEGIN,
     _MAX_SLEW_END,
-    _MIN_PERIOD_BEGIN,
-    _MIN_PERIOD_END,
-    _MIN_PULSE_BEGIN,
-    _MIN_PULSE_END,
+    _electrical_check_lines,
+    _electrical_checks_block,
     _parse_electrical_check,
-    _parse_electrical_slack_check,
 )
 from .post_route_sta_errors import PostRouteStaError as PostRouteStaError
 from .post_route_sta_instance_paths import (
@@ -587,7 +582,7 @@ def load_request(request_path: str) -> dict[str, Any]:
     and rejects unknown fields, unreadable files and malformed JSON. After this
     check, :func:`run_sta` requires exactly one of ``def`` and ``verilog`` (#1825).
     """
-    request = _load_request_json(request_path, PostRouteStaError)
+    request = load_request_json(request_path, PostRouteStaError)
     request = validate_request_shape(
         request,
         "request file",
@@ -1711,7 +1706,7 @@ def _spef_annotation_block(
     stdout = completed.stdout or ""
     stderr = completed.stderr or ""
 
-    nets_check = _count_spef_nets_annotated(
+    nets_check = count_spef_nets_annotated(
         stdout,
         begin=_SPEF_NET_CHECK_BEGIN,
         end=_SPEF_NET_CHECK_END,
@@ -3065,7 +3060,7 @@ def _spef_net_check_lines(net_names: list[str]) -> list[str]:
     The SPEF side counts every listed name found in the design. The design
     side skips empty or driver-only internal nets and samples missing names."""
     return [
-        f"set klt_spef_nets [list {_tcl_net_list(net_names)}]",
+        f"set klt_spef_nets [list {tcl_net_list(net_names)}]",
         "set klt_spef_annotated 0",
         "foreach klt_spef_net $klt_spef_nets {",
         "    set klt_spef_have($klt_spef_net) 1",
@@ -3206,65 +3201,6 @@ def _violation_count_lines() -> list[str]:
         hold_begin=_HOLD_VIOLATIONS_BEGIN,
         hold_end=_HOLD_VIOLATIONS_END,
     )
-
-
-def _electrical_check_lines() -> list[str]:
-    """Marker-delimited max-transition / max-capacitance / min-pulse-width /
-    min-period violator reports (issues #3005, #5241), run in the same
-    session that already did ``read_spef`` so the numbers are against the
-    extracted parasitics when a ``spef`` was given.
-
-    Units are pinned with ``set_cmd_units`` (``ns`` / ``pF``) so the report
-    is in the units the response states regardless of the Liberty's own.
-    Each report runs through ``sta::redirect_string_begin``/``_end`` inside a
-    ``catch``: a clean design prints nothing from ``report_check_types``, so
-    the explicit ``KLT_ELECTRICAL_OK`` sentinel is what distinguishes
-    "checked, zero violations" from a command that never ran
-    (``KLT_ELECTRICAL_UNSUPPORTED`` when the ``catch`` fired, after ending the
-    redirect so later output is not swallowed; a missing
-    block is ``not_run``). For every violating pin a ``KLT_ELECTRICAL_NET``
-    row maps it to its net (ports are their own net) so distinct nets can be
-    counted."""
-    lines = ["set_cmd_units -time ns -capacitance pF"]
-    for flag, begin, end in (
-        ("-max_slew", _MAX_SLEW_BEGIN, _MAX_SLEW_END),
-        ("-max_capacitance", _MAX_CAP_BEGIN, _MAX_CAP_END),
-        ("-min_pulse_width", _MIN_PULSE_BEGIN, _MIN_PULSE_END),
-        ("-min_period", _MIN_PERIOD_BEGIN, _MIN_PERIOD_END),
-    ):
-        lines += [
-            f'puts "{begin}"',
-            "set klt_elec_rep {}",
-            "if {[catch {",
-            "  sta::redirect_string_begin",
-            f"  report_check_types {flag} -violators -digits 5",
-            "  set klt_elec_rep [sta::redirect_string_end]",
-            "} klt_elec_msg]} {",
-            # A throw after redirect_string_begin leaves the redirect active
-            # (verified on OpenROAD 26Q3), swallowing every later puts.
-            "  catch {sta::redirect_string_end}",
-            f'  puts "{_ELECTRICAL_UNSUPPORTED}"',
-            "} else {",
-            "  puts $klt_elec_rep",
-            '  foreach klt_elec_line [split $klt_elec_rep "\\n"] {',
-            '    if {[string match "*(VIOLATED)*" $klt_elec_line]} {',
-            "      set klt_elec_pin [lindex $klt_elec_line 0]",
-            "      set klt_elec_obj [get_pins -quiet $klt_elec_pin]",
-            "      if {[llength $klt_elec_obj]} {",
-            "        set klt_elec_net [get_nets -quiet -of_objects $klt_elec_obj]",
-            "        set klt_elec_net_name [expr {[llength $klt_elec_net] ? "
-            "[get_full_name $klt_elec_net] : $klt_elec_pin}]",
-            "      } else {",
-            "        set klt_elec_net_name $klt_elec_pin",
-            "      }",
-            f'      puts "{_ELECTRICAL_NET_PREFIX} $klt_elec_pin $klt_elec_net_name"',
-            "    }",
-            "  }",
-            f'  puts "{_ELECTRICAL_OK}"',
-            "}",
-            f'puts "{end}"',
-        ]
-    return lines
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -3767,27 +3703,6 @@ def _driver_detail(
             }
         )
     return detail
-
-
-def _electrical_checks_block(stdout: str, has_spef: bool) -> dict[str, Any]:
-    """The per-corner ``electrical_checks`` response block (issue #3005).
-    ``parasitics_source`` says whether the numbers are against the
-    caller-supplied extracted SPEF or LEF/DEF-only wire models."""
-    return {
-        "parasitics_source": "spef" if has_spef else "none",
-        "max_transition": _parse_electrical_check(
-            stdout, _MAX_SLEW_BEGIN, _MAX_SLEW_END, "ns"
-        ),
-        "max_capacitance": _parse_electrical_check(
-            stdout, _MAX_CAP_BEGIN, _MAX_CAP_END, "pF"
-        ),
-        "min_pulse_width": _parse_electrical_slack_check(
-            stdout, _MIN_PULSE_BEGIN, _MIN_PULSE_END
-        ),
-        "min_period": _parse_electrical_slack_check(
-            stdout, _MIN_PERIOD_BEGIN, _MIN_PERIOD_END
-        ),
-    }
 
 
 # --------------------------------------------------------------------------- #

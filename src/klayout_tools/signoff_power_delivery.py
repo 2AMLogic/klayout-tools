@@ -40,7 +40,7 @@ import json
 from pathlib import Path
 from typing import Any, cast
 
-from ._jsonnum import is_int, is_number
+from ._jsonnum import is_finite_number, is_int
 from ._provenance import content_hash
 from .signoff_artifact import report_artifact_unavailable
 from .signoff_base import SignoffError, _read_json_source
@@ -1139,7 +1139,7 @@ def _policy_required(value: Any) -> bool | None:
 
 
 def _policy_edge_band(value: Any) -> float | None:
-    return None if not is_number(value) or value < 0 else float(value)
+    return None if not is_finite_number(value) or value < 0 else float(value)
 
 
 def _policy_edges(value: Any) -> list[str] | None:

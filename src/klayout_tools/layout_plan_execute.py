@@ -183,7 +183,7 @@ from typing import Any
 
 from . import layout_plan, layout_plan_body_nets, layout_plan_ports
 from . import layout_plan_routing as nr
-from ._paths import _resolve_relative
+from ._paths import resolve_relative
 from .gen import GenError, _pdk_family, _resolve_expected_device_class, generate
 from .gen_compose import GenComposeError, compose, translate_bbox
 from .layout_plan_clearance import group_clearance_um
@@ -995,10 +995,7 @@ def execute_layout_plan(
             if leg_error:
                 raise LayoutPlanExecuteError(leg_error)
             params, param_warnings = _resolve_group_params(
-                group,
-                digest_devices_by_key,
-                raw_params,
-                digest,
+                group, digest_devices_by_key, raw_params, digest
             )
             warnings.extend(param_warnings)
             resolved_params_by_id[group["id"]] = params
@@ -1012,7 +1009,10 @@ def execute_layout_plan(
                 },
             }
             try:
-                warnings.extend(apply_derived_flavors(group, params, pdk_spec, family))
+                derived = apply_derived_flavors(
+                    group, params, pdk_spec, family, digest_devices_by_key
+                )
+                warnings.extend(derived)
                 generated[group["id"]] = generate(gen_request)
             except GenError as exc:
                 raise LayoutPlanExecuteError(
@@ -1145,7 +1145,7 @@ def execute_layout_plan_document(
         )
 
     netlist_spec = parse_netlist(request["netlist"])
-    resolved_path = _resolve_relative(netlist_spec["path"], request_dir or os.getcwd())
+    resolved_path = resolve_relative(netlist_spec["path"], request_dir or os.getcwd())
 
     digest = ingest_netlist(netlist_spec, resolved_path)
 

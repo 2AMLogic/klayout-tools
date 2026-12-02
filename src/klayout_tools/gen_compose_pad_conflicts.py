@@ -40,7 +40,7 @@ from collections.abc import Callable
 from typing import Any
 
 from .gen_compose_base import _VIA_LANDING_SIZE_UM, _drop_array_extra_um
-from .gen_compose_pad_ports import PortLocations, contacted_port
+from .gen_compose_pad_ports import EndpointBlocks, contacted_port
 from .gen_compose_plane_change import RouteConflict
 
 
@@ -404,7 +404,7 @@ def _pad_other_block_contact_reason(
     pad_boxes: list[Any],
     net_label: str,
     block_ids: list[str],
-    endpoints: dict[str, PortLocations],
+    endpoints: EndpointBlocks,
     geometry_for: Callable[[str, tuple[int, int], float | None], dict[str, Any] | None],
     drawing_dbu: float,
 ) -> str | None:
@@ -434,8 +434,9 @@ def _pad_other_block_contact_reason(
 
     On an endpoint block, a pad is allowed to join its own terminal. Reject
     contact with a different component when another logical net has a declared
-    port on that same-layer polygon. Unlabelled components on an endpoint do
-    not establish ownership. Bystanders retain the whole-block contact check.
+    port on that same-layer polygon. At a label-derived landing the block's
+    extracted connectivity also identifies foreign components, including
+    unlabelled metal (#8716). Bystanders retain the whole-block contact check.
     The separate #1520 self-notch check still checks spacing on the same wire.
 
     Returns the rejection wording naming the pad, the block and the net --
@@ -448,10 +449,13 @@ def _pad_other_block_contact_reason(
     for pad_layer, _own_block_id, box, drop in pad_boxes:
         scale = drawing_dbu if drop is not None else None
         for other_block in block_ids:
-            endpoint = endpoints.get(other_block)
-            if endpoint is not None and pad_layer not in endpoint:
+            endpoint = endpoints.ports.get(other_block)
+            fetch = endpoints.label_metal.get(other_block)
+            if endpoint is not None and pad_layer not in endpoint and fetch is None:
                 continue
-            geometry = geometry_for(other_block, pad_layer, scale)
+            geometry = geometry_for(
+                other_block, pad_layer, drawing_dbu if fetch else scale
+            )
             if geometry is None:
                 continue
             dbu = geometry["dbu"]
@@ -465,7 +469,11 @@ def _pad_other_block_contact_reason(
             )
             if endpoint is not None:
                 hit = geometry["region"].interacting(pad_region)
-                port = contacted_port(hit, dbu, endpoint[pad_layer])
+                port = contacted_port(hit, dbu, endpoint.get(pad_layer, []))
+                if port is None and fetch is not None:
+                    reason = fetch(pad_layer, dbu, pad_region, drop)
+                    if reason is not None:
+                        return reason
                 if port is None:
                     continue
                 return (

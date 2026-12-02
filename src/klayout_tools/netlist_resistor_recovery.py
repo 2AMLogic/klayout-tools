@@ -143,7 +143,7 @@ def _recover_bulk_resistor_x_card(
         device.connect_terminal(terminal.name, net)
     # Ids are read back off `parameter_definitions()` because the Python
     # `DeviceClass` binding has no by-name lookup -- the same guarded
-    # pattern `extract._parameter_id` performs.
+    # pattern `extract_device_corrections._parameter_id` performs.
     for param_def in device_class.parameter_definitions():
         if param_def.name == "R":
             device.set_parameter(param_def.id(), params["R"])
