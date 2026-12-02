@@ -390,7 +390,9 @@
       "required": ["kind", "satisfied"],
       "properties": {
         "kind": {"type": "string", "enum": ["expected_rule_categories", "expected_rule_category_names"]},
-        "satisfied": {"type": "boolean"}
+        "satisfied": {"type": "boolean"},
+        "omitted_decks": {"type": ["array", "null"], "items": {"type": "string"}, "description": "Issue #8338: present only on a narrowed GF180 native selection; the decks the selection excluded (`null` when the registry could not be read)."},
+        "unsatisfied_reason": {"const": "unmeasured_deck_selection", "description": "Issue #8338: a matching assertion withheld because the narrowed selection's omitted decks or starts were not measured, or a selected deck never started."}
       },
       "oneOf": [
         {

@@ -10,15 +10,111 @@ emission growth with the move -- behavior unchanged, and
 existing call sites). ``emit_reduced_network`` is #6899's emission adapter:
 it instantiates one net's Kron-reduced terminal network
 (:mod:`klayout_tools.extract_resistance_network`) inside the circuit
-``_inject_parasitics`` hands it. The extract-side helpers it needs are
-imported lazily inside the functions -- ``extract_parasitics`` imports this
-module at its top level, so a module-level import back would be circular.
+``_inject_parasitics`` hands it.
+
+The slice-topology property keys and node helpers every emitter shares
+(:data:`PARASITIC_ORIGIN_PROPERTY`, :data:`PARASITIC_HUB_PROPERTY`,
+:func:`_tag_slice_origin`, :func:`_tag_slice_hub`,
+:func:`_emitted_capacitance_ff`, :func:`_unique_net_name`) moved here from
+``extract_parasitics.py`` (issue #8384) so this module and
+:mod:`klayout_tools.extract_parasitics_emit` import them at top level
+instead of reaching back into ``extract_parasitics`` at call time.
+``extract_parasitics`` re-exports every one of them, so existing importers
+(``extract_subcircuit``, the tests) keep working unchanged. The import
+chain is one-way: ``extract_base -> extract_terminal_topology ->
+extract_parasitic_body -> extract_parasitics_emit -> extract_parasitics``.
 """
 
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from typing import Any
+
+from .extract_base import _MIN_PARASITIC_R_OHM, spice_safe_net_name
+
+#: ``kdb.Net`` property key tagging every node ``_inject_parasitics``
+#: creates (and the original net it descends from) with the *identity of that
+#: original net* -- the pre-injection electrical net whose measured R/C the
+#: node is part of (issue #2245). The value is the original net's
+#: ``net_id``/``Net.cluster_id``, which is unique per extracted net object
+#: within a circuit (see ``_inject_parasitics``'s own "resolved by
+#: ``net_id``, not by name" docstring paragraph, issue #765) -- unlike
+#: ``Net.name``, which two genuinely distinct nets can share.
+#:
+#: Written only when ``_inject_parasitics`` is called with
+#: ``record_slice_topology=True`` (i.e. only for a ``--subcircuit`` run), and
+#: never observable in output: ``kdb.NetlistSpiceWriter`` has no net-property
+#: syntax and ignores these entirely (verified against a live writer run).
+#: ``klt extract --subcircuit`` reads them back to tell a *per-terminal leg*
+#: node apart from the electrical net it hangs off, which is the only way to
+#: decide whether a parasitic element belongs inside a sliced sub-circuit or
+#: to its parent -- see :mod:`klayout_tools.extract_subcircuit`.
+PARASITIC_ORIGIN_PROPERTY = "klt_parasitic_origin"
+
+#: ``kdb.Net`` property key marking the one node per original net that is its
+#: parasitic **hub** -- the star's centre, or the distributed ladder's middle
+#: leg (issue #2245). Same value as :data:`PARASITIC_ORIGIN_PROPERTY` (the
+#: original net's ``net_id``), same "only under ``record_slice_topology``"
+#: gating. The hub is the attachment point everything that used to sit
+#: directly on the net now uses (coupling capacitors, the lumped ground
+#: capacitor), so it is also the node a sliced sub-circuit promotes to a pin
+#: when the net crosses the slice boundary.
+PARASITIC_HUB_PROPERTY = "klt_parasitic_hub"
+
+
+def _tag_slice_origin(node: Any, origin_id: int, enabled: bool) -> None:
+    """Tag ``node`` as part of original net ``origin_id``'s parasitic chain
+    (issue #2245) -- a no-op unless ``enabled``."""
+    if enabled:
+        node.set_property(PARASITIC_ORIGIN_PROPERTY, origin_id)
+
+
+def _tag_slice_hub(hub: Any, origin_id: int, enabled: bool) -> None:
+    """Mark ``hub`` as original net ``origin_id``'s parasitic **hub** -- its
+    coupling/ground-capacitor attachment point, and the node a sliced
+    sub-circuit promotes to a pin when the net crosses the slice boundary
+    (issue #2245). A no-op unless ``enabled``."""
+    if enabled:
+        hub.set_property(PARASITIC_HUB_PROPERTY, origin_id)
+
+
+def _emitted_capacitance_ff(cap_device: Any) -> float:
+    """The capacitance (fF) ``cap_device`` actually carries, read back from
+    the created device's own ``C`` parameter (Farads).
+
+    The integrity record (issue #2764) records this read-back value -- not
+    the Farad value injection *intended* to set -- so the declared-vs-
+    emitted reconciliation covers what the netlist writer will emit: a
+    capacitor whose device value went wrong (a mis-scaled or overwritten
+    ``C``) shows up as a ``mismatch`` instead of the declared total being
+    compared to a copy of itself.
+
+    Emitters never bind this function directly: ``_inject_parasitics``
+    looks it up on ``extract_parasitics`` at call time and passes it down
+    as ``read_capacitance_ff``, so the corrupted-capacitor canary test's
+    monkeypatch of ``extract_parasitics._emitted_capacitance_ff`` reaches
+    every capacitor emitter.
+    """
+    return cap_device.parameter("C") * 1e15
+
+
+def _unique_net_name(base: str, existing: set[str], suffix: str = "__par") -> str:
+    """A SPICE-safe internal parasitic-node name derived from ``base`` that
+    does not collide with any already-present net name (an underscore suffix,
+    not a dot, so ngspice never mistakes it for a hierarchy separator).
+
+    ``suffix`` defaults to the original ``__par`` shunt-node suffix (issue
+    #216/#283); the star topology (issue #592) also derives per-terminal
+    "leg" net names from this same collision-avoidance logic with a
+    ``__t<i>``-style suffix."""
+    candidate = f"{base}{suffix}"
+    if candidate not in existing:
+        return candidate
+    counter = 2
+    while f"{base}{suffix}{counter}" in existing:
+        counter += 1
+    return f"{base}{suffix}{counter}"
 
 
 def _terminal_star_positions_um(terminal_refs: list[Any]) -> list[tuple[float, float]]:
@@ -198,6 +294,8 @@ def emit_reduced_network(
     instance_name: str,
     origin_id: int,
     record_slice_topology: bool,
+    *,
+    read_capacitance_ff: Callable[[Any], float],
 ) -> tuple[Any, str, list[int], list[dict[str, Any]], int, float]:
     """Emit one net's Kron-reduced terminal network (issue #6899; the Stage
     3 netlist step of ``docs/design/extract-fidelity-roadmap.md`` 3.D3):
@@ -213,15 +311,9 @@ def emit_reduced_network(
     documented first-increment rule; per-node capacitance from the graph
     itself is the roadmap's open question). Returns ``(hub, hub_name,
     leg_uids, terminal_reports, device_count, emitted_r_ohm)``.
+    ``read_capacitance_ff`` reads each node capacitor's value back for the
+    integrity record (see :func:`_emitted_capacitance_ff`).
     """
-    from .extract import _MIN_PARASITIC_R_OHM
-    from .extract_parasitics import (
-        _emitted_capacitance_ff,
-        _tag_slice_origin,
-        _unique_net_name,
-        spice_safe_net_name,
-    )
-
     terminal_count = len(terminal_refs)
     mid_index = terminal_count // 2
     legs = [net] * terminal_count
@@ -253,7 +345,7 @@ def emit_reduced_network(
             f"{instance_name}_n{i}",
             leg_uids[i],
             ground_uid,
-            _emitted_capacitance_ff(node_cap),
+            read_capacitance_ff(node_cap),
             origin_id,
         )
         terminal_reports.append(
