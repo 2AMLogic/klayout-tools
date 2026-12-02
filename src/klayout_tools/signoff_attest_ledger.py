@@ -62,7 +62,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
-from ._jsonnum import is_int, is_number
+from ._jsonnum import is_finite_number, is_int
 from .signoff_base import _COMMAND_EVIDENCE_TIMEOUT_S
 
 #: Names the job-scoped ledger directory. Unset or blank: the ledger is inert.
@@ -366,7 +366,8 @@ def _read_entry(path: str) -> dict[str, Any] | None:
         return None
     if not isinstance(entry, dict):
         return None
-    current = entry.get("schema_version") == ENTRY_SCHEMA_VERSION
+    version = entry.get("schema_version")
+    current = is_int(version) and version == ENTRY_SCHEMA_VERSION
     return entry if current and entry.get("kind") == ENTRY_KIND else None
 
 
@@ -388,10 +389,10 @@ def _same_identity(entry: Mapping[str, Any], identity: Identity) -> bool:
     ``timeout_s`` compared as a number (``60`` and ``60.0`` name one
     budget)."""
     timeout = entry.get("timeout_s")
-    if not is_number(timeout):
+    if not is_finite_number(timeout):
         return False
     recorded = {key: entry.get(key) for key in ("root", "head", "argv", "cwd")}
-    return {**recorded, "timeout_s": float(timeout)} == identity.as_json()
+    return {**recorded, "timeout_s": timeout} == identity.as_json()
 
 
 def _well_formed(entry: Mapping[str, Any]) -> bool:

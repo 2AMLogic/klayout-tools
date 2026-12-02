@@ -3342,6 +3342,22 @@ a coverage gate. Additive — no existing field changes name, type or
 meaning, so **no `schema_version` bump** (the command's success payload
 carries none today). See [`cli/corner-matrix.md`](cli/corner-matrix.md).
 
+### `klt sim` gate-level mixed-signal caveat (issue #8340)
+
+`klt sim` adds one top-level `diagnostics[]` code,
+`gate_level_mixed_signal_caveat`, with `severity: "warning"`. It appears
+only on an ngspice run (or `--dry-run`) whose request declares
+`netlist_source: "gate-level"` and whose deck has a `d_genlut` or
+`d_dff` model in scope (top level or a subcircuit reached from a top-level
+`X` call; see the scope rules and the nested-subcircuit limitation in
+[`cli/sim.md`](cli/sim.md)) beside an analog element. Its code-specific fields are
+`gate_model_types`, `analog_element`, and, when they apply,
+`analog_element_file` and `not_scanned`. The entry is advisory. `status`,
+corner grades, measurements and exit codes do not change. A new code in an
+existing diagnostics list is additive, so there is **no `schema_version`
+bump**. See [`cli/sim.md`](cli/sim.md), "Gate-level decks beside an analog
+partition".
+
 ## Static typing of the envelope
 
 The envelope modules (`klayout_tools.cli.output`,

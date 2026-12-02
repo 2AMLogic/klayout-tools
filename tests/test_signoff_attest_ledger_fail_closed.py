@@ -83,11 +83,13 @@ _DAMAGES = [
     pytest.param(lambda text: "not json at all", id="not-json"),
     pytest.param(lambda text: "[]", id="list"),
     pytest.param(lambda text: _rekeyed(text, schema_version=2), id="schema"),
+    pytest.param(lambda text: _rekeyed(text, schema_version=True), id="schema-bool"),
     pytest.param(lambda text: _rekeyed(text, kind="other"), id="kind"),
     pytest.param(lambda text: _rekeyed(text, head="0" * 40), id="head"),
     pytest.param(lambda text: _rekeyed(text, argv=["echo", "other"]), id="argv"),
     pytest.param(lambda text: _rekeyed(text, cwd="tb"), id="cwd"),
     pytest.param(lambda text: _rekeyed(text, timeout_s=60), id="timeout"),
+    pytest.param(lambda text: _rekeyed(text, timeout_s=10**310), id="timeout-range"),
     pytest.param(lambda text: _rekeyed(text, tree="0" * 64), id="tree"),
     pytest.param(lambda text: _rekeyed(text, exit_status="0"), id="exit-type"),
     pytest.param(

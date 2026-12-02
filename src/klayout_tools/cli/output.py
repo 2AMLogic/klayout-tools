@@ -45,7 +45,7 @@ import json
 import os
 import stat
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from typing import Any, BinaryIO
 from uuid import uuid4
 
@@ -176,7 +176,7 @@ def write_json_file(payload: dict, path: str) -> None:
 
 def render_table(
     headers: tuple[str, ...],
-    rows: list[tuple[str, ...]],
+    rows: Sequence[tuple[str, ...]],
     left_aligned: set[int],
 ) -> None:
     """Print an aligned, ``--`` text-table rendering of ``rows`` under ``headers``.
@@ -187,6 +187,10 @@ def render_table(
     text); every other column is right-justified (numeric-ish data). Prints
     nothing if ``rows`` is empty -- callers decide whether an empty table is
     worth a header-only print.
+
+    ``rows`` is a :class:`~collections.abc.Sequence` rather than ``list``
+    because the renderer only reads it, and ``list`` is invariant: a
+    ``list[tuple[str, str]]`` is not a ``list[tuple[str, ...]]`` (issue #8543).
 
     This is a courtesy rendering for ``--format text``, not part of the JSON
     contract -- see this module's docstring.
@@ -335,6 +339,13 @@ def _hash_check_label(check: dict) -> str:
     return "OK" if check["match"] else "DRIFTED"
 
 
+def _print_check_file(check: dict) -> None:
+    """Issue #8424: name the recorded file a failing check covers (``klt lvs``'s
+    per-include ``layout_netlist_closure`` entries); silent without ``file``."""
+    if check.get("file"):
+        print(f"      file:     {check['file']}")
+
+
 def render_check_text(result: dict) -> None:
     """Print the ``--format text`` rendering of a cheap-mode ``--check`` result.
 
@@ -348,6 +359,7 @@ def render_check_text(result: dict) -> None:
         mark = _hash_check_label(check)
         print(f"  [{mark}] {check['field']}")
         if not check["match"]:
+            _print_check_file(check)
             print(f"      expected: {check['expected']}")
             # Issue #2595: an echoed `layout`/`reference` that resolves to no
             # existing file re-hashes to `null`, which on its own reads as
