@@ -219,9 +219,12 @@ cgroup's `oom_kill` counter rose during the run, both samples read from the
 same counter file (reported); `{"basis":
 "declared_footprint_exceeds_host", "workers": int, "host_memory_bytes": int,
 "mem_per_worker_mb": number}` when `workers x options.mem_per_worker_mb`
-exceeds the host's available memory (inferred, "probable"). `workers` is the
-pool width (`environment.max_workers`); `host_memory_bytes` is the
-`MemAvailable` (fallback `MemTotal`) the pool was bound with. `code:
+exceeds the host's available memory (inferred, "probable"). On either basis,
+the record includes `mem_per_worker_mb` when the request declares
+`options.mem_per_worker_mb`. Only the kernel-counter record includes
+`oom_kill_delta`. `workers` is the pool width (`environment.max_workers`).
+`host_memory_bytes` is the `MemAvailable` (fallback `MemTotal`) the pool was
+bound with. `code:
 engine_killed` is unchanged; neither basis names a victim unit or an RSS. A
 kill that matches no basis carries no `memory_kill`. No `schema_version`
 bump. See [`docs/cli/sim.md`](cli/sim.md)'s "Memory-kill classification".
@@ -1110,7 +1113,15 @@ of agreement either
 ([cli/signoff.md](cli/signoff.md#item-2-declared-checks-optional---inventory-issue-4767),
 "Pinning `klayout` for item-2 regeneration"). Like `klt_version`, it is
 a version string in the `--check`/`--rerun` exclusion set, so committed
-evidence re-checked across a klayout upgrade still reports `match`. The inventory `--attest` reads is its own versioned contract —
+evidence re-checked across a klayout upgrade still reports `match`. Both
+producers also write `provenance.klt_git_commit` and
+`provenance.klt_reinstall_spec` (issue #8347; additive, no `schema_version`
+bump) from the same helper and with the same semantics as every other
+envelope (see the `provenance` field list below): `null` when the build
+identity is unknown, never fabricated. Both are in the same exclusion set, so
+evidence committed before #8347 (without them), or minted under a different
+commit, still reports `match`; `build_drift` and `--require-build-match`
+still compare `klt_version` only. The inventory `--attest` reads is its own versioned contract —
 see "A versioned *input* contract" below.
 
 Issue #3044 adds an optional `provenance.input.paths` set form to that

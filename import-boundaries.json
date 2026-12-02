@@ -231,6 +231,7 @@
       "modules": [
         "klayout_tools.cli.env_provenance_cmd",
         "klayout_tools.env_provenance",
+        "klayout_tools.env_provenance_check_engine",
         "klayout_tools.env_provenance_json_stream",
         "klayout_tools.env_provenance_scrub",
         "klayout_tools.env_provenance_walk"
@@ -350,6 +351,7 @@
         "klayout_tools.extract_terminal_topology",
         "klayout_tools.extract_spef",
         "klayout_tools.extract_spef_block",
+        "klayout_tools.extract_spef_def",
         "klayout_tools.extract_spef_rc",
         "klayout_tools.extract_split_terminal",
         "klayout_tools.extract_subcircuit",
@@ -516,7 +518,8 @@
       "description": "`klt kb` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.kb_cmd",
-        "klayout_tools.kb"
+        "klayout_tools.kb",
+        "klayout_tools.kb_recheck"
       ]
     },
     "array_check": {
@@ -598,6 +601,7 @@
         "klayout_tools.lvs_gate_level",
         "klayout_tools.lvs_gate_level_convert",
         "klayout_tools.lvs_gate_level_preparation",
+        "klayout_tools.lvs_gate_level_prune",
         "klayout_tools.lvs_hierarchy",
         "klayout_tools.lvs_known_limits",
         "klayout_tools.lvs_label_coverage",
@@ -680,7 +684,8 @@
         "klayout_tools.netlist_paths",
         "klayout_tools.netlist_pdk",
         "klayout_tools.netlist_diff",
-        "klayout_tools.netlist_port_order"
+        "klayout_tools.netlist_port_order",
+        "klayout_tools.netlist_resistor_recovery"
       ]
     },
     "pdk": {
@@ -799,7 +804,9 @@
         "klayout_tools.place_and_route_def_syntax",
         "klayout_tools.place_and_route_gds_merge",
         "klayout_tools.place_and_route_fences",
+        "klayout_tools.place_and_route_merge_checks",
         "klayout_tools.place_and_route_merge_only",
+        "klayout_tools.place_and_route_single_pin_nets",
         "klayout_tools.place_and_route_groups",
         "klayout_tools.place_and_route_hints",
         "klayout_tools.place_and_route_layer_map",
@@ -829,6 +836,7 @@
         "klayout_tools.place_and_route_script",
         "klayout_tools.place_and_route_sta",
         "klayout_tools.place_and_route_stage_output",
+        "klayout_tools.place_and_route_timing_repair",
         "klayout_tools.place_and_route_warnings",
         "klayout_tools.place_and_route_unconstrained",
         "klayout_tools.place_and_route_via_enclosure",
@@ -1344,6 +1352,7 @@
         "klayout_tools.synthesize_abc_stages",
         "klayout_tools.synthesize_abc_timing",
         "klayout_tools.synthesize_arithmetic",
+        "klayout_tools.synthesize_arithmetic_stages",
         "klayout_tools.synthesize_constrained_timing",
         "klayout_tools.synthesize_driving_cell",
         "klayout_tools.synthesize_library_hint",

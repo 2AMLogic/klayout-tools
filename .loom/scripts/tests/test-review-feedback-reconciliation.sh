@@ -26,6 +26,8 @@
 #     T11 changes-requested verdicts posted as PR COMMENTS (#12475) are read:
 #         older head -> exit 11, current head -> exit 10, untrusted author
 #         ignored, superseded only by a later reconciled approval
+#     T13 a findings file that cannot be written is UNKNOWN (exit 12), never
+#         an advertised empty file (#15778)
 #
 # Black-box: both subjects are full CLI scripts, so `gh` is stubbed on PATH and
 # the real scripts run as subprocesses (same pattern as test-post-verdict.sh).
@@ -174,6 +176,26 @@ case "$endpoint" in
       cat "$FIX/graphql-threads.json"
       exit 0
     fi
+    # pullRequest.comments (#15025's comment-verdict fallback): same cursor
+    # pagination contract as the reviews fixtures below.
+    if [[ "$gql_query" == *"comments(first"* ]]; then
+      if [[ -z "$gql_cursor" ]]; then
+        [[ -f "$FIX/graphql-comments-page-1.json" ]] || exit 1
+        cat "$FIX/graphql-comments-page-1.json"
+        exit 0
+      fi
+      for page in "$FIX"/graphql-comments-page-*.json; do
+        [[ -f "$page" ]] || continue
+        [[ "$page" =~ -page-([0-9]+)\.json$ ]] || continue
+        if [[ "$gql_cursor" == "$(jq -r '.data.repository.pullRequest.comments.pageInfo.endCursor // empty' "$page")" ]]; then
+          next="${page%-page-*}-page-$((BASH_REMATCH[1] + 1)).json"
+          [[ -f "$next" ]] || exit 1
+          cat "$next"
+          exit 0
+        fi
+      done
+      exit 1
+    fi
     if [[ "$gql_query" == *"reviews(first"* ]]; then
       # Cursor pagination: no cursor serves page 1; a cursor equal to page
       # N's endCursor serves page N+1 — a missing follower page exits 1, the
@@ -304,6 +326,7 @@ reset_fixtures() {
   rm -f "$FIX_DIR"/reviews-page-*.json "$FIX_DIR"/inline-page-*.json \
     "$FIX_DIR"/comments-page-*.json \
     "$FIX_DIR/graphql-threads.json" "$FIX_DIR"/graphql-reviews-page-*.json \
+    "$FIX_DIR"/graphql-comments-page-*.json \
     "$FIX_DIR"/fail-* "$FIX_DIR"/hang-* \
     "$FIX_DIR/last-pr.txt" "$FIX_DIR/last-body.txt"
   # Default: no inline threads at all (GraphQL answers with an empty node list).
@@ -760,6 +783,113 @@ touch "$FIX_DIR/fail-trust"
 run_gate --number 12465 --head-sha "$HEAD_SHA"
 assert_eq "12" "$GATE_RC" "trusted-comments unavailable -> exit 12 (UNKNOWN), never clean"
 
+# --- T11b: REST comment-verdict read shed, GraphQL fallback serving (#15025) --
+# The second single-transport read on the approval path: a failed REST read of
+# issues/<n>/comments retries through GraphQL pullRequest.comments. The fixture
+# is the GraphQL shape; the helper maps it onto the REST shape the trust filter
+# and the verdict jq consume.
+echo ""
+echo "T11b: REST comment read shed, GraphQL fallback serving (#15025)"
+gql_comment() { # databaseId login typename assoc sha kind
+  printf '{"databaseId":%s,"author":{"login":"%s","__typename":"%s"},"authorAssociation":"%s","body":"**Judge**\\n<!-- loom:verdict-sha sha=%s verdict=%s -->","createdAt":"2026-11-23T03:00:00Z"}' "$1" "$2" "$3" "$4" "$5" "$6"
+}
+gql_comments_page() { # hasNext endCursor nodes...
+  local has="$1" cur="$2"
+  shift 2
+  local nodes
+  nodes=$(IFS=,; printf '%s' "$*")
+  printf '{"data":{"repository":{"pullRequest":{"comments":{"pageInfo":{"hasNextPage":%s,"endCursor":"%s"},"nodes":[%s]}}}}}\n' "$has" "$cur" "$nodes"
+}
+
+# A blocking verdict served ONLY by GraphQL is still found (the fallback fed the gate).
+reset_fixtures
+touch "$FIX_DIR/fail-comments"
+gql_comments_page false C1 "$(gql_comment 9101 judge User MEMBER "$HEAD_SHA" changes-requested)" \
+  > "$FIX_DIR/graphql-comments-page-1.json"
+run_gate --number 15025 --head-sha "$HEAD_SHA"
+assert_eq "10" "$GATE_RC" "REST comments shed + GraphQL serving -> the current-head verdict still BLOCKS (exit 10), not UNKNOWN"
+assert_contains "$GATE_OUT" "REVIEW_BLOCKING_IDS=\"9101\"" "the GraphQL databaseId is reported as the comment id"
+
+# Cursor-paginated: a verdict on GraphQL page 2 is found.
+reset_fixtures
+touch "$FIX_DIR/fail-comments"
+gql_comments_page true C1 "$(gql_comment 9102 judge User MEMBER "$OLD_SHA" approved)" \
+  > "$FIX_DIR/graphql-comments-page-1.json"
+gql_comments_page false C2 "$(gql_comment 9103 judge User MEMBER "$OLD_SHA" changes-requested)" \
+  > "$FIX_DIR/graphql-comments-page-2.json"
+run_gate --number 15025 --head-sha "$HEAD_SHA"
+assert_eq "11" "$GATE_RC" "a verdict on GraphQL comment page 2 is found (exit 11)"
+
+# A complete, genuinely EMPTY GraphQL list is clean — not UNKNOWN.
+reset_fixtures
+touch "$FIX_DIR/fail-comments"
+gql_comments_page false C1 > "$FIX_DIR/graphql-comments-page-1.json"
+run_gate --number 15025 --head-sha "$HEAD_SHA"
+assert_eq "0" "$GATE_RC" "REST shed + complete zero-comment GraphQL read -> CLEAR"
+
+# An untrusted (NONE-association) author's marker is still ignored via the fallback.
+reset_fixtures
+touch "$FIX_DIR/fail-comments"
+gql_comments_page false C1 "$(gql_comment 9104 mallory User NONE "$HEAD_SHA" changes-requested)" \
+  > "$FIX_DIR/graphql-comments-page-1.json"
+run_gate --number 15025 --head-sha "$HEAD_SHA"
+assert_eq "0" "$GATE_RC" "untrusted-author marker is ignored on the GraphQL path too"
+
+# A deleted (null) author maps to an author no rule trusts; it must not crash the read.
+reset_fixtures
+touch "$FIX_DIR/fail-comments"
+gql_comments_page false C1 \
+  '{"databaseId":9105,"author":null,"authorAssociation":"NONE","body":"<!-- loom:verdict-sha sha='"$HEAD_SHA"' verdict=changes-requested -->","createdAt":"2026-11-23T03:00:00Z"}' \
+  > "$FIX_DIR/graphql-comments-page-1.json"
+run_gate --number 15025 --head-sha "$HEAD_SHA"
+assert_eq "0" "$GATE_RC" "a null-author comment is read without error and trusted by nobody"
+
+# Fail closed: both transports failing, a truncated page chain, a missing
+# pageInfo, and a GraphQL errors payload are all UNKNOWN.
+reset_fixtures
+touch "$FIX_DIR/fail-comments" "$FIX_DIR/fail-graphql"
+run_gate --number 15025 --head-sha "$HEAD_SHA"
+assert_eq "12" "$GATE_RC" "both comment transports failing -> exit 12 (UNKNOWN)"
+
+reset_fixtures
+touch "$FIX_DIR/fail-comments"
+gql_comments_page true C1 "$(gql_comment 9106 judge User MEMBER "$OLD_SHA" approved)" \
+  > "$FIX_DIR/graphql-comments-page-1.json"
+run_gate --number 15025 --head-sha "$HEAD_SHA"
+assert_eq "12" "$GATE_RC" "a follower page that never arrives -> exit 12 (truncated read never CLEAR)"
+
+reset_fixtures
+touch "$FIX_DIR/fail-comments"
+printf '{"data":{"repository":{"pullRequest":{"comments":{"nodes":[]}}}}}\n' > "$FIX_DIR/graphql-comments-page-1.json"
+run_gate --number 15025 --head-sha "$HEAD_SHA"
+assert_eq "12" "$GATE_RC" "a comments page lacking pageInfo -> exit 12"
+
+reset_fixtures
+touch "$FIX_DIR/fail-comments"
+printf '{"errors":[{"message":"boom"}],"data":{"repository":{"pullRequest":{"comments":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}\n' \
+  > "$FIX_DIR/graphql-comments-page-1.json"
+run_gate --number 15025 --head-sha "$HEAD_SHA"
+assert_eq "12" "$GATE_RC" "a GraphQL errors payload -> exit 12"
+
+# Healthy REST: the fallback is never consulted (a poisoned GraphQL fixture must not matter).
+reset_fixtures
+printf '[%s]\n' "$(cr_comment 9107 judge MEMBER "$HEAD_SHA")" > "$FIX_DIR/comments-page-1.json"
+printf '{"errors":[{"message":"must not be read"}]}\n' > "$FIX_DIR/graphql-comments-page-1.json"
+run_gate --number 15025 --head-sha "$HEAD_SHA"
+assert_eq "10" "$GATE_RC" "healthy REST read is used as-is; the GraphQL fallback is not consulted"
+assert_contains "$GATE_OUT" "REVIEW_BLOCKING_IDS=\"9107\"" "the REST comment id is reported"
+
+# A REST timeout (124) is never retried over GraphQL: the timeout token holds
+# even when a serving GraphQL fixture exists.
+reset_fixtures
+touch "$FIX_DIR/hang-comments"
+gql_comments_page false C1 > "$FIX_DIR/graphql-comments-page-1.json"
+export LOOM_FORGE_REVIEW_READ_TIMEOUT=1
+run_gate --number 15025 --head-sha "$HEAD_SHA"
+unset LOOM_FORGE_REVIEW_READ_TIMEOUT
+assert_eq "12" "$GATE_RC" "hung REST comment read stays UNKNOWN even with GraphQL serving"
+assert_contains "$GATE_OUT" "REVIEW_FEEDBACK_TIMED_OUT=1" "a timeout is not retried through the fallback (#13927)"
+
 # --- T12: a hung gh read is wall-clock bounded (#13927) ----------------------
 # The wedge this issue was filed on: under multi-sweep host load a fraction of
 # gh invocations block indefinitely (SNl, no output, no progress) rather than
@@ -846,6 +976,112 @@ rm -f "$FIX_DIR"/hang-*
 run_gate --number 5369 --head-sha "$HEAD_SHA"
 assert_eq "0" "$GATE_RC" "a fast stub still yields CLEAR with a 1s budget in force"
 unset LOOM_FORGE_REVIEW_READ_TIMEOUT
+
+# --- T13: a findings file that cannot be written is UNKNOWN (#15778) ---------
+# REVIEW_FEEDBACK_FINDINGS_FILE names the caller's only copy of what blocks.
+# Every append was an unchecked `>> "$FINDINGS_FILE"` under `set -uo pipefail`,
+# so a full tmpfs still exited 11 over a real older-head finding and advertised
+# a ZERO-BYTE file: the reader following the path found nothing to reconcile.
+echo ""
+echo "T13: an unwritable findings sink is UNKNOWN, never an advertised empty file (#15778)"
+
+older_head_review() {
+  cat > "$FIX_DIR/reviews-page-1.json" << JSON
+[{"id":3003,"state":"CHANGES_REQUESTED","commit_id":"$OLD_SHA","submitted_at":"2026-09-13T10:00:00Z","user":{"login":"alice"},"body":"missing test for the failure path"}]
+JSON
+}
+
+# Control: the reported fixture with a WRITABLE sink keeps its verdict, its
+# finding text and its advertised path.
+reset_fixtures
+older_head_review
+WRITABLE_FINDINGS="$WORK_DIR/findings.txt"
+run_gate --number 5369 --head-sha "$HEAD_SHA" --findings-file "$WRITABLE_FINDINGS"
+assert_eq "11" "$GATE_RC" "control: a writable --findings-file keeps the older-head verdict (exit 11)"
+assert_contains "$GATE_OUT" "REVIEW_FEEDBACK_FINDINGS_FILE=$WRITABLE_FINDINGS" "control: the caller-supplied path is the one advertised"
+assert_grep 'review 3003 CHANGES_REQUESTED .*OLDER HEAD' "$WRITABLE_FINDINGS" "control: the finding text is in the file"
+
+# An unwritable --findings-file is an operational failure even with NOTHING to
+# write: the caller would otherwise read CLEAR over a file that does not exist.
+UNWRITABLE_FINDINGS="$WORK_DIR/no-such-dir/findings.txt"
+reset_fixtures
+run_gate --number 5369 --head-sha "$HEAD_SHA" --findings-file "$UNWRITABLE_FINDINGS"
+assert_eq "12" "$GATE_RC" "an unwritable --findings-file with no findings -> exit 12 (UNKNOWN), never CLEAR"
+assert_contains "$GATE_OUT" "REVIEW_FEEDBACK_STATE=UNKNOWN" "the unwritable destination is reported as UNKNOWN"
+assert_not_contains "$GATE_OUT" "REVIEW_FEEDBACK_STATE=CLEAR" "no CLEAR over a file that was never created"
+assert_contains "$GATE_OUT" "UNKNOWN: could not write the findings file $UNWRITABLE_FINDINGS" "the reason reaches the caller on stderr and names the findings file"
+
+run_gate --json --number 5369 --head-sha "$HEAD_SHA" --findings-file "$UNWRITABLE_FINDINGS"
+assert_eq "12" "$GATE_RC" "--json: an unwritable --findings-file is exit 12 too"
+assert_contains "$GATE_OUT" '"state": "UNKNOWN"' "--json: the state is UNKNOWN"
+assert_contains "$GATE_OUT" 'could not write the findings file' "--json: failure_reason carries the reason"
+
+# The same with a finding to write: UNKNOWN, never the exit 11 it used to be.
+reset_fixtures
+older_head_review
+run_gate --number 5369 --head-sha "$HEAD_SHA" --findings-file "$UNWRITABLE_FINDINGS"
+assert_eq "12" "$GATE_RC" "an unwritable --findings-file over an older-head finding -> exit 12 (UNKNOWN)"
+assert_contains "$GATE_OUT" "REVIEW_FEEDBACK_STATE=UNKNOWN" "the finding is not reported over a file that was never written"
+assert_not_contains "$GATE_OUT" "REVIEW_FEEDBACK_STATE=NEEDS_RECONCILIATION" "no NEEDS_RECONCILIATION over a file that was never written"
+
+# /dev/full takes the open and fails every write with ENOSPC — the full-tmpfs
+# shape with no disk to fill. Linux-only: probe it, so a host where the device
+# is missing (or accepts writes) skips rather than passing vacuously.
+FULL_SINK=""
+if [[ -e /dev/full ]] && ! echo probe > /dev/full 2> /dev/null; then
+  FULL_SINK=/dev/full
+fi
+
+if [[ -z "$FULL_SINK" ]]; then
+  echo -e "  ${YELLOW}SKIP${NC}: /dev/full is not a failing sink on this host (Linux-only ENOSPC fixtures, #15778)"
+else
+  assert_sink_unknown() { # <label>
+    assert_eq "12" "$GATE_RC" "$1: a failing findings sink -> exit 12 (UNKNOWN)"
+    assert_contains "$GATE_OUT" "REVIEW_FEEDBACK_STATE=UNKNOWN" "$1: state is UNKNOWN"
+    assert_not_contains "$GATE_OUT" "REVIEW_FEEDBACK_STATE=BLOCKING" "$1: never BLOCKING over an unwritten file"
+    assert_not_contains "$GATE_OUT" "REVIEW_FEEDBACK_STATE=NEEDS_RECONCILIATION" "$1: never NEEDS_RECONCILIATION over an unwritten file"
+    assert_contains "$GATE_OUT" "UNKNOWN: could not write the findings file $FULL_SINK" "$1: the reason names the findings file"
+  }
+
+  # Append site 1, formal reviews — the reported case: an older-head
+  # CHANGES_REQUESTED that used to exit 11 over a zero-byte file.
+  reset_fixtures
+  older_head_review
+  run_gate --number 5369 --head-sha "$HEAD_SHA" --findings-file "$FULL_SINK"
+  assert_sink_unknown "formal review, older head"
+
+  reset_fixtures
+  cat > "$FIX_DIR/reviews-page-1.json" << JSON
+[{"id":5202931719,"state":"CHANGES_REQUESTED","commit_id":"$HEAD_SHA","submitted_at":"2026-09-14T21:10:12Z","user":{"login":"alice"},"body":"DFM-analysis coverage is explicitly required before this is ready."}]
+JSON
+  run_gate --number 5369 --head-sha "$HEAD_SHA" --findings-file "$FULL_SINK"
+  assert_sink_unknown "formal review, current head"
+
+  # Append site 2, comment verdicts.
+  reset_fixtures
+  printf '[%s]\n' "$(cr_comment 9001 judge MEMBER "$OLD_SHA")" > "$FIX_DIR/comments-page-1.json"
+  run_gate --number 12465 --head-sha "$HEAD_SHA" --findings-file "$FULL_SINK"
+  assert_sink_unknown "comment verdict"
+
+  # Append site 3, unresolved inline threads (GraphQL).
+  reset_fixtures
+  cat > "$FIX_DIR/graphql-threads.json" << 'JSON'
+{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[
+  {"id":"PRRT_open","isResolved":false,"isOutdated":false,"comments":{"nodes":[{"path":"src/dfm.py","author":{"login":"alice"},"body":"this branch is never exercised by a test"}]}}
+]}}}}}
+JSON
+  run_gate --number 5369 --head-sha "$HEAD_SHA" --findings-file "$FULL_SINK"
+  assert_sink_unknown "inline thread (GraphQL)"
+
+  # Append site 4, inline comments through the REST fallback.
+  reset_fixtures
+  touch "$FIX_DIR/fail-graphql"
+  cat > "$FIX_DIR/inline-page-1.json" << JSON
+[{"id":4004,"pull_request_review_id":2001,"in_reply_to_id":null,"commit_id":"$HEAD_SHA","original_commit_id":"$HEAD_SHA","path":"src/dfm.py","position":7,"user":{"login":"alice"},"body":"still not covered"}]
+JSON
+  run_gate --number 5369 --head-sha "$HEAD_SHA" --findings-file "$FULL_SINK"
+  assert_sink_unknown "inline comment (REST fallback)"
+fi
 
 # --- Summary ---
 echo ""

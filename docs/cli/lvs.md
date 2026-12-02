@@ -594,26 +594,69 @@ extracted normally (LEFT–MID) while the Metal5 resistor came out as
 `tm11k` on two anonymous nets. Both measurements are the reporter's
 observations, not something CI re-runs.
 
-*Workaround: the curated deck with named pin anchoring — once #8354 (PR
-#8362) lands.* A layout mixing `tm*` with `rm4` compares on the default
+*The supported route: the curated deck with named pin anchoring (issue
+#8462).* A layout mixing `tm*` with `rm4` compares on the default
 `"klayout"` engine (`--deck gf180mcu`, plus `layout.deck_options.metal_top`
 for a non-default top metal such as `11K`), whose deck binds the `tm*`
-flavour set to Metal5/`metal5_res` (`decks/gf180mcu.py`). It is
-conditional: until #8362 merges, the curated deck cannot read an `rm4`
-schematic card (main at `277db23093a5` exits 1) and `extract.md`'s gf180mcu
-table carries no `rm4` row — both as of that commit. The evidence below was
-measured on the #8362 branch (`a97feb10f`), not on main. When you use it,
-set **`options.anchor_top_level_pins: true`** — a requirement of this
-workaround, not an optional strengthening. `subckt-call` references default
-it to off ("Top-level pin anchoring" below), and under default pin matching
-a deleted Via4 read `status: match` (exit 0): the correspondence left the
-physical RIGHT port unmatched and paired an anonymous internal net with
-the reference RIGHT. `options.strict_top_level_pin_count: true` alone also
-exited 0, since both interfaces still name three pins. With anchoring on,
-the deleted via exited 3 with an unmatched device and an unmatched net, as
-did an open Metal4 body and a missing Metal5 resistor marker. The option
-belongs to this path only: the runset engine refuses
-`anchor_top_level_pins`.
+flavour set to Metal5/`metal5_res` (`decks/gf180mcu.py`) and, since #8362
+(`c417cb7bf`), carries `rm4` beside `rm1`-`rm3`. It is the only engine that
+reads both classes in one run: `"klayout-runset"` cannot verify the Metal5
+terminals (above), and no klt-side patch of the runset is planned. The
+recorded request, measured on `main` at `9554cb80d` and enforced by
+`tests/test_lvs_gf180mcu_rm4_tm.py`:
+
+```json
+{
+  "layout": {"file": "res.gds", "deck": "gf180mcu", "top": "RES",
+             "deck_options": {"metal_top": "11K"}},
+  "reference": {"netlist": "ref.spice", "top": "RES",
+                "form": "subckt-call", "deck": "gf180mcu"},
+  "options": {"anchor_top_level_pins": true,
+              "compare_parameters": {"rm4": ["L", "W"], "tm11k": ["L", "W"]}}
+}
+```
+
+Run as `klt lvs REQUEST.json --format json -o report.json`, with `ref.spice`
+holding one card per class (`.subckt RES M4LEFT M4RIGHT M5LEFT M5RIGHT`,
+`R1 M4LEFT M4RIGHT rm4 l=6u w=1u`, `R2 M5LEFT M5RIGHT tm11k l=6u w=1u`).
+The same marked Metal4 strip and marked Metal5 strip, each labelled at both
+ends, read `status: match` with 2/2 devices, 4/4 nets and 4/4 named pins. An
+alternating Metal4 / Via4 / Metal5 chain of four marked runs joined by single
+minimum Via4 cuts (the `vdaisy_v4` shape) matches four series cards
+alternating the two classes (4/4 devices, 5/5 nets, 2/2 pins), and so does
+the two-resistor series cell whose shared MID net and RIGHT port each cross
+one Via4.
+
+Both options are requirements of this path, not optional strengthenings —
+each one left out is a measured false pass:
+
+- **`options.anchor_top_level_pins: true`.** `subckt-call` references
+  default it to off ("Top-level pin anchoring" below), and the two
+  resistors are topologically interchangeable 2-terminal devices. With it
+  off, a reference that swaps the classes (`tm11k` on the Metal4 nets, `rm4`
+  on the Metal5 nets) read `status: match` (exit 0) with every pin paired by
+  permutation, and so did a deleted Via4 under the series cell's RIGHT port:
+  the correspondence left the physical port unmatched and paired an
+  anonymous internal net with the reference RIGHT.
+  `options.strict_top_level_pin_count: true` alone also exited 0, since both
+  interfaces still name three pins. With anchoring on, the class swap, the
+  deleted via (an unmatched device and an unmatched net — in the chain and
+  under the RIGHT port alike), an open Metal4 body and a missing Metal5
+  resistor marker all exit 3.
+- **`options.compare_parameters` naming `L` and `W` for the resistor
+  classes.** Resistor geometry takes no part in the default compare
+  (`device.geometry_not_compared`, below), so a `tm11k` card at `l=12u`
+  against a 6 um body read `status: match` without it; with it the same
+  card is a `device.property` mismatch on `l_um` (exit 3). Name only classes
+  present on at least one side — a class found in neither netlist is a
+  request error.
+
+The Metal5 flavour is selected by `metal_top`, never guessed: with
+`deck_options` unset the deck default is `9K`, so the same strip extracts as
+`tm9k` — a `tm9k` reference matches and a `tm11k` one is a
+`device.flavour_mismatch` and a `device.class` mismatch (exit 3) although
+both flavours share 0.04 Ω/□. The anchoring option belongs to this path
+only: the runset engine refuses `anchor_top_level_pins`.
 
 *A patched runset copy is an experiment, not a supported fix.* `deck_file`
 accepts any runset script, so a caller may point it at a patched copy of

@@ -1718,10 +1718,18 @@ GH_PR_MERGE_SCAN_TEXT=$(mask_data_flag_values "$(mask_command_positional_args "$
 # a live/chained/`bash -c`/`eval`/`$( )` merge is not. Exit 0 = live merge, 1 =
 # not; any other answer (no binary, a daemon predating the verb) falls back to
 # the shell-masked copy above, this check's behaviour before the lexer.
+# Exit 0 with `analysis-budget-exhausted` on stdout (#15570) is the third
+# answer: the lexer ran out of its per-query scan budget before it could rule
+# out a merge, so the command is denied unchecked -- as itself, not as a merge.
 # requires-daemon: command-analysis optional   #12236 — `gh-pr-merge`; with no usable answer the shell-masked copy is scanned.
 GPM_RC=0
-"${LOOM_DAEMON_SELF_BIN:-loom-daemon}" command-analysis gh-pr-merge --command "$COMMAND" >/dev/null 2>&1 || GPM_RC=$?
+GPM_OUT=$("${LOOM_DAEMON_SELF_BIN:-loom-daemon}" command-analysis gh-pr-merge --command "$COMMAND" 2>/dev/null) || GPM_RC=$?
 if [[ "$GPM_RC" -eq 0 ]] || { [[ "$GPM_RC" -ne 1 ]] && echo "$GH_PR_MERGE_SCAN_TEXT" | grep -qE 'gh\s+pr\s+merge'; }; then
+    # Nothing here is a merge and merge-pr.sh is no alternative to it: say what
+    # actually happened and how to get the command under the budget.
+    if [[ "$GPM_RC" -eq 0 && "$GPM_OUT" == "analysis-budget-exhausted" ]]; then
+        deny "BLOCKED [gh-pr-merge-redirect]: the command exceeded the command-analysis budget: it is too large or too deeply nested or substituted to analyze safely, so it is denied unchecked rather than risk an unverified 'gh pr merge'. Split it into smaller steps or run a script file instead of piping or assembling a large script inline." "loom:gh-pr-merge-redirect"
+    fi
     # Resolve the merge-pr.sh path for the current repo context. Prefer an
     # in-repo installed copy (./.loom/scripts/merge-pr.sh); fall back to the
     # loom-checkout copy under defaults/scripts/ (via $LOOM_HOME) when the repo

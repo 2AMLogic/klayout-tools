@@ -410,7 +410,7 @@ def klt_version() -> str:
     return build_identity.build_version()
 
 
-def _klt_build_handle() -> tuple[str | None, str | None]:
+def klt_build_handle() -> tuple[str | None, str | None]:
     """``(git_commit, reinstall_spec)`` for this build (issue #4412) -- the
     values of ``klt version --format json``'s fields of the same names.
     ``None`` for each when unrecoverable (dirty tree, tarball install); never
@@ -915,7 +915,7 @@ def build_provenance(
     actual_klayout_version = klayout_version()
     if klayout_version_override_active:
         actual_klayout_version = klayout_version_override
-    git_commit, reinstall_spec = _klt_build_handle()
+    git_commit, reinstall_spec = klt_build_handle()
     block: dict[str, Any] = {
         "klt_version": klt_version(),
         # Additive (issue #4412): the handle that re-obtains the build a

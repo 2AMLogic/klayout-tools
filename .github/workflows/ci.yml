@@ -4,12 +4,49 @@ name: CI
 # Everything here is headless — the KLayout Python module (`klayout.db` / `pya`)
 # is used in batch mode only; nothing requires the KLayout GUI.
 
+# A covered push skips the heavy jobs (#8483, 2026-12-01, operator-approved
+# exception to CI principles rules 3, 6, 10 and 11). The merge queue lands the
+# exact commit it tested, so 120 of 121 `push` runs on `main` (2026-12-01
+# audit) repeated a full suite that had already passed on the same SHA. The
+# `main-coverage` job asks the forge whether this SHA has a
+# `completed`/`success` `merge_group` run of THIS workflow
+# (scripts/ci-merge-group-coverage.sh, fail-closed); every job except `lint`
+# `needs:` it and skips when the answer is `covered=true`.
+#
+#   * Fail-closed. A direct push, a failed / cancelled / still-running group
+#     run, an API error, an unreadable answer, or a probe job that itself
+#     failed all run the full suite unchanged. Hence `!cancelled()` on the
+#     gated jobs: a plain `if:` implies `success()`, so a red probe would have
+#     SKIPPED the suite (rule 6: a skipped check must not read as a pass).
+#     `lint` has no `needs`/`if` at all, so it runs on every push with the
+#     live canary read the #7876 ruling relies on, ruff and the ratchets.
+#   * Rule 10 is paid by the daily `schedule` run below, which is never
+#     covered. Together with an uncovered push it is now what keeps the
+#     main-scoped caches (uv, cargo, klayout debs, tool builds) warm: a
+#     covered push skips the jobs holding them. Accepted cost: after a
+#     cache-key change (lockfile, install script, runner-image digest in the
+#     `klayout-debs` key) PRs rebuild until the next scheduled run. Caches
+#     are NOT saved from `merge_group`: GitHub scopes a cache to the ref that
+#     saved it, and a PR restores only from its own ref, its base or the
+#     default branch -- a `gh-readonly-queue/*` ref is none of those (see
+#     #2559 below).
+#   * The wall-clock budget's baseline reads `merge_group` runs for the same
+#     reason: a covered push has nothing to measure.
+#   * Skips are visible as `skipped` plus a `::notice::` naming the covering
+#     run URL (rule 6).
+
 on:
   pull_request:
   merge_group:
     types: [checks_requested]
   push:
     branches: [main]
+  # Daily full run on `main` (#8483, see the header): pays the rule-10 debt
+  # the covered-push skip owes and re-saves every main-scoped cache inside
+  # GitHub's 7-day idle eviction. 06:19 UTC: off the hour (the shared
+  # scheduler is congested on it) and clear of the repo's other crons.
+  schedule:
+    - cron: "19 6 * * *"
 
 permissions:
   contents: read
@@ -55,6 +92,30 @@ concurrency:
 # `setup-uv` footprint across the full 5-way matrix (3.10-3.14) is ~210 MB
 # (measured 2026-10-01: 21 current entries, 833 MB total, ~40 MB each).
 jobs:
+  main-coverage:
+    name: Merge-group coverage probe
+    # Runs on every event so the other jobs can `needs:` it; only a `push`
+    # asks the forge, and the answer is fail-closed (header, #8483). Job-level
+    # permissions replace the workflow's, and the runs listing needs
+    # `actions: read`. Nothing here pushes, so the checkout keeps no credential.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      covered: ${{ steps.probe.outputs.covered }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Did this commit already pass the merge queue?
+        id: probe
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-merge-group-coverage.sh ci.yml
+
   lint:
     name: Lint (ruff)
     # Both ruff steps below GATE — if either is red, run
@@ -252,6 +313,8 @@ jobs:
 
   native:
     name: ${{ matrix.job_name }}
+    needs: main-coverage
+    if: "!cancelled() && needs.main-coverage.outputs.covered != 'true'"
     # Each pyo3 extension has its own Rust tests and end-to-end Python tests.
     # Keep the check names stable for branch protection when changing this matrix.
     #
@@ -609,6 +672,8 @@ jobs:
 
   native-statime:
     name: Native engines (Rust) — static timing
+    needs: main-coverage
+    if: "!cancelled() && needs.main-coverage.outputs.covered != 'true'"
     # `native/statime/` (issue #809, Epic #704 Phase 1c) shipped as a plain
     # `cargo build`/`cargo test` spike binary with no CI job at all -- issue
     # #925 (Epic #704 Phase 3) promoted it to the `klt_statime_native` pyo3
@@ -733,6 +798,8 @@ jobs:
 
   native-techmap:
     name: Native engines (Rust) — technology mapping
+    needs: main-coverage
+    if: "!cancelled() && needs.main-coverage.outputs.covered != 'true'"
     # `native/techmap/` (issue #874, Epic #704 Phase 2b) is a plain `cargo
     # build`/`cargo test` binary crate -- no `pyo3` extension, following
     # `native/legalize/`'s own precedent (`native/statime/` followed it too
@@ -818,6 +885,8 @@ jobs:
 
   native-wave:
     name: Native engines (Rust) — waveform build/query
+    needs: main-coverage
+    if: "!cancelled() && needs.main-coverage.outputs.covered != 'true'"
     # `native/wave/` (issues #1599/#1600, Epic #1585 Phases 2a/2b) is a
     # plain `cargo build`/`cargo test` binary crate -- no `pyo3` extension
     # -- following `native/techmap/`'s and `native/statime/`'s own
@@ -862,6 +931,8 @@ jobs:
 
   signoff-example:
     name: examples/signoff round-trip
+    needs: main-coverage
+    if: "!cancelled() && needs.main-coverage.outputs.covered != 'true'"
     # `examples/signoff/drc.json` / `lvs.json` are real `klt drc` / `klt lvs`
     # envelopes -- the evidence `examples/signoff/manifest.json` cites. Nothing
     # regenerated them when those verbs changed, so they drifted a long way
@@ -904,6 +975,8 @@ jobs:
 
   site:
     name: site/ (tsc + vitest)
+    needs: main-coverage
+    if: "!cancelled() && needs.main-coverage.outputs.covered != 'true'"
     # `site/` is a self-contained Vite + React project (site/README.md) --
     # its own package.json, not part of the Python/Rust toolchains above.
     # Before this job, no CI job ran its vitest suite or `tsc -b` type
@@ -969,6 +1042,8 @@ jobs:
 
   test:
     name: Tests (Python ${{ matrix.python-version }})
+    needs: main-coverage
+    if: "!cancelled() && needs.main-coverage.outputs.covered != 'true'"
     # GitHub-hosted (free on a public repo). These heavy legs ran on
     # Blacksmith autoscaled runners from 2026-09-24 (#2214) until the
     # 2026-09-30 org-wide Blacksmith outage; the operator then moved every
@@ -998,10 +1073,10 @@ jobs:
         # 3.14 is the current CPython release: `requires-python` declares no
         # upper bound, so this repo already claims to install and run there --
         # the leg exists so that claim is tested rather than asserted (issue
-        # #2593). Each new leg costs a real ~370-420s of CI compute against
-        # .github/ci-wall-clock-budget.json's total, so add one deliberately:
-        # a leg per interpreter this package actually claims to support, not
-        # one per interpreter that exists.
+        # #2593). On 2026-12-01 the five serial jobs took 33–45 minutes
+        # including setup (run 46760128847). The 3.14 job with file-level
+        # xdist took 21 minutes in the next merge group (run 46760189277).
+        # Add a leg when the package commits to supporting another interpreter.
         python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -1420,18 +1495,26 @@ jobs:
         # pinning/echo tests (issue #423 AC #4) -- including that two runs of
         # the same seeded request reproduce identical `tests[]` content.
         #
-        # Report-only coverage (issue #3223): COV_ARGS is non-empty on the
-        # 3.12 leg only (one leg, to respect the wall-clock budget), where it
-        # adds --cov and a JSON report that the two steps below publish.
-        # No --cov-fail-under: measure first, ratchet in a follow-up. Config
-        # lives in pyproject.toml's [tool.coverage.*]; see
+        # Coverage (issue #3223): COV_ARGS is non-empty on the 3.12 leg only
+        # (one leg, to respect the wall-clock budget), and only on merge_group
+        # and push-to-main runs -- not on pull_request (issue #8489: --cov made
+        # this the slowest leg of every PR push). It adds --cov and a JSON
+        # report that the three steps below publish and gate. A PR run writes
+        # no coverage.json, so those steps skip, and a floor breach surfaces in
+        # the merge queue (the group is ejected), not on the PR. Config lives
+        # in pyproject.toml's [tool.coverage.*]; see
         # docs/guides/test-coverage.md.
-        run: uv run --frozen --extra dev --extra functional-verification pytest $COV_ARGS
+        run: |
+          read -r -a pytest_args <<< "$COV_ARGS $XDIST_ARGS"
+          uv run --frozen --extra dev --extra functional-verification pytest "${pytest_args[@]}"
         env:
           GH_TOKEN: ${{ github.token }}
           PDK_ROOT: ${{ github.workspace }}/pdks/sky130-liberty
           PDK: sky130A
-          COV_ARGS: ${{ matrix.python-version == '3.12' && '--cov --cov-report=json:coverage.json --cov-report=term' || '' }}
+          COV_ARGS: ${{ matrix.python-version == '3.12' && github.event_name != 'pull_request' && '--cov --cov-report=json:coverage.json --cov-report=term' || '' }}
+          # The 3.14 pilot keeps each file's module-scoped fixtures on one worker.
+          # Use that scheduling on the other four Python versions as well.
+          XDIST_ARGS: -n auto --dist=loadfile --durations=50
 
       - name: Assert the real sv2v synthesis tests ran (no silent skip)
         # The real frontend must run on the provisioned sv2v/Yosys/sky130
@@ -1486,6 +1569,8 @@ jobs:
 
   test-numerical:
     name: Tests (numpy cross-check)
+    needs: main-coverage
+    if: "!cancelled() && needs.main-coverage.outputs.covered != 'true'"
     # Issue #2276. The `test` matrix above is this repo's stdlib-only surface
     # by contract -- the runtime dependency set is deliberately just
     # klayout/jsonschema (src/klayout_tools/ir_solver.py's own docstring) --
@@ -1641,6 +1726,8 @@ jobs:
 
   action-smoke-test:
     name: klt verify Action smoke test
+    needs: main-coverage
+    if: "!cancelled() && needs.main-coverage.outputs.covered != 'true'"
     # Dogfoods action.yml (issue #268) against this repo's own fixtures on
     # every push/PR, so a broken action fails this repo's CI before it
     # breaks a downstream block repo's workflow -- see docs/guides/github-action.md.
@@ -1708,6 +1795,8 @@ jobs:
 
   artifact-determinism:
     name: Golden artifacts (hash seed + path varied)
+    needs: main-coverage
+    if: "!cancelled() && needs.main-coverage.outputs.covered != 'true'"
     # Issue #2225. Every other job regenerates a golden artifact at most
     # once, from one checkout, under whatever hash seed the runner happens to
     # have. Two nondeterminism classes survive that indefinitely and were
@@ -1835,6 +1924,8 @@ jobs:
 
   asap7-drc-deck:
     name: ASAP7 DRC deck fixtures (klayout binary)
+    needs: main-coverage
+    if: "!cancelled() && needs.main-coverage.outputs.covered != 'true'"
     # The in-repo ASAP7 deck (src/klayout_tools/decks/asap7.drc, issue #2760)
     # is a KLayout DRC-DSL script, which only the standalone `klayout`
     # application binary can run -- the pip `klayout` wheel the `test` job
@@ -2030,7 +2121,10 @@ jobs:
     # `needs:` every measured job so this runs last and sees their completed
     # timings; `if: always()` so a red run still gets its breakdown (a
     # slowdown that also breaks a test is exactly when you want the numbers).
+    # The covered test (#8483) is what keeps `always()` from running this on a
+    # push whose measured jobs were all skipped: nothing ran, nothing to judge.
     needs:
+      - main-coverage
       - lint
       - native
       - native-statime
@@ -2043,7 +2137,7 @@ jobs:
       - test-numerical
       - action-smoke-test
       - artifact-determinism
-    if: always()
+    if: always() && needs.main-coverage.outputs.covered != 'true'
     # Deliberately ubuntu-latest, never the heavy pool: a ~20s check that
     # measures queue contention must not queue behind it.
     runs-on: ubuntu-24.04
