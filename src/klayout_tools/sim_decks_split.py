@@ -250,12 +250,7 @@ def _load_shard_map(
 ) -> tuple[list[list[str]], dict[int, dict[str, Any]]]:
     """Read and validate a deck-list shard map against ``request``; return its
     deck-id slices and per-shard entries."""
-    if os.path.basename(manifest_path) != sim_batch.BATCH_SHARDS_FILENAME:
-        raise SimError(
-            f"--attach {manifest_path}: expected a job id or a "
-            f"{sim_batch.BATCH_SHARDS_FILENAME} shard map",
-            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
-        )
+    sim_batch_shards.check_shard_map_filename(manifest_path)
     try:
         with open(manifest_path, encoding="utf-8") as handle:
             document = json.load(handle)
