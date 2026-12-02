@@ -23,6 +23,7 @@ KNOWN_REQUEST_FIELDS = (
     "constraints",
     "spef",
     "sdf",
+    "sdf_time_unit",
     "geometry_source",
     "macros",
     "sdc_check",
