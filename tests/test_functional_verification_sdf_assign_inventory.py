@@ -112,7 +112,7 @@ module top(d, q);
   input [11:0] d;
   output [11:0] q;
   wire [11:0] word_keep_s3;
-  assign word_keep_s3[9:8] = {d[1:0], d[3:2]};
+  assign word_keep_s3[9:8] = {d[1], d[0]};
   buf_cell u1 (.A(d[0]), .Z(q[0]));
   buf_cell u2 (.A(d[1]), .Z(q[1]));
   buf_cell u3 (.A(d[2]), .Z(q[2]));
@@ -125,9 +125,11 @@ def test_strict_parser_still_rejects_part_select_assign():
     strict public parser keeps refusing an unsupported part-select `assign`
     loudly -- the tolerant SDF inventory is the only reader allowed to skip
     it, and it must never leak back into the LVS-side parse."""
-    with pytest.raises(VerilogNetlistError, match="only a plain 'assign") as exc:
+    with pytest.raises(
+        VerilogNetlistError,
+        match=r"operand 'word_keep_s3\[9:8\]' is a multi-bit part-select",
+    ):
         parse_gate_level_verilog(_PART_SELECT_ASSIGN_NETLIST)
-    assert "word_keep_s3[9:8]" in str(exc.value)
 
 
 def test_sdf_inventory_module_recovers_every_instance():

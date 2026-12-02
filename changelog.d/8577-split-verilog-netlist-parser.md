@@ -12,6 +12,6 @@
   workarounds in `verilog_pin_bind.py`, `verilog_module_names.py` and the
   consumers. No behaviour change: parsed output and SPICE are byte-identical,
   the strict parser still rejects unsupported part-select assigns while the
-  SDF inventory still recovers every instance (#7831), and every name
-  previously importable from `klayout_tools.verilog_netlist` still resolves
-  there (#8577).
+  SDF inventory still recovers every instance (#7831), and `klayout_tools.verilog_netlist`
+  continues to export its public API and the private helpers used by repository
+  callers (#8577).

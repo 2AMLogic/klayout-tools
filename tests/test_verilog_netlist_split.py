@@ -23,6 +23,7 @@ FACADE_NAMES = (
     "VerilogNetlistError",
     "ParsedVerilogInstance",
     "ParsedVerilogModule",
+    "apply_module_names",
     "parse_gate_level_verilog",
     "collect_gate_level_port_aliases",
     "convert_gate_level_verilog",

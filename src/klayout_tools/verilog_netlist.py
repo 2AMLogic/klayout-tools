@@ -174,6 +174,7 @@ from ._verilog_netlist_parse import (
 from ._verilog_netlist_parse import (
     parse_gate_level_verilog as parse_gate_level_verilog,
 )
+from .verilog_module_names import apply_module_names as apply_module_names
 from .verilog_pin_bind import _bind_all_instances, _sub_module_by_name
 
 #: Matches a `.subckt`/`.SUBCKT` header line (SPICE directives are
