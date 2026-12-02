@@ -59,6 +59,7 @@ from .gen_res_metal_floors import (  # noqa: F401 -- re-exported
     _METAL_RES_GEOMETRY_MIN_KEYS,
     _PDK_METAL_RES_LEVEL_MIN_UM,
     _PDK_METAL_RES_LEVEL_VARIANTS,
+    _check_metal_res_length,
     _check_metal_res_variant,
     _metal_res_landing_floors_um,
 )
@@ -1203,14 +1204,15 @@ def _metal_res_geometry_min_um(
     call with ``level=0`` (the poly-body default, never in the table).
 
     ``variant`` (issue #8363) adds the variant-keyed top-metal landing floors
-    (:func:`_metal_res_landing_floors_um`): ``landing_min_um``, and
-    ``via_space_min_um`` raised to the landing's ``MT.2a``. Omitted, both stay
-    as the table has them."""
+    (:func:`_metal_res_landing_floors_um`): ``landing_min_um`` (with the landing
+    layer's ``landing_grid_um``), and ``via_space_min_um`` raised to the
+    landing's ``MT.2a``. Omitted, they stay as the table has them."""
     floors = dict(_PDK_METAL_RES_LEVEL_MIN_UM.get(family, {}).get(level, {}))
     if variant is not None and level:
         landing = _metal_res_layers(family, level)["landing"]
         side, space = _metal_res_landing_floors_um(variant, landing)
         floors["landing_min_um"] = side
+        floors["landing_grid_um"] = mfg_grid_um(family, landing)
         floors["via_space_min_um"] = max(floors.get("via_space_min_um", 0.0), space)
     return {key: floors.get(key, 0.0) for key in _METAL_RES_GEOMETRY_MIN_KEYS}
 
@@ -1994,6 +1996,10 @@ def _resistor_layer_params(
     if metal_level:
         levels = _metal_res_layers(family, metal_level)
         _check_metal_res_variant(family, pdk_info["variant"], metal_level)
+        landing_side, landing_space = _metal_res_landing_floors_um(
+            pdk_info["variant"], levels["landing"]
+        )
+        _check_metal_res_length(params["length_um"], landing_side, landing_space)
         resolved: dict[str, Any] = {
             "poly_layer": kdb.LayerInfo(*levels["body"]),
             "contact_layer": kdb.LayerInfo(*levels["via"]),
@@ -2011,6 +2017,7 @@ def _resistor_layer_params(
             resolved[f"res_flavor_{i}_side_extension_um"] = 0.0
         floors = _metal_res_geometry_min_um(family, metal_level, pdk_info["variant"])
         resolved["metal_res_landing_min_um"] = floors["landing_min_um"]
+        resolved["metal_res_landing_grid_um"] = floors["landing_grid_um"]
         resolved["metal_res_via_min_w_um"] = floors["via_min_w_um"]
         resolved["metal_res_via_enclosure_min_um"] = floors["via_enclosure_min_um"]
         resolved["metal_res_via_space_min_um"] = floors["via_space_min_um"]

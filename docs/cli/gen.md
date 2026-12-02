@@ -1316,11 +1316,19 @@ whose native `MT.*` rules the curated deck cannot express (it only carries
 `Metal5` landing is therefore drawn at least **0.75µm in both dimensions**
 (the larger of native `MT.1`'s 0.44µm minimum width and the side of a square
 meeting `MT.4`'s 0.5625µm² minimum area), the `Metal4` end pad grows with it,
-the resistor body keeps the requested `width_um` (including 0.42µm), and
-`spacing_um` — and the row pitch of a `rows` fold — is floored at `MT.2a`'s
-0.46µm between neighbouring landings, with a `drc_hints.notes` entry when it
-widens the request; `drc_hints.foreign_clearance_um` reports 0.46µm too.
-Reported ports sit at the centre of each pad on `Metal4` with the pad's width.
+the resistor body keeps the requested `width_um` (including 0.42µm), every pad
+edge is drawn on the 0.005µm manufacturing grid (the pad is centred on the body
+when the grid allows, otherwise its low edge rounds down — a 0.505µm body gets
+a 0.75µm pad from −0.125µm to 0.625µm — so a half step never leaves an edge off
+the grid or a pad under `MT.4`'s area), and `spacing_um` — and the row pitch of
+a `rows` fold, built from that realised pad — is floored at `MT.2a`'s 0.46µm
+between neighbouring landings, with a `drc_hints.notes` entry when it widens
+the request; `drc_hints.foreign_clearance_um` reports 0.46µm too. The two
+landings of one unit end exactly at the marked body, so they sit `length_um`
+apart: a `length_um` below 0.46µm is refused with an error naming `MT.2a`,
+before any output file is written (`short_length` does not apply to metal
+resistors). Reported ports sit at the centre of each pad on `Metal4` with the
+pad's width.
 The values are shared with `klt gen-compose`'s own top-metal landing floors
 (`pdk_top_metal_floors`). Verify a level-4 array against the native
 runset (`klt drc --engine klayout --pdk gf180mcuC --deck-var

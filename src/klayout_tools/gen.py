@@ -308,6 +308,7 @@ _PCELL_LIBRARY_NAME = "klt_gen_reference"
 #: deliberately not re-derived per-request from the resolved dbu -- doing so
 #: would move geometry (a finer snap grid moves a contact's centre) on the
 #: very PDKs this constant was validated against.
+from .gen_res_metal_floors import _landing_pad_um  # noqa: E402
 from .gen_snap import (  # noqa: E402 -- re-exported
     _GRID_DBU_UM,
     _grid_snapped,  # noqa: F401 -- re-exported
@@ -1524,6 +1525,7 @@ def _res_unit_layout(
     head_len_um: float = 0.0,
     poly_heads_only: bool = False,
     landing_min_um: float = 0.0,
+    landing_grid_um: float = 0.0,
 ) -> dict[str, Any]:
     """One unit resistor (or unit MoM/MiM cap cell footprint): a poly body
     of ``length_um`` between two contact+local-metal end pads.
@@ -1540,12 +1542,11 @@ def _res_unit_layout(
 
     ``via_min_w_um``/``via_enclosure_min_um``/``landing_min_um`` (issues
     #1639, #8363; ``0.0`` by default) are ``res_array``'s ``metal_level``
-    geometry floors (:data:`_PDK_METAL_RES_LEVEL_MIN_UM`), applied as
-    ``max(generic, floor)`` so ``0.0`` leaves poly-body callers unchanged;
-    ``landing_min_um`` floors the landing pad's side in *both* dimensions (end
-    head like ``head_len_um``, pad across the body, never the body). For a
-    ``metal_level`` request the ``poly``/``contact``/``metal`` boxes are its
-    ``metN`` body / end via / landing pad (:func:`_resistor_layer_params`).
+    geometry floors, applied as ``max(generic, floor)`` so ``0.0`` leaves
+    poly-body callers unchanged. ``landing_min_um`` floors the landing pad in
+    *both* dimensions (end head like ``head_len_um``; never the body), its edges
+    on ``landing_grid_um``. For a ``metal_level`` request ``poly``/``contact``/
+    ``metal`` are its ``metN`` body / via / landing (:func:`_landing_pad_um`).
 
     ``end_contact_w_um``/``end_contact_h_um`` (issue #2449, both ``0.0`` by
     default) draw a *rectangular* end contact instead of the square one:
@@ -1588,16 +1589,17 @@ def _res_unit_layout(
     enclosure_um = max(ENCLOSURE_MARGIN_UM, via_enclosure_min_um)
     contact_w_um = end_contact_w_um if rect_contact else contact_side_um
     contact_h_um = end_contact_h_um if rect_contact else contact_side_um
+    # Pad across the body axis: landing-floored on the grid (#8363), dogbone-grown.
+    landing_min_um, pad_y0, pad_h_um, cy_um = _landing_pad_um(
+        width_um, landing_min_um, landing_grid_um
+    )
     head_len_um = max(head_len_um, landing_min_um)  # landing floor, along x
     contact_region_um = max(
         contact_w_um + 2 * max(enclosure_um, marker_contact_space_um), head_len_um
     )
-    # Pad extent across the body axis: the body width, grown to the landing
-    # floor and to enclose a taller-than-body rectangular contact (dogbone).
-    pad_h_um = max(width_um, landing_min_um)
     if rect_contact:
         pad_h_um = max(pad_h_um, contact_h_um + 2 * enclosure_um)
-    pad_y0 = (width_um - pad_h_um) / 2.0
+        pad_y0 = (width_um - pad_h_um) / 2.0
     pad_y1 = pad_y0 + pad_h_um
     total_len_um = 2 * contact_region_um + length_um
     seg_positions = [
@@ -1621,7 +1623,7 @@ def _res_unit_layout(
             boxes["poly"].append((sx0, pad_y0, sx1, pad_y1))
         boxes["metal"].append((sx0, pad_y0, sx1, pad_y1))
         cx = (sx0 + sx1) / 2.0
-        cy = width_um / 2.0
+        cy = cy_um
         if rect_contact:
             boxes["contact"].append(
                 _snap_rect_box_um(
@@ -1637,8 +1639,8 @@ def _res_unit_layout(
         # failure mode `_snap_square_box_um` was introduced for in #685).
         boxes["contact"].append(_snap_square_box_um(cx, cy, contact_half, _GRID_DBU_UM))
 
-    a_xy = ((seg_positions[0][0] + seg_positions[0][1]) / 2.0, width_um / 2.0)
-    b_xy = ((seg_positions[-1][0] + seg_positions[-1][1]) / 2.0, width_um / 2.0)
+    a_xy = ((seg_positions[0][0] + seg_positions[0][1]) / 2.0, cy_um)
+    b_xy = ((seg_positions[-1][0] + seg_positions[-1][1]) / 2.0, cy_um)
     return {
         "total_len_um": total_len_um,
         "height_um": width_um,
@@ -1666,6 +1668,7 @@ def _res_array_layout(
     head_len_um: float = 0.0,
     poly_heads_only: bool = False,
     landing_min_um: float = 0.0,
+    landing_grid_um: float = 0.0,
 ) -> dict[str, Any]:
     """``num`` matched unit resistors (see :func:`_res_unit_layout`), folded
     into ``rows`` parallel rows in boustrophedon ("snake") order once
@@ -1697,22 +1700,18 @@ def _res_array_layout(
     stays physically next to ``R<i + 1>_A`` in every row, not just even
     ones.
 
-    ``via_min_w_um``/``via_enclosure_min_um`` (issue #1639, forwarded
-    unchanged to :func:`_res_unit_layout`) and ``min_spacing_um`` are
-    ``metal_level``'s own per-level geometry floors (see
-    :data:`_PDK_METAL_RES_LEVEL_MIN_UM`) -- ``min_spacing_um`` is this level's
-    own minimum spacing between adjacent units' end vias (and, issue #8363,
-    landing pads), applied as ``max(spacing_um, min_spacing_um)`` exactly like
-    :func:`_cap_array_layout`'s own floor and reported back as this function's
-    ``spacing_um`` so :func:`_res_array_describe` can note when it widened
-    the request. All three default to ``0.0``, leaving every existing
-    (poly-body) caller byte-for-byte unchanged.
+    ``via_min_w_um``/``via_enclosure_min_um`` (issue #1639, forwarded to
+    :func:`_res_unit_layout`) and ``min_spacing_um`` are ``metal_level``'s own
+    per-level geometry floors (:data:`_PDK_METAL_RES_LEVEL_MIN_UM`);
+    ``min_spacing_um`` (end vias and, issue #8363, landing pads) is applied as
+    ``max(spacing_um, min_spacing_um)`` and reported back as ``spacing_um`` for
+    :func:`_res_array_describe`'s widening note. All default ``0.0`` (no change).
 
     ``end_contact_w_um``/``end_contact_h_um`` (issue #2449) forward to
     :func:`_res_unit_layout`'s rectangular precision-poly end contact; a
     dogbone head taller than the body also widens the row-to-row pitch.
-    ``marker_contact_space_um`` (#3000) and ``landing_min_um`` (#8363) too.
-    ``head_len_um`` (issue #5704) forwards to :func:`_res_unit_layout`'s
+    ``marker_contact_space_um`` (#3000) and ``landing_*`` (#8363) forward
+    likewise. ``head_len_um`` (issue #5704) forwards to :func:`_res_unit_layout`'s
     PDK-resolved minimum end-head length; only the unit pitch moves.
     """
     unit = _res_unit_layout(
@@ -1726,6 +1725,7 @@ def _res_array_layout(
         head_len_um,
         poly_heads_only,
         landing_min_um,
+        landing_grid_um,
     )
     effective_spacing_um = max(spacing_um, min_spacing_um)
     pitch = unit["total_len_um"] + effective_spacing_um

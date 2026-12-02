@@ -147,8 +147,10 @@ _PDK_METAL_RES_LEVEL_MIN_UM: dict[str, dict[int, dict[str, float]]] = {
 }
 
 #: Every geometry-floor key :data:`_PDK_METAL_RES_LEVEL_MIN_UM` may carry,
-#: plus the variant-derived ``landing_min_um``. All but ``body_width_min_um``
-#: also name the exact hidden PCell params :func:`_resistor_layer_params`
+#: plus the variant-derived ``landing_min_um`` and the landing layer's
+#: manufacturing grid ``landing_grid_um`` (``0.0`` = none). All but
+#: ``body_width_min_um`` also name the exact hidden PCell params
+#: :func:`_resistor_layer_params`
 #: resolves and ``_ResArrayPCell`` declares (the ``metal_res_`` prefix
 #: distinguishes them there, mirroring :data:`_CAP_GEOMETRY_MIN_KEYS`'s own
 #: role) -- ``body_width_min_um`` is describe()-only (see the table's own
@@ -159,6 +161,7 @@ _METAL_RES_GEOMETRY_MIN_KEYS = (
     "via_space_min_um",
     "body_width_min_um",
     "landing_min_um",
+    "landing_grid_um",
 )
 
 #: ``(family, level)`` -> the exact PDK variants allowed to draw that level
@@ -230,3 +233,61 @@ def _metal_res_landing_floors_um(
     if width is None or area is None or space is None:
         return 0.0, 0.0
     return round(max(width, math.sqrt(area)), 9), space
+
+
+#: Float slack when counting whole manufacturing-grid steps (values arrive
+#: already rounded to 9 places, so anything inside this is representation noise).
+_GRID_EPS = 1e-9
+
+
+def _landing_pad_um(
+    width_um: float, landing_min_um: float, grid_um: float
+) -> tuple[float, float, float, float]:
+    """``(landing_um, pad_y0_um, pad_h_um, centre_um)`` for ``_res_unit_layout``'s
+    end pad across the body axis (issue #8363), the body spanning
+    ``0..width_um``; ``centre_um`` is where the contact and the port sit.
+
+    With a landing floor *and* a manufacturing grid, the floor is rounded up to
+    the grid and both pad edges land on it: centring a 0.75um pad on a 0.505um
+    body would put them at -0.1225um/0.6275um (off the 0.005um grid, so the
+    drawn edges round to 0.749um and the native ``MT.4`` area minimum fails),
+    and the folded row pitch built from such a pad would miss ``MT.2a``. The
+    pad's low edge is the centred one rounded *down* to the grid and its high
+    edge is at least the body's top, so it always encloses the body and is
+    never narrower than the floor; the body width is never touched. Otherwise
+    (no floor, or no grid) it is the plain centred ``max(width, floor)`` pad
+    on the body's own centre, exactly as before."""
+    if landing_min_um <= 0.0 or grid_um <= 0.0:
+        pad_h_um = max(width_um, landing_min_um)
+        return landing_min_um, (width_um - pad_h_um) / 2.0, pad_h_um, width_um / 2.0
+    body = width_um / grid_um
+    floor = math.ceil(landing_min_um / grid_um - _GRID_EPS)
+    low = min(0, math.floor((body - floor) / 2.0 + _GRID_EPS))
+    high = max(math.ceil(body - _GRID_EPS), low + floor)
+    return (
+        round(floor * grid_um, 9),
+        round(low * grid_um, 9),
+        round((high - low) * grid_um, 9),
+        round((low + high) / 2.0 * grid_um, 9),
+    )
+
+
+def _check_metal_res_length(
+    length_um: float, landing_min_um: float, space_um: float
+) -> None:
+    """Raise :class:`GenError` when a landing-floored metal resistor is too
+    short to draw (issue #8363), before any output exists.
+
+    The two landings of one unit end at the body's marked segment, so their
+    inner edges are exactly ``length_um`` apart -- below the landing layer's
+    same-layer spacing (``MT.2a``) the pads would violate it against each
+    other. No spacing floor, no refusal."""
+    if landing_min_um <= 0.0 or length_um >= space_um - _GRID_EPS:
+        return
+    raise GenError(
+        f"generator 'res_array': params.length_um {length_um} is below "
+        f"{space_um}um -- the native "
+        f"{_top_metal_floors.TOP_METAL_LANDING_SPACE_FLOOR_RULE_ID} spacing "
+        "between the two landing pads of one resistor, whose inner edges are "
+        f"length_um apart; raise length_um to at least {space_um}"
+    )

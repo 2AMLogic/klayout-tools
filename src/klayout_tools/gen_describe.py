@@ -1084,6 +1084,7 @@ def _res_array_describe(
         _res_sab_geometry_um(family, flavor, metal_level)[0],
         head_len_um,
         landing_min_um=floors["landing_min_um"],
+        landing_grid_um=floors["landing_grid_um"],
     )
     unit = info["unit"]
     # A metal-level resistor's own body layer (metN) is already a routing
@@ -1103,10 +1104,8 @@ def _res_array_describe(
     ports = _res_array_ports(info, metal_layer, series, params["num"])
 
     notes = []
-    # The effective spacing actually drawn: `spacing_um` floored under
-    # `metal_level`'s own end-via/landing spacing (issues #1639, #8363 --
-    # sky130's met5/via4, gf180mcu's Metal5 landing; any other level draws
-    # exactly what was asked for, like `_cap_array_describe`'s own floor).
+    # The effective spacing drawn: `spacing_um` floored under `metal_level`'s
+    # own end-via/landing spacing (sky130 met5/via4, gf180mcu Metal5 landing).
     effective_spacing_um = info["spacing_um"]
     if effective_spacing_um > params["spacing_um"]:
         notes.append(
