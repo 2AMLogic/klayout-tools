@@ -2202,7 +2202,7 @@ plate" pair of independently-drawn layers the way a MiM cap's `top_plate`/
 `bottom_plate` split assumes.
 
 `klt extract` runs this recognition through a dedicated
-`kdb.GenericDeviceExtractor` subclass (`extract_passive_regions.py`'s
+`kdb.GenericDeviceExtractor` subclass (`extract_mom_capacitor.py`'s
 `_build_mom_capacitor_extractor`, a Python transcription of upstream's own
 `CapMomExtractor`, an `RBA::GenericDeviceExtractor`) rather than a built-in
 `DeviceExtractorCapacitor` call, since no built-in KLayout device extractor
@@ -2339,7 +2339,7 @@ which draws:
 | `double` | PLUS pad left, MINUS pad right, both on `mmax`         | same metal, same y (pad centre height), far apart in x          |
 | `none`   | no pads; pins inside the outer `mmax` bars             | same metal, at *opposite* y edges of the marker                 |
 
-`klt extract` classifies from exactly that (`extract_passive_regions.py`'s
+`klt extract` classifies from exactly that (`extract_mom_capacitor_class.py`'s
 `_mom_feed_variant`): different port metals that overlap → `same`; same
 metal and ≥ 50% of the marker width apart in x, then ports within 25% of the
 marker height in y → `double`, or ≥ 75% → `none`. A port layout matching none

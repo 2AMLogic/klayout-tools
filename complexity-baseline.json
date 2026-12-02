@@ -199,16 +199,6 @@
       "complexity": 23
     },
     {
-      "file": "src/klayout_tools/extract_passive_regions.py",
-      "function": "_build_mom_capacitor_extractor",
-      "complexity": 11
-    },
-    {
-      "file": "src/klayout_tools/extract_passive_regions.py",
-      "function": "_resolve_resistors",
-      "complexity": 15
-    },
-    {
       "file": "src/klayout_tools/extract_validate.py",
       "function": "validate_run_extract_args",
       "complexity": 17
