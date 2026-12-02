@@ -21,7 +21,9 @@ import json
 import os
 import shutil
 import subprocess
+import threading
 from collections.abc import Callable
+from contextlib import contextmanager
 from pathlib import Path
 
 from klayout_tools import _openroad_engine, sim, synthesize
@@ -36,6 +38,39 @@ def fake_completed(
     return subprocess.CompletedProcess(
         args=[], returncode=returncode, stdout=stdout, stderr=stderr
     )
+
+
+def measure_pool_overlap(monkeypatch, module, width):
+    """Hold engine calls until a full pool has reached the measurement point."""
+    make_pool = module.ThreadPoolExecutor
+
+    def checked_pool(*, max_workers):
+        # A wider pool can still schedule only the expected number at a time.
+        assert max_workers == width, "unexpected executor width"
+        return make_pool(max_workers=max_workers)
+
+    monkeypatch.setattr(module, "ThreadPoolExecutor", checked_pool)
+    lock = threading.Lock()
+    ready = threading.Event()
+    state = {"now": 0, "peak": 0}
+
+    @contextmanager
+    def running():
+        with lock:
+            state["now"] += 1
+            state["peak"] = max(state["peak"], state["now"])
+            if state["now"] == width:
+                ready.set()
+        try:
+            if not ready.wait(timeout=20):
+                ready.set()  # Release peers and later tasks on failure.
+                raise AssertionError(f"expected {width} simultaneous engine calls")
+            yield
+        finally:
+            with lock:
+                state["now"] -= 1
+
+    return state, running
 
 
 def read_job_contract(argv, specs):

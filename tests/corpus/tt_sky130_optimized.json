@@ -13,7 +13,8 @@
     "deck": {
       "name": "sky130_fd_sc_hd__tt_025C_1v80",
       "content_hash": "sha256:8e78e14442062dba34d414fca6490b2f6b96038d4510d1438ca44fee31487135"
-    }
+    },
+    "openroad": "26Q3-1510-g6cb3f2b704"
   },
   "optimization": {
     "name": "abc-area-map",
@@ -38,6 +39,7 @@
         "spdx": "Apache-2.0"
       },
       "source_sha256": "6515efa59dccd99c30216fa6c68b32524e0d202597e103442dc93d60d57167ef",
+      "clock_hz": 1000,
       "top": "tt_um_8bitALU",
       "baseline_count": 110,
       "baseline_area_um2": 760.7296,
@@ -47,7 +49,10 @@
       "optimized_count": 118,
       "delta": 8,
       "optimized_area_um2": 683.1552,
-      "area_delta_um2": -77.5744
+      "area_delta_um2": -77.5744,
+      "baseline_worst_slack_ns": 999999.0,
+      "optimized_worst_slack_ns": 999999.0,
+      "slack_delta_ns": 0.0
     },
     {
       "macro": "tt_um_ALU",
@@ -58,6 +63,7 @@
         "spdx": "Apache-2.0"
       },
       "source_sha256": "07a3e743ae2a7ffcee5b555133cd8cc93585ae86c3d65ae16a4675959cd70fac",
+      "clock_hz": 0,
       "top": "tt_um_ALU",
       "baseline_count": 97,
       "baseline_area_um2": 639.3632,
@@ -67,7 +73,8 @@
       "optimized_count": 127,
       "delta": 30,
       "optimized_area_um2": 606.832,
-      "area_delta_um2": -32.5312
+      "area_delta_um2": -32.5312,
+      "timing_exclusion_reason": "baseline: no positive indexed clock_hz; candidate: no positive indexed clock_hz"
     },
     {
       "macro": "tt_um_CKPope_top",
@@ -78,6 +85,7 @@
         "spdx": "Apache-2.0"
       },
       "source_sha256": "46d56fbeecad7dc5abc6550a688cde112e8ac64b89c997b4a51620c0d06013fa",
+      "clock_hz": 50000000,
       "top": "tt_um_CKPope_top",
       "baseline_count": 169,
       "baseline_area_um2": 1493.9328,
@@ -87,7 +95,10 @@
       "optimized_count": 219,
       "delta": 50,
       "optimized_area_um2": 1442.6336,
-      "area_delta_um2": -51.2992
+      "area_delta_um2": -51.2992,
+      "baseline_worst_slack_ns": 17.9453,
+      "optimized_worst_slack_ns": 17.3977,
+      "slack_delta_ns": -0.5476
     },
     {
       "macro": "tt_um_LFSR_shivam",
@@ -98,6 +109,7 @@
         "spdx": "Apache-2.0"
       },
       "source_sha256": "23ecc4527a933f891b73f6fa6ba46dd33cafd1d97e61cc9e0df117f13d873c21",
+      "clock_hz": 50000000,
       "top": "tt_um_LFSR_shivam",
       "baseline_count": 38,
       "baseline_area_um2": 352.8384,
@@ -107,9 +119,14 @@
       "optimized_count": 46,
       "delta": 8,
       "optimized_area_um2": 337.824,
-      "area_delta_um2": -15.0144
+      "area_delta_um2": -15.0144,
+      "baseline_worst_slack_ns": 19.3867,
+      "optimized_worst_slack_ns": 19.341,
+      "slack_delta_ns": -0.0457
     }
   ],
   "reported": 4,
-  "excluded": 0
+  "excluded": 0,
+  "timing_reported": 3,
+  "timing_excluded": 1
 }

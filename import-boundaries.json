@@ -1153,6 +1153,7 @@
         "klayout_tools.sim_ac_waveform",
         "klayout_tools.sim_batch_history",
         "klayout_tools.sim_batch_resume",
+        "klayout_tools.sim_batch_resume_status",
         "klayout_tools.sim_batch_shards",
         "klayout_tools.sim_batch_unstarted",
         "klayout_tools.sim_batch_features",
@@ -1407,7 +1408,8 @@
       "description": "`klt trajectory` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.trajectory_cmd",
-        "klayout_tools.trajectory"
+        "klayout_tools.trajectory",
+        "klayout_tools.trajectory_render"
       ]
     },
     "version": {
