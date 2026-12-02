@@ -7,7 +7,10 @@ root (and walk the includes) for each one (#8618).
 """
 
 import builtins
+import subprocess
+import sys
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
@@ -57,6 +60,25 @@ _FORMS = {
 def _validate(form, root, dc, ac):
     build, validator = _FORMS[form]
     validator(build(dc, ac), str(root), _POINTS)
+
+
+def test_waveform_and_included_target_scan_without_loading_runner(tmp_path):
+    root = tmp_path / "root.sp"
+    root.write_text(
+        ".param vbias=1 level=1\n.include rails.sp\n"
+        "Vclock out 0 PULSE(0 {level} 0 1n 1n 1u 2u)\n"
+    )
+    (tmp_path / "rails.sp").write_text("Vbias bias 0 1\n")
+    script = dedent("""
+        import sys
+        from klayout_tools.sim_alter_scan import AlterNetlistScan
+
+        scan = AlterNetlistScan(sys.argv[1])
+        assert scan.waveforms == {"vclock": "pulse"}
+        assert scan.param_only_targets(["vbias", "level"]) == {"level": ["vclock"]}
+        assert "klayout_tools.sim" not in sys.modules, "scan loaded the runner"
+    """)
+    subprocess.run([sys.executable, "-c", script, str(root)], check=True)
 
 
 @pytest.mark.parametrize("form", sorted(_FORMS))
