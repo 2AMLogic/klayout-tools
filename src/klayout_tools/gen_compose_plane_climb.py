@@ -31,11 +31,9 @@ a climb fit. A net whose own plane was *named* by the caller
 and a caller-supplied ``waypoints_um`` path is never re-routed (the caller
 owns that path, #634).
 
-A climb that loses on every plane it tries hands its per-plane rejections
-back, and ``retry_rejected_leg`` folds them into the leg's reason after the
-verdict that started the climb (#8625), so ``unrouted_reasons[]`` names what
-stopped the climb instead of the escape advice the router just followed and
-failed. A leg the climb never attempts keeps its reason byte-for-byte.
+If every plane rejects a climb, ``retry_rejected_leg`` appends the per-plane
+rejections to the original verdict in ``unrouted_reasons[]`` (#8625).
+A leg the climb never attempts keeps its original reason.
 
 ``route_two_pin`` is imported *inside* the retry methods rather than at
 module scope -- the same deferred-import discipline
