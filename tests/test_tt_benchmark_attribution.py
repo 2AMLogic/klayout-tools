@@ -13,6 +13,7 @@ import hashlib
 import json
 import re
 from collections import Counter
+from decimal import Decimal
 from pathlib import Path
 from statistics import mean
 
@@ -194,6 +195,29 @@ def test_guide_hashes_match_the_published_files():
         assert sha256(file) == digest.strip("`"), path
 
 
+def test_published_results_are_written_in_the_order_report_emits():
+    """``cmp run/results.json`` is byte-exact, so key order is part of the file.
+
+    ``prepare`` returns the manifest keys and ``report`` appends its counts, so a
+    results file in any other order cannot be what the documented sequence writes.
+    """
+    text = (CORPUS / RESULTS).read_text()
+    data = json.loads(text)
+    assert list(data) == [
+        "schema_version",
+        "shuttle",
+        "pins",
+        "optimization",
+        "total",
+        "designs",
+        "reported",
+        "excluded",
+        "timing_reported",
+        "timing_excluded",
+    ]
+    assert text == json.dumps(data, indent=2) + "\n"
+
+
 def test_guide_klt_versus_the_authors_tables_match_the_authors_file():
     guide = GUIDE.read_text()
     authors = load(AUTHORS)
@@ -252,6 +276,12 @@ def test_guide_states_the_published_pins():
             assert not re.search(rf"{escaped}[0-9a-f]", guide), pin
 
 
+def slack_cell(value: float | None, signed: bool = False) -> str:
+    if value is None:
+        return "–"
+    return f"{value:+.4f}" if signed else f"{value:.4f}"
+
+
 def test_guide_headline_and_counts_match_the_published_results():
     results = load(RESULTS)
     assert headline(results) in GUIDE.read_text()
@@ -259,6 +289,11 @@ def test_guide_headline_and_counts_match_the_published_results():
     assert (results["reported"], results["excluded"]) == (
         len(proven),
         len(results["designs"]) - len(proven),
+    )
+    timed = [row for row in results["designs"] if "optimized_worst_slack_ns" in row]
+    assert (results["timing_reported"], results["timing_excluded"]) == (
+        len(timed),
+        len(results["designs"]) - len(timed),
     )
     rows = table(GUIDE.read_text(), "Design", "Baseline area (µm²)", "Verdict")
     assert len(rows) == len(results["designs"])
@@ -271,12 +306,16 @@ def test_guide_headline_and_counts_match_the_published_results():
             baseline,
             optimized,
             delta,
+            baseline_slack,
+            optimized_slack,
+            slack_delta,
             verdict,
         ) = cells
         assert baseline_area == f"{row['baseline_area_um2']:.4f}"
         assert macro == f"`{row['macro']}`"
         assert int(baseline) == row["baseline_count"]
         assert verdict == row["verdict"]
+        assert baseline_slack == slack_cell(row.get("baseline_worst_slack_ns"))
         if "optimized_count" in row:
             assert optimized_area == f"{row['optimized_area_um2']:.4f}"
             assert area_delta == f"{row['area_delta_um2']:+.4f}"
@@ -285,6 +324,61 @@ def test_guide_headline_and_counts_match_the_published_results():
         else:
             assert [optimized_area, area_delta, optimized, delta] == ["–"] * 4
             assert row["exclusion_reason"]
+        if "optimized_worst_slack_ns" in row:
+            assert optimized_slack == slack_cell(row["optimized_worst_slack_ns"])
+            assert slack_delta == slack_cell(row["slack_delta_ns"], signed=True)
+        else:
+            assert [optimized_slack, slack_delta] == ["–"] * 2
+            assert row["timing_exclusion_reason"]
+    assert (
+        f"Three rows report candidate slack (`timing_reported` {len(timed)}, "
+        f"`timing_excluded` {len(results['designs']) - len(timed)})."
+    ) in GUIDE.read_text()
+
+
+def test_published_timing_rows_join_the_indexed_clock_to_a_named_exclusion():
+    """Every measured row carries a slack or names why not; candidate slack is gated."""
+    sample = {row["macro"]: row for row in load(SAMPLE)["projects"]}
+    snapshot, results = load(BASELINE), load(RESULTS)
+    assert results["pins"]["openroad"] == snapshot["pins"]["openroad"]
+    baseline = {row["macro"]: row for row in snapshot["designs"]}
+    for row in snapshot["designs"]:
+        assert row["clock_hz"] == sample[row["macro"]]["clock_hz"]
+        if "instance_count" not in row:
+            assert "timing_exclusion_reason" not in row
+            continue
+        assert ("worst_slack_ns" in row) != ("timing_exclusion_reason" in row)
+        if not row["clock_hz"]:
+            assert row["timing_exclusion_reason"] == "no positive indexed clock_hz"
+    assert snapshot["timing_measured"] == sum(
+        "worst_slack_ns" in row for row in snapshot["designs"]
+    )
+    assert (
+        snapshot["timing_excluded"]
+        == snapshot["measured"] - snapshot["timing_measured"]
+    )
+    for row in results["designs"]:
+        assert row["clock_hz"] == sample[row["macro"]]["clock_hz"]
+        if "top" not in row:
+            assert row["exclusion_reason"]
+            assert (
+                not {"baseline_worst_slack_ns", "timing_exclusion_reason"} & row.keys()
+            )
+            continue
+        if "baseline_worst_slack_ns" in row:
+            assert (
+                row["baseline_worst_slack_ns"]
+                == baseline[row["macro"]]["worst_slack_ns"]
+            )
+        if "optimized_worst_slack_ns" in row:
+            assert row["verdict"] == "equivalent"
+            assert row["slack_delta_ns"] == float(
+                Decimal(str(row["optimized_worst_slack_ns"]))
+                - Decimal(str(row["baseline_worst_slack_ns"]))
+            )
+            assert "timing_exclusion_reason" not in row
+        else:
+            assert row["timing_exclusion_reason"]
 
 
 def test_guide_gives_the_commands_that_regenerate_the_published_files():

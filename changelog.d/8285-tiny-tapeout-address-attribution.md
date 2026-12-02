@@ -1,0 +1,1 @@
+- Fix Tiny Tapeout draws for empty macro names by retaining integer shuttle addresses, including zero, and their analog pin and author attribution (#8285).

@@ -126,7 +126,7 @@ description alone):
    ``nets`` (#5094, :mod:`layout_plan_routing`) are the only keys
    :data:`_ALLOWED_ROUTING_KEYS` recognises; an unrecognised
    ``request.routing`` key is a usage error, mirroring
-   ``layout_plan._ALLOWED_PDK_KEYS``/``_ALLOWED_NETLIST_KEYS``. Every other
+   ``layout_plan_fields._ALLOWED_PDK_KEYS``/``_ALLOWED_NETLIST_KEYS``. Every other
    request field is untouched -- Phase B's validator already ignores
    unknown top-level keys (``additionalProperties: true``), so a document
    carrying ``routing`` still validates unchanged against Phase B's schema.
@@ -184,7 +184,7 @@ from ._paths import _resolve_relative
 from .gen import GenError, generate, pdk_family, resolve_expected_device_class
 from .gen_compose import GenComposeError, compose, translate_bbox
 from .layout_plan_diff_pair import apply_diff_pair_unit_w_um, apply_strap_splits
-from .layout_plan_fields import ingest_netlist
+from .layout_plan_fields import ingest_netlist, parse_netlist
 from .layout_plan_ports import (
     _netlist_derived_size_params,
     apply_derived_flavors,
@@ -209,7 +209,7 @@ SCHEMA_VERSION = 1
 _DEFAULT_ROUTING = {"layer_role": "metal", "width_um": 0.17}
 
 #: Allowed keys in ``request.routing`` -- mirrors
-#: ``klayout_tools.layout_plan._ALLOWED_PDK_KEYS``/``_ALLOWED_NETLIST_KEYS``:
+#: ``klayout_tools.layout_plan_fields._ALLOWED_PDK_KEYS``/``_ALLOWED_NETLIST_KEYS``:
 #: an unrecognised key is a usage error rather than a silent drop. Kept in
 #: sync with ``gen_compose.compose()``'s own ``routing`` field handling --
 #: see the module docstring's scope decision 7.
@@ -246,7 +246,7 @@ _INVERT_EDGE = {"top": "bottom", "bottom": "top", "left": "right", "right": "lef
 #: (``gen.py``'s ``_build_pcell_classes()`` -- grep the two ``"topology"``
 #: PCellDeclarationHelper params there) -- see :func:`_resolve_group_params`.
 #: ``diff_pair`` is deliberately excluded even though
-#: ``layout_plan._GENERATOR_TOPOLOGY_SUPPORT`` accepts a
+#: ``layout_plan_groups._GENERATOR_TOPOLOGY_SUPPORT`` accepts a
 #: ``device_groups[].topology: "common_centroid"`` declaration against it:
 #: ``diff_pair`` always draws a common-centroid cross-quad pattern and takes
 #: no ``params.topology`` of its own (``docs/cli/gen.md``), so a declared
@@ -403,7 +403,7 @@ def _resolve_group_params(
     #
     # A generator outside `_TOPOLOGY_PARAM_GENERATORS` (today, only
     # `diff_pair`) that still declares a topology is left alone here: Phase
-    # B's own `layout_plan._GENERATOR_TOPOLOGY_SUPPORT` already limits which
+    # B's own `layout_plan_groups._GENERATOR_TOPOLOGY_SUPPORT` already limits which
     # generator/value pairs reach this point at all, and the one pair it
     # allows through for such a generator -- `diff_pair`/`common_centroid`
     # -- is a plan-level assertion that already matches what `diff_pair`
@@ -835,7 +835,7 @@ def _resolve_placement(
     **Inter-row margin (issue #1170).** Before stacking a row on top of the
     previous one, an inter-row margin is added to ``cumulative_y``: a row's
     own explicit ``rows[].margin_um`` (parsed by
-    :func:`klayout_tools.layout_plan._parse_rows`) wins when set (``0.0`` is
+    :func:`klayout_tools.layout_plan_fields.parse_rows`) wins when set (``0.0`` is
     a legitimate, explicit "stack flush" choice, distinct from "unset");
     otherwise it defaults to the tallest ``min_spacing_um_by_group`` value
     declared by any group in either the previous row or this row, so a
@@ -1155,7 +1155,7 @@ def execute_layout_plan_document(
             "request is missing required field: netlist"
         )
 
-    netlist_spec = layout_plan._parse_netlist(request["netlist"])
+    netlist_spec = parse_netlist(request["netlist"])
     resolved_path = _resolve_relative(netlist_spec["path"], request_dir or os.getcwd())
 
     digest = ingest_netlist(netlist_spec, resolved_path)

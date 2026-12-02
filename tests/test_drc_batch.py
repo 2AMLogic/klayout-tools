@@ -430,3 +430,8 @@ def test_unknown_batch_key_refused(repo, fake, capsys) -> None:
     )
     assert rc == 1 and "hosts" in error["error"]["message"]
     assert fake.calls == []
+
+
+# The whole-job ceiling (the check ``klt extract`` shares) lives in
+# ``tests/test_drc_batch_ceiling.py``, split out so this file keeps headroom
+# under the 500-line file-size ratchet.
