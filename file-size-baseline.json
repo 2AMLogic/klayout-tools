@@ -588,10 +588,6 @@
       "lines": 589
     },
     {
-      "path": "src/klayout_tools/trajectory.py",
-      "lines": 646
-    },
-    {
       "path": "src/klayout_tools/verilog_netlist.py",
       "lines": 1510
     },
@@ -1050,10 +1046,6 @@
     {
       "path": "tests/test_synthesize_arithmetic.py",
       "lines": 566
-    },
-    {
-      "path": "tests/test_trajectory.py",
-      "lines": 555
     },
     {
       "path": "tests/test_yield.py",
