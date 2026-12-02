@@ -128,10 +128,13 @@ def test_renumbering_across_decimal_boundary_preserves_disclosures(
 @pytest.mark.parametrize("category", [_TOLERATED, _EXCLUDED])
 @pytest.mark.parametrize("name", [r"\$0", r"\$01", "$２", r"\$٢"])
 def test_counter_like_explicit_names_stay_literal(category: str, name: str) -> None:
-    saved = _report([name])
-    fresh = _report([r"\$2"])
+    saved = _report([name, r"\$2"])
+    fresh = _report([r"\$1", r"\$2"])
     for report in (saved, fresh):
-        report["mismatches"][0]["category"] = category
+        for i, row in enumerate(report["mismatches"]):
+            row["category"] = category
+            row["device"]["reference"] = f"REF{i}"
+        report["mismatches"].sort(key=_sort_key)
     assert ec.canonicalize(saved, "lvs")["mismatches"][0]["device"]["layout"] == name
     assert _drift(saved, fresh) == ["mismatches.0.device.layout"]
 

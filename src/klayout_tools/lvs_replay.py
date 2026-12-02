@@ -318,8 +318,8 @@ def _canonicalize_lvs_report_for_rerun_diff(report: dict[str, Any]) -> dict[str,
     a JSON object distinct from every named string. KLayout allocates handles
     per run, so an unchanged replay could renumber them and report ``drifted``.
 
-    Within each affected category, order anonymous disclosures by their
-    remaining content. The raw report keeps the writer's handle-based order
+    Within each affected category, order disclosures by reference device
+    and remaining content. The raw report keeps the writer's handle-based order
     and its diagnostic names. Reapplying the view gives the same result.
     """
     # A SPICE instance such as R$17 has the same reported name as an extraction counter.
@@ -331,8 +331,7 @@ def _canonicalize_lvs_report_for_rerun_diff(report: dict[str, Any]) -> dict[str,
     normalized = mismatches.copy()
     for category in _ANONYMOUS_HANDLE_CATEGORIES:
         positions = []
-        anonymous = []
-        named = []
+        has_anonymous = False
         for index, entry in enumerate(mismatches):
             if not isinstance(entry, dict) or entry.get("category") != category:
                 continue
@@ -342,15 +341,20 @@ def _canonicalize_lvs_report_for_rerun_diff(report: dict[str, Any]) -> dict[str,
             positions.append(index)
             layout = device.get("layout")
             if isinstance(layout, str) and _ANONYMOUS_HANDLE.fullmatch(layout):
-                anonymous.append(
-                    {**entry, "device": {**device, "layout": {"anonymous": True}}}
-                )
-            else:
-                named.append(entry)
-        if anonymous:
-            # A renumbering can move a disclosure past a named device, too.
-            # Keep named devices in their original relative order and keep duplicates.
-            anonymous.sort(key=lambda entry: json.dumps(entry, sort_keys=True))
-            for index, entry in zip(positions, [*anonymous, *named], strict=True):
+                normalized[index] = {
+                    **entry,
+                    "device": {**device, "layout": {"anonymous": True}},
+                }
+                has_anonymous = True
+        if has_anonymous:
+            # Match by reference first so an explicit layout rename stays on its
+            # own row. The full disclosure breaks ties across parameters and values.
+            ordered = sorted(
+                (normalized[i] for i in positions),
+                key=lambda row: json.dumps(
+                    [row["device"].get("reference"), row], sort_keys=True
+                ),
+            )
+            for index, entry in zip(positions, ordered, strict=True):
                 normalized[index] = entry
     return {**report, "mismatches": normalized}
