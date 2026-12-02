@@ -191,7 +191,7 @@ asserts this exact round-trip.
 | --- | --- | --- |
 | `rank` | integer | The parameter's rank in the producer's own ranking (1-indexed; not renumbered after filtering to mapped entries -- a gap means an intervening parameter was unmapped). |
 | `parameter` | string | The mismatch/process parameter name, as it appears in `sensitivity`'s ranking. |
-| `contribution` | number | Echoed from the ranking -- see [`docs/cli/yield-sensitivity.md`](yield-sensitivity.md#rankings-entries). |
+| `contribution` | number | Echoed from the ranking -- see [`docs/cli/yield-sensitivity.md`](yield-sensitivity.md#ranking-entries). |
 | `instance` | string | The `parameter_map`-resolved sized-device instance name. |
 | `geometry` | object \| null | `{w_um, l_um, nf, mult, area_um2}` from the resolved instance's `operating_point`. `null` when that instance has no usable operating point (an errored topology instance -- see "Input" above). |
 | `suggested_area_multiplier` | number \| null | See "What is computed" above. `1.0` for the weakest mapped candidate. `null` when the next-ranked mapped parameter's contribution is exactly zero (no finite ratio). |
