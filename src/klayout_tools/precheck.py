@@ -219,20 +219,13 @@ def _bbox_dict(bbox: Any) -> dict[str, int]:
 def _collect_polygon_violations(
     layout: Any,
     top_cells: list[Any],
-    is_violation: Callable[[Any, Any, Any], bool],
+    violation_polygon: Callable[[Any], Any | None],
 ) -> list[dict[str, Any]]:
-    """Every polygon-bearing shape flattened under ``top_cells`` that
-    ``is_violation`` accepts, as ``{"cell", "layer", "bbox", "polygon"}``
-    records sorted by ``(cell, layer, bbox.left, bbox.bottom)`` -- the walk
-    shared by the ``offgrid`` and ``zero_area`` checks (issue #8718).
+    """Collect placed violation polygons under the selected top cells.
 
-    ``is_violation(shape, polygon, trans)`` receives the shape as drawn (so a
-    caller can run a cheap shape-level guard first), its polygon *before* the
-    instance placement transform ``trans``, and that transform. Only shapes it
-    accepts pay for ``polygon.transformed(trans)`` to build the record -- the
-    zero-area check's ``shape.area() == 0`` fast path. ``.polygon`` is ``None``
-    for text shapes (labels) and edges, so those are never offered to the
-    predicate; see ``pin_labels_over_drawing`` for the text-specific check.
+    The callback inspects the current recursive shape iterator and returns a
+    polygon in top-cell coordinates for each finding. Both checks use that
+    same polygon for the bounding box and hull in the sorted records.
     """
     violations: list[dict[str, Any]] = []
     for layer_index in layout.layer_indexes():
@@ -241,12 +234,8 @@ def _collect_polygon_violations(
         for cell in top_cells:
             iterator = cell.begin_shapes_rec(layer_index)
             while not iterator.at_end():
-                shape = iterator.shape()
-                polygon = shape.polygon
-                if polygon is not None and is_violation(
-                    shape, polygon, iterator.trans()
-                ):
-                    polygon = polygon.transformed(iterator.trans())
+                polygon = violation_polygon(iterator)
+                if polygon is not None:
                     violations.append(
                         {
                             "cell": iterator.cell().name,
@@ -283,13 +272,14 @@ def _check_offgrid(
             f"of database units at this layout's dbu ({layout.dbu} um)"
         )
 
-    violations = _collect_polygon_violations(
-        layout,
-        top_cells,
-        lambda _shape, polygon, trans: (
-            not _polygon_on_grid(polygon.transformed(trans), grid_dbu)
-        ),
-    )
+    def offgrid_polygon(iterator: Any) -> Any | None:
+        polygon = iterator.shape().polygon
+        if polygon is None:
+            return None
+        placed = polygon.transformed(iterator.trans())
+        return None if _polygon_on_grid(placed, grid_dbu) else placed
+
+    violations = _collect_polygon_violations(layout, top_cells, offgrid_polygon)
     return _finish("offgrid", violations)
 
 
@@ -306,9 +296,14 @@ def _polygon_on_grid(polygon: Any, grid_dbu: int) -> bool:
 
 
 def _check_zero_area(layout: Any, top_cells: list[Any]) -> dict[str, Any]:
-    violations = _collect_polygon_violations(
-        layout, top_cells, lambda shape, _polygon, _trans: shape.area() == 0
-    )
+    def zero_area_polygon(iterator: Any) -> Any | None:
+        shape = iterator.shape()
+        if shape.area() != 0:
+            return None
+        polygon = shape.polygon
+        return polygon.transformed(iterator.trans()) if polygon is not None else None
+
+    violations = _collect_polygon_violations(layout, top_cells, zero_area_polygon)
     return _finish("zero_area", violations)
 
 
