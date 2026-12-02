@@ -333,6 +333,42 @@ def test_no_pool_diagnostic_without_a_requested_pool(options):
     assert pool.annotate_pool({"environment": {"max_workers": 2}}, {}) is None
 
 
+def test_no_pool_diagnostic_when_the_memory_cap_set_the_pool(capsys):
+    """Issue #8373: a worker pool that the worker's own ``environment
+    .memory_cap`` set is the pool the request asked for -- ``max_workers``
+    bounded by ``options.mem_per_worker_mb`` -- not a stale-runner skew."""
+    worker_request = {"options": {"max_workers": 8, "mem_per_worker_mb": 4616}}
+    report = {
+        "environment": {
+            "max_workers": 6,
+            "mem_per_worker_mb": 4616,
+            "memory_cap": {"workers": 6, "available_bytes": 32 * 1024**3},
+        }
+    }
+    assert pool.pool_mismatch_diagnostic(worker_request, report) is None
+    assert pool.annotate_pool(report, worker_request) is None
+    assert "remote" not in report["environment"]
+    assert "options.max_workers asked for" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "memory_cap",
+    [
+        {"workers": 4, "available_bytes": 32 * 1024**3},
+        {"workers": None},
+        {},
+        None,
+        "6",
+    ],
+    ids=["cap-allowed-more", "null-workers", "empty", "null", "string"],
+)
+def test_pool_diagnostic_survives_a_memory_cap_that_did_not_set_the_pool(memory_cap):
+    report = {"environment": {"max_workers": 2, "memory_cap": memory_cap}}
+    diagnostic = pool.pool_mismatch_diagnostic({"options": {"max_workers": 8}}, report)
+    assert diagnostic is not None
+    assert "KLT_SIM_MAX_WORKERS" in diagnostic["message"]
+
+
 def test_pool_diagnostic_shape():
     diagnostic = pool.pool_mismatch_diagnostic(
         {"options": {"max_workers": 8}}, {"environment": {"max_workers": 2}}

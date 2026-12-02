@@ -78,7 +78,12 @@ from ._argv_flags import _record_request_argv_flags as _record_request_argv_flag
 from ._argv_flags import _require_one_input as _require_one_input
 from ._deck_hash_parser_args import add_expect_deck_hash_arg
 from ._doc_paths import DocArgumentParser
-from ._drc_parser_args import add_klayout_app_args, add_rule_listing_args
+from ._drc_parser_args import (
+    DRC_ARGV_FLAG_EXCLUDE,
+    add_klayout_app_args,
+    add_rule_listing_args,
+    add_timeout_and_batch_args,
+)
 from ._lvs_parser_args import add_lvs_parser
 from .parser_artifact import add_artifact_parser
 from .parser_characterize import add_characterize_parser
@@ -2719,28 +2724,27 @@ def _add_evidence_parser(subparsers: argparse._SubParsersAction) -> None:
 
 def _add_env_provenance_parser(subparsers: argparse._SubParsersAction) -> None:
     """Register the ``env-provenance`` verb with nested ``emit``/``scan``/
-    ``lint-envelope`` subcommands (issues #1254, #2224), mirroring
-    ``deck``/``pdk``'s grouped-verb pattern -- all three are one subject (what
-    a committed record may say about the machine that produced it) approached
-    from different ends: write it safely, check that what was written names
-    nobody, or check that what was written still resolves elsewhere.
-    """
+    ``lint-envelope``/``check-engine`` subcommands (issues #1254, #2224,
+    #8511), mirroring ``deck``/``pdk``'s grouped-verb pattern."""
     env_parser = subparsers.add_parser(
         "env-provenance",
         help="emit committable environment provenance for an evidence "
-        "record, scan records for leaked home paths, or lint committed "
-        "JSON envelopes for absolute host paths",
+        "record, scan records for leaked home paths, lint committed JSON "
+        "envelopes for absolute host paths, or check reports' recorded "
+        "KLayout engine against this environment",
         description=(
             "Environment provenance an evidence record can carry in public "
             "forever: repo-relative paths only, a stable pseudonymous "
             "`host-<8hex>` id instead of the hostname, and no login/author "
             "field beyond what git already records (see "
             "docs/design-evidence-tiers.md, 'Provenance hygiene in evidence "
-            "records'). `emit` produces that block; `scan` reports "
-            "home-directory-shaped absolute paths in files that already "
-            "exist, so a regression is caught at PR time. A Python harness "
-            "can import klayout_tools.env_provenance directly for the same "
-            "payload with no subprocess."
+            "records'). `emit` produces that block; `scan` reports home-"
+            "directory-shaped absolute paths in existing files, so a "
+            "regression is caught at PR time; `lint-envelope` flags any "
+            "absolute host path in a committed JSON envelope; `check-engine` "
+            "compares a report's recorded KLayout engine with this "
+            "environment's. A Python harness can import "
+            "klayout_tools.env_provenance directly: same payload, no subprocess."
         ),
     )
     env_sub = env_parser.add_subparsers(
@@ -2838,6 +2842,7 @@ def _add_env_provenance_parser(subparsers: argparse._SubParsersAction) -> None:
     )
     _add_format_arg(lint_parser)
     lint_parser.set_defaults(func=env_provenance_cmd.run_lint_envelope)
+    env_provenance_cmd.add_check_engine_parser(env_sub, _add_format_arg)
 
 
 def _add_kb_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -3279,16 +3284,7 @@ def _add_drc_parser(subparsers: argparse._SubParsersAction) -> None:
             "provenance.pdk (issue #1901) when given. Overrides $PDK"
         ),
     )
-    drc_parser.add_argument(
-        "--timeout-s",
-        dest="timeout_s",
-        type=float,
-        default=300.0,
-        help=(
-            "wall-clock budget in seconds for the klayout subprocess "
-            "(--engine klayout only)"
-        ),
-    )
+    add_timeout_and_batch_args(drc_parser)
     drc_parser.add_argument(
         "--deck-var",
         dest="deck_var",
@@ -3520,7 +3516,7 @@ def _add_drc_parser(subparsers: argparse._SubParsersAction) -> None:
     _add_format_arg(drc_parser)
     _record_request_argv_flags(
         drc_parser,
-        exclude=(*_REQUEST_ARGV_FLAG_EXCLUDE, "list_rules", "list_rule_categories"),
+        exclude=(*_REQUEST_ARGV_FLAG_EXCLUDE, *DRC_ARGV_FLAG_EXCLUDE),
     )
     drc_parser.set_defaults(
         func=drc_cmd.run,

@@ -32,10 +32,18 @@ EXIT_MATCH = 0
 EXIT_DRIFTED = 3
 
 
-def run_check(args: argparse.Namespace) -> int:
+def _reject_conflicting_args(args: argparse.Namespace) -> int | None:
+    """Reject fresh-run options that conflict with verifying a saved report."""
     if args.keep_deck_artifacts is not None:
         return emit_error(
             "drc", "--keep-deck-artifacts cannot be combined with --check", args.format
+        )
+    if args.max_violations is not None:
+        return emit_error(
+            "drc",
+            "--max-violations cannot be combined with --check: --check --rerun "
+            "replays the committed report's own recorded violation cap",
+            args.format,
         )
     if args.output is not None:
         # Issue #4393: --check emits a verification result, not a run report.
@@ -82,6 +90,13 @@ def run_check(args: argparse.Namespace) -> int:
             "the committed report's own recorded rule selection",
             args.format,
         )
+    return None
+
+
+def run_check(args: argparse.Namespace) -> int:
+    error = _reject_conflicting_args(args)
+    if error is not None:
+        return error
     try:
         if args.rerun:
             # Issue #6986: forward the rerun invocation's own PDK selection

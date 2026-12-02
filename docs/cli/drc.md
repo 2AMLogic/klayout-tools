@@ -53,6 +53,9 @@ klt drc --check <report.json> [<file>] [--rerun] [--format text|json]
   unchanged (`violations` before `coverage`, the two cap fields directly
   ahead of `violations`), so an uncapped report stays byte-identical to
   before the flag applied to this engine.
+  Rejected with `--check` (cheap or `--rerun`, any `N` including `0`):
+  `--check --rerun` replays the committed report's own recorded cap
+  instead (issue #8226) — see "`--check` / `--rerun`" below.
 - `--deck` — the DRC deck to run for `--engine curated` (the default);
   required in that case, ignored for `--engine klayout`. Currently: `sky130`,
   `gf180mcu`, `sg13g2`, `sg13cmos5l`. Adding a new family's curated deck (registry wiring,
@@ -635,6 +638,69 @@ Rules:
 Pin the hash, not a deck version: the hash is the identity (see
 `docs/json-contract.md`).
 
+## Batch backend
+
+`--backend batch` runs one layout's DRC on the batch runner (issue #8360)
+through the same S3 job contract and transport as
+[`klt extract --backend batch`](extract.md#batch-backend) and `klt sim
+--backend batch`: the same `KLT_BATCH_PROVISION_SCRIPT` /
+`KLT_BATCH_JOB_BUCKET` / `KLT_BATCH_REGION` / `KLT_BATCH_PROFILE` /
+`batch-fleet.env` resolution and the same runner-version preflight.
+
+```bash
+klt drc layout/top.gds --deck sky130 --pdk sky130A --format json \
+    --backend batch --expect-deck-hash sha256:<the local run's hash>
+```
+
+- **Host default.** `--backend` > `$KLT_DRC_BACKEND` > `local`. A dedicated
+  variable, not `$KLT_SIM_BACKEND`. `--backend local`, or no backend set, is
+  byte-identical to a run before this flag existed.
+- **One layout per job.** A sweep over many layouts is still one invocation
+  per layout. `--check`, `--rerun`, `--list-rules` and
+  `--list-rule-categories` run on this host; with an explicit
+  `--backend batch` they are refused (exit `1`).
+- **What is uploaded.** The git-tracked files under the layout's checkout
+  (narrow with `--batch-root` / `--batch-include` / `--batch-exclude`, as for
+  `klt extract`; capped at 64 MiB uncompressed) plus a generated
+  `request.json`: the run's own [request document](#request-document), field
+  for field, executed on the runner as `klt drc request.json` with
+  `KLT_DRC_BACKEND=local` (no recursion). Both forms are forwarded: argv flags
+  become request fields. The layout and any `deck_file`, `waivers_file`,
+  `negative_control` or `expect_rule_categories_file` must be tracked files
+  under the root. `--pdk` is required (it selects the runner image and its
+  PDK).
+- **Refused before any S3 write.** `pdk_root`, `klayout_binary` and
+  `keep_deck_artifacts` name host paths the runner cannot see or return; each
+  is refused naming the field. The runner resolves its own PDK and KLayout.
+- **What comes back.** The runner's report becomes this run's report, with
+  runner scratch paths rewritten to your checkout and `environment.remote`
+  added (`job_id`, `state`, instance, `timeout_s`, `capacity_wait_s`,
+  `job_ceiling`, `stderr_tail`). The exit code is recomputed from the
+  report: `0` / `3` / `4` mean what they mean locally. `-o` writes the
+  collected report on this host.
+- **Deck pin and provenance.** `--expect-deck-hash` travels in the request,
+  so the runner asserts it against the deck it actually ran: a mismatch is
+  the usual deck-pin error, reported as the job's failure, never a clean
+  report. `provenance.klayout_version`, `provenance.pdk` and
+  `provenance.deck` are the runner's own. Pin the deck hash on every batch
+  run whose verdict you compare against a local one.
+- **Capacity wait.** `--wait-for-capacity SECONDS`, or the request
+  document's `batch.capacity_wait_s` (the flag wins), waits through a
+  `batch_no_capacity` / `batch_concurrency_cap` launch refusal exactly as
+  `klt sim` does, using the same launch loop. `batch` is accepted only on
+  the batch path; a local run refuses it as an unknown field, and
+  batch-only flags given to a local run are refused.
+- **Timeout and ceiling.** `--batch-timeout-s` (default 3000 s) bounds the
+  runner's `klt drc`; the job's `timeout_seconds` is that plus the batch
+  overhead. One above the fleet's `max_job_seconds` is warned about, or
+  refused with `batch_job_ceiling_exceeded` under
+  `job_ceiling_check: enforce`, before any S3 write. `--timeout-s` keeps its
+  local meaning (the klayout subprocess budget) on the runner.
+- **No fallback, ever.** Every batch failure is exit `1` with a `batch_*`
+  `error.code` where the transport assigns one, or the runner's own error,
+  and names the job id (`error.job_id`); DRC is never run on this host
+  instead.
+
 ## Engine
 
 ### `"curated"` (default)
@@ -799,7 +865,9 @@ Pass `--min-klayout-version 0.30.12` (request field `min_klayout_version`;
 Python `run_drc_klayout_engine(..., min_klayout_version="0.30.12")`) to
 declare the application version your deck needs. Before the deck is
 launched, `klt drc` runs `klayout -v` — the same executable the deck will
-use, bounded by a 15 s timeout — and compares numeric components (`0.30.12`
+use, bounded by a 15 s wall-clock timeout (`$KLT_KLAYOUT_PROBE_TIMEOUT_S`
+raises it; see "Probe budget on a loaded host" below) — and compares numeric
+components (`0.30.12`
 is newer than `0.30.9`; decorations around the number such as `KLayout
 0.28.16` or a trailing `-1` are tolerated). A detected version below the
 minimum fails with exit `1`, naming the detected and required versions and
@@ -815,6 +883,41 @@ wheel's version moves to the additive `provenance.klayout_module_version`),
 and an unresolvable probe records `klayout_version: null` instead of
 failing a run that declared no floor and would otherwise succeed. No
 compatibility is claimed or checked when the option is omitted.
+
+#### Probe budget on a loaded host
+
+The probe's budget is wall clock, so on a loaded shared host a scheduling
+stall can trip it while the installation is fine (issue #8383: `klayout -v`
+spent 0.18 s of CPU over ~10 s of wall clock under a load average around 90
+on 16 vCPUs, and a deck making ~15 such calls in sequence had ~15 chances
+to fail that way). Set `KLT_KLAYOUT_PROBE_TIMEOUT_S` to a finite number of
+seconds `> 0` and `<= 600` to allow more time; unset or empty keeps the
+`15` s default. Both probes honor it — the strict `--min-klayout-version`
+check and the soft probe that runs without one — and `--list-rule-categories`
+resolves the binary through the same preflight.
+
+When the strict probe times out, the error names the budget it used, the
+host's 1-minute load average and logical CPU count (where the platform
+reports them) and the variable, so a stalled host reads differently from a
+broken install:
+
+```
+klt drc: cannot verify the minimum KLayout version (0.30.9): 'klayout -v'
+did not complete within 15s (host 1-minute load average 91.20 on 16 logical
+CPUs). The budget is wall-clock, so a loaded host can stall the probe while
+the installation is fine: if 'klayout -v' answers quickly when run by hand,
+raise KLT_KLAYOUT_PROBE_TIMEOUT_S (default 15, max 600); otherwise check
+the installation.
+```
+
+An invalid value (`abc`, `0`, a negative number, `nan`/`inf`, or more than
+`600`) is never ignored. With `--min-klayout-version` declared it is an
+error (exit `1`) naming the variable, the accepted range and the value, and
+KLayout is not started. Without a minimum the run still proceeds on the
+default budget and prints a `klt: warning:` line saying so (deferred under
+`--format json` like every other `klt` warning, and dropped if the run then
+fails) — the soft path gains no new failure mode. The JSON envelope is
+unchanged: only the `error.message` text differs.
 
 ### Pinning the KLayout application
 
@@ -5409,6 +5512,28 @@ with the standard error envelope, exit `1`). Regenerating the report is
 what acquires the recorded name; there is deliberately no `--top` override
 on `--check --rerun`, because the replay's scope must be the report's own
 recorded evidence, not the re-runner's independent memory of it.
+
+**Violation cap on the rerun (issue #8226).** A report recorded with
+`--max-violations N` where the cap bit carries `violations_truncated: true`
+and `violations_serialized: N`, on either engine; `--rerun` replays
+`violations_serialized` as the fresh run's cap, so an unchanged layout and
+deck re-verify as `match` (exit `0`), `N = 0` (summary-only) included.
+Before, the replay ran uncapped and every truncated report drifted on
+`violations`, `violations_truncated` and `violations_serialized` alone
+(exit `3`). A report without the pair — an uncapped run, or one whose cap
+was at or above its own count, which is byte-identical to uncapped — still
+replays uncapped. Real drift is not masked: a changed total
+(`violation_count`, `rule_counts`) even when the first `N` markers are
+identical, a total that falls to `N` or below (so the fresh report drops the
+truncation fields), and a moved, renamed or re-celled serialized marker all
+report `drifted` (exit `3`). A half-present or mistyped pair
+(`violations_truncated` not the boolean `true`, or `violations_serialized`
+missing, a boolean, not an integer, or negative) fails with the standard
+error envelope (exit `1`) rather than replaying uncapped. The cap and the
+recorded negative control below replay together; the control run is never
+capped. `--max-violations` itself is rejected alongside `--check`, cheap or
+`--rerun` (exit `1`): the replay's cap must be the report's own recorded
+evidence, the same rule as `--rules`, `--waivers` and `--tile`.
 
 **Negative control on the rerun (issue #8217).** A report recorded with
 `--negative-control` replays that control first, exactly as a fresh run

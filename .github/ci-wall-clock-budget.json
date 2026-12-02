@@ -9,7 +9,8 @@
     "READ THIS FIRST: the `jobs` map below is a FALLBACK, not the gate.",
     "Since issue #2615 the primary comparison is a ROLLING WINDOW -- each",
     "job is compared against the median (and MAD) of that same job over the",
-    "last N completed runs on `rolling_window.baseline_branch`, scaled by a",
+    "last N completed `merge_group` runs (event, never branch: a covered push",
+    "to main skips the measured jobs, #8483), scaled by a",
     "pool-contention factor measured from runs that overlapped this one's",
     "window on other commits. Nothing in the `jobs` map is consulted for a",
     "job that has `rolling_window.min_samples` samples of real history.",
@@ -183,11 +184,26 @@
     "1800: matrix legs run in parallel, so a fifth leg adds compute, not",
     "wall clock. The `baseline` block below still reflects only the",
     "four-leg 2026-09-29 re-measure -- the 3.14 leg has no comparable",
-    "history yet."
+    "history yet.",
+    "",
+    "'Native extraction cross-checks (real PDK decks)' is new as of issue",
+    "#8443 (2026-12-01), which gave the three real-PDK cross-check files",
+    "(`test_lvs_native_extraction_cross_check.py`,",
+    "`test_lvs_native_extraction_cross_check_gf180mcu.py`,",
+    "`test_golden_deck.py`) a CI job with the klayout binary and a pinned",
+    "ciel PDK store -- they had been collected-and-skipped on every leg. Its",
+    "first CI run (PR #8449, cold PDK cache) measured 306 s, 274 s of it the",
+    "pytest step; the same step took 558-655 s on a shared 8-vCPU host under",
+    "load, so it roughly doubles under contention. 900 is ~3x that single",
+    "measurement -- above the ~2x-p90 rule on purpose, because one cold",
+    "sample is all the history there is. Re-derive it from its own timings",
+    "once `min_samples` main runs exist; until then it is the fixed ceiling",
+    "this job runs on. No other per-job budget was raised and",
+    "total_job_budget_seconds is unchanged: that total is on the rolling",
+    "basis, which absorbs the new job after a few baseline runs."
   ],
   "rolling_window": {
     "enabled": true,
-    "baseline_branch": "main",
     "baseline_runs": 15,
     "peer_window_runs": 40,
     "max_age_days": 14,
@@ -227,7 +243,8 @@
     "Tests (Python 3.14)": 700,
     "klt verify Action smoke test": 120,
     "Golden artifacts (hash seed + path varied)": 120,
-    "Tests (numpy cross-check)": 120
+    "Tests (numpy cross-check)": 120,
+    "Native extraction cross-checks (real PDK decks)": 900
   },
   "baseline": {
     "measured_on": "2026-09-29",

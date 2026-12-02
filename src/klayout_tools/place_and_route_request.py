@@ -802,6 +802,8 @@ _CONSTRAINT_KEYS = {
     "output_delay_ns",
     "power_activity",
     "multicycle_paths",
+    "setup_margin_ns",
+    "hold_margin_ns",
 }
 
 
@@ -832,7 +834,6 @@ def _validate_constraints(
     )
     max_fanout = _optional_positive_constraint(constraints, "max_fanout")
 
-    # Both I/O delays are relative to the primary real or virtual clock.
     input_delay_ns = _validate_io_delay(constraints.get("input_delay_ns"), "input")
     output_delay_ns = _validate_io_delay(constraints.get("output_delay_ns"), "output")
     if (input_delay_ns is not None or output_delay_ns is not None) and (
@@ -844,7 +845,6 @@ def _validate_constraints(
             "-- set_input_delay/"
             "set_output_delay are defined relative to a named clock"
         )
-
     return (
         clocks,
         max_transition_ns,

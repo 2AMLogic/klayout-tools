@@ -20,7 +20,7 @@ merge already has in hand, so the tip check gets a second attribution
 region beside the ``VIA_*`` landing-pad one.
 
 The same targeted-text-scan convention as
-:func:`~klayout_tools.place_and_route_gds_merge._parse_def_die_area_um` and
+:func:`~klayout_tools.place_and_route_merge_checks._parse_def_die_area_um` and
 :func:`~klayout_tools.extract_spef.def_net_instance_pins`: a line-based
 walk over the two wiring sections, tolerant of everything this scan does
 not need, and -- matching both of those -- malformed/absent input never
@@ -57,7 +57,7 @@ from typing import Any
 
 #: ``UNITS DISTANCE MICRONS <n> ;`` -- the scale that turns every DEF
 #: integer into microns (same statement
-#: :func:`~klayout_tools.place_and_route_gds_merge._parse_def_die_area_um`
+#: :func:`~klayout_tools.place_and_route_merge_checks._parse_def_die_area_um`
 #: reads for the same reason).
 _DEF_UNITS_RE = re.compile(r"UNITS\s+DISTANCE\s+MICRONS\s+(\d+)")
 
