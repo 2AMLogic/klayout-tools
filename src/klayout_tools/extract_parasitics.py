@@ -45,6 +45,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from ._drawn_shape_index import DrawnShapeIndex
 from ._layout import region as _region
 from .decks import ExtractionDeck, ParasiticsDeck
 from .extract_abstract import _sanitize_instance_name
@@ -1326,9 +1327,9 @@ def _detect_dead_metal(
     with ``<i>`` indexing the deck's own ``metals``/``vias`` tuple (``0`` is
     the bottom-most level), matching the names ``_extract_netlist`` registers
     those layers under. ``shapes`` counts the *drawn* shapes on that stream
-    layer interacting with the cluster, so a human knows how much geometry to
-    go look at; a cluster that is only a fragment of a drawn shape (the part
-    of it left outside a black-box region, say) still counts that whole shape.
+    layer interacting with the cluster -- one indexed pass (issue #8419) -- so
+    a human knows how much geometry to go look at; a cluster that is only a
+    fragment of a drawn shape (the part outside a black box, say) counts it whole.
     """
     import klayout.db as kdb
 
@@ -1349,20 +1350,19 @@ def _detect_dead_metal(
         if dead.is_empty():
             continue
         drawn = _region(layout, top_cell, (layer, datatype))
-        # Raw-polygon semantics: with KLayout's default merged semantics two
-        # abutting drawn boxes count as one polygon, which would report
-        # "1 shape" for a cluster a human has to go edit two shapes to fix.
+        # Raw-polygon semantics: under default merged semantics two abutting
+        # drawn boxes count as one polygon -- "1 shape" for two shapes to fix.
         drawn.merged_semantics = False
-        for component in dead.merged().each():
-            cluster = kdb.Region(component)
-            box = component.bbox()
+        drawn_index = DrawnShapeIndex(drawn)
+        for cluster in dead.merged().each():
+            box = cluster.bbox()
             dead_metal.append(
                 {
                     "role": role,
                     "layer": layer,
                     "datatype": datatype,
                     "bbox_um": _bbox_um_rounded(box, dbu),
-                    "shapes": drawn.interacting(cluster).count(),
+                    "shapes": drawn_index.count_touching(cluster),
                     "area_um2": round(cluster.area() * dbu * dbu, _PARAM_PRECISION_UM),
                 }
             )
