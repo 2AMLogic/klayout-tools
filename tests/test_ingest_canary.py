@@ -24,31 +24,16 @@ Two tiers:
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import re
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import klayout.db as kdb
 import pytest
 
-SCRIPTS_DIR = Path(__file__).parent.parent / "scripts"
-
-
-def _load_ingest_canary():
-    spec = importlib.util.spec_from_file_location(
-        "ingest_canary", SCRIPTS_DIR / "ingest-canary.py"
-    )
-    module = importlib.util.module_from_spec(spec)
-    sys.modules["ingest_canary"] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-ic = _load_ingest_canary()
+from ingest_canary_helpers import _entry, _write_manifest, ic
 
 
 def _have_gh_network() -> bool:
@@ -747,16 +732,6 @@ def test_full_ingest_real_public_canary_with_layout(tmp_path, repo):
 # --------------------------------------------------------------------------- #
 # Manifest mode (issue #4565)
 # --------------------------------------------------------------------------- #
-
-
-def _write_manifest(tmp_path, entries):
-    path = tmp_path / "canaries.json"
-    path.write_text(json.dumps(entries))
-    return path
-
-
-def _entry(name, ref=None):
-    return {"repo": f"2AMLogic/{name}", "slug": name, "pdk": "sky130", "ref": ref}
 
 
 def _fake_ingest(failing=()):

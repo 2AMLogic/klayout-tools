@@ -46,6 +46,38 @@ def _validate_strap_params(params: dict[str, Any]) -> None:
             )
 
 
+def _dummy_ports(
+    info: dict[str, Any], metal_layer: dict[str, Any], gate_layer: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """``D<k>_S``/``D<k>_D``/``D<k>_G`` for each flanking dummy (issue
+    #8609), ``k`` from 0 in row-major, left-to-right order -- the
+    ``mos_array`` ``dummy_ports`` convention (#2904). Each port sits on the
+    dummy's own drawn pad (never a strap rail), so a tie-off can land on it
+    independently of the active devices' nets."""
+    unit = info["unit"]
+    ordered = sorted(info["dummy_cells"], key=lambda c: (c["row"], c["col"]))
+    ports: list[dict[str, Any]] = []
+    for k, c in enumerate(ordered):
+        for suffix, xy_key, layer, width_key, direction in (
+            ("S", "s_xy", metal_layer, "height_um", 180),
+            ("D", "d_xy", metal_layer, "height_um", 0),
+            ("G", "g_xy", gate_layer, "g_width_um", 90),
+        ):
+            px, py = unit[xy_key]
+            ports.append(
+                {
+                    "name": f"D{k}_{suffix}",
+                    "net": None,
+                    "layer": dict(layer),
+                    "x_um": c["x0_um"] + px,
+                    "y_um": c["y0_um"] + py,
+                    "width_um": unit[width_key],
+                    "direction_deg": direction,
+                }
+            )
+    return ports
+
+
 def _diff_pair_validate(params: dict[str, Any]) -> None:
     from .gen import GenError, _auto_ring_inner_size_um
     from .gen_describe import UNIT_MIN_W_UM, _validate_ring_gap
@@ -62,6 +94,8 @@ def _diff_pair_validate(params: dict[str, Any]) -> None:
         raise GenError("generator 'diff_pair': params.l_um must be > 0")
     if params["splits"] < 1:
         raise GenError("generator 'diff_pair': params.splits must be >= 1")
+    if params["dummy"] < 0:
+        raise GenError("generator 'diff_pair': params.dummy must be >= 0")
     if params["flavor"] not in ("nfet", "pfet"):
         raise GenError("generator 'diff_pair': params.flavor must be 'nfet' or 'pfet'")
     if params["ring_padding_um"] < 0:
@@ -91,6 +125,7 @@ def _diff_pair_validate(params: dict[str, Any]) -> None:
             row_spacing_um=params["row_spacing_um"],
             gate_contact=params["gate_contact"],
             pitch_x_um=params["pitch_x_um"],
+            dummy=params["dummy"],
         )
     )
     _validate_ring_gap(
@@ -161,6 +196,7 @@ def _diff_pair_describe(
         strap_splits=params["strap_splits"],
         strap_grid_um=strap_grid_um,
         pitch_x_um=params["pitch_x_um"],
+        dummy=params["dummy"],
     )
     unit = info["unit"]
     metal_pair = PDK_ROLE_LAYERS[family]["metal"]
@@ -247,6 +283,9 @@ def _diff_pair_describe(
                 }
             )
 
+    if params["dummy_ports"]:
+        ports.extend(_dummy_ports(info, metal_layer, gate_layer))
+
     ring_drawn = info["ring"] is not None and params["add_guard_ring"]
     if ring_drawn:
         ports.extend(
@@ -276,6 +315,17 @@ def _diff_pair_describe(
         notes.append(
             f"params.flavor is 'pfet' but the resolved PDK family ('{family}') has "
             "no well layer checked by its curated DRC deck -- no well shape was drawn"
+        )
+    if info["dummy_cells"]:
+        notes.append(
+            f"params.dummy is {params['dummy']} -- "
+            f"{len(info['dummy_cells'])} flanking dummy unit devices are drawn "
+            "(not counted in device_count); tie their terminals off "
+            + (
+                "via the D<k>_* ports"
+                if params["dummy_ports"]
+                else "after setting params.dummy_ports to report them"
+            )
         )
     if strap is not None:
         notes.append(

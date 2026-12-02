@@ -198,6 +198,7 @@ def closure_check_result(
     report_path: str,
     checks: list[dict[str, Any]],
     layout_path: str | None = None,
+    extra_skipped: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """``klt lvs --check``'s result: ``checks`` plus one check per recorded
     include, each naming its ``file``. An include that moved drifts the
@@ -214,10 +215,13 @@ def closure_check_result(
 
     ``layout_path`` (``--layout``) replaces the whole closure's anchor, not just
     the top-level file: the includes are re-walked from it
-    (:func:`_override_checks`), never read from the recorded paths."""
+    (:func:`_override_checks`), never read from the recorded paths.
+    ``extra_skipped`` appends coverage a caller's own checks never pinned (the
+    pin-order libraries' unhashed includes, issue #8306)."""
     environment = committed.get("environment")
     environment = environment if isinstance(environment, dict) else {}
     include_checks, skipped = _closure_checks(environment, report_path, layout_path)
+    skipped = [*skipped, *(extra_skipped or [])]
     result = build_input_check_result(
         report_path=report_path, checks=[*checks, *include_checks]
     )
@@ -226,11 +230,17 @@ def closure_check_result(
     return result
 
 
+def has_layout_netlist_closure(committed: dict[str, Any]) -> bool:
+    """Both the closure and its recording-error field identify a layout netlist."""
+    environment = committed.get("environment")
+    return isinstance(environment, dict) and (
+        CLOSURE_KEY in environment or CLOSURE_ERROR_KEY in environment
+    )
+
+
 def closure_rerun_excludes(committed: dict[str, Any]) -> set[tuple[str, ...]]:
     """``--rerun`` drift paths to ignore: a report written before issue #8424
     carries neither key, and the fresh report's added closure is not drift."""
-    environment = committed.get("environment")
-    environment = environment if isinstance(environment, dict) else {}
-    if CLOSURE_KEY in environment or CLOSURE_ERROR_KEY in environment:
+    if has_layout_netlist_closure(committed):
         return set()
     return {("environment", CLOSURE_KEY), ("environment", CLOSURE_ERROR_KEY)}

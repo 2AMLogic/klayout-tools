@@ -1875,10 +1875,7 @@ def _add_render_parser(subparsers: argparse._SubParsersAction) -> None:
     render_parser.add_argument(
         "--top",
         default=None,
-        help=(
-            "top cell to render when the stream has more than one; omit to "
-            "render every top cell"
-        ),
+        help="top cell to render when the stream has more than one; omit to render all",
     )
     render_parser.add_argument(
         "--layers",
@@ -1903,6 +1900,7 @@ def _add_render_parser(subparsers: argparse._SubParsersAction) -> None:
             "not stretched, to match --width/--height."
         ),
     )
+    render_cmd.add_view_arguments(render_parser)
     _add_format_arg(render_parser)
     render_parser.set_defaults(func=render_cmd.run)
 

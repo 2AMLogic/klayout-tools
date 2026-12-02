@@ -1190,14 +1190,14 @@ def _merge_label_ports(
     parsed_cell: dict[str, Any],
     pdk_variant: str | None,
     pad_override_um: float | None = None,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
-    """``(ports, derived_port_reports, warnings)`` for a ``cell`` block:
-    its hand-declared ``ports[]`` plus any ``ports_from_labels`` (#2927)
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str], Any]:
+    """``(ports, derived_port_reports, warnings, label_nets)`` for a ``cell``
+    block: its hand-declared ``ports[]`` plus any ``ports_from_labels`` (#2927)
     derived ports. A name in both is rejected as ambiguous."""
     spec = parsed_cell["ports_from_labels"]
     declared = parsed_cell["ports"]
     if spec is None:
-        return declared, [], []
+        return declared, [], [], None
     if pdk_variant is None:
         raise GenComposeError(
             f"block '{block_id}': ports_from_labels needs a resolved PDK"
@@ -1208,7 +1208,7 @@ def _merge_label_ports(
             f"block '{block_id}': port name(s) {', '.join(sorted(ambiguous))} "
             "declared in both ports[] and ports_from_labels -- ambiguous"
         )
-    derived, reports, warnings = derive_label_ports(
+    derived, reports, warnings, label_nets = derive_label_ports(
         block_id,
         parsed_cell["gds_path"],
         parsed_cell["cell_name"],
@@ -1216,7 +1216,7 @@ def _merge_label_ports(
         pdk_variant,
         pad_override_um,
     )
-    return declared + derived, reports, warnings
+    return declared + derived, reports, warnings, label_nets
 
 
 def _parse_blocks(
@@ -1274,7 +1274,7 @@ def _parse_blocks(
             gds_path = parsed_cell["gds_path"]
             spelled_gds_path = parsed_cell["spelled_gds_path"]
             bbox_um = parsed_cell["bbox_um"]
-            ports, derived_reports, derived_warnings = _merge_label_ports(
+            ports, derived_reports, derived_warnings, label_nets = _merge_label_ports(
                 block_id, parsed_cell, pdk_variant, pad_override_um
             )
             navigable_regions = parsed_cell["navigable_regions"]
@@ -1312,7 +1312,7 @@ def _parse_blocks(
                 where=f"blocks[{index}] (id '{block_id}').generator_report",
             )
             ports = report.get("ports") or []
-            derived_reports, derived_warnings = [], []
+            derived_reports, derived_warnings, label_nets = [], [], None
             navigable_regions = _require_navigable_regions(
                 report.get("navigable_regions"),
                 where=f"blocks[{index}] (id '{block_id}').generator_report",
@@ -1390,6 +1390,7 @@ def _parse_blocks(
             "abuts": _parse_abuts(raw_block, index, block_id),
             "derived_ports": derived_reports,
             "derived_port_warnings": derived_warnings,
+            "label_nets": label_nets,
         }
 
     _validate_abuts(blocks)
@@ -3650,9 +3651,8 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
             same as it always excluded a single-hop drop's *far* (port-side)
             pad.
 
-            Intermediate and far pads are checked on their own physical layers.
-            Area, edge or corner contact can short a pad to another route or
-            a block hosting no pin of this net, even on a different backbone layer.
+            Intermediate and far pads are checked on their own physical layers
+            against routes, bystander blocks and an endpoint's foreign metal (#8716).
 
             Intermediate entries skip the *spacing* half of the check
             (``check_spacing=False``) that the primary entry still runs --

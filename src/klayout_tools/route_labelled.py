@@ -104,7 +104,7 @@ def _label_port(
     from .gen_compose_port_access import derive_label_ports
 
     try:
-        ports, _reports, _warnings = derive_label_ports(
+        ports, _reports, _warnings, _label_nets = derive_label_ports(
             instance_id, req["gds_path"], info["master"], pin["spec"], req["variant"]
         )
     except GenComposeError as exc:

@@ -3309,6 +3309,20 @@ rejected too, since no via ladder reaches the label's metal from it (issue
 role. `routing.layer_role` and `connectivity[]` overrides do not affect this
 search.
 
+**Default landing (no `access`).** The port sits at the label. On each plane
+of its via ladder, the router checks the pad against the block's metal and
+connectivity on the output GDS grid. This includes a derived landing on a
+block that also has a hand-declared pin on the routed net. The pad may touch
+metal already connected to the port through an existing via.
+
+If a pad touches a separate conductor, the router can retry on a higher
+plane under the usual plane-climb rules. If the leg cannot route, it reports
+`routed: false`. The reason in `drc_hints.notes[]` identifies the pad layer
+and the foreign port when the contacted net has a known name, even if its
+label is on another layer or the request routes nothing to it. For unlabelled
+metal the reason identifies the endpoint block. Use `access` to search for a
+clear landing on the port's net (issue #8716).
+
 **Cut arrays (`via_array`).** `[rows, cols]` makes every hop of the ladder a
 rows x cols cut array centred on the landing point, at a pitch of the cut side
 plus the via layer's `space` rule (rounded up to twice the manufacturing grid so

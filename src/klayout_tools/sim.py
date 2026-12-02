@@ -86,7 +86,7 @@ import time
 from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
-from typing import Any, NamedTuple
+from typing import Any
 
 from . import _spice_number as spice_number
 
@@ -183,8 +183,6 @@ from ._paths import (
 from ._provenance import INPUT_ROLE_NETLIST, build_provenance
 from ._provenance import sha256_file as sha256_file
 from ._spice_number import parse_plain as _parse_plain_number
-from ._spice_text import circuit_lines
-from ._spice_text import logical_lines as _spice_text_logical_lines
 from ._text import line_containing as _line_containing
 from .ngspice_build import ENGINE_BANNER_MAX
 from .ngspice_build import (
@@ -194,7 +192,15 @@ from .pdk import PdkNotFoundError, find_pdk
 from .pdk_families import pdk_variant_family
 from .remote_launcher import RemoteLauncher as RemoteLauncher
 from .remote_launcher import RemoteLaunchError as RemoteLaunchError
-from .sim_alter_scan import AlterNetlistScan
+from .sim_alter_scan import (
+    AlterNetlistScan,
+    _classify_declared_targets,
+    _included_declarations,
+    _included_elements,
+    _netlist_declarations,
+    _top_level_waveform_sources,
+)
+from .sim_alter_scan import resolve_netlist_include as resolve_netlist_include
 from .sim_attach import apply_attach as _apply_attach
 from .sim_batch import (
     _run_batch,
@@ -3403,27 +3409,30 @@ def _run_sim_corners(
         bool(pre_completed),
         attach_job_id,
     )
+    backend_kwargs: dict[str, Any] = {
+        "netlist_path": dispatch_netlist_path,
+        "models_lib": models_lib,
+        "analysis": analysis,
+        "measurements_spec": per_corner_specs,
+        "timeout_s": timeout_s,
+        "keep_artifacts": keep_artifacts,
+        "want_waveforms": want_waveforms,
+        "artifacts_dir": artifacts_dir,
+        "max_workers": max_workers,
+        "request": request,
+        "deadline": deadline,
+        "initial_ppid": initial_ppid,
+        "checkpoint": checkpoint,
+        "probe_abort": probe_abort,
+        **local_engine_kwargs,
+    }
     if not dispatch_points and backend in OFFHOST_BACKENDS and attach_job_id is None:
         # An all-covered resume dispatches nothing (#5775).
         corners_new, backend_engine_version, remote_environment = [], None, None
     elif hosts == 1 or attach_job_id is not None:  # #5777: attach never fans out
         corners_new, backend_engine_version, remote_environment = _BACKENDS[backend](
             corner_points=dispatch_points,
-            netlist_path=dispatch_netlist_path,
-            models_lib=models_lib,
-            analysis=analysis,
-            measurements_spec=per_corner_specs,
-            timeout_s=timeout_s,
-            keep_artifacts=keep_artifacts,
-            want_waveforms=want_waveforms,
-            artifacts_dir=artifacts_dir,
-            max_workers=max_workers,
-            request=request,
-            deadline=deadline,
-            initial_ppid=initial_ppid,
-            checkpoint=checkpoint,
-            probe_abort=probe_abort,
-            **local_engine_kwargs,
+            **backend_kwargs,
             **(
                 {
                     "shard_fingerprint": shard_fingerprint,
@@ -3478,21 +3487,7 @@ def _run_sim_corners(
             return _BACKENDS[backend](
                 corner_points=shard_points,
                 concurrent_shards=len(dispatch_points) > 1,
-                netlist_path=dispatch_netlist_path,
-                models_lib=models_lib,
-                analysis=analysis,
-                measurements_spec=per_corner_specs,
-                timeout_s=timeout_s,
-                keep_artifacts=keep_artifacts,
-                want_waveforms=want_waveforms,
-                artifacts_dir=artifacts_dir,
-                max_workers=max_workers,
-                request=request,
-                deadline=deadline,
-                initial_ppid=initial_ppid,
-                checkpoint=checkpoint,
-                probe_abort=probe_abort,
-                **local_engine_kwargs,
+                **backend_kwargs,
             )
 
         corners_new, backend_engine_version, remote_environment = _run_sharded(
@@ -5032,211 +5027,11 @@ _BACKENDS = {
 # --------------------------------------------------------------------------- #
 
 
-_WAVEFORM_KEYWORDS = frozenset(
-    {"pwl", "pulse", "sin", "exp", "sffm", "am", "trnoise", "trrandom", "external"}
-)
-
-
-def _logical_netlist_lines(netlist_text: str) -> list[str]:
-    """Netlist lines with ``+`` continuations joined and comments removed.
-
-    Comments and ``+`` continuations go through the shared helpers, so a
-    ``$`` glued to the next token (``.include $PDK_ROOT/...``) survives and
-    an orphan ``+`` is dropped, as it always was here. Deliberately lexical,
-    not a complete SPICE parser: ``.include``/``.lib`` are not followed.
-    Shared implementation in :func:`_spice_text.logical_lines` (issue #5779
-    moved it out so this module keeps its size ratchet while the
-    device-multiplier lint reads cards the same way)."""
-    return _spice_text_logical_lines(netlist_text)
-
-
-def _top_level_waveform_sources(netlist_text: str) -> dict[str, str]:
-    """Map lower-cased top-level independent voltage-source names to the
-    explicit waveform keyword (``pwl``/``pulse``/``sin``/...) they declare.
-    Sources declared inside ``.subckt`` bodies are ignored; sources with no
-    waveform (bare value or ``dc``) are absent from the result."""
-    found: dict[str, str] = {}
-    depth = 0
-    for line in _logical_netlist_lines(netlist_text):
-        lowered = line.lower()
-        if lowered.startswith("."):
-            word = lowered.split(None, 1)[0]
-            if word == ".subckt":
-                depth += 1
-            elif word == ".ends":
-                depth = max(0, depth - 1)
-            continue
-        if depth or lowered[0] != "v":
-            continue
-        # Name, two nodes, then value/DC/waveform specification. Spaces
-        # between a keyword and its "(" are tolerated.
-        tokens = lowered.replace("(", " ( ").split()
-        if len(tokens) < 4:
-            continue
-        spec = " ".join(tokens[3:]).replace(" ( ", "(")
-        for token in spec.split():
-            if token in _WAVEFORM_KEYWORDS or any(
-                token.startswith(k + "(") for k in _WAVEFORM_KEYWORDS
-            ):
-                found[tokens[0]] = re.match(r"[a-z]+", token).group(0)  # type: ignore[union-attr]
-                break
-    return found
-
-
-#: ``.param`` assignment names: ``name=`` (not ``==``), once ``{...}`` and
-#: quoted expressions have been blanked out of the line.
-_PARAM_DECL_NAME_RE = re.compile(r"(?:^|[\s,])([a-z_][a-z0-9_]*)\s*=(?!=)")
-_PARAM_DECL_EXPR_RE = re.compile(r"\{[^{}]*\}|'[^']*'|\"[^\"]*\"")
-
-#: Bound on the ``.include``/``.lib`` files followed while looking for an
-#: element a ``.param``-only target might really name. Past it the
-#: declaration counts as unresolved (never rejected).
-_MAX_DECLARATION_FILES = 256
-
-
-class _NetlistDeclarations(NamedTuple):
-    """Lexical top-level declarations of one netlist file (#2867)."""
-
-    #: Lower-cased names assigned by a top-level ``.param`` card.
-    params: set[str]
-    #: Lower-cased names of top-level elements (first token of a card).
-    elements: set[str]
-    #: Top-level ``V`` source name -> its value/waveform specification.
-    voltage_specs: dict[str, str]
-    #: Raw file references of ``.include``/``.inc``/``.lib <file> <sect>``.
-    includes: list[str]
-
-
-def _netlist_declarations(netlist_text: str) -> _NetlistDeclarations:
-    """Scan a netlist's top level for ``.param`` names, element names and
-    include references. ``.subckt`` bodies and ``.control`` blocks are
-    skipped; ``.lib`` *section* bodies (``.lib tt`` ... ``.endl``) count as
-    top level, since a loaded section is."""
-    decl = _NetlistDeclarations(set(), set(), {}, [])
-    depth = 0
-    for line in circuit_lines(_logical_netlist_lines(netlist_text)):
-        word = line.split(None, 1)[0].lower()
-        if word == ".subckt":
-            depth += 1
-        elif word == ".ends":
-            depth = max(0, depth - 1)
-        elif not depth:
-            _record_declaration(decl, line)
-    return decl
-
-
-def _record_declaration(decl: _NetlistDeclarations, line: str) -> None:
-    """Record one top-level card (outside any ``.subckt``) into ``decl``."""
-    lowered = line.lower()
-    parts = line.split()
-    word = parts[0].lower()
-    if word in (".include", ".inc") and len(parts) >= 2:
-        decl.includes.append(line.split(None, 1)[1].strip())
-    elif word == ".lib" and len(parts) >= 3:
-        decl.includes.append(" ".join(parts[1:-1]))
-    elif word == ".param" and len(parts) > 1:
-        body = _PARAM_DECL_EXPR_RE.sub(" 0 ", lowered.split(None, 1)[1])
-        decl.params.update(_PARAM_DECL_NAME_RE.findall(body))
-    elif not word.startswith("."):
-        decl.elements.add(word)
-        if word.startswith("v") and len(parts) >= 4:
-            decl.voltage_specs[word] = " ".join(lowered.split()[3:])
-
-
-def resolve_netlist_include(reference: str, base_dir: str) -> str | None:
-    path = os.path.expanduser(reference.strip().strip("\"'"))
-    if not os.path.isabs(path):
-        path = os.path.join(base_dir, path)
-    return path if os.path.isfile(path) else None
-
-
-def _included_elements(netlist_path: str, includes: list[str]) -> set[str] | None:
-    """Element names declared at the top level of every file the netlist
-    pulls in through ``.include``/``.lib`` (recursively), or ``None`` when
-    any reference cannot be resolved and read -- an unresolved declaration
-    is never assumed absent."""
-    closure = _included_declarations(netlist_path, includes)
-    return None if closure is None else closure[0]
-
-
-def _included_declarations(
-    netlist_path: str, includes: list[str]
-) -> tuple[set[str], set[str]] | None:
-    """``(elements, params)`` declared at the top level of every file in the
-    ``.include``/``.lib`` closure (see :func:`_included_elements`; the same
-    walk also collects the ``.param`` names, issue #3035)."""
-    elements: set[str] = set()
-    params: set[str] = set()
-    seen: set[str] = set()
-    pending = [
-        (ref, os.path.dirname(os.path.abspath(netlist_path))) for ref in includes
-    ]
-    while pending:
-        reference, base_dir = pending.pop()
-        path = resolve_netlist_include(reference, base_dir)
-        if path is None:
-            return None
-        real = os.path.realpath(path)
-        if real in seen:
-            continue
-        seen.add(real)
-        if len(seen) > _MAX_DECLARATION_FILES:
-            return None
-        try:
-            with open(path, encoding="utf-8", errors="replace") as handle:
-                decl = _netlist_declarations(handle.read())
-        except OSError:
-            return None
-        elements |= decl.elements
-        params |= decl.params
-        pending.extend((ref, os.path.dirname(path)) for ref in decl.includes)
-    return elements, params
-
-
 def _param_only_targets(netlist_path: str, targets: list[str]) -> dict[str, list[str]]:
     """``alter`` targets that name a top-level ``.param`` and no element (#2867).
     The contract lives on :meth:`AlterNetlistScan.param_only_targets`; this reads
     the netlist for a single question (the validators share one scan, #8618)."""
     return AlterNetlistScan(netlist_path).param_only_targets(targets)
-
-
-def _classify_supply_targets(
-    netlist_path: str, decl: _NetlistDeclarations, targets: list[str]
-) -> tuple[dict[str, list[str]], list[str]]:
-    """:func:`_classify_declared_targets` over the include closure of ``decl``."""
-    included = _included_elements(netlist_path, decl.includes)
-    return _classify_declared_targets(decl, included, targets)
-
-
-def _classify_declared_targets(
-    decl: _NetlistDeclarations, included: set[str] | None, targets: list[str]
-) -> tuple[dict[str, list[str]], list[str]]:
-    """Return parameter-only targets with source hints, and unknown supply names.
-
-    ``included`` is the element names of the include closure, ``None`` when it
-    could not be resolved. An incomplete include closure cannot establish that
-    an element is absent. Hierarchical names can address elements outside the
-    top-level scan.
-    """
-    if included is None:
-        return {}, []
-    elements = decl.elements | included
-    param_only: dict[str, list[str]] = {}
-    unknown: list[str] = []
-    for target in targets:
-        name = target.strip().lower()
-        if name in elements:
-            continue
-        if name in decl.params:
-            pattern = re.compile(rf"(?<![a-z0-9_]){re.escape(name)}(?![a-z0-9_])")
-            param_only[target] = sorted(
-                source
-                for source, spec in decl.voltage_specs.items()
-                if pattern.search(spec)
-            )
-        elif "." not in name:
-            unknown.append(target)
-    return param_only, unknown
 
 
 def _param_target_hint(param: str, sources: list[str]) -> str:
@@ -5358,9 +5153,9 @@ def _validate_supply_override_targets(
                 "source as a plain DC value, or remove it from "
                 "corners.supply_v" + hint
             )
-    param_only, unknown = _classify_supply_targets(
-        netlist_path, _netlist_declarations(text), targets
-    )
+    decl = _netlist_declarations(text)
+    included = _included_elements(netlist_path, decl.includes)
+    param_only, unknown = _classify_declared_targets(decl, included, targets)
     for target, sources in param_only.items():
         raise SimError(
             f"corners.supply_v key {target!r} names a .param, not a source: "
@@ -5391,7 +5186,7 @@ def _validate_param_targets(
     ngspice's ``alterparam`` of an unknown name only logs ``parameter ... not
     found`` and carries on, which would let every corner simulate the
     nominal value and pass. Lexical, with the same conclusiveness rule as
-    :func:`_classify_supply_targets`: the scan covers the top-level file
+    :func:`_classify_declared_targets`: the scan covers the top-level file
     and its resolved ``.include``/``.lib`` closure, and when any reference
     cannot be read nothing is reported here -- :func:`_run_corner` still
     fails the corner if the engine itself rejects the target. A name only

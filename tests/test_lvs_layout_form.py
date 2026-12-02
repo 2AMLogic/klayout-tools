@@ -19,8 +19,10 @@ import pytest
 
 from helpers.librelane_corpus import corpus_root, requires_corpus
 from klayout_tools import lvs as lvs_module
-from klayout_tools import lvs_layout_form
+from klayout_tools import lvs_layout_form, pdk
+from klayout_tools.cli import main
 from klayout_tools.lvs import LvsError, rerun_lvs_report, run_lvs
+from test_lvs_layout_form_netgen import netgen_info, validate_schema
 
 PLAIN_REF = """
 .subckt inv A Y VPWR VGND
@@ -373,3 +375,115 @@ def test_aes_layout_converts_and_reaches_the_comparison(tmp_path):
     assert coverage["PFET"]["layout_devices"] == 997
     assert coverage["NFET"]["compared"] == ["L", "W"]
     assert report["layout_conversion"]["form"] == "subckt-call"
+
+
+LIBRELANE_EQUATE_TCL = """\
+foreach cell $cells1 {
+    set layout $cell
+    while {[regexp {([A-Z][A-Z0-9]_)(.*)} $layout match prefix cellname]} {
+        if {([lsearch $cells2 $cell] < 0) && ([lsearch $cells2 $cellname] >= 0)} {
+            equate classes "-circuit2 $cellname" "-circuit1 $cell"
+        }
+        set layout $cellname
+    }
+}
+"""
+
+
+@requires_corpus("step-unit-tests")
+def test_aes_netgen_matches_clean_and_catches_grounded_buffer_and_library_drift(
+    tmp_path, capsys
+):
+    import shutil
+
+    binary, version = netgen_info()
+    if binary is None:
+        pytest.skip("netgen is not installed on this machine")
+    if version is None or version < (1, 5, 316):
+        pytest.skip(
+            f"Netgen {'.'.join(map(str, version)) if version else 'unknown'}: "
+            "the 50,580-instance hierarchical AES compare requires >= 1.5.316"
+        )
+    try:
+        pdk_setup = pdk.netgen_setup_file(variant="sky130A")
+    except pdk.PdkNotFoundError as exc:
+        pytest.skip(str(exc))
+    if pdk_setup is None:
+        pytest.skip("sky130A install ships no netgen setup file")
+
+    case = corpus_root("step-unit-tests") / CASE
+    lib_dir = tmp_path / "libs"
+    lib_dir.mkdir()
+    lib_names = [
+        "sky130_ef_sc_hd__decap_12.spice",
+        "sky130_ef_sc_hd__fill_12.spice",
+        "sky130_ef_sc_hd__fill_4.spice",
+        "sky130_ef_sc_hd__fill_8.spice",
+        "sky130_fd_sc_hd.spice",
+    ]
+    copied_libs = []
+    for lib_name in lib_names:
+        dst = lib_dir / lib_name
+        shutil.copyfile(case / lib_name, dst)
+        copied_libs.append(str(dst))
+
+    setup_path = tmp_path / "librelane_setup.tcl"
+    setup_path.write_text(
+        f"set ::env(MAGIC_EXT_USE_GDS) 1\nsource {pdk_setup}\n{LIBRELANE_EQUATE_TCL}",
+        encoding="utf-8",
+    )
+    layout_text = (case / "aes_core.spice").read_text(encoding="utf-8")
+    assert FAULT_FROM in layout_text
+
+    def make_req(name: str, spice_text: str) -> Path:
+        req = _aes_request(tmp_path, name, spice_text)
+        req["engine"] = "netgen"
+        req["reference"]["pin_order_files"] = copied_libs
+        req["options"] = {"netgen_setup": str(setup_path)}
+        req_file = tmp_path / f"{name}_req.json"
+        req_file.write_text(json.dumps(req), encoding="utf-8")
+        return req_file
+
+    clean_req = make_req("aes_clean", layout_text)
+    saved_report = tmp_path / "aes_clean_report.json"
+    assert (
+        main(["lvs", str(clean_req), "-o", str(saved_report), "--format", "json"]) == 0
+    )
+    clean = json.loads(capsys.readouterr().out)
+    assert clean["status"] == "match" and clean["error_count"] == 0
+    assert len(clean["provenance"]["pin_order_sources"]) == 5
+    assert all("sha256" in s for s in clean["provenance"]["pin_order_sources"])
+    validate_schema(clean)
+
+    fault_req = make_req("aes_fault", layout_text.replace(FAULT_FROM, FAULT_TO, 1))
+    assert main(["lvs", str(fault_req), "--format", "json"]) == 3
+    fault = json.loads(capsys.readouterr().out)
+    assert fault["status"] == "mismatch"
+    assert fault["category_error_counts"] == {"net.unmatched": 1}
+    validate_schema(fault)
+
+    # Library-hash fast --check on the saved AES report: intact -> drifted -> missing.
+    main_lib = lib_dir / "sky130_fd_sc_hd.spice"
+    intact_bytes = main_lib.read_bytes()
+    assert main(["lvs", "--check", str(saved_report), "--format", "json"]) == 0
+    capsys.readouterr()
+
+    lib_text = intact_bytes.decode("utf-8")
+    buf_pos = lib_text.index(".subckt sky130_fd_sc_hd__buf_1 ")
+    main_lib.write_text(
+        lib_text[:buf_pos] + lib_text[buf_pos:].replace("w=520000u", "w=1040000u", 1),
+        encoding="utf-8",
+    )
+    assert main(["lvs", "--check", str(saved_report), "--format", "json"]) == 3
+    drift = json.loads(capsys.readouterr().out)
+    assert any(
+        c.get("file") == str(main_lib) and not c["match"] for c in drift["checks"]
+    )
+
+    main_lib.unlink()
+    assert main(["lvs", "--check", str(saved_report), "--format", "json"]) == 4
+    capsys.readouterr()
+
+    main_lib.write_bytes(intact_bytes)
+    assert main(["lvs", "--check", str(saved_report), "--format", "json"]) == 0
+    capsys.readouterr()

@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     import klayout.db as kdb
 
 from ._common_params import (
+    DynamicPCellAttrs,
     declare_cut_and_metal_params,
     declare_device_well_enclosure,
     declare_mos_array_extra_params,
@@ -26,6 +27,7 @@ from ._common_params import (
     declare_well_present,
     union_box,
 )
+from ._diff_pair_dummy import declare_diff_pair_dummy_params, draw_pcell_dummy_marks
 
 
 def _ring_well_mark_box(
@@ -78,6 +80,7 @@ def _diff_pair_pcell_layout(pcell: Any) -> dict[str, Any]:
         tap_reach_um=_pcell_tap_reach_um(pcell),
         strap_splits=pcell.strap_splits,
         strap_grid_um=pcell.mfg_grid_um,
+        dummy=pcell.dummy,
     )
 
 
@@ -132,7 +135,7 @@ def _build_diff_pair_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
 
     from ._ring_shapes import _draw_composed_guard_ring
 
-    class _DiffPairPCell(kdb.PCellDeclarationHelper):
+    class _DiffPairPCell(DynamicPCellAttrs, kdb.PCellDeclarationHelper):
         """Differential pair / current mirror cell (spike section 4's
         family 4): two matched devices, each split into ``splits``
         sub-instances, interleaved in a true common-centroid cross-quad
@@ -151,10 +154,31 @@ def _build_diff_pair_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         docstring and :data:`_PDK_VOLTAGE_FLAVOR_LAYERS` for the flavour
         names each PDK family recognises."""
 
-        # Declared via ``self.param("mfg_grid_um", ...)`` below; the
-        # PCellDeclarationHelper stubs cannot see it, so annotate for mypy.
+        # Declared via ``self.param(...)`` below; annotated so mypy checks
+        # the real types (a misspelled attribute is an ``attr-defined``
+        # error).
         mfg_grid_um: float
         device_well_enclosure_um: float
+        active_layer: kdb.LayerInfo
+        add_guard_ring: bool
+        contact_fixed_size_um: float
+        contact_layer: kdb.LayerInfo
+        flavor: str
+        l_um: float
+        metal_layer: kdb.LayerInfo
+        poly_layer: kdb.LayerInfo
+        sd_implant_layer: kdb.LayerInfo
+        sd_implant_min_space_um: float
+        sd_implant_present: bool
+        splits: int
+        strap_metal_layer: kdb.LayerInfo
+        strap_via_layer: kdb.LayerInfo
+        tap_layer: kdb.LayerInfo
+        voltage_flavor_mark_margin_um: float
+        voltage_flavor_mark_present: bool
+        w_um: float
+        well_layer: kdb.LayerInfo
+        well_present: bool
 
         def __init__(self) -> None:
             super().__init__()
@@ -182,6 +206,7 @@ def _build_diff_pair_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 default=2,
             )
             declare_mos_array_extra_params(self, kdb)
+            declare_diff_pair_dummy_params(self, kdb)
             self.param(
                 "add_guard_ring",
                 self.TypeBoolean,
@@ -345,7 +370,10 @@ def _build_diff_pair_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             li_strap_via = self.layout.layer(self.strap_via_layer)
             info = _diff_pair_pcell_layout(self)
             unit_boxes = info["unit"]["boxes_um"]
-            for c in info["cells"]:
+            # Active units plus the flanking dummies (issue #8609): the same
+            # unit device, so every device-level layer below covers both.
+            drawn_cells = info["cells"] + info["dummy_cells"]
+            for c in drawn_cells:
                 for role, li in (
                     ("active", li_active),
                     ("poly", li_poly),
@@ -365,7 +393,7 @@ def _build_diff_pair_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             # device's own active body, mirroring mos_array's own treatment.
             if self.sd_implant_present:
                 li_sd_implant = self.layout.layer(self.sd_implant_layer)
-                for c in info["cells"]:
+                for c in drawn_cells:
                     _insert_boxes(
                         self.cell,
                         li_sd_implant,
@@ -378,7 +406,7 @@ def _build_diff_pair_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                     self.cell,
                     li_sd_implant,
                     dbu,
-                    getattr(self, "sd_implant_min_space_um"),  # noqa: B009
+                    self.sd_implant_min_space_um,
                 )
 
             # Shared device-pair-footprint box (well margin), used by the
@@ -441,6 +469,8 @@ def _build_diff_pair_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                     dbu,
                     info,
                 )
+
+            draw_pcell_dummy_marks(self, info)
 
             # Tap pads (issue #3648): see `_MosArrayPCell.produce_impl`.
             _draw_pcell_tap_pads(self, info["tap_pads"], li_metal, li_contact)
