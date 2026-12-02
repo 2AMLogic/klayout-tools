@@ -137,6 +137,7 @@ For every `device_groups[]` entry, this module resolves the `params` a
    | `diff_pair` | MOS `L`, `W` | `l_um`, `w_um` (per-unit — see below) |
    | `esd_device` | MOS `L`, `W` | `l_um`, `finger_width_um` |
    | `res_array` | resistor `L`, `W` | `length_um`, `width_um` |
+   | `cap_array` | capacitor `A`, `P` (solved — see below) | `plate_w_um`, `plate_h_um` |
 
    A digest value of exactly `0.0` (KLayout's own structural default for
    an unset device-class parameter — e.g. a resistor written in the bare
@@ -148,16 +149,37 @@ For every `device_groups[]` entry, this module resolves the `params` a
    netlist-derived sizing at all — a real schematic-flow bipolar device
    (sky130's fixed-geometry `pnp_05v5` family) carries no length/width
    call-site parameter to derive from. `resistor_strip`, `guard_ring`,
-   `cap_array`, and `bond_pad` get none either — `resistor_strip` draws its
+   and `bond_pad` get none either — `resistor_strip` draws its
    whole unit-resistor string as **one** 2-port cell with no per-device
    mapping to derive from (its DRC-clean successor `res_array` is the
-   generator to use for a real netlist-driven block); the other three are
+   generator to use for a real netlist-driven block); the other two are
    enclosure/boundary generators with no per-device sizing concept.
 
    When a group's devices disagree on a netlist-derived value (a
    pathological case — every unit in a matched group should share the same
    schematic sizing), the first device's value wins and every disagreement
    is recorded in `warnings[]`, never silently averaged or dropped.
+
+   `cap_array`'s plate is *solved* rather than copied (issue #8615). The
+   digest does not carry a capacitor's `W`/`L`: `netlist_normalize` converts
+   a subcircuit-call capacitor's `W`/`L` into plate area `A = W*L` and
+   perimeter `P = 2*(W+L)` (the same pair `klt extract` reports for a drawn
+   capacitor), so the unit plate is solved back from that pair — `w + h = P/2`
+   and `w*h = A` give `w, h = (s ∓ √(s² − 4A)) / 2` with `s = P/2`. The
+   digest keeps no record of which of `W`/`L` was which, so **the larger
+   root is always `plate_w_um`**: a `W=9 L=9` capacitor resolves
+   `plate_w_um=9.0`, `plate_h_um=9.0`, and a `W=4 L=10` capacitor
+   (`A=40`, `P=28`) resolves `plate_w_um=10.0`, `plate_h_um=4.0`. When no
+   plate is derivable — `A` or `P` is `0.0`/absent (a bare
+   `C<name> n1 n2 <farads>` card, or a class whose digest exposes neither)
+   or the pair admits no rectangle (`A` above the square's `(P/4)²`) — the
+   generator default (or a `params` override) stays and a `warnings[]`
+   entry names the device and why; the exit code is unchanged. A
+   `cap_array` **bank** — `connect: "parallel"` or `stack: 2`, which draws
+   its `num` units as *one* two-terminal capacitor of `num × C_unit` — is
+   likewise not derived from (its netlist `A`/`P` describe the whole bank,
+   not a unit plate) and carries a `warnings[]` entry saying to set
+   `plate_w_um`/`plate_h_um` explicitly.
 
    `diff_pair`'s `w_um` `klt gen` param is the width of one **unit
    sub-instance**, not the matched device as a whole — `_diff_pair_layout()`
@@ -437,7 +459,7 @@ execution's terminal step *is* a composition:
 | `unrouted_nets[]` | array\<string\> | Straight from `gen-compose.compose()` — every placed group, but this net's pins could not all be connected (includes both `status: "partial"` and `status: "unrouted"` nets, #1169 — see [`gen-compose.md`](gen-compose.md) for the distinction). |
 | `unrouted_reasons[]` | array\<object\> | Additive (#4966): one `{"net", "reason"}` per `unrouted_nets[]` entry, parsed from `compose()`'s `drc_hints.notes` `net '<n>' could not be routed: <reason>` lines, so a caller sees *why* a net failed. Always present, empty when nothing is unrouted. |
 | `unmapped_netlist_nets[]` | array\<string\> | **The one field with no `gen-compose` analogue.** Every digest net that resolved to *zero* `device_groups[]` ports — including a deliberately unrouted supply net (`VDD`/`VSS`-style) or a BJT collector terminal, which stays deliberately unmapped — a MOS bulk net is bound group-level since #5546, so it only lands here when its group reported no tie port; see "Connectivity derivation". Always present, empty when every netlist net touching a declared group's devices resolved to at least one port. No `netlist.ignore_nets[]`-style opt-out exists — a caller judges an entry here benign or not; nothing is silently dropped. |
-| `warnings[]` | array\<string\> | A netlist port with no mapped device port (no pin label written, #4966), netlist-derived-vs-override parameter divergences, abutment-overrides-rows notices, connectivity-derivation degradations (an index past a suffix's candidate list), a resolved-generator-output-vs-declared-`device_class` mismatch (issue #1731 — see "Scope decisions" below), plus `gen-compose.compose()`'s own warnings (e.g. an `"explicit"`-placement clearance advisory). |
+| `warnings[]` | array\<string\> | A netlist port with no mapped device port (no pin label written, #4966), netlist-derived-vs-override parameter divergences, a `cap_array` plate the netlist could not size (zero/inconsistent `A`/`P`) or was not derived for (a `connect: "parallel"`/`stack: 2` bank, #8615), abutment-overrides-rows notices, connectivity-derivation degradations (an index past a suffix's candidate list), a resolved-generator-output-vs-declared-`device_class` mismatch (issue #1731 — see "Scope decisions" below), plus `gen-compose.compose()`'s own warnings (e.g. an `"explicit"`-placement clearance advisory). |
 
 ## Pin labels and supported scope (mixed-device sky130 blocks)
 
