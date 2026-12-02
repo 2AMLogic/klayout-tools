@@ -367,6 +367,7 @@ from .extract_report_canonicalize import (
 from .extract_report_canonicalize import (
     normalized_netlist_sha256 as normalized_netlist_sha256,
 )
+from .extract_resistor_well import register_resistor_wells, resistor_bulk
 from .extract_spef import (
     DefNetConnections,
     _renamed_def_name,
@@ -6864,15 +6865,20 @@ def _extract_netlist(
 
     # Drawn resistors: `R` the recognised segment, `C` the contacted head
     # region (the conductor it was cut from, already in the graph below). The
-    # body is never `connect`ed: that is what stops it being a short.
+    # body is never `connect`ed: that is what stops it being a short. `W` is
+    # the substrate placeholder, or an inside-well entry's well (#8355).
+    resistor_wells = register_resistor_wells(
+        l2n, layout, top_cell, deck, contact, flavour_body, (r[0] for r in resistors)
+    )
     for index, (spec, body, terminal, split) in enumerate(resistors):
         l2n.register(body, f"res{index}_body")
+        bulk = resistor_bulk(spec, nfet_body, resistor_wells)
         if split is not None:
             _split_terminal.extract_device(l2n, index, spec, body, terminal, split)
-        elif spec.bulk_to_substrate:
+        elif bulk is not None:
             l2n.extract_devices(
                 kdb.DeviceExtractorResistorWithBulk(spec.name, spec.sheet_rho_ohm_sq),
-                {"R": body, "C": terminal, "W": nfet_body},
+                {"R": body, "C": terminal, "W": bulk},
             )
         else:
             l2n.extract_devices(
@@ -6968,18 +6974,11 @@ def _extract_netlist(
         l2n.connect(tap)
         l2n.connect(nwell, tap)
         l2n.connect(tap, contact)
-        # Substrate-tie slice of `tap` (issue #490): `tap_substrate` is a
-        # *different*, ordinary (non-device-terminal) registered layer than
-        # `tap` above, even though its geometry -- where present -- is a
-        # literal subset of it, so it needs its own `contact` connection to
-        # join the same metal-routed net a tap ring's shapes reach via
-        # `tap`/`contact` above. Safe to `connect()` normally here (unlike
-        # `nfet_body` above): `tap_substrate` is never passed to
-        # `extract_devices` as a terminal. Split by isolated region (issue
-        # #1128): `tap_substrate_outside` is `tap_substrate` itself when
-        # `isolation_islands` is empty, so this is a no-op change in the
-        # common case; each `tap_substrate_isolated` slice gets its own
-        # `contact` connection the same way.
+        # Substrate-tie slice of `tap` (issue #490): a separate registered
+        # layer (a geometric subset of `tap`), so it needs its own `contact`
+        # connection to join the tap ring's routed net. Safe to `connect()`
+        # (unlike `nfet_body`): it is never a device terminal. Split per
+        # isolated region (#1128); a no-op without `isolation_islands`.
         l2n.connect(tap_substrate_outside, contact)
         for isolated_slice in tap_substrate_isolated:
             l2n.connect(isolated_slice, contact)

@@ -1505,8 +1505,13 @@ drawing the *same* layer/datatype numbers each family's own curated
 (`klayout_tools.decks.sky130`'s `sky130_fd_pr__model__cap_mim`;
 `klayout_tools.decks.sg13g2`'s `cap_cmim`; `klayout_tools.decks.gf180mcu`'s
 `cap_mim_2f0_m4m5_noshield`), never a second, private layer map.
-Each unit gets two ports: `C<i>_BOT` on the bottom-plate conductor's
-local-left edge, and `C<i>_TOP` on the escape pad, due north of the unit cell
+Each unit gets two ports: `C<i>_BOT` on the bottom-plate conductor, inset
+half the bottom plate's left margin in from its left edge (`margin / 2`:
+0.25 µm on sky130, 0.30 µm on sg13g2, 0.53 µm on gf180mcu — so a via-drop
+landing pad centred on the port, half-width 0.245 µm / 0.21 µm / 0.21 µm,
+stays inside the plate; on the edge itself half of it hung outside, which
+the PDK's own `sky130A.lydrc` reports as `m3.3ab`, #8616), and `C<i>_TOP`
+on the escape pad, due north of the unit cell
 and clear of the bottom plate's own footprint — unlike the via/landing-pad
 centre directly over the bottom plate, a via stack landed at `C<i>_TOP`
 (following the family's own metal/via stack) does not touch, let alone
@@ -1673,9 +1678,15 @@ node, named `CTERM` — the connection is electrical, not just a clean stream
 (a riser that misses the plate passes DRC and shows up only as an extra
 dangling node in the extracted netlist). Naming `C0_BOT` (met3) instead does
 the same with one hop fewer, landing on the capacitor's bottom plate and
-leaving the top plate its own distinct node. Both directions are pinned by
+leaving the top plate its own distinct node — the met3 landing pad sits
+wholly inside the plate, since `C0_BOT` is inset `margin / 2` from its
+edge (#8616). Both directions are pinned by
 `test_compose_lands_cap_array_terminal_on_li1_via_ladder` in
-`tests/test_gen_compose_cap_ladder.py`.
+`tests/test_gen_compose_cap_ladder.py`. Each identical landing-pad box is
+inserted once per composed cell, however many ladder hops or legs share it
+(#8616): the intermediate level two neighbouring hops both land is one
+shape, not two, and a pin several legs land on carries one pad, not one
+per leg.
 
 **Verified end to end on sky130 only.** `gf180mcu`'s and `sg13g2`'s terminal
 levels are members of their own decks' `metals` stacks too, so the same
@@ -1685,8 +1696,8 @@ DRC-cleanliness or extracted connectivity on those upper levels. Treat a
 non-sky130 composition as unproven until it is.
 
 **Mind the terminal's declared direction when placing the neighbour.**
-`C<i>_BOT` faces `180` (due west, off the bottom plate's left edge) and
-`C<i>_TOP` faces `90` (due north, off the escape pad), so the neighbour has
+`C<i>_BOT` faces `180` (due west, from just inside the bottom plate's left
+edge) and `C<i>_TOP` faces `90` (due north, off the escape pad), so the neighbour has
 to sit on the faced side with a channel wide enough for the backbone's
 midpoint jog — hence `"explicit"` placement at a 10µm gap, rather than
 a tight `"row"`. Crowding the capacitor instead gets the net rejected for
@@ -1704,8 +1715,9 @@ top plate, and straps them all with one top-plate-metal rectangle that also
 runs a stub north to a landing pad clear of the bottom plate. The report then
 has:
 
-- **two ports**, `C_BOT` (the shared bottom plate's left edge) and `C_TOP`
-  (the escape pad) instead of `C<i>_BOT`/`C<i>_TOP` per unit;
+- **two ports**, `C_BOT` (the shared bottom plate, inset `margin / 2` from
+  its left edge like `C<i>_BOT`) and `C_TOP` (the escape pad) instead of
+  `C<i>_BOT`/`C<i>_TOP` per unit;
 - `device_count: 1`; `drc_hints.matched_group_id` is still `cap_array:<num>`;
 - an `expected` object: `capacitance_f` = `num × (area_cap · W · H +
   perim_cap · 2 · (W + H))` from the extraction deck's `CapacitorDevice`

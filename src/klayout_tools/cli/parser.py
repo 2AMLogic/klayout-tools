@@ -17,7 +17,6 @@ from ..equiv import SUPPORTED_SIM_BACKENDS
 from ..render import DEFAULT_HEIGHT, DEFAULT_WIDTH
 from . import (
     arith_gen_cmd,
-    array_check_cmd,
     cell_hash_cmd,
     cells_cmd,
     clip_cmd,
@@ -92,6 +91,7 @@ from .parser_functional_verification import add_functional_verification_parser
 from .parser_netlist import add_netlist_parser
 from .parser_pex import add_pex_parser
 from .parser_sim import add_sim_parser
+from .parsers.array_check import add_array_check_parser
 from .parsers.components import add_components_parser
 from .parsers.deck import add_deck_parser
 from .parsers.em import add_em_parser
@@ -242,7 +242,7 @@ def create_parser() -> argparse.ArgumentParser:
     keepout_check_cmd.add_parser(subparsers, _add_format_arg)
     route_cmd.add_parser(subparsers, _add_format_arg)
     fill_cmd.add_parser(subparsers, _add_format_arg)
-    _add_array_check_parser(subparsers)
+    add_array_check_parser(subparsers, _add_format_arg)
     _add_tap_distance_parser(subparsers)
 
     _add_layout_metrics_parser(subparsers)
@@ -4003,71 +4003,6 @@ def _add_seam_check_parser(subparsers: argparse._SubParsersAction) -> None:
     )
     _add_format_arg(seam_parser)
     seam_parser.set_defaults(func=seam_check_cmd.run)
-
-
-def _add_array_check_parser(subparsers: argparse._SubParsersAction) -> None:
-    """Register the ``array-check`` verb: symmetry and abutment of a cell array."""
-    p = subparsers.add_parser(
-        "array-check",
-        help="assert mirror/translation symmetry and pitch abutment of a cell array",
-        description=(
-            "Assert structural regularity of a cell array: layer-by-layer "
-            "mirror or translation symmetry (XOR residual per layer) and/or "
-            "abutment of the unit-cell placements at a declared pitch and "
-            "count, checked per lane against a seam gap derived from the pitch. "
-            "Purely geometric; fully headless via KLayout's batch database API. "
-            "See docs/cli/array-check.md."
-        ),
-    )
-    p.add_argument("file", help="path to a GDSII or OASIS layout file")
-    p.add_argument(
-        "--cell",
-        default=None,
-        help=(
-            "symmetry: root cell to flatten (default: every top cell); "
-            "abutment: the unit cell whose placements are checked"
-        ),
-    )
-    p.add_argument(
-        "--layers",
-        default=None,
-        help=(
-            "symmetry layer set: a path to a JSON file or an inline JSON array "
-            "of [layer, datatype] pairs. Required with --mirror-axis/--translate."
-        ),
-    )
-    p.add_argument(
-        "--mirror-axis",
-        choices=("x", "y"),
-        default=None,
-        help="mirror about the line x = AT ('x') or y = AT ('y'); needs --at",
-    )
-    p.add_argument("--at", default=None, help="mirror line coordinate in um")
-    p.add_argument(
-        "--translate",
-        default=None,
-        help="translation symmetry vector 'dx,dy' in um (exclusive with --mirror-axis)",
-    )
-    p.add_argument(
-        "--tolerance",
-        default=None,
-        help="ignore deviations below this many um (default 0)",
-    )
-    p.add_argument("--pitch", default=None, help="abutment pitch in um (> 0)")
-    p.add_argument("--count", default=None, help="expected placements per lane")
-    p.add_argument(
-        "--direction",
-        choices=("x", "y"),
-        default="x",
-        help="array direction for the abutment check (default x)",
-    )
-    p.add_argument(
-        "--top",
-        default=None,
-        help="top cell to check when the stream has more than one; omit for all",
-    )
-    _add_format_arg(p)
-    p.set_defaults(func=array_check_cmd.run)
 
 
 def _add_erc_parser(subparsers: argparse._SubParsersAction) -> None:

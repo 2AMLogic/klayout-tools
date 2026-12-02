@@ -8,6 +8,8 @@
       "description": "`klt arith_gen` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.arith_gen",
+        "klayout_tools.arith_gen_graph",
+        "klayout_tools.arith_gen_verilog",
         "klayout_tools.cli.arith_gen_cmd"
       ]
     },
@@ -361,6 +363,7 @@
         "klayout_tools.extract_resistance_graph",
         "klayout_tools.extract_resistance_graph_caps",
         "klayout_tools.extract_resistance_network",
+        "klayout_tools.extract_resistor_well",
         "klayout_tools.extract_terminal_topology",
         "klayout_tools.extract_spef",
         "klayout_tools.extract_spef_block",
@@ -542,7 +545,10 @@
       "description": "`klt array_check` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.array_check",
-        "klayout_tools.cli.array_check_cmd"
+        "klayout_tools.array_check_request",
+        "klayout_tools.array_check_row",
+        "klayout_tools.cli.array_check_cmd",
+        "klayout_tools.cli.parsers.array_check"
       ]
     },
     "keepout_check": {
@@ -654,6 +660,7 @@
         "klayout_tools.lvs_short_nets",
         "klayout_tools.lvs_stack_analysis",
         "klayout_tools.lvs_stack_normalise",
+        "klayout_tools.lvs_substrate",
         "klayout_tools.lvs_supply",
         "klayout_tools.lvs_supply_universe",
         "klayout_tools.lvs_timeout",
@@ -726,6 +733,7 @@
         "klayout_tools.decks.asap7_v123_gaps",
         "klayout_tools.decks.extraction",
         "klayout_tools.decks.extraction_inductor",
+        "klayout_tools.decks.extraction_resistor_well",
         "klayout_tools.decks.finfet",
         "klayout_tools.decks.gf180mcu",
         "klayout_tools.decks.gf180mcu_bond_pad",
@@ -1157,6 +1165,7 @@
         "klayout_tools.sim_batch_contract_worker",
         "klayout_tools.sim_batch_reattach",
         "klayout_tools.sim_ac_waveform",
+        "klayout_tools.sim_batch_complete",
         "klayout_tools.sim_batch_history",
         "klayout_tools.sim_batch_resume",
         "klayout_tools.sim_batch_resume_status",
@@ -2413,6 +2422,12 @@
       "exporter": "klayout_tools._paths",
       "symbol": "_resolve_relative",
       "reason": "Issue #6778: the derived regrade request rewrites its path-bearing refs absolute against the original request's directory, the same helper sim.py itself imports; promote to a public name with the other _paths importers."
+    },
+    {
+      "consumer": "klayout_tools.lvs_substrate",
+      "exporter": "klayout_tools.extract_detect_substrate_label",
+      "symbol": "_is_synthesized_substrate_net_name",
+      "reason": "Issue #8325: the one rule for which net names are the deck's synthesized substrate identities (substrate_net, substrate_net_iso<n>) -- its own docstring warns against a second copy drifting; promote to public with the other extract importers."
     }
   ],
   "legacy_exceptions": {

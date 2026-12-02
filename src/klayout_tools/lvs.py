@@ -316,7 +316,7 @@ from .lvs_reference_stage import _read_reference_stage
 from .lvs_replay import (
     _anchor_top_level_pins_replay_options,
     _combine_devices_max_attempts_replay_options,
-    _constant_nets_replay_hints,
+    _hints_replay,
     _layout_conversion_echo,  # noqa: F401 (re-export: lvs_report)
     _layout_conversion_replay,
     _omit_mismatches_replay,
@@ -1343,10 +1343,10 @@ def run_lvs(
     placeholder_excluded: set[tuple[str, str]] = set()
     deck_narrowed: set[tuple[str, str]] = set()
     compare_scoped_narrowed: set[tuple[str, str]] = set()
-    # Issue #1998: populated only for `engine == "klayout"` -- the `netgen`
-    # branch below rejects any `request.hints` outright (no equivalent hook
-    # in that engine's scope), so this stays empty for every netgen run.
+    # Issue #1998/#8670: populated only for `engine == "klayout"` -- the netgen
+    # branch has no hints hook and rejects them outright, so both stay empty there.
     equivalent_pins_applied: dict[str, list[list[str]]] = {}
+    same_nets_hints: list[tuple[str, str]] = []
     # Issue #2692: populated only for `engine == "klayout"` (the netgen engine has no
     # `same_nets` equivalent -- `_parse_anchor_top_level_pins` already rejected an
     # explicit opt-in there), and only when anchoring is enabled for this reference
@@ -1762,6 +1762,7 @@ def run_lvs(
         extracted_netlist_path=extracted_netlist_path,
         equivalent_pins_applied=equivalent_pins_applied,
         constant_bindings=constant_bindings,
+        same_nets_hints=same_nets_hints,
         power_connectivity=power_connectivity,
         body_verification=body_verification,
         anchor_top_level_pins=anchor_top_level_pins,
@@ -2145,9 +2146,8 @@ def _reconstruct_lvs_request(
     options.update(stack_replay_options(echoed))  # Issue #8191
     if options:
         request["options"] = options
-    # Issue #3014: replay the applied `hints.constant_nets` bindings; other
-    # hints are not echoed and stay best-effort (see the docstring).
-    request.update(_constant_nets_replay_hints(committed))
+    # Issues #3014/#8670: replay the echoed `hints.constant_nets`/`same_nets` pairs.
+    request.update(_hints_replay(committed))
     # Issue #5610: replay the omission from the committed report's own
     # `mismatches_omitted` echo, the way `klt erc --rerun` replays
     # `antenna_tables_omitted` (`erc.py`) -- without it a compacted report

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING, Any
 
+from .lvs_replay import _same_nets_echo
 from .pdk_root_token import tokenise_pdk_path
 
 if TYPE_CHECKING:
@@ -81,6 +82,7 @@ def assemble_lvs_report(
     extracted_netlist_path: Any,
     equivalent_pins_applied: Any,
     constant_bindings: Any,
+    same_nets_hints: Any = (),
     power_connectivity: Any,
     body_verification: Any,
     anchor_top_level_pins: Any,
@@ -364,10 +366,11 @@ def assemble_lvs_report(
         # always-present-but-nullable convention for an optional dict-shaped
         # echo -- never a spuriously present empty `{}`.
         "hints_applied": (equivalent_pins_applied if equivalent_pins_applied else None),
-        # Issue #3014: the `hints.constant_nets` bindings applied
-        # (`{constant: layout net}`), `null` when none -- the echo `--rerun`
-        # replays, like `hints_applied` above.
+        # Issues #3014/#8670: the applied `hints.constant_nets` bindings
+        # (`{constant: layout net}`) and the declared `hints.same_nets` pairs
+        # -- the echoes `--rerun` replays; `null`/absent when none.
         "constant_nets_applied": _constant_nets_echo(constant_bindings),
+        **_same_nets_echo(same_nets_hints),
         "status": status,
         # Issue #1952: the power/ground half of a `reference.form:
         # "gate-level-verilog"` compare, reported as its own verdict beside
