@@ -2534,7 +2534,7 @@ def _channel_width_reason(
     channel between the two blocks. When both ports face x and their y differs
     (a vertical jog is required), the channel is the horizontal gap;
     symmetric for both-y. Only meaningful for distinct blocks (a self-net has
-    no inter-block channel).
+    no inter-block channel). Allow 1e-9 um for roundoff in bbox subtraction.
 
     Skipped entirely when the caller supplies ``waypoints_um`` (#634), for the
     same reason the #461 recessed-stub lift is: this heuristic is a statement
@@ -2555,11 +2555,6 @@ def _channel_width_reason(
         return None
     bbox_a = placed_bboxes_um[pin_a["block"]]
     bbox_b = placed_bboxes_um[pin_b["block"]]
-    # ``gap`` is a float subtraction of two placed bbox edges, so a channel
-    # that is exactly ``width_um`` by construction can land a hair below it
-    # (16.41 - 16.01 == 0.3999999999999986). Compare with the same absolute
-    # 1e-9 tolerance as the route-width floor checks in ``gen_compose`` so such
-    # a channel is accepted rather than rejected as "only 0.4um" wide (#8661).
     if va[1] == 0 and vb[1] == 0 and abs(a[1] - b[1]) > 1e-9:
         gap = _block_gap_um(bbox_a, bbox_b, axis="x")
         if 0.0 <= gap < width_um - 1e-9:
