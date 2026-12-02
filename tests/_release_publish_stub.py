@@ -118,6 +118,8 @@ def publish(
     render: object = RENDERED,
     drc: object = CLEAN,
     track: bool = True,
+    representation: str = "file",
+    tag: str = TAG,
     modify: bool = False,
     change_after_verbs: bool = False,
     producer_digest: bool = True,
@@ -152,9 +154,23 @@ def publish(
         ).strip()
 
     git("init", "-q")
+    layout = work / LAYOUT
+    if representation == "lfs":
+        oid = hashlib.sha256(COMMITTED).hexdigest()
+        layout.write_text(
+            "version https://git-lfs.github.com/spec/v1\n"
+            f"oid sha256:{oid}\nsize {len(COMMITTED)}\n"
+        )
+    elif representation == "symlink":
+        target = layout.with_suffix(".tracked")
+        layout.rename(target)
+        layout.symlink_to(target.name)
+        git("add", str(target.relative_to(work)))
     git("add", LAYOUT if track else "README.md")
     git("commit", "-qm", "base")
     sha = git("rev-parse", "HEAD")
+    if representation == "lfs":
+        layout.write_bytes(COMMITTED)
     if modify:
         (work / LAYOUT).write_bytes(MODIFIED)
 
@@ -176,7 +192,7 @@ def publish(
         **os.environ,
         "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}",
         "GH_TOKEN": "stub-token",
-        "TAG": TAG,
+        "TAG": tag,
         "LAYOUT_SHA256": measured if producer_digest else "",
         "RENDER_EXIT_CODE": "0",
         "DRC_REPORT_CURRENT": "true",

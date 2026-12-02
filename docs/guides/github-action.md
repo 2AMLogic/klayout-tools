@@ -135,9 +135,9 @@ The release notes are rewritten from what *this run* produced:
 - the **commit** (`github.sha`, with the event name — on `pull_request` that
   is the merge commit), the **layout path**, and the layout's **SHA-256**.
   The verb step records the layout digest while producing the results. The
-  publisher compares that digest with the commit's copy and
-  says so when they differ, so a generated or locally modified layout is
-  never described as "the layout at commit X";
+  publisher compares it with the ordinary Git blob or the object ID in a
+  Git LFS pointer. It follows symlinks within the commit. The notes identify
+  a changed layout and say when the committed content could not be verified;
 - the **DRC verdict** read from `drc.json` — `clean`, `N violations`, or the
   raw `status` for anything else. It is *not* read from the action's
   aggregate `status` output, which is `failure` whenever *any* verb failed,

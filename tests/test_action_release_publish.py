@@ -375,6 +375,24 @@ def test_layout_bytes_the_commit_does_not_vouch_for_are_disclosed(
     assert "sha256:" + hashlib.sha256(rendered).hexdigest() in run.notes
 
 
+@pytest.mark.parametrize("representation", ["lfs", "symlink"])
+def test_commit_identifies_rendered_content_through_git_representation(
+    tmp_path, representation
+):
+    run = publish(tmp_path, representation=representation)
+    assert run.code == 0, run.err
+    assert "the rendered layout matches this commit" in run.notes
+    assert hashlib.sha256(COMMITTED).hexdigest() in run.notes
+
+
+def test_tag_is_encoded_in_both_asset_links(tmp_path):
+    run = publish(tmp_path, tag="layout#latest")
+    assert run.code == 0, run.err
+    url = URL.replace(TAG, "layout%23latest")
+    assert f"![layout overview]({url})" in run.notes
+    assert f"[layout#latest]({url})" in run.summary
+
+
 def test_replacing_the_layout_after_the_verbs_preserves_the_rendered_digest(
     tmp_path: Path,
 ) -> None:

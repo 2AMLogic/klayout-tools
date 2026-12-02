@@ -472,7 +472,7 @@ runs:
         # Resolve what THIS run produced and write the release notes; prints
         # the path of this run's overview image, or exits non-zero with a
         # clear message when there is nothing fresh to publish.
-        overview="$(python3 - <<'PY'
+        publication="$(python3 - <<'PY'
         import hashlib
         import json
         import os
@@ -480,6 +480,7 @@ runs:
         import subprocess
         import sys
         from datetime import datetime, timezone
+        from urllib.parse import quote
 
         def fail(message):
             sys.exit(f"::error::klt-action: publish-release-tag is set, but {message}")
@@ -542,24 +543,41 @@ runs:
         # Compare the producer's digest to the commit, even if the workspace
         # layout has since changed or disappeared.
         sha, event = os.environ["SHA"], os.environ["EVENT_NAME"]
+        # Follow links inside the commit tree, independently of the current checkout.
+        lookup = os.fsencode(f"{sha}:{layout}") + b"\0"
+        committed = None
+        missing = False
         try:
-            blob = subprocess.run(["git", "show", f"{sha}:{layout}"], check=True,
-                                  capture_output=True).stdout
+            header = subprocess.run(
+                ["git", "cat-file", "-z", "--batch-check=%(objectname) %(objecttype)", "--follow-symlinks"],
+                input=lookup, capture_output=True, check=True,
+            ).stdout
+            missing = header == lookup[:-1] + b" missing\n"
+            entry = re.fullmatch(rb"([0-9a-f]+) blob\n", header)
+            if entry:
+                blob = subprocess.check_output(["git", "cat-file", "blob", entry[1]])
+                lfs_header = b"version https://git-lfs.github.com/spec/v1\n"
+                if blob.startswith(lfs_header):
+                    pointer = re.fullmatch(rb"oid sha256:([0-9a-f]{64})\nsize [0-9]+\n", blob[len(lfs_header):])
+                    if pointer:
+                        committed = "sha256:" + pointer[1].decode("ascii")
+                else:
+                    committed = "sha256:" + hashlib.sha256(blob).hexdigest()
         except (OSError, subprocess.CalledProcessError):
-            committed = None
-        else:
-            committed = "sha256:" + hashlib.sha256(blob).hexdigest()
+            pass
         where = f"`{sha}` (`{event}`" + (", the merge commit)" if event == "pull_request" else ")")
-        if committed is None:
+        if missing:
             commit = f"{where}; the layout is not tracked at this commit, so the digest below is the identity of what was rendered"
+        elif committed is None:
+            commit = f"{where}; the committed content could not be verified; the digest below identifies the render"
         elif committed == digest:
             commit = f"{where}; the rendered layout matches this commit"
         else:
             commit = f"{where}; **the rendered layout differs from this commit** (modified or generated), so the digest below is the identity of what was rendered"
 
         repo, tag = os.environ["REPO"], os.environ["TAG"]
-        url = (f"{os.environ['SERVER_URL']}/{repo}/releases/download/{tag}/"
-               f"{os.path.basename(overview)}")
+        url = (f"{os.environ['SERVER_URL']}/{repo}/releases/download/{quote(tag, safe='')}/"
+               f"{quote(os.path.basename(overview), safe='')}")
         now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         notes = f"""# Rolling layout overview
 
@@ -577,12 +595,15 @@ runs:
         """
         with open(os.path.join(out, "release-notes.md"), "w") as handle:
             handle.write(notes)
+        print(url)
         print(overview)
         PY
         )"
 
         notes="$OUTPUT_DIR/release-notes.md"
-        url="$SERVER_URL/$REPO/releases/download/$TAG/$(basename "$overview")"
+        # The encoded URL occupies the first line; the remainder is the asset path.
+        url="${publication%%$'\n'*}"
+        overview="${publication#*$'\n'}"
         hint="publishing release '$TAG' failed -- the calling job needs a token with 'contents: write' (grant 'permissions: contents: write'); see the gh error above"
 
         # First run: no release for the tag yet. A concurrent run may create
