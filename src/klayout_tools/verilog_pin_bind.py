@@ -6,12 +6,11 @@ from __future__ import annotations
 
 import re
 
-
-def _error_cls() -> type[Exception]:
-    """`VerilogNetlistError`, imported late (that module imports this one)."""
-    from .verilog_netlist import VerilogNetlistError
-
-    return VerilogNetlistError
+from ._verilog_netlist_expr import (
+    ParsedVerilogInstance,
+    ParsedVerilogModule,
+    VerilogNetlistError,
+)
 
 
 def _port_bit_pins(port: str, pins: list[str], *, library: bool) -> list[str]:
@@ -37,7 +36,7 @@ def _port_bit_pins(port: str, pins: list[str], *, library: bool) -> list[str]:
 
 
 def _case_fold_pin(
-    instance: dict[str, object],
+    instance: ParsedVerilogInstance,
     port: str,
     pins: list[str],
     port_case_folds: list[dict[str, str]] | None,
@@ -61,7 +60,7 @@ def _case_fold_pin(
 
 
 def _bind_connections(
-    instance: dict[str, object],
+    instance: ParsedVerilogInstance,
     pins: list[str],
     *,
     library: bool,
@@ -89,7 +88,7 @@ def _bind_connections(
     pin_set = set(pins)
     pin_nets: dict[str, str] = {}
     unknown: set[str] = set()
-    connections: dict[str, str | list[str]] = instance["connections"]  # type: ignore[assignment]
+    connections: dict[str, str | list[str]] = instance["connections"]
     for port, net in connections.items():
         if isinstance(net, str) and port in pin_set:
             bit_pins = [port]
@@ -104,14 +103,14 @@ def _bind_connections(
             continue
         bits = net if isinstance(net, list) else [net]
         if len(bits) != len(bit_pins):
-            raise _error_cls()(
+            raise VerilogNetlistError(
                 f"instance '{instance['name']}' ('{instance['cell']}') port "
                 f"'{port}' is {len(bit_pins)} bit(s) wide ({bit_pins[0]} .. "
                 f"{bit_pins[-1]}) but its connection is {len(bits)} bit(s) wide"
             )
         for pin, bit in zip(bit_pins, bits, strict=True):
             if pin in pin_nets:
-                raise _error_cls()(
+                raise VerilogNetlistError(
                     f"instance '{instance['name']}' ('{instance['cell']}') "
                     f"connects pin '{pin}' twice"
                 )
@@ -120,7 +119,7 @@ def _bind_connections(
 
 
 def _bind_all_instances(
-    modules: list[dict[str, object]],
+    modules: list[ParsedVerilogModule],
     real_orders: dict[str, list[str]],
     *,
     port_case_folds: list[dict[str, str]] | None = None,
@@ -136,13 +135,13 @@ def _bind_all_instances(
     unknown_pins: dict[str, set[str]] = {cell: set() for cell in real_orders}
     for module in modules:
         module_bound: list[dict[str, str]] = []
-        for instance in module["instances"]:  # type: ignore[attr-defined]
+        for instance in module["instances"]:
             cell = instance["cell"]
             library = cell in real_orders
             pins: list[str] = (
                 real_orders[cell]
                 if library
-                else _sub_module_by_name(modules, cell)["ports"]  # type: ignore[assignment]
+                else _sub_module_by_name(modules, cell)["ports"]
             )
             pin_nets, unknown = _bind_connections(
                 instance,
@@ -159,7 +158,7 @@ def _bind_all_instances(
     stub_pin_order: dict[str, list[str]] = {}
     for cell, real_order in real_orders.items():
         if unknown_pins[cell]:
-            raise _error_cls()(
+            raise VerilogNetlistError(
                 f"library cell '{cell}' is instantiated with connection(s) to "
                 f"pin(s) {sorted(unknown_pins[cell])!r} that are not in its "
                 f"resolved PDK pin list {real_order!r}"
@@ -169,9 +168,9 @@ def _bind_all_instances(
 
 
 def _sub_module_by_name(
-    modules: list[dict[str, object]], name: str
-) -> dict[str, object]:
+    modules: list[ParsedVerilogModule], name: str
+) -> ParsedVerilogModule:
     for module in modules:
         if module["name"] == name:
             return module
-    raise _error_cls()(f"module '{name}' is not defined")  # pragma: no cover
+    raise VerilogNetlistError(f"module '{name}' is not defined")  # pragma: no cover

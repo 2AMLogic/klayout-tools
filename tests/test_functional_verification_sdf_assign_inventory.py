@@ -7,7 +7,12 @@ import pytest
 from klayout_tools.functional_verification_base import FunctionalVerificationError
 from klayout_tools.functional_verification_sdf import _find_gate_level_instances
 from klayout_tools.functional_verification_sdf_instance import (
+    _parse_sdf_inventory_module,
     _reject_sdf_unresolvable_scopes,
+)
+from klayout_tools.verilog_netlist import (
+    VerilogNetlistError,
+    parse_gate_level_verilog,
 )
 
 _NETLIST = r"""
@@ -96,3 +101,41 @@ def test_diagnostic_groups_repeated_endpoint_references_by_instance(tmp_path):
     assert "line 2: other/A" in str(error.value)
     assert "3 unresolvable endpoint(s)" in str(error.value)
     assert "2 distinct instance path(s)" in str(error.value)
+
+
+#: The GF180 TMDS shape #7831 reported: a fixed part-select on the left of an
+#: `assign` whose right-hand side is a concatenation, which the strict parser
+#: routes to `_expand_concat_assign` and rejects. Three cells so the instance
+#: count the inventory recovers is non-trivial.
+_PART_SELECT_ASSIGN_NETLIST = """\
+module top(d, q);
+  input [11:0] d;
+  output [11:0] q;
+  wire [11:0] word_keep_s3;
+  assign word_keep_s3[9:8] = {d[1:0], d[3:2]};
+  buf_cell u1 (.A(d[0]), .Z(q[0]));
+  buf_cell u2 (.A(d[1]), .Z(q[1]));
+  buf_cell u3 (.A(d[2]), .Z(q[2]));
+endmodule
+"""
+
+
+def test_strict_parser_still_rejects_part_select_assign():
+    """Contract (a) of #7831/#7833, pinned across the #8577 parser split: the
+    strict public parser keeps refusing an unsupported part-select `assign`
+    loudly -- the tolerant SDF inventory is the only reader allowed to skip
+    it, and it must never leak back into the LVS-side parse."""
+    with pytest.raises(VerilogNetlistError, match="only a plain 'assign") as exc:
+        parse_gate_level_verilog(_PART_SELECT_ASSIGN_NETLIST)
+    assert "word_keep_s3[9:8]" in str(exc.value)
+
+
+def test_sdf_inventory_module_recovers_every_instance():
+    """Contract (b) of #7831/#7833, pinned across the #8577 parser split: on
+    the very text the strict parser rejects, the inventory parse recovers
+    every cell instance, so the SDF preflight sees the full inventory."""
+    modules = _parse_sdf_inventory_module(_PART_SELECT_ASSIGN_NETLIST)
+    assert [module["name"] for module in modules] == ["top"]
+    assert [
+        (instance["name"], instance["cell"]) for instance in modules[0]["instances"]
+    ] == [("u1", "buf_cell"), ("u2", "buf_cell"), ("u3", "buf_cell")]

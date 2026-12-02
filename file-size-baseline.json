@@ -596,10 +596,6 @@
       "lines": 646
     },
     {
-      "path": "src/klayout_tools/verilog_netlist.py",
-      "lines": 1510
-    },
-    {
       "path": "src/klayout_tools/yield_analysis.py",
       "lines": 1232
     },
