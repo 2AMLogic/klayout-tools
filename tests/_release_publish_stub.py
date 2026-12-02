@@ -111,6 +111,37 @@ def step_body() -> str:
     return _run_block("      " + "\n".join(lines[start:end]))
 
 
+def _commit_layout_fixture(work: Path, *, track: bool, representation: str) -> str:
+    """Set up the checkout and return the commit used for layout attribution."""
+    layout = work / LAYOUT
+    layout.parent.mkdir(parents=True)
+    layout.write_bytes(COMMITTED)
+    (work / "README.md").write_text("placeholder\n")
+
+    def git(*args: str) -> str:
+        return subprocess.check_output(
+            ["git", "-C", work, *_GIT_ID, *args], text=True
+        ).strip()
+
+    git("init", "-q")
+    if representation == "lfs":
+        oid = hashlib.sha256(COMMITTED).hexdigest()
+        layout.write_text(
+            "version https://git-lfs.github.com/spec/v1\n"
+            f"oid sha256:{oid}\nsize {len(COMMITTED)}\n"
+        )
+    elif representation == "symlink":
+        target = layout.with_suffix(".tracked")
+        layout.rename(target)
+        layout.symlink_to(target.name)
+        git("add", str(target.relative_to(work)))
+    git("add", LAYOUT if track else "README.md")
+    git("commit", "-qm", "base")
+    if representation == "lfs":
+        layout.write_bytes(COMMITTED)
+    return git("rev-parse", "HEAD")
+
+
 def publish(
     tmp_path: Path,
     *,
@@ -144,33 +175,7 @@ def publish(
         if payload is not None:
             text = payload if isinstance(payload, str) else json.dumps(payload)
             (out.parent / f"{name}.json").write_text(text)
-    (work / LAYOUT).parent.mkdir(parents=True)
-    (work / LAYOUT).write_bytes(COMMITTED)
-    (work / "README.md").write_text("placeholder\n")
-
-    def git(*args: str) -> str:
-        return subprocess.check_output(
-            ["git", "-C", work, *_GIT_ID, *args], text=True
-        ).strip()
-
-    git("init", "-q")
-    layout = work / LAYOUT
-    if representation == "lfs":
-        oid = hashlib.sha256(COMMITTED).hexdigest()
-        layout.write_text(
-            "version https://git-lfs.github.com/spec/v1\n"
-            f"oid sha256:{oid}\nsize {len(COMMITTED)}\n"
-        )
-    elif representation == "symlink":
-        target = layout.with_suffix(".tracked")
-        layout.rename(target)
-        layout.symlink_to(target.name)
-        git("add", str(target.relative_to(work)))
-    git("add", LAYOUT if track else "README.md")
-    git("commit", "-qm", "base")
-    sha = git("rev-parse", "HEAD")
-    if representation == "lfs":
-        layout.write_bytes(COMMITTED)
+    sha = _commit_layout_fixture(work, track=track, representation=representation)
     if modify:
         (work / LAYOUT).write_bytes(MODIFIED)
 
