@@ -89,7 +89,10 @@ this document (and the code) win.
   `--resume` first harvests the retained shard map: shards whose remote jobs
   are already terminal (`done`) are collected and their units reused, and
   only the unlaunched/unfinished/failed ones are submitted again (see
-  "Lost and interrupted shards are resumable too" below). On a resume the
+  "Lost and interrupted shards are resumable too" below). A sharded run that
+  already finished is re-reported from its local completion record
+  (`batch-complete.json`) and submits nothing
+  ([#8379](https://github.com/2AMLogic/klayout-tools/issues/8379)). On a resume the
   fleet size is capped at the number of outstanding units, so reusing units
   never trips the "hosts exceeds the number of units" refusal (a fresh run
   with `--hosts` above its unit count is still refused). See "Wall-clock
@@ -2069,7 +2072,11 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   the same set with the same `-o`: a sharded request harvests finished jobs
   recorded in its `batch-shards.json`, reports their reused units in
   `environment.resume.resumed_corners`, and dispatches only the outstanding
-  units (`environment.remote.fleet[]` covers both phases). A request with no
+  units (`environment.remote.fleet[]` covers both phases). A member whose
+  sharded run already finished is re-reported from its `batch-complete.json`
+  (below): same `status`, `resumed_corners` equal to its unit count, empty
+  `job_ids`, nothing submitted; so "re-run the same set with `--resume` until
+  every member is complete" re-bills nothing. A request with no
   prior directory runs fresh. A non-sharded or deck-list request resumes through its
   own checkpoint (the set always runs on `batch`, which supports `--resume`
   for both). A request whose resume is refused -- a shard map written for a
@@ -2697,8 +2704,8 @@ the `--resume` harvest and `--attach <batch-shards.json>`, before any collect.
 A shard map or checkpoint written for a Monte Carlo request before #8390 no
 longer matches, so it cannot be resumed once: re-run without `--resume`.
 Non-Monte Carlo fingerprints did not change. Without `--resume` an existing map is ignored and
-overwritten. The map is removed when the sweep finishes with no unrun corner;
-a sharded `--attach` keeps it (a multi-leg caller such as `klt pex --attach`
+overwritten. When the sweep finishes with no unrun corner, the map is replaced
+by a completion record (below); a sharded `--attach` keeps its map (a multi-leg caller such as `klt pex --attach`
 removes it once every leg has collected, so an interrupted attach can be re-run).
 A refusal names the fingerprint (shown as hash prefixes; it is one hash of
 units, seed, netlist and settings, so which of those changed is not
@@ -2713,6 +2720,37 @@ A bare `--attach <job_id>` still takes a single job (`hosts = 1`) and is
 refused for `hosts != 1`; re-attach a sharded run (`--hosts N` or a
 `--max-units-per-job` split) with its `batch-shards.json`, or recover it with
 `--resume`.
+
+**A finished sharded run keeps a completion record**
+([#8379](https://github.com/2AMLogic/klayout-tools/issues/8379)). Before the
+map of a sharded run that finished with no unrun corner is removed, the client
+atomically writes `<artifacts-dir>/batch-complete.json` (schema_version 1):
+the resume `fingerprint`, a `units_sha256` digest of every unit's identity
+(corner id, Monte Carlo sample index and drawn seeds — checked on their own,
+so another seed is refused whichever of the two sees it first; the fingerprint
+carries drawn seeds only via
+[#8390](https://github.com/2AMLogic/klayout-tools/issues/8390)), the
+`engine_version`, `completed_at` and the final
+`corners[]` reports. A later `--resume` with the same `-o` reads it first,
+before any remote probe: the whole report is rebuilt locally (same `status`
+and exit code, `environment.resume.resumed_corners` equal to the unit count,
+no `environment.remote` jobs) and nothing is submitted, so it does not depend
+on the jobs' S3 objects still existing. A record whose fingerprint or units
+differ (an edited request, another Monte Carlo seed), whose resolved netlist
+differs (`netlist_sha256`: the top netlist plus its transitive `.include`
+closure, so an edit to a second-level include is caught), that predates or
+lacks that identity, or whose netlist/closure cannot be resolved or fully
+hashed now, or an unreadable one, is
+refused with `resume_fingerprint_mismatch` before any S3 write; delete it or
+drop `--resume`. An include only the executing host holds (under
+`models.pdk_root`, recorded with `sha256: null`) cannot be verified here:
+the fresh run executes and writes its record, but that record is refused on
+reuse — the client cannot see an edit to a file it does not have.
+A `batch` run without `--resume` deletes it before
+dispatching; `--dry-run` and `--attach` leave it alone. The record is written
+before the map is removed, so a client killed in between leaves both and
+`--resume` uses the record; if the record cannot be written the map is kept
+for the harvest. Nothing in the JSON report changes.
 
 The dispatch-time fail-fast probe is skipped for `batch` —
 probing *this* host's ngspice says nothing about the fleet instance's

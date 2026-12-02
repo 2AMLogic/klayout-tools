@@ -100,6 +100,7 @@ from . import (
     ngspice_build,
     output_lock,
     sim_ac_waveform,
+    sim_batch_complete,
     sim_batch_history,
     sim_batch_pdk,
     sim_batch_resume,
@@ -197,7 +198,6 @@ from .remote_launcher import RemoteLaunchError as RemoteLaunchError
 from .sim_alter_scan import AlterNetlistScan
 from .sim_attach import apply_attach as _apply_attach
 from .sim_batch import (
-    _remove_shard_manifest,
     _run_batch,
     _run_batch_fleet,
     _validate_batch_models_lib,
@@ -3138,14 +3138,13 @@ def _run_sim_corners(
         checkpoint_path, resume=bool(resume), fingerprint=shard_fingerprint
     )
 
-    # Issue #5775: a sharded batch run keeps its shard map even without
-    # `--resume` (issue #3896), so `--resume` harvests it *before* the
-    # dispatch set is computed -- collecting the shards whose remote jobs
-    # are already terminal and shrinking `dispatch_points` to what is
-    # genuinely outstanding. Skipped for `--attach` (the explicit re-attach
-    # form), `--submit-only` (refused with `--resume` before any S3 write)
-    # and `--dry-run` (which must not touch S3 at all).
-    harvested_version, harvested_env = sim_batch_resume.maybe_harvest_resume_shards(
+    # #5775/#8379: `--resume` harvests a retained map or reuses a completion record
+    # (sim_batch_complete) before dispatch; digests are frozen first for its identity.
+    netlist_digests = sim_env_report.NetlistDigests.capture(
+        request, netlist_path, repo_root=repo_root
+    )
+    harvested_version, harvested_env = sim_batch_complete.reuse_or_harvest(
+        netlist_sha=sim_batch_complete.netlist_identity(netlist_digests),
         resume=resume,
         backend=backend,
         checkpoint=checkpoint,
@@ -3201,9 +3200,6 @@ def _run_sim_corners(
     )
     # The final backend determines which OSDI files are local. Freeze all
     # input digests together before the probe or any corner can run.
-    netlist_digests = sim_env_report.NetlistDigests.capture(
-        request, netlist_path, repo_root=repo_root
-    )
     model_digests = sim_env_report.ModelInputDigests.capture(
         models_lib, osdi_preload, corner_section_libs
     )
@@ -3623,11 +3619,15 @@ def _run_sim_corners(
         and corners_lost == 0
         and not sharded_attach
     ):
-        # Issue #3300: nothing left to re-attach to. A sharded `--attach`
-        # keeps its map (issue #4721): a multi-leg caller (`klt pex --attach`)
-        # interrupted after this leg collected still needs it on the next
-        # attach, and removes the maps once its whole run succeeded.
-        _remove_shard_manifest(artifacts_dir)
+        # #8379: record for `--resume`, drop the map (#3300); sharded `--attach` keeps
+        sim_batch_complete.finish(
+            artifacts_dir,
+            shard_fingerprint,
+            corner_points,
+            corners,
+            engine_version,
+            sim_batch_complete.netlist_identity(netlist_digests),
+        )
 
     if checkpoint is not None:
         if corners_skipped == 0 and corners_lost == 0:
