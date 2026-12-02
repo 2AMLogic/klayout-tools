@@ -1307,6 +1307,31 @@ real open_pdks install never pays for the extra probe.
     (exit 1) before `klayout` is launched.
   - Example: `klt drc layout.gds --engine klayout --deck-file deck.lydrc
     --expect-rule-categories-file deck.categories.txt --format json`.
+- **Assertions on a narrowed GF180 selection (issue #8338).** With
+  `--deck-var decks=all,-<tag>` the native deck runs every deck except the
+  excluded group, and without an assertion the report stays
+  `coverage_unknown` (exit 4) while still recording
+  `native_deck.deck_selection` (with `omitted`) and `deck_output`. A
+  matching `--expect-rule-categories` or `--expect-rule-categories-file`
+  is satisfied only when the selection is fully measured: `omitted` is
+  known and every selected deck started (`not_reached == []`). The
+  assertion then carries `omitted_decks`, the excluded decks are listed in
+  `coverage.skipped` as `not_selected`, and a zero-finding run is
+  `clean_partial` (exit 0), never `clean`. If the registry could not be
+  read or a selected deck never started, the assertion records
+  `satisfied: false` with `unsatisfied_reason:
+  "unmeasured_deck_selection"` and the run stays `coverage_unknown`. A
+  count or set mismatch still fails the run (exit 1). On GF180MCU D, for
+  example, `decks=all` declares 771 categories and `decks=all,-density`
+  declares 763; `--expect-rule-categories 763` on the exclusion run gives
+  `clean_partial`, and `771` fails with exit 1.
+
+  **Control requirement.** `--list-rule-categories` lists declarations
+  only; it cannot show that a rule ran, and a silent deck looks the same
+  as a dead one. Take an exclusion run's expected count or set from a list
+  reviewed for that selection, and back it with a control run on the same
+  `decks=` selection over a fault fixture that must fire a named category.
+  For example, a 0.1 µm-wide metal1 rectangle must report `M1.1` (exit 3).
 - **Where the expected names must come from.** Neither assertion proves rule
   execution independently. The count or set must be established
   *independently of the layout you are accepting*: **copying

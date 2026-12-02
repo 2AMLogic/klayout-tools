@@ -67,7 +67,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .liberty_compare import Group, LibertyCompareError, parse_liberty_text
+from .liberty_parse import Group, LibertyParseError, parse_liberty_text
 from .sta import (
     DEFAULT_INPUT_TRANSITION_NS,
     DEFAULT_OUTPUT_LOAD_PF,
@@ -109,7 +109,7 @@ def _collect_pins(group: Group, pins: dict[str, str]) -> None:
 
 def _parse_liberty_pins(liberty_text: str) -> dict[str, dict[str, str]]:
     """Parse ``cell (name) { ... pin (name) { direction : input|output; ... } ... }``
-    groups out of ``liberty_text`` (via :func:`~klayout_tools.liberty_compare.
+    groups out of ``liberty_text`` (via :func:`~klayout_tools.liberty_parse.
     parse_liberty_text`, so quoted cell/pin names are handled), returning
     ``{cell_name: {pin_name: "input"|"output"}}``.
 
@@ -128,7 +128,7 @@ def _parse_liberty_pins(liberty_text: str) -> dict[str, dict[str, str]]:
     """
     try:
         library = parse_liberty_text(liberty_text)
-    except LibertyCompareError as exc:
+    except LibertyParseError as exc:
         raise RestructureError(f"could not parse liberty: {exc}") from exc
     cells: dict[str, dict[str, str]] = {}
     for cell in library.children("cell"):

@@ -67,12 +67,17 @@ CANCEL_SCHEMA_VERSION = 1
 class BatchCancelNothingToCancel(SimError):
     """The fleet's cancel verb found nothing live to terminate (issue #4351).
 
-    ``hint`` (issue #8359) is set only when one follow-up status read saw the
-    job ``pending`` -- accepted into the queue but never provisioned, so the
-    cancel verb short-circuits before the bookkeeping that would stop the
-    reconciler from later launching it. Such a job cannot be cancelled from
-    the client; :data:`QUEUED_JOB_HINT` says so. ``None`` for every other
-    state and whenever that read failed."""
+    ``hint`` (issue #8359) is set when one follow-up read of the job's
+    ``status.json`` positively shows the job is queued, on either of two
+    paths: (a) the read succeeds, parses to an object and its ``state`` is
+    ``pending``; or (b) the read fails with a missing-object error
+    (:func:`_status_object_missing`) and ``job.json`` exists
+    (:func:`sim_batch.job_exists`). The job was accepted into the queue but
+    never provisioned, so the cancel verb short-circuits before the
+    bookkeeping that would stop the reconciler from later launching it. Such
+    a job cannot be cancelled from the client; :data:`QUEUED_JOB_HINT` says
+    so. ``None`` for every other state and for an inconclusive read (any
+    other failure or exception)."""
 
     def __init__(self, message: str, *, hint: str | None = None) -> None:
         super().__init__(message, code=CANCEL_NOTHING_TO_CANCEL_CODE)
@@ -137,7 +142,7 @@ def cancel_job(
         )
     # Resolved at call time so a patched default transport is honoured.
     run = runner if runner is not None else sim_batch._run_subprocess
-    config = sim_batch._resolve_batch_config(
+    config = sim_batch.resolve_batch_config(
         request, corner_count=0, timeout_s=0.0, check_runner=False
     )
     # The provisioner reads the job store from its own fleet config. Its
