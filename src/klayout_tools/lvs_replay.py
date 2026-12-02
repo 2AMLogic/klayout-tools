@@ -177,13 +177,46 @@ def rerun_with_conversion_paths(
     )
 
 
-def _constant_nets_replay_hints(committed: dict[str, Any]) -> dict[str, Any]:
-    """``{"hints": {"constant_nets": {...}}}`` when the committed report
-    echoed applied bindings, else ``{}`` (issue #3014)."""
+def _hints_replay(committed: dict[str, Any]) -> dict[str, Any]:
+    """``{"hints": {...}}`` rebuilding every echoed ``request.hints`` entry
+    from the committed report -- ``constant_nets`` from
+    ``constant_nets_applied`` (issue #3014) and ``same_nets`` from
+    ``same_nets_applied`` (issue #8670) -- as one ``hints`` dict, so neither
+    replay overwrites the other; ``{}`` when the report echoed neither.
+
+    A recorded pair list is passed through as given (shallow-copied), so a
+    malformed committed entry is rejected by the hint parser on replay rather
+    than silently becoming a valid one. The other ``request.hints`` entries
+    (``equivalent_pins``, ``short_nets``, ``layout_short_nets``) are not
+    echoed and stay best-effort.
+    """
+    hints: dict[str, Any] = {}
     applied = committed.get("constant_nets_applied")
     if isinstance(applied, dict) and applied:
-        return {"hints": {"constant_nets": dict(applied)}}
-    return {}
+        hints["constant_nets"] = dict(applied)
+    pairs = committed.get("same_nets_applied")
+    if isinstance(pairs, list) and pairs:
+        hints["same_nets"] = list(pairs)
+    return {"hints": hints} if hints else {}
+
+
+def _same_nets_echo(pairs) -> dict[str, Any]:
+    """``{"same_nets_applied": [[layout_net, reference_net], ...]}`` for the
+    ``hints.same_nets`` pairs a run declared (issue #8670), else ``{}``.
+
+    Records what was *declared*, in declaration order, whether the comparer
+    confirmed each pair or refused it -- so the echo rides every non-error
+    status and ``--rerun`` can rebuild the compare the report describes.
+    Absent for no pairs, keeping every other report byte-identical. The
+    values are JSON lists, never the tuples ``_apply_hints`` returns.
+    """
+    if not pairs:
+        return {}
+    return {
+        "same_nets_applied": [
+            [layout_net, reference_net] for layout_net, reference_net in pairs
+        ]
+    }
 
 
 def _omit_mismatches_replay(committed: dict[str, Any]) -> dict[str, Any]:

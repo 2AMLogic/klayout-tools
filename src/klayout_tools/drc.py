@@ -77,10 +77,10 @@ from .decks import (
     get_marker_blind_layers,
     get_nominal_dbu,
     get_unchecked_rules,
-    get_unmodeled_rules,
     get_unmodeled_voltage_markers,
 )
 from .decks.sky130_cuts import CUT_SELECTION_LAYERS
+from .decks.unmodeled_notes import unmodeled_coverage
 from .drc_attribution import attribute_to_instance as _attribute_to_instance
 from .drc_attribution import attribute_violation
 from .drc_butted_diffusion import butted_fields, select_not_butted, validate_butted
@@ -2026,7 +2026,7 @@ def _build_coverage(setup: _DrcSetup, state: _DrcState) -> dict[str, Any]:
         **implant_coverage(setup),
         "marker_blind_layers_in_stream": marker_blind_layers_in_stream,
         "deck_scope": sorted({rule.scope for rule in deck if rule.scope}),
-        "unmodeled_rules": get_unmodeled_rules(deck_name),
+        **unmodeled_coverage(deck_name),  # + `unmodeled_notes` where declared
         # Shared coverage rollup used by klt signoff (#1996).
         **build_check_coverage(
             checked=sorted(rules_checked),
@@ -2200,7 +2200,7 @@ def run_drc(
                 ],
                 "marker_blind_layers_in_stream": ["<layer>/<datatype>", ...],
                 "deck_scope": [<scope identifier>, ...],
-                "unmodeled_rules": [<official rule id>, ...],
+                "unmodeled_rules": [<official rule id>, ...],  # + unmodeled_notes
                 "nothing_checked": bool,
                 "nothing_checked_reasons": [<reason code>, ...],
                 "approximated_rules": [

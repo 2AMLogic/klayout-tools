@@ -72,6 +72,117 @@ def test_unmodeled_implant_rules_are_disclosed(tmp_path):
     assert {"n/psdm.5a", "n/psdm.5b", "difftap.8", "difftap.10", "npc.4"} <= unmodeled
 
 
+# Issue #8663: a diffusion or tap box with no implant over it is `clean`, so
+# the report must say in words that implant enclosure/overlap is unchecked.
+DIFF = (65, 20)
+TAP = (65, 44)
+IMPLANT_RULE_IDS = {
+    "n/psdm.5a",
+    "n/psdm.5b",
+    "n/psdm.6",
+    "n/psdm.7",
+    "n/psdm.8",
+    "n/psdm.10a",
+    "n/psdm.10b",
+}
+
+
+def _bare_box(tmp_path, layer):
+    path = tmp_path / f"bare_{layer[0]}_{layer[1]}.gds"
+    _layout([(layer, kdb.Box(0, 0, 2000, 2000))]).write(str(path))
+    return str(path)
+
+
+@pytest.mark.parametrize("layer", [DIFF, TAP], ids=["diffusion", "tap"])
+def test_bare_diffusion_or_tap_json_states_implants_are_unchecked(tmp_path, layer):
+    report = run_drc(_bare_box(tmp_path, layer), "sky130")
+
+    # The verdict is unchanged: the note adds disclosure, not a violation.
+    assert report["status"] == "clean"
+    assert report["violation_count"] == 0
+    assert report["coverage"]["unchecked_rules"] == []
+    assert IMPLANT_RULE_IDS <= set(report["coverage"]["unmodeled_rules"])
+
+    (note,) = report["coverage"]["unmodeled_notes"]
+    assert note["topic"] == "implant_enclosure_overlap"
+    assert note["rules"] == sorted(IMPLANT_RULE_IDS)
+    description = note["description"]
+    assert "sky130" in description
+    # Plain language: no rule-id lookup is needed to read it.
+    assert "implant enclosure of diffusion and tap" in description
+    assert "overlap" in description
+    assert "implant area" in description  # 10a/10b are area rules
+    assert "clean verdict" in description
+    assert "n/psdm" not in description
+
+
+def test_unmodeled_note_does_not_depend_on_drawn_implants(tmp_path):
+    bare = run_drc(_bare_box(tmp_path, DIFF), "sky130")["coverage"]
+    path = tmp_path / "with_implant.gds"
+    _layout(
+        [(DIFF, kdb.Box(0, 0, 2000, 2000)), (NSDM, kdb.Box(0, 0, 3000, 3000))]
+    ).write(str(path))
+    drawn = run_drc(str(path), "sky130")["coverage"]
+    assert drawn["unmodeled_notes"] == bare["unmodeled_notes"]
+
+
+@pytest.mark.parametrize("layer", [DIFF, TAP], ids=["diffusion", "tap"])
+def test_bare_diffusion_or_tap_text_states_implants_are_unchecked(
+    tmp_path, capsys, layer
+):
+    from klayout_tools.cli import main
+
+    gds = _bare_box(tmp_path, layer)
+    assert main(["drc", gds, "--deck", "sky130", "--format", "text"]) == 0
+    out = capsys.readouterr().out
+
+    assert "status: clean" in out
+    assert "violations: 0" in out
+    # The existing abbreviated list still elides every implant id ...
+    (abbreviated,) = [ln for ln in out.splitlines() if "not enforced by this" in ln]
+    assert "n/psdm" not in abbreviated
+    # ... so the note carries the implant statement in the same words as JSON.
+    description = run_drc(gds, "sky130")["coverage"]["unmodeled_notes"][0][
+        "description"
+    ]
+    (note_line,) = [ln for ln in out.splitlines() if description in ln]
+    assert note_line.startswith("warning: ")
+    for rule in sorted(IMPLANT_RULE_IDS):
+        assert rule in note_line
+
+
+@pytest.mark.parametrize("deck", ["gf180mcu", "sg13g2", "sg13cmos5l"])
+def test_other_decks_do_not_acquire_the_sky130_note(tmp_path, capsys, deck):
+    from klayout_tools.cli import main
+    from klayout_tools.decks.unmodeled_notes import get_unmodeled_notes
+
+    assert get_unmodeled_notes(deck) == []
+    gds = _bare_box(tmp_path, DIFF)
+    assert "unmodeled_notes" not in run_drc(gds, deck)["coverage"]
+
+    main(["drc", gds, "--deck", deck, "--format", "text"])
+    out = capsys.readouterr().out
+    assert "unmodeled_notes" not in out
+    assert "sky130 deck" not in out
+
+
+def test_unmodeled_notes_registry_is_consistent_with_unmodeled_rules():
+    from klayout_tools.decks import get_unmodeled_rules
+    from klayout_tools.decks.unmodeled_notes import get_unmodeled_notes
+
+    assert get_unmodeled_notes("no-such-deck") == []
+    unmodeled = set(get_unmodeled_rules("sky130"))
+    for note in get_unmodeled_notes("sky130"):
+        # Implementing a rule removes its id from `UNMODELED_RULES`; this then
+        # fails, forcing the note that claims the rule is unchecked to be
+        # revisited rather than left stale.
+        assert set(note["rules"]) <= unmodeled, note["topic"]
+        assert note["rules"] == sorted(note["rules"])
+        # Callers get copies: mutating one report never edits the deck's note.
+        note["rules"].append("mutated")
+    assert all("mutated" not in n["rules"] for n in get_unmodeled_notes("sky130"))
+
+
 @pytest.mark.parametrize("flavor", ["nfet", "pfet"])
 @pytest.mark.parametrize("gate_contact", [False, True])
 def test_generated_diff_pair_has_no_implant_violations(tmp_path, flavor, gate_contact):
