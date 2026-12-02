@@ -198,3 +198,48 @@ def draw_routed_entry(
 
 
 _draw_routed_entry = draw_routed_entry
+
+
+def draw_routed_entries(
+    layout: Any,
+    top: Any,
+    routed_geometry: list[dict[str, Any]] | None,
+    dbu: float,
+    route_layer: tuple[int, int] | None = None,
+    label_layer: tuple[int, int] | None = None,
+    via_drop_size_um: dict[tuple[int, int], float] | None = None,
+    landing_pad_size_um: dict[Any, float] | None = None,
+    intermediate_landing_pad_size_um: dict[Any, float] | None = None,
+) -> None:
+    """Draw all ``routed_geometry`` entries into ``top`` (#8616).
+
+    Shares one ``drawn_landing_boxes`` set across the composed cell's entries
+    so identical landing-pad boxes -- a ladder's intermediate level landed by
+    two neighbouring hops, or a pin landed by several legs -- are inserted once
+    instead of N times.
+    """
+    # A pins[].request stub (#3971) carries its own `route_layer`, so a request
+    # with no routing plane at all still draws it.
+    if not routed_geometry or (
+        route_layer is None
+        and not any(route.get("route_layer") for route in routed_geometry)
+    ):
+        return
+    # Per-entry drawing layer (#1168): each `routed_geometry` entry may carry
+    # its own "route_layer"/"label_layer" (when a same-block self-net leg fell
+    # back to `routing.cross_block_layer_role`), falling back to the primary
+    # pair in `draw_routed_entry` for any entry that omits the key.
+    drawn_landing_boxes: set[tuple[tuple[int, int], int, int, int, int]] = set()
+    for route in routed_geometry:
+        draw_routed_entry(
+            layout,
+            top,
+            route,
+            dbu,
+            route_layer,
+            label_layer,
+            via_drop_size_um,
+            landing_pad_size_um,
+            intermediate_landing_pad_size_um,
+            drawn_landing_boxes,
+        )
