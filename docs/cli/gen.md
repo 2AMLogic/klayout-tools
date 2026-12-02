@@ -325,9 +325,10 @@ rule-violating output at every `plate_w_um`/`plate_h_um`; the only signal
 anything was unchecked was the bare `MIM` layer pair appearing under
 `coverage.layers_in_stream_without_rules`. #2576 fixes the *geometry*: the
 family now carries its own `cap_bottom_plate_margin_min_um` floor of `0.6µm`
-(`gen.py`'s `_PDK_CAP_GEOMETRY_MIN_UM`, the same per-family mechanism
-`gf180mcu`'s own `1.06µm` MiM floor uses), applied as `max(generic, floor)`
-so `sky130`/`gf180mcu`/`sg13cmos5l` geometry is byte-for-byte unchanged. A
+(`gen_layer_tables.py`'s `_PDK_CAP_GEOMETRY_MIN_UM`, the same per-family
+mechanism `gf180mcu`'s own `1.06µm` MiM floor uses), applied as
+`max(generic, floor)` so `sky130`/`gf180mcu`/`sg13cmos5l` geometry is
+byte-for-byte unchanged. A
 default-sized unit cell's bottom plate is therefore `5.0 + 2 × 0.6 = 6.2µm`
 on a side, not the pre-fix `6.0µm`. Unlike #1575/#1577/#1580 — whose
 gf180mcu margins had no reachable signoff deck to check them against — this
@@ -405,10 +406,11 @@ the record, the old reason `bjt_array` was deferred: no recognised device class 
   poly-to-unrelated-active spacing rule in this repo's curated deck, so the
   overhang had never tripped a DRC check before. **Issue #1450 fixed the
   geometry**: on a family that declares a gate-pad clearance
-  (`gen.py`'s `_PDK_GATE_PAD_ACTIVE_CLEARANCE_UM` — `sg13g2`: 0.1µm,
-  `gf180mcu`: 0.35µm, `sky130`: 0.15µm), the landing pad is lifted that far
-  clear of the diffusion edge and the gap is bridged by a poly stem of
-  exactly the gate length, so no poly edge faces `Activ` at zero distance.
+  (`gen_layer_params.py`'s `_PDK_GATE_PAD_ACTIVE_CLEARANCE_UM` —
+  `sg13g2`: 0.1µm, `gf180mcu`: 0.35µm, `sky130`: 0.15µm), the landing pad
+  is lifted that far clear of the diffusion edge and the gap is bridged by
+  a poly stem of exactly the gate length, so no poly edge faces `Activ` at
+  zero distance.
   The reported `U<i>_G` port moves up by the family's clearance (its
   *width* is still the landing pad's, unchanged).
 
@@ -432,9 +434,10 @@ once `l_um` exceeds the 0.42µm pad). The PDK's `poly.8` ("min. poly extention
 gate (endcap)", 0.13µm) rejects both, and the curated deck could not see it.
 The deck now carries `poly.endcap.diff.1` ([`klt drc`](drc.md)), and
 `mos_array`/`diff_pair`/`esd_device` draw a 0.15µm endcap on sky130 at both
-ends along the full gate width: `gen.py`'s `_PDK_GATE_BOTTOM_ENDCAP_UM`
-gained a `sky130` entry, and the new `_PDK_GATE_TOP_ENDCAP_UM` adds a
-stripe-width neck above the diffusion before the landing pad widens (the
+ends along the full gate width: `gen_layer_params.py`'s
+`_PDK_GATE_BOTTOM_ENDCAP_UM` gained a `sky130` entry, and the new
+`_PDK_GATE_TOP_ENDCAP_UM` adds a stripe-width neck above the diffusion
+before the landing pad widens (the
 parallel-finger shape already runs its stripes up into the comb). The unit
 device is therefore 0.15µm taller (`bbox` grows at the bottom; row pitch
 follows), and the S/D ports are unchanged. Other families' geometry is
