@@ -601,6 +601,12 @@ and counts, not vendored design source.
 - `tt_sky130_authors.json` records each design's authors' submitted
   synthesis figures beside klt's default result, with the signed
   differences, or the reason the design is excluded.
+- `synth_recipes/` records the recipe set the sweep compares: a manifest
+  with one ABC script file and its SHA-256 per recipe, plus the default
+  flow, which carries no script. Recipe one is the configuration of
+  `tt_sky130_optimized.json`.
+- `tt_sky130_recipes.json` records the proof-gated result of every recorded
+  recipe per design and the recipe with the smallest proven mapped area.
 
 [`docs/guides/tinytapeout-benchmark.md`](../../docs/guides/tinytapeout-benchmark.md)
 is the harness README: the exact commands, pins and tool versions that
