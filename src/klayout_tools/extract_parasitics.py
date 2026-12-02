@@ -10,7 +10,9 @@ dead-metal cross-check (:func:`_detect_dead_metal`), the star/distributed-ladder
 topology helpers (moved to :mod:`klayout_tools.extract_terminal_topology` by
 issue #6899, which pays for its reduced-network emission growth with the move),
 the writer that turns a computed model into netlist devices
-(:func:`_inject_parasitics`, 518 lines), the per-net emitted-network
+(:func:`_inject_parasitics`, an orchestrator over the per-net and coupling
+device emitters in :mod:`klayout_tools.extract_parasitics_emit` since issue
+#8384), the per-net emitted-network
 integrity record that writer feeds
 (:mod:`klayout_tools.parasitic_integrity`, issue #2764 -- built alongside
 the devices via :class:`klayout_tools.parasitic_integrity.
@@ -18,7 +20,9 @@ IntegrityRecordBuilder` and checked once before the report returns), the
 substrate DC-tie pass
 (:func:`_tie_substrate_nets_to_ground`), and the net-naming helpers shared by
 all of the above (:func:`spice_safe_net_name`, :func:`_net_identity_name`,
-:func:`_unique_net_name`).
+and the re-exported :func:`_unique_net_name`, which lives in
+:mod:`klayout_tools.extract_terminal_topology` with the slice-topology property
+keys since issue #8384).
 
 This is a **private implementation module, not part of the public API** --
 mirroring ``extract_spef.py``'s own framing. ``extract.py`` re-exports
@@ -45,6 +49,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from ._drawn_shape_index import DrawnShapeIndex
 from ._layout import region as _region
 from .decks import ExtractionDeck, ParasiticsDeck
 from .extract_abstract import _sanitize_instance_name
@@ -84,18 +89,43 @@ from .extract_parasitic_body import (
     star_hub_only_indices as star_hub_only_indices,
 )
 from .extract_parasitics_coupling import compute_coupling
+from .extract_parasitics_emit import (
+    EmitContext,
+    NetEmission,
+    NetSite,
+    emit_coupling_capacitors,
+    emit_distributed_ladder,
+    emit_gamma_shunt,
+    emit_lumped_ground_branch,
+    emit_reduced_branch,
+    emit_star_topology,
+)
 from .extract_resistance_network import reduced_network_plan
+
+# Re-exported (issue #8384): these moved to `extract_terminal_topology` so the
+# emitters can import them without a cycle. `extract_subcircuit` and the tests
+# still import them from here, and the canary test patches
+# `_emitted_capacitance_ff` on this module.
+from .extract_terminal_topology import (
+    PARASITIC_HUB_PROPERTY as PARASITIC_HUB_PROPERTY,
+)
+from .extract_terminal_topology import (
+    PARASITIC_ORIGIN_PROPERTY as PARASITIC_ORIGIN_PROPERTY,
+)
 from .extract_terminal_topology import (
     _distributed_rc_order,  # noqa: F401 -- re-export; tests import it from here
     _distributed_rc_segments,
     _terminal_star_positions_um,
 )
 from .extract_terminal_topology import (
+    _emitted_capacitance_ff as _emitted_capacitance_ff,
+)
+from .extract_terminal_topology import _tag_slice_hub as _tag_slice_hub
+from .extract_terminal_topology import _tag_slice_origin as _tag_slice_origin
+from .extract_terminal_topology import (
     _terminal_star_weights as _terminal_star_weights,
 )
-from .extract_terminal_topology import (
-    emit_reduced_network as _emit_reduced_network,
-)
+from .extract_terminal_topology import _unique_net_name as _unique_net_name
 from .parasitic_integrity import (
     GROUND_OWNER,
     IntegrityRecordBuilder,
@@ -117,36 +147,6 @@ if TYPE_CHECKING:
 #: per merged net); ``2`` is 0.7.0's (squares counted per conductor fragment,
 #: #2392).
 PARASITICS_MODEL_REVISION = 2
-
-
-#: ``kdb.Net`` property key tagging every node :func:`_inject_parasitics`
-#: creates (and the original net it descends from) with the *identity of that
-#: original net* -- the pre-injection electrical net whose measured R/C the
-#: node is part of (issue #2245). The value is the original net's
-#: ``net_id``/``Net.cluster_id``, which is unique per extracted net object
-#: within a circuit (see :func:`_inject_parasitics`'s own "resolved by
-#: ``net_id``, not by name" docstring paragraph, issue #765) -- unlike
-#: ``Net.name``, which two genuinely distinct nets can share.
-#:
-#: Written only when ``_inject_parasitics`` is called with
-#: ``record_slice_topology=True`` (i.e. only for a ``--subcircuit`` run), and
-#: never observable in output: ``kdb.NetlistSpiceWriter`` has no net-property
-#: syntax and ignores these entirely (verified against a live writer run).
-#: ``klt extract --subcircuit`` reads them back to tell a *per-terminal leg*
-#: node apart from the electrical net it hangs off, which is the only way to
-#: decide whether a parasitic element belongs inside a sliced sub-circuit or
-#: to its parent -- see :mod:`klayout_tools.extract_subcircuit`.
-PARASITIC_ORIGIN_PROPERTY = "klt_parasitic_origin"
-
-#: ``kdb.Net`` property key marking the one node per original net that is its
-#: parasitic **hub** -- the star's centre, or the distributed ladder's middle
-#: leg (issue #2245). Same value as :data:`PARASITIC_ORIGIN_PROPERTY` (the
-#: original net's ``net_id``), same "only under ``record_slice_topology``"
-#: gating. The hub is the attachment point everything that used to sit
-#: directly on the net now uses (coupling capacitors, the lumped ground
-#: capacitor), so it is also the node a sliced sub-circuit promotes to a pin
-#: when the net crosses the slice boundary.
-PARASITIC_HUB_PROPERTY = "klt_parasitic_hub"
 
 
 def _drawn_region(
@@ -1326,9 +1326,9 @@ def _detect_dead_metal(
     with ``<i>`` indexing the deck's own ``metals``/``vias`` tuple (``0`` is
     the bottom-most level), matching the names ``_extract_netlist`` registers
     those layers under. ``shapes`` counts the *drawn* shapes on that stream
-    layer interacting with the cluster, so a human knows how much geometry to
-    go look at; a cluster that is only a fragment of a drawn shape (the part
-    of it left outside a black-box region, say) still counts that whole shape.
+    layer interacting with the cluster -- one indexed pass (issue #8419) -- so
+    a human knows how much geometry to go look at; a cluster that is only a
+    fragment of a drawn shape (the part outside a black box, say) counts it whole.
     """
     import klayout.db as kdb
 
@@ -1349,20 +1349,19 @@ def _detect_dead_metal(
         if dead.is_empty():
             continue
         drawn = _region(layout, top_cell, (layer, datatype))
-        # Raw-polygon semantics: with KLayout's default merged semantics two
-        # abutting drawn boxes count as one polygon, which would report
-        # "1 shape" for a cluster a human has to go edit two shapes to fix.
+        # Raw-polygon semantics: under default merged semantics two abutting
+        # drawn boxes count as one polygon -- "1 shape" for two shapes to fix.
         drawn.merged_semantics = False
-        for component in dead.merged().each():
-            cluster = kdb.Region(component)
-            box = component.bbox()
+        drawn_index = DrawnShapeIndex(drawn)
+        for cluster in dead.merged().each():
+            box = cluster.bbox()
             dead_metal.append(
                 {
                     "role": role,
                     "layer": layer,
                     "datatype": datatype,
                     "bbox_um": _bbox_um_rounded(box, dbu),
-                    "shapes": drawn.interacting(cluster).count(),
+                    "shapes": drawn_index.count_touching(cluster),
                     "area_um2": round(cluster.area() * dbu * dbu, _PARAM_PRECISION_UM),
                 }
             )
@@ -1376,43 +1375,6 @@ def _detect_dead_metal(
         )
     )
     return dead_metal
-
-
-def _tag_slice_origin(node: kdb.Net, origin_id: int, enabled: bool) -> None:
-    """Tag ``node`` as part of original net ``origin_id``'s parasitic chain
-    (issue #2245) -- a no-op unless ``enabled``.
-
-    A module-level function rather than a closure inside
-    :func:`_inject_parasitics` so the tagging adds no measured branch to that
-    (already complexity-baselined) function.
-    """
-    if enabled:
-        node.set_property(PARASITIC_ORIGIN_PROPERTY, origin_id)
-
-
-def _tag_slice_hub(hub: kdb.Net, origin_id: int, enabled: bool) -> None:
-    """Mark ``hub`` as original net ``origin_id``'s parasitic **hub** -- its
-    coupling/ground-capacitor attachment point, and the node a sliced
-    sub-circuit promotes to a pin when the net crosses the slice boundary
-    (issue #2245). A no-op unless ``enabled``; see :func:`_tag_slice_origin`
-    for why this is not a closure.
-    """
-    if enabled:
-        hub.set_property(PARASITIC_HUB_PROPERTY, origin_id)
-
-
-def _emitted_capacitance_ff(cap_device: kdb.Device) -> float:
-    """The capacitance (fF) ``cap_device`` actually carries, read back from
-    the created device's own ``C`` parameter (Farads).
-
-    The integrity record (issue #2764) records this read-back value -- not
-    the Farad value injection *intended* to set -- so the declared-vs-
-    emitted reconciliation covers what the netlist writer will emit: a
-    capacitor whose device value went wrong (a mis-scaled or overwritten
-    ``C``) shows up as a ``mismatch`` instead of the declared total being
-    compared to a copy of itself.
-    """
-    return cap_device.parameter("C") * 1e15
 
 
 def _record_substrate_ties(
@@ -1677,597 +1639,63 @@ def _inject_parasitics(
         ground = circuit.create_net(ground_net_name)
 
     # Emitted-network integrity record (issue #2764): every node minted and
-    # every R/L/C device created below is registered here as a straight-line
-    # builder call (no added branching -- this function is complexity-
-    # baselined), and the finished record is checked once, after the
-    # substrate ties, just before the report returns. Node display names use
-    # the report-boundary spelling (`spice_safe_net_name`, issue #1162) so
-    # integrity details name nodes exactly as the rest of the report does.
+    # every R/L/C device created by the emitters is registered here, and the
+    # finished record is checked once, after the substrate ties, just before
+    # the report returns. Node display names use the report-boundary
+    # spelling (`spice_safe_net_name`, issue #1162) so integrity details
+    # name nodes exactly as the rest of the report does.
     integ = IntegrityRecordBuilder()
-    ground_uid = integ.add_node(spice_safe_net_name(ground.name), GROUND_OWNER)
-
-    # Keyed by `cluster_id`, not by name (issue #765): `cluster_id` is
-    # unique per net *object* within a circuit (it is the id
-    # `LayoutToNetlist` itself uses to tie a net to its layout cluster),
-    # while `expanded_name()` is not -- two distinct nets can carry the
-    # same layout label. `existing_names` (used below purely for
-    # collision-avoidance when minting fresh leg/hub net *names*) still
-    # needs the set of every current net name, so it is built separately via
-    # `_net_identity_name` (issue #696) exactly as before -- the *unescaped*
-    # namespace fresh leg/hub nets are actually minted into (issue #1162;
-    # see `_net_identity_name`'s docstring for why baking the escaped
-    # spelling in here would double-escape the written netlist).
+    # Nets are keyed by `cluster_id`, not by name (issue #765): it is unique
+    # per net *object*, while two distinct nets can share a layout label.
+    # `existing_names` is the unescaped collision-avoidance namespace fresh
+    # leg/hub nets are minted into (issues #696/#1162, see
+    # `_net_identity_name`'s docstring).
+    ctx = EmitContext(
+        circuit,
+        res_class,
+        cap_class,
+        ind_class,
+        ground,
+        integ.add_node(spice_safe_net_name(ground.name), GROUND_OWNER),
+        integ,
+        {_net_identity_name(net) for net in circuit.each_net()},
+        record_slice_topology,
+        # Looked up here, at call time, so the corrupted-capacitor canary's
+        # monkeypatch of this module's `_emitted_capacitance_ff` reaches
+        # every capacitor emitter (issue #8384).
+        _emitted_capacitance_ff,
+    )
     nets_by_id = {net.cluster_id: net for net in circuit.each_net()}
-    existing_names = {_net_identity_name(net) for net in circuit.each_net()}
-
-    # Tracks how many entries so far have sanitized to a given base
-    # instance name (issue #765): two entries can share a `net` string
-    # (same layout label, distinct net objects), and `_sanitize_instance_name`
-    # is a pure function of that string, so without this counter their
-    # emitted `R`/`C` device instance names would collide even though each
-    # entry now resolves to its own correct net object. The first entry to
-    # reach a given base name keeps it unsuffixed (no behavior change for
-    # the overwhelmingly common non-colliding case); every subsequent one
-    # gets a `_dup<n>` suffix.
+    options = _NetOptions(
+        distributed_rc_nets,
+        mom_rlc_inductor,
+        variants,
+        emit_selected_resistance,
+        emit_resistance_network,
+    )
+    acc = _InjectionTotals(coupled_by_net=_build_coupled_by_net(coupled_pairs))
     instance_name_counts: dict[str, int] = {}
-
-    # Per-net `coupled[]` view built from `coupled_pairs` before the main
-    # loop below, so each `report_nets` entry can carry its own counterpart
-    # list directly (issue #760).
-    coupled_by_net: dict[str, list[dict[str, Any]]] = {}
-    for pair in coupled_pairs:
-        for this_net, other_net in (
-            (pair["net_a"], pair["net_b"]),
-            (pair["net_b"], pair["net_a"]),
-        ):
-            coupled_by_net.setdefault(this_net, []).append(
-                {
-                    # Unescaped identity spelling (issue #1162), matching
-                    # `this_net`'s own namespace so sorting below stays
-                    # stable -- escaped to the netlist's own spelling only
-                    # at the `report_nets` construction site further down,
-                    # via `spice_safe_net_name`.
-                    "net": other_net,
-                    "capacitance_ff": pair["capacitance_ff"],
-                    "levels": pair["levels"],
-                    # Additive field (issue #976): same-layer levels that
-                    # contributed lateral coupling to this pair -- see
-                    # `_compute_parasitics`'s docstring. Always `[]` unless
-                    # `--critical-net` named one side of this pair.
-                    "lateral_levels": pair["lateral_levels"],
-                }
-            )
-    for entries in coupled_by_net.values():
-        entries.sort(key=lambda entry: entry["net"])
-
-    report_nets: list[dict[str, Any]] = []
-    hub_by_net: dict[str, kdb.Net] = {}
-    # Keyed by display name to mirror `hub_by_net` exactly: with two
-    # same-named nets (issue #765) a coupling cap's record endpoint resolves
-    # to the last hub, just as its netlist endpoint does. That only affects
-    # orphan attachment in the integrity record (coupling caps never join
-    # DC connectivity or the ground-capacitance sum).
-    hub_uid_by_net: dict[str, int] = {}
-    total_r = 0.0
-    total_c_ff = 0.0
-    total_r_count = 0
-    # Actual capacitor *device* count (issue #977): 1 per lumped
-    # (star/Gamma-shunt) net, `N` per distributed net's `N` per-leg
-    # capacitors -- unlike `len(report_nets)` (one *entry* per net
-    # regardless of model), this always equals the number of `C` cards the
-    # written SPICE netlist actually carries.
-    total_c_count = 0
-    # `mom_rlc_inductor` series-inductor device count/total (issue #988) --
-    # 0/0.0 unless `mom_rlc_inductor` was given, same "always present,
-    # 0-when-unused" convention `total_coupling_capacitance_ff` already
-    # follows.
-    total_l_count = 0
-    total_l_nh = 0.0
     for entry in parasitic_nets:
         net = nets_by_id.get(entry["net_id"])
         if net is None:
             continue
-
-        # The original net this entry's whole parasitic chain descends from
-        # (issue #2245) -- `entry["net_id"]` is `net.cluster_id`, unique per
-        # net *object* within this circuit (unlike `entry["net"]`), which is
-        # exactly why `nets_by_id` above is keyed by it.
-        origin_id = int(entry["net_id"])
-        _tag_slice_origin(net, origin_id, record_slice_topology)
-
-        # Issue #2764: this entry's own node in the integrity record -- the
-        # hub of the star model and the ladder's middle position, both of
-        # which reuse the net object itself. Fresh leg/hub nodes register
-        # below, at their creation sites. `hub_uid` tracks whichever node
-        # ended up as this entry's hub (the Gamma-shunt's fresh internal
-        # node overwrites it below); `c_ground_uid` tracks the node the
-        # lumped ground capacitor hangs off (the MoM inductor's far node
-        # overwrites it below).
-        net_uid = integ.add_node(spice_safe_net_name(entry["net"]), origin_id)
-        leg_uids: list[int] = []
-        hub_uid = net_uid
-        c_ground_uid = net_uid
-
-        base_instance_name = _sanitize_instance_name(entry["net"])
-        dup_count = instance_name_counts.get(base_instance_name, 0)
-        instance_name_counts[base_instance_name] = dup_count + 1
-        instance_name = (
-            base_instance_name
-            if dup_count == 0
-            else f"{base_instance_name}_dup{dup_count}"
-        )
-        r_total_ohm = max(
-            _lumped_resistance_ohm(entry, emit_selected_resistance),
-            _MIN_PARASITIC_R_OHM,
-        )
-        # What the emitted netlist actually carries for this net (issue
-        # #6899): the lumped scalar on every pre-existing path, the summed
-        # pair resistors on the reduced-network path below.
-        emitted_r_ohm = r_total_ohm
-        c_farad = entry["capacitance_ff"] * 1e-15
-        net_escaped = spice_safe_net_name(entry["net"])
-        drop_r = variants is not None and variants.drops_r(net_escaped)
-        drop_c = variants is not None and variants.drops_c_ground(net_escaped)
-
-        # Snapshot before mutating: moving a terminal off `net` below changes
-        # what `net.each_terminal()` would yield mid-iteration.
-        terminal_refs = list(net.each_terminal())
-
-        # `--resistance-network` (issue #6899): the per-net plan for the
-        # graph-reduced terminal network, and its additive report block
-        # (both built in `_reduced_network_plan`/`_reduced_network_report`,
-        # keeping this complexity-baselined function's own branching flat).
-        # A `drop-r`/`drop-c-ground` variant or a `--mom-rlc-net` R override
-        # keeps the net on the star path below (the override/variant must
-        # win), so only a clean plan takes the reduced branch.
-        # `drop-r`/`drop-r-body` (issues #3056/#7317): which terminals
-        # stay on the hub -- all of them under `drop-r`, only the
-        # body-class ones under `drop-r-body`, none otherwise.
-        hub_only = star_hub_only_indices(variants, net_escaped, drop_r, terminal_refs)
-        network, mapping = reduced_network_plan(
+        instance_name = _next_instance_name(instance_name_counts, entry["net"])
+        _record_injected_net(
+            acc,
+            ctx,
             entry,
-            terminal_refs,
-            emit_resistance_network=emit_resistance_network,
-            variant_dropped_r=drop_r or bool(hub_only),
-            variant_dropped_c=drop_c,
-            emit_selected_resistance=emit_selected_resistance,
+            *_emit_single_net_parasitics(ctx, entry, net, instance_name, options),
         )
-
-        terminal_reports: list[dict[str, Any]] = []
-        segment_reports: list[dict[str, Any]] = []
-        rc_model = "lumped"
-        pin_order: int | None = None
-        net_c_count = 0
-        if (
-            distributed_rc_nets is not None
-            # `distributed_rc_nets` is caller-supplied (`--critical-net`
-            # naming a `--distributed-rc` target): re-escaped for the
-            # comparison, same rationale as the lateral-coupling pass above
-            # (issue #1162).
-            and spice_safe_net_name(entry["net"]) in distributed_rc_nets
-            and len(terminal_refs) >= 2
-        ):
-            # Distributed (multi-segment) RC ladder (issue #977, Epic #709
-            # Phase 2b) -- see this function's docstring and
-            # `_distributed_rc_segments`'s own docstring for the exact
-            # per-segment/per-node derivation.
-            rc_model = "distributed"
-            positions = _terminal_star_positions_um(terminal_refs)
-            order, segment_r_ohm, node_c_ff = _distributed_rc_segments(
-                positions, r_total_ohm, entry["capacitance_ff"]
-            )
-
-            # The *middle* ladder position reuses the original `net` object
-            # itself, exactly like the star topology's own `hub = net` above
-            # -- not a fresh net. `net` may be a promoted top-level pin (or
-            # otherwise referenced by identity from outside this function);
-            # every *other* position already moves its terminal onto a fresh
-            # leg net the same way the star topology does, but if *every*
-            # position did that here, `net` itself would end this function
-            # with no device, resistor, or capacitor attached to it at all --
-            # silently orphaning that pin inside the written `.SUBCKT` body.
-            # Reusing `net` at exactly one position (this function's own
-            # coupling-attachment point, "the middle leg" per this function's
-            # docstring) keeps that position's identity intact for free,
-            # mirroring the star's own reuse.
-            mid_index = len(order) // 2
-            pin_order = mid_index
-
-            legs: list[kdb.Net] = [net] * len(order)
-            leg_names: list[str] = [entry["net"]] * len(order)
-            # Issue #2764: parallel integrity-record uids. The middle
-            # position reuses the net object itself, so it reuses `net_uid`
-            # exactly the way `legs`/`leg_names` reuse `net`/`entry["net"]`.
-            leg_uids = [net_uid] * len(order)
-            for position_in_order, terminal_index in enumerate(order):
-                term_ref = terminal_refs[terminal_index]
-                device = term_ref.device()
-                terminal_def = term_ref.terminal_def()
-
-                if position_in_order == mid_index:
-                    leg = net
-                    leg_name = entry["net"]
-                    # Already connected to `net` -- nothing to move.
-                else:
-                    leg_name = _unique_net_name(
-                        entry["net"], existing_names, suffix=f"__t{terminal_index}"
-                    )
-                    existing_names.add(leg_name)
-                    leg = circuit.create_net(leg_name)
-                    _tag_slice_origin(leg, origin_id, record_slice_topology)
-                    device.disconnect_terminal(terminal_def.id())
-                    device.connect_terminal(terminal_def.id(), leg)
-                    leg_uids[position_in_order] = integ.add_node(
-                        spice_safe_net_name(leg_name), origin_id
-                    )
-
-                legs[position_in_order] = leg
-                leg_names[position_in_order] = leg_name
-
-                node_c_farad = node_c_ff[position_in_order] * 1e-15
-                node_cap = circuit.create_device(
-                    cap_class, f"{instance_name}_n{position_in_order}"
-                )
-                node_cap.connect_terminal("A", leg)
-                node_cap.connect_terminal("B", ground)
-                node_cap.set_parameter("C", node_c_farad)
-                net_c_count += 1
-                integ.add_ground_capacitor(
-                    f"{instance_name}_n{position_in_order}",
-                    leg_uids[position_in_order],
-                    ground_uid,
-                    _emitted_capacitance_ff(node_cap),
-                    origin_id,
-                )
-
-                terminal_reports.append(
-                    {
-                        "device": device.expanded_name(),
-                        "terminal": terminal_def.name,
-                        # Report-boundary escape (issue #1162): `leg_name`
-                        # is this leg's real, unescaped net identity (see
-                        # `_net_identity_name`'s docstring); `spice_safe_
-                        # net_name` makes this JSON value byte-identical to
-                        # the written netlist's own node spelling for it.
-                        "leg_net": spice_safe_net_name(leg_name),
-                        "order": position_in_order,
-                        "capacitance_ff": round(node_c_ff[position_in_order], 6),
-                    }
-                )
-
-            for seg_index, seg_r_ohm in enumerate(segment_r_ohm):
-                seg_r_ohm_clamped = max(seg_r_ohm, _MIN_PARASITIC_R_OHM)
-                r_dev = circuit.create_device(
-                    res_class, f"{instance_name}_seg{seg_index}"
-                )
-                r_dev.connect_terminal("A", legs[seg_index])
-                r_dev.connect_terminal("B", legs[seg_index + 1])
-                r_dev.set_parameter("R", seg_r_ohm_clamped)
-                total_r_count += 1
-                integ.add_resistor(
-                    f"{instance_name}_seg{seg_index}",
-                    leg_uids[seg_index],
-                    leg_uids[seg_index + 1],
-                    seg_r_ohm_clamped,
-                    origin_id,
-                )
-                segment_reports.append(
-                    {
-                        # Report-boundary escape (issue #1162), same
-                        # rationale as `terminal_reports[].leg_net` above.
-                        "net_a": spice_safe_net_name(leg_names[seg_index]),
-                        "net_b": spice_safe_net_name(leg_names[seg_index + 1]),
-                        "resistance_ohm": round(seg_r_ohm_clamped, 4),
-                    }
-                )
-
-            # The coupled-pair pass below attaches to the ladder's *middle*
-            # leg -- see this function's docstring's "known simplification"
-            # note. It is `net` itself (see above), so `hub_name` here is
-            # `entry["net"]`, exactly the star topology's own convention.
-            hub = legs[mid_index]
-            hub_name = leg_names[mid_index]
-        elif network is not None:
-            # Graph-reduced terminal network (issue #6899): the Kron
-            # reduction of the net's solved resistance graph, one resistor
-            # per surviving terminal pair between per-terminal leg nets --
-            # see `_emit_reduced_network`'s docstring for the topology.
-            # `mapping` and the graph report are non-None whenever a plan
-            # succeeded, by `reduced_network_plan`'s own construction.
-            rc_model = "reduced"
-            (
-                hub,
-                hub_name,
-                leg_uids,
-                terminal_reports,
-                device_count,
-                emitted_r_ohm,
-            ) = _emit_reduced_network(
-                circuit,
-                res_class,
-                cap_class,
-                ground,
-                ground_uid,
-                integ,
-                entry,
-                net,
-                net_uid,
-                terminal_refs,
-                entry["resistance_graph"],
-                network,
-                mapping,
-                existing_names,
-                instance_name,
-                origin_id,
-                record_slice_topology,
-            )
-            net_c_count = device_count - len(network.resistors)
-            total_r_count += len(network.resistors)
-        elif terminal_refs:
-            hub = net
-            hub_name = entry["net"]
-            positions = _terminal_star_positions_um(terminal_refs)
-            weights = body_adjusted_star_weights(positions, hub_only)
-            for i, (term_ref, weight) in enumerate(
-                zip(terminal_refs, weights, strict=True)
-            ):
-                if i in hub_only:
-                    # `drop-r` (issue #3056) / `drop-r-body` (issue #7317):
-                    # the terminal stays on the hub.
-                    terminal_reports.append(
-                        {
-                            "device": term_ref.device().expanded_name(),
-                            "terminal": term_ref.terminal_def().name,
-                            "leg_net": spice_safe_net_name(hub_name),
-                            "resistance_ohm": 0.0,
-                        }
-                    )
-                    continue
-                leg_name = _unique_net_name(
-                    entry["net"], existing_names, suffix=f"__t{i}"
-                )
-                existing_names.add(leg_name)
-                leg = circuit.create_net(leg_name)
-                _tag_slice_origin(leg, origin_id, record_slice_topology)
-
-                device = term_ref.device()
-                terminal_def = term_ref.terminal_def()
-                device.disconnect_terminal(terminal_def.id())
-                device.connect_terminal(terminal_def.id(), leg)
-
-                leg_r_ohm = max(r_total_ohm * weight, _MIN_PARASITIC_R_OHM)
-                r_dev = circuit.create_device(res_class, f"{instance_name}_t{i}")
-                r_dev.connect_terminal("A", leg)
-                r_dev.connect_terminal("B", hub)
-                r_dev.set_parameter("R", leg_r_ohm)
-                total_r_count += 1
-                leg_uid = integ.add_node(spice_safe_net_name(leg_name), origin_id)
-                leg_uids.append(leg_uid)
-                integ.add_resistor(
-                    f"{instance_name}_t{i}", leg_uid, net_uid, leg_r_ohm, origin_id
-                )
-
-                terminal_reports.append(
-                    {
-                        "device": device.expanded_name(),
-                        "terminal": terminal_def.name,
-                        # Report-boundary escape (issue #1162), same
-                        # rationale as the distributed-model case above.
-                        "leg_net": spice_safe_net_name(leg_name),
-                        "resistance_ohm": round(leg_r_ohm, 4),
-                    }
-                )
-        else:
-            # No device terminal to fan a star out to (e.g. real routed
-            # geometry with nothing electrically attached) -- fall back to
-            # the pre-#592 Gamma-shunt so the net's capacitance still has
-            # somewhere to attach.
-            if drop_r:
-                # `drop-r` (issue #3056): no series R, so no fresh node.
-                hub_name = entry["net"]
-                hub = net
-            else:
-                hub_name = _unique_net_name(entry["net"], existing_names)
-                existing_names.add(hub_name)
-                hub = circuit.create_net(hub_name)
-                _tag_slice_origin(hub, origin_id, record_slice_topology)
-
-                hub_uid = integ.add_node(spice_safe_net_name(hub_name), origin_id)
-                c_ground_uid = hub_uid
-                r_dev = circuit.create_device(res_class, instance_name)
-                r_dev.connect_terminal("A", net)
-                r_dev.connect_terminal("B", hub)
-                r_dev.set_parameter("R", r_total_ohm)
-                total_r_count += 1
-                integ.add_resistor(
-                    instance_name, net_uid, hub_uid, r_total_ohm, origin_id
-                )
-
-        net_inductance_nh = 0.0
-        if rc_model == "lumped":
-            # `--mom-rlc-net`/`--mom-rlc-inductance-nh` (issue #988, Epic
-            # #709 Phase 3a): splice one series inductor between the hub and
-            # the ground capacitor for exactly the net `mom_rlc_inductor`
-            # names -- see this function's own `mom_rlc_inductor` docstring
-            # paragraph. `c_ground_node` is the capacitor's own "A" terminal
-            # below: `hub` unless this splice applies, in which case it is
-            # the fresh node between the inductor and the capacitor.
-            c_ground_node = hub
-            # `mom_rlc_inductor[0]` is caller-supplied (`--mom-rlc-net`):
-            # re-escaped for the comparison, same rationale as
-            # `distributed_rc_nets` above (issue #1162).
-            if (
-                mom_rlc_inductor is not None
-                and not drop_c
-                and spice_safe_net_name(entry["net"]) == mom_rlc_inductor[0]
-            ):
-                net_inductance_nh = mom_rlc_inductor[1]
-                l_node_name = _unique_net_name(
-                    entry["net"], existing_names, suffix="__l"
-                )
-                existing_names.add(l_node_name)
-                l_node = circuit.create_net(l_node_name)
-                _tag_slice_origin(l_node, origin_id, record_slice_topology)
-                l_node_uid = integ.add_node(spice_safe_net_name(l_node_name), origin_id)
-                l_dev = circuit.create_device(ind_class, f"{instance_name}_l")
-                l_dev.connect_terminal("A", hub)
-                l_dev.connect_terminal("B", l_node)
-                l_dev.set_parameter("L", net_inductance_nh * 1e-9)
-                c_ground_node = l_node
-                c_ground_uid = l_node_uid
-                integ.add_inductor(f"{instance_name}_l", hub_uid, l_node_uid, origin_id)
-                total_l_count += 1
-                total_l_nh += net_inductance_nh
-            # The distributed ladder above already created one capacitor per
-            # leg (summing back to the net's total, see
-            # `_distributed_rc_segments`'s docstring) -- creating a second,
-            # hub-level capacitor here would double-count the net's
-            # capacitance.
-            if not drop_c:
-                c_dev = circuit.create_device(cap_class, instance_name)
-                c_dev.connect_terminal("A", c_ground_node)
-                c_dev.connect_terminal("B", ground)
-                c_dev.set_parameter("C", c_farad)
-                net_c_count = 1
-                integ.add_ground_capacitor(
-                    instance_name,
-                    c_ground_uid,
-                    ground_uid,
-                    _emitted_capacitance_ff(c_dev),
-                    origin_id,
-                )
-
-        # Marks this net's coupling/ground-capacitor attachment point (issue
-        # #2245) -- the star's centre (`net` itself), the ladder's middle leg,
-        # or the Gamma-shunt's fresh internal node, whichever this entry took.
-        # A sliced sub-circuit promotes exactly this node to a pin when the
-        # net crosses the slice boundary.
-        _tag_slice_hub(hub, origin_id, record_slice_topology)
-        hub_by_net[entry["net"]] = hub
-        hub_uid_by_net[entry["net"]] = hub_uid
-        # `--parasitic-variant` (issue #3056): what this net's network
-        # actually carries. Both are no-ops (`False`) on the distributed path.
-        r_dropped = drop_r and rc_model == "lumped"
-        c_dropped = drop_c and rc_model == "lumped"
-        emitted_c_ff = 0.0 if c_dropped else entry["capacitance_ff"]
-        total_r += 0.0 if r_dropped else emitted_r_ohm
-        total_c_ff += emitted_c_ff
-        total_c_count += net_c_count
-        # Issue #2764: declare this net's emitted topology to the integrity
-        # checker -- required terminals (the per-terminal leg nodes, in
-        # emission order) and the declared total ground capacitance the
-        # emitted capacitors must sum back to.
-        integ.add_net(
-            origin_id,
-            spice_safe_net_name(entry["net"]),
-            rc_model,
-            tuple(leg_uids),
-            emitted_c_ff,
-            network_dropped=r_dropped and c_dropped,
-        )
-        report_nets.append(
-            {
-                # Report-boundary escape (issue #1162): `entry["net"]` is
-                # this net's unescaped identity spelling (see
-                # `_net_identity_name`'s docstring); `spice_safe_net_name`
-                # makes this JSON value byte-identical to the written
-                # netlist's own node spelling for it.
-                "net": spice_safe_net_name(entry["net"]),
-                # Additive field (issue #765): disambiguates entries whose
-                # `net` string collides across distinct net objects (e.g.
-                # separate un-strapped `VGND` islands) -- see
-                # `_compute_parasitics`'s docstring. `net` itself is
-                # unchanged, so this is not a breaking schema change.
-                "net_id": entry["net_id"],
-                "resistance_ohm": entry["resistance_ohm"],
-                "capacitance_ff": entry["capacitance_ff"],
-                # Additive field (issue #1701): the per-role/per-metal-level
-                # R/C breakdown `_compute_parasitics` built for this net --
-                # see that function's docstring/inline comment above its own
-                # `by_layer` construction for the exact shape, the
-                # sum-equals-total invariant, and the one documented
-                # exception (a subsequent `--mom-net`/`--mom-rlc-net`
-                # substitution above does not adjust this list). `[]` only
-                # for a net whose ground-eligible geometry has no curated
-                # `ParasiticsDeck` coefficient at all -- effectively
-                # unreachable here, since such a net would also have no raw
-                # ground capacitance and never reach `parasitic_nets` in the
-                # first place. Passed through verbatim: layer names are not
-                # net names, so no `spice_safe_net_name` re-escaping applies.
-                "by_layer": entry.get("by_layer", []),
-                # Additive fields (issue #1704): this net's top-cell-drawn
-                # share of ground R/C, computed by `_compute_parasitics` when
-                # `--parasitics-top-cell-only` was given -- see that
-                # function's "Top-cell-only hierarchy split" docstring
-                # paragraph for the algorithm and the documented
-                # not-exactly-additive-in-perimeter caveat for a net whose
-                # conductor spans an instance boundary. `None` (the default,
-                # via `entry.get`) when the flag was never given.
-                "resistance_ohm_top_cell": entry.get("resistance_ohm_top_cell"),
-                "capacitance_ff_top_cell": entry.get("capacitance_ff_top_cell"),
-                # Additive field (issue #988): the series inductor spliced in
-                # for this net by `mom_rlc_inductor` -- `0.0` (the default)
-                # for every net unless `--mom-rlc-net`/
-                # `--mom-rlc-inductance-nh` named this one.
-                "inductance_nh": net_inductance_nh,
-                "hub_net": spice_safe_net_name(hub_name),
-                # Additive field (issue #977): `"lumped"` (the pre-#977
-                # star/Gamma-shunt model, always this value unless
-                # `--distributed-rc` named this net) or `"distributed"` (the
-                # multi-segment ladder above).
-                "rc_model": rc_model,
-                "terminals": terminal_reports,
-                # Additive field (issue #977): the ladder's per-segment
-                # resistors, in `order` sequence -- `[]` unless
-                # `rc_model == "distributed"`.
-                "segments": segment_reports,
-                # Additive field (issue #3937): the `order` of the terminal
-                # whose `leg_net` is the net's own name (the subcircuit
-                # pin) -- the ladder's middle node, `len(order) // 2`.
-                # `None` unless `rc_model == "distributed"`.
-                "pin_order": pin_order,
-                "coupled": [
-                    {**c, "net": spice_safe_net_name(c["net"])}
-                    for c in coupled_by_net.get(entry["net"], [])
-                ],
-            }
-        )
-        copy_resistance_graph(entry, report_nets[-1])
 
     # One two-terminal `C` card per coupled net pair, between the two nets'
     # **hub** nodes -- built only after every entry above has established its
     # hub, since a pair can name either side in either order (issue #760).
-    total_cc_ff = 0.0
-    cc_count = 0
-    for pair in (
-        () if variants is not None and variants.drop_c_coupling else coupled_pairs
-    ):
-        hub_a = hub_by_net.get(pair["net_a"])
-        hub_b = hub_by_net.get(pair["net_b"])
-        if hub_a is None or hub_b is None:
-            # Should not happen (see docstring): a net with coupling
-            # geometry always has non-zero raw ground-eligible area, so it
-            # always reaches `parasitic_nets` and gets a hub. Skipped rather
-            # than raised, matching this function's existing tolerance for
-            # an unresolvable net name a few lines up.
-            continue
-        cc_instance_name = _sanitize_instance_name(f"{pair['net_a']}_{pair['net_b']}")
-        cc_dev = circuit.create_device(cap_class, f"cc_{cc_instance_name}")
-        cc_dev.connect_terminal("A", hub_a)
-        cc_dev.connect_terminal("B", hub_b)
-        cc_dev.set_parameter("C", pair["capacitance_ff"] * 1e-15)
-        total_cc_ff += pair["capacitance_ff"]
-        cc_count += 1
-        # Issue #2764: mirror the coupling capacitor into the integrity
-        # record -- kept `kind="coupling"`, so the ground-capacitance
-        # reconciliation never sums it, and ownerless (its endpoints carry
-        # their own owners, which is what a cross-net element is judged by).
-        integ.add_coupling_capacitor(
-            f"cc_{cc_instance_name}",
-            hub_uid_by_net[pair["net_a"]],
-            hub_uid_by_net[pair["net_b"]],
-            pair["capacitance_ff"],
-        )
+    total_cc_ff, cc_count = emit_coupling_capacitors(
+        ctx,
+        () if variants is not None and variants.drop_c_coupling else coupled_pairs,
+        acc.hub_by_net,
+        acc.hub_uid_by_net,
+    )
 
     # DC reference for the deck's synthesized substrate identities (issue
     # #1263) -- last, so it sees every net this function created and cannot
@@ -2280,21 +1708,21 @@ def _inject_parasitics(
     # summary lands on the report's `integrity` field and each net's
     # diagnostics inline on its `parasitics.nets[]` entry, so report readers
     # and rerun canonicalization (which re-sorts `nets[]`) both see them.
-    integrity = _attach_network_integrity(integ, report_nets, substrate_dc_tie)
+    integrity = _attach_network_integrity(integ, acc.report_nets, substrate_dc_tie)
 
     return {
-        "r_count": total_r_count,
-        "c_count": total_c_count,
+        "r_count": acc.r_count,
+        "c_count": acc.c_count,
         "cc_count": cc_count,
         # Additive fields (issue #988): `mom_rlc_inductor`'s series-inductor
         # device count/total -- `0`/`0.0` (the default) unless
         # `--mom-rlc-net`/`--mom-rlc-inductance-nh` was given.
-        "l_count": total_l_count,
-        "total_resistance_ohm": round(total_r, 4),
-        "total_capacitance_ff": round(total_c_ff, 6),
+        "l_count": acc.l_count,
+        "total_resistance_ohm": round(acc.total_r, 4),
+        "total_capacitance_ff": round(acc.total_c_ff, 6),
         "total_coupling_capacitance_ff": round(total_cc_ff, 6),
-        "total_inductance_nh": round(total_l_nh, 6),
-        "nets": report_nets,
+        "total_inductance_nh": round(acc.total_l_nh, 6),
+        "nets": acc.report_nets,
         # Additive field (issue #1263): the substrate DC-reference shunt(s)
         # written into the `.SUBCKT` body -- see
         # `_tie_substrate_nets_to_ground`'s docstring.
@@ -2304,6 +1732,242 @@ def _inject_parasitics(
         # Each net's own diagnostics ride inline on its `nets[]` entry.
         "integrity": integrity,
     }
+
+
+@dataclass(frozen=True)
+class _NetOptions:
+    """The per-net model switches of one :func:`_inject_parasitics` call
+    (see its docstring for each)."""
+
+    distributed_rc_nets: frozenset[str] | None
+    mom_rlc_inductor: tuple[str, float] | None
+    variants: ParasiticVariants | None
+    emit_selected_resistance: bool
+    emit_resistance_network: bool
+
+
+@dataclass
+class _InjectionTotals:
+    """Running report state :func:`_inject_parasitics` accumulates across
+    its nets, in ``parasitic_nets`` order.
+
+    ``hub_uid_by_net`` is keyed by display name to mirror ``hub_by_net``
+    exactly. With two same-named nets (issue #765), a coupling cap's
+    integrity endpoint resolves to the last hub, as its netlist endpoint
+    does. ``c_count`` is the actual capacitor *device* count (issue #977):
+    one per lumped net, ``N`` per distributed net.
+    """
+
+    coupled_by_net: dict[str, list[dict[str, Any]]]
+    report_nets: list[dict[str, Any]] = field(default_factory=list)
+    hub_by_net: dict[str, Any] = field(default_factory=dict)
+    hub_uid_by_net: dict[str, int] = field(default_factory=dict)
+    total_r: float = 0.0
+    total_c_ff: float = 0.0
+    r_count: int = 0
+    c_count: int = 0
+    l_count: int = 0
+    total_l_nh: float = 0.0
+
+
+def _build_coupled_by_net(
+    coupled_pairs: list[dict[str, Any]],
+) -> dict[str, list[dict[str, Any]]]:
+    """The per-net ``coupled[]`` view of ``coupled_pairs`` (issue #760). Each
+    pair is listed under both of its nets, and each net's counterparts are
+    sorted by name. Names stay in the unescaped identity spelling (issue
+    #1162) and are escaped only when the report entry is built."""
+    coupled_by_net: dict[str, list[dict[str, Any]]] = {}
+    for pair in coupled_pairs:
+        for this_net, other_net in (
+            (pair["net_a"], pair["net_b"]),
+            (pair["net_b"], pair["net_a"]),
+        ):
+            coupled_by_net.setdefault(this_net, []).append(
+                {
+                    "net": other_net,
+                    "capacitance_ff": pair["capacitance_ff"],
+                    "levels": pair["levels"],
+                    # Additive field (issue #976): same-layer levels that
+                    # contributed lateral coupling to this pair. Always `[]`
+                    # unless `--critical-net` named one side of the pair.
+                    "lateral_levels": pair["lateral_levels"],
+                }
+            )
+    for entries in coupled_by_net.values():
+        entries.sort(key=lambda entry: entry["net"])
+    return coupled_by_net
+
+
+def _next_instance_name(counts: dict[str, int], net_name: str) -> str:
+    """A unique device instance base name for an entry on ``net_name``
+    (issue #765). Two entries can share a ``net`` string, so the first keeps
+    the sanitized name and each later one gets a ``_dup<n>`` suffix."""
+    base = _sanitize_instance_name(net_name)
+    dup_count = counts.get(base, 0)
+    counts[base] = dup_count + 1
+    return base if dup_count == 0 else f"{base}_dup{dup_count}"
+
+
+def _emit_single_net_parasitics(
+    ctx: EmitContext,
+    entry: dict[str, Any],
+    net: kdb.Net,
+    instance_name: str,
+    options: _NetOptions,
+) -> tuple[NetEmission, bool, bool]:
+    """Emit one ``parasitic_nets`` entry's network and return
+    ``(emission, drop_r, drop_c)``.
+
+    The model is chosen in this order: the distributed ladder, then the
+    ``--resistance-network`` reduced network, then the star, then the
+    Gamma-shunt fallback. A lumped net then gets its ground capacitor.
+    ``_distributed_rc_segments`` is looked up here so the corrupted-ladder
+    canary can patch it on this module.
+    """
+    # The original net this entry's whole chain descends from (issue #2245).
+    origin_id = int(entry["net_id"])
+    _tag_slice_origin(net, origin_id, ctx.record_slice_topology)
+    net_escaped = spice_safe_net_name(entry["net"])
+    variants = options.variants
+    drop_r = variants is not None and variants.drops_r(net_escaped)
+    drop_c = variants is not None and variants.drops_c_ground(net_escaped)
+    site = NetSite(
+        entry,
+        net,
+        ctx.integ.add_node(net_escaped, origin_id),
+        origin_id,
+        instance_name,
+        # Snapshot before mutating: moving a terminal off `net` changes
+        # what `net.each_terminal()` would yield mid-iteration.
+        list(net.each_terminal()),
+        max(
+            _lumped_resistance_ohm(entry, options.emit_selected_resistance),
+            _MIN_PARASITIC_R_OHM,
+        ),
+    )
+    # `drop-r`/`drop-r-body` (issues #3056/#7317): the terminals that stay on
+    # the hub. A variant or a `--mom-rlc-net` override keeps the net off the
+    # reduced-network path (issue #6899), so only a clean plan takes it.
+    hub_only = star_hub_only_indices(variants, net_escaped, drop_r, site.terminal_refs)
+    network, mapping = reduced_network_plan(
+        entry,
+        site.terminal_refs,
+        emit_resistance_network=options.emit_resistance_network,
+        variant_dropped_r=drop_r or bool(hub_only),
+        variant_dropped_c=drop_c,
+        emit_selected_resistance=options.emit_selected_resistance,
+    )
+    if (
+        options.distributed_rc_nets is not None
+        and net_escaped in options.distributed_rc_nets
+        and len(site.terminal_refs) >= 2
+    ):
+        return (
+            emit_distributed_ladder(
+                ctx,
+                site,
+                *_distributed_rc_segments(
+                    _terminal_star_positions_um(site.terminal_refs),
+                    site.r_total_ohm,
+                    entry["capacitance_ff"],
+                ),
+            ),
+            drop_r,
+            drop_c,
+        )
+    if network is not None:
+        return emit_reduced_branch(ctx, site, network, mapping), drop_r, drop_c
+    if site.terminal_refs:
+        emission = emit_star_topology(ctx, site, hub_only)
+    else:
+        emission = emit_gamma_shunt(ctx, site, drop_r)
+    emit_lumped_ground_branch(
+        ctx,
+        site,
+        emission,
+        drop_c=drop_c,
+        mom_rlc_inductor=options.mom_rlc_inductor,
+    )
+    return emission, drop_r, drop_c
+
+
+def _record_injected_net(
+    acc: _InjectionTotals,
+    ctx: EmitContext,
+    entry: dict[str, Any],
+    emission: NetEmission,
+    drop_r: bool,
+    drop_c: bool,
+) -> None:
+    """Fold one emitted net into ``acc``. This tags and maps its hub, adds
+    to the totals, declares its topology to the integrity record (issue
+    #2764), and appends its ``parasitics.nets[]`` report entry."""
+    origin_id = int(entry["net_id"])
+    # The hub is the net's coupling/ground-capacitor attachment point, and
+    # the node a sliced sub-circuit promotes to a pin (issue #2245).
+    _tag_slice_hub(emission.hub, origin_id, ctx.record_slice_topology)
+    acc.hub_by_net[entry["net"]] = emission.hub
+    acc.hub_uid_by_net[entry["net"]] = emission.hub_uid
+    # `--parasitic-variant` (issue #3056): what this net's network actually
+    # carries. Both are no-ops on the distributed and reduced paths.
+    r_dropped = drop_r and emission.rc_model == "lumped"
+    c_dropped = drop_c and emission.rc_model == "lumped"
+    emitted_c_ff = 0.0 if c_dropped else entry["capacitance_ff"]
+    acc.total_r += 0.0 if r_dropped else emission.emitted_r_ohm
+    acc.total_c_ff += emitted_c_ff
+    acc.r_count += emission.r_count
+    acc.c_count += emission.c_count
+    acc.l_count += emission.l_count
+    acc.total_l_nh += emission.inductance_nh
+    # The required terminals (leg nodes, in emission order) and the declared
+    # ground capacitance the emitted capacitors must sum back to.
+    ctx.integ.add_net(
+        origin_id,
+        spice_safe_net_name(entry["net"]),
+        emission.rc_model,
+        tuple(emission.leg_uids),
+        emitted_c_ff,
+        network_dropped=r_dropped and c_dropped,
+    )
+    acc.report_nets.append(
+        {
+            # Report-boundary escape (issue #1162): byte-identical to the
+            # written netlist's own node spelling.
+            "net": spice_safe_net_name(entry["net"]),
+            # Additive field (issue #765): disambiguates entries whose `net`
+            # string collides across distinct net objects.
+            "net_id": entry["net_id"],
+            "resistance_ohm": entry["resistance_ohm"],
+            "capacitance_ff": entry["capacitance_ff"],
+            # Additive field (issue #1701): `_compute_parasitics`'s per-role/
+            # per-metal-level R/C breakdown, passed through verbatim.
+            "by_layer": entry.get("by_layer", []),
+            # Additive fields (issue #1704): the top-cell-drawn share under
+            # `--parasitics-top-cell-only`, else `None`.
+            "resistance_ohm_top_cell": entry.get("resistance_ohm_top_cell"),
+            "capacitance_ff_top_cell": entry.get("capacitance_ff_top_cell"),
+            # Additive field (issue #988): the `--mom-rlc-inductance-nh`
+            # series inductor, `0.0` unless `--mom-rlc-net` named this net.
+            "inductance_nh": emission.inductance_nh,
+            "hub_net": spice_safe_net_name(emission.hub_name),
+            # Additive field (issue #977): `"lumped"`, `"distributed"`, or
+            # (issue #6899) `"reduced"`.
+            "rc_model": emission.rc_model,
+            "terminals": emission.terminal_reports,
+            # Additive field (issue #977): the ladder's per-segment
+            # resistors, `[]` unless `rc_model == "distributed"`.
+            "segments": emission.segment_reports,
+            # Additive field (issue #3937): the `order` of the ladder's
+            # middle node (the subcircuit pin), `None` off the ladder.
+            "pin_order": emission.pin_order,
+            "coupled": [
+                {**c, "net": spice_safe_net_name(c["net"])}
+                for c in acc.coupled_by_net.get(entry["net"], [])
+            ],
+        }
+    )
+    copy_resistance_graph(entry, acc.report_nets[-1])
 
 
 def _tie_substrate_nets_to_ground(
@@ -2531,21 +2195,3 @@ def _net_identity_name(net: kdb.Net) -> str:
     return net.expanded_name().replace(
         SPICE_HIERARCHY_SEPARATOR, SPICE_SAFE_HIERARCHY_JOIN
     )
-
-
-def _unique_net_name(base: str, existing: set[str], suffix: str = "__par") -> str:
-    """A SPICE-safe internal parasitic-node name derived from ``base`` that
-    does not collide with any already-present net name (an underscore suffix,
-    not a dot, so ngspice never mistakes it for a hierarchy separator).
-
-    ``suffix`` defaults to the original ``__par`` shunt-node suffix (issue
-    #216/#283); the star topology (issue #592) also derives per-terminal
-    "leg" net names from this same collision-avoidance logic with a
-    ``__t<i>``-style suffix."""
-    candidate = f"{base}{suffix}"
-    if candidate not in existing:
-        return candidate
-    counter = 2
-    while f"{base}{suffix}{counter}" in existing:
-        counter += 1
-    return f"{base}{suffix}{counter}"
