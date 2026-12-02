@@ -404,21 +404,6 @@
       "complexity": 12
     },
     {
-      "file": "src/klayout_tools/layout_plan.py",
-      "function": "_parse_abutment",
-      "complexity": 12
-    },
-    {
-      "file": "src/klayout_tools/layout_plan.py",
-      "function": "_parse_device_groups_shape",
-      "complexity": 13
-    },
-    {
-      "file": "src/klayout_tools/layout_plan.py",
-      "function": "_parse_rows",
-      "complexity": 14
-    },
-    {
       "file": "src/klayout_tools/layout_plan_execute.py",
       "function": "_build_connectivity",
       "complexity": 15
