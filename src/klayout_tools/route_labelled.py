@@ -188,21 +188,18 @@ def _position_port(
     }
 
 
-def _port_identity(pin: dict[str, Any], port: dict[str, Any] | None) -> tuple[Any, ...]:
-    """What makes two pins on one block the *same* port: a label pin's label,
-    ``layers``/``access`` and ``direction_deg``; a position pin's resolved
-    point, metal and ``direction_deg`` (``port`` is its resolved port). Pins
-    that agree on all of it share one port -- a pin listed twice is one pin --
-    and pins that differ in any of it each get their own."""
-    direction = pin["direction_deg"] or 0  # omitted = the default, 0: same pin
-    if port is None:
-        return ("label", pin["label"], repr(pin["spec"]), direction)
+def _port_identity(port: dict[str, Any], direction: int, dbu: float) -> tuple[Any, ...]:
+    """Key the resolved DBU point, metal, landing geometry and direction."""
     layer = port["layer"]
+    via = port.get("via_array")
+    if via is not None:
+        via = (via["rows"], via["cols"], frozenset(via["pitch_um"].items()))
     return (
-        "position",
-        port["x_um"],
-        port["y_um"],
+        round(port["x_um"] / dbu),
+        round(port["y_um"] / dbu),
         (layer["layer"], layer["datatype"]),
+        port.get("width_um"),
+        via,
         direction,
     )
 
@@ -221,34 +218,38 @@ def _attach_port(
     """Derive ``pin``'s port on ``block`` and return ``pin`` with ``port_key``
     naming that port *on this block*.
 
-    A port is derived once per :func:`_port_identity`; a position pin is
-    resolved (and so validated) every time, since its ``layer`` decides which
-    metal answers. The parsed ``port_key`` is only the preferred name: when
-    another port on the block already has it, a ``#<n>`` suffix keeps the two
-    apart. Positions are child-local and escape directions are top-cell angles.
+    A position pin is resolved (validated) every time; a label pin once per
+    spelling (one ``derive_label_ports`` call). Equal :func:`_port_identity`
+    shares one port. A ``#<n>`` suffix distinguishes duplicate port names.
+    Positions are child-local and escape directions are top-cell angles.
     """
-    port: dict[str, Any] | None = None
-    if "label" not in pin:
+    direction = pin["direction_deg"] or 0  # omitted = the default, 0: same pin
+    spelling: tuple[Any, ...] | None = None
+    if "label" in pin:
+        spelling = (instance_id, pin["label"], repr(pin["spec"]), direction)
+        if spelling in caches["label_keys"]:
+            return {**pin, "port_key": caches["label_keys"][spelling]}
+        port = _label_port(instance_id, info, pin, req, where)
+    else:
         port = _position_port(
             _cell_nets(layout, info, req, caches["nets"]), pin, route_layer, where
         )
-    identity = (instance_id, _port_identity(pin, port))
-    known = caches["port_keys"].get(identity)
-    if known is not None:
-        return {**pin, "port_key": known}
-    if port is None:
-        port = _label_port(instance_id, info, pin, req, where)
-    key = base = pin["port_key"]
-    suffix = 1
-    while key in block["port_names"]:
-        suffix += 1
-        key = f"{base}#{suffix}"
-    port = orient_port({**port, "name": key, "net": key}, block["orientation"])
-    if pin["direction_deg"] is not None:
-        port["direction_deg"] = pin["direction_deg"]
-    block["ports"][key] = port
-    block["port_names"].add(key)
-    caches["port_keys"][identity] = key
+    identity = (instance_id, _port_identity(port, direction, layout.dbu))
+    key = caches["port_keys"].get(identity)
+    if key is None:
+        key = base = pin["port_key"]
+        suffix = 1
+        while key in block["port_names"]:
+            suffix += 1
+            key = f"{base}#{suffix}"
+        port = orient_port({**port, "name": key, "net": key}, block["orientation"])
+        if pin["direction_deg"] is not None:
+            port["direction_deg"] = pin["direction_deg"]
+        block["ports"][key] = port
+        block["port_names"].add(key)
+        caches["port_keys"][identity] = key
+    if spelling is not None:
+        caches["label_keys"][spelling] = key
     return {**pin, "port_key": key}
 
 
@@ -269,7 +270,7 @@ def _build_blocks(
         key: _build_block(key, instances[key], req["gds_path"], "none")
         for key in sorted(k for k in instances if "#" in k)
     }
-    caches: dict[str, Any] = {"nets": {}, "port_keys": {}}
+    caches: dict[str, Any] = {"nets": {}, "port_keys": {}, "label_keys": {}}
     pin_refs: list[list[tuple[str, dict[str, Any]]]] = []
     for n_index, net in enumerate(req["nets"]):
         refs = []

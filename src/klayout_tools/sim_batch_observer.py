@@ -64,8 +64,25 @@ def report_submitted(job_id: str) -> None:
     report_progress(job_id, "submitted", observer)
 
 
-def state_hook(job_id: str) -> Callable[[str], None]:
-    """``on_state`` callback for the poller (bound to this thread's observer)."""
+def state_hook(
+    job_id: str, on_state: Callable[[str], None] | None = None
+) -> Callable[[str], None]:
+    """``on_state`` callback for the poller, bound to this thread's observer:
+    calls ``on_state(state)`` first when given (issue #8518: a fleet run
+    stamps ``interrupted_at`` into its shard map), then this thread's
+    observer and progress line."""
+    progress = _progress_hook(job_id)
+    if on_state is None:
+        return progress
+
+    def _hook(state: str) -> None:
+        on_state(state)
+        progress(state)
+
+    return _hook
+
+
+def _progress_hook(job_id: str) -> Callable[[str], None]:
     observer = current_job_observer()
 
     def _hook(state: str) -> None:

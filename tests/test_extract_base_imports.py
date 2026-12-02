@@ -11,7 +11,9 @@ import pytest
     [
         ("netlist_digest", ""),
         ("lvs_gate_level", ""),
+        ("lvs_gate_level_prune", ""),
         ("netlist_capacitor_recovery", "m._mom_feed_code(None)"),
+        ("netlist_resistor_recovery", "m.resistor_classes_for_deck(None)"),
         ("extract_batch", "m.argv_request({'file': '/tmp/a.gds', 'deck': 'sky130'})"),
         ("extract_report", "m._describe_devices(kdb.Circuit())"),
         (
@@ -30,6 +32,14 @@ import pytest
             "[{} for _ in sky130.PARASITICS.metals], {}, "
             "critical_nets=frozenset({'A'})) == ({}, [])\n"
             "assert 'klayout_tools.extract_parasitics' not in sys.modules",
+        ),
+        (
+            "extract_spef_def",
+            "assert m._spef_name('a|b') == r'a\\|b'\n"
+            "assert m.DefName(r'a\\[0\\]').spef == r'a\\[0\\]'\n"
+            "assert [name for name in sys.modules "
+            "if name.startswith('klayout_tools.')] "
+            "== ['klayout_tools.extract_spef_def']",
         ),
         (
             "extract_terminal_topology",

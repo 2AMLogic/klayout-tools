@@ -48,9 +48,10 @@ from .place_and_route_groups import fixed_group_commands
 from .place_and_route_hints import make_tracks_lines as _make_tracks_lines
 from .place_and_route_layers import _ROUTING_LAYER_RANGE
 from .place_and_route_macro_halo import merge_macro_margins
-from .place_and_route_pins import pin_constraint_lines
 from .place_and_route_power_pins import applied_power_pins
+from .place_and_route_preplaced_pins import place_pins_lines
 from .place_and_route_reports import detailed_route_lines, routing_completeness_lines
+from .place_and_route_timing_repair import TimingRepairMargins
 from .place_and_route_unconstrained import (
     cts_stage_lines,
     resizer_pass_lines,
@@ -884,11 +885,11 @@ def _stage_script_lines(
     macro_liberty_paths: list[str] | None = None,
     instance_groups: list[dict[str, Any]] | None = None,
     multicycle: list[dict[str, Any]] | None = None,
+    timing_margins: TimingRepairMargins | None = None,
 ) -> list[str]:
     from ._power_activity import power_activity_lines
 
     clocks = clocks or ClockConstraints(clock_port, clock_period_ns)
-
     # Issue #2635: `request.macros[].lib`, resolved to this run's own
     # corner. Read immediately after the standard-cell `read_liberty` in
     # *every* stage (the floorplan stage's own load, and every later stage's
@@ -948,7 +949,6 @@ def _stage_script_lines(
         lines += _metrics_report_lines(include_fmax=False, include_power=False)
         lines += [f"write_db {_tcl_literal(checkpoint_out)}"]
         return lines
-
     assert checkpoint_in is not None  # every non-floorplan stage has a checkpoint
     # read_db restores the linked network before the clock constraints.
     lines = [
@@ -966,16 +966,13 @@ def _stage_script_lines(
     lines += clocks.delay_lines(input_delay_ns, output_delay_ns)
     lines += multicycle_lines(multicycle, mode="apply")
     unconstrained = run_is_unconstrained(clocks.port, clocks.period_ns)
-
     declarations, place_fixed, check_fixed = fixed_group_commands(instance_groups or [])
     lines += declarations
     if stage == "place":
         assert io_spec is not None
         lines += place_fixed
-        lines += pin_constraint_lines(io_spec.get("pin_constraints", []))
+        lines += place_pins_lines(io_spec, floorplan, netlist_path, hdl_toplevel)
         lines += [
-            f"place_pins -hor_layers {io_spec['layer_h']} "
-            f"-ver_layers {io_spec['layer_v']}",
             *_wire_rc_lines(io_spec, library),
             _global_placement_call(
                 placement_density,
@@ -984,19 +981,24 @@ def _stage_script_lines(
                 unconstrained=unconstrained,
             ),
             "estimate_parasitics -placement",
+            *resizer_pass_lines(unconstrained, timing_margins),
+            "detailed_placement",
         ]
-        lines += resizer_pass_lines(unconstrained)
-        lines += ["detailed_placement"]
     elif stage == "cts":
         assert io_spec is not None
-        wire_rc = _wire_rc_lines(io_spec, library)
         buf_cell = (
             library["cts_buffer"]
             if library is not None and "cts_buffer" in library
             else _CTS_BUFFER_CELLS[cell_library]
         )
         lines += cts_stage_lines(
-            unconstrained, buf_cell, clocks.ports, wire_rc, output_dir, hdl_toplevel
+            unconstrained,
+            buf_cell,
+            clocks.ports,
+            _wire_rc_lines(io_spec, library),
+            output_dir,
+            hdl_toplevel,
+            timing_margins,
         )
     else:  # stage == "route"
         routing_range = (
@@ -1121,9 +1123,7 @@ def _stage_script_lines(
             filler_masters = " ".join(_filler_masters(cell_library, library))
             lines += [f"filler_placement {{{filler_masters}}}", "global_connect"]
         lines += ["estimate_parasitics -global_routing"]
-
     lines += check_fixed
-
     # Apply any requested switching activity before reporting power (#4914).
     lines += power_activity_lines(power_activity)
     lines += _metrics_report_lines(
@@ -1137,7 +1137,6 @@ def _stage_script_lines(
     )
     lines += clocks.inventory_lines()
     lines += _violation_count_lines()
-
     if stage == "route":
         def_path = os.path.join(output_dir, f"{hdl_toplevel}.def")
         verilog_path = os.path.join(output_dir, f"{hdl_toplevel}.v")
@@ -1225,6 +1224,5 @@ def _stage_script_lines(
         # Expose the placed DEF as unrouted_def_path for pre-route STA (#1826).
         place_def_path = os.path.join(output_dir, f"{hdl_toplevel}.place.def")
         lines += [f"write_def {_tcl_literal(place_def_path)}"]  # issue #5708
-
     lines += [f"write_db {_tcl_literal(checkpoint_out)}"]  # issue #5708
     return lines

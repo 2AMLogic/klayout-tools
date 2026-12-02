@@ -19,6 +19,7 @@ for one row's path payload and :func:`parse_side_path_block` for a whole
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from ._sta_request_diag import extract_block as _extract_block
@@ -52,11 +53,35 @@ _CHECK_ROLE_TYPES = {
     "latch hold": "latch_hold",
 }
 
-#: Largest |path slack - aggregate WNS| (ns) still treated as "the same
-#: number": the aggregate comes from ``report_worst_slack_metric`` (printed
-#: to 6 decimals in the engine's time unit) while the path slack is the
-#: engine's own full-precision value in seconds.
+#: Absolute floor (ns) on any "same number" slack comparison. The stage
+#: table (:mod:`klayout_tools.post_route_sta_stages`) compares path-precision
+#: quantities against each other and uses this value directly; the aggregate
+#: cross-check below uses it as the floor of :func:`_aggregate_tol_ns`.
 _SLACK_CONSISTENCY_TOL_NS = 1e-4
+
+#: Significant digits the engine's aggregate WNS carries (issue #8324).
+#: ``report_worst_slack_metric`` keeps about six significant digits, so its
+#: decimal places shrink as magnitude grows (OpenROAD 26Q3-1510:
+#: ``-20.7136``, ``-240.714``, ``-1240.71``), while the path slack is the
+#: engine's own full-precision value in seconds.
+_AGGREGATE_SIGNIFICANT_DIGITS = 6
+
+
+def _aggregate_tol_ns(aggregate_ns: float) -> float:
+    """Largest |path slack - aggregate WNS| (ns) still treated as "the same
+    number" for a real (non-sentinel) aggregate: half a unit in the last of
+    its :data:`_AGGREGATE_SIGNIFICANT_DIGITS` significant digits, floored at
+    :data:`_SLACK_CONSISTENCY_TOL_NS`.
+
+    Rows measured on OpenROAD 26Q3-1510 (issue #8324): ``-20.7136`` -> the
+    1e-4 floor, ``-240.714`` -> 5e-4, ``-1240.71`` -> 5e-3. A neighbouring
+    printed value (``-240.715`` against ``-240.714``) stays outside it.
+    """
+    if aggregate_ns == 0:
+        return _SLACK_CONSISTENCY_TOL_NS
+    exponent = math.floor(math.log10(abs(aggregate_ns)))
+    half_unit = 0.5 * 10.0 ** (exponent - (_AGGREGATE_SIGNIFICANT_DIGITS - 1))
+    return max(_SLACK_CONSISTENCY_TOL_NS, half_unit)
 
 
 def _empty_path_record(status: str, reason: str | None) -> dict[str, Any]:
@@ -178,7 +203,8 @@ def _worst_path_record(
     ``status``:
 
     - ``"ok"`` -- a path was found and its slack equals the aggregate WNS
-      (within :data:`_SLACK_CONSISTENCY_TOL_NS`), or the aggregate was not
+      at the aggregate's printed precision (within
+      :func:`_aggregate_tol_ns`), or the aggregate was not
       reported at all (``consistent_with_aggregate: null``).
     - ``"no_paths"`` -- the engine found no constrained path on this side,
       and the aggregate agrees (sentinel or absent). Identity fields null.
@@ -213,7 +239,7 @@ def _worst_path_record(
     if aggregate_ns is None:
         return record
     consistent = aggregate_real and (
-        abs(worst["slack_ns"] - aggregate_ns) <= _SLACK_CONSISTENCY_TOL_NS
+        abs(worst["slack_ns"] - aggregate_ns) <= _aggregate_tol_ns(aggregate_ns)
     )
     record["consistent_with_aggregate"] = consistent
     if not consistent:

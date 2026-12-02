@@ -28,6 +28,7 @@ from ._power_activity import validate_power_activity
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_multicycle import validated_entries as validate_multicycle_entries
 from .place_and_route_pins import check_io_pin_constraints
+from .place_and_route_preplaced_pins import check_preplaced_pin_constraints
 from .place_and_route_request import (
     PlaceAndRouteError,
     _reject_unsupported_netlist_constructs,
@@ -53,6 +54,7 @@ from .place_and_route_request import (
     _validate_target_stage,
 )
 from .place_and_route_threads import resolve_threads
+from .place_and_route_timing_repair import TimingRepairMargins, validate_margins
 
 
 class _RequestLevelChecks(NamedTuple):
@@ -96,6 +98,7 @@ class _RequestLevelChecks(NamedTuple):
     output_dbu_um: float | None
     post_route_sdf: bool
     multicycle: list[dict[str, Any]] | None
+    timing_margins: TimingRepairMargins
 
 
 def _validate_request_level(
@@ -191,6 +194,9 @@ def _validate_request_level(
     # Issue #3885: a pattern naming no real port is an error, never a silent
     # no-op.
     check_io_pin_constraints(io_spec, netlist_path, hdl_toplevel)
+    # Issue #8293: constraints on a DEF that already places every port could
+    # never take effect (that run emits no `place_pins`).
+    check_preplaced_pin_constraints(floorplan, io_spec, netlist_path, hdl_toplevel)
     macros = _validate_macros(request.get("macros"), request_dir, netlist_path)
     target_stage = _validate_target_stage(request.get("target_stage", "route"))
     groups = _validate_instance_groups(request.get("instance_groups"), target_stage)
@@ -209,6 +215,10 @@ def _validate_request_level(
     # Issue #4914: same validation/semantics as `klt sta`'s (issue #3744).
     power_activity = validate_power_activity(
         request.get("constraints") or {}, PlaceAndRouteError
+    )
+    # Issue #8464: `repair_timing -setup_margin`/`-hold_margin` margins.
+    timing_margins = validate_margins(
+        request.get("constraints") or {}, clocks.period_ns
     )
     seed = _validate_seed(request["seed"])
     route_critical_nets_percentage = _validate_route_critical_nets_percentage(
@@ -267,6 +277,7 @@ def _validate_request_level(
         output_dbu_um=output_dbu_um,
         post_route_sdf=post_route_sdf,
         multicycle=multicycle,
+        timing_margins=timing_margins,
     )
 
 

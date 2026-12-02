@@ -377,7 +377,6 @@ def load_budget(path: str) -> dict:
 # typos when it validates the block.
 _FETCHER_ONLY_ROLLING_KEYS = frozenset(
     {
-        "baseline_branch",
         "baseline_runs",
         "peer_window_runs",
         "min_peer_overlap_seconds",

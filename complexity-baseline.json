@@ -94,11 +94,6 @@
       "complexity": 14
     },
     {
-      "file": "src/klayout_tools/cli/kb_cmd.py",
-      "function": "_print_show_text",
-      "complexity": 14
-    },
-    {
       "file": "src/klayout_tools/cli/lvs_cmd.py",
       "function": "_print_text",
       "complexity": 12
@@ -247,16 +242,6 @@
       "file": "src/klayout_tools/extract_report.py",
       "function": "_describe_matched_device_groups",
       "complexity": 11
-    },
-    {
-      "file": "src/klayout_tools/extract_spef.py",
-      "function": "_write_spef",
-      "complexity": 19
-    },
-    {
-      "file": "src/klayout_tools/extract_spef.py",
-      "function": "def_net_instance_pins",
-      "complexity": 12
     },
     {
       "file": "src/klayout_tools/extract_validate.py",
@@ -414,11 +399,6 @@
       "complexity": 12
     },
     {
-      "file": "src/klayout_tools/kb.py",
-      "function": "_recheck_measured_errors",
-      "complexity": 12
-    },
-    {
       "file": "src/klayout_tools/layout_metrics.py",
       "function": "layout_metrics_report",
       "complexity": 12
@@ -476,11 +456,6 @@
     {
       "file": "src/klayout_tools/lvs.py",
       "function": "_aggregate_lvs_findings",
-      "complexity": 12
-    },
-    {
-      "file": "src/klayout_tools/lvs_gate_level.py",
-      "function": "_apply_gate_level_port_aliases",
       "complexity": 12
     },
     {
@@ -554,16 +529,6 @@
       "complexity": 11
     },
     {
-      "file": "src/klayout_tools/netlist_capacitor_recovery.py",
-      "function": "element",
-      "complexity": 13
-    },
-    {
-      "file": "src/klayout_tools/netlist_capacitor_recovery.py",
-      "function": "make_capacitor_class_recovery_reader",
-      "complexity": 16
-    },
-    {
       "file": "src/klayout_tools/netlist_normalize.py",
       "function": "tokenize",
       "complexity": 11
@@ -587,16 +552,6 @@
       "file": "src/klayout_tools/place_and_route.py",
       "function": "_run_single_corner",
       "complexity": 19
-    },
-    {
-      "file": "src/klayout_tools/place_and_route_gds_merge.py",
-      "function": "_merge_def_to_gds",
-      "complexity": 17
-    },
-    {
-      "file": "src/klayout_tools/place_and_route_gds_merge.py",
-      "function": "_stamp_single_pin_def_net_names",
-      "complexity": 17
     },
     {
       "file": "src/klayout_tools/place_and_route_request.py",
@@ -627,11 +582,6 @@
       "file": "src/klayout_tools/post_route_sta.py",
       "function": "run_sta",
       "complexity": 16
-    },
-    {
-      "file": "src/klayout_tools/power.py",
-      "function": "_build_island_network",
-      "complexity": 12
     },
     {
       "file": "src/klayout_tools/power.py",
@@ -747,11 +697,6 @@
       "file": "src/klayout_tools/synthesize.py",
       "function": "run_synthesize",
       "complexity": 16
-    },
-    {
-      "file": "src/klayout_tools/synthesize_arithmetic.py",
-      "function": "_resolve_arithmetic",
-      "complexity": 15
     },
     {
       "file": "src/klayout_tools/trajectory.py",
