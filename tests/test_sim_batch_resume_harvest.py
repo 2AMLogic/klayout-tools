@@ -359,6 +359,9 @@ def test_shard_map_is_removed_only_when_the_sweep_finishes(
     first = _run(path, tmp_path, hosts=2)
     assert probe
     if lose_a_corner:
+        # Drop the finished run's completion record (#8379), which would
+        # otherwise re-report it, so the rerun dispatches and loses a corner.
+        (manifest_path.parent / "batch-complete.json").unlink()
         manifest_path.write_text(
             json.dumps(
                 {"schema_version": 1, "fingerprint": "fp", "hosts": 2, "shards": []}

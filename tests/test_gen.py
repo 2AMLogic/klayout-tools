@@ -1663,25 +1663,22 @@ def test_mos_array_voltage_flavor_medium_voltage_draws_marker_and_is_drc_clean(
     assert drc_report["status"] == "clean", drc_report["violations"]
 
 
-def test_mos_array_voltage_flavor_unsupported_on_sky130_notes_not_drawn(
-    tmp_path, both_pdk_root
-):
-    """sky130's curated deck cites no medium/high-voltage transistor marker
-    layer -- a `voltage_flavor` request resolves to no layer and is reported
-    via `drc_hints.notes`, never silently dropped (issue #1054, mirroring
-    `esd_device`'s own `esd_mark` absence precedent)."""
+def test_mos_array_voltage_flavor_unknown_on_sky130_rejected(tmp_path, both_pdk_root):
+    """Cross-family `voltage_flavor` ('medium_voltage' on sky130) raises
+    `GenError` naming the bad value, family, and sorted accepted names (#8622)."""
     output = tmp_path / "mos_array_voltage_flavor_sky130.gds"
-    report = generate(
-        {
-            "generator": "mos_array",
-            "pdk": {"variant": "sky130A", "root": str(both_pdk_root)},
-            "params": {"voltage_flavor": "medium_voltage"},
-            "options": {"output": str(output)},
-        }
-    )
-    assert report["drc_hints"]["voltage_flavor"] == "medium_voltage"
-    assert report["drc_hints"]["voltage_flavor_mark_present"] is False
-    assert any("voltage_flavor" in n for n in report["drc_hints"]["notes"])
+    with pytest.raises(
+        GenError, match=r"'medium_voltage'.*'sky130'.*hvi, lvt, native, nvt"
+    ):
+        generate(
+            {
+                "generator": "mos_array",
+                "pdk": {"variant": "sky130A", "root": str(both_pdk_root)},
+                "params": {"voltage_flavor": "medium_voltage"},
+                "options": {"output": str(output)},
+            }
+        )
+    assert not output.exists()
 
 
 @pytest.mark.parametrize("name", ["native", "nvt"])
@@ -1860,23 +1857,22 @@ def test_native_nfet_lvs_compare_mos_flavour_non_boolean_is_request_error(
         _native_nfet_lvs(tmp_path, pdk_root, "sky130_fd_pr__nfet_05v0_nvt", options)
 
 
-def test_mos_array_voltage_flavor_unrecognised_name_notes_not_drawn(
-    tmp_path, both_pdk_root
-):
-    """An unrecognised `voltage_flavor` value on a family that *does*
-    resolve other flavour names (gf180mcu) is treated the same as an
-    unsupported family -- notes it, doesn't raise or silently drop it."""
+def test_mos_array_voltage_flavor_unrecognised_name_rejected(tmp_path, both_pdk_root):
+    """An unrecognised `voltage_flavor` on gf180mcu raises `GenError` naming
+    the bad value, family, and accepted names (#8622)."""
     output = tmp_path / "mos_array_voltage_flavor_unknown.gds"
-    report = generate(
-        {
-            "generator": "mos_array",
-            "pdk": {"variant": "gf180mcuD", "root": str(both_pdk_root)},
-            "params": {"voltage_flavor": "not_a_real_flavor"},
-            "options": {"output": str(output)},
-        }
-    )
-    assert report["drc_hints"]["voltage_flavor_mark_present"] is False
-    assert any("voltage_flavor" in n for n in report["drc_hints"]["notes"])
+    with pytest.raises(
+        GenError, match=r"'not_a_real_flavor'.*'gf180mcu'.*medium_voltage"
+    ):
+        generate(
+            {
+                "generator": "mos_array",
+                "pdk": {"variant": "gf180mcuD", "root": str(both_pdk_root)},
+                "params": {"voltage_flavor": "not_a_real_flavor"},
+                "options": {"output": str(output)},
+            }
+        )
+    assert not output.exists()
 
 
 def test_mos_array_voltage_flavor_and_flavor_pfet_both_drawn_and_drc_clean(
@@ -6641,25 +6637,22 @@ def test_diff_pair_voltage_flavor_hvi_draws_marker_and_is_drc_clean(
     assert drc_report["status"] == "clean"
 
 
-def test_diff_pair_voltage_flavor_unsupported_on_sky130_notes_not_drawn(
-    tmp_path, both_pdk_root
-):
-    """sky130's curated deck cites no medium/high-voltage transistor marker
-    layer for any other name -- a `voltage_flavor` request resolves to no
-    layer and is reported via `drc_hints.notes`, never silently dropped
-    (issue #1054)."""
+def test_diff_pair_voltage_flavor_unknown_on_sky130_rejected(tmp_path, both_pdk_root):
+    """Cross-family `voltage_flavor` ('medium_voltage' on sky130) raises
+    `GenError` naming the bad value, family, and sorted accepted names (#8622)."""
     output = tmp_path / "diff_pair_voltage_flavor_sky130.gds"
-    report = generate(
-        {
-            "generator": "diff_pair",
-            "pdk": {"variant": "sky130A", "root": str(both_pdk_root)},
-            "params": {"voltage_flavor": "medium_voltage"},
-            "options": {"output": str(output)},
-        }
-    )
-    assert report["drc_hints"]["voltage_flavor"] == "medium_voltage"
-    assert report["drc_hints"]["voltage_flavor_mark_present"] is False
-    assert any("voltage_flavor" in n for n in report["drc_hints"]["notes"])
+    with pytest.raises(
+        GenError, match=r"'medium_voltage'.*'sky130'.*hvi, lvt, native, nvt"
+    ):
+        generate(
+            {
+                "generator": "diff_pair",
+                "pdk": {"variant": "sky130A", "root": str(both_pdk_root)},
+                "params": {"voltage_flavor": "medium_voltage"},
+                "options": {"output": str(output)},
+            }
+        )
+    assert not output.exists()
 
 
 # --- flavor -> klt extract device_counts (issue #208) ------------------------ #
@@ -12001,12 +11994,9 @@ def test_esd_device_voltage_flavor_hvi_draws_marker_and_extracts_g5v0d10v5(
     assert not any(" sky130_fd_pr__nfet_01v8 " in c for c in cards)
 
 
-def test_esd_device_unknown_voltage_flavor_notes_not_drawn(tmp_path, pdk_root):
-    output, report = _esd_gen(tmp_path, pdk_root, {"voltage_flavor": "bogus"})
-    assert report["drc_hints"]["voltage_flavor_mark_present"] is False
-    flavor_notes = [n for n in report["drc_hints"]["notes"] if "voltage_flavor" in n]
-    assert len(flavor_notes) == 1
-    assert _SKY130_VOLTAGE_FLAVOR_MARK_LAYER not in _gds_layers(output)
+def test_esd_device_unknown_voltage_flavor_rejected(tmp_path, pdk_root):
+    with pytest.raises(GenError, match=r"'bogus'.*'sky130'.*hvi, lvt, native, nvt"):
+        _esd_gen(tmp_path, pdk_root, {"voltage_flavor": "bogus"})
 
 
 def test_esd_device_voltage_flavor_medium_voltage_gf180mcu(tmp_path, both_pdk_root):

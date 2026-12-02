@@ -1,4 +1,11 @@
-"""Select fresh xschem outputs and publish a raw split export."""
+"""Validate the run's inputs, select fresh xschem outputs, and publish them.
+
+Holds the gates that fail before xschem is launched (:func:`_validate_schematic`,
+:func:`_validate_run_inputs`, :func:`export_destination`), the freshness-based
+selection of the produced netlist, and the two ways a result reaches disk:
+:func:`_write_output` for a single netlist and :func:`publish_split_netlists`
+for a raw split export.
+"""
 
 from __future__ import annotations
 
@@ -10,6 +17,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from ._provenance import content_hash_bytes
 from .output_lock import OutputLockError, hold_output_dir
 
 #: Slack allowed when comparing the produced netlist's mtime against the
@@ -154,6 +162,33 @@ def export_destination(
     return output_dir
 
 
+def _validate_schematic(schematic: str) -> None:
+    """Fail before launching a subprocess, the same fail-fast order
+    :func:`klayout_tools.drc.run_drc_klayout_engine` uses for its input."""
+    if not os.path.exists(schematic):
+        raise NetlistError(f"schematic not found: {schematic}")
+    if os.path.isdir(schematic):
+        raise NetlistError(f"schematic is a directory, not a file: {schematic}")
+    if not os.access(schematic, os.R_OK):
+        raise NetlistError(f"schematic is not readable: {schematic}")
+
+
+def _validate_run_inputs(
+    schematic: str,
+    check: bool,
+    ignore_comments: bool,
+    timeout_s: float,
+    rcfile: str | None,
+) -> None:
+    _validate_schematic(schematic)
+    if ignore_comments and not check:
+        raise NetlistError("--ignore-comments only applies with --check")
+    if timeout_s <= 0:
+        raise NetlistError(f"--timeout-s must be positive (got {timeout_s})")
+    if rcfile is not None and not os.path.isfile(rcfile):
+        raise NetlistError(f"xschemrc file not found: {rcfile}")
+
+
 def split_warning(siblings: list[str]) -> dict[str, Any]:
     return {
         "code": "split_netlists_omitted",
@@ -161,6 +196,32 @@ def split_warning(siblings: list[str]) -> dict[str, Any]:
         "message": f"Omitted split netlists: {', '.join(siblings)}. "
         "Use --output-dir to export them.",
     }
+
+
+def _netlist_block(path: str | None, data: bytes) -> dict[str, Any]:
+    """Identity of the netlist this run produced.
+
+    ``path`` is ``None`` under ``check=True``: the regenerated copy lives in a
+    temp directory that is removed before returning, so naming it would hand
+    a consumer a path that no longer exists. The ``content_hash`` is the
+    durable identity in that mode, and ``drift`` carries the difference.
+    """
+    return {
+        "path": path,
+        "bytes": len(data),
+        "lines": data.count(b"\n"),
+        "content_hash": content_hash_bytes(data),
+    }
+
+
+def _write_output(output: str, data: bytes) -> None:
+    parent = os.path.dirname(os.path.abspath(output))
+    try:
+        os.makedirs(parent, exist_ok=True)
+        with open(output, "wb") as handle:
+            handle.write(data)
+    except OSError as exc:
+        raise NetlistError(f"could not write netlist to {output}: {exc}") from exc
 
 
 def _stage_sibling(

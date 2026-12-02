@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from typing import Any, TypeGuard
 
-from ._jsonnum import is_int, is_number
+from ._jsonnum import is_finite_number, is_int
 
 #: Descriptor format identifier (see ``docs/schemas/socket.schema.json``).
 SOCKET_SCHEMA = "klt.socket/1"
@@ -58,6 +58,12 @@ def _is_layer_pair(value: Any) -> TypeGuard[list[int]]:
     :class:`~typing.TypeGuard`, so a caller that has just passed it can index
     the pair without a cast."""
     return isinstance(value, list) and len(value) == 2 and all(is_int(v) for v in value)
+
+
+def _require_non_negative(value: Any, what: str) -> None:
+    """Refuse a non-finite or negative number; ``None`` means omitted."""
+    if value is not None and (not is_finite_number(value) or value < 0):
+        raise SocketCheckError(f"{what} must be a finite, non-negative number")
 
 
 # --------------------------------------------------------------------------- #
@@ -117,9 +123,10 @@ def _validate_outline(outline: Any) -> dict[str, float]:
             "x0/y0/x1/y1 (micrometres)"
         )
     for key in ("x0", "y0", "x1", "y1"):
-        if not is_number(outline.get(key)):
+        if not is_finite_number(outline.get(key)):
             raise SocketCheckError(
-                f"socket descriptor 'outline.{key}' is required and must be a number"
+                f"socket descriptor 'outline.{key}' is required and must be a "
+                "finite number"
             )
     if outline["x1"] <= outline["x0"] or outline["y1"] <= outline["y0"]:
         raise SocketCheckError(
@@ -197,23 +204,19 @@ def _validate_pin_coords(pin: dict[str, Any], index: int) -> None:
     it builds the normalised pin, after every other field has passed, so a
     pin with several faults reports the same one it always did."""
     for key in ("x", "y"):
-        if not is_number(pin.get(key)):
+        if not is_finite_number(pin.get(key)):
             raise SocketCheckError(
                 f"socket descriptor 'pins[{index}].{key}' is required and must be "
-                "a number"
+                "a finite number"
             )
-    tolerance_um = pin.get("tolerance_um")
-    if tolerance_um is not None:
-        if not is_number(tolerance_um) or tolerance_um < 0:
-            raise SocketCheckError(
-                f"socket descriptor 'pins[{index}].tolerance_um' must be a "
-                "non-negative number"
-            )
+    _require_non_negative(
+        pin.get("tolerance_um"), f"socket descriptor 'pins[{index}].tolerance_um'"
+    )
     for key in ("width_um", "height_um"):
         value = pin.get(key)
-        if value is not None and not is_number(value):
+        if value is not None and not is_finite_number(value):
             raise SocketCheckError(
-                f"socket descriptor 'pins[{index}].{key}' must be a number"
+                f"socket descriptor 'pins[{index}].{key}' must be a finite number"
             )
 
 
@@ -258,10 +261,7 @@ def _validate_power_ports(power_ports: Any) -> dict[str, Any] | None:
             + ", ".join(sorted(unknown))
         )
     band = power_ports.get("edge_band_um")
-    if band is not None and (not is_number(band) or band < 0):
-        raise SocketCheckError(
-            "socket descriptor 'power_ports.edge_band_um' must be a non-negative number"
-        )
+    _require_non_negative(band, "socket descriptor 'power_ports.edge_band_um'")
     edges = power_ports.get("edges")
     if edges is not None and (
         not isinstance(edges, list)
@@ -320,10 +320,10 @@ def _validate_budgets(budgets: Any) -> list[dict[str, Any]]:
                 f"socket descriptor 'budgets[{i}].name' is required and must be "
                 "a non-empty string"
             )
-        if not is_number(budget.get("value")):
+        if not is_finite_number(budget.get("value")):
             raise SocketCheckError(
                 f"socket descriptor 'budgets[{i}].value' is required and must "
-                "be a number"
+                "be a finite number"
             )
         unit = budget.get("unit")
         if not isinstance(unit, str) or not unit:

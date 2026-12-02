@@ -34,6 +34,7 @@ scripts/
   check-release-lag.sh           # report how far main has drifted ahead of the latest tagged release (#1020)
   check_file_size_baseline.py    # per-file line-size ratchet vs the merge-base, with file-size-baseline.json (#2766)
   check_changelog_fragments.py   # CI gate: every changelog.d/ fragment is a `- ` bullet carrying a `#<issue>` reference (#7619)
+  check_docs_fragments.py        # CI gate: every relative `[x](path.md#frag)` link under docs/ resolves to a heading slug or `<a id>`/`<a name>` anchor (#8629)
   native_source_fingerprint.py   # content fingerprint of a native crate's Rust sources; CI gates native-engine legs on it (#1889)
   install-openroad-docker.sh     # install an `openroad` Docker-wrapper onto $PATH (CI provisioning, #1328)
   place-and-route-smoke.sh       # synth -> place-and-route -> GDS -> `klt lvs` -> `klt drc` smoke pipeline (#1328)
@@ -647,3 +648,44 @@ non-files and empty / whitespace-only files.
 Exit `0` clean, `1` offending fragments (each named on stderr with the
 reason), `2` the directory is missing. Fix a failure by editing the named
 fragment; the message suggests the `(#N)` taken from its filename.
+
+## `check_docs_fragments.py`
+
+CI gate (issue #8629) for relative cross-reference links under `docs/`. GitHub
+renders `[x](cli/sim.md#whole-run-batch-summary)` as a normal link even when no
+such fragment exists -- it just does not scroll -- so a reworded heading, an
+appended `(issue #N)`, or a deleted `<a id="...">` anchor breaks every link to
+it without any CI signal. This resolves each fragment at PR time. Pure stdlib,
+offline, ~1 s over all of `docs/`, and runs as a non-`continue-on-error` step
+of the `lint` job ("Docs cross-reference fragments").
+
+```
+python scripts/check_docs_fragments.py            # check docs/
+python scripts/check_docs_fragments.py --dir DIR  # check another directory
+```
+
+For every relative inline link carrying a `#fragment` whose target is a `.md`
+file (the same file, a sibling, or a file outside `DIR` such as
+`../../pdks/README.md#...`), the target must exist and the fragment must be
+
+- a **heading slug**, computed as GitHub does: inline-code text kept literally
+  (so `<run_id>` and `_LV` inside backticks survive), tags / links / emphasis
+  stripped elsewhere, lowercased, everything but letters, digits, `_`, `-` and
+  spaces removed, spaces turned into `-`, and a repeated heading suffixed `-1`,
+  `-2`, ...; or
+- an explicit `<a id="...">` / `<a name="...">` anchor (single or double
+  quoted).
+
+Links, headings and anchors inside fenced code blocks, inline code spans and
+HTML comments are ignored, as are external URLs, non-`.md` targets
+(`code.py#L10`) and links with no fragment. Reference-style definitions,
+setext (underlined) headings and headings inside block quotes are not
+recognised; none occur under `docs/`.
+
+Exit `0` clean, `1` broken links (each printed to stderr as
+`file:line: target: reason`, sorted by file then line; the reason is
+`missing target file` or `unresolved fragment`), `2` the directory is missing.
+
+To fix a failure, update the link to the target's current slug -- or, when the
+link should survive heading edits, pin the target with an explicit anchor,
+the way `docs/cli/sim.md` does: `- <a id="my-anchor"></a>**Bold lead.** ...`.

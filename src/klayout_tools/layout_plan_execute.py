@@ -183,10 +183,10 @@ from typing import Any
 
 from . import layout_plan, layout_plan_body_nets, layout_plan_ports
 from . import layout_plan_routing as nr
-from ._jsonnum import is_number
-from ._paths import _resolve_relative
+from ._paths import resolve_relative
 from .gen import GenError, _pdk_family, _resolve_expected_device_class, generate
 from .gen_compose import GenComposeError, compose, translate_bbox
+from .layout_plan_clearance import group_clearance_um
 from .layout_plan_diff_pair import apply_diff_pair_unit_w_um, apply_strap_splits
 from .layout_plan_fields import ingest_netlist, parse_netlist
 from .layout_plan_ports import (
@@ -682,22 +682,6 @@ def _abutment_target_offset(
     return offset
 
 
-def _group_min_spacing_um(generator_report: dict[str, Any]) -> float:
-    """Extract a generated group's own declared minimum same-layer spacing
-    (``generator_report.drc_hints.min_spacing_um``) -- mirrors
-    ``gen_compose._parse_blocks``'s identical parsing so both modules treat
-    an absent/unusable value the same way: "no clearance claimed" (``0.0``),
-    never an error.
-    """
-    drc_hints = generator_report.get("drc_hints")
-    if not isinstance(drc_hints, dict):
-        return 0.0
-    spacing = drc_hints.get("min_spacing_um")
-    if not is_number(spacing):
-        return 0.0
-    return max(0.0, float(spacing))
-
-
 def _place_rows(
     rows: list[dict[str, Any]],
     bboxes_um: dict[str, dict[str, float]],
@@ -727,17 +711,27 @@ def _place_rows(
         )
         align = row["align"]
         cursor_x1: float | None = None
+        previous_group_id: str | None = None
         row_top = cumulative_y + row_height
         for group_id in order:
             bbox = bboxes_um[group_id]
             # Same recurrence as ``compute_row_offsets`` (first block
             # untranslated, each successor ``spacing_um`` past the previous
             # block's right edge), but built from the *snapped* predecessor.
-            if cursor_x1 is None:
+            if cursor_x1 is None or previous_group_id is None:
                 x = 0.0
             else:
-                x = snap(group_id, "x", (cursor_x1 + row["spacing_um"]) - bbox["x0"])
+                spacing_um = row["spacing_um"]
+                if spacing_um is None:
+                    # Omitted (#8613): this pair's gap is the larger of its two
+                    # groups' declared clearance (per pair, not row-wide).
+                    spacing_um = max(
+                        min_spacing_um_by_group.get(previous_group_id, 0.0),
+                        min_spacing_um_by_group.get(group_id, 0.0),
+                    )
+                x = snap(group_id, "x", (cursor_x1 + spacing_um) - bbox["x0"])
             cursor_x1 = bbox["x1"] + x
+            previous_group_id = group_id
             if align == "bottom":
                 y = cumulative_y - bbox["y0"]
             elif align == "top":
@@ -835,6 +829,11 @@ def _resolve_placement(
     ``gen_compose``'s own "closer than declared drc_hints.min_spacing_um"
     clearance warning. The first row has no predecessor, so no margin is
     added before it.
+
+    **Intra-row spacing (issue #8613).** The horizontal twin: an explicit
+    ``rows[].spacing_um`` wins (``0.0`` is a deliberate flush row); an omitted
+    one (``None``) derives each adjacent pair's gap as the larger of that
+    pair's two ``min_spacing_um_by_group`` values.
 
     **Manufacturing-grid snap (issues #4202, #4267).** When ``grid_um > 0``
     every origin is snapped onto the grid *as it is resolved*, before any
@@ -1031,8 +1030,7 @@ def execute_layout_plan(
         }
         group_ids = {group["id"] for group in device_groups}
         min_spacing_um_by_group = {
-            group_id: _group_min_spacing_um(generated[group_id])
-            for group_id in group_ids
+            group_id: group_clearance_um(generated[group_id]) for group_id in group_ids
         }
         offsets_um, placement_warnings = _resolve_placement(
             validated["rows"],
@@ -1147,7 +1145,7 @@ def execute_layout_plan_document(
         )
 
     netlist_spec = parse_netlist(request["netlist"])
-    resolved_path = _resolve_relative(netlist_spec["path"], request_dir or os.getcwd())
+    resolved_path = resolve_relative(netlist_spec["path"], request_dir or os.getcwd())
 
     digest = ingest_netlist(netlist_spec, resolved_path)
 

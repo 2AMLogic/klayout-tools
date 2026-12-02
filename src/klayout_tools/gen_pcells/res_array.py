@@ -10,6 +10,7 @@ submodule only imports it, never the reverse).
 
 from __future__ import annotations
 
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -66,6 +67,7 @@ def _layout_info(pcell: Any, dbu: float, res_array_layout: Any) -> dict[str, Any
             (pcell.end_contact_w_um, pcell.end_contact_h_um),
             pcell.res_head_len_um,
             pcell.res_run_grid_um or dbu,
+            pcell.res_poly_min_space_um,
         )
     return res_array_layout(
         pcell.length_um,
@@ -116,6 +118,7 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
 
         def __init__(self) -> None:
             super().__init__()
+            hidden_double = partial(_declare_double_param, self, hidden=True)
             self.param(
                 "length_um",
                 self.TypeDouble,
@@ -282,12 +285,10 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 )
                 # Issue #3000: > 0.0 grows this mask across the body axis,
                 # beyond the poly body (gf180mcu SAB, SB.9/SB.10).
-                _declare_double_param(
-                    self,
+                hidden_double(
                     f"res_flavor_{i}_side_extension_um",
                     f"Extension (um) of res_flavor_{i}_layer past the body "
                     "edges across the current-flow axis -- 0.0 matches the body",
-                    hidden=True,
                 )
             self.param(
                 "dummy_layer",
@@ -300,45 +301,35 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             )
             declare_dummy_marker_params(self)
             # Zero metal floors select _res_unit_layout's generic poly-body geometry.
-            _declare_double_param(
-                self,
+            hidden_double(
                 "metal_res_via_min_w_um",
                 "Minimum drawn side (um) for metal_level's end via on the "
                 "resolved PDK family -- 0.0 leaves the generic "
                 "CONTACT_SIZE_UM cut unchanged",
-                hidden=True,
             )
-            _declare_double_param(
-                self,
+            hidden_double(
                 "metal_res_via_enclosure_min_um",
                 "Minimum enclosure (um) of metal_level's end via by the body "
                 "and landing-pad layers on the resolved PDK family -- 0.0 "
                 "leaves the generic ENCLOSURE_MARGIN_UM unchanged",
-                hidden=True,
             )
-            _declare_double_param(
-                self,
+            hidden_double(
                 "metal_res_via_space_min_um",
                 "Minimum spacing (um) between metal_level's end vias on "
                 "adjacent unit resistors on the resolved PDK family -- 0.0 "
                 "draws exactly the requested spacing_um",
-                hidden=True,
             )
-            _declare_double_param(
-                self,
+            hidden_double(
                 "metal_res_landing_min_um",
                 "Minimum drawn side (um), in both dimensions, of metal_level's "
                 "end landing pad on the resolved PDK variant (issue #8363: "
                 "the native top-metal MT.1/MT.4 floor on gf180mcu's Metal5) "
                 "-- 0.0 leaves the generic end head unchanged",
-                hidden=True,
             )
-            _declare_double_param(
-                self,
+            hidden_double(
                 "metal_res_landing_grid_um",
                 "Manufacturing grid (um) the landing pad's edges are drawn on "
                 "(issue #8363) -- 0.0 draws them centred on the body, ungridded",
-                hidden=True,
             )
             # Issue #2449: rectangular precision-poly end contact (sky130
             # high/xhigh licon.1b/c = 0.19um x 2.0um); 0.0 = square cut.
@@ -360,31 +351,31 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             )
             # Issue #3000: gf180mcu salicide block (SAB) clearance from the
             # end contacts (SB.4); 0.0 = the generic enclosure margin.
-            _declare_double_param(
-                self,
+            hidden_double(
                 "res_contact_space_um",
                 "Minimum space (um) from the body-segment marker / salicide "
                 "block to the end contact -- 0.0 keeps the generic margin",
-                hidden=True,
             )
             # Issue #5704: sky130 high/xhigh end-head extension to the PDK's
             # 2.16um precision-resistor contact-extension rule (licon.1c +
             # li.5); 0.0 = the generic enclosure-derived head.
-            _declare_double_param(
-                self,
+            hidden_double(
                 "res_head_len_um",
                 "Minimum end-head length (um) along the current-flow axis -- "
                 "0.0 keeps the generic enclosure-derived head",
-                hidden=True,
             )
             # Issue #8605: the step a serpentine's run/gap lengths are counted
             # in (the poly mfg grid under `snap`); 0.0 = the layout's dbu.
-            _declare_double_param(
-                self,
+            hidden_double(
                 "res_run_grid_um",
                 "Step (um) the serpentine run and gap lengths are counted in "
                 "-- 0.0 uses the layout database unit",
-                hidden=True,
+            )
+            # Issue #8651: the deck's minimum poly spacing, floor of a headless gap.
+            hidden_double(
+                "res_poly_min_space_um",
+                "Minimum poly spacing (um) between two headless serpentine "
+                "runs -- 0.0 keeps only the requested spacing_um",
             )
             self.param(
                 "res_poly_heads_only",

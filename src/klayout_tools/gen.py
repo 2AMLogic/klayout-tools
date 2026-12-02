@@ -1934,14 +1934,14 @@ def _cap_unit_layout(
         # never drift from the drawn pad as more per-family floors land
         # (issue #1555; the value is unchanged for sky130/sg13g2).
         "top_pad_w_um": pad_side,
-        # Bottom-plate port: the conductor's own local-left edge, mirroring
-        # `_res_unit_layout`'s `a_xy`. Legacy top-plate centre: the
-        # via/landing-pad centre -- the same point `top_via`/the original
-        # `top_via_metal` pad are drawn at (issue #1494: unroutable, kept
-        # only for internal reference). Escape top-plate port: the landing
-        # pad past the bottom plate's own bbox -- the point
-        # `_cap_array_describe` reports as `C{idx}_TOP` today.
-        "bot_xy": (0.0, cy),
+        # Bottom-plate port: inset into the conductor's own left margin by
+        # half of it (issue #8616: centred on the edge, a via-drop landing
+        # pad half hangs outside the plate, which the PDK's wide-metal
+        # spacing rule flags). Legacy top-plate centre: the via/landing-pad
+        # centre -- the same point `top_via`/the original `top_via_metal`
+        # pad are drawn at (issue #1494: unroutable, kept only for internal
+        # reference). Escape top-plate port: past the bottom plate's bbox.
+        "bot_xy": (margin / 2.0, cy),
         "top_xy": (cx, cy),
         "top_escape_xy": (cx, escape_pad_cy),
     }
@@ -2113,7 +2113,7 @@ def _cap_parallel_layout(
         "vias_per_unit": nx * ny,
         "top_via_pitch_um": pitch,
         "top_pad_w_um": pad_side,
-        "bot_xy": (0.0, cy),
+        "bot_xy": (margin / 2.0, cy),
         "top_escape_xy": (cxb, escape_pad_cy),
     }
 
