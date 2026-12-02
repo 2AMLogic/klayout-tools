@@ -4597,6 +4597,12 @@ def _write_composed_gds(
         # `(layer, datatype)` pair, but resolving it once per distinct pair
         # here avoids a redundant lookup per entry on the common single-layer
         # path.
+        #
+        # One record of the landing-pad boxes drawn, shared by every entry
+        # (#8616): a ladder's intermediate level is landed by two
+        # neighbouring hops and a pin several legs land on is landed once per
+        # leg, each at the identical box -- inserted once, not N times.
+        drawn_landing_boxes: set[tuple[tuple[int, int], int, int, int, int]] = set()
         for route in routed_geometry:
             _draw_routed_entry(
                 layout,
@@ -4608,6 +4614,7 @@ def _write_composed_gds(
                 via_drop_size_um,
                 landing_pad_size_um,
                 intermediate_landing_pad_size_um,
+                drawn_landing_boxes,
             )
 
     draw_pins_and_boundary(top, layout, pin_placements, boundary_bbox_um)

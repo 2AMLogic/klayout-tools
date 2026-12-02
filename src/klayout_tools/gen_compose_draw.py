@@ -34,6 +34,7 @@ def draw_routed_entry(
     via_drop_size_um: dict[tuple[int, int], float] | None = None,
     landing_pad_size_um: dict[Any, float] | None = None,
     intermediate_landing_pad_size_um: dict[Any, float] | None = None,
+    drawn_landing_boxes: set[tuple[tuple[int, int], int, int, int, int]] | None = None,
 ) -> None:
     """Draw one ``routed_geometry`` entry into ``top`` (the per-route half of
     :func:`_write_composed_gds`, shared with ``klt route``).
@@ -44,6 +45,16 @@ def draw_routed_entry(
     ``landing_layers`` as intermediate draws that pad at the intermediate
     side. ``None``/unmarked (the default, ``klt route``, and every
     pre-#6058 caller) keeps today's terminal sizing, unchanged.
+
+    ``drawn_landing_boxes`` (issue #8616) is the caller's record of the
+    landing-pad boxes already inserted, as ``(landing layer, left, bottom,
+    right, top)`` in DBU. Pass one shared set across a composed cell's
+    entries and an identical box -- the one shared by the two neighbouring
+    hops of a ladder's intermediate level, or by several legs landing on
+    the same pin -- is inserted once instead of once per hop or leg. Keyed
+    on the whole box, not its centre, so differently sized pads at the same
+    centre are both kept. ``None`` (the default, ``klt route``) inserts
+    every pad exactly as before.
     """
     import klayout.db as kdb
 
@@ -91,9 +102,10 @@ def draw_routed_entry(
     # each one exactly the same way as the single-hop case builds
     # the full stack -- the backbone's own landing pad from the first
     # hop, the pin's own landing pad from the last hop, and one
-    # shared landing pad per intermediate level in between (drawn
-    # twice, once by each of its two neighbouring hops, at the same
-    # position with each hop's required side; the squares merge).
+    # shared landing pad per intermediate level in between (landed by each
+    # of its two neighbouring hops at the same position with each hop's
+    # required side -- identical boxes are inserted once, via
+    # `drawn_landing_boxes`; differently sized ones both are, and merge).
     #
     # The via square's own side (#1501) is looked up per `via_layer`
     # in `via_drop_size_um` -- resolved by `compose()` against the
@@ -148,9 +160,19 @@ def draw_routed_entry(
                 landing_size_um = (landing_pad_size_um or {}).get(
                     (landing_pair, via_pair), _VIA_LANDING_SIZE_UM
                 )
-            top.shapes(layout.layer(*landing_pair)).insert(
-                drawn_landing_box(drop, landing_size_um, via_size_um, dbu)
-            )
+            landing_box = drawn_landing_box(drop, landing_size_um, via_size_um, dbu)
+            if drawn_landing_boxes is not None:
+                key = (
+                    tuple(landing_pair),
+                    landing_box.left,
+                    landing_box.bottom,
+                    landing_box.right,
+                    landing_box.top,
+                )
+                if key in drawn_landing_boxes:
+                    continue
+                drawn_landing_boxes.add(key)
+            top.shapes(layout.layer(*landing_pair)).insert(landing_box)
 
     # Stub-widen (#496): each entry (route_two_pin's own
     # _endpoint_stub_widen_um) re-draws the backbone's own first
