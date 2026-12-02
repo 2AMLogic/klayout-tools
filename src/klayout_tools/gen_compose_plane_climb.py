@@ -332,7 +332,9 @@ class PlaneClimbContext(NamedTuple):
             if tried_cross and plane == self.cross_block_route_layer:
                 continue
             retry, rejection = self._attempt_on(i, j, plane, leg_width_um)
-            if retry is not None:
+            if rejection is None:
+                # ``_attempt_on`` pairs a result with ``None`` and a lost
+                # plane with its conflict, so this is the accepted result.
                 return retry, ()
             rejections.append((plane, rejection))
         return None, tuple(rejections)
