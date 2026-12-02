@@ -156,6 +156,7 @@ def _wf_run(run_id: int, sha: str, branch: str, start: str, end: str) -> dict:
         "id": run_id,
         "head_sha": sha,
         "head_branch": branch,
+        "event": "merge_group",
         "status": "completed",
         "conclusion": "success",
         "created_at": start,
@@ -231,8 +232,12 @@ def test_one_transient_502_does_not_lose_the_rolling_model(tmp_path: Path) -> No
     current = _wf_run(
         900, "current", "feature/x", "2026-09-29T19:39:56Z", "2026-09-29T20:00:04Z"
     )
-    older_main = _wf_run(
-        800, "older", "main", "2026-09-29T14:00:00Z", "2026-09-29T14:10:00Z"
+    older_group = _wf_run(
+        800,
+        "older",
+        "gh-readonly-queue/main/pr-1-abc",
+        "2026-09-29T14:00:00Z",
+        "2026-09-29T14:10:00Z",
     )
     jobs = {
         "jobs": [
@@ -248,8 +253,8 @@ def test_one_transient_502_does_not_lose_the_rolling_model(tmp_path: Path) -> No
     listing = f"repos/{repo}/actions/workflows/ci.yml/runs"
     responses = {
         f"repos/{repo}/actions/runs/900": current,
-        f"{listing}?branch=main&status=completed&per_page=20{created}": {
-            "workflow_runs": [older_main]
+        f"{listing}?event=merge_group&status=completed&per_page=20{created}": {
+            "workflow_runs": [older_group]
         },
         f"{listing}?per_page=40{created}": {"workflow_runs": []},
         f"repos/{repo}/actions/runs/800/jobs?per_page=100": jobs,
@@ -282,3 +287,62 @@ def test_a_persistent_502_still_yields_an_empty_history_and_exit_zero(
     assert payload["runs"] == []
     assert "HTTP 502" in payload["error"]
     assert "history unavailable" in result.stdout
+
+
+def test_fetcher_never_takes_a_push_run_as_a_baseline(tmp_path: Path) -> None:
+    """#8483: a covered push to `main` skips the measured jobs, so a push run
+    has nothing to compare against. The baseline listing is by event, and the
+    fetcher re-checks each run's `event`, so a listing that ignored the filter
+    and handed back the push run of a merge-group-tested SHA still cannot make
+    it a baseline; the merge-group runs keep their roles."""
+    repo = "owner/name"
+    current = _wf_run(
+        900, "current", "main", "2026-12-01T17:10:41Z", "2026-12-01T17:30:00Z"
+    )
+    group = _wf_run(
+        800,
+        "older",
+        "gh-readonly-queue/main/pr-1-abc",
+        "2026-12-01T16:00:00Z",
+        "2026-12-01T16:20:00Z",
+    )
+    push_run = _wf_run(
+        801, "older", "main", "2026-12-01T16:20:30Z", "2026-12-01T16:21:00Z"
+    )
+    push_run["event"] = "push"
+    own_group = _wf_run(
+        700,
+        "current",
+        "gh-readonly-queue/main/pr-2-def",
+        "2026-12-01T17:00:00Z",
+        "2026-12-01T17:05:00Z",
+    )
+    # Real durations for every run, so only the event check can keep the push
+    # run out (a run with no measured jobs is dropped for that reason alone).
+    measured = {
+        "jobs": [
+            {
+                "name": "Tests",
+                "started_at": "2026-12-01T16:00:00Z",
+                "completed_at": "2026-12-01T16:05:00Z",
+                "conclusion": "success",
+            }
+        ]
+    }
+    listing = f"repos/{repo}/actions/workflows/ci.yml/runs"
+    created = "&created=" + quote(">=2026-11-17T17:10:41Z")
+    responses = {
+        f"repos/{repo}/actions/runs/900": current,
+        f"{listing}?event=merge_group&status=completed&per_page=20{created}": {
+            "workflow_runs": [push_run, group]
+        },
+        f"{listing}?per_page=40{created}": {"workflow_runs": [own_group]},
+    }
+    for run_id in (801, 800, 700):
+        responses[f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100"] = measured
+    _, payload = _run_fetcher(tmp_path, _table_gh(tmp_path, responses, "never"))
+    roles = {entry["run_id"]: entry["roles"] for entry in payload["runs"]}
+    assert payload["error"] is None
+    assert roles.get(800) == ["baseline"]
+    assert roles.get(700) == ["same-tree"]
+    assert 801 not in roles  # a push run is never a baseline, whatever the listing says

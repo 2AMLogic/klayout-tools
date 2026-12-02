@@ -19,7 +19,6 @@ must match the locally resolved corner when available.
 from __future__ import annotations
 
 import contextlib
-import copy
 import os
 import shutil
 import tarfile
@@ -43,6 +42,8 @@ from .place_and_route_batch_job import (
     BATCH_THREADS_EXCEED_VCPUS_CODE,
     BATCH_TREE_FILENAME,
     build_job_spec,
+    declared_input_fields,
+    unit_request,
 )
 from .place_and_route_request_checks import _validate_request_level
 
@@ -121,22 +122,12 @@ def _tree_files(request_dir: str) -> list[tuple[str, str]]:
 
 
 def _declared_inputs(request: dict[str, Any], request_dir: str) -> list[str]:
-    """Absolute paths of the netlist and each macro LEF/GDS the request names."""
-    paths = [_resolve_netlist(request["netlist"], request_dir)]
-    for macro in request.get("macros") or []:
-        if not isinstance(macro, dict):
-            continue
-        for key in ("lef", "gds"):
-            value = macro.get(key)
-            if isinstance(value, str) and value:
-                paths.append(
-                    os.path.abspath(
-                        value
-                        if os.path.isabs(value)
-                        else os.path.join(request_dir, value)
-                    )
-                )
-    return paths
+    """Validate the netlist and resolve every declared input against the submit root."""
+    _resolve_netlist(request["netlist"], request_dir)
+    return [
+        os.path.abspath(os.path.join(request_dir, owner[key]))
+        for owner, key in declared_input_fields(request)
+    ]
 
 
 def package_tree(request: dict[str, Any], request_dir: str) -> list[tuple[str, str]]:
@@ -174,16 +165,6 @@ def _build_tarball(files: list[tuple[str, str]], path: str) -> None:
                 recursive=False,
                 filter=_batch_common.scrub_tarinfo,
             )
-
-
-def unit_request(request: dict[str, Any], corner: str) -> dict[str, Any]:
-    """``request`` as one single-corner unit: ``pdk.rebuild_corners`` becomes
-    ``pdk.corner`` and ``backend`` is dropped."""
-    unit = copy.deepcopy(request)
-    unit["pdk"].pop("rebuild_corners", None)
-    unit["pdk"]["corner"] = corner
-    unit.pop("backend", None)
-    return unit
 
 
 def new_job_id() -> str:
@@ -491,7 +472,7 @@ def run_rebuild_corners_batch(
             job_id = new_job_id()
             spec = build_job_spec(
                 request_name=request_name,
-                unit=unit_request(request, name),
+                unit=unit_request(request, name, request_dir),
                 tarball_path=tarball,
                 pdk_variant=pdk_variant,
                 timeout_s=timeout_s,

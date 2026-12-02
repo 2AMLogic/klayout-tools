@@ -5,12 +5,10 @@ Split out of :mod:`klayout_tools.size` (issue #3983) so the topology
 solver -- request parsing, deck generation, the joint gm/Id solve, and the
 per-instance reporting -- lives in its own module. Pure move: no behavior
 or JSON change. :mod:`klayout_tools.size` still owns the request/response
-envelope, the single-device solver, and the helpers this module imports;
-it imports this module lazily at the few call sites that need it.
-
-See :mod:`klayout_tools.size`'s docstring ("Coupled multi-device topology
-sizing") for the method overview and ``docs/cli/size.md`` for the request/
-response shape.
+envelope and the single-device solver, importing this module lazily; the
+ngspice sweep/curve helpers come from :mod:`klayout_tools.size_sweep`
+(issue #8283). See ``docs/cli/size.md``'s "Coupled multi-device topology
+sizing" section for the method overview and request/response shape.
 """
 
 from __future__ import annotations
@@ -25,9 +23,6 @@ from ._jsonnum import is_int, is_number
 from ._provenance import build_provenance
 from .size import (
     _JOINT_WIDTH_STEP_EPS,
-    _OP_PARAM_KEYS,
-    _OP_PARAMS,
-    _OP_VALUE_RE,
     _TOPOLOGY_ROLE_KIND,
     DEFAULT_MAX_JOINT_ITERATIONS,
     DEFAULT_TIMEOUT_S,
@@ -38,19 +33,24 @@ from .size import (
     SizeError,
     _corner_label,
     _corner_public,
+    _parse_corner,
+    _parse_device,
+    _parse_sweep_settings,
+    _require_positive_number,
+    _resolve_size_models,
+    _size_work_dir,
+)
+from .size_sweep import (
+    _OP_PARAM_KEYS,
+    _OP_PARAMS,
+    _OP_VALUE_RE,
     _find_bracket,
     _interp_gm_id_at_width,
     _invoke_ngspice,
     _log_interp,
     _log_space,
     _op_point_from_confirmed,
-    _parse_corner,
-    _parse_device,
-    _parse_sweep_settings,
-    _require_positive_number,
-    _resolve_size_models,
     _run_sweep,
-    _size_work_dir,
 )
 
 # --------------------------------------------------------------------------- #

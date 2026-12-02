@@ -230,10 +230,7 @@ from .lvs_combine import (
     _validate_combine_device_classes,
 )
 from .lvs_compare_parameters import apply_compare_parameters
-from .lvs_coverage import (
-    _coverage_kind,
-    _geometry_disclosure_kind,
-)
+from .lvs_coverage import _coverage_kind, _geometry_disclosure_kind
 from .lvs_deck_defaults import apply_deck_ignored_parameters
 from .lvs_finfet import (
     bulk_disclosures,
@@ -243,30 +240,27 @@ from .lvs_finfet import (
     sliced_reference_file,
 )
 from .lvs_gate_level import (
-    _apply_gate_level_port_aliases,  # noqa: F401
     _gate_level_power_pin_evidence,  # noqa: F401
     _gate_level_power_pin_evidence_detail,  # noqa: F401
     _gate_level_power_pin_names,  # noqa: F401
     _is_power_only_circuit,  # noqa: F401
     _layout_supply_net_names,  # noqa: F401
-    _name_or_none,  # noqa: F401
-    _prune_power_only_circuits,  # noqa: F401
-    _reference_power_only_masters,  # noqa: F401
     _reference_signal_pin_names,  # noqa: F401
-    _subcircuit_parent_name,  # noqa: F401
-    _subcircuit_ref_name,  # noqa: F401
     _supply_pin_universe,  # noqa: F401
 )
 from .lvs_gate_level_convert import (
-    _convert_gate_level_reference as _convert_gate_level_reference,
-)
-from .lvs_gate_level_convert import (
+    _convert_gate_level_reference,  # noqa: F401
     _gate_level_port_case_fold_warnings,
 )
 from .lvs_gate_level_preparation import (
     _convert_reference_text,
     _prepare_reference_stage,
     _read_reference_text,
+)
+from .lvs_gate_level_prune import (
+    _apply_gate_level_port_aliases,  # noqa: F401
+    _prune_power_only_circuits,  # noqa: F401
+    _reference_power_only_masters,  # noqa: F401
 )
 from .lvs_hierarchy import _hierarchy_mismatch_warnings
 from .lvs_known_limits import note_known_limit
@@ -291,6 +285,11 @@ from .lvs_mismatch import _net_mismatch_pools as _net_mismatch_pools
 from .lvs_mos_options import (
     apply_ignore_mos_bulk,
     parse_ignore_mos_bulk,  # noqa: F401
+)
+from .lvs_net_identity import (
+    _name_or_none,  # noqa: F401
+    _subcircuit_parent_name,  # noqa: F401
+    _subcircuit_ref_name,  # noqa: F401
 )
 from .lvs_netgen_branch import _run_netgen_engine_branch
 from .lvs_pin_anchors import (
@@ -730,7 +729,7 @@ def _aggregate_lvs_findings(
 
     if combine_per_circuit_warnings:
         # Issue #1552: same rationale as `combine_warnings` just above --
-        # `options.combine_devices_per_circuit` runs before `_select_circuit`
+        # `options.combine_devices_per_circuit` runs before `select_circuit`
         # even, so these are request-side transforms too, not
         # `NetlistComparer` events.
         mismatches.extend(combine_per_circuit_warnings)
@@ -834,7 +833,7 @@ def _aggregate_lvs_findings(
         # Issue #1085: same rationale as the disclosures above -- a
         # `flatten_reference`/`flatten_layout` structural flatten is a
         # request-side transform applied before the compare (indeed, before
-        # `_select_circuit` even runs), not a `NetlistComparer` event, so it
+        # `select_circuit` even runs), not a `NetlistComparer` event, so it
         # is appended here rather than folded into `_build_mismatches`.
         # Collected once, up front (before the `combine_devices`/engine
         # branches below even run), so it fires for any request shape --
@@ -1435,7 +1434,7 @@ def run_lvs(
 
         logger = _make_compare_logger(layout_circuit, reference_circuit)
         comparer = kdb.NetlistComparer(logger)
-        # `_select_circuit` + `_prune_extra_top_circuits` above already guarantee
+        # `select_circuit` + `_prune_extra_top_circuits` above already guarantee
         # `layout_circuit`/`reference_circuit` are each netlist's *sole*
         # remaining top circuit, so these two are unambiguously the pair the
         # request declared -- pin that pairing explicitly instead of leaving it
@@ -2631,7 +2630,7 @@ def _label_layers_replay(committed: dict[str, Any]) -> dict[str, Any]:
 
 
 def _reject_subckt_call_layout_netlist(path: str, text: str) -> None:
-    """Issue #2972: the layout-side twin of `_read_reference_netlist`'s
+    """Issue #2972: the layout-side twin of `read_reference_netlist`'s
     simulation-form guard. `klt extract --pdk` writes PDK-bound MOS `X` cards;
     read back unguarded they are undefined-subcircuit instances (zero layout
     devices, a topology cascade) rather than a form-mismatch error."""
@@ -3088,7 +3087,7 @@ def _reference_parse_message(path: str, exc: Exception) -> str:
     return message
 
 
-def _read_reference_netlist(
+def read_reference_netlist(
     path: str,
     *,
     form: str = "plain-element",
@@ -3190,7 +3189,7 @@ def _read_reference_netlist(
     process's real stdout, a pre-existing KLayout engine behaviour this
     module does not attempt to suppress) and returns an empty netlist (zero
     circuits). That surfaces reliably as :class:`LvsError` a moment later, in
-    :func:`_select_circuit`'s "no top circuit" check -- exercised directly in
+    :func:`select_circuit`'s "no top circuit" check -- exercised directly in
     ``tests/test_lvs.py``.
     """
     import klayout.db as kdb
@@ -3722,8 +3721,8 @@ def _select_resolve_and_combine(
     reference_circuit, power_connectivity, layout_deck_name, layout_deck,
     family_findings, combine_warnings, combine_incomplete)``.
     """
-    layout_circuit = _select_circuit(layout_netlist, layout_spec.get("top"), "layout")
-    reference_circuit = _select_circuit(
+    layout_circuit = select_circuit(layout_netlist, layout_spec.get("top"), "layout")
+    reference_circuit = select_circuit(
         reference_netlist, reference_spec.get("top"), "reference"
     )
 
@@ -3966,7 +3965,7 @@ def _select_resolve_and_combine(
     )
 
 
-def _select_circuit(netlist: kdb.Netlist, top: str | None, side: str) -> kdb.Circuit:
+def select_circuit(netlist: kdb.Netlist, top: str | None, side: str) -> kdb.Circuit:
     """Pick the circuit to compare: ``top`` by name if given, else the
     netlist's sole top circuit (an ambiguous/missing choice is an
     :class:`LvsError`) -- the netlist-compare analogue of ``_layout.py``'s
@@ -4558,11 +4557,11 @@ def _reachable_circuits(netlist: Any, top: str | None, side: str) -> list[Any]:
     """The circuits reachable from the compared top (``top`` by
     name, else the netlist's sole top circuit), each once, in visit order.
 
-    ``[]`` when the top cannot be resolved -- :func:`_select_circuit`'s own
+    ``[]`` when the top cannot be resolved -- :func:`select_circuit`'s own
     later call raises the authoritative error for that, so this
     pre-compare scan never pre-empts it with a different one."""
     try:
-        root = _select_circuit(netlist, top, side)
+        root = select_circuit(netlist, top, side)
     except LvsError:
         return []
     seen: set[int] = set()

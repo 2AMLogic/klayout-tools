@@ -26,6 +26,16 @@
 # appends `$held_sfx`, so a review-requested PR carrying a hold renders
 # ` *(held)*` instead of as plain Judge work; `loom:frozen` PRs stay omitted.
 #
+# Issue #16147: `review=` no longer issues that labelled query. It is
+# search-backed, and GitHub's search index can be missing an open PR
+# entirely (measured on a consumer repo: the unlabelled `pr list --state
+# open` returned 4 open PRs, the labelled search 3), so a live, labelled PR
+# silently vanished from "PRs Awaiting Review" AND from the `| PRs awaiting
+# review | N |` row that is supposed to disclose it. `review` is now a jq
+# filter over the one unlabelled open-PR inventory `approved`/`held` already
+# derive from (`pr-.json` in this harness) — one query, one sort, three PR
+# sections (#6457/#6993) — keeping the #14099 guarantees above.
+#
 # Verifies that:
 #   1. STRUCTURE: `render_plan_body()` derives the suffix from `$hold_q`
 #      (registry + fallback), and the six priority/proposal/epic queries
@@ -48,6 +58,12 @@
 #   5. NEGATIVE CONTROL: the pre-fix jq pipeline (no `$held_sfx`) renders the
 #      held issue with no suffix — i.e. this test would have failed before
 #      the fix.
+#   6. #16147: `review` is a filter of `$pr_inventory` (no executable
+#      labelled review query remains, and the derivation sits after the
+#      inventory fetch); review-requested PRs the labelled-query mock does
+#      NOT return still render under "PRs Awaiting Review" and are counted
+#      in `| PRs awaiting review | N |`; a draft with the label renders too
+#      (neither the old query nor the inventory filter excluded drafts).
 #
 # Hermetic: `gh` and `loom-daemon` are stubbed with fixture JSON; only the
 # real `jq` binary is invoked (skipped if unavailable) — no forge/network
@@ -84,6 +100,7 @@ fi
 # closing `}` is the first line starting at column 0 after the opening line
 # (its nested `section()`/`count()` helpers are indented).
 RPB_BODY="$(awk '/^render_plan_body\(\) \{/{flag=1} flag{print} /^\}/{if(flag){exit}}' "$GUIDE_MD")"
+HELPERS_BODY="$(awk -f "$SCRIPT_DIR/lib/guide-plan-helpers.awk" "$GUIDE_MD")" || exit 1
 
 if [[ -z "$RPB_BODY" ]]; then
     fail "could not extract render_plan_body() body from guide.md"
@@ -121,11 +138,10 @@ else
     fail "expected held_sfx= to append \" *(held)*\" on membership in \$hold_names"
 fi
 
-# Every one of the seven queries (the six issue queries plus the PR `review=`
-# query, #14099) keeps its frozen exclusion AND gains the
+# Every one of the six issue queries keeps its frozen exclusion AND gains the
 # suffix. The frozen select() must survive — the suffix must not become the
 # only hold handling (frozen stays fully excluded, per the issue).
-SIX_QUERIES="vimp imp curated architect hermit epics review"
+SIX_QUERIES="vimp imp curated architect hermit epics"
 for q in $SIX_QUERIES; do
     jqline="$(grep -A1 "^  $q=" <<<"$RPB_BODY" | grep -- '--jq' || true)"
     if [[ -z "$jqline" ]]; then
@@ -145,6 +161,45 @@ for q in $SIX_QUERIES; do
     fi
 done
 
+# #16147: `review` (#14099) is no longer a seventh query — it is a jq filter
+# over the one open-PR inventory (`$pr_inventory`), like `approved_json` —
+# but it keeps the same two guarantees: the frozen exclusion and the
+# `$held_sfx` suffix. And it must sit AFTER the inventory fetch, or it would
+# filter an empty variable.
+review_line="$(grep -A1 '^  review=' <<<"$RPB_BODY" | tail -1)"
+if grep -qF 'review=$(printf '"'"'%s'"'"' "$pr_inventory" | jq -r' <<<"$RPB_BODY"; then
+    pass "review= is a jq filter over \$pr_inventory (#16147: derived, not queried)"
+else
+    fail "expected review= to derive from \$pr_inventory via printf | jq"
+fi
+if grep -qF 'select(any(.labels[]?.name; . == "loom:review-requested"))' <<<"$review_line"; then
+    pass "the review= filter selects the loom:review-requested label (label fidelity, #7270)"
+else
+    fail "expected the review= filter to select loom:review-requested (got: $review_line)"
+fi
+if grep -qF 'select(any(.labels[]?.name; . == "loom:frozen") | not)' <<<"$review_line"; then
+    pass "the review= filter still fully excludes loom:frozen"
+else
+    fail "expected the review= filter to keep its loom:frozen select()"
+fi
+if grep -qF '$held_sfx")' <<<"$review_line"; then
+    pass "the review= filter appends \$held_sfx"
+else
+    fail "expected the review= filter to end with \$held_sfx (got: $review_line)"
+fi
+# Count executable queries only (`$GH_READ" pr list …`): the #16147 comment
+# block names the retired labelled fetch in prose, and prose is not a query.
+REVIEW_LABELLED_QUERY_COUNT="$(grep -cF '"$GH_READ" pr list --label "loom:review-requested"' <<<"$RPB_BODY" || true)"
+assert_eq "$REVIEW_LABELLED_QUERY_COUNT" "0" \
+    "no executable 'pr list --label \"loom:review-requested\"' query remains in render_plan_body() (#16147)"
+inventory_ln="$(grep -n '^  pr_inventory=\$("\$GH_READ" pr list --state open' <<<"$RPB_BODY" | cut -d: -f1)"
+review_ln="$(grep -n '^  review=' <<<"$RPB_BODY" | cut -d: -f1)"
+if [[ -n "$inventory_ln" && -n "$review_ln" && "$review_ln" -gt "$inventory_ln" ]]; then
+    pass "review= is derived after the inventory fetch (it reads \$pr_inventory)"
+else
+    fail "expected review= (line $review_ln) to come after pr_inventory= (line $inventory_ln)"
+fi
+
 # The suffix must not be hardcoded to loom:blocked/loom:operator anywhere in
 # the six queries' own lines (the set comes from the registry via
 # $hold_names; only held_sfx's build site may name labels, and it does not).
@@ -156,6 +211,11 @@ for q in $SIX_QUERIES; do
         pass "the $q= query hardcodes no hold label"
     fi
 done
+if grep -qE '"loom:(blocked|operator)"' <<<"$review_line"; then
+    fail "the review= filter hardcodes a hold label (the set must come from \$held_sfx)"
+else
+    pass "the review= filter hardcodes no hold label"
+fi
 
 if ! command -v jq >/dev/null 2>&1; then
     echo ""
@@ -224,17 +284,29 @@ cat > "$FIX/issue-loom_important.json" <<'JSON'
 ]
 JSON
 
-# `loom:review-requested` PR fixture (#14099): #600 plain, #601 loom:operator,
-# #602 loom:blocked, #603 TWO holds (one suffix), #604 loom:frozen (omitted),
-# #605 an unmigrated retired hold name (registry set, not hardcoded).
-cat > "$FIX/pr-loom_review-requested.json" <<'JSON'
+# The open-PR inventory fixture (#16147): the unlabelled `pr list --state
+# open` fetch that `approved`/`held` already derive from and that `review`
+# now derives from too. Carrying `loom:review-requested`: #600 plain, #601
+# loom:operator, #602 loom:blocked, #603 TWO holds (one suffix), #604
+# loom:frozen (omitted), #605 an unmigrated retired hold name (registry
+# set, not hardcoded) — the #14099 rows, byte-identical — plus #606 a draft
+# with the label (renders: neither the old query nor the filter excluded
+# drafts) and #610 an approved PR that must stay out of the review section.
+#
+# NO `pr-loom_review-requested.json` is written on purpose: the stub answers
+# the labelled query with `[]`, which is what GitHub's search index did in
+# #16147 (an open, labelled PR it did not return). Before the fix the render
+# consulted that query and rendered `_None._`; it must read the inventory.
+cat > "$FIX/pr-.json" <<'JSON'
 [
-  {"number":600,"title":"Unheld review PR","labels":[{"name":"loom:review-requested"}]},
-  {"number":601,"title":"Operator review PR","labels":[{"name":"loom:review-requested"},{"name":"loom:operator"}]},
-  {"number":602,"title":"Blocked review PR","labels":[{"name":"loom:review-requested"},{"name":"loom:blocked"}]},
-  {"number":603,"title":"Doubly held review PR","labels":[{"name":"loom:review-requested"},{"name":"loom:blocked"},{"name":"loom:operator"}]},
-  {"number":604,"title":"Frozen review PR","labels":[{"name":"loom:review-requested"},{"name":"loom:frozen"}]},
-  {"number":605,"title":"Unmigrated hold review PR","labels":[{"name":"loom:review-requested"},{"name":"loom:operator-only"}]}
+  {"number":600,"title":"Unheld review PR","state":"open","labels":[{"name":"loom:review-requested"}],"isDraft":false,"closingIssuesReferences":[],"body":""},
+  {"number":601,"title":"Operator review PR","state":"open","labels":[{"name":"loom:review-requested"},{"name":"loom:operator"}],"isDraft":false,"closingIssuesReferences":[],"body":""},
+  {"number":602,"title":"Blocked review PR","state":"open","labels":[{"name":"loom:review-requested"},{"name":"loom:blocked"}],"isDraft":false,"closingIssuesReferences":[],"body":""},
+  {"number":603,"title":"Doubly held review PR","state":"open","labels":[{"name":"loom:review-requested"},{"name":"loom:blocked"},{"name":"loom:operator"}],"isDraft":false,"closingIssuesReferences":[],"body":""},
+  {"number":604,"title":"Frozen review PR","state":"open","labels":[{"name":"loom:review-requested"},{"name":"loom:frozen"}],"isDraft":false,"closingIssuesReferences":[],"body":""},
+  {"number":605,"title":"Unmigrated hold review PR","state":"open","labels":[{"name":"loom:review-requested"},{"name":"loom:operator-only"}],"isDraft":false,"closingIssuesReferences":[],"body":""},
+  {"number":606,"title":"Draft review PR","state":"open","labels":[{"name":"loom:review-requested"}],"isDraft":true,"closingIssuesReferences":[],"body":""},
+  {"number":610,"title":"Approved PR, never review","state":"open","labels":[{"name":"loom:pr"}],"isDraft":false,"closingIssuesReferences":[],"body":""}
 ]
 JSON
 
@@ -284,7 +356,7 @@ printf '#!/usr/bin/env bash\n[ "$1 $2 $3 ${5:-}" = "labels list --property --wit
     "$TMPROOT" >"$TMPROOT/bin/loom-daemon"
 chmod +x "$TMPROOT/bin/loom-daemon"
 
-RENDER="$(PATH="$TMPROOT/bin:$PATH" LOOM_FIXTURE_DIR="$FIX" GH_READ="$GH_STUB" RPB_SRC="$RPB_BODY" bash -c 'eval "$RPB_SRC"; render_plan_body')"
+RENDER="$(PATH="$TMPROOT/bin:$PATH" LOOM_FIXTURE_DIR="$FIX" GH_READ="$GH_STUB" HELPERS_SRC="$HELPERS_BODY" RPB_SRC="$RPB_BODY" bash -c 'eval "$HELPERS_SRC"; eval "$RPB_SRC"; render_plan_body')"
 
 if [[ -z "$RENDER" ]]; then
     fail "render_plan_body() produced no output against the fixtures (harness broken)"
@@ -398,7 +470,7 @@ mkdir -p "$TMPROOT/bin-fail"
 printf '#!/usr/bin/env bash\nexit 2\n' >"$TMPROOT/bin-fail/loom-daemon"
 chmod +x "$TMPROOT/bin-fail/loom-daemon"
 
-RENDER_FALLBACK="$(PATH="$TMPROOT/bin-fail:$PATH" LOOM_FIXTURE_DIR="$FIX" GH_READ="$GH_STUB" RPB_SRC="$RPB_BODY" bash -c 'eval "$RPB_SRC"; render_plan_body')"
+RENDER_FALLBACK="$(PATH="$TMPROOT/bin-fail:$PATH" LOOM_FIXTURE_DIR="$FIX" GH_READ="$GH_STUB" HELPERS_SRC="$HELPERS_BODY" RPB_SRC="$RPB_BODY" bash -c 'eval "$HELPERS_SRC"; eval "$RPB_SRC"; render_plan_body')"
 REVIEW_FALLBACK="$(awk '/^## PRs Awaiting Review/{flag=1; next} /^## /{flag=0} flag' <<<"$RENDER_FALLBACK")"
 IMP_FALLBACK="$(awk '/^## Important/{flag=1; next} /^## /{flag=0} flag' <<<"$RENDER_FALLBACK")"
 
@@ -431,6 +503,41 @@ if grep -qF -- '- **#101**: Blocked important issue' <<<"$PRE" && ! grep -qF ' *
     pass "without \$held_sfx, #101 WOULD have rendered as takeable with no indication (bug reproduced)"
 else
     fail "expected the pre-fix pipeline to render #101 with no *(held)* suffix"
+fi
+
+# ---------------------------------------------------------------------------
+# Test 6 (#16147): the inventory, not the labelled query, is the source — a
+# review-requested PR the search index dropped still renders and is counted.
+# ---------------------------------------------------------------------------
+echo ""
+echo "Test 6: #16147 — review-requested PRs absent from the labelled query still render and count"
+
+# The labelled-query mock (all the pre-fix render consulted) returns nothing
+# for these PRs while the inventory carries them: the measured #16147 shape.
+LABELLED="$(LOOM_FIXTURE_DIR="$FIX" "$GH_STUB" pr list --label "loom:review-requested" --state open --limit 200 --json number,title,labels \
+    --jq 'sort_by(.number) | .[] | "- **#\(.number)**: \(.title)"')"
+if [[ -z "$LABELLED" ]]; then
+    pass "the labelled-query mock returns nothing (the search index dropped every review PR — the #16147 shape)"
+else
+    fail "expected the labelled-query mock to return nothing; got: $LABELLED"
+fi
+INVENTORY_COUNT="$(jq '[.[] | select(any(.labels[]?.name; . == "loom:review-requested")) | select(any(.labels[]?.name; . == "loom:frozen") | not)] | length' "$FIX/pr-.json")"
+assert_eq "$INVENTORY_COUNT" "6" "the inventory fixture carries six non-frozen review-requested PRs"
+
+REVIEW_COUNT="$(grep -c '^- ' <<<"$REVIEW_BODY" || true)"
+assert_eq "$REVIEW_COUNT" "$INVENTORY_COUNT" \
+    "every inventory review PR renders under PRs Awaiting Review although the labelled query returns none (got $REVIEW_COUNT)"
+expect_line "$REVIEW_BODY" '- **#606**: Draft review PR' \
+    "a draft review-requested PR renders (neither the old query nor the filter excluded drafts)"
+if grep -q '#610' <<<"$REVIEW_BODY"; then
+    fail "#610 (loom:pr, not loom:review-requested) must NOT appear in PRs Awaiting Review"
+else
+    pass "#610 (loom:pr only) stays out of PRs Awaiting Review"
+fi
+if grep -qF '| PRs awaiting review | 6 |' <<<"$RENDER"; then
+    pass "the Backlog Balance row counts the inventory-derived review PRs (| PRs awaiting review | 6 |)"
+else
+    fail "expected '| PRs awaiting review | 6 |' in Backlog Balance, got: $(grep -F '| PRs awaiting review |' <<<"$RENDER")"
 fi
 
 # ---------------------------------------------------------------------------

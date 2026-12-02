@@ -34,14 +34,16 @@ this DRC run pass."
 (METRICS2.1-style): double-underscore hierarchical names with modifier
 suffixes — `design__core__area`, `design__instance__count`,
 `timing__setup__ws`, `route__drc_errors`, `magic__drc_error__count`,
-corner-qualified variants like `timing__setup__ws__corner:ss` — declared in
+corner-qualified variants like
+`timing__setup__ws__corner:nom_ss_100C_1v60` — declared in
 a registry (`Metric("design__core__area", aggregator=sum_aggregator,
 higher_is_better=False)`). Because aggregation and polarity are *declared*,
 block→chip rollup and regression detection are mechanical, and every tool in
 the ecosystem speaks the same names. This decision reuses that convention's
 naming grammar and registry shape, reusing an ecosystem name wherever a
-`klt` concept genuinely matches one (`design__instance__count` is adopted
-verbatim), rather than inventing a parallel vocabulary.
+`klt` concept genuinely matches one (`design__instance__count` is adopted by
+name; its scope differs, see "Cross-checked against real LibreLane output"
+below), rather than inventing a parallel vocabulary.
 
 ## Grounding: current field names, read from the merged code
 
@@ -182,12 +184,15 @@ aggregators to "the chip-level set is at least this large," pending a
 dedicated union-style aggregator if that precision is ever worth adding.
 `design__cell__count`/`design__instance__count` roll up via `sum` — a
 chip's total cell/instance count genuinely is the sum across its
-constituent blocks (`design__instance__count`'s aggregator and name are
-adopted directly from LibreLane's own metric of the same name).
-`drc__error__count` reuses LibreLane/OpenROAD's
+constituent blocks (`design__instance__count`'s name, unit and aggregator
+are adopted from LibreLane's own metric of the same name; what the two
+count differs in scope — see "Cross-checked against real LibreLane output"
+below). `drc__error__count` reuses LibreLane/OpenROAD's
 `magic__drc_error__count`/`route__drc_errors` family shape, adapted to this
-repo's own singular-count field; it is `critical` because any nonzero DRC
-error count is, by construction, a signoff blocker.
+repo's own singular-count field; it is not a LibreLane name and appears in
+no real upstream report, which reports DRC per engine instead. It is
+`critical` because any nonzero DRC error count is, by construction, a
+signoff blocker.
 
 `layout-metrics`' `signals` field (a `klt sim` response attached verbatim,
 see `layout_metrics.py`'s `_attach_signals`) is **not** re-keyed into
@@ -212,6 +217,61 @@ polarity semantics attached. Nothing in this change requires renaming
 `tests/golden_metrics/`'s existing dot-separated keys, and this decision
 does not attempt to unify the two conventions — a future issue could, if a
 concrete need arises, but that is explicitly not part of this pass.
+
+## Cross-checked against real LibreLane output (#8209)
+
+The prior-art claims above were first checked against real files on
+2026-11-30, not against upstream documentation. The pinned
+`librelane-metrics` corpus — the CI reports of one LibreLane commit, fetched
+by `scripts/fetch-librelane-corpora.sh` into a gitignored cache — is
+compared with `src/klayout_tools/metrics.py`'s registry by
+`tests/test_librelane_metrics_crosscheck.py`, which skips when that cache is
+absent. The generated mapping table (the mapped keys with their presence
+count, the mapped keys absent from the real reports with the reason, and the
+unmapped upstream keys by prefix) lives in
+[`librelane-corpora.md`](librelane-corpora.md) and is asserted there against
+its render. Only names, units and value types are compared: these reports are
+run output, not layouts, so no number in them is compared with `klt` output.
+
+- **Exactly one registered name is a real LibreLane key:
+  `design__instance__count`.** The names quoted above —
+  `design__core__area`, `timing__setup__ws`, `route__drc_errors`,
+  `magic__drc_error__count` — exist upstream too. `drc__error__count`,
+  `design__layer__count` and `design__cell__count` are this repo's own names
+  and appear in no upstream report. The test holds that partition exactly: a
+  new registration that collides with a real key, or an upstream rename,
+  fails it until this document says which it is.
+- **`design__instance__count` is adopted by name, unit and `sum` aggregator,
+  not by scope.** The unit matches: upstream's value is a non-negative
+  integer in every report. LibreLane's value is the top-level instance (DEF
+  component) count of the placed design, fill, endcap and tap cells included
+  — `design__instance__count__class:fill_cell` and siblings break it down.
+  `klt`'s value is the sum of the placement records of every cell definition
+  in the layout stream, each definition counted once. The two agree on a flat
+  design and `klt`'s is larger on a hierarchical one. On two sky130A cases
+  from one LibreLane run (recorded in #8209 with the archived artifacts, not
+  re-run here): `partial_hierarchy` gives 323 on both sides;
+  `manual_macro_placement_test` gives 13,834 for LibreLane, equal to its DEF
+  component count, against 14,918 for `klt`, because the shared `spm`
+  definition placed twice holds 1,084 placement records of its own.
+- **Upstream reports DRC per engine, never as one total.**
+  `magic__drc_error__count`, `klayout__drc_error__count` and
+  `route__drc_errors` are separate keys, each a non-negative integer and
+  each present in only some of the reports (an engine ran, or it did not).
+  `drc__error__count` follows that family's shape on purpose and is absent
+  from every real report by design.
+- **Corner qualifiers carry the corner's full name.** Upstream spells them
+  `timing__setup__ws__corner:nom_ss_100C_1v60`,
+  `timing__setup__ws__corner:nom_tt_025C_1v80`,
+  `timing__setup__ws__corner:max_ff_n40C_1v95`; there is no abbreviated
+  `:ss` form. The test derives every metric name quoted in this document and
+  asserts each is either a real upstream key or declared ours, and that every
+  corner-qualified one names a real upstream corner.
+- **The key set is not uniform across reports.** Of the names quoted above,
+  only `design__instance__count` is in every report; `design__core__area`
+  and the DRC keys are not, and the `cell_inverter`, `latch_good`/`latch_bad`
+  and `non_const_async_reset` reports carry only a handful of keys. The test
+  records per-key presence instead of assuming it.
 
 ## Implementation (this PR)
 
@@ -259,7 +319,7 @@ and `--check`/`--rerun` already used:
   out of scope for this registry: those names are defined by the caller's
   own request spec (`docs/cli/sim.md`), not by `klt`, so `klt` cannot
   declare them ahead of time — a future corner-qualified convention (e.g.
-  METRICS2.1's `timing__setup__ws__corner:ss` pattern) is a `klt
+  METRICS2.1's `timing__setup__ws__corner:nom_ss_100C_1v60` pattern) is a `klt
   sim`-specific design question for that follow-on issue, not resolved
   here.
 - **`signoff.py` (issue #309) consuming the registry** — **done (issue

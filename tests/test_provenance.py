@@ -317,7 +317,7 @@ def test_build_provenance_mismatch_check_does_not_shell_out(monkeypatch):
     # Build identity intentionally probes source installs; isolate the
     # engine-pin check this test covers from that independent resolution.
     monkeypatch.setattr(_provenance.build_identity, "build_version", lambda: "0.5.0")
-    monkeypatch.setattr(_provenance, "_klt_build_handle", lambda: (None, None))
+    monkeypatch.setattr(_provenance, "klt_build_handle", lambda: (None, None))
     monkeypatch.setattr(_provenance.subprocess, "run", _fail)
     prov = _provenance.build_provenance(include_klayout_version_mismatch=True)
     assert prov["klayout_version_mismatch"] in (True, False)
