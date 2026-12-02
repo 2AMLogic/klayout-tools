@@ -503,8 +503,17 @@ def _validate_fail_on_diagnostic(value: Any) -> tuple[str, ...]:
     exists to remove. Listing a *valid* code that simply never occurs in
     this run is fine and stays a no-op: that is a legitimate standing
     policy, not a mistake.
+
+    A code in ``_GRADING_MARKER_CODES`` is also an application error, with
+    its own message (issue #8552): ``klt sim`` emits it only after the
+    corner is graded, so it is neither a typo nor a standing policy but a
+    selection that could never take effect -- and accepting it would read
+    as support for exactly the stricter grading the caller asked for.
     """
-    from .sim import DIAGNOSTIC_CODES  # defined in sim.py, which imports this module
+    from .sim import (  # defined in sim.py, which imports this module
+        _GRADING_MARKER_CODES,
+        DIAGNOSTIC_CODES,
+    )
 
     if value is None:
         return ()
@@ -521,6 +530,14 @@ def _validate_fail_on_diagnostic(value: Any) -> tuple[str, ...]:
                 "diagnostic code strings"
             )
         code = entry.strip()
+        if code in _GRADING_MARKER_CODES:
+            raise SimError(
+                f"options.fail_on_diagnostic names {code!r}, a diagnostic code "
+                "that is emitted, never selectable: klt sim attaches it after "
+                "the corner is graded, so listing it could not change any "
+                "verdict (emitted, never selectable codes: "
+                f"{', '.join(sorted(_GRADING_MARKER_CODES))})"
+            )
         if code not in DIAGNOSTIC_CODES:
             raise SimError(
                 f"options.fail_on_diagnostic names an unknown diagnostic code "

@@ -11066,12 +11066,29 @@ def test_validate_fail_on_diagnostic_normalises_accepted_values(value, expected)
         ([""], "non-empty diagnostic code strings"),
         (["singular-matrix"], "unknown diagnostic code"),
         (["Singular_Matrix"], "unknown diagnostic code"),
-        (["inconclusive"], "unknown diagnostic code"),
+        # A code klt sim emits only after the corner is graded (issue #8552)
+        # is named as such rather than passed off as a typo.
+        (["inconclusive"], "emitted, never selectable"),
+        (["waveform_too_large"], "emitted, never selectable"),
+        (["convergence_retry"], "emitted, never selectable"),
     ],
 )
 def test_validate_fail_on_diagnostic_rejects_bad_values(value, match):
     with pytest.raises(sim.SimError, match=match):
         sim._validate_fail_on_diagnostic(value)
+
+
+@pytest.mark.parametrize("code", sorted(sim._GRADING_MARKER_CODES))
+def test_validate_fail_on_diagnostic_rejects_every_grading_marker_code(code):
+    """Issue #8552: no code attached downstream of the `fail_on_diagnostic`
+    match may sit in the selectable vocabulary -- accepted-but-inert is the
+    silent-pass defect, so every marker is a loud application error."""
+    assert code not in sim.DIAGNOSTIC_CODES
+    with pytest.raises(sim.SimError, match="emitted, never selectable") as excinfo:
+        sim._validate_fail_on_diagnostic([code])
+    assert code in str(excinfo.value)
+    for other in sorted(sim._GRADING_MARKER_CODES):
+        assert other in str(excinfo.value)
 
 
 def _recovered_request(tmp_path: Path, *, limits: dict | None = None, **overrides):
