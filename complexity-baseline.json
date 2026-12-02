@@ -129,11 +129,6 @@
       "complexity": 21
     },
     {
-      "file": "src/klayout_tools/drc_klayout_engine.py",
-      "function": "_parse_klayout_rdb_report",
-      "complexity": 13
-    },
-    {
       "file": "src/klayout_tools/equiv_replay.py",
       "function": "run_counterexample_confirmation",
       "complexity": 11

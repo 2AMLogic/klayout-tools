@@ -177,12 +177,6 @@
       "count": 1
     },
     {
-      "file": "src/klayout_tools/drc_klayout_engine.py",
-      "code": "assignment",
-      "message": "Incompatible types in assignment (expression has type \"Element[str] | None\", variable has type \"Element[str]\")",
-      "count": 1
-    },
-    {
       "file": "src/klayout_tools/erc.py",
       "code": "index",
       "message": "Invalid index type \"str | None\" for \"dict[str, str]\"; expected type \"str\"",
