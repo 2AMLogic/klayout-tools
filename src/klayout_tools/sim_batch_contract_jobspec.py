@@ -54,6 +54,7 @@ def _build_batch_job_spec(
     request_dir: str | None = None,
     client_version: str | None = None,
     version_check: str = "enforce",
+    captured_netlist: sim_staging.StagedNetlist | None = None,
 ) -> BatchJobSpec:
     """Build the `klt sim` fan-out job as a :class:`BatchJobSpec` -- batch's
     analog of :func:`sim_remote._build_remote_job_description`, and the one
@@ -110,6 +111,7 @@ def _build_batch_job_spec(
         netlist_staged_name=BATCH_NETLIST_FILENAME,
         reserved_names=(BATCH_REQUEST_FILENAME,),
         backend="batch",
+        captured_netlist=captured_netlist,
     )
     command = (
         _job_stderr_capture_prefix()
@@ -165,8 +167,10 @@ def _build_batch_job_spec(
                 BatchJobInput(
                     name=item.staged_name,
                     label=item.label,
-                    local_path=item.local_path,
-                    content=item.content,
+                    local_path=item.local_path if item.source_bytes is None else None,
+                    content=item.content
+                    if item.content is not None
+                    else item.source_bytes,
                 )
                 for item in staged.files
             ),

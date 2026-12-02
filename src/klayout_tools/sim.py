@@ -225,6 +225,7 @@ from .sim_batch_features import (
 )
 from .sim_batch_hints import attach_runner_hints as _attach_runner_hints
 from .sim_batch_knobs import _resolve_max_launch_attempts
+from .sim_batch_netlist import BatchNetlist
 from .sim_batch_plan import dry_run_job_ceiling, plan_explicit_batch_fleet
 from .sim_batch_resume import _is_unrun_batch_corner, _record_batch_checkpoint
 from .sim_checkpoint import (  # noqa: F401 -- keep runner checkpoint imports working
@@ -3116,9 +3117,8 @@ def _run_sim_corners(
 
     # #5775/#8379: `--resume` harvests a retained map or reuses a completion record
     # (sim_batch_complete) before dispatch; digests are frozen first for its identity.
-    netlist_digests = sim_env_report.NetlistDigests.capture(
-        request, netlist_path, repo_root=repo_root
-    )
+    digests_type = BatchNetlist if backend == "batch" else sim_env_report.NetlistDigests
+    netlist_digests = digests_type.capture(request, netlist_path, repo_root=repo_root)
     harvested_version, harvested_env = sim_batch_complete.reuse_or_harvest(
         netlist_sha=sim_batch_complete.netlist_identity(netlist_digests),
         resume=resume,
@@ -3386,12 +3386,13 @@ def _run_sim_corners(
     if submit_only:
         _refuse_unsupported_submit_only(backend, resume, plot_dir)
         refuse_hosts_over_units(hosts, len(dispatch_points))
+        assert isinstance(netlist_digests, BatchNetlist)
         return _submit_batch_only(
             hosts=hosts,
             request=request,
             corner_points=dispatch_points,
             netlist_path=netlist_path,
-            netlist_sha256=netlist_digests.sha256,
+            batch_netlist=netlist_digests,
             timeout_s=timeout_s,
             keep_artifacts=keep_artifacts,
             want_waveforms=want_waveforms,
@@ -3436,7 +3437,7 @@ def _run_sim_corners(
             **(
                 {
                     "shard_fingerprint": shard_fingerprint,
-                    "netlist_sha256": netlist_digests.sha256,
+                    "batch_netlist": netlist_digests,
                     "explicit_points": dispatch_points
                     if len(dispatch_points) < len(corner_points)
                     and attach_job_id is None
@@ -3709,7 +3710,6 @@ def _run_sim_corners(
     environment.update(_threads_environment(effective_threads))
     environment.update(resolved.pool_environment)  # Issue #8348.
     environment.update(_corner_coverage_environment(request, corner_points))
-    environment.update(netlist_digests.closure)
     # Additive/optional (issue #3111): the declared solver options, verbatim,
     # so the setting is part of the report's evidence.
     environment.update({"ngspice_options": ngspice_options} if ngspice_options else {})
