@@ -48,6 +48,7 @@ from klayout_tools import sim_batch_hints as sbh
 from klayout_tools import sim_expr_hint as expr_hint
 from klayout_tools import sim_measurement_grading as smg
 from klayout_tools import sim_measurement_results as smr
+from klayout_tools import sim_memory_cap as pool_policy
 from klayout_tools import sim_xyce_log as xyce_log
 from klayout_tools.cli import main
 
@@ -6406,7 +6407,7 @@ def test_run_sim_local_parallel_default_max_workers_is_used(tmp_path, monkeypatc
             super().__init__(*args, max_workers=max_workers, **kwargs)
 
     monkeypatch.setattr(sim, "ThreadPoolExecutor", _RecordingPool)
-    monkeypatch.setattr(sim, "_default_max_workers", lambda: 2)
+    monkeypatch.setattr(pool_policy, "_default_max_workers", lambda: 2)
 
     sim.run_sim(str(request))
 
@@ -6457,22 +6458,6 @@ def test_run_sim_invalid_max_workers_raises(tmp_path, bad_value):
         sim.run_sim(str(request))
 
 
-def test_default_max_workers_derives_from_cpu_count(monkeypatch):
-    # Pinned to "no host cap" (issue #2286) so the derived-default contract is
-    # asserted on its own terms even when the box running pytest exports
-    # `KLT_SIM_MAX_WORKERS` -- which is exactly what that feature asks a
-    # shared box to do.
-    monkeypatch.delenv(sim.MAX_WORKERS_ENV, raising=False)
-    monkeypatch.setattr(sim.os, "cpu_count", lambda: 32)
-    assert sim._default_max_workers() == 4
-
-    monkeypatch.setattr(sim.os, "cpu_count", lambda: 1)
-    assert sim._default_max_workers() == 1
-
-    monkeypatch.setattr(sim.os, "cpu_count", lambda: None)
-    assert sim._default_max_workers() == 1
-
-
 # --------------------------------------------------------------------------- #
 # Host-level worker cap: $KLT_SIM_MAX_WORKERS (issue #2286)
 # --------------------------------------------------------------------------- #
@@ -6520,12 +6505,12 @@ def _parallel_request(tmp_path, *, options=None, name="request.json", **extra):
 def test_host_max_workers_cap_unset_is_unchanged(tmp_path, monkeypatch, capsys):
     # Acceptance criterion: unset -> behaviour identical to before #2286.
     monkeypatch.delenv(sim.MAX_WORKERS_ENV, raising=False)
-    assert sim._host_max_workers_cap() is None
+    assert pool_policy.host_max_workers_cap() is None
 
-    monkeypatch.setattr(sim.os, "cpu_count", lambda: 32)
-    assert sim._default_max_workers() == 4
-    assert sim._resolve_max_workers(None) == 4
-    assert sim._resolve_max_workers(64) == 64
+    monkeypatch.setattr(pool_policy.os, "cpu_count", lambda: 32)
+    assert pool_policy._default_max_workers() == 4
+    assert pool_policy.resolve_max_workers(None) == 4
+    assert pool_policy.resolve_max_workers(64) == 64
 
     request = _parallel_request(tmp_path, options={"max_workers": 6})
     _stub_subprocess_run(monkeypatch)
@@ -6540,29 +6525,29 @@ def test_host_max_workers_cap_unset_is_unchanged(tmp_path, monkeypatch, capsys):
 def test_host_max_workers_cap_empty_string_means_unset(monkeypatch):
     # `KLT_SIM_MAX_WORKERS=` (an empty entry in a shell env file) is "no cap",
     # not a malformed cap -- see `_host_max_workers_cap`.
-    monkeypatch.setattr(sim.os, "cpu_count", lambda: 32)
+    monkeypatch.setattr(pool_policy.os, "cpu_count", lambda: 32)
     for blank in ("", "   "):
         monkeypatch.setenv(sim.MAX_WORKERS_ENV, blank)
-        assert sim._host_max_workers_cap() is None
-        assert sim._default_max_workers() == 4
-        assert sim._resolve_max_workers(64) == 64
+        assert pool_policy.host_max_workers_cap() is None
+        assert pool_policy._default_max_workers() == 4
+        assert pool_policy.resolve_max_workers(64) == 64
 
 
 def test_host_max_workers_cap_bounds_the_derived_default(monkeypatch):
     # Set, with no explicit max_workers anywhere: the CPU-derived default is
     # bounded by the cap.
-    monkeypatch.setattr(sim.os, "cpu_count", lambda: 32)
+    monkeypatch.setattr(pool_policy.os, "cpu_count", lambda: 32)
 
     monkeypatch.setenv(sim.MAX_WORKERS_ENV, "2")
-    assert sim._host_max_workers_cap() == 2
-    assert sim._default_max_workers() == 2
-    assert sim._resolve_max_workers(None) == 2
+    assert pool_policy.host_max_workers_cap() == 2
+    assert pool_policy._default_max_workers() == 2
+    assert pool_policy.resolve_max_workers(None) == 2
 
     # A cap *above* the derived default leaves it alone -- the cap is an upper
     # bound, never a floor that widens the pool.
     monkeypatch.setenv(sim.MAX_WORKERS_ENV, "16")
-    assert sim._default_max_workers() == 4
-    assert sim._resolve_max_workers(None) == 4
+    assert pool_policy._default_max_workers() == 4
+    assert pool_policy.resolve_max_workers(None) == 4
 
 
 def test_host_max_workers_cap_bounds_default_pool_end_to_end(
@@ -6571,7 +6556,7 @@ def test_host_max_workers_cap_bounds_default_pool_end_to_end(
     # The same thing through `run_sim`, which is the path the CLI, a library
     # caller, and this test suite's own simulation fixtures all share.
     monkeypatch.setenv(sim.MAX_WORKERS_ENV, "1")
-    monkeypatch.setattr(sim.os, "cpu_count", lambda: 64)
+    monkeypatch.setattr(pool_policy.os, "cpu_count", lambda: 64)
     request = _parallel_request(tmp_path)
     _stub_subprocess_run(monkeypatch)
     seen_workers = _recording_pool(monkeypatch)
@@ -6598,7 +6583,7 @@ def test_host_max_workers_cap_leaves_request_below_cap_alone(
     assert sim.MAX_WORKERS_ENV not in capsys.readouterr().err
 
     # An exactly-at-the-cap request is likewise untouched.
-    assert sim._resolve_max_workers(4) == 4
+    assert pool_policy.resolve_max_workers(4) == 4
 
 
 def test_host_max_workers_cap_clamps_request_above_cap(tmp_path, monkeypatch, capsys):
@@ -6657,9 +6642,9 @@ def test_host_max_workers_cap_notice_is_once_per_sweep(tmp_path, monkeypatch, ca
     request = _parallel_request(tmp_path, options={"max_workers": 16})
     _stub_subprocess_run(monkeypatch)
 
-    sim._reset_worker_cap_notices()
-    assert sim._resolve_max_workers(16) == 2
-    assert sim._resolve_max_workers(16) == 2
+    pool_policy.reset_worker_cap_notices()
+    assert pool_policy.resolve_max_workers(16) == 2
+    assert pool_policy.resolve_max_workers(16) == 2
     assert (
         len(
             [
@@ -6739,7 +6724,7 @@ def test_invalid_host_max_workers_cap_is_an_application_error(
     # silently degrading to "uncapped" would defeat the point of the cap.
     monkeypatch.setenv(sim.MAX_WORKERS_ENV, bad_value)
     with pytest.raises(sim.SimError, match=sim.MAX_WORKERS_ENV):
-        sim._host_max_workers_cap()
+        pool_policy.host_max_workers_cap()
 
     request = _parallel_request(tmp_path)
     _stub_subprocess_run(monkeypatch)

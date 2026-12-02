@@ -50,6 +50,7 @@
     "unchecked_expected_pins": [],
     "excluded_pins": [],
     "well_pin_method": null,
+    "substrate_pin_method": null,
     "findings": [],
     "finding_count": 0
   },
