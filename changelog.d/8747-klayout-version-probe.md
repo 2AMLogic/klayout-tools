@@ -1,0 +1,1 @@
+- KLayout version detection now handles undecodable diagnostics from the standalone executable during DRC, environment checks and runset launch (#8747).
