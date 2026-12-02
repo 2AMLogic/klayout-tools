@@ -65,12 +65,19 @@ class _Manifest:
             self._flush()
 
     def finalize(self, index: int, **fields: Any) -> dict[str, Any]:
-        """Freeze a member and return the recorded state at that instant."""
+        """Freeze a member and return the recorded state at that instant.
+        Issue #8585: the scalar ``job_id`` is derived from the final id list,
+        as ``_unfinished_entry`` does for the envelope -- ``_record_job`` writes
+        the list and the scalar in two flushed steps, so a freeze between them
+        would otherwise keep a scalar that contradicts ``job_ids``."""
         with self._lock:
-            self._entries[index].update(fields)
+            entry = self._entries[index]
+            entry.update(fields)
+            job_ids = entry["job_ids"]
+            entry["job_id"] = job_ids[0] if len(job_ids) == 1 else None
             self._frozen.add(index)
             self._flush()
-            return dict(self._entries[index])
+            return dict(entry)
 
     def job_ids(self, index: int) -> list[str]:
         with self._lock:
