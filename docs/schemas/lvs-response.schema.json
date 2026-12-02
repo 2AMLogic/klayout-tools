@@ -395,10 +395,14 @@
           "type": ["object", "null"],
           "additionalProperties": {"type": "string"}
         },
-        "unchecked_expected_pins": {"type": "array", "items": {"type": "string"}},
+        "unchecked_expected_pins": {
+          "type": "array",
+          "items": {"type": "string"},
+          "description": "Issue #1978. expected_nets keys that named a power/ground pin no checked layout-side instance was observed to carry. Keyed by pin name, not by master (issue #8437): a key checked on at least one master is omitted even when other masters' instances of that pin are excluded, so an empty list does not imply no excluded_pins; read excluded_pins[].cells / instance_count for the uncovered part."
+        },
         "excluded_pins": {
           "type": "array",
-          "description": "Well/substrate-layer LEF pins disclosed instead of checked (issue #4363). Additive.",
+          "description": "Well/substrate-layer LEF pins disclosed instead of checked (issue #4363). Additive. Since issue #8319 the n-well binding is decided per master, so one pin name can be checked on some masters and excluded on others (issue #8437): such a pin appears in both power_pins and here, each entry's cells / instance_count give the uncovered part, and the pin is omitted from unchecked_expected_pins. A pin excluded on every master appears in neither power_pins nor findings.",
           "items": {
             "type": "object",
             "required": ["pin", "cells", "instance_count", "reason"],
