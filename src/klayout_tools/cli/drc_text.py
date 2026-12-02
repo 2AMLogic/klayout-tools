@@ -75,6 +75,11 @@ def _print_coverage_assertion(assertion: dict | None) -> None:
             f"({assertion.get('expected')} expected, "
             f"{assertion.get('observed')} declared)"
         )
+    if "omitted_decks" in assertion:  # issue #8338
+        omitted = assertion["omitted_decks"]
+        print("  omitted decks: " + (", ".join(omitted) if omitted else "unknown"))
+    if assertion.get("unsatisfied_reason"):
+        print(f"  reason: {assertion['unsatisfied_reason']}")
 
 
 def _print_rule_selection(selection: dict | None) -> None:

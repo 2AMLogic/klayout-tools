@@ -1119,9 +1119,7 @@ def _tap_pad_layout(
     }
 
 
-def _mos_array_well_tap_layout(
-    min_x0_um: float, min_y0_um: float, max_x1_um: float, max_y1_um: float
-) -> dict[str, Any]:
+def _mos_array_well_tap_layout(min_y0_um: float, max_x1_um: float) -> dict[str, Any]:
     """Well-tie tap pad for ``mos_array``'s ``flavor='pfet'`` well, on a PDK
     family whose curated deck derives a well tie from an implant-covered
     ``"active"`` shape inside the well rather than a distinct tap mask (issue
@@ -1137,9 +1135,10 @@ def _mos_array_well_tap_layout(
     array, never once per unit device, mirroring the "one net biases the
     whole tub" fact the derivation itself relies on.
 
-    Placed :data:`MIN_SAME_LAYER_SPACING_UM` clear of the array's own active
-    bounding box (``(min_x0_um, min_y0_um, max_x1_um, max_y1_um)``, the same
-    box :func:`_mos_array_layout` margins into ``well_box_um``), on the
+    Placed :data:`MIN_SAME_LAYER_SPACING_UM` clear of the right edge
+    (``max_x1_um``) of the array's own active bounding box, bottom-aligned
+    with it (``min_y0_um``) -- the same box :func:`_mos_array_layout` margins
+    into ``well_box_um`` -- on the
     *same* shared ``"active"`` role every unit device's own source/drain
     diffusion uses -- comfortably inside a curated deck's own same-layer
     spacing floor (e.g. sg13cmos5l's ``activ.space.1``, 0.21um), so the
@@ -1458,7 +1457,7 @@ def _mos_array_layout(
 
     well_tap = None
     if draw_well_tap:
-        well_tap = _mos_array_well_tap_layout(min_x0, min_y0, max_x1, max_y1)
+        well_tap = _mos_array_well_tap_layout(min_y0, max_x1)
         tap_box = well_tap["active"]
         tap_margin = max(margin, WELL_TAP_ENCLOSURE_MARGIN_UM)
         well_box = (

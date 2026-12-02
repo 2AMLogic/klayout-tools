@@ -9,7 +9,7 @@ Phase 1 built the fetch cache, the `drc`/`lvs`/`extract` runner and the
 triage tool, and ran `drc` and `extract` over the GF180 shuttles. Phase 2
 measured synthesis baselines, ran one optimization configuration and then a
 recorded set of ABC mapping recipes against them, and gated every result on
-formal equivalence.
+formal equivalence. It also timed the mapped netlists at the submitted clocks.
 It compared each baseline with the synthesis figures the authors' own flow published.
 
 The designs are third-party Tiny Tapeout projects used under their own
@@ -39,13 +39,13 @@ These apply to the harness, its data and anything written about them.
 
 | File | Holds | SHA-256 |
 | --- | --- | --- |
-| `tests/corpus/tt06_sky130_sample.json` | Phase 2 sample: shuttle, repository and pinned commit of the four `tt06` designs | `29153b9409dfaae30bc83fab2e626c6285bf3f60313c6cb72816d29286a2ee19` |
+| `tests/corpus/tt06_sky130_sample.json` | Phase 2 sample: shuttle, repository, pinned commit and indexed `clock_hz` of the four `tt06` designs | `589b55afdb93b092c77fcd9e21159bfa2536cab34047f906314e0957c79d7682` |
 | `tests/corpus/tt06_sky130_attribution.json` | Title and author of each Phase 2 design, read from the pinned shuttle index | `28b3842360ac95327c515a636fe96831945697c39f14b90ab47c64dda3153483` |
-| `tests/corpus/tt_sky130_baseline.json` | Phase 2 baseline: per-design cell area, instance count, source digest and license, and the tool pins | `eb89532a6faac4ee10046715a8b371ef79fd7ff852fcd1f7c4a61dcdf67165b2` |
-| `tests/corpus/tt_sky130_optimized.json` | Phase 2 results: baseline and candidate cell areas and counts, signed changes and formal verdict, or the exclusion reason | `183fa30e4830b5e9ca3253473383e0e61508394562d1faf8ae4e1d27f8bcc84e` |
-| `tests/corpus/tt_sky130_authors.json` | The authors' submitted synthesis figures beside klt's default result: per design the artifact and its digest, the flow pins, both per-type histograms, the comparability filter and the signed differences, or the exclusion reason | `77087508be350779ddb613794b0cc0e5f311f542e1a2c73d103286f2a41ae18a` |
+| `tests/corpus/tt_sky130_baseline.json` | Phase 2 baseline: per-design cell area, instance count, worst setup slack or its timing exclusion, source digest and license, and the tool pins | `b9ffab70ebc3aea73efc8398bc882b42dbd3e58347c56d77ba15ce6e0da8e64d` |
+| `tests/corpus/tt_sky130_optimized.json` | Phase 2 results: baseline and candidate cell areas, counts and setup slack, signed changes and formal verdict, or the exclusion reason | `377c2ea73431dd34a2ea16ea914fc21d84242b7e4a2b7c01c8a38718b8f3f195` |
+| `tests/corpus/tt_sky130_authors.json` | The authors' submitted synthesis figures beside klt's default result: per design the artifact and its digest, the flow pins, both per-type histograms, the comparability filter and the signed differences, or the exclusion reason | `d9a9f61cb71d72ba16db879f0cf16f70e184e5b8ad6994a3a9b5558b4301784e` |
 | `tests/corpus/synth_recipes/manifest.json` | The recorded recipe set: per recipe its name, its ABC script file beside the manifest and that file's SHA-256; the default flow has no script | `79e6abd6bac04af4fc47a8b83020f8b9a8c1caf2610658a97064d9b74e538ae9` |
-| `tests/corpus/tt_sky130_recipes.json` | Recipe sweep: per recipe the proven and excluded count, per design every recipe's verdict with its mapped area when proven, and the winning recipe by area | `1e1b2ac60916e983ea0ddc9c145fc67264682a33de0aa6b40e7a7e3939052ef8` |
+| `tests/corpus/tt_sky130_recipes.json` | Recipe sweep: per recipe the proven and excluded count, per design every recipe's verdict with its mapped area when proven, and the winning recipe by area | `e2792e7adcead98d1ae2997d73b8a9d747d8fa16d9fbeda02f6779398eb351ab` |
 | `tests/corpus/tt_gf180_slots.tsv` | Phase 1 catalogue: repository, commit, SPDX license and license blob of each of the 108 GF180 slots | `0ce96c2b0c925db05db25203ff95eb5f2722cdc22d5d1412562f7b87179f06e1` |
 | `tests/corpus/tt_gf0p2_drc_sample.json` | Phase 1 CI sample: the two pinned GF180 designs with title and author | `f2dbaf4bc66f5797c373d75fd0cacd77806da142e18cbbabde43970a232ec5e2` |
 | `tests/corpus/tt_sky130_wide_sample.json` | Wide sample: shuttle, repository, pinned commit, title, author, tiles and analog pins of the 40 designs drawn from the `tt06` and `tt07` indexes, with the draw rule, seed and index hashes | `785acfcd1a33b8da588e73c20c98a3bab0953e7aa5a584eca841709ac8ee7481` |
@@ -84,10 +84,10 @@ from each design's own repository at the pinned commit.
 | `tt_um_LFSR_shivam` | 10-bit Linear feedback shift register | Shivam Bhardwaj, Sachin Sharma, Pankaj Lodhi and Ambika Prasad Shah | [beaprog/tt06-LFSR](https://github.com/beaprog/tt06-LFSR) | `6bffe5f606707446700dc5dc43db8fa4d6a74394` | Apache-2.0 |
 
 The published Phase 2 files record each design's repository, commit, source
-archive digest and license, so every row of
-`tt_sky130_baseline.json`, `tt_sky130_optimized.json`, `tt_sky130_recipes.json` and
-`tt_sky130_authors.json` joins to this table by macro, repository and
-commit.
+archive digest and license, and the baseline and optimized files also record
+the indexed `clock_hz`, so every row of `tt_sky130_baseline.json`,
+`tt_sky130_optimized.json`, `tt_sky130_recipes.json` and `tt_sky130_authors.json` joins to this table
+by macro, repository and commit.
 
 The authors' own figures come from the shuttle repository
 [TinyTapeout/tinytapeout-06](https://github.com/TinyTapeout/tinytapeout-06)
@@ -134,14 +134,16 @@ README records.
 Phase 2 applied one optimization configuration, `abc-area-map`, to the four
 pinned designs. It replaces the synthesis request's ABC script with
 `area.abc` (`strash`, `dch -f`, `map -a`). The gate proved all four pairs
-equivalent.
+equivalent. Each mapped netlist was then
+timed on its own, after mapping: the synthesis requests carry no clock, so
+the mapping the slack describes is the one the counts and areas describe.
 
-| Design | Baseline area (µm²) | Candidate area (µm²) | Area change (µm²) | Baseline cells | Candidate cells | Cell change | Verdict |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `tt_um_8bitALU` | 760.7296 | 683.1552 | -77.5744 | 110 | 118 | +8 | equivalent |
-| `tt_um_ALU` | 639.3632 | 606.8320 | -32.5312 | 97 | 127 | +30 | equivalent |
-| `tt_um_CKPope_top` | 1493.9328 | 1442.6336 | -51.2992 | 169 | 219 | +50 | equivalent |
-| `tt_um_LFSR_shivam` | 352.8384 | 337.8240 | -15.0144 | 38 | 46 | +8 | equivalent |
+| Design | Baseline area (µm²) | Candidate area (µm²) | Area change (µm²) | Baseline cells | Candidate cells | Cell change | Baseline setup slack (ns) | Candidate setup slack (ns) | Slack change (ns) | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `tt_um_8bitALU` | 760.7296 | 683.1552 | -77.5744 | 110 | 118 | +8 | 999999.0000 | 999999.0000 | +0.0000 | equivalent |
+| `tt_um_ALU` | 639.3632 | 606.8320 | -32.5312 | 97 | 127 | +30 | – | – | – | equivalent |
+| `tt_um_CKPope_top` | 1493.9328 | 1442.6336 | -51.2992 | 169 | 219 | +50 | 17.9453 | 17.3977 | -0.5476 | equivalent |
+| `tt_um_LFSR_shivam` | 352.8384 | 337.8240 | -15.0144 | 38 | 46 | +8 | 19.3867 | 19.3410 | -0.0457 | equivalent |
 
 Mapped area is the sum of Liberty cell areas in `sky130_fd_sc_hd` at
 `tt_025C_1v80`. A pair with an unpriced cell is excluded. The signed changes
@@ -151,6 +153,22 @@ each proven design equal weight and expresses savings relative to its baseline.
 ```text
 Mean area reduction 5.74365% (4 included, 0 excluded). Mean instance-count reduction -22.2097% (4 included, 0 excluded)
 ```
+
+Setup slack is the worst setup slack `klt sta` reports for a mapped netlist
+under one ideal clock on `clk`, at the period the pinned shuttle index
+records for the design: 20 ns for the two 50 MHz designs and 1,000,000 ns
+for `tt_um_8bitALU`, whose submitted clock is 1 kHz, which is why its slack
+is numerically its period. The paths that clock constrains are register to
+register; the designs' input and output pins carry no I/O constraints and
+are unconstrained endpoints in every row (`constraint_completeness` in the
+`klt sta` report names them). A negative slack would be a mapping that
+misses its clock at this estimate; none did. `tt_um_ALU` has no indexed
+clock rate (`clock_hz` is `0`), so it has no slack value and
+`timing_exclusion_reason` says so. The candidate slack and the slack
+change, candidate minus baseline, are admitted only for a proven pair.
+Three rows report candidate slack (`timing_reported` 3, `timing_excluded` 1).
+CKPope falls from 17.9453 to 17.3977 ns, and LFSR from 19.3867 to 19.3410 ns.
+The slow-clock 8-bit ALU is unchanged at the precision reported.
 
 All four proven candidates use less mapped area and more instances than
 the default klt flow. The first published result excluded `tt_um_CKPope_top`: the
@@ -292,8 +310,10 @@ mapping at 1435.1264 µm², 58.8064 µm² below the default. A wider sample is t
 
 ## Reproducing a Phase 2 number
 
-For `tt_um_LFSR_shivam`, mapped area falls from 352.8384 to 337.8240 µm²
-and instance count rises from 38 to 46. The formal verdict is `equivalent`.
+For `tt_um_LFSR_shivam`, mapped area falls from 352.8384 to 337.8240 µm²,
+instance count rises from 38 to 46, and worst setup slack at the submitted
+50 MHz clock moves from 19.3867 to 19.3410 ns. The formal verdict is
+`equivalent`.
 Two klt builds take part, and they are not the same one. The mapping runs on
 the klt build pinned below. The proof step needs the register-transition
 checker, which that build lacks, so it runs on a checkout at or after
@@ -313,6 +333,7 @@ runners refuse to mix a row measured under any other identity into a report.
 | ABC | `UC Berkeley, ABC 1.01`, the version `yosys-abc -c version` reports for the `yosys-abc` beside Yosys; its compile stamp and binary hash are not pinned |
 | PDK | `sky130A`, `open_pdks f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7` |
 | Liberty | `sky130_fd_sc_hd__tt_025C_1v80`, SHA-256 `8e78e14442062dba34d414fca6490b2f6b96038d4510d1438ca44fee31487135` |
+| OpenROAD | `26Q3-1510-g6cb3f2b704`, what `openroad -version` reports and `klt sta` records as `engine_version`; it times the netlists and does not synthesize them |
 | ABC script | `area.abc`, SHA-256 `f7ab4fd5aaa2fca7ecbd4809d8f92a17cfcf543e063b26214e359e5c5bdad191` |
 
 klt at that commit requires Python 3.10 or later. The published files do not
@@ -322,6 +343,11 @@ recipe one's script, the one `tt_sky130_optimized.json` records under
 `optimization`; every recipe's script and hash is in the recipe table and in
 the `recipes` array of `tt_sky130_recipes.json`, which carries these same
 pins.
+The Yosys banner
+carries the compiler that built it, and `write_verilog` writes that banner
+into line 1 of every netlist, so a build of the same source with another
+compiler changes the eight netlist digests; a different OpenROAD changes
+only the slack, which the runners then exclude by name.
 
 ### Toolchain
 
@@ -332,6 +358,14 @@ new `(compiled ...)` stamp and a new binary hash; the runners pin the version
 alone, and two independently built binaries have produced the same mapped
 netlists on this sample. "Off the pinned build" below says what was measured
 and what was not.
+
+OpenROAD must be on `PATH` for the setup-slack columns. `klt sta` runs it
+on a digest-checked copy of each mapped netlist in a directory of its own
+(`<work>/sta` for the baseline, `<macro>/<side>_sta` in the sweep), because
+the container-wrapped `openroad` that `scripts/install-openroad-docker.sh`
+installs mounts only the working directory. A host without OpenROAD still
+reproduces the counts, areas and verdicts; every row then carries a
+`timing_exclusion_reason` and the two `cmp` calls below are not silent.
 
 Install `sky130A` at the pinned `open_pdks` revision, for example with
 [volare](https://github.com/precisioninnovations/volare), and confirm it with
@@ -376,9 +410,11 @@ python scripts/tt_corpus_baseline.py --output /tmp/tt-baseline.json
 cmp /tmp/tt-baseline.json tests/corpus/tt_sky130_baseline.json
 ```
 
-`tt_corpus_baseline.py` runs in about ten seconds. A silent `cmp` means the
-four counts and every pin reproduced. `tt_um_LFSR_shivam` is the fourth
-design; its `instance_count` is 38.
+`tt_corpus_baseline.py` maps each design in a fresh directory and, for the
+three with an indexed clock, runs `klt sta` on the mapped netlist; it takes
+under a minute. A silent `cmp` means the four counts, three slacks and every
+pin reproduced. `tt_um_LFSR_shivam` is the fourth design; its
+`instance_count` is 38 and its `worst_slack_ns` is 19.3867.
 
 The authors' side then reads nine more artifacts through the same cache,
 the shuttle `LICENSE` and two files per design, and re-maps each design
@@ -401,8 +437,8 @@ license cannot be read; a design whose artifact is missing, unparseable or
 hardened from another commit is an exclusion row with its reason, never a
 silent gap.
 
-The sweep maps both sides of every design, the gate proves each pair and the
-report admits only proven pairs:
+The sweep maps both sides of every design, times each mapped netlist, the
+gate proves each pair and the report admits only proven pairs:
 
 ```sh
 python scripts/tt_corpus_optimize.py prepare --work-dir run
@@ -418,10 +454,13 @@ cmp run/results.json tests/corpus/tt_sky130_optimized.json
 ```
 
 `--work-dir` must be a directory that does not exist yet; it keeps both
-requests, both mapped netlists and both reports of every design.
-`tt_corpus_equiv.py` prints the headline,
+requests, both mapped netlists, both reports and, under
+`<macro>/<side>_sta`, the digest-checked netlist copy, the `klt sta` request
+and its report of every design. `tt_corpus_equiv.py` prints the headline,
 shown under “The reported numbers”. A silent second `cmp` means
-the results file reproduced.
+the results file reproduced. `report` re-reads each stored `klt sta` report
+and re-checks it against the netlist digest, the Liberty hash and the
+OpenROAD pin before any slack reaches the results file.
 
 To read the number from the regenerated file:
 
@@ -433,12 +472,13 @@ with open("run/results.json") as stream:
     results = json.load(stream)
 row = {x["macro"]: x for x in results["designs"]}["tt_um_LFSR_shivam"]
 print(f"{row['baseline_area_um2']:.4f}", f"{row['optimized_area_um2']:.4f}",
-      row["baseline_count"], row["optimized_count"], row["verdict"])
+      row["baseline_count"], row["optimized_count"], row["verdict"],
+      row["baseline_worst_slack_ns"], row["optimized_worst_slack_ns"])
 EOF
 ```
 
 ```text
-352.8384 337.8240 38 46 equivalent
+352.8384 337.8240 38 46 equivalent 19.3867 19.341
 ```
 
 ### Reproducing the recipe sweep
@@ -498,7 +538,7 @@ earlier head of the pull request that added the sweep. Its files were
 `d6054963d4920ed1c19468d13a49e766a3f2b78707ddac4b83ee37c87af3f9b2`, which
 predate the register-transition check. Those are not the files shipped here.
 
-The shipped files, SHA-256
+The pre-timing area-only files, SHA-256
 `183fa30e4830b5e9ca3253473383e0e61508394562d1faf8ae4e1d27f8bcc84e` and
 `1e1b2ac60916e983ea0ddc9c145fc67264682a33de0aa6b40e7a7e3939052ef8`, differ
 from those only in the `tt_um_CKPope_top` verdicts and areas, now proven by
@@ -508,8 +548,8 @@ the mapping still reproduces on the pinned klt. They were regenerated on a
 tree that carries the checker, and no committed file records which klt build
 ran the proofs: `pins` names the mapping build, not the checker.
 
-On 2026-11-30 the commands above were replayed from source against these
-shipped files, at the pull request head `6017c7e5274b` (a pull request head,
+On 2026-11-30 the commands above were replayed from source against those
+area-only files, at the pull request head `6017c7e5274b` (a pull request head,
 not a commit on `main`, since a merge changes the hash). The mapping build was
 klt cleanly built from `66333db112d3` (wheel
 `0.9.3.dev5792+g66333db112d3`), the pinned build. The benchmark scripts and
@@ -524,7 +564,7 @@ fresh proofs, once for the standalone recipe and once for all four recipes of
 the sweep. All four byte comparisons passed, and all 16 sweep pairs were
 admitted:
 
-| Rebuilt file | SHA-256, identical to the committed file |
+| Rebuilt file | SHA-256, identical to the recorded area-only file |
 | --- | --- |
 | Four-design baseline (`tt_sky130_baseline.json`) | `eb89532a6faac4ee10046715a8b371ef79fd7ff852fcd1f7c4a61dcdf67165b2` |
 | Standalone area-map and sweep area-map, generated independently (`tt_sky130_optimized.json`) | `183fa30e4830b5e9ca3253473383e0e61508394562d1faf8ae4e1d27f8bcc84e` |
@@ -535,6 +575,11 @@ The evidence is the operator's comment on pull request
 It covers these files at that head; the earlier runs above keep their own
 recorded results.
 
+The timing control used OpenROAD `26Q3-1510-g6cb3f2b704`. The four
+recipe reports admit 16 equivalence proofs and 12 design timings, with each
+of the four zero-clock cases explicitly excluded. The two sides of the
+clocked pairs account for 24 timing reports on 11 distinct netlists.
+
 Any other difference is off the pinned build. The runners compare the whole
 pin set and exclude any row measured under a different one, so a different
 Yosys build, ABC version, klt, PDK or Liberty makes
@@ -542,6 +587,13 @@ Yosys build, ABC version, klt, PDK or Liberty makes
 pinned baseline` for every design instead of emitting a results file. On
 such a host, run the fetch and `tt_corpus_baseline.py` and compare the four
 `instance_count` values with `tests/corpus/tt_sky130_baseline.json`.
+
+A different OpenROAD, or none on `PATH`, is off the pinned build for the
+slack alone. The synthesis rows are untouched, and every row that would
+carry slack names the cause instead in `timing_exclusion_reason`:
+`klt sta exit 1: ...` when OpenROAD did not run, `klt sta ran under a
+different OpenROAD` when another build timed the netlist, and `baseline
+pins lack an OpenROAD identity` when the baseline file has no OpenROAD pin.
 
 ### How `tt_um_CKPope_top` is proved
 
@@ -811,11 +863,18 @@ license.
   statistics the shuttle published, at the authors' own tool and PDK pins;
   the harness ran no external tool, measured no other library and
   established no equivalence between the two flows.
+- The setup slack is a `netlist_estimate` at one corner: OpenROAD linked the
+  mapped netlist to `sky130_fd_sc_hd__tt_025C_1v80` with an ideal clock on
+  `clk` at the indexed period, no wire-load model, no parasitics and no
+  placement. It describes the register-to-register paths of two mappings of
+  the same RTL, not a routed design's timing, and it is not the authors'
+  own timing. One of the four designs has no indexed clock rate, so three
+  of four carry both baseline and candidate slack.
 - The mapped netlists regenerate identically for the pinned Yosys source
   only, on two independently built `yosys-abc` binaries; no other Yosys or
-  ABC version has been measured against it. The verdicts in the shipped
+  ABC version has been measured against it. The verdicts in the area-only
   Phase 2 files depend on the register-transition checker of `f4fef5b5ceba`,
-  which the pinned klt lacks. The shipped files were regenerated byte for
+  which the pinned klt lacks. The area-only files were regenerated byte for
   byte on 2026-11-30 from source, with the pinned klt mapping and the checker
   proving, in one replay at the pull request head; no other Yosys or ABC
   version was part of it ("Off the pinned build").

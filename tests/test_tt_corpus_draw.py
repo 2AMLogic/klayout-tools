@@ -125,6 +125,24 @@ def test_draw_follows_the_documented_rule_and_ignores_index_order():
     assert [row["macro"] for row in other] != order
 
 
+@pytest.mark.parametrize("address", [235, 0])
+def test_empty_macro_uses_address_and_keeps_attribution(address):
+    index = _index("tt06", 2)
+    project, named = index["projects"]
+    project.update(macro="", address=address, analog_pins=[0, 1, 2, 3, 4, 5])
+    named["address"] = 1
+
+    rows = draw_tool.draw(index, shuttle="tt06")
+    assert rows == draw_tool.draw(
+        {**index, "projects": [named, project]}, shuttle="tt06"
+    )
+    by_macro = {row["macro"]: row for row in rows}
+    assert set(by_macro) == {str(address), named["macro"]}
+    for field in ("author", "tiles", "analog_pins", "title"):
+        assert by_macro[str(address)][field] == project[field]
+        assert by_macro[named["macro"]][field] == named[field]
+
+
 def test_equal_rank_keys_fall_back_to_shuttle_macro_commit(monkeypatch):
     monkeypatch.setattr(draw_tool, "rank_key", lambda *args: "0" * 64)
     rows = draw_tool.draw(_index("tt06", 5), shuttle="tt06", per_shuttle=3)

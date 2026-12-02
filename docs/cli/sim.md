@@ -97,8 +97,12 @@ this document (and the code) win.
 - `--attach JOB_ID` — re-attach to an already-submitted `batch` job (the id
   `klt sim` prints on stderr at launch) instead of submitting a new one.
   Waits for it, bounded by `batch.poll_timeout_s`, and reports it without
-  uploading or launching anything. See "Waiting, job id, and re-attaching"
-  below.
+  uploading or launching anything. A sharded run is re-attached through its
+  shard map, `--attach <dir>/batch-shards.json`: the basename must be exactly
+  `batch-shards.json` — a map under any other name is refused with
+  `error.code: "batch_shard_manifest_filename"` before it is opened (see
+  "Asynchronous submit, status and cancel"). See "Waiting, job id, and
+  re-attaching" below.
 - `--collect-partial` — with `--attach <batch-shards.json>`: read each shard's
   `status.json` once instead of waiting. Finished shards merge as in a plain
   attach; every other shard's units come back `lost_shard` and are listed in
@@ -859,6 +863,53 @@ The option applies to **deck-list requests** too (see "Pre-composed decks",
 request beside `options.max_workers`. An invalid value is refused before any
 upload or launch, on every backend.
 
+**Batch: pre-submit instance-memory assessment** ([#8457](https://github.com/2AMLogic/klayout-tools/issues/8457)).
+On `batch` the option also runs a check *before any S3 write*, because a
+footprint no fleet instance can hold would otherwise only surface after
+upload and launch, as an `engine_killed`. klt asks the fleet which instance
+types a launch would be admitted to request (2am's read-only
+`batch-fleet-provision.sh admission`, [2am#9011](https://github.com/2AMLogic/2am/issues/9011)),
+looks each admitted type's installed memory up with one `aws ec2
+describe-instance-types` call, and compares both with the declared demand:
+
+> demand = `options.max_workers` × `options.mem_per_worker_mb`
+
+The pool is the request's own `max_workers` (a `--max-workers` override
+included, on every path: a `--batch-set` preflight assesses the same pool its
+submit stages), nothing else: on `batch` the
+worker resolves the pool on the instance (`$EDA_PHYSICAL_CORES`, then the
+memory cap above), so an over-wide pool is a slowdown, not a kill -- only a
+footprint no instance holds at *any* width is doomed. With `max_workers`
+unset, one worker is assessed and `pool_basis` says so (a lower bound).
+"Fits" means the type's *installed* memory (`basis: "installed_memory"`)
+does not rule the demand out: no 2 GiB headroom, no post-boot measurement
+(that stays the worker's cap), and no message promises the job will run.
+There is no static instance-memory table anywhere on the batch path.
+
+The policy is the time ceiling's, `batch.job_ceiling_check`: a demand that
+exceeds **every** admitted type is refused before any S3 write under
+`"enforce"` (`error.code: "batch_instance_memory_exceeded"`) and submitted
+with a `klt sim: warning:` under `"warn"` and `"split"` alike (splitting
+units cannot change an instance's memory). A demand that fits some types
+but not others is a warning in every mode -- the fleet may hand the job an
+undersized instance -- and never a refusal. A demand that fits every type
+draws no message. The refusal is made at the **declared** width, and the
+message says which case it is: when even one worker exceeds every admitted
+type, the job would be OOM-killed at any pool width; when one worker fits but
+the declared `max_workers` × footprint does not, the message names that
+requested pool and notes the instance may run a narrower one (the memory cap
+above), so lower `options.max_workers` to make the requested width fit. The result rides `environment.remote.job_ceiling` as a
+nested `instance_memory` object (field table under "Three budgets, and the
+fleet's whole-job ceiling").
+
+Every read fails open: a capacity-refused preview (`launch` says so
+itself), an unreadable inventory, a document that is not the contract or a
+failed EC2 lookup records `assessed: false` with a short `reason`, prints
+one `klt sim: notice:` and submits. The admitted set is the one **at query
+time**: nothing is reserved, and `launch` re-runs admission against a fresh
+read. Without `options.mem_per_worker_mb` nothing is asked of the fleet and
+the report has no `instance_memory` key.
+
 **Reported pool.** A report's `environment.max_workers` (corner or deck list)
 is the pool width after every clamp (`1` on `local`); with the option it adds
 `mem_per_worker_mb` and `memory_cap` (`{"workers", "available_bytes"}`, absent
@@ -1008,8 +1059,8 @@ reimplemented for `remote`; they are the literal `_run_local_parallel`/
 `_run_corner` functions, executing unmodified on the remote host.
 
 `remote_launcher.py`/`remote_transport.py` themselves are job-type-neutral:
-`sim.py`'s `_build_remote_job_description` supplies what gets pushed, the
-remote command, and what gets collected back as a
+`sim_remote.py`'s `_build_remote_job_description` supplies what gets
+pushed, the remote command, and what gets collected back as a
 `remote_transport.JobDescription`, rather than either module hard-coding
 `klt sim`'s own shape (Epic #253 Phase 3, #278) — see
 [`docs/design/remote-job-description.md`](../design/remote-job-description.md)
@@ -1230,10 +1281,12 @@ its units are recorded into the run's checkpoint — counted in the
 The reused unit count appears in `environment.resume.resumed_corners`. The
 invocation's `environment.remote.fleet[]` lists harvested jobs first, followed
 by dispatch observations. A job seen in both appears once. Shards the map records
-`submitted` (never launched), still `running`/`interrupted`,
-or terminally failed are *not* waited on or launched by the harvest; their
-units are re-dispatched as new jobs (an unlaunched recorded shard whose
-grouping is unchanged is launched under its recorded job id instead), and
+`pending` or `submitted` (never launched) are skipped without probing —
+their `status.json` is not read and no notice is printed for them — and,
+like shards still `running`/`interrupted` or terminally failed, are *not*
+waited on or launched by the harvest; their
+units are re-dispatched as new jobs (a `submitted` shard whose grouping is
+unchanged is launched under its recorded job id instead), and
 each such skip of a launched shard prints one stderr notice —
 `klt sim: notice: --resume did not harvest shard <i> (job <id>): <reason>`
 with the reason `status unreadable`, `remote state <state>`, or
@@ -1331,12 +1384,12 @@ fails before the simulator writes a report, inspect the per-corner
 | `batch.poll_timeout_s` | number ≥ 0 | Wall-clock budget waiting for a terminal `status.json`. Defaults to the fully-serial worst case (`options.timeout_s × corner count + 120`) plus 1800s of Spot-acquisition/boot slack -- or, when `batch.job_timeout_s` states the whole-job wall bound ([#5544](https://github.com/2AMLogic/klayout-tools/issues/5544)), to that stated bound plus the same 1800s; `0` is accepted (give up on the first poll). On overrun every unit is reported with a `batch_poll_timeout` diagnostic (the job may still be running on the fleet — see "Failure classification" below). A negative, non-finite, non-numeric or `bool` value is rejected before any S3 write with `error.code: "batch_poll_knob_invalid"` ([#7543](https://github.com/2AMLogic/klayout-tools/issues/7543)). |
 | `batch.interrupted_grace_s` | number ≥ 0 | How long a job may stay **continuously** `interrupted` (Spot-reclaimed, waiting for 2am's scheduled `reconcile` to re-launch it) before polling stops early ([#2992](https://github.com/2AMLogic/klayout-tools/issues/2992)). Defaults to `1800`; `0` disables the fail-fast, so an interrupted job is waited on until `poll_timeout_s`. Seeing `running` again resets the clock; an unreadable `status.json` neither starts nor resets it. On expiry every unit is reported with a `batch_job_interrupted` diagnostic (not `batch_poll_timeout`), and `environment.remote` carries `job_id`, `state: "interrupted"` and `interrupted_s`. The job may still be recoverable on the fleet — the client does not re-launch it (that would double-spend the shared fleet budget). The diagnostic `message` names the recovery command (re-run with the same `-o` and `--resume`, which also harvests the retained shard map; for the non-blocking form, `--attach <batch-shards.json> --collect-partial`, then `--resume`); the run exits 4 when every unit ended this way. A grace longer than `poll_timeout_s` never fires. A negative, non-finite, or non-numeric value is rejected before any S3 write. **Under `max_concurrent_jobs` the default is `300`** ([#8518](https://github.com/2AMLogic/klayout-tools/issues/8518)): a capped run's interrupted shard holds its member's only dispatch slot for the whole grace while its unlaunched shards wait, so a fresh dispatch waits 300 s and then gives the slot to the next shard. The trade-off is that a relaunch the fleet completes between 300 s and 1800 s is no longer collected in that session -- it is harvested by a later `--resume` (the shard map keeps the job id and stamps `interrupted_at`), and the shard's units read `batch_job_interrupted` meanwhile. The 300 s is a starting point, not a measured `reconcile` latency: set the key explicitly to tune it. An explicit value (including `0`) is kept as written; an uncapped run, a single-job run, `--attach <batch-shards.json>` and the `--resume` re-attach are unchanged. |
 | `batch.runner_version_check` | `"enforce"` \| `"warn"` | Runner/client `klt` version-skew policy (default `"enforce"`), applied both to the pre-launch check against the batch image pointer's published runner version and to the runner-side preflight; see "Runner/client `klt` version skew" below. Any other value is rejected before any S3 write. |
-| `batch.capacity_wait_s` | number ≥ 0 | Wall-clock budget, per `launch` call, for waiting out a Spot capacity, vCPU budget, or fleet concurrency-cap refusal ([#2721](https://github.com/2AMLogic/klayout-tools/issues/2721)). Per `launch` call for a single job; one run-wide deadline for a sharded run ([#4018](https://github.com/2AMLogic/klayout-tools/issues/4018)). Defaults to `0`: one launch attempt, exactly as before. See "Capacity refusal and `batch_no_capacity`" below. A negative, non-finite, or non-numeric value is rejected before any S3 write. |
+| `batch.capacity_wait_s` | number ≥ 0 | Wall-clock budget, per `launch` call, for waiting out a Spot capacity, vCPU budget, or fleet concurrency-cap refusal ([#2721](https://github.com/2AMLogic/klayout-tools/issues/2721)). Per `launch` call for a single job. For a sharded run: under a `batch.max_concurrent_jobs` cap below the shard count the budget applies to **each shard's launch from when that shard starts launching** ([#8558](https://github.com/2AMLogic/klayout-tools/issues/8558)); with every shard in flight at once (no cap, or a cap ≥ the shard count) it is one run-wide deadline instead ([#4018](https://github.com/2AMLogic/klayout-tools/issues/4018)). Defaults to `0`: one launch attempt, exactly as before. See "Capacity refusal and `batch_no_capacity`" below. A negative, non-finite, or non-numeric value is rejected before any S3 write. |
 | `batch.image_profile` | `"sim"` or `"simlong"` | Selects the fleet profile for this simulation. Omitting it or selecting `"sim"` preserves default job selection. With `"simlong"`, the fleet runs the sim image with its longer whole-job ceiling. The client requires `BATCH_SIMLONG_MAX_JOB_SECONDS` in the provision script’s adjacent `batch-fleet.env` and sends `image_profile` in every job. |
 | `batch.max_job_seconds` | number > 0 | The fleet's **whole-job ceiling** the pre-submit check compares against ([#2833](https://github.com/2AMLogic/klayout-tools/issues/2833)). Resolution order: this field, then `$KLT_BATCH_MAX_JOB_SECONDS`, then the selected profile’s fleet setting (`BATCH_SIMLONG_MAX_JOB_SECONDS` for `simlong`, otherwise `BATCH_MAX_JOB_SECONDS`) in the `batch-fleet.env` beside the provision script, else `3600` (the harness's own fallback when its `MaxJobSeconds` tag is absent). The value used and its source are reported; see "Three budgets, and the fleet's whole-job ceiling" below. A present but non-positive, non-finite, or non-numeric value from any source is rejected before any S3 write. |
 | `batch.job_ceiling_check` | `"warn"` \| `"enforce"` \| `"split"` | What the pre-submit check does when the job's conservative bound exceeds `max_job_seconds`: `"warn"` (default) submits and warns, `"enforce"` refuses before any S3 write with `error.code: "batch_job_ceiling_exceeded"`, `"split"` ([#3446](https://github.com/2AMLogic/klayout-tools/issues/3446)) submits the request as the fewest balanced jobs that each fit (each holds at most `max_units_per_job = floor((max_job_seconds - 120) / options.timeout_s)` units). A split reports `environment.remote` as a `fleet[]` array (one block per job, even with `remote.hosts: 1`) plus the top-level `job_ids` / `runner_compatibility` roll-ups, so per-job fields must be read from `fleet[]` -- see "Fleet sharding" below. Any other value is rejected before any S3 write. |
 | `batch.max_units_per_job` | integer ≥ 1 | Opt-in cap on the units of one job ([#3446](https://github.com/2AMLogic/klayout-tools/issues/3446)); `--max-units-per-job` overrides it. The request is split into balanced jobs of at most `N` units each, even when it would have fit one: `ceil(units / N)` jobs with `remote.hosts: 1`. The cap applies to an explicit `remote.hosts > 1` as well (`job_ceiling_check: "warn"` and `"split"` alike): the request then runs as `max(remote.hosts, ceil(units / N))` jobs, so the launched job count can exceed the requested hosts -- 45 units with `remote.hosts: 5` and `N: 5` run as nine 5-unit jobs. The launched count is reported as `environment.remote.job_ceiling.effective_hosts`. That split reports `environment.remote.fleet[]` (one block per job) with only the `job_ids` / `runner_compatibility` roll-ups at the top level, so per-job fields must be read from `fleet[]` (see "Fleet sharding" below). The ceiling bound is a fully-serial upper bound, not a runtime estimate, so an explicit cap is honored even when `timeout_s x shard units + 120` exceeds `max_job_seconds` ([#4982](https://github.com/2AMLogic/klayout-tools/issues/4982)); a stderr warning states the bound is a serial upper bound, and the harness still kills a job that actually runs past the ceiling. A request that should be sized automatically should omit the cap and use `job_ceiling_check: "split"` (largest shard `floor((max_job_seconds - 120) / options.timeout_s)`). Rejected before any S3 write with `error.code: "batch_max_units_per_job_invalid"` when not a positive integer, or when combined with `job_ceiling_check: "enforce"`. |
-| `batch.max_concurrent_jobs` | integer ≥ 1 | Opt-in bound on the shard jobs in flight at once for a sharded run (`remote.hosts > 1`, or a split) ([#3914](https://github.com/2AMLogic/klayout-tools/issues/3914)); `--max-concurrent-jobs` overrides it. Unset submits every shard at once, as before. With a cap of K, at most K jobs sit between submit and collected; the remaining shards start as earlier ones finish, and the merge order, `fleet[]`, `batch-shards.json` and `--resume` are unchanged. The effective value is echoed as `environment.remote.max_concurrent_jobs` only when set. Use it to stay under the fleet's instance cap (`BATCH_MAX_CONCURRENT_INSTANCES`) instead of letting refused shards come back as `lost_shard`; it composes with `capacity_wait_s` (a retry of a refused launch, drawing on the run-wide budget) and with `--resume`, which re-submits only the `lost_shard` / failed units. A cap also lowers the default `batch.interrupted_grace_s` for the run's shards to 300 s, so a Spot-interrupted shard does not hold the member's slot for the full window ([#8518](https://github.com/2AMLogic/klayout-tools/issues/8518)). Rejected before any S3 write with `error.code: "batch_max_concurrent_jobs_invalid"` when not a positive integer. |
+| `batch.max_concurrent_jobs` | integer ≥ 1 | Opt-in bound on the shard jobs in flight at once for a sharded run (`remote.hosts > 1`, or a split) ([#3914](https://github.com/2AMLogic/klayout-tools/issues/3914)); `--max-concurrent-jobs` overrides it. Unset submits every shard at once, as before. With a cap of K, at most K jobs sit between submit and collected; the remaining shards start as earlier ones finish, and the merge order, `fleet[]`, `batch-shards.json` and `--resume` are unchanged. The effective value is echoed as `environment.remote.max_concurrent_jobs` only when set. Use it to stay under the fleet's instance cap (`BATCH_MAX_CONCURRENT_INSTANCES`) instead of letting refused shards come back as `lost_shard`; it composes with `capacity_wait_s` (a retry of a refused launch, each shard drawing on its own budget under a cap, [#8558](https://github.com/2AMLogic/klayout-tools/issues/8558)) and with `--resume`, which re-submits only the `lost_shard` / failed units. A cap also lowers the default `batch.interrupted_grace_s` for the run's shards to 300 s, so a Spot-interrupted shard does not hold the member's slot for the full window ([#8518](https://github.com/2AMLogic/klayout-tools/issues/8518)). Rejected before any S3 write with `error.code: "batch_max_concurrent_jobs_invalid"` when not a positive integer. |
 | `batch.job_timeout_s` | number > 0 | The caller's stated **whole-job wall bound** for one batch job ([#5544](https://github.com/2AMLogic/klayout-tools/issues/5544)). A job's units run **concurrently** on the job instance, so covering per-unit contention means raising `options.timeout_s` -- and the serial bound formula (`options.timeout_s x units + 120`) then multiplies that inflated number by the unit count again. This key breaks that coupling: it replaces the serial bound everywhere it is used -- `job.json`'s `timeout_seconds` (the harness still clamps *down* to the fleet's ceiling, never up), the pre-submit ceiling assessment (`environment.remote.job_ceiling` then reports `basis: "caller_job_timeout"`; every field is defined by the stated bound -- see the field table in "Three budgets, and the fleet's whole-job ceiling"), and the default `batch.poll_timeout_s`. `options.timeout_s` keeps its single meaning, the per-unit engine timeout, and every shard of a split run carries the same stated bound. A stated bound that exceeds `max_job_seconds` behaves like any over-ceiling request (warn, or refuse under `"enforce"` / `"split"` -- splitting cannot help, because every shard would carry the same over-ceiling bound), and the warning names `batch.job_timeout_s` as the value to lower. **The trade-off is the bound's honesty**: a stated bound that turns out too low kills the whole job at that age, and units that had finished inside it are lost with it, exactly like a fleet-ceiling kill -- state the wall you actually want the job killed at. Rejected before any S3 write when not a positive, finite number (a `bool` is refused). Unset, everything is sized from the serial bound exactly as before. |
 | `batch.max_launch_attempts` | integer from 1 through 999,999,999 | Maximum paid launches per fleet job ID. Omit for unlimited launches. A limit of two permits the initial launch and one replacement, including an unattended replacement after the submitter exits. A refusal that starts no instance consumes zero attempts. |
 
@@ -1416,9 +1469,17 @@ submits and launches **every shard** and exits `0` with a different payload
 | `request_sha256`, `unit_count`, `job_ceiling`, `bucket`, `region`, `jobs_prefix`, `launched_at` | As above; there is no single `job_id` |
 
 `klt sim request.json --backend batch --attach <manifest_path>` waits for all
-shards and merges them exactly as the blocking sharded run does. The request
+shards and merges them exactly as the blocking sharded run does. The shard
+map's basename must be exactly `batch-shards.json` — the fixed name the
+`--submit-only` writes — so a map archived under another name
+(`<member>.batch-shards.json`) must first be copied or renamed into a
+directory of its own as `batch-shards.json`; any other basename is refused
+with `error.code: "batch_shard_manifest_filename"` before the file is opened
+([#8503](https://github.com/2AMLogic/klayout-tools/issues/8503)). The request
 must be the one submitted (a `request_sha256` or fingerprint mismatch is
-`error.code: "resume_fingerprint_mismatch"`). `--attach` only re-attaches: a
+`error.code: "resume_fingerprint_mismatch"`, raised before any shard is read;
+the fingerprint covers Monte Carlo drawn seeds, so a changed `monte_carlo.seed`
+is refused even for a map with no `request_sha256`, #8390). `--attach` only re-attaches: a
 shard whose job is gone is reported as lost, other shards are still reported,
 and nothing is resubmitted. A map written by a `--hosts N` / `remote.hosts: N`
 run attaches the same way ([#5777](https://github.com/2AMLogic/klayout-tools/issues/5777)):
@@ -1721,19 +1782,37 @@ made. Things worth knowing:
   before any record is opened), and 2am's own Spot-interruption `reconcile`
   already re-launches under an existing job id. The uploaded `job.json` and
   `inputs/` are reused, never re-uploaded.
-- **The budget is per `launch` call for a single job, and per run for a sharded
-  one** ([#4018](https://github.com/2AMLogic/klayout-tools/issues/4018)). The
-  fleet's instance and vCPU caps are shared with every other client, so a
-  sharded run (`remote.hosts > 1`) launches one job per shard and all shards
-  draw on **one** `capacity_wait_s` deadline measured from the start of the
-  run; a shard that starts after it is spent makes a single launch attempt. A
-  shard whose budget runs out is reported as a `lost_shard` (see "Fleet
-  sharding" below) whose message carries the refusal code (e.g.
-  `[batch_concurrency_cap]`), not a request-level `error.code` — its sibling
-  shards' results are kept. While any shard waits, stderr (never stdout)
-  carries `klt sim: waiting for capacity: K of M shards pending, W waiting on
-  a launch (last refusal: <code>)` whenever W changes and at least every 5
-  minutes.
+- **The budget is per `launch` call for a single job, and per shard or per
+  run for a sharded one** ([#4018](https://github.com/2AMLogic/klayout-tools/issues/4018),
+  [#8558](https://github.com/2AMLogic/klayout-tools/issues/8558)). Which one
+  depends on how the run dispatches its shards:
+  - **Every shard in flight at once** (no `batch.max_concurrent_jobs`, or a cap
+    at or above the shard count): the fleet's instance and vCPU caps are shared
+    with every other client, so a sharded run (`remote.hosts > 1`) launches one
+    job per shard and all shards draw on **one** `capacity_wait_s` deadline
+    measured from the start of the run; a shard that starts after it is spent
+    makes a single launch attempt.
+  - **A cap below the shard count** (`--max-concurrent-jobs K`, K < shards):
+    the remaining shards start as earlier ones finish, so each shard's budget
+    starts **when its own launch does**, however long the run has already been
+    going. A shard that meets a refusal waits out the full `capacity_wait_s`
+    whatever came before it -- an earlier shard spending the budget no longer
+    costs a later one its retry.
+
+  In both cases a shard whose budget runs out is reported as a `lost_shard`
+  (see "Fleet sharding" below) whose message carries the refusal code (e.g.
+  `[batch_concurrency_cap]`), not a request-level `error.code` -- its sibling
+  shards' results are kept, the run exits non-zero, and the shard stays
+  `submitted` in `batch-shards.json` for `--resume` to launch. While any shard
+  waits, stderr (never stdout) carries `klt sim: waiting for capacity: K of M
+  shards pending, W waiting on a launch (last refusal: <code>)` whenever W
+  changes and at least every 5 minutes. **Every refusal that ends a shard's
+  launch is named on stderr**, including one raised with no budget left to
+  wait: `klt sim: shard <i> (<job id>): launch refused [<code>] -- <why nothing
+  was waited for>; shard left submitted, not launched` -- and a run that ends
+  with such shards closes its launch progress with `klt sim: shards N/M
+  launched, ..., K never launched, ...` instead of a line that reads `0
+  pending`.
 - **Interrupting a sharded run still reports.** SIGINT/SIGTERM while shards
   run (or wait) writes the report for the shards that finished; every other
   shard is a `lost_shard` ("interrupted by client"), `environment.remote.interrupted`
@@ -2281,6 +2360,37 @@ the number of units to dispatch after any checkpoint reuse.
 shards the request, the blocking, dry-run and `--submit-only` assessments also
 carry `split: true` and `effective_hosts`, the number of jobs it runs as.
 
+**`job_ceiling.instance_memory`** ([#8457](https://github.com/2AMLogic/klayout-tools/issues/8457))
+is present only when the request sets `options.mem_per_worker_mb`; it is
+the pre-submit instance-memory assessment ("Batch: pre-submit
+instance-memory assessment" under "Execution backends"), nested so every
+report that carries `job_ceiling` carries it:
+
+```json
+"instance_memory": {
+  "assessed": true, "basis": "installed_memory", "check": "warn",
+  "mem_per_worker_mb": 5120, "pool": 8, "pool_basis": "options.max_workers",
+  "required_mib": 40960,
+  "candidates": [{"type": "c7i.4xlarge", "memory_mib": 32768, "fits": false},
+                 {"type": "m7i.4xlarge", "memory_mib": 65536, "fits": true}],
+  "fits": "some", "observed_at": "2026-12-01T14:00:00Z",
+  "warning": "batch memory demand 40960 MiB (...) exceeds the installed memory of 2 of the 6 instance types ..."
+}
+```
+
+| Field | Value |
+| --- | --- |
+| `assessed` | `true` when both reads were made; `false` when either could not be, in which case only `basis`, `check`, the three demand fields, `required_mib` and `reason` are present and the submit proceeded |
+| `reason` | only when `assessed` is `false`: a short token -- `capacity_refused` / `inventory_unavailable` (the preview's own status), `admission_failed` (the script's own error or an uncontracted exit), `admission_invalid` (not the documented document), `memory_lookup_failed` |
+| `basis` | always `"installed_memory"`: compared against EC2's installed-memory figure, no headroom, no post-boot measurement |
+| `check` | the request's `batch.job_ceiling_check`; `split` behaves as `warn` here |
+| `mem_per_worker_mb`, `pool`, `required_mib` | the demand: `pool` is `options.max_workers`, else `1`; `required_mib = pool × mem_per_worker_mb` |
+| `pool_basis` | `"options.max_workers"`, or `"default_one"` when the request sets none -- then the demand is a lower bound |
+| `candidates` | the admitted types in the fleet's table order, each with EC2's `memory_mib` and `fits` (`required_mib <= memory_mib`: equal fits) |
+| `fits` | `"all"`, `"some"` or `"none"` of the candidates |
+| `observed_at` | the admission document's own timestamp; the inventory at query time, not a reservation |
+| `warning` | present unless `fits` is `"all"`: names the demand, the pool and its origin, and the admitted range with its largest type |
+
 The fleet sets the `simlong` ceiling to 7,200 seconds and the ordinary sim ceiling
 to 3,600 seconds. With one corner at `options.timeout_s: 4000`, the 4,120-second
 bound fits `simlong`. With `batch.job_ceiling_check: "enforce"`, the default
@@ -2578,7 +2688,15 @@ client tracked rounds from the first invocation.
 The fingerprint is the resume checkpoint's own, so a changed request (units,
 seed, netlist) or an unreadable `batch-shards.json` is refused with
 exit 1 and error code `resume_fingerprint_mismatch` before any S3 write; delete
-the file or drop `--resume`. Without `--resume` an existing map is ignored and
+the file or drop `--resume`. For Monte Carlo the seed part is a digest of
+every sample's drawn `process_seed`/`mismatch_seed`/`rndseed`
+([#8390](https://github.com/2AMLogic/klayout-tools/issues/8390)), so a changed
+`monte_carlo.seed`, `seed_mode`, `seed_scope` or `vary` is refused even when
+the map has no `request_sha256` (a blocking run's map). The same refusal covers
+the `--resume` harvest and `--attach <batch-shards.json>`, before any collect.
+A shard map or checkpoint written for a Monte Carlo request before #8390 no
+longer matches, so it cannot be resumed once: re-run without `--resume`.
+Non-Monte Carlo fingerprints did not change. Without `--resume` an existing map is ignored and
 overwritten. The map is removed when the sweep finishes with no unrun corner;
 a sharded `--attach` keeps it (a multi-leg caller such as `klt pex --attach`
 removes it once every leg has collected, so an interrupted attach can be re-run).
@@ -2690,6 +2808,7 @@ runner silently drops them ([#4212](https://github.com/2AMLogic/klayout-tools/is
 | `options.transient_noise_seed` | unreleased |
 | `lossless supply_v corner_id spelling` | unreleased |
 | `options.mem_per_worker_mb` | unreleased |
+| `options.waveform_vectors` | unreleased |
 
 `options.mem_per_worker_mb` ([#8348](https://github.com/2AMLogic/klayout-tools/issues/8348),
 `d04612718`) landed on `main` on 2026-12-01, after v0.9.2, and no tag contains
@@ -4383,7 +4502,7 @@ not just equivalent.
   launch, cost gate, or teardown to run here. `hosts` may not exceed the
   unit count, for the same reason. A shard whose job fails to submit,
   launch, or collect is a `lost_shard` exactly as above (a capacity refusal
-  included, once the run's `batch.capacity_wait_s` budget is spent); a shard whose job
+  included, once the shard's `batch.capacity_wait_s` budget is spent); a shard whose job
   *ran* and failed reports `batch_job_failed`/`batch_job_timeout` per unit
   instead (see "Failure classification" below).
 
@@ -4462,7 +4581,14 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   analysis, measurement cards, per-corner timeout, engine, and the exact
   expanded corner-ID list; a checkpoint whose fingerprint no longer matches
   (netlist edited, corner matrix changed) is treated as if it did not exist
-  — never silently reused against a since-modified request. The checkpoint
+  — never silently reused against a since-modified request. For Monte Carlo
+  the fingerprint also covers each sample's drawn seeds
+  ([#8390](https://github.com/2AMLogic/klayout-tools/issues/8390)), so a
+  changed `monte_carlo.seed` reuses no checkpointed sample: the run starts
+  fresh. A retained batch shard map is stricter and refuses instead (see
+  `resume_fingerprint_mismatch` under the batch backend). A Monte Carlo
+  checkpoint written before #8390 no longer matches, so its samples are
+  re-run once. Non-Monte Carlo checkpoints stay valid. The checkpoint
   file is removed once a sweep finishes with nothing skipped. Implemented for
   `local`/`local-parallel` (including any `hosts > 1` shard on them) and
   `batch` (recorded after the job returns; corners that never ran --
@@ -5252,7 +5378,12 @@ unchanged.
 and branch resident is the cost you want to avoid. `klt sim` does **not**
 parse, rewrite, infer or widen the netlist's `.save` selectors: under
 `"netlist"`, **the caller owns the vector coverage** every `measurements[]`
-entry (`spice` or `expr`) and every `options.waveforms` consumer needs. A
+entry (`spice` or `expr`) and every `options.waveforms` consumer needs. Those
+are one saved set: without `options.waveform_vectors` the waveform artifact
+carries every vector the `.meas` cards keep resident, so a deck with many
+measurement-only vectors can push `waveform.raw` over
+`options.waveform_max_bytes` and lose the whole waveform. List the vectors you
+want as the waveform in `options.waveform_vectors` (below) to export only those. A
 measurement that reads an excluded vector is not silently zero — it comes back
 `value: null`, `status: "error"` with the usual `code: "measurement"`
 diagnostic (and usually `code: "no_such_vector"` too), whose message names the
@@ -5569,14 +5700,48 @@ conversion is skipped and the corner carries a `severity: "warning"`,
 `code: "waveform_too_large"` diagnostic naming the size, the limit and the
 remedies. The raw file stays at `artifacts.raw`, `artifacts.waveform` is
 `null`, and every measurement is graded as usual — the warning does not change
-`status`. Ways to shrink a waveform: `options.save_vectors`, a larger `tstep` /
-`tmax`, a shorter `tstop`.
+`status`. Ways to shrink a waveform: `options.waveform_vectors` (exports a subset
+without changing the run or the measurements), `options.save_vectors` (shrinks
+the saved set too; not available under `save_mode: "netlist"`), or — changing
+the run — a larger `tstep` / `tmax`, a shorter `tstop`. The diagnostic's own
+hint lists only the remedies the request can use.
 On a `noise` corner the guard applies to `waveform_spectrum.raw` as well, judged
 separately from `waveform.raw` (the integrated plot is tiny, the spectrum is not):
 an oversized spectrum leaves `artifacts.waveform_spectrum` `null` and the
 integrated `artifacts.waveform` intact. Shrink it with a coarser noise sweep or by
 dropping the `pts_per_summary` argument. Validated before any corner launches; honored by
 every backend (remote/batch workers re-read it from the request document).
+
+### Exporting a subset: `options.waveform_vectors` (issue #8317)
+
+`options.waveform_vectors` is a non-empty array of ngspice vector names (e.g.
+`["v(out)", "i(vdd)"]`; matched case-insensitively, duplicates dropped) that
+selects what the waveform artifact carries. ngspice's `write` puts only those
+vectors (plus the scale — `time`, `frequency`, …) into `waveform.raw`, so
+`waveform.raw.json` holds exactly them and `options.waveform_max_bytes` is
+judged on that subset. The **resident** set is untouched: `save all`,
+`options.save_vectors` or the netlist's `.save` cards (`save_mode: "netlist"`)
+still decide what the run keeps, and every measurement reads it as before —
+`.meas` cards and `expr` in the engine, and the forms that read a rawfile
+(`crossings`, `energy`, `cycle_mean`, …) from their own per-measurement
+rawfile — so a measurement on an unexported vector gives the same value with
+or without the option. It composes with both `save_mode` values,
+`options.save_vectors` and `options.waveform_decimate`.
+
+It requires `options.waveforms: true` (or `--plot`) and `engine: "ngspice"`
+(Xyce writes its rawfile itself); otherwise, and for a malformed list, it is
+an application error before any corner runs. A selected name ngspice cannot
+find in the analysis plot makes it refuse the whole `write`: the corner then
+has no waveform (`artifacts.raw`/`artifacts.waveform` `null`) and a
+`severity: "warning"`, `code: "waveform_vectors_missing"` diagnostic naming the
+vector; measurements and `status` are unaffected. Each corner whose deck
+applied a selection echoes it as `waveform_vectors` (the normalized list).
+Absent, every deck is byte-identical to a run without it.
+
+Off-host workers re-read the option from the forwarded request. A worker older
+than this client ignores it and exports every vector; the client notices the
+missing per-corner echo and adds a `waveform_vectors_unsupported_worker`
+warning to each such corner (measurements are unaffected).
 
 ### Waveform decimation: `options.waveform_decimate` (issue #5112)
 
@@ -11063,6 +11228,8 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `step_failed`      | An `analysis_steps[]` step's analysis produced no plot of its own (it failed, or the run ended before it) — read from `klt`'s own step markers in the log, never inferred from measurements. The step's own measurements are reported `value: null`/`status: "error"` under this one diagnostic (issue #2482). See "Several solves per corner" above. |
 | `derived_input_unavailable` | A measurement computed from other results (a derived measurement, or a step `expr` reading an earlier step) was **not graded** because at least one of its inputs produced no value in this corner (issue #2482). Distinguishes "an input was missing" from a derived expression that itself failed, which is an ordinary `measurement` diagnostic. |
 | `save_all_supersedes` | Issue #5622. The generated `save all` supersedes a restricting `.save` card in the netlist body while `options.waveforms` is on, so `waveform.raw` holds every node rather than the body's restricted set; a card whose only argument is `all`, or a bare `.save`, restricted nothing and does not warn. Request-level (not per-corner), always `severity: "warning"`; emitted in `--dry-run` too. See "Warning when `save all` supersedes a body `.save`" above. |
+| `waveform_vectors_missing` | Issue #8317. An `options.waveform_vectors` name was not a vector of the analysis plot, so ngspice wrote no `waveform.raw` and the corner has no waveform. Always `severity: "warning"`; measurements and `status` are unaffected. See "Exporting a subset" above. |
+| `waveform_vectors_unsupported_worker` | Issue #8317. An off-host corner report did not echo `options.waveform_vectors`: the worker predates the option and exported every vector. Always `severity: "warning"`; measurements and `status` are unaffected. |
 | `waveform_too_large` | `waveform.raw` exceeded `options.waveform_max_bytes`, so the `waveform.raw.json` conversion was skipped (issue #3211). On a `noise` corner the same code also fires, naming `waveform_spectrum.raw`, when the spectrum rawfile alone is over the cap (issue #7866; `artifacts.waveform_spectrum` is then `null`). Always `severity: "warning"`; measurements and `status` are unaffected. See "Waveform size guard" above. |
 | `pass_failed` | An `analysis.passes` pass left no AC-analysis rawfile (the solve failed or never ran); the corner grades `error` (issue #3159). See "Multi-pass AC acquisition" above. A `tian` measurement naming that pass reports `[tian_pass_missing]` (issue #3160). |
 | `op_metastable` | `analysis.op_check` (issue #5077): a declared node of an `op` solution sits within `band * supply` of mid-rail, so the engine may have converged onto the unstable solution of a bistable circuit. `severity: "warning"` — grade unchanged unless listed in `options.fail_on_diagnostic`. See "Detecting a metastable operating point" above. |
@@ -11984,7 +12151,7 @@ the *response* echoes back.
 | `options.keep_artifacts` | boolean           | Retain per-corner logs/rawfiles on disk under `--outdir` (or its default) and reference them from the response. Defaults to `false`.                                   |
 | `options.waveforms`      | boolean           | Capture the optional waveform artifact (see above). Defaults to `false`.                                                                                               |
 | `options.max_workers`    | integer           | Worker-pool size for the `local-parallel` backend; ignored by `local`. Must be a positive integer. Defaults to a conservative estimate derived from the local CPU count (see "Execution backends" above). Overridable with the `--max-workers` CLI flag, and capped by the host's `KLT_SIM_MAX_WORKERS` when set (a larger value is clamped, not refused). |
-| `options.mem_per_worker_mb` | number         | Per-worker memory footprint in MiB (positive). When set, the `local-parallel` pool is lowered to what fits the running host's available memory less 2 GiB headroom (never raised); unset changes nothing. Corner and deck-list requests alike. Forwarded unevaluated to `remote`/`batch` workers. See "Memory cap" under "Execution backends". |
+| `options.mem_per_worker_mb` | number         | Per-worker memory footprint in MiB (positive). When set, the `local-parallel` pool is lowered to what fits the running host's available memory less 2 GiB headroom (never raised); unset changes nothing. Corner and deck-list requests alike. Forwarded unevaluated to `remote`/`batch` workers. On `batch`, also the demand of the pre-submit instance-memory assessment (`options.max_workers` × this value, against the fleet's admitted instance types; refused under `job_ceiling_check: "enforce"`, else warned). See "Memory cap" and "Batch: pre-submit instance-memory assessment" under "Execution backends". |
 | `options.threads_per_worker` | integer       | OpenMP threads each ngspice worker may use (`OMP_NUM_THREADS`). Positive integer. Defaults to `1` when more than one worker runs concurrently, otherwise the ambient environment. `engine: "ngspice"` only; validated but accepted-and-ignored for `"xyce"` (neither `OMP_NUM_THREADS` nor the `.spiceinit` pin is applied). See "Threads per worker" under "Execution backends". |
 | `options.wall_clock_budget_s` | number       | Overall wall-clock budget in seconds for the whole sweep. Must be a positive number. Defaults to unbounded (today's behaviour). Overridable with the `--budget-s` CLI flag. See "Wall-clock budget, orphan safety, and resume" above. |
 | `options.resume`         | boolean           | Resume from a matching on-disk checkpoint under `--outdir`, skipping corners already completed by a prior interrupted run of this same request. Defaults to `false`. Overridable with the `--resume` CLI flag. Not supported with `backend: "remote"` (application error, exit 1). See "Wall-clock budget, orphan safety, and resume" above. |
@@ -11995,6 +12162,7 @@ the *response* echoes back.
 | `options.pdk_revision`   | string            | Issue #5325. Caller-asserted PDK revision/stamp for a run with `options.stage_model_inputs` on an off-host backend; echoed as `environment.pdk_revision_asserted` (`{value, scope: "caller-asserted"}`), separate from the worker-observed `worker_environment.pdk`. The value is **validated on every run** — a non-string, empty or whitespace-only value is an application error (exit 1) whatever the backend and whether or not staging is on — but it is only *echoed* by a run that actually stages model inputs off-host; on any other run (staging off, or a `local`/`local-parallel` backend) a valid value is **accepted and ignored**, exactly as `options.stage_model_inputs` itself is a no-op on-host, and the report carries no `pdk_revision_asserted` field. Unset: no field. Issue #5593: on the `batch` backend, a declared value additionally yields the advisory `environment.pdk_revision_comparison` (see "Staging the request's model inputs" above) whenever a worker stamp is readable — matched by `stamp_sha256` or the `SOURCES` revision token, `mismatch` otherwise, `not_comparable` without a readable stamp; it never changes the run's outcome. |
 | `options.ngspice_binary` | string            | Issue #2423. Explicit `ngspice` binary name or path, overriding `$KLT_NGSPICE_BINARY` and the bare `ngspice` name on `$PATH`. A path containing a separator resolves relative to the request file's own directory. Only read for `engine: "ngspice"` (the default) — see "Which ngspice binary is run" above. |
 | `options.save_mode`      | string            | Issue #2732. `"all"` (default; omitted means the same) keeps the generated `save all`; `"netlist"` suppresses it so the netlist's own `.save` cards decide the resident vector set, and the caller owns measurement/waveform coverage. Any other value (including `null`) is an application error (exit 1); an explicit value is refused for `engine: "xyce"`. Off-host workers must include this implementation. See "Opting out: `options.save_mode`" above. |
+| `options.waveform_vectors` | array\<string\> | Issue #8317. The vectors the waveform artifact carries (the ngspice `write` operands); the saved set and every measurement are unchanged, and `options.waveform_max_bytes` is judged on the subset. Needs `options.waveforms` (or `--plot`) and `engine: "ngspice"`. Absent: every vector of the plot, decks byte-identical. See "Exporting a subset: `options.waveform_vectors`" above. |
 | `options.ngspice_options` | object | Issue #3111. Solver/convergence `.options` (`gmin`, `gminsteps`, `srcsteps`, `itl1`, `itl2`, `itl4`, `noopiter`, `method`, `reltol`, `abstol`, `vntol`, `pivtol`, and the transient tolerances `chgtol`, `trtol` — issue #7007) rendered as one `.options` card after `.temp` in every corner deck and echoed verbatim as `environment.ngspice_options`. Values are numbers, booleans or bare-token strings; an unknown key or other value is an application error (exit 1) naming it; refused for `engine: "xyce"`. Unset: no card, no echo. See "Solver options: `options.ngspice_options`" above. |
 | `options.nodeset`        | array\<object\>  | Issue #3036. Initial-guess rules `[{"match": {process?, temperature_c?, supply_v?, params?}, "values": {node: volts}}]` selected per retained corner point and rendered as file-scope `.nodeset v(node)=volts` cards after the netlist `.include`; echoed as `nodeset` on each hinted corner report. Overlapping rules, a rule matching no retained point, an unsupported node spelling or a non-finite value are application errors (exit 1) before any run; an unknown node fails its corner with an `error` diagnostic; refused for `engine: "xyce"`; an off-host worker that does not echo the maps fails with `nodeset_unsupported_worker`. Unset or `[]`: no change. See "Initial-guess hints: `options.nodeset`" above. |
 | `options.transient_noise_seed` | integer, 1 through 2147483647 inclusive | Issue #5772. Pins the `trrandom` stream of a transient-noise run: the value is emitted as `setseed N`, the **first** command of every corner deck's `.control` block (the measured placement — `.spiceinit` and `.options seed=` do not reach the generator), and echoed as `environment.transient_noise.seed`. It makes **`trrandom` measurements replayable** (bit-identical at the same seed, distinct per seed); it does **not** make `trnoise` reproducible — no known ngspice route pins that generator, and `environment.transient_noise`'s `reproducibility_note` (present on every qualifying run, with or without a `monte_carlo` block) says so per kind found. Zero, negative values and values above 2147483647 are refused before simulation. Refused for `engine: "xyce"`; an off-host runner that predates the field fails the collected report by name rather than returning unpinned noise. Unset: no `setseed` card, decks byte-identical. Two scope limits (issue #7709): the seed is issued once per deck, so `analysis_steps[]` steps share one advancing stream (a later step's noise can change at an unchanged seed when an earlier step is edited or reordered), and a `decks` request composes no `.control` block, so the option is ignored there — not refused — like every other corner-only `options.*`. See "How a per-unit seed reaches a transient-noise stream" above. |

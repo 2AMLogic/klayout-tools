@@ -110,12 +110,12 @@ _INSTANCE_NAME_UNSAFE_RE = re.compile(r"[^A-Za-z0-9_]")
 
 
 #: SPICE header comment prefix ``klt extract`` writes, one line per
-#: ``<MASTER> <PIN>`` whose **every** access point was a
-#: :data:`LEF_NWELL_BODY_ROLE` point (issue #8319), so a two-step ``klt lvs``
-#: on the pre-extracted ``layout.netlist`` can tell exactly which masters' pins
-#: were bound to the well conductor. A master whose pin was resolved from an
-#: in-cell label (the cross-layer-fallback path) gets no line, and a verified
-#: master never vouches for another one.
+#: ``<MASTER> <PIN>`` whose **every** access point is a well-role point (a
+#: :data:`LEF_NWELL_BODY_ROLE` box or ``well_label`` text) **and** whose every
+#: instance's winning probe hit the declared ``nwell`` conductor (issue #8319),
+#: so a two-step ``klt lvs`` on the pre-extracted ``layout.netlist`` knows the
+#: well-bound pins. A pin that reached only the cross-layer fallback is unbound
+#: and gets no line (#8369); a verified master never vouches for another one.
 NWELL_BODY_BINDING_MARKER = (
     "klt: abstract-cell n-well body pin bound to the restored well conductor:"
 )
@@ -652,28 +652,28 @@ def _texts_excluding_abstract_cells(
     to a different routing net. Stripping them keeps the un-abstracted
     portion's net naming exactly what it would be if the cell were a hard
     macro with no drawn labels at all.
+
+    The pattern match runs once per *cell* under ``top_cell`` (issue #8453),
+    and KLayout's own recursive iterator walks the instances, skipping each
+    matched cell's subtree (``top_cell`` itself is never skipped). A Python
+    walk per instance made this cost scale with the instance count.
     """
     import klayout.db as kdb
 
-    texts = kdb.Texts()
     if layer is None:
-        return texts
+        return kdb.Texts()
     layer_index = layout.find_layer(*layer)
     if layer_index is None:
-        return texts
-
-    def walk(cell: kdb.Cell, trans: kdb.ICplxTrans) -> None:
-        for text in kdb.Texts(cell.shapes(layer_index)).each():
-            texts.insert(text.transformed(trans))
-        for inst in cell.each_inst():
-            target = layout.cell(inst.cell_index)
-            if _matches_abstract_pattern(target.name, patterns):
-                continue
-            for element in inst.cell_inst.each_cplx_trans():
-                walk(target, trans * element)
-
-    walk(top_cell, kdb.ICplxTrans())
-    return texts
+        return kdb.Texts()
+    shapes = top_cell.begin_shapes_rec(layer_index)
+    shapes.shape_flags = kdb.Shapes.STexts
+    abstracted = [
+        index
+        for index in top_cell.called_cells()
+        if _matches_abstract_pattern(layout.cell(index).name, patterns)
+    ]
+    shapes.unselect_cells(abstracted)
+    return kdb.Texts(shapes)
 
 
 def load_abstract_cell_lefs(

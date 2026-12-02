@@ -3,12 +3,13 @@
 Every ``klt`` warning emitter that can fire ahead of an application error
 under ``--format json`` routes through ``klayout_tools._warn.warn`` (the
 issue #6935 deferral): ``sim``, ``sim_batch``, ``sim_batch_warn``,
-``sim_batch_features``, ``sim_environment_report``, ``extract_batch``,
-``cli.netlist_cmd`` and ``erc``/``_devices``. These tests pin both halves
-of that contract on the real emitter functions: a warning ahead of a JSON
-error is dropped so ``json.loads(stderr)`` parses the whole stream as one
-envelope, and the same warning keeps its byte-identical line on every other
-path (a report-producing run, text mode, an unarmed library call).
+``sim_batch_features``, ``sim_environment_report``, ``extract_batch`` (its
+ceiling warning, through ``sim_batch_job_timeout``), ``cli.netlist_cmd`` and
+``erc``/``_devices``. These tests pin both halves of that contract on the
+real emitter functions: a warning ahead of a JSON error is dropped so
+``json.loads(stderr)`` parses the whole stream as one envelope, and the same
+warning keeps its byte-identical line on every other path (a report-producing
+run, text mode, an unarmed library call).
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from klayout_tools import (
     sim,
     sim_batch,
     sim_batch_features,
+    sim_batch_job_timeout,
     sim_batch_warn,
     sim_transient_noise,
 )
@@ -87,7 +89,14 @@ def _fire_extract_ceiling(tmp_path, monkeypatch) -> None:
             "check": "warn",
         },
     )
-    extract_batch._check_ceiling(None, 110.0)
+    sim_batch_job_timeout.check_single_unit_job_ceiling(
+        None,
+        110.0,
+        verb="extract",
+        timeout_flag="--timeout-s",
+        err_cls=extract_batch.ExtractError,
+        no_fallback=extract_batch._NO_FALLBACK,
+    )
 
 
 def _fire_netlist_warning(tmp_path, monkeypatch) -> None:

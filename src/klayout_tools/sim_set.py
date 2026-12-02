@@ -199,8 +199,8 @@ def _run_one(
             record = _record_job(manifest, index)
 
             def _on_job(job_id: str, _record: Callable[[str], None] = record) -> None:
-                tracker.on_job(job_id)
                 _record(job_id)
+                tracker.on_job(job_id)
 
             observer = JobObserver(path, _on_job, tracker.on_state)
             with observe_batch_jobs(observer):

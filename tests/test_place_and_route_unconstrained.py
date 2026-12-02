@@ -111,10 +111,8 @@ def test_validation_no_longer_requires_a_clock(stage):
         stage_index=place_and_route.STAGE_ORDER.index(stage),
         target_stage=stage,
         cell_library="sky130_fd_sc_hd",
-        clock_port=None,
         io_spec={"layer_h": "met4", "layer_v": "met3"},
         power=None,
-        clock_period_ns=None,
     )
 
 
@@ -124,7 +122,6 @@ def test_validation_still_requires_io_at_place():
             stage_index=place_and_route.STAGE_ORDER.index("place"),
             target_stage="place",
             cell_library="sky130_fd_sc_hd",
-            clock_port=None,
             io_spec=None,
             power=None,
         )
