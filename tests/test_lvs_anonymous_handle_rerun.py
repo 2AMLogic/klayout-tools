@@ -60,6 +60,7 @@ def _report(handles: list[str | None], **overrides: Any) -> dict[str, Any]:
     """A synthetic LVS report whose mismatches are the reporter's shape:
     tolerated/excluded disclosures, one per handle, alternating categories."""
     report = _base_report("lvs")
+    report["provenance"]["input"] = {"role": "layout"}
     report["mismatches"] = [
         _disclosure(_TOLERATED if index % 2 == 0 else _EXCLUDED, handle, **overrides)
         for index, handle in enumerate(handles)
@@ -95,6 +96,21 @@ def test_raw_spelling_and_escaped_spelling_both_normalize() -> None:
     fresh = _report(["\\$4"])
     assert _drift(committed, fresh) == []
     assert _views_equal(committed, fresh)
+
+
+@pytest.mark.parametrize("input_block", [{"role": "netlist"}, {}, {"role": "unknown"}])
+def test_disclosures_without_layout_provenance_keep_names(
+    input_block: dict[str, str],
+) -> None:
+    committed = _report(["$17", "\\$17"])
+    fresh = _report(["$82", "\\$82"])
+    for report in (committed, fresh):
+        report["provenance"]["input"] = input_block
+    assert _drift(committed, fresh) == [
+        "mismatches.0.device.layout",
+        "mismatches.1.device.layout",
+    ]
+    assert not _views_equal(committed, fresh)
 
 
 def test_raw_report_keeps_its_handles() -> None:
@@ -355,3 +371,45 @@ def test_e2e_changed_reference_value_still_drifts(
     assert "status" in fields
     assert result["fresh"]["status"] != "match"
     assert result["fresh"]["error_count"] > 0
+
+
+def test_e2e_explicit_spice_dollar_name_drifts_in_both_commands(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / ".git").mkdir()
+    layout = tmp_path / "layout.spice"
+    layout.write_text(".subckt top A Y\nR$17 A Y 1234.5\n.ends\n")
+    reference = tmp_path / "ref.spice"
+    reference.write_text(".subckt top A Y\nRTARGET A Y 1235\n.ends\n")
+    request = {
+        "layout": {"netlist": str(layout)},
+        "reference": {"netlist": str(reference)},
+        "options": {"parameter_tolerance": 0.001},
+    }
+    request_path = tmp_path / "request.json"
+    request_path.write_text(json.dumps(request))
+    report = run_lvs(str(request_path))
+    assert report["provenance"]["input"]["role"] == "netlist"
+    (index,) = (
+        i for i, m in enumerate(report["mismatches"]) if m["category"] == _TOLERATED
+    )
+    device = report["mismatches"][index]["device"]
+    assert device["layout"] == r"\$17"
+
+    saved = tmp_path / "lvs.report.json"
+    for name in (r"\$17", r"\$82"):
+        device["layout"] = name
+        saved.write_text(json.dumps(report))
+        assert main(["evidence", "canonicalize", "--kind", "lvs", str(saved)]) == 0
+        view = json.loads(capsys.readouterr().out)
+        assert view["mismatches"][index]["device"]["layout"] == name
+
+    assert main(["lvs", "--check", str(saved), "--rerun", "--format", "json"]) == 3
+    replay = json.loads(capsys.readouterr().out)
+    assert replay["drift"] == [
+        {
+            "field": f"mismatches.{index}.device.layout",
+            "committed": r"\$82",
+            "fresh": r"\$17",
+        }
+    ]

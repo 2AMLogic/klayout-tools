@@ -6590,12 +6590,12 @@ host-local paths:
 Both exclusions are scoped to `klt lvs --rerun` only; `klt drc --rerun` has
 no analogous host-local path field.
 
-One field is normalized rather than excluded (issue #8736): in a
-`device.parameter_tolerated` or `device.parameter_excluded` entry,
-`device.layout` holding KLayout's anonymous device handle (`\$70`, `$4`) is
-compared as the JSON object `{"anonymous": true}`. Explicit names remain strings.
-KLayout allocates those handles
-per run, so an unchanged replay could renumber them and report `drifted`.
+For reports with `provenance.input.role` set to `layout`, KLayout can assign
+a different anonymous device handle on each extraction (issue #8736).
+In `device.parameter_tolerated` and `device.parameter_excluded` entries,
+the comparison reads these `device.layout` handles (`\$70`, `$4`) as the JSON
+object `{"anonymous": true}`. SPICE netlist names are compared literally,
+including `\$17` from an explicitly named resistor `R$17`.
 Only the comparison view changes: the report itself (and the embedded
 `fresh` report) keeps the real handle for diagnosis, and a named layout
 device, the reference device, class, parameter, values, the entry count, and

@@ -13,6 +13,7 @@ import re
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from ._provenance import INPUT_ROLE_LAYOUT
 from ._report_verify import get_path, resolve_committed_path
 from .lvs_base import LvsError
 from .pdk import PdkNotFoundError, find_pdk
@@ -310,7 +311,7 @@ _ANONYMOUS_HANDLE = re.compile(r"\\?\$\d+")
 
 def _canonicalize_lvs_report_for_rerun_diff(report: dict[str, Any]) -> dict[str, Any]:
     """The ``--rerun`` / ``klt evidence canonicalize --kind lvs`` view of an LVS
-    report (issue #8736): ``device.layout`` of every
+    report (issue #8736): for an extracted layout, ``device.layout`` of every
     ``device.parameter_tolerated`` / ``device.parameter_excluded`` disclosure
     that holds an anonymous handle (``\\$70``) reads as
     a JSON object distinct from every named string. KLayout allocates handles
@@ -322,6 +323,9 @@ def _canonicalize_lvs_report_for_rerun_diff(report: dict[str, Any]) -> dict[str,
     handle for diagnosis. Idempotent. A report that is not shaped like an LVS
     report is returned unchanged.
     """
+    # A SPICE instance such as R$17 has the same reported name as an extraction counter.
+    if get_path(report, ("provenance", "input", "role")) != INPUT_ROLE_LAYOUT:
+        return report
     mismatches = report.get("mismatches")
     if not isinstance(mismatches, list):
         return report
