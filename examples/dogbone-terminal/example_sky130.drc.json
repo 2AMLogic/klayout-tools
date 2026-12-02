@@ -602,6 +602,21 @@
       "vpp.8",
       "vpp.9"
     ],
+    "unmodeled_notes": [
+      {
+        "topic": "implant_enclosure_overlap",
+        "rules": [
+          "n/psdm.10a",
+          "n/psdm.10b",
+          "n/psdm.5a",
+          "n/psdm.5b",
+          "n/psdm.6",
+          "n/psdm.7",
+          "n/psdm.8"
+        ],
+        "description": "The curated sky130 deck does not check nsdm/psdm implant enclosure of diffusion and tap, overlap of the implants with them, or implant area. A clean verdict says nothing about whether diffusion or tap has implant over it."
+      }
+    ],
     "schema_version": 1,
     "known": true,
     "checked": [

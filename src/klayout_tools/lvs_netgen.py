@@ -35,7 +35,7 @@ import tempfile
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
-from ._paths import _resolve_relative
+from ._paths import resolve_relative
 from .lvs_base import (
     CATEGORY_DEVICE_PROPERTY,
     CATEGORY_DEVICE_UNMATCHED,
@@ -273,7 +273,7 @@ def _resolve_netgen_binary(options: dict[str, Any], request_dir: str) -> str:
             continue
         candidate = value
         if os.sep in value or (os.altsep and os.altsep in value):
-            candidate = _resolve_relative(value, request_dir)
+            candidate = resolve_relative(value, request_dir)
         resolved = shutil.which(candidate)
         if resolved is None:
             raise LvsError(
@@ -317,7 +317,7 @@ def _resolve_netgen_setup(options: dict[str, Any], request_dir: str) -> str | No
     value = options.get("netgen_setup")
     if value is None:
         return None
-    resolved = _resolve_relative(value, request_dir)
+    resolved = resolve_relative(value, request_dir)
     if not os.path.isfile(resolved):
         raise LvsError(f"options.netgen_setup not found: {resolved}")
     return resolved
@@ -391,6 +391,7 @@ def _run_netgen_lvs(
     timeout_s: float,
     binary: str,
     excluded_properties: Sequence[tuple[str, str, str]] = (),
+    source_inputs: Any = None,
 ) -> tuple[str, list[dict[str, Any]], str | None]:
     """Invoke ``netgen -batch lvs`` headlessly in netlist-vs-netlist mode and
     return ``(status, mismatches, engine_version)``.
@@ -431,9 +432,7 @@ def _run_netgen_lvs(
     silently produce a false match on unparseable output" requirement this
     issue exists to satisfy).
     """
-    import klayout.db as kdb
-
-    from .extract_netlist_write import write_spice_netlist
+    from .lvs_netgen_sources import prepare_netgen_command
 
     work_dir = tempfile.mkdtemp(prefix="klt-lvs-netgen-")
     try:
@@ -441,32 +440,19 @@ def _run_netgen_lvs(
             setup_file = _write_exclusion_setup(
                 work_dir, setup_file, excluded_properties
             )
-        layout_path = os.path.join(work_dir, "layout.spice")
-        reference_path = os.path.join(work_dir, "reference.spice")
         log_path = os.path.join(work_dir, "comp.out")
-        writer = kdb.NetlistSpiceWriter()
-        writer.use_net_names = True
-        try:
-            for netlist, path, side in (
-                (layout_netlist, layout_path, "layout"),
-                (reference_netlist, reference_path, "reference"),
-            ):
-                write_spice_netlist(
-                    netlist, path, writer, f"klt lvs -- netgen engine {side} netlist"
-                )
-        except Exception as exc:
-            raise LvsError(
-                f"could not write a netlist for the netgen engine: {exc}"
-            ) from exc
-        cmd = [
-            binary,
-            "-batch",
-            "lvs",
-            f"{layout_path} {layout_circuit.name}",
-            f"{reference_path} {reference_circuit.name}",
-            setup_file or "",
-            log_path,
-        ]
+        cmd = prepare_netgen_command(
+            work_dir=work_dir,
+            binary=binary,
+            layout_netlist=layout_netlist,
+            layout_circuit=layout_circuit,
+            reference_netlist=reference_netlist,
+            reference_circuit=reference_circuit,
+            setup_file=setup_file,
+            log_path=log_path,
+            source_inputs=source_inputs,
+            tcl_word=_tcl_word,
+        )
         try:
             completed = subprocess.run(
                 cmd, capture_output=True, text=True, timeout=timeout_s

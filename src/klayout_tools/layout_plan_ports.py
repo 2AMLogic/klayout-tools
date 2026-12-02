@@ -187,13 +187,16 @@ def derive_group_size_params(
     capacitor's ``A``/``P`` (:func:`cap_plate_from_digest`); when nothing is
     derivable, or the group draws a bank (:func:`cap_array_draws_bank` of
     ``overrides`` -- the netlist device is the whole bank), the generator
-    default stays and a ``warnings[]`` entry says so (issue #8615).
+    default stays and a ``warnings[]`` entry says so (issue #8615). A bank
+    that already sets both ``plate_w_um`` and ``plate_h_um`` in ``overrides``
+    has nothing left to default, so it gets no such entry (issue #8642).
     """
     warnings: list[str] = []
     derived: dict[str, float] = {}
     # A bank is *one* two-terminal netlist device of `num x C_unit`: its
     # `A`/`P` describe the whole bank, not the unit plate -- derive nothing,
-    # and warn once per group (below) when it declares a device.
+    # and warn once per group (below) when it declares a device that has not
+    # already set both plate keys in `overrides`.
     cap_bank = group["generator"] == "cap_array" and cap_array_draws_bank(overrides)
     saw_digest_device = False
 
@@ -233,7 +236,11 @@ def derive_group_size_params(
                     f"resolved {derived[gen_param]}) -- using {derived[gen_param]}"
                 )
 
-    if cap_bank and saw_digest_device:
+    if (
+        cap_bank
+        and saw_digest_device
+        and not ("plate_w_um" in overrides and "plate_h_um" in overrides)
+    ):
         warnings.append(
             f"device_groups (id '{group['id']}'): plate size not derived from "
             "the netlist -- cap_array with connect='parallel' or stack > 1 "

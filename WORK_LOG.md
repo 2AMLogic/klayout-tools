@@ -11,6 +11,103 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-02
 
+- **PR #8603**: refactor(arith-gen): separate prefix graphs from Verilog emission
+- **PR #8676**: fix(lvs): echo hints.same_nets as same_nets_applied and replay it on --check --rerun
+- **PR #8595**: fix(ingest-canary): stop at the first resolvable reports/LATEST pointer
+- **PR #8666**: feat(gf180mcu): extract DNWELL high-sheet poly resistors as ppolyf_u_<n>k[_6p0]_dw
+- **PR #8658**: Decouple simulation worker pool sizing from the runner
+- **PR #8391**: fix(sim): keep a completion record so --resume re-reports finished sharded batch runs
+- **PR #8594**: feat(lvs): answer substrate body pins from a flat NMOS bulk-net analysis
+- **PR #8646**: fix: inset cap_array bottom-plate port and draw each gen-compose landing pad once
+- **PR #8650**: feat(array-check): verify ordered rows of mixed unit cells
+- **PR #8654**: fix(gen): reject unknown voltage_flavor names on tabled PDK families
+- **PR #8637**: fix: derive omitted rows[].spacing_um from neighbours' declared clearance
+- **PR #8644**: docs: document vendor PCell library availability per PDK family
+- **PR #8655**: ci: gate relative docs links on resolvable #fragments and repair 17 broken ones
+- **PR #8590**: feat(action): publish the rendered layout to a rolling release via publish-release-tag
+- **PR #8639**: fix(lvs): remove the converted subckt-call layout netlist when a later check raises
+- **PR #8643**: refactor(equiv): split Yosys runner and report helpers into leaf modules
+- **PR #8568**: feat(lvs): compare GF180 pad boundaries with the stock runset
+- **PR #8638**: refactor: split socket_check into descriptor and power-port modules
+- **PR #8632**: feat: draw a single-body serpentine poly resistor with res_array params.runs
+- **PR #8635**: perf(sim): read the netlist once per step and pass alter validation
+- **PR #8533**: refactor(components): share conductor and via graph extraction
+- **PR #8627**: docs(layout-plan-execute): add mixed-block workflow with two PMOS body nets
+- **Issue #8591** (closed): Split arith_gen.py into prefix-graph and Verilog-emitter modules, retire size/complexity/type baselines
+- **Issue #8670** (closed): LVS replay drops internal same_nets hints needed to pair rounded resistor values
+- **Issue #8586** (closed): ingest-canary: reports/LATEST fall-through picks a sibling block's run when the first pointer names a GDS-less run
+- **Issue #8355** (closed): gf180mcu: correctly extract high-sheet-resistance poly resistors at DNWELL boundaries and inside DNWELL
+- **Issue #8325** (closed): lvs power_connectivity: check abstracted standard cells' substrate body pins (VPW/VNB), follow-up to #8319
+- **Issue #8379** (closed): klt sim --batch-set --resume: a member whose sharded run completed is re-run from scratch (shard map deleted on completion, no completion record for resume)
+- **Issue #8640** (closed): Decouple simulation worker pool sizing from the simulation runner
+- **Issue #8616** (closed): gen-compose via-drop pad at cap_array C<i>_BOT protrudes past the met3 bottom plate: the PDK sky130A.lydrc reports m3.3ab where klt drc --deck sky130 is clean (no wide-metal spacing rule)
+- **Issue #8621** (closed): array-check: assert one pitch and orientation across a row of different unit cells
+- **Issue #8622** (closed): gen mos_array: an unknown voltage_flavor name is reported as 'no marker layer for the PDK family' and draws no marker
+- **Issue #8613** (closed): layout-plan execute: rows[].spacing_um defaults to 0.0 um, so a row's groups touch (own drc_hints say 0.40 um) and the router fails on those gaps; the vertical rows[].margin_um has derived its default since #1170
+- **Issue #8620** (closed): gen --pdk-pcell: a PDK's own PCell library is unreachable when it imports gdsfactory (sky130A)
+- **Issue #8629** (closed): No CI check validates in-repo Markdown cross-reference fragments
+- **Issue #8352** (closed): lvs: layout.form subckt-call temp netlist can leak when a check between conversion and read raises
+- **Issue #8580** (closed): klt verify action: publish the rendered layout and its commit/DRC state to a rolling release
+- **Issue #8630** (closed): Break the equiv/equiv_sequential import cycle by splitting equiv.py into Yosys-runner and report modules
+- **Issue #8427** (closed): lvs: klayout-runset engine has no abstract_cells / black-box support for foundry IO pad cells
+- **Issue #8584** (closed): Split socket_check.py into descriptor and power-port modules, retire size/complexity/type baselines
+- **Issue #8618** (closed): Reuse netlist declarations across AC and DC alter checks in simulation steps and passes
+- **Issue #8605** (closed): gen: no folded (serpentine) poly resistor generator for long high-value resistors
+- **Issue #8532** (closed): Deduplicate conductor/via loops and split LayoutToNetlist graph out of components.py
+- **Issue #8606** (closed): Document placement, routing and well ties for mixed-device blocks with two PMOS body nets
+- **PR #8399**: fix(sim): key the resume fingerprint on the netlist's include closure
+- **PR #8626**: fix: derive cap_array plate from netlist A/P in layout-plan execute
+- **PR #8339**: fix: run the transition proof after a sequential stage-1 timeout
+- **PR #8619**: fix(gf180mcu): unbind ppolyf_u_3k_6p0 from the SPICE writer and correct the Dualgate coverage wording
+- **PR #8623**: feat(characterize): forward each cell's netlist closure into the simulation block
+- **PR #8624**: docs: add named anchor at the m3.4 diagnosis and link it from the LibreLane measurements
+- **PR #8604**: fix: select declared canary layouts and exclude control streams
+- **PR #8583**: refactor(gen-compose): retire the layer-only landing-pad predictor
+- **PR #8570**: refactor: split trajectory renderers into a stdlib-only leaf module
+- **PR #8448**: fix(sim): skip never-launched pending shards in the --resume harvest instead of probing S3
+- **PR #8602**: test(sim): synchronize pool-width measurements at engine entry
+- **PR #8598**: test(equiv): cover unmatched side-named registers
+- **PR #8556**: refactor: share batch ceiling check, tree cap and request tarball across drc/extract/netlist
+- **PR #8275**: feat: publish worst setup slack beside area in the Tiny Tapeout benchmark
+- **PR #8421**: refactor(place-and-route): split PDN presets and power validation into leaf modules
+- **PR #8582**: docs(lvs): explain per-master n-well pin coverage in excluded_pins and unchecked_expected_pins
+- **PR #8593**: fix(lvs): hashed external include is unverifiable under --check
+- **PR #8579**: docs(cli): point source-symbol citations at the modules that define them
+- **PR #8566**: fix: publish the first OpenROAD invocation snapshot atomically
+- **PR #8581**: docs(extract): correct the n-well binding marker rule and pin it with a test
+- **PR #8473**: feat(extract): announce the GIL-holding l2n.extract_netlist() call on --progress
+- **PR #8494**: feat(sim): assess batch memory demand against admitted instance types before upload
+- **PR #8574**: feat(signoff): hand a takes_candidate attest command the envelope being minted
+- **PR #8446**: fix(sim): bound the resumed shard map's entries by hosts so a stale prior tail is dropped
+- **PR #8576**: fix: record batch-set job ids before ageing them and claim member slots on spawn
+- **PR #8353**: feat: explicit, exact SDF output time unit for klt sta and place-and-route
+- **PR #8563**: docs(economy): point row detection at economy_rows.row_utilization
+- **Issue #8395** (closed): klt sim --resume can falsely pass after a transitive SPICE include changes in a partial sweep
+- **Issue #8204** (closed): Give the sequential checker a bounded transition-proof attempt after a stage-1 timeout
+- **Issue #8615** (closed): layout-plan execute: cap_array gets no netlist-derived plate size (a W=9 L=9 MIM capacitor is drawn 5 x 5 um) and nothing warns; a default klt lvs reports match
+- **Issue #8554** (closed): gf180mcu: ppolyf_u_3k_6p0 is writer-bound but has no ngspice model; Dualgate coverage note understates its new role
+- **Issue #8612** (closed): klt characterize: a cells-form response pins only the first cell's netlist and reports no per-cell netlist hash or closure, so a consumer cannot pin what a multi-cell library was characterized from
+- **Issue #8018** (closed): Remove the superseded layer-only landing-pad predictor from gen-compose
+- **Issue #8587** (closed): ingest-canary: layout-selection gaps left after the 39-block no-layout classification (smoke artifact, run archives)
+- **Issue #8561** (closed): Split Markdown/SVG renderers out of trajectory.py and retire its file-size and complexity baselines
+- **Issue #8549** (closed): Link the LibreLane m3.4 measurements to the KLayout 0.30.10 diagnosis
+- **Issue #8441** (closed): klt sim --resume (sharded batch): the harvest probes the remote status of every never-launched map entry before dispatching anything
+- **Issue #8601** (closed): test flake: test_roomy_memory_leaves_the_pool_alone fails on Tests (Python 3.10)
+- **Issue #8342** (closed): test(equiv): regression for side-named register with no shared stable name (IndexError path of #8272)
+- **Issue #8550** (closed): Deduplicate _check_ceiling, tree-cap enforcement, and request tarball building across drc_batch, extract_batch, and netlist_batch
+- **Issue #8182** (closed): [Epic #520] TT benchmark: worst slack beside area, only where it does not change the mapping
+- **Issue #8437** (closed): docs(lvs): excluded_pins/unchecked_expected_pins wording for an n-well pin bound on some masters only
+- **Issue #8420** (closed): Extract PDN presets and power validation out of place_and_route_request and retire all 3 complexity entries
+- **Issue #8575** (closed): docs(cli): six stale `<module>.py`'s `<symbol>` cross-references, and no test guarding the class
+- **Issue #8547** (closed): lvs: --check reports `match` (exit 0) when no layout_netlist_closure include can be verified, unlike klt sim --check
+- **Issue #8565** (closed): Publish the first OpenROAD invocation snapshot as complete JSON
+- **Issue #8469** (closed): extract/lvs --progress: narrate entry into long GIL-holding KLayout calls so silence is distinguishable from a hang
+- **Issue #8369** (closed): n-well body binding is decided from the point's role, not the probe's landing evidence
+- **Issue #8457** (closed): batch: pre-submit memory assessment against the fleet's candidate instances (split from #8357)
+- **Issue #8413** (closed): signoff --attest: a command check that audits the committed baseline can never pass while re-minting, so re-attesting after an inventoried file changes has no supported order (fixed point)
+- **Issue #8567** (closed): Flaky: test_all_started_members_stall_pending_tail_still_terminates races on job registration vs. termination snapshot
+- **Issue #8332** (closed): klt's own SDF exports (klt sta sdf, place-and-route post_route_sdf) are refused by klt functional-verification on a ps-Liberty PDK with ns Verilog models (public ASAP7): no producer-side time unit, and OpenSTA write_sdf has none
+- **Issue #8545** (closed): docs(economy): fix stale `_row_utilization` cross-reference in docs/cli/economy.md
 - **PR #8571**: fix(corpus): preserve Tiny Tapeout address identities in draws
 - **PR #8569**: fix(sim): wait for capacity per shard under a batch concurrency cap
 - **PR #8435**: fix(place-and-route): reject non-string floorplan.method with a structured error

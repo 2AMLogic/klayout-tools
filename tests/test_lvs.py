@@ -12600,12 +12600,10 @@ def test_build_device_binding_map_derived_fallback_shape():
         "nfet_10v0_asym",  # Drain-extended LDMOS (#4570), curated in pdk_models.py.
         "pfet_10v0_asym",
         "ppolyf_u",
-        "ppolyf_u_1k",
-        "ppolyf_u_2k",
-        "ppolyf_u_3k",
+        *(f"ppolyf_u_{v}" for v in ("1k", "2k", "3k")),
         *(f"ppolyf_u_{v}_6p0" for v in ("1k", "2k", "3k")),  # issue #8351
-        # Drawn metal resistors (#1640, #8354): curated, see `_RESISTOR_MODEL_TABLE`.
-        *(f"rm{level}" for level in range(1, 5)),
+        *(f"ppolyf_u_{v}{s}_dw" for v in ("1k", "2k", "3k") for s in ("", "_6p0")),
+        *(f"rm{level}" for level in range(1, 5)),  # #1640, #8354: curated
         "tm6k",
         "tm9k",
         "tm11k",
@@ -17679,9 +17677,8 @@ def test_run_lvs_gate_level_verilog_reference_converts_and_matches(tmp_path):
 
 
 def _committed_gate_level_verilog_report(tmp_path: Path) -> Path:
-    """Commit a clean `reference.form: "gate-level-verilog"` report (issue
-    #2250) in the legacy shape -- `reference_conversion` stripped (issue
-    #4353 added it), so `--rerun` cannot reconstruct `reference.form`."""
+    """Commit a clean `reference.form: "gate-level-verilog"` report (#2250) in
+    its pre-#4353 legacy shape (`reference_conversion`/`pin_order_sources` absent)."""
     root = _make_fake_pdk_library(
         tmp_path, "myvariant", "mylib", _GATE_LEVEL_LIBRARY_SPICE
     )
@@ -17701,6 +17698,7 @@ def _committed_gate_level_verilog_report(tmp_path: Path) -> Path:
     report = run_lvs(json.dumps(request))
     assert report["status"] == "match"
     report.pop("reference_conversion")
+    report["provenance"].pop("pin_order_sources", None)
     report_path = tmp_path / "lvs.json"
     _write_report(report_path, report)
     return report_path

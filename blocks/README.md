@@ -204,25 +204,50 @@ repository root. It accepts `.gds`, `.gds.gz`, and `.oas` streams and
 excludes the exact test-artifact stems `layout_smoke` and `negative-control`.
 Other streams in the same `records/` directory remain eligible.
 
-At each location the selector first follows a `reports/LATEST` pointer to its
-run directory. It prefers a routed stream and can use a lone stream, subject
-to the existing `_inner` exclusion. If several exports remain ambiguous, the
-run's `build.json` can designate one by naming it in `top.gds_path`. The
-file must resolve directly inside that run in the checkout. For example,
-`sky130-pll` designates its placed assembly, `pll_top.gds`. If the pointer
-yields no layout, a search bounded to three levels covers flatter layouts such as
-`gf180-bandgap`'s `layout/<block>/<block>.gds`. It skips `reports/`,
-`fixtures/`, `drc/`, `lvs/`, `renders/`, and `output/` subtrees.
+At each location the selector first follows `reports/LATEST` pointers: the
+location's own, then its direct children's in sorted order. A pointer counts
+only when it names a run directory that resolves inside the checkout; an
+empty, missing, or escaping pointer is skipped. **The first pointer that
+counts is final.** The selector prefers a routed stream and can use a lone
+stream, subject to the existing `_inner` exclusion. If several exports remain
+ambiguous, the run's `build.json` can designate one by naming it in
+`top.gds_path`. The file must resolve directly inside that run in the
+checkout. For example, `sky130-pll` designates its placed assembly,
+`pll_top.gds`. A run with no usable stream leaves the block `in design`
+rather than borrowing a sibling block's run or a flat layout.
+
+"First" is sorted order on a first ingest. A **refresh** follows the recorded
+component's pointer before searching any other directory. On cards with a
+stream, the component comes from the part of `source.path` before
+`reports/`. When the run has no usable stream, `source.path` is `"."` and the
+card keeps the component's repo-relative directory in `source.component` for
+the next refresh. This keeps the SAR sequencer selected even when CDAC sorts
+first. If the recorded pointer is stale or missing, the usual search resumes.
+
+If no pointer counts, a search bounded to three levels covers flatter layouts
+such as `gf180-bandgap`'s `layout/<block>/<block>.gds`. It skips `reports/`,
+`fixtures/`, `drc/`, `lvs/`, `erc/`, `controls/`, `renders/`, and `output/`,
+plus the check directories `lvs-device-coverage/`, `lvs-recheck/`, `lvs-records/`,
+`erc-reports/`, and `erc-records/`. The search matches whole directory names,
+so layouts under `output-stage/` and `lvs-clean/` remain eligible.
 
 If all three locations miss, the selector reads `manifests/evidence/layout-gds.json`.
 With `status` equal to `pass` and `provenance.input.path.scope` equal to
 `repo`, it checks the file named by `provenance.input.path.path` inside the
 checkout. Its bytes must match the `sha256:<digest>` in
 `provenance.input.content_hash`. The gallery records that exact path even
-when another archive contains identical bytes. Re-run the ingest command to
-refresh the render when a canary's layout advances. The live integration
-test exercises both the pointed and flat layouts with public canaries.
-[Ingest tests](../tests/test_ingest_canary.py)
+when another archive contains identical bytes. **Refreshing a canary's render
+as its layout advances is just re-running the same command** — no separate
+refresh mechanism exists or is needed. The live integration test exercises
+both the pointed and flat layouts with public canaries.
+[Ingest tests](../tests/test_ingest_canary.py),
+[pointer tests](../tests/test_ingest_canary_latest_pointer.py)
+
+`ingest-canary.py --check-manifest` prints `with layout: N, without layout: M`
+over the manifest slugs. It counts staged layouts from each block's
+`output/layout.json`, using the recorded source path to exclude control
+streams and check fixtures. A source under `reports/<run>/` can count as
+a pointed layout. Entries awaiting their first ingest count as without layout.
 
 **Sim-evidence cards for pre-layout blocks.** A canary with no GDS
 findable this way (or a future wave-1+ canary that hasn't reached layout
