@@ -51,6 +51,12 @@ import pytest
             "assert m.emit_coupling_capacitors(None, (), {}, {}) == (0.0, 0)\n"
             "assert 'klayout_tools.extract_parasitics' not in sys.modules",
         ),
+        (
+            "extract_device_corrections",
+            "assert m._corrected_resistor_r_ohm(100.0, 1.0, 0.0, 0.0, 0.0) == 100.0\n"
+            "assert [n for n in sys.modules if n.startswith('klayout_tools.')] "
+            "== ['klayout_tools.extract_device_corrections']",
+        ),
     ],
 )
 def test_consumer_runs_without_extract(module, call):
@@ -65,6 +71,37 @@ def test_consumer_runs_without_extract(module, call):
         [sys.executable, "-c", script], capture_output=True, text=True
     )
     assert proc.returncode == 0, proc.stderr
+
+
+def test_reference_resistor_values_leave_extraction_pipeline_unloaded():
+    """Issue #8698: the reference normalizer takes the shared resistance
+    formula from the ``extract_device_corrections`` leaf, so computing it
+    never loads ``klayout_tools.extract`` -- and still agrees with the value
+    ``klayout_tools.extract`` re-exports."""
+    script = (
+        "import sys\n"
+        "from klayout_tools import netlist_normalize\n"
+        "assert 'klayout_tools.extract' not in sys.modules\n"
+        "value = netlist_normalize._deck_resistor_values("
+        "'sky130', ['res_high_po'], None)['res_high_po'](10.0, 1.0)\n"
+        "assert 'klayout_tools.extract_device_corrections' in sys.modules\n"
+        "assert 'klayout_tools.extract' not in sys.modules\n"
+        "print(repr(value))\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True
+    )
+    assert proc.returncode == 0, proc.stderr
+
+    from klayout_tools.decks import get_extraction_deck
+    from klayout_tools.extract import resistor_r_ohm_for_geometry
+
+    res_high_po = next(
+        r for r in get_extraction_deck("sky130").resistors if r.name == "res_high_po"
+    )
+    assert float(proc.stdout.strip()) == pytest.approx(
+        resistor_r_ohm_for_geometry(res_high_po, 10.0, 1.0)
+    )
 
 
 def test_leaf_loads_only_standard_library_dependencies():
@@ -84,6 +121,7 @@ def test_public_imports_share_implementation_objects():
     from klayout_tools import (
         extract,
         extract_base,
+        extract_device_corrections,
         extract_parasitics,
         extract_passive_regions,
         extract_spef,
@@ -109,6 +147,11 @@ def test_public_imports_share_implementation_objects():
         "SUBSTRATE_DC_TIE_RESISTANCE_OHM",
     ):
         assert getattr(extract, name) is getattr(extract_base, name)
+    for name in (
+        "apply_resistor_fixed_offset_corrections",
+        "resistor_r_ohm_for_geometry",
+    ):
+        assert getattr(extract, name) is getattr(extract_device_corrections, name)
 
 
 def test_malformed_ladder_raises_the_public_extract_error():

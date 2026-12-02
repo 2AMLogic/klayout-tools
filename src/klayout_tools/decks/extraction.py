@@ -108,7 +108,7 @@ class ResistorDevice:
     added to ``L / W * sheet_rho_ohm_sq``, for a PDK model that puts a
     fixed *head* term in series with the length-scaling *body* (sky130's
     ``res_high_po`` ``rhead`` + ``rbody``). KLayout's resistor extractors
-    take one sheet-rho coefficient, so ``extract.py``'s
+    take one sheet-rho coefficient, so ``extract_device_corrections.py``'s
     ``_apply_device_parameter_corrections`` rewrites the computed ``R`` after
     extraction, before the SPICE writer or ``klt lvs`` comparer sees it
     (issue #521), like ``CapacitorDevice.perim_cap_f_um``. ``0.0`` (default)
@@ -143,14 +143,13 @@ class ResistorDevice:
       it.
 
     Both are applied in the same post-extraction correction
-    (``extract.py``'s ``apply_resistor_fixed_offset_corrections``), in the
-    same order relative to series ``combine_devices()`` folding as
-    ``fixed_offset_ohm`` -- once per surviving, possibly-combined device,
-    using its own already-combined ``R``/``W`` (correct: a uniform-width
-    string's combined ``R`` stays linear in the summed ``L``, and only the
-    folded string's two true end contacts get an end term). Both default to
-    ``0.0``, the identity: every entry that does not set them extracts ``R``
-    bit-for-bit as before.
+    (``extract_device_corrections.py``'s ``apply_resistor_fixed_offset_corrections``),
+    in the same order relative to series ``combine_devices()`` folding as
+    ``fixed_offset_ohm`` -- once per surviving, possibly-combined device, using its own
+    already-combined ``R``/``W`` (correct: a uniform-width string's combined ``R`` stays
+    linear in the summed ``L``, and only the folded string's two true end contacts get
+    an end term). Both default to ``0.0``, the identity: every entry that does not set
+    them extracts ``R`` bit-for-bit as before.
 
     ``topology`` (issue #2679) selects how ``body``/``marker`` relate:
 
@@ -1867,7 +1866,7 @@ class CapacitorDevice:
     ``c_f`` becomes ``area_cap_f_um2 * A + perim_cap_f_um * P`` -- ``A``/``P``
     are the same overlap area/perimeter KLayout's own
     ``DeviceClassCapacitor`` already computes and exposes as its ``A``/``P``
-    device parameters (``extract.py``'s
+    device parameters (``extract_device_corrections.py``'s
     ``_apply_device_parameter_corrections`` reads both back and rewrites
     ``C`` in place after extraction, before the netlist reaches the SPICE
     writer or ``klt lvs``'s comparer -- issue #521; KLayout's
