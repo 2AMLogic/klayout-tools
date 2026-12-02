@@ -200,13 +200,12 @@ def test_gf180mcu_mos_provenance_cites_lvs_deck():
 
 def test_gf180mcu_resistor_provenance_cites_lvs_deck():
     """Every curated gf180mcu resistor entry but the eFuse (see
-    `test_lvs_gf180mcu_efuse.py`) carries a `provenance` citing the real
-    `res_extraction.lvs` device-class name its `sheet_rho_ohm_sq` was
-    transcribed from (issue #904; metal family `rm1`..`tm9k`, issues #1640,
-    #8354)."""
+    `test_lvs_gf180mcu_efuse.py`) cites the real `res_extraction.lvs` device-class
+    name its `sheet_rho_ohm_sq` came from (issues #904, #1640, #8351, #8354;
+    `ppolyf_u_1k_6p0` is the Dualgate poly sibling)."""
     by_name = {r.name: r for r in GF180MCU_DECK.resistors if r.name != "efuse"}
-    rm_names = [f"rm{level}" for level in range(1, 5)]
-    assert set(by_name) == {"ppolyf_u", "ppolyf_u_1k", *rm_names, "tm9k"}
+    rm = [f"rm{level}" for level in range(1, 5)]
+    assert set(by_name) == {"ppolyf_u", "ppolyf_u_1k", "ppolyf_u_1k_6p0", *rm, "tm9k"}
 
     for resistor in by_name.values():
         assert resistor.provenance is not None
@@ -221,7 +220,7 @@ def test_gf180mcu_resistor_provenance_cites_lvs_deck():
 
     assert by_name["ppolyf_u"].provenance.rule_id == "gf180mcu_fd_pr__ppolyf_u"
     assert by_name["ppolyf_u_1k"].provenance.rule_id == "gf180mcu_fd_pr__ppolyf_u_1k"
-    for name in rm_names:
+    for name in rm:
         assert by_name[name].provenance.rule_id == f"gf180mcu_fd_pr__{name}"
     assert by_name["tm9k"].provenance.rule_id == "gf180mcu_fd_pr__tm9k"
 
@@ -1357,6 +1356,7 @@ _GOLDEN_PAIR_TESTED_RULE_IDS: dict[str, frozenset[str]] = {
             "gf180mcu_fd_pr__pfet_03v3",
             "gf180mcu_fd_pr__ppolyf_u",
             "gf180mcu_fd_pr__ppolyf_u_1k",
+            "gf180mcu_fd_pr__ppolyf_u_1k_6p0",  # golden: test_gf180mcu_ppolyf_6p0.py
             *(f"gf180mcu_fd_pr__rm{level}" for level in range(1, 5)),
             "gf180mcu_fd_pr__tm9k",
             "gf180mcu_fd_pr__efuse",  # golden pair: test_lvs_gf180mcu_efuse.py

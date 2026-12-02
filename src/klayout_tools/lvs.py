@@ -316,6 +316,8 @@ from .lvs_replay import (
     _anchor_top_level_pins_replay_options,
     _combine_devices_max_attempts_replay_options,
     _constant_nets_replay_hints,
+    _layout_conversion_echo,  # noqa: F401 (re-export: lvs_report)
+    _layout_conversion_replay,
     _omit_mismatches_replay,
     _reference_conversion_echo,  # noqa: F401 (re-export: lvs_report)
     _reference_conversion_replay,
@@ -2058,6 +2060,7 @@ def _reconstruct_lvs_request(
         layout_spec.update(_layout_pin_options_replay(committed))
     else:
         layout_spec["netlist"] = layout
+    layout_spec = _layout_conversion_replay(committed, layout_spec, layout)  # #8306
 
     reference_spec: dict[str, Any] = {
         "netlist": resolve_committed_path(
@@ -2633,27 +2636,6 @@ def _label_layers_replay(committed: dict[str, Any]) -> dict[str, Any]:
     return {"label_layers": dict(echoed)}
 
 
-def _reject_subckt_call_layout_netlist(path: str, text: str) -> None:
-    """Issue #2972: the layout-side twin of `read_reference_netlist`'s
-    simulation-form guard. `klt extract --pdk` writes PDK-bound MOS `X` cards;
-    read back unguarded they are undefined-subcircuit instances (zero layout
-    devices, a topology cascade) rather than a form-mismatch error."""
-    from .netlist_normalize import detect_subckt_call_devices
-
-    offending = detect_subckt_call_devices(text)
-    if offending:
-        raise LvsError(
-            f"layout netlist '{path}' is in the simulation "
-            f"(subcircuit-call) form: it instantiates curated PDK device "
-            f"subcircuit(s) {', '.join(offending)} via undefined 'X' cards, "
-            "which 'klt lvs' cannot compare as extracted plain-element "
-            "devices (it would silently read as zero layout devices and "
-            "report a topology mismatch). Re-extract the layout without "
-            "'--pdk' (plain-element M-cards) -- see docs/cli/lvs.md, "
-            '"Netlist form".'
-        )
-
-
 def _bare_resistor_x_card_name(
     tokens: list[str], classes: Mapping[str, str]
 ) -> str | None:
@@ -2833,6 +2815,13 @@ def _resolve_layout(
         raise LvsError("request.layout must have exactly one of 'file' or 'netlist'")
     if not has_file and not has_netlist:
         raise LvsError("request.layout requires 'file' or 'netlist'")
+    from .lvs_layout_form import (
+        _discard_temp,
+        _parse_layout_form,
+        _prepare_layout_netlist,
+    )
+
+    layout_form = _parse_layout_form(layout_spec)
 
     if has_file:
         layout_file = _resolve_relative(layout_spec["file"], request_dir)
@@ -2864,10 +2853,9 @@ def _resolve_layout(
             # --abstract-cells`'s own report; `klt lvs` forwards
             # `request.layout.abstract_cells` (issue #2853) and echoes this
             # report as the response's `abstracted_cells` (an empty list
-            # when no abstraction was requested). The 11th return
-            # (dead_metal, #676) is likewise a report-only structured view of
-            # `klt extract`'s own warnings -- routing geometry on no net
-            # cannot change which devices/nets the compare below sees. The
+            # when no abstraction was requested). The 11th return (dead_metal,
+            # #676) is always `[]`: routing on no net cannot change the compare,
+            # so `detect_dead_metal=False` skips that pass (#8453). The
             # 12th return (mom_crosscheck, #798) is `klt extract
             # --mom-net`'s own report; `klt lvs` never passes that flag (LVS
             # is topological, parasitics-free), so it is always `None` here.
@@ -2952,6 +2940,7 @@ def _resolve_layout(
                 # --def-net-names`/`--def-pins`. Defaults unchanged.
                 def_net_names=def_net_names,
                 def_pins=def_pins,
+                detect_dead_metal=False,
             )
         except ExtractError as exc:
             raise LvsError(str(exc)) from exc
@@ -3001,7 +2990,9 @@ def _resolve_layout(
         raise LvsError(
             f"could not parse layout netlist '{layout_netlist_path}': {exc}"
         ) from exc
-    _reject_subckt_call_layout_netlist(layout_netlist_path, layout_netlist_text)
+    layout_netlist_text, read_layout_path = _prepare_layout_netlist(
+        layout_form, layout_netlist_path, layout_netlist_text, layout_spec, deck_options
+    )
     recovered_capacitor_classes = parse_capacitor_class_comments(layout_netlist_text)
     _reject_bare_deck_x_cards(
         layout_netlist_text,
@@ -3040,11 +3031,14 @@ def _resolve_layout(
         ),
     )
     try:
-        netlist.read(layout_netlist_path, reader)
+        netlist.read(read_layout_path, reader)
     except Exception as exc:
         raise LvsError(
             f"could not parse layout netlist '{layout_netlist_path}': {exc}"
         ) from exc
+    finally:
+        if read_layout_path != layout_netlist_path:
+            _discard_temp(read_layout_path)
 
     # Issue #2854: no inline extraction ran for the pre-extracted
     # `layout.netlist` shape, so there is no `pin_renames` block to report

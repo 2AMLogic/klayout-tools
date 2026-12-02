@@ -12,6 +12,8 @@ import copy
 import hashlib
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -113,6 +115,20 @@ def _stable_corner(corner: dict) -> dict:
         k: corner[k]
         for k in ("corner_id", "process", "status", "measurements", "diagnostics")
     }
+
+
+def test_saved_report_merger_imports_without_runners():
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; import klayout_tools.sim_merge; "
+            "assert not {'klayout_tools.sim', 'klayout_tools.sim_batch', "
+            "'klayout_tools.sim_remote'}.intersection(sys.modules)",
+        ],
+        check=True,
+        timeout=30,
+    )
 
 
 def test_merge_equals_single_request_over_the_same_grid(

@@ -4,12 +4,87 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ## Archives
 
+- [2026-10](work_log/WORK_LOG_2026-10.md)
 - [2026-09](work_log/WORK_LOG_2026-09.md)
 
 ## Entries
 
+### 2026-12-01
+
+- **PR #8305**: test(lvs): make the bipolar stated-area exclusion guard non-vacuous
+- **PR #8301**: fix(place-and-route): resolve a relative floorplan.def_path against the request directory
+- **PR #8292**: test: cross-check metric registry against pinned LibreLane reports
+- **PR #8288**: fix(netlist): stop counting the PARAMS: separator as a port or FinFET node
+- **PR #8282**: refactor: move SDF annotation pipeline into an acyclic leaf module
+- **PR #8227**: feat(drc): cap the curated report's serialized violations under --max-violations
+- **Issue #8253** (closed): lvs tests: second vacuous `device.parameter_excluded` assertion (bipolar emitter test, deferred from #8247)
+- **Issue #8295** (closed): klt place-and-route: a relative floorplan.def_path resolves against the process cwd, not the request directory
+- **Issue #8209** (closed): Cross-check LibreLane CI metrics against klayout-tools' metric namespace
+- **Issue #8284** (closed): Other SPICE card readers still misread the `PARAMS:` separator (netlist.py ports, asap7_bsimcmg FinFET cards)
+- **Issue #8280** (closed): Extract SDF annotation pipeline out of functional_verification.py and retire its complexity debt
+- **Issue #8368** (closed): signoff --attest --check grades attestation.description, so an envelope minted by a newer klt cannot pass --check under an older one
+- **Issue #8215** (closed): klt drc --engine curated: no --max-violations or summary-only mode, so a dense run writes an unbounded JSON envelope
+
 ### 2026-11-30
 
+- **PR #8281**: fix(sim): refuse over-wide XSPICE bridge cards before dispatch
+- **PR #8230**: refactor: extract OpenROAD stage-output parsing into place_and_route_stage_output
+- **PR #8228**: refactor: move compare_parameters into lvs_compare_parameters.py
+- **PR #8221**: fix: scope the drc negative control to its own top cell when --top is absent from it
+- **PR #8212**: fix(pex): resolve a device card's model through the PARAMS:-aware card reader
+- **PR #8278**: docs: say a declared check's bare python3 is the first one left on PATH
+- **PR #8200**: feat(lvs): report effective top-level pin anchoring as a named block
+- **PR #8277**: build(deps): bump ruff from 0.17.4 to 0.17.5 in the uv-minor-patch group across 1 directory
+- **PR #8274**: refactor(eval): split report grading into an eval_status leaf module
+- **PR #8268**: docs(sim): say --wait-for-capacity is refused with --attach, not --submit-only
+- **PR #8271**: docs: record asap7 routed baseline LVS match under normalize_stacks
+- **PR #8273**: refactor: split parasitic coupling passes into a leaf module
+- **PR #8270**: docs(sim): use id= for the gf180mcu-image-variants anchor
+- **PR #8269**: refactor: split ir_solver PCG kernel into _ir_solver_pcg and decompose solve_ir_drop
+- **PR #8190**: feat(equiv): prove sequential pairs by register-transition correspondence
+- **PR #8255**: docs(sim): scope --max-units-per-job help and run_sim docstring to any remote.hosts
+- **PR #8260**: docs(sim): fix analysis.op_check intra-doc anchor in docs/cli/sim.md
+- **PR #8259**: refactor(gen-compose): lift layer_role helpers out of compose()
+- **PR #8258**: docs(sim): fix deck Detachment paragraph on async submit flags
+- **PR #8249**: docs(sim): document max_units_per_job on sharded batch runs
+- **PR #8248**: test(lvs): read parameter_excluded disclosure from mismatches in sky130 pnp test
+- **PR #8246**: fix(sim): ceiling-check deck-list batch jobs and flag pool skew
+- **PR #8113**: refactor: promote ten shared cross-verb helpers to public names and drop their import-boundary grants
+- **PR #8177**: docs: correct signoff_fleet_check deferred-import docstring
+- **PR #8244**: feat(lvs): let a device_map bipolar entry state its emitter area
+- **PR #8240**: fix(extract): keep below-top named islands internal by net identity
+- **PR #8239**: refactor: move op_sanity finding checks into op_sanity_diagnostics
+- **PR #8174**: refactor(power): extract the static IR-drop solver into _power_ir_drop
+- **PR #8173**: refactor: move signoff envelope classification into signoff_classify leaf
+- **Issue #8279** (closed): sim: no pre-flight bound on XSPICE bridge node-vector width -- an over-wide dac_bridge card is submitted and returns only engine_killed
+- **Issue #8224** (closed): Extract stage output parsing and metrics out of place_and_route.py and retire _extract_stage_metrics complexity debt
+- **Issue #8223** (closed): Extract options.compare_parameters out of lvs.py into lvs_compare_parameters and retire its complexity-baseline entry
+- **Issue #8218** (closed): klt drc --negative-control: the control run replays --top, so a fixture with its own top cell name fails with 'top cell not found in stream'
+- **Issue #8205** (closed): PEX model counts mistake the SPICE `PARAMS:` separator for a subcircuit model name
+- **Issue #8290** (closed): klt lvs gate-level-verilog: a zero-port instantiated cell (test_cell test_instance();) is refused for want of a pin order (librelane-step-unit-tests netgen.lvs/002, 003)
+- **Issue #8214** (closed): json-contract.md's inventory PATH-strip bullet still says a bare `python3` resolves to "the repo's interpreter"
+- **Issue #8197** (closed): lvs: options.anchor_top_level_pins echoes the request, not the effective value, so a consumer cannot tell from options whether anchoring ran
+- **Issue #8265** (closed): Split report grading and descriptor evaluation out of eval.py into eval_status
+- **Issue #8264** (closed): docs(sim): "--resume and --wait-for-capacity are refused with either flag" overstates the --wait-for-capacity refusal
+- **Issue #8192** (closed): examples/asap7-lvs-keepout: record the routed baseline's LVS run with options.normalize_stacks (#8191 live-verification follow-up)
+- **Issue #8256** (closed): Extract coupling passes out of _compute_parasitics and retire its complexity and type debt
+- **Issue #8267** (closed): docs(sim): `#gf180mcu-image-variants` anchor renders as `name=`, not `id=` — may still not resolve on GitHub
+- **Issue #8262** (closed): Decompose ir_solver.solve_ir_drop and retire ir_solver.py's complexity and type debt
+- **Issue #8185** (closed): [Epic #520] TT benchmark: raise equivalence-proof coverage so unprovable designs stop being unreportable
+- **Issue #8254** (closed): sim: klt sim --help still scopes --max-units-per-job to hosts 1 (in-code text, not docs/cli/sim.md)
+- **Issue #8257** (closed): docs(sim): fix broken intra-doc anchor link for analysis.op_check in docs/cli/sim.md
+- **Issue #8250** (closed): Split the 1,400-line compose() in gen_compose.py into named stages
+- **Issue #8252** (closed): docs(sim): deck-list "Detachment" paragraph still says --submit-only/--attach are refused
+- **Issue #8189** (closed): docs(sim): batch.max_units_per_job row still scopes the split to remote.hosts: 1
+- **Issue #8247** (closed): lvs tests: two `device.parameter_excluded` assertions are vacuous (wrong report container and field)
+- **Issue #8243** (closed): sim deck-list requests: the worker's pool ignores options.max_workers and the job-ceiling check is not applied, both silently
+- **Issue #8110** (closed): Promote shared cross-verb helpers across six groups to public and retire all 10 import-boundary grants
+- **Issue #8175** (closed): signoff_fleet_check docstring says SignoffError is deferred from signoff.py, but it is a top-level import from signoff_base
+- **Issue #8242** (closed): lvs: a device_map bipolar cannot state its emitter area, so its AE can only be excluded, never matched
+- **Issue #8236** (closed): extract/lvs: top_cell_pins keeps a below-top-named net internal by label *string*, so an internal net whose label also appears in the top cell is promoted to a duplicate pin
+- **Issue #8238** (closed): Consolidate op_sanity finding checks into op_sanity_diagnostics and retire 4 complexity-baseline entries
+- **Issue #8171** (closed): Extract power.py's static IR-drop solver into _power_ir_drop
+- **Issue #8165** (closed): Move signoff envelope classification out of signoff.py and retire its complexity-baseline entry
 - **PR #8216**: feat: fetch pinned LibreLane corpora into a gitignored test cache
 - **PR #8229**: fix(signoff): fail the foundry-cell DRC exception closed on a capped report
 - **PR #8233**: test: write power-stack no-op GDS via write_layout to drop wall-clock timestamps
@@ -5424,100 +5499,4 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 - **Issue #2084** (closed): Fleet validation (#378) blocked: loom-fleet-ops missing servicequotas:GetServiceQuota + N>=24/hosts:1 sizing conflict
 - **Issue #1880** (closed): functional-verification: options.sdf default corner "typ" rejects OpenSTA's own write_sdf header (VOLTAGE/TEMPERATURE min::max)
 - **Issue #55** (closed): Friction: no schematic-to-netlist export helper, so every block repo hand-rolls one (with a staleness check)
-
-### 2026-10-01
-
-- **PR #2676**: fix(ci): bring sibling workflows' apt budget up to the post-#2662 numbers
-- **PR #2671**: fix(lvs): attribute only narrowed-away primaries to compare_parameters
-- **PR #2670**: fix(ci): size the Yosys apt retry budget to fit a second full attempt
-- **PR #2669**: feat(lvs): resolve mask-option reference netlists via hints.short_nets
-- **PR #2664**: fix(ruff): close lint/complexity exclude-scope gap for vendored trees
-- **PR #2650**: fix(tests): write the equal-content DRC/extract provenance inputs without GDS2 timestamps
-- **PR #2649**: feat(drc): add ongrid/angle check kinds and transcribe sky130's OFFGRID rule group
-- **PR #2646**: fix(gen,deck): clamp sky130 licon1/mcon cuts to their fixed 0.17um foundry size
-- **PR #2644**: ci: record #2567's resolution of the Actions-cache size discrepancy
-- **PR #2643**: fix: stop gen-compose clearance advisory firing on array pitch and abutments
-- **PR #2641**: fix(gf180mcu): scope pplus.enclosing.comp.1 to its real NWELL/DNWELL context
-- **PR #2640**: feat(sta): distinguish an unreachable container runtime from an OpenROAD analysis failure
-- **Issue #2672** (closed): CI: equiv-canary.yml and place-and-route-smoke.yml still carry the pre-#2662 Yosys apt budget (270s/5min)
-- **Issue #2663** (closed): main branch CI is broken: repo-skills v0.19.5 bump introduced ruff E501 + complexity-ratchet violations, blocking every open PR
-- **Issue #2662** (closed): CI: ci-apt-install.sh Yosys-deps step exhausts its 270s budget after only 2 of 4 attempts — flakes a random Tests matrix leg per run
-- **Issue #2654** (closed): Friction: options.compare_parameters can only narrow, so enabling a secondary parameter (a resistor's L/W) forces two spurious device.parameter_excluded disclosures
-- **Issue #2653** (closed): Friction: klt lvs has no notion of a mask-option reference netlist — a block whose schematic carries behavioural option links must be hand-resolved to one option before it can be compared
-- **Issue #2647** (closed): flaky: test_provenance_input_hash_tracks_layout_bytes compares GDS bytes including the 1-second write timestamp
-- **Issue #2642** (closed): klt drc's curated sky130 deck has no manufacturing-grid/angle (OFFGRID) rule category present in the PDK's own shipped signoff deck
-- **Issue #2639** (closed): gen-compose: placement is translation-only -- no way to instance a block mirrored or rotated (blocks matched-pair / common-centroid composition)
-- **Issue #2638** (closed): gen-compose: explicit-placement spacing warning cannot express an intra-array pitch hint or an intentional abutment
-- **Issue #2634** (closed): klt drc flags pplus.enclosing.comp.1 on gf180 ppolyf resistor cells where the PDK's own deck reports 0
-- **Issue #2632** (closed): klt sta: an unreachable container runtime is indistinguishable from an OpenROAD analysis failure
-- **Issue #2594** (closed): sky130 licon1/mcon may be fixed-size cuts too: generators draw them at 0.22 um
-- **Issue #2567** (closed): ci: Actions cache API sizes disagree with what runs download — cannot tell if there is a real capacity problem
-
-### 2026-09-30
-
-- **PR #2637**: docs: correct false find_spec ValueError claim in sta docstrings
-- **PR #2636**: docs: fix stale 3.14 CI budget numbers in cocotb spike addendum
-- **PR #2631**: feat: report why klt synthesize's sta stage produced no number
-- **PR #2630**: Split signoff.py's power-delivery/supply-grading subsystem into signoff_power_delivery.py
-- **PR #2629**: fix(signoff): surface disclosed undeclared tie classes for tie_count > 0
-- **PR #2625**: docs: document the Icarus SystemVerilog-2012 subset boundary for engine choice
-- **PR #2624**: ci: move off Blacksmith to GitHub-hosted runners (operator decision 2026-09-30, D5)
-- **PR #2619**: ci: stop counting actions/cache-miss rebuilds as compute in the wall-clock budget
-- **PR #2618**: batch: land 8 approved backlog PRs (#2544 #2545 #2551 #2552 #2575 #2584 #2587 #2597)
-- **PR #2616**: ci: gate CI wall clock on a rolling baseline and pool-contention factor
-- **PR #2614**: ci: re-baseline the wall-clock budget after the runner-pool migrations
-- **PR #2611**: fix(functional-verification): drop stale cocotb Python-ceiling claim from install hint
-- **PR #2607**: fix(decks): declare sg13cmos5l dummy marker layer for res_array
-- **PR #2605**: build: drop the functional-verification extra's python_version < "3.14" cap, add a 3.14 CI leg
-- **PR #2601**: fix(decks/sg13g2): accept upstream's pSD-absence well tie alongside nSD (#2591)
-- **PR #2600**: fix(lvs): declare a dummy marker layer for the sg13g2 extraction deck
-- **PR #2597**: fix(gen): clamp cuts on fixed-size cut/via layers to their foundry size
-- **PR #2587**: feat(extract): two-terminal closed-form substrate spreading-resistance estimate between taps (#2561)
-- **PR #2586**: feat(drc): backfill threshold_max_dbu on sg13cmos5l + sg13g2 top-via fixed-size cut rules
-- **PR #2584**: feat(place-and-route): ship an sg13g2 PDN preset for IHP's sg13g2_stdcell
-- **PR #2582**: fix(gen): size sg13g2 cap_array's bottom plate to MIM.c's 0.60um enclosure
-- **PR #2571**: fix(sim): report ambiguous PDK-root resolution instead of discarding it
-- **PR #2569**: fix(signoff): report a reworded checklist as doc drift, not evidence drift
-- **PR #2568**: ci: save the uv cache only on main, not on PR branches
-- **PR #2565**: fix(yield-campaign): keep target_yield out of the klt sim request
-- **PR #2558**: fix(loom): wire merge-pr.sh exit 4/5 into the pinned champion-pr-merge.md (#2549)
-- **PR #2555**: feat(characterize): measure input pin capacitance instead of echoing it
-- **PR #2554**: refactor(gen-compose): dedupe route_two_pin unroutable-result dicts
-- **PR #2552**: feat(erc): literal-geometry well-side class selectors for a marker-free tub
-- **PR #2547**: feat(sim): add measurements[].expr for non-.meas-expressible measurements
-- **PR #2544**: docs(changelog): backfill entry for #2521 save all behavior and no_such_vector diagnostic
-- **PR #2542**: docs(characterize): explain the stacked-arc rise/fall energy split
-- **Issue #2633** (closed): synthesize: _statime_native_is_importable's docstring states a false CPython claim about find_spec
-- **Issue #2628** (closed): klt: no netlist-level STA path for synthesis-only timing claims (sta null, klt sta is DEF-only)
-- **Issue #2626** (closed): Split signoff.py's power-delivery/supply-grading subsystem (~1068 lines) into signoff_power_delivery.py
-- **Issue #2623** (closed): klt signoff: T1 item 11 never surfaces ties_disclosure_reason for a partial tie declaration
-- **Issue #2622** (closed): docs: cocotb spike addendum still cites the superseded 3.14 budget (420s / 2100→2520)
-- **Issue #2621** (closed): functional-verification: no engine-feasibility answer or SV normalization for vendored SystemVerilog IP (Icarus cannot parse it, Verilator can)
-- **Issue #2617** (closed): ci: wall-clock budget counts cache-miss rebuilds as compute — main and all PRs red during an Actions cache outage
-- **Issue #2615** (closed): CI wall-clock budget: replace the single-run fixed ceiling with a contention-robust model
-- **Issue #2612** (closed): CI wall-clock budget: re-baseline Tests (Python 3.1x) legs after the Blacksmith runner-pool migration
-- **Issue #2610** (closed): Friction: functional-verification's cocotb-missing hint text is stale — says cocotb 2.0 caps at Python 3.13, but cocotb 2.1.0 (current PyPI release) ships cp314 wheels
-- **Issue #2602** (closed): lvs: sg13cmos5l extraction deck declares no `dummy` marker layer, so `klt gen res_array`'s own dummy units are unsuppressable `device.unmatched` errors
-- **Issue #2593** (closed): Re-evaluate the functional-verification extra's python_version < 3.14 cap (cocotb 2.1.0 supports 3.14)
-- **Issue #2591** (closed): decks/sg13g2: `tap_nplus = nSD.drawing` inverts the upstream convention — IHP derives the n-well tie from the *absence* of pSD and uses 7/0 as an exclusion term
-- **Issue #2590** (closed): lvs: sg13g2 extraction deck declares no `dummy` marker layer, so `klt gen mos_array`'s own dummy devices are unsuppressable `device.unmatched` errors
-- **Issue #2585** (closed): Generators draw a PDK-generic 0.22 um cut that violates sky130/sg13g2 fixed-size cut/via rules
-- **Issue #2576** (closed): klt gen cap_array (sg13g2): top-plate-to-bottom-plate enclosure is 0.50 um, below the PDK's own 0.60 um minimum — and the curated deck has no rule that can catch it
-- **Issue #2573** (closed): klt sim remote backend: register ihp-sg13g2 (SUPPORTED_PDKS/_AMI_PDK_FAMILIES) + AMI build recipe
-- **Issue #2564** (closed): Friction: klt sim silently picks one PDK root when several installs match, so a record can name a pinned open_pdks commit the simulation never read
-- **Issue #2561** (closed): klt extract: two-terminal closed-form substrate spreading-resistance estimate between taps
-- **Issue #2559** (closed): ci: Actions cache is 8.79/10 GB and 90% of it is a superseded generation — 4 uv caches per lockfile bump cannot fit the cap
-- **Issue #2550** (closed): Dedupe route_two_pin's 12 identical unroutable-result dict literals
-- **Issue #2549** (closed): champion-pr-merge.md pin (#1749) is stale: Champion doesn't wire merge-pr.sh's exit 4/5
-- **Issue #2541** (closed): klt erc: ties_disclosure's reason reaches erc_coverage only when ties[] is empty, so a spec that declares one tie class and cannot express another has no disclosure path
-- **Issue #2540** (closed): klt erc: ties[] has no literal-geometry well-side selector, so a two-class tub with no separating marker layer is unreachable (#2339's shape 2)
-- **Issue #2537** (closed): klt sim: backfill CHANGELOG `## Unreleased` entry for the new `no_such_vector` diagnostic code and the wider default saved set
-- **Issue #2533** (closed): Friction: klt sim accepts only top-level .meas cards, so T1 item 5 is uncitable for any block whose spec rows need caller-side post-processing
-- **Issue #2527** (closed): klt characterize: rise/fall internal-energy split differs from IHP sg13g2_stdcell on series-stack arcs
-- **Issue #2526** (closed): klt signoff --manifest: a pinned klayout-tools version does not pin the grading ruleset, so a committed verdict-of-record cannot be re-verified
-- **Issue #2524** (closed): klt erc: decide whether a non-zero nets[].unlabelled_islands should gate (finding vs. reporting-only)
-- **Issue #2517** (closed): fix(yield-campaign): klt sim reports pass_partial for a campaign spec's own target_yield limit key
-- **Issue #2515** (closed): Friction: no way to extract a substrate/bulk resistance network between taps — --parasitics models conductor R and net-to-ground C only
-- **Issue #2512** (closed): klt characterize emits no measured pin capacitance -- `capacitance` is caller-declared or absent
-- **Issue #2447** (closed): klt place-and-route: no request.power.preset for sg13g2_stdcell, so every IHP caller hand-transcribes the PDN geometry presets exist to remove
 

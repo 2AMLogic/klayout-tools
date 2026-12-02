@@ -263,7 +263,7 @@ from ._yosys_error_messages import synthesis_error_message
 from .equiv import EquivError, run_equiv
 from .equiv_verdict import require_equivalence
 from .evidence_canonicalize import rerun_result_for
-from .liberty_compare import LibertyCompareError, parse_liberty_text
+from .liberty_parse import LibertyParseError, parse_liberty_text
 from .pdk_cells import resolve_liberty_for_cell_library
 from .request_paths import RequestPaths, resolve_readable_files
 from .restructure import RestructureError, restructure_for_timing
@@ -1969,7 +1969,7 @@ def _cells_without_area(
         with open(liberty_path, encoding="utf-8") as handle:
             liberty_text = handle.read()
         library = parse_liberty_text(liberty_text, source=liberty_path)
-    except (OSError, UnicodeDecodeError, LibertyCompareError):
+    except (OSError, UnicodeDecodeError, LibertyParseError):
         return None
     cells = [cell for cell in library.children("cell") if cell.args]
     if not cells:
@@ -3326,7 +3326,7 @@ def _parse_liberty_leakage_nw(liberty_text: str) -> dict[str, float]:
     """
     try:
         library = parse_liberty_text(liberty_text)
-    except LibertyCompareError:
+    except LibertyParseError:
         return {}
     unit_scale = _leakage_unit_scale_to_nw(library.attributes.get("leakage_power_unit"))
     leakage_by_cell: dict[str, float] = {}

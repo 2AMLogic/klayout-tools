@@ -3,6 +3,10 @@ name: CI
 # Run ruff lint and pytest on PRs, merge groups, and pushes to main.
 # Everything here is headless — the KLayout Python module (`klayout.db` / `pya`)
 # is used in batch mode only; nothing requires the KLayout GUI.
+# Native jobs run on relevant PR and merge-group diffs, and on every main push
+# for toolchain drift (#8487). Scheduled and manual runs also select every
+# native job. The daily schedule is tracked in #8483. cli/parser.py mentions
+# the extensions only in help text, so it is outside the native path list.
 
 # A covered push skips the heavy jobs (#8483, 2026-12-01, operator-approved
 # exception to CI principles rules 3, 6, 10 and 11). The merge queue lands the
@@ -311,10 +315,67 @@ jobs:
           RELEASE_BRANCH: ${{ github.head_ref }}
         run: python3 -I scripts/release_prep.py refresh --version "${RELEASE_BRANCH#release/v}" --check
 
-  native:
-    name: ${{ matrix.job_name }}
+  native-changes:
     needs: main-coverage
     if: "!cancelled() && needs.main-coverage.outputs.covered != 'true'"
+    name: Detect native engine changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      changed: ${{ steps.paths.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        with:
+          fetch-depth: 0
+
+      - name: Check native engines, callers and test inputs
+        id: paths
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          NATIVE_PATHS: >-
+            native/ pyproject.toml uv.lock .github/workflows/ci.yml
+            scripts/native_source_fingerprint.py
+            scripts/mom_nec_reference.py scripts/mom_pypeec_reference.py
+            scripts/install-fastcap.sh scripts/_install_common.sh
+            scripts/patches/fastcap-2.0-modern-toolchain.patch
+            src/klayout_tools/_native.py src/klayout_tools/mom.py
+            src/klayout_tools/yield_analysis.py src/klayout_tools/yield_sensitivity.py
+            src/klayout_tools/sta.py src/klayout_tools/post_route_sta.py
+            src/klayout_tools/synthesize.py src/klayout_tools/characterize.py
+            src/klayout_tools/extract.py src/klayout_tools/cli/parsers/extract.py
+            src/klayout_tools/techmap.py src/klayout_tools/cli/techmap_cmd.py
+            src/klayout_tools/wave.py src/klayout_tools/cli/wave_cmd.py
+            tests/conftest.py tests/helpers/fastcap_oracle.py tests/corpus/statime/
+            tests/test_mom.py tests/test_mom_validation.py tests/test_mom_ports_validation.py
+            tests/test_mom_peec_validation.py tests/test_mom_fullwave_validation.py
+            tests/test_mom_cross_validation.py tests/test_mom_capacitance_oracle.py
+            tests/test_mom_pypeec_cross_validation.py tests/test_sta.py tests/test_sta_corpus.py
+            tests/test_yield.py tests/test_yield_campaign.py tests/test_yield_sensitivity.py
+            tests/test_yield_provenance.py tests/test_yield_csv_control.py tests/test_design_centering.py
+        run: |
+          changed=true
+          case "$GITHUB_EVENT_NAME" in
+            pull_request|merge_group)
+              read -r -a paths <<< "$NATIVE_PATHS"
+              range="$BASE..$HEAD"
+              if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+                range="$BASE...$HEAD"
+              fi
+              # An empty endpoint defaults to HEAD in Git's range syntax.
+              # Only an explicit, readable, unchanged range may skip the jobs.
+              if [[ -n "$BASE" && -n "$HEAD" ]] && git diff --quiet --no-ext-diff "$range" -- "${paths[@]}"; then
+                changed=false
+              fi
+              ;;
+          esac
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+
+  native:
+    name: ${{ matrix.job_name }}
+    needs: [main-coverage, native-changes]
+    if: "!cancelled() && needs.main-coverage.outputs.covered != 'true' && needs.native-changes.outputs.changed != 'false'"
     # Each pyo3 extension has its own Rust tests and end-to-end Python tests.
     # Keep the check names stable for branch protection when changing this matrix.
     #
@@ -672,8 +733,8 @@ jobs:
 
   native-statime:
     name: Native engines (Rust) — static timing
-    needs: main-coverage
-    if: "!cancelled() && needs.main-coverage.outputs.covered != 'true'"
+    needs: [main-coverage, native-changes]
+    if: "!cancelled() && needs.main-coverage.outputs.covered != 'true' && needs.native-changes.outputs.changed != 'false'"
     # `native/statime/` (issue #809, Epic #704 Phase 1c) shipped as a plain
     # `cargo build`/`cargo test` spike binary with no CI job at all -- issue
     # #925 (Epic #704 Phase 3) promoted it to the `klt_statime_native` pyo3
@@ -798,8 +859,8 @@ jobs:
 
   native-techmap:
     name: Native engines (Rust) — technology mapping
-    needs: main-coverage
-    if: "!cancelled() && needs.main-coverage.outputs.covered != 'true'"
+    needs: [main-coverage, native-changes]
+    if: "!cancelled() && needs.main-coverage.outputs.covered != 'true' && needs.native-changes.outputs.changed != 'false'"
     # `native/techmap/` (issue #874, Epic #704 Phase 2b) is a plain `cargo
     # build`/`cargo test` binary crate -- no `pyo3` extension, following
     # `native/legalize/`'s own precedent (`native/statime/` followed it too
@@ -885,8 +946,8 @@ jobs:
 
   native-wave:
     name: Native engines (Rust) — waveform build/query
-    needs: main-coverage
-    if: "!cancelled() && needs.main-coverage.outputs.covered != 'true'"
+    needs: [main-coverage, native-changes]
+    if: "!cancelled() && needs.main-coverage.outputs.covered != 'true' && needs.native-changes.outputs.changed != 'false'"
     # `native/wave/` (issues #1599/#1600, Epic #1585 Phases 2a/2b) is a
     # plain `cargo build`/`cargo test` binary crate -- no `pyo3` extension
     # -- following `native/techmap/`'s and `native/statime/`'s own

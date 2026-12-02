@@ -214,11 +214,6 @@
       "complexity": 19
     },
     {
-      "file": "src/klayout_tools/extract_parasitics.py",
-      "function": "_inject_parasitics",
-      "complexity": 21
-    },
-    {
       "file": "src/klayout_tools/extract_parasitics_block.py",
       "function": "build_parasitics_report",
       "complexity": 23
@@ -394,21 +389,6 @@
       "complexity": 12
     },
     {
-      "file": "src/klayout_tools/layout_plan.py",
-      "function": "_parse_abutment",
-      "complexity": 12
-    },
-    {
-      "file": "src/klayout_tools/layout_plan.py",
-      "function": "_parse_device_groups_shape",
-      "complexity": 13
-    },
-    {
-      "file": "src/klayout_tools/layout_plan.py",
-      "function": "_parse_rows",
-      "complexity": 14
-    },
-    {
       "file": "src/klayout_tools/layout_plan_execute.py",
       "function": "_build_connectivity",
       "complexity": 15
@@ -422,21 +402,6 @@
       "file": "src/klayout_tools/layout_plan_execute.py",
       "function": "_resolve_placement",
       "complexity": 13
-    },
-    {
-      "file": "src/klayout_tools/liberty_compare.py",
-      "function": "_cell_data",
-      "complexity": 14
-    },
-    {
-      "file": "src/klayout_tools/liberty_compare.py",
-      "function": "_compare_leakage",
-      "complexity": 18
-    },
-    {
-      "file": "src/klayout_tools/liberty_compare.py",
-      "function": "group_body",
-      "complexity": 11
     },
     {
       "file": "src/klayout_tools/liberty_writer.py",
@@ -624,8 +589,8 @@
       "complexity": 24
     },
     {
-      "file": "src/klayout_tools/sim.py",
-      "function": "_rollup_measurements",
+      "file": "src/klayout_tools/sim_report_rollup.py",
+      "function": "rollup_measurements",
       "complexity": 15
     },
     {
