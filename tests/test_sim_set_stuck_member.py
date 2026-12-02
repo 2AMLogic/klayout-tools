@@ -47,6 +47,10 @@ def test_stuck_member_becomes_not_launched_entry(tmp_path, monkeypatch):
     assert stuck["exit_code"] == 4
     assert stuck["error"]["code"] == sim_set.NOT_LAUNCHED_CODE
     assert "job-stuck" in stuck["error"]["message"]
+    assert "cancel or attach" not in stuck["error"]["message"]
+    assert "klt sim --job-status job-stuck" in stuck["error"]["message"]
+    assert "--attach job-stuck" in stuck["error"]["message"]
+    assert "--attach <batch-shards.json>" in stuck["error"]["message"]
     assert stuck["job_ids"] == ["job-stuck"]
     assert report["status"] == "error"
     manifest = json.loads((tmp_path / "out" / sim_set.MANIFEST_FILENAME).read_text())
@@ -133,6 +137,9 @@ def test_never_launching_job_ends_unstarted_members_as_not_launched(
     for entry in entries[1:]:
         assert entry["error"]["code"] == sim_set.NOT_LAUNCHED_CODE
         assert "job-stuck" in entry["error"]["message"]
+        assert "cancel or attach" not in entry["error"]["message"]
+        assert "klt sim --job-status job-stuck" in entry["error"]["message"]
+        assert "--attach <batch-shards.json>" in entry["error"]["message"]
         assert entry["job_ids"] == []
         assert "expected_report" not in entry
     assert report["status"] == "error"

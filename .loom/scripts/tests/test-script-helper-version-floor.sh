@@ -56,6 +56,17 @@
 
 set -uo pipefail
 
+# HERMETIC SCRUB (#15964). A daemon-dispatched shell exports its own
+# LOOM_DAEMON_SELF_BIN to every subprocess, and the resolver checks that seam
+# FIRST — so an inherited value silently redirected every fixture pin below to
+# the host's real daemon (13 false failures, the #5388 "main is broken"
+# misread). Neither run_stub nor the direct `env …` calls may inherit a
+# resolver override: each case names its own pin, and that is the only one
+# that may answer. This is the resolver's full input set, nothing else.
+unset LOOM_DAEMON_SELF_BIN LOOM_DAEMON_BIN LOOM_DAEMON_BIN_DIR LOOM_TOOLS_BIN \
+      LOOM_TOOLS_DAEMON_FALLBACK LOOM_MODE LOOM_SKIP_DAEMON_VERSION_PREFLIGHT \
+      LOOM_PREFER_REPO_BUILD LOOM_SCRIPT_HELPER_MISSING_RC
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPTS_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO_ROOT="$(cd "$SCRIPTS_DIR/../.." && pwd)"
@@ -204,7 +215,10 @@ OUT=""
 RC=0
 run_stub() {
     local stub="$1" var="$2" bin="$3"
-    OUT="$(env "$var=$bin" "$stub" --flag 2>&1)"; RC=$?
+    # Both pins cleared in the subshell first; the case's own `env "$var=$bin"`
+    # then re-applies exactly one, so an exported LOOM_DAEMON_SELF_BIN (the
+    # first-checked seam) can never outrank the pin a case names.
+    OUT="$(unset LOOM_DAEMON_SELF_BIN LOOM_DAEMON_BIN; env "$var=$bin" "$stub" --flag 2>&1)"; RC=$?
 }
 
 echo ""
@@ -230,6 +244,21 @@ echo "…and the same refusal rides the LOOM_DAEMON_SELF_BIN seam…"
 run_stub "$WORKDIR/declared.sh" LOOM_DAEMON_SELF_BIN "$WORKDIR/daemon-0.19.100"
 assert_eq "1" "$RC" "the LOOM_DAEMON_SELF_BIN fast path is preflighted too (#8134's seam is not a bypass)"
 assert_contains "$OUT" "0.19.200" "…and names the floor there as well"
+
+echo ""
+echo "…and an INHERITED LOOM_DAEMON_SELF_BIN cannot outrank the pin a case names (#15964)…"
+
+# Re-exported here, deliberately AFTER the suite-start scrub, so what is under
+# test is run_stub's own neutralization. The decoy is ABOVE the floor and serves
+# `widget`: had it won, the call would exec (exit 3, "RAN widget") instead of
+# refusing against the stale pin.
+export LOOM_DAEMON_SELF_BIN="$WORKDIR/daemon-0.19.240"
+run_stub "$WORKDIR/declared.sh" LOOM_DAEMON_BIN "$WORKDIR/daemon-0.19.100"
+unset LOOM_DAEMON_SELF_BIN
+assert_eq "1" "$RC" "an inherited LOOM_DAEMON_SELF_BIN does not override the LOOM_DAEMON_BIN a case pins"
+assert_contains "$OUT" "0.19.200" "…the refusal still names the declared floor"
+assert_contains "$OUT" "0.19.100" "…and the stale binary the case pinned, not the inherited decoy"
+assert_not_contains "$OUT" "RAN widget" "…so the above-floor decoy never served the call"
 
 echo ""
 echo "A binary AT or ABOVE the floor execs normally (>=, not >)…"

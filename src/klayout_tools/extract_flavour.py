@@ -107,6 +107,118 @@ def _flavour_split_island(
     return island - unclaimed_gates, island - claimed_gates
 
 
+# The foundry closes the N-LDMOS diffusion by this much before taking extents
+# (`mos_derivations.lvs:109-113`, `sized(0.37.um).sized(-0.37.um).extents`).
+LDMOS_CLOSE_UM = 0.37
+
+
+def ldmos_recognition_sd(
+    claimed: kdb.Region, gates: kdb.Region, drain_marker: kdb.Region, dbu: float
+) -> kdb.Region:
+    """The foundry's ``nsd_ldmos`` source/drain recognition region (#8438).
+
+    ``claimed`` is the flavour's active *minus* its ``exclude_layers``;
+    ``gates`` the gate region already cut back by ``drain_marker``. Mirrors
+    ``nsd_ldmos = (ncomp - dnwell).interacting(mvsd).sized(0.37).sized(-0.37)
+    .extents.not(ngate_ldmos)``: the close bridges any gap of 0.74 um or less
+    (a thin ``DNWELL`` stripe), and per-polygon extents then make source and
+    drain one polygon, so the gate it crosses touches a single region and no
+    device is derived."""
+    import klayout.db as kdb
+
+    close = round(LDMOS_CLOSE_UM / dbu)
+    closed = (
+        claimed.merged().interacting(drain_marker).sized(close).sized(-close).merged()
+    )
+    extents = kdb.Region()
+    for polygon in closed.each():
+        extents.insert(polygon.bbox())
+    return extents - gates
+
+
+def _flavour_mos_regions(
+    layout: kdb.Layout,
+    top_cell: kdb.Cell,
+    flavour: MOSFlavour,
+    claimed: kdb.Region,
+    nwell: kdb.Region,
+    poly: kdb.Region,
+) -> tuple[
+    tuple[kdb.Region, kdb.Region],
+    tuple[kdb.Region, kdb.Region],
+    tuple[kdb.Region, kdb.Region] | None,
+    kdb.Region | None,
+]:
+    """Split one flavour's claimed active into ``((n_gate, p_gate), (n_sd,
+    p_sd), terminals, recognition_sd)``. ``recognition_sd`` is the foundry's
+    closed-extents ``nsd_ldmos`` for an ``exclude_layers`` NMOS flavour
+    (issue #8438), else ``None``. ``terminals`` is the ``(source, drain)``
+    region pair for a ``drain_marker`` flavour (issue #4570), else ``None``.
+
+    ``exclude_layers`` is cut out of ``claimed`` first (#8438). NMOS is
+    outside ``nwell``, PMOS inside; ``pfet_only`` is all PMOS. A
+    ``drain_marker`` flavour cuts the gate back by the marker and gives the
+    marker-covered diffusion to the drain (``ns_ldmos``/``nd_ldmos``).
+    Moved here from ``extract.py`` (#8438) to hold its file-size ceiling.
+    """
+    import klayout.db as kdb
+
+    from ._layout import region as _region
+
+    for layer in flavour.exclude_layers:
+        claimed = claimed - _region(layout, top_cell, layer)
+    if flavour.pfet_only:
+        n_active, p_active = kdb.Region(), claimed
+    else:
+        n_active, p_active = claimed - nwell, claimed & nwell
+    n_gate, p_gate = n_active & poly, p_active & poly
+    n_sd, p_sd = n_active - poly, p_active - poly
+    if flavour.drain_marker is None:
+        return (n_gate, p_gate), (n_sd, p_sd), None, None
+    drain_marker = _region(layout, top_cell, flavour.drain_marker)
+    n_gate, p_gate = n_gate - drain_marker, p_gate - drain_marker
+    gate = n_gate + p_gate
+    sd = (claimed - gate).merged()
+    source = sd - drain_marker
+    drain = sd & drain_marker
+    if flavour.pfet_only:
+        return (n_gate, p_gate), (kdb.Region(), sd), (source, drain), None
+    recognition = None
+    if flavour.exclude_layers:
+        recognition = ldmos_recognition_sd(claimed, n_gate, drain_marker, layout.dbu)
+    return (n_gate, p_gate), (sd, kdb.Region()), (source, drain), recognition
+
+
+def surviving_flavour_devices(
+    claimed: kdb.Region,
+    poly: kdb.Region,
+    flavour: MOSFlavour,
+    layout: kdb.Layout,
+    top_cell: kdb.Cell,
+) -> kdb.Region:
+    """The part of a flavour's ``claimed`` active (already minus its
+    ``exclude_layers``, issue #8438) that still yields a device: the gate
+    components (cut back by ``drain_marker``) that touch two distinct
+    :func:`ldmos_recognition_sd` regions, plus the diffusion they touch.
+    Empty when the exclusion removed every device, so the island's marker is
+    reported as an unsupported device instead of silently vanishing."""
+    import klayout.db as kdb
+
+    from ._layout import region as _region
+
+    marker = _region(layout, top_cell, flavour.drain_marker or flavour.marker)
+    gates = (claimed & poly) - marker
+    recognition = ldmos_recognition_sd(claimed, gates, marker, layout.dbu).merged()
+    sd = (claimed - gates).merged()
+    surviving = kdb.Region()
+    for component in gates.merged().each():
+        gate = kdb.Region(component)
+        if len(list(recognition.interacting(gate).each())) < 2:
+            continue
+        surviving += gate + sd.interacting(gate)
+    return surviving
+
+
 def _extract_flavour_devices(
     l2n: kdb.LayoutToNetlist,
     deck: ExtractionDeck,
@@ -116,6 +228,7 @@ def _extract_flavour_devices(
     nfet_body: kdb.Region,
     pfet_body: kdb.Region,
     isolation: tuple[list[kdb.Region], list[kdb.Region]] = ([], []),
+    recognition_sd: kdb.Region | None = None,
 ) -> list[kdb.Region]:
     """One flavour's NMOS then PMOS extraction pass. A ``drain_marker``
     flavour (issue #4570) additionally hands KLayout its ``tS``/``tD`` layers
@@ -129,10 +242,27 @@ def _extract_flavour_devices(
     gate layers it registered for that split; the caller connects them
     with :func:`connect_flavour_gates`. Empty when no flavoured NMOS gate
     sits in an island. In that case the pass is the single unsplit one.
+
+    A flavour that lists the isolation layer in ``exclude_layers`` (gf180mcu
+    ``10v0_asym_n``, issue #8438) has no device left inside any island, so it
+    skips the split: a surviving finger whose diffusion was cut at an island
+    edge only *touches* the island and must keep the global body, as the
+    foundry's ``'W' => sub`` does (``mos_extraction.lvs``).
+
+    ``recognition_sd`` (issue #8438), when given, is the NMOS ``SD`` input in
+    place of the physical diffusion (the foundry's ``nsd_ldmos``); ``tS``/
+    ``tD`` stay physical. It is registered here, beside the isolation-split
+    layers, so ``_extract_netlist`` carries no branch for it.
     """
     import klayout.db as kdb
 
+    if deck.substrate_isolation in flavour.exclude_layers:
+        isolation = ([], [])
     f_nfet_sd, f_nfet_gate, f_pfet_sd, f_pfet_gate = regions
+    nfet_sd = f_nfet_sd
+    if recognition_sd is not None:
+        l2n.register(recognition_sd, f"nfet_sd_recognition_{flavour.flavour}")
+        nfet_sd = recognition_sd
     extra: dict[str, kdb.Region] = {}
     if terminals is not None:
         extra = {"tS": terminals[0], "tD": terminals[1]}
@@ -144,7 +274,12 @@ def _extract_flavour_devices(
         for gate, body in passes:
             l2n.extract_devices(
                 kdb.DeviceExtractorMOS4Transistor(deck.nfet_class),
-                {"SD": f_nfet_sd, "G": gate, "W": body, **extra},
+                {
+                    "SD": nfet_sd,
+                    "G": gate,
+                    "W": body,
+                    **extra,
+                },
             )
     if not (flavour.nfet_only and terminals is not None):
         l2n.extract_devices(

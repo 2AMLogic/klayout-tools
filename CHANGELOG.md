@@ -14,26 +14,29 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
-- **`klt sim --resume`/`--attach` no longer reuse partial results after a
-  transitive `.include` edit** (issue #8395, 2026-11-30, `klt sim`
-  `schema_version` unchanged, no field added or removed): the shared resume
-  fingerprint hashed only the top deck, so changing a second-level include
-  left a partial `checkpoint.json` or a blocking shard map valid and fed the
-  old samples into the report (a fresh run failing with exit 3 resumed to a
-  pass). The fingerprint now keys the resolved include closure: included
-  file bytes (on the local backends a `models.pdk_root` / `$PDK_ROOT`
-  include is expanded as the deck writer does and its file and transitive
-  closure hashed, so editing or deleting it invalidates the key; off-host its
-  bytes cannot be verified, so an unverified target never matches a saved
-  checkpoint or shard map), and an unresolvable closure as never matching
-  anything, itself included. The closure is walked
-  with local semantics, so the off-host staging refusals (more than 64
-  include files or 32 MiB, an absolute `.lib` outside `$PDK_ROOT`) do not
-  stop it and a nested edit is still seen on such decks. Decks without includes keep
-  their fingerprint. Checkpoints and shard maps written earlier for decks
-  with includes no longer match: the checkpoint is ignored and the shard map
-  is refused with `resume_fingerprint_mismatch`.
-
+- **`klt signoff --attest` provenance names the build by commit** (issue
+  #8347, 2026-11-30, additive — `schema_version` unchanged): both attest
+  producers (item 2 `--input STREAM` and the inventory-driven items 1/8/9/10)
+  now write `provenance.klt_git_commit` and `provenance.klt_reinstall_spec`
+  from the same helper every other `klt` report envelope uses, so an
+  attestation can be bound to a commit-pinned klt like a `drc`/`lvs` report.
+  Both are `null` when the build identity is unknown, never fabricated. They
+  are already in the `--check` exclusion set, so evidence committed without
+  them still reports `match`; `build_drift`/`--require-build-match` are
+  unchanged.
+- **gf180mcu recognises the 6 V native-Vt NMOS `nfet_06v0_nvt`** (issue
+  #8334, 2026-11-30, additive, no `schema_version` change): the curated
+  deck ignored `NAT` (5/0), so a native device extracted as a regular
+  `nfet_06v0`, and a `subckt-call` reference naming `nfet_06v0_nvt` was
+  rejected as "not a known device". A new `06v0_nvt` MOS flavour, declared
+  ahead of `06v0`, claims an NMOS gate under `NAT` and `Dualgate` (55/0),
+  outside `Nwell` and `DNWELL` (12/0). It binds `nfet_06v0_nvt` under
+  `klt extract --pdk`, mirroring the PDK runset's `ngate_nat`. The
+  reference reader now accepts the model with no `reference.device_map`,
+  and `options.compare_mos_flavour: true` tells it apart from a regular
+  6 V NFET. `devices[].class` stays `"nfet"`. Known divergences from the
+  runset, which emits no MOS card here: `NAT` without `Dualgate` binds
+  `nfet_03v3`, and `NAT` under `DNWELL` binds `nfet_06v0`.
 - **`klt sta` no longer flags rounding-only worst-path/aggregate
   differences as `inconsistent`** (issue #8324, 2026-11-30, `klt sta`
   `schema_version` unchanged, no field added or removed): the engine's

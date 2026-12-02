@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import klayout.db as kdb
 import pytest
 
+from klayout_tools import drc_implant_extension as implant_extension
 from klayout_tools.decks import get_deck
 from klayout_tools.drc_implant_extension import _one_per_portion, run_implant_extension
 from test_drc_implant_extension import (
@@ -321,3 +322,153 @@ def test_fused_portion_is_oriented_as_klayout_orients_its_own_pair():
             (0, 1000, 2000, 1000) if x2 > x1 else (2000, 1000, 0, 1000)
         )
         assert _exact(pair.second) == (x1, facing_y, x2, facing_y)
+
+
+def _parallel_lines(count):
+    """The fixture of issue #7991: ``count`` rows, each a segment pair on its
+    own horizontal line and a corner-point pair beyond the segment's end."""
+    pairs = kdb.EdgePairs()
+    for i in range(count):
+        y = i * 10
+        pairs.insert(
+            kdb.EdgePair(kdb.Edge(0, y, 500, y), kdb.Edge(0, y + 80, 500, y + 80))
+        )
+        pairs.insert(
+            kdb.EdgePair(kdb.Edge(600, y, 600, y), kdb.Edge(600, y + 80, 600, y + 80))
+        )
+    return pairs
+
+
+def test_corner_lookup_probes_one_line_group_per_direction(monkeypatch):
+    """A corner is answered from its own line's group, one span probe per
+    represented direction, where the all-groups scan of issue #7991 visited
+    every group for every corner.  The parallel-line fixture has one
+    direction, so its 4,000 corners cost 4,000 probes, not 16 million visits."""
+    probes = []
+    within = implant_extension._within
+
+    def counting(covers, along):
+        probes.append(along)
+        return within(covers, along)
+
+    monkeypatch.setattr(implant_extension, "_within", counting)
+    assert _one_per_portion([_parallel_lines(4000)]).count() == 8000
+    assert len(probes) == 4000
+
+
+@pytest.mark.parametrize(
+    ("segments", "point", "absorbed"),
+    [
+        pytest.param(((0, 0, 100, 0), (200, 0, 300, 0)), (50, 0), True, id="inside"),
+        pytest.param(((0, 0, 100, 0), (200, 0, 300, 0)), (0, 0), True, id="start"),
+        pytest.param(((0, 0, 100, 0), (200, 0, 300, 0)), (100, 0), True, id="end"),
+        pytest.param(((0, 0, 100, 0), (200, 0, 300, 0)), (150, 0), False, id="gap"),
+        pytest.param(((0, 0, 100, 0), (200, 0, 300, 0)), (300, 0), True, id="last-end"),
+        pytest.param(((0, 0, 100, 0), (200, 0, 300, 0)), (350, 0), False, id="beyond"),
+        pytest.param(((0, 0, 100, 0), (200, 0, 300, 0)), (50, 1), False, id="off-line"),
+        pytest.param(((100, 100, 0, 0),), (50, 50), True, id="rising-mid"),
+        pytest.param(((100, 100, 0, 0),), (150, 150), False, id="rising-beyond"),
+        pytest.param(((0, 100, 100, 0),), (50, 50), True, id="falling-mid"),
+        pytest.param(((0, 100, 100, 0),), (100, 0), True, id="falling-end"),
+        pytest.param(((0, 100, 100, 0),), (150, -50), False, id="falling-beyond"),
+        pytest.param(((0, 100, 100, 0),), (50, 51), False, id="falling-off"),
+    ],
+)
+def test_corner_joins_a_line_inside_or_at_the_end_of_any_of_its_spans(
+    segments, point, absorbed
+):
+    """A corner joins a line's portion when it lies inside or at an end of
+    any of the line's spans, and stands alone in a gap between them, beyond
+    the last one or off the line -- on a diagonal alike, where it is
+    projected along the canonical direction whichever way the line slopes."""
+    pairs = kdb.EdgePairs()
+    for x1, y1, x2, y2 in segments:
+        pairs.insert(
+            kdb.EdgePair(kdb.Edge(x1, y1, x2, y2), kdb.Edge(x1, y1 + 80, x2, y2 + 80))
+        )
+    pairs.insert(kdb.EdgePair(kdb.Edge(*point, *point), kdb.Edge(*point, *point)))
+    lone = [
+        pair for pair in _one_per_portion([pairs]).each() if not pair.first.length()
+    ]
+    assert [_exact(pair.first) for pair in lone] == (
+        [] if absorbed else [(*point, *point)]
+    )
+
+
+def test_repeated_lone_corners_are_one_marker_with_the_first_facing_edge():
+    """Corners repeated at one point no line holds are a single marker, and
+    it keeps the facing edge of the first of them."""
+    corner = kdb.Edge(150, 0, 150, 0)
+    pairs = kdb.EdgePairs()
+    pairs.insert(kdb.EdgePair(kdb.Edge(0, 0, 100, 0), kdb.Edge(0, 80, 100, 80)))
+    for facing in (kdb.Edge(150, 90, 150, 90), kdb.Edge(150, 80, 150, 80)):
+        pairs.insert(kdb.EdgePair(corner, facing))
+    fused = [
+        pair for pair in _one_per_portion([pairs]).each() if not pair.first.length()
+    ]
+    assert [(_exact(pair.first), _exact(pair.second)) for pair in fused] == [
+        ((150, 0, 150, 0), (150, 90, 150, 90))
+    ]
+
+
+_HORIZONTAL = kdb.Edge(0, 50, 100, 50)
+_DIAGONAL = kdb.Edge(0, 0, 100, 100)
+
+
+@pytest.mark.parametrize(
+    ("groups", "holder"),
+    [
+        pytest.param(
+            ((_HORIZONTAL, 0, 100), (_DIAGONAL, 0, 200)),
+            _HORIZONTAL,
+            id="horizontal-first",
+        ),
+        pytest.param(
+            ((_DIAGONAL, 0, 200), (_HORIZONTAL, 0, 100)), _DIAGONAL, id="diagonal-first"
+        ),
+        pytest.param(
+            ((_HORIZONTAL, 0, 20), (_DIAGONAL, 0, 200)),
+            _DIAGONAL,
+            id="first-listed-misses",
+        ),
+        pytest.param(
+            ((_DIAGONAL, 0, 20), (_HORIZONTAL, 0, 100)),
+            _HORIZONTAL,
+            id="first-listed-misses-diagonal",
+        ),
+    ],
+)
+def test_corner_on_lines_of_two_directions_joins_the_first_group_that_holds_it(
+    groups, holder
+):
+    """A corner on lines of two directions has a candidate group per
+    direction; it joins the one ``by_line`` lists first, as the all-groups
+    scan chose, and a first-listed group whose spans miss it yields to the
+    next.  The group's spans are the fusion's own list, so the corner lands
+    in the portion that gets fused."""
+    by_line = {
+        implant_extension._line(first): [(lo, hi, first, first)]
+        for first, lo, hi in groups
+    }
+    held = implant_extension._holder(
+        implant_extension._line_index(by_line), kdb.Edge(50, 50, 50, 50)
+    )
+    assert held is not None
+    assert held.spans is by_line[implant_extension._line(holder)]
+
+
+def test_corner_where_two_portions_cross_is_absorbed():
+    """End to end, a corner on a horizontal and a diagonal portion at once is
+    absorbed rather than reported, and both portions come out as drawn."""
+    pairs = kdb.EdgePairs()
+    for first in (_HORIZONTAL, _DIAGONAL):
+        pairs.insert(kdb.EdgePair(first, first.moved(0, 80)))
+    pairs.insert(kdb.EdgePair(kdb.Edge(50, 50, 50, 50), kdb.Edge(50, 50, 50, 50)))
+    fused = sorted(
+        (_exact(pair.first), _exact(pair.second))
+        for pair in _one_per_portion([pairs]).each()
+    )
+    assert fused == sorted(
+        (_exact(first), _exact(first.moved(0, 80)))
+        for first in (_HORIZONTAL, _DIAGONAL)
+    )
