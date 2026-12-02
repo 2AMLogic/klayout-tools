@@ -35,14 +35,18 @@ description alone):
    actually carry a length/width-style parameter in the Phase A digest *and*
    map one netlist device onto one generated unit device: ``mos_array``/
    ``diff_pair``/``esd_device`` (MOS ``L``/``W`` -> ``l_um``/``w_um``, or
-   ``finger_width_um`` for ``esd_device``) and ``res_array`` (resistor
-   ``L``/``W`` -> ``length_um``/``width_um``). ``resistor_strip`` (the
-   phase-1, PDK-agnostic reference generator ``res_array`` superseded, see
-   ``docs/cli/gen.md``) draws its ``num`` unit resistors as **one** 2-port
+   ``finger_width_um`` for ``esd_device``), ``res_array`` (resistor
+   ``L``/``W`` -> ``length_um``/``width_um``) and ``cap_array`` (capacitor
+   ``A``/``P`` solved back to ``plate_w_um``/``plate_h_um``, the larger
+   root first -- the digest keeps no ``W``/``L``; a ``cap_array`` bank,
+   ``connect="parallel"``/``stack`` > 1, is one netlist device for the
+   whole bank, so it derives nothing and warns, issue #8615). ``resistor_strip``
+   (the phase-1, PDK-agnostic reference generator ``res_array`` superseded,
+   see ``docs/cli/gen.md``) draws its ``num`` unit resistors as **one** 2-port
    (``P1``/``P2``) composite cell with no per-unit port at all, so it has no
    per-device mapping to derive sizing (or connectivity, scope decision 3
-   below) from either -- same treatment as ``guard_ring``/``cap_array``/
-   ``bond_pad``. ``bjt_array`` gets no netlist-derived sizing either -- a
+   below) from either -- same treatment as ``guard_ring``/``bond_pad``.
+   ``bjt_array`` gets no netlist-derived sizing either -- a
    real schematic-flow bipolar device (sky130's fixed-geometry ``pnp_05v5``
    family) carries no length/width call-site parameter at all (see
    ``netlist_normalize.py``'s own "Device family coverage" note), so there
@@ -186,9 +190,9 @@ from .gen_compose import GenComposeError, compose, translate_bbox
 from .layout_plan_diff_pair import apply_diff_pair_unit_w_um, apply_strap_splits
 from .layout_plan_fields import ingest_netlist, parse_netlist
 from .layout_plan_ports import (
-    _netlist_derived_size_params,
     apply_derived_flavors,
     apply_gate_contact,
+    derive_group_size_params,
     device_owned_port_names,
     diff_pair_leg_error,
     extract_raw_params_by_id,
@@ -361,27 +365,14 @@ def _resolve_group_params(
     :func:`extract_raw_params_by_id`) layered on top, every divergence
     between the two surfaced as a ``warnings[]`` entry (never silent, per
     the spike's own precedence rule).
-    """
-    warnings: list[str] = []
-    derived: dict[str, float] = {}
 
-    for device_ref in group["devices"]:
-        key = (device_ref["name"], device_ref["device_class"])
-        digest_device = digest_devices_by_key.get(key)
-        if digest_device is None:
-            continue
-        for gen_param, value in _netlist_derived_size_params(
-            group["generator"], digest_device["params"]
-        ).items():
-            if gen_param not in derived:
-                derived[gen_param] = value
-            elif abs(derived[gen_param] - value) > 1e-9:
-                warnings.append(
-                    f"device_groups (id '{group['id']}'): devices disagree on "
-                    f"netlist-derived '{gen_param}' (device '{device_ref['name']}' "
-                    f"reports {value}, an earlier device in this group already "
-                    f"resolved {derived[gen_param]}) -- using {derived[gen_param]}"
-                )
+    The derivation (including the ``cap_array`` plate solve and its bank /
+    not-derivable ``warnings[]``, issue #8615) is
+    :func:`~klayout_tools.layout_plan_ports.derive_group_size_params`.
+    """
+    derived, warnings = derive_group_size_params(
+        group, digest_devices_by_key, overrides
+    )
 
     resolved: dict[str, Any] = dict(derived)
     # gate_contact (#5093): derived from gate-net fan-out; overrides win below.

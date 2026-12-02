@@ -1,8 +1,6 @@
 """``klt components``' point-to-component probes (``--probe``, issue #5552).
 
-Split out of ``components.py``, which is over the repository's per-file line
-limit and may not grow. Three pieces, in the order the report uses them:
-validate the caller's probe specs, resolve each point against the live
+Validate the caller's probe specs, resolve each point against the live
 connectivity graph, and name the hit by the component id the report assigns.
 
 The lookup deliberately runs on the very ``LayoutToNetlist``
