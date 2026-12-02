@@ -13,284 +13,34 @@ from __future__ import annotations
 
 import os
 import re
-import subprocess
 from collections.abc import Callable
 from typing import Any
 
-from ._paths import resolve_tool_binary
-from .equiv_errors import EquivError
-
-#: Replay backends are independent of the proof engine (see #2223).
-SUPPORTED_SIM_BACKENDS = ("iverilog", "verilator", "both")
-
-#: Omitting ``request.sim_backend`` preserves the historical Icarus replay.
-DEFAULT_SIM_BACKEND = "iverilog"
-
-#: The backend whose replay is **canonical for evidence** -- it is the one
-#: that populates ``counterexample.simulation``/``confirmed_by_simulation``
-#: under ``"both"``. Verilator is a cross-check/fast path, never a silent
-#: replacement for it.
-CANONICAL_SIM_BACKEND = "iverilog"
-
-#: The cross-check backend ``"both"`` pairs :data:`CANONICAL_SIM_BACKEND`
-#: with.
-CROSS_CHECK_SIM_BACKEND = "verilator"
-
-#: Per-backend ``(version command, version regex)`` -- mirrors
-#: ``functional_verification.py``'s own ``_ENGINE_VERSION_COMMANDS`` table
-#: rather than inventing a parallel convention.
-_SIM_BACKEND_VERSION_COMMANDS = {
-    "iverilog": (["iverilog", "-V"], re.compile(r"Icarus Verilog version (\S+)")),
-    "verilator": (["verilator", "--version"], re.compile(r"Verilator (\S+)")),
-}
-
-#: On-the-wire ``simulation.engine`` label per replay backend. ``"icarus"``
-#: is the value this command has always emitted for the ``iverilog``/``vvp``
-#: path -- kept verbatim (it is the same name
-#: ``functional_verification.py``'s own engine axis uses), so no existing
-#: consumer sees a changed value.
-SIM_ENGINE_LABEL = {"iverilog": "icarus", "verilator": "verilator"}
-
-#: Human-readable tool label used in this module's own diagnostics.
-SIM_BACKEND_LABEL = {"iverilog": "iverilog/vvp", "verilator": "verilator"}
-
-#: Whether a backend models 4-state (``0``/``1``/``x``/``z``) values.
-#: Verilator is 2-state: an undriven register reads ``0`` where Icarus
-#: reads ``x``. Declared per-run in ``simulation.four_state`` so a
-#: cross-backend bit difference can be *explained* rather than silently
-#: tolerated -- see :func:`compare_replay_outputs`.
-SIM_BACKEND_FOUR_STATE = {"iverilog": True, "verilator": False}
-
-#: Compile-step budget for the ``iverilog`` replay backend. Unchanged
-#: (30s); named only so the diagnostic text stays in sync with it.
-_IVERILOG_COMPILE_TIMEOUT_S = 30
-
-#: Compile-step budget for the ``verilator`` replay backend. Verilator
-#: front-ends *and then C++-compiles* the design, so its one-off build cost
-#: is much larger than Icarus's parse -- that upfront cost is exactly what
-#: the per-vector speedup pays back on a long run. Generous enough for a
-#: real netlist's C++ build, still bounded.
-_VERILATOR_COMPILE_TIMEOUT_S = 300
-
-#: Run-step budget, shared by both replay backends.
-_REPLAY_RUN_TIMEOUT_S = 30
-
-#: Replay-binary env overrides / PATH names (issue #2423), resolved like
-#: ``KLT_YOSYS_BINARY`` in ``equiv.py``.
-_IVERILOG_BINARY_ENV_VAR = "KLT_IVERILOG_BINARY"
-_VVP_BINARY_ENV_VAR = "KLT_VVP_BINARY"
-
-_IVERILOG_BINARY_NAMES: tuple[str, ...] = ("iverilog",)
-_VVP_BINARY_NAMES: tuple[str, ...] = ("vvp",)
+from .equiv_replay_backends import (  # noqa: F401  (re-exported)
+    _IVERILOG_BINARY_ENV_VAR,
+    _IVERILOG_BINARY_NAMES,
+    _IVERILOG_COMPILE_TIMEOUT_S,
+    _REPLAY_RUN_TIMEOUT_S,
+    _SIM_BACKEND_VERSION_COMMANDS,
+    _VERILATOR_COMPILE_TIMEOUT_S,
+    _VVP_BINARY_ENV_VAR,
+    _VVP_BINARY_NAMES,
+    CANONICAL_SIM_BACKEND,
+    CROSS_CHECK_SIM_BACKEND,
+    DEFAULT_SIM_BACKEND,
+    SIM_BACKEND_FOUR_STATE,
+    SIM_BACKEND_LABEL,
+    SIM_ENGINE_LABEL,
+    SUPPORTED_SIM_BACKENDS,
+    replay_backends,
+    resolve_iverilog_binary,
+    resolve_sim_backend,
+    resolve_vvp_binary,
+    run_replay_backend,
+    sim_backend_version,
+)
 
 _SIM_DISPLAY_RE = re.compile(r"^EQUIV_SIM (gold|gate) (\S+) ([01xz]+)$")
-
-
-def resolve_sim_backend(sim_backend: str | None, request_doc: dict[str, Any]) -> str:
-    """The effective replay backend: the explicit ``sim_backend`` argument
-    (the CLI's ``--sim-backend``) when given, else ``request.sim_backend``,
-    else :data:`DEFAULT_SIM_BACKEND` -- the same override-the-request-field
-    precedence ``timeout_s`` already has.
-
-    Raises :class:`EquivError` for an unsupported value, exactly as an
-    unsupported ``engine`` does.
-    """
-    effective = sim_backend
-    if effective is None:
-        effective = request_doc.get("sim_backend", DEFAULT_SIM_BACKEND)
-    if effective not in SUPPORTED_SIM_BACKENDS:
-        raise EquivError(
-            f"unsupported sim_backend '{effective}' "
-            f"(supported: {', '.join(SUPPORTED_SIM_BACKENDS)})"
-        )
-    return effective
-
-
-def replay_backends(sim_backend: str) -> tuple[str, str | None]:
-    """``(canonical, cross_check)`` replay backends for ``sim_backend``.
-
-    ``"both"`` pairs the canonical ``iverilog`` replay with a ``verilator``
-    cross-check; every other value runs that one backend alone (no
-    cross-check, and -- importantly -- no silent fallback to the other).
-    """
-    if sim_backend == "both":
-        return (CANONICAL_SIM_BACKEND, CROSS_CHECK_SIM_BACKEND)
-    return (sim_backend, None)
-
-
-def resolve_iverilog_binary(
-    request_doc: dict[str, Any], request_dir: str
-) -> str | None:
-    """Resolve the ``iverilog`` binary for the counterexample-replay path
-    (issue #2423), via ``request.iverilog_binary`` -> ``$KLT_IVERILOG_BINARY``
-    -> ``iverilog`` on ``PATH``. ``required=False``: unlike
-    :func:`_resolve_yosys_binary`, a bare ``iverilog`` genuinely absent from
-    ``PATH`` (no override given) is not an application error here -- it is
-    ``run_replay_backend``'s own long-standing "simulator not installed"
-    degrade to a diagnostic, which this function must not disturb. An
-    *explicitly-named* override that is not runnable still raises
-    (never a silent fallback), exactly like every other tool this issue
-    covers."""
-    return resolve_tool_binary(
-        "iverilog",
-        request_doc,
-        option_key="iverilog_binary",
-        option_label="request.iverilog_binary",
-        env_var=_IVERILOG_BINARY_ENV_VAR,
-        request_dir=request_dir,
-        fallback_names=_IVERILOG_BINARY_NAMES,
-        error_cls=EquivError,
-        install_hint="Install Icarus Verilog (https://steveicarus.github.io/iverilog/).",
-        required=False,
-    )
-
-
-def resolve_vvp_binary(request_doc: dict[str, Any], request_dir: str) -> str | None:
-    """Resolve the ``vvp`` binary for the counterexample-replay path (issue
-    #2423) -- the ``vvp`` counterpart of :func:`resolve_iverilog_binary`;
-    see that function's docstring for the shared ``required=False``
-    rationale."""
-    return resolve_tool_binary(
-        "vvp",
-        request_doc,
-        option_key="vvp_binary",
-        option_label="request.vvp_binary",
-        env_var=_VVP_BINARY_ENV_VAR,
-        request_dir=request_dir,
-        fallback_names=_VVP_BINARY_NAMES,
-        error_cls=EquivError,
-        install_hint="Install Icarus Verilog (https://steveicarus.github.io/iverilog/).",
-        required=False,
-    )
-
-
-def run_replay_backend(
-    *,
-    backend: str,
-    netlist_path: str,
-    tb_path: str,
-    output_dir: str,
-    stem: str,
-    request_doc: dict[str, Any],
-    request_dir: str,
-) -> tuple[str | None, str | None, dict[str, str | None]]:
-    """Compile and run the generated replay testbench ``tb_path`` against
-    the flattened ``netlist_path`` under ``backend``.
-
-    Returns ``(stdout, failure_message, binaries)``: ``(stdout, None, ...)``
-    on a completed run, or ``(None, message, ...)`` naming exactly why the
-    replay could not be completed (missing binary, compile timeout, compile
-    error, run failure). ``binaries`` is ``{"iverilog_binary": ...,
-    "vvp_binary": ...}`` for the ``iverilog`` backend (``None`` for whichever
-    of the two never got resolved/attempted), or ``{}`` for ``verilator``
-    (issue #2423 adds no override for that backend -- see this module's own
-    docstring, "Replay backend").
-
-    Never raises for a plain "not installed" absence -- an unavailable
-    backend is reported as unavailable, never fabricated, per this repo's
-    own convention -- **except** when ``request.iverilog_binary``/
-    ``request.vvp_binary`` (or their ``$KLT_*_BINARY`` env var counterparts)
-    explicitly names a binary that turns out not to be runnable: that one
-    case *does* raise :class:`EquivError` (issue #2423, mirrors
-    ``lvs_netgen._resolve_netgen_binary``'s "never a silent fallback" rule)
-    rather than silently degrading to the same diagnostic a simple absence
-    produces -- an override the caller believes is in force but is not
-    would otherwise go unnoticed.
-    """
-    if backend == "verilator":
-        mdir = os.path.join(output_dir, f"{stem}_verilator")
-        exe_name = f"{stem}_verilator_bin"
-        compile_cmd = [
-            "verilator",
-            "--binary",
-            # Yosys-written netlists routinely trip Verilator *lint*
-            # warnings (module name vs. file name, unused signals) that say
-            # nothing about the replayed values; the replay is a value
-            # check, not a lint gate. Real errors still fail the compile.
-            "-Wno-fatal",
-            "--top-module",
-            "equiv_tb",
-            "--Mdir",
-            mdir,
-            "-o",
-            exe_name,
-            netlist_path,
-            tb_path,
-        ]
-        compile_tool = "verilator"
-        compile_timeout_s = _VERILATOR_COMPILE_TIMEOUT_S
-        run_cmd = [os.path.join(mdir, exe_name)]
-        run_tool = "the verilator --binary executable"
-        binaries: dict[str, str | None] = {}
-    else:
-        iverilog_binary = resolve_iverilog_binary(request_doc, request_dir)
-        vvp_binary = resolve_vvp_binary(request_doc, request_dir)
-        binaries = {"iverilog_binary": iverilog_binary, "vvp_binary": vvp_binary}
-        if iverilog_binary is None:
-            return (
-                None,
-                "iverilog not found on $PATH -- counterexample reported by "
-                "the solver only, not independently confirmed by simulation",
-                binaries,
-            )
-        vvp_path = os.path.join(output_dir, f"{stem}.vvp")
-        compile_cmd = [iverilog_binary, "-g2012", "-o", vvp_path, netlist_path, tb_path]
-        compile_tool = "iverilog"
-        compile_timeout_s = _IVERILOG_COMPILE_TIMEOUT_S
-        if vvp_binary is None:
-            return (
-                None,
-                "vvp not found on $PATH -- counterexample reported by the "
-                "solver only, not independently confirmed by simulation",
-                binaries,
-            )
-        run_cmd = [vvp_binary, vvp_path]
-        run_tool = "vvp"
-
-    try:
-        compiled = subprocess.run(
-            compile_cmd,
-            capture_output=True,
-            text=True,
-            timeout=compile_timeout_s,
-        )
-    except FileNotFoundError:
-        return (
-            None,
-            f"{compile_tool} not found on $PATH -- counterexample "
-            "reported by the solver only, not independently confirmed "
-            "by simulation",
-            binaries,
-        )
-    except subprocess.TimeoutExpired:
-        return (
-            None,
-            f"{compile_tool} did not complete within {compile_timeout_s}s "
-            "while compiling the counterexample-confirmation testbench",
-            binaries,
-        )
-
-    if compiled.returncode != 0:
-        tail = (compiled.stderr or compiled.stdout).strip()[-500:]
-        return (
-            None,
-            f"{compile_tool} failed to compile the counterexample-"
-            f"confirmation testbench: {tail}",
-            binaries,
-        )
-
-    try:
-        ran = subprocess.run(
-            run_cmd, capture_output=True, text=True, timeout=_REPLAY_RUN_TIMEOUT_S
-        )
-    except (FileNotFoundError, subprocess.TimeoutExpired, OSError) as exc:
-        return (
-            None,
-            f"could not run confirmation testbench with {run_tool}: {exc}",
-            binaries,
-        )
-
-    return (ran.stdout or "", None, binaries)
 
 
 def _parse_replay_outputs(stdout: str) -> tuple[dict[str, str], dict[str, str]]:
@@ -503,6 +253,62 @@ def replay_evidence_is_untrustworthy(counterexample: dict[str, Any]) -> bool:
     ] is False or replay_backends_disagreed(counterexample)
 
 
+def _run_cross_check_replay(
+    *,
+    counterexample: dict[str, Any],
+    canonical_backend: str,
+    cross_backend: str,
+    sequential: bool,
+    by_time: dict[Any, dict[str, Any]],
+    confirmed: bool,
+    run: Callable[[str], tuple[str | None, str | None, dict[str, str | None]]],
+    confirms: Callable[[dict[str, Any]], bool],
+    parse_outputs: Callable[[str], tuple[dict[str, Any], dict[Any, dict[str, Any]]]],
+    diagnostics: list[dict[str, str]],
+) -> None:
+    """The ``sim_backend: "both"`` cross-check half of
+    :func:`run_counterexample_confirmation`: replay through ``cross_backend``,
+    compare against the canonical replay's ``by_time`` outputs, and record the
+    agreement (or a warning when the cross-check backend could not run)."""
+    cross_stdout, cross_failure, _cross_binaries = run(cross_backend)
+    if cross_stdout is None:
+        counterexample["simulation_cross_check"] = cross_check_block(
+            cross_backend, sequential=sequential
+        )
+        diagnostics.append(
+            {
+                "severity": "warning",
+                "code": "sim_backend_cross_check_unavailable",
+                "message": f"{cross_failure} -- the canonical {canonical_backend} "
+                "replay above stands unchanged",
+            }
+        )
+        return
+    cross_fields, cross_by_time = parse_outputs(cross_stdout)
+    cross_check = cross_check_block(cross_backend, sequential=sequential)
+    cross_check.update(cross_fields)
+    mismatches: list[dict[str, Any]] = []
+    for time_value in sorted(set(by_time) | set(cross_by_time)):
+        mismatches.extend(
+            compare_replay_outputs(
+                canonical=by_time.get(time_value, {"gold": {}, "gate": {}}),
+                cross=cross_by_time.get(time_value, {"gold": {}, "gate": {}}),
+                cross_four_state=SIM_BACKEND_FOUR_STATE[cross_backend],
+                cycle=time_value if sequential else None,
+            )
+        )
+    record_cross_check_agreement(
+        counterexample=counterexample,
+        cross_check=cross_check,
+        canonical_backend=canonical_backend,
+        cross_backend=cross_backend,
+        canonical_confirmed=confirmed,
+        cross_confirmed=confirms(cross_fields),
+        mismatches=mismatches,
+        diagnostics=diagnostics,
+    )
+
+
 def run_counterexample_confirmation(
     *,
     counterexample: dict[str, Any],
@@ -583,38 +389,16 @@ def run_counterexample_confirmation(
         )
     if cross_backend is None:
         return
-    cross_stdout, cross_failure, _cross_binaries = _run(cross_backend)
-    if cross_stdout is None:
-        counterexample["simulation_cross_check"] = cross_check_block(
-            cross_backend, sequential=sequential
-        )
-        _warn(
-            "sim_backend_cross_check_unavailable",
-            f"{cross_failure} -- the canonical {canonical_backend} replay "
-            "above stands unchanged",
-        )
-        return
-    cross_fields, cross_by_time = parse_outputs(cross_stdout)
-    cross_check = cross_check_block(cross_backend, sequential=sequential)
-    cross_check.update(cross_fields)
-    mismatches: list[dict[str, Any]] = []
-    for time_value in sorted(set(by_time) | set(cross_by_time)):
-        mismatches.extend(
-            compare_replay_outputs(
-                canonical=by_time.get(time_value, {"gold": {}, "gate": {}}),
-                cross=cross_by_time.get(time_value, {"gold": {}, "gate": {}}),
-                cross_four_state=SIM_BACKEND_FOUR_STATE[cross_backend],
-                cycle=time_value if sequential else None,
-            )
-        )
-    record_cross_check_agreement(
+    _run_cross_check_replay(
         counterexample=counterexample,
-        cross_check=cross_check,
         canonical_backend=canonical_backend,
         cross_backend=cross_backend,
-        canonical_confirmed=confirmed,
-        cross_confirmed=_confirms(cross_fields),
-        mismatches=mismatches,
+        sequential=sequential,
+        by_time=by_time,
+        confirmed=confirmed,
+        run=_run,
+        confirms=_confirms,
+        parse_outputs=parse_outputs,
         diagnostics=diagnostics,
     )
 
@@ -698,29 +482,3 @@ def build_testbench(counterexample: dict[str, Any]) -> str:
     lines.append("  end")
     lines.append("endmodule")
     return "\n".join(lines) + "\n"
-
-
-def sim_backend_version(backend: str, binary: str | None = None) -> str | None:
-    """The replay ``backend``'s own reported version string, or ``None``
-    when it is not installed / does not report one -- the per-backend
-    generalisation of the old ``iverilog -V``-only probe, mirroring
-    ``functional_verification.py``'s ``_ENGINE_VERSION_COMMANDS`` table.
-
-    ``binary`` (issue #2423), when given, replaces the version command's own
-    bare tool name with the resolved absolute path the caller actually
-    invoked for compile/run -- so a ``request.iverilog_binary``/
-    ``$KLT_IVERILOG_BINARY`` override never reports the bare-PATH
-    ``iverilog``'s version (or ``None``) for a replay that used a different
-    build. Left ``None`` (the default) for the ``verilator`` backend, which
-    this issue's scope does not add an override for.
-    """
-    command, pattern = _SIM_BACKEND_VERSION_COMMANDS[backend]
-    if binary is not None:
-        command = [binary, *command[1:]]
-    try:
-        completed = subprocess.run(command, capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    text = (completed.stdout or "") + (completed.stderr or "")
-    match = pattern.search(text)
-    return match.group(1) if match else None

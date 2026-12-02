@@ -236,14 +236,6 @@
       "lines": 708
     },
     {
-      "path": "src/klayout_tools/equiv_replay.py",
-      "lines": 727
-    },
-    {
-      "path": "src/klayout_tools/equiv_sequential.py",
-      "lines": 1185
-    },
-    {
       "path": "src/klayout_tools/erc.py",
       "lines": 3010
     },
