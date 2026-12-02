@@ -1912,9 +1912,9 @@ def _reconstruct_runset_request(
     """Issue #2849: replay a ``klayout-runset`` report from its own echo
     (``layout``/``reference``/``top``/``deck_file``/``deck_vars``/``options``;
     a ``$PDK_ROOT/`` ``deck_file`` token is placed here, #8493), on the same
-    standalone ``klayout`` -- no fallback engine. ``reference`` (#5845) is the
-    ``--reference`` counterpart of ``layout``, overriding the echoed path."""
-    layout_spec: dict[str, Any] = {"file": layout or committed.get("layout")}
+    standalone ``klayout``. Both supplied paths override their echoed values."""
+    layout_spec = _layout_abstraction_replay(committed)
+    layout_spec["file"] = layout or committed.get("layout")
     if committed.get("top"):
         layout_spec["top"] = committed["top"]
     reference_spec: dict[str, Any] = {
@@ -2461,7 +2461,7 @@ class _LayoutAbstraction(NamedTuple):
     echo: dict[str, list[str]]
 
 
-def _layout_str_list(layout_spec: dict[str, Any], key: str) -> list[str]:
+def layout_str_list(layout_spec: dict[str, Any], key: str) -> list[str]:
     """``request.layout.<key>`` as a list of strings, ``[]`` when absent or
     ``null``. A bare string is accepted as a one-element list, exactly as
     ``klt extract``'s request document accepts it for the same field
@@ -2506,8 +2506,8 @@ def _parse_layout_abstract_cells(
     is **disclosure-only** there (issue #5842): it only feeds
     ``power_connectivity.excluded_pins`` (two-step disclosure).
     """
-    patterns = _layout_str_list(layout_spec, "abstract_cells")
-    lef_given = _layout_str_list(layout_spec, "abstract_cell_lef")
+    patterns = layout_str_list(layout_spec, "abstract_cells")
+    lef_given = layout_str_list(layout_spec, "abstract_cell_lef")
     on_netlist = "netlist" in layout_spec
     if patterns and on_netlist:
         raise LvsError(

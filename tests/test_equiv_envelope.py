@@ -34,7 +34,9 @@ _STAGE2 = "equiv_seq_stage2.ys"
 #: Issue #8185's register-transition stage runs between the two stages; its
 #: analysis script is reached whenever stage 2 is. The fake Yosys writes no
 #: analysis JSON, so the stage always falls back with one warning ahead of
-#: stage 2's own diagnostics.
+#: stage 2's own diagnostics. Issue #8204: it is reached after a stage-1
+#: timeout too, with its own full budget, so the same warning follows the
+#: killed stage's diagnostic there.
 _TRANSITION = "equiv_seq_transition_analysis.ys"
 _TRANSITION_FALLBACK = {
     "severity": "warning",
@@ -126,6 +128,16 @@ _TIMEOUT_MESSAGE = {
     "60.0s (process killed)",
     _STAGE2: "yosys (stage 2: bounded counterexample search) did not complete "
     "within 60.0s (process killed)",
+}
+
+#: How each timeout diagnostic ends. The combinational and stage-2 timeouts
+#: end the run, so they state its verdict; a stage-1 timeout does not (the
+#: transition proof still runs after it, issue #8204), so it describes the
+#: stage alone.
+_TIMEOUT_SUFFIX = {
+    _EQUIV: " -- proof is inconclusive, not 'equivalent'",
+    _STAGE1: " -- stage 1 supplies no evidence of equivalence",
+    _STAGE2: " -- proof is inconclusive, not 'equivalent'",
 }
 
 
@@ -339,22 +351,32 @@ def test_process_timeout_is_inconclusive_with_empty_logs(
     assert report["status"] == "inconclusive"
     assert report["counterexample"] is None
     # Stage 2 is reached only through the transition stage, whose own
-    # fallback warning precedes the killed stage's diagnostic.
+    # fallback warning precedes the killed stage's diagnostic. After a
+    # stage-1 timeout (issue #8204) that stage runs next, on its own full
+    # budget, so the same warning follows the diagnostic instead.
     before = [_TRANSITION_FALLBACK] if script == _STAGE2 else []
-    assert report["diagnostics"] == before + [
-        {
-            "severity": "error",
-            "code": "process_timeout",
-            "message": _TIMEOUT_MESSAGE[script]
-            + " -- proof is inconclusive, not 'equivalent'",
-        }
-    ]
+    after = [_TRANSITION_FALLBACK] if script == _STAGE1 else []
+    assert (
+        report["diagnostics"]
+        == before
+        + [
+            {
+                "severity": "error",
+                "code": "process_timeout",
+                "message": _TIMEOUT_MESSAGE[script] + _TIMEOUT_SUFFIX[script],
+            }
+        ]
+        + after
+    )
     equiv_dir = tmp_path / ".klt" / "equiv"
     assert sorted(path.name for path in equiv_dir.glob("*.log")) == sorted(
         {Path(name).with_suffix(".log").name for name in fake.scripts}
     )
     assert (equiv_dir / log).read_text(encoding="utf-8") == ""
     if script == _STAGE1:
+        assert fake.scripts == [_STAGE1, _TRANSITION]
+        assert report["transition_check"]["status"] == "inconclusive"
+        assert report["transition_check"]["elapsed_s"] >= 0.0
         record = json.loads(
             (equiv_dir / "stage1.commit.json").read_text(encoding="utf-8")
         )

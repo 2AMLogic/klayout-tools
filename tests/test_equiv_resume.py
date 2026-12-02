@@ -48,6 +48,7 @@ import pytest
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import _paths as paths_module
 from klayout_tools import equiv, equiv_sequential, equiv_stage
+from klayout_tools._report_verify import strip_keys
 from klayout_tools.cli import main
 from klayout_tools.equiv import (
     EquivError,
@@ -185,13 +186,8 @@ Found a total of 1 unproven $equiv cells.
 
 HAVE_YOSYS = shutil.which("yosys") is not None
 
-#: The envelope fields two runs of the same request are *allowed* to differ
-#: in: wall-clock bookkeeping and the additive resume block (present only
-#: when --resume was requested). Everything else -- status, counterexample,
-#: diagnostics, artifacts, provenance hashes -- must be identical between an
-#: uninterrupted run and an interrupted-then-resumed one. This is issue
-#: #2280's "byte-identical (or drifts only in declared fields)" criterion,
-#: stated as code.
+#: Exclude elapsed time at any nesting depth and the optional resume block.
+#: All other fields in the control report must match the resumed report.
 _DECLARED_RUN_SCOPED_FIELDS = ("elapsed_s", "resume")
 
 
@@ -240,10 +236,10 @@ def _assert_verdict_identical(resumed: dict, control: dict) -> None:
     :data:`_DECLARED_RUN_SCOPED_FIELDS` must match between an
     interrupted-then-resumed run and an uninterrupted control run."""
     assert set(resumed) >= set(control) - set(_DECLARED_RUN_SCOPED_FIELDS)
-    for key, value in control.items():
-        if key in _DECLARED_RUN_SCOPED_FIELDS:
-            continue
-        assert resumed[key] == value, f"envelope field {key!r} drifted on resume"
+    run_scoped = frozenset(_DECLARED_RUN_SCOPED_FIELDS)
+    stripped = strip_keys(resumed, run_scoped)
+    for key, value in strip_keys(control, run_scoped).items():
+        assert stripped[key] == value, f"envelope field {key!r} drifted on resume"
 
 
 class _RecordingYosys:
