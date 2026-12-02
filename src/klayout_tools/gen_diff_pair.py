@@ -21,6 +21,10 @@ from .gen_diff_pair_strap import (
     _strap_layout_um,
 )
 
+# Strapped pairs are supported on SKY130, whose poly.space.1 rule applies
+# between the lower row's gate landing pad and the upper row's gate endcap.
+_SKY130_POLY_SPACE_UM = 0.210
+
 
 def _diff_pair_layout(
     w_um: float,
@@ -144,6 +148,11 @@ def _diff_pair_layout(
     row_pitch = unit["bbox_height_um"] + row_spacing_um
     col_pitch, pitch_x_clamped = _clamp_pitch_override(pitch_x_um, min_col_pitch)
 
+    if strap_splits:
+        poly = unit["boxes_um"]["poly"]
+        poly_height_um = max(box[3] for box in poly) - min(box[1] for box in poly)
+        row_pitch = max(row_pitch, poly_height_um + _SKY130_POLY_SPACE_UM)
+
     dummy_ext_um = dummy * col_pitch
     left_ext_um = max(dummy_ext_um, _STRAP_MARGIN_LEFT_UM if strap_splits else 0.0)
     right_ext_um = max(dummy_ext_um, _STRAP_MARGIN_RIGHT_UM if strap_splits else 0.0)
@@ -184,7 +193,7 @@ def _diff_pair_layout(
     # True units' footprint at any pitch (#5764): the old shortcut only
     # equals this at the default pitch (`col_pitch == min_col_pitch`).
     core_w = (splits - 1) * col_pitch + unit["total_len_um"]
-    core_h = 2 * row_pitch - row_spacing_um
+    core_h = cells[-1]["y0_um"] + unit["bbox_height_um"]
     core_w += left_ext_um + right_ext_um
 
     strap = None

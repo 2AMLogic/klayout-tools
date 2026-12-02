@@ -10,6 +10,7 @@ net identity, mirroring `test_gen.py`'s own diff_pair coverage.
 
 import itertools
 import re
+from collections import Counter
 
 import pytest
 
@@ -218,6 +219,51 @@ def test_gen_list_documents_strap_splits():
     generator = next(g for g in report["generators"] if g["name"] == "diff_pair")
     strap = next(p for p in generator["params"] if p["name"] == "strap_splits")
     assert "strap" in strap["description"].lower()
+
+
+@pytest.mark.parametrize(
+    ("spacing_um", "pitch_um"),
+    [(0, 4.350), (0.205, 4.350), (0.210, 4.350), (0.400, 4.540)],
+)
+def test_strapped_row_spacing_keeps_gates_separate(
+    tmp_path, pdk_root, spacing_um, pitch_um
+):
+    import klayout.db as kdb
+
+    generate(
+        _strap_request(
+            tmp_path,
+            pdk_root,
+            {
+                "w_um": 2.35,
+                "row_spacing_um": spacing_um,
+                "flavor": "nfet",
+                "voltage_flavor": "hvi",
+                "strap_splits": True,
+                "add_guard_ring": True,
+            },
+        )
+    )
+    gds = tmp_path / "dp_strap.gds"
+    drc = run_drc(str(gds), "sky130")
+    assert drc["status"] == "clean", drc["rule_counts"]
+
+    extracted = run_extract(str(gds), "sky130")
+    assert extracted["device_count"] == 4
+    spice = gds.with_suffix(".spice").read_text()
+    devices = [line.split() for line in spice.splitlines() if line.startswith("M$")]
+    assert len(devices) == 4
+    assert all(device[5] == "nfet" for device in devices)
+    gate_counts = Counter(device[2] for device in devices)
+    assert sorted(gate_counts.values()) == [2, 2], gate_counts
+    assert len({net for device in devices for net in device[1:4]}) == 6
+
+    # Measure row pitch on the generated diffusion rectangles (sky130 diff.drawing).
+    layout = kdb.Layout()
+    layout.read(str(gds))
+    diffusion = kdb.Region(layout.top_cell().begin_shapes_rec(layout.layer(65, 20)))
+    lower, upper = sorted({box.bbox().bottom for box in diffusion.each()})
+    assert (upper - lower) * layout.dbu == pytest.approx(pitch_um)
 
 
 # --- DRC + extraction (issue #5557's acceptance matrix) ------------------------
