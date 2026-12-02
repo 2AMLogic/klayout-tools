@@ -190,11 +190,9 @@ from .gen_compose import GenComposeError, compose, translate_bbox
 from .layout_plan_diff_pair import apply_diff_pair_unit_w_um, apply_strap_splits
 from .layout_plan_fields import ingest_netlist, parse_netlist
 from .layout_plan_ports import (
-    _netlist_derived_size_params,
     apply_derived_flavors,
     apply_gate_contact,
-    cap_array_draws_bank,
-    cap_plate_from_digest,
+    derive_group_size_params,
     device_owned_port_names,
     diff_pair_leg_error,
     extract_raw_params_by_id,
@@ -368,65 +366,13 @@ def _resolve_group_params(
     between the two surfaced as a ``warnings[]`` entry (never silent, per
     the spike's own precedence rule).
 
-    A ``cap_array`` group's plate is solved from the digest capacitor's
-    ``A``/``P`` (:func:`~klayout_tools.layout_plan_ports.cap_plate_from_digest`);
-    when nothing is derivable, or the group draws a bank (``connect="parallel"``
-    / ``stack`` > 1, whose netlist device is the whole bank), the generator
-    default stays and a ``warnings[]`` entry says so (issue #8615).
+    The derivation (including the ``cap_array`` plate solve and its bank /
+    not-derivable ``warnings[]``, issue #8615) is
+    :func:`~klayout_tools.layout_plan_ports.derive_group_size_params`.
     """
-    warnings: list[str] = []
-    derived: dict[str, float] = {}
-    # A bank is *one* two-terminal netlist device of `num x C_unit`: its
-    # `A`/`P` describe the whole bank, not the unit plate -- derive nothing,
-    # and warn once per group (below) when it declares a device.
-    cap_bank = group["generator"] == "cap_array" and cap_array_draws_bank(overrides)
-    saw_digest_device = False
-
-    for device_ref in group["devices"]:
-        key = (device_ref["name"], device_ref["device_class"])
-        digest_device = digest_devices_by_key.get(key)
-        if digest_device is None:
-            continue
-        saw_digest_device = True
-        if group["generator"] == "cap_array":
-            # `_netlist_derived_size_params` knows this branch too; the
-            # solve's reason is needed for the warning, so call its source.
-            size_params, plate_problem = (
-                ({}, None)
-                if cap_bank
-                else cap_plate_from_digest(digest_device["params"])
-            )
-            if plate_problem is not None:
-                warnings.append(
-                    f"device_groups (id '{group['id']}'): plate size not derived "
-                    f"for cap_array device '{device_ref['name']}' -- "
-                    f"{plate_problem}; the generator default (or a params "
-                    "override) applies"
-                )
-        else:
-            size_params = _netlist_derived_size_params(
-                group["generator"], digest_device["params"]
-            )
-        for gen_param, value in size_params.items():
-            if gen_param not in derived:
-                derived[gen_param] = value
-            elif abs(derived[gen_param] - value) > 1e-9:
-                warnings.append(
-                    f"device_groups (id '{group['id']}'): devices disagree on "
-                    f"netlist-derived '{gen_param}' (device '{device_ref['name']}' "
-                    f"reports {value}, an earlier device in this group already "
-                    f"resolved {derived[gen_param]}) -- using {derived[gen_param]}"
-                )
-
-    if cap_bank and saw_digest_device:
-        warnings.append(
-            f"device_groups (id '{group['id']}'): plate size not derived from "
-            "the netlist -- cap_array with connect='parallel' or stack > 1 "
-            "draws its declared device(s) as one shared-plate bank whose A/P "
-            "describe the whole bank, not a unit plate; set "
-            "params.plate_w_um/plate_h_um explicitly (the generator default "
-            "applies otherwise)"
-        )
+    derived, warnings = derive_group_size_params(
+        group, digest_devices_by_key, overrides
+    )
 
     resolved: dict[str, Any] = dict(derived)
     # gate_contact (#5093): derived from gate-net fan-out; overrides win below.
