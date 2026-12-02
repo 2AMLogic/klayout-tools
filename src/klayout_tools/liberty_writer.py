@@ -7,7 +7,7 @@ Nothing in this tree emitted Liberty before this module. ``klt sta``,
 ``native/statime/src/liberty.rs`` *parses* one (its ``Table2D``/``Pin``/
 ``Cell`` model, consumed by ``nldm.rs``'s bilinear interpolation) -- both
 read-only. This module is the counterpart: plain data in (the dataclasses
-below), Liberty text out.
+in :mod:`klayout_tools.liberty_writer_model`), Liberty text out.
 
 **Why the writer is Python and not Rust.** The obvious alternative was to
 extend ``native/statime/src/liberty.rs`` with a serialiser beside its
@@ -26,20 +26,13 @@ here means the emission path has no Rust toolchain dependency at all, so
 than "cannot emit" on a machine with no built extension.
 
 Scope: exactly the NLDM subset ``klt characterize`` emits -- library-level
-units/thresholds/operating conditions, one ``lu_table_template`` (plus one
-``power_lut_template`` when any cell carries power tables), per-cell
-``cell_leakage_power`` and per-state ``leakage_power()`` groups, and
-per-cell pins carrying ``direction``, ``capacitance`` (plus the
-``rise_capacitance``/``fall_capacitance`` split, issue #2512), ``function``,
-combinational ``timing()`` groups with
-``cell_rise``/``cell_fall``/``rise_transition``/``fall_transition``, and
-``internal_power()`` groups with ``rise_power``/``fall_power`` (issue #2503
-added the power groups and multi-cell libraries). No sequential-cell
-constraint arcs (``setup_*``/``hold_*``), no ``bus``/``bundle`` pins, no
-``when``-qualified arc splitting, no input-pin (hidden) internal power.
-Those are deliberate omissions, not of the format -- a consumer of this
-module should not read the absence of a group as an assertion about the
-cell.
+units, thresholds and operating conditions, lookup table templates, and
+per-cell leakage power. Pins carry direction, capacitance (including the
+rise/fall split), output function, and internal power. Timing groups cover
+combinational and clock-to-output delays, forced async ``preset``/``clear``
+arcs, and setup/hold and recovery/removal constraints. Bus and bundle pins,
+``when``-qualified timing arcs, and hidden input-pin power are outside this
+subset.
 
 Every number is rendered through :func:`format_number` (``%.<n>g``, default
 6 significant digits) rather than ``repr``/``str``: a fixed-precision
@@ -50,255 +43,48 @@ anything a caller may commit.
 
 from __future__ import annotations
 
-import math
-from dataclasses import dataclass, field
+from collections.abc import Callable
 
-from .liberty_render_pin import TIMING_SENSES as _TIMING_SENSES
-from .liberty_render_pin import (
+from .liberty_writer_model import (
+    DEFAULT_PRECISION,
+    DIRECTIONS,
+    TIMING_SENSES,
+    Cell,
     ConstraintArc,
-    constraint_template_lines,
-    render_arc,
-    render_constraint,
-    render_pin_capacitance,
+    InternalPower,
+    LeakagePower,
+    LibertyWriteError,
+    Library,
+    OperatingConditions,
+    Pin,
+    Table2D,
+    Thresholds,
+    TimingArc,
+    format_number,
 )
 
-#: Significant digits every rendered number carries. Matches the precision
-#: IHP's own ``sg13g2_stdcell`` ``.lib`` views use for table values, and is
-#: well inside double precision for the picosecond-scale delays this writer
-#: emits.
-DEFAULT_PRECISION = 6
-
-#: Recognised ``timing_sense`` values, re-exported from where
-#: :func:`liberty_render_pin.render_arc` validates them.
-TIMING_SENSES = _TIMING_SENSES
-
-#: Recognised ``direction`` values for a :class:`Pin`. ``inout`` is accepted
-#: for completeness (the reader models it) but ``klt characterize`` never
-#: emits one in this increment.
-DIRECTIONS = ("input", "output", "inout")
-
-
-class LibertyWriteError(Exception):
-    """Raised when the data handed to :func:`render_library` cannot be
-    rendered as a well-formed Liberty file -- a non-finite table value, a
-    table whose ``values`` shape disagrees with its indices, an unknown
-    ``timing_sense``/``direction``, or an empty index axis.
-
-    This is deliberately a hard error rather than a best-effort render: a
-    ``.lib`` with a ragged ``values`` block parses structurally (the reader
-    is a generic group/attribute parser) and then silently interpolates
-    against the wrong grid, which is far worse than refusing to write it.
-    """
-
-
-def format_number(value: float, *, precision: int = DEFAULT_PRECISION) -> str:
-    """Render ``value`` as a Liberty numeric literal.
-
-    Uses ``%.<precision>g``, which is deterministic for a given double on
-    every conforming host (no ``pow``/``exp`` in the conversion path), and
-    normalises the two textual forms that are legal C but awkward in
-    Liberty: a bare ``-0`` becomes ``0``, and an exponent keeps its ``e``
-    lowercase. Raises :class:`LibertyWriteError` for a non-finite value --
-    ``nan``/``inf`` would render as an identifier the reader's number parser
-    silently drops, turning a failed measurement into a *missing* table
-    entry rather than a visible error.
-    """
-    if not math.isfinite(value):
-        raise LibertyWriteError(
-            f"cannot render non-finite Liberty value {value!r} -- a failed or "
-            "unextractable measurement must be reported as an error, never "
-            "written into a lookup table"
-        )
-    text = f"{float(value):.{precision}g}"
-    if text in ("-0", "-0.0"):
-        return "0"
-    return text
-
-
-@dataclass(frozen=True)
-class Table2D:
-    """One NLDM 2D lookup table.
-
-    ``index_1`` is the input net transition axis in the library's time unit,
-    ``index_2`` the total output net capacitance axis in its capacitance
-    unit, and ``values`` is row-major over ``index_1`` (one row per
-    ``index_1`` entry, one column per ``index_2`` entry) -- the same
-    orientation ``native/statime/src/liberty.rs``'s ``Table2D`` reads and
-    ``nldm.rs`` interpolates over.
-    """
-
-    index_1: tuple[float, ...]
-    index_2: tuple[float, ...]
-    values: tuple[tuple[float, ...], ...]
-
-    def validate(self, where: str) -> None:
-        """Raise :class:`LibertyWriteError` unless this table's ``values``
-        block is a full ``len(index_1) x len(index_2)`` rectangle."""
-        if not self.index_1 or not self.index_2:
-            raise LibertyWriteError(
-                f"{where}: an NLDM table needs a non-empty index_1 and index_2 axis"
-            )
-        if len(self.values) != len(self.index_1):
-            raise LibertyWriteError(
-                f"{where}: table has {len(self.values)} value rows but "
-                f"{len(self.index_1)} index_1 entries"
-            )
-        for row_index, row in enumerate(self.values):
-            if len(row) != len(self.index_2):
-                raise LibertyWriteError(
-                    f"{where}: value row {row_index} has {len(row)} entries "
-                    f"but index_2 declares {len(self.index_2)}"
-                )
-
-
-@dataclass(frozen=True)
-class TimingArc:
-    """One ``timing()`` group on an output pin.
-
-    A combinational or clock-to-output arc carries all four tables. A
-    **forced** arc -- an async ``preset``/``clear`` pin driving the output to
-    a level and holding it there (issue #5520) -- has only one direction to
-    measure, so the opposite pair is ``None``: absent because it was not
-    measured, never fabricated. At least one table must be present.
-    """
-
-    related_pin: str
-    timing_sense: str
-    cell_rise: Table2D | None
-    cell_fall: Table2D | None
-    rise_transition: Table2D | None
-    fall_transition: Table2D | None
-    timing_type: str = "combinational"
-
-
-@dataclass(frozen=True)
-class InternalPower:
-    """One ``internal_power()`` group on an output pin: the internal
-    (non-load) switching energy per output edge, in the library's energy
-    unit (``voltage_unit**2 * capacitive_load_unit`` -- pJ for 1 V / 1 pF),
-    over the same ``input_net_transition`` x ``total_output_net_capacitance``
-    axes as the timing tables."""
-
-    related_pin: str
-    rise_power: Table2D
-    fall_power: Table2D
-
-
-@dataclass(frozen=True)
-class LeakagePower:
-    """One ``leakage_power()`` group: the static power of one input state,
-    in the library's ``leakage_power_unit``."""
-
-    when: str
-    value: float
-
-
-@dataclass(frozen=True)
-class Pin:
-    """One ``pin()`` group.
-
-    ``capacitance_pf`` renders the bare ``capacitance`` attribute;
-    ``rise_capacitance_pf``/``fall_capacitance_pf`` render the per-edge
-    split beside it (issue #2512), which is the shape IHP's own
-    ``sg13g2_stdcell`` uses and whose mean is exactly its ``capacitance``.
-
-    **The split wins where both are present**:
-    ``native/statime/src/liberty.rs``'s ``parse_pin`` resolves
-    ``(Some(rise), Some(fall), _) => (rise + fall) / 2`` *before* it looks at
-    the bare attribute. So a caller-supplied scalar override must be emitted
-    on its own -- pairing it with a measured split would silently discard the
-    override. :mod:`klayout_tools.characterize` enforces exactly that.
-    """
-
-    name: str
-    direction: str
-    capacitance_pf: float | None = None
-    function: str | None = None
-    max_capacitance_pf: float | None = None
-    rise_capacitance_pf: float | None = None
-    fall_capacitance_pf: float | None = None
-    arcs: tuple[TimingArc, ...] = ()
-    internal_power: tuple[InternalPower, ...] = ()
-    constraints: tuple[ConstraintArc, ...] = ()
-
-
-@dataclass(frozen=True)
-class Cell:
-    """One ``cell()`` group."""
-
-    name: str
-    pins: tuple[Pin, ...]
-    area: float | None = None
-    #: ``cell_leakage_power`` in the library's ``leakage_power_unit``;
-    #: omitted from the file when ``None`` (never fabricated as ``0``).
-    cell_leakage_power: float | None = None
-    leakage_power: tuple[LeakagePower, ...] = ()
-
-
-@dataclass(frozen=True)
-class Thresholds:
-    """The library-level measurement thresholds every table in the file was
-    characterised against.
-
-    Defaults are IHP ``sg13g2_stdcell``'s own (50% delay thresholds, 20/80%
-    slew thresholds, no slew derate) -- which are also the most common
-    open-PDK convention -- so a caller that does not care gets a file whose
-    numbers mean what a reader assumes they mean.
-    """
-
-    input_threshold_pct_rise: float = 50.0
-    input_threshold_pct_fall: float = 50.0
-    output_threshold_pct_rise: float = 50.0
-    output_threshold_pct_fall: float = 50.0
-    slew_lower_threshold_pct_rise: float = 20.0
-    slew_lower_threshold_pct_fall: float = 20.0
-    slew_upper_threshold_pct_rise: float = 80.0
-    slew_upper_threshold_pct_fall: float = 80.0
-    slew_derate_from_library: float = 1.0
-
-
-@dataclass(frozen=True)
-class OperatingConditions:
-    """The single PVT point the file's tables describe."""
-
-    name: str
-    process: float
-    temperature_c: float
-    voltage_v: float
-
-
-@dataclass(frozen=True)
-class Library:
-    """A whole ``.lib`` file's worth of data.
-
-    ``time_unit``/``capacitive_load_unit`` are rendered verbatim into the
-    library header, so every :class:`Table2D` in ``cells`` must already be
-    expressed in those units -- this module converts nothing.
-    """
-
-    name: str
-    operating_conditions: OperatingConditions
-    cells: tuple[Cell, ...]
-    thresholds: Thresholds = field(default_factory=Thresholds)
-    time_unit: str = "1ns"
-    capacitive_load_unit: tuple[float, str] = (1.0, "pf")
-    voltage_unit: str = "1V"
-    current_unit: str = "1uA"
-    leakage_power_unit: str = "1pW"
-    pulling_resistance_unit: str = "1kohm"
-    comment: str | None = None
-    #: Name of the single ``lu_table_template`` every table references. The
-    #: template is emitted from the first table's own axes; Liberty requires
-    #: a table group to name *a* template even when it restates its own
-    #: ``index_1``/``index_2`` (which this writer always does, so a reader
-    #: that ignores templates -- ``statime``'s does -- is unaffected).
-    template_name: str = "klt_char_template"
-    #: Name of the ``power_lut_template`` every ``rise_power``/``fall_power``
-    #: table references. Emitted only when some pin carries an
-    #: ``internal_power`` group.
-    power_template_name: str = "klt_char_power_template"
-    #: ``lu_table_template`` of setup/hold tables (only when a pin has them).
-    constraint_template_name: str = "klt_char_constraint_template"
+__all__ = [
+    "Cell",
+    "ConstraintArc",
+    "DEFAULT_PRECISION",
+    "DIRECTIONS",
+    "InternalPower",
+    "LeakagePower",
+    "LibertyWriteError",
+    "Library",
+    "OperatingConditions",
+    "Pin",
+    "TIMING_SENSES",
+    "Table2D",
+    "Thresholds",
+    "TimingArc",
+    "constraint_template_lines",
+    "format_number",
+    "render_arc",
+    "render_constraint",
+    "render_library",
+    "render_pin_capacitance",
+]
 
 
 def render_library(library: Library, *, precision: int = DEFAULT_PRECISION) -> str:
@@ -391,8 +177,31 @@ def _render_header(library: Library, precision: int) -> list[str]:
         lines.append(f'    index_1 ("{_index_text(power_template.index_1, number)}");')
         lines.append(f'    index_2 ("{_index_text(power_template.index_2, number)}");')
         lines.append("  }")
-    lines.extend(constraint_template_lines(library, number, _index_text))
+    lines.extend(constraint_template_lines(library, number))
     return lines
+
+
+def constraint_template_lines(
+    library: Library, number: Callable[[float], str]
+) -> list[str]:
+    """Derive the ``lu_table_template`` from the first constraint table.
+    A library without constraint tables needs no constraint template."""
+    template = None
+    for cell in library.cells:
+        for pin in cell.pins:
+            for arc in pin.constraints:
+                template = template or arc.rise_constraint or arc.fall_constraint
+    if template is None:
+        return []
+    template.validate(f"library '{library.name}' constraint template source")
+    return [
+        f"  lu_table_template ({library.constraint_template_name}) {{",
+        "    variable_1 : constrained_pin_transition;",
+        "    variable_2 : related_pin_transition;",
+        f'    index_1 ("{_index_text(template.index_1, number)}");',
+        f'    index_2 ("{_index_text(template.index_2, number)}");',
+        "  }",
+    ]
 
 
 def _render_cell(cell: Cell, library: Library, precision: int) -> list[str]:
@@ -413,7 +222,9 @@ def _render_cell(cell: Cell, library: Library, precision: int) -> list[str]:
     return lines
 
 
-def _render_pin(pin: Pin, cell: Cell, library: Library, number) -> list[str]:
+def _render_pin(
+    pin: Pin, cell: Cell, library: Library, number: Callable[[float], str]
+) -> list[str]:
     if pin.direction not in DIRECTIONS:
         raise LibertyWriteError(
             f"cell '{cell.name}' pin '{pin.name}': unknown direction "
@@ -424,23 +235,126 @@ def _render_pin(pin: Pin, cell: Cell, library: Library, number) -> list[str]:
         lines.append(f'      function : "{_escape(pin.function)}";')
     lines.extend(render_pin_capacitance(pin, cell, number))
     for arc in pin.arcs:
-        lines.extend(
-            render_arc(arc, cell, pin, library.template_name, number, _render_table)
-        )
+        lines.extend(render_arc(arc, cell, pin, library.template_name, number))
     for power in pin.internal_power:
         lines.extend(_render_internal_power(power, cell, pin, library, number))
     for constraint in pin.constraints:
         lines.extend(
             render_constraint(
-                constraint,
-                cell,
-                pin,
-                library.constraint_template_name,
-                number,
-                _render_table,
+                constraint, cell, pin, library.constraint_template_name, number
             )
         )
     lines.append("    }")
+    return lines
+
+
+def render_pin_capacitance(
+    pin: Pin, cell: Cell, number: Callable[[float], str]
+) -> list[str]:
+    """The pin's ``capacitance`` attributes, in the order a vendor library
+    writes them (bare, then the rise/fall split, then ``max_capacitance``).
+
+    The split must be whole or absent: ``native/statime``'s reader resolves
+    ``(Some(rise), Some(fall), _)`` to their mean *before* it looks at the
+    bare attribute, so emitting a lone half would have it read as the whole
+    pin capacitance.
+    """
+    if (pin.rise_capacitance_pf is None) != (pin.fall_capacitance_pf is None):
+        raise LibertyWriteError(
+            f"cell '{cell.name}' pin '{pin.name}': rise_capacitance and "
+            "fall_capacitance must be emitted as a pair -- a reader that "
+            "prefers the split (native/statime's does) averages the two, "
+            "so a lone half would be read as the whole"
+        )
+    lines = []
+    for attribute, value in (
+        ("capacitance", pin.capacitance_pf),
+        ("rise_capacitance", pin.rise_capacitance_pf),
+        ("fall_capacitance", pin.fall_capacitance_pf),
+        ("max_capacitance", pin.max_capacitance_pf),
+    ):
+        if value is not None:
+            lines.append(f"      {attribute} : {number(value)};")
+    return lines
+
+
+def render_constraint(
+    arc: ConstraintArc,
+    cell: Cell,
+    pin: Pin,
+    template_name: str,
+    number: Callable[[float], str],
+) -> list[str]:
+    lines = ["      timing () {"]
+    lines.append(f'        related_pin : "{arc.related_pin}";')
+    lines.append(f"        timing_type : {arc.timing_type};")
+    emitted = 0
+    for group, table in (
+        ("rise_constraint", arc.rise_constraint),
+        ("fall_constraint", arc.fall_constraint),
+    ):
+        if table is None:
+            continue
+        table.validate(
+            f"cell '{cell.name}' pin '{pin.name}' {arc.timing_type} "
+            f"from '{arc.related_pin}' {group}"
+        )
+        lines.extend(_render_table(group, table, template_name, number))
+        emitted += 1
+    if not emitted:
+        raise LibertyWriteError(
+            f"cell '{cell.name}' pin '{pin.name}' {arc.timing_type} from "
+            f"'{arc.related_pin}': a constraint arc needs at least one table"
+        )
+    lines.append("      }")
+    return lines
+
+
+def render_arc(
+    arc: TimingArc,
+    cell: Cell,
+    pin: Pin,
+    template_name: str,
+    number: Callable[[float], str],
+) -> list[str]:
+    """One output-pin ``timing()`` group.
+
+    A forced (async ``preset``/``clear``) arc carries only the direction it
+    drives the output in, so a ``None`` table is skipped rather than
+    fabricated -- but an arc with no table at all is an error, not an empty
+    group (issue #5520).
+    """
+    if arc.timing_sense not in TIMING_SENSES:
+        raise LibertyWriteError(
+            f"cell '{cell.name}' pin '{pin.name}' arc from "
+            f"'{arc.related_pin}': unknown timing_sense {arc.timing_sense!r} "
+            f"(expected one of {', '.join(TIMING_SENSES)})"
+        )
+    lines = ["      timing () {"]
+    lines.append(f'        related_pin : "{arc.related_pin}";')
+    lines.append(f"        timing_sense : {arc.timing_sense};")
+    lines.append(f"        timing_type : {arc.timing_type};")
+    emitted = 0
+    for group, table in (
+        ("cell_rise", arc.cell_rise),
+        ("rise_transition", arc.rise_transition),
+        ("cell_fall", arc.cell_fall),
+        ("fall_transition", arc.fall_transition),
+    ):
+        if table is None:
+            continue
+        where = (
+            f"cell '{cell.name}' pin '{pin.name}' arc from '{arc.related_pin}' {group}"
+        )
+        table.validate(where)
+        lines.extend(_render_table(group, table, template_name, number))
+        emitted += 1
+    if not emitted:
+        raise LibertyWriteError(
+            f"cell '{cell.name}' pin '{pin.name}' {arc.timing_type} arc from "
+            f"'{arc.related_pin}': a timing arc needs at least one table"
+        )
+    lines.append("      }")
     return lines
 
 
@@ -449,7 +363,7 @@ def _render_internal_power(
     cell: Cell,
     pin: Pin,
     library: Library,
-    number,
+    number: Callable[[float], str],
 ) -> list[str]:
     lines = ["      internal_power () {"]
     lines.append(f'        related_pin : "{power.related_pin}";')
@@ -471,7 +385,7 @@ def _render_table(
     group: str,
     table: Table2D,
     template_name: str,
-    number,
+    number: Callable[[float], str],
 ) -> list[str]:
     lines = [f"        {group} ({template_name}) {{"]
     lines.append(f'          index_1 ("{_index_text(table.index_1, number)}");')
@@ -489,11 +403,11 @@ def _render_table(
     return lines
 
 
-def _index_text(axis: tuple[float, ...], number) -> str:
+def _index_text(axis: tuple[float, ...], number: Callable[[float], str]) -> str:
     return ", ".join(number(value) for value in axis)
 
 
-def _numberer(precision: int):
+def _numberer(precision: int) -> Callable[[float], str]:
     def number(value: float) -> str:
         return format_number(value, precision=precision)
 

@@ -328,10 +328,6 @@
       "lines": 1421
     },
     {
-      "path": "src/klayout_tools/liberty_writer.py",
-      "lines": 530
-    },
-    {
       "path": "src/klayout_tools/lvs.py",
       "lines": 5425
     },
@@ -433,7 +429,7 @@
     },
     {
       "path": "src/klayout_tools/post_route_sta.py",
-      "lines": 4034
+      "lines": 3908
     },
     {
       "path": "src/klayout_tools/power.py",
@@ -516,10 +512,6 @@
       "lines": 1302
     },
     {
-      "path": "src/klayout_tools/sim_tian.py",
-      "lines": 541
-    },
-    {
       "path": "src/klayout_tools/sim_transfer.py",
       "lines": 948
     },
@@ -534,10 +526,6 @@
     {
       "path": "src/klayout_tools/size.py",
       "lines": 1914
-    },
-    {
-      "path": "src/klayout_tools/size_topology.py",
-      "lines": 1193
     },
     {
       "path": "src/klayout_tools/spice_flatten.py",
