@@ -205,15 +205,19 @@ and the repo root: (1) a `reports/LATEST` pointer file naming the current
 timestamped run directory (`sky130-bandgap`'s convention — the run
 directory often holds several sub-block GDS exports alongside the
 assembled block, e.g. `amp_input_pair.gds`, so a `*_routed*.gds` match,
-excluding `*_inner*`, is preferred when present); (2) failing that, a
-bounded recursive search (3 levels deep, skipping `reports/`, `fixtures/`,
-`drc/`, `lvs/`, `renders/`, `output/` subtrees) for the flatter
-`layout/<block>/<block>.gds` shape `gf180-bandgap` uses. **Refreshing a
-canary's render as its layout advances is just re-running the same
-command** — no separate refresh mechanism exists or is needed; see
-`scripts/ingest-canary.py`'s module docstring for the full detection logic
-and `tests/test_ingest_canary.py::test_full_ingest_real_public_canary_with_layout`
-for the real-network regression coverage of both repos' current shapes.
+excluding `*_inner*`, is preferred when present — and the first pointer
+that resolves is final, so a run with no usable GDS leaves the block
+`in design` rather than borrowing a sibling block's run); (2) failing
+that, a bounded recursive search (3 levels deep, skipping `reports/`,
+`fixtures/`, `drc/`, `lvs/`, `renders/`, `output/` subtrees) for the
+flatter `layout/<block>/<block>.gds` shape `gf180-bandgap` uses.
+**Refreshing a canary's render as its layout advances is just re-running
+the same command** — no separate refresh mechanism exists or is needed; see
+`scripts/ingest-canary.py`'s module docstring for the full detection logic,
+`tests/test_ingest_canary.py::test_full_ingest_real_public_canary_with_layout`
+for the real-network regression coverage of gf180-bandgap's current shape,
+and `tests/test_ingest_canary_latest_pointer.py` for the pointer rules and
+sky130-bandgap's live ingest.
 
 **Sim-evidence cards for pre-layout blocks.** A canary with no GDS
 findable this way (or a future wave-1+ canary that hasn't reached layout

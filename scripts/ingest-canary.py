@@ -54,15 +54,15 @@ Once a block's layout lands, this upgrades the entry to a normal
 `"ok"`/`"partial"` metrics record (layer/cell counts via the same `klt
 layers`/`klt cells` library functions `klt layout-metrics` uses) plus a
 fresh `renders.overview` render and `downloadable: true` -- same slug, same
-card, no hand-editing of `layout.json`. Both `sky130-bandgap` and
-`gf180-bandgap` exercise this path against their real, committed routed GDS
-as of issue #896 (`bandgap_core_routed.gds` under sky130-bandgap's
-`reports/LATEST`-pointed run directory, and `bandgap_top.gds` under
-gf180-bandgap's flatter `layout/bandgap_top/`) -- see
+card, no hand-editing of `layout.json`. `gf180-bandgap` exercises this path
+against its real, committed routed GDS as of issue #896 (`bandgap_top.gds`
+under its flatter `layout/bandgap_top/`); sky130-bandgap's own current
+`reports/LATEST`-pointed run directory is GDS-less as of issue #8586 -- see
 `tests/test_ingest_canary.py::test_gds_found_upgrades_to_ok_status` for the
-synthetic-fixture unit coverage and
+synthetic-fixture unit coverage,
 `test_full_ingest_real_public_canary_with_layout` for the real-network
-integration coverage of both shapes.
+integration coverage, and `tests/test_ingest_canary_latest_pointer.py` for
+the pointer-resolution rules (including sky130-bandgap's live ingest).
 
 `sim/` evidence is heterogeneous across repos (different harnesses, still
 evolving) -- see this module's docstrings on `_extract_bullet_nominal` /
@@ -767,12 +767,13 @@ def _gds_candidates_in_dir(d: Path) -> list[Path]:
 
 
 def _find_via_latest_pointer(d: Path) -> Path | None:
-    """Follow a `<block>/reports/LATEST` pointer file when present (sky130-
-    bandgap's convention: `layout/bandgap-core/reports/LATEST` is a plain-
-    text file -- not a symlink -- naming the current timestamped run
-    directory, e.g. `20260811-221633-a0ee5e7`). Returns the best GDS found
-    directly inside that run directory, or `None` if no such pointer file
-    exists under `d` or it does not resolve to a real, non-empty directory.
+    """Follow the first `<block>/reports/LATEST` pointer under `d` that
+    resolves and return the best GDS directly inside its run directory, or
+    `None` (sky130-bandgap's convention: `layout/bandgap-core/reports/LATEST`
+    is a plain-text file naming the current timestamped run). That first
+    pointer is final: a run with no strict-usable GDS yields `None` rather
+    than falling through to a sibling block's pointer (issue #8586); pointers
+    that are not files, empty, or name a missing run directory are skipped.
 
     Bounded to `reports/LATEST` two levels below `d` (`d/reports/LATEST` and
     `d/<block>/reports/LATEST`) -- not an unbounded `**` glob -- so a large
@@ -790,9 +791,7 @@ def _find_via_latest_pointer(d: Path) -> Path | None:
         run_dir = pointer.parent / run_name
         if not run_dir.is_dir():
             continue
-        best = _select_best_gds(_gds_candidates_in_dir(run_dir), strict=True)
-        if best is not None:
-            return best
+        return _select_best_gds(_gds_candidates_in_dir(run_dir), strict=True)
     return None
 
 
@@ -826,7 +825,8 @@ def find_layout_gds(repo_dir: Path) -> Path | None:
     Two strategies, tried in order for each of `_LAYOUT_SEARCH_DIRS`:
 
     1. Follow a `reports/LATEST` pointer file if present (sky130-bandgap's
-       convention -- see `_find_via_latest_pointer`).
+       convention -- see `_find_via_latest_pointer`). The first pointer
+       that resolves is final, even when its run holds no usable GDS.
     2. A bounded recursive search excluding report/fixture/render subtrees
        (covers gf180-bandgap's flatter shape, and the original flat
        `layout/*.gds` case this function always supported).
