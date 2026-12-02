@@ -2,37 +2,15 @@
 
 from __future__ import annotations
 
-import os
 from typing import TYPE_CHECKING, Any
 
+from .lvs_netgen_sources import (
+    tokenise_pdk_pin_order_sources as _tokenise_pdk_pin_order_sources,
+)
 from .lvs_replay import _same_nets_echo
-from .pdk_root_token import tokenise_pdk_path
 
 if TYPE_CHECKING:
     from .lvs_gate_level_preparation import _GateLevelPreparation
-
-
-def _tokenise_pdk_pin_order_sources(sources: Any, pdk_root: str | None) -> Any:
-    """Issue #5812: ``pin_order_sources[].path`` (and each ``includes[].path``,
-    #8306) under the resolved PDK root is recorded as ``"$PDK_ROOT/<relative>"``
-    (the token ``portable_paths`` produces), not an absolute host path, so a
-    committed report does not leak the PDK's install location. Paths outside it
-    (``reference.pin_order_files``) stay absolute -- ``portable_paths: true``
-    still handles those. Same types; the compare ran on the real paths."""
-    if not pdk_root or not isinstance(sources, list):
-        return sources
-
-    def tokenise(item: Any) -> Any:
-        if not isinstance(item, dict):
-            return item
-        path, includes = item.get("path"), item.get("includes")
-        if isinstance(path, str) and os.path.isabs(path):
-            item = {**item, "path": tokenise_pdk_path(path, pdk_root)}
-        if isinstance(includes, list):
-            item = {**item, "includes": [tokenise(inc) for inc in includes]}
-        return item
-
-    return [tokenise(entry) for entry in sources]
 
 
 def _implicit_connect_disclosure(

@@ -30,7 +30,11 @@ from ._report_verify_hints import input_not_found_entry
 from .extract_netlist_write import write_spice_netlist
 from .lvs_base import LvsError
 from .lvs_include_closure import closure_failure_reason
-from .pdk_root_token import expand_pdk_root_token, is_pdk_root_token
+from .pdk_root_token import (
+    expand_pdk_root_token,
+    is_pdk_root_token,
+    tokenise_pdk_path,
+)
 from .sim_staging import IncludeStagingError, host_resolved_roots, stage_netlist
 
 _FIND_CELL_PROC = """\
@@ -169,6 +173,31 @@ def prepare_netgen_command(
         setup_file or "",
         log_path,
     ]
+
+
+def tokenise_pdk_pin_order_sources(sources: Any, pdk_root: str | None) -> Any:
+    """Issue #5812: ``pin_order_sources[].path`` (and each ``includes[].path``,
+    #8306) for a file under the resolved PDK root is recorded as
+    ``"$PDK_ROOT/<relative>"`` (the token ``portable_paths`` already produces)
+    rather than an absolute host path, so a committed report does not leak the
+    PDK's install location. Paths outside the PDK root (caller-supplied
+    ``reference.pin_order_files``) are left absolute -- ``portable_paths: true``
+    still handles those. Same types, no new fields beyond ``includes``; the
+    compare itself already ran on the real paths."""
+    if not pdk_root or not isinstance(sources, list):
+        return sources
+
+    def tokenise(item: Any) -> Any:
+        if not isinstance(item, dict):
+            return item
+        path, includes = item.get("path"), item.get("includes")
+        if isinstance(path, str) and os.path.isabs(path):
+            item = {**item, "path": tokenise_pdk_path(path, pdk_root)}
+        if isinstance(includes, list):
+            item = {**item, "includes": [tokenise(inc) for inc in includes]}
+        return item
+
+    return [tokenise(entry) for entry in sources]
 
 
 def discard_unseen_preparation(
