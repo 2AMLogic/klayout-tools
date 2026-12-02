@@ -171,7 +171,16 @@ def _file_label(echoed: Any) -> str | None:
 def _resolve_pin_order_source_path(
     echoed: Any, report_path: str, resolved_root: str | None
 ) -> str | None:
-    if resolved_root and isinstance(echoed, str) and is_pdk_root_token(echoed):
+    # An existing recorded root stays authoritative (a library deleted from it
+    # reports unverifiable rather than silently matching a host copy); a root
+    # recorded on another host that is absent here falls through to
+    # ``$PDK_ROOT`` and the host's PDK stores, as docs/cli/lvs.md documents.
+    if (
+        resolved_root
+        and isinstance(echoed, str)
+        and is_pdk_root_token(echoed)
+        and os.path.isdir(resolved_root)
+    ):
         return expand_pdk_root_token(echoed, resolved_root)
     pdk_roots = (resolved_root,) if resolved_root else ()
     return resolve_committed_path(echoed, report_path=report_path, pdk_roots=pdk_roots)

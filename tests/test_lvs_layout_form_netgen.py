@@ -317,6 +317,39 @@ def test_pdk_rooted_and_portable_external_library_checks(tmp_path):
     assert check_lvs_report(ext_report_path)["status"] == "unverifiable"
 
 
+def test_pdk_root_recorded_on_another_host_falls_back_to_host_pdk_root(
+    tmp_path, monkeypatch
+):
+    (tmp_path / "pdk" / "sky130A" / "libs.tech").mkdir(parents=True)
+    pdk_dir = tmp_path / "pdk" / "sky130A" / "libs.ref" / "sky130_fd_sc_hd" / "spice"
+    _write(pdk_dir / "sky130_fd_sc_hd.spice", BUF_LIBRARY)
+    req = {
+        "layout": {
+            "netlist": _write(tmp_path / "layout.spice", BUF_LAYOUT),
+            "top": "top",
+            "deck": "sky130",
+            "form": "subckt-call",
+        },
+        "reference": {
+            "netlist": _write(tmp_path / "ref.v", BUF_VERILOG),
+            "top": "top",
+            "form": "gate-level-verilog",
+            "library": "sky130_fd_sc_hd",
+            "pdk": "sky130A",
+            "pdk_root": str(tmp_path / "pdk"),
+        },
+    }
+    report = run_lvs(json.dumps(req))
+    # The report was written on a host whose PDK root is absent on this one.
+    report["reference_conversion"]["pdk_root"] = str(tmp_path / "other-host" / "pdk")
+    report_path = _write(tmp_path / "foreign_root_report.json", json.dumps(report))
+
+    # $PDK_ROOT outranks the host's other PDK stores, so this is deterministic
+    # whatever PDK installs the verifying host happens to carry.
+    monkeypatch.setenv("PDK_ROOT", str(tmp_path / "pdk"))
+    assert check_lvs_report(report_path)["status"] == "match"
+
+
 def test_netgen_flatten_falls_back_to_serialized_spice(tmp_path, monkeypatch):
     req, _ = _buf_gate_request(tmp_path, engine="netgen")
     req["options"] = {"flatten_layout": True, "flatten_reference": True}
