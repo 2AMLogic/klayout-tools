@@ -26,6 +26,7 @@ from ._common_params import (
     declare_well_present,
     union_box,
 )
+from ._diff_pair_dummy import declare_diff_pair_dummy_params, draw_pcell_dummy_marks
 
 
 def _ring_well_mark_box(
@@ -78,6 +79,7 @@ def _diff_pair_pcell_layout(pcell: Any) -> dict[str, Any]:
         tap_reach_um=_pcell_tap_reach_um(pcell),
         strap_splits=pcell.strap_splits,
         strap_grid_um=pcell.mfg_grid_um,
+        dummy=pcell.dummy,
     )
 
 
@@ -182,6 +184,7 @@ def _build_diff_pair_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 default=2,
             )
             declare_mos_array_extra_params(self, kdb)
+            declare_diff_pair_dummy_params(self, kdb)
             self.param(
                 "add_guard_ring",
                 self.TypeBoolean,
@@ -345,7 +348,10 @@ def _build_diff_pair_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             li_strap_via = self.layout.layer(self.strap_via_layer)
             info = _diff_pair_pcell_layout(self)
             unit_boxes = info["unit"]["boxes_um"]
-            for c in info["cells"]:
+            # Active units plus the flanking dummies (issue #8609): the same
+            # unit device, so every device-level layer below covers both.
+            drawn_cells = info["cells"] + info["dummy_cells"]
+            for c in drawn_cells:
                 for role, li in (
                     ("active", li_active),
                     ("poly", li_poly),
@@ -365,7 +371,7 @@ def _build_diff_pair_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             # device's own active body, mirroring mos_array's own treatment.
             if self.sd_implant_present:
                 li_sd_implant = self.layout.layer(self.sd_implant_layer)
-                for c in info["cells"]:
+                for c in drawn_cells:
                     _insert_boxes(
                         self.cell,
                         li_sd_implant,
@@ -441,6 +447,8 @@ def _build_diff_pair_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                     dbu,
                     info,
                 )
+
+            draw_pcell_dummy_marks(self, info)
 
             # Tap pads (issue #3648): see `_MosArrayPCell.produce_impl`.
             _draw_pcell_tap_pads(self, info["tap_pads"], li_metal, li_contact)
