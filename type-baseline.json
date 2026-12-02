@@ -2157,12 +2157,6 @@
       "count": 1
     },
     {
-      "file": "src/klayout_tools/lvs_gate_level.py",
-      "code": "union-attr",
-      "message": "Item \"None\" of \"Any | None\" has no attribute \"each_circuit\"",
-      "count": 1
-    },
-    {
       "file": "src/klayout_tools/lvs_mismatch.py",
       "code": "arg-type",
       "message": "Argument 1 to \"frozenset\" has incompatible type \"set[tuple[tuple[Any | None, str], tuple[Any | None, str]]]\"; expected \"Iterable[tuple[tuple[int, str], tuple[int, str]]]\"",
@@ -2172,12 +2166,6 @@
       "file": "src/klayout_tools/mcp_server.py",
       "code": "call-arg",
       "message": "Unexpected keyword argument \"meta\" for \"CallToolResult\"; did you mean \"_meta\"?",
-      "count": 1
-    },
-    {
-      "file": "src/klayout_tools/netlist_capacitor_recovery.py",
-      "code": "override",
-      "message": "Argument 6 of \"element\" is incompatible with supertype \"klayout.dbcore.NetlistSpiceReaderDelegate\"; supertype defines the argument type as \"Sequence[Net]\"",
       "count": 1
     },
     {
@@ -2688,18 +2676,6 @@
       "file": "src/klayout_tools/synthesize.py",
       "code": "assignment",
       "message": "Incompatible types in assignment (expression has type \"str | None\", variable has type \"str\")",
-      "count": 1
-    },
-    {
-      "file": "src/klayout_tools/synthesize_arithmetic.py",
-      "code": "operator",
-      "message": "Unsupported operand types for >= (\"float\" and \"None\")",
-      "count": 1
-    },
-    {
-      "file": "src/klayout_tools/synthesize_arithmetic.py",
-      "code": "var-annotated",
-      "message": "Need type annotation for \"default_row\"",
       "count": 1
     },
     {

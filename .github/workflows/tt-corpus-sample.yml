@@ -4,6 +4,13 @@ name: Tiny Tapeout DRC sample
 # Two operator-named designs; PAL is actually 1x2 in the pinned live index.
 # Budget: measured 3.1 minutes DRC, bounded to 5 minutes per design; 15 minutes
 # includes dependency install and paced network fetch. No extract/LVS (#5893).
+#
+# A push to `main` whose commit already has a `completed`/`success`
+# `merge_group` run of THIS workflow skips the sample (#8483, the same
+# operator-approved exception and the same fail-closed probe as ci.yml; see
+# that file's header). No `schedule:` here: the only cache this workflow
+# saves is uv's, and setup-uv's key carries no workflow, ref or event
+# component, so ci.yml's daily run re-saves the very entry this job restores.
 on:
   pull_request:
   merge_group:
@@ -20,8 +27,36 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  main-coverage:
+    name: Merge-group coverage probe
+    # Runs on every event; only a `push` asks the forge, fail-closed (#8483).
+    # Job-level permissions replace the workflow's; the runs listing needs
+    # `actions: read`. Nothing here pushes, so the checkout keeps no credential.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      covered: ${{ steps.probe.outputs.covered }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Did this commit already pass the merge queue?
+        id: probe
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-merge-group-coverage.sh tt-corpus-sample.yml
+
   tt-drc-sample:
     name: Pinned gf180mcuD DRC sample
+    # `!cancelled()`: a plain `if:` implies `success()`, so a red probe job
+    # would skip the sample rather than run it (a skipped check must not read
+    # as a pass).
+    needs: main-coverage
+    if: "!cancelled() && needs.main-coverage.outputs.covered != 'true'"
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:

@@ -164,6 +164,8 @@ from . import sim_analysis_overrides as _sao
 from . import sim_bin_range as sim_bin_range
 from . import sim_cause as sim_cause
 from . import sim_environment_report as sim_env_report
+from . import sim_memory_cap as sim_memory_cap
+from . import sim_memory_kill as sim_memory_kill
 from . import sim_netlist_identity as sim_netlist_identity
 from . import sim_op_check as sim_op_check
 from . import sim_peak_rss as sim_peak_rss
@@ -468,7 +470,9 @@ from .sim_request_overrides import (
     _refuse_corner_only_deck_flags,
     _with_capacity_retries_override,
     _with_capacity_wait_override,
+    _with_forwarded_budget,
     refuse_corner_only_flags,
+    with_forwarded_max_workers,
 )
 from .sim_request_overrides import (
     _with_max_concurrent_override as _with_max_concurrent_override,
@@ -2230,24 +2234,6 @@ def _refuse_unsupported_submit_only(
         raise SimError(f"--submit-only {reason}", code=SUBMIT_ONLY_UNSUPPORTED_CODE)
 
 
-def _with_forwarded_budget(
-    request: dict[str, Any],
-    options: dict[str, Any],
-    backend: str,
-    budget_s: float,
-) -> dict[str, Any]:
-    """Return ``request`` with ``budget_s`` written into a copy of its options.
-
-    Issue #3167: `_build_remote_request` forwards ``request["options"]`` to the
-    worker, so a CLI ``--budget-s`` must be written into a copy of it (never
-    the caller's dict) or the off-host worker never sees it. On-host backends
-    consume ``budget_s`` directly and get ``request`` back unchanged.
-    """
-    if backend not in OFFHOST_BACKENDS:
-        return request
-    return {**request, "options": {**options, "wall_clock_budget_s": budget_s}}
-
-
 @dataclass(frozen=True)
 class _ResolvedSimRequest:
     """Everything :func:`_prepare_sim_request` validated and resolved, before any
@@ -2274,6 +2260,7 @@ class _ResolvedSimRequest:
     initial_ppid: Any
     keep_artifacts: Any
     max_workers: Any
+    pool_environment: Any
     measurements_spec: Any
     models_lib: Any
     monte_carlo_info: Any
@@ -2616,6 +2603,7 @@ def _prepare_sim_request(
                 "options.wall_clock_budget_s must be a positive number of seconds"
             )
         request = _with_forwarded_budget(request, options, backend, budget_s)
+    request = with_forwarded_max_workers(request, backend, max_workers)  # #8348
 
     resume = resume if resume is not None else bool(options.get("resume", False))
     fail_fast_probe = (
@@ -2941,7 +2929,12 @@ def _prepare_sim_request(
             "as 'local'/'local-parallel'/'batch' is tracked follow-up work; "
             "use resume with backend 'local', 'local-parallel' or 'batch'"
         )
+    # Issue #8348: the memory cap, applied once; `environment.max_workers`.
+    max_workers, pool_env = sim_memory_cap.resolve_pool(
+        backend, max_workers, options, hosts
+    )
     return _ResolvedSimRequest(
+        pool_environment=pool_env,
         analysis=analysis,
         artifacts_dir=artifacts_dir,
         backend=backend,
@@ -3771,6 +3764,7 @@ def _run_sim_corners(
         )
     )
     environment.update(_threads_environment(effective_threads))
+    environment.update(resolved.pool_environment)  # Issue #8348.
     environment.update(_corner_coverage_environment(request, corner_points))
     environment.update(netlist_digests.closure)
     # Additive/optional (issue #3111): the declared solver options, verbatim,
@@ -4919,11 +4913,12 @@ def _run_local(
     ``(per_corner_reports, engine_version, remote_environment)``. A calibration
     probe can cancel the sweep before scheduling. In that case each pending
     corner receives the probe diagnostic in input order. Otherwise the scheduler
-    tracks the engine version from the last corner that reports one.
+    tracks the engine version from the last corner that reports one. ``request``
+    is read only for ``options.mem_per_worker_mb`` (issue #8357).
     """
-    del request  # unused by either local scheduling strategy, see docstring
     workers = _resolve_max_workers(max_workers) if parallel else 1
     measure_peak_rss = not concurrent_shards and min(workers, len(corner_points)) <= 1
+    memory_kill_context = sim_memory_kill.bind_context(workers, request)
 
     if probe_abort is not None:
         if parallel:
@@ -4945,6 +4940,7 @@ def _run_local(
         return _run_corner_with_retry(
             point=point,
             measure_peak_rss=measure_peak_rss,
+            memory_kill_context=memory_kill_context,
             netlist_path=netlist_path,
             models_lib=models_lib,
             analysis=analysis,
@@ -6100,6 +6096,7 @@ def _run_corner(
     stimulus_lines: tuple[str, ...] = (),
     threads_per_worker: int | None = None,
     pdk_root: str | None = None,
+    memory_kill_context: sim_memory_kill.Context | None = None,
 ) -> tuple[dict[str, Any], str | None]:
     """Run one corner point through the selected engine's batch binary and
     classify the result.
@@ -6130,6 +6127,8 @@ def _run_corner(
     the ngspice corner's ``.spiceinit`` (#2520). The simulator runs with
     that directory as its cwd, so init and relative include paths resolve
     there for both retained artifacts and temporary runs.
+
+    ``memory_kill_context`` (issue #8357): see :mod:`sim_memory_kill`.
     """
     measurements_spec, limit_echoes = sim_supply_relative.resolve_limits(
         measurements_spec, point.supply_v
@@ -6178,6 +6177,7 @@ def _run_corner(
         stderr_text = ""
         engine_exit_code: int | None = None
         engine_killed_by_signal: str | None = None
+        oom_watch = sim_memory_kill.Watch(memory_kill_context)
         launched = False
         try:
             completed = subprocess.run(
@@ -6205,6 +6205,7 @@ def _run_corner(
                 }
             )
         runtime_s = round(started.elapsed(), 3)
+        oom_watch.stop(engine_killed_by_signal)
 
         log_text = _read_log_file(log_path)
 
@@ -6230,17 +6231,7 @@ def _run_corner(
             output_tail = _prepend_engine_log_error(output_tail, log_text)
             tail_suffix = f"; last output:\n{output_tail}" if output_tail else ""
             if engine_killed_by_signal is not None:
-                diagnostics.append(
-                    {
-                        "severity": "error",
-                        "code": "engine_killed",
-                        "message": (
-                            f"{engine_name} was killed by {engine_killed_by_signal} "
-                            "(not by the harness timeout) -- e.g. the OOM killer, "
-                            "a host reaper, or a reclaimed worker" + tail_suffix
-                        ),
-                    }
-                )
+                diagnostics.append(oom_watch.engine_killed(engine_name, tail_suffix))
                 engine_aborted = True
             classified = _classify_engine_diagnostics(log_text, netlist_path, engine)
             diagnostics.extend(classified)
@@ -6553,6 +6544,7 @@ def _run_corner(
         # never launched.
         "engine_exit_code": engine_exit_code,
         "engine_killed_by_signal": engine_killed_by_signal,
+        **sim_memory_kill.corner_field(oom_watch.report),  # issue #8357
         "measurements": measurement_results,
         "diagnostics": diagnostics,
         "artifacts": artifacts,
