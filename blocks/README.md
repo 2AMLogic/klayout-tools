@@ -207,7 +207,14 @@ directory often holds several sub-block GDS exports alongside the
 assembled block, e.g. `amp_input_pair.gds`, so a `*_routed*.gds` match,
 excluding `*_inner*`, is preferred when present — and the first pointer
 that resolves is final, so a run with no usable GDS leaves the block
-`in design` rather than borrowing a sibling block's run); (2) failing
+`in design` rather than borrowing a sibling block's run. "First" is sorted
+order on a first ingest; a **refresh** tries first the pointer of the
+component its existing card's `source.path` records — the part before
+`reports/` — so `sky130-sar-adc`, whose earlier-sorting `cdac-array/` run
+holds only sub-block exports, keeps its `sar-sequencer/` layout, and a
+recorded component whose run is GDS-less yields `in design` too, even when a
+sibling has a GDS. A recorded component that no longer resolves, or a card
+from another repo, falls back to sorted order); (2) failing
 that, a bounded recursive search (3 levels deep, skipping `reports/`,
 `fixtures/`, `drc/`, `lvs/`, `renders/`, `output/` subtrees) for the
 flatter `layout/<block>/<block>.gds` shape `gf180-bandgap` uses.

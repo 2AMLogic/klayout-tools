@@ -54,15 +54,11 @@ Once a block's layout lands, this upgrades the entry to a normal
 `"ok"`/`"partial"` metrics record (layer/cell counts via the same `klt
 layers`/`klt cells` library functions `klt layout-metrics` uses) plus a
 fresh `renders.overview` render and `downloadable: true` -- same slug, same
-card, no hand-editing of `layout.json`. `gf180-bandgap` exercises this path
-against its real, committed routed GDS as of issue #896 (`bandgap_top.gds`
-under its flatter `layout/bandgap_top/`); sky130-bandgap's own current
-`reports/LATEST`-pointed run directory is GDS-less as of issue #8586 -- see
-`tests/test_ingest_canary.py::test_gds_found_upgrades_to_ok_status` for the
-synthetic-fixture unit coverage,
-`test_full_ingest_real_public_canary_with_layout` for the real-network
-integration coverage, and `tests/test_ingest_canary_latest_pointer.py` for
-the pointer-resolution rules (including sky130-bandgap's live ingest).
+card, no hand-editing of `layout.json`. `tests/test_ingest_canary.py` covers
+this path (synthetic fixture and `gf180-bandgap`'s real routed GDS, issue
+#896); `tests/test_ingest_canary_latest_pointer.py` covers the
+`reports/LATEST` rules, incl. a refresh keeping its card's recorded component
+(issue #8586, `scripts/_canary_pointer.py`) and sky130-bandgap's GDS-less run.
 
 `sim/` evidence is heterogeneous across repos (different harnesses, still
 evolving) -- see this module's docstrings on `_extract_bullet_nominal` /
@@ -126,6 +122,7 @@ SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from _canary_pointer import recorded_component  # noqa: E402
 from _gallery_common import (  # noqa: E402
     attach_overview_render,
     infer_layer_names,
@@ -766,23 +763,24 @@ def _gds_candidates_in_dir(d: Path) -> list[Path]:
     return candidates
 
 
-def _find_via_latest_pointer(d: Path) -> Path | None:
+def _find_via_latest_pointer(d: Path, prefer: Path | None = None) -> Path | None:
     """Follow the first `<block>/reports/LATEST` pointer under `d` that
-    resolves and return the best GDS directly inside its run directory, or
-    `None` (sky130-bandgap's convention: `layout/bandgap-core/reports/LATEST`
-    is a plain-text file naming the current timestamped run). That first
-    pointer is final: a run with no strict-usable GDS yields `None` rather
-    than falling through to a sibling block's pointer (issue #8586); pointers
-    that are not files, empty, or name a missing run directory are skipped.
+    resolves (sky130-bandgap's convention: a plain-text file naming the
+    current timestamped run) and return the best GDS directly inside that
+    run directory. That pointer is final: a run with no strict-usable GDS
+    yields `None`, never a sibling block's run (issue #8586). Pointers that
+    are not files, empty, or name a missing run are skipped; `prefer`'s own
+    pointer (a refresh's recorded component) is tried first.
 
     Bounded to `reports/LATEST` two levels below `d` (`d/reports/LATEST` and
     `d/<block>/reports/LATEST`) -- not an unbounded `**` glob -- so a large
     canary repo's many other `reports/` trees (DRC/LVS report archives, not
     layout run archives) can't slow this down or get matched by accident.
     """
-    for pointer in sorted(d.glob("reports/" + _LATEST_POINTER_NAME)) + sorted(
+    pointers = sorted(d.glob("reports/" + _LATEST_POINTER_NAME)) + sorted(
         d.glob("*/reports/" + _LATEST_POINTER_NAME)
-    ):
+    )
+    for pointer in sorted(pointers, key=lambda p: p.parent.parent != prefer):
         if not pointer.is_file():
             continue
         run_name = pointer.read_text().strip()
@@ -817,7 +815,7 @@ def _find_via_recursive_search(d: Path) -> Path | None:
     return _select_best_gds(candidates)
 
 
-def find_layout_gds(repo_dir: Path) -> Path | None:
+def find_layout_gds(repo_dir: Path, prefer: Path | None = None) -> Path | None:
     """Locate a layout stream under a canary repo's conventional `layout/`
     directory (falling back to `gds/` then the repo root). `None` when
     absent (a genuinely pre-layout canary).
@@ -825,8 +823,9 @@ def find_layout_gds(repo_dir: Path) -> Path | None:
     Two strategies, tried in order for each of `_LAYOUT_SEARCH_DIRS`:
 
     1. Follow a `reports/LATEST` pointer file if present (sky130-bandgap's
-       convention -- see `_find_via_latest_pointer`). The first pointer
-       that resolves is final, even when its run holds no usable GDS.
+       convention -- see `_find_via_latest_pointer`): `prefer`'s pointer
+       first, else the first that resolves, which is final even when its
+       run holds no usable GDS.
     2. A bounded recursive search excluding report/fixture/render subtrees
        (covers gf180-bandgap's flatter shape, and the original flat
        `layout/*.gds` case this function always supported).
@@ -840,7 +839,7 @@ def find_layout_gds(repo_dir: Path) -> Path | None:
         d = repo_dir if sub == "." else repo_dir / sub
         if not d.is_dir():
             continue
-        found = _find_via_latest_pointer(d) or _find_via_recursive_search(d)
+        found = _find_via_latest_pointer(d, prefer) or _find_via_recursive_search(d)
         if found is not None:
             return found
     return None
@@ -946,7 +945,8 @@ def build_layout_json(
     if resolved_pdk is not None:
         layout["pdk"] = resolved_pdk
 
-    gds_path = find_layout_gds(repo_dir)
+    prefer = recorded_component(repo_dir, block_dir, repo)  # refresh: same component
+    gds_path = find_layout_gds(repo_dir, prefer)
     source_path = "."
     if gds_path is not None:
         # Record exactly which file within the source repo this render/

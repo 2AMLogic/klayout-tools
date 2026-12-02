@@ -6,19 +6,31 @@ search dir and return the first run that yielded a strict-mode GDS, so a
 block whose own pointer named a GDS-less run silently fell through to a
 sibling block's run -- on `2AMLogic/sky130-bandgap` a refresh would have
 staged `layout/trivial-cell/`'s `trivial_mos_array.gds` as the bandgap's
-layout, status `ok`. The first pointer that resolves is now final. The
-unit tests build the pointer fixtures synthetically in `tmp_path`; the
-last one runs the real sky130-bandgap ingest, whose live shape is the
-filed case.
+layout, status `ok`. The first pointer that resolves is now final -- and a
+*refresh* tries first the pointer of the component its existing card's
+`source.path` records (`scripts/_canary_pointer.py`), because sorted order
+alone would make `sky130-sar-adc`'s refresh drop the sequencer layout it
+ships: `cdac-array/` (sub-block exports only, no strict pick) sorts ahead of
+`sar-sequencer/`. The unit tests build the pointer fixtures synthetically in
+`tmp_path`; the live tests ingest the real sky130-bandgap (fresh directory
+and shipped card) and sky130-sar-adc (shipped card) at pinned upstream
+revisions, so they stay reproducible as the upstream repos move on.
 """
 
 from __future__ import annotations
 
+import json
+import shutil
 from pathlib import Path
 
 import pytest
 
 from test_ingest_canary import _SKIP_NO_NETWORK, _make_layout, ic
+
+REPO_ROOT = Path(__file__).parent.parent
+SAR_CARD_SOURCE = (
+    "layout/sar-sequencer/reports/20261021-104530-ddc1d72/sar_sequencer.gds"
+)
 
 
 def _write_latest_pointer(reports_dir: Path, run_name: str) -> Path:
@@ -127,22 +139,210 @@ def test_root_pointer_precedes_block_pointers(tmp_path, root_has_gds):
     assert ic.find_layout_gds(tmp_path / "repo") == expected
 
 
+def _card_text(source_path, repo="2AMLogic/some-block") -> str:
+    return json.dumps({"source": {"repo": repo, "ref": "old", "path": source_path}})
+
+
+def _write_card(block_dir: Path, source_path: str, repo: str) -> None:
+    """Stage the `output/layout.json` an earlier ingest left for the block --
+    only the `source` record a refresh reads."""
+    (block_dir / "output").mkdir(parents=True)
+    (block_dir / "output" / "layout.json").write_text(_card_text(source_path, repo))
+
+
+def _sar_repo(tmp_path: Path) -> Path:
+    """`sky130-sar-adc`'s shape: `cdac-array/`'s run holds two sub-block
+    exports (strict mode picks neither) and sorts ahead of `sar-sequencer/`'s
+    run, which holds the real layout. Returns the sequencer's run."""
+    layout_dir = tmp_path / "repo" / "layout"
+    _make_run(layout_dir, "cdac-array", "cdac_array.gds", "cdac_unit_cell.gds")
+    run = _make_run(layout_dir, "sar-sequencer", "sar_sequencer.gds")
+    _make_layout().write(str(run / "sar_sequencer.gds"))
+    return run
+
+
+def _build(tmp_path: Path, slug: str) -> dict:
+    return ic.build_layout_json(
+        tmp_path / "repo",
+        repo=f"2AMLogic/{slug}",
+        ref="deadbeef",
+        slug=slug,
+        block_dir=tmp_path / "blocks" / slug,
+        dry_run=True,
+    )
+
+
+def test_refresh_keeps_the_component_its_card_records(tmp_path):
+    """The existing SAR card names the sequencer, so its refresh follows the
+    sequencer's current pointer even though CDAC's GDS-less pointer sorts
+    first."""
+    run = _sar_repo(tmp_path)
+    _write_card(
+        tmp_path / "blocks" / "sky130-sar-adc",
+        SAR_CARD_SOURCE,
+        "2AMLogic/sky130-sar-adc",
+    )
+
+    layout = _build(tmp_path, "sky130-sar-adc")
+
+    assert layout["status"] == "ok"
+    assert layout["layout_file"] == "sar_sequencer.gds"
+    expected = (run / "sar_sequencer.gds").relative_to(tmp_path / "repo")
+    assert layout["source"]["path"] == str(expected)
+
+
+def test_first_ingest_keeps_the_sorted_first_pointer_rule(tmp_path):
+    """No card records a component yet, so the same repo resolves by sorted
+    order: `cdac-array/`'s pointer is the first that resolves and is final."""
+    _sar_repo(tmp_path)
+
+    layout = _build(tmp_path, "sky130-sar-adc")
+
+    assert layout["status"] == ic.IN_DESIGN_STATUS
+    assert "layout_file" not in layout
+
+
+def test_refresh_of_a_gds_less_component_does_not_borrow_a_sibling(tmp_path):
+    """The bandgap card names `bandgap-core/`, whose current run holds no
+    GDS. A sibling that sorts *ahead* of it and has a usable GDS must not be
+    borrowed: the recorded component's pointer is authoritative both ways."""
+    layout_dir = tmp_path / "repo" / "layout"
+    sibling = _make_run(layout_dir, "aaa-trivial-cell", "trivial_mos_array.gds")
+    _make_layout().write(str(sibling / "trivial_mos_array.gds"))
+    _make_run(layout_dir, "bandgap-core")
+    _write_card(
+        tmp_path / "blocks" / "sky130-bandgap",
+        "layout/bandgap-core/reports/20260923-070209-dbd57a9/bandgap_core_routed.gds",
+        "2AMLogic/sky130-bandgap",
+    )
+
+    layout = _build(tmp_path, "sky130-bandgap")
+
+    assert layout["status"] == ic.IN_DESIGN_STATUS
+    assert "layout_file" not in layout
+    assert layout["source"]["path"] == "."
+
+
+@pytest.mark.parametrize("pointer_text", [None, "20260101-000000-missing"])
+def test_preferred_pointer_that_does_not_resolve_is_skipped(tmp_path, pointer_text):
+    """`prefer` only reorders: a recorded component that is gone (no pointer)
+    or whose pointer names a missing run says nothing about the block, so the
+    usual order resolves."""
+    layout_dir = tmp_path / "repo" / "layout"
+    if pointer_text is not None:
+        _write_latest_pointer(layout_dir / "gone" / "reports", pointer_text)
+    valid_run = _make_run(layout_dir, "zzz-valid", "block.gds")
+
+    found = ic.find_layout_gds(tmp_path / "repo", prefer=layout_dir / "gone")
+
+    assert found == valid_run / "block.gds"
+
+
+def test_preferred_pointer_outranks_the_root_pointer(tmp_path):
+    layout_dir = tmp_path / "repo" / "layout"
+    _make_run(layout_dir, "", "top.gds")
+    run = _make_run(layout_dir, "bandgap-core", "bandgap_core_routed.gds")
+
+    found = ic.find_layout_gds(tmp_path / "repo", prefer=layout_dir / "bandgap-core")
+
+    assert found == run / "bandgap_core_routed.gds"
+
+
+@pytest.mark.parametrize(
+    ("card", "component"),
+    [
+        (_card_text(SAR_CARD_SOURCE), "layout/sar-sequencer"),
+        (_card_text("layout/reports/20260811/top.gds"), "layout"),
+        (_card_text("reports/20260811/top.gds"), ""),
+        (_card_text("."), None),  # a sim-evidence card
+        (_card_text("layout/bandgap_top/bandgap_top.gds"), None),  # flat shape
+        (_card_text(SAR_CARD_SOURCE, repo="2AMLogic/another-repo"), None),
+        (_card_text(3), None),
+        (json.dumps({"slug": "some-block"}), None),
+        ("[]", None),
+        ("not json", None),
+        (None, None),  # no card at all
+    ],
+)
+def test_recorded_component(tmp_path, card, component):
+    block_dir = tmp_path / "blocks" / "some-block"
+    if card is not None:
+        (block_dir / "output").mkdir(parents=True)
+        (block_dir / "output" / "layout.json").write_text(card)
+    repo_dir = tmp_path / "repo"
+
+    found = ic.recorded_component(repo_dir, block_dir, "2AMLogic/some-block")
+
+    assert found == (None if component is None else repo_dir / component)
+
+
+# Immutable upstream revisions the live tests pin. In sky130-bandgap's, the
+# `layout/bandgap-core/` run is GDS-less while the later-sorted
+# `layout/trivial-cell/` run holds `trivial_mos_array.gds` (the #8586 shape);
+# in sky130-sar-adc's, `layout/cdac-array/`'s run holds only sub-block
+# exports and sorts ahead of `layout/sar-sequencer/`'s layout.
+BANDGAP_GDS_LESS_REF = "5ad773ef1af68f55f5084412b6b672cd036bebe6"
+SAR_CDAC_FIRST_REF = "a0a8c201b9b940f5f5bc66b3602ef346cc7a57c7"
+
+
+@pytest.fixture(scope="module")
+def canary_cache(tmp_path_factory):
+    """One clone cache for the live tests (a fetch, not a re-clone, after the
+    first)."""
+    return tmp_path_factory.mktemp("canary-cache")
+
+
+def _stage_shipped_card(blocks_dir: Path, slug: str) -> None:
+    """Copy the card this repo ships for `slug` into a scratch blocks dir."""
+    output = blocks_dir / slug / "output"
+    output.mkdir(parents=True)
+    shutil.copy(REPO_ROOT / "blocks" / slug / "output" / "layout.json", output)
+
+
 @_SKIP_NO_NETWORK
-def test_live_sky130_bandgap_gds_less_pointer_is_not_borrowed(tmp_path):
-    """The live filed case: `2AMLogic/sky130-bandgap`'s own current run
-    (`layout/bandgap-core/reports/LATEST` -> `20261124-181030-d436ab4c`) is
-    GDS-less while the later-sorted `layout/trivial-cell/` pointer names a
-    run holding `trivial_mos_array.gds` (as of #8586, 2026-12-02). The card
-    must be the honest pre-layout one with no GDS staged; before #8586 this
-    ingest rendered the MOS array as the bandgap with status `ok`. When the
-    bandgap core gains a GDS-bearing run again, flip this to the `"ok"` path
-    and refresh `blocks/sky130-bandgap/output/layout.json`."""
+@pytest.mark.parametrize("shipped_card", [False, True], ids=["fresh", "refresh"])
+def test_live_sky130_bandgap_gds_less_pointer_is_not_borrowed(
+    tmp_path, canary_cache, shipped_card
+):
+    """The live filed case: at `BANDGAP_GDS_LESS_REF`, sky130-bandgap's own
+    run (`layout/bandgap-core/reports/LATEST` -> `20261124-181030-d436ab4c`)
+    is GDS-less while the later-sorted `layout/trivial-cell/` pointer names a
+    run holding `trivial_mos_array.gds`. Both a fresh directory and a refresh
+    of the shipped card (which records `bandgap-core`) must give the honest
+    pre-layout card with no GDS staged; before #8586 this ingest rendered the
+    MOS array as the bandgap with status `ok`."""
     blocks_dir = tmp_path / "blocks"
+    if shipped_card:
+        _stage_shipped_card(blocks_dir, "sky130-bandgap")
     layout = ic.ingest(
-        "2AMLogic/sky130-bandgap", blocks_dir=blocks_dir, cache_dir=tmp_path / "cache"
+        "2AMLogic/sky130-bandgap",
+        ref=BANDGAP_GDS_LESS_REF,
+        blocks_dir=blocks_dir,
+        cache_dir=canary_cache,
     )
 
     assert layout["status"] == ic.IN_DESIGN_STATUS
     assert "layout_file" not in layout
     assert layout["source"]["path"] == "."
     assert not list((blocks_dir / "sky130-bandgap" / "output").glob("*.gds"))
+
+
+@_SKIP_NO_NETWORK
+def test_live_sky130_sar_adc_refresh_keeps_the_sequencer(tmp_path, canary_cache):
+    """The shipped SAR card records the sequencer; at `SAR_CDAC_FIRST_REF` the
+    earlier-sorting CDAC run has no strict pick, yet a refresh still stages
+    the sequencer's own 19-cell, 34-layer `sar_sequencer.gds`."""
+    blocks_dir = tmp_path / "blocks"
+    _stage_shipped_card(blocks_dir, "sky130-sar-adc")
+    layout = ic.ingest(
+        "2AMLogic/sky130-sar-adc",
+        ref=SAR_CDAC_FIRST_REF,
+        blocks_dir=blocks_dir,
+        cache_dir=canary_cache,
+        dry_run=True,
+    )
+
+    assert layout["status"] == "ok"
+    assert layout["layout_file"] == "sar_sequencer.gds"
+    assert (layout["cell_count"], layout["layer_count"]) == (19, 34)
+    assert layout["source"]["path"] == SAR_CARD_SOURCE
