@@ -222,6 +222,68 @@ def test_resolve_group_params_bank_with_no_declared_device_is_silent():
     assert warnings == []
 
 
+#: Both bank forms -- ``connect='parallel'`` and ``stack > 1`` -- draw the
+#: same shared-plate bank, so the warning gate must treat them alike. The
+#: dimensions are distinct from each other and from the digest's 9 x 9, so a
+#: leaked unit-plate solve (which a bank must skip) would show in `resolved`.
+_BANK_OVERRIDE_CASES = [
+    pytest.param(
+        {"num": 2, "connect": "parallel"},
+        {"plate_w_um": 3.0, "plate_h_um": 4.0},
+        [],
+        id="parallel-both-plate-keys",
+    ),
+    pytest.param(
+        {"num": 1, "stack": 2},
+        {"plate_w_um": 3.0, "plate_h_um": 4.0},
+        [],
+        id="stack-both-plate-keys",
+    ),
+    pytest.param(
+        {"num": 2, "connect": "parallel"},
+        {"plate_w_um": 3.0},
+        [_BANK_WARNING],
+        id="parallel-width-only",
+    ),
+    pytest.param(
+        {"num": 2, "connect": "parallel"},
+        {"plate_h_um": 4.0},
+        [_BANK_WARNING],
+        id="parallel-height-only",
+    ),
+    pytest.param(
+        {"num": 1, "stack": 2},
+        {"plate_w_um": 3.0},
+        [_BANK_WARNING],
+        id="stack-width-only",
+    ),
+    pytest.param(
+        {"num": 1, "stack": 2},
+        {"plate_h_um": 4.0},
+        [_BANK_WARNING],
+        id="stack-height-only",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("bank_params", "plate_params", "expected_warnings"), _BANK_OVERRIDE_CASES
+)
+def test_resolve_group_params_bank_warns_only_while_a_plate_key_is_missing(
+    bank_params, plate_params, expected_warnings
+):
+    # Both plate keys set (issue #8642): the caller has already done what the
+    # warning asks, and its "the generator default applies otherwise" would be
+    # false -- nothing left to warn about. One key set: the other still falls
+    # to the generator default, so the advice stays accurate. Key presence is
+    # what matters; the resolver never fills a missing key.
+    resolved, warnings = _resolve_group_params(
+        _cap_group(), _mim_digest_devices(), {**bank_params, **plate_params}
+    )
+    assert resolved == {**bank_params, **plate_params}
+    assert warnings == expected_warnings
+
+
 def test_resolve_group_params_cap_devices_disagreeing_on_the_plate():
     # Two capacitors of different sizes in one matched group: the first
     # device's plate wins and the existing disagreement warning fires.

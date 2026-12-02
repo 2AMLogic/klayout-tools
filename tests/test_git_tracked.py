@@ -363,8 +363,7 @@ def test_gitless_copy_keeps_presence_for_links_traversal_and_invalid_names(
         repo, path="bad\0name.gds", content_hash=_hash_of(artifact), item_id=9
     )
     copy = tmp_path / "archive-copy"
-    shutil.copytree(repo, copy)
-    shutil.rmtree(copy / ".git")
+    shutil.copytree(repo, copy, ignore=shutil.ignore_patterns(".git"))
 
     def graded(envelope, digest, item_id):
         return _item(
