@@ -32,12 +32,12 @@ Public entry points:
 Invariants that live only here:
 
 - The writing direction never guesses: a device class with no curated entry
-  is written as its bare primitive card (gf180mcu's bipolar, sky130's
-  ``res_generic_m*`` and sg13g2's ``res_metal*`` are verified carve-outs --
-  no real subcircuit exists to bind). The ingestion direction may fall back
-  to an assumed-identity subcircuit name, because a wrong guess there only
-  fails a conversion rather than shipping a netlist that binds a missing
-  subcircuit.
+  is written as its bare primitive card (gf180mcu's bipolar and
+  ``ppolyf_u_3k_6p0``, sky130's ``res_generic_m*`` and sg13g2's ``res_metal*``
+  are verified carve-outs -- no real subcircuit exists to bind). The ingestion
+  direction may fall back to an assumed-identity subcircuit name, because a
+  wrong guess there only fails a conversion rather than shipping a netlist
+  that binds a missing subcircuit.
 - Subcircuit names and parameter spellings were read off real fetched PDK
   installs, not guessed. Parameter names differ per family
   (``l``/``w`` vs gf180mcu's ``r_length``/``r_width``/``c_length``/
@@ -1006,11 +1006,11 @@ _RESISTOR_MODEL_TABLE: dict[tuple[str, str], dict[str, str]] = {
     ("gf180mcu", "gf180mcu"): {
         "ppolyf_u": "ppolyf_u",
         # Every `poly_res={1k,2k,3k}` flavour (#595) of both voltage areas
-        # (`_6p0` = Dualgate, #8351; ngspice ships no `ppolyf_u_3k_6p0`).
+        # (`_6p0` = Dualgate, #8351); `ppolyf_u_3k_6p0` is read-only (#8554).
         **{
             f"ppolyf_u_{v}{s}": f"ppolyf_u_{v}{s}"
-            for v in ("1k", "2k", "3k")
-            for s in ("", "_6p0")
+            for flavours, s in ((("1k", "2k", "3k"), ""), (("1k", "2k"), "_6p0"))
+            for v in flavours
         },
         # Drawn metal resistors (#1640, #8354): unlike sky130's res_generic_mN
         # (#1621), each has a real `sm141064.ngspice` `.subckt` (citation in
@@ -1055,28 +1055,28 @@ _RESISTOR_MODEL_TABLE: dict[tuple[str, str], dict[str, str]] = {
     },
 }
 
-#: Ingestion-only resistor subcircuits, ``(deck, family) -> {class -> subckt}``:
-#: a reference may call them; :func:`resolve_device_bindings` never writes them.
-#: ``efuse`` (#4312, ``.subckt efuse in out pblow=0``) takes no geometry. The
-#: six DNWELL high-sheet names (#8355) are runset-only (no ``sm141064.ngspice``
-#: model) and keep ``r_length``/``r_width``, so R comes from geometry.
+#: Ingestion-only resistor subcircuits, ``(deck, family) -> {class -> flag}``:
+#: references may call them, writer never emits them; flag marks geometry params.
+#: ``efuse`` (#4312) takes none; ``ppolyf_u_3k_6p0`` (#8554) & ``*_dw`` (#8355)
+#: take ``r_length``/``r_width`` (no ngspice model).
 _GF180_DW = [f"ppolyf_u_{v}{s}_dw" for v in ("1k", "2k", "3k") for s in ("", "_6p0")]
-_RESISTOR_READ_ONLY_TABLE: dict[tuple[str, str], dict[str, str]] = {
-    ("gf180mcu", "gf180mcu"): {"efuse": "efuse", **{n: n for n in _GF180_DW}},
+_RESISTOR_READ_ONLY_TABLE: dict[tuple[str, str], dict[str, bool]] = {
+    ("gf180mcu", "gf180mcu"): {
+        "efuse": False,
+        **{n: True for n in ("ppolyf_u_3k_6p0", *_GF180_DW)},
+    },
 }
-_NO_GEOMETRY = frozenset({"efuse"})
 
 
 def _read_only_resistor_bindings(
     deck_name: str, family: str
 ) -> dict[str, DeviceLookup]:
-    """``<subckt-name> -> DeviceLookup`` for :data:`_RESISTOR_READ_ONLY_TABLE`;
-    a geometry-free class names no length/width parameter."""
-    table = _RESISTOR_READ_ONLY_TABLE.get((deck_name, family), {})
+    """``<subckt-name> -> DeviceLookup`` for :data:`_RESISTOR_READ_ONLY_TABLE`."""
     style = _RESISTOR_PARAM_STYLE.get(family, ("l", "w"))
+    table = _RESISTOR_READ_ONLY_TABLE.get((deck_name, family), {})
     return {
-        subckt: DeviceLookup("resistor", cls, *(() if cls in _NO_GEOMETRY else style))
-        for cls, subckt in table.items()
+        subckt: DeviceLookup("resistor", subckt, *(style if with_geometry else ()))
+        for subckt, with_geometry in table.items()
     }
 
 
