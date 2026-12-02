@@ -17,6 +17,7 @@ from .lvs_netgen import (
     _resolve_netgen_setup,
     _run_netgen_lvs,
 )
+from .lvs_netgen_sources import netgen_source_inputs
 
 
 def _run_netgen_engine_branch(
@@ -30,6 +31,8 @@ def _run_netgen_engine_branch(
     reference_circuit: Any,
     reference_device_bulk: Any,
     reference_placeholder_classes: Any,
+    layout_hash_source: Any = None,
+    ref_stage: Any = None,
 ) -> tuple[Any, ...]:
     """The ``engine == "netgen"`` branch of :func:`run_lvs` (issue #5161).
 
@@ -115,6 +118,14 @@ def _run_netgen_engine_branch(
     # resolved path is both what gets spawned and what
     # `environment.netgen_binary` records below.
     netgen_binary = _resolve_netgen_binary(opts.options, request_dir)
+    source_inputs = netgen_source_inputs(
+        request=request,
+        opts=opts,
+        layout_hash_source=layout_hash_source,
+        layout_circuit=layout_circuit,
+        ref_stage=ref_stage,
+        reference_circuit=reference_circuit,
+    )
     status, mismatches, engine_version = _run_netgen_lvs(
         layout_netlist=layout_netlist,
         layout_circuit=layout_circuit,
@@ -124,6 +135,7 @@ def _run_netgen_engine_branch(
         timeout_s=timeout_s,
         binary=netgen_binary,
         excluded_properties=netgen_exclusions,
+        source_inputs=source_inputs,
     )
     layout_net_count = sum(1 for _ in layout_circuit.each_net())
     reference_net_count = sum(1 for _ in reference_circuit.each_net())

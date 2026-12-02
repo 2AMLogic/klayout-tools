@@ -373,7 +373,8 @@
             "properties": {
               "library": {"type": ["string", "array", "null"], "items": {"type": "string"}},
               "path": {"$ref": "#/$defs/path_value"},
-              "cells": {"type": "integer", "minimum": 0}
+              "cells": {"type": "integer", "minimum": 0},
+              "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
             },
             "additionalProperties": true
           }

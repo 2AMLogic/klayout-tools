@@ -131,6 +131,7 @@ from ._paths import validate_request_shape as _shared_validate_request_shape
 from ._provenance import (
     content_hash,
     explicit_deck_options,
+    sha256_file,
     version_drift_advisories,
 )
 from ._report_verify import (
@@ -292,6 +293,7 @@ from .lvs_net_identity import (
     _subcircuit_ref_name,  # noqa: F401
 )
 from .lvs_netgen_branch import _run_netgen_engine_branch
+from .lvs_netgen_sources import pin_order_rerun_excludes, pin_order_source_checks
 from .lvs_pin_anchors import (
     _apply_top_level_pin_anchors,
     _retry_with_neutral_family_names,
@@ -1680,6 +1682,8 @@ def run_lvs(
             reference_circuit=reference_circuit,
             reference_device_bulk=reference_device_bulk,
             reference_placeholder_classes=reference_placeholder_classes,
+            layout_hash_source=layout_hash_source,
+            ref_stage=ref_stage,
         )
 
     (
@@ -1825,34 +1829,16 @@ def check_lvs_report(
     layout_path: str | None = None,
     reference_path: str | None = None,
 ) -> dict[str, Any]:
-    """Verify a committed ``klt lvs --format json`` report at ``report_path``
-    without re-running the compare engine (``klt lvs --check``, issue #1106).
+    """Verify a committed ``klt lvs --format json`` report without re-running
+    the compare engine (``klt lvs --check``, issue #1106).
 
-    Re-hashes the echoed ``layout``/``reference`` paths (``sha256_file``) against
-    ``environment.layout_sha256``/``.reference_sha256``; a used extraction deck's
-    identity (:func:`~klayout_tools.decks.deck_content_hash`) against
-    ``provenance.deck.content_hash``; and each include a ``layout.netlist``
-    report pinned in ``environment.layout_netlist_closure`` (issue #8424, see
-    :func:`~klayout_tools.lvs_include_closure.closure_check_result`, which also
-    lists unpinned coverage under ``skipped``). Each mismatch names the input
-    that moved -- never a single pass/fail bit. ``--layout`` re-walks the
-    includes from the selected file (relative from it, absolute as written).
-
-    Repo-scoped layout and reference paths resolve against the report's repo root
-    (#2659, #4984). Bare reference strings in legacy or ``klayout-runset`` reports
-    resolve against the working directory (#2595).
-    ``--layout`` (#2699) and ``--reference`` (#5845) override their recorded
-    paths through :func:`~klayout_tools._report_verify.resolve_committed_path`.
-
-    Raises :class:`LvsError` for a missing or unparseable committed report.
-
-    The result additionally carries an ``advisories`` list (issue #1373):
-    entries naming a ``provenance.klt_version``/``klayout_version`` that
-    differs between the committed report and the engine running ``--check``
-    -- see :func:`version_drift_advisories`. Purely informational: it never
-    affects ``status`` (driven only by the hash ``checks`` above) or the
-    caller's exit code, and never joins ``checks``' ``[OK]``/``[DRIFTED]``
-    list, so a scripted gate grepping that list never matches on it.
+    Re-hashes ``layout``/``reference`` against ``environment.*_sha256``,
+    ``provenance.pin_order_sources[].sha256`` (#8306), ``provenance.deck`` or
+    ``provenance.runset``, and ``environment.layout_netlist_closure`` (#8424,
+    :func:`~klayout_tools.lvs_include_closure.closure_check_result`).
+    ``--layout`` (#2699) and ``--reference`` (#5845) override recorded paths.
+    Raises :class:`LvsError` for a missing/unparseable report; ``advisories``
+    (#1373) carries informational version skew without affecting ``status``.
     """
     committed = _load_committed_report(report_path, LvsError)
     checks = [
@@ -1873,6 +1859,7 @@ def check_lvs_report(
             override_hint="--reference/an absolute path",
             include_repo_root=True,
         ),
+        *pin_order_source_checks(committed, report_path),
     ]
     deck = get_path(committed, ("provenance", "deck"))
     if (
@@ -2323,7 +2310,11 @@ def rerun_lvs_report(
     fresh = rerun_with_conversion_paths(
         request, committed, report_path, _run_reconstructed_lvs
     )
-    exclude = passthrough_rerun_excludes(committed) | closure_rerun_excludes(committed)
+    exclude = (
+        passthrough_rerun_excludes(committed)
+        | closure_rerun_excludes(committed)
+        | pin_order_rerun_excludes(committed)
+    )
     if isinstance(committed.get("reference"), str) and not isinstance(
         fresh.get("reference"), str
     ):
@@ -3589,7 +3580,14 @@ def _merge_pin_order_sources(
             origin[cell] = path
             merged.cell_sources[cell] = path
             merged.cell_libraries[cell.upper()] = library
-        records.append({"library": library, "path": path, "cells": len(parsed)})
+        records.append(
+            {
+                "library": library,
+                "path": path,
+                "cells": len(parsed),
+                "sha256": sha256_file(path),
+            }
+        )
     return merged, records
 
 

@@ -17679,9 +17679,8 @@ def test_run_lvs_gate_level_verilog_reference_converts_and_matches(tmp_path):
 
 
 def _committed_gate_level_verilog_report(tmp_path: Path) -> Path:
-    """Commit a clean `reference.form: "gate-level-verilog"` report (issue
-    #2250) in the legacy shape -- `reference_conversion` stripped (issue
-    #4353 added it), so `--rerun` cannot reconstruct `reference.form`."""
+    """Commit a clean `reference.form: "gate-level-verilog"` report (#2250) in
+    its pre-#4353 legacy shape (`reference_conversion`/`pin_order_sources` absent)."""
     root = _make_fake_pdk_library(
         tmp_path, "myvariant", "mylib", _GATE_LEVEL_LIBRARY_SPICE
     )
@@ -17701,6 +17700,7 @@ def _committed_gate_level_verilog_report(tmp_path: Path) -> Path:
     report = run_lvs(json.dumps(request))
     assert report["status"] == "match"
     report.pop("reference_conversion")
+    report["provenance"].pop("pin_order_sources", None)
     report_path = tmp_path / "lvs.json"
     _write_report(report_path, report)
     return report_path
