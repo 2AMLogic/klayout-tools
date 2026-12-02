@@ -608,6 +608,7 @@
         "klayout_tools.lvs_gate_level_preparation",
         "klayout_tools.lvs_gate_level_prune",
         "klayout_tools.lvs_hierarchy",
+        "klayout_tools.lvs_include_closure",
         "klayout_tools.lvs_known_limits",
         "klayout_tools.lvs_label_coverage",
         "klayout_tools.lvs_layout_short_nets",
@@ -1830,6 +1831,11 @@
       "consumer": "lvs",
       "exporter": "place_and_route",
       "reason": "Issue #3798: klt lvs reuses place_and_route_portable.portable_response for its opt-in portable_paths rewrite rather than a second path walker."
+    },
+    {
+      "consumer": "lvs",
+      "exporter": "sim",
+      "reason": "Issue #8424: klt lvs records a pre-extracted layout netlist's .include closure with sim_staging.netlist_closure and re-hashes it on --check with sim_report_check.entry_path (lvs_include_closure), so lvs and sim pin one include closure by one resolver."
     },
     {
       "consumer": "lvs",
