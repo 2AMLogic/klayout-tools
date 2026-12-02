@@ -609,11 +609,6 @@
       "complexity": 18
     },
     {
-      "file": "src/klayout_tools/socket_check.py",
-      "function": "_validate_pins",
-      "complexity": 14
-    },
-    {
       "file": "src/klayout_tools/stats.py",
       "function": "_instance_weights",
       "complexity": 14

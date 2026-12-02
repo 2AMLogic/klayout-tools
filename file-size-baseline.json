@@ -564,10 +564,6 @@
       "lines": 1193
     },
     {
-      "path": "src/klayout_tools/socket_check.py",
-      "lines": 1117
-    },
-    {
       "path": "src/klayout_tools/spice_flatten.py",
       "lines": 796
     },

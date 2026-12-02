@@ -1331,7 +1331,9 @@
       "modules": [
         "klayout_tools.cli.socket_check_cmd",
         "klayout_tools.socket_check",
-        "klayout_tools.socket_pin_match"
+        "klayout_tools.socket_descriptor",
+        "klayout_tools.socket_pin_match",
+        "klayout_tools.socket_power_ports"
       ]
     },
     "sta": {
