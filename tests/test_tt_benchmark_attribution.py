@@ -27,6 +27,8 @@ AUTHORS = "tt_sky130_authors.json"
 RECIPES = "tt_sky130_recipes.json"
 MANIFEST = "synth_recipes/manifest.json"
 ATTRIBUTION = "tt06_sky130_attribution.json"
+WIDE_SAMPLE = "tt_sky130_wide_sample.json"
+WIDE_BASELINE = "tt_sky130_wide_baseline.json"
 PUBLISHED = (
     SAMPLE,
     ATTRIBUTION,
@@ -37,7 +39,10 @@ PUBLISHED = (
     MANIFEST,
     "tt_gf180_slots.tsv",
     "tt_gf0p2_drc_sample.json",
+    WIDE_SAMPLE,
+    WIDE_BASELINE,
 )
+WIDE_CMP = "cmp /tmp/tt-wide-baseline.json tests/corpus/tt_sky130_wide_baseline.json"
 COUNTS = ("proven", "excluded")
 HEX40 = re.compile(r"[0-9a-f]{40}")
 HEX_SUFFIX = re.compile(r"[0-9a-f]{7,}$")
@@ -305,6 +310,8 @@ def test_guide_gives_the_commands_that_regenerate_the_published_files():
         "scripts/tt_corpus_optimize.py prepare --all-recipes --work-dir",
         "scripts/tt_corpus_equiv.py --pairs",
         "scripts/tt_corpus_optimize.py report --pairs",
+        "scripts/tt_corpus_draw.py --shuttle tt06 --shuttle tt07",
+        "scripts/tt_corpus_baseline.py --sample",
         "scripts/tt_corpus_optimize.py report --recipe-results",
     ):
         assert command in guide, command
@@ -312,6 +319,7 @@ def test_guide_gives_the_commands_that_regenerate_the_published_files():
     assert "cmp /tmp/tt-baseline.json tests/corpus/tt_sky130_baseline.json" in guide
     assert "cmp /tmp/tt-authors.json tests/corpus/tt_sky130_authors.json" in guide
     assert "cmp run/results.json tests/corpus/tt_sky130_optimized.json" in guide
+    assert WIDE_CMP in guide
     assert "cmp sweep/recipes.json tests/corpus/tt_sky130_recipes.json" in guide
     corpus_readme = (CORPUS / "README.md").read_text()
     assert "docs/guides/tinytapeout-benchmark.md" in corpus_readme

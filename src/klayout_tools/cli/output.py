@@ -335,6 +335,13 @@ def _hash_check_label(check: dict) -> str:
     return "OK" if check["match"] else "DRIFTED"
 
 
+def _print_check_file(check: dict) -> None:
+    """Issue #8424: name the recorded file a failing check covers (``klt lvs``'s
+    per-include ``layout_netlist_closure`` entries); silent without ``file``."""
+    if check.get("file"):
+        print(f"      file:     {check['file']}")
+
+
 def render_check_text(result: dict) -> None:
     """Print the ``--format text`` rendering of a cheap-mode ``--check`` result.
 
@@ -348,6 +355,7 @@ def render_check_text(result: dict) -> None:
         mark = _hash_check_label(check)
         print(f"  [{mark}] {check['field']}")
         if not check["match"]:
+            _print_check_file(check)
             print(f"      expected: {check['expected']}")
             # Issue #2595: an echoed `layout`/`reference` that resolves to no
             # existing file re-hashes to `null`, which on its own reads as

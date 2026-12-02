@@ -24,6 +24,9 @@
 #   9. the manifest is resolved against the SCRIPT-derived repo root, not the
 #      invoking CWD (#8700) — a custom `.loom/runtimes/<name>.json` still
 #      reaches argv when the script is invoked from outside the repository
+#  10. the floor read accepts the gate's full marker whitespace grammar, and a
+#      missing marker still refuses (exit 78, `<undeclared>`) instead of
+#      aborting under `set -e` (#15995)
 #
 # Usage:
 #   ./.loom/scripts/tests/test-spawn-generic-launch.sh
@@ -254,6 +257,53 @@ assert_contains "loom-daemon >= $DECLARED_FLOOR" "$floor_out" \
     "the refusal quotes the version floor declared in the script's own requires-daemon marker"
 assert_contains "LOOM_GENERIC_CLI_BIN" "$floor_out" \
     "the refusal names the env-var bypass"
+
+echo ""
+echo "Testing the floor read accepts the gate's full marker whitespace grammar (#15995)..."
+# check-daemon-subcommand-versions.sh accepts any run of spaces or tabs
+# between the marker's tokens. The refusal's floor read must accept the same
+# grammar, or a merely reformatted marker silently drops the message to the
+# version-less <undeclared> fallback while the gate still holds it well-formed.
+# The copies are siblings of the installed spawn-generic-launch.sh, so
+# SCRIPT_DIR — and with it lib/ and the manifest root — resolves exactly as
+# the original's does.
+variant_launch() { # <name> <sed-script> — prints the copy's path
+    local path="$FAKE_ROOT/.loom/scripts/spawn-generic-launch.$1.sh"
+    sed "$2" "$FAKE_ROOT/.loom/scripts/spawn-generic-launch.sh" > "$path"
+    chmod +x "$path"
+    printf '%s\n' "$path"
+}
+SPACED_LAUNCH="$(variant_launch spaced \
+    $'s/^[[:space:]]*#[[:space:]]*requires-daemon: runtime-launch-env >= [0-9][0-9.]*/\t#\t requires-daemon:\t runtime-launch-env\t>=\t9.9.9/')"
+set +e
+spaced_out="$(cd "$FAKE_ROOT" && env -u LOOM_GENERIC_CLI_BIN -u LOOM_GENERIC_PROMPT_FLAG \
+    LOOM_SWEEP_NICE=0 LOOM_GENERIC_NO_EXEC=1 \
+    bash "$SPACED_LAUNCH" totally-unknown-runtime -p "hi" 2>&1)"
+spaced_rc=$?
+set -e
+assert_eq "78" "$spaced_rc" "a marker with tab/space runs between its tokens still exits 78 (EX_CONFIG)"
+assert_contains "loom-daemon >= 9.9.9" "$spaced_out" \
+    "the refusal names the floor from a marker the gate's grammar accepts"
+assert_not_contains "<undeclared>" "$spaced_out" \
+    "…and a reformatted marker is not silently dropped to the version-less fallback"
+
+echo ""
+echo "Testing a missing marker refuses with <undeclared> rather than aborting..."
+# The script runs under set -euo pipefail: with no marker to read, the refusal
+# must fall back to <undeclared> and still exit 78 — never become a set -e
+# abort with some other status.
+UNMARKED_LAUNCH="$(variant_launch unmarked '/^[[:space:]]*# requires-daemon: runtime-launch-env >= /d')"
+set +e
+unmarked_out="$(cd "$FAKE_ROOT" && env -u LOOM_GENERIC_CLI_BIN -u LOOM_GENERIC_PROMPT_FLAG \
+    LOOM_SWEEP_NICE=0 LOOM_GENERIC_NO_EXEC=1 \
+    bash "$UNMARKED_LAUNCH" totally-unknown-runtime -p "hi" 2>&1)"
+unmarked_rc=$?
+set -e
+assert_eq "78" "$unmarked_rc" "a missing marker still exits 78 (EX_CONFIG), never a set -e abort"
+assert_contains "loom-daemon >= <undeclared>" "$unmarked_out" \
+    "the refusal names the floor as <undeclared> when the marker is missing"
+assert_contains "could not resolve a launch shape" "$unmarked_out" \
+    "…and still says what it could not resolve"
 
 echo ""
 echo "Testing the manifest resolves from the script's repo root, not the cwd (#8700)..."

@@ -963,6 +963,11 @@ always present, `null` included, for exactly that reason — an omitted key
 would leave the silent case silent. A verdict-changing remedy (a distinct
 `input_changed` reason, failing the item when a re-hash disagrees) is a
 deliberate follow-up, not part of this change.
+For a list-form item, `--format text` prints one
+`input CHANGED (member i of n): <label>` line for every `citations_graded[]`
+entry whose `input_verified` is `false`, the primary citation included, so a
+changed input on a later member is visible in the text report too
+(issue #8341); `true` and `null` members print nothing.
 
 ### A check that checked nothing is refused, not reported
 
@@ -2939,6 +2944,13 @@ item-1 `derived[].check`, an item-8 `envelope_checks` entry or an item-2/10
 a string, boolean, non-positive, non-finite or larger value is refused, exit
 `1`). It raises or lowers that one command's time limit; omitted, the command
 gets the default `1800` s, the same as command-backed manifest evidence.
+Within one attestation build, consecutive executed commands with identical
+`argv`, `cwd` and effective `timeout_s` share one launch. Each declaration
+keeps its own named check and receives the same exit status or error. An
+intervening command starts a new launch, including a generator that rewrites
+an input for the next measurement. A skipped or carried `local_only` check
+supplies no result. Each new mint or check starts with a fresh launch.
+
 `argv` is run directly, never through a shell, with stdin closed. A failing
 command's merged stdout+stderr is kept as a bounded tail (last 20 lines, at most
 2048 bytes) and emitted as the failing check's additive `output_tail` string in
@@ -3171,6 +3183,8 @@ byte-identical output.
   },
   "provenance": {
     "klt_version": "0.9.3",
+    "klt_git_commit": "221bfd74818ba167a0e685ab8c29a9dd076f80ee",
+    "klt_reinstall_spec": "klayout-tools==0.9.3",
     "klayout_version": null,
     "pdk": null,
     "deck": null,
@@ -7408,8 +7422,14 @@ pins the KLayout engine, add its `klayout==<version>` requirement to the same
 pip install.
 
 The producer writes `provenance.klt_version` and `provenance.klayout_version`
-from the running build. A newer host build would record its own provenance and
-may generate different checks or envelope fields.
+from the running build, and (issue #8347) the same `provenance.klt_git_commit`
+and `provenance.klt_reinstall_spec` build handle every `klt` report envelope
+carries — the values `klt version --format json` reports as `git_commit` and
+`reinstall_spec`, so evidence can be bound to a commit-pinned klt by commit.
+Both are `null` when the build identity is unknown (for example a tarball
+install reporting `X.Y.Z.dev0+unknown`); the spec is also `null` on a dirty
+tree. Neither is ever fabricated. A newer host build would record its own
+provenance and may generate different checks or envelope fields.
 [See `signoff_attest.py`.](https://github.com/2AMLogic/klayout-tools/blob/94950eeee19e4219d938b81cf742065bd333d750/src/klayout_tools/signoff_attest.py#L1042-L1045)
 
 Tag visibility in the installer's cache can also affect the version string

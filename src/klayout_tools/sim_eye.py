@@ -16,6 +16,10 @@ return the same scalars and only the reduced numbers leave the corner::
     let __klt_eye_<k> = <signal>
     write <corner_dir>/eye_<k>.raw __klt_eye_<k>
 
+The rawfile itself is removed once it is reduced, so a corner kept with
+``options.keep_artifacts: true`` does not carry it either (issue #8425);
+only a rawfile whose extraction failed stays, as diagnostic evidence.
+
 Method
 ------
 The window ``[from, from + uis * ui]`` holds ``uis`` unit intervals. The
@@ -353,13 +357,14 @@ def extract_corner_eyes(
 ) -> dict[int, EyeOutcome]:
     """``{position in measurements_spec: outcome}`` for every eye entry of one
     finished corner. Never raises: any rawfile problem becomes that
-    measurement's own ``error``."""
+    measurement's own ``error``. An extracted
+    rawfile is removed (issue #8425); one whose extraction failed stays."""
     return sim_measurement_kind.extract_indexed(
         measurements_spec,
         corner_dir,
         prefix=_RAWFILE_PREFIX,
         predicate=is_eye,
-        extractor=_extract_one,
+        extractor=sim_measurement_kind.discard_on_success(_extract_one),
     )
 
 

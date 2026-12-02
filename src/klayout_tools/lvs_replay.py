@@ -15,7 +15,8 @@ from typing import Any
 from ._report_verify import get_path, resolve_committed_path
 from .lvs_base import LvsError
 from .pdk import PdkNotFoundError, find_pdk
-from .place_and_route_portable import PDK_ROOT_TOKEN, portable_response
+from .pdk_root_token import expand_pdk_root_token, is_pdk_root_token
+from .place_and_route_portable import portable_response
 
 
 def _validate_omit_mismatches(value: Any) -> bool:
@@ -111,18 +112,11 @@ def _reference_conversion_replay(committed: dict[str, Any]) -> dict[str, Any]:
     return spec
 
 
-def _pdk_token(path: Any) -> bool:
-    return isinstance(path, str) and (
-        path == PDK_ROOT_TOKEN or path.startswith(f"{PDK_ROOT_TOKEN}/")
-    )
-
-
 def _resolve_conversion_path(
     path: Any, field: str, report_path: str, pdk_root: str | None
 ) -> Any:
-    if _pdk_token(path) and pdk_root is not None:
-        suffix = path.removeprefix(PDK_ROOT_TOKEN).removeprefix("/")
-        return os.path.join(pdk_root, suffix) if suffix else pdk_root
+    if is_pdk_root_token(path) and pdk_root is not None:
+        return expand_pdk_root_token(path, pdk_root)
     if isinstance(path, dict):
         resolved = resolve_committed_path(path, report_path=report_path)
         if resolved is None:
@@ -147,12 +141,12 @@ def rerun_with_conversion_paths(
     files = ref.get("pin_order_files", [])
     paths = [root, *files]
     if ref.get("form") != "gate-level-verilog" or not any(
-        isinstance(path, dict) or _pdk_token(path) for path in paths
+        isinstance(path, dict) or is_pdk_root_token(path) for path in paths
     ):
         return run(request)
     pdk_root = None
     variant = ref.get("pdk")
-    if any(_pdk_token(path) for path in paths):
+    if any(is_pdk_root_token(path) for path in paths):
         resolved_variant = variant or get_path(committed, ("provenance", "pdk", "name"))
         try:
             install = find_pdk(variant=resolved_variant)

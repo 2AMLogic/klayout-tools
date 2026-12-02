@@ -104,7 +104,15 @@ def resolve_native_deck(
 
 
 def attach_native_deck(result: dict, native: dict | None) -> dict:
-    """Add the additive ``native_deck`` report block when one was resolved."""
+    """Add the additive ``native_deck`` report block when one was resolved.
+
+    Its ``deck_file`` is the ``$PDK_ROOT/<relative>`` token the native report
+    itself recorded (issue #8493) whenever that report ran, so an
+    ``--engine both`` envelope and its ``reports.native`` side agree."""
     if native is not None and isinstance(result, dict):
+        side = (result.get("reports") or {}).get("native") or {}
+        run = side.get("native_deck") if isinstance(side, dict) else None
+        if isinstance(run, dict) and "deck_file" in run:
+            native = {**native, "deck_file": run["deck_file"]}
         result["native_deck"] = {**native, **result.get("native_deck", {})}
     return result

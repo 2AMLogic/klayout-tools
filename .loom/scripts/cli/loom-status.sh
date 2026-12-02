@@ -120,10 +120,16 @@ _loom_status_config_tiers_present() {
 # Resolve the effective config ONCE per invocation (config-resolver, #4062)
 # and memoize it -- read_terminals() may be called from both emit_json and
 # emit_human, and must not re-merge the tier chain on every call.
+#
+# A failed resolve is returned, not swallowed (#15873): read_terminals() runs
+# this in its own shell, so the status reaches it and the script exits with
+# it. In the pipeline read_terminals() used before, the function sat in a
+# subshell whose status only ever reached an `|| echo "[]"` fallback, and the
+# empty terminal list then failed the final `jq --argjson` with exit 2.
 _LOOM_STATUS_EFFECTIVE_CONFIG=""
 _loom_status_effective_config() {
     if [[ -z "$_LOOM_STATUS_EFFECTIVE_CONFIG" ]]; then
-        _LOOM_STATUS_EFFECTIVE_CONFIG="$(loom_resolve_config "$REPO_ROOT")"
+        _LOOM_STATUS_EFFECTIVE_CONFIG="$(loom_resolve_config_checked "$REPO_ROOT" "loom-status")" || return $?
     fi
     echo "$_LOOM_STATUS_EFFECTIVE_CONFIG"
 }
@@ -323,11 +329,15 @@ work_queue_json() {
 # .loom/config.json read -- a workspace may supply terminals entirely from
 # .loom-project/project.json.
 read_terminals() {
-    if command -v jq &>/dev/null; then
-        _loom_status_effective_config | jq -c '.terminals // []' 2>/dev/null || echo "[]"
-    else
+    if ! command -v jq &>/dev/null; then
         echo "[]"
+        return 0
     fi
+    # Resolve in THIS shell, not as the left side of the jq pipeline: only
+    # then does a failed resolve's status leave this function (#15873).
+    local effective
+    effective="$(_loom_status_effective_config)" || return $?
+    printf '%s\n' "$effective" | jq -c '.terminals // []' 2>/dev/null || echo "[]"
 }
 
 # ---- Machine daemon integration (#4793) ----------------------------------
@@ -544,7 +554,7 @@ emit_json() {
     fi
 
     local terminals
-    terminals=$(read_terminals)
+    terminals=$(read_terminals) || return $?
 
     local work_queue_json
     work_queue_json=$(work_queue_json)
@@ -631,7 +641,7 @@ emit_human() {
 
     # Read config terminals for cross-referencing
     local terminals
-    terminals=$(read_terminals)
+    terminals=$(read_terminals) || return $?
     local terminal_count
     terminal_count=$(echo "$terminals" | jq 'length' 2>/dev/null || echo 0)
 
@@ -829,9 +839,9 @@ main() {
     done
 
     if [[ "$json" == "true" ]]; then
-        emit_json
+        emit_json || exit $?
     else
-        emit_human
+        emit_human || exit $?
     fi
     exit 0
 }

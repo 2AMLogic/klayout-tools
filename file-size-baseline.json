@@ -248,10 +248,6 @@
       "lines": 1586
     },
     {
-      "path": "src/klayout_tools/economy.py",
-      "lines": 856
-    },
-    {
       "path": "src/klayout_tools/env_provenance.py",
       "lines": 708
     },
@@ -269,7 +265,7 @@
     },
     {
       "path": "src/klayout_tools/erc.py",
-      "lines": 3513
+      "lines": 3010
     },
     {
       "path": "src/klayout_tools/erc_spec.py",
@@ -300,16 +296,8 @@
       "lines": 1126
     },
     {
-      "path": "src/klayout_tools/extract_report.py",
-      "lines": 878
-    },
-    {
       "path": "src/klayout_tools/extract_resistance_graph.py",
       "lines": 920
-    },
-    {
-      "path": "src/klayout_tools/extract_spef.py",
-      "lines": 972
     },
     {
       "path": "src/klayout_tools/extract_subcircuit.py",
@@ -356,10 +344,6 @@
       "lines": 642
     },
     {
-      "path": "src/klayout_tools/kb.py",
-      "lines": 597
-    },
-    {
       "path": "src/klayout_tools/layout_plan.py",
       "lines": 875
     },
@@ -381,7 +365,7 @@
     },
     {
       "path": "src/klayout_tools/lvs.py",
-      "lines": 5426
+      "lines": 5425
     },
     {
       "path": "src/klayout_tools/lvs_combine.py",
@@ -390,10 +374,6 @@
     {
       "path": "src/klayout_tools/lvs_finfet.py",
       "lines": 534
-    },
-    {
-      "path": "src/klayout_tools/lvs_gate_level.py",
-      "lines": 957
     },
     {
       "path": "src/klayout_tools/lvs_mismatch.py",
@@ -430,10 +410,6 @@
     {
       "path": "src/klayout_tools/netlist_batch.py",
       "lines": 652
-    },
-    {
-      "path": "src/klayout_tools/netlist_capacitor_recovery.py",
-      "lines": 628
     },
     {
       "path": "src/klayout_tools/netlist_normalize.py",
@@ -478,10 +454,6 @@
     {
       "path": "src/klayout_tools/place_and_route_batch.py",
       "lines": 677
-    },
-    {
-      "path": "src/klayout_tools/place_and_route_gds_merge.py",
-      "lines": 753
     },
     {
       "path": "src/klayout_tools/place_and_route_power_audit.py",
@@ -553,7 +525,7 @@
     },
     {
       "path": "src/klayout_tools/sim.py",
-      "lines": 8961
+      "lines": 8820
     },
     {
       "path": "src/klayout_tools/sim_batch.py",
@@ -622,10 +594,6 @@
     {
       "path": "src/klayout_tools/synthesize.py",
       "lines": 4255
-    },
-    {
-      "path": "src/klayout_tools/synthesize_arithmetic.py",
-      "lines": 847
     },
     {
       "path": "src/klayout_tools/tap_distance.py",
@@ -849,7 +817,7 @@
     },
     {
       "path": "tests/test_kb_cmd.py",
-      "lines": 1352
+      "lines": 1019
     },
     {
       "path": "tests/test_layers.py",

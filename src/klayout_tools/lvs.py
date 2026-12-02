@@ -135,7 +135,6 @@ from ._provenance import (
 )
 from ._report_verify import (
     VOLATILE_PROVENANCE_PATHS,
-    build_input_check_result,
     get_path,
     hash_check,
     resolve_committed_path,
@@ -230,10 +229,7 @@ from .lvs_combine import (
     _validate_combine_device_classes,
 )
 from .lvs_compare_parameters import apply_compare_parameters
-from .lvs_coverage import (
-    _coverage_kind,
-    _geometry_disclosure_kind,
-)
+from .lvs_coverage import _coverage_kind, _geometry_disclosure_kind
 from .lvs_deck_defaults import apply_deck_ignored_parameters
 from .lvs_finfet import (
     bulk_disclosures,
@@ -243,24 +239,16 @@ from .lvs_finfet import (
     sliced_reference_file,
 )
 from .lvs_gate_level import (
-    _apply_gate_level_port_aliases,  # noqa: F401
     _gate_level_power_pin_evidence,  # noqa: F401
     _gate_level_power_pin_evidence_detail,  # noqa: F401
     _gate_level_power_pin_names,  # noqa: F401
     _is_power_only_circuit,  # noqa: F401
     _layout_supply_net_names,  # noqa: F401
-    _name_or_none,  # noqa: F401
-    _prune_power_only_circuits,  # noqa: F401
-    _reference_power_only_masters,  # noqa: F401
     _reference_signal_pin_names,  # noqa: F401
-    _subcircuit_parent_name,  # noqa: F401
-    _subcircuit_ref_name,  # noqa: F401
     _supply_pin_universe,  # noqa: F401
 )
 from .lvs_gate_level_convert import (
-    _convert_gate_level_reference as _convert_gate_level_reference,
-)
-from .lvs_gate_level_convert import (
+    _convert_gate_level_reference,  # noqa: F401
     _gate_level_port_case_fold_warnings,
 )
 from .lvs_gate_level_preparation import (
@@ -268,7 +256,13 @@ from .lvs_gate_level_preparation import (
     _prepare_reference_stage,
     _read_reference_text,
 )
+from .lvs_gate_level_prune import (
+    _apply_gate_level_port_aliases,  # noqa: F401
+    _prune_power_only_circuits,  # noqa: F401
+    _reference_power_only_masters,  # noqa: F401
+)
 from .lvs_hierarchy import _hierarchy_mismatch_warnings
+from .lvs_include_closure import closure_check_result, closure_rerun_excludes
 from .lvs_known_limits import note_known_limit
 from .lvs_label_coverage import REFERENCE_PORT_ALIAS_CATEGORY  # noqa: F401
 from .lvs_mismatch import (
@@ -292,6 +286,11 @@ from .lvs_mos_options import (
     apply_ignore_mos_bulk,
     parse_ignore_mos_bulk,  # noqa: F401
 )
+from .lvs_net_identity import (
+    _name_or_none,  # noqa: F401
+    _subcircuit_parent_name,  # noqa: F401
+    _subcircuit_ref_name,  # noqa: F401
+)
 from .lvs_netgen_branch import _run_netgen_engine_branch
 from .lvs_pin_anchors import (
     _apply_top_level_pin_anchors,
@@ -303,12 +302,15 @@ from .lvs_pin_options import (  # noqa: F401 -- _parse_layout_rename_declared_pi
     _parse_layout_rename_declared_pins,
     parse_layout_pin_options,
 )
+from .lvs_power import _nwell_layer_lef_pins as _nwell_layer_lef_pins
+from .lvs_power import _power_connectivity_report as _power_connectivity_report
+from .lvs_power import _power_connectivity_unchecked as _power_connectivity_unchecked
 from .lvs_power import (
-    _power_connectivity_report,
-    _power_connectivity_unchecked,
-    _well_layer_lef_pins,
-    _with_stub_power_connectivity_reason,
+    _stub_gate_level_power_connectivity as _stub_gate_level_power_connectivity,
 )
+from .lvs_power import _well_layer_lef_pins as _well_layer_lef_pins
+from .lvs_power import _with_stub_power_connectivity_reason
+from .lvs_power_pins import netlist_nwell_body_bindings as netlist_nwell_body_bindings
 from .lvs_reference_stage import _read_reference_stage
 from .lvs_replay import (
     _anchor_top_level_pins_replay_options,
@@ -1282,6 +1284,7 @@ def run_lvs(
         power_only_pruning_warnings,
         combine_per_circuit_warnings,
         preparation=reference_preparation,
+        layout_abstracted_cells=layout_abstracted_cells,
     )
     anchor_top_level_pins = ref_stage.anchor_top_level_pins
     power_connectivity = ref_stage.power_connectivity
@@ -1823,15 +1826,15 @@ def check_lvs_report(
     """Verify a committed ``klt lvs --format json`` report at ``report_path``
     without re-running the compare engine (``klt lvs --check``, issue #1106).
 
-    Reconciles all three hashes LVS's envelope carries (unlike ``klt drc``'s
-    single input hash -- see this module's ``environment``/``provenance.deck``
-    docstrings): re-hashes the echoed ``layout``/``reference`` paths via
-    :func:`klayout_tools._provenance.sha256_file` and compares each against
-    ``environment.layout_sha256``/``environment.reference_sha256``; when an
-    extraction deck was used (``provenance.deck`` non-``null``), also
-    re-hashes its identity (:func:`~klayout_tools.decks.deck_content_hash`) and
-    compares against ``provenance.deck.content_hash``. Each mismatch names
-    which of the (up to three) inputs moved -- never a single pass/fail bit.
+    Re-hashes the echoed ``layout``/``reference`` paths (``sha256_file``) against
+    ``environment.layout_sha256``/``.reference_sha256``; a used extraction deck's
+    identity (:func:`~klayout_tools.decks.deck_content_hash`) against
+    ``provenance.deck.content_hash``; and each include a ``layout.netlist``
+    report pinned in ``environment.layout_netlist_closure`` (issue #8424, see
+    :func:`~klayout_tools.lvs_include_closure.closure_check_result`, which also
+    lists unpinned coverage under ``skipped``). Each mismatch names the input
+    that moved -- never a single pass/fail bit. ``--layout`` re-walks the
+    includes from the selected file (relative from it, absolute as written).
 
     Repo-scoped layout and reference paths resolve against the report's repo root
     (#2659, #4984). Bare reference strings in legacy or ``klayout-runset`` reports
@@ -1896,7 +1899,7 @@ def check_lvs_report(
                 include_repo_root=True,
             )
         )
-    result = build_input_check_result(report_path=report_path, checks=checks)
+    result = closure_check_result(committed, report_path, checks, layout_path)
     result["advisories"] = version_drift_advisories(committed)
     return result
 
@@ -1918,10 +1921,10 @@ def _reconstruct_runset_request(
     reference: str | None = None,
 ) -> dict[str, Any]:
     """Issue #2849: replay a ``klayout-runset`` report from its own echo
-    (``layout``/``reference``/``top``/``deck_file``/``deck_vars``/``options``).
-    Re-running needs the same standalone ``klayout`` application; there is no
-    fallback to another engine. ``reference`` (issue #5845) overrides the
-    echoed reference path -- the ``--reference`` counterpart of ``layout``."""
+    (``layout``/``reference``/``top``/``deck_file``/``deck_vars``/``options``;
+    a ``$PDK_ROOT/`` ``deck_file`` token is placed here, #8493), on the same
+    standalone ``klayout`` -- no fallback engine. ``reference`` (#5845) is the
+    ``--reference`` counterpart of ``layout``, overriding the echoed path."""
     layout_spec: dict[str, Any] = {"file": layout or committed.get("layout")}
     if committed.get("top"):
         layout_spec["top"] = committed["top"]
@@ -1935,7 +1938,7 @@ def _reconstruct_runset_request(
         "engine": RUNSET_ENGINE,
         "layout": layout_spec,
         "reference": reference_spec,
-        "deck_file": committed.get("deck_file"),
+        "deck_file": resolve_committed_path(committed.get("deck_file")),
     }
     for key in ("deck_vars", "options"):
         if committed.get(key):
@@ -2317,7 +2320,7 @@ def rerun_lvs_report(
     fresh = rerun_with_conversion_paths(
         request, committed, report_path, _run_reconstructed_lvs
     )
-    exclude = passthrough_rerun_excludes(committed)
+    exclude = passthrough_rerun_excludes(committed) | closure_rerun_excludes(committed)
     if isinstance(committed.get("reference"), str) and not isinstance(
         fresh.get("reference"), str
     ):
@@ -3322,34 +3325,6 @@ def read_reference_netlist(
             except OSError:
                 pass
     return netlist
-
-
-def _stub_gate_level_power_connectivity(
-    enabled: bool,
-    layout_netlist: Any,
-    reference_netlist: Any,
-    reference_pin_orders: Any,
-    *,
-    expected_nets: Any,
-    layout_abstraction: Any,
-) -> Any:
-    """Issue #1952 power/ground report for a stub-form gate-level reference
-    (or the "disabled" disclosure)."""
-    if not enabled:
-        return _power_connectivity_unchecked(
-            "disabled by options.power_connectivity: false"
-        )
-    return _power_connectivity_report(
-        layout_netlist,
-        reference_netlist,
-        reference_pin_orders,
-        expected_nets=expected_nets,
-        # Issue #4363: LEF pins drawn on a pwell/nwell layer are
-        # disclosed in `excluded_pins`, not cross-checked.
-        well_layer_pins=_well_layer_lef_pins(
-            layout_abstraction.lef_paths if layout_abstraction is not None else ()
-        ),
-    )
 
 
 #: `<library>`'s pin-order source, in resolution order (issue #1336) --
