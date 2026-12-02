@@ -25,6 +25,8 @@ SAMPLE = "tt06_sky130_sample.json"
 BASELINE = "tt_sky130_baseline.json"
 RESULTS = "tt_sky130_optimized.json"
 AUTHORS = "tt_sky130_authors.json"
+RECIPES = "tt_sky130_recipes.json"
+MANIFEST = "synth_recipes/manifest.json"
 ATTRIBUTION = "tt06_sky130_attribution.json"
 WIDE_SAMPLE = "tt_sky130_wide_sample.json"
 WIDE_BASELINE = "tt_sky130_wide_baseline.json"
@@ -34,12 +36,15 @@ PUBLISHED = (
     BASELINE,
     RESULTS,
     AUTHORS,
+    RECIPES,
+    MANIFEST,
     "tt_gf180_slots.tsv",
     "tt_gf0p2_drc_sample.json",
     WIDE_SAMPLE,
     WIDE_BASELINE,
 )
 WIDE_CMP = "cmp /tmp/tt-wide-baseline.json tests/corpus/tt_sky130_wide_baseline.json"
+COUNTS = ("proven", "excluded")
 HEX40 = re.compile(r"[0-9a-f]{40}")
 HEX_SUFFIX = re.compile(r"[0-9a-f]{7,}$")
 REPO = re.compile(r"https://github\.com/[^/]+/[^/]+|git@github\.com:[^/]+/[^/]+")
@@ -263,17 +268,25 @@ def test_guide_klt_versus_the_authors_tables_match_the_authors_file():
             assert row["exclusion"] in guide and row["exclusion_reason"] in guide
 
 
-def test_guide_states_the_published_pins():
+def assert_guide_states(pin: str) -> None:
     guide = GUIDE.read_text()
+    value = pin.removeprefix("sha256:")
+    assert value in guide, pin
+    if HEX_SUFFIX.search(value):
+        escaped = re.escape(value)
+        assert re.search(rf"(?<![0-9a-f]){escaped}(?![0-9a-f])", guide), pin
+        assert not re.search(rf"{escaped}[0-9a-f]", guide), pin
+
+
+def test_guide_states_the_published_pins():
     baseline = load(BASELINE)
-    assert baseline["pins"] == load(RESULTS)["pins"]
-    for pin in (*leaves(baseline["pins"]), *leaves(load(RESULTS)["optimization"])):
-        value = pin.removeprefix("sha256:")
-        assert value in guide, pin
-        if HEX_SUFFIX.search(value):
-            escaped = re.escape(value)
-            assert re.search(rf"(?<![0-9a-f]){escaped}(?![0-9a-f])", guide), pin
-            assert not re.search(rf"{escaped}[0-9a-f]", guide), pin
+    recipes = load(RECIPES)
+    assert baseline["pins"] == load(RESULTS)["pins"] == recipes["pins"]
+    blocks = [*leaves(load(RESULTS)["optimization"])]
+    for recipe in recipes["recipes"]:
+        blocks.extend(leaves({k: v for k, v in recipe.items() if k not in COUNTS}))
+    for pin in (*leaves(baseline["pins"]), *blocks):
+        assert_guide_states(pin)
 
 
 def slack_cell(value: float | None, signed: bool = False) -> str:
@@ -388,10 +401,12 @@ def test_guide_gives_the_commands_that_regenerate_the_published_files():
         "scripts/tt_corpus_baseline.py --output",
         "scripts/tt_corpus_authors.py --shuttle-repo TinyTapeout/tinytapeout-06",
         "scripts/tt_corpus_optimize.py prepare --work-dir",
+        "scripts/tt_corpus_optimize.py prepare --all-recipes --work-dir",
         "scripts/tt_corpus_equiv.py --pairs",
         "scripts/tt_corpus_optimize.py report --pairs",
         "scripts/tt_corpus_draw.py --shuttle tt06 --shuttle tt07",
         "scripts/tt_corpus_baseline.py --sample",
+        "scripts/tt_corpus_optimize.py report --recipe-results",
     ):
         assert command in guide, command
         assert (ROOT / command.split()[0]).is_file(), command
@@ -399,8 +414,10 @@ def test_guide_gives_the_commands_that_regenerate_the_published_files():
     assert "cmp /tmp/tt-authors.json tests/corpus/tt_sky130_authors.json" in guide
     assert "cmp run/results.json tests/corpus/tt_sky130_optimized.json" in guide
     assert WIDE_CMP in guide
+    assert "cmp sweep/recipes.json tests/corpus/tt_sky130_recipes.json" in guide
     corpus_readme = (CORPUS / "README.md").read_text()
     assert "docs/guides/tinytapeout-benchmark.md" in corpus_readme
+    assert "tt_sky130_recipes.json" in corpus_readme
     docs_readme = (ROOT / "docs" / "README.md").read_text()
     assert "tinytapeout-benchmark.md" in docs_readme
 

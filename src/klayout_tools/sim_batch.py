@@ -2751,7 +2751,7 @@ class _ShardManifest:
 
 
 def _remove_shard_manifest(artifacts_dir: str) -> None:
-    """Drop a finished sweep's shard map -- nothing is left to re-attach to."""
+    """Drop a finished sweep's shard map; its completion record (#8379) stays."""
     try:
         os.remove(os.path.join(artifacts_dir, BATCH_SHARDS_FILENAME))
     except OSError:

@@ -197,7 +197,7 @@ _ON_DEMAND_HOURLY_USD: dict[str, float] = {
 #: design note leaves unresolved.
 _SPOT_FRACTION_OF_ON_DEMAND = 0.45
 
-#: Same threads-per-``ngspice``-process assumption ``sim.py``'s
+#: Same threads-per-``ngspice``-process assumption ``sim_memory_cap.py``'s
 #: ``_ASSUMED_THREADS_PER_NGSPICE`` uses (kept as an independent constant
 #: here rather than importing a private name across modules -- see this
 #: module's docstring on why ``sim.py`` is not touched by this issue).

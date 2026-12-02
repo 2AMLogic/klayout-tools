@@ -315,7 +315,7 @@ from .lvs_reference_stage import _read_reference_stage
 from .lvs_replay import (
     _anchor_top_level_pins_replay_options,
     _combine_devices_max_attempts_replay_options,
-    _constant_nets_replay_hints,
+    _hints_replay,
     _layout_conversion_echo,  # noqa: F401 (re-export: lvs_report)
     _layout_conversion_replay,
     _omit_mismatches_replay,
@@ -1342,10 +1342,10 @@ def run_lvs(
     placeholder_excluded: set[tuple[str, str]] = set()
     deck_narrowed: set[tuple[str, str]] = set()
     compare_scoped_narrowed: set[tuple[str, str]] = set()
-    # Issue #1998: populated only for `engine == "klayout"` -- the `netgen`
-    # branch below rejects any `request.hints` outright (no equivalent hook
-    # in that engine's scope), so this stays empty for every netgen run.
+    # Issue #1998/#8670: populated only for `engine == "klayout"` -- the netgen
+    # branch has no hints hook and rejects them outright, so both stay empty there.
     equivalent_pins_applied: dict[str, list[list[str]]] = {}
+    same_nets_hints: list[tuple[str, str]] = []
     # Issue #2692: populated only for `engine == "klayout"` (the netgen engine has no
     # `same_nets` equivalent -- `_parse_anchor_top_level_pins` already rejected an
     # explicit opt-in there), and only when anchoring is enabled for this reference
@@ -1758,6 +1758,7 @@ def run_lvs(
         extracted_netlist_path=extracted_netlist_path,
         equivalent_pins_applied=equivalent_pins_applied,
         constant_bindings=constant_bindings,
+        same_nets_hints=same_nets_hints,
         power_connectivity=power_connectivity,
         body_verification=body_verification,
         anchor_top_level_pins=anchor_top_level_pins,
@@ -2157,9 +2158,8 @@ def _reconstruct_lvs_request(
     options.update(stack_replay_options(echoed))  # Issue #8191
     if options:
         request["options"] = options
-    # Issue #3014: replay the applied `hints.constant_nets` bindings; other
-    # hints are not echoed and stay best-effort (see the docstring).
-    request.update(_constant_nets_replay_hints(committed))
+    # Issues #3014/#8670: replay the echoed `hints.constant_nets`/`same_nets` pairs.
+    request.update(_hints_replay(committed))
     # Issue #5610: replay the omission from the committed report's own
     # `mismatches_omitted` echo, the way `klt erc --rerun` replays
     # `antenna_tables_omitted` (`erc.py`) -- without it a compacted report
@@ -2815,11 +2815,7 @@ def _resolve_layout(
         raise LvsError("request.layout must have exactly one of 'file' or 'netlist'")
     if not has_file and not has_netlist:
         raise LvsError("request.layout requires 'file' or 'netlist'")
-    from .lvs_layout_form import (
-        _discard_temp,
-        _parse_layout_form,
-        _prepare_layout_netlist,
-    )
+    from .lvs_layout_form import _parse_layout_form, _prepared_layout_netlist
 
     layout_form = _parse_layout_form(layout_spec)
 
@@ -2990,55 +2986,56 @@ def _resolve_layout(
         raise LvsError(
             f"could not parse layout netlist '{layout_netlist_path}': {exc}"
         ) from exc
-    layout_netlist_text, read_layout_path = _prepare_layout_netlist(
+    # Issue #8352: the converted temp netlist (``layout.form == "subckt-call"``)
+    # is removed when this block exits, whichever check or read below raises.
+    with _prepared_layout_netlist(
         layout_form, layout_netlist_path, layout_netlist_text, layout_spec, deck_options
-    )
-    recovered_capacitor_classes = parse_capacitor_class_comments(layout_netlist_text)
-    _reject_bare_deck_x_cards(
-        layout_netlist_text,
-        layout_netlist_path,
-        reference_deck_name,
-        layout_spec.get("deck"),
-    )
-    # run_lvs validates layout.deck and its options after X-card recovery.
-    custom_device_classes: dict[str, str] = {}
-    resistor_classes: dict[str, str] = {}
-    inductor_classes: dict[str, str] = {}
-    deck_name = layout_spec.get("deck")
-    if deck_name:
-        try:
-            layout_deck_for_recovery = get_extraction_deck(deck_name, deck_options)
-        except (UnknownExtractionDeckError, InvalidDeckOptionError):
-            layout_deck_for_recovery = None
-        if layout_deck_for_recovery is not None:
-            custom_device_classes = custom_device_classes_for_deck(
-                layout_deck_for_recovery
-            )
-            resistor_classes = resistor_classes_for_deck(layout_deck_for_recovery)
-            inductor_classes = inductor_classes_for_deck(layout_deck_for_recovery)
-    netlist = kdb.Netlist()
-    reader = make_capacitor_class_recovery_reader(
-        recovered_capacitor_classes,
-        custom_device_classes=custom_device_classes,
-        resistor_classes=resistor_classes,
-        inductor_classes=inductor_classes,
-        defined_subckt_names=recovery_subckt_names(
+    ) as (layout_netlist_text, read_layout_path):
+        recovered_capacitor_classes = parse_capacitor_class_comments(
+            layout_netlist_text
+        )
+        _reject_bare_deck_x_cards(
             layout_netlist_text,
             layout_netlist_path,
-            custom_device_classes.keys()
-            | resistor_classes.keys()
-            | inductor_classes.keys(),
-        ),
-    )
-    try:
-        netlist.read(read_layout_path, reader)
-    except Exception as exc:
-        raise LvsError(
-            f"could not parse layout netlist '{layout_netlist_path}': {exc}"
-        ) from exc
-    finally:
-        if read_layout_path != layout_netlist_path:
-            _discard_temp(read_layout_path)
+            reference_deck_name,
+            layout_spec.get("deck"),
+        )
+        # run_lvs validates layout.deck and its options after X-card recovery.
+        custom_device_classes: dict[str, str] = {}
+        resistor_classes: dict[str, str] = {}
+        inductor_classes: dict[str, str] = {}
+        deck_name = layout_spec.get("deck")
+        if deck_name:
+            try:
+                layout_deck_for_recovery = get_extraction_deck(deck_name, deck_options)
+            except (UnknownExtractionDeckError, InvalidDeckOptionError):
+                layout_deck_for_recovery = None
+            if layout_deck_for_recovery is not None:
+                custom_device_classes = custom_device_classes_for_deck(
+                    layout_deck_for_recovery
+                )
+                resistor_classes = resistor_classes_for_deck(layout_deck_for_recovery)
+                inductor_classes = inductor_classes_for_deck(layout_deck_for_recovery)
+        netlist = kdb.Netlist()
+        reader = make_capacitor_class_recovery_reader(
+            recovered_capacitor_classes,
+            custom_device_classes=custom_device_classes,
+            resistor_classes=resistor_classes,
+            inductor_classes=inductor_classes,
+            defined_subckt_names=recovery_subckt_names(
+                layout_netlist_text,
+                layout_netlist_path,
+                custom_device_classes.keys()
+                | resistor_classes.keys()
+                | inductor_classes.keys(),
+            ),
+        )
+        try:
+            netlist.read(read_layout_path, reader)
+        except Exception as exc:
+            raise LvsError(
+                f"could not parse layout netlist '{layout_netlist_path}': {exc}"
+            ) from exc
 
     # Issue #2854: no inline extraction ran for the pre-extracted
     # `layout.netlist` shape, so there is no `pin_renames` block to report

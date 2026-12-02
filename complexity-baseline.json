@@ -54,11 +54,6 @@
       "complexity": 16
     },
     {
-      "file": "src/klayout_tools/arith_gen.py",
-      "function": "validate_cell_map",
-      "complexity": 12
-    },
-    {
       "file": "src/klayout_tools/characterize.py",
       "function": "_load_request",
       "complexity": 13
@@ -144,19 +139,9 @@
       "complexity": 11
     },
     {
-      "file": "src/klayout_tools/equiv.py",
-      "function": "_resolve_side",
-      "complexity": 11
-    },
-    {
       "file": "src/klayout_tools/equiv_sequential.py",
       "function": "_run_sequential",
       "complexity": 14
-    },
-    {
-      "file": "src/klayout_tools/equiv.py",
-      "function": "run_equiv",
-      "complexity": 15
     },
     {
       "file": "src/klayout_tools/erc.py",
@@ -627,11 +612,6 @@
       "file": "src/klayout_tools/synthesize.py",
       "function": "run_synthesize",
       "complexity": 16
-    },
-    {
-      "file": "src/klayout_tools/verilog_netlist.py",
-      "function": "_parse_instance_statement",
-      "complexity": 11
     },
     {
       "file": "src/klayout_tools/yield_analysis.py",
