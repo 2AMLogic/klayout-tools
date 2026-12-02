@@ -569,16 +569,6 @@
       "complexity": 12
     },
     {
-      "file": "src/klayout_tools/size_topology.py",
-      "function": "_parse_topology_log",
-      "complexity": 13
-    },
-    {
-      "file": "src/klayout_tools/size_topology.py",
-      "function": "_run_topology_size",
-      "complexity": 18
-    },
-    {
       "file": "src/klayout_tools/stats.py",
       "function": "_instance_weights",
       "complexity": 14
