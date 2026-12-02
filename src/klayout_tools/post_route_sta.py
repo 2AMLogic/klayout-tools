@@ -267,6 +267,7 @@ from . import _sta_clock_transition as _transition
 from . import _sta_generated_clocks as _generated
 from . import _sta_timing_derate as _derate
 from . import macros as macro_spec
+from . import sdf_time_unit as _sdf_unit
 from ._jsonnum import is_finite_number, is_number
 from ._openroad_engine import (
     OpenRoadResult,
@@ -347,6 +348,7 @@ from ._sta_request_diag import SPEF_MISSING_NETS_END as _SPEF_MISSING_NETS_END
 from ._sta_request_diag import extract_block as _extract_block
 from ._sta_request_diag import parse_spef_missing_nets as _parse_spef_missing_nets
 from ._sta_sdc_check import attach_sdc_drift, resolve_sdc_check
+from ._sta_sdf_request import validate_sdf_request
 from ._tcl import tcl_literal as _tcl_literal
 from .pdk import lef_files
 from .pdk_cells import resolve_liberty_for_cell_library
@@ -752,8 +754,8 @@ def run_sta(
         else:
             spef_path = _sta_spef_inputs.resolve_spef(spef_field, request_dir)
         geometry_source = _validate_geometry_source(request.get("geometry_source"))
-    write_sdf = _validate_sdf(
-        request.get("sdf"),
+    write_sdf, sdf_unit = validate_sdf_request(
+        request,
         has_verilog=has_verilog,
         has_spef=spef_path is not None,
         has_spef_map=spef_map is not None,
@@ -808,6 +810,7 @@ def run_sta(
         input_path=input_path,
         basename=basename,
         write_sdf=write_sdf,
+        sdf_time_unit=sdf_unit,
     )
     with (
         report_paths.scrubbing_errors(),
@@ -1041,6 +1044,7 @@ class _StaRunConfig:
     input_path: str
     basename: str
     write_sdf: bool
+    sdf_time_unit: str | None
 
 
 def _response_header(
@@ -1275,7 +1279,7 @@ def _run_corner_session(
     liberty for *this* corner (:func:`macro_blackbox.macro_liberty_paths`).
     ``[]`` (the default for pre-#2635 requests) emits neither, script byte-identical.
     ``sdf_stem`` (issue #2886) -- when given (only ever for a ``def``-mode
-    request with a ``spef``; :func:`_validate_sdf` enforces both) -- makes this
+    request with a ``spef``; :func:`validate_sdf_request` enforces both) -- makes this
     session write ``<output_dir>/<sdf_stem>.<corner>.sdf`` right after ``read_spef``
     and adds its ``{path, scope, content_hash}`` identity to ``corner_fields["sdf"]``
     (``report_paths`` supplies the ``{path, scope}`` resolution). Any previous file
@@ -1503,7 +1507,7 @@ def _run_corner_session(
     else:
         corner_fields["clock_propagation"] = None
     corner_fields["sdf"] = (
-        _sdf_record(sdf_path, report_paths, completed=completed, scrub=scrub)
+        _sdf_record(sdf_path, run, completed=completed, scrub=scrub)
         if sdf_path is not None
         else None
     )
@@ -2389,65 +2393,18 @@ def _validate_power_activity(constraints: dict[str, Any]) -> dict[str, float] | 
     return validate_power_activity(constraints, PostRouteStaError)
 
 
-def _validate_sdf(
-    value: Any, *, has_verilog: bool, has_spef: bool, has_spef_map: bool = False
-) -> bool:
-    """Validate the optional top-level ``request.sdf`` boolean (issue
-    #2886), returning ``False`` when omitted or ``null``.
-
-    ``true`` writes one post-route SDF per analyzed corner. Rejected (exit
-    1) rather than silently ignored when:
-
-    - the value is not a JSON boolean;
-    - the request is ``verilog`` mode -- a linked netlist has no routed
-      geometry for the SDF's interconnect delays to reflect;
-    - the request has no ``spef`` -- mirroring ``klt place-and-route``'s
-      ``post_route_sdf`` requiring ``post_route_spef``: an SDF written
-      without real parasitics would carry no routed interconnect delay
-      while looking exactly like a post-route measurement to every
-      simulation that annotates it;
-    - the ``spef`` is the map form (issue #3228) -- one SDF per liberty
-      corner would be ambiguous across the interconnect axis.
-    """
-    if value is None:
-        return False
-    if not isinstance(value, bool):
-        raise PostRouteStaError(
-            "request.sdf must be a boolean (true writes one post-route SDF "
-            "per corner; omit or false writes none)"
-        )
-    if not value:
-        return False
-    if has_verilog:
-        raise PostRouteStaError(
-            "request.sdf is only valid in def mode -- a verilog-mode request "
-            "links a netlist with no routed geometry for an SDF to reflect"
-        )
-    if has_spef_map:
-        raise PostRouteStaError(
-            "request.sdf is not supported together with the map form of "
-            "request.spef -- an SDF is written per liberty corner, which "
-            "is ambiguous across the min/nom/max interconnect axis; give "
-            "a single spef path"
-        )
-    if not has_spef:
-        raise PostRouteStaError(
-            "request.sdf requires request.spef -- an SDF written without the "
-            "routed parasitics would not be a post-route delay file"
-        )
-    return True
-
-
 def _sdf_record(
     sdf_path: str,
-    report_paths: _ReportPaths | None,
+    run: _StaRunConfig,
     *,
     completed: OpenRoadResult,
     scrub: Callable[[str], str],
 ) -> dict[str, Any]:
     """The ``sdf`` response record (issue #2886) for one corner session's
     ``write_sdf`` output: ``{path, scope, content_hash}``, the ``content_hash``
-    being the ``sha256:``-prefixed digest of the exact bytes on disk.
+    being the ``sha256:``-prefixed digest of the delivered bytes. With
+    ``request.sdf_time_unit`` (issue #8332) the file is first rewritten into
+    that unit and ``time_unit``/``converted_from`` are added.
 
     A missing or empty file is a :class:`PostRouteStaError` -- a reported
     path a downstream simulator cannot open degrades there to a *silent*
@@ -2462,12 +2419,14 @@ def _sdf_record(
             f"write_sdf produced {'no' if size is None else 'an empty'} file "
             f"'{os.path.basename(sdf_path)}': {detail}"
         )
-    envelope = (
-        report_paths.output_envelope(sdf_path)
-        if report_paths is not None
-        else env_provenance.repo_relative_path(sdf_path)
+    unit = run.sdf_time_unit
+    units = (
+        {}
+        if unit is None
+        else _sdf_unit.deliver(sdf_path, unit, "request.sdf", PostRouteStaError)
     )
-    return {**envelope, "content_hash": f"sha256:{sha256_file(sdf_path)}"}
+    envelope = run.report_paths.output_envelope(sdf_path)
+    return {**envelope, "content_hash": f"sha256:{sha256_file(sdf_path)}", **units}
 
 
 def _validate_wire_load_estimate(

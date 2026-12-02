@@ -1177,6 +1177,18 @@ were not run. See
 [`docs/cli/signoff.md`](cli/signoff.md)'s "Items 1 and 2: attesting that
 the artifact was regenerated".
 
+Issue #8413 adds `takes_candidate` (boolean) on an attestation-inventory
+command of items 1, 8, 9 and 10 — item 2 refuses it — also echoed on the
+emitted `attestation.checks[]` entry, and the `error` value
+`candidate_mismatch` on such an entry: the command exited `0` while its own
+run changed the envelope it was handed to audit (`exit_status` is `0`,
+`passed` is `false`). Such a command runs after every unflagged one with the
+envelope being minted staged for it as `$KLT_ATTEST_CANDIDATE`; the scratch
+path never enters the envelope. Additive, no `schema_version` bump; an
+inventory without the flag mints the bytes it always did. See
+[`docs/cli/signoff.md`](cli/signoff.md)'s "A command that audits the
+committed baseline".
+
 Issue #5460 adds an optional `check` object to a `drift[]` entry of the
 `klt signoff --attest --check` response, naming the `attestation.checks[]`
 entry the entry is about: its `role`, then the check's own kind (its `check`
