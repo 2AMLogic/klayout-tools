@@ -105,12 +105,10 @@ from . import (
     sim_batch_resume,
     sim_commands,
     sim_complex_vectors,
-    sim_corner_extremes,
     sim_crossings,
     sim_cycle_mean,
     sim_decks,
     sim_derive,
-    sim_derive_rollup,
     sim_energy,
     sim_eye,
     sim_form_signals,
@@ -142,6 +140,7 @@ from . import (
     sim_tian,
     sim_transfer_meas,
     sim_twoport,
+    sim_waveform_artifact,
     sim_waveform_opts,
     sim_xyce_refusals,
 )
@@ -187,15 +186,6 @@ from ._spice_number import parse_plain as _parse_plain_number
 from ._spice_text import circuit_lines
 from ._spice_text import logical_lines as _spice_text_logical_lines
 from ._text import line_containing as _line_containing
-from .coverage import (
-    REASON_EMPTY_CORNER_MATRIX,
-    REASON_UNRECOGNIZED_LIMIT_KEYS,
-    build_check_coverage,
-    coverage_rollup,
-    rollup_status,
-    work_id,
-)
-from .metrics import is_registered
 from .ngspice_build import ENGINE_BANNER_MAX
 from .ngspice_build import (
     probe_engine_build as _probe_engine_build,
@@ -214,7 +204,6 @@ from .sim_batch import (
     attach_engine_build_comparison,
     attach_staged_model_comparison,
 )
-from .sim_batch import _resolve_batch_config as _resolve_batch_config
 from .sim_batch_async import (
     SUBMIT_ONLY_UNSUPPORTED_CODE,
     refuse_hosts_over_units,
@@ -337,9 +326,9 @@ from .sim_monte_carlo_rollup import _base_corner_id as _base_corner_id
 from .sim_monte_carlo_rollup import _evaluate_sigma_window as _evaluate_sigma_window
 from .sim_monte_carlo_rollup import (
     _mc_window_scope_echo,
-    _monte_carlo_rollup,
     _validate_mc_window_scope,
 )
+from .sim_monte_carlo_rollup import _monte_carlo_rollup as _monte_carlo_rollup
 from .sim_monte_carlo_rollup import _percentile as _percentile
 from .sim_monte_carlo_rollup import _quantile_key as _quantile_key
 from .sim_monte_carlo_rollup import _sample_statistics as _sample_statistics
@@ -347,6 +336,7 @@ from .sim_netlist_includes import (
     absolutize_relative_include as _absolutize_relative_include,
 )
 from .sim_netlist_includes import expand_netlist_includes as _expand_netlist_includes
+from .sim_netlist_source import SUPPORTED_NETLIST_SOURCES, gate_level_caveat
 from .sim_osdi_pin import osdi_pdk_root_pin, resolve_request_osdi
 from .sim_osdi_settle import (
     finalize_osdi_preload,
@@ -361,7 +351,15 @@ from .sim_pin_settle import (
     settle_version_pins,
 )
 from .sim_process_legs import attach_process_leg_check
+from .sim_report_rollup import build_coverage as _build_coverage
+from .sim_report_rollup import corner_metrics, grade_corners
+from .sim_report_rollup import diagnostic_counts as _diagnostic_counts
+from .sim_report_rollup import rollup_measurements as _rollup_measurements
 from .sim_spiceinit import with_thread_pin as _with_thread_pin
+from .sim_xyce_log import SIMULATION_ABORTED_RE as _XYCE_SIMULATION_ABORTED_RE
+from .sim_xyce_log import classify_diagnostics as _classify_xyce_diagnostics
+from .sim_xyce_log import extract_version as _extract_xyce_version
+from .sim_xyce_log import parse_measurements as _parse_xyce_measurements
 
 from .sim_analysis_overrides import (  # isort: skip
     AO_LABEL as _AO_LABEL,  # noqa: F401
@@ -449,7 +447,6 @@ from .sim_population_limits import validate_k_sigma as _validate_k_sigma
 #: without importing this runner; re-exported self-aliased for existing callers.
 from .sim_raw import _parse_and_persist_waveform as _parse_and_persist_waveform
 from .sim_raw import parse_ascii_rawfile as parse_ascii_rawfile
-from .sim_raw import persist_waveform_with_header
 
 #: The remaining names below are not called directly from this module -- they
 #: are re-exported (self-aliased so linters recognise the re-export as
@@ -490,6 +487,7 @@ from .sim_validate import _validate_measurement_forms as _validate_measurement_f
 from .sim_validate import (
     _validate_no_dependent_meas_cards as _validate_no_dependent_meas_cards,
 )
+from .sim_waveform_artifact import persist_artifact as _persist_waveform_artifact
 from .sim_window import parse_tran_window as _parse_tran_window
 
 #: Bumped only on a non-additive (breaking) change to this command's own
@@ -516,26 +514,6 @@ SCHEMA_VERSION = 3
 #: ``options.timeout_s``.
 DEFAULT_TIMEOUT_S = 120
 
-#: ``run_sim()``'s own corner-sweep rollup field names -> their declared
-#: METRICS2.1-style names in ``metrics.py``'s registry (issue #1849,
-#: adopting the #247 registry beyond its ``klt layout-metrics``/``klt drc``
-#: (#1847) precedent). Additive: the ``metrics`` block this backs is a
-#: *parallel* object alongside the existing ``corner_count``/``passed``/
-#: ``failed``/``errored`` fields, never a replacement for them -- see
-#: ``docs/design/metric-namespace.md`` for the additive-vs-rename decision.
-#: ``measurements[].name`` stays out of scope -- those names are
-#: caller-supplied via the request spec, not ``klt``-declared.
-_CORNER_COUNT_METRIC_NAME = "sim__corner__count"
-_CORNER_PASSED_COUNT_METRIC_NAME = "sim__corner__passed_count"
-_CORNER_FAILED_COUNT_METRIC_NAME = "sim__corner__failed_count"
-_CORNER_ERRORED_COUNT_METRIC_NAME = "sim__corner__errored_count"
-_CORNER_INCONCLUSIVE_COUNT_METRIC_NAME = "sim__corner__inconclusive_count"
-
-assert is_registered(_CORNER_COUNT_METRIC_NAME)
-assert is_registered(_CORNER_PASSED_COUNT_METRIC_NAME)
-assert is_registered(_CORNER_FAILED_COUNT_METRIC_NAME)
-assert is_registered(_CORNER_ERRORED_COUNT_METRIC_NAME)
-assert is_registered(_CORNER_INCONCLUSIVE_COUNT_METRIC_NAME)
 
 #: Every ``diagnostics[].code`` this command can emit -- the authoritative
 #: vocabulary ``options.fail_on_diagnostic`` is validated against (issue
@@ -548,7 +526,7 @@ assert is_registered(_CORNER_INCONCLUSIVE_COUNT_METRIC_NAME)
 DIAGNOSTIC_CODES: frozenset[str] = frozenset(
     {
         # ngspice/Xyce log classifiers (`_DIAGNOSTIC_PATTERNS`,
-        # `_XYCE_DIAGNOSTIC_PATTERNS`).
+        # `sim_xyce_log.DIAGNOSTIC_PATTERNS`).
         "singular_matrix",
         "timestep_too_small",
         "nonconvergence",
@@ -587,6 +565,10 @@ DIAGNOSTIC_CODES: frozenset[str] = frozenset(
         # Waveform JSON conversion skipped over options.waveform_max_bytes
         # (issue #3211); always a warning.
         "waveform_too_large",
+        # `options.waveform_vectors` (#8317): an unknown selected vector, and
+        # an off-host worker that ignored the option; both warnings.
+        sim_waveform_artifact.VECTORS_MISSING_CODE,
+        "waveform_vectors_unsupported_worker",
         # Incomplete `noise.mechanism` decomposition (#5553); warning.
         "noise_mechanism_incomplete",
         # Step-sequence outcomes (`analysis_steps[]`, issue #2482), synthesized
@@ -663,16 +645,6 @@ _GRADING_MARKER_CODES: frozenset[str] = frozenset(
 #: what *is* supported rather than silently degrading. See
 #: ``_run_corner``'s ``engine`` branch and docs/design/xyce-oracle.md.
 SUPPORTED_ENGINES = ("ngspice", "xyce")
-
-#: Recognised values for the optional ``request.netlist_source`` field --
-#: caller-declared provenance of ``request.netlist``: a pre-layout schematic
-#: netlist (S6 in the stage graph), a post-layout extracted netlist (S9),
-#: or a gate-level netlist (structural netlist plus timing library,
-#: issue #5638). Mirrors the caller-declares-intent pattern already used
-#: for ``engine``/``backend`` -- rather than auto-detecting provenance from
-#: the netlist file itself (a schematic and an extracted netlist can look
-#: syntactically identical). See docs/cli/sim.md and docs/design/design-pipeline.md.
-SUPPORTED_NETLIST_SOURCES = ("schematic", "extracted", "gate-level")
 
 #: Execution backends behind ``run_sim``. ``local`` runs the corner matrix
 #: sequentially in-process (the original behaviour). ``local-parallel`` fans
@@ -2135,9 +2107,7 @@ def _dispatch_deck_request(
     # --submit-only / --attach apply -- under the corner path's own
     # refusals, all before the first S3 write.
     if submit_only:
-        _refuse_unsupported_submit_only(
-            resolved_backend, 1 if hosts is None else hosts, resume, plot_dir
-        )
+        _refuse_unsupported_submit_only(resolved_backend, resume, plot_dir)
         if not resume and plot_dir is None:
             refuse_sharded_deck_submit(hosts)
     _apply_attach(
@@ -2219,10 +2189,10 @@ def _dispatch_deck_request(
 
 
 def _refuse_unsupported_submit_only(
-    backend: str, hosts: int, resume: bool | None, plot_dir: str | None
+    backend: str, resume: bool | None, plot_dir: str | None
 ) -> None:
     """``--submit-only`` is one batch job: refuse everything else by name,
-    before the first S3 write (issue #3073). ``hosts`` is unused (#5281)."""
+    before the first S3 write (issue #3073)."""
     reason = None
     if backend != "batch":
         reason = f"requires backend 'batch' (resolved backend: '{backend}')"
@@ -2299,6 +2269,7 @@ class _ResolvedSimRequest:
     want_waveforms: Any
     waveform_max_bytes: Any
     waveform_decimate: Any
+    waveform_vectors: Any
 
 
 def _prepare_sim_request(
@@ -2639,6 +2610,9 @@ def _prepare_sim_request(
     complex_vectors = sim_complex_vectors.validate(options, analysis, save_mode, engine)
     waveform_max_bytes = sim_waveform_opts.validate_max_bytes(options)
     waveform_decimate = sim_waveform_opts.validate_decimate(options)
+    waveform_vectors = sim_waveform_opts.validate_vectors(
+        options, want_waveforms=want_waveforms, engine=engine
+    )
     # Issue #3111: same up-front validation; off-host workers re-read it from
     # the forwarded request document, and the echo check below verifies it.
     ngspice_options = _validate_ngspice_options(options.get("ngspice_options"))
@@ -2993,6 +2967,7 @@ def _prepare_sim_request(
         want_waveforms=want_waveforms,
         waveform_max_bytes=waveform_max_bytes,
         waveform_decimate=waveform_decimate,
+        waveform_vectors=waveform_vectors,
     )
 
 
@@ -3116,6 +3091,7 @@ def _run_sim_corners(
     want_waveforms = resolved.want_waveforms
     waveform_max_bytes = resolved.waveform_max_bytes
     waveform_decimate = resolved.waveform_decimate
+    waveform_vectors = resolved.waveform_vectors
 
     # `pre_completed` holds corner reports already recorded by a prior,
     # interrupted run of this *same* request (fingerprint-matched); those
@@ -3369,6 +3345,7 @@ def _run_sim_corners(
             "complex_vectors": complex_vectors,
             "waveform_max_bytes": waveform_max_bytes,
             "waveform_decimate": waveform_decimate,
+            "waveform_vectors": waveform_vectors,
             "ngspice_options": ngspice_options,
             "transient_noise_seed": transient_noise_seed,
             "stimulus_lines": stimulus_lines,
@@ -3434,7 +3411,7 @@ def _run_sim_corners(
         )
 
     if submit_only:
-        _refuse_unsupported_submit_only(backend, hosts, resume, plot_dir)
+        _refuse_unsupported_submit_only(backend, resume, plot_dir)
         refuse_hosts_over_units(hosts, len(dispatch_points))
         return _submit_batch_only(
             hosts=hosts,
@@ -3882,13 +3859,7 @@ def _run_sim_corners(
         # grid, counted regardless of each corner's final `status` -- see
         # the `diagnostic_counts` computation above.
         "diagnostic_counts": diagnostic_counts,
-        "metrics": {
-            _CORNER_COUNT_METRIC_NAME: len(corners),
-            _CORNER_PASSED_COUNT_METRIC_NAME: passed,
-            _CORNER_FAILED_COUNT_METRIC_NAME: failed,
-            _CORNER_ERRORED_COUNT_METRIC_NAME: errored,
-            _CORNER_INCONCLUSIVE_COUNT_METRIC_NAME: inconclusive,
-        },
+        "metrics": corner_metrics(len(corners), graded),
         "environment": environment,
         # Issue #1996/#2109: what this verdict was actually graded over --
         # always present, purely additive. `nothing_checked` is the
@@ -3914,7 +3885,8 @@ def _run_sim_corners(
         "corners": corners,
     }
     netlist_digests.pin_provenance_input(report["provenance"])
-    # Additive/optional (#2901 runner feature, #4976 bin-range preflight).
+    # Additive/optional (#2901 runner feature, #4976 bin-range preflight,
+    # #8340 gate-level caveat).
     diag_candidates = (
         *remote_diagnostics,
         sim_spiceinit.report_init_diagnostic(
@@ -3922,6 +3894,7 @@ def _run_sim_corners(
         ),
         bin_diagnostic,
         save_diagnostic,
+        gate_level_caveat(request, netlist_path, engine, repo_root),
     )
     if top_diags := [d for d in diag_candidates if d]:
         report["diagnostics"] = top_diags
@@ -3953,86 +3926,6 @@ def _run_sim_corners(
 # --------------------------------------------------------------------------- #
 # Model/netlist path resolution
 # --------------------------------------------------------------------------- #
-
-
-def _diagnostic_counts(corners: list[dict[str, Any]]) -> dict[str, Any]:
-    """Issue #2491 rollup of ``corners[].diagnostics[]`` across the grid.
-
-    Shared by :func:`run_sim` and :mod:`klayout_tools.sim_merge`.
-    """
-    by_code: dict[str, int] = {}
-    by_severity: dict[str, int] = {}
-    corners_with_diagnostics = 0
-    for corner in corners:
-        corner_diagnostics = corner["diagnostics"]
-        if corner_diagnostics:
-            corners_with_diagnostics += 1
-        for diag in corner_diagnostics:
-            by_code[diag["code"]] = by_code.get(diag["code"], 0) + 1
-            by_severity[diag["severity"]] = by_severity.get(diag["severity"], 0) + 1
-    return {
-        "by_code": by_code,
-        "by_severity": by_severity,
-        "corners_with_diagnostics": corners_with_diagnostics,
-    }
-
-
-def grade_corners(
-    corners: list[dict[str, Any]],
-    measurements_rollup: list[dict[str, Any]],
-    coverage: dict[str, Any],
-) -> dict[str, Any]:
-    """The per-corner status counts and the report-level ``status``.
-
-    Shared by :func:`run_sim` and :mod:`klayout_tools.sim_merge`, so a merged
-    report is graded by exactly the rule a single request is.
-    """
-    passed = sum(1 for c in corners if c["status"] == "pass")
-    failed = sum(1 for c in corners if c["status"] == "fail")
-    errored = sum(1 for c in corners if c["status"] == "error")
-    # Count distrusted corners separately from report-wide population verdicts.
-    inconclusive = sum(1 for c in corners if c["status"] == _INCONCLUSIVE_STATUS)
-    # Sigma windows, probit estimates and derived measurements can fail across
-    # the grid even when all individual corners pass.
-    rollup_statuses = {m["status"] for m in measurements_rollup}
-    # Issue #2109: the common rollup rule is the single decision table for
-    # real failures/errors, zero/partial/unknown/malformed coverage and full
-    # success -- see `docs/coverage-contract.md`'s "The common rollup rule"
-    # and this module's own coverage-adapter row in its producer/
-    # compatibility table. `failed`/`errored` are this run's own outcome,
-    # decided before coverage is consulted at all; coverage is read from the
-    # `coverage` block this function already built. `rollup_status` reports
-    # `"pass_partial"` (the token #1997 already shipped for `klt power`) for
-    # successful checks alongside a nonempty skip list -- e.g. an
-    # unrecognised `limits` key beside a recognised one, or a corner with no
-    # requested measurements -- rather than the unconditional `"pass"` a
-    # nonempty skip list must never be reported as.
-    rollup = coverage_rollup(
-        {"coverage": coverage},
-        failed=bool(failed) or "fail" in rollup_statuses,
-        errored=bool(errored) or "error" in rollup_statuses,
-    )
-    status = rollup_status(rollup, success="pass", failure="fail", errored="error")
-    # Issues #2492 + #2493: `inconclusive` outranks every non-`"error"`
-    # verdict token (`"fail"`, `"pass"`, `"pass_partial"`, `"not_checked"`).
-    # The common rollup rule has no vocabulary for "at least one result
-    # cannot be trusted enough to grade", so this is applied here as a
-    # final, narrowly-scoped override rather than folded into
-    # `coverage_rollup` itself -- `rollup`/`coverage` keep describing what
-    # was *covered*, which is a separate question from whether the covered
-    # results are trustworthy. `"error"` still wins: a corner that produced
-    # no number at all is strictly less information than a number the run
-    # declines to trust.
-    #
-    if status != "error" and (inconclusive or _INCONCLUSIVE_STATUS in rollup_statuses):
-        status = _INCONCLUSIVE_STATUS
-    return {
-        "passed": passed,
-        "failed": failed,
-        "errored": errored,
-        "inconclusive": inconclusive,
-        "status": status,
-    }
 
 
 #: Fraction of ``options.timeout_s`` at which a unit's runtime is reported as
@@ -4222,9 +4115,9 @@ def _build_dry_run_report(
         report["job_ceiling"] = job_ceiling
     if published_runner is not None:
         report["published_runner"] = published_runner
-    if dry_diags := [
-        d for d in (feature_diagnostic, bin_range_diagnostic, save_diagnostic) if d
-    ]:
+    gate_diag = gate_level_caveat(request, netlist_path, engine, None)
+    diags = (feature_diagnostic, bin_range_diagnostic, save_diagnostic, gate_diag)
+    if dry_diags := [d for d in diags if d]:
         report["diagnostics"] = dry_diags
     return report
 
@@ -4887,6 +4780,7 @@ def _run_local(
     complex_vectors: tuple[str, ...] = (),
     waveform_max_bytes: int | None = DEFAULT_WAVEFORM_MAX_BYTES,
     waveform_decimate: int | None = None,
+    waveform_vectors: tuple[str, ...] = (),
     ngspice_options: dict[str, Any] | None = None,
     transient_noise_seed: int | None = None,
     convergence_retry: dict[str, Any] | None = None,
@@ -4959,6 +4853,7 @@ def _run_local(
             complex_vectors=complex_vectors,
             waveform_max_bytes=waveform_max_bytes,
             waveform_decimate=waveform_decimate,
+            waveform_vectors=waveform_vectors,
             ngspice_options=ngspice_options,
             transient_noise_seed=transient_noise_seed,
             convergence_retry=convergence_retry,
@@ -5717,6 +5612,7 @@ def _prepare_corner_run(
     save_mode: str = DEFAULT_SAVE_MODE,
     save_vectors: tuple[str, ...] = (),
     complex_vectors: tuple[str, ...] = (),
+    waveform_vectors: tuple[str, ...] = (),
     ngspice_options: dict[str, Any] | None = None,
     transient_noise_seed: int | None = None,
     stimulus_lines: tuple[str, ...] = (),
@@ -5748,6 +5644,7 @@ def _prepare_corner_run(
     deck_path = os.path.join(corner_dir, "corner.cir")
     log_path = os.path.join(corner_dir, "xyce.log" if is_xyce else "ngspice.log")
     raw_path = os.path.join(corner_dir, "waveform.raw") if want_waveforms else None
+    sim_waveform_artifact.clear_stale(raw_path)  # issue #8317
     if is_xyce:
         _write_xyce_deck(
             deck_path=deck_path,
@@ -5776,6 +5673,7 @@ def _prepare_corner_run(
             save_mode=save_mode,
             save_vectors=save_vectors,
             complex_vectors=complex_vectors,
+            waveform_vectors=waveform_vectors,
             ngspice_options=ngspice_options,
             transient_noise_seed=transient_noise_seed,
             stimulus_lines=stimulus_lines,
@@ -5798,7 +5696,7 @@ def _parse_engine_measurements(log_text: str, engine: str) -> dict[str, float]:
 def _classify_engine_diagnostics(
     log_text: str, netlist_path: str, engine: str
 ) -> list[dict[str, Any]]:
-    """Engine-dispatched log diagnostics -- ``_XYCE_DIAGNOSTIC_PATTERNS``
+    """Engine-dispatched log diagnostics -- ``sim_xyce_log.DIAGNOSTIC_PATTERNS``
     for Xyce, ``_DIAGNOSTIC_PATTERNS`` (plus its netlist-aware refinement)
     for ngspice."""
     if engine == "xyce":
@@ -5950,46 +5848,6 @@ def _run_corner_with_retry(
     return corner, version
 
 
-def _persist_waveform_artifact(
-    raw_path: str,
-    raw_size: int,
-    waveform_max_bytes: int | None,
-    analysis: dict[str, Any],
-    diagnostics: list[dict[str, Any]],
-    noise_fields: dict[str, str],
-    waveform_decimate: int | None = None,
-) -> str | None:
-    """Convert ``raw_path`` to its ``waveform.raw.json`` artifact and return
-    that path, or ``None`` when ``raw_size`` is over ``waveform_max_bytes``
-    (issue #3211). Past the cap, append a ``waveform_too_large`` warning.
-    Otherwise stream the points and use the header to classify noise units.
-    """
-    if waveform_max_bytes is not None and raw_size > waveform_max_bytes:
-        # Keep the raw file and every measurement; only the JSON conversion
-        # is skipped.
-        diagnostics.append(
-            {
-                "severity": "warning",
-                "code": WAVEFORM_TOO_LARGE_CODE,
-                "message": (
-                    f"waveform.raw is {raw_size} bytes, over "
-                    f"options.waveform_max_bytes ({waveform_max_bytes}); "
-                    "skipped the waveform.raw.json conversion (the raw "
-                    "file is kept at artifacts.raw, measurements are "
-                    "unaffected). To shrink it, set options.save_vectors "
-                    "to the signals you need, widen the tran step "
-                    "(tstep/tmax in analysis.args), shorten tstop, or "
-                    "raise/disable options.waveform_max_bytes"
-                ),
-            }
-        )
-        return None
-    waveform_path, header = persist_waveform_with_header(raw_path, waveform_decimate)
-    if analysis.get("kind") == "noise":
-        noise_fields["noise_representation"] = noise_representation(header)
-    return waveform_path
-
-
 def _worker_env_kwargs(
     threads_per_worker: int | None, pdk_root: str | None = None
 ) -> dict[str, Any]:
@@ -6090,6 +5948,7 @@ def _run_corner(
     complex_vectors: tuple[str, ...] = (),
     waveform_max_bytes: int | None = DEFAULT_WAVEFORM_MAX_BYTES,
     waveform_decimate: int | None = None,
+    waveform_vectors: tuple[str, ...] = (),
     ngspice_options: dict[str, Any] | None = None,
     transient_noise_seed: int | None = None,
     portable_roots: sim_portable.Roots | None = None,
@@ -6160,6 +6019,7 @@ def _run_corner(
             save_mode=save_mode,
             save_vectors=save_vectors,
             complex_vectors=complex_vectors,
+            waveform_vectors=waveform_vectors,
             ngspice_options=ngspice_options,
             transient_noise_seed=transient_noise_seed,
             stimulus_lines=stimulus_lines,
@@ -6432,6 +6292,11 @@ def _run_corner(
 
         status = _grade_corner(diagnostics, measurement_results, disqualifying)
         diagnostics.extend(sim_homotopy.recovery_diagnostics(engine, log_text))
+        diagnostics.extend(  # issue #8317: outside grading, like the cap warning
+            sim_waveform_artifact.missing_vector_diagnostics(
+                waveform_vectors, raw_path, log_text
+            )
+        )
 
         artifacts: dict[str, str | int | None] = {
             "log": None,
@@ -6461,6 +6326,8 @@ def _run_corner(
                         diagnostics,
                         noise_fields,
                         waveform_decimate,
+                        save_mode=save_mode,
+                        vectors=waveform_vectors,
                     )
                     if waveform_path is not None:
                         artifacts["waveform"] = waveform_path
@@ -6549,7 +6416,9 @@ def _run_corner(
         "diagnostics": diagnostics,
         "artifacts": artifacts,
         **noise_fields,
-        **sim_waveform_opts.report_field(waveform_decimate, artifacts),
+        **sim_waveform_opts.report_field(
+            waveform_decimate, artifacts, waveform_vectors
+        ),
         "monte_carlo": monte_carlo,
         # Additive/optional (issue #3252): the `corners.variants[]` name,
         # present only for a variant-axis request.
@@ -7066,6 +6935,7 @@ def _write_corner_deck(
     save_mode: str = DEFAULT_SAVE_MODE,
     save_vectors: tuple[str, ...] = (),
     complex_vectors: tuple[str, ...] = (),
+    waveform_vectors: tuple[str, ...] = (),
     ngspice_options: dict[str, Any] | None = None,
     transient_noise_seed: int | None = None,
     stimulus_lines: tuple[str, ...] = (),
@@ -7171,6 +7041,7 @@ def _write_corner_deck(
             save_mode=save_mode,
             save_vectors=save_vectors,
             complex_vectors=complex_vectors,
+            waveform_vectors=waveform_vectors,
             transient_noise_seed=transient_noise_seed,
             corner_dir=os.path.dirname(os.path.abspath(deck_path)),
         )
@@ -7243,6 +7114,7 @@ def _corner_deck_control_lines(
     save_mode: str = DEFAULT_SAVE_MODE,
     save_vectors: tuple[str, ...] = (),
     complex_vectors: tuple[str, ...] = (),
+    waveform_vectors: tuple[str, ...] = (),
     corner_dir: str = ".",
 ) -> list[str]:
     """The ``.control``/``.endc`` block of :func:`_write_corner_deck`'s
@@ -7417,7 +7289,7 @@ def _corner_deck_control_lines(
         lines.append("set filetype=ascii")
     lines.append(f"{analysis['kind']} {_sao.deck_args(point, analysis)}")
     if raw_path is not None:
-        lines.append(f"write {raw_path}")
+        lines.append(sim_waveform_opts.write_command(raw_path, waveform_vectors))
         lines.extend(sim_noise_spectrum.control_lines(analysis, raw_path))  # #7866
         if analysis["kind"] == "ac" and not measurements_spec:
             # An aborted sweep has no frequency vector to count (#7293).
@@ -7549,141 +7421,6 @@ def _engine_build_with_comparison(
 #: runtime dependency of ``klt`` itself. Tests monkeypatch this name (the
 #: same seam the ngspice path's literal ``"ngspice"`` argv entry provides).
 XYCE_BINARY = "Xyce"
-
-#: Xyce stamps ``***** This is version XyceNF Release 7.10.0`` (the NF/NORAD
-#: distribution labels itself ``XyceNF``; the open-source build reads
-#: ``Xyce Release ...``) into the log file ``-l`` writes -- unlike ngspice,
-#: whose banner lands on stdout. Version is read from the log for exactly
-#: that reason; see ``_run_corner``.
-_XYCE_VERSION_RE = re.compile(
-    r"^\*+ This is version Xyce(?:NF)? Release ([\w.]+)", re.MULTILINE
-)
-
-#: Xyce's own "this run never completed" trailer (``Simulation aborted due
-#: to error. There are N MSG_FATAL ...``) -- the abort-marker
-#: `_recovered_from_stepping` checks for this engine.
-_XYCE_SIMULATION_ABORTED_RE = re.compile(
-    r"Simulation aborted due to error", re.IGNORECASE
-)
-
-#: A successful Xyce ``.measure`` scalar line, in the "Measure Functions"
-#: log section. Xyce upper-cases the measurement name and appends
-#: analysis-specific trailers after the value, all of which are ignored:
-#: ::
-#:
-#:     VMAX = 9.691320e-01 at time = 6.544640e-09
-#:     VOUT_MID = 5.000000e-01 for AT = 2.500000e+00
-#:     TPHL = 1.391548e-09 with targ = 3.641548e-09 and trig = 2.250000e-09
-#:     VOUT_FINAL = 9.000024e-03
-_XYCE_MEAS_VALUE_RE = re.compile(
-    r"^([A-Za-z_]\w*)\s*=\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)"
-    r"(?:\s|$)"
-)
-
-#: A failed Xyce ``.measure`` line: ``TPHL = FAILED with targ = not found
-#: and trig = not found``. Like ngspice's ``... failed!``, the failed name
-#: is excluded from the parsed values (the caller treats an absent name as
-#: "no value" -> ``status: "error"``).
-_XYCE_MEAS_FAILED_RE = re.compile(r"^([A-Za-z_]\w*)\s*=\s*FAILED\b", re.IGNORECASE)
-
-
-def _extract_xyce_version(log_text: str) -> str | None:
-    match = _XYCE_VERSION_RE.search(log_text or "")
-    return match.group(1) if match else None
-
-
-def _xyce_measure_section(log_text: str) -> str:
-    """The text of Xyce's ``***** Measure Functions *****`` log section, or
-    ``""`` when the run produced none (a section-scoped parse, rather than
-    scanning the whole log, so unrelated ``name = value``-shaped lines
-    elsewhere in Xyce's verbose output can never masquerade as a
-    measurement). The section ends at the next ``*****`` banner.
-    """
-    marker = log_text.find("Measure Functions")
-    if marker < 0:
-        return ""
-    rest = log_text[marker:]
-    banner = rest.find("\n*****")
-    return rest[:banner] if banner >= 0 else rest
-
-
-def _parse_xyce_measurements(log_text: str) -> dict[str, float]:
-    """Parse ``.measure`` scalar results from the Xyce log's "Measure
-    Functions" section.
-
-    Xyce upper-cases measurement names in its own output; the returned
-    dict's keys are lower-cased so the caller's case-insensitive lookup
-    (see ``_run_corner``) can match the request's ``measurements[].name``
-    verbatim. A failed measurement (``NAME = FAILED ...``) is excluded, the
-    same "absent means error" convention `_parse_measurements` follows for
-    ngspice's ``... failed!`` lines.
-    """
-    values: dict[str, float] = {}
-    failed: set[str] = set()
-    for raw_line in _xyce_measure_section(log_text).splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
-        failed_match = _XYCE_MEAS_FAILED_RE.match(line)
-        if failed_match:
-            failed.add(failed_match.group(1).lower())
-            continue
-        value_match = _XYCE_MEAS_VALUE_RE.match(line)
-        if value_match:
-            name, value = value_match.groups()
-            values[name.lower()] = float(value)
-    for name in failed:
-        values.pop(name, None)
-    return values
-
-
-#: Ordered diagnostic classifiers for the Xyce log -- the Xyce-native
-#: counterpart of ``_DIAGNOSTIC_PATTERNS``, matched against what XyceNF
-#: 7.10.0 actually emits (not transcriptions of ngspice's text). Order
-#: matters, most specific first: a fatal netlist parse error usually also
-#: produces a trailing abort banner, and the more specific code should win.
-#:
-#: - ``Netlist error``: Xyce's fatal parse/topology failures (e.g. the
-#:   bare-``.endl`` library syntax divergence this engine's docs record).
-#: - ``Numerically singular matrix found by Amesos``: Xyce's singular-matrix
-#:   narration (it "returns zero solution to nonlinear solver!" and
-#:   continues) -- downgradeable per ``_recovered_from_stepping`` when every
-#:   requested measurement still came back.
-#: - ``Time step too small``: the classic transient nonconvergence death.
-#: - ``Simulation aborted due to error``: the generic fatal trailer, for
-#:   solver/method failures none of the more specific patterns caught.
-_XYCE_DIAGNOSTIC_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("netlist", re.compile(r"^\s*Netlist error", re.IGNORECASE | re.MULTILINE)),
-    (
-        "singular_matrix",
-        re.compile(r"Numerically singular matrix", re.IGNORECASE),
-    ),
-    (
-        "nonconvergence",
-        re.compile(r"Time step too small|failed to converge", re.IGNORECASE),
-    ),
-    ("unknown", re.compile(r"Simulation aborted due to error", re.IGNORECASE)),
-)
-
-
-def _classify_xyce_diagnostics(log_text: str) -> list[dict[str, str]]:
-    """Classify structured diagnostics from a Xyce log, per
-    ``_XYCE_DIAGNOSTIC_PATTERNS`` (one match per code, same shape and
-    severity conventions as :func:`classify_diagnostics`).
-    """
-    diagnostics: list[dict[str, str]] = []
-    for code, pattern in _XYCE_DIAGNOSTIC_PATTERNS:
-        match = pattern.search(log_text)
-        if match is None:
-            continue
-        diagnostics.append(
-            {
-                "severity": "error",
-                "code": code,
-                "message": _line_containing(log_text, match.start()),
-            }
-        )
-    return diagnostics
 
 
 # --------------------------------------------------------------------------- #
@@ -8524,86 +8261,6 @@ def _parse_measurements(log_text: str) -> dict[str, float]:
     return values
 
 
-def _measurement_coverage(
-    spec: dict[str, Any], corner: dict[str, Any], corner_index: int
-) -> tuple[list[str], list[dict[str, str]], list[dict[str, str]]]:
-    """Count actual observations or applied bounds, never corner declarations.
-
-    ``corner_index`` (this corner's position in the report's own ``corners`` list)
-    scopes every identity built here -- ``corner_id`` alone is a *display* label (e.g.
-    supply voltage rounded to 3 decimals) and distinct corners can legitimately round to
-    the same one, which would otherwise collide as the same "unique" work identity and
-    make :func:`~klayout_tools.coverage.build_check_coverage` reject two genuinely
-    separate checks as a duplicate.
-    """
-    name = spec["name"]
-    identity = work_id("measurement", corner_index, corner["corner_id"], name)
-    limits = sim_supply_relative.coverage_bounds(spec.get("limits"))
-    measurement = next(
-        (m for m in corner.get("measurements", []) if m["name"] == name), {}
-    )
-    has_value = measurement.get("value") is not None
-    # Issue #2493: a measurement graded `_INCONCLUSIVE_STATUS` is a real
-    # observation (a value was produced) that the plausibility pre-check
-    # deliberately kept out of the `limits` comparison -- distinct from
-    # `measured` below, which is specifically "produced a value *and* was
-    # actually graded against `limits`". Such an observation still counts
-    # for the `/observation` row (something was measured), but never for a
-    # `/limit/...` row (that bound was never applied to it).
-    #
-    # Only the plausibility route reaches this: issue #2492's
-    # `options.fail_on_diagnostic` disqualifies the *corner*, leaving each
-    # measurement's own `pass`/`fail` (and so its coverage rows) intact --
-    # correctly, since coverage answers "was this bound evaluated?", which
-    # it was. Whether the evaluated result is trustworthy is what `status`
-    # and the top-level `inconclusive` count report, and conflating the two
-    # would make a distrusted corner look uncovered instead.
-    implausible = measurement.get("status") == _INCONCLUSIVE_STATUS
-    measured = has_value and measurement.get("status") in {"pass", "fail"}
-    # Issue #3108: an unreached target is an answered question (an
-    # observation) but no bound was applied to it, like `implausible`.
-    not_reached = measurement.get("status") == NOT_REACHED_STATUS
-    checked = []
-    skipped = []
-    inapplicable = []
-    if not limits:
-        inapplicable.append(
-            {"id": identity + "/limits", "reason": "characterization_without_limits"}
-        )
-        if measured or implausible or not_reached:
-            checked.append(identity + "/observation")
-        else:
-            skipped.append(
-                {"id": identity + "/observation", "reason": "unavailable_measurement"}
-            )
-    for key, value in limits.items():
-        bound_id = work_id("limit", corner_index, corner["corner_id"], name, key)
-        if key not in _RECOGNISED_LIMIT_KEYS:
-            skipped.append({"id": bound_id, "reason": "unrecognized_limit_key"})
-        elif value is None:
-            skipped.append({"id": bound_id, "reason": "missing_limit_value"})
-        elif implausible:
-            # The skip *reason* keeps naming the plausibility violation
-            # specifically (not the merged `inconclusive` status), because
-            # that is the question a coverage reader is asking: which bound
-            # was never applied, and why.
-            # Issue #3088: an ambiguous AC band (not a plausibility bound) is
-            # the other route here, and its skip names the real cause.
-            reason = (
-                MARGIN_AMBIGUOUS_DIAGNOSTIC_CODE
-                if (measurement.get("transfer") or {}).get("verdict") == "ambiguous"
-                else IMPLAUSIBLE_DIAGNOSTIC_CODE
-            )
-            skipped.append({"id": bound_id, "reason": reason})
-        elif not_reached:
-            skipped.append({"id": bound_id, "reason": NOT_REACHED_STATUS})
-        elif not measured:
-            skipped.append({"id": bound_id, "reason": "unavailable_measurement"})
-        else:
-            checked.append(bound_id)
-    return checked, skipped, inapplicable
-
-
 def _capture_only_requested(
     options: dict[str, Any],
     *,
@@ -8639,106 +8296,6 @@ def _capture_only_requested(
     return True
 
 
-def _corner_without_measurements(
-    corner: dict[str, Any], corner_index: int, capture_only: bool
-) -> tuple[list[str], list[dict[str, Any]]]:
-    """Coverage for one corner of a request that declares no measurements.
-
-    Returns ``(checked, skipped)``. Under ``capture_only`` (issue #3158) a corner that
-    ran clean counts its waveform capture as checked work; any other corner is a
-    ``no_requested_measurements`` skip."""
-    corner_work = work_id("corner", corner_index, corner["corner_id"])
-    if capture_only and corner["status"] == "pass":
-        return [corner_work + "/waveform_capture"], []
-    return [], [{"id": corner_work, "reason": "no_requested_measurements"}]
-
-
-def _summarise_limits(
-    measurements_spec: list[dict[str, Any]],
-) -> tuple[int, int, list[dict[str, Any]]]:
-    """Count declared limits and collect unrecognised limit keys per measurement.
-    Returns ``(limits_declared, measurements_with_limits, unrecognized)``."""
-    unrecognized: list[dict[str, Any]] = []
-    limits_declared = 0
-    measurements_with_limits = 0
-    for spec in measurements_spec:
-        limits = sim_supply_relative.coverage_bounds(spec.get("limits"))
-        if not limits:
-            continue
-        limits_declared += 1
-        unknown = sorted(limits.keys() - _RECOGNISED_LIMIT_KEYS)
-        if unknown:
-            unrecognized.append({"measurement": spec.get("name"), "keys": unknown})
-        if any(limits.get(k) is not None for k in _RECOGNISED_LIMIT_KEYS):
-            measurements_with_limits += 1
-
-    return limits_declared, measurements_with_limits, unrecognized
-
-
-def _build_coverage(
-    measurements: list[dict[str, Any]],
-    corners: list[dict[str, Any]],
-    *,
-    capture_only: bool = False,
-    grid_stats: list[dict[str, Any]] | None = None,
-) -> dict[str, Any]:
-    """Build checked-work coverage from rolled-up measurements and their corners.
-
-    ``capture_only`` (issue #3158) is the request's declared intent to capture waveforms
-    with no measurements: each corner that ran clean then counts its capture as the
-    checked work, and ``capture_only: true`` is recorded on the block. A corner that did
-    not pass stays a skip, so a run failure is never waived.
-    """
-    limits_declared, measurements_with_limits, unrecognized = _summarise_limits(
-        measurements
-    )
-
-    grid_stats = grid_stats or []
-    checked: list[str] = []
-    skipped: list[dict[str, str]] = []
-    sim_probit_sigma.coverage(grid_stats, checked, skipped)
-    inapplicable = []
-    for corner_index, corner in enumerate(corners):
-        if not measurements:
-            corner_checked, corner_skipped = _corner_without_measurements(
-                corner, corner_index, capture_only
-            )
-            checked.extend(corner_checked)
-            skipped.extend(corner_skipped)
-        for entry in sim_derive.per_corner_measurements(measurements):
-            actual, missing, irrelevant = _measurement_coverage(
-                entry, corner, corner_index
-            )
-            checked.extend(actual)
-            skipped.extend(missing)
-            inapplicable.extend(irrelevant)
-    sim_derive_rollup.attach_coverage(measurements, checked, skipped, inapplicable)
-    reasons = []
-    if not corners:
-        reasons.append(REASON_EMPTY_CORNER_MATRIX)
-        skipped.append(
-            {"id": "simulation:corner_matrix", "reason": REASON_EMPTY_CORNER_MATRIX}
-        )
-    if limits_declared and not measurements_with_limits and unrecognized:
-        reasons.append(REASON_UNRECOGNIZED_LIMIT_KEYS)
-
-    block = {
-        "corners_simulated": len(corners),
-        "measurements_declared": len(measurements) + len(grid_stats),
-        "measurements_with_limits": measurements_with_limits + len(grid_stats),
-        "unrecognized_limit_keys": unrecognized,
-        **build_check_coverage(
-            checked=checked,
-            skipped=skipped,
-            inapplicable=inapplicable,
-            nothing_checked_reasons=reasons,
-        ),
-    }
-    if capture_only:
-        block["capture_only"] = True
-    return block
-
-
 def _attach_not_reached_count(
     report: dict[str, Any],
     measurements_spec: list[dict[str, Any]],
@@ -8756,182 +8313,6 @@ def _attach_not_reached_count(
         for m in corner["measurements"]
         if m["status"] == NOT_REACHED_STATUS
     )
-
-
-def _aggregate_measurement_status(
-    entries: list[tuple[dict[str, Any], dict[str, Any]]],
-) -> str:
-    """One measurement's aggregate status across every corner that reported
-    it: ``error > inconclusive > fail > pass``.
-
-    On the plausibility route (issue #2493) a measurement carries
-    ``inconclusive`` on its own, so the plain ``m["status"]`` scan already
-    catches it. On the ``options.fail_on_diagnostic`` route (issue #2492) it
-    does not: the disqualification applies to the whole corner, while the
-    measurement's own status is still whatever ``limits`` said -- so the
-    corner's status is substituted for it here. Without that, a measurement
-    whose only data came from distrusted corners would roll up as a confident
-    ``pass``, or as a ``fail`` asserting a spec miss the run cannot actually
-    vouch for.
-
-    The substitution is deliberately asymmetric: only ``inconclusive`` is
-    pulled down from the corner, not ``error``. An errored corner's
-    measurements are themselves ``error`` (``_run_corner`` writes that status
-    on every measurement it could not extract), so ``error`` already
-    propagates through ``m["status"]`` and a second path would be redundant.
-    """
-    statuses = {
-        (
-            _INCONCLUSIVE_STATUS
-            if corner.get("status") == _INCONCLUSIVE_STATUS
-            else m["status"]
-        )
-        for corner, m in entries
-    }
-    if "error" in statuses:
-        return "error"
-    if _INCONCLUSIVE_STATUS in statuses:
-        return _INCONCLUSIVE_STATUS
-    if "fail" in statuses:
-        return "fail"
-    if statuses == {NOT_REACHED_STATUS}:
-        return NOT_REACHED_STATUS
-    if statuses == {_ABSENT_STATUS}:
-        return _ABSENT_STATUS
-    return "pass"
-
-
-def _rollup_measurements(
-    measurements_spec: list[dict[str, Any]],
-    corners: list[dict[str, Any]],
-    monte_carlo: dict[str, Any] | None = None,
-) -> list[dict[str, Any]]:
-    """Per-measurement rollup across all corners: aggregate status and the
-    worst-case corner (smallest/most-negative margin; ``None`` margins --
-    unextractable values, and plausibility-disqualified ones whose ``limits``
-    comparison never ran -- are treated as worst of all).
-
-    Aggregate status follows the same ``error > inconclusive > fail > pass``
-    precedence :func:`_run_corner` applies per corner (issues #2492 +
-    #2493) -- see :func:`_aggregate_measurement_status`;
-    ``inconclusive`` is unreachable unless the request declared
-    ``options.fail_on_diagnostic`` or a plausibility bound.
-
-    ``monte_carlo`` (the validated ``{quantiles, k_sigma}`` statistics config,
-    ``None`` when the request declared no ``monte_carlo`` block) additively
-    attaches a ``monte_carlo`` statistics block to each entry that had
-    sampled corners -- see :func:`_monte_carlo_rollup`. A declared sigma
-    window that the sample set violates makes the entry's aggregate
-    ``status`` ``"fail"``, exactly as a single corner missing its limits
-    does (except when the entry is already ``"error"``/``"inconclusive"``,
-    both of which outrank it); without a declared ``k_sigma`` nothing about
-    the existing rollup changes.
-
-    A corner graded ``inconclusive`` contributes ``inconclusive`` to the aggregate
-    regardless of what its own measurement-vs-``limits`` comparison said -- so one
-    distrusted corner masks a concurrent clean ``fail`` at *this* aggregate, exactly as
-    one errored corner already does. That is deliberate (the aggregate reports the
-    strongest claim about trustworthiness, not the union of every corner's verdict);
-    ``corners[]`` and the top-level ``failed``/``inconclusive`` counts retain the
-    per-corner detail. ``worst_case`` still scans every corner, distrusted ones
-    included: it is a pointer to the corner worth looking at, and hiding the worst
-    margin would make an inconclusive rollup harder to debug, not easier.
-    """
-    rollup: list[dict[str, Any]] = []
-    for spec in measurements_spec:
-        name = spec["name"]
-        entries = sim_corner_extremes.corner_entries(name, corners)
-
-        agg_status = _aggregate_measurement_status(entries)
-
-        worst_case = None
-        worst_margin = None
-        for corner, m in entries:
-            if m["status"] == _ABSENT_STATUS:
-                continue
-            margin = m["margin"]
-            sort_key = margin if margin is not None else float("-inf")
-            if worst_case is None or sort_key < worst_margin:
-                worst_margin = sort_key
-                worst_case = {
-                    "corner_id": corner["corner_id"],
-                    "value": m["value"],
-                    "margin": margin,
-                }
-
-        entry: dict[str, Any] = {
-            "name": name,
-            "unit": spec.get("unit"),
-            "limits": spec.get("limits"),
-            "status": agg_status,
-            "worst_case": worst_case,
-            **sim_corner_extremes.corner_extremes(entries),  # issue #5221
-            # Additive/optional (issue #2482): `step`/`derived_from` for an
-            # `analysis_steps[]` measurement; nothing for any other one.
-            **sim_steps.measurement_provenance(spec),
-            **sim_derive_rollup.rollup_fields(spec, corners),
-        }
-        plausible_range = spec.get("plausible_range")
-        if plausible_range is not None:
-            # Additive/optional (issue #2493): only present when this
-            # measurement declared (or inherited from
-            # `options.node_voltage_bounds`) a plausibility bound -- echoes
-            # the resolved, normalised bound so a caller can see why an
-            # entry graded `"inconclusive"` with an `implausible_solution`
-            # diagnostic, without re-deriving the default-vs-override
-            # resolution itself.
-            entry["plausible_range"] = plausible_range
-        if spec.get("spec_row") is not None:
-            # Additive/optional (issue #3778): the spec row this measurement
-            # grades, echoed only when declared so `klt signoff` can derive
-            # row coverage from the envelope.
-            entry["spec_row"] = spec["spec_row"]
-
-        if monte_carlo is not None:
-            mc_stats = _monte_carlo_rollup(
-                entries,
-                spec,
-                monte_carlo["quantiles"],
-                monte_carlo["k_sigma"],
-            )
-            if mc_stats is not None:
-                # Additive: the key only exists for a measurement that
-                # actually ran under `request.monte_carlo`, so a plain corner
-                # matrix keeps today's exact entry shape.
-                entry["monte_carlo"] = mc_stats
-                # Issue #6967: the declared dispersion bound, graded on the
-                # same `by_corner[]` populations (a no-op when undeclared).
-                sim_population_limits.grade(entry, mc_stats, spec, monte_carlo)
-                window = mc_stats["sigma_window"]
-                if monte_carlo.get("window_scope") == "per_corner":
-                    # Issue #2960: every corner's own population is graded;
-                    # the pooled window is still reported but no longer
-                    # gates. A corner without a window (`null`) is skipped.
-                    failing_corners = [
-                        c["corner_id"]
-                        for c in mc_stats["by_corner"]
-                        if c["sigma_window"] is not None
-                        and c["sigma_window"]["status"] == "fail"
-                    ]
-                    mc_stats["failing_corners"] = failing_corners
-                    window_failed = bool(failing_corners)
-                else:
-                    window_failed = window is not None and window["status"] == "fail"
-                if window_failed:
-                    # `error` still outranks a limit violation, per the
-                    # response's aggregate precedence -- and so does
-                    # `inconclusive` (issues #2492 + #2493), for the same
-                    # reason: the window is computed only over this
-                    # measurement's *trusted* samples (see
-                    # `_monte_carlo_rollup`'s `_stats`), so a measurement
-                    # that also had a distrusted sample is still not a clean,
-                    # fully-trustworthy `fail` and the window verdict must
-                    # not overwrite that stronger claim.
-                    if entry["status"] not in ("error", _INCONCLUSIVE_STATUS):
-                        entry["status"] = "fail"
-
-        rollup.append(entry)
-    return rollup
 
 
 # --------------------------------------------------------------------------- #

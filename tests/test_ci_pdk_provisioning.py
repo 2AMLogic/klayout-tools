@@ -1,24 +1,32 @@
-"""Static regression tests for the sky130A PDK provisioning composite action
-(issue #5658).
+"""Static regression tests for the repo's two PDK provisioning paths.
 
-Before #5658 the seven workflows that provision the pinned sky130A PDK all
-cached `~/.ciel` under one key (`sky130A-ciel-f6eeac7...`) while installing
-two different payloads: `-l sky130_fd_pr` (the four sim-canary sites) versus
-`-l sky130_fd_pr -l sky130_fd_sc_hd` (the three std-cell consumers). The
-fetch was gated solely on the cache-hit output and the key carried no
-library input, so whichever payload populated the key first was handed to
-every consumer -- and the nightly device-models-only entry won by
-construction, leaving equiv-canary / place-and-route-smoke /
-post-route-sta-live to run synthesis, P&R and STA against a sky130A tree
-with no liberty/LEF.
+Path 1 -- the sky130A composite action (issue #5658). Before #5658 the
+seven workflows that provision the pinned sky130A PDK all cached `~/.ciel`
+under one key (`sky130A-ciel-f6eeac7...`) while installing two different
+payloads: `-l sky130_fd_pr` (the four sim-canary sites) versus `-l
+sky130_fd_pr -l sky130_fd_sc_hd` (the three std-cell consumers). The fetch
+was gated solely on the cache-hit output and the key carried no library
+input, so whichever payload populated the key first was handed to every
+consumer -- and the nightly device-models-only entry won by construction,
+leaving equiv-canary / place-and-route-smoke / post-route-sta-live to run
+synthesis, P&R and STA against a sky130A tree with no liberty/LEF.
 
 The fix replaces the seven copy-pasted Install-ciel/Cache/Fetch triples with
 one composite action (`.github/actions/setup-sky130a-pdk`) whose library
 list is an input folded into the cache key, so a differing library list
-cannot share a key by construction. These tests pin that structure the same
-way `test_artifact_determinism.py` pins ci.yml: by reading the workflow text
-(the dev extra has no YAML library, and none is needed for these
-assertions).
+cannot share a key by construction. Those assertions read the workflow text,
+the same way `test_artifact_determinism.py` pins ci.yml.
+
+Path 2 -- ci.yml's inline dual-family site (issues #8443, #8475). The
+`native-extraction-cross-check` job provisions sky130A AND gf180mcuD by
+running `ciel enable` itself rather than through the action: the action is
+single-family, and calling it twice would make each post-job save capture
+the whole `~/.ciel` under each family's key -- #5658's payload-vs-key
+failure again. That site therefore carries its own guards, asserted on the
+parsed YAML (`yaml.safe_load`; pyyaml is a runtime dependency): its pins
+must equal the action's input defaults, it must be the only `ciel enable`
+site outside the composite action, and its `pdks-ciel-...` cache key must
+fold in every payload input, carry no `restore-keys` and save only on main.
 """
 
 from __future__ import annotations
@@ -26,9 +34,12 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import yaml
+
 REPO_ROOT = Path(__file__).parent.parent
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
-ACTION_DIR = REPO_ROOT / ".github" / "actions" / "setup-sky130a-pdk"
+ACTIONS_DIR = REPO_ROOT / ".github" / "actions"
+ACTION_DIR = ACTIONS_DIR / "setup-sky130a-pdk"
 ACTION = ACTION_DIR / "action.yml"
 
 #: The workflows that provision the sky130A PDK, and how many provisioning
@@ -58,9 +69,65 @@ BOTH_LIBS = "libs: sky130_fd_pr sky130_fd_sc_hd"
 #: (re-verified in the workflows at the time of #5658).
 PINNED_COMMIT = "f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7"
 
+#: Path 2's site: the one job that runs `ciel enable` inline (issues #8443,
+#: #8475), named so a drift in either direction fails with the job named.
+CROSS_CHECK_WORKFLOW = "ci.yml"
+CROSS_CHECK_JOB = "native-extraction-cross-check"
+
+#: Everything that can change the inline site's `~/.ciel` payload, and so
+#: must reach its cache key (the #5658 rule, one site over).
+CROSS_CHECK_PAYLOAD_INPUTS = (
+    "CIEL_VERSION",
+    "OPEN_PDKS_COMMIT",
+    "SKY130_LIBS",
+    "GF180MCU_LIBS",
+)
+CROSS_CHECK_STORE_PATH = "~/.ciel"
+CROSS_CHECK_KEY_STEP = "pdk-key"
+CROSS_CHECK_RESTORE_STEP = "pdk-cache"
+CROSS_CHECK_DERIVED_KEY = "${{ steps.pdk-key.outputs.key }}"
+SAVE_ON_MAIN_GUARD = "github.ref == 'refs/heads/main'"
+
 
 def _read(path: Path) -> str:
     return path.read_text()
+
+
+def _yaml(path: Path) -> dict:
+    return yaml.safe_load(_read(path))
+
+
+def _cross_check_job() -> dict:
+    return _yaml(WORKFLOWS / CROSS_CHECK_WORKFLOW)["jobs"][CROSS_CHECK_JOB]
+
+
+def _step(job: dict, step_id: str) -> dict:
+    matches = [step for step in job["steps"] if step.get("id") == step_id]
+    assert len(matches) == 1, f"expected exactly one step id: {step_id}"
+    return matches[0]
+
+
+def _pdk_store_cache_steps(job: dict, uses_prefix: str) -> list[dict]:
+    """The job's `actions/cache*` steps whose path is the inline PDK store."""
+    return [
+        step
+        for step in job["steps"]
+        if str(step.get("uses", "")).startswith(uses_prefix)
+        and (step.get("with") or {}).get("path") == CROSS_CHECK_STORE_PATH
+    ]
+
+
+def _jobs_running_ciel_enable(workflow: dict) -> list[str]:
+    """Job ids whose own steps run `ciel enable`; a `uses:` of a composite
+    action does not count, since that is the sanctioned path."""
+    return [
+        job_id
+        for job_id, job in (workflow.get("jobs") or {}).items()
+        if any(
+            "ciel enable" in str(step.get("run", ""))
+            for step in (job.get("steps") or [])
+        )
+    ]
 
 
 def _call_sites(workflow: str) -> list[str]:
@@ -221,3 +288,94 @@ def test_device_model_sites_stay_device_models_only() -> None:
             assert "sky130_fd_sc_hd" not in call, (
                 f"{name}: device-models-only site now requests sky130_fd_sc_hd"
             )
+
+
+def test_cross_check_pins_equal_the_composite_action_defaults() -> None:
+    """The mechanical form of ci.yml's "a bump there is a bump here". Without
+    it, bumping the action's pin fails
+    `test_action_cache_key_folds_in_the_library_slug` until PINNED_COMMIT is
+    updated, while the cross-check job silently keeps cross-checking the
+    curated decks against the OLD open_pdks build -- the drift #8443 exists
+    to prevent, one level up (issue #8475)."""
+    inputs = _yaml(ACTION)["inputs"]
+    env = _cross_check_job()["env"]
+    assert env["OPEN_PDKS_COMMIT"] == inputs["pdk-commit"]["default"] == PINNED_COMMIT
+    # str() both sides: the runner hands env values over as strings, and an
+    # unquoted `2.7` default would parse as a float while the env stays "2.7".
+    assert str(env["CIEL_VERSION"]) == str(inputs["ciel-version"]["default"])
+
+
+def test_cross_check_steps_read_the_pins_from_the_job_env() -> None:
+    """The pin link is only live if the steps consume the env. A step that
+    hardcoded a commit or `ciel==X` would keep the old pin after both the env
+    and the action were bumped, with the test above still green."""
+    runs = [str(step.get("run", "")) for step in _cross_check_job()["steps"]]
+    enables = [run for run in runs if "ciel enable" in run]
+    assert enables, "cross-check job no longer runs `ciel enable`"
+    for run in enables:
+        assert re.search(r"\$\{?OPEN_PDKS_COMMIT\b", run), run
+        assert not re.search(r"\b[0-9a-f]{40}\b", run), f"hardcoded commit: {run}"
+    installs = [run for run in runs if "ciel==" in run]
+    assert installs, "cross-check job no longer installs ciel"
+    for run in installs:
+        assert re.search(r"\$\{?CIEL_VERSION\b", run), run
+        assert not re.search(r"ciel==\d", run), f"hardcoded ciel version: {run}"
+
+
+def test_cross_check_is_the_only_inline_ciel_enable_site() -> None:
+    """Every `ciel enable` in `.github/` is accounted for: the composite
+    action, and ci.yml's cross-check job. A second inline site would be a
+    provisioning path with no pin link, no cache-key invariant and no fetch
+    cap, landing unguarded -- `test_no_workflow_defines_its_own_pdk_cache_key`
+    greps only `sky130A-ciel` and the call-site dict above is a fixed list,
+    so neither would notice (issue #8475)."""
+    inline: dict[str, list[str]] = {}
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        jobs = _jobs_running_ciel_enable(_yaml(path))
+        if jobs:
+            inline[path.name] = jobs
+    assert inline == {CROSS_CHECK_WORKFLOW: [CROSS_CHECK_JOB]}
+    # ...and among composite actions, only setup-sky130a-pdk may run ciel.
+    running_ciel = sorted(
+        path.parent.name
+        for path in ACTIONS_DIR.glob("*/action.yml")
+        if "ciel enable" in _read(path)
+    )
+    assert running_ciel == [ACTION_DIR.name]
+
+
+def test_cross_check_cache_key_folds_in_every_payload_input() -> None:
+    """#5658's rule, one site over: the inline store holds both families, so
+    its key must be a function of everything that can change what it holds
+    -- and the restore/save steps must consume that derived key, not a
+    literal that could drift from it."""
+    job = _cross_check_job()
+    run = _step(job, CROSS_CHECK_KEY_STEP)["run"]
+    assert "key=pdks-ciel-" in run
+    for var in CROSS_CHECK_PAYLOAD_INPUTS:
+        assert re.search(rf"\$\{{?{var}\b", run), f"cache key does not embed ${var}"
+    restores = _pdk_store_cache_steps(job, "actions/cache/restore@")
+    saves = _pdk_store_cache_steps(job, "actions/cache/save@")
+    assert restores and saves, "cross-check job lost its PDK-store cache steps"
+    for step in [*restores, *saves]:
+        assert step["with"]["key"] == CROSS_CHECK_DERIVED_KEY
+
+
+def test_cross_check_pdk_cache_has_no_restore_keys_and_saves_only_on_main() -> None:
+    """The two guards the composite action has (see
+    `test_action_has_no_restore_keys_fallback` and the uv-cache note above
+    ci.yml's `jobs:` key): no `restore-keys`, which would let a stale-key
+    entry satisfy this payload, and no save off `refs/heads/main`, which
+    would write a `pdks-ciel-...` entry per PR branch into a pool that sits
+    at its 10 GB LRU cap (issue #8475). The combined `actions/cache` would
+    do exactly that, so it must not appear either."""
+    job = _cross_check_job()
+    restores = _pdk_store_cache_steps(job, "actions/cache/restore@")
+    assert [step.get("id") for step in restores] == [CROSS_CHECK_RESTORE_STEP]
+    for step in restores:
+        assert "restore-keys" not in (step.get("with") or {})
+    saves = _pdk_store_cache_steps(job, "actions/cache/save@")
+    assert len(saves) == 1, "expected exactly one PDK-store save step"
+    for step in saves:
+        assert SAVE_ON_MAIN_GUARD in str(step.get("if")), step.get("if")
+    assert _pdk_store_cache_steps(job, "actions/cache@") == []

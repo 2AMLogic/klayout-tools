@@ -1,7 +1,9 @@
 """Run a DRC deck headless against a GDSII/OASIS stream.
 
 Pure library: :func:`run_drc` returns plain Python data (a ``dict`` of
-JSON-serialisable primitives) and never prints, mirroring ``layers.py``.
+JSON-serialisable primitives) and never writes to stdout or the report,
+mirroring ``layers.py``; its one output is the slow-rule progress line
+:mod:`klayout_tools.drc_rule_progress` prints to stderr (issue #8307).
 
 Headless invariant (default engine, :func:`run_drc`): uses only the pip
 ``klayout`` package's batch database API (``klayout.db``) — specifically
@@ -108,6 +110,7 @@ from .drc_report_check import (
     report_checks,
     resolve_report_deck,
 )
+from .drc_rule_progress import run_rules as _run_rules
 from .drc_sg13g2_implant import implant_coverage
 from .drc_text_exempt import text_exempt
 from .drc_violation_cap import cap_report_violations, source_cell_rollup
@@ -2479,12 +2482,9 @@ def run_drc(
     )
     state = _DrcState()
 
-    # Issue #2768: a rule left out of a `--rules` subset is never dispatched
-    # -- not run-and-filtered (see `_dispatched_rules`). It is recorded
-    # separately from `rules_skipped` (absent-layer skips) so the omission
-    # cannot be reclassified as inapplicable work.
-    for rule in _dispatched_rules(setup.deck, setup.omitted_ids):
-        _evaluate_rule(rule, setup, state)
+    # Deck order, timed per rule (`drc_rule_progress`, #8307); a `--rules`
+    # omission never reaches the loop (#2768, see `run_rules`).
+    _run_rules(_dispatched_rules(setup.deck, setup.omitted_ids), setup, state)
 
     report = _assemble_report(path, setup, state, waivers_file)
     if control_result is not None:
@@ -2513,34 +2513,34 @@ def drc_exit_code(report: dict[str, Any]) -> int:
 
 
 def check_drc_report(
-    report_path: str, *, input_path: str | None = None, deck_path: str | None = None
+    report_path: str,
+    *,
+    input_path: str | None = None,
+    deck_path: str | None = None,
+    pdk_root: str | None = None,
 ) -> dict[str, Any]:
     """``klt drc --check`` (cheap mode, issue #1106): verify a previously
     committed ``klt drc --format json`` report at ``report_path`` still
-    reproduces, without re-running the DRC engine at all.
+    reproduces, without re-running the DRC engine.
 
     Re-hashes the input layout stream (``committed["file"]``) and the deck
-    (:func:`resolve_report_deck`; ``deck_path`` = ``--deck-file`` wins) and
-    compares each against the ``sha256:``-prefixed digest already recorded
-    in its own ``provenance.input.content_hash``/``provenance.deck
-    .content_hash`` -- reusing :func:`klayout_tools._provenance
-    .sha256_file`/its internal ``sha256:``-prefixing convention, never
-    reimplementing hashing (see ``_provenance.py``). Returns the shared
-    ``--check`` payload built by
-    :func:`klayout_tools._report_verify.build_check_result`: ``status:
-    "match"`` when both hashes agree, ``"drifted"`` (naming which one moved)
-    otherwise. A recorded hash that is itself ``None`` (a report predating
-    issue #331, before ``provenance.input``/``deck.content_hash`` existed)
-    never counts as a match -- see
-    :func:`klayout_tools._report_verify.hash_check`'s docstring.
-
-    Raises :class:`DrcError` for a missing/unparseable committed report
-    (:func:`klayout_tools._report_verify.load_committed_report`) -- never a
-    traceback.
+    (:func:`resolve_report_deck`; ``deck_path`` = ``--deck-file`` wins; a
+    ``$PDK_ROOT/`` deck token expands against ``pdk_root`` = ``--pdk-root``
+    first, issue #8493) and compares each against the ``sha256:`` digest
+    recorded in ``provenance.input.content_hash``/``provenance.deck
+    .content_hash`` (:func:`klayout_tools._report_verify.hash_check`; a
+    ``None`` recorded hash never matches). Returns the shared ``--check``
+    payload of :func:`~klayout_tools._report_verify.build_check_result`:
+    ``status: "match"`` or ``"drifted"`` (naming which hash moved). Raises
+    :class:`DrcError` for a missing/unparseable committed report.
     """
     committed = _load_committed_report(report_path, DrcError)
     checks = report_checks(
-        committed, report_path=report_path, input_path=input_path, deck_path=deck_path
+        committed,
+        report_path=report_path,
+        input_path=input_path,
+        deck_path=deck_path,
+        pdk_root=pdk_root,
     )
     if not checks:
         raise DrcError(
@@ -2569,23 +2569,23 @@ def rerun_drc_report(
     resolved as recorded), and rule selectors and tile for curated reruns.
 
     Diffs the fresh report against the committed one via
-    :func:`klayout_tools.drc_report_check.drc_rerun_result`. Its
-    ``DRC_RERUN_EXCLUDE_PATHS`` covers volatile provenance versions, including
-    ``provenance.klayout_module_version``, the host-local binary path and SHA-256,
-    and ``repeat``. Native output and retained files (``deck_output`` and
-    ``deck_artifacts``) are excluded because paths and timings vary between runs.
-    ``status: "drifted"`` reports other differences, including violations
-    and the input content hash, which ``--check`` also verifies.
+    :func:`klayout_tools.drc_report_check.drc_rerun_result`, whose
+    ``DRC_RERUN_EXCLUDE_PATHS`` covers volatile provenance versions, the
+    host-local binary path and hash, ``repeat``, and the per-run native output
+    and retained files. ``status: "drifted"`` reports every other difference,
+    including violations and the input content hash ``--check`` also verifies.
 
     Raises :class:`DrcError` for a missing/unparseable committed report, a
     report missing ``file``/``deck`` to rerun, or any error the rerun itself
     raises (bad file, unknown deck, engine error) -- never a traceback.
 
-    Explicit ``--pdk`` and ``--pdk-root`` flags select the fresh run's PDK.
-    Without them, replay uses the recorded variant. For a native 3LM run
-    originally given an explicit root, replay recovers that install from
-    the deck path. Other runs use the usual root search. A report with no
-    recorded PDK or override keeps null PDK provenance, even with ``$PDK`` set.
+    Explicit ``--pdk`` and ``--pdk-root`` flags select the fresh run's PDK;
+    ``--pdk-root`` also places a ``$PDK_ROOT/`` deck token first (issue
+    #8493), ahead of the recorded variant's install and the host's own roots.
+    Without flags, replay uses the recorded variant. For a native 3LM run
+    originally given an explicit root, replay recovers that install from the
+    deck path; other runs use the usual root search. A report with no recorded
+    PDK or override keeps null PDK provenance, even with ``$PDK`` set.
     """
     # Replay helpers live in `.drc_rerun_replay` (this module's size
     # ceiling), function-level like the `drc_klayout_engine` import below.
@@ -2621,7 +2621,7 @@ def rerun_drc_report(
     eff_variant, eff_root = _rerun_pdk_selection(committed, pdk_variant, pdk_root)
     if committed.get("engine") == "klayout":
         # Issue #5709: same resolver as --check (override, recorded, packaged).
-        deck, missing = resolve_report_deck(committed, deck_path)
+        deck, missing = resolve_report_deck(committed, deck_path, pdk_root)
         if missing is not None:
             raise DrcError(
                 f"deck not found: {missing['resolved']} (packaged name "

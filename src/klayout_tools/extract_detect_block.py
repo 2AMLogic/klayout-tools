@@ -24,7 +24,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any, NamedTuple
 
-from .extract_report import (
+from .extract_report_checks import (
     _case_collision_warnings,
     _describe_device_recognition_only_layers,
     _describe_ignored_layers,

@@ -63,7 +63,6 @@ class VoltageUnion:
 
     def reconcile(
         self,
-        first_path: str,
         first: dict[str, str],
         path: str,
         other: dict[str, str],

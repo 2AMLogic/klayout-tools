@@ -100,6 +100,30 @@ def _key_in_mc_seed_options(
             payload[key] = sorted(values)
 
 
+def _key_in_mc_seeds(
+    payload: dict[str, Any], corner_points: Sequence[CornerPoint]
+) -> None:
+    """Issue #8390: corner IDs carry no seeds, so a resume under another
+    ``monte_carlo.seed`` (or ``seed_mode``/``seed_scope``/``vary``) would
+    reuse samples drawn from the old seed. Keys one digest over each sample's
+    drawn ``process_seed``/``mismatch_seed``/``rndseed``, in corner order.
+    Only when some point is a Monte Carlo sample, so a non-MC fingerprint is
+    unchanged; an existing MC checkpoint or shard map stops matching once."""
+    rows = [
+        [
+            point.corner_id,
+            point.mc_seed.get("process_seed"),
+            point.mc_seed.get("mismatch_seed"),
+            point.mc_seed.get("rndseed"),
+        ]
+        for point in corner_points
+        if point.mc_seed
+    ]
+    if rows:
+        blob = json.dumps(rows, separators=(",", ":")).encode("utf-8")
+        payload["mc_seeds"] = hashlib.sha256(blob).hexdigest()
+
+
 def _checkpoint_fingerprint(
     *,
     netlist_path: str,
@@ -177,6 +201,7 @@ def _checkpoint_fingerprint(
         payload["ngspice_options"] = ngspice_options
     key_in_fingerprint(payload, transient_noise_seed)
     _key_in_mc_seed_options(payload, corner_points)
+    _key_in_mc_seeds(payload, corner_points)
     _key_in_mc_mismatch_scale(payload, corner_points)
     if any(point.nodeset for point in corner_points):
         # Issue #3036: an initial guess can change which solution a

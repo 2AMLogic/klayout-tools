@@ -1385,28 +1385,28 @@ def test_run_size_corner_set_errored_corner_forces_aggregate_error(
     assert report["operating_point"]["gm_id"] == pytest.approx(8.0, rel=0.02)
 
 
-def test_run_size_corner_set_sizing_selects_declared_point(tmp_path, monkeypatch):
+@pytest.mark.parametrize("settings", [{}, {"objective": "worst_case_margin"}])
+def test_run_size_corner_set_sizing_selects_declared_point(
+    tmp_path, monkeypatch, settings
+):
     _write_models_lib(tmp_path)
-    request = _write_request(
-        tmp_path,
-        _base_request(
-            corner=None,
-            corners={
-                "process": ["tt"],
-                "temperature_c": [27, 125],
-                "vdd_v": 1.8,
-                "sizing": {"temperature_c": 125},
-            },
-        ),
-    )
+    corners = {
+        "process": ["tt"],
+        "temperature_c": [27, 125],
+        "vdd_v": 1.8,
+        "sizing": {"temperature_c": 125},
+        **settings,
+    }
+    request = _write_request(tmp_path, _base_request(corner=None, corners=corners))
     _install_synthetic_ngspice_stub(monkeypatch)
 
-    report = size.run_size(str(request))
-
-    assert report["corners"]["sizing"]["corner_id"] == "tt/125C"
-    results_by_corner = {r["corner_id"]: r for r in report["corners"]["results"]}
-    assert results_by_corner["tt/125C"]["is_sizing"] is True
-    assert results_by_corner["tt/27C"]["is_sizing"] is False
+    report = size.run_size(str(request))["corners"]
+    assert report["objective"] == settings.get("objective", "sizing_corner")
+    assert report["sizing"]["corner_id"] == "tt/125C"
+    first, last = report["results"]
+    assert [first["corner_id"], last["corner_id"]] == ["tt/27C", "tt/125C"]
+    assert first["is_sizing"] is False
+    assert last["is_sizing"] is True
 
 
 def test_cli_exit_code_error_status_from_non_sizing_corner(tmp_path, monkeypatch):
