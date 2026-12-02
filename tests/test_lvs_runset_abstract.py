@@ -73,6 +73,8 @@ def _foundry():
     for pdk in roots:
         library = pdk / "libs.ref/gf180mcu_fd_io"
         if library.is_dir():
+            if not shutil.which("klayout"):
+                pytest.skip("KLayout batch binary absent")
             return pdk, library
     pytest.skip("gf180mcu_fd_io library absent")
 
