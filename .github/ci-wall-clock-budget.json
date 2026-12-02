@@ -156,7 +156,7 @@
     "So: DO NOT hand-tune the `jobs` numbers to make a red run green. For a",
     "job on the rolling basis, editing them achieves nothing; the rolling",
     "baseline absorbs a justified cost increase on its own after a few",
-    "baseline-branch runs. They still matter in exactly two cases -- a job",
+    "merge-group runs. They still matter in exactly two cases -- a job",
     "too new to have history (which is why `Golden artifacts (hash seed +",
     "path varied)` and `Tests (numpy cross-check)` have deliberately",
     "conservative estimates rather than derivations), and a run where no",

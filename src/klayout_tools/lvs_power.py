@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from .extract_base import ExtractError
 from .lvs_base import (
     _POWER_INSTANCE_SAMPLE_LIMIT,
     POWER_PINS_RULE_EVERY_INSTANTIATED_MASTER,
@@ -17,6 +16,14 @@ from .lvs_base import (
     RULE_POWER_UNCONNECTED_PIN,
     RULE_POWER_UNEXPECTED_PIN_NET,
     LvsError,
+)
+from .lvs_power_pins import (
+    WELL_PIN_METHOD_ABSTRACT_WELL_CONDUCTOR,
+    _excluded_well_pins,
+    _nwell_layer_lef_pins,
+    _power_pin_connections,
+    _well_layer_lef_pins,
+    layout_nwell_body_bindings,
 )
 from .socket_check import classify_pin_by_name
 
@@ -97,116 +104,6 @@ def _parse_power_connectivity(
             )
         expected[pin.strip().upper()] = net.strip().upper()
     return True, expected, dict(value)
-
-
-#: LEF ``LAYER`` name fragments that mark a well/substrate-implant pin (issue
-#: #4363): a standard-cell body-bias pin (``VNB``/``VPB`` on sky130) is drawn
-#: as a ``pwell``/``nwell`` rectangle, not metal.
-_WELL_LAYER_TAGS = ("pwell", "nwell", "psub", "nsub", "subs")
-
-
-def _well_layer_lef_pins(lef_paths: tuple[str, ...]) -> frozenset[tuple[str, str]]:
-    """``{(MACRO, PIN)}`` (both upper-cased) for every LEF pin whose ``PORT``
-    geometry sits only on well/substrate layers (issue #4363).
-
-    Decided from the LEF pin's own layer, never from its name: an abstract-cell
-    probe of such a pin lands on whatever conductor happens to cross the well
-    at that point, so its per-instance net is arbitrary rather than a wiring
-    fact. Empty when ``lef_paths`` is empty or no LEF is readable (an
-    unreadable path was already reported by the extraction itself)."""
-    if not lef_paths:
-        return frozenset()
-    from .extract_abstract import load_abstract_cell_lefs
-
-    try:
-        macros = load_abstract_cell_lefs(tuple(lef_paths))
-    except ExtractError:
-        return frozenset()
-    found: set[tuple[str, str]] = set()
-    for macro, (_path, pins) in macros.items():
-        for pin, boxes in pins.items():
-            layers = [str(box.get("layer") or "").lower() for box in boxes]
-            if layers and all(
-                any(tag in layer for tag in _WELL_LAYER_TAGS) for layer in layers
-            ):
-                found.add((macro.upper(), pin.upper()))
-    return frozenset(found)
-
-
-def _power_pin_connections(
-    layout_netlist: Any,
-    power_pin_names: frozenset[str],
-    well_layer_pins: frozenset[tuple[str, str]] = frozenset(),
-) -> list[dict[str, Any]]:
-    """Every ``(instance, power/ground pin) -> net`` edge in
-    ``layout_netlist`` (issue #1952).
-
-    Walks each circuit's subcircuit instances and, for every pin its master
-    declares whose (upper-cased) name is in ``power_pin_names`` -- the
-    library-derived power-pin universe :func:`_gate_level_power_pin_names`
-    computes, never a hardcoded per-PDK name table -- records which net that
-    instance actually connects it to. ``net`` is ``None`` when the pin
-    resolved to no net at all. A row whose ``(master, pin)`` is in
-    ``well_layer_pins`` (:func:`_well_layer_lef_pins`, issue #4363) carries
-    ``well_layer: True``; :func:`_power_connectivity_report` sets those aside
-    and discloses them instead of checking them.
-
-    **Must run before :func:`_prune_power_only_circuits`**, not
-    after. A filler/tap cell is *only* power pins, so pruning removes
-    exactly the instances whose power connectivity is the only thing about
-    them a compare could ever check -- and an unconditionally-inserted
-    filler shorting ``VPWR``/``VGND`` onto a signal net is the concrete
-    defect class issue #1442 fixed at the source. Checking after the prune
-    would silently exempt them.
-    """
-    rows: list[dict[str, Any]] = []
-    for circuit in layout_netlist.each_circuit():
-        for sub in circuit.each_subcircuit():
-            ref = sub.circuit_ref()
-            if ref is None:
-                continue
-            for pin in ref.each_pin():
-                name = pin.name()
-                if not name or name.upper() not in power_pin_names:
-                    continue
-                net = sub.net_for_pin(pin.id())
-                rows.append(
-                    {
-                        "circuit": circuit.name,
-                        "instance": sub.expanded_name(),
-                        "cell": ref.name,
-                        "pin": name.upper(),
-                        "net": net.expanded_name() if net is not None else None,
-                        "well_layer": (ref.name.upper(), name.upper())
-                        in well_layer_pins,
-                    }
-                )
-    return rows
-
-
-def _excluded_well_pins(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """``power_connectivity.excluded_pins[]`` (issue #4363): one entry per pin
-    name whose rows were set aside because the LEF draws it on a well/substrate
-    layer."""
-    by_pin: dict[str, list[dict[str, Any]]] = {}
-    for row in rows:
-        by_pin.setdefault(row["pin"], []).append(row)
-    return [
-        {
-            "pin": pin,
-            "cells": sorted({row["cell"] for row in members}),
-            "instance_count": len(
-                {(row["circuit"], row["instance"]) for row in members}
-            ),
-            "reason": (
-                "well/substrate-layer LEF pin; its per-instance net comes from "
-                "probing whatever conductor crosses the well, and substrate "
-                "continuity through the cells' taps is not modelled in "
-                "abstract-cell extraction, so it is not checked"
-            ),
-        }
-        for pin, members in sorted(by_pin.items())
-    ]
 
 
 def _power_net_groups(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -529,6 +426,7 @@ def _power_connectivity_unchecked(
         "expected_nets": None,
         "unchecked_expected_pins": [],
         "excluded_pins": [],
+        "well_pin_method": None,
         "findings": [],
         "finding_count": 0,
     }
@@ -616,6 +514,9 @@ def _power_connectivity_report(
     *,
     expected_nets: dict[str, str] | None,
     well_layer_pins: frozenset[tuple[str, str]] = frozenset(),
+    nwell_layer_pins: frozenset[tuple[str, str]] = frozenset(),
+    nwell_bound_pins: frozenset[tuple[str, str]] = frozenset(),
+    nwell_current: bool = False,
 ) -> dict[str, Any]:
     """The ``power_connectivity`` block for a
     ``reference.form: "gate-level-verilog"`` compare (issue #1952).
@@ -670,6 +571,16 @@ def _power_connectivity_report(
     reference instantiates (the evidence it applied that rule to), and
     whether that evidence was corroborated by more than one master -- see
     :func:`_power_pins_derivation`.
+
+    **N-well body pins are checked when the extraction bound them (issue
+    #8319).** ``nwell_layer_pins`` (:func:`_nwell_layer_lef_pins`) are the
+    well-layer pins drawn on an n-well. Those ``(master, pin)`` pairs in
+    ``nwell_bound_pins`` -- the ones the extraction reports it bound to the
+    well conductor, scoped per master -- are checked like any metal pin, and
+    ``well_pin_method`` names the method and the pins it answered. Otherwise
+    -- and always for substrate-layer pins, which bind to the deck's
+    synthesized substrate global -- they stay in ``excluded_pins`` exactly as
+    issue #4363 set out.
     """
 
     from .lvs import _gate_level_power_pin_evidence_detail
@@ -685,7 +596,10 @@ def _power_connectivity_report(
             "which of this design's pins are power/ground pins",
             derivation,
         )
-    all_rows = _power_pin_connections(layout_netlist, power_pin_names, well_layer_pins)
+    checkable_well_pins = nwell_layer_pins & nwell_bound_pins
+    all_rows = _power_pin_connections(
+        layout_netlist, power_pin_names, well_layer_pins - checkable_well_pins
+    )
     if not all_rows:
         return _power_connectivity_unchecked(
             "no layout-side subcircuit instance declares any of the "
@@ -695,8 +609,25 @@ def _power_connectivity_report(
             derivation,
         )
     # Issue #4363: well/substrate-layer LEF pins are disclosed, not checked.
-    excluded = _excluded_well_pins([row for row in all_rows if row["well_layer"]])
+    excluded = _excluded_well_pins(
+        [row for row in all_rows if row["well_layer"]], nwell_layer_pins, nwell_current
+    )
     rows = [row for row in all_rows if not row["well_layer"]]
+    well_pins_checked = sorted(
+        {
+            row["pin"]
+            for row in rows
+            if (row["cell"].upper(), row["pin"]) in checkable_well_pins
+        }
+    )
+    well_pin_method = (
+        {
+            "method": WELL_PIN_METHOD_ABSTRACT_WELL_CONDUCTOR,
+            "pins": well_pins_checked,
+        }
+        if well_pins_checked
+        else None
+    )
     if not rows:
         block = _power_connectivity_unchecked(
             "every power/ground pin the layout's instances declare is a "
@@ -719,6 +650,49 @@ def _power_connectivity_report(
             sorted(set(expected_nets) - observed_pins) if expected_nets else []
         ),
         "excluded_pins": excluded,
+        "well_pin_method": well_pin_method,
         "findings": findings,
         "finding_count": len(findings),
     }
+
+
+def _stub_gate_level_power_connectivity(
+    enabled: bool,
+    layout_netlist: Any,
+    reference_netlist: Any,
+    reference_pin_orders: Any,
+    *,
+    expected_nets: Any,
+    layout_abstraction: Any,
+    layout_netlist_path: str | None = None,
+    layout_abstracted_cells: list[dict[str, Any]] | None = None,
+) -> Any:
+    """Issue #1952 power/ground report for a stub-form gate-level reference
+    (or the "disabled" disclosure).
+
+    ``layout_netlist_path`` is the pre-extracted ``layout.netlist`` file, or
+    ``None`` when this run extracted the layout itself (issue #8319). Either
+    way only the ``(master, pin)`` pairs the extraction reports binding to the
+    well conductor are checked: inline, from ``layout_abstracted_cells``; for a
+    pre-extracted netlist, from its per-pin header lines."""
+    if not enabled:
+        return _power_connectivity_unchecked(
+            "disabled by options.power_connectivity: false"
+        )
+    lef_paths = layout_abstraction.lef_paths if layout_abstraction is not None else ()
+    bound, current = layout_nwell_body_bindings(
+        layout_netlist_path, layout_abstracted_cells
+    )
+    return _power_connectivity_report(
+        layout_netlist,
+        reference_netlist,
+        reference_pin_orders,
+        expected_nets=expected_nets,
+        # Issue #4363: LEF pins drawn on a pwell/nwell layer are
+        # disclosed in `excluded_pins`, not cross-checked -- except n-well
+        # pins the extraction bound to the well conductor (issue #8319).
+        well_layer_pins=_well_layer_lef_pins(lef_paths),
+        nwell_layer_pins=_nwell_layer_lef_pins(lef_paths),
+        nwell_bound_pins=bound,
+        nwell_current=current,
+    )

@@ -86,7 +86,7 @@ def build_parasitics_report(
         _inject_parasitics,
         spice_safe_net_name,
     )
-    from .extract_report import (
+    from .extract_report_checks import (
         _describe_parasitics_metal_gaps,
         _describe_parasitics_overlap_gaps,
     )

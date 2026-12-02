@@ -184,10 +184,6 @@
       "lines": 4308
     },
     {
-      "path": "src/klayout_tools/cli/pdk_cmd.py",
-      "lines": 604
-    },
-    {
       "path": "src/klayout_tools/cli/signoff_cmd.py",
       "lines": 1004
     },
@@ -248,10 +244,6 @@
       "lines": 1586
     },
     {
-      "path": "src/klayout_tools/economy.py",
-      "lines": 856
-    },
-    {
       "path": "src/klayout_tools/env_provenance.py",
       "lines": 708
     },
@@ -269,7 +261,7 @@
     },
     {
       "path": "src/klayout_tools/erc.py",
-      "lines": 3513
+      "lines": 3010
     },
     {
       "path": "src/klayout_tools/erc_spec.py",
@@ -298,10 +290,6 @@
     {
       "path": "src/klayout_tools/extract_passive_regions.py",
       "lines": 1126
-    },
-    {
-      "path": "src/klayout_tools/extract_report.py",
-      "lines": 878
     },
     {
       "path": "src/klayout_tools/extract_resistance_graph.py",
@@ -533,7 +521,7 @@
     },
     {
       "path": "src/klayout_tools/sim.py",
-      "lines": 8961
+      "lines": 8820
     },
     {
       "path": "src/klayout_tools/sim_batch.py",

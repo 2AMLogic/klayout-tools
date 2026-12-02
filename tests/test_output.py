@@ -1,8 +1,10 @@
 """Unit tests for the shared `klayout_tools.cli.output` envelope helper."""
 
+import collections.abc
 import io
 import json
 import sys
+import typing
 
 import pytest
 
@@ -12,6 +14,7 @@ from klayout_tools.cli.output import (
     emit_error,
     emit_success,
     render_check_text,
+    render_table,
 )
 
 
@@ -178,6 +181,24 @@ def test_emit_error_exit_code_is_overridable_without_changing_envelope(capsys):
 def test_emit_error_exit_code_defaults_to_error_exit_code(capsys):
     assert emit_error("layers", "boom", "text") == ERROR_EXIT_CODE == 1
     capsys.readouterr()
+
+
+def test_render_table_rows_is_a_read_only_sequence():
+    """``rows`` is annotated ``Sequence``, not ``list``: the renderer never
+    mutates it, and ``list`` is invariant, so every caller passing a
+    fixed-arity tuple list tripped mypy (issue #8543)."""
+    hints = typing.get_type_hints(render_table)
+    assert hints["rows"].__origin__ is collections.abc.Sequence
+
+
+def test_render_table_accepts_a_tuple_of_rows_like_a_list(capsys):
+    rows = (("a", "1"), ("bb", "22"))
+
+    render_table(("name", "n"), rows, left_aligned={0})
+
+    tuple_out = capsys.readouterr().out
+    render_table(("name", "n"), list(rows), left_aligned={0})
+    assert capsys.readouterr().out == tuple_out
 
 
 def test_render_check_text_plain_check_list(capsys):
