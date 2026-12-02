@@ -160,7 +160,10 @@ def _diff_pair_layout(
     counts = {"A": 0, "B": 0}
     cells = []
     strap_shift_um = left_ext_um
+    dummy_cells = []
+    dummy_cols = [*range(-dummy, 0), *range(splits, splits + dummy)]
     for row in range(2):
+        row_y0_um = sd_channel_um + row * row_pitch
         for col in range(splits):
             label = "A" if (row + col) % 2 == 0 else "B"
             counts[label] += 1
@@ -171,22 +174,18 @@ def _diff_pair_layout(
                     "label": label,
                     "n": counts[label],
                     "x0_um": col * col_pitch + strap_shift_um,
-                    "y0_um": sd_channel_um + row * row_pitch,
+                    "y0_um": row_y0_um,
                 }
             )
 
-    # Flanking dummy columns (#8609), row-major and left-to-right -- the
-    # order `D<k>` ports are numbered in.
-    dummy_cells = []
-    for row in range(2):
-        dummy_cols = list(range(-dummy, 0)) + list(range(splits, splits + dummy))
+        # Dummy ports are numbered row-major, left to right.
         for col in dummy_cols:
             dummy_cells.append(
                 {
                     "row": row,
                     "col": col,
                     "x0_um": col * col_pitch + strap_shift_um,
-                    "y0_um": row * row_pitch,
+                    "y0_um": row_y0_um,
                 }
             )
 

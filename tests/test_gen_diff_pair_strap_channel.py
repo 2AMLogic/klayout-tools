@@ -185,7 +185,10 @@ def test_narrow_width_moves_the_sd_block_into_a_channel(w_um, splits):
     the channel, and the actual rails of row 1's channel clear row 0's
     gate rails by at least the met1 spacing. The x plan and the port
     anchors' x are the centred placement's."""
-    from klayout_tools.gen import MIN_SAME_LAYER_SPACING_UM
+    from klayout_tools.gen import (
+        GUARD_RING_DEFAULT_PADDING_UM,
+        MIN_SAME_LAYER_SPACING_UM,
+    )
     from klayout_tools.gen_diff_pair_strap import _STRAP_SD_BLOCK_UM
 
     layout = _sky130_strap_layout(w_um, splits)
@@ -245,7 +248,13 @@ def test_narrow_width_moves_the_sd_block_into_a_channel(w_um, splits):
         MIN_SAME_LAYER_SPACING_UM
     )
     inner = layout["ring"]["inner_box_um"]
-    assert inner[3] - inner[1] > layout["core_h_um"]
+    offset_x, offset_y = layout["ring_offset_um"]
+    padding = _nm(GUARD_RING_DEFAULT_PADDING_UM)
+    assert (_nm(inner[0] + offset_x), _nm(inner[1] + offset_y)) == (-padding, -padding)
+    assert (_nm(inner[2] + offset_x), _nm(inner[3] + offset_y)) == (
+        _nm(layout["core_w_um"]) + padding,
+        _nm(layout["core_h_um"]) + padding,
+    )
 
 
 #: The reporter's 1.0 and 2.0 um cases, the measured 0.5 um case, the

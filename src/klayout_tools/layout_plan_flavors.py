@@ -10,6 +10,17 @@ from .pdk import PdkNotFoundError, find_pdk
 from .pdk_families import pdk_variant_family
 
 
+def plan_pdk_family(pdk_spec: dict[str, Any]) -> str:
+    """Resolve the family's name even when the plan omits the variant."""
+    try:
+        variant = (
+            pdk_spec.get("variant") or find_pdk(root=pdk_spec.get("root"))["variant"]
+        )
+    except PdkNotFoundError as exc:
+        raise GenError(str(exc)) from exc
+    return pdk_variant_family(variant)
+
+
 def apply_resistor_flavor(
     group: dict[str, Any],
     params: dict[str, Any],
@@ -24,14 +35,7 @@ def apply_resistor_flavor(
     ):
         return []
     if family is None:
-        try:
-            variant = (
-                pdk_spec.get("variant")
-                or find_pdk(root=pdk_spec.get("root"))["variant"]
-            )
-        except PdkNotFoundError as exc:
-            raise GenError(str(exc)) from exc
-        family = pdk_variant_family(variant)
+        family = plan_pdk_family(pdk_spec)
     selected = []
     for device in group["devices"]:
         flavor = resistor_flavor_for_class(family, device["device_class"])

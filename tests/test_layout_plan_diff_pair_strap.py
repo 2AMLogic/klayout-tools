@@ -10,7 +10,10 @@ divergence is reported.
 
 import pytest
 
-from klayout_tools.layout_plan_execute import execute_layout_plan_document
+from klayout_tools.layout_plan_execute import (
+    LayoutPlanExecuteError,
+    execute_layout_plan_document,
+)
 
 
 def _write(tmp_path, name: str, text: str) -> str:
@@ -146,6 +149,66 @@ def test_moderate_width_plan_derives_strap(tmp_path, pdk_root, whole_w, unit_w):
     assert set(_plan_device_ports(response)) == set(_SIX_PORTS)
 
 
+@pytest.mark.parametrize(
+    ("variant", "gate_contact", "reason"),
+    [
+        ("sky130A", False, "gate_contact"),
+        ("gf180mcuD", True, "PDK family 'gf180mcu'"),
+        ("ihp-sg13g2", True, "PDK family 'sg13g2'"),
+    ],
+)
+def test_ineligible_plan_warns_and_explicit_strap_fails_validation(
+    tmp_path, pdk_root, variant, gate_contact, reason
+):
+    (pdk_root / variant / "libs.tech").mkdir(parents=True, exist_ok=True)
+    request = _two_fet_request(
+        tmp_path, pdk_root, {"w_um": 1.0, "gate_contact": gate_contact}
+    )
+    request["pdk"]["variant"] = variant
+    response = execute_layout_plan_document(request, request_dir=str(tmp_path))
+
+    assert "strap_splits" not in response["device_groups"][0]["resolved_params"]
+    assert "Q1_1_S" in _plan_device_ports(response)
+    (warning,) = _strap_declined_warnings(response)
+    assert reason in warning
+    assert "1 of the 2 sub-instances per device" in warning
+
+    request["device_groups"][0]["params"]["strap_splits"] = True
+    with pytest.raises(LayoutPlanExecuteError, match="strap_splits.*" + reason):
+        execute_layout_plan_document(request, request_dir=str(tmp_path))
+
+
+def test_local_gate_nets_leave_the_plan_unstrapped(tmp_path, pdk_root):
+    request = _two_fet_request(tmp_path, pdk_root, {"w_um": 1.0})
+    # Private, single-terminal gate nets do not derive gate contacts.
+    path = tmp_path / "matched_pair.spice"
+    path.write_text(
+        path.read_text().replace(
+            ".subckt matched_pair D1 G1 S1 D2 G2 S2", ".subckt matched_pair D1 S1 D2 S2"
+        )
+    )
+    response = execute_layout_plan_document(request, request_dir=str(tmp_path))
+
+    params = response["device_groups"][0]["resolved_params"]
+    assert "gate_contact" not in params and "strap_splits" not in params
+    (warning,) = _strap_declined_warnings(response)
+    assert "gate_contact" in warning
+
+
+def test_plan_uses_discovered_family_for_strap_eligibility(
+    tmp_path, pdk_root, monkeypatch
+):
+    (pdk_root / "gf180mcuD" / "libs.tech").mkdir(parents=True)
+    monkeypatch.setenv("PDK", "gf180mcuD")
+    request = _two_fet_request(tmp_path, pdk_root, {"w_um": 1.0})
+    del request["pdk"]["variant"]
+    response = execute_layout_plan_document(request, request_dir=str(tmp_path))
+
+    assert "Q1_1_S" in _plan_device_ports(response)
+    (warning,) = _strap_declined_warnings(response)
+    assert "PDK family 'gf180mcu'" in warning
+
+
 def test_shared_threshold_matches_the_generator():
     """The plan's automatic strapping and the generator's validation share
     one floor constant: exactly at it the strap is derived, just under it
@@ -156,14 +219,14 @@ def test_shared_threshold_matches_the_generator():
 
     assert STRAP_CHANNEL_MIN_W_UM == UNIT_MIN_W_UM == 0.42
     group = {"id": "dp", "generator": "diff_pair"}
-    resolved: dict = {}
+    resolved: dict = {"gate_contact": True}
     derived: dict = {}
-    apply_strap_splits(resolved, derived, group, {"splits": 2, "w_um": 0.42})
+    apply_strap_splits(resolved, derived, group, {"splits": 2, "w_um": 0.42}, "sky130")
     assert resolved["strap_splits"] is True and derived["strap_splits"] is True
 
-    resolved, derived = {}, {}
+    resolved, derived = {"gate_contact": True}, {}
     (warning,) = apply_strap_splits(
-        resolved, derived, group, {"splits": 2, "w_um": 0.41}
+        resolved, derived, group, {"splits": 2, "w_um": 0.41}, "sky130"
     )
     assert "strap_splits" not in resolved and "strap_splits" not in derived
     assert "STRAP_CHANNEL_MIN_W_UM (0.42)" in warning
@@ -179,10 +242,10 @@ def test_narrow_width_plan_does_not_derive_strap_but_warns():
     is refused by the generator anyway; the helper is exercised directly."""
     from klayout_tools.layout_plan_diff_pair import apply_strap_splits
 
-    resolved: dict = {}
+    resolved: dict = {"gate_contact": True}
     derived: dict = {"w_um": 0.6}
     group = {"id": "dp", "generator": "diff_pair"}
-    (warning,) = apply_strap_splits(resolved, derived, group, {"splits": 2})
+    (warning,) = apply_strap_splits(resolved, derived, group, {"splits": 2}, "sky130")
 
     assert "strap_splits" not in resolved and "strap_splits" not in derived
     # Netlist W=0.6U over splits=2 resolves a 0.3 um unit, under the floor.
@@ -198,10 +261,10 @@ def test_narrow_width_warning_counts_unbound_sub_instances():
     sub-instances per device stay unbound."""
     from klayout_tools.layout_plan_diff_pair import apply_strap_splits
 
-    resolved: dict = {}
+    resolved: dict = {"gate_contact": True}
     derived: dict = {"w_um": 1.2}
     group = {"id": "dp", "generator": "diff_pair"}
-    (warning,) = apply_strap_splits(resolved, derived, group, {"splits": 4})
+    (warning,) = apply_strap_splits(resolved, derived, group, {"splits": 4}, "sky130")
 
     assert "strap_splits" not in resolved and "strap_splits" not in derived
     assert "resolved unit w_um (0.3)" in warning
@@ -214,11 +277,11 @@ def test_explicit_strap_splits_false_at_narrow_width_is_silent():
     extra "not derived" warning -- only a *silent* decline is the defect."""
     from klayout_tools.layout_plan_diff_pair import apply_strap_splits
 
-    resolved: dict = {}
+    resolved: dict = {"gate_contact": True}
     derived: dict = {"w_um": 0.6}
     group = {"id": "dp", "generator": "diff_pair"}
     overrides = {"splits": 2, "strap_splits": False}
-    assert apply_strap_splits(resolved, derived, group, overrides) == []
+    assert apply_strap_splits(resolved, derived, group, overrides, "sky130") == []
     assert "strap_splits" not in derived
 
 
@@ -228,10 +291,10 @@ def test_unresolved_width_derives_the_strap_at_the_default():
     #8610, so the strap is derived rather than declined."""
     from klayout_tools.layout_plan_diff_pair import apply_strap_splits
 
-    resolved: dict = {}
+    resolved: dict = {"gate_contact": True}
     derived: dict = {}
     group = {"id": "dp", "generator": "diff_pair"}
-    warnings = apply_strap_splits(resolved, derived, group, {"splits": 3})
+    warnings = apply_strap_splits(resolved, derived, group, {"splits": 3}, "sky130")
 
     assert resolved["strap_splits"] is True and derived["strap_splits"] is True
     assert not any("NOT derived" in w for w in warnings)
@@ -244,11 +307,11 @@ def test_invalid_explicit_w_um_is_left_to_the_generator(bad_w_um):
     strap warning from this helper."""
     from klayout_tools.layout_plan_diff_pair import apply_strap_splits
 
-    resolved: dict = {}
+    resolved: dict = {"gate_contact": True}
     derived: dict = {}
     group = {"id": "dp", "generator": "diff_pair"}
     warnings = apply_strap_splits(
-        resolved, derived, group, {"splits": 2, "w_um": bad_w_um}
+        resolved, derived, group, {"splits": 2, "w_um": bad_w_um}, "sky130"
     )
 
     assert warnings == []
@@ -297,11 +360,11 @@ def test_explicit_unit_w_um_override_below_floor_does_not_derive(tmp_path, pdk_r
     this exercises the helper the executor calls."""
     from klayout_tools.layout_plan_diff_pair import apply_strap_splits
 
-    resolved: dict = {}
+    resolved: dict = {"gate_contact": True}
     derived: dict = {"w_um": 20.0}
     group = {"id": "dp", "generator": "diff_pair"}
     (warning,) = apply_strap_splits(
-        resolved, derived, group, {"splits": 2, "w_um": 0.4}
+        resolved, derived, group, {"splits": 2, "w_um": 0.4}, "sky130"
     )
 
     assert "strap_splits" not in resolved
