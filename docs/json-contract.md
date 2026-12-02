@@ -1043,6 +1043,20 @@ the PDK root stays absolute unless the request sets `portable_paths: true`.
 Same field and type, no `schema_version` bump. See
 [`docs/cli/lvs.md`](cli/lvs.md)'s "Digital gate-level LVS".
 
+Since issue #8493 the same token is how `klt drc --engine klayout` records the
+deck it ran (`deck`, `native_deck.deck_file`) and `klt lvs --engine
+klayout-runset` its runset (`deck_file`, `provenance.runset.deck_file`) when
+the script sits inside the resolved PDK root -- whichever way that root was
+given: `--pdk-root`, `$PDK_ROOT`, or the install the deck was found in. A
+script outside the root stays absolute, as does a relative `--deck-file` echo.
+`--check`/`--rerun` expand the token on the verifying host (its `--pdk-root`
+first, then the recorded variant's install, then `$PDK_ROOT`), so a committed
+report verifies from a relocated PDK mount; a report written before #8493
+carries the producing host's absolute path and keeps verifying unchanged.
+Same field types, no `schema_version` bump. See
+[`docs/cli/drc.md`](cli/drc.md)'s "--check" and
+[`docs/cli/lvs.md`](cli/lvs.md)'s "klayout-runset".
+
 `klt signoff` emits **no** `provenance` block of its own — it resolves no
 PDK, applies no deck, and reads no single input stream; the evidence it
 aggregates carries its own. Its two doc-parsing modes (`--manifest`,
@@ -2645,6 +2659,11 @@ whether it held. Two variants, distinguished by `kind`:
   integer `expected`/`observed` keys, so a consumer must dispatch on `kind`
   rather than read `expected` blindly.
 
+On a narrowed GF180 native selection (issue #8338) either kind also
+carries `omitted_decks` (`[<str>]`, or `null` when the registry was
+unreadable), and a match whose selection was not fully measured records
+`satisfied: false` with `unsatisfied_reason: "unmeasured_deck_selection"`.
+
 A satisfied assertion of either kind marks the declared categories checked
 and clears the `unmeasured_rule_execution` sentinel; it is caller-supplied
 evidence, not proof of execution (see `docs/cli/drc.md`, "Engine" →
@@ -2942,6 +2961,7 @@ therefore still see that one hint line ahead of the envelope.
   | `sim` | `batch_runner_request_feature_predated` | A **warning** (top-level `diagnostics[]` entry, not an error code): `--backend batch` under `batch.runner_version_check: "warn"` and the request uses fields (`options.osdi_preload`, `measurements[].expr`, ...) the fleet runner `klt` predates. Lists `features[]`, `runner_klt_version`, `source` (`manifest` before launch, `runner` post-run). See [docs/cli/sim.md](cli/sim.md) "Request-feature capability check" (issue #2901). |
   | `netlist` | `batch_concurrency_cap` | `--backend batch`: the fleet launcher refused the job because the shared fleet is at `BATCH_MAX_CONCURRENT_INSTANCES`. Usually transient; retrying later is reasonable. Nothing ran locally. See [docs/cli/netlist.md](cli/netlist.md#batch-backend). |
   | `sim` | `batch_runner_lacks_decks` | `--backend batch` with a deck-list (`decks[]`) request: the AMI manifest publishes only runner images whose `klt` predates `decks[]` support, so the request was refused once, before any upload or launch (issue #3303). Also the `error.code` of a runner-side preflight envelope (exit 87) when the runner's own `klt --version` lacks `decks[]`; `runner_version_check: "warn"` does not relax it. Not retryable without a rebuilt runner image. See [docs/cli/sim.md](cli/sim.md) "Runner support for `decks[]` on the batch backend". |
+  | `sim` | `batch_shard_manifest_filename` | `--attach <path>` with a shard map (any `*.json` argument) whose basename is not exactly `batch-shards.json`. Refused before the file is opened, so a nonexistent path under the wrong name reports this code too. Distinct from `resume_fingerprint_mismatch`, which keeps its documented meaning (a `request_sha256` / fingerprint mismatch, or an unreadable correctly named map); `error.message` names the required basename, the offending one and the fix. Nothing is uploaded or launched. See [docs/cli/sim.md](cli/sim.md) "Asynchronous submit, status and cancel" (issue #8503). |
   | `place-and-route` | `batch_runner_lacks_place_and_route_backend` | `--backend batch` (a `pdk.rebuild_corners` request): the runner's `klt` predates `place-and-route --backend` (older than `0.7.1.dev1091`, which includes `0.7.0`), so every corner's job would fail on the argument (issue #4124). Raised once as an error envelope before any upload or launch when the AMI manifest publishes only such images; otherwise the runner-side preflight exits 87 with an envelope carrying this code, recorded as each `corner_runs[].error_code`. `runner_version_check: "warn"` does not relax it. Not retryable without a rebuilt runner image. See [docs/cli/place-and-route.md](cli/place-and-route.md) "Runner support for `--backend`". |
   | `netlist` | `batch_runner_version_mismatch` | `--backend batch`: the runner's `klt` version differs from this client's; the job was refused before netlisting, or before submission when the AMI manifest already publishes the mismatch (issue #2851). Nothing ran locally. See [docs/cli/netlist.md](cli/netlist.md#batch-backend). |
   | `netlist` | `batch_runner_version_unknown` | `--backend batch`: the runner's `klt` version could not be read; the job was refused before netlisting. Nothing ran locally. See [docs/cli/netlist.md](cli/netlist.md#batch-backend). |
@@ -3327,6 +3347,22 @@ which is the point: the exit status follows `complete` and cannot serve as
 a coverage gate. Additive — no existing field changes name, type or
 meaning, so **no `schema_version` bump** (the command's success payload
 carries none today). See [`cli/corner-matrix.md`](cli/corner-matrix.md).
+
+### `klt sim` gate-level mixed-signal caveat (issue #8340)
+
+`klt sim` adds one top-level `diagnostics[]` code,
+`gate_level_mixed_signal_caveat`, with `severity: "warning"`. It appears
+only on an ngspice run (or `--dry-run`) whose request declares
+`netlist_source: "gate-level"` and whose deck has a `d_genlut` or
+`d_dff` model in scope (top level or a subcircuit reached from a top-level
+`X` call; see the scope rules and the nested-subcircuit limitation in
+[`cli/sim.md`](cli/sim.md)) beside an analog element. Its code-specific fields are
+`gate_model_types`, `analog_element`, and, when they apply,
+`analog_element_file` and `not_scanned`. The entry is advisory. `status`,
+corner grades, measurements and exit codes do not change. A new code in an
+existing diagnostics list is additive, so there is **no `schema_version`
+bump**. See [`cli/sim.md`](cli/sim.md), "Gate-level decks beside an analog
+partition".
 
 ## Static typing of the envelope
 

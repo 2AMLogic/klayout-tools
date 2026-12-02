@@ -8,20 +8,17 @@ Every option here is forwarded verbatim to ``klt extract`` by
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable
+
+from ._extract_passthrough_args import add_shared_arg
 
 
 def add_pex_extraction_args(
     pex_parser: argparse.ArgumentParser,
-    _parasitic_variant_arg: Callable[[str], str],
 ) -> None:
     """Register the ``klt extract`` passthrough options on ``pex_parser``."""
-    pex_parser.add_argument(
+    add_shared_arg(
+        pex_parser,
         "--deck-option",
-        dest="deck_options",
-        action="append",
-        default=None,
-        metavar="KEY=VALUE",
         help=(
             "select a caller-visible flavour of a deck's shared-geometry "
             "device family (issue #1558), as KEY=VALUE; repeatable, passed "
@@ -43,9 +40,9 @@ def add_pex_extraction_args(
             "flavour' section."
         ),
     )
-    pex_parser.add_argument(
+    add_shared_arg(
+        pex_parser,
         "--pins",
-        default=None,
         help=(
             "comma-separated declared pin set (e.g. 'A,B,VDD,VSS'), passed "
             "through to `klt extract --pins` (issue #1558). Every named net "
@@ -58,11 +55,9 @@ def add_pex_extraction_args(
             "docs/cli/extract.md."
         ),
     )
-    pex_parser.add_argument(
+    add_shared_arg(
+        pex_parser,
         "--rename-declared-pins",
-        dest="rename_declared_pins",
-        action="store_true",
-        default=False,
         help=(
             "passed through to `klt extract --rename-declared-pins` (issue "
             "#2854): each surviving promoted pin net whose component "
@@ -76,12 +71,9 @@ def add_pex_extraction_args(
             "`extraction.rename_declared_pins`."
         ),
     )
-    pex_parser.add_argument(
+    add_shared_arg(
+        pex_parser,
         "--label-layer",
-        dest="label_layers",
-        action="append",
-        default=None,
-        metavar="ROLE=LAYER/DATATYPE",
         help=(
             "read net/pin name text for one label ROLE from the given GDS "
             "layer/datatype instead of the one this --deck's curated default "
@@ -120,12 +112,9 @@ def add_pex_extraction_args(
             "byte-identical to today's behavior. See docs/cli/pex.md."
         ),
     )
-    pex_parser.add_argument(
+    add_shared_arg(
+        pex_parser,
         "--device-model",
-        dest="device_models",
-        action="append",
-        default=None,
-        metavar="CLASS=SUBCKT",
         help=(
             "write the bipolar device CLASS as an `X` call to the named PDK "
             "subcircuit SUBCKT (issue #4234), repeatable, passed through to "
@@ -139,12 +128,9 @@ def add_pex_extraction_args(
             "docs/cli/pex.md."
         ),
     )
-    pex_parser.add_argument(
+    add_shared_arg(
+        pex_parser,
         "--critical-net",
-        dest="critical_nets",
-        action="append",
-        default=None,
-        metavar="NET",
         help=(
             "scope the lateral (same-layer, sidewall) coupling-capacitance "
             "pass onto this net (issue #976, Epic #709 Phase 2a), passed "
@@ -153,42 +139,34 @@ def add_pex_extraction_args(
             "docs/cli/extract.md's '--critical-net' section."
         ),
     )
-    pex_parser.add_argument(
+    add_shared_arg(
+        pex_parser,
         "--critical-net-pattern",
-        dest="critical_net_patterns",
-        action="append",
-        default=None,
-        metavar="GLOB",
         help=(
             "glob form of --critical-net (issue #2974), passed through to "
             "`klt extract --critical-net-pattern`; repeatable."
         ),
     )
-    pex_parser.add_argument(
+    add_shared_arg(
+        pex_parser,
         "--critical-net-all",
-        dest="critical_net_all",
-        action="store_true",
         help=(
             "every labelled net is --critical-net (issue #2974), passed "
             "through to `klt extract --critical-net-all`."
         ),
     )
-    pex_parser.add_argument(
+    add_shared_arg(
+        pex_parser,
         "--critical-net-exclude",
-        dest="critical_net_excludes",
-        action="append",
-        default=None,
-        metavar="GLOB",
         help=(
             "glob of nets left out of --critical-net-all (issue #2974), "
             "passed through to `klt extract --critical-net-exclude`; "
             "repeatable."
         ),
     )
-    pex_parser.add_argument(
+    add_shared_arg(
+        pex_parser,
         "--distributed-rc",
-        dest="distributed_rc",
-        action="store_true",
         help=(
             "model every --critical-net-named net's parasitic R/C as a "
             "distributed, multi-segment ladder instead of a single lumped "
@@ -198,10 +176,9 @@ def add_pex_extraction_args(
             "docs/cli/extract.md's '--distributed-rc' section."
         ),
     )
-    pex_parser.add_argument(
+    add_shared_arg(
+        pex_parser,
         "--resistance-graph",
-        dest="resistance_graph",
-        action="store_true",
         help=(
             "pass `klt extract --resistance-graph` through and write each "
             "net's terminal-aware `selected_resistance_ohm` as its lumped R in "
@@ -229,24 +206,18 @@ def add_pex_extraction_args(
             "byte-identical to today's behavior. See docs/cli/pex.md."
         ),
     )
-    pex_parser.add_argument(
+    add_shared_arg(
+        pex_parser,
         "--resistance-graph-r-cut",
-        dest="resistance_graph_r_cut",
-        type=float,
-        default=None,
-        metavar="OHM",
         help=(
             "per-cut via/contact resistance for --resistance-graph, passed "
             "through to `klt extract --resistance-graph-r-cut`; must be >= 0. "
             "Requires --resistance-graph."
         ),
     )
-    pex_parser.add_argument(
+    add_shared_arg(
+        pex_parser,
         "--resistance-graph-max-terminals",
-        dest="resistance_graph_max_terminals",
-        type=int,
-        default=None,
-        metavar="N",
         help=(
             "terminals-per-net cap for --resistance-graph (positive integer, "
             "default 64), passed through to `klt extract "
@@ -256,12 +227,9 @@ def add_pex_extraction_args(
             "`extraction.resistance_graph.caps`."
         ),
     )
-    pex_parser.add_argument(
+    add_shared_arg(
+        pex_parser,
         "--resistance-graph-max-cells",
-        dest="resistance_graph_max_cells",
-        type=int,
-        default=None,
-        metavar="N",
         help=(
             "mesh-cells-per-polygon cap for --resistance-graph (positive "
             "integer, default 4096), passed through to `klt extract "
@@ -270,12 +238,9 @@ def add_pex_extraction_args(
             "Requires --resistance-graph."
         ),
     )
-    pex_parser.add_argument(
+    add_shared_arg(
+        pex_parser,
         "--resistance-graph-max-nodes",
-        dest="resistance_graph_max_nodes",
-        type=int,
-        default=None,
-        metavar="N",
         help=(
             "nodes-per-net cap for --resistance-graph (positive integer, "
             "default 5000), passed through to `klt extract "
@@ -284,12 +249,9 @@ def add_pex_extraction_args(
             "--resistance-graph."
         ),
     )
-    pex_parser.add_argument(
+    add_shared_arg(
+        pex_parser,
         "--resistance-graph-max-edges",
-        dest="resistance_graph_max_edges",
-        type=int,
-        default=None,
-        metavar="N",
         help=(
             "edges-per-net cap for --resistance-graph (positive integer, "
             "default 20000), passed through to `klt extract "
@@ -298,13 +260,9 @@ def add_pex_extraction_args(
             "--resistance-graph."
         ),
     )
-    pex_parser.add_argument(
+    add_shared_arg(
+        pex_parser,
         "--parasitic-variant",
-        dest="parasitic_variants",
-        type=_parasitic_variant_arg,
-        action="append",
-        default=None,
-        metavar="VARIANT",
         help=(
             "drop parasitic elements at injection time (issue #3056); "
             "repeatable and composable. One of drop-r:NET|* (short the "
@@ -312,19 +270,17 @@ def add_pex_extraction_args(
             "drop-r-body:NET|* (keep body/bulk terminals on the hub, "
             "signal terminals keep the star, issue #7317), "
             "drop-c-ground:NET|* (omit the net's ground C), or "
-            "drop-c-coupling (omit every Ccc_* card). Requires "
-            "--parasitics. Anything else is a usage error; a NET matching "
+            "drop-c-coupling (omit every Ccc_* card), passed through to "
+            "`klt extract --parasitic-variant` on the parasitic-annotated "
+            "leg. Anything else is a usage error; a NET matching "
             "no net is reported in `warnings`. Off by default -- "
             "byte-identical to today's behavior. See docs/cli/extract.md's "
             "'--parasitic-variant' section."
         ),
     )
-    pex_parser.add_argument(
+    add_shared_arg(
+        pex_parser,
         "--substrate-tie-ohms",
-        dest="substrate_tie_ohms",
-        type=float,
-        default=None,
-        metavar="OHM",
         help=(
             "resistance of the substrate DC-reference tie (default 1e12, "
             "substrate floating in transient; 0 = hard tie), passed "
@@ -333,11 +289,9 @@ def add_pex_extraction_args(
             "section."
         ),
     )
-    pex_parser.add_argument(
+    add_shared_arg(
+        pex_parser,
         "--mom-rlc-net",
-        dest="mom_rlc_net",
-        default=None,
-        metavar="NET",
         help=(
             "substitute a caller-supplied R/L/C for this one net's Phase "
             "1/2 lumped-RC ground model -- e.g. from a separate `klt mom` "
@@ -350,34 +304,25 @@ def add_pex_extraction_args(
             "section."
         ),
     )
-    pex_parser.add_argument(
+    add_shared_arg(
+        pex_parser,
         "--mom-rlc-resistance-ohm",
-        dest="mom_rlc_resistance_ohm",
-        type=float,
-        default=None,
-        metavar="OHM",
         help=(
             "the --mom-rlc-net net's substituted total series resistance, "
             "ohms. Requires --mom-rlc-net."
         ),
     )
-    pex_parser.add_argument(
+    add_shared_arg(
+        pex_parser,
         "--mom-rlc-capacitance-ff",
-        dest="mom_rlc_capacitance_ff",
-        type=float,
-        default=None,
-        metavar="FF",
         help=(
             "the --mom-rlc-net net's substituted total ground capacitance, "
             "femtofarads. Requires --mom-rlc-net."
         ),
     )
-    pex_parser.add_argument(
+    add_shared_arg(
+        pex_parser,
         "--mom-rlc-inductance-nh",
-        dest="mom_rlc_inductance_nh",
-        type=float,
-        default=None,
-        metavar="NH",
         help=(
             "add one series inductor between the --mom-rlc-net net's hub "
             "and its ground capacitor, nanohenries. Purely additive. "
@@ -391,10 +336,9 @@ def _add_runset_engine_args(pex_parser: argparse.ArgumentParser) -> None:
     """``--engine klayout-runset`` and its flags (issue #6559): the same
     spelling ``klt extract`` registers (issues #5481, #5513), selecting the
     runset-engine route of :mod:`klayout_tools.pex_runset`."""
-    pex_parser.add_argument(
+    add_shared_arg(
+        pex_parser,
         "--engine",
-        default="klayout",
-        choices=("klayout", "klayout-runset"),
         help=(
             "which extractor produces the extracted leg (issue #6559). "
             "'klayout' (the default) is the curated --deck with lumped-RC "
@@ -418,11 +362,9 @@ def _add_runset_engine_args(pex_parser: argparse.ArgumentParser) -> None:
             "See docs/cli/pex.md, 'Runset engine'."
         ),
     )
-    pex_parser.add_argument(
+    add_shared_arg(
+        pex_parser,
         "--deck-file",
-        dest="deck_file",
-        default=None,
-        metavar="PATH",
         help=(
             "path to the PDK's KLayout LVS runset for --engine "
             "klayout-runset (issue #6559), spelled as on `klt extract` and "
@@ -431,12 +373,9 @@ def _add_runset_engine_args(pex_parser: argparse.ArgumentParser) -> None:
             "--submit-only manifest."
         ),
     )
-    pex_parser.add_argument(
+    add_shared_arg(
+        pex_parser,
         "--deck-var",
-        dest="deck_var",
-        action="append",
-        metavar="NAME=VALUE",
-        default=None,
         help=(
             "extra '-rd NAME=VALUE' global passed to the runset (--engine "
             "klayout-runset only; issue #6559). Repeatable. A usage error "
@@ -444,12 +383,9 @@ def _add_runset_engine_args(pex_parser: argparse.ArgumentParser) -> None:
             "itself (input, schematic, report, top, topcell)."
         ),
     )
-    pex_parser.add_argument(
+    add_shared_arg(
+        pex_parser,
         "--device-param",
-        dest="device_params",
-        action="append",
-        default=None,
-        metavar="CLASS:PARAM=NAME[:SUFFIX]",
         help=(
             "with --engine klayout-runset, carry the measured KLayout "
             "parameter PARAM of device CLASS onto every `X` call of that "
@@ -462,12 +398,9 @@ def _add_runset_engine_args(pex_parser: argparse.ArgumentParser) -> None:
             "usage error (exit 2) under any other engine."
         ),
     )
-    pex_parser.add_argument(
+    add_shared_arg(
+        pex_parser,
         "--runset-timeout",
-        dest="runset_timeout",
-        type=float,
-        default=None,
-        metavar="SECONDS",
         help=(
             "wall-clock budget for the runset subprocess (--engine "
             "klayout-runset only; default 600). A runset that exceeds it is "

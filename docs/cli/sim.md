@@ -97,8 +97,12 @@ this document (and the code) win.
 - `--attach JOB_ID` — re-attach to an already-submitted `batch` job (the id
   `klt sim` prints on stderr at launch) instead of submitting a new one.
   Waits for it, bounded by `batch.poll_timeout_s`, and reports it without
-  uploading or launching anything. See "Waiting, job id, and re-attaching"
-  below.
+  uploading or launching anything. A sharded run is re-attached through its
+  shard map, `--attach <dir>/batch-shards.json`: the basename must be exactly
+  `batch-shards.json` — a map under any other name is refused with
+  `error.code: "batch_shard_manifest_filename"` before it is opened (see
+  "Asynchronous submit, status and cancel"). See "Waiting, job id, and
+  re-attaching" below.
 - `--collect-partial` — with `--attach <batch-shards.json>`: read each shard's
   `status.json` once instead of waiting. Finished shards merge as in a plain
   attach; every other shard's units come back `lost_shard` and are listed in
@@ -1416,7 +1420,13 @@ submits and launches **every shard** and exits `0` with a different payload
 | `request_sha256`, `unit_count`, `job_ceiling`, `bucket`, `region`, `jobs_prefix`, `launched_at` | As above; there is no single `job_id` |
 
 `klt sim request.json --backend batch --attach <manifest_path>` waits for all
-shards and merges them exactly as the blocking sharded run does. The request
+shards and merges them exactly as the blocking sharded run does. The shard
+map's basename must be exactly `batch-shards.json` — the fixed name the
+`--submit-only` writes — so a map archived under another name
+(`<member>.batch-shards.json`) must first be copied or renamed into a
+directory of its own as `batch-shards.json`; any other basename is refused
+with `error.code: "batch_shard_manifest_filename"` before the file is opened
+([#8503](https://github.com/2AMLogic/klayout-tools/issues/8503)). The request
 must be the one submitted (a `request_sha256` or fingerprint mismatch is
 `error.code: "resume_fingerprint_mismatch"`). `--attach` only re-attaches: a
 shard whose job is gone is reported as lost, other shards are still reported,
@@ -2690,6 +2700,7 @@ runner silently drops them ([#4212](https://github.com/2AMLogic/klayout-tools/is
 | `options.transient_noise_seed` | unreleased |
 | `lossless supply_v corner_id spelling` | unreleased |
 | `options.mem_per_worker_mb` | unreleased |
+| `options.waveform_vectors` | unreleased |
 
 `options.mem_per_worker_mb` ([#8348](https://github.com/2AMLogic/klayout-tools/issues/8348),
 `d04612718`) landed on `main` on 2026-12-01, after v0.9.2, and no tag contains
@@ -5252,7 +5263,12 @@ unchanged.
 and branch resident is the cost you want to avoid. `klt sim` does **not**
 parse, rewrite, infer or widen the netlist's `.save` selectors: under
 `"netlist"`, **the caller owns the vector coverage** every `measurements[]`
-entry (`spice` or `expr`) and every `options.waveforms` consumer needs. A
+entry (`spice` or `expr`) and every `options.waveforms` consumer needs. Those
+are one saved set: without `options.waveform_vectors` the waveform artifact
+carries every vector the `.meas` cards keep resident, so a deck with many
+measurement-only vectors can push `waveform.raw` over
+`options.waveform_max_bytes` and lose the whole waveform. List the vectors you
+want as the waveform in `options.waveform_vectors` (below) to export only those. A
 measurement that reads an excluded vector is not silently zero — it comes back
 `value: null`, `status: "error"` with the usual `code: "measurement"`
 diagnostic (and usually `code: "no_such_vector"` too), whose message names the
@@ -5569,14 +5585,48 @@ conversion is skipped and the corner carries a `severity: "warning"`,
 `code: "waveform_too_large"` diagnostic naming the size, the limit and the
 remedies. The raw file stays at `artifacts.raw`, `artifacts.waveform` is
 `null`, and every measurement is graded as usual — the warning does not change
-`status`. Ways to shrink a waveform: `options.save_vectors`, a larger `tstep` /
-`tmax`, a shorter `tstop`.
+`status`. Ways to shrink a waveform: `options.waveform_vectors` (exports a subset
+without changing the run or the measurements), `options.save_vectors` (shrinks
+the saved set too; not available under `save_mode: "netlist"`), or — changing
+the run — a larger `tstep` / `tmax`, a shorter `tstop`. The diagnostic's own
+hint lists only the remedies the request can use.
 On a `noise` corner the guard applies to `waveform_spectrum.raw` as well, judged
 separately from `waveform.raw` (the integrated plot is tiny, the spectrum is not):
 an oversized spectrum leaves `artifacts.waveform_spectrum` `null` and the
 integrated `artifacts.waveform` intact. Shrink it with a coarser noise sweep or by
 dropping the `pts_per_summary` argument. Validated before any corner launches; honored by
 every backend (remote/batch workers re-read it from the request document).
+
+### Exporting a subset: `options.waveform_vectors` (issue #8317)
+
+`options.waveform_vectors` is a non-empty array of ngspice vector names (e.g.
+`["v(out)", "i(vdd)"]`; matched case-insensitively, duplicates dropped) that
+selects what the waveform artifact carries. ngspice's `write` puts only those
+vectors (plus the scale — `time`, `frequency`, …) into `waveform.raw`, so
+`waveform.raw.json` holds exactly them and `options.waveform_max_bytes` is
+judged on that subset. The **resident** set is untouched: `save all`,
+`options.save_vectors` or the netlist's `.save` cards (`save_mode: "netlist"`)
+still decide what the run keeps, and every measurement reads it as before —
+`.meas` cards and `expr` in the engine, and the forms that read a rawfile
+(`crossings`, `energy`, `cycle_mean`, …) from their own per-measurement
+rawfile — so a measurement on an unexported vector gives the same value with
+or without the option. It composes with both `save_mode` values,
+`options.save_vectors` and `options.waveform_decimate`.
+
+It requires `options.waveforms: true` (or `--plot`) and `engine: "ngspice"`
+(Xyce writes its rawfile itself); otherwise, and for a malformed list, it is
+an application error before any corner runs. A selected name ngspice cannot
+find in the analysis plot makes it refuse the whole `write`: the corner then
+has no waveform (`artifacts.raw`/`artifacts.waveform` `null`) and a
+`severity: "warning"`, `code: "waveform_vectors_missing"` diagnostic naming the
+vector; measurements and `status` are unaffected. Each corner whose deck
+applied a selection echoes it as `waveform_vectors` (the normalized list).
+Absent, every deck is byte-identical to a run without it.
+
+Off-host workers re-read the option from the forwarded request. A worker older
+than this client ignores it and exports every vector; the client notices the
+missing per-corner echo and adds a `waveform_vectors_unsupported_worker`
+warning to each such corner (measurements are unaffected).
 
 ### Waveform decimation: `options.waveform_decimate` (issue #5112)
 
@@ -7079,7 +7129,10 @@ to the generated `.control` block (plus `set filetype=ascii`). The reduction
 runs inside the corner run, so a `remote`/`batch` worker reports the scalar
 inline with `options.keep_artifacts: false` and no waveform artifact. As with
 `crossings`, the off-host runner must carry this implementation (see
-"Runner/client `klt` version skew").
+"Runner/client `klt` version skew"). Each rawfile is removed once it is reduced, whatever `options.keep_artifacts`
+is, so a kept corner does not carry it ([#8425](https://github.com/2AMLogic/klayout-tools/issues/8425));
+only a rawfile whose extraction failed stays, as the evidence behind its
+`measurement` diagnostic.
 
 ## AC return-ratio metrics (`measurements[].transfer`)
 
@@ -7526,7 +7579,10 @@ measurement, replacing a hand-built chain of ~40 `expr` entries (a windowed
   | `[eye_no_levels]` | the signal never crosses the level inside the window, or sits on one side of it at the sampling phase |
 - **Backends.** The signal is dumped to a corner-local rawfile (`eye_<k>.raw`)
   and reduced in Python on the worker, so `local`, `local-parallel`, `remote`
-  and `batch` return the same scalars. It is a mandatory runner feature (`eye`,
+  and `batch` return the same scalars. The rawfile is removed once reduced, so
+  a corner kept with `options.keep_artifacts: true` does not carry it; only one
+  whose extraction failed stays, as evidence ([#8425](https://github.com/2AMLogic/klayout-tools/issues/8425)).
+  It is a mandatory runner feature (`eye`,
   first `klt` release segment `0.8.1`): see "Mandatory features" under
   "Runner/client `klt` version skew".
   Step eyes and explicit phase require the `eye_step_or_phase` runner capability
@@ -7571,6 +7627,9 @@ step the solver took there. `step_resolution` is the verification half: a
   resolve or its rawfile was unreadable) or `[step_resolution_no_crossings]`.
 - **Backends.** Reduced in Python inside the corner run from a corner-local
   rawfile (`step_resolution_<k>.raw`), so `local`, `remote` and `batch` agree.
+  The rawfile is removed once reduced, so a corner kept with
+  `options.keep_artifacts: true` does not carry it; only one whose extraction
+  failed stays, as evidence ([#8425](https://github.com/2AMLogic/klayout-tools/issues/8425)).
   It is a mandatory runner feature (`step_resolution`, first `klt` release
   segment `0.8.1`).
 
@@ -7645,7 +7704,9 @@ hand-rolled post-processor over `waveform.raw.json`.
   rawfile was unreadable).
 - **Backends.** Reduced in Python inside the corner run from a corner-local
   rawfile (`settled_<k>.raw`), so `local`, `remote` and `batch` agree and no
-  waveform artifact is needed. The measurement is part of the checkpoint
+  waveform artifact is needed. The rawfile is removed once reduced, so a corner
+  kept with `options.keep_artifacts: true` does not carry it; only one whose
+  extraction failed stays, as evidence ([#8425](https://github.com/2AMLogic/klayout-tools/issues/8425)). The measurement is part of the checkpoint
   fingerprint, so `options.resume` covers it. It is a mandatory runner feature
   (`settled`, first `klt` release segment `0.8.1`).
 
@@ -8008,7 +8069,10 @@ write <corner_dir>/energy_<k>.raw __klt_en_<k>_v __klt_en_<k>_i
 to the generated `.control` block, and `klt sim` reduces those small rawfiles
 inside the corner run. So `options.keep_artifacts: false` and `remote`/`batch`
 workers work with no waveform artifact, and a request without `energy`
-generates a byte-identical deck.
+generates a byte-identical deck. Each rawfile is removed once it is reduced, whatever `options.keep_artifacts`
+is, so a kept corner does not carry it ([#8425](https://github.com/2AMLogic/klayout-tools/issues/8425));
+only a rawfile whose extraction failed stays, as the evidence behind its
+`measurement` diagnostic.
 
 > **Warning: do not scale a hand-written power node.** Hand-building a
 > behavioural power node scaled to keep femtowatt hold power above `vntol`
@@ -8096,7 +8160,10 @@ write <corner_dir>/stress_<k>.raw __klt_vs_<k>
 to the generated `.control` block, and `klt sim` reduces those small rawfiles
 inside the corner run, so `options.keep_artifacts: false` and `remote`/`batch`
 workers need no waveform artifact. A request without `stress` generates a
-byte-identical deck.
+byte-identical deck. Each rawfile is removed once it is reduced, whatever `options.keep_artifacts`
+is, so a kept corner does not carry it ([#8425](https://github.com/2AMLogic/klayout-tools/issues/8425));
+only a rawfile whose extraction failed stays, as the evidence behind its
+`measurement` diagnostic.
 
 ### Not supported
 
@@ -11046,6 +11113,8 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `step_failed`      | An `analysis_steps[]` step's analysis produced no plot of its own (it failed, or the run ended before it) — read from `klt`'s own step markers in the log, never inferred from measurements. The step's own measurements are reported `value: null`/`status: "error"` under this one diagnostic (issue #2482). See "Several solves per corner" above. |
 | `derived_input_unavailable` | A measurement computed from other results (a derived measurement, or a step `expr` reading an earlier step) was **not graded** because at least one of its inputs produced no value in this corner (issue #2482). Distinguishes "an input was missing" from a derived expression that itself failed, which is an ordinary `measurement` diagnostic. |
 | `save_all_supersedes` | Issue #5622. The generated `save all` supersedes a restricting `.save` card in the netlist body while `options.waveforms` is on, so `waveform.raw` holds every node rather than the body's restricted set; a card whose only argument is `all`, or a bare `.save`, restricted nothing and does not warn. Request-level (not per-corner), always `severity: "warning"`; emitted in `--dry-run` too. See "Warning when `save all` supersedes a body `.save`" above. |
+| `waveform_vectors_missing` | Issue #8317. An `options.waveform_vectors` name was not a vector of the analysis plot, so ngspice wrote no `waveform.raw` and the corner has no waveform. Always `severity: "warning"`; measurements and `status` are unaffected. See "Exporting a subset" above. |
+| `waveform_vectors_unsupported_worker` | Issue #8317. An off-host corner report did not echo `options.waveform_vectors`: the worker predates the option and exported every vector. Always `severity: "warning"`; measurements and `status` are unaffected. |
 | `waveform_too_large` | `waveform.raw` exceeded `options.waveform_max_bytes`, so the `waveform.raw.json` conversion was skipped (issue #3211). On a `noise` corner the same code also fires, naming `waveform_spectrum.raw`, when the spectrum rawfile alone is over the cap (issue #7866; `artifacts.waveform_spectrum` is then `null`). Always `severity: "warning"`; measurements and `status` are unaffected. See "Waveform size guard" above. |
 | `pass_failed` | An `analysis.passes` pass left no AC-analysis rawfile (the solve failed or never ran); the corner grades `error` (issue #3159). See "Multi-pass AC acquisition" above. A `tian` measurement naming that pass reports `[tian_pass_missing]` (issue #3160). |
 | `op_metastable` | `analysis.op_check` (issue #5077): a declared node of an `op` solution sits within `band * supply` of mid-rail, so the engine may have converged onto the unstable solution of a bistable circuit. `severity: "warning"` — grade unchanged unless listed in `options.fail_on_diagnostic`. See "Detecting a metastable operating point" above. |
@@ -11511,7 +11580,9 @@ event-driven primitives (e.g. XSPICE `d_*` models with `adc_bridge`/
 block can be co-simulated beside an analog macro without claiming either
 that a schematic produced it or that layout extraction did. `klt sim` builds
 no such netlist itself; the value only states, truthfully, where the one in
-`request.netlist` came from.
+`request.netlist` came from. For a gate-level deck that shares the solver
+with analog elements, see "Gate-level decks beside an analog partition"
+below.
 
 The intended use is the post-layout re-verification pass: after Loop B
 converges (DRC/LVS clean), run `klt extract` on the layout and re-run the
@@ -11530,6 +11601,129 @@ before RC-parasitic extraction lands) see
 [`.claude/skills/design-extraction/SKILL.md`](../../.claude/skills/design-extraction/SKILL.md)
 and [`docs/design/design-pipeline.md`](../design/design-pipeline.md)'s S9/S10
 stages.
+
+### Gate-level decks beside an analog partition ([#8340](https://github.com/2AMLogic/klayout-tools/issues/8340))
+
+**Note dated 2026-11-30. Reported, not reproduced here.** One reporter
+observed a lost output transition in a timed-delay XSPICE gate-level deck
+(`d_genlut`/`d_dff`, one rise/fall delay per cell from a Liberty deck)
+co-simulated with a transistor-level analog partition across
+`adc_bridge`/`dac_bridge`. A 3-input `d_genlut` had two inputs move about
+10.8 ps apart, inside the gate's delay. It emitted the output change due to
+the first input and never the one due to the second, and the next flop
+captured a wrong value. Every `.meas` resolved and the unit graded `pass`.
+The reporter saw this at 3 of 75 edges on one deck. Which edges failed
+moved whenever the saved or bridged node set changed.
+
+What is and is not established:
+
+- **Engine version.** The reporter stated ngspice-47. The run's own
+  `environment` engine banner was not quoted, and the fleet bootstrap
+  default is ngspice-42, so the version that failed is unconfirmed. This
+  repo has not run the reporter's deck on any version.
+- **Cause.** Unconfirmed. No reproducer is public (the reporter offers one
+  on request) and no fixed ngspice release is known. This note does not
+  change `klt sim`'s engine pin.
+- **Results depend on the deck and the solver's steps.** Per the reporter,
+  the digital inputs and the timepoints through the second input's event
+  were identical at failing and passing edges. Only the analog solver's
+  step pattern afterwards differed.
+
+**Cross-check the reporter demonstrated.** The same gate cards, driven by
+PWL sources in a standalone gate-level deck with no analog partition,
+handled every such input pair correctly. So did an isolated replica of
+just those cells with the same clock tree. That held with `tmax` of 1, 2,
+5 and 20 ps, and with a 1 GHz analog source loading the solver. The report
+rests on comparing a mixed deck's digital node values against that
+standalone deck. This repo has not tested that comparison as a general
+detector, and it is not a fix.
+
+**The warning.** On an ngspice run whose request declares
+`netlist_source: "gate-level"`, `klt sim` scans the deck. If it finds both
+a gate model and an analog element, the report gets one non-fatal
+top-level `diagnostics[]` entry. `klt sim --dry-run` emits the same entry.
+The entry is advisory. `status`, corner grades, measurements and the exit
+code are exactly what they would be without it. It does **not** mean this
+run lost a transition, because the tool cannot detect that. Fields (an
+additive diagnostic code, so no `schema_version` bump):
+
+| Field | Meaning |
+|-------|---------|
+| `severity` | `"warning"` |
+| `code` | `"gate_level_mixed_signal_caveat"` |
+| `message` | The caveat, attributed to issue #8340's report |
+| `gate_model_types` | Sorted gate model types in scope at the top level or in a subcircuit reached from a top-level `X` call (`"d_dff"`, `"d_genlut"`). A type declared only in an unreached subcircuit is not listed |
+| `analog_element` | Name of the first analog element card found outside any subcircuit |
+| `analog_element_file` | Present only when that card sits in an `.include`d file: the file's repo-relative label |
+| `not_scanned` | Present only when part of the include closure could not be resolved or read: `{target, reason}` entries, as in `environment.device_multiplier` |
+
+What the scan counts:
+
+- **Gate model:** a `.model` card whose type token is `d_genlut` or `d_dff`,
+  declared at the top level or inside a subcircuit that a top-level `X`
+  call reaches (directly or through other calls). A gate model declared
+  only inside a subcircuit that no top-level `X` call reaches does not
+  count. A mention in a `*`/`;`/`$` comment, a `.control` block or a
+  parameter value does not count either.
+- **Model scope and `A`-card lookup:** a `.model` inside a `.subckt` is
+  local to that subcircuit. An `A` card inside a subcircuit looks its model
+  up in that subcircuit first, then at the top level. A top-level `A` card
+  looks only at the top level. A local `.model` therefore shadows a
+  top-level model of the same name, and a model declared in an unused
+  subcircuit cannot change how a top-level card is classified.
+- **Known limitation: nested `.subckt` definitions.** Subcircuit names share
+  one flat namespace in the scan, so a nested subcircuit does not see a
+  model declared locally in its enclosing subcircuit. It sees only its own
+  models and the top level's. ngspice binds the enclosing subcircuit's
+  model, so the scan can be wrong in **both** directions:
+  - **Missed advisory.** A nested `A` card uses a model declared as analog
+    (e.g. `gain`) in an enclosing subcircuit. The scan never sees that
+    declaration. It uses the top level's model of that name if there is
+    one, and otherwise treats the card as non-analog. Either way it can stay
+    silent while ngspice uses the analog model. This needs no name reuse:
+    a uniquely named model declared only in the enclosing subcircuit is
+    missed too.
+  - **Extra advisory.** The enclosing subcircuit declares a digital or
+    bridge model, the top level declares an analog model of the same name,
+    and the nested card uses it. The scan resolves the analog top-level
+    model and warns, though ngspice used the bridge. This direction needs
+    the name reuse.
+
+  Checked on ngspice 47 (IIC-OSIC-TOOLS 2026.11) with the same clocked
+  `d_dff`, reached `outer` and nested `inner`. Every run measured 0 V before
+  and 1.8 V after the clock edge. A nested gain-×2 card measured 3.6 V and,
+  with the enclosing model changed to gain-×3, 5.4 V, so ngspice uses the
+  enclosing model. The scan stayed silent both when the top level declared
+  a bridge of that name and when it declared nothing of that name. A nested
+  `adc_bridge` followed by `dac_bridge` measured 1.8 V and warned when the
+  enclosing bridge shadowed a top-level gain (extra warning). The controls
+  that were classified correctly declare the model in `inner` itself, or at
+  the top level (3.6 V, warned), or declare an enclosing bridge with no
+  same-named top-level model (1.8 V, silent). Removing the last declaration
+  of the model made ngspice report the model as not found, and the CLI
+  exited 4.
+
+  Avoiding name reuse prevents only the extra advisory. To keep the
+  advisory reliable, declare the model inside the nested subcircuit itself
+  or at the top level.
+- **Analog element:** a card instantiated outside every `.subckt`, other
+  than:
+  - an independent `V`/`I` source (an ordinary stimulus);
+  - an XSPICE `A` instance of a `d_*` or `adc_bridge`/`dac_bridge` model;
+  - an `X` call to a subcircuit, defined in the scanned closure, that holds
+    no analog element.
+
+  A purely digital control (gates, PWL stimuli and bridges) is therefore
+  silent. A single resistor or capacitor counts. An `X` call to a subcircuit
+  the closure does not define counts as analog, because a sky130 transistor
+  is such a call into the PDK library.
+- **Files scanned:** the netlist and its `.include` closure, resolved the
+  same way as for `environment.device_multiplier`. The request's
+  `models_lib` is not scanned.
+
+No warning is emitted when `netlist_source` is absent or not
+`"gate-level"`, when the engine is not ngspice, or when the deck has no
+gate model or no analog element.
 
 ## Evidence discipline: records, supersession, and pinning are repo-owned
 
@@ -11853,6 +12047,7 @@ the *response* echoes back.
 | `options.pdk_revision`   | string            | Issue #5325. Caller-asserted PDK revision/stamp for a run with `options.stage_model_inputs` on an off-host backend; echoed as `environment.pdk_revision_asserted` (`{value, scope: "caller-asserted"}`), separate from the worker-observed `worker_environment.pdk`. The value is **validated on every run** — a non-string, empty or whitespace-only value is an application error (exit 1) whatever the backend and whether or not staging is on — but it is only *echoed* by a run that actually stages model inputs off-host; on any other run (staging off, or a `local`/`local-parallel` backend) a valid value is **accepted and ignored**, exactly as `options.stage_model_inputs` itself is a no-op on-host, and the report carries no `pdk_revision_asserted` field. Unset: no field. Issue #5593: on the `batch` backend, a declared value additionally yields the advisory `environment.pdk_revision_comparison` (see "Staging the request's model inputs" above) whenever a worker stamp is readable — matched by `stamp_sha256` or the `SOURCES` revision token, `mismatch` otherwise, `not_comparable` without a readable stamp; it never changes the run's outcome. |
 | `options.ngspice_binary` | string            | Issue #2423. Explicit `ngspice` binary name or path, overriding `$KLT_NGSPICE_BINARY` and the bare `ngspice` name on `$PATH`. A path containing a separator resolves relative to the request file's own directory. Only read for `engine: "ngspice"` (the default) — see "Which ngspice binary is run" above. |
 | `options.save_mode`      | string            | Issue #2732. `"all"` (default; omitted means the same) keeps the generated `save all`; `"netlist"` suppresses it so the netlist's own `.save` cards decide the resident vector set, and the caller owns measurement/waveform coverage. Any other value (including `null`) is an application error (exit 1); an explicit value is refused for `engine: "xyce"`. Off-host workers must include this implementation. See "Opting out: `options.save_mode`" above. |
+| `options.waveform_vectors` | array\<string\> | Issue #8317. The vectors the waveform artifact carries (the ngspice `write` operands); the saved set and every measurement are unchanged, and `options.waveform_max_bytes` is judged on the subset. Needs `options.waveforms` (or `--plot`) and `engine: "ngspice"`. Absent: every vector of the plot, decks byte-identical. See "Exporting a subset: `options.waveform_vectors`" above. |
 | `options.ngspice_options` | object | Issue #3111. Solver/convergence `.options` (`gmin`, `gminsteps`, `srcsteps`, `itl1`, `itl2`, `itl4`, `noopiter`, `method`, `reltol`, `abstol`, `vntol`, `pivtol`, and the transient tolerances `chgtol`, `trtol` — issue #7007) rendered as one `.options` card after `.temp` in every corner deck and echoed verbatim as `environment.ngspice_options`. Values are numbers, booleans or bare-token strings; an unknown key or other value is an application error (exit 1) naming it; refused for `engine: "xyce"`. Unset: no card, no echo. See "Solver options: `options.ngspice_options`" above. |
 | `options.nodeset`        | array\<object\>  | Issue #3036. Initial-guess rules `[{"match": {process?, temperature_c?, supply_v?, params?}, "values": {node: volts}}]` selected per retained corner point and rendered as file-scope `.nodeset v(node)=volts` cards after the netlist `.include`; echoed as `nodeset` on each hinted corner report. Overlapping rules, a rule matching no retained point, an unsupported node spelling or a non-finite value are application errors (exit 1) before any run; an unknown node fails its corner with an `error` diagnostic; refused for `engine: "xyce"`; an off-host worker that does not echo the maps fails with `nodeset_unsupported_worker`. Unset or `[]`: no change. See "Initial-guess hints: `options.nodeset`" above. |
 | `options.transient_noise_seed` | integer, 1 through 2147483647 inclusive | Issue #5772. Pins the `trrandom` stream of a transient-noise run: the value is emitted as `setseed N`, the **first** command of every corner deck's `.control` block (the measured placement — `.spiceinit` and `.options seed=` do not reach the generator), and echoed as `environment.transient_noise.seed`. It makes **`trrandom` measurements replayable** (bit-identical at the same seed, distinct per seed); it does **not** make `trnoise` reproducible — no known ngspice route pins that generator, and `environment.transient_noise`'s `reproducibility_note` (present on every qualifying run, with or without a `monte_carlo` block) says so per kind found. Zero, negative values and values above 2147483647 are refused before simulation. Refused for `engine: "xyce"`; an off-host runner that predates the field fails the collected report by name rather than returning unpinned noise. Unset: no `setseed` card, decks byte-identical. Two scope limits (issue #7709): the seed is issued once per deck, so `analysis_steps[]` steps share one advancing stream (a later step's noise can change at an unchanged seed when an earlier step is edited or reordered), and a `decks` request composes no `.control` block, so the option is ignored there — not refused — like every other corner-only `options.*`. See "How a per-unit seed reaches a transient-noise stream" above. |

@@ -166,8 +166,7 @@ REQUEST_FEATURE_MIN_RUNNER_VERSION: dict[str, str | None] = {
     "options.osdi_preload[].pdk_relative": None,
     # 07440b8f options.stage_model_inputs (#2668); first in v0.7.0.
     "options.stage_model_inputs": "0.7.0",
-    # Selected-corner reruns (#6778) have not shipped in a tag.
-    "_regrade": None,
+    "_regrade": None,  # Selected-corner reruns (#6778) have not shipped in a tag.
     # d4d497ee ordered analysis_steps[] (#2482), 2026-10-09, after v0.7.0:
     # the only route to .meas cards on a noise analysis. Untagged.
     "analysis_steps[].measurements[] (noise analysis .meas cards)": None,
@@ -192,6 +191,7 @@ REQUEST_FEATURE_MIN_RUNNER_VERSION: dict[str, str | None] = {
     "lossless supply_v corner_id spelling": None,
     # #8348, d04612718: untagged; pin-time steps are in docs/cli/sim.md (feature table)
     "options.mem_per_worker_mb": None,
+    "options.waveform_vectors": None,  # #8317: untagged; its echo check warns
 }
 
 #: Upper bound on how much of the collected stderr file recovery reads (its
@@ -256,7 +256,7 @@ _BATCH_PROVISION_SLACK_S = 1800.0
 #: was most likely refused at launch (e.g. ``batch_concurrency_cap``).
 _ATTACH_UNSTARTED_GRACE_S = 120.0
 
-#: Fixed per-job slack :func:`_default_batch_job_timeout_s` adds to the
+#: Fixed per-job slack :func:`default_batch_job_timeout_s` adds to the
 #: fully-serial unit budget for `klt` startup on the job instance.
 _BATCH_JOB_OVERHEAD_S = 120.0
 

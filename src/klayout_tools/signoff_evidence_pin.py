@@ -10,6 +10,7 @@ from typing import Any
 from ._jsonnum import is_int
 from ._provenance import sha256_file
 from .signoff_git_source import git_scoped
+from .signoff_unmet_reasons import _REASON_UNANCHORED_EVIDENCE, _REASON_WRONG_ITEM
 
 #: ``citation.content_hash_basis`` when the live hash is the grader's own
 #: re-hash of the cited evidence file (``functional-verification``).
@@ -289,7 +290,7 @@ def generic_binding_check(
     ``MISSING_PROVENANCE_PATHS`` for the narrow-binding refusal."""
     declared = envelope.get("t1_item")
     if is_int(declared) and declared != item_id:
-        return "wrong_item", []
+        return _REASON_WRONG_ITEM, []
     missing: list[str] = []
     if (declared is None and anchored) or (
         declared is not None and not is_int(declared)
@@ -301,7 +302,7 @@ def generic_binding_check(
         missing.append(MISSING_CONTENT_HASH)
     if not missing and item_id == 1 and provenance_narrowing(envelope) is not None:
         return REASON_PROVENANCE_NARROWER, [MISSING_PROVENANCE_PATHS]
-    return ("unanchored_evidence" if missing else None), missing
+    return (_REASON_UNANCHORED_EVIDENCE if missing else None), missing
 
 
 def attested_present_members(envelope: Mapping[str, Any]) -> list[Mapping[str, Any]]:
