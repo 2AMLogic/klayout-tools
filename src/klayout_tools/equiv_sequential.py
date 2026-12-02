@@ -41,7 +41,8 @@ from .equiv_stage import (
     STAGE1_ALL_PROVEN,
     STAGE1_UNPROVEN_CELLS,
     UNPROVEN_EQUIV_RE,
-    load_committed_stage1,
+    load_stage1_for_resume,
+    stage1_refinement_diagnostics,
     stage_fingerprint,
     stage_record_path,
     write_partial_stage_record,
@@ -759,68 +760,6 @@ def _new_blacklist_candidates(
     return candidates - blacklisted
 
 
-def _stage1_refinement_diagnostics(
-    refinements: int, blacklisted: set[str]
-) -> list[dict[str, str]]:
-    """The ``equiv_cutpoint_refinement`` info diagnostic, factored out of
-    :func:`_run_sequential` so a resumed run can reconstruct it
-    byte-identically from the committed stage record's ``refinements``/
-    ``blacklist`` fields instead of re-deriving them from a Yosys run that
-    (by definition of the resume) did not happen again."""
-    if not blacklisted:
-        return []
-    return [
-        {
-            "severity": "info",
-            "code": "equiv_cutpoint_refinement",
-            "message": (
-                f"stage 1 re-ran equiv_make {refinements}x with "
-                f"{len(blacklisted)} internal wire(s) blacklisted -- "
-                "same-named gold/gate wires that could not be proven "
-                "equivalent and so were dropped as cut points (no "
-                "top-level port is ever dropped; see "
-                "artifacts.stage1_blacklist_path for the exact list)"
-            ),
-        }
-    ]
-
-
-def _load_stage1_record_for_resume(
-    resume_block: dict[str, Any] | None,
-    record_path: str,
-    fingerprint: str,
-    *,
-    log_path: str,
-    netlist_path: str,
-) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
-    """The resume-only record load for :func:`_run_sequential`:
-    ``(record, resume_diagnostics)`` -- ``record`` is what
-    :func:`load_committed_stage1` adopted (``None`` unless ``--resume``
-    was requested), and ``resume_diagnostics`` carries the
-    ``resume_stage_record_discarded`` warning when a record existed but
-    was rejected. A rejected record is never silently ignored: the
-    envelope must describe truthfully that stage 1 re-ran because the
-    commit on disk did not satisfy the resume contract (issue #2280)."""
-    if resume_block is None:
-        return None, []
-    record, discard_reason = load_committed_stage1(
-        record_path, fingerprint, log_path=log_path, netlist_path=netlist_path
-    )
-    if record is None and discard_reason is not None:
-        return None, [
-            {
-                "severity": "warning",
-                "code": "resume_stage_record_discarded",
-                "message": (
-                    f"committed stage record '{record_path}' was "
-                    f"discarded ({discard_reason}) -- stage 1 re-runs "
-                    "from scratch"
-                ),
-            }
-        ]
-    return record, []
-
-
 def _resume_report_from_committed_stage1(
     stage1_record: dict[str, Any],
     *,
@@ -857,7 +796,7 @@ def _resume_report_from_committed_stage1(
     resume_block = report_ctx.resume
     assert resume_block is not None  # a record is only ever loaded under resume
     resume_block["resumed_stage"] = 1
-    refinement_diagnostics = resume_diagnostics + _stage1_refinement_diagnostics(
+    refinement_diagnostics = resume_diagnostics + stage1_refinement_diagnostics(
         refinements, blacklisted
     )
 
@@ -895,6 +834,50 @@ def _transition_artifacts(
         key: path if path is not None and os.path.isfile(path) else None
         for key, path in written.items()
     }
+
+
+def _run_transition_stage(
+    *,
+    report_ctx: _SequentialReportContext,
+    gold: dict[str, Any],
+    gate: dict[str, Any],
+    port_map: dict[str, str],
+    output_dir: str,
+    effective_timeout_s: float,
+    yosys_binary: str,
+    diagnostics: list[dict[str, str]],
+    total_elapsed_s: float,
+    stage1_blacklist_path: str | None,
+) -> tuple[TransitionOutcome, float, dict[str, Any] | None]:
+    """Run the transition proof with its full budget and add its elapsed time.
+    Only a proof produces a final report. Each caller handles the fallback
+    according to whether stage 1 completed or timed out.
+    """
+
+    transition = run_transition_check(
+        gold=gold,
+        gate=gate,
+        port_map=port_map,
+        output_dir=output_dir,
+        timeout_s=effective_timeout_s,
+        yosys_binary=yosys_binary,
+        run_yosys=_run_yosys_subprocess,
+    )
+    total_elapsed_s = round(total_elapsed_s + transition.elapsed_s, 3)
+    if transition.status != "proven":
+        return transition, total_elapsed_s, None
+    return (
+        transition,
+        total_elapsed_s,
+        report_ctx.build(
+            status="equivalent",
+            elapsed_s=total_elapsed_s,
+            counterexample=None,
+            diagnostics=diagnostics + [transition.diagnostic],
+            stage1_blacklist_path=stage1_blacklist_path,
+            transition=transition,
+        ),
+    )
 
 
 def _run_sequential(
@@ -961,7 +944,7 @@ def _run_sequential(
     # `resume_stage_record_discarded` warning explaining why. The loader
     # only runs when `resume_block` is not None, so a default run neither
     # reads nor writes stage records.
-    stage1_record, resume_diagnostics = _load_stage1_record_for_resume(
+    stage1_record, resume_diagnostics = load_stage1_for_resume(
         resume_block,
         record_path,
         fingerprint,
@@ -1039,7 +1022,7 @@ def _run_sequential(
             active_blacklist_path = blacklist_path
             refinements += 1
 
-        refinement_diagnostics = resume_diagnostics + _stage1_refinement_diagnostics(
+        refinement_diagnostics = resume_diagnostics + stage1_refinement_diagnostics(
             refinements, blacklisted
         )
 
@@ -1051,23 +1034,44 @@ def _run_sequential(
             write_partial_stage_record(
                 record_path, fingerprint, reason="process_timeout"
             )
+            # A timed-out stage supplies no evidence either way, so the pair
+            # is exactly where a completed stage 1 with unproven cells left
+            # it: the transition proof gets its own full budget (#8204). The
+            # marker above is written first and no transition record is
+            # committed, so a resumed run still re-runs stage 1.
+            diagnostics = refinement_diagnostics + [
+                {
+                    "severity": "error",
+                    "code": "process_timeout",
+                    "message": (
+                        f"yosys (stage 1: equiv_make/equiv_induct) did not "
+                        f"complete within {effective_timeout_s}s (process "
+                        "killed) -- stage 1 supplies no evidence of equivalence"
+                    ),
+                }
+            ]
+            transition, total_elapsed_s, proven = _run_transition_stage(
+                report_ctx=report_ctx,
+                gold=gold,
+                gate=gate,
+                port_map=port_map,
+                output_dir=output_dir,
+                effective_timeout_s=effective_timeout_s,
+                yosys_binary=yosys_binary,
+                diagnostics=diagnostics,
+                total_elapsed_s=total_elapsed_s,
+                stage1_blacklist_path=active_blacklist_path,
+            )
+            if proven is not None:
+                return proven
+            # A bounded stage-2 search requires a completed stage 1.
             return report_ctx.build(
                 status="inconclusive",
                 elapsed_s=total_elapsed_s,
                 counterexample=None,
-                diagnostics=refinement_diagnostics
-                + [
-                    {
-                        "severity": "error",
-                        "code": "process_timeout",
-                        "message": (
-                            f"yosys (stage 1: equiv_make/equiv_induct) did not "
-                            f"complete within {effective_timeout_s}s (process "
-                            "killed) -- proof is inconclusive, not 'equivalent'"
-                        ),
-                    }
-                ],
+                diagnostics=diagnostics + [transition.terminal_diagnostic()],
                 stage1_blacklist_path=active_blacklist_path,
+                transition=transition,
             )
 
         if stage1.returncode != 0:
@@ -1126,7 +1130,7 @@ def _run_sequential(
     # or a resumed run whose committed record said `unproven_cells` (in
     # which case the reconstruction comes from the record's committed
     # blacklist/refinement count, not a Yosys run).
-    refinement_diagnostics = resume_diagnostics + _stage1_refinement_diagnostics(
+    refinement_diagnostics = resume_diagnostics + stage1_refinement_diagnostics(
         refinements, blacklisted
     )
 
@@ -1138,25 +1142,20 @@ def _run_sequential(
     # re-proves the same netlists and matches the uninterrupted one. Only
     # `proven` ends the run; anything else (unsupported, a found model, a
     # timeout) falls through to stage 2 unchanged.
-    transition = run_transition_check(
+    transition, total_elapsed_s, proven = _run_transition_stage(
+        report_ctx=report_ctx,
         gold=gold,
         gate=gate,
         port_map=port_map,
         output_dir=output_dir,
-        timeout_s=effective_timeout_s,
+        effective_timeout_s=effective_timeout_s,
         yosys_binary=yosys_binary,
-        run_yosys=_run_yosys_subprocess,
+        diagnostics=refinement_diagnostics,
+        total_elapsed_s=total_elapsed_s,
+        stage1_blacklist_path=active_blacklist_path,
     )
-    total_elapsed_s = round(total_elapsed_s + transition.elapsed_s, 3)
-    if transition.status == "proven":
-        return report_ctx.build(
-            status="equivalent",
-            elapsed_s=total_elapsed_s,
-            counterexample=None,
-            diagnostics=refinement_diagnostics + [transition.diagnostic],
-            stage1_blacklist_path=active_blacklist_path,
-            transition=transition,
-        )
+    if proven is not None:
+        return proven
     refinement_diagnostics = refinement_diagnostics + [transition.diagnostic]
 
     # Stage 2: a genuinely bounded SAT search for an actual demonstrated

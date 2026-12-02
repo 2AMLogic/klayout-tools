@@ -188,10 +188,6 @@
       "lines": 1004
     },
     {
-      "path": "src/klayout_tools/components.py",
-      "lines": 532
-    },
-    {
       "path": "src/klayout_tools/coverage.py",
       "lines": 529
     },
@@ -257,7 +253,7 @@
     },
     {
       "path": "src/klayout_tools/equiv_sequential.py",
-      "lines": 1413
+      "lines": 1185
     },
     {
       "path": "src/klayout_tools/erc.py",
@@ -568,10 +564,6 @@
       "lines": 1193
     },
     {
-      "path": "src/klayout_tools/socket_check.py",
-      "lines": 1117
-    },
-    {
       "path": "src/klayout_tools/spice_flatten.py",
       "lines": 796
     },
@@ -749,7 +741,7 @@
     },
     {
       "path": "tests/test_equiv_resume.py",
-      "lines": 1093
+      "lines": 1089
     },
     {
       "path": "tests/test_erc.py",

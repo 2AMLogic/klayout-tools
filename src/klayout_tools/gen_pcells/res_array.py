@@ -50,6 +50,43 @@ def _grow_boxes_across_axis(
     return [(x0, y0 - extension_um, x1, y1 + extension_um) for x0, y0, x1, y1 in boxes]
 
 
+def _layout_info(pcell: Any, dbu: float, res_array_layout: Any) -> dict[str, Any]:
+    """The layout ``produce_impl`` draws for ``pcell``: one serpentine body
+    when ``runs`` > 1 (issue #8605), else the straight ``num``-unit array
+    (``res_array_layout`` is :func:`klayout_tools.gen._res_array_layout`,
+    passed in because ``gen`` is imported lazily by the factory)."""
+    if pcell.runs > 1:
+        from klayout_tools.gen_res_serpentine import _res_serpentine_layout
+
+        return _res_serpentine_layout(
+            pcell.length_um,
+            pcell.width_um,
+            pcell.spacing_um,
+            pcell.runs,
+            (pcell.end_contact_w_um, pcell.end_contact_h_um),
+            pcell.res_head_len_um,
+            pcell.res_run_grid_um or dbu,
+        )
+    return res_array_layout(
+        pcell.length_um,
+        pcell.width_um,
+        pcell.spacing_um,
+        pcell.num,
+        pcell.dummy,
+        pcell.rows,
+        pcell.metal_res_via_min_w_um,
+        pcell.metal_res_via_enclosure_min_um,
+        pcell.metal_res_via_space_min_um,
+        pcell.end_contact_w_um,
+        pcell.end_contact_h_um,
+        pcell.res_contact_space_um,
+        pcell.res_head_len_um,
+        pcell.res_poly_heads_only,
+        pcell.metal_res_landing_min_um,
+        pcell.metal_res_landing_grid_um,
+    )
+
+
 def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
     """Build the ``res_array`` reference generator's PCell -- a resistor array.
 
@@ -121,6 +158,17 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "one logical series resistor; default False draws "
                 "independent units (issue #2997)",
                 default=False,
+            )
+            self.param(
+                "runs",
+                kdb.PCellParameterDeclaration.TypeInt,
+                "Draw ONE serpentine poly body of this many parallel runs "
+                "(an even number >= 2) joined by poly bridges, both contacted "
+                "heads on the same side, instead of straight units; "
+                "length_um is then the total body length and the cell "
+                "extracts as one device. Default 1 draws straight units "
+                "(issue #8605)",
+                default=1,
             )
             self.param(
                 "flavor",
@@ -251,55 +299,45 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 hidden=True,
             )
             declare_dummy_marker_params(self)
-            # `metal_level`'s own per-level geometry floors (issue #1639) --
-            # harness-computed from the resolved PDK family/level exactly
-            # like `cap_array`'s own `cap_top_via_min_w_um`/friends. `0.0`
-            # (the poly-body default) leaves `_res_unit_layout`'s generic
-            # CONTACT_SIZE_UM/ENCLOSURE_MARGIN_UM/MIN_SAME_LAYER_SPACING_UM
-            # geometry unchanged -- see that function's own docstring.
-            self.param(
+            # Zero metal floors select _res_unit_layout's generic poly-body geometry.
+            _declare_double_param(
+                self,
                 "metal_res_via_min_w_um",
-                self.TypeDouble,
                 "Minimum drawn side (um) for metal_level's end via on the "
                 "resolved PDK family -- 0.0 leaves the generic "
                 "CONTACT_SIZE_UM cut unchanged",
-                default=0.0,
                 hidden=True,
             )
-            self.param(
+            _declare_double_param(
+                self,
                 "metal_res_via_enclosure_min_um",
-                self.TypeDouble,
                 "Minimum enclosure (um) of metal_level's end via by the body "
                 "and landing-pad layers on the resolved PDK family -- 0.0 "
                 "leaves the generic ENCLOSURE_MARGIN_UM unchanged",
-                default=0.0,
                 hidden=True,
             )
-            self.param(
+            _declare_double_param(
+                self,
                 "metal_res_via_space_min_um",
-                self.TypeDouble,
                 "Minimum spacing (um) between metal_level's end vias on "
                 "adjacent unit resistors on the resolved PDK family -- 0.0 "
                 "draws exactly the requested spacing_um",
-                default=0.0,
                 hidden=True,
             )
-            self.param(
+            _declare_double_param(
+                self,
                 "metal_res_landing_min_um",
-                self.TypeDouble,
                 "Minimum drawn side (um), in both dimensions, of metal_level's "
                 "end landing pad on the resolved PDK variant (issue #8363: "
                 "the native top-metal MT.1/MT.4 floor on gf180mcu's Metal5) "
                 "-- 0.0 leaves the generic end head unchanged",
-                default=0.0,
                 hidden=True,
             )
-            self.param(
+            _declare_double_param(
+                self,
                 "metal_res_landing_grid_um",
-                self.TypeDouble,
                 "Manufacturing grid (um) the landing pad's edges are drawn on "
                 "(issue #8363) -- 0.0 draws them centred on the body, ungridded",
-                default=0.0,
                 hidden=True,
             )
             # Issue #2449: rectangular precision-poly end contact (sky130
@@ -339,6 +377,15 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "0.0 keeps the generic enclosure-derived head",
                 hidden=True,
             )
+            # Issue #8605: the step a serpentine's run/gap lengths are counted
+            # in (the poly mfg grid under `snap`); 0.0 = the layout's dbu.
+            _declare_double_param(
+                self,
+                "res_run_grid_um",
+                "Step (um) the serpentine run and gap lengths are counted in "
+                "-- 0.0 uses the layout database unit",
+                hidden=True,
+            )
             self.param(
                 "res_poly_heads_only",
                 self.TypeBoolean,  # type: ignore[attr-defined]
@@ -361,24 +408,7 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             li_poly = self.layout.layer(self.poly_layer)
             li_contact = self.layout.layer(self.contact_layer)
             li_metal = self.layout.layer(self.metal_layer)
-            info = _res_array_layout(
-                self.length_um,
-                self.width_um,
-                self.spacing_um,
-                self.num,
-                self.dummy,
-                self.rows,
-                self.metal_res_via_min_w_um,
-                self.metal_res_via_enclosure_min_um,
-                self.metal_res_via_space_min_um,
-                self.end_contact_w_um,
-                self.end_contact_h_um,
-                getattr(self, "res_contact_space_um"),  # noqa: B009
-                getattr(self, "res_head_len_um"),  # noqa: B009
-                self.res_poly_heads_only,  # type: ignore[attr-defined]
-                self.metal_res_landing_min_um,  # type: ignore[attr-defined]
-                self.metal_res_landing_grid_um,  # type: ignore[attr-defined]
-            )
+            info = _layout_info(self, dbu, _res_array_layout)
             unit_boxes = info["unit"]["boxes_um"]
             all_cells = info["cells"] + info["dummy_cells"]
             for c in all_cells:
