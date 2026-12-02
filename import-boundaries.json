@@ -252,12 +252,14 @@
         "klayout_tools.equiv_counterexample",
         "klayout_tools.equiv_errors",
         "klayout_tools.equiv_replay",
+        "klayout_tools.equiv_report",
         "klayout_tools.equiv_sequential",
         "klayout_tools.equiv_stage",
         "klayout_tools.equiv_transition",
         "klayout_tools.equiv_transition_map",
         "klayout_tools.equiv_transition_miter",
-        "klayout_tools.equiv_verdict"
+        "klayout_tools.equiv_verdict",
+        "klayout_tools.equiv_yosys"
       ]
     },
     "erc": {

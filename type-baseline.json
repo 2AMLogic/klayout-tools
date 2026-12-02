@@ -189,18 +189,6 @@
       "count": 1
     },
     {
-      "file": "src/klayout_tools/equiv.py",
-      "code": "return-value",
-      "message": "Incompatible return value type (got \"str | None\", expected \"str\")",
-      "count": 1
-    },
-    {
-      "file": "src/klayout_tools/equiv.py",
-      "code": "union-attr",
-      "message": "Item \"None\" of \"Any | None\" has no attribute \"get\"",
-      "count": 1
-    },
-    {
       "file": "src/klayout_tools/erc.py",
       "code": "index",
       "message": "Invalid index type \"str | None\" for \"dict[str, str]\"; expected type \"str\"",

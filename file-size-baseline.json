@@ -248,10 +248,6 @@
       "lines": 708
     },
     {
-      "path": "src/klayout_tools/equiv.py",
-      "lines": 1096
-    },
-    {
       "path": "src/klayout_tools/equiv_replay.py",
       "lines": 727
     },

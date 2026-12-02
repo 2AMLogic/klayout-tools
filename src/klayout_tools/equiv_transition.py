@@ -47,16 +47,16 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from .equiv import (
+from ._yosys_error_messages import yosys_error_message
+from .equiv_transition_map import plan
+from .equiv_transition_miter import MODULE, Comparison, Plan, Register, build_miter
+from .equiv_yosys import (
     _classify_sat_result,
     _parse_signal_table,
     _run_yosys_subprocess,
     _side_prep_lines,
     _write_yosys_log,
-    yosys_error_message,
 )
-from .equiv_transition_map import plan
-from .equiv_transition_miter import MODULE, Comparison, Plan, Register, build_miter
 
 #: Artifact file names, all under the request's ``.klt/equiv/`` directory.
 ANALYSIS_SCRIPT = "equiv_seq_transition_analysis.ys"
