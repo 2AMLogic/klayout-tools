@@ -159,10 +159,11 @@ def test_measurement_rawfiles_keep_their_own_vectors(tmp_path):
 # --------------------------------------------------------------------------- #
 
 
-def test_codes_are_registered():
-    assert sim_waveform_artifact.VECTORS_MISSING_CODE in sim.DIAGNOSTIC_CODES
+def test_waveform_export_codes_are_post_grading_markers():
+    assert sim_waveform_artifact.VECTORS_MISSING_CODE in sim._GRADING_MARKER_CODES
     assert (
-        sim_echo_checks.WAVEFORM_VECTORS_UNSUPPORTED_WORKER_CODE in sim.DIAGNOSTIC_CODES
+        sim_echo_checks.WAVEFORM_VECTORS_UNSUPPORTED_WORKER_CODE
+        in sim._GRADING_MARKER_CODES
     )
     assert sim_waveform_artifact.TOO_LARGE_CODE == sim.WAVEFORM_TOO_LARGE_CODE
 

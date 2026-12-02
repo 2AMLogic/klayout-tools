@@ -46,22 +46,22 @@ _USE_MESSAGE = (
     "socket descriptor 'pins[0].use' must be one of: "
     "ANALOG, CLOCK, GROUND, POWER, SIGNAL"
 )
-_PIN_X_MESSAGE = "socket descriptor 'pins[0].x' is required and must be a number"
-_PIN_Y_MESSAGE = "socket descriptor 'pins[0].y' is required and must be a number"
+_PIN_X_MESSAGE = "socket descriptor 'pins[0].x' is required and must be a finite number"
+_PIN_Y_MESSAGE = "socket descriptor 'pins[0].y' is required and must be a finite number"
 _TOLERANCE_MESSAGE = (
-    "socket descriptor 'pins[0].tolerance_um' must be a non-negative number"
+    "socket descriptor 'pins[0].tolerance_um' must be a finite, non-negative number"
 )
 _BUDGET_MESSAGE = (
-    "socket descriptor 'budgets[0].value' is required and must be a number"
+    "socket descriptor 'budgets[0].value' is required and must be a finite number"
 )
 _EDGE_BAND_MESSAGE = (
-    "socket descriptor 'power_ports.edge_band_um' must be a non-negative number"
+    "socket descriptor 'power_ports.edge_band_um' must be a finite, non-negative number"
 )
 _OUTLINE_ORDER_MESSAGE = "socket descriptor 'outline' must satisfy x1 > x0 and y1 > y0"
 
 
 def _outline_message(key: str) -> str:
-    return f"socket descriptor 'outline.{key}' is required and must be a number"
+    return f"socket descriptor 'outline.{key}' is required and must be a finite number"
 
 
 def _unit_outline(**overrides) -> dict:
@@ -217,38 +217,35 @@ def test_large_but_representable_integers_still_normalise(tmp_path):
     assert loaded["power_ports"]["edge_band_um"] == 1e300
 
 
-def test_pin_conversion_overflow_does_not_outrank_enum_diagnostics(tmp_path):
-    """Multi-fault ordering: conversion happens after every field check, so an
-    oversized pin x plus a bad direction still reports the direction."""
-    descriptor = _with_pin(x=_HUGE, direction="BAD")
-    socket_path = _write_socket(descriptor, tmp_path)
-    with pytest.raises(SocketCheckError) as excinfo:
-        load_socket_descriptor(socket_path)
-    assert str(excinfo.value) == _DIRECTION_MESSAGE
-
-
-def test_pin_conversion_overflow_does_not_outrank_unhashable_use(tmp_path):
-    descriptor = _with_pin(y=_HUGE, use=["a"])
-    socket_path = _write_socket(descriptor, tmp_path)
-    with pytest.raises(SocketCheckError) as excinfo:
-        load_socket_descriptor(socket_path)
-    assert str(excinfo.value) == _USE_MESSAGE
-
-
 @pytest.mark.parametrize(
-    "outline",
+    ("descriptor", "expected"),
     [
-        pytest.param(_unit_outline(x0=_HUGE), id="x0-huge-positive"),
-        pytest.param(_unit_outline(x1=-_HUGE), id="x1-huge-negative"),
-        pytest.param(_unit_outline(y0=_HUGE), id="y0-huge-positive"),
-        pytest.param(_unit_outline(y1=-_HUGE), id="y1-huge-negative"),
-        pytest.param(_unit_outline(x0=1, x1=0), id="inverted-small"),
+        pytest.param(_with_pin(x=_HUGE, direction="BAD"), _PIN_X_MESSAGE, id="pin-x"),
+        pytest.param(_with_pin(y=_HUGE, use=["a"]), _PIN_Y_MESSAGE, id="pin-y"),
+        *(
+            pytest.param(
+                _basic_descriptor(outline=_unit_outline(**{field: value})),
+                _outline_message(field),
+                id=f"inverted-{field}",
+            )
+            for field, value in (
+                ("x0", _HUGE),
+                ("x1", -_HUGE),
+                ("y0", _HUGE),
+                ("y1", -_HUGE),
+            )
+        ),
+        pytest.param(
+            _basic_descriptor(outline=_unit_outline(x0=1, x1=0)),
+            _OUTLINE_ORDER_MESSAGE,
+            id="inverted-finite",
+        ),
     ],
 )
-def test_inverted_outline_keeps_the_ordering_diagnostic(tmp_path, outline):
-    """The ordering check fires before conversion, so an inverted outline is
-    reported as inverted even when a bound is beyond float range."""
-    socket_path = _write_socket(_basic_descriptor(outline=outline), tmp_path)
+def test_multi_fault_descriptor_reports_the_first_invalid_field(
+    tmp_path, descriptor, expected
+):
+    socket_path = _write_socket(descriptor, tmp_path)
     with pytest.raises(SocketCheckError) as excinfo:
         load_socket_descriptor(socket_path)
-    assert str(excinfo.value) == _OUTLINE_ORDER_MESSAGE
+    assert str(excinfo.value) == expected

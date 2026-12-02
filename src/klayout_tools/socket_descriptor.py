@@ -24,16 +24,7 @@ from __future__ import annotations
 
 from typing import Any, TypeGuard
 
-from ._jsonnum import is_int, is_number
-from ._socket_values import (
-    EDGE_BAND_MESSAGE,
-    budget_value_message,
-    is_one_of,
-    outline_number_message,
-    pin_coord_message,
-    pin_tolerance_message,
-    to_float,
-)
+from ._jsonnum import is_finite_number, is_int
 
 #: Descriptor format identifier (see ``docs/schemas/socket.schema.json``).
 SOCKET_SCHEMA = "klt.socket/1"
@@ -67,6 +58,12 @@ def _is_layer_pair(value: Any) -> TypeGuard[list[int]]:
     :class:`~typing.TypeGuard`, so a caller that has just passed it can index
     the pair without a cast."""
     return isinstance(value, list) and len(value) == 2 and all(is_int(v) for v in value)
+
+
+def _require_non_negative(value: Any, what: str) -> None:
+    """Refuse a non-finite or negative number; ``None`` means omitted."""
+    if value is not None and (not is_finite_number(value) or value < 0):
+        raise SocketCheckError(f"{what} must be a finite, non-negative number")
 
 
 # --------------------------------------------------------------------------- #
@@ -119,10 +116,6 @@ def validate_socket_descriptor(data: Any) -> dict[str, Any]:
     }
 
 
-def _to_float(value: int | float, message: str) -> float:
-    return to_float(value, SocketCheckError, message)
-
-
 def _validate_outline(outline: Any) -> dict[str, float]:
     if not isinstance(outline, dict):
         raise SocketCheckError(
@@ -130,15 +123,20 @@ def _validate_outline(outline: Any) -> dict[str, float]:
             "x0/y0/x1/y1 (micrometres)"
         )
     for key in ("x0", "y0", "x1", "y1"):
-        if not is_number(outline.get(key)):
-            raise SocketCheckError(outline_number_message(key))
+        if not is_finite_number(outline.get(key)):
+            raise SocketCheckError(
+                f"socket descriptor 'outline.{key}' is required and must be a "
+                "finite number"
+            )
     if outline["x1"] <= outline["x0"] or outline["y1"] <= outline["y0"]:
         raise SocketCheckError(
             "socket descriptor 'outline' must satisfy x1 > x0 and y1 > y0"
         )
     return {
-        key: _to_float(outline[key], outline_number_message(key))
-        for key in ("x0", "y0", "x1", "y1")
+        "x0": float(outline["x0"]),
+        "y0": float(outline["y0"]),
+        "x1": float(outline["x1"]),
+        "y1": float(outline["y1"]),
     }
 
 
@@ -146,6 +144,11 @@ def _validate_pins(pins: Any) -> list[dict[str, Any]]:
     if not isinstance(pins, list):
         raise SocketCheckError("socket descriptor 'pins' must be a list")
     return [_validate_pin(pin, i) for i, pin in enumerate(pins)]
+
+
+def _is_pin_enum(value: Any, choices: frozenset[str]) -> bool:
+    """Only strings can name an enum member in a JSON descriptor."""
+    return isinstance(value, str) and value in choices
 
 
 def _validate_pin(pin: Any, index: int) -> dict[str, Any]:
@@ -171,13 +174,13 @@ def _validate_pin(pin: Any, index: int) -> dict[str, Any]:
     tolerance_um = pin.get("tolerance_um")
 
     direction = pin.get("direction")
-    if direction is not None and not is_one_of(direction, _VALID_PIN_DIRECTIONS):
+    if direction is not None and not _is_pin_enum(direction, _VALID_PIN_DIRECTIONS):
         raise SocketCheckError(
             f"socket descriptor 'pins[{index}].direction' must be one of: "
             + ", ".join(sorted(_VALID_PIN_DIRECTIONS))
         )
     use = pin.get("use")
-    if use is not None and not is_one_of(use, _VALID_PIN_USES):
+    if use is not None and not _is_pin_enum(use, _VALID_PIN_USES):
         raise SocketCheckError(
             f"socket descriptor 'pins[{index}].use' must be one of: "
             + ", ".join(sorted(_VALID_PIN_USES))
@@ -188,11 +191,9 @@ def _validate_pin(pin: Any, index: int) -> dict[str, Any]:
         "name": name,
         "label": label,
         "layer": (layer[0], layer[1]),
-        "x": _to_float(pin["x"], pin_coord_message(index, "x")),
-        "y": _to_float(pin["y"], pin_coord_message(index, "y")),
-        "tolerance_um": _to_float(tolerance_um, pin_tolerance_message(index))
-        if tolerance_um is not None
-        else 0.0,
+        "x": float(pin["x"]),
+        "y": float(pin["y"]),
+        "tolerance_um": float(tolerance_um) if tolerance_um is not None else 0.0,
         "width_um": pin.get("width_um"),
         "height_um": pin.get("height_um"),
         "direction": direction,
@@ -208,17 +209,19 @@ def _validate_pin_coords(pin: dict[str, Any], index: int) -> None:
     it builds the normalised pin, after every other field has passed, so a
     pin with several faults reports the same one it always did."""
     for key in ("x", "y"):
-        if not is_number(pin.get(key)):
-            raise SocketCheckError(pin_coord_message(index, key))
-    tolerance_um = pin.get("tolerance_um")
-    if tolerance_um is not None:
-        if not is_number(tolerance_um) or tolerance_um < 0:
-            raise SocketCheckError(pin_tolerance_message(index))
+        if not is_finite_number(pin.get(key)):
+            raise SocketCheckError(
+                f"socket descriptor 'pins[{index}].{key}' is required and must be "
+                "a finite number"
+            )
+    _require_non_negative(
+        pin.get("tolerance_um"), f"socket descriptor 'pins[{index}].tolerance_um'"
+    )
     for key in ("width_um", "height_um"):
         value = pin.get(key)
-        if value is not None and not is_number(value):
+        if value is not None and not is_finite_number(value):
             raise SocketCheckError(
-                f"socket descriptor 'pins[{index}].{key}' must be a number"
+                f"socket descriptor 'pins[{index}].{key}' must be a finite number"
             )
 
 
@@ -263,8 +266,7 @@ def _validate_power_ports(power_ports: Any) -> dict[str, Any] | None:
             + ", ".join(sorted(unknown))
         )
     band = power_ports.get("edge_band_um")
-    if band is not None and (not is_number(band) or band < 0):
-        raise SocketCheckError(EDGE_BAND_MESSAGE)
+    _require_non_negative(band, "socket descriptor 'power_ports.edge_band_um'")
     edges = power_ports.get("edges")
     if edges is not None and (
         not isinstance(edges, list)
@@ -284,9 +286,7 @@ def _validate_power_ports(power_ports: Any) -> dict[str, Any] | None:
             "[layer, datatype] pairs of integers or null"
         )
     return {
-        "edge_band_um": (
-            _to_float(band, EDGE_BAND_MESSAGE) if band is not None else None
-        ),
+        "edge_band_um": float(band) if band is not None else None,
         "edges": list(edges) if edges is not None else None,
         "allowed_layers": (
             [(v[0], v[1]) for v in allowed] if allowed is not None else None
@@ -325,8 +325,11 @@ def _validate_budgets(budgets: Any) -> list[dict[str, Any]]:
                 f"socket descriptor 'budgets[{i}].name' is required and must be "
                 "a non-empty string"
             )
-        if not is_number(budget.get("value")):
-            raise SocketCheckError(budget_value_message(i))
+        if not is_finite_number(budget.get("value")):
+            raise SocketCheckError(
+                f"socket descriptor 'budgets[{i}].value' is required and must "
+                "be a finite number"
+            )
         unit = budget.get("unit")
         if not isinstance(unit, str) or not unit:
             raise SocketCheckError(
@@ -341,7 +344,7 @@ def _validate_budgets(budgets: Any) -> list[dict[str, Any]]:
         validated.append(
             {
                 "name": name,
-                "value": _to_float(budget["value"], budget_value_message(i)),
+                "value": float(budget["value"]),
                 "unit": unit,
                 "notes": notes,
             }

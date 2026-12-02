@@ -198,9 +198,8 @@ def runset_power_connectivity(netlist: Any) -> dict[str, Any]:
     (``LayoutVsSchematic.netlist()``, issue #3206), via the same :mod:`.lvs_power` walk
     the ``klayout`` engine uses: every extracted subcircuit instance's power/ground pins
     must reach one consistent net. ``unchecked`` (with a reason) when there is no
-    extracted netlist, or it holds no subcircuit instance with a supply-named pin -- a
-    flat transistor-level extraction has no instance pins to walk, and "no evidence" is
-    never reported as a clean verdict."""
+    netlist, or no subcircuit instance with a supply-named pin -- a flat extraction
+    has no instance pins to walk, and "no evidence" is never a clean verdict."""
     from .lvs_power import (
         _power_connectivity_findings,
         _power_connectivity_unchecked,
@@ -252,6 +251,7 @@ def runset_power_connectivity(netlist: Any) -> dict[str, Any]:
         "unchecked_expected_pins": [],
         "excluded_pins": [],
         "well_pin_method": None,
+        "substrate_pin_method": None,
         "findings": findings,
         "finding_count": len(findings),
     }

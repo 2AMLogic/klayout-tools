@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 
 from ._layout import region as _region
 from .decks import ResistorDevice
+from .extract_resistor_well import classify_bodies
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -43,7 +44,9 @@ def resistor_body_region(
     defaulting the terminal layer to the body layer.
 
     A split-terminal entry (``anode_marker`` set, #4312) returns the link
-    from :func:`split_terminal_regions` instead.
+    from :func:`split_terminal_regions` instead. An entry declaring ``well``
+    (#8355) keeps only whole bodies on its side of the well
+    (:func:`~klayout_tools.extract_resistor_well.classify_bodies`).
     """
     if resistor.anode_marker is not None:
         if base is None:
@@ -69,7 +72,7 @@ def resistor_body_region(
                 resistor.terminal if resistor.terminal is not None else resistor.body,
             )
         body = bodies_with_two_heads(body, heads)
-    return body
+    return classify_bodies(layout, top_cell, resistor, body)
 
 
 def split_terminal_regions(

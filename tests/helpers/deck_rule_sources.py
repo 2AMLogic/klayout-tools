@@ -9,7 +9,14 @@ from unittest.mock import MagicMock, patch
 from klayout_tools import decks
 
 # Shared model definitions are outside the per-deck source pin.
-_SHARED = {"rules", "extraction", "extraction_inductor", "finfet", "parasitics"}
+_SHARED = {
+    "rules",
+    "extraction",
+    "extraction_inductor",
+    "extraction_resistor_well",
+    "finfet",
+    "parasitics",
+}
 
 # These siblings supply extraction, parasitics or coverage disclosures.
 # Rebuild with each sibling stubbed and compare every rule field before

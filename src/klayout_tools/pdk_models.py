@@ -1012,12 +1012,9 @@ _RESISTOR_MODEL_TABLE: dict[tuple[str, str], dict[str, str]] = {
             for flavours, s in ((("1k", "2k", "3k"), ""), (("1k", "2k"), "_6p0"))
             for v in flavours
         },
-        # Drawn metal resistors (issue #1640, the gf180mcu counterpart of
-        # sky130's res_generic_m1..m5, #1621; `rm4` issue #8354) -- **unlike**
-        # that sky130 family, all eight of these classes have a real `.subckt`
-        # in the vendored `sm141064.ngspice` (verified against real fetched
-        # `gf180mcuB` installs; full citation in `decks/gf180mcu.py`'s
-        # module-level derivation comment), so every one is bound here.
+        # Drawn metal resistors (#1640, #8354): unlike sky130's res_generic_mN
+        # (#1621), each has a real `sm141064.ngspice` `.subckt` (citation in
+        # `decks/gf180mcu.py`'s module-level derivation comment), so bound.
         "rm1": "rm1",
         "rm2": "rm2",
         "rm3": "rm3",
@@ -1058,13 +1055,16 @@ _RESISTOR_MODEL_TABLE: dict[tuple[str, str], dict[str, str]] = {
     },
 }
 
-#: Ingestion-only resistor subcircuits, ``(deck, family) -> {class -> flag}``
-#: (class == subckt name): a reference may call them, the writer must not emit
-#: them; the flag marks a call that carries the family's length/width. gf180mcu's
-#: ``.subckt efuse in out pblow=0`` (``sm141064.spice``) takes none (issue #4312);
-#: ``ppolyf_u_3k_6p0`` takes the family's, but no ngspice library declares it (#8554).
+#: Ingestion-only resistor subcircuits, ``(deck, family) -> {class -> flag}``:
+#: references may call them, writer never emits them; flag marks geometry params.
+#: ``efuse`` (#4312) takes none; ``ppolyf_u_3k_6p0`` (#8554) & ``*_dw`` (#8355)
+#: take ``r_length``/``r_width`` (no ngspice model).
+_GF180_DW = [f"ppolyf_u_{v}{s}_dw" for v in ("1k", "2k", "3k") for s in ("", "_6p0")]
 _RESISTOR_READ_ONLY_TABLE: dict[tuple[str, str], dict[str, bool]] = {
-    ("gf180mcu", "gf180mcu"): {"efuse": False, "ppolyf_u_3k_6p0": True},
+    ("gf180mcu", "gf180mcu"): {
+        "efuse": False,
+        **{n: True for n in ("ppolyf_u_3k_6p0", *_GF180_DW)},
+    },
 }
 
 
