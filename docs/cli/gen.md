@@ -1065,11 +1065,15 @@ devices — merging them into one logical device is not done *there*; that is
 the compare's job, below). `drc_hints.notes` states the joint count and
 per-joint overhead.
 
-**Folding one long resistor (issue #5555).** The series string *is* the fold
-for a single body too long for the cell's other axis: to draw one logical
-resistor of total length `L`, request `length_um = L / k`, `num = k`,
+**Folding one long resistor (issue #5555).** Two routes, by what the extracted
+layout must be. For **one device** — the same single resistor the schematic
+declares — use [`runs`](#single-body-serpentine-issue-8605): one continuous
+poly body, two head contacts, extracted as one device of the requested `L`.
+For a **matched chain** of `k` identical unit resistors, the series string is
+the fold for a single logical resistor too long for the cell's other axis: to
+draw one of total length `L`, request `length_um = L / k`, `num = k`,
 `series: true`, and `rows >= 2` — the jumpers above chain the `k` segments
-into one device spanning `k` rows instead of one strip `L` long. Keep the
+into `k` devices spanning `k` rows instead of one strip `L` long. Keep the
 schematic netlist unmodified (one resistor sized for the full `L`) and
 compare with [`klt lvs`](lvs.md) `options.combine_devices: true`, which folds
 the chain back into one device and matches it (with `false`, the chain's `k`
@@ -1083,13 +1087,72 @@ the folded device has `k` head pairs where the schematic device has one,
 which `klt lvs` discloses as a `device.series_fold_offset_absorbed` warning
 (issue #3017) instead of a mismatch.
 
+#### Single-body serpentine (issue #8605)
+
+`runs: 2k` (an even number) draws **one** continuous poly resistor body folded
+into `2k` parallel runs, joined end to end by poly bridges that alternate
+between the far and the near end, with a contacted head at each end of the
+body — `R0_A` on the first run, `R0_B` on the last — so for an even `runs`
+both ports face the same (west) side. The cell is the same device the
+schematic declares: `klt extract` reports **one** device, no `combine_devices`
+is needed, and `klt drc --deck sky130` is clean with no rule waived. Heads,
+contacts and the flavour's implant/precision masks are the straight unit's;
+the precision masks (`rpm`/`urpm`/`psdm`) enclose the whole body. As
+everywhere in this table's "yes" cells, *clean* means this repo's **curated**
+sky130 deck, not the foundry's signoff deck: the default run gap is the
+head-clearance floor below, not a foundry-derived spacing, so pass a wider
+`spacing_um` where margin matters (a 4µm gap was measured clean as well).
+
+```json
+{
+  "generator": "res_array",
+  "pdk": {"variant": "sky130A"},
+  "params": {"flavor": "xhigh", "width_um": 1.41, "length_um": 600, "runs": 2},
+  "options": {"output": "res_600.gds"}
+}
+```
+
+- **`length_um` is the total body length**, not a per-run length — the same
+  value the netlist `L` carries, so [`klt layout-plan`](layout-plan.md) needs
+  no new binding: its group still takes `length_um`/`width_um` from the
+  netlist and a `params.runs` on the group selects the fold.
+- **Length is exact.** `klt extract` reads `L` from the recognised
+  `poly.res` body as `(P + sqrt(P² − 16·A)) / 4` (`A` area, `P` perimeter),
+  which for a constant-width strip is `sum(run lengths) + sum(gaps between
+  runs)` however many bridges it has. The generator counts runs and gaps in
+  manufacturing-grid steps (the poly `ongrid` step under `snap`, else the
+  database unit): every run gets the same length and the gaps absorb the
+  remainder (a gap is at most one step wider than another), so the drawn body
+  length equals `length_um` and the extracted `L` equals it exactly. The
+  achieved split is reported in `drc_hints.serpentine` (`runs`,
+  `run_length_um`, `gaps_um`, `head_length_um`, `body_length_um`,
+  `requested_length_um`, `bbox_um`); a body that differs from the request
+  (only possible with `snap: false` and an off-grid `length_um`) also raises a
+  `warnings[]` entry.
+- **`spacing_um` is the run-to-run gap**, widened (and disclosed in
+  `drc_hints.notes`) when the contacted heads — taller than the body on
+  `high`/`xhigh` — would otherwise sit closer than `0.4`µm: `1.19`µm at
+  `xhigh`/`1.41`µm. `drc_hints.min_spacing_um` reports the value used.
+- **Compare lengths.** `klt lvs` compares topology only by default; to verify
+  `L`/`W` against the schematic request them with `options.compare_parameters`
+  (for example `{"res_xhigh_po": ["L", "W"]}`), as for any resistor.
+- **Restrictions**, each a `GenError` naming the conflict: `runs` odd
+  (the heads would land on opposite sides — refused rather than relocated),
+  `< 1`, or combined with an explicit `num != 1`, `dummy != 0`, `rows != 1`,
+  `series: true` or `metal_level != 0`; a run shorter than twice the body
+  width (`length_um` too small for `runs`); a PDK family other than sky130
+  (gf180mcu, sg13g2 and sg13cmos5l are refused, never drawn straight).
+  Several matched serpentines, dummies, guard structures and metal-body
+  serpentines are not covered.
+
 `rows` (default `1`, the original single-row layout) folds the `num` unit
 resistors into that many parallel rows in boustrophedon ("snake") order —
 row 0 runs left to right, row 1 right to left, and so on — instead of one
 long row, mirroring how `mos_array`/`bjt_array` use `rows`/`cols` to keep an
 array roughly square. `rows` folds the unit *count*; it does not fold one
-unit's *length* — a single body that is too long is folded by `series: true`
-instead (see "Series strings" above). Without it, a resistor string with a
+unit's *length* — a single body that is too long is folded by `runs` (one
+device) or `series: true` (a chain of units) instead (see "Single-body
+serpentine" and "Series strings"). Without it, a resistor string with a
 realistic unit-segment count (dummies and trim taps included) produces a
 bounding box dominated by one axis, which can blow a floorplan's area budget
 even though the drawn area itself is small (issue #415). Row-to-row pitch is
@@ -1373,6 +1436,7 @@ see the `met5` discussion above) rather than sourced from this flavour table.
 | `snap`         | bool   | `true`  | Poly body only: round `length_um` to the nearest multiple of the PDK manufacturing grid (deck `ongrid` rule; ties round up; no snap where the deck declares none) before drawing. The snap is reported in `drc_hints.length_snap` and a `warnings[]` entry. `false` draws verbatim and keeps the advisory #4203 warnings. Metal-level resistors are never snapped (issue #4666). |
 | `short_length` | string | `"refuse"` | Poly body only, when `snap` is true: what to do when the (snapped) length is below the deck's SAB/implant minimum mask width (gf180mcu). `"refuse"` fails with a `GenError` naming the floor; `"lengthen"` raises the length to the smallest on-grid value `>=` the floor and reports the delta (issue #4666). |
 | `series`       | bool   | `false` | Join the `num` units end to end (`R<i>_B` to `R<i+1>_A`) with local-metal jumpers (issue #2997): one logical series resistor. Default `false` is byte-for-byte unchanged. See "Series strings" below. |
+| `runs`         | int    | `1`     | Draw **one** continuous serpentine poly body of `runs` parallel runs joined by poly bridges, with a contacted head at each end of the body, instead of straight units (issue #8605). An even number `>= 2`; `1` (default) is the unchanged straight-unit path, byte for byte. `length_um` is then the **total body length** (the netlist `L`), `spacing_um` the requested run-to-run gap. sky130 poly flavours only; requires `num = 1`, `dummy = 0`, `rows = 1`, `series = false`, `metal_level = 0` (`num`/`dummy` default to that when `runs > 1` and they are not set). See "Single-body serpentine" below. |
 | `flavor`       | string | `"generic"` | Poly-resistor flavour / recognised device class: `"generic"` (base sheet-rho — `res_generic_po` on sky130, `ppolyf_u` on gf180mcu, `rsil` on sg13g2/sg13cmos5l — also reachable on both as `"rsil"`); on sky130, `"high"` (`res_high_po`) / `"xhigh"` (`res_xhigh_po`); on gf180mcu, `"1k"` / `"2k"` / `"3k"` (`ppolyf_u_1k`/`_2k`/`_3k`, 1000/2000/3000 Ω/□ — pair with `klt extract --deck-option poly_res=<value>`); on sg13g2/sg13cmos5l, `"rppd"` (260 Ω/□) / `"rhigh"` (1360 Ω/□). Must be a flavour the resolved PDK family exposes. Ignored when `metal_level` is non-zero. |
 | `metal_level`  | int    | `0`     | Draw a metal-layer resistor body instead of poly: `0` (default) draws the original poly-body resistor selected by `flavor`; `1`..`5` on sky130 draws that level's `res_generic_mN` device (`met1`..`met5`) instead (issue #1639); `1`..`2` on sg13g2 draws `res_metal1`/`res_metal2` (`Metal1`/`Metal2`) instead (issue #1758); `1`..`3` on gf180mcu draws `rm1`/`rm2`/`rm3` (`Metal1`/`Metal2`/`Metal3`) instead (issue #1731). Must be between `0` and `5`; a level a resolved PDK family does not expose (every non-zero value on sg13cmos5l, `3`..`5` on sg13g2, or `4`..`5` on gf180mcu, today) raises a clear error. |
 
