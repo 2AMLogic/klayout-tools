@@ -656,6 +656,7 @@
         "klayout_tools.lvs_short_nets",
         "klayout_tools.lvs_stack_analysis",
         "klayout_tools.lvs_stack_normalise",
+        "klayout_tools.lvs_substrate",
         "klayout_tools.lvs_supply",
         "klayout_tools.lvs_supply_universe",
         "klayout_tools.lvs_timeout",
@@ -2415,6 +2416,12 @@
       "exporter": "klayout_tools._paths",
       "symbol": "_resolve_relative",
       "reason": "Issue #6778: the derived regrade request rewrites its path-bearing refs absolute against the original request's directory, the same helper sim.py itself imports; promote to a public name with the other _paths importers."
+    },
+    {
+      "consumer": "klayout_tools.lvs_substrate",
+      "exporter": "klayout_tools.extract_detect_substrate_label",
+      "symbol": "_is_synthesized_substrate_net_name",
+      "reason": "Issue #8325: the one rule for which net names are the deck's synthesized substrate identities (substrate_net, substrate_net_iso<n>) -- its own docstring warns against a second copy drifting; promote to public with the other extract importers."
     }
   ],
   "legacy_exceptions": {
