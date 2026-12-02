@@ -411,6 +411,16 @@
             "additionalProperties": true
           }
         },
+        "well_pin_method": {
+          "type": ["object", "null"],
+          "description": "Issue #8319, additive: the method that checked n-well-layer LEF pins (null when none was checked).",
+          "required": ["method", "pins"],
+          "properties": {
+            "method": {"enum": ["abstract-well-conductor"]},
+            "pins": {"type": "array", "items": {"type": "string"}}
+          },
+          "additionalProperties": true
+        },
         "findings": {
           "type": "array",
           "items": {"$ref": "#/$defs/power_finding"}

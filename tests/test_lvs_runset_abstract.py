@@ -302,6 +302,60 @@ def test_foundry_shared_pad_and_missing_label(tmp_path):
     assert report["abstracted_cells"][0]["missing_layout_labels"] == ["DVDD"]
 
 
+@pytest.mark.parametrize(
+    "width_um", [1, 5], ids=["disconnected-fill1", "connected-fill5"]
+)
+def test_stock_filler_wildcard(tmp_path, width_um, capsys):
+    from klayout_tools.cli import main
+
+    request = _request(tmp_path, foundry=True)
+    _, library = _foundry()
+    filler = f"gf180mcu_fd_io__fill{width_um}"
+    stock = kdb.Layout()
+    stock.read(str(library / "gds/gf180mcu_fd_io.gds"))
+    layout = kdb.Layout()
+    layout.read(request["layout"]["file"])
+    cell = layout.create_cell(filler)
+    cell.copy_tree(stock.cell(filler))
+    top = layout.cell("DIE")
+    top.insert(
+        kdb.CellInstArray(
+            cell.cell_index(), kdb.Trans(-round(width_um / layout.dbu), 0)
+        )
+    )
+    top.write(request["layout"]["file"])
+
+    cdl = (library / "cdl/gf180mcu_fd_io.cdl").read_text()
+    subckt = re.search(rf"(?ims)^\.subckt\s+{filler}\b.*?^\.ends[^\n]*", cdl).group()
+    with (tmp_path / "pads.cdl").open("a") as handle:
+        handle.write(subckt + "\n")
+    pins = subckt.splitlines()[0].split()[2:]
+    call = "Xf " + " ".join(f"N0_{pin}" for pin in pins) + " " + filler
+    die = Path(request["reference"]["netlist"])
+    die.write_text(die.read_text().replace(".ENDS", call + "\n.ENDS"))
+    request["layout"]["abstract_cells"] = ["gf180mcu_fd_io__*"]
+    path = tmp_path / "request.json"
+    path.write_text(json.dumps(request))
+
+    code = main(["lvs", str(path), "--format", "json"])
+    streams = capsys.readouterr()
+    if width_um == 1:
+        assert code == 1
+        assert not streams.out
+        assert json.loads(streams.err)["error"]["message"] == (
+            f"ambiguous or disconnected metal access for {filler}.DVDD"
+        )
+    else:
+        assert code == 0
+        report = json.loads(streams.out)
+        assert report["status"] == "match"
+        assert {k: v["matched"] for k, v in report["counts"].items()} == {
+            "devices": 14,
+            "nets": 17,
+            "pins": 17,
+        }
+
+
 def test_reference_cell_and_invalid_patterns(tmp_path):
     from klayout_tools.lvs_runset_abstract import prepare_abstract_inputs
 
