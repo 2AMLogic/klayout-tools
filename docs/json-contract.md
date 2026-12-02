@@ -29,7 +29,19 @@ observed on the layout and reference sides of the saved comparison.
 `abstract_cell_verification` discloses `interiors_verified: false` and
 `equivalent_parent_net_swaps_detected: false` when an instance was abstracted.
 The errors `abstract_cell.missing_port` and `abstract_cell.unexpected_port`
-identify their cell and port in `details` and prevent a match. [LVS runset contract](cli/lvs.md)
+identify their cell and port in `details` and prevent a match.
+
+`options.abstract_cell_name_binding: true` (issue #8560, opt-in) runs the
+foundry runset behind klt's name-binding wrapper; the stock report is
+unchanged. `provenance.runset.comparison_mode` then reads
+`"foundry_runset_plus_overlay"` instead of `"foundry_runset"`, and
+`provenance.runset.abstract_cell_name_binding` lists the labelled parent nets
+bound (`bound_parent_nets`) and not bound (`unbound_parent_nets`, each with a
+`reason`) as `{circuit, net}` rows; `content_hash` keeps hashing the foundry
+deck itself. `abstract_cell_verification` adds `labelled_parent_net_swaps_detected`
+and `unlabelled_equivalent_net_swaps_detected` (always `false`). The error
+`abstract_cell.parent_net_unbound` names a labelled parent net the reference
+does not name and prevents a match. [LVS runset contract](cli/lvs.md)
 
 ## Success shape
 
