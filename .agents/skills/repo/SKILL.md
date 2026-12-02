@@ -1,6 +1,6 @@
 ---
 name: repo
-description: "General repository hygiene and environment tools — audits, cleanup, branch/worktree pruning, link checking, and browser setup"
+description: "General repository hygiene and environment tools — audits, cleanup, branch/worktree pruning, link checking, and browser automation setup"
 metadata:
   domain: "repo"
 ---
@@ -16,8 +16,10 @@ each change; add `--ask` to review findings and confirm first. Anything
 irreversible — deleting a branch, worktree, stash, or untracked file — is never
 automatic: it takes an explicit opt-in and passes a permanent-loss check.
 Commands whose only action is consequential (`orphans`, `update-tools`, `deps`,
-`followups`, `release`, `browser`, `sudo`) always confirm first by nature. The browser
-command reports the available tools before offering to install them.
+`followups`, `release`, `sudo`) always confirm first by nature.
+`browser` checks the local Browser Use CLI, official skills, and authentication.
+When an API key is available in the environment, it also reads cloud credits
+and concurrency. It asks before each local install or upgrade.
 
 ## Commands
 
@@ -32,12 +34,12 @@ command reports the available tools before offering to install them.
 | [[tidy]] | Tidy up — build artifacts, caches, temp files, empty dirs |
 | [[release]] | Cut a release — pre-flight, semver decision, CHANGELOG, version bump, tag, GitHub Release. Supports per-project release policy via named phase-boundary seams in `.repo/release-policy.md` |
 | [[host-optimize]] | Prepare a Mac (or Linux box) for heavy Loom/agent build use — audit Gatekeeper churn, backup-agent interference, build-tree bloat; apply safe fixes, gate consequential ones |
-| [[browser]] | Check the environment's browser-automation stack — Browser Use CLI, official agent skill, auth, cloud credit/concurrency health — and offer confirm-gated installs; report-first, provisions only (never drives a browser) |
+| [[browser]] | Check the Browser Use CLI, skills, authentication, and cloud account health, then offer local installs or upgrades with confirmation |
 | [[sudo]] | Opt-in passwordless-sudo setup for a dev machine — install a `visudo`-validated `/etc/sudoers.d` drop-in (blanket `ALL` or a scoped command list) so an agent over SSH isn't blocked on password prompts; always confirmed first, validated with rollback on failure |
 | [[update-tools]] | Check installed tool packages (Loom, Anvil, …) against their sources and offer updates |
 | [[deps]] | Third-party dependency currency — reconcile organization policy, Dependabot-first setup with cooldown (Renovate opt-in), and bot PRs; report-only under `--check` |
 | [[optimize-ci]] | Audit GitHub Actions for wasted CI minutes — change-relevance path filtering (required-check safe), cache keys, superseded runs; ranked by measured savings, report-only unless `--apply`. Its deterministic half is `scripts/repo/repo-optimize-ci.py` (installed to `.claude/skills/repo/scripts/`) |
-| [[org-policy]] | Preview or deploy canonical rjwalters/repo preferences to the client's GitHub owner/.github repository through a policy PR |
+| [[org-policy]] | Preview or deploy canonical 2AMLogic/repo preferences to the client's GitHub owner/.github repository through a policy PR |
 | [[decide]] | Put operator decisions to the operator as ranked options — best to worst, each with why — so they can answer with a number |
 | [[followups]] | Capture follow-on work from this session and file it as issues — here or in upstream tool repos, always confirmed first |
 | [[branches]] | Branch & worktree hygiene — merged PRs, orphaned branches, stale worktrees |
@@ -375,7 +377,7 @@ one-line summary; `--source` / `--target` override the resolved paths.
 Hook wiring in `.claude/settings.json`, the `CLAUDE.md` block, and `.gitignore`
 belong to `install.sh`, not to a refresh — re-run the installer if those need
 updating. This split is requirement **C7** of the normative
-[tool-package installer contract](https://github.com/rjwalters/repo/blob/main/INSTALLER-CONTRACT.md),
+[tool-package installer contract](https://github.com/2AMLogic/repo/blob/main/INSTALLER-CONTRACT.md),
 which [[update-tools]] follows for every tool in the family.
 
 ### Repo-owned files (`.claude/skills/repo/resync-ignore`)

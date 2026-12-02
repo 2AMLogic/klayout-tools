@@ -472,10 +472,6 @@
       "lines": 677
     },
     {
-      "path": "src/klayout_tools/place_and_route_gds_merge.py",
-      "lines": 753
-    },
-    {
       "path": "src/klayout_tools/place_and_route_power_audit.py",
       "lines": 776
     },
@@ -614,10 +610,6 @@
     {
       "path": "src/klayout_tools/synthesize.py",
       "lines": 4255
-    },
-    {
-      "path": "src/klayout_tools/synthesize_arithmetic.py",
-      "lines": 847
     },
     {
       "path": "src/klayout_tools/tap_distance.py",

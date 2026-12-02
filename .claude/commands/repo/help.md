@@ -101,7 +101,7 @@ their frontmatter descriptions.
 - Full details per command: `/repo:help <command>` or the files in
   `.claude/commands/repo/`
 - Updating: `/repo:update-tools` for installed tool packages (source:
-  https://github.com/rjwalters/repo); `/repo:deps` for third-party dependencies
+  https://github.com/2AMLogic/repo); `/repo:deps` for third-party dependencies
   (organization policy + updater setup + bot-PR triage)
 
 ## Steps — with a command argument
