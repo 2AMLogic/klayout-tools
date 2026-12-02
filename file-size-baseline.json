@@ -149,7 +149,7 @@
     },
     {
       "path": "scripts/ingest-canary.py",
-      "lines": 1309
+      "lines": 1290
     },
     {
       "path": "scripts/research/sdf_annotate_spike.py",
@@ -162,10 +162,6 @@
     {
       "path": "src/klayout_tools/_provenance.py",
       "lines": 964
-    },
-    {
-      "path": "src/klayout_tools/arith_gen.py",
-      "lines": 1003
     },
     {
       "path": "src/klayout_tools/artifact_verify.py",
@@ -186,10 +182,6 @@
     {
       "path": "src/klayout_tools/cli/signoff_cmd.py",
       "lines": 1004
-    },
-    {
-      "path": "src/klayout_tools/components.py",
-      "lines": 532
     },
     {
       "path": "src/klayout_tools/coverage.py",
@@ -246,10 +238,6 @@
     {
       "path": "src/klayout_tools/env_provenance.py",
       "lines": 708
-    },
-    {
-      "path": "src/klayout_tools/equiv.py",
-      "lines": 1096
     },
     {
       "path": "src/klayout_tools/equiv_replay.py",
@@ -568,10 +556,6 @@
       "lines": 1193
     },
     {
-      "path": "src/klayout_tools/socket_check.py",
-      "lines": 1117
-    },
-    {
       "path": "src/klayout_tools/spice_flatten.py",
       "lines": 796
     },
@@ -586,10 +570,6 @@
     {
       "path": "src/klayout_tools/tap_distance.py",
       "lines": 589
-    },
-    {
-      "path": "src/klayout_tools/verilog_netlist.py",
-      "lines": 1510
     },
     {
       "path": "src/klayout_tools/yield_analysis.py",

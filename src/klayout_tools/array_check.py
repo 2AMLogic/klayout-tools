@@ -31,17 +31,20 @@ Semantics:
   and checks each lane: ``count`` placements, every consecutive seam gap equal
   to ``pitch_um - width``, extent ``(count - 1) * pitch_um + width``. The
   conventions of the reported fields are in ``docs/cli/array-check.md``.
+- **Row** checks the origins, orientation and declared order of placements
+  under each selected top, including mixed-size unit cells.
 """
 
 from __future__ import annotations
 
-import math
 from typing import Any
 
 from . import env_provenance
-from ._jsonnum import is_int, is_number
-from ._layout import bbox_um_dict, load_layout, select_top_cells
+from ._layout import bbox_um_dict, load_layout, require_known_cells, select_top_cells
 from ._provenance import build_provenance
+from .array_check_request import ArrayCheckError as ArrayCheckError
+from .array_check_request import validate_request
+from .array_check_row import CHECK_ROW, row_violations
 
 #: Stable rule ids carried by the violations this module emits.
 RULE_SYMMETRY = "array.symmetry_residual"
@@ -51,95 +54,14 @@ CHECK_SYMMETRY = "symmetry"
 CHECK_ABUTMENT = "abutment"
 
 
-class ArrayCheckError(Exception):
-    """Raised when an array check cannot even be attempted: a missing or
-    unreadable layout, a request selecting no check, an empty layer set, a bad
-    pitch/count/tolerance, or an unknown cell. The CLI turns this into a clean
-    stderr message plus exit code 1. Distinct from a documented
-    ``status: "violated"`` response, which is a trustworthy verdict."""
-
-
-def _finite(value: Any, flag: str) -> float:
-    if not is_number(value):
-        raise ArrayCheckError(f"{flag} must be a number, got {value!r}")
-    if not math.isfinite(value):
-        raise ArrayCheckError(f"{flag} must be finite, got {value!r}")
-    return float(value)
-
-
-def _validate_symmetry(
-    layers: list[tuple[int, int]] | None,
-    mirror_axis: str | None,
-    at_um: float | None,
-    translate_um: tuple[float, float] | None,
-) -> None:
-    if mirror_axis is not None and translate_um is not None:
-        raise ArrayCheckError("--mirror-axis and --translate are exclusive")
-    if not layers:
-        raise ArrayCheckError("layer set is empty: at least one layer required")
-    if mirror_axis is None:
-        if at_um is not None:
-            raise ArrayCheckError("--at is only valid with --mirror-axis")
-        dx, dy = translate_um  # type: ignore[misc]
-        _finite(dx, "--translate")
-        _finite(dy, "--translate")
-        if dx == 0 and dy == 0:
-            raise ArrayCheckError("--translate must be a non-zero vector")
-        return
-    if mirror_axis not in ("x", "y"):
-        raise ArrayCheckError(f"--mirror-axis must be 'x' or 'y', got {mirror_axis!r}")
-    if at_um is None:
-        raise ArrayCheckError("--mirror-axis requires --at <um>")
-    _finite(at_um, "--at")
-
-
-def _validate_abutment(
-    pitch_um: float | None, count: int | None, direction: str, cell: str | None
-) -> None:
-    if pitch_um is None or count is None:
-        raise ArrayCheckError("abutment needs both --pitch and --count")
-    if _finite(pitch_um, "--pitch") <= 0:
-        raise ArrayCheckError(f"--pitch must be > 0 um, got {pitch_um}")
-    if not is_int(count) or count < 1:
-        raise ArrayCheckError(f"--count must be an integer >= 1, got {count!r}")
-    if direction not in ("x", "y"):
-        raise ArrayCheckError(f"--direction must be 'x' or 'y', got {direction!r}")
-    if not cell:
-        raise ArrayCheckError("abutment needs --cell (the unit cell)")
-
-
-def _validate_request(
-    layers: list[tuple[int, int]] | None,
-    mirror_axis: str | None,
-    at_um: float | None,
-    translate_um: tuple[float, float] | None,
-    tolerance_um: float,
-    pitch_um: float | None,
-    count: int | None,
-    direction: str,
-    cell: str | None,
-) -> None:
-    symmetry = mirror_axis is not None or translate_um is not None
-    abutment = pitch_um is not None or count is not None
-    if not symmetry and not abutment:
-        raise ArrayCheckError(
-            "no check requested: pass --mirror-axis/--at, --translate and/or "
-            "--pitch/--count"
-        )
-    if _finite(tolerance_um, "--tolerance") < 0:
-        raise ArrayCheckError(f"--tolerance must be >= 0 um, got {tolerance_um}")
-    if symmetry:
-        _validate_symmetry(layers, mirror_axis, at_um, translate_um)
-    if abutment:
-        _validate_abutment(pitch_um, count, direction, cell)
-
-
 def run_array_check(
     layout_path: str,
     layers: list[tuple[int, int]] | None = None,
     *,
     top: str | None = None,
     cell: str | None = None,
+    cells: list[str] | None = None,
+    orientation: str | None = None,
     mirror_axis: str | None = None,
     at_um: float | None = None,
     translate_um: tuple[float, float] | None = None,
@@ -148,13 +70,13 @@ def run_array_check(
     count: int | None = None,
     direction: str = "x",
 ) -> dict[str, Any]:
-    """Run the symmetry and/or abutment checks selected by the arguments.
+    """Run the symmetry, abutment or mixed-cell row checks selected by the arguments.
 
     Returns a dict matching ``docs/cli/array-check.md``: the request echoed
     back, ``dbu_um``, ``status`` (``"clean"`` | ``"violated"``),
     ``violation_count`` and ``violations`` (sorted deterministically).
     """
-    _validate_request(
+    validate_request(
         layers,
         mirror_axis,
         at_um,
@@ -164,10 +86,13 @@ def run_array_check(
         count,
         direction,
         cell,
+        cells,
+        orientation,
     )
     layout = load_layout(layout_path, ArrayCheckError)
     if cell is not None and layout.cell(cell) is None:
         raise ArrayCheckError(f"unknown cell in --cell: {cell!r}")
+    require_known_cells(layout, cells, ArrayCheckError)
 
     import klayout.db as kdb
 
@@ -190,13 +115,19 @@ def run_array_check(
                     tolerance_um,
                 )
             )
-    if pitch_um is not None:
+    lanes = None
+    if cells is not None and pitch_um is not None:
+        orientation = orientation or "r0"
+        violations.extend(
+            row_violations(
+                layout, tops, cells, pitch_um, direction, tolerance_um, orientation
+            )
+        )
+    elif pitch_um is not None:
         abutment, lanes = _abutment_violations(
             kdb, layout, tops, cell, pitch_um, count, direction, tolerance_um
         )
         violations.extend(abutment)
-    else:
-        lanes = None  # symmetry-only request: no lanes were grouped
 
     violations.sort(
         key=lambda v: (
@@ -208,6 +139,7 @@ def run_array_check(
             v["bbox"]["bottom"],
             v["bbox"]["right"],
             v["bbox"]["top"],
+            v["description"] if v["check"] == CHECK_ROW else "",
         )
     )
     return {
@@ -221,6 +153,8 @@ def run_array_check(
         ),
         "layers": [list(p) for p in layers] if layers else None,
         "cell": cell,
+        "cells": list(cells) if cells is not None else None,
+        "orientation": orientation,
         "mirror_axis": mirror_axis,
         "at_um": at_um,
         "translate_um": list(translate_um) if translate_um is not None else None,
@@ -229,7 +163,7 @@ def run_array_check(
         "count": count,
         "direction": direction if pitch_um is not None else None,
         # additive (docs/json-contract.md): lane count of the abutment
-        # grouping -- null when only symmetry ran. No schema_version bump.
+        # grouping -- null unless abutment ran. No schema_version bump.
         "lanes": lanes,
         "dbu_um": dbu,
         "status": "violated" if violations else "clean",

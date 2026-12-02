@@ -172,13 +172,23 @@ def _row_spacing_checks(
         if left not in live or right not in live:
             continue
         gap = bboxes[right]["x0"] - bboxes[left]["x1"]
-        ok = abs(gap - row["spacing_um"]) <= tol
+        if row["spacing_um"] is None:
+            # Omitted (#8613): `execute` derived each pair's gap from the two
+            # groups' declared clearance, which `check` never regenerates, so
+            # it can only hold the layout to "the neighbours do not overlap"
+            # -- the same relaxation `_row_stack_checks` makes for an omitted
+            # `margin_um`.
+            ok = gap >= -tol
+            expected: str | float = ">= 0 (auto spacing_um)"
+        else:
+            ok = abs(gap - row["spacing_um"]) <= tol
+            expected = _num(row["spacing_um"])
         out.append(
             _row(
                 CHECK_ROW_SPACING,
                 "pass" if ok else "violation",
                 {**subject, "pair": [left, right]},
-                expected=_num(row["spacing_um"]),
+                expected=expected,
                 observed=_num(gap),
             )
         )

@@ -245,10 +245,10 @@ export interface LayoutSource {
    *  HEAD` after checkout) -- always a full 40-char sha, never a branch
    *  name, so it stays meaningful after the source repo moves on. */
   ref: string;
-  /** Path within the source repo this block corresponds to, relative to
-   *  its root. Currently always `"."` -- every canary repo is one block --
-   *  reserved for a future monorepo-style source. */
+  /** Repo-relative stream path, or "." when there is no layout stream. */
   path: string;
+  /** Repo-relative component whose current run contained no usable stream. */
+  component?: string;
 }
 
 /**

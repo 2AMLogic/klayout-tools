@@ -1557,7 +1557,7 @@ real open_pdks install never pays for the extra probe.
   reviewed for that selection, and back it with a control run on the same
   `decks=` selection over a fault fixture that must fire a named category.
   For example, a 0.1 µm-wide metal1 rectangle must report `M1.1` (exit 3).
-- **Where the expected names must come from.** Neither assertion proves rule
+- <a id="where-the-expected-names-must-come-from"></a>**Where the expected names must come from.** Neither assertion proves rule
   execution independently. The count or set must be established
   *independently of the layout you are accepting*: **copying
   `coverage.rule_categories` from the very run you are accepting is
@@ -5119,6 +5119,7 @@ for which skipped rules make a run partial and which do not.
 | `marker_blind_layers_in_stream`    | array\<string\> | `"<layer>/<datatype>"` area-marker layers present in the stream that the selected deck declares it does **not** model rule-switching for (issue #3815; sky130: `81/2` `areaid.ce`). The curated deck evaluates every rule uniformly, so the marker changes no result — a `clean` or an identical violation set with and without the marker is not marker-aware evidence. Purely informational: does not change `status`, violations or the exit code. Sorted; `[]` when none is present or the deck declares none. Curated engine only. Additive. Deck-static counterpart: `klt deck rules` `marker_blind_layers`. |
 | `deck_scope`                       | array\<string\> | Every distinct DRM section / official rule-id prefix the selected deck's rules claim to implement — a static property of the deck, independent of the input stream (issue #566). Sorted alphabetically. |
 | `unmodeled_rules`                  | array\<string\> | Official foundry-runset rule ids the selected deck knowingly does **not** transcribe (issue #3031) — a static property of the deck. For sky130 this includes the enclosure refinements and the thick-oxide/marker-layer width and spacing rules (`UNMODELED_RULES` in `decks/sky130.py` is the authoritative list); sg13g2: the `Pad.*` and `LU.*` ids; gf180mcu: `MT30.*`, `MT.2b`/`MT.3`/`MT.4`, `MSLOT.*`, the Metal1–5 wide-metal `M1.2b`–`M5.2b` and narrow-line end-of-line `CO.6a`/`CO.6b`, `V1.3c`–`V4.4c` ids (issue #3968), the DRM 9.2 bond-pad guideline ids `PAD.1`, `PAD.2`, `PAD.5`–`PAD.20` (issue #4001; only 9.1's `PAD.4` is evaluated), and the untranscribed `ESD.*`/`GR.*` remainder (issues #3796, #3792) and `MDN.*`/`MDP.*` LDMOS remainder (issue #4569). `--engine klayout` with the packaged `asap7.drc`: the ids under "Not implemented" in the ASAP7 deck section; any other deck script gets `[]`. See below. Sorted alphabetically; empty for a deck that declares none. |
+| `unmodeled_notes`                  | array\<object\> | `{"topic": string, "rules": array<string>, "description": string}` — one plain-language sentence per group of unmodeled rules the deck declares (issue #8663), so a reader of a `clean` verdict need not look up a rule id. `rules` is the sorted subset of `unmodeled_rules` the note covers. Curated sky130 only: the `implant_enclosure_overlap` note says the deck does not check nsdm/psdm enclosure of diffusion and tap, overlap of the implants with them, or implant area (`n/psdm.5a`/`5b`/`6`/`7`/`8` and the area rules `n/psdm.10a`/`10b`). A statement about the deck, not about any shape: it is emitted whether or not the stream draws diffusion, tap or either implant. The key is **absent** (not `[]`) for every other deck and for `--engine klayout`, whose reports are unchanged. Purely informational: does not change `status`, violations or the exit code. See "`coverage.unmodeled_notes`" below. Additive. |
 | `approximated_rules`               | array\<object\> | `{"rule": string, "class": string, "description": string}` — one entry per approximation a **checked** rule declares (`DrcRule.approximations`, issue #5805; gf180mcu's four `comp.tap_distance.*` rules are the first, disclosing the deck's D1 whole-polygon selection — a count of 0 is not the DRM `DF.13`/`DF.14` universal form — and D3 non-complement voltage selection). Describes the rule's fidelity, not the outcome: disclosed on `clean` and `violations` runs alike, so it is populated on exactly the zero-violation runs the caveat matters for. Skipped/inapplicable rules contribute nothing. The key is **absent** (not `[]`) when no checked rule declares any, so decks without approximations emit an unchanged `coverage` block. Purely informational: does not change `status`, violations or the exit code. Sorted by rule id, declaration order within a rule. Additive. Curated engine only. |
 | `rule_categories`                  | array\<string\> | KLayout engine only: declared RDB categories, never execution proof. |
 | `nothing_checked`                  | boolean         | Whether this run checked *nothing at all*, so its `status` says nothing about the layout — the shared convention in [`../json-contract.md`](../json-contract.md). See below. |
@@ -5365,6 +5366,48 @@ on e.g. `--pdk gf180mcuA` (30K) does not cover them. The same list is reported
 by `klt deck info` and `klt deck rules` (`unmodeled_rules`, kept apart from the
 enforced `rules`), and `klt drc`'s text output prints a one-line warning when it
 is non-empty.
+
+#### `coverage.unmodeled_notes`
+
+`unmodeled_rules` lists ids, and `klt drc`'s text output abbreviates that list
+after eight of them, so a `clean` verdict gives no hint that a whole family of
+checks is absent. A deck can therefore declare a **note** per family. The
+curated sky130 deck declares one (issue #8663), because it checks only the
+implant layers' own angle, ongrid, space and width rules:
+
+```json
+"unmodeled_notes": [
+  {
+    "topic": "implant_enclosure_overlap",
+    "rules": ["n/psdm.10a", "n/psdm.10b", "n/psdm.5a", "n/psdm.5b",
+              "n/psdm.6", "n/psdm.7", "n/psdm.8"],
+    "description": "The curated sky130 deck does not check nsdm/psdm implant enclosure of diffusion and tap, overlap of the implants with them, or implant area. A clean verdict says nothing about whether diffusion or tap has implant over it."
+  }
+]
+```
+
+`n/psdm.5a`, `5b`, `6`, `7` and `8` are the enclosure/overlap rules;
+`n/psdm.10a` and `10b` are implant **area** rules. All seven stay in
+`unmodeled_rules`.
+
+The note describes what the deck can check for any input. A single 2 × 2 µm box
+on diffusion (`65/20`) or tap (`65/44`) with no `nsdm`/`psdm` drawn reports
+`clean` with zero violations, and carries this note; so does a layout that does
+draw the implants. It asserts nothing about whether a particular shape
+violates a foundry rule, and it does not identify under-enclosed shapes.
+
+In the text form, each note prints as one `warning:` line after the
+`foundry rule(s) not enforced by this deck` line, with its rule ids:
+
+```text
+warning: The curated sky130 deck does not check nsdm/psdm implant enclosure of diffusion and tap, overlap of the implants with them, or implant area. A clean verdict says nothing about whether diffusion or tap has implant over it. (rules: n/psdm.10a, n/psdm.10b, n/psdm.5a, n/psdm.5b, n/psdm.6, n/psdm.7, n/psdm.8; see coverage.unmodeled_notes)
+```
+
+The key is absent for decks that declare no note (sg13g2, sg13cmos5l,
+gf180mcu) and for `--engine klayout`, so their reports gain no sky130
+wording. `status`, `violations`, `rule_counts` and the exit code are unchanged.
+The note's `rules` must stay a subset of the deck's `UNMODELED_RULES`, so when a
+rule is implemented the note has to be revisited.
 
 #### `coverage.deck_scope`
 
@@ -6048,4 +6091,4 @@ silently. See "Full mode (`--rerun`)".
 `klt drc` decks carry **no seal-ring or scribe rules** (the `seal` mentions
 above are carve-outs only). Seal-ring conformance is checked by
 `klt ring-check --pdk` (sg13g2 only; sky130 and gf180mcu report
-`not_checked`): see [`ring-check.md`](ring-check.md#pdk-seal-ring-mode----pdk-sg13g2sky130gf180mcu).
+`not_checked`): see [`ring-check.md`](ring-check.md#pdk-seal-ring-mode------pdk-sg13g2sky130gf180mcu).
