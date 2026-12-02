@@ -36,6 +36,7 @@ if TYPE_CHECKING:
         res_run_grid_um: float
         rows: int
         runs: int
+        series: bool
         spacing_um: float
         width_um: float
 
