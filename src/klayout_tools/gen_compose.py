@@ -190,7 +190,7 @@ from typing import Any
 from . import gen_compose_port_request as _pr
 from ._jsonnum import is_finite_number, is_int
 from ._layout import write_layout
-from ._paths import _load_request_json, _resolve_relative
+from ._paths import load_request_json, resolve_relative
 from ._provenance import build_provenance, layout_geometry_digest
 from .decks import ExtractionDeck, get_extraction_deck
 from .gen import (
@@ -236,6 +236,7 @@ from .gen_compose_draw import (
 from .gen_compose_draw import (
     _insert_via_cuts as _insert_via_cuts,
 )
+from .gen_compose_draw import draw_routed_entries
 from .gen_compose_footprints import _bbox_contains, check_composed_footprints
 from .gen_compose_footprints import (
     check_placement_overlap as check_placement_overlap,
@@ -349,7 +350,7 @@ def load_generator_report_arg(
     A relative path string resolves against ``request_dir`` (the directory
     holding the request document itself -- defaults to the current working
     directory when omitted, e.g. for a caller with no request file at all),
-    mirroring ``klt lvs``'s ``load_request_arg``/``_resolve_relative``
+    mirroring ``klt lvs``'s ``load_request_arg``/``resolve_relative``
     convention (``lvs.py``) rather than the process's own cwd. An absolute
     path is unaffected by ``request_dir``.
 
@@ -364,11 +365,11 @@ def load_generator_report_arg(
             "blocks[].generator_report must be a JSON object or a path to one"
         )
 
-    resolved = _resolve_relative(value, request_dir or os.getcwd())
+    resolved = resolve_relative(value, request_dir or os.getcwd())
     if not os.path.isfile(resolved):
         raise GenComposeError(f"generator_report file not found: '{resolved}'")
 
-    data = _load_request_json(resolved, GenComposeError)
+    data = load_request_json(resolved, GenComposeError)
 
     if not isinstance(data, dict):
         raise GenComposeError(
@@ -654,7 +655,7 @@ def _explicit_placement_clearance_warnings(
             if other_id == owner_id:
                 continue
             clearance_um = _bbox_clearance_um(owner_bbox, placed_bboxes_um[other_id])
-            if clearance_um >= min_spacing_um:
+            if clearance_um >= min_spacing_um - 1e-9:  # #8613: float noise
                 continue
             if other_id in blocks[owner_id].get("abuts", ()) or owner_id in blocks[
                 other_id
@@ -1157,7 +1158,7 @@ def _parse_cell_block(
     # #2935: keep the spelling the request used for the response's
     # `source_path` echo -- the resolved (absolute) value is internal only.
     spelled_gds_path = gds_path
-    gds_path = _resolve_relative(gds_path, request_dir or os.getcwd())
+    gds_path = resolve_relative(gds_path, request_dir or os.getcwd())
 
     ports = _parse_cell_ports(raw_cell.get("ports"), where)
 
@@ -2914,7 +2915,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
 
     ``request_dir`` is the directory a relative ``blocks[].generator_report``
     path string resolves against (mirrors ``klt lvs``'s
-    ``load_request_arg``/``_resolve_relative`` convention, ``lvs.py``) --
+    ``load_request_arg``/``resolve_relative`` convention, ``lvs.py``) --
     normally the request document's own directory, passed in by
     ``cli/gen_compose_cmd.py``. Defaults to the current working directory
     when omitted (``None``), so a direct/library caller with no request file
@@ -4577,37 +4578,17 @@ def _write_composed_gds(
                 kdb.CellInstArray(sub_cell.cell_index(), kdb.Trans(rot, mirrx, ox, oy))
             )
 
-    # A pins[].request stub (#3971) carries its own `route_layer`, so a request
-    # with no routing plane at all still draws it.
-    if routed_geometry and (
-        route_layer is not None
-        or any(route.get("route_layer") for route in routed_geometry)
-    ):
-        # Per-entry drawing layer (#1168): each `routed_geometry` entry may
-        # carry its own "route_layer"/"label_layer" -- the *effective* layer
-        # that particular leg drew on, which can differ from the request's
-        # primary `route_layer`/`label_layer` when a same-block self-net leg
-        # fell back to a configured `routing.cross_block_layer_role` (see
-        # route_two_pin's docstring). `.get(..., route_layer)`/`.get(...,
-        # label_layer)` fall back to the primary pair for any entry that
-        # omits the key, so a pre-#1168 caller's hand-built entries (or a
-        # unit test constructing `routed_geometry` directly) draw exactly as
-        # before. `kdb.Layout.layer()` is itself idempotent for a repeated
-        # `(layer, datatype)` pair, but resolving it once per distinct pair
-        # here avoids a redundant lookup per entry on the common single-layer
-        # path.
-        for route in routed_geometry:
-            _draw_routed_entry(
-                layout,
-                top,
-                route,
-                dbu,
-                route_layer,
-                label_layer,
-                via_drop_size_um,
-                landing_pad_size_um,
-                intermediate_landing_pad_size_um,
-            )
+    draw_routed_entries(
+        layout,
+        top,
+        routed_geometry,
+        dbu,
+        route_layer,
+        label_layer,
+        via_drop_size_um,
+        landing_pad_size_um,
+        intermediate_landing_pad_size_um,
+    )
 
     draw_pins_and_boundary(top, layout, pin_placements, boundary_bbox_um)
 

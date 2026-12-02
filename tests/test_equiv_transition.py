@@ -404,7 +404,9 @@ def test_driver_reports_a_proven_outcome(tmp_path):
     assert block["registers"] == {"gold": 1, "gate": 1, "mapped": 1}
     assert block["compared"] == {"output_bits": 1, "register_input_bits": 2}
     assert block["mapping"] == [{"names": ["q[0]", "state[0]"], "type": "$_DFF_P_"}]
+    assert block["reason"] is None
     assert (tmp_path / ANALYSIS_JSON).is_file()
+    assert outcome.terminal_diagnostic() == outcome.diagnostic
 
 
 def test_driver_turns_a_found_model_into_not_proven(tmp_path):
@@ -457,12 +459,20 @@ def test_driver_turns_a_found_model_into_not_proven(tmp_path):
 def test_driver_falls_back_from_every_failure(
     tmp_path, fake, status, fragment, elapsed_s
 ):
-    block = _run(tmp_path, fake).block
+    outcome = _run(tmp_path, fake)
+    block = outcome.block
 
     assert block["status"] == status
     assert block["elapsed_s"] == elapsed_s
     assert fragment in block["reason"]
     assert block["violations"] is None
+    terminal = outcome.terminal_diagnostic()
+    assert terminal["code"] == f"equiv_transition_{status}"
+    assert terminal["severity"] == outcome.diagnostic["severity"]
+    assert fragment in terminal["message"]
+    assert terminal["message"].endswith(
+        "Stage 2 was skipped after the stage 1 timeout."
+    )
 
 
 def test_classify_reads_the_violated_bits_off_the_model_table():

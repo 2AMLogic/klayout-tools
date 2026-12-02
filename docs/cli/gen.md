@@ -156,6 +156,50 @@ dimension is now independently checkable — see the note itself.)
 | `diode` | yes | yes | no | no |
 | `pdk_cell` | yes | yes | yes | yes (family-agnostic, reads `libs.ref`) |
 
+**Vendor PCell library (`--pdk-pcell`) availability, per family (issue
+#8620).** The table covers klt's built-in generators.
+[`pdk_cell`](#pdk_cell-any-pdk-fixed-gds-cell-issue-5290) places fixed vendor
+GDS, and on `sg13g2`, `bjt_array` instantiates a PDK HBT. Both work
+independently of the vendor Python PCell library. For `klt gen --pdk-pcell`,
+use [`klt pdk pcell-check`](pdk.md#klt-pdk-pcell-check) to check library
+availability on your install and `--list-pdk-pcells` to list the cells.
+
+- **`sky130` (sky130A): not reachable in a stock klt environment.** The
+  vendor `cells` package imports `gdsfactory` (and `kfactory`), which klt does
+  not depend on. `--list-pdk-pcells` then reports no loaded libraries (still
+  exit `0`), `klt pdk pcell-check` exits `5`, and `--pdk-pcell` fails with an
+  application error (exit `1`) naming the missing module. The Phase-1 table
+  below records this for the volare install; it was also reported on open_pdks
+  `f6eeac7dad08`. The built-in fallbacks `mos_array` and `res_array` draw
+  klt's own device geometry. Installing the named modules into the environment is
+  the documented route to the vendor library; it has not been verified end to
+  end here.
+- **`gf180mcu`: depends on the install and on the package.** open_pdks builds
+  ship PCell packages (`gf180mcuC`: under `libs.tech/klayout/tech/pymacros/`),
+  each imported separately — a package that fails to import lands in
+  `unavailable` while the rest still load. In a reported probe of open_pdks
+  `gf180mcuD` (`f6eeac7dad08`), one package was `unavailable`, yet
+  `gf180mcu_klayoutapi` (31 cells) and `gf180mcu_sealring` (1 cell) loaded and
+  the vendor seal ring generated and read back. The volare `gf180mcuD` build
+  ships no PCell directory at all (`--list-pdk-pcells` enumerates empty, exit
+  `0`).
+- **`sg13g2` (`ihp-sg13g2`): reachable on a fully provisioned install only.**
+  The PDK's own `pycell4klayout-api` submodule must be populated; on a release
+  tarball or an uninitialized submodule the packages that need that shim are
+  reported `unavailable` (missing `cni`), so do not assume `--pdk-pcell` works
+  on an unprovisioned install.
+- **`sg13cmos5l`:** the Phase-1 table has no row for it, so nothing is claimed
+  here — run `klt pdk pcell-check --pdk ihp-sg13cmos5l` on the install in
+  hand.
+
+**Reading `pcell-check` exit `5`.** The probe reported at least one
+unavailable PCell package or library. In the JSON output, check
+`unavailable[].reason` for the cause and `libraries[]` for the libraries you
+can use. Both lists can contain entries, as in the open_pdks `gf180mcuD`
+example above. See the [JSON fields](#--list-pdk-pcells-json) and
+[Phase 1 scope](#phase-1-scope-packages-that-import-with-no-extra-compat-layer)
+for details on probe results and vendor dependencies.
+
 **gf180mcu — `mos_array`'s unit-device geometry was margined against the
 six-rule signoff gap (issue #1577), but this remains an *unverified*
 best-effort fix (issue #1575's gap is not confirmed closed).** #1575
@@ -844,10 +888,12 @@ thin-oxide `sg13_lv_nmos`/`sg13_lv_pmos`. `voltage_flavor="hvi"` on `sky130`
 `EXTRACTION_DECK.mos_flavours` entry keys its thick-oxide
 `sky130_fd_pr__nfet_g5v0d10v5`/`__pfet_g5v0d10v5` device class on, so a unit
 device drawn with `voltage_flavor="hvi"` extracts as that class instead of
-the default thin-oxide `sky130_fd_pr__nfet_01v8`/`__pfet_01v8`. Any other
-`voltage_flavor` value on `sky130` (or an unrecognised value on any family)
-still draws nothing and is reported via a `drc_hints.notes` entry, never
-silently dropped. `voltage_flavor` is independent of `flavor`: requesting
+the default thin-oxide `sky130_fd_pr__nfet_01v8`/`__pfet_01v8`. An
+unrecognised `voltage_flavor` name on a family that declares voltage flavours
+fails cleanly (exit 1) naming the bad value, the resolved family, and its
+accepted flavour names; the `drc_hints.notes` "no marker layer resolved"
+entry is reserved for a family with no voltage-flavour table at all (issue
+#8622). `voltage_flavor` is independent of `flavor`: requesting
 both `flavor="pfet"` and `voltage_flavor="medium_voltage"`/`"hv"`/`"hvi"`
 draws both the well and the marker with no conflict.
 
@@ -1007,7 +1053,7 @@ with their `.drc.json` reports checked in alongside).
 | `dummy`        | int    | `1`                | Dummy unit-device columns added on each side. Must be `>= 0`. |
 | `dummy_ports`  | bool   | `false`            | Also report each dummy unit's terminals (issue #2904) as `D<k>_S`/`D<k>_D`/`D<k>_G` (`finger_topology: "series"` with `fingers > 1`: `D<k>_S<n>`/`D<k>_D<n>`/`D<k>_G<n>`, matching the real units' naming), appended after every real-unit port. `k` counts dummies row by row, left to right (`D0` is row 0's leftmost dummy). Same layers, positions and directions as a real unit's ports, so `klt gen-compose` `connectivity[]` can tie dummy gates and S/D to a rail instead of leaving them floating (which `klt extract` reports as `dead_metal`). `false` (the default) leaves `ports[]` byte-for-byte unchanged. |
 | `flavor`       | string | `"nfet"`           | Device flavor: `"nfet"` (no well drawn) or `"pfet"` (unit devices enclosed in a well on PDK families that check one, plus a `WELL_TAP` well-tie tap-pad port on `sg13cmos5l` — see above). Must be `"nfet"` or `"pfet"`. |
-| `voltage_flavor` | string | `""`             | Optional medium-voltage/thick-oxide device-class marker: `""` (default, no marker drawn) or a name the resolved PDK family's role-layer table recognises — `"medium_voltage"` on `gf180mcu` (its `Dualgate` layer), `"hv"` on `ihp-sg13g2`/`ihp-sg13cmos5l` (their shared `ThickGateOx` layer), `"hvi"` on `sky130` (its `hvi.drawing` layer), or `"lvt"` on `sky130` (its `lvtn.drawing` layer). Any other value on any family draws nothing and is flagged via `drc_hints.notes`, never rejected outright. |
+| `voltage_flavor` | string | `""`             | Optional medium-voltage/thick-oxide device-class marker: `""` (default, no marker drawn) or a name the resolved PDK family's voltage-flavour table recognises — `"medium_voltage"` on `gf180mcu` (its `Dualgate` layer), `"hv"` on `ihp-sg13g2`/`ihp-sg13cmos5l` (their shared `ThickGateOx` layer), or `"hvi"`/`"lvt"`/`"native"`/`"nvt"` on `sky130`. An unrecognised name on a family with a voltage-flavour table raises an error (exit 1) listing the accepted names; only a family with no table at all falls back to `drc_hints.notes`. |
 | `gate_contact` | bool   | `false`            | Draw a contact + local-metal pad on each gate landing pad and report `U<i>_G` on the `metal` role instead of `poly` — see above. Grows the unit device by `0.4` µm to keep the gate metal clear of the S/D pads. |
 | `add_guard_ring` | bool | `false`           | Enclose the array in an automatically-sized tap/guard ring (issue #1493) — see above. Unlike `diff_pair`'s own param of the same name, defaults to `false`. |
 | `ring_gap_side` | string | `""`              | Cut one routing opening through the guard ring on this side (`""`/`"N"`/`"S"`/`"E"`/`"W"`) — see `guard_ring`'s "Ring routing openings" above. |
@@ -1459,8 +1505,13 @@ drawing the *same* layer/datatype numbers each family's own curated
 (`klayout_tools.decks.sky130`'s `sky130_fd_pr__model__cap_mim`;
 `klayout_tools.decks.sg13g2`'s `cap_cmim`; `klayout_tools.decks.gf180mcu`'s
 `cap_mim_2f0_m4m5_noshield`), never a second, private layer map.
-Each unit gets two ports: `C<i>_BOT` on the bottom-plate conductor's
-local-left edge, and `C<i>_TOP` on the escape pad, due north of the unit cell
+Each unit gets two ports: `C<i>_BOT` on the bottom-plate conductor, inset
+half the bottom plate's left margin in from its left edge (`margin / 2`:
+0.25 µm on sky130, 0.30 µm on sg13g2, 0.53 µm on gf180mcu — so a via-drop
+landing pad centred on the port, half-width 0.245 µm / 0.21 µm / 0.21 µm,
+stays inside the plate; on the edge itself half of it hung outside, which
+the PDK's own `sky130A.lydrc` reports as `m3.3ab`, #8616), and `C<i>_TOP`
+on the escape pad, due north of the unit cell
 and clear of the bottom plate's own footprint — unlike the via/landing-pad
 centre directly over the bottom plate, a via stack landed at `C<i>_TOP`
 (following the family's own metal/via stack) does not touch, let alone
@@ -1627,9 +1678,15 @@ node, named `CTERM` — the connection is electrical, not just a clean stream
 (a riser that misses the plate passes DRC and shows up only as an extra
 dangling node in the extracted netlist). Naming `C0_BOT` (met3) instead does
 the same with one hop fewer, landing on the capacitor's bottom plate and
-leaving the top plate its own distinct node. Both directions are pinned by
+leaving the top plate its own distinct node — the met3 landing pad sits
+wholly inside the plate, since `C0_BOT` is inset `margin / 2` from its
+edge (#8616). Both directions are pinned by
 `test_compose_lands_cap_array_terminal_on_li1_via_ladder` in
-`tests/test_gen_compose_cap_ladder.py`.
+`tests/test_gen_compose_cap_ladder.py`. Each identical landing-pad box is
+inserted once per composed cell, however many ladder hops or legs share it
+(#8616): the intermediate level two neighbouring hops both land is one
+shape, not two, and a pin several legs land on carries one pad, not one
+per leg.
 
 **Verified end to end on sky130 only.** `gf180mcu`'s and `sg13g2`'s terminal
 levels are members of their own decks' `metals` stacks too, so the same
@@ -1639,8 +1696,8 @@ DRC-cleanliness or extracted connectivity on those upper levels. Treat a
 non-sky130 composition as unproven until it is.
 
 **Mind the terminal's declared direction when placing the neighbour.**
-`C<i>_BOT` faces `180` (due west, off the bottom plate's left edge) and
-`C<i>_TOP` faces `90` (due north, off the escape pad), so the neighbour has
+`C<i>_BOT` faces `180` (due west, from just inside the bottom plate's left
+edge) and `C<i>_TOP` faces `90` (due north, off the escape pad), so the neighbour has
 to sit on the faced side with a channel wide enough for the backbone's
 midpoint jog — hence `"explicit"` placement at a 10µm gap, rather than
 a tight `"row"`. Crowding the capacitor instead gets the net rejected for
@@ -1658,8 +1715,9 @@ top plate, and straps them all with one top-plate-metal rectangle that also
 runs a stub north to a landing pad clear of the bottom plate. The report then
 has:
 
-- **two ports**, `C_BOT` (the shared bottom plate's left edge) and `C_TOP`
-  (the escape pad) instead of `C<i>_BOT`/`C<i>_TOP` per unit;
+- **two ports**, `C_BOT` (the shared bottom plate, inset `margin / 2` from
+  its left edge like `C<i>_BOT`) and `C_TOP` (the escape pad) instead of
+  `C<i>_BOT`/`C<i>_TOP` per unit;
 - `device_count: 1`; `drc_hints.matched_group_id` is still `cap_array:<num>`;
 - an `expected` object: `capacitance_f` = `num × (area_cap · W · H +
   perim_cap · 2 · (W + H))` from the extraction deck's `CapacitorDevice`
@@ -1736,7 +1794,7 @@ and 4).
 | `ring_gap_um`            | double | `0.0`   | Length of the opening along its side (µm). With `ring_gap_side` set, the standalone GF180MCU minimum is `0.72` µm and the minimum on other families is `0.40` µm. Must be `0` for a closed ring. |
 | `ring_gap_offset_um`     | double | `0.0`   | Slide the opening off its side's midpoint (µm): `+x` on `"N"`/`"S"`, `+y` on `"E"`/`"W"`. The opening must stay inside the side's straight run. |
 | `add_well`               | bool   | `true`  | Enclose the ring in a well tie when the resolved PDK family checks one. |
-| `voltage_flavor`         | string | `""`    | Optional device-class marker drawn over the ring's well tie (issue #6025), same names as `mos_array`'s (`"hvi"` on `sky130`, `"medium_voltage"` on `gf180mcu`, `"hv"` on `ihp-sg13g2`/`ihp-sg13cmos5l`) — so a ring abutting a flavour-marked device keeps sky130's `nwell.enclosed.hvi.1` satisfied. Needs `add_well` on a family that checks a well; an unrecognised name, or no well to mark, draws nothing and is flagged via `drc_hints.notes`. Echoed as `drc_hints.voltage_flavor`/`voltage_flavor_mark_present`. `""` leaves the output unchanged. |
+| `voltage_flavor`         | string | `""`    | Optional device-class marker drawn over the ring's well tie (issue #6025), same names as `mos_array`'s (`"hvi"`/`"lvt"`/`"native"`/`"nvt"` on `sky130`, `"medium_voltage"` on `gf180mcu`, `"hv"` on `ihp-sg13g2`/`ihp-sg13cmos5l`) — so a ring abutting a flavour-marked device keeps sky130's `nwell.enclosed.hvi.1` satisfied. An unrecognised name on a family with a voltage-flavour table raises an error (exit 1) listing the accepted names; needs `add_well` on a family that checks a well (when there is no well to mark, or a family has no voltage-flavour table, nothing is drawn and `drc_hints.notes` explains why). Echoed as `drc_hints.voltage_flavor`/`voltage_flavor_mark_present`. `""` leaves the output unchanged. |
 
 For each axis, a resolved contact count (`contacts_per_side_ns`/
 `contacts_per_side_ew` when non-zero, else `contacts_per_side`) too large for
@@ -2129,8 +2187,9 @@ its `hvi.drawing` marker layer (extracting as
 `sky130_fd_pr__nfet_g5v0d10v5`/`__pfet_g5v0d10v5` instead of the default
 thin-oxide class) — each echoes the selection in
 `drc_hints.voltage_flavor`/`drc_hints.voltage_flavor_mark_present` (see
-below); any other value on any family draws nothing and is reported via
-`drc_hints.notes`, never silently dropped.
+below); an unrecognised name on a family with a voltage-flavour table fails
+cleanly (exit 1) listing the accepted names, while a family with no table at
+all falls back to `drc_hints.notes`.
 
 `w_um` below `0.42` µm is rejected the same way `mos_array`'s own `w_um` is —
 see `mos_array`'s "Below `UNIT_MIN_W_UM`: dog-bone terminals drawn by hand"
@@ -2150,7 +2209,7 @@ above for why, and the hand-drawn-recipe workaround.
 | `pitch_x_um`       | double | `0.0`   | Override the inter-unit column pitch (µm) between adjacent sub-instances of a row (issue #5764). Must be `>= 0`. `0.0` (the default) means no override — byte-for-byte identical geometry to every request that predates this param. The default pitch is already the legal minimum (unit extent + the fixed `0.4` µm same-layer spacing), so an override can only *widen* it: a value below that minimum is **clamped up** to it, never emitted as DRC-violating geometry. When it is set, `drc_hints.pitch` reports `col_pitch_um` (effective), `min_col_pitch_um` and `pitch_x_clamped`, and a clamp adds a `warnings` entry. The override scales every column of *both* rows by the same step, so the legs' shared-x-column common-centroid property (above) is preserved. This is the room a [`gen-compose`](gen-compose.md) route needs for its own port stub plus via-drop landing pads when it wires two different nets to adjacent units of one row — on gf180mcu the default gap leaves ~0.19 µm where the deck demands 0.28 µm. |
 | `mirror`           | bool   | `false` | Label devices `M1`/`M2` (current mirror) instead of `Q1`/`Q2` (differential pair) — naming only. |
 | `flavor`           | string | `"nfet"`| Device flavor: `"nfet"` (no additional well drawn) or `"pfet"` (device pair enclosed in a well on PDK families that check one). Must be `"nfet"` or `"pfet"`. |
-| `voltage_flavor`   | string | `""`    | Optional medium-voltage/thick-oxide device-class marker — same semantics as `mos_array`'s own `voltage_flavor` above. `"medium_voltage"` resolves on `gf180mcu`, `"hv"` resolves on `ihp-sg13g2`/`ihp-sg13cmos5l`, `"hvi"`/`"lvt"` resolve on `sky130`; any other value draws nothing and is flagged via `drc_hints.notes`. |
+| `voltage_flavor`   | string | `""`    | Optional medium-voltage/thick-oxide device-class marker — same semantics as `mos_array`'s own `voltage_flavor` above. `"medium_voltage"` resolves on `gf180mcu`, `"hv"` resolves on `ihp-sg13g2`/`ihp-sg13cmos5l`, `"hvi"`/`"lvt"`/`"native"`/`"nvt"` resolve on `sky130`; an unrecognised name on a family with a voltage-flavour table raises an error (exit 1) listing the accepted names (a family with no table falls back to `drc_hints.notes`). |
 | `gate_contact`     | bool   | `false` | Draw a contact + local-metal pad on each gate landing pad and report `*_G` on the `metal` role instead of `poly` — see `mos_array`'s equivalent note above. Grows each device row (and the automatically-sized guard ring with it) by `0.4` µm. |
 | `strap_splits`     | bool   | `false` | Strap each device's `splits` sub-instances together in-cell on the second routing plane (met1 via mcon on sky130) and report one `S`/`D`/`G` port triple per device on the strap rails instead of one triple per sub-instance — see "Strapping the splits" above. Requires `gate_contact`, `w_um` >= the S/D track floor, and a verified family (`sky130`); anything else is rejected with a named error, never drawn unverified. |
 
@@ -2444,7 +2503,7 @@ current-sharing an ESD pulse depends on avoiding.
 | `ring_padding_um`    | double | `0.5`   | Padding between the finger array and the tap ring's inner edge (µm), when `add_guard_ring` is set. Must be `>= 0`. |
 | `gate_contact`       | bool   | `false` | Draw a contact + local-metal pad on the gate landing pad and report `M1_G` on the `metal` role instead of `poly` — see `mos_array`'s equivalent note above. |
 | `salicide_block`     | bool   | `false` | Draw the PDK's salicide-block layer over the finger array on families that curate one (gf180mcu only — see above). |
-| `voltage_flavor`     | string | `""`    | Thick-oxide / medium-voltage device-class marker, same values and semantics as `mos_array`'s. `"hvi"` on `sky130` draws `hvi.drawing` over the finger array so `klt extract` classifies the clamp as `sky130_fd_pr__nfet_g5v0d10v5`; `"medium_voltage"` on `gf180mcu` draws its `Dualgate` marker. An unrecognised value draws nothing and is reported in `drc_hints.notes`. Echoed as `drc_hints.voltage_flavor`/`voltage_flavor_mark_present`. |
+| `voltage_flavor`     | string | `""`    | Thick-oxide / medium-voltage device-class marker, same values and semantics as `mos_array`'s. `"hvi"` on `sky130` draws `hvi.drawing` over the finger array so `klt extract` classifies the clamp as `sky130_fd_pr__nfet_g5v0d10v5`; `"medium_voltage"` on `gf180mcu` draws its `Dualgate` marker. An unrecognised value on a family with a voltage-flavour table raises an error (exit 1) listing the accepted names (a family with no table falls back to `drc_hints.notes`). Echoed as `drc_hints.voltage_flavor`/`voltage_flavor_mark_present`. |
 | `total_width_um`     | double | `0.0`   | Total device width (µm); `0.0` means unset. When given, the generator picks the smallest finger count whose equal split is `<= 20.0` µm per finger (`21.5` → 2 × `10.75`) and sets `fingers`/`finger_width_um` itself. Cannot be combined with an explicit `fingers` or `finger_width_um`; must fit within the 32-finger limit. The derived `fingers`/`finger_width_um` are reported in `drc_hints`. The 20 µm per-finger cap is unchanged. |
 
 The drain net has no param of its own: to name it (e.g. the pad net), run the
@@ -2777,7 +2836,7 @@ family/variant split the resolver doesn't have. The response's
 | `snapped_to_grid` | boolean | Whether any requested dimension was rounded to the technology grid (`true`) or used exactly as given (`false`). |
 | `notes` | array\<string\> | Free-form, generator-specific DRC-adjacent notes — e.g. a `params` value that is legal but risks violating the target PDK's DRC deck (the spike's "advisory, not authoritative" semantics: such a value is *not* rejected, only flagged here). Always present, empty when there is nothing to report. |
 | `voltage_flavor` | string \| null | `mos_array`/`diff_pair`/`guard_ring`/`esd_device` (issues #1054, #6025, #4299): echo of the request's `params.voltage_flavor`, or `null` when omitted/empty — lets a downstream tool (`klt gen-compose`, `klt extract`, `klt lvs`) see the requested device-class marker without re-deriving it from raw geometry. |
-| `voltage_flavor_mark_present` | boolean | `mos_array`/`diff_pair`/`guard_ring`/`esd_device` (issues #1054, #6025, #4299): whether a real marker layer was drawn for `voltage_flavor` on the resolved PDK family. `false` both when `voltage_flavor` is omitted/empty and when it was requested but not recognised (see `notes` for the latter case). |
+| `voltage_flavor_mark_present` | boolean | `mos_array`/`diff_pair`/`guard_ring`/`esd_device` (issues #1054, #6025, #4299, #8622): whether a real marker layer was drawn for `voltage_flavor` on the resolved PDK family. `false` when `voltage_flavor` is omitted/empty, when the resolved PDK family has no voltage-flavour table at all, or when `guard_ring` has no well tie to mark (see `notes` for the latter two cases; an unrecognised name on a family with a table is rejected before layout generation). |
 | `sd_implant_present` | boolean | Whether the generator drew the device source/drain implant. Both flavors use drawn implants on gf180mcu and sky130. On SG13G2, `mos_array` and `diff_pair` draw pSD (14/0) for PFETs with a 0.18 µm active enclosure. The device NWell margin is 0.31 µm for LV and 0.62 µm for HV. A missing device implant is described in `notes`. |
 | `well_net` | string \| null | `well_island` only (issue #1421): the net its tie carries (echo of `params.net`), or `null` when unnamed. |
 | `well_box_um` | object \| null | `well_island` only: `{x0, y0, x1, y1}` of the well rectangle actually drawn, at the resolved (possibly trimmed) enclosure. `null` on a PDK family with no well layer. |
@@ -2926,13 +2985,16 @@ the curated gf180mcu deck neither checks nor recognises it: `klt drc` lists
 
 A PDK's PyCell package routinely imports third-party modules klt has no
 dependency on. klt does **not** vendor or reimplement those. Verified against
-the three real installs available when this landed:
+the three real installs available when this landed (the open_pdks `gf180mcuD`
+row is the exception: a later field report, issue #8620, not part of that
+verification):
 
 | Install | Ships `libs.tech/klayout/python/`? (or `tech/pymacros/`, probed second) | Shape | Loadable with klt's own dependencies? |
 | --- | --- | --- | --- |
 | `sky130A` (volare) | yes — `cells`, `import_netlist` | **plain `pya`** (`class pfet(pya.PCellDeclarationHelper)`, registered by `class sky130(pya.Library)`) — *not* Cadence-DLO/`cni`-based | no — its `__init__` chain reaches `import gdsfactory` (and `kfactory`), a genuine third-party PyPI dependency klt has no relationship to. The PDK's own `pymacros/sky130_pcells.lym` checks for exactly that import and disables the PCells when it is absent. |
 | `ihp-sg13g2` | yes — `sg13g2_native_pcell_lib`, `sg13g2_pycell_lib`, … | `sg13g2_native_pcell_lib` is plain `pya`, but transitively imports `sg13g2_pycell_lib`, whose first statement is `from cni.tech import Tech` | **yes, on a fully-provisioned install** (issue #1630) — `cni` is not a third-party PyPI package but the `pycell4klayout-api` compat layer *the PDK itself vendors*, at `pycell4klayout-api/source/python/cni`, one level deeper than the `sys.path` entry klt adds for every other package. klt adds that extra, PDK-relative directory to `sys.path` for this specific package before importing it (see `_VENDOR_COMPAT_SHIMS` in `src/klayout_tools/pdk_pcell.py`), and works around an unrelated `tkinter`-presence crash inside that same shim's PCell-instantiation path. Still reported `unavailable` when `pycell4klayout-api` itself checked out empty (an uninitialized git submodule) — see the `reason` breakdown below. |
 | `gf180mcuC` (open_pdks) | no `python/`; packages `cells`, `klayout_api_cells`, `sealring_cells` under `libs.tech/klayout/tech/pymacros/` | PDK's `gf180mcu.lym` puts that dir on `sys.path` | per package; failures land in `unavailable` |
+| `gf180mcuD` (open_pdks) | yes — libraries `gf180mcu_klayoutapi` and `gf180mcu_sealring` loaded in a reported probe (open_pdks `f6eeac7dad08`; which directory they sit in was not recorded) | — | per package: that probe also reported another package `unavailable`, yet those two loaded (31 cells and 1 cell). Not the same as the volare build below |
 | `gf180mcuD` (volare) | **no** `python/` or `tech/pymacros/` | — | n/a (`--list-pdk-pcells` enumerates empty, exit `0`) |
 
 A package that cannot be imported here is reported, never guessed at:

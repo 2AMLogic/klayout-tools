@@ -84,7 +84,10 @@ class TransitionOutcome:
     log_path: str | None = None
 
     def terminal_diagnostic(self) -> dict[str, str]:
-        """Explain a fallback when the stage-1 timeout rules out stage 2."""
+        """Explain a fallback when the stage-1 timeout rules out stage 2; a
+        proven outcome has nothing to explain and keeps its own diagnostic."""
+        if self.status == "proven":
+            return dict(self.diagnostic)
         summary = _fallback_summary(self.status, self.block["reason"])
         return {
             **self.diagnostic,

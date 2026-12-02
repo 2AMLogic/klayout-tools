@@ -1688,15 +1688,11 @@ _MOS_ARRAY_WELL_TAP_NET_LABEL = "WELL_TAP"
 #: unnumbered exclusions in the official ``sky130.lvs``, never with a transcribed
 #: layer/datatype pair this module could cite without guessing; ``hvi`` is a distinct,
 #: numbered *identification* layer #1369 separately transcribed and verified, not one of
-#: those two names). A ``voltage_flavor`` request naming anything other than ``"hvi"``
-#: still resolves to no layer on this family -- reported via ``drc_hints.notes``, never
-#: silently dropped (see :func:`_voltage_flavor_mark_layer`). Needs no
-#: :data:`_PDK_VOLTAGE_FLAVOR_MARK_MARGIN_UM` entry of its own: like sg13g2/sg13cmos5l's
-#: ``"hv"`` marker, no rule in this deck's own curated DRC deck reads ``hvi`` at all
-#: (`decks/sky130.py`'s own ``hvi`` layer-name comment: "no DRC rule here reads hvi, so
-#: every rule still applies its general-case threshold to geometry drawn inside hvi"),
-#: so the default :data:`WELL_ENCLOSURE_MARGIN_UM` box never needs the gf180mcu-only
-#: enlargement.
+#: those two names). Needs no :data:`_PDK_VOLTAGE_FLAVOR_MARK_MARGIN_UM` entry
+#: of its own: like sg13g2/sg13cmos5l's ``"hv"`` marker, no rule in this deck's
+#: curated DRC deck reads ``hvi`` (`decks/sky130.py`: general-case thresholds
+#: apply inside ``hvi``), so the default :data:`WELL_ENCLOSURE_MARGIN_UM` box
+#: needs no enlargement.
 #:
 #: ``"lvt"`` (issue #5607) draws ``lvtn.drawing`` (125/44) alone (no
 #: ``EXTRA_LAYERS`` hvi half), for nfet and pfet (``pfet_01v8_lvt`` exists).
@@ -1767,19 +1763,10 @@ def _voltage_flavor_extra_mark_layer(family: str, voltage_flavor: str) -> Any:
 
 
 def _voltage_flavor_mark_layer(family: str, voltage_flavor: str) -> Any:
-    """Return the ``kdb.LayerInfo`` for ``voltage_flavor`` in ``family``'s
-    :data:`_PDK_VOLTAGE_FLAVOR_LAYERS` table, or ``None`` when that family's
-    curated deck has no marker layer for the requested flavour name
-    (including every name on sky130 today, and an unrecognised name on any
-    family).
-
-    Deliberately never raises -- mirrors :func:`_role_layer_info`'s own
-    "``None`` means absent" contract rather than :func:`_res_flavor_layers`'s
-    hard-reject one, so an unresolved ``voltage_flavor`` is reported via
-    ``drc_hints.notes`` (see ``_mos_array_describe``/``_diff_pair_describe``)
-    instead of failing the request outright -- the same "notes it, never
-    silently drops it" precedent ``esd_device``'s own optional
-    ``esd_mark``/``salicide_block`` roles established."""
+    """Return ``kdb.LayerInfo`` for ``voltage_flavor`` in ``family``'s
+    :data:`_PDK_VOLTAGE_FLAVOR_LAYERS` table, or ``None`` when absent. Never
+    raises; unknown names on tabled families fail in
+    :func:`_voltage_flavor_layer_params` (#8622)."""
     import klayout.db as kdb
 
     pair = _PDK_VOLTAGE_FLAVOR_LAYERS.get(family, {}).get(voltage_flavor)
@@ -1787,17 +1774,24 @@ def _voltage_flavor_mark_layer(family: str, voltage_flavor: str) -> Any:
 
 
 def _voltage_flavor_layer_params(family: str, voltage_flavor: str) -> dict[str, Any]:
-    """Hidden ``voltage_flavor_mark_*``/``voltage_flavor_extra_mark_*`` params
-    for ``voltage_flavor`` (``""`` or an unresolved name: ``present=False``)."""
+    """Hidden ``voltage_flavor_mark_*``/``voltage_flavor_extra_mark_*`` params;
+    raises :class:`GenError` for an unknown name on a tabled family (#8622)."""
     import klayout.db as kdb
 
-    mark, extra = (
-        (
-            _voltage_flavor_mark_layer(family, voltage_flavor),
-            _voltage_flavor_extra_mark_layer(family, voltage_flavor),
+    flavors = _PDK_VOLTAGE_FLAVOR_LAYERS.get(family)
+    if voltage_flavor and flavors and voltage_flavor not in flavors:
+        raise GenError(
+            f"params.voltage_flavor '{voltage_flavor}' is not a recognised "
+            f"voltage flavour for PDK family '{family}' -- accepted names: "
+            f"{', '.join(sorted(flavors))}"
         )
+    mark = (
+        _voltage_flavor_mark_layer(family, voltage_flavor) if voltage_flavor else None
+    )
+    extra = (
+        _voltage_flavor_extra_mark_layer(family, voltage_flavor)
         if voltage_flavor
-        else (None, None)
+        else None
     )
     return {
         "voltage_flavor_mark_layer": mark or kdb.LayerInfo(0, 0),
@@ -1953,8 +1947,11 @@ def _device_layer_params(
     # never drawn on its own.
     metal_label = _role_layer_info(family, "metal_label") if well_tap_implant else None
     voltage_flavor = params.get("voltage_flavor", "")
+    flavor_params = _voltage_flavor_layer_params(family, voltage_flavor)
     voltage_flavor_mark = (
-        _voltage_flavor_mark_layer(family, voltage_flavor) if voltage_flavor else None
+        flavor_params["voltage_flavor_mark_layer"]
+        if flavor_params["voltage_flavor_mark_present"]
+        else None
     )
     if (family, voltage_flavor) in _NFET_ONLY_VOLTAGE_FLAVORS and (
         params.get("flavor", "nfet") != "nfet"
@@ -2008,7 +2005,7 @@ def _device_layer_params(
             metal_label if metal_label is not None else kdb.LayerInfo(0, 0)
         ),
         "metal_label_present": metal_label is not None,
-        **_voltage_flavor_layer_params(family, voltage_flavor),
+        **flavor_params,
         "voltage_flavor_mark_margin_um": _voltage_flavor_mark_margin_um(family),
         "gate_pad_clearance_um": _gate_pad_clearance_um(family),
         "contact_gate_offset_um": _contact_gate_extra_offset_um(family),

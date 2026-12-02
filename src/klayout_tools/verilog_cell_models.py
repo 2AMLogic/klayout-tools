@@ -14,6 +14,7 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+from ._verilog_netlist_expr import ParsedVerilogModule
 from .verilog_netlist import VerilogNetlistError, parse_gate_level_verilog
 
 ErrorFactory = Callable[[str], Exception]
@@ -284,7 +285,7 @@ def load_cell_models(
 
 def load_flat_modules(
     netlist_path: str, *, error_cls: ErrorFactory
-) -> list[dict[str, Any]]:
+) -> list[ParsedVerilogModule]:
     text = read_text(netlist_path, "netlist", error_cls=error_cls)
     try:
         return parse_gate_level_verilog(text)
@@ -293,12 +294,12 @@ def load_flat_modules(
 
 
 def select_top_module(
-    modules: list[dict[str, Any]],
+    modules: list[ParsedVerilogModule],
     top: str | None,
     *,
     error_cls: ErrorFactory,
-) -> tuple[dict[str, Any], set[str]]:
-    by_name = {str(m["name"]): m for m in modules}
+) -> tuple[ParsedVerilogModule, set[str]]:
+    by_name = {m["name"]: m for m in modules}
     if top is None:
         if len(modules) != 1:
             raise error_cls(
@@ -312,7 +313,7 @@ def select_top_module(
 
 
 def reject_hierarchical_instances(
-    module: dict[str, Any],
+    module: ParsedVerilogModule,
     netlist_modules: set[str],
     models: dict[str, CellModel],
     *,

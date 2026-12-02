@@ -78,16 +78,9 @@ def _read_layout_record(path: Path, directory: Path) -> Any:
     return None
 
 
-def pointed_run_layout(pointer: Path, repo_dir: Path) -> Path | None:
-    if not file_within(pointer, repo_dir):
-        return None
+def run_layout(run_dir: Path) -> Path | None:
+    """Pick the stream of an already-resolved run directory, or None."""
     try:
-        run = Path(pointer.read_text(encoding="utf-8").strip())
-        if not run.parts or run.is_absolute() or ".." in run.parts:
-            return None
-        run_dir = pointer.parent / run
-        if not run_dir.resolve(strict=True).is_relative_to(repo_dir.resolve()):
-            return None
         candidates = [
             path
             for path in run_dir.iterdir()

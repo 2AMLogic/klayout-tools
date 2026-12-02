@@ -1,14 +1,16 @@
 # `klt array-check`
 
-Assert **structural regularity of a cell array**: layer-by-layer mirror or
-translation symmetry, and abutment of the unit-cell placements at a declared
-pitch and count. Purely geometric; no extraction, netlist or deck.
+Check layer symmetry, single-cell abutment, or the placement of an ordered
+row of different unit cells in a GDSII or OASIS layout.
 
 ```
-klt array-check <file> [--cell <name>] [--layers <json> (--mirror-axis x|y --at <um> | --translate dx,dy)] [--tolerance <um>] [--pitch <um> --count <n> [--direction x|y]] [--top <cell>] [--format text|json]
+klt array-check <file> [--cell <name>] [--layers <json> (--mirror-axis x|y --at <um> | --translate dx,dy)] [--pitch <um> --count <n>]
+klt array-check <file> --cells <names> --pitch <um> [--orientation r0|same]
 ```
 
-At least one check must be requested; both may run in one invocation.
+Both forms accept `--direction x|y`, `--tolerance <um>`, `--top <cell>`,
+and `--format text|json`. Request at least one check. Symmetry can run
+alongside either placement check.
 
 ## Symmetry
 
@@ -61,6 +63,45 @@ placement of the unit cell are skipped; none at all exits `1`.
 | `count` | a lane holds a different number of placements than `--count` |
 | `length` | a lane's extent differs from `(count - 1) x pitch + width` |
 
+## Mixed-cell rows
+
+For a resistor string with three different lengths, check the placement origins
+at `(0, 0)`, `(0, -3.6)` and `(0, -7.2)` µm with
+
+```sh
+klt array-check stack.gds --top stack --cells R5.0,R7.685,R27 --pitch 3.6 --direction y --format json
+```
+
+`--cells` lists the slots in order. Separate names with commas, repeat the
+flag, or use both. Repeat a name for each expected instance, as in
+`--cells DUM,R1,R2,DUM`. Each row must follow that sequence in either
+increasing or decreasing coordinates along `--direction` (default `x`).
+`--pitch` is the positive distance in µm between consecutive origins.
+
+The check composes instance transforms through the hierarchy, including
+each member of an instance array. Cells may have different sizes or be empty.
+The default `--orientation r0` requires zero rotation, no mirror and unit
+magnification. With `--orientation same`, all three must match the first
+placement. `--tolerance` applies only to distances and defaults to zero.
+
+Each selected top containing any of the named placements is checked as one
+row. A known cell missing from one such top produces a count violation if it
+appears in another selected top. An unknown name, a name with no placement
+across all selected tops, or an empty list entry exits `1`. Use `--top` to
+select a particular row. `--cell` and `--count` are incompatible with
+`--cells`. Only a row request accepts `--orientation`.
+
+Row violations carry `rule: "array.row"`, `check: "row"`, the checked top
+in `cell`, and a bounding box in µm. An empty instance is marked at its origin.
+
+| `kind` | Meaning | Values reported |
+| ------ | ------- | --------------- |
+| `count` | Wrong number of placements for a named cell | `measured` and `expected` counts |
+| `order` | A slot contains a different cell after comparing both directions. Reported when counts match. | `measured` and `expected` cell names |
+| `orientation` | The placement differs in rotation, mirror or magnification | `measured` and `expected` transforms, with displacement omitted |
+| `axis` | Perpendicular drift from the first origin exceeds tolerance | Signed `measured_um` offset and `expected_um: 0.0` |
+| `pitch` | Consecutive origins coincide along the axis or their spacing differs from pitch by more than the tolerance | Absolute advance in `measured_um` and declared pitch in `expected_um` |
+
 ## JSON schema (the contract)
 
 Emitted through the shared envelope (`docs/json-contract.md`).
@@ -71,6 +112,8 @@ Emitted through the shared envelope (`docs/json-contract.md`).
   "file": {"path": "column.gds", "scope": "repo"},
   "layers": [[68, 20]],
   "cell": "BIT",
+  "cells": null,
+  "orientation": null,
   "mirror_axis": "x",
   "at_um": 10.0,
   "translate_um": null,
@@ -84,10 +127,10 @@ Emitted through the shared envelope (`docs/json-contract.md`).
   "violation_count": 1,
   "violations": [
     {
-      "rule": "array.symmetry_residual | array.abutment",
+      "rule": "array.symmetry_residual | array.abutment | array.row",
       "description": "layer 68/20 differs under mirror about x = 10.0 um",
-      "check": "symmetry | abutment",
-      "kind": "mirror | translation | gap | overlap | pitch | count | length",
+      "check": "symmetry | abutment | row",
+      "kind": "mirror | translation | gap | overlap | pitch | count | length | order | axis | orientation",
       "layer": "68/20",
       "cell": "TOP",
       "bbox": {"left": 12.0, "bottom": 3.0, "right": 14.0, "top": 5.0,
@@ -110,12 +153,14 @@ Emitted through the shared envelope (`docs/json-contract.md`).
 | ----------------- | ----------------------- | ----------- |
 | `schema_version`  | integer                 | `2`. Version 2 (issue #5788): `file` was re-shaped from the raw input string to the `{path, scope}` envelope; the `provenance` block was added additively and carries no bump of its own. |
 | `file`            | object                  | The checked layout, as the committable `{"path", "scope"}` envelope: `scope: "repo"` with a repo-relative POSIX `path` when the layout lives inside the repo the invocation resolved, `{"path": null, "scope": "external"}` when it does not. The producing host's absolute path is never echoed; pin an external input by `provenance.input.content_hash` instead. |
-| `layers`          | array \| null           | The checked layer set as `[layer, datatype]` pairs; `null` for a pure abutment request. |
+| `layers`          | array \| null           | The checked layer set as `[layer, datatype]` pairs; `null` when no layer set was supplied. |
 | `cell`            | string \| null          | `--cell` as given (the flattened root for symmetry, the unit cell for abutment). |
-| `mirror_axis` / `at_um` / `translate_um` | string \| number \| array \| null | The symmetry request echoed back; the two `null` when only abutment ran. |
+| `cells`           | array \| null            | Ordered row slots, including repeated names. Added in schema v2. |
+| `orientation`     | string \| null           | Row orientation policy (`r0` or `same`). Both `cells` and `orientation` are `null` outside row mode. |
+| `mirror_axis` / `at_um` / `translate_um` | string \| number \| array \| null | The symmetry request echoed back; unused fields are `null`. |
 | `tolerance_um`    | number (float)          | As given (default `0.0`). |
-| `pitch_um` / `count` / `direction` | number \| integer \| string \| null | The abutment request echoed back; `direction` is `null` when `--pitch` was not given. |
-| `lanes`           | integer \| null         | Number of lanes the placements were grouped into (ordered by the lane's perpendicular low coordinate); `null` when `--pitch` was not given. A 4x3 grid checked along `x` reads as 3 lanes of 4. With several top cells it is the **sum** over the tops checked, while each violation's `lane` restarts at 0 in every top (tell them apart by the violation's `cell`). |
+| `pitch_um` / `count` / `direction` | number \| integer \| string \| null | The placement request echoed back (`count` is `null` for rows); `direction` is `null` when `--pitch` was not given. |
+| `lanes`           | integer \| null         | Number of lanes the placements were grouped into (ordered by the lane's perpendicular low coordinate); `null` unless abutment ran. A 4x3 grid checked along `x` reads as 3 lanes of 4. With several top cells it is the **sum** over the tops checked, while each violation's `lane` restarts at 0 in every top (tell them apart by the violation's `cell`). |
 | `dbu_um`          | number (float)          | Database unit in micrometres. |
 | `status`          | string                  | `clean` \| `violated` — the verdict. Gate on this, not the exit code. |
 | `violation_count` | integer                 | Number of violations. |
@@ -144,15 +189,14 @@ Gate on `status`, not the exit code.
 
 | Code | Meaning |
 | ---- | ------- |
-| `0`  | Ran successfully -- symmetric / abutting as declared. |
-| `1`  | Failed to run -- bad layout file, no check requested, empty `--layers`, unknown `--cell`/`--top`, bad `--pitch`/`--count`/`--tolerance`/`--translate`. |
-| `2`  | Usage error (bad `--format`, `--mirror-axis`, `--direction`) -- from argparse. |
+| `0`  | Ran successfully -- all requested checks passed. |
+| `1`  | Failed to run -- bad layout file, no check requested, empty `--layers`, invalid row request, unknown `--cell`/`--top`, bad `--pitch`/`--count`/`--tolerance`/`--translate`. |
+| `2`  | Usage error (bad `--format`, `--mirror-axis`, `--direction` or `--orientation` choice) -- from argparse. |
 | `3`  | Ran successfully, at least one violation. |
 
 ## Not covered
 
 - Keep-out of device layers under pads (use `klt keepout-check --region`).
 - Net-level (electrical) symmetry or matching; rotational symmetry.
-- Perpendicular alignment of placements: lanes are keyed on the perpendicular
-  extent, but whether the lanes are themselves evenly pitched is not checked
-  (the 2-D gap/overlap question is `klt seam-check --tiling`).
+- Spacing between parallel rows in a 2-D array. For gap and overlap checks
+  across tile boundaries, see `klt seam-check --tiling`.
