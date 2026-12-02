@@ -31,12 +31,10 @@ binary-engine contract of ``docs/cli/drc.md`` (issue #5660):
 
 The application is selected and probed exactly as ``--engine klayout``
 selects and probes it (``--klayout-binary``, ``$KLT_KLAYOUT_BINARY``,
-``klayout`` on ``PATH``; ``<binary> -v``). That logic is mirrored here rather
-than imported from :mod:`klayout_tools.drc_klayout_app` because
-``import-boundaries.json`` keeps verb groups self-contained -- the reason
-that module gives for not importing across the ``drc`` -> ``_provenance``
-edge. ``tests/test_env_provenance_check_engine.py`` pins the mirror to the
-original.
+``klayout`` on ``PATH``; ``<binary> -v`` within
+``$KLT_KLAYOUT_PROBE_TIMEOUT_S``): both import the one implementation in the
+``shared-core`` module :mod:`klayout_tools.klayout_app` (issue #8726), so no
+``env_provenance`` -> ``drc`` verb-group edge is needed.
 
 Fail closed: exit ``0`` only when every file's engine comparison is
 ``match``. A report that records no engine version (``unrecorded``) and a
@@ -47,14 +45,11 @@ a gate that passes when nothing could be compared is not a gate.
 from __future__ import annotations
 
 import os
-import re
 import shutil
-import subprocess
 from collections.abc import Iterable, Mapping
 from typing import Any, NamedTuple
 
-from . import build_identity
-from ._paths import resolve_tool_binary
+from . import build_identity, klayout_app
 from .env_provenance import (
     LEAKS_FOUND_EXIT_CODE,
     SCHEMA_VERSION,
@@ -84,16 +79,6 @@ _SEVERITY = (MISMATCH, UNRECORDED, UNRESOLVED)
 WHEEL_ENGINE = "wheel"
 BINARY_ENGINE = "binary"
 
-#: The override ``--engine klayout`` honours (mirrors
-#: ``drc_klayout_app.KLAYOUT_BINARY_ENV_VAR``), so the application compared
-#: here is the one a re-run would launch.
-KLAYOUT_BINARY_ENV_VAR = "KLT_KLAYOUT_BINARY"
-
-#: Mirrors ``drc_klayout_app.KLAYOUT_VERSION_PROBE_TIMEOUT_S`` and its
-#: ``_REPORTED_VERSION_RE``: the first dotted version token of ``klayout -v``.
-_PROBE_TIMEOUT_S = 15.0
-_REPORTED_VERSION_RE = re.compile(r"\d+(?:\.\d+)+")
-
 
 def _reinstall_spec() -> str | None:
     """The running build's ``klt_reinstall_spec`` -- the value
@@ -117,47 +102,21 @@ def _wheel_pin(version: str) -> str:
 
 
 def _selected_klayout_binary(klayout_binary: str | None) -> tuple[str, str | None]:
-    """``(executable, override_path)`` -- the mirror of
-    ``drc_klayout_app._resolve_klayout_executable``. No override in force
-    means the bare ``klayout`` a deck launch looks up on ``PATH``; an override
-    that is not runnable raises :class:`EnvironmentProvenanceError` naming
-    its source and never falls back to ``PATH``."""
-    if not klayout_binary and not os.environ.get(KLAYOUT_BINARY_ENV_VAR):
-        return "klayout", None
-    resolved = resolve_tool_binary(
-        "klayout",
-        {"klayout_binary": klayout_binary},
-        option_key="klayout_binary",
-        option_label="--klayout-binary",
-        env_var=KLAYOUT_BINARY_ENV_VAR,
-        request_dir=os.getcwd(),
-        fallback_names=("klayout",),
-        error_cls=EnvironmentProvenanceError,
-        install_hint="Install the standalone KLayout application.",
+    """``(executable, override_path)`` -- the shared-core selection
+    ``--engine klayout`` uses (issue #8726). No override in force means the
+    bare ``klayout`` a deck launch looks up on ``PATH``; an override that is
+    not runnable raises :class:`EnvironmentProvenanceError` naming its
+    source and never falls back to ``PATH``."""
+    return klayout_app.resolve_klayout_executable(
+        klayout_binary, error_cls=EnvironmentProvenanceError
     )
-    assert resolved is not None
-    return resolved, resolved
 
 
-def _klayout_app_version(binary: str) -> str | None:
-    """The standalone application's own reported version token
-    (``<binary> -v``), or ``None`` if unresolvable -- never raises. The
-    mirror of ``drc_klayout_app._klayout_app_version``, which records
-    ``provenance.klayout_version`` for ``--engine klayout``."""
-    try:
-        probe = subprocess.run(
-            [binary, "-v"],
-            capture_output=True,
-            text=True,
-            timeout=_PROBE_TIMEOUT_S,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    if probe.returncode != 0:
-        return None
-    output = ((probe.stdout or "") + "\n" + (probe.stderr or "")).strip()
-    match = _REPORTED_VERSION_RE.search(output)
-    return match.group(0) if match else None
+#: The standalone application's own reported ``-v`` version token, or
+#: ``None`` -- the very probe ``--engine klayout`` records as
+#: ``provenance.klayout_version``, budget ``$KLT_KLAYOUT_PROBE_TIMEOUT_S``
+#: included. A module-level binding so tests can substitute it.
+_klayout_app_version = klayout_app.klayout_app_version
 
 
 def _version(value: Any) -> str | None:
@@ -348,7 +307,11 @@ def check_engine_files(
 
     binary: str | None = None
     binary_version: str | None = None
-    if needs_binary or klayout_binary or os.environ.get(KLAYOUT_BINARY_ENV_VAR):
+    if (
+        needs_binary
+        or klayout_binary
+        or os.environ.get(klayout_app.KLAYOUT_BINARY_ENV_VAR)
+    ):
         executable, _override = _selected_klayout_binary(klayout_binary)
         if needs_binary:
             binary = shutil.which(executable) or executable
