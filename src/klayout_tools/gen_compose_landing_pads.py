@@ -310,6 +310,41 @@ def _landing_pad_box(
     return kdb.Box(cx - half, cy - half, cx + half, cy + half)
 
 
+def _pad_spacing_allows_climb(
+    drops: list[dict[str, Any]],
+    layer: tuple[int, int] | None,
+    sizes: _LandingPadSideResolver,
+    dbu: float,
+    other_region: Any,
+    spacing_dbu: int,
+) -> bool:
+    """Preserve the router's nominal-pad spacing boundary (#8819).
+
+    Before diagnostics used the writer's outward-rounded box, a spacing miss
+    could climb if the nominal pads all cleared the neighbour (a backbone
+    miss), or if any nominal pad overlapped it. Only the gap between those
+    cases kept the leg on its plane. Use the original nearest-grid boxes for
+    that decision, including its default floor on non-minimal landings.
+    """
+    import klayout.db as kdb
+
+    def nominal_side(pad_layer, via, drop):
+        side = sizes.drawn_side(pad_layer, via, drop)
+        if getattr(sizes, "minimal_ladder", False) and _pad_is_intermediate(
+            drop, pad_layer
+        ):
+            return side
+        return max(_VIA_LANDING_SIZE_UM, side)
+
+    pads = kdb.Region()
+    for drop in drops:
+        if layer in (drop.get("landing_layers") or ()):
+            pads.insert(_landing_pad_box(drop, layer, dbu, nominal_side, None))
+    if not (pads & other_region).is_empty():
+        return True
+    return (pads.sized(spacing_dbu) & other_region).is_empty()
+
+
 def _drawn_leg_intermediate_pad_regions(
     via_drops: list[dict[str, Any]],
     dbu: float,

@@ -19,6 +19,7 @@ import pytest
 
 from klayout_tools import gen_compose_landing_pads as pads
 from klayout_tools.gen_compose import _VIA_LANDING_SIZE_UM, compose
+from klayout_tools.gen_compose_pad_conflicts import _leg_route_conflict
 from klayout_tools.gen_compose_routing import drawn_leg_footprint_region
 from test_gen_compose import _isolate as _isolate
 from test_gen_compose_pad_block_contact import _cell_strip_request
@@ -65,7 +66,7 @@ def test_backbone_only_spacing_miss_is_not_blamed_on_an_overridden_pad():
     assert (_region(_DRAWN_PAD).sized(140) & neighbour).is_empty()
     assert not (candidate.sized(140) & neighbour).is_empty()
 
-    reason = pads._leg_conflict_message(
+    conflict = _leg_route_conflict(
         "sky130A",
         [_drop()],
         _MET1,
@@ -77,8 +78,10 @@ def test_backbone_only_spacing_miss_is_not_blamed_on_an_overridden_pad():
         _spacing_lookup,
         True,
     )
-    # Still rejected -- as the backbone's own spacing miss, not the pad's.
-    assert reason == (
+    # The nominal 0.42um pad misses spacing. Keep the leg on its plane even
+    # though only the backbone accounts for the violation in the drawn layout.
+    assert conflict.climbable is False
+    assert conflict.reason == (
         "comes within 0.14um of already-routed net 'other' -- closer "
         "than the resolved deck's own 'met1.space.1' minimum same-layer "
         "spacing rule (no literal overlap, but still a real "
@@ -98,6 +101,31 @@ def test_backbone_only_spacing_miss_is_not_blamed_on_an_overridden_pad():
         )
         is None
     )
+
+
+@pytest.mark.parametrize("minimal", [False, True], ids=["override", "minimal-ladder"])
+def test_spacing_miss_inside_the_default_pad_keeps_its_retry_policy(minimal):
+    # Both modes draw 0.32um. Only the override had a nominal 0.42um pad,
+    # which overlapped this neighbour and allowed a retry on a higher plane.
+    sizes = pads._make_landing_pad_side_um(
+        "sky130A", None if minimal else _OVERRIDE_UM, minimal_ladder=minimal
+    )
+    drop = _drop(landing_layers=(_MET1, _MET2), terminal_landing_layers=(_MET2,))
+    conflict = _leg_route_conflict(
+        "sky130A",
+        [drop],
+        _MET1,
+        "other",
+        _region(_DRAWN_PAD),
+        _region(kdb.Box(1180, 950, 1200, 1050)),
+        _DBU,
+        sizes,
+        _spacing_lookup,
+        True,
+    )
+    assert "0.32um square at (1, 1)" in conflict.reason
+    assert "sits 0.34um (terminal pitch, centre-to-centre)" in conflict.reason
+    assert conflict.climbable is (not minimal)
 
 
 def test_neighbour_inside_the_drawn_pad_is_named_at_its_real_size():
@@ -164,11 +192,22 @@ def test_spacing_pitch_is_measured_from_the_drawn_pad():
 
 
 @pytest.mark.parametrize("pinned", [False, True], ids=["automatic", "pinned-met1"])
-def test_pad_spacing_retries_on_met2_unless_the_net_pins_met1(tmp_path, pinned):
+@pytest.mark.parametrize(
+    ("override", "a_y", "pad_size", "pitch", "auto_routes"),
+    [
+        (None, 5.33, "0.42", "0.54", False),
+        (0.5, 5.35, "0.5", "0.6", False),
+        (0.421, 5.35, "0.422", "0.561", True),
+    ],
+    ids=["default", "large-override", "rounds-outward"],
+)
+def test_pad_spacing_preserves_automatic_and_pinned_routes(
+    tmp_path, pinned, override, a_y, pad_size, pitch, auto_routes
+):
     strip = (0, 0, 1, 0.14)
     specs = {
-        "a1": (_MET1, strip, (1, 0.07), 0, (3, 5.35)),
-        "a2": (_MET1, strip, (0, 0.07), 180, (14, 5.35)),
+        "a1": (_MET1, strip, (1, 0.07), 0, (3, a_y)),
+        "a2": (_MET1, strip, (0, 0.07), 180, (14, a_y)),
         "b1": (_MET2, strip, (1, 0.07), 0, (9, 4.93)),
         "b2": (_MET2, strip, (0, 0.07), 180, (24, 4.93)),
     }
@@ -185,23 +224,22 @@ def test_pad_spacing_retries_on_met2_unless_the_net_pins_met1(tmp_path, pinned):
     if pinned:
         nets[1]["layer_role"] = "metal2"  # sky130A met1
     request = _cell_strip_request(tmp_path, specs, nets)
-    # B's pad rounds to 0.422um. Its top edge at 5.211um leaves only
-    # 0.139um to A's met1 backbone, one DBU short of met1.space.1.
-    request["routing"]["landing_pad_size_um"] = 0.421
+    if override is not None:
+        request["routing"]["landing_pad_size_um"] = override
     result = compose(request, request_dir=str(tmp_path))
-    if pinned:
-        assert result["unrouted_nets"] == ["B"]
-        reason = result["nets"][1]["legs"][0]["reason"]
-        assert "0.422um square at (10, 5) on layer (68, 20)" in reason
-        assert "sits 0.561um (terminal pitch, centre-to-centre)" in reason
+    layout = kdb.Layout()
+    layout.read(request["options"]["output"])
+    met2_shapes = layout.cell("top").shapes(layout.layer(*_MET2))
+    paths = [shape.bbox() for shape in met2_shapes.each() if shape.is_path()]
+    if auto_routes and not pinned:
+        assert result["unrouted_nets"] == []
+        assert paths == [kdb.Box(10000, 4930, 24000, 5070)]
     else:
-        assert result["unrouted_nets"] == [], result["nets"][1]["legs"][0]["reason"]
-        layout = kdb.Layout()
-        layout.read(request["options"]["output"])
-        met2_shapes = layout.cell("top").shapes(layout.layer(*_MET2))
-        assert [s.bbox() for s in met2_shapes.each() if s.is_path()] == [
-            kdb.Box(10000, 4930, 24000, 5070)
-        ]
+        assert result["unrouted_nets"] == ["B"]
+        assert paths == []
+        reason = result["nets"][1]["legs"][0]["reason"]
+        assert f"{pad_size}um square at (10, 5) on layer (68, 20)" in reason
+        assert f"sits {pitch}um (terminal pitch, centre-to-centre)" in reason
 
 
 @pytest.mark.parametrize(

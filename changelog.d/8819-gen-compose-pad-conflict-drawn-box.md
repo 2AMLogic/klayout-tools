@@ -5,6 +5,5 @@
   diagnostic now uses the writer's box for each drop. A backbone-only violation keeps the
   generic spacing message. A pad conflict names the drop that violates clearance and reports its
   drawn size, including deck floors and cut-array growth. Default and minimal-ladder pads keep
-  their existing sizing rules. When a landing pad misses the required spacing to an already-routed
-  net, the automatic router can retry the leg on a higher metal layer and complete a route that
-  previously failed. A net pinned to the conflicting layer still reports the pad-spacing violation.
+  their existing sizing rules. Automatic routing keeps the same higher-layer retries, including
+  when rounding the drawn box changes which part of the leg the diagnostic names.

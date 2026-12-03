@@ -101,7 +101,13 @@ def _conductive_contact_message(
     return f"shares a conductive edge with already-routed net '{other_net}'"
 
 
-def _leg_conflict_message(
+def _leg_conflict_message(*args: Any, **kwargs: Any) -> str | None:
+    """Return the diagnostic for callers that only consume the wording."""
+    conflict = _leg_route_conflict(*args, **kwargs)
+    return conflict.reason if conflict is not None else None
+
+
+def _leg_route_conflict(
     variant: str,
     via_drops: list[dict[str, Any]],
     cand_layer: tuple[int, int] | None,
@@ -112,7 +118,7 @@ def _leg_conflict_message(
     side_for_pair: Any,
     spacing_lookup: Any,
     check_spacing: bool,
-) -> str | None:
+) -> RouteConflict | None:
     """The overlap-or-spacing verdict for one (candidate, accepted) pair.
 
     Relocated verbatim from ``compose()``'s ``_leg_conflict`` loop body
@@ -151,14 +157,14 @@ def _leg_conflict_message(
                 spacing_lookup,
             )
             if reason is not None:
-                return reason
-        return f"crosses already-routed net '{other_net}'"
+                return RouteConflict(reason, other_net)
+        return RouteConflict(f"crosses already-routed net '{other_net}'", other_net)
     # The contact test runs on both entries and ahead of the spacing branch:
     # an electrical contact is a short whether or not the deck has a space
     # rule for the layer.
     contact = _conductive_contact_message(cand_region, other_region, other_net)
     if contact is not None:
-        return contact
+        return RouteConflict(contact, other_net)
     if not check_spacing:
         return None
     cand_spacing = spacing_lookup(cand_layer)
@@ -168,29 +174,33 @@ def _leg_conflict_message(
     cand_spacing_dbu = int(round(cand_spacing_um / dbu))
     if cand_spacing_dbu <= 0:
         return None
-    if not (cand_region.sized(cand_spacing_dbu) & other_region).is_empty():
-        reason = _landing_pad_conflict_reason(
-            variant,
-            via_drops,
-            cand_layer,
-            other_net,
-            other_region,
-            dbu,
-            side_for_pair,
-            spacing_lookup,
-            spacing_um=cand_spacing_um,
-        )
-        if reason is not None:
-            return reason
-        return (
-            f"comes within {cand_spacing_um:.4g}um of "
-            f"already-routed net '{other_net}' -- closer "
-            "than the resolved deck's own "
-            f"'{cand_rule_id}' minimum same-layer spacing "
-            "rule (no literal overlap, but still a real "
-            "`klt drc` violation on the composed layout)"
-        )
-    return None
+    if (cand_region.sized(cand_spacing_dbu) & other_region).is_empty():
+        return None
+
+    from .gen_compose_landing_pads import _pad_spacing_allows_climb
+
+    reason = _landing_pad_conflict_reason(
+        variant,
+        via_drops,
+        cand_layer,
+        other_net,
+        other_region,
+        dbu,
+        side_for_pair,
+        spacing_lookup,
+        spacing_um=cand_spacing_um,
+    ) or (
+        f"comes within {cand_spacing_um:.4g}um of "
+        f"already-routed net '{other_net}' -- closer "
+        "than the resolved deck's own "
+        f"'{cand_rule_id}' minimum same-layer spacing "
+        "rule (no literal overlap, but still a real "
+        "`klt drc` violation on the composed layout)"
+    )
+    climbable = _pad_spacing_allows_climb(
+        via_drops, cand_layer, side_for_pair, dbu, other_region, cand_spacing_dbu
+    )
+    return RouteConflict(reason, other_net, climbable)
 
 
 def _landing_pad_conflict_reason(
