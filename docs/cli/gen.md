@@ -1378,25 +1378,38 @@ by issue #1235) — body on `Metal1`/`Metal2`, marker `Metal1.res`/
 `Metal2.res` — but lands the opposite direction, *up* through `Via1`/`Via2`
 to `Metal2`/`Metal3`: sg13g2 has no `li1`-equivalent metal below `Metal1` (its
 `Cont` contact layer lands on poly/active, not on another routing metal), so
-"down" isn't available the way it is on sky130. `1`..`3` on gf180mcu (issue
-#1731) likewise draws `rm1`/`rm2`/`rm3`
-(`klayout_tools.decks.gf180mcu.EXTRACTION_DECK.resistors`, added by issue
-#1640) — body on `Metal1`/`Metal2`/`Metal3`, marker `metal1_res`/
-`metal2_res`/`metal3_res` — landing up through `Via1`/`Via2`/`Via3` to
-`Metal2`/`Metal3`/`Metal4`, for the same reason as sg13g2: gf180mcu's
-`Contact` layer lands `Metal1` on poly/active, not on another routing metal,
-so there is no metal level below `Metal1` either. gf180mcu's own
-`tm6k`/`tm9k`/`tm11k`/`tm30k` top-metal thickness family (body on `Metal5`)
-is deliberately not wired up as a fourth level — unlike `rm1`..`rm3`, it is
-itself caller-selectable via its own device flavour, which does not fit this
-mechanical per-level table without a separate design decision. `flavor` has
-no effect while `metal_level` is non-zero (none of these three families'
-drawn metal-resistor classes need an extra requires-mask, unlike the poly
-flavours above). No other family exposes a drawn metal-resistor device class
-today (nor do sg13g2's own `res_metal3`..`res_topmetal2`, still unrecognised
-by its extraction deck, nor gf180mcu's `tm*` family, deliberately out of
-scope above), so a non-zero `metal_level` on sg13cmos5l, `3`..`5` on sg13g2,
-or `4`..`5` on gf180mcu, raises a clear error.
+"down" isn't available the way it is on sky130. `1`..`4` on gf180mcu (issues
+#1731, #8363) likewise draws `rm1`..`rm4`
+(`klayout_tools.decks.gf180mcu.EXTRACTION_DECK.resistors`, added by issues
+#1640/#8354) — body on `Metal1`..`Metal4`, marker `metal1_res`..`metal4_res`
+— landing up through `Via1`..`Via4` to `Metal2`..`Metal5`, for the same
+reason as sg13g2: gf180mcu's `Contact` layer lands `Metal1` on poly/active,
+not on another routing metal, so there is no metal level below `Metal1`
+either.
+
+**`metal_level=4` (`rm4`) is valid on the 5LM stack only** — `gf180mcuC`
+(9K) and `gf180mcuD` (11K). On `gf180mcuA` (3LM, no `Metal4` at all) and
+`gf180mcuB` (4LM) the request is refused with an error naming the variant and
+the 5LM requirement, before any output file is written: on the native 4LM
+stack the *same* `Metal4` strip is the top metal and extracts as `tm11k`, not
+`rm4` — one six-square strip measured 0.24 Ω as `tm11k` on 4LM/11K and 0.54 Ω
+as `rm4` on 5LM (issue #8363) — so that case is not a supported way to draw
+`rm4`, and no stack-selection parameter is added (the resolved `pdk.variant`
+already says which stack applies). Levels `1`..`3` keep their geometry and
+ports on every variant.
+
+gf180mcu's own `tm6k`/`tm9k`/`tm11k`/`tm30k` top-metal thickness family (body
+on `Metal5`) is not a level: unlike `rm1`..`rm4`, it is itself
+caller-selectable via its own device flavour, which does not fit this
+mechanical per-level table without a separate design decision, so `5` still
+raises the "not a recognised metal-resistor level" error. `flavor` has no
+effect while `metal_level` is non-zero (none of these three families' drawn
+metal-resistor classes need an extra requires-mask, unlike the poly flavours
+above). No other family exposes a drawn metal-resistor device class today
+(nor do sg13g2's own `res_metal3`..`res_topmetal2`, still unrecognised by its
+extraction deck, nor gf180mcu's `tm*` family, out of scope above), so a
+non-zero `metal_level` on sg13cmos5l, `3`..`5` on sg13g2, or `5` on gf180mcu,
+raises a clear error.
 
 Every sky130 level but `met5` (sheet ρ 0.120/0.120/0.047/0.047/0.029 Ω/□ for
 `met1`..`met5` respectively — met1/met2 and met3/met4 deliberately share a
@@ -1412,13 +1425,42 @@ via enclosure (0.31µm), and wider unit-to-unit `spacing_um` (floored to
 1.6µm, both within a row and across a `rows` fold, with a `drc_hints.notes`
 entry when it widens the request) — every one of these is the generator's
 own internal geometry, resolved from the target PDK, never a caller-facing
-param. gf180mcu's three levels (`rm1`/`rm2`/`rm3`, sheet ρ 0.09 Ω/□ each) are
-a narrower version of the same exception: gf180mcu's `Via1`/`Via2`/`Via3`
-size rule (0.26µm) is itself stricter than the generic contact-size floor
-(0.22µm), so all three levels automatically draw a wider end via (0.26µm)
-than the generic default — no wider enclosure or spacing is needed at any
-gf180mcu level, so this is the only geometry difference from the generic
-case. `width_um` is the one exception across every family/level: like
+param. gf180mcu's four levels (`rm1`..`rm4`, sheet ρ 0.09 Ω/□ each) are
+a narrower version of the same exception: gf180mcu's `Via1`..`Via4` size
+rule (0.26µm, a fixed size) is itself stricter than the generic contact-size
+floor (0.22µm), so every level automatically draws a wider end via (0.26µm)
+than the generic default — no wider enclosure or spacing is needed at levels
+`1`..`3`, so this is their only geometry difference from the generic case.
+
+Level 4 adds one more, because its landing is `Metal5`, the 5LM *top* metal,
+whose native `MT.*` rules the curated deck cannot express (it only carries
+`metal5`'s generic 0.28µm width/space). On `gf180mcuC`/`gf180mcuD` each
+`Metal5` landing is therefore drawn at least **0.75µm in both dimensions**
+(the larger of native `MT.1`'s 0.44µm minimum width and the side of a square
+meeting `MT.4`'s 0.5625µm² minimum area), the `Metal4` end pad grows with it,
+the resistor body keeps the requested `width_um` (including 0.42µm), every pad
+edge is drawn on the 0.005µm manufacturing grid (the pad is centred on the body
+when the grid allows, otherwise its low edge rounds down — a 0.505µm body gets
+a 0.75µm pad from −0.125µm to 0.625µm — so a half step never leaves an edge off
+the grid or a pad under `MT.4`'s area). Neighbouring pads and folded rows
+keep at least 0.46µm clearance (`MT.2a`). Within a row, `spacing_um` rounds up
+to the next grid point when needed. For example, 0.5035µm draws a 0.505µm
+gap between units, including dummies. `drc_hints.min_spacing_um` reports the
+drawn gap, `drc_hints.notes` records any widening, and
+`drc_hints.foreign_clearance_um` reports 0.46µm.
+
+The Metal4 body must retain its requested dimensions on the 0.005µm grid.
+An off-grid `length_um` or `width_um` raises an error before writing GDS.
+The two pads of one unit also sit exactly `length_um` apart, so a length
+below 0.46µm raises an `MT.2a` error. Reported ports sit at the centre of
+each pad on `Metal4` and have the pad's drawn width.
+The values are shared with `klt gen-compose`'s own top-metal landing floors
+(`pdk_top_metal_floors`). Verify a level-4 array against the native
+runset (`klt drc --engine klayout --pdk gf180mcuC --deck-var
+decks=all,-density`), not the curated deck alone: a standalone cell also
+draws native die-density findings, which `decks=all,-density` omits — and
+which the report then grades `coverage_unknown` for exactly that reason.
+`width_um` is the one exception across every family/level: like
 `mos_array`'s `w_um`/`cap_array`'s `plate_w_um`, it is never auto-widened,
 so a `met5` request under `met5.width.1`'s own 1.6µm minimum is instead
 flagged via `drc_hints.notes`, not silently widened or rejected.
@@ -1497,7 +1539,7 @@ see the `met5` discussion above) rather than sourced from this flavour table.
 | `series`       | bool   | `false` | Join the `num` units end to end (`R<i>_B` to `R<i+1>_A`) with local-metal jumpers (issue #2997): one logical series resistor. Default `false` is byte-for-byte unchanged. See "Series strings" below. |
 | `runs`         | int    | `1`     | Draw **one** continuous serpentine poly body of `runs` parallel runs joined by poly bridges, with a contacted head at each end of the body, instead of straight units (issue #8605). An even number `>= 2`; `1` (default) is the unchanged straight-unit path, byte for byte. `length_um` is then the **total body length** (the netlist `L`), `spacing_um` the requested run-to-run gap. sky130 poly flavours only; requires `num = 1`, `dummy = 0`, `rows = 1`, `series = false`, `metal_level = 0` (`num`/`dummy` default to that when `runs > 1` and they are not set). See "Single-body serpentine" below. |
 | `flavor`       | string | `"generic"` | Poly-resistor flavour / recognised device class: `"generic"` (base sheet-rho — `res_generic_po` on sky130, `ppolyf_u` on gf180mcu, `rsil` on sg13g2/sg13cmos5l — also reachable on both as `"rsil"`); on sky130, `"high"` (`res_high_po`) / `"xhigh"` (`res_xhigh_po`); on gf180mcu, `"1k"` / `"2k"` / `"3k"` (`ppolyf_u_1k`/`_2k`/`_3k`, 1000/2000/3000 Ω/□ — pair with `klt extract --deck-option poly_res=<value>`); on sg13g2/sg13cmos5l, `"rppd"` (260 Ω/□) / `"rhigh"` (1360 Ω/□). Must be a flavour the resolved PDK family exposes. Ignored when `metal_level` is non-zero. |
-| `metal_level`  | int    | `0`     | Draw a metal-layer resistor body instead of poly: `0` (default) draws the original poly-body resistor selected by `flavor`; `1`..`5` on sky130 draws that level's `res_generic_mN` device (`met1`..`met5`) instead (issue #1639); `1`..`2` on sg13g2 draws `res_metal1`/`res_metal2` (`Metal1`/`Metal2`) instead (issue #1758); `1`..`3` on gf180mcu draws `rm1`/`rm2`/`rm3` (`Metal1`/`Metal2`/`Metal3`) instead (issue #1731). Must be between `0` and `5`; a level a resolved PDK family does not expose (every non-zero value on sg13cmos5l, `3`..`5` on sg13g2, or `4`..`5` on gf180mcu, today) raises a clear error. |
+| `metal_level`  | int    | `0`     | Draw a metal-layer resistor body instead of poly: `0` (default) draws the original poly-body resistor selected by `flavor`; `1`..`5` on sky130 draws that level's `res_generic_mN` device (`met1`..`met5`) instead (issue #1639); `1`..`2` on sg13g2 draws `res_metal1`/`res_metal2` (`Metal1`/`Metal2`) instead (issue #1758); `1`..`4` on gf180mcu draws `rm1`..`rm4` (`Metal1`..`Metal4`) instead (issues #1731, #8363) — level `4` (`rm4`, landing on `Metal5`) is valid on the 5LM variants `gf180mcuC`/`gf180mcuD` only and is refused on `gf180mcuA`/`gf180mcuB` before any output is written (on 4LM the same `Metal4` strip extracts as `tm11k`). Must be between `0` and `5`; a level a resolved PDK family does not expose (every non-zero value on sg13cmos5l, `3`..`5` on sg13g2, or `5` on gf180mcu, today) raises a clear error. |
 
 ### `cap_array` (MiM capacitor array, issue #1117)
 
