@@ -145,20 +145,19 @@ def _leg_route_conflict(
     spacing miss it used to be caught as.
     """
     if not (cand_region & other_region).is_empty():
-        if not check_spacing:
-            reason = _landing_pad_conflict_reason(
-                variant,
-                via_drops,
-                cand_layer,
-                other_net,
-                other_region,
-                dbu,
-                side_for_pair,
-                spacing_lookup,
-            )
-            if reason is not None:
-                return RouteConflict(reason, other_net)
-        return RouteConflict(f"crosses already-routed net '{other_net}'", other_net)
+        pad_reason = _landing_pad_conflict_reason(
+            variant,
+            via_drops,
+            cand_layer,
+            other_net,
+            other_region,
+            dbu,
+            side_for_pair,
+            spacing_lookup,
+        )
+        return RouteConflict(
+            pad_reason or f"crosses already-routed net '{other_net}'", other_net
+        )
     # The contact test runs on both entries and ahead of the spacing branch:
     # an electrical contact is a short whether or not the deck has a space
     # rule for the layer.
@@ -216,17 +215,9 @@ def _landing_pad_conflict_reason(
 ) -> str | None:
     """The named pad-vs-pitch rejection (issue #5803), or ``None``.
 
-    Called from ``compose()``'s ``_leg_conflict`` when a candidate leg's
-    conflict against an already-accepted net involves a landing pad this
-    leg draws on ``pad_layer`` -- either a literal overlap (the
-    intermediate/far pad entries #1913 compare overlap-only, on a plane
-    neither net's primary layer names) or a spacing-rule fire on the
-    primary entry whose region mixes the backbone with a route-layer pad.
-    Today both surface as a generic "crosses/comes within already-routed
-    net ..." message that reads as a *backbone* problem, sending the caller
-    to fix width/waypoints when the binding constraint is the pad
-    footprint vs the neighbouring terminal's pitch -- the compatibility
-    wall #5803 records.
+    A landing pad on any routing layer can overlap an already-accepted
+    net. The primary layer's candidate region also includes the backbone,
+    so check each drawn pad before attributing the conflict to it.
 
     ``spacing_um`` selects the mode: ``None`` (overlap) requires the pad
     itself to literally intersect ``other_region``; a spacing threshold
@@ -295,8 +286,7 @@ def _landing_pad_conflict_reason(
     need_um = side_um + (spacing[0] if spacing is not None else 0.0)
     if pitch_um <= 1e-9:
         conflict = (
-            f"overlaps already-routed net '{other_net}' on that plane -- "
-            "the two terminals' pads touch outright (pitch 0um)"
+            f"overlaps already-routed net '{other_net}' on that plane (pitch 0um)"
         )
     else:
         conflict = (

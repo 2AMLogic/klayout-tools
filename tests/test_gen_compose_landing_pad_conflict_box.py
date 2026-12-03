@@ -170,6 +170,25 @@ def test_neighbour_clearing_the_drawn_pad_is_no_pad_conflict():
     )
 
 
+def test_primary_backbone_overlap_keeps_the_crossing_diagnostic():
+    sizes = pads._make_landing_pad_side_um("sky130A", _OVERRIDE_UM)
+    candidate = _region(_DRAWN_PAD, kdb.Box(1000, 930, 2000, 1070))
+    # The neighbour overlaps the backbone and is 0.02um clear of the pad.
+    reason = pads._leg_conflict_message(
+        "sky130A",
+        [_drop()],
+        _MET1,
+        "other",
+        candidate,
+        _region(kdb.Box(1180, 950, 1200, 1050)),
+        _DBU,
+        sizes,
+        _spacing_lookup,
+        check_spacing=True,
+    )
+    assert reason == "crosses already-routed net 'other'"
+
+
 def test_spacing_pitch_is_measured_from_the_drawn_pad():
     sizes = pads._make_landing_pad_side_um("sky130A", _OVERRIDE_UM)
     near = _region(kdb.Box(1250, 950, 1300, 1050))  # 0.09um off the drawn pad
@@ -195,13 +214,20 @@ def test_spacing_pitch_is_measured_from_the_drawn_pad():
 @pytest.mark.parametrize(
     ("override", "a_y", "pad_size", "pitch", "auto_routes"),
     [
-        (None, 5.33, "0.42", "0.54", False),
-        (0.5, 5.35, "0.5", "0.6", False),
-        (0.421, 5.35, "0.422", "0.561", True),
+        (None, 5.33, "0.42", "sits 0.54um (terminal pitch, centre-to-centre)", False),
+        (0.5, 5.35, "0.5", "sits 0.6um (terminal pitch, centre-to-centre)", False),
+        (0.421, 5.35, "0.422", "sits 0.561um (terminal pitch, centre-to-centre)", True),
+        (
+            0.32,
+            5.14,
+            "0.32",
+            "overlaps already-routed net 'A' on that plane (pitch 0um)",
+            True,
+        ),
     ],
-    ids=["default", "large-override", "rounds-outward"],
+    ids=["default", "large-override", "rounds-outward", "primary-overlap"],
 )
-def test_pad_spacing_preserves_automatic_and_pinned_routes(
+def test_pad_conflict_preserves_automatic_and_pinned_routes(
     tmp_path, pinned, override, a_y, pad_size, pitch, auto_routes
 ):
     strip = (0, 0, 1, 0.14)
@@ -239,7 +265,7 @@ def test_pad_spacing_preserves_automatic_and_pinned_routes(
         assert paths == []
         reason = result["nets"][1]["legs"][0]["reason"]
         assert f"{pad_size}um square at (10, 5) on layer (68, 20)" in reason
-        assert f"sits {pitch}um (terminal pitch, centre-to-centre)" in reason
+        assert pitch in reason
 
 
 @pytest.mark.parametrize(
