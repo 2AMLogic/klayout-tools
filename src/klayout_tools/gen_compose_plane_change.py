@@ -81,6 +81,7 @@ class RouteConflict(NamedTuple):
 
     reason: str
     blocking_net: str | None = None
+    climbable: bool | None = None  # None uses the existing reason-based policy.
 
 
 def _normalize_leg_conflict(verdict: Any) -> RouteConflict | None:
@@ -110,7 +111,9 @@ def _leg_conflict_reason(
     drawn geometry (``None`` when there is no conflict hook).
     """
     if not result["routed"]:
-        return RouteConflict(result["reason"], result.get("blocking_net"))
+        return RouteConflict(
+            result["reason"], result.get("blocking_net"), result.get("climbable")
+        )
     if leg_conflict is None:
         return None
     return _normalize_leg_conflict(

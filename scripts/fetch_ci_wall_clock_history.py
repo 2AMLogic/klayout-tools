@@ -97,9 +97,8 @@ later of:
 A run without a parseable `created_at` is dropped rather than trusted.
 
 Job durations here exclude the same non-compute time the check excludes from
-the run being judged -- `actions/cache`-miss rebuilds (#2617) and
-`actions/checkout` (#5964), via the shared `ci_wall_clock_steps` module -- so
-neither can inflate a baseline nor fake a busy pool.
+the run being judged via `ci_wall_clock_steps`, including cache-miss rebuilds,
+checkout, and the interval after a completed job's final recorded step.
 
 Standard library only, like the check it feeds.
 """
@@ -113,11 +112,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
 
-# The step-measurement conventions (#2617 cache miss, #5964 checkout) have
-# exactly one definition: ci_wall_clock_steps's, which both importers share.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ci_wall_clock_gh import FetchError, GhClient, get_many
-from ci_wall_clock_steps import measure_cache_miss, measure_checkout
+from ci_wall_clock_steps import (
+    measure_cache_miss,
+    measure_checkout,
+    measure_terminal_gap,
+)
 
 HISTORY_SCHEMA_VERSION = 1
 DEFAULT_BUDGET_FILE = (
@@ -168,24 +169,23 @@ def job_durations(
         completed = job.get("completed_at")
         try:
             start = _parse_iso(started)
-            if isinstance(completed, str) and completed:
-                seconds = int((_parse_iso(completed) - start).total_seconds())
-                is_partial = False
-            else:
-                # Still running: elapsed-so-far is a lower bound on how long
-                # the pool is taking to get through it.
-                seconds = int((now - start).total_seconds())
-                is_partial = True
+            end = (
+                _parse_iso(completed)
+                if isinstance(completed, str) and completed
+                else None
+            )
+            seconds = int(((end or now) - start).total_seconds())
         except (ValueError, TypeError):
             continue
         if seconds < 0:
             continue
-        # Cache-miss (#2617) and checkout (#5964) time is not compute.
         excluded = measure_cache_miss(job)[0] + measure_checkout(job)[0]
+        if end is not None:
+            excluded += measure_terminal_gap(job, start, end)
         seconds -= min(excluded, seconds)
         # A matrix leg can appear twice across re-run attempts; keep the last.
         durations[name] = seconds
-        if is_partial:
+        if end is None:
             partial.append(name)
         elif name in partial:
             partial.remove(name)

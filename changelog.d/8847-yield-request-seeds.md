@@ -1,0 +1,1 @@
+- `klt yield` validates and reports per-request RNG seeds in `provenance.request_seeds` for multi-request campaigns (#8847).
