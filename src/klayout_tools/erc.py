@@ -2273,6 +2273,48 @@ def _accumulate_gates(
     return gates, gate_regions, gate_floating
 
 
+def _run_tie_substrate_step(
+    layout: Any,
+    top_cell: Any,
+    stackup: list[dict[str, Any]],
+    vias: list[dict[str, Any]],
+    device_cuts: dict[str, Any],
+    *,
+    deck: str | None,
+    deck_obj: ExtractionDeck | None,
+    spec: dict[str, Any],
+    ties: list[dict[str, Any]],
+    nets_decl: list[dict[str, Any]],
+    erc_findings: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, str], SubstrateOutcome]:
+    """The tie/substrate stage: extract the tap conductors in their own graph
+    (issue #2169), add the ``erc.missing_tie`` findings, and run the substrate
+    pass over that graph. Extends ``erc_findings`` in place -- the substrate
+    pass may also drop the ``erc.expected_short_missing`` findings its own
+    measurement supersedes -- and returns ``(tie_layers, degenerate_ties,
+    substrate_outcome)``: the tie graph's layer records, which of its ties are
+    degenerate, and what the substrate pass measured (the no-tie defaults when
+    the spec declares no ``ties``).
+    """
+    tie_layers: list[dict[str, Any]] = []
+    degenerate_ties: dict[str, str] = {}
+    substrate_outcome = SubstrateOutcome(missing=[NO_TIES_MISSING])
+    if ties:
+        tie_l2n, tie_circuit, _, tie_layers = _extract_connectivity(
+            layout, top_cell, stackup, vias, ties, device_cuts, verb=None
+        )
+        erc_findings.extend(_tie_findings(tie_l2n, tie_circuit, tie_layers))
+        degenerate_ties = _degenerate_tie_reasons(tie_layers)
+        substrate_outcome = run_substrate_pass(
+            layout=layout, top_cell=top_cell, deck=deck_obj, deck_name=deck,
+            common_native_substrate=spec.get("common_native_substrate", False),
+            tie_l2n=tie_l2n,
+            tie_circuit=tie_circuit, tie_layers=tie_layers, nets_decl=nets_decl,
+            degenerate_ties=degenerate_ties, erc_findings=erc_findings,
+        )  # fmt: skip
+    return tie_layers, degenerate_ties, substrate_outcome
+
+
 def _status_from_coverage(coverage: dict[str, Any], *, failed: bool) -> str:
     """Roll one coverage block up to ``"clean"``/``"violations"`` -- the
     vocabulary both halves of the report share: ``coverage`` decides
@@ -2622,49 +2664,43 @@ def run_erc(
 
     # Extract the tap conductors in a separate graph (#2169) so ties cannot
     # affect gates, antenna ratios or the net findings already computed.
-    tie_layers: list[dict[str, Any]] = []
-    degenerate_ties: dict[str, str] = {}
-    asserted_ties: set[str] = set()
-    well_asserted_ties: set[str] = set()
-    well_assertion_coverage: list[dict[str, Any]] = []
-    substrate_outcome = SubstrateOutcome(missing=[NO_TIES_MISSING])
-    if ties:
-        tie_l2n, tie_circuit, _, tie_layers = _extract_connectivity(
-            layout, top_cell, stackup, vias, ties, device_cuts, verb=None
-        )
-        erc_findings.extend(_tie_findings(tie_l2n, tie_circuit, tie_layers))
-        degenerate_ties = _degenerate_tie_reasons(tie_layers)
-        substrate_outcome = run_substrate_pass(
-            layout=layout, top_cell=top_cell, deck=deck_obj, deck_name=deck,
-            common_native_substrate=spec.get("common_native_substrate", False),
-            tie_l2n=tie_l2n,
-            tie_circuit=tie_circuit, tie_layers=tie_layers, nets_decl=nets_decl,
-            degenerate_ties=degenerate_ties, erc_findings=erc_findings,
-        )  # fmt: skip
-        # Issue #2234: non-degenerate ties whose tap region rests on a caller
-        # assertion (`tap_boxes`) -- graded `checked_by_assertion`.
-        asserted_ties = {
-            tie["name"]
+    tie_layers, degenerate_ties, substrate_outcome = _run_tie_substrate_step(
+        layout,
+        top_cell,
+        stackup,
+        vias,
+        device_cuts,
+        deck=deck,
+        deck_obj=deck_obj,
+        spec=spec,
+        ties=ties,
+        nets_decl=nets_decl,
+        erc_findings=erc_findings,
+    )
+    # Issue #2234: non-degenerate ties whose tap region rests on a caller
+    # assertion (`tap_boxes`) -- graded `checked_by_assertion`.
+    asserted_ties: set[str] = {
+        tie["name"]
+        for tie in tie_layers
+        if tie["tap_asserted"] and tie["name"] not in degenerate_ties
+    }
+    # Issues #2255/#2540: the well-side analogue (asserted `well_boxes`
+    # region, or drawn shapes selected by literal boxes); its own
+    # `checked_by_well_assertion` list, never folded into the tap-side one.
+    well_asserted_ties: set[str] = {
+        tie["name"]
+        for tie in tie_layers
+        if tie["well_asserted"] and tie["name"] not in degenerate_ties
+    }
+    well_assertion_coverage: list[dict[str, Any]] = sorted(
+        (
+            tie["well_assertion_entry"]
             for tie in tie_layers
-            if tie["tap_asserted"] and tie["name"] not in degenerate_ties
-        }
-        # Issues #2255/#2540: the well-side analogue (asserted `well_boxes`
-        # region, or drawn shapes selected by literal boxes); its own
-        # `checked_by_well_assertion` list, never folded into the tap-side one.
-        well_asserted_ties = {
-            tie["name"]
-            for tie in tie_layers
-            if tie["well_asserted"] and tie["name"] not in degenerate_ties
-        }
-        well_assertion_coverage = sorted(
-            (
-                tie["well_assertion_entry"]
-                for tie in tie_layers
-                if tie["well_assertion_entry"] is not None
-                and tie["name"] not in degenerate_ties
-            ),
-            key=lambda entry: entry["id"],
-        )
+            if tie["well_assertion_entry"] is not None
+            and tie["name"] not in degenerate_ties
+        ),
+        key=lambda entry: entry["id"],
+    )
     erc_findings.sort(
         key=lambda f: (
             f["rule"],
