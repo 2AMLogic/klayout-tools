@@ -425,6 +425,9 @@ from .sim_measurement_grading import (
     _grade_measurement_value as _grade_measurement_value,
 )
 from .sim_measurement_grading import (
+    _scalar_measurement_result as _scalar_measurement_result,
+)
+from .sim_measurement_grading import (
     _settled_measurement_result as _settled_measurement_result,
 )
 from .sim_measurement_grading import (
@@ -6292,42 +6295,20 @@ def _crossings_measurement_result(
 
     ``value`` is the number of window crossings (on ``dc``, the first
     crossing's sweep abscissa; with ``value_from``, the selected reduction,
-    #6913), graded through :func:`_grade_measurement_value` like any
-    scalar; the series rides the additive ``crossings`` sibling. No series
-    (unresolved signal, unreadable rawfile, too few edges for a selected
-    reduction) is an ordinary ``status: "error"`` entry with no value."""
-    name = spec["name"]
-    unit = spec.get("unit")
-    if outcome is None or outcome.error is not None:
-        message = (
-            outcome.error
-            if outcome is not None and outcome.error is not None
-            else f"measurement '{name}' produced no crossings series"
-        )
-        if save_mode == "netlist":
-            message += SAVE_MODE_NETLIST_NO_VALUE_HINT
-        result = {
-            "name": name,
-            "value": None,
-            "unit": unit,
-            "status": "error",
-            "margin": None,
-        }
-        return result, [
-            {"severity": "error", "code": "measurement", "message": message}
-        ]
-    m_status, margin, grading_diagnostics = _grade_measurement_value(
-        spec, outcome.graded_value()
+    #6913) -- ``CrossingsOutcome.value`` -- graded through
+    :func:`_grade_measurement_value` like any scalar; the series rides the
+    additive ``crossings`` sibling. No series (unresolved signal, unreadable
+    rawfile, too few edges for a selected reduction) is an ordinary
+    ``status: "error"`` entry with no value. The entry itself is built by
+    the shared scalar builder (issue #8825)."""
+    return _scalar_measurement_result(
+        spec,
+        outcome,
+        save_mode=save_mode,
+        key="crossings",
+        value_attr="value",
+        missing_noun="crossings series",
     )
-    result = {
-        "name": name,
-        "value": outcome.graded_value(),
-        "unit": unit,
-        "status": m_status,
-        "margin": margin,
-        "crossings": outcome.report(),
-    }
-    return result, grading_diagnostics
 
 
 #: ngspice's own ``.meas`` failure line, e.g.
