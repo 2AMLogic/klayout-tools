@@ -1,5 +1,5 @@
 """The ``klt extract`` passthrough flags of ``klt pex``, split out of
-:mod:`klayout_tools.cli.parser_pex` (size ratchet, issue #5464).
+:mod:`klayout_tools.cli.parsers.pex` (size ratchet, issue #5464).
 
 Every option here is forwarded verbatim to ``klt extract`` by
 :func:`klayout_tools.pex.run_pex`; none of them shapes the measurement legs.
@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import argparse
 
-from ._extract_passthrough_args import add_shared_arg
+from .._extract_passthrough_args import add_shared_arg
 
 
 def add_pex_extraction_args(

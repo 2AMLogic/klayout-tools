@@ -2,7 +2,7 @@
 issue #5464) -- the same move :mod:`parser_sim` made for ``klt sim``.
 
 This module registers the verb and the options that shape the run itself;
-the ``klt extract`` passthrough flags live in :mod:`parser_pex_extract`.
+the ``klt extract`` passthrough flags live in :mod:`pex_extract`.
 """
 
 from __future__ import annotations
@@ -11,10 +11,10 @@ import argparse
 from collections.abc import Callable
 from typing import Any
 
-from .. import pex
-from . import pex_cmd
-from ._batch_parser_args import add_wait_for_capacity_arg
-from .parser_pex_extract import add_pex_extraction_args
+from ... import pex
+from .. import pex_cmd
+from .._batch_parser_args import add_wait_for_capacity_arg
+from .pex_extract import add_pex_extraction_args
 
 
 def add_pex_parser(
