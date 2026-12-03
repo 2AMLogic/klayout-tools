@@ -65,7 +65,7 @@ from .extract_base import (
 from .extract_base import SPICE_HIERARCHY_SEPARATOR as SPICE_HIERARCHY_SEPARATOR
 from .extract_base import SPICE_SAFE_HIERARCHY_JOIN as SPICE_SAFE_HIERARCHY_JOIN
 from .extract_base import spice_safe_net_name as spice_safe_net_name
-from .extract_detect_substrate_label import _is_synthesized_substrate_net_name
+from .extract_detect_substrate_label import is_synthesized_substrate_net_name
 from .extract_fragment_resistance import _n_squares as _n_squares
 from .extract_fragment_resistance import _region_n_squares
 from .extract_graph_ports import ResistanceGraphCollector, copy_resistance_graph
@@ -2097,7 +2097,7 @@ def _tie_substrate_nets_to_ground(
     tied_nets = [
         net
         for net in circuit.each_net()
-        if _is_synthesized_substrate_net_name(_net_identity_name(net), substrate_net)
+        if is_synthesized_substrate_net_name(_net_identity_name(net), substrate_net)
     ]
     entries: list[dict[str, str]] = []
     if tied_nets:
