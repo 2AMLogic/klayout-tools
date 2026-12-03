@@ -124,7 +124,18 @@ def _pad(layout, tmp, foundry, omit):
     )
 
 
-def _request(tmp, case="intact", *, equal=False, foundry=False, multi=False, omit=None):
+def _request(
+    tmp,
+    case="intact",
+    *,
+    equal=False,
+    foundry=False,
+    multi=False,
+    omit=None,
+    binding=False,
+    unlabelled=(),
+    unrelated=False,
+):
     layout = kdb.Layout()
     layout.dbu = 0.001
     pad, boxes, pad_ref, deck = _pad(layout, tmp, foundry, omit)
@@ -177,14 +188,24 @@ def _request(tmp, case="intact", *, equal=False, foundry=False, multi=False, omi
                         ).transformed(trans)
                     )
             _load(top, layout, x, center.y, width, trans)
-            top.shapes(layout.layer(metal, 10)).insert(
-                kdb.Text(nets[logical], kdb.Trans(x, center.y)).transformed(trans)
-            )
+            if i not in unlabelled:
+                top.shapes(layout.layer(metal, 10)).insert(
+                    kdb.Text(nets[logical], kdb.Trans(x, center.y)).transformed(trans)
+                )
             name = nets[i]
             w = 2000 if equal else (i + 1) * 2000
             cards.append(
                 f"M{j}_{i} {name} {name} {name} SUB nfet_03v3 W={w / 1000}u L=.5u"
             )
+    if unrelated:
+        # A named net no selected instance reaches. Both sides carry it as a
+        # top pin, so an intact compare stays clean without it being bound.
+        _load(top, layout, 74000, 140000, 2000, kdb.Trans())
+        top.shapes(layout.layer(metal, 10)).insert(
+            kdb.Text("UNRELATED", kdb.Trans(75500, 140000))
+        )
+        ref_names.append("UNRELATED")
+        cards.append("MU UNRELATED UNRELATED UNRELATED SUB nfet_03v3 W=2u L=.5u")
     gds = tmp / "die.gds"
     top.write(str(gds))
     (tmp / "pads.cdl").write_text(pad_ref + "\n")
@@ -201,7 +222,7 @@ def _request(tmp, case="intact", *, equal=False, foundry=False, multi=False, omi
             ]
         )
     )
-    return {
+    request = {
         "engine": "klayout-runset",
         "deck_file": str(deck),
         "deck_vars": {
@@ -213,6 +234,9 @@ def _request(tmp, case="intact", *, equal=False, foundry=False, multi=False, omi
         "layout": {"file": str(gds), "top": "DIE", "abstract_cells": CELL},
         "reference": {"netlist": str(spice), "top": "DIE"},
     }
+    if binding:
+        request["options"] = {"abstract_cell_name_binding": True}
+    return request
 
 
 @pytest.mark.parametrize(
