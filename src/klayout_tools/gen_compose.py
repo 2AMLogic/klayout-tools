@@ -183,7 +183,7 @@ from __future__ import annotations
 
 import math
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from functools import cache, partial
 from typing import Any
 
@@ -236,7 +236,7 @@ from .gen_compose_draw import (
 from .gen_compose_draw import (
     _insert_via_cuts as _insert_via_cuts,
 )
-from .gen_compose_draw import draw_routed_entries
+from .gen_compose_draw import apply_interface_labels, draw_routed_entries
 from .gen_compose_footprints import _bbox_contains, check_composed_footprints
 from .gen_compose_footprints import (
     check_placement_overlap as check_placement_overlap,
@@ -255,6 +255,7 @@ from .gen_compose_layer_override import effective_width_um, resolve_override_lay
 from .gen_compose_layer_rules import _is_gf180_9k_11k_top, _route_spacing_rule
 from .gen_compose_pad_conflicts import leg_pad_notch_conflict
 from .gen_compose_pad_ports import endpoint_pad_ports
+from .gen_compose_pin_labels import plan_pin_label
 from .gen_compose_plane_change import RouteConflict, _blocking_net_field
 from .gen_compose_port_access import derive_label_ports, parse_ports_from_labels
 
@@ -2388,60 +2389,6 @@ def _check_pin_vs_connectivity(
     return True
 
 
-def _plan_pin_label(
-    entry: dict[str, Any],
-    port: Any,
-    variant: Any,
-    offsets_um: dict[str, dict[str, float]],
-    notes: list[str],
-) -> tuple[bool, dict[str, Any] | None]:
-    """Decide how one promoted ``pins[]`` entry is labelled (#210, #2881).
-
-    Returns ``(labelled, placement)``: ``placement`` is the composed-frame
-    ``{net, x_um, y_um, layer}`` label to write as a ``kdb.Text``, or ``None``
-    when no label is written. Three cases write no label, each appending a
-    ``notes`` entry: a ``router_labelled`` pin (a connectivity[] net of the
-    same name -- the router already labels it, so ``labelled`` is ``True``), a
-    port with no reported geometry, and a port whose drawn layer has no PDK
-    label-layer convention (both ``labelled`` ``False``).
-    """
-    net_label = entry["net"]
-    where = f"pin '{net_label}' (block '{entry['block']}' port '{entry['port']}')"
-    if entry.get("router_labelled"):
-        # #2881: promotion of a connectivity[]-wired net -- the router
-        # already labels it; a second kdb.Text would be a duplicate.
-        notes.append(
-            f"{where} is also wired by a connectivity[] net of the same name -- "
-            "reported in ports[] only; its label is supplied by the router, no "
-            "duplicate label was written"
-        )
-        return True, None
-    if not _port_has_geometry(port):
-        notes.append(
-            f"{where} has no reported {{x_um, y_um, layer}} geometry -- it was "
-            "not labelled"
-        )
-        return False, None
-    draw_layer = (port["layer"]["layer"], port["layer"]["datatype"])
-    pin_label_layer = resolve_label_layer(variant, draw_layer)
-    if pin_label_layer is None:
-        notes.append(
-            f"{where} is on layer {draw_layer[0]}/{draw_layer[1]}, which has no "
-            "PDK label-layer convention `klt extract` recognises -- the pin was "
-            "not labelled, so it will not survive as a named .SUBCKT pin "
-            "after extraction"
-        )
-        return False, None
-    offset = offsets_um[entry["block"]]
-    placement = {
-        "net": net_label,
-        "x_um": port["x_um"] + offset["x"],
-        "y_um": port["y_um"] + offset["y"],
-        "layer": pin_label_layer,
-    }
-    return True, placement
-
-
 def _label_promoted_pins(
     promoted_pins: list[dict[str, Any]],
     blocks: dict[str, dict[str, Any]],
@@ -2450,9 +2397,10 @@ def _label_promoted_pins(
     port_request_plans: dict[int, dict[str, Any]],
     routed_geometry: list[dict[str, Any]],
     notes: list[str],
+    labelled_nets: set[str],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Label every ``pins[]`` entry (#210); returns ``(label placements,
-    response pins)``.
+    response pins)``. ``labelled_nets`` are the nets whose route wrote a label.
 
     An entry with a planned ``request`` (#3971) is labelled at its achieved
     coordinate, its stub is appended to ``routed_geometry`` (drawn by
@@ -2471,7 +2419,9 @@ def _label_promoted_pins(
                 "x_um": plan["achieved"]["x_um"] - offsets_um[block_id]["x"],
                 "y_um": plan["achieved"]["y_um"] - offsets_um[block_id]["y"],
             }
-        labelled, placement = _plan_pin_label(entry, port, variant, offsets_um, notes)
+        labelled, placement = plan_pin_label(
+            entry, port, variant, offsets_um, notes, labelled_nets
+        )
         if placement is not None:
             pin_placements.append(placement)
         response_pin: dict[str, Any] = {
@@ -2571,7 +2521,7 @@ def promote_composed_ports(
         offset = offsets_um[block_id]
         ports.append(
             {
-                "name": net_label,
+                "name": entry.get("label_text", net_label),
                 "net": net_label,
                 "layer": port["layer"],
                 "x_um": port["x_um"] + offset["x"],
@@ -2875,8 +2825,22 @@ def _net_landing_verdicts(
     return legs_landed, (all(drawn) if drawn else None)
 
 
-def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str, Any]:
+def compose(
+    request: dict[str, Any],
+    request_dir: str | None = None,
+    *,
+    interface_labels: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
     """Run one composition request end-to-end and return the response envelope.
+
+    ``interface_labels`` (#8617) is a caller-side argument, not a request
+    field: ``{net: label text}`` for the nets that make up the composed cell's
+    interface (``klt layout-plan execute`` passes its subcircuit's ports). When
+    given, only those nets are labelled -- under the mapped text, which may
+    spell the net differently -- and every other routed net is internal and
+    written unlabelled; JSON fields keep the net's own identifier. ``None``
+    (every other caller, ``klt gen-compose`` included) labels each routed net
+    by its own name.
 
     ``request`` follows the ``klt.gen_compose.request/1`` shape (spike
     section 2)::
@@ -4062,6 +4026,9 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
             routed_regions=accepted_route_regions,
             dbu=_drawing_dbu(),
         )
+    labelled_nets = apply_interface_labels(
+        routed_geometry, promoted_pins, interface_labels, label_layer
+    )
     pin_placements, response_pins = _label_promoted_pins(
         promoted_pins,
         blocks,
@@ -4070,6 +4037,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
         port_request_plans,
         routed_geometry,
         notes,
+        labelled_nets,
     )
 
     # The composed cell's own ports[] (#1189) -- promoted from the pins[]
