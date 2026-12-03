@@ -28,10 +28,10 @@ def _is_synthesized_substrate_net(name: str, deck: ExtractionDeck) -> bool:
     so a net carrying one of these names is one that earned no label of its
     own anywhere in the layout.
     """
-    return _is_synthesized_substrate_net_name(name, deck.substrate_net)
+    return is_synthesized_substrate_net_name(name, deck.substrate_net)
 
 
-def _is_synthesized_substrate_net_name(name: str, substrate_net: str) -> bool:
+def is_synthesized_substrate_net_name(name: str, substrate_net: str) -> bool:
     """:func:`_is_synthesized_substrate_net`'s predicate, expressed against a
     bare ``substrate_net`` string rather than a whole
     :class:`ExtractionDeck`.
