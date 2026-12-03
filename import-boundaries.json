@@ -242,6 +242,7 @@
       "description": "`klt env_provenance` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.env_provenance_cmd",
+        "klayout_tools.cli.parsers.env_provenance",
         "klayout_tools.env_provenance",
         "klayout_tools.env_provenance_check_engine",
         "klayout_tools.env_provenance_json_stream",
