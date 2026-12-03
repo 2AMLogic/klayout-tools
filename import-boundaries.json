@@ -633,6 +633,7 @@
         "klayout_tools.lvs_coverage",
         "klayout_tools.lvs_deck_defaults",
         "klayout_tools.lvs_finfet",
+        "klayout_tools.lvs_finfet_bulk",
         "klayout_tools.lvs_finfet_flatten",
         "klayout_tools.lvs_finfet_power",
         "klayout_tools.lvs_flatten",
