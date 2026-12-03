@@ -392,17 +392,18 @@ def test_port_spelling_follows_the_selected_circuit_when_top_is_omitted(tmp_path
     }
 
 
-def test_port_spelling_follows_nested_include_in_selected_library_section(tmp_path):
+@pytest.mark.parametrize("enclosed", [False, True], ids=["bare", "in-section"])
+def test_port_spelling_follows_nested_include_in_selected_library_section(
+    tmp_path, enclosed
+):
     lib = tmp_path / "lib"
     lib.mkdir()
     (lib / "process;corners.lib").write_text(
         ".lib ff\n.subckt Inner Out_B\n.ends\n.endl\n"
         ".lib tt\n.inc 'inner.spice'\n.endl\n"
     )
-    _write(
-        lib / "inner.spice",
-        ".subckt Inner In_A Out_B\nM1 Out_B In_A 0 0 nfet L=0.5U W=1U\n.ends\n",
-    )
+    header = ".subckt Inner In_A Out_B\nM1 Out_B In_A 0 0 nfet L=0.5U W=1U\n.ends\n"
+    _write(lib / "inner.spice", f".lib tt\n{header}.endl\n" if enclosed else header)
     outer = _write(
         tmp_path / "outer.spice", '.lib "lib/process;corners.lib" tt; active section\n'
     )

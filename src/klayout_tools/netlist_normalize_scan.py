@@ -68,52 +68,45 @@ def _lib_arguments(line: str) -> list[str] | None:
     return [_unquote(arg) for arg in match.groups() if arg is not None]
 
 
+# (path, selected library section, read cards outside named sections).
+_HeaderSource = tuple[str, str | None, bool]
+
+
 def _scan_subckt_headers(
-    text: str, source_path: str, section: str | None = None
-) -> tuple[list[tuple[str, str]], list[tuple[str, str | None]]]:
+    text: str,
+    source_path: str,
+    section: str | None = None,
+    read_unsectioned: bool = True,
+) -> tuple[list[tuple[str, str]], list[_HeaderSource]]:
     """Active subcircuit headers in ``text`` and the directives to follow.
 
-    With ``section`` set -- this file was reached through a two-argument
-    ``.lib <file> <section>`` line -- only the named section's ``.SUBCKT``
-    names are collected (matched case-insensitively, like KLayout) and only
-    directives inside that section are followed, because KLayout reads
-    nothing else from a selected file. Without one -- the top-level file or
-    a plain include -- every ``.lib <name> ... .endl`` region is skipped:
-    an unselected section's definitions are not read that way either.
-
-    Each followed directive is returned as ``(path, section)`` with the
-    section the *target* is to be read in, ``None`` for a plain include.
+    A library reference reads only its selected section. A plain include
+    inherits the current library selection and also reads unsectioned cards.
     """
     base_dir = os.path.dirname(source_path)
     headers: list[tuple[str, str]] = []
-    children: list[tuple[str, str | None]] = []
-    in_library_section = False
-    inside_selected = False
-    wanted = section.upper() if section is not None else None
+    children: list[_HeaderSource] = []
+    enclosing: list[bool] = []
+    active = read_unsectioned
     for line in fold_spice_continuations(text.splitlines()):
         arguments = _lib_arguments(line)
         if arguments is not None and len(arguments) == 1:
-            # One argument opens a named section. In a section-selected
-            # scan only the wanted section's region is active; in a plain
-            # scan every section's region is skipped.
-            in_library_section = True
-            inside_selected = arguments[0].upper() == wanted
+            enclosing.append(active)
+            active = arguments[0].upper() == section
         elif _ENDL_RE.match(line):
-            in_library_section = False
-            inside_selected = False
-        elif not (inside_selected or (wanted is None and not in_library_section)):
-            # A selected scan reads nothing outside its section; a plain
-            # scan reads nothing inside any (unselected) section. Both
-            # match what KLayout's own reader does with the file.
+            active = enclosing.pop() if enclosing else read_unsectioned
+        elif not active:
             continue
         elif match := _SUBCKT_RE.match(line):
             headers.append((match[1], match[2]))
         elif match := _INCLUDE_LINE_RE.match(line):
             target = _unquote(match.group(2))
-            children.append((_include_path(base_dir, target), None))
+            children.append((_include_path(base_dir, target), section, True))
         elif arguments is not None and len(arguments) == 2:
             # The two-argument form selects a section of another file.
-            children.append((_include_path(base_dir, arguments[0]), arguments[1]))
+            children.append(
+                (_include_path(base_dir, arguments[0]), arguments[1].upper(), False)
+            )
     return headers, children
 
 
@@ -134,23 +127,24 @@ def iter_subckt_headers(text: str, source_path: str) -> Iterator[tuple[str, str]
     source_path = os.path.realpath(source_path)
     headers, pending = _scan_subckt_headers(text, source_path)
     yield from headers
-    seen: set[tuple[str, str | None]] = {(source_path, None)}
+    seen: set[_HeaderSource] = {(source_path, None, True)}
     while pending:
-        path, section = pending.pop()
+        path, section, read_unsectioned = pending.pop()
         if not os.path.isfile(path):
             continue
         # One file selected for two different sections is read twice -- the
         # sections define different circuits -- so the visited key carries
         # the selection.
         real_path = os.path.realpath(path)
-        if (real_path, section) in seen:
+        source = (real_path, section, read_unsectioned)
+        if source in seen:
             continue
-        seen.add((real_path, section))
+        seen.add(source)
         try:
             included = _read_include(real_path)
         except (OSError, EOFError, zlib.error):
             continue
-        headers, children = _scan_subckt_headers(included, real_path, section)
+        headers, children = _scan_subckt_headers(included, *source)
         yield from headers
         pending.extend(children)
 
