@@ -21,7 +21,7 @@ from klayout_tools.drc import run_drc
 from klayout_tools.extract import run_extract
 from klayout_tools.gen import generate
 from klayout_tools.gen_base import MIN_SAME_LAYER_SPACING_UM
-from klayout_tools.gen_layer_params import _PDK_ROLE_LAYERS
+from klayout_tools.gen_layer_params import PDK_ROLE_LAYERS
 from klayout_tools.gen_res_serpentine import (
     _res_serpentine_layout,
     _res_serpentine_poly_min_space_um,
@@ -124,7 +124,7 @@ def test_generated_poly_matches_the_reported_bbox(
 
     layout = kdb.Layout()
     layout.read(str(output))
-    pair = gen._PDK_ROLE_LAYERS["sky130"]["poly"]
+    pair = gen.PDK_ROLE_LAYERS["sky130"]["poly"]
     box = kdb.Region(layout.top_cell().begin_shapes_rec(layout.layer(*pair))).bbox()
     assert (box.height() * layout.dbu, box.width() * layout.dbu) == pytest.approx(bbox)
 
@@ -241,7 +241,7 @@ def test_poly_minimum_comes_from_the_curated_deck():
         pytest.approx(_POLY_MIN_SPACE_UM),
         "poly.space.1",
     )
-    for family, roles in _PDK_ROLE_LAYERS.items():
+    for family, roles in PDK_ROLE_LAYERS.items():
         found = largest_plain_rule_um(family, roles.get("poly"), "space")
         expected = round(found[0], 9) if found else 0.0
         assert _res_serpentine_poly_min_space_um(family) == expected

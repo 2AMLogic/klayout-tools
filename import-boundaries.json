@@ -465,6 +465,7 @@
         "klayout_tools.gen_pitch",
         "klayout_tools.gen_layer_tables",
         "klayout_tools.gen_res_head",
+        "klayout_tools.gen_res_metal_floors",
         "klayout_tools.gen_res_serpentine",
         "klayout_tools.gen_pcells",
         "klayout_tools.gen_pcells.asap7_finfet",
@@ -523,7 +524,6 @@
         "klayout_tools.gen_compose_port_request",
         "klayout_tools.gen_compose_port_search",
         "klayout_tools.gen_compose_routing",
-        "klayout_tools.gen_compose_top_metal_floors",
         "klayout_tools.gen_compose_via_cuts"
       ]
     },
@@ -803,7 +803,8 @@
         "klayout_tools.pdk_spice_cards",
         "klayout_tools.pdk_spice_writer",
         "klayout_tools.pdk_stackup",
-        "klayout_tools.pdk_store"
+        "klayout_tools.pdk_store",
+        "klayout_tools.pdk_top_metal_floors"
       ]
     },
     "pex": {
@@ -815,6 +816,7 @@
         "klayout_tools.pex_async",
         "klayout_tools.pex_binding",
         "klayout_tools.pex_errors",
+        "klayout_tools.pex_measure_command",
         "klayout_tools.pex_merged_leg",
         "klayout_tools.pex_merged_pins",
         "klayout_tools.pex_net_correspondence",
@@ -2322,12 +2324,6 @@
   ],
   "shared_private_permissions": [
     {
-      "consumer": "klayout_tools.route_labelled",
-      "exporter": "klayout_tools.gen_compose_routing",
-      "symbol": "_pdk_family",
-      "reason": "Issue #5205: `klt route` reuses the existing gen_compose helper rather than duplicating it; promote to a public/shared name when next reworked."
-    },
-    {
       "consumer": "klayout_tools.route_request",
       "exporter": "klayout_tools.gen_compose_port_access",
       "symbol": "_parse_layer_pair",
@@ -2341,74 +2337,7 @@
     }
   ],
   "legacy_exceptions": {
-    "private_symbols": [
-      {
-        "consumer": "klayout_tools.gen_compose_via_cuts",
-        "exporter": "klayout_tools.gen",
-        "symbol": "_cut_fixed_size_um",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.gen_compose_via_cuts",
-        "exporter": "klayout_tools.gen",
-        "symbol": "_fixed_cut_side_um",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.gen_compose",
-        "exporter": "klayout_tools.gen",
-        "symbol": "_pdk_family",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.gen_compose_layer_rules",
-        "exporter": "klayout_tools.gen",
-        "symbol": "_PDK_ROLE_LAYERS",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767), relocated from the gen_compose_routing entry when issue #5426 moved the layer-rule resolvers that use it into this module verbatim; same debt, new file. Remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.gen_compose_layer_rules",
-        "exporter": "klayout_tools.gen",
-        "symbol": "_pdk_family",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767), extended to this module when issue #5426 moved the layer-rule resolvers that use it out of gen_compose_routing verbatim; same debt, new file. Remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.gen_compose_routing",
-        "exporter": "klayout_tools.gen",
-        "symbol": "_pdk_family",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.layout_plan",
-        "exporter": "klayout_tools.gen",
-        "symbol": "_GENERATOR_SPECS",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.layout_plan_execute",
-        "exporter": "klayout_tools.gen",
-        "symbol": "_pdk_family",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.layout_plan_execute",
-        "exporter": "klayout_tools.gen",
-        "symbol": "_resolve_expected_device_class",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.pdk_pcell",
-        "exporter": "klayout_tools.gen",
-        "symbol": "_PARAM_TYPE_NAMES",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      },
-      {
-        "consumer": "klayout_tools.pdk_pcell",
-        "exporter": "klayout_tools.gen",
-        "symbol": "_coerce_param",
-        "reason": "Grandfathered cross-group private import at policy seed (issue #2767); remove by making the symbol public or moving it to a shared module."
-      }
-    ],
+    "private_symbols": [],
     "module_edges": []
   }
 }

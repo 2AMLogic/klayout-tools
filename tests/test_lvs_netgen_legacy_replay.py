@@ -21,6 +21,7 @@ import pytest
 
 from klayout_tools import lvs_netgen
 from klayout_tools.cli import main
+from klayout_tools.decks import deck_content_hash
 from klayout_tools.lvs import check_lvs_report, rerun_lvs_report, run_lvs
 from test_lvs_layout_form_netgen import (
     MINI_NETGEN_SETUP,
@@ -34,6 +35,10 @@ pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 FIXTURE = Path(__file__).parent / "fixtures" / "lvs_legacy_netgen_report"
 #: The Netgen the fixture's verdict (one ``net.unmatched``) was recorded with.
 FIXTURE_NETGEN = (1, 5, 133)
+#: The pre-#8306 Sky130 deck recorded in the historical report.
+FIXTURE_DECK_HASH = (
+    "sha256:a12234d5571813c9f89b3dc0ff8d2a42600ea72276c29cef92b4985e4ab0f20b"
+)
 
 
 @pytest.fixture
@@ -77,8 +82,18 @@ def test_legacy_report_is_a_pre_route_report(legacy_report):
     (source,) = report["provenance"]["pin_order_sources"]
     assert "sha256" not in source and "includes" not in source
     assert report["status"] == "mismatch" and report["error_count"] == 1
-    # Its inputs are intact, so the fast check still verifies it.
-    assert check_lvs_report(str(legacy_report))["status"] == "match"
+    # The saved inputs still match. The packaged Sky130 deck has changed.
+    checked = check_lvs_report(str(legacy_report))
+    assert checked["status"] == "drifted"
+    checks = {check["field"]: check for check in checked["checks"]}
+    assert {field: check["match"] for field, check in checks.items()} == {
+        "environment.layout_sha256": True,
+        "environment.reference_sha256": True,
+        "provenance.deck.content_hash": False,
+    }
+    deck = checks["provenance.deck.content_hash"]
+    assert deck["expected"] == FIXTURE_DECK_HASH
+    assert deck["actual"] == deck_content_hash("sky130")
 
 
 def test_legacy_report_is_replayed_on_the_route_that_wrote_it(
@@ -98,14 +113,23 @@ def test_a_report_from_the_source_route_is_replayed_on_it(tmp_path, netgen_route
     assert netgen_routes == ["source", "source"]
 
 
-def test_legacy_report_replays_with_no_drift_on_real_netgen(legacy_report, capsys):
+def test_legacy_report_replays_with_only_deck_drift_on_real_netgen(
+    legacy_report, capsys
+):
     _, version = netgen_info()
     if version != FIXTURE_NETGEN:
         pytest.skip("the fixture's verdict was recorded with netgen 1.5.133")
     args = ["lvs", "--check", str(legacy_report), "--rerun", "--format", "json"]
-    assert main(args) == 0
+    assert main(args) == 3
     replay = json.loads(capsys.readouterr().out)
-    assert replay["status"] == "match" and replay["drift"] == []
+    assert replay["status"] == "drifted"
+    assert replay["drift"] == [
+        {
+            "field": "provenance.deck.content_hash",
+            "committed": FIXTURE_DECK_HASH,
+            "fresh": deck_content_hash("sky130"),
+        }
+    ]
     # The replay reproduced the old verdict; it did not take the new route's.
     assert replay["fresh"]["status"] == "mismatch"
     assert replay["fresh"]["error_count"] == 1

@@ -205,11 +205,6 @@
     },
     {
       "file": "src/klayout_tools/gen.py",
-      "function": "_coerce_param",
-      "complexity": 11
-    },
-    {
-      "file": "src/klayout_tools/gen.py",
       "function": "_mos_array_layout",
       "complexity": 11
     },
@@ -484,11 +479,6 @@
       "complexity": 14
     },
     {
-      "file": "src/klayout_tools/precheck.py",
-      "function": "_check_pin_labels_over_drawing",
-      "complexity": 14
-    },
-    {
       "file": "src/klayout_tools/render.py",
       "function": "render_report",
       "complexity": 21
@@ -542,11 +532,6 @@
       "file": "src/klayout_tools/sim_plot.py",
       "function": "render_waveform_svg",
       "complexity": 12
-    },
-    {
-      "file": "src/klayout_tools/stats.py",
-      "function": "_instance_weights",
-      "complexity": 14
     },
     {
       "file": "src/klayout_tools/synthesize.py",

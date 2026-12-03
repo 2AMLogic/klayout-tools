@@ -7,8 +7,8 @@ module splits covering ``extract.py``->``extract_spef.py`` (#1195), ``lvs.py``->
 ``sim_remote.py`` (#1764), ``place_and_route.py``->
 ``place_and_route_sta.py`` (#1808), and ``gen.py``'s own earlier
 ``gen_pcells/`` package split (#1698/#1713)): the per-PDK-family constant
-tables (``_PDK_ROLE_LAYERS`` and friends) and the small resolver functions
-that read them (``_device_layer_params``, ``_pdk_family``,
+tables (``PDK_ROLE_LAYERS`` and friends) and the small resolver functions
+that read them (``_device_layer_params``, ``pdk_family``,
 ``_role_layer_info``, etc.), used by every phase-2 generator in ``gen.py``
 to translate a resolved PDK family into the concrete ``kdb.LayerInfo``
 layer pairs and geometry floors it draws on.
@@ -37,7 +37,6 @@ from .gen_layer_tables import (  # noqa: F401
     _PDK_CAP_GEOMETRY_MIN_UM,
     _PDK_CAP_PARALLEL_UNIT_RANGE_UM,
     _PDK_CAP_STACK_GEOMETRY_UM,
-    _PDK_ROLE_LAYERS,
     CAP_BOTTOM_PLATE_MARGIN_UM,
     CAP_PARALLEL_VIA_EDGE_INSET_UM,
     CAP_TOP_ESCAPE_CLEARANCE_UM,
@@ -51,10 +50,19 @@ from .gen_layer_tables import (  # noqa: F401
     GUARD_RING_DEFAULT_WIDTH_UM,
     PAD_OPENING_GUIDELINE_MIN_UM,
     PAD_TOP_METAL_ENCLOSURE_MIN_UM,
+    PDK_ROLE_LAYERS,
     SD_PAD_GATE_GAP_MIN_UM,
     UNIT_MIN_W_UM,
 )
 from .gen_res_head import _res_end_contact_um, _res_head_len_um
+from .gen_res_metal_floors import (  # noqa: F401 -- re-exported
+    _METAL_RES_GEOMETRY_MIN_KEYS,
+    _PDK_METAL_RES_LEVEL_MIN_UM,
+    _PDK_METAL_RES_LEVEL_VARIANTS,
+    _check_metal_res_body,
+    _check_metal_res_variant,
+    _metal_res_landing_floors_um,
+)
 from .pdk_families import pdk_variant_family
 
 #: Per-PDK-family clearance (um) the unit device's gate-poly landing pad
@@ -511,7 +519,7 @@ def _cap_geometry_min_um(family: str) -> dict[str, float]:
 #:   either layer, so the exclusion is satisfied by construction. No curated
 #:   *DRC* rule in that deck checks 117/5 or 117/10, so drawing them never
 #:   affects `klt drc --deck gf180mcu` status -- the same "the layer is real,
-#:   just uncheckable for its own purpose" situation :data:`_PDK_ROLE_LAYERS`'
+#:   just uncheckable for its own purpose" situation :data:`PDK_ROLE_LAYERS`'
 #:   own `res_mark`/`bjt_mark` entries document.
 _PDK_CAP_TOP_PLATE_REQUIRES: dict[str, tuple[tuple[int, int], ...]] = {
     "gf180mcu": (
@@ -544,8 +552,8 @@ def _cap_top_plate_requires(family: str) -> tuple[tuple[int, int], ...]:
 
 
 #: Generators whose current geometry is not wired up for a family that
-#: :func:`_pdk_family` otherwise resolves successfully -- distinct from an
-#: unresolvable family (:func:`_pdk_family`'s own error, e.g. a variant
+#: :func:`pdk_family` otherwise resolves successfully -- distinct from an
+#: unresolvable family (:func:`pdk_family`'s own error, e.g. a variant
 #: matching no family at all) and from a per-role gap a generator already
 #: checks explicitly (:func:`_cap_family_layers`'s ``cap_top_plate``/
 #: ``cap_bottom_plate`` check; :func:`_bond_pad_layer_params`'s own
@@ -566,7 +574,7 @@ def _cap_top_plate_requires(family: str) -> tuple[tuple[int, int], ...]:
 #: ``diff_pair`` are *also* deferred here for this family -- unlike
 #: sg13g2, where both resolve every mandatory role fine (``"tap"`` there is
 #: real, if shared with ``"active"``): this family's own
-#: :data:`_PDK_ROLE_LAYERS` entry deliberately carries no ``"tap"`` role at
+#: :data:`PDK_ROLE_LAYERS` entry deliberately carries no ``"tap"`` role at
 #: all (see that entry's own comment), so ``guard_ring``'s ring layer
 #: resolution would otherwise pass a ``None`` ``tap_layer`` straight to a
 #: PCell parameter that requires a real ``kdb.LayerInfo`` -- an opaque
@@ -612,7 +620,7 @@ def _reject_deferred_family(generator_name: str, family: str) -> None:
 #: Per-PDK-family poly-resistor *flavour* -> the ordered set of extra mask
 #: layers that flavour's recognised device class requires over each unit's
 #: body segment, selected by ``res_array``'s ``flavor`` request param (issue
-#: #463). Unlike the always-single roles in :data:`_PDK_ROLE_LAYERS`, a poly
+#: #463). Unlike the always-single roles in :data:`PDK_ROLE_LAYERS`, a poly
 #: resistor's recognised device *class* is chosen by which implant/precision-
 #: resistor masks cover its body, and a single PDK family exposes several such
 #: classes -- with a *different number* of masks per class (issue #1451): from
@@ -810,7 +818,7 @@ def _res_flavor_layers(family: str, flavor: str) -> tuple[tuple[int, int], ...]:
     ``family`` (see :data:`_PDK_RES_FLAVOR_LAYERS`).
 
     Raises :class:`GenError` for a flavour the family does not expose, listing
-    the valid names -- mirroring :func:`_pdk_family`'s unsupported-family
+    the valid names -- mirroring :func:`pdk_family`'s unsupported-family
     error so a bad ``res_array`` ``flavor`` request fails clearly and early
     (during layer resolution, before any geometry is drawn)."""
     flavors = _PDK_RES_FLAVOR_LAYERS[family]
@@ -1001,19 +1009,18 @@ def _res_flavor_min_width_um_floor(flavor: str) -> float:
 #: its ``contact`` role (``Contact`` 33/0, ``EXTRACTION_DECK.contact``) lands
 #: ``Metal1`` on poly/active, not on another routable metal, so there is no
 #: metal level below ``Metal1`` to land a level-1 unit's end via on. Levels
-#: 1-3 (``rm1``/``rm2``/``rm3``, ``klayout_tools.decks.gf180mcu
-#: .EXTRACTION_DECK.resistors``, issue #1640) land ``Metal1`` -> ``Via1`` ->
-#: ``Metal2``, ``Metal2`` -> ``Via2`` -> ``Metal3``, ``Metal3`` -> ``Via3`` ->
-#: ``Metal4`` respectively. The ``tm6k``/``tm9k``/``tm11k``/``tm30k``
-#: top-metal thickness family (same deck, body on ``Metal5``) is deliberately
-#: *not* added as a level here: unlike ``rm1``..``rm3`` (plain two-terminal
-#: devices), that family is itself caller-selectable via its own
-#: ``flavour_option="metal_top"`` axis -- folding a second, independent
-#: flavour selector into ``metal_level`` (which already repurposes
-#: ``res_array``'s ``flavor`` param for the poly-body case, ignored entirely
-#: once ``metal_level`` is non-zero) is a genuine design question, not the
-#: mechanical table lookup the rest of this entry is, so it is left for a
-#: follow-up rather than folded into this table by convention alone.
+#: 1-4 (``rm1``..``rm4``, ``klayout_tools.decks.gf180mcu.EXTRACTION_DECK
+#: .resistors``, issues #1640/#8354) land ``Metal1`` -> ``Via1`` -> ``Metal2``
+#: up to ``Metal4`` -> ``Via4`` -> ``Metal5`` respectively. Level 4 (issue
+#: #8363) is drawable on the 5LM variants only
+#: (:data:`_PDK_METAL_RES_LEVEL_VARIANTS`): on the 4LM stack the same Metal4 is
+#: the top metal and extracts as ``tm11k``, not ``rm4``. The ``tm6k``/``tm9k``/
+#: ``tm11k``/``tm30k`` top-metal thickness family (same deck, body on
+#: ``Metal5``) is *not* a level: unlike ``rm1``..``rm4`` (plain two-terminal
+#: devices), it is itself caller-selectable via its own
+#: ``flavour_option="metal_top"`` axis, and folding a second flavour selector
+#: into ``metal_level`` (which ignores ``res_array``'s ``flavor`` param once
+#: non-zero) is a design question, not a table lookup.
 #:
 #: Each entry's layer/datatype pairs are the *same* ones
 #: ``klayout_tools.decks.sky130``/``.sg13g2``/``.gf180mcu.EXTRACTION_DECK``
@@ -1021,12 +1028,12 @@ def _res_flavor_min_width_um_floor(flavor: str) -> float:
 #:
 #: - ``body``/``marker`` -- the exact ``ResistorDevice.body``/``.marker`` pair
 #:   for that level's device (sky130's ``res_generic_mN``; sg13g2's
-#:   ``res_metal1``/``res_metal2``; gf180mcu's ``rm1``/``rm2``/``rm3``).
+#:   ``res_metal1``/``res_metal2``; gf180mcu's ``rm1``..``rm4``).
 #: - ``via`` -- sky130: ``EXTRACTION_DECK.vias[N - 1]``, the via connecting
 #:   ``metN`` down to the level below (``mcon`` for ``met1``; ``via``/
 #:   ``via2``/``via3``/``via4`` for ``met2``..``met5``). sg13g2/gf180mcu: the
 #:   via connecting the body level up to the landing level (sg13g2's
-#:   ``Via1``/``Via2``; gf180mcu's ``Via1``/``Via2``/``Via3``, indexed the
+#:   ``Via1``/``Via2``; gf180mcu's ``Via1``..``Via4``, indexed the
 #:   same way -- ``EXTRACTION_DECK.vias[N - 1]`` connects ``metals[N - 1]``
 #:   to ``metals[N]``, so the *same* index expression that lands sky130 down
 #:   lands sg13g2/gf180mcu up).
@@ -1034,7 +1041,7 @@ def _res_flavor_min_width_um_floor(flavor: str) -> float:
 #:   that via lands on (``li1`` for ``met1``; ``met1``..``met4`` for
 #:   ``met2``..``met5``). sg13g2/gf180mcu: ``EXTRACTION_DECK.metals[N]`` (the
 #:   level *above* the body -- sg13g2's ``Metal2``/``Metal3``; gf180mcu's
-#:   ``Metal2``/``Metal3``/``Metal4``).
+#:   ``Metal2``..``Metal5``).
 #:
 #: ``sky130``, ``sg13g2``, and ``gf180mcu`` are populated today. No other
 #: family exposes a drawn metal-resistor device class yet (sg13cmos5l's
@@ -1135,10 +1142,18 @@ _PDK_METAL_RES_LEVELS: dict[str, dict[int, dict[str, tuple[int, int]]]] = {
             "via": (40, 0),  # Via3 (Metal3<->Metal4)
             "landing": (46, 0),  # Metal4
         },
-        # tm6k/tm9k/tm11k/tm30k (body on Metal5) are deliberately not added
-        # here -- see this table's own docstring above for why the
-        # top-metal thickness family needs its own design decision rather
-        # than a mechanical level-4 entry.
+        # EXTRACTION_DECK.resistors' rm4 (issues #8354/#8363), landing up
+        # through Via4 to Metal5 (vias[3] connects metals[3]/Metal4 to
+        # metals[4]/Metal5). Drawable on the 5LM variants only -- see
+        # :data:`_PDK_METAL_RES_LEVEL_VARIANTS`. Level 5 (tm6k/tm9k/tm11k/
+        # tm30k, body on Metal5) is still not a level -- see this table's
+        # own docstring above.
+        4: {
+            "body": (46, 0),  # Metal4
+            "marker": (110, 14),  # metal4_res
+            "via": (41, 0),  # Via4 (Metal4<->Metal5)
+            "landing": (81, 0),  # Metal5
+        },
     },
 }
 
@@ -1179,143 +1194,26 @@ def _metal_res_layers(family: str, level: int) -> dict[str, tuple[int, int]]:
         ) from None
 
 
-#: Per-PDK-family, per-``metal_level`` geometry floors (um) for the end
-#: via/landing-pad stack :func:`_res_unit_layout` draws when ``metal_level``
-#: is set (issue #1639) -- the metal-resistor sibling of
-#: :data:`_PDK_CAP_GEOMETRY_MIN_UM`, applied the same ``max(generic, floor)``
-#: way so a level/family absent from this table draws exactly the generic
-#: :data:`CONTACT_SIZE_UM`/:data:`ENCLOSURE_MARGIN_UM`/
-#: :data:`MIN_SAME_LAYER_SPACING_UM` geometry :func:`_res_unit_layout` already
-#: uses for the poly case.
-#:
-#: Keys (all optional per level, ``0.0`` when absent -- see
-#: :func:`_metal_res_geometry_min_um`):
-#:
-#: - ``via_min_w_um`` -- minimum drawn side of the end via connecting the
-#:   body down to the landing metal.
-#: - ``via_enclosure_min_um`` -- minimum enclosure of that via by *both* the
-#:   body and the landing metal (the stricter of sky130's two per-via
-#:   enclosure rules is used for both sides, matching this deck's own
-#:   documented "primary rule only" approximation elsewhere).
-#: - ``via_space_min_um`` -- minimum spacing between two adjacent unit
-#:   resistors' end vias *and* between their body-layer shapes (the stricter
-#:   of the two binds, since the body spans the full unit -- including both
-#:   end vias -- so widening ``params.spacing_um`` widens both gaps at once),
-#:   floored under ``params.spacing_um`` exactly like
-#:   :data:`_PDK_CAP_GEOMETRY_MIN_UM`'s own ``cap_min_spacing_um``.
-#: - ``body_width_min_um`` -- minimum drawn width (``params.width_um``) this
-#:   level's own body-layer width rule requires. Unlike the three keys above,
-#:   this is *never* applied to drawn geometry (``width_um`` stays exactly
-#:   what the request asks for, matching every other generator's "the caller
-#:   owns the primary requested dimension" convention -- see `mos_array`'s
-#:   `w_um`/`cap_array`'s `plate_w_um`/`plate_h_um`) -- it is surfaced as a
-#:   ``drc_hints.notes`` entry instead when the request falls short, mirroring
-#:   the existing ``spacing_um``-below-margin note.
-#:
-#: sky130 levels 1-4 need no entry at all: every DRC rule those levels' own
-#: via/enclosure/spacing/width checks impose (``mcon``/``via``/``via2``/
-#: ``via3`` and their enclosing ``met1``..``met4`` rules,
-#: ``klayout_tools.decks.sky130``) is already looser than the generic
-#: :data:`CONTACT_SIZE_UM` (0.22um) / :data:`ENCLOSURE_MARGIN_UM` (0.1um) /
-#: :data:`MIN_SAME_LAYER_SPACING_UM` (0.4um) / :data:`UNIT_MIN_W_UM` (0.42um)
-#: constants every other generator already relies on. Level 5 (``met5``/
-#: ``via4``) is the one exception -- sky130's top redistribution metal carries
-#: markedly coarser rules than every level below it:
-#:
-#: - ``via_min_w_um`` 0.8um -- ``via4.width.1`` (``sky130A_mr.drc`` rule
-#:   ``via4.1_a``).
-#: - ``via_enclosure_min_um`` 0.31um -- ``met5.enclosing.via4.1``
-#:   (``sky130A_mr.drc`` rule ``m5.3``; ``met4``'s own enclosure of the same
-#:   via, ``met4.enclosing.via4.1``/``via4.4``, is looser at 0.19um, so using
-#:   the stricter value for both sides is conservative, never a violation).
-#: - ``via_space_min_um`` 1.6um -- the *stricter* of ``via4.space.1``
-#:   (``sky130A_mr.drc`` rule ``via4.2``, 0.8um, the end-via-to-end-via gap)
-#:   and ``met5.space.1`` (rule ``m5.2``, 1.6um, the met5 body-to-body gap the
-#:   same ``params.spacing_um`` also controls, since the body spans the
-#:   entire unit including both end vias) -- 1.6um binds.
-#: - ``body_width_min_um`` 1.6um -- ``met5.width.1`` (``sky130A_mr.drc`` rule
-#:   ``m5.1``).
-#:
-#: sg13g2 (issue #1758) needs no entry for either of its two levels either,
-#: the same "generic floor already wins" reason as sky130's levels 1-4:
-#: every rule `klayout_tools.decks.sg13g2` declares for the Metal1/Via1/
-#: Metal2/Via2/Metal3 stack those two levels draw on is looser than the
-#: generic constants --
-#:
-#: - ``via_min_w_um``: ``via1.width.1``/``via2.width.1`` are both 0.19um,
-#:   under :data:`CONTACT_SIZE_UM` (0.22um).
-#: - ``via_enclosure_min_um``: ``metal1.enclosing.via1.1``/
-#:   ``metal2.enclosing.via2.1`` are 0.01um/0.005um, under
-#:   :data:`ENCLOSURE_MARGIN_UM` (0.1um) -- sg13g2's own via-enclosure rules
-#:   check only the *lower* metal (this table's ``body`` side for a
-#:   landing-up level, see :data:`_PDK_METAL_RES_LEVELS`'s own docstring), so
-#:   there is no second, ``landing``-side enclosure rule to compare against
-#:   at all.
-#: - ``via_space_min_um``: the stricter of ``via1.space.1``/``via2.space.1``
-#:   (0.22um both) and ``metal1.space.1``/``metal2.space.1`` (0.18um/0.21um)
-#:   is 0.22um, under :data:`MIN_SAME_LAYER_SPACING_UM` (0.4um).
-#: - ``body_width_min_um``: ``metal1.width.1``/``metal2.width.1`` are
-#:   0.16um/0.20um, under :data:`UNIT_MIN_W_UM` (0.42um).
-#:
-#: gf180mcu (issue #1731) needs a ``via_min_w_um`` entry at all three of its
-#: levels -- unlike sky130's levels 1-4 and both sg13g2 levels, its via size
-#: rule is *stricter* than the generic floor:
-#:
-#: - ``via_min_w_um`` 0.26um at levels 1-3 -- ``via1.width.1``/
-#:   ``via2.width.1``/``via3.width.1`` (DRM 7.14 Vian rule ``Vn.1``) are all
-#:   0.26um, over :data:`CONTACT_SIZE_UM` (0.22um) -- so, unlike every other
-#:   populated family/level, drawing this generic 0.22um square here would be
-#:   DRC-dirty against gf180mcu's own via rule.
-#: - ``via_enclosure_min_um``: needs no entry -- ``metal1.enclosing.via1.1``/
-#:   ``metal2.enclosing.via1.1`` (0.0um/0.01um), ``metal2.enclosing.via2.1``/
-#:   ``metal3.enclosing.via2.1`` (0.01um/0.01um), and
-#:   ``metal3.enclosing.via3.1``/``metal4.enclosing.via3.1`` (0.01um/0.01um)
-#:   are all under :data:`ENCLOSURE_MARGIN_UM` (0.1um).
-#: - ``via_space_min_um``: needs no entry -- the stricter of
-#:   ``vian.space.1`` (0.26um, all three levels) and ``metalN.space.1``
-#:   (0.23um for Metal1, 0.28um for Metal2/Metal3) is 0.28um, under
-#:   :data:`MIN_SAME_LAYER_SPACING_UM` (0.4um).
-#: - ``body_width_min_um``: needs no entry -- ``metal1.width.1``/
-#:   ``metal2.width.1``/``metal3.width.1`` (0.23um/0.28um/0.28um) are all
-#:   under :data:`UNIT_MIN_W_UM` (0.42um).
-_PDK_METAL_RES_LEVEL_MIN_UM: dict[str, dict[int, dict[str, float]]] = {
-    "sky130": {
-        5: {
-            "via_min_w_um": 0.8,  # via4.width.1 (via4.1_a)
-            "via_enclosure_min_um": 0.31,  # met5.enclosing.via4.1 (m5.3)
-            "via_space_min_um": 1.6,  # max(via4.space.1=0.8, met5.space.1=1.6)
-            "body_width_min_um": 1.6,  # met5.width.1 (m5.1)
-        },
-    },
-    "gf180mcu": {
-        1: {"via_min_w_um": 0.26},  # via1.width.1 (Vn.1)
-        2: {"via_min_w_um": 0.26},  # via2.width.1 (Vn.1)
-        3: {"via_min_w_um": 0.26},  # via3.width.1 (Vn.1)
-    },
-}
-
-#: Every geometry-floor key :data:`_PDK_METAL_RES_LEVEL_MIN_UM` may carry.
-#: The first three also name the exact hidden PCell params
-#: :func:`_resistor_layer_params` resolves and ``_ResArrayPCell`` declares
-#: (the ``metal_res_`` prefix distinguishes them there, mirroring
-#: :data:`_CAP_GEOMETRY_MIN_KEYS`'s own role) -- ``body_width_min_um`` is
-#: describe()-only (see the table's own docstring above) and is never passed
-#: to the PCell.
-_METAL_RES_GEOMETRY_MIN_KEYS = (
-    "via_min_w_um",
-    "via_enclosure_min_um",
-    "via_space_min_um",
-    "body_width_min_um",
-)
-
-
-def _metal_res_geometry_min_um(family: str, level: int) -> dict[str, float]:
+def _metal_res_geometry_min_um(
+    family: str, level: int, variant: str | None = None
+) -> dict[str, float]:
     """Every :data:`_METAL_RES_GEOMETRY_MIN_KEYS` geometry floor (um)
     resolved for ``family``/``level`` (see
     :data:`_PDK_METAL_RES_LEVEL_MIN_UM`), with ``0.0`` -- "no floor, draw the
     generic geometry" -- for each key that level does not override. Safe to
-    call with ``level=0`` (the poly-body default, never in the table)."""
-    floors = _PDK_METAL_RES_LEVEL_MIN_UM.get(family, {}).get(level, {})
+    call with ``level=0`` (the poly-body default, never in the table).
+
+    ``variant`` (issue #8363) adds the variant-keyed top-metal landing floors
+    (:func:`_metal_res_landing_floors_um`): ``landing_min_um`` (with the landing
+    layer's ``landing_grid_um``), and ``via_space_min_um`` raised to the
+    landing's ``MT.2a``. Omitted, they stay as the table has them."""
+    floors = dict(_PDK_METAL_RES_LEVEL_MIN_UM.get(family, {}).get(level, {}))
+    if variant is not None and level:
+        landing = _metal_res_layers(family, level)["landing"]
+        side, space = _metal_res_landing_floors_um(variant, landing)
+        floors["landing_min_um"] = side
+        floors["landing_grid_um"] = mfg_grid_um(family, landing)
+        floors["via_space_min_um"] = max(floors.get("via_space_min_um", 0.0), space)
     return {key: floors.get(key, 0.0) for key in _METAL_RES_GEOMETRY_MIN_KEYS}
 
 
@@ -1331,8 +1229,8 @@ def _metal_res_geometry_min_um(family: str, level: int) -> dict[str, float]:
 #: 0.22um is over the upstream maximum, so drawing it is a real DRC violation
 #: whether or not this repo's curated deck can yet see it. Drawn cuts on these
 #: layers are clamped *down* to the fixed size (see
-#: :func:`_cut_fixed_size_um`, :func:`~klayout_tools.gen._clamp_cut_boxes` and
-#: :func:`~klayout_tools.gen._fixed_cut_side_um`).
+#: :func:`cut_fixed_size_um`, :func:`~klayout_tools.gen._clamp_cut_boxes` and
+#: :func:`~klayout_tools.gen.fixed_cut_side_um`).
 #:
 #: The sky130 ordinary licon1 and mcon clamps match the deck's 0.17 um
 #: width bounds (licon.1 and ct.1_a/b). The generator handles precision-poly
@@ -1392,7 +1290,7 @@ def _deck_min_width_um(family: str, layer: tuple[int, int]) -> tuple[str, float]
     return max(mins, key=lambda m: m[1]) if mins else None
 
 
-def _cut_fixed_size_um(family: str, layer: Any) -> float:
+def cut_fixed_size_um(family: str, layer: Any) -> float:
     """The fixed drawn side (um) a cut on ``layer`` must be clamped to on
     ``family`` (issue #2585), or ``0.0`` -- "no upper bound, draw the
     generator's own size unchanged" -- when neither the curated deck
@@ -1454,7 +1352,7 @@ def mfg_grid_um(family: str, layer: Any) -> float:
 #: device-class name that level draws (issue #1731) -- the class-*name*
 #: sibling of :data:`_PDK_METAL_RES_LEVELS` (which resolves the same
 #: ``family``/``level`` pair to *layers*, never a name). Used only by
-#: :func:`_resolve_expected_device_class` below, itself only consumed by
+#: :func:`resolve_expected_device_class` below, itself only consumed by
 #: ``layout_plan_execute.py``'s silent-substitution guard (issue #1731) --
 #: ``gen.py``'s own layout code never needs the class name, only the layers,
 #: to draw geometry, so this table is intentionally *not* threaded through
@@ -1477,6 +1375,7 @@ _PDK_METAL_RES_DEVICE_CLASS: dict[str, dict[int, str]] = {
         1: "rm1",
         2: "rm2",
         3: "rm3",
+        4: "rm4",
     },
 }
 
@@ -1522,7 +1421,7 @@ def resistor_flavor_for_class(family: str, device_class: str) -> str | None:
     return None
 
 
-def _resolve_expected_device_class(
+def resolve_expected_device_class(
     generator: str, family: str, params: dict[str, Any]
 ) -> str | None:
     """The device-class name ``generator`` draws for ``family`` under
@@ -1544,10 +1443,10 @@ def _resolve_expected_device_class(
     return _PDK_RES_FLAVOR_DEVICE_CLASS.get(family, {}).get(flavor)
 
 
-def _pdk_family(variant: str) -> str:
+def pdk_family(variant: str) -> str:
     """Map a resolved PDK ``variant`` (e.g. ``"sky130A"``, ``"gf180mcuC"``,
     ``"ihp-sg13g2"``) to the layer-role family key
-    (``"sky130"``/``"gf180mcu"``/``"sg13g2"``) in :data:`_PDK_ROLE_LAYERS`.
+    (``"sky130"``/``"gf180mcu"``/``"sg13g2"``) in :data:`PDK_ROLE_LAYERS`.
 
     Delegates the variant -> family classification to
     :func:`klayout_tools.pdk_families.pdk_variant_family` -- the package's
@@ -1571,21 +1470,21 @@ def _pdk_family(variant: str) -> str:
     PDK-agnostic and never calls this).
     """
     family = pdk_variant_family(variant)
-    if family in _PDK_ROLE_LAYERS:
+    if family in PDK_ROLE_LAYERS:
         return family
     raise GenError(
         f"PDK variant '{variant}' is not supported by this generator -- "
-        f"supported families: {', '.join(sorted(_PDK_ROLE_LAYERS))}"
+        f"supported families: {', '.join(sorted(PDK_ROLE_LAYERS))}"
     )
 
 
 def _role_layer_info(family: str, role: str) -> Any:
     """Return the ``kdb.LayerInfo`` for ``role`` in ``family``, or ``None``
     when that family's curated deck has no layer for the role (see
-    :data:`_PDK_ROLE_LAYERS`)."""
+    :data:`PDK_ROLE_LAYERS`)."""
     import klayout.db as kdb
 
-    pair = _PDK_ROLE_LAYERS[family].get(role)
+    pair = PDK_ROLE_LAYERS[family].get(role)
     return kdb.LayerInfo(*pair) if pair is not None else None
 
 
@@ -1597,7 +1496,7 @@ def _role_layer_info(family: str, role: str) -> Any:
 #: same "verified, not assumed by analogy" bar :data:`_GENERATOR_FAMILY_DEFERRED`
 #: and :data:`_PDK_GATE_PAD_ACTIVE_CLEARANCE_UM` already hold themselves to.
 #:
-#: ``gf180mcu``'s own :data:`_PDK_ROLE_LAYERS` entry already declares a
+#: ``gf180mcu``'s own :data:`PDK_ROLE_LAYERS` entry already declares a
 #: ``"well_tap_implant"`` role (added by issue #1421 for ``well_island``'s own
 #: use), and that family's curated deck derives an equivalent well tie the
 #: *identical* way sg13cmos5l's does (``tap_nplus`` -- ``Nplus`` 32/0, see
@@ -1618,7 +1517,7 @@ _MOS_ARRAY_WELL_TAP_FAMILIES: frozenset[str] = frozenset({"sg13cmos5l"})
 def _mos_array_well_tap_role_layer(family: str) -> Any:
     """The ``"well_tap_implant"`` role's ``kdb.LayerInfo`` for ``family``,
     scoped to :data:`_MOS_ARRAY_WELL_TAP_FAMILIES` -- ``None`` outside that
-    set, even when :data:`_PDK_ROLE_LAYERS` itself declares the role for a
+    set, even when :data:`PDK_ROLE_LAYERS` itself declares the role for a
     different generator's own use (e.g. ``gf180mcu``, whose entry exists for
     ``well_island``, not (yet) for ``mos_array``). Shared by
     :func:`_device_layer_params` and :func:`_mos_array_describe` so both
@@ -1656,7 +1555,7 @@ _MOS_ARRAY_WELL_TAP_NET_LABEL = "WELL_TAP"
 #: above.
 #:
 #: gf180mcu's single supported flavour, ``"medium_voltage"``, reuses
-#: :data:`_PDK_ROLE_LAYERS`'s existing ``esd_mark`` citation (``Dualgate``,
+#: :data:`PDK_ROLE_LAYERS`'s existing ``esd_mark`` citation (``Dualgate``,
 #: 55/0) -- *the same* verified layer, not a second private one: that role's
 #: own comment already establishes "the two 6V (``Dualgate``-marked,
 #: medium-voltage) flavours are the ones the PDK's own I/O library uses for
@@ -1683,7 +1582,7 @@ _MOS_ARRAY_WELL_TAP_NET_LABEL = "WELL_TAP"
 #: mirroring gf180mcu's/sg13g2's own "reuse the deck's own marker citation"
 #: precedent above rather than inventing a new one. Before #1912, sky130 had no entry
 #: here at all: this deck's own transcription cited no numbered medium/high-voltage
-#: transistor marker layer (the same gap :data:`_PDK_ROLE_LAYERS`'s ``esd_mark`` role
+#: transistor marker layer (the same gap :data:`PDK_ROLE_LAYERS`'s ``esd_mark`` role
 #: still documents -- sky130's ``hvtr``/``hvtp`` *implant* names remain cited only as
 #: unnumbered exclusions in the official ``sky130.lvs``, never with a transcribed
 #: layer/datatype pair this module could cite without guessing; ``hvi`` is a distinct,
@@ -1712,7 +1611,7 @@ _MOS_ARRAY_WELL_TAP_NET_LABEL = "WELL_TAP"
 _PDK_VOLTAGE_FLAVOR_LAYERS: dict[str, dict[str, tuple[int, int] | None]] = {
     "gf180mcu": {
         "medium_voltage": (55, 0),  # Dualgate -- same citation as
-        # _PDK_ROLE_LAYERS's "esd_mark" entry.
+        # PDK_ROLE_LAYERS's "esd_mark" entry.
     },
     "sky130": {
         "hvi": (75, 20),  # hvi.drawing -- same citation as
@@ -1828,7 +1727,7 @@ def _mos_cap_min_width_um(
     undifferentiated width rule on a family with no oxide split)."""
     from .decks import UnknownDeckError, get_deck, get_nominal_dbu
 
-    active = _PDK_ROLE_LAYERS[family]["active"]
+    active = PDK_ROLE_LAYERS[family]["active"]
     try:
         rules = get_deck(family)
         nominal_dbu_um = get_nominal_dbu(family)
@@ -1881,7 +1780,7 @@ def _device_layer_params(
 
     Also resolves ``dummy_layer``/``dummy_present`` (issue #491, extended to
     gf180mcu by #2599) -- the optional PDK dummy-device marker (see
-    :data:`_PDK_ROLE_LAYERS`'s ``"dummy"`` role and
+    :data:`PDK_ROLE_LAYERS`'s ``"dummy"`` role and
     ``klayout_tools.decks.sky130``/``klayout_tools.decks.gf180mcu``'s
     ``EXTRACTION_DECK.dummy``) that ``mos_array`` draws over its
     ``dummy_cells``' gate footprint so ``klt extract``'s existing
@@ -1937,7 +1836,7 @@ def _device_layer_params(
     ``"nplus"``/``"pplus"`` roles -- see :func:`_sd_implant_margin_um`)."""
     import klayout.db as kdb
 
-    family = _pdk_family(pdk_info["variant"])
+    family = pdk_family(pdk_info["variant"])
     well = _role_layer_info(family, "well")
     dummy = _role_layer_info(family, "dummy")
     well_tap_implant = _mos_array_well_tap_role_layer(family)
@@ -1977,9 +1876,9 @@ def _device_layer_params(
         "active_layer": _role_layer_info(family, "active"),
         "poly_layer": _role_layer_info(family, "poly"),
         "contact_layer": _role_layer_info(family, "contact"),
-        "mfg_grid_um": mfg_grid_um(family, _PDK_ROLE_LAYERS[family].get("contact")),
-        "contact_fixed_size_um": _cut_fixed_size_um(
-            family, _PDK_ROLE_LAYERS[family].get("contact")
+        "mfg_grid_um": mfg_grid_um(family, PDK_ROLE_LAYERS[family].get("contact")),
+        "contact_fixed_size_um": cut_fixed_size_um(
+            family, PDK_ROLE_LAYERS[family].get("contact")
         ),
         "metal_layer": _role_layer_info(family, "metal"),
         "well_layer": well if well is not None else kdb.LayerInfo(0, 0),
@@ -2073,15 +1972,17 @@ def _resistor_layer_params(
     ``params.flavor`` is simply ignored in this mode (like
     `bond_pad`'s own `via_style`-has-no-effect precedent, an unused param in
     one mode is reported, not rejected -- see :func:`_res_array_describe`).
-    Also resolves the three ``metal_res_via_*`` geometry floors (see
-    :data:`_PDK_METAL_RES_LEVEL_MIN_UM`/:func:`_metal_res_geometry_min_um`);
+    Also resolves the ``metal_res_*`` geometry floors (see
+    :data:`_PDK_METAL_RES_LEVEL_MIN_UM`/:func:`_metal_res_geometry_min_um`,
+    which also folds in the variant-keyed Metal5 landing floors, issue #8363);
     the poly-body path (``metal_level=0``) leaves them at the PCell's own
     ``0.0`` default (omitted here), which :func:`_res_unit_layout`/
     :func:`_res_array_layout` already treat as "no floor, draw the generic
-    geometry"."""
+    geometry". A level the resolved *variant* may not draw (gf180mcu level 4 on
+    ``gf180mcuA``/``gf180mcuB``) raises here, before any GDS is written."""
     import klayout.db as kdb
 
-    family = _pdk_family(pdk_info["variant"])
+    family = pdk_family(pdk_info["variant"])
     dummy = _role_layer_info(family, "dummy")
     dummy_params: dict[str, Any] = {
         "dummy_layer": dummy if dummy is not None else kdb.LayerInfo(0, 0),
@@ -2091,11 +1992,14 @@ def _resistor_layer_params(
     metal_level = params.get("metal_level", 0)
     if metal_level:
         levels = _metal_res_layers(family, metal_level)
+        _check_metal_res_variant(family, pdk_info["variant"], metal_level)
+        floors = _metal_res_geometry_min_um(family, metal_level, pdk_info["variant"])
+        _check_metal_res_body(params["length_um"], params["width_um"], floors)
         resolved: dict[str, Any] = {
             "poly_layer": kdb.LayerInfo(*levels["body"]),
             "contact_layer": kdb.LayerInfo(*levels["via"]),
             "mfg_grid_um": mfg_grid_um(family, levels["via"]),
-            "contact_fixed_size_um": _cut_fixed_size_um(family, levels["via"]),
+            "contact_fixed_size_um": cut_fixed_size_um(family, levels["via"]),
             "metal_layer": kdb.LayerInfo(*levels["landing"]),
             "res_mark_layer": kdb.LayerInfo(*levels["marker"]),
             "res_mark_present": True,
@@ -2106,7 +2010,8 @@ def _resistor_layer_params(
             resolved[f"res_flavor_{i}_present"] = False
             resolved[f"res_flavor_{i}_head_enclosure_um"] = 0.0
             resolved[f"res_flavor_{i}_side_extension_um"] = 0.0
-        floors = _metal_res_geometry_min_um(family, metal_level)
+        resolved["metal_res_landing_min_um"] = floors["landing_min_um"]
+        resolved["metal_res_landing_grid_um"] = floors["landing_grid_um"]
         resolved["metal_res_via_min_w_um"] = floors["via_min_w_um"]
         resolved["metal_res_via_enclosure_min_um"] = floors["via_enclosure_min_um"]
         resolved["metal_res_via_space_min_um"] = floors["via_space_min_um"]
@@ -2128,11 +2033,11 @@ def _resistor_layer_params(
     resolved = {
         "poly_layer": _role_layer_info(family, "poly"),
         "contact_layer": _role_layer_info(family, "contact"),
-        "mfg_grid_um": mfg_grid_um(family, _PDK_ROLE_LAYERS[family].get("contact")),
+        "mfg_grid_um": mfg_grid_um(family, PDK_ROLE_LAYERS[family].get("contact")),
         "contact_fixed_size_um": (
             0.0
             if end_w_um > 0.0
-            else _cut_fixed_size_um(family, _PDK_ROLE_LAYERS[family].get("contact"))
+            else cut_fixed_size_um(family, PDK_ROLE_LAYERS[family].get("contact"))
         ),
         "end_contact_w_um": end_w_um,
         "end_contact_h_um": end_h_um,
@@ -2168,7 +2073,7 @@ def _resistor_layer_params(
 
 def _cap_family_layers(family: str) -> dict[str, tuple[int, int] | None]:
     """Return the resolved MiM-cap plate/via layer pairs for ``family`` (see
-    :data:`_PDK_ROLE_LAYERS`'s ``"cap_top_plate"``/``"cap_bottom_plate"``/
+    :data:`PDK_ROLE_LAYERS`'s ``"cap_top_plate"``/``"cap_bottom_plate"``/
     ``"cap_top_via"``/``"cap_top_via_metal"`` roles).
 
     Raises :class:`GenError` for a family with no ``cap_top_plate``/
@@ -2178,7 +2083,7 @@ def _cap_family_layers(family: str) -> dict[str, tuple[int, int] | None]:
     and ``gf180mcu`` (issue #1555, the follow-on #1117 deferred) are wired up
     today; a family missing these keys is a documented "not implemented yet"
     state, not a deck-authoring bug the way an unresolvable family name in
-    :func:`_pdk_family` is.
+    :func:`pdk_family` is.
 
     gf180mcu's stack -- alone among the three -- needs the DRM's oversized
     "virtual bottom plate" (see
@@ -2186,13 +2091,13 @@ def _cap_family_layers(family: str) -> dict[str, tuple[int, int] | None]:
     docstring) and two extra top-plate recognition masks; both are per-family
     *data* rather than per-family code, in :data:`_PDK_CAP_GEOMETRY_MIN_UM`
     and :data:`_PDK_CAP_TOP_PLATE_REQUIRES` respectively."""
-    roles = _PDK_ROLE_LAYERS[family]
+    roles = PDK_ROLE_LAYERS[family]
     top = roles.get("cap_top_plate")
     bottom = roles.get("cap_bottom_plate")
     if top is None or bottom is None:
         supported = ", ".join(
             name
-            for name, entry in _PDK_ROLE_LAYERS.items()
+            for name, entry in PDK_ROLE_LAYERS.items()
             if entry.get("cap_top_plate") is not None
             and entry.get("cap_bottom_plate") is not None
         )
@@ -2278,7 +2183,7 @@ def _cap_array_layer_params(
       fewer masks leaving its tail slots absent."""
     import klayout.db as kdb
 
-    family = _pdk_family(pdk_info["variant"])
+    family = pdk_family(pdk_info["variant"])
     _check_cap_stack_supported(family, params)
     _check_cap_parallel_supported(family, params)
     layers = _cap_family_layers(family)
@@ -2292,7 +2197,7 @@ def _cap_array_layer_params(
             kdb.LayerInfo(*top_via) if top_via is not None else kdb.LayerInfo(0, 0)
         ),
         "cap_top_via_present": top_via is not None,
-        "cap_top_via_fixed_size_um": _cut_fixed_size_um(family, top_via),
+        "cap_top_via_fixed_size_um": cut_fixed_size_um(family, top_via),
         "cap_top_via_metal_layer": (
             kdb.LayerInfo(*top_via_metal)
             if top_via_metal is not None
@@ -2303,7 +2208,7 @@ def _cap_array_layer_params(
     }
     stack_geometry = _PDK_CAP_STACK_GEOMETRY_UM.get(family)
     for name in ("cap2_top_plate", "cap2_top_via", "cap2_top_via_metal"):
-        pair = _PDK_ROLE_LAYERS[family].get(name)
+        pair = PDK_ROLE_LAYERS[family].get(name)
         resolved[f"{name}_layer"] = (
             kdb.LayerInfo(*pair) if pair is not None else kdb.LayerInfo(0, 0)
         )
@@ -2336,13 +2241,13 @@ def _ring_tap_implant_layer(family: str, well_tie: bool) -> Any:
     only family that satisfies both this collision *and* declares an
     implant role (``"well_tap_implant"``/``"pplus"``) to resolve here at all
     -- its curated deck declares no dedicated tap mask
-    (``_PDK_ROLE_LAYERS["gf180mcu"]["tap"] == (22, 0)``, the same pair as
+    (``PDK_ROLE_LAYERS["gf180mcu"]["tap"] == (22, 0)``, the same pair as
     ``"active"``). ``sky130``/``sg13cmos5l`` both declare a distinct
     ``"tap"`` layer, so the collision check alone already returns ``None``
     for them. ``sg13g2`` is the corrected case: its own ``"tap"`` role
     *does* collide with ``"active"`` (both ``(1, 0)``, "no distinct tap mask
     ... derives well ties from the same Activ layer", see this family's own
-    ``_PDK_ROLE_LAYERS`` entry) -- #1580's curation asserted otherwise,
+    ``PDK_ROLE_LAYERS`` entry) -- #1580's curation asserted otherwise,
     which does not hold against this tree. It still resolves ``None`` here,
     for an independent reason: this family declares neither a
     ``"well_tap_implant"`` nor a ``"pplus"`` role at all (no known
@@ -2364,7 +2269,7 @@ def _ring_tap_implant_layer(family: str, well_tie: bool) -> Any:
       ``guard_ring``'s own ``add_well``-gated well, or ``mos_array``'s/
       ``diff_pair``'s ``flavor='pfet'`` well): reuses the *same*
       ``"well_tap_implant"`` role ``well_island`` already reuses for its own
-      ring (Nplus on gf180mcu, ``_PDK_ROLE_LAYERS``'s own
+      ring (Nplus on gf180mcu, ``PDK_ROLE_LAYERS``'s own
       ``"well_tap_implant"`` entry) -- an n+ tie recognised as biasing the
       Nwell it sits inside, the identical precedent issue #1421 established
       and this issue's curation names as the template to follow.
@@ -2379,7 +2284,7 @@ def _ring_tap_implant_layer(family: str, well_tie: bool) -> Any:
     Neither choice is independently verified against a real gf180mcu
     signoff deck -- the same not-independently-verified caveat #1575/#1577/
     #1580 all carry (this sandbox has no such deck to check against)."""
-    roles = _PDK_ROLE_LAYERS[family]
+    roles = PDK_ROLE_LAYERS[family]
     tap_pair = roles.get("tap")
     active_pair = roles.get("active")
     if family in _DISTINCT_TAP_IMPLANT_FAMILIES:
@@ -2413,7 +2318,7 @@ def _ring_layer_params(
     decide whether their ring gets a well tie at all."""
     import klayout.db as kdb
 
-    family = _pdk_family(pdk_info["variant"])
+    family = pdk_family(pdk_info["variant"])
     _reject_deferred_family(generator_name, family)
     well = _role_layer_info(family, "well")
     if generator_name == "guard_ring":
@@ -2432,9 +2337,9 @@ def _ring_layer_params(
         **flavor_params,
         "tap_layer": _role_layer_info(family, "tap"),
         "contact_layer": _role_layer_info(family, "contact"),
-        "mfg_grid_um": mfg_grid_um(family, _PDK_ROLE_LAYERS[family].get("contact")),
-        "contact_fixed_size_um": _cut_fixed_size_um(
-            family, _PDK_ROLE_LAYERS[family].get("contact")
+        "mfg_grid_um": mfg_grid_um(family, PDK_ROLE_LAYERS[family].get("contact")),
+        "contact_fixed_size_um": cut_fixed_size_um(
+            family, PDK_ROLE_LAYERS[family].get("contact")
         ),
         "metal_layer": _role_layer_info(family, "metal"),
         "well_layer": well if well is not None else kdb.LayerInfo(0, 0),
@@ -2479,7 +2384,7 @@ def _mos_array_layer_params(
     layer_params = _device_layer_params(pdk_info, params)
     # Issue #3648: a family with a tap-distance rule gets tap pads even
     # without a ring, which need the ring role's tap/implant layers.
-    family = _pdk_family(pdk_info["variant"])
+    family = pdk_family(pdk_info["variant"])
     if params.get("add_guard_ring") or _tap_pads_wanted(family):
         layer_params.update(
             _ring_layer_params(pdk_info, params, generator_name="mos_array")
@@ -2509,7 +2414,7 @@ def _bjt_layer_params(
     every PDK family whose *extraction* deck declares a bipolar marker --
     gf180mcu's ``DRC_BJT`` (also DRC-checked, via its ``bjt.separation.comp.1``
     rule) and sky130's ``pnp.drawing`` (extraction-only, issue #432; see
-    :data:`_PDK_ROLE_LAYERS`). ``*_present`` flags follow ``guard_ring``'s
+    :data:`PDK_ROLE_LAYERS`). ``*_present`` flags follow ``guard_ring``'s
     ``well_present`` precedent so the generator omits a role no currently
     supported family resolves to ``None`` for.
 
@@ -2539,7 +2444,7 @@ def _bjt_layer_params(
     """
     import klayout.db as kdb
 
-    family = _pdk_family(pdk_info["variant"])
+    family = pdk_family(pdk_info["variant"])
     _reject_deferred_family("bjt_array", family)
     well = _role_layer_info(family, "well")
     mark = _role_layer_info(family, "bjt_mark")
@@ -2551,9 +2456,9 @@ def _bjt_layer_params(
     return {
         "active_layer": _role_layer_info(family, "active"),
         "contact_layer": _role_layer_info(family, "contact"),
-        "mfg_grid_um": mfg_grid_um(family, _PDK_ROLE_LAYERS[family].get("contact")),
-        "contact_fixed_size_um": _cut_fixed_size_um(
-            family, _PDK_ROLE_LAYERS[family].get("contact")
+        "mfg_grid_um": mfg_grid_um(family, PDK_ROLE_LAYERS[family].get("contact")),
+        "contact_fixed_size_um": cut_fixed_size_um(
+            family, PDK_ROLE_LAYERS[family].get("contact")
         ),
         "metal_layer": _role_layer_info(family, "metal"),
         "tap_layer": _role_layer_info(family, "tap"),
@@ -2604,7 +2509,7 @@ def _bond_pad_layer_params(
     :func:`_cap_family_layers`'s own explicit missing-role check rather than
     passing ``None`` through to a PCell layer param that requires a real
     ``kdb.LayerInfo``."""
-    family = _pdk_family(pdk_info["variant"])
+    family = pdk_family(pdk_info["variant"])
     pad = _role_layer_info(family, "pad")
     top_metal = _role_layer_info(family, "top_metal")
     if pad is None or top_metal is None:
@@ -2627,7 +2532,7 @@ def _esd_device_layer_params(
     ``poly``/``contact``/``metal``) and ``guard_ring``'s ring ``tap`` role,
     plus two new roles this generator introduces: ``esd_mark`` (a
     device-class marker, only resolved for gf180mcu -- see
-    :data:`_PDK_ROLE_LAYERS`'s own comment for the citation and the sky130
+    :data:`PDK_ROLE_LAYERS`'s own comment for the citation and the sky130
     gap) and ``salicide_block`` (only resolved for gf180mcu, reusing the same
     SAB layer :data:`_PDK_RES_FLAVOR_LAYERS` already cites). Both follow the
     established ``*_present``-gated precedent (``bjt_mark_present``,
@@ -2669,7 +2574,7 @@ def _esd_device_layer_params(
     """
     import klayout.db as kdb
 
-    family = _pdk_family(pdk_info["variant"])
+    family = pdk_family(pdk_info["variant"])
     _reject_deferred_family("esd_device", family)
     esd_mark = _role_layer_info(family, "esd_mark")
     salicide_block = _role_layer_info(family, "salicide_block")
@@ -2685,9 +2590,9 @@ def _esd_device_layer_params(
         "active_layer": _role_layer_info(family, "active"),
         "poly_layer": _role_layer_info(family, "poly"),
         "contact_layer": _role_layer_info(family, "contact"),
-        "mfg_grid_um": mfg_grid_um(family, _PDK_ROLE_LAYERS[family].get("contact")),
-        "contact_fixed_size_um": _cut_fixed_size_um(
-            family, _PDK_ROLE_LAYERS[family].get("contact")
+        "mfg_grid_um": mfg_grid_um(family, PDK_ROLE_LAYERS[family].get("contact")),
+        "contact_fixed_size_um": cut_fixed_size_um(
+            family, PDK_ROLE_LAYERS[family].get("contact")
         ),
         "metal_layer": _role_layer_info(family, "metal"),
         "tap_layer": _role_layer_info(family, "tap"),
@@ -2732,7 +2637,7 @@ def _diode_layer_params(
     from .gen_diode import DIODE_FAMILY_VOLTAGE_CLASSES
     from .gen_pcells.diode import DIODE_LAYER_ROLES
 
-    family = _pdk_family(pdk_info["variant"])
+    family = pdk_family(pdk_info["variant"])
     if family not in DIODE_FAMILY_VOLTAGE_CLASSES:
         raise GenError(
             f"generator 'diode': PDK family '{family}' is not yet supported "

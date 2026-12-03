@@ -210,7 +210,7 @@ def _stub_klayout_drc_subprocess(
     than assuming a fixed position.
     """
 
-    def fake_run(cmd, capture_output, text, timeout):
+    def fake_run(cmd, capture_output, text, timeout, *, errors=None):
         if cmd[1:] == ["-v"]:
             return fake_completed(stdout="KLayout 0.30.12\n")
         if captured_cmds is not None:
@@ -1074,7 +1074,7 @@ def test_klayout_engine_top_prunes_stream_for_deck(tmp_path, monkeypatch):
     cmds: list = []
     seen: dict = {}
 
-    def fake_run(cmd, capture_output, text, timeout):
+    def fake_run(cmd, capture_output, text, timeout, *, errors=None):
         if cmd[1:] == ["-v"]:
             return fake_completed(stdout="KLayout 0.30.12\n")
         cmds.append(cmd)
@@ -1104,7 +1104,7 @@ def test_klayout_engine_top_child_of_single_top_prunes_stream(tmp_path, monkeypa
     cmds: list = []
     seen: dict = {}
 
-    def fake_run(cmd, capture_output, text, timeout):
+    def fake_run(cmd, capture_output, text, timeout, *, errors=None):
         if cmd[1:] == ["-v"]:
             return fake_completed(stdout="KLayout 0.30.12\n")
         cmds.append(cmd)
@@ -2805,7 +2805,7 @@ def _stub_versioned_klayout(
     other call is a deck launch writing an empty report. Records both."""
     calls: list[list[str]] = []
 
-    def fake_run(cmd, capture_output, text, timeout):
+    def fake_run(cmd, capture_output, text, timeout, *, errors=None):
         calls.append(list(cmd))
         if cmd[1:] == ["-v"]:
             if probe_side_effect is not None:
@@ -3104,7 +3104,7 @@ def test_directory_deck_provenance_and_check_detect_helper_drift(
     deck = _tree_deck(tmp_path)
     real_run = subprocess.run
 
-    def fake_run(cmd, capture_output, text, timeout):
+    def fake_run(cmd, capture_output, text, timeout, *, errors=None):
         if cmd[0] == "git":
             return real_run(
                 cmd, capture_output=capture_output, text=text, timeout=timeout
@@ -3135,7 +3135,7 @@ def test_directory_deck_provenance_and_check_detect_helper_drift(
 def _stub_by_input(monkeypatch, rdb_by_input_name: dict[str, str]):
     """Stub klayout so the report depends on the ``input=`` layout name."""
 
-    def fake_run(cmd, capture_output, text, timeout):
+    def fake_run(cmd, capture_output, text, timeout, *, errors=None):
         if cmd[1:] == ["-v"]:
             return fake_completed(stdout="KLayout 0.30.12\n")
         input_path = next(a for a in cmd if a.startswith("input=")).split("=", 1)[1]

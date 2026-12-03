@@ -1024,7 +1024,7 @@ than only in a PR description:
   classes produce a disagreement warning. An explicit flavor or metal
   level wins and the post-generation mismatch check still applies.
   A metal-layer resistor `device_class` (e.g. `gf180mcu`'s
-  `rm1`/`rm2`/`rm3`, or sky130's `res_generic_m1`..`m5`) routed through
+  `rm1`..`rm4`, or sky130's `res_generic_m1`..`m5`) routed through
   `res_array` with no explicit `metal_level` override used to silently draw
   the poly-body default instead, with no diagnostic. This phase now checks
   every group right after its `generate()` call succeeds (via a small,
