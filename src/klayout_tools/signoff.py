@@ -259,18 +259,17 @@ from .signoff_multi_member import (
 )
 
 # The item-6 `not_applicable` form's pure helpers (statistical scan, markdown
-# spec parser; issue #4793) live in `signoff_na`, keeping this file under its
-# size-ratchet ceiling.
+# spec parser, the spec/statement row checks; issues #4793, #8824) live in
+# `signoff_na`, keeping this file under its size-ratchet ceiling.
 from .signoff_na import (
     _NA_FORMAT_MARKDOWN,
     NaScope,
     _na_parse_markdown,
-    _na_reviewed_ids,
-    _na_scan_statistical,
-    _na_statistical_detail,
+    _na_refusal,
+    _NaRefusal,
     digital_na_scope,
     na_citation,
-    partition_coverage_problem,
+    na_rows_refusal,
 )
 
 # The cited `klt pex` envelope's extraction disclosures (issues #1983/#6559)
@@ -1134,16 +1133,6 @@ _T1_SATISFIED_STATUSES = frozenset({"met", STATUS_NOT_APPLICABLE})
 #: The ``not_applicable`` form was used on a partition that may not use it
 #: (analog, or the analog half of a mixed-signal block).
 _REASON_NOT_APPLICABLE_WRONG_PARTITION = "not_applicable_wrong_partition"
-#: The cited spec's ``status`` is not ``"ratified"``.
-_REASON_NOT_APPLICABLE_SPEC_UNRATIFIED = "not_applicable_spec_unratified"
-#: The cited spec (or the statement) contains a row that is, or looks,
-#: statistical; ``detail.row`` names it. The statement file is the primary
-#: claim; this scan is a conservative backstop.
-_REASON_NOT_APPLICABLE_STATISTICAL_ROW = "not_applicable_statistical_row"
-#: The statement does not account for exactly the spec's rows (a spec row
-#: with no statement row, a statement row naming no spec row, a row without
-#: a ``class``/``reason``, or a spec with no rows at all).
-_REASON_NOT_APPLICABLE_STATEMENT_INCOMPLETE = "not_applicable_statement_incomplete"
 
 
 def _na_load(
@@ -1192,14 +1181,6 @@ def _na_load(
     return doc, None, {}
 
 
-_NaRefusal = tuple[str, str | None, None, dict[str, Any]]
-
-
-def _na_refusal(reason: str | None, detail: dict[str, Any]) -> _NaRefusal:
-    """An ``unmet`` :func:`_grade_not_applicable` result."""
-    return "unmet", reason, None, detail
-
-
 def _na_load_documents(
     form: Any,
 ) -> tuple[tuple[dict, dict, dict, dict] | None, _NaRefusal | None]:
@@ -1222,103 +1203,6 @@ def _na_load_documents(
             return None, _na_refusal(reason, detail)
         docs.append(doc)
     return (refs[0], refs[1], docs[0], docs[1]), None
-
-
-def _na_spec_shape_refusal(spec_rows: Any) -> _NaRefusal | None:
-    """Refuse a spec whose ``rows`` are malformed, duplicated or empty."""
-    if not isinstance(spec_rows, list) or not all(
-        isinstance(row, dict) and isinstance(row.get("id"), str) and row["id"]
-        for row in spec_rows
-    ):
-        return _na_refusal(
-            _REASON_INVALID_EVIDENCE,
-            {
-                "document": "spec",
-                "problem": "'rows' must be a list of objects each with a string 'id'",
-            },
-        )
-    spec_ids = [row["id"] for row in spec_rows]
-    if len(set(spec_ids)) != len(spec_ids):
-        return _na_refusal(
-            _REASON_INVALID_EVIDENCE,
-            {"document": "spec", "problem": "duplicate row ids"},
-        )
-    if not spec_rows:
-        return _na_refusal(
-            _REASON_NOT_APPLICABLE_STATEMENT_INCOMPLETE,
-            {"problem": "the cited spec has no rows"},
-        )
-    return None
-
-
-def _na_spec_refusal(
-    spec_doc: dict[str, Any],
-    reviewed: frozenset[str] | set[str] = frozenset(),
-    scope: NaScope | None = None,
-) -> _NaRefusal | None:
-    """Ratification, row shape and the statistical scan of the spec.
-
-    A row id in ``reviewed`` skips the string-value pattern only (issue #4793).
-    """
-    status_value = spec_doc.get("status")
-    if not (
-        isinstance(status_value, str) and status_value.strip().lower() == "ratified"
-    ):
-        return _na_refusal(
-            _REASON_NOT_APPLICABLE_SPEC_UNRATIFIED, {"spec_status": status_value}
-        )
-    spec_rows = spec_doc.get("rows")
-    shape = _na_spec_shape_refusal(spec_rows)
-    if shape is not None:
-        return shape
-    rows = cast("list[dict[str, Any]]", spec_rows)
-    if scope is not None:
-        problem = partition_coverage_problem(rows, scope)
-        if problem is not None:
-            return _na_refusal(_REASON_INVALID_EVIDENCE, problem)
-    for row in rows:
-        if scope is not None and row["id"] not in scope[0]:
-            continue
-        hit = _na_scan_statistical(row, "", row["id"] not in reviewed)
-        if hit is not None:
-            detail = _na_statistical_detail(row, hit)
-            return _na_refusal(_REASON_NOT_APPLICABLE_STATISTICAL_ROW, detail)
-    return None
-
-
-def _na_statement_refusal(
-    statement_rows: Any, spec_ids: list[str]
-) -> _NaRefusal | None:
-    """Shape, statistical-class and coverage checks of the statement."""
-    if not isinstance(statement_rows, list) or not all(
-        isinstance(row, dict)
-        and all(
-            isinstance(row.get(key), str) and row[key].strip()
-            for key in ("id", "class", "reason")
-        )
-        for row in statement_rows
-    ):
-        return _na_refusal(
-            _REASON_NOT_APPLICABLE_STATEMENT_INCOMPLETE,
-            {"problem": "statement 'rows' needs string id, class and reason per row"},
-        )
-    for row in statement_rows:
-        # The statement's own class must not concede a statistical row.
-        reviewed = row.get("reviewed_not_statistical") is True
-        if _na_scan_statistical({"class": row["class"]}, "", not reviewed) is not None:
-            return _na_refusal(
-                _REASON_NOT_APPLICABLE_STATISTICAL_ROW,
-                {"row": row["id"], "field": "class", "document": "statement"},
-            )
-    statement_ids = [row["id"] for row in statement_rows]
-    uncovered = [rid for rid in spec_ids if rid not in statement_ids]
-    unknown = [rid for rid in statement_ids if rid not in spec_ids]
-    if uncovered or unknown or len(set(statement_ids)) != len(statement_ids):
-        return _na_refusal(
-            _REASON_NOT_APPLICABLE_STATEMENT_INCOMPLETE,
-            {"uncovered_row_ids": uncovered, "unknown_row_ids": unknown},
-        )
-    return None
 
 
 def _grade_not_applicable(
@@ -1347,7 +1231,9 @@ def _grade_not_applicable(
     other evidence. Rows are keyed by ``id`` so a later partial-coverage
     outcome (issue #2908) can extend the same block. Order of refusal:
     partition, form, readability/staleness, ratification, statistical scan,
-    statement completeness.
+    statement completeness -- the last three from
+    :func:`~klayout_tools.signoff_na.na_rows_refusal`, the one call the row
+    checks are reached through.
     """
     if partition_kind != _NOT_APPLICABLE_PARTITION:
         return _na_refusal(
@@ -1357,19 +1243,11 @@ def _grade_not_applicable(
     if loaded is None:
         return cast(_NaRefusal, refusal)
     spec_ref, statement_ref, spec_doc, statement_doc = loaded
-
-    refusal = _na_spec_refusal(
-        spec_doc, _na_reviewed_ids(statement_doc.get("rows")), scope
-    )
+    refusal = na_rows_refusal(spec_doc, statement_doc, scope)
     if refusal is not None:
         return refusal
     spec_rows = spec_doc["rows"]
-    raw_statement_rows = statement_doc.get("rows")
-    ids = [r["id"] for r in spec_rows if scope is None or r["id"] in scope[0]]
-    refusal = _na_statement_refusal(raw_statement_rows, ids)
-    if refusal is not None:
-        return refusal
-    statement_rows = cast("list[dict[str, Any]]", raw_statement_rows)
+    statement_rows = cast("list[dict[str, Any]]", statement_doc["rows"])
 
     block = na_citation(spec_ref, statement_ref, len(spec_rows), statement_rows)
     return STATUS_NOT_APPLICABLE, None, block, {}
