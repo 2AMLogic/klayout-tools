@@ -536,7 +536,7 @@ def test_load_generator_report_arg_rejects_non_dict_non_str():
 
 def test_load_generator_report_arg_resolves_relative_to_request_dir(tmp_path):
     # A relative path resolves against request_dir (#328), not the process cwd
-    # -- mirrors klt lvs's load_request_arg/_resolve_relative convention.
+    # -- mirrors klt lvs's load_request_arg/resolve_relative convention.
     report = {"generator": "resistor_strip", "cell_name": "x", "gds_path": "x.gds"}
     request_dir = tmp_path / "some" / "dir"
     request_dir.mkdir(parents=True)
@@ -7425,7 +7425,7 @@ def test_resolve_via_drop_layer_metal3_to_metal2_resolves_the_via():
 
 def test_resolve_route_layer_metal3_and_via2_roles():
     # `routing.layer_role`/the connecting via role resolve through the same
-    # `_PDK_ROLE_LAYERS` table `_resolve_via_drop_layer` above reads off the
+    # `PDK_ROLE_LAYERS` table `_resolve_via_drop_layer` above reads off the
     # deck directly -- confirming the router-facing role names (#508) match
     # the deck's own met2/via.drawing layers.
     assert gen_compose.resolve_route_layer("sky130A", "metal3") == (69, 20)
@@ -7459,7 +7459,7 @@ def test_resolve_via_drop_layer_two_hop_ladder_gf180mcu():
 
 def test_resolve_route_layer_metal3_and_via2_roles_gf180mcu():
     # `routing.layer_role`/the connecting via role resolve through the same
-    # `_PDK_ROLE_LAYERS` table `_resolve_via_drop_layer` above reads off the
+    # `PDK_ROLE_LAYERS` table `_resolve_via_drop_layer` above reads off the
     # deck directly -- confirming the router-facing role names (issue #1058)
     # match gf180mcu's own Metal3/Via2 layers.
     assert gen_compose.resolve_route_layer("gf180mcuA", "metal3") == (42, 0)
@@ -7599,7 +7599,7 @@ def test_resolve_via_drop_layer_three_hop_ladder_gf180mcu():
 
 def test_resolve_route_layer_metal4_and_via3_roles_gf180mcu():
     # `routing.layer_role`/the connecting via role resolve through the same
-    # `_PDK_ROLE_LAYERS` table `_resolve_via_drop_layer` above reads off the
+    # `PDK_ROLE_LAYERS` table `_resolve_via_drop_layer` above reads off the
     # deck directly -- confirming the router-facing role names (issue #1670)
     # match gf180mcu's own Metal4/Via3 layers, the layer a
     # `klt place-and-route`-produced macro's own top-level pins routinely
@@ -8007,7 +8007,7 @@ def test_resolve_cross_block_route_layer_gf180mcu_metal4():
 
 
 def test_resolve_cross_block_route_layer_sg13g2():
-    # Issue #1474: before this family's `_PDK_ROLE_LAYERS` entry gained
+    # Issue #1474: before this family's `PDK_ROLE_LAYERS` entry gained
     # "metal2"/"via1"/"metal3"/"via2", every `cross_block_layer_role`
     # request against "ihp-sg13g2" raised "not a known layer role" -- there
     # was no second plane to name at all. "metal" (Metal1, 8/0) and
@@ -8517,7 +8517,7 @@ def test_compose_cross_block_width_um_at_cross_floor_is_accepted_and_drc_clean(
 
 # --------------------------------------------------------------------------- #
 # sg13g2/sg13cmos5l second/third routing planes (issue #1474): before this
-# fix, `_PDK_ROLE_LAYERS["sg13g2"]`/`["sg13cmos5l"]` declared only the base
+# fix, `PDK_ROLE_LAYERS["sg13g2"]`/`["sg13cmos5l"]` declared only the base
 # `"metal"` role, so `routing.cross_block_layer_role` had no second plane to
 # name at all on either family -- every such request raised "not a known
 # layer role" before any routing was attempted. These two tests exercise the
@@ -15291,30 +15291,30 @@ def test_compose_rejects_higher_plane_ring_escape_when_pad_lands_inside_ring_tra
 # --------------------------------------------------------------------------- #
 
 
-def test_landing_pad_side_um_for_layer_floors_to_the_deck_area_rule(pdk_root):
+def test_landing_pad_side_um_for_pair_floors_to_the_deck_area_rule(pdk_root):
     # met1/met2's own area rules (0.083/0.0676um^2) are already below
     # `_VIA_LANDING_SIZE_UM`'s own 0.1764um^2 -- the pre-#2072 fixed pad
     # stays unchanged there. met3/met4 (0.240um^2 each) and met5 (4.0um^2)
-    # all exceed it, so the resolved side must grow to clear them.
-    from klayout_tools.gen_compose_routing import _landing_pad_side_um_for_layer
-
-    variant = "sky130A"
-    assert _landing_pad_side_um_for_layer(variant, (68, 20)) == pytest.approx(0.42)
-    assert _landing_pad_side_um_for_layer(variant, (69, 20)) == pytest.approx(0.42)
-    # met3.area.1 / met4.area.1: 0.240um^2 -> side sqrt(0.240) ~= 0.4899um.
+    # all exceed it, so the resolved side must grow to clear them. The via
+    # layer is absent from every deck, so no enclosure floor masks them.
     import math
+    from functools import partial
 
-    met3_side = _landing_pad_side_um_for_layer(variant, (70, 20))
+    from klayout_tools.gen_compose_layer_rules import _landing_pad_side_um_for_pair
+
+    side = partial(_landing_pad_side_um_for_pair, via_layer=(-1, -1), via_side=0.0)
+    assert side("sky130A", (68, 20)) == pytest.approx(0.42)
+    assert side("sky130A", (69, 20)) == pytest.approx(0.42)
+    # met3.area.1 / met4.area.1: 0.240um^2 -> side sqrt(0.240) ~= 0.4899um.
+    met3_side = side("sky130A", (70, 20))
     assert met3_side == pytest.approx(math.sqrt(0.240))
     assert met3_side > 0.42
-    met4_side = _landing_pad_side_um_for_layer(variant, (71, 20))
-    assert met4_side == pytest.approx(math.sqrt(0.240))
+    assert side("sky130A", (71, 20)) == pytest.approx(math.sqrt(0.240))
     # met5.area.1: 4.0um^2 -> side 2.0um.
-    met5_side = _landing_pad_side_um_for_layer(variant, (72, 20))
-    assert met5_side == pytest.approx(2.0)
+    assert side("sky130A", (72, 20)) == pytest.approx(2.0)
 
 
-def test_landing_pad_side_um_for_layer_ignores_holes_area_rule(pdk_root):
+def test_landing_pad_area_floor_ignores_holes_area_rule(pdk_root):
     # met1.holes_area.1 (0.14um^2, `derived_layer` set, checks an interior
     # void of the merged region -- never satisfiable by drawing a bigger
     # *solid* square) must not be picked up as if it were met1.area.1

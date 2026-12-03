@@ -44,6 +44,8 @@ def checkout(tmp_path):
         ("pull_request", "docs/cli/lvs.md", False),
         ("pull_request", "blocks/canaries.json", True),
         ("pull_request", "scripts/ingest-canary.py", True),
+        ("pull_request", "scripts/_canary_layout_inventory.py", True),
+        ("pull_request", "scripts/_canary_layout_streams.py", True),
         ("pull_request", GATE, True),
         ("pull_request", ".github/workflows/canary-manifest.yml", True),
         ("merge_group", "README.md", False),

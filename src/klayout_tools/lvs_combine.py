@@ -1478,7 +1478,7 @@ def _flatten_netlist_safely(
 
     ``Netlist.flatten()`` is KLayout's own whole-netlist flatten ("only the
     top circuits will remain"): every subcircuit-call instance is
-    substituted in-place. Called here, before :func:`_select_circuit`, so a
+    substituted in-place. Called here, before :func:`select_circuit`, so a
     caller-declared ``top`` still resolves if it named a genuine top
     circuit. ``keep`` (#5322) globs spare matching circuits (lvs_flatten).
 

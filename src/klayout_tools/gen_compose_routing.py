@@ -55,7 +55,7 @@ from .decks import (
     ExtractionDeck,
     get_extraction_deck,
 )
-from .gen import RING_SIDE_DIRECTIONS, _pdk_family
+from .gen import RING_SIDE_DIRECTIONS, pdk_family
 from .gen_compose_base import (
     _DIRECTION_VECTORS,
     _ORIENTATION_KDB_ARGS,
@@ -85,9 +85,6 @@ from .gen_compose_landing_pads import (
 from .gen_compose_landing_pads import _landing_pad_box
 from .gen_compose_landing_pads import (
     _marked_via_drop_entry as _marked_via_drop_entry,
-)
-from .gen_compose_layer_rules import (
-    _landing_pad_side_um_for_layer as _landing_pad_side_um_for_layer,
 )
 from .gen_compose_layer_rules import (
     _min_area_um2_for_layer as _min_area_um2_for_layer,
@@ -381,7 +378,7 @@ def _resolve_cross_block_route_layer(
     move to a second layer, even for nets that never needed it. This resolves
     an optional *second*, higher metal role -- the one :func:`route_two_pin`
     retries a same-layer-short leg on instead of rejecting it outright -- via
-    the *same* ``_PDK_ROLE_LAYERS`` table :func:`resolve_route_layer` reads
+    the *same* ``PDK_ROLE_LAYERS`` table :func:`resolve_route_layer` reads
     (never a second, private layer map).
 
     Reuses :func:`_resolve_via_drop_layer` verbatim to confirm the two resolved layers
@@ -421,7 +418,7 @@ def _resolve_cross_block_route_layer(
             f"the same layer as routing.layer_role '{layer_role}' -- a "
             "cross-block bus layer must be a distinct metal"
         )
-    deck = get_extraction_deck(_pdk_family(variant))
+    deck = get_extraction_deck(pdk_family(variant))
     ladder, error = _resolve_via_drop_layer(deck, cross_layer, route_layer)
     if ladder is None:
         # #7957: a non-metals cross-block role keeps the generic wording (no pin here).
@@ -465,7 +462,7 @@ def resolve_label_layer(
     ``poly_label`` -- the shape is still drawn, just without a net label for
     `klt extract` to promote into a pin (partial success, not an error).
     """
-    family = _pdk_family(variant)
+    family = pdk_family(variant)
     deck = get_extraction_deck(family)
     try:
         index = deck.metals.index(draw_layer)
@@ -1158,7 +1155,7 @@ def _ring_conductor_layers(
       alone would conclude a ``"metal"``-role (li1) backbone flies over a
       ring it in fact runs straight into. ``deck.metals[0]`` *is* the
       ``"metal"`` role for every supported family (sky130 li1 ``67/20``,
-      gf180mcu Metal1 ``34/0`` -- see ``_PDK_ROLE_LAYERS``), read off the
+      gf180mcu Metal1 ``34/0`` -- see ``PDK_ROLE_LAYERS``), read off the
       deck rather than re-derived from a second, private table.
 
     Empty only when ``block`` reports no ring port with a usable layer at
@@ -2527,7 +2524,7 @@ def _channel_width_reason(
     channel between the two blocks. When both ports face x and their y differs
     (a vertical jog is required), the channel is the horizontal gap;
     symmetric for both-y. Only meaningful for distinct blocks (a self-net has
-    no inter-block channel).
+    no inter-block channel). Allow 1e-9 um for roundoff in bbox subtraction.
 
     Skipped entirely when the caller supplies ``waypoints_um`` (#634), for the
     same reason the #461 recessed-stub lift is: this heuristic is a statement
@@ -2550,14 +2547,14 @@ def _channel_width_reason(
     bbox_b = placed_bboxes_um[pin_b["block"]]
     if va[1] == 0 and vb[1] == 0 and abs(a[1] - b[1]) > 1e-9:
         gap = _block_gap_um(bbox_a, bbox_b, axis="x")
-        if 0.0 <= gap < width_um:
+        if 0.0 <= gap < width_um - 1e-9:
             return (
                 f"vertical jog needs a channel >= width {width_um}um "
                 f"but the gap between blocks is only {gap:.4g}um"
             )
     elif va[0] == 0 and vb[0] == 0 and abs(a[0] - b[0]) > 1e-9:
         gap = _block_gap_um(bbox_a, bbox_b, axis="y")
-        if 0.0 <= gap < width_um:
+        if 0.0 <= gap < width_um - 1e-9:
             return (
                 f"horizontal jog needs a channel >= width {width_um}um "
                 f"but the gap between blocks is only {gap:.4g}um"

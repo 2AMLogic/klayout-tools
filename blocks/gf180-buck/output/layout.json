@@ -1,10 +1,36 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-10-30T19:07:51.495920+00:00",
+  "generated_at": "2026-12-03T01:21:49.008371+00:00",
   "slug": "gf180-buck",
   "name": "Gf180 Buck",
   "description": "Inductive buck converter on gf180mcu, 30 k\u00c5 MetalTop \u2014 2AM Logic canary block",
   "pdk": "gf180mcu",
+  "layer_count": 18,
+  "cell_count": 12,
+  "instance_count": 1814,
+  "layout_file": "buck.gds",
+  "renders": {
+    "overview": "renders/overview.png",
+    "Nwell": "renders/21_0.png",
+    "Comp": "renders/22_0.png",
+    "Poly2": "renders/30_0.png",
+    "Pplus": "renders/31_0.png",
+    "Nplus": "renders/32_0.png",
+    "Contact": "renders/33_0.png",
+    "Metal1": "renders/34_0.png",
+    "Via1": "renders/35_0.png",
+    "Metal2": "renders/36_0.png",
+    "layer_36_10": "renders/36_10.png",
+    "Pad": "renders/37_0.png",
+    "Via2": "renders/38_0.png",
+    "Metal3": "renders/42_0.png",
+    "layer_42_3": "renders/42_3.png",
+    "layer_42_10": "renders/42_10.png",
+    "Dualgate": "renders/55_0.png",
+    "layer_998_0": "renders/998_0.png",
+    "layer_999_0": "renders/999_0.png",
+    "center_crop": "renders/center_crop/overview.png"
+  },
   "spec_summary": {
     "rows": [
       {
@@ -85,9 +111,9 @@
   },
   "source": {
     "repo": "2AMLogic/gf180-buck",
-    "ref": "6ea423e2a863cb72d8664de6dec5028e937735b1",
-    "path": "."
+    "ref": "fff12f7fea53f43a304272675df78b65e1cfee7e",
+    "path": "layout/buck.gds"
   },
   "downloadable": true,
-  "status": "in design \u2014 simulation evidence"
+  "status": "ok"
 }

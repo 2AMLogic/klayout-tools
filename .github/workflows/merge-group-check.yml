@@ -43,6 +43,27 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      # The fleet Judge posts verdicts as two GitHub Apps. The verifier accepts
+      # one of them already; the organization-owned copy below must be named.
+      # Trust it for this job only (#8404): the edit is to the runner's
+      # disposable checkout of protected main and is never committed, so no
+      # other consumer of forge.trustedCommenters sees it. A config without the
+      # list is refused rather than given a new, narrower one.
+      - name: Trust the organization Judge App for this verification only
+        env:
+          JUDGE_APP_LOGIN: "2am-fleet-dispatch-2amlogic[bot]"
+          LOOM_CONFIG: .loom/config.json
+        run: |
+          set -euo pipefail
+          scoped="$(mktemp)"
+          jq --arg login "$JUDGE_APP_LOGIN" '
+            if (.forge.trustedCommenters | type) != "array"
+            then error("forge.trustedCommenters is not a list; refusing to invent one")
+            elif (.forge.trustedCommenters | index($login)) != null then .
+            else .forge.trustedCommenters += [$login]
+            end' "$LOOM_CONFIG" > "$scoped"
+          mv "$scoped" "$LOOM_CONFIG"
+
       - name: Install the pinned public Loom binary
         env:
           LOOM_VERSION: v0.20.20
@@ -57,11 +78,22 @@ jobs:
           printf '%s  %s\n' "$LOOM_SHA256" "$binary" | sha256sum --check -
           chmod 0755 "$binary"
 
+      # group-check exits 6 when it has posted the pending status (the first
+      # run of every merge group); the required check is the commit status it
+      # posts, not this job, so that is a green job with a notice. Every other
+      # non-zero code -- a posted failure, nothing confirmed, an unknown one --
+      # still fails the job.
       - name: Verify the merge-group commit
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           GROUP_SHA: ${{ github.event.merge_group.head_sha || github.event.workflow_run.head_sha }}
         run: |
+          rc=0
           "$RUNNER_TEMP/loom-daemon" forge merge-queue group-check \
-            --commit "$GROUP_SHA" --repo "$GH_REPO"
+            --commit "$GROUP_SHA" --repo "$GH_REPO" || rc=$?
+          if [ "$rc" -eq 6 ]; then
+            echo "::notice::merge authorization pending"
+            exit 0
+          fi
+          exit "$rc"

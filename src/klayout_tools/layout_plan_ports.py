@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
 
@@ -101,7 +102,11 @@ def _netlist_derived_size_params(
 
     KLayout reports zero for the unspecified L and W of a bare SPICE resistor.
     Omitting those dimensions lets the generator apply its geometry defaults.
+    ``cap_array`` is solved from the digest capacitor's ``A``/``P`` instead --
+    see :func:`cap_plate_from_digest`.
     """
+    if generator == "cap_array":
+        return cap_plate_from_digest(device_params)[0]
     targets = _SIZE_PARAM_TARGETS.get(generator)
     if not targets:
         return {}
@@ -112,6 +117,138 @@ def _netlist_derived_size_params(
         if value_is_number and value > 0:
             resolved[gen_param] = float(value)
     return resolved
+
+
+#: Relative tolerance under which a negative plate discriminant counts as
+#: zero: a square plate's ``s*s - 4*A`` is exactly 0 in exact arithmetic but
+#: may round a hair negative for a non-integer side.
+_PLATE_DISCRIMINANT_REL_TOL = 1e-9
+
+
+def cap_plate_from_digest(
+    device_params: dict[str, Any],
+) -> tuple[dict[str, float], str | None]:
+    """Solve a ``cap_array`` unit plate from a digest capacitor's ``A``/``P``.
+
+    ``netlist_normalize`` carries a subcircuit-call capacitor's ``W``/``L``
+    onto ``A = W*L`` and ``P = 2*(W+L)`` and the digest keeps only that pair,
+    so the plate is solved back from it: ``w + h = P/2`` and ``w*h = A`` give
+    ``w, h = (s -+ sqrt(s*s - 4*A)) / 2`` with ``s = P/2``. The larger root
+    is returned as ``plate_w_um`` -- the digest does not record which of
+    ``W``/``L`` was which, so that assignment is the documented convention
+    (issue #8615).
+
+    Returns ``(params, None)`` when a plate is derivable, else ``({}, reason)``:
+    a non-positive or missing ``A``/``P`` (KLayout's "unset" zero for a bare
+    ``C1 n1 n2 <farads>`` card, or a class whose digest exposes neither) or a
+    pair no rectangle has (``A`` above the square's ``(P/4)**2``). The caller
+    keeps the generator default and surfaces ``reason`` in ``warnings[]``.
+    """
+    area = device_params.get("A")
+    perimeter = device_params.get("P")
+    if not (is_number(area) and is_number(perimeter)) or area <= 0 or perimeter <= 0:
+        return {}, (
+            f"the netlist capacitor reports A={area!r}, P={perimeter!r}, "
+            "which carries no plate geometry"
+        )
+    half = perimeter / 2.0
+    discriminant = half * half - 4.0 * area
+    if discriminant < -_PLATE_DISCRIMINANT_REL_TOL * half * half:
+        return {}, (
+            f"the netlist capacitor reports A={area!r}, P={perimeter!r}, "
+            "which no rectangle has"
+        )
+    root = math.sqrt(max(discriminant, 0.0))
+    return {"plate_w_um": (half + root) / 2.0, "plate_h_um": (half - root) / 2.0}, None
+
+
+def cap_array_draws_bank(params: dict[str, Any]) -> bool:
+    """True when a ``cap_array`` group's ``params`` draw one shared-plate bank
+    -- ``connect="parallel"`` or ``stack`` > 1 -- rather than ``num``
+    independent unit capacitors. A bank is *one* two-terminal netlist device
+    of ``num x C_unit``, so its netlist ``A``/``P`` describe the whole bank,
+    not the unit plate the generator sizes (issue #8615)."""
+    stack = params.get("stack", 1)
+    return params.get("connect") == "parallel" or (is_number(stack) and stack > 1)
+
+
+def derive_group_size_params(
+    group: dict[str, Any],
+    digest_devices_by_key: dict[tuple[str, str], dict[str, Any]],
+    overrides: dict[str, Any],
+) -> tuple[dict[str, float], list[str]]:
+    """Fold the netlist-derived sizing of every device a ``device_groups[]``
+    entry declares into one ``klt gen`` param dict, plus the ``warnings[]``
+    that fold produces (``layout_plan_execute``'s scope decision 1).
+
+    The first device to report a parameter wins; a later device that disagrees
+    adds a warning. A ``cap_array`` group's plate is solved from the digest
+    capacitor's ``A``/``P`` (:func:`cap_plate_from_digest`); when nothing is
+    derivable, or the group draws a bank (:func:`cap_array_draws_bank` of
+    ``overrides`` -- the netlist device is the whole bank), the generator
+    default stays and a ``warnings[]`` entry says so (issue #8615). A bank
+    that already sets both ``plate_w_um`` and ``plate_h_um`` in ``overrides``
+    has nothing left to default, so it gets no such entry (issue #8642).
+    """
+    warnings: list[str] = []
+    derived: dict[str, float] = {}
+    # A bank is *one* two-terminal netlist device of `num x C_unit`: its
+    # `A`/`P` describe the whole bank, not the unit plate -- derive nothing,
+    # and warn once per group (below) when it declares a device that has not
+    # already set both plate keys in `overrides`.
+    cap_bank = group["generator"] == "cap_array" and cap_array_draws_bank(overrides)
+    saw_digest_device = False
+
+    for device_ref in group["devices"]:
+        key = (device_ref["name"], device_ref["device_class"])
+        digest_device = digest_devices_by_key.get(key)
+        if digest_device is None:
+            continue
+        saw_digest_device = True
+        if group["generator"] == "cap_array":
+            # `_netlist_derived_size_params` knows this branch too; the
+            # solve's reason is needed for the warning, so call its source.
+            size_params, plate_problem = (
+                ({}, None)
+                if cap_bank
+                else cap_plate_from_digest(digest_device["params"])
+            )
+            if plate_problem is not None:
+                warnings.append(
+                    f"device_groups (id '{group['id']}'): plate size not derived "
+                    f"for cap_array device '{device_ref['name']}' -- "
+                    f"{plate_problem}; the generator default (or a params "
+                    "override) applies"
+                )
+        else:
+            size_params = _netlist_derived_size_params(
+                group["generator"], digest_device["params"]
+            )
+        for gen_param, value in size_params.items():
+            if gen_param not in derived:
+                derived[gen_param] = value
+            elif abs(derived[gen_param] - value) > 1e-9:
+                warnings.append(
+                    f"device_groups (id '{group['id']}'): devices disagree on "
+                    f"netlist-derived '{gen_param}' (device '{device_ref['name']}' "
+                    f"reports {value}, an earlier device in this group already "
+                    f"resolved {derived[gen_param]}) -- using {derived[gen_param]}"
+                )
+
+    if (
+        cap_bank
+        and saw_digest_device
+        and not ("plate_w_um" in overrides and "plate_h_um" in overrides)
+    ):
+        warnings.append(
+            f"device_groups (id '{group['id']}'): plate size not derived from "
+            "the netlist -- cap_array with connect='parallel' or stack > 1 "
+            "draws its declared device(s) as one shared-plate bank whose A/P "
+            "describe the whole bank, not a unit plate; set "
+            "params.plate_w_um/plate_h_um explicitly (the generator default "
+            "applies otherwise)"
+        )
+    return derived, warnings
 
 
 def diff_pair_leg_error(

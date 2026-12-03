@@ -283,3 +283,65 @@ def load_committed_stage1(
     ):
         return None, "the committed stage netlist artifact (stage 2's input) is missing"
     return data, None
+
+
+def stage1_refinement_diagnostics(
+    refinements: int, blacklisted: set[str]
+) -> list[dict[str, str]]:
+    """The ``equiv_cutpoint_refinement`` info diagnostic, factored out of
+    :func:`_run_sequential` so a resumed run can reconstruct it
+    byte-identically from the committed stage record's ``refinements``/
+    ``blacklist`` fields instead of re-deriving them from a Yosys run that
+    (by definition of the resume) did not happen again."""
+    if not blacklisted:
+        return []
+    return [
+        {
+            "severity": "info",
+            "code": "equiv_cutpoint_refinement",
+            "message": (
+                f"stage 1 re-ran equiv_make {refinements}x with "
+                f"{len(blacklisted)} internal wire(s) blacklisted -- "
+                "same-named gold/gate wires that could not be proven "
+                "equivalent and so were dropped as cut points (no "
+                "top-level port is ever dropped; see "
+                "artifacts.stage1_blacklist_path for the exact list)"
+            ),
+        }
+    ]
+
+
+def load_stage1_for_resume(
+    resume_block: dict[str, Any] | None,
+    record_path: str,
+    fingerprint: str,
+    *,
+    log_path: str,
+    netlist_path: str,
+) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
+    """The resume-only record load for :func:`_run_sequential`:
+    ``(record, resume_diagnostics)`` -- ``record`` is what
+    :func:`load_committed_stage1` adopted (``None`` unless ``--resume``
+    was requested), and ``resume_diagnostics`` carries the
+    ``resume_stage_record_discarded`` warning when a record existed but
+    was rejected. A rejected record is never silently ignored: the
+    envelope must describe truthfully that stage 1 re-ran because the
+    commit on disk did not satisfy the resume contract (issue #2280)."""
+    if resume_block is None:
+        return None, []
+    record, discard_reason = load_committed_stage1(
+        record_path, fingerprint, log_path=log_path, netlist_path=netlist_path
+    )
+    if record is None and discard_reason is not None:
+        return None, [
+            {
+                "severity": "warning",
+                "code": "resume_stage_record_discarded",
+                "message": (
+                    f"committed stage record '{record_path}' was "
+                    f"discarded ({discard_reason}) -- stage 1 re-runs "
+                    "from scratch"
+                ),
+            }
+        ]
+    return record, []

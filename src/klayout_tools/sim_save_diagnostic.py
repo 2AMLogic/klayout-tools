@@ -78,10 +78,9 @@ def preflight(
 def _body_save_cards(netlist_text: str) -> list[str]:
     """Top-level ``.save`` cards of a netlist body: ``+`` continuations
     joined, comments dropped, ``.control`` ... ``.endc`` blocks and
-    ``.subckt`` bodies skipped -- the same lexical scan ``sim.py`` applies
-    to the body; not followed into ``.include``/``.lib`` files, and a
-    ``.save`` inside a ``.lib`` section body counts as top level, as in
-    ``sim._netlist_declarations``."""
+    ``.subckt`` bodies skipped. Like ``sim_alter_scan._netlist_declarations``,
+    this reads only the supplied body and treats cards in a ``.lib`` section
+    as top level."""
     cards: list[str] = []
     depth = 0
     for line in circuit_lines(logical_lines(netlist_text)):

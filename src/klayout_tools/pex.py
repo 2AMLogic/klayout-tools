@@ -16,11 +16,8 @@ import collections
 import contextlib
 import copy
 import json
-import math
 import os
 import re
-import shlex
-import subprocess
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -32,8 +29,8 @@ from . import (
     pex_runset,
     pex_sim_evidence,
 )
-from ._jsonnum import is_finite_number, is_number
-from ._paths import _resolve_relative
+from ._jsonnum import is_finite_number
+from ._paths import resolve_relative
 from ._provenance import content_hash, sha256_file
 from ._text import read_text as _read_text
 from .coverage import (
@@ -56,6 +53,7 @@ from .pex_body_bias import (  # noqa: F401 -- re-exported, see pex_body_bias
     _body_bias_report,
 )
 from .pex_errors import PexError as PexError
+from .pex_measure_command import run_measure_command
 from .pex_multi_top import (
     _first_firing,
     _per_top_preflight,
@@ -150,11 +148,6 @@ MEASUREMENT_MODE_EXTRACT_ONLY = "extract-only"
 #: Override per run with ``measure_timeout_s`` (``klt pex
 #: --measure-timeout-s``).
 MEASURE_COMMAND_TIMEOUT_S = 1800.0
-
-#: A measurement document row's permitted ``status`` values -- the same three
-#: a ``delta[]`` row itself uses, and the same three `klt sim` reports per
-#: measurement, so :func:`_row_status` needs no command-mode special case.
-_MEASUREMENT_STATUSES = ("pass", "fail", "error")
 
 
 def _validate_tie_nets(
@@ -355,7 +348,7 @@ def _find_dut_include(body_text: str, body_dir: str) -> tuple[int, str]:
         )
     if matches:
         index, _text, target = matches[0]
-        return index, _resolve_relative(target, body_dir)
+        return index, resolve_relative(target, body_dir)
 
     raise PexError(
         "testbench netlist has no `.include`/`.inc` directive -- klt pex "
@@ -1325,290 +1318,6 @@ def _status_from_coverage(
     return rollup_status(rollup, success="pass", failure="fail", errored="error")
 
 
-def _measurement_number(raw: Any) -> float | None:
-    """``raw`` as a finite float, or ``None`` when it is JSON ``null`` --
-    :class:`ValueError` for anything else (a bool, a string, a NaN/Infinity a
-    lenient JSON parser let through).
-
-    ``bool`` is rejected explicitly: it is an ``int`` subclass in Python, so
-    ``{"value": true}`` would otherwise silently become ``1.0`` and be diffed
-    as a real measured number.
-    """
-    if raw is None:
-        return None
-    if not is_number(raw):
-        raise ValueError("must be a number or null")
-    if not math.isfinite(value := float(raw)):
-        raise ValueError("must be a finite number (not NaN or Infinity)")
-    return value
-
-
-def _normalize_measurement_document(
-    document: Any, *, side: str, command_label: str
-) -> dict[str, Any]:
-    """Validate one side's **measurement document** (issue #2478 --
-    ``--measure-command``'s stdout) and reduce it to the same per-corner
-    shape :func:`_build_delta_rows` already consumes from a `klt sim`
-    response.
-
-    The document is a JSON object with one required key:
-
-    .. code-block:: json
-
-       {
-         "corners": [
-           {
-             "corner_id": "tt/1.800V/27C",
-             "measurements": [
-               {"name": "t_cross", "value": 1.24e-9, "status": "pass", "unit": "s"}
-             ]
-           }
-         ]
-       }
-
-    That is deliberately a **subset of `klt sim`'s own response shape**
-    (``corners[].corner_id``, ``corners[].measurements[].name``/``value``/
-    ``status``), not a new vocabulary: a harness that can already produce the
-    rows with `klt sim` can pipe that response straight through, and a
-    harness that cannot still only has to emit the four fields a delta row is
-    computed from. Every other key -- at any level -- is ignored, so a real
-    `klt sim` response (with its ``schema_version``, ``provenance``,
-    ``artifacts`` and the rest) validates unchanged.
-
-    Rules, all of them hard errors (:class:`PexError`) rather than a silently
-    degraded row, because a malformed document from *one* side would
-    otherwise render as ordinary ``"error"`` delta rows indistinguishable
-    from a real measurement failure:
-
-    - ``corners`` must be a non-empty list of objects.
-    - ``corner_id`` must be a non-empty string, unique within the document.
-    - ``measurements`` must be a non-empty list of objects.
-    - ``name`` must be a non-empty string, unique within its corner.
-    - ``value`` must be a finite number, or ``null`` for "this row produced no
-      trustworthy value" (the caller's own "unresolved" outcome -- see this
-      module's docstring). ``null`` renders an ``"error"`` delta row, never a
-      fabricated pass.
-    - ``status``, when present, must be one of ``"pass"``/``"fail"``/
-      ``"error"``. When absent it is derived: ``"error"`` for a ``null``
-      value, ``"pass"`` otherwise. A caller that owns its own limits states
-      them; a caller that has none gets the same "measured, therefore
-      comparable" default `klt sim` gives an unlimited measurement.
-
-    Returns ``{"corners": [...], "corner_count": int, "measurement_names":
-    [...]}`` -- ``corners`` carrying exactly the normalised ``corner_id``/
-    ``measurements`` keys, so every downstream consumer here is shared with
-    testbench mode rather than forked.
-    """
-
-    def fail(detail: str) -> PexError:
-        return PexError(
-            f"--measure-command `{command_label}` ({side} side): its stdout "
-            f"is not a valid measurement document -- {detail}. See "
-            'docs/cli/pex.md\'s "Measuring with a caller-supplied command" '
-            "section for the required shape"
-        )
-
-    if not isinstance(document, dict):
-        raise fail("the document must be a JSON object")
-    corners = document.get("corners")
-    if not isinstance(corners, list) or not corners:
-        raise fail("`corners` must be a non-empty list")
-
-    normalized: list[dict[str, Any]] = []
-    seen_corners: set[str] = set()
-    measurement_names: list[str] = []
-    for corner_index, corner in enumerate(corners):
-        corner_id, rows = _normalize_measurement_corner(
-            corner, where=f"corners[{corner_index}]", fail=fail
-        )
-        if corner_id in seen_corners:
-            raise fail(
-                f"corners[{corner_index}].corner_id {corner_id!r} is declared twice"
-            )
-        seen_corners.add(corner_id)
-        for row in rows:
-            if row["name"] not in measurement_names:
-                measurement_names.append(row["name"])
-        normalized.append({"corner_id": corner_id, "measurements": rows})
-
-    return {
-        "corners": normalized,
-        "corner_count": len(normalized),
-        "measurement_names": measurement_names,
-    }
-
-
-def _normalize_measurement_corner(
-    corner: Any, *, where: str, fail: Any
-) -> tuple[str, list[dict[str, Any]]]:
-    """One ``corners[]`` entry of a measurement document, validated and
-    reduced to ``(corner_id, [normalised measurement row, ...])`` -- the
-    per-corner half of :func:`_normalize_measurement_document`, split out
-    only so each half stays independently readable.
-
-    ``fail`` is that function's own error factory, so every message here
-    carries the same "which command, which side" prefix.
-    """
-    if not isinstance(corner, dict):
-        raise fail(f"{where} must be an object")
-    corner_id = corner.get("corner_id")
-    if not isinstance(corner_id, str) or not corner_id.strip():
-        raise fail(f"{where}.corner_id must be a non-empty string")
-
-    measurements = corner.get("measurements")
-    if not isinstance(measurements, list) or not measurements:
-        raise fail(f"{where}.measurements must be a non-empty list")
-
-    rows: list[dict[str, Any]] = []
-    seen_names: set[str] = set()
-    for row_index, row in enumerate(measurements):
-        normalized_row = _normalize_measurement_row(
-            row, where=f"{where}.measurements[{row_index}]", fail=fail
-        )
-        name = normalized_row["name"]
-        if name in seen_names:
-            raise fail(
-                f"{where}.measurements[{row_index}].name {name!r} is "
-                f"declared twice in {corner_id}"
-            )
-        seen_names.add(name)
-        rows.append(normalized_row)
-    return corner_id, rows
-
-
-def _normalize_measurement_row(row: Any, *, where: str, fail: Any) -> dict[str, Any]:
-    """One ``measurements[]`` entry of a measurement document, validated and
-    reduced to ``{"name", "value", "status"}`` -- see
-    :func:`_normalize_measurement_document` for the rules this enforces."""
-    if not isinstance(row, dict):
-        raise fail(f"{where} must be an object")
-    name = row.get("name")
-    if not isinstance(name, str) or not name.strip():
-        raise fail(f"{where}.name must be a non-empty string")
-
-    try:
-        value = _measurement_number(row.get("value"))
-    except ValueError as exc:
-        raise fail(f"{where}.value {exc}") from exc
-
-    status = row.get("status")
-    if status is None:
-        status = "error" if value is None else "pass"
-    elif status not in _MEASUREMENT_STATUSES:
-        raise fail(
-            f"{where}.status must be one of "
-            f"{', '.join(_MEASUREMENT_STATUSES)} (got {status!r})"
-        )
-    normalized = {"name": name, "value": value, "status": status}
-    if "message" in row:
-        # Issue #4555: optional free-text reason a harness gives for a
-        # value-less measurement; surfaced only via ``delta[].error``.
-        message = row["message"]
-        if not isinstance(message, str) or not message.strip():
-            raise fail(f"{where}.message must be a non-empty string")
-        normalized["message"] = message
-    return normalized
-
-
-def _run_measure_command(
-    command: Sequence[str],
-    *,
-    side: str,
-    netlist_path: str,
-    artifacts_dir: str,
-    timeout_s: float,
-    backend: str | None = None,
-) -> tuple[dict[str, Any], int]:
-    """Run the caller-supplied measurement command (issue #2478) once, for
-    one side, and return ``(normalized measurement document, exit status)``.
-
-    The netlist under measurement is passed **two ways**, so a harness can
-    read it whichever is more convenient and neither spelling is load-bearing
-    on the other:
-
-    - as the command's **final positional argument**, appended to the argv
-      the caller gave (``--measure-command``'s own words are never rewritten
-      -- no placeholder substitution, no shell);
-    - as ``$KLT_PEX_NETLIST`` in the child's environment, alongside
-      ``$KLT_PEX_SIDE`` (``"schematic"`` or ``"extracted"``) and
-      ``$KLT_PEX_ARTIFACTS_DIR`` (a per-side directory under this run's own
-      ``--outdir``, created before the command runs, for whatever decks/logs/
-      raw files the harness wants to keep).
-
-    When ``backend`` is given (``klt pex --backend``), it is also exported as
-    ``$KLT_PEX_BACKEND`` and ``$KLT_SIM_BACKEND`` so a child ``klt sim`` obeys
-    it (``--backend`` beats the inherited env, as in `klt sim` itself). When
-    it is ``None`` neither is set and the inherited environment applies.
-
-    Run with :func:`subprocess.run` and an argv **list** -- never
-    ``shell=True`` -- the same way `klt signoff` runs a command-backed
-    evidence entry (``signoff.py``'s :func:`_resolve_evidence`), so no shell
-    metacharacter in a netlist path can change what executes.
-
-    A non-zero exit, a command that cannot be executed at all, a timeout, or
-    stdout that does not parse as JSON is a :class:`PexError` (exit 1), never
-    a silently-empty side: an unmeasured side would otherwise render as
-    ordinary ``"error"`` delta rows, hiding a broken harness inside a report
-    that still looks like a real comparison.
-    """
-    argv = [*command, netlist_path]
-    command_label = shlex.join(command)
-    os.makedirs(artifacts_dir, exist_ok=True)
-    env = dict(os.environ)
-    env["KLT_PEX_SIDE"] = side
-    env["KLT_PEX_NETLIST"] = netlist_path
-    env["KLT_PEX_ARTIFACTS_DIR"] = artifacts_dir
-    if backend is not None:
-        env["KLT_PEX_BACKEND"] = backend
-        env["KLT_SIM_BACKEND"] = backend
-    # The parent holds the pex root locked while blocked here; let a nested
-    # `klt sim` under that root (its default `.klt/sim` beside a request in
-    # $KLT_PEX_ARTIFACTS_DIR) proceed instead of tripping outdir_locked (#3291).
-    env[output_lock.INHERIT_ENV] = output_lock.canonical_dir(artifacts_dir)
-
-    try:
-        completed = subprocess.run(
-            argv,
-            capture_output=True,
-            text=True,
-            timeout=timeout_s,
-            env=env,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise PexError(
-            f"--measure-command `{command_label}` ({side} side) did not "
-            f"finish within {timeout_s:g}s -- raise the cap with "
-            "`--measure-timeout-s` if the harness is genuinely this slow"
-        ) from exc
-    except OSError as exc:
-        raise PexError(
-            f"--measure-command `{command_label}` ({side} side) could not be "
-            f"executed: {exc}"
-        ) from exc
-
-    if completed.returncode != 0:
-        raise PexError(
-            f"--measure-command `{command_label}` ({side} side) exited "
-            f"{completed.returncode}{_stderr_tail(completed.stderr)}"
-        )
-
-    try:
-        document = json.loads(completed.stdout)
-    except ValueError as exc:
-        raise PexError(
-            f"--measure-command `{command_label}` ({side} side) exited 0 but "
-            f"its stdout is not valid JSON: {exc}"
-            f"{_stderr_tail(completed.stderr)}"
-        ) from exc
-
-    return (
-        _normalize_measurement_document(
-            document, side=side, command_label=command_label
-        ),
-        completed.returncode,
-    )
-
-
 def _reject_extract_only_conflicts(conflicts: Sequence[tuple[bool, str]]) -> None:
     """Raise :class:`PexError` naming the first ``--extract-only`` conflict
     (issue #3739): ``conflicts`` is ``(present, flag-description)`` pairs."""
@@ -1794,7 +1503,7 @@ def _measure_both_sides(
     if device_only_netlist is not None:
         legs.append(("device-only", device_only_netlist))
     for side, side_netlist in legs:
-        side_report, exit_status = _run_measure_command(
+        side_report, exit_status = run_measure_command(
             command,
             side=side,
             netlist_path=side_netlist,
@@ -1859,23 +1568,6 @@ def _measurement_block(
         "timeout_s": _measure_timeout(measure_timeout_s),
         "sides": sides,
     }
-
-
-def _stderr_tail(stderr: str | None, *, lines: int = 10) -> str:
-    """The last ``lines`` non-blank lines of a failed measurement command's
-    stderr, formatted for appending to a :class:`PexError` message -- or the
-    empty string when it wrote nothing.
-
-    Bounded on purpose: a harness that dies mid-simulation can emit megabytes
-    of engine chatter, and the error envelope this ends up in
-    (``docs/json-contract.md``) is meant to be read, not to carry a log.
-    """
-    if not stderr:
-        return ""
-    tail = [line for line in stderr.splitlines() if line.strip()][-lines:]
-    if not tail:
-        return ""
-    return " -- stderr tail:\n" + "\n".join(tail)
 
 
 def _bound_testbenches(
@@ -1975,7 +1667,7 @@ def _prepare_dut_swapped_request(
     request = load_request(testbench_path)
     request_dir = os.path.dirname(os.path.abspath(testbench_path))
 
-    schematic_body_path = _resolve_relative(request["netlist"], request_dir)
+    schematic_body_path = resolve_relative(request["netlist"], request_dir)
     body_text = bound_body
     if body_text is None:
         with open(schematic_body_path, encoding="utf-8") as handle:
@@ -2000,7 +1692,7 @@ def _prepare_dut_swapped_request(
         and models.get("pdk_root") is None
     ):
         models = dict(models)
-        models["lib"] = _resolve_relative(models["lib"], request_dir)
+        models["lib"] = resolve_relative(models["lib"], request_dir)
         swapped_request["models"] = models
     swapped_request["netlist"] = swapped_body_path
     if side in ("extracted", "device-only"):
@@ -2532,13 +2224,11 @@ def run_pex(
     comparison.** When it is given (``klt pex --measure-command``),
     ``testbench_paths`` must be empty and ``reference_netlist`` is required:
     there is no testbench `.include` line to derive the schematic DUT from,
-    so the caller names it. The command is then run **twice** -- once with
-    ``reference_netlist``, once with the netlist this call extracted -- and
-    each invocation's stdout is parsed as a *measurement document*
-    (:func:`_normalize_measurement_document`). Every ``delta[]`` row is still
-    computed here, by the same :func:`_build_delta_rows`, from the two
-    documents; the caller supplies measurements, never a finished
-    comparison. ``measure_timeout_s`` caps one invocation
+    so the caller names it. Each comparison leg runs the command on its
+    netlist and reads a measurement document from stdout
+    (:func:`~klayout_tools.pex_measure_command._normalize_measurement_document`).
+    :func:`_build_delta_rows` computes the comparison from the measurements.
+    ``measure_timeout_s`` caps one invocation
     (:data:`MEASURE_COMMAND_TIMEOUT_S` by default). The whole mode is
     disclosed in the report's ``measurement`` block. ``pin_count_mismatch``,
     ``flat_dut_mismatch`` and ``pin_order_mismatch`` are always ``null`` in
@@ -2805,7 +2495,7 @@ def run_pex(
 
         request = requests[index]
         request_dir = os.path.dirname(os.path.abspath(testbench_path))
-        schematic_body_path = _resolve_relative(request["netlist"], request_dir)
+        schematic_body_path = resolve_relative(request["netlist"], request_dir)
         if not os.path.isfile(schematic_body_path):
             raise PexError(
                 f"testbench '{testbench_path}': netlist not found: "

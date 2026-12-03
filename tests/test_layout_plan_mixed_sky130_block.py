@@ -31,6 +31,16 @@ from klayout_tools.layout_plan_execute import (
     exit_code_for,
 )
 from klayout_tools.lvs import run_lvs
+from test_gen_compose import _gen_block
+from test_gen_compose_cap_ladder import (
+    _MET3,
+    _assert_pad_inside_plate,
+    _boxes_containing,
+    _placed_block_boxes,
+    _placed_pin_um,
+    _read_top,
+    _top_cell_boxes,
+)
 
 _NETLIST = Path(__file__).parent / "data" / "glitch_filter_mixed_sky130.spice"
 
@@ -62,7 +72,13 @@ def _request(tmp_path, pdk_root):
             "id": "c1",
             "devices": [{"name": "1", "device_class": "SKY130_FD_PR__MODEL__CAP_MIM"}],
             "generator": "cap_array",
-            "params": {"num": 1},
+            # Pinned to the 5 x 5 default: the netlist sizes this capacitor
+            # 9 x 9 (W=9 L=9), which #8615 now derives -- and at that size
+            # the router leaves VDD33 unrouted at every row spacing tried
+            # (#8625). The pin keeps this file's routing/LVS/DRC acceptance
+            # on the case it was written for; the divergence warning it
+            # produces is asserted in the routes test below.
+            "params": {"num": 1, "plate_w_um": 5.0, "plate_h_um": 5.0},
         },
     ]
     for gid, cls, num, w in (
@@ -140,6 +156,14 @@ def test_mixed_six_device_block_routes_under_default_routing(tmp_path, pdk_root)
     assert exit_code_for(response) == 0
     assert response["unrouted_nets"] == []
     assert response["unmapped_netlist_nets"] == []
+    # The pinned 5 x 5 plate diverges from the netlist-derived 9 x 9 (#8615)
+    # -- reported, never silent.
+    assert [w for w in response["warnings"] if "plate_" in w] == [
+        "device_groups (id 'c1').params.plate_w_um override (5.0) diverges from "
+        "the netlist-derived value (9.0)",
+        "device_groups (id 'c1').params.plate_h_um override (5.0) diverges from "
+        "the netlist-derived value (9.0)",
+    ], response["warnings"]
 
 
 def test_mixed_block_rows_reordered_still_routes(tmp_path, pdk_root):
@@ -151,6 +175,51 @@ def test_mixed_block_rows_reordered_still_routes(tmp_path, pdk_root):
     assert exit_code_for(response) == 0
     assert response["unrouted_nets"] == []
     assert response["unmapped_netlist_nets"] == []
+
+
+def test_mixed_block_netlist_sized_cap_names_the_failed_plane_climb(tmp_path, pdk_root):
+    # #8625: with the MIM cap drawn at its netlist 9 x 9 um plate, VDD33 is
+    # left unrouted (exit 3). The automatic plane climb does run for the
+    # stranded leg, but every plane is rejected against the already-routed
+    # `RC`, and the climb used to discard those rejections -- so the reason
+    # carried only the pre-climb "route to a layer_role with a metal2/via
+    # stack" advice the router had just followed and failed. The reason now
+    # keeps that verdict *and* names, per plane, the conflict that rejected
+    # the climb, on every surface the leg's reason flows to.
+    request = _request(tmp_path, pdk_root)
+    for group in request["device_groups"]:
+        if group["id"] == "c1":
+            group["params"] = {"num": 1, "plate_w_um": 9.0, "plate_h_um": 9.0}
+    response = execute_layout_plan_document(request, request_dir=str(tmp_path))
+    assert exit_code_for(response) == 3
+    assert response["unrouted_nets"] == ["VDD33"]
+
+    [net] = [n for n in response["nets"] if n["net"] == "VDD33"]
+    [stranded] = [
+        leg
+        for leg in net["legs"]
+        if not leg["routed"]
+        and [(pin["block"], pin["port"]) for pin in leg["pins"]]
+        == [("p1", "U0_S"), ("p1", "TAP_N")]
+    ]
+    verdict, climb = stranded["reason"].split("; plane climb: ", 1)
+    assert verdict.startswith("self-net backbone crosses 1.545um through block 'p1'")
+    assert climb == (
+        "(68, 20) rejected: crosses already-routed net 'RC'; "
+        "(69, 20)..(72, 20) rejected: via-drop landing pad (0.42um square at "
+        "(25.18, 2.4) on layer (68, 20)) sits 1.78um (terminal pitch, "
+        "centre-to-centre) from already-routed net 'RC' on that plane ..."
+    )
+    # The nearest plane's already-routed net is the leg's structured blocker.
+    assert stranded["blocking_net"] == "RC"
+    [reported] = [r for r in response["unrouted_reasons"] if r["net"] == "VDD33"]
+    assert f"'p1.U0_S' -> 'p1.TAP_N'): {stranded['reason']}" in reported["reason"]
+    [hint] = [
+        n
+        for n in response["drc_hints"]["notes"]
+        if n.startswith("net 'VDD33' could not be routed: ")
+    ]
+    assert hint.endswith(stranded["reason"])
 
 
 def test_facing_pair_and_two_device_group_stay_on_the_primary_plane(tmp_path, pdk_root):
@@ -313,3 +382,45 @@ def test_mixed_six_device_block_drc_clean_curated_sky130(tmp_path, pdk_root):
         "67/20",  # li1
         "68/20",  # met1 (the primary routing plane)
     } <= checked, sorted(checked)
+
+
+def test_mixed_block_cap_landing_pads_sit_inside_the_plate_once_each(
+    tmp_path, pdk_root
+):
+    """#8616: the capacitor's `C0_BOT` met3 landing pad is wholly inside the
+    placed bottom plate, and each pin's met3 landing pad is drawn once.
+
+    Pre-fix the pad was centred on `C0_BOT` at the plate's very edge
+    (0.245um of it outside -- one `m3.3ab` under the PDK's own
+    `sky130A.lydrc`, which the curated deck does not model), and the top
+    cell carried 2 identical copies of it and 6 of the `C0_TOP` pad (one
+    per hop, per leg sharing the pin).
+    """
+    request = _request(tmp_path, pdk_root)
+    response = execute_layout_plan_document(request, request_dir=str(tmp_path))
+    assert exit_code_for(response) == 0
+    gds = request["options"]["output"]
+
+    # Where the block's own capacitor terminals ended up in the composed
+    # frame: a real `klt gen cap_array` with the group's resolved params,
+    # placed like the block was.
+    caps_group = next(g for g in response["device_groups"] if g["id"] == "c1")
+    caps = _gen_block(
+        tmp_path, pdk_root, "cap_array", "c1_ports", **caps_group["resolved_params"]
+    )
+
+    layout, top = _read_top(gds, request["options"]["cell_name"])
+    pins = {
+        p["name"]: _placed_pin_um(layout, top, "c1", (p["x_um"], p["y_um"]))
+        for p in caps["ports"]
+    }
+    (plate,) = _placed_block_boxes(layout, top, "c1", _MET3)
+    bot_pads = _boxes_containing(layout, top, _MET3, pins["C0_BOT"])
+    assert len(bot_pads) == 1, bot_pads
+    _assert_pad_inside_plate(bot_pads[0], plate)
+
+    # One met3 landing pad at `C0_TOP` too (down from six), and no met3
+    # landing pad in the composed top cell duplicates another.
+    assert len(_boxes_containing(layout, top, _MET3, pins["C0_TOP"])) == 1
+    met3_boxes = _top_cell_boxes(layout, top, _MET3)
+    assert len(met3_boxes) == len(set(met3_boxes)), met3_boxes

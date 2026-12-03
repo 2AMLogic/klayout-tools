@@ -1,7 +1,10 @@
-"""Electrical-check (``report_check_types``) markers and parsers for ``klt sta``.
+"""Electrical-check (``report_check_types``) Tcl, markers, parsers and the
+per-corner ``electrical_checks`` block for ``klt sta``.
 
 Split out of :mod:`klayout_tools.post_route_sta` (issues #3005, #5241) to keep
-that module under its file-size ceiling.
+that module under its file-size ceiling. The Tcl emitter and the report
+builder live here with the markers and parsers they share (issue #8709), so
+one limit class is read and edited in one place.
 """
 
 from __future__ import annotations
@@ -45,6 +48,65 @@ _SLACK_ROW_RE = re.compile(
     r"(?P<slack>-?[\d.]+(?:e[-+]?\d+)?)\s+\(VIOLATED\)\s*$",
     re.IGNORECASE,
 )
+
+
+def _electrical_check_lines() -> list[str]:
+    """Marker-delimited max-transition / max-capacitance / min-pulse-width /
+    min-period violator reports (issues #3005, #5241), run in the same
+    session that already did ``read_spef`` so the numbers are against the
+    extracted parasitics when a ``spef`` was given.
+
+    Units are pinned with ``set_cmd_units`` (``ns`` / ``pF``) so the report
+    is in the units the response states regardless of the Liberty's own.
+    Each report runs through ``sta::redirect_string_begin``/``_end`` inside a
+    ``catch``: a clean design prints nothing from ``report_check_types``, so
+    the explicit ``KLT_ELECTRICAL_OK`` sentinel is what distinguishes
+    "checked, zero violations" from a command that never ran
+    (``KLT_ELECTRICAL_UNSUPPORTED`` when the ``catch`` fired, after ending the
+    redirect so later output is not swallowed; a missing
+    block is ``not_run``). For every violating pin a ``KLT_ELECTRICAL_NET``
+    row maps it to its net (ports are their own net) so distinct nets can be
+    counted."""
+    lines = ["set_cmd_units -time ns -capacitance pF"]
+    for flag, begin, end in (
+        ("-max_slew", _MAX_SLEW_BEGIN, _MAX_SLEW_END),
+        ("-max_capacitance", _MAX_CAP_BEGIN, _MAX_CAP_END),
+        ("-min_pulse_width", _MIN_PULSE_BEGIN, _MIN_PULSE_END),
+        ("-min_period", _MIN_PERIOD_BEGIN, _MIN_PERIOD_END),
+    ):
+        lines += [
+            f'puts "{begin}"',
+            "set klt_elec_rep {}",
+            "if {[catch {",
+            "  sta::redirect_string_begin",
+            f"  report_check_types {flag} -violators -digits 5",
+            "  set klt_elec_rep [sta::redirect_string_end]",
+            "} klt_elec_msg]} {",
+            # A throw after redirect_string_begin leaves the redirect active
+            # (verified on OpenROAD 26Q3), swallowing every later puts.
+            "  catch {sta::redirect_string_end}",
+            f'  puts "{_ELECTRICAL_UNSUPPORTED}"',
+            "} else {",
+            "  puts $klt_elec_rep",
+            '  foreach klt_elec_line [split $klt_elec_rep "\\n"] {',
+            '    if {[string match "*(VIOLATED)*" $klt_elec_line]} {',
+            "      set klt_elec_pin [lindex $klt_elec_line 0]",
+            "      set klt_elec_obj [get_pins -quiet $klt_elec_pin]",
+            "      if {[llength $klt_elec_obj]} {",
+            "        set klt_elec_net [get_nets -quiet -of_objects $klt_elec_obj]",
+            "        set klt_elec_net_name [expr {[llength $klt_elec_net] ? "
+            "[get_full_name $klt_elec_net] : $klt_elec_pin}]",
+            "      } else {",
+            "        set klt_elec_net_name $klt_elec_pin",
+            "      }",
+            f'      puts "{_ELECTRICAL_NET_PREFIX} $klt_elec_pin $klt_elec_net_name"',
+            "    }",
+            "  }",
+            f'  puts "{_ELECTRICAL_OK}"',
+            "}",
+            f'puts "{end}"',
+        ]
+    return lines
 
 
 def _electrical_class(
@@ -154,3 +216,24 @@ def _parse_electrical_check(
             return _electrical_class("unsupported", unit, [], set())
         rows.append(row)
     return _electrical_class("checked", unit, rows, nets)
+
+
+def _electrical_checks_block(stdout: str, has_spef: bool) -> dict[str, Any]:
+    """The per-corner ``electrical_checks`` response block (issue #3005).
+    ``parasitics_source`` says whether the numbers are against the
+    caller-supplied extracted SPEF or LEF/DEF-only wire models."""
+    return {
+        "parasitics_source": "spef" if has_spef else "none",
+        "max_transition": _parse_electrical_check(
+            stdout, _MAX_SLEW_BEGIN, _MAX_SLEW_END, "ns"
+        ),
+        "max_capacitance": _parse_electrical_check(
+            stdout, _MAX_CAP_BEGIN, _MAX_CAP_END, "pF"
+        ),
+        "min_pulse_width": _parse_electrical_slack_check(
+            stdout, _MIN_PULSE_BEGIN, _MIN_PULSE_END
+        ),
+        "min_period": _parse_electrical_slack_check(
+            stdout, _MIN_PERIOD_BEGIN, _MIN_PERIOD_END
+        ),
+    }

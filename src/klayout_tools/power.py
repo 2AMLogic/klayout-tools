@@ -153,18 +153,16 @@ from ._layout import load_layout, select_top_cells
 from ._layout import region as _region
 from ._layout import texts as _texts
 from ._paths import (
-    _load_spec_json,
-    _reject_unknown_keys,
-    _validate_via_entries,
+    load_spec_json,
     parse_layer_datatype,
+    reject_unknown_keys,
+    validate_via_entries,
 )
 from ._power_em_sections import em_edge_verdicts
 from ._power_ir_drop import _solve_ir_drop
-from ._power_mesh import _cell_sides
+from ._power_network import _build_island_network
 from ._provenance import INPUT_ROLE_LAYOUT, build_provenance, content_hash
-from ._unionfind import UnionFind
 from .coverage import build_check_coverage, coverage_rollup, rollup_status, work_id
-from .resistor_mesh import decompose_manhattan_polygon, rails_under_via
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -274,7 +272,7 @@ def _parse_power_net_entry(entry: Any, index: int, spec_path: str) -> tuple[str,
     deliberately share a label.
     """
     if isinstance(entry, dict):
-        _reject_unknown_keys(
+        reject_unknown_keys(
             entry, _POWER_NET_KEYS, spec_path, f"power_nets[{index}]", PowerError
         )
         name = str(entry.get("name", "")).strip()
@@ -323,7 +321,7 @@ def _validate_stackup(spec: dict[str, Any], spec_path: str) -> list[dict[str, An
     for i, entry in enumerate(raw):
         if not isinstance(entry, dict):
             raise PowerError(f"spec '{spec_path}': stackup[{i}] must be a JSON object")
-        _reject_unknown_keys(
+        reject_unknown_keys(
             entry, _STACKUP_KEYS, spec_path, f"stackup[{i}]", PowerError
         )
         for key in ("name", "layer", "sheet_resistance_ohm_per_sq"):
@@ -495,7 +493,7 @@ def _validate_vias(
     parasitics deck by :func:`_apply_deck_via_resistance`. An explicit value
     (including ``0``) is always kept as the spec's own."""
     entries: list[dict[str, Any]] = []
-    for i, entry, name, layer, between in _validate_via_entries(
+    for i, entry, name, layer, between in validate_via_entries(
         spec,
         spec_path,
         stackup_names,
@@ -680,7 +678,7 @@ def _validate_pads(
         field = f"pads[{i}]"
         if not isinstance(entry, dict):
             raise PowerError(f"spec '{spec_path}': {field} must be a JSON object")
-        _reject_unknown_keys(entry, _PAD_KEYS, spec_path, field, PowerError)
+        reject_unknown_keys(entry, _PAD_KEYS, spec_path, field, PowerError)
         if "net" not in entry:
             raise PowerError(f"spec '{spec_path}': {field} missing 'net'")
         net = str(entry["net"])
@@ -730,7 +728,7 @@ def _validate_activity(
     activity = entry["activity"]
     if not isinstance(activity, dict):
         raise PowerError(f"spec '{spec_path}': {field}.activity must be a JSON object")
-    _reject_unknown_keys(
+    reject_unknown_keys(
         activity, _ACTIVITY_KEYS, spec_path, f"{field}.activity", PowerError
     )
     activity_field = f"{field}.activity"
@@ -792,7 +790,7 @@ def _validate_current_model(
         return None
     if not isinstance(raw, dict):
         raise PowerError(f"spec '{spec_path}': 'current_model' must be a JSON object")
-    _reject_unknown_keys(
+    reject_unknown_keys(
         raw, _CURRENT_MODEL_KEYS, spec_path, "current_model", PowerError
     )
 
@@ -843,7 +841,7 @@ def _validate_current_model(
         field = f"current_model.instances[{i}]"
         if not isinstance(entry, dict):
             raise PowerError(f"spec '{spec_path}': {field} must be a JSON object")
-        _reject_unknown_keys(entry, _INSTANCE_KEYS, spec_path, field, PowerError)
+        reject_unknown_keys(entry, _INSTANCE_KEYS, spec_path, field, PowerError)
 
         name = str(entry.get("name", f"inst{i}"))
         if name in names:
@@ -915,465 +913,6 @@ def _validate_current_model(
     return instances
 
 
-def _nearest_endpoint(
-    rails: list[dict[str, Any]], x_um: float, y_um: float
-) -> str | None:
-    """The id of the node nearest to ``(x_um, y_um)`` among the endpoints of
-    ``rails`` -- the via-tap approximation this module's docstring documents.
-    ``None`` when ``rails`` is empty.
-
-    ``rails`` must be the merged polygon(s) the via **physically lands on**
-    (:func:`rails_under_via`), never every rail the net owns on that layer:
-    scoped to the tapped polygon this only moves the tap to one of that
-    polygon's own ends, but searched net-wide it rewires the via to an
-    unrelated segment that merely happens to be closer (issue #2259)."""
-    best_id: str | None = None
-    best_dist: float | None = None
-    for rail in rails:
-        for node_id, nx, ny in rail["endpoints"]:
-            dist = (nx - x_um) ** 2 + (ny - y_um) ** 2
-            if best_dist is None or dist < best_dist:
-                best_dist = dist
-                best_id = node_id
-    return best_id
-
-
-def _connected_component_count(
-    nodes: list[dict[str, Any]], edges: list[dict[str, Any]]
-) -> int:
-    """How many connected components one island's emitted resistor network
-    has, by union-find over its ``edges``.
-
-    The invariant this exists to check (issue #2259): the connectivity model
-    (``LayoutToNetlist``) already decided these nodes are **one** electrically
-    connected island, so the network built from it must be one component too.
-    More than one means the network lost connectivity the layout has -- which
-    is silent and one-directional toward "looks fine", because orphaned nodes
-    drop out of ``worst_case_droop_mv`` and carry no current for the EM
-    verdict."""
-    node_ids = {node["id"] for node in nodes}
-    groups = UnionFind(node_ids)
-    components = len(node_ids)
-    for edge in edges:
-        if groups.union(edge["from"], edge["to"]):
-            components -= 1
-    return components
-
-
-def _count_via_cuts(
-    polygon: Any,
-    via: dict[str, Any],
-    dbu: float,
-    net_name: str,
-    island_id: str,
-    warnings: list[str],
-) -> tuple[int, str]:
-    """``(n_cuts, n_cuts_source)`` for one merged via polygon (issue #3401).
-
-    Without the via's ``cut_size_um``/``cut_space_um`` the shape is one cut
-    (``"assumed"``, the flat per-shape model). With them, a rectangle holds
-    ``floor((W+s)/(c+s)) * floor((H+s)/(c+s))`` cuts at pitch ``c+s``; a
-    non-rectangular polygon falls back to ``floor(area / (c+s)^2)`` with a
-    warning. Never fewer than one."""
-    cut = via.get("cut_size_um")
-    space = via.get("cut_space_um")
-    if cut is None or space is None:
-        return 1, "assumed"
-    pitch = cut + space
-    box = polygon.bbox()
-    # Epsilon absorbs dbu rounding so an exactly-fitting array is not
-    # undercounted by a float ulp.
-    eps = 1e-9
-    if polygon.is_box():
-        cols = int((box.width() * dbu + space) / pitch + eps)
-        rows = int((box.height() * dbu + space) / pitch + eps)
-        n_cuts = cols * rows
-    else:
-        n_cuts = int(polygon.area() * dbu * dbu / (pitch * pitch) + eps)
-        warnings.append(
-            f"power net {net_name!r} island {island_id!r}: a non-rectangular "
-            f"{via['name']!r} via shape's cut count is estimated from its "
-            "area, not counted per cut"
-        )
-    return max(1, n_cuts), "spec"
-
-
-def _warn_if_network_fragmented(
-    nodes: list[dict[str, Any]],
-    edges: list[dict[str, Any]],
-    net_name: str,
-    island_id: str,
-    warnings: list[str],
-) -> None:
-    """Report, in ``warnings``, an island whose emitted resistor network is
-    not one connected component (issue #2259).
-
-    This is the cheap invariant that catches the whole "the network lost
-    connectivity the layout has" class outright: the connectivity model
-    already decided this island's geometry is electrically one, so anything
-    built from it must be one component too. It is worth a warning rather
-    than being left implicit because nothing else in the report shows it --
-    ``island_count`` still reads 1, and the nodes that fall off the pad's
-    component are dropped from ``worst_case_droop_mv`` (making it go *down*)
-    and carry no current for the EM verdict."""
-    components = _connected_component_count(nodes, edges)
-    if components <= 1:
-        return
-    warnings.append(
-        f"power net {net_name!r} island {island_id!r}: the extracted "
-        f"resistor network has {components} disconnected components, but "
-        "the layout connects this island's geometry as one -- some "
-        "connection is not modelled (most often a via layer missing from "
-        "'vias', or one whose 'between' roles do not match the layers it "
-        "joins). Nodes on components with no pad cannot be solved, so the "
-        "reported droop understates the real one"
-    )
-
-
-def _model_box_polygon(
-    box: kdb.Box,
-    entry: dict[str, Any],
-    dbu: float,
-    add_node: Any,
-    add_edge: Any,
-) -> list[tuple[str, float, float]]:
-    """A rectangular merged polygon: one edge between two endpoint nodes at
-    the box's ends along its longer axis -- the model this module has always
-    used, and the one every ``klt par`` standard-cell rail matches exactly."""
-    x0, y0 = box.left * dbu, box.bottom * dbu
-    x1, y1 = box.right * dbu, box.top * dbu
-    width_um, height_um = x1 - x0, y1 - y0
-    if width_um <= 0 or height_um <= 0:
-        return []
-
-    if width_um >= height_um:
-        y_mid = (y0 + y1) / 2
-        a_x, a_y, b_x, b_y = x0, y_mid, x1, y_mid
-        length_um, cross_um = width_um, height_um
-    else:
-        x_mid = (x0 + x1) / 2
-        a_x, a_y, b_x, b_y = x_mid, y0, x_mid, y1
-        length_um, cross_um = height_um, width_um
-
-    n_a = add_node(entry["name"], a_x, a_y)
-    n_b = add_node(entry["name"], b_x, b_y)
-    # A metal role's EM limit is per-width (like a real PDK's own
-    # `DCCURRENTDENSITY`, mA/um at that layer's fixed thickness), so it
-    # scales by this specific merged rail's own cross-width -- a narrow rail
-    # has a lower absolute current limit than a wide one on the same layer,
-    # exactly as electromigration physics says it should.
-    current_limit_a = entry["current_limit_a_per_um"]
-    if current_limit_a is not None:
-        current_limit_a = current_limit_a * cross_um
-    add_edge(
-        "metal",
-        entry["name"],
-        n_a,
-        n_b,
-        entry["sheet_resistance_ohm_per_sq"] * length_um / cross_um,
-        current_limit_a,
-        entry["current_limit_source"],
-        length_um=length_um,
-        cross_um=cross_um,
-        resistance_ohm_source=entry["sheet_resistance_source"],
-    )
-    return [(n_a, a_x, a_y), (n_b, b_x, b_y)]
-
-
-def _flow_is_horizontal(
-    column: int,
-    row: int,
-    occupied: set[tuple[int, int]],
-    fallback: bool,
-) -> bool:
-    """Whether one decomposition cell's conductive flow runs along the
-    horizontal axis -- decided from which of its neighbouring grid cells are
-    actually part of the polygon, not the cell's own width-vs-height aspect
-    ratio (issue #2190).
-
-    A cell whose vertex-grid cuts happen to make it narrower along the arm's
-    real flow direction than across it -- any bar with a stub/tee, or
-    non-square cuts from the vertex grid -- disagreed with its own box
-    aspect ratio under the old per-cell test, so the arm's true physical end
-    got no terminal node while a perpendicular side of an interior cell
-    spuriously got one instead. Neighbour occupancy is unambiguous for any
-    cell that continues in only one direction; only an isolated single-cell
-    island or a true junction (occupied on both axes) is ambiguous, and
-    falls back to the box-aspect heuristic."""
-    has_h_neighbour = (column - 1, row) in occupied or (column + 1, row) in occupied
-    has_v_neighbour = (column, row - 1) in occupied or (column, row + 1) in occupied
-    if has_h_neighbour and not has_v_neighbour:
-        return True
-    if has_v_neighbour and not has_h_neighbour:
-        return False
-    return fallback
-
-
-def _model_mesh_polygon(
-    cells: list[tuple[int, int, kdb.Box]],
-    entry: dict[str, Any],
-    dbu: float,
-    add_node: Any,
-    add_edge: Any,
-) -> list[tuple[str, float, float]]:
-    """A decomposed non-rectangular merged polygon: a finite-difference
-    resistor mesh over its rectangles (issue #2171).
-
-    Each cell gets a centre node; each boundary it shares with a neighbour
-    gets a port node **shared** by both cells, and each free end of the
-    cell's own longer axis gets a terminal port node so the arm's true
-    extremity is still represented (that is where a pad or a load actually
-    attaches). Every centre-to-port edge is ``sheet_resistance * (half the
-    cell's extent along the flow direction) / (its conducting width across
-    it)``, so an L's two arms contribute their own lengths at their own
-    widths instead of one resistor sized by a bounding box far wider than
-    either arm is drawn.
-    """
-    occupied = {(column, row) for column, row, _ in cells}
-    ports: dict[tuple[str, int, int], str] = {}
-    endpoints: list[tuple[str, float, float]] = []
-    sheet_r = entry["sheet_resistance_ohm_per_sq"]
-    limit_per_um = entry["current_limit_a_per_um"]
-
-    for column, row, box in cells:
-        x0, y0 = box.left * dbu, box.bottom * dbu
-        x1, y1 = box.right * dbu, box.top * dbu
-        if x1 - x0 <= 0 or y1 - y0 <= 0:
-            continue
-        centre = add_node(entry["name"], (x0 + x1) / 2, (y0 + y1) / 2)
-        endpoints.append((centre, (x0 + x1) / 2, (y0 + y1) / 2))
-        horizontal_major = _flow_is_horizontal(
-            column, row, occupied, (x1 - x0) >= (y1 - y0)
-        )
-        sides = _cell_sides(column, row, x0, y0, x1, y1, horizontal_major)
-        for neighbour, port_key, px, py, half_um, cross_um, is_end in sides:
-            if neighbour in occupied:
-                port = ports.get(port_key)
-                if port is None:
-                    port = add_node(entry["name"], px, py)
-                    ports[port_key] = port
-                    endpoints.append((port, px, py))
-            elif is_end:
-                port = add_node(entry["name"], px, py)
-                endpoints.append((port, px, py))
-            else:
-                continue
-            add_edge(
-                "metal",
-                entry["name"],
-                centre,
-                port,
-                sheet_r * half_um / cross_um,
-                None if limit_per_um is None else limit_per_um * cross_um,
-                entry["current_limit_source"],
-                length_um=half_um,
-                cross_um=cross_um,
-                resistance_ohm_source=entry["sheet_resistance_source"],
-            )
-    return endpoints
-
-
-def _build_island_network(
-    l2n: kdb.LayoutToNetlist,
-    net: kdb.Net,
-    stackup: list[dict[str, Any]],
-    vias: list[dict[str, Any]],
-    layer_index: dict[str, int],
-    via_layer_index: dict[str, int],
-    dbu: float,
-    net_name: str,
-    island_id: str,
-    warnings: list[str],
-    max_decomposition_cells: int,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str | None]:
-    """Build one electrically-connected island's node/edge lists -- see this
-    module's docstring for the resistor-network model.
-
-    Returns ``(nodes, edges, unsolved_reason)``. ``nodes``/``edges`` are both
-    empty when ``net`` has no geometry on any declared ``stackup`` layer (the
-    caller decides whether that is worth a warning). ``unsolved_reason`` is a
-    string -- with empty ``nodes``/``edges`` -- when some segment's geometry
-    cannot be modelled exactly (issue #2171): the island is declared
-    unsolved rather than approximated in the non-conservative direction."""
-    import klayout.db as kdb
-
-    nodes: list[dict[str, Any]] = []
-    edges: list[dict[str, Any]] = []
-    rails_by_layer: dict[str, list[dict[str, Any]]] = {
-        entry["name"]: [] for entry in stackup
-    }
-    counters = {"node": 0, "edge": 0}
-
-    def add_node(layer_name: str, x_um: float, y_um: float) -> str:
-        node_id = f"n{counters['node']}"
-        counters["node"] += 1
-        nodes.append(
-            {
-                "id": node_id,
-                "layer": layer_name,
-                "x_um": round(x_um, 6),
-                "y_um": round(y_um, 6),
-            }
-        )
-        return node_id
-
-    def add_edge(
-        kind: str,
-        layer_name: str,
-        frm: str,
-        to: str,
-        resistance_ohm: float,
-        current_limit_a: float | None = None,
-        current_limit_source: str | None = None,
-        length_um: float | None = None,
-        cross_um: float | None = None,
-        area_um2: float | None = None,
-        n_cuts: int | None = None,
-        n_cuts_source: str | None = None,
-        resistance_ohm_source: str | None = None,
-    ) -> None:
-        edge_id = f"e{counters['edge']}"
-        counters["edge"] += 1
-        edges.append(
-            {
-                "id": edge_id,
-                "kind": kind,
-                "layer": layer_name,
-                "from": frm,
-                "to": to,
-                "resistance_ohm": round(resistance_ohm, 9),
-                # Issue #2345: the geometry this edge's resistance (and, for
-                # a metal edge, its per-width EM limit) was computed from --
-                # `length_um`/`cross_um` on a metal edge
-                # (`resistance_ohm = sheet_resistance_ohm_per_sq *
-                # length_um / cross_um`, `current_limit_a =
-                # current_limit_a_per_um * cross_um`), `area_um2` on a via
-                # edge (one merged via polygon -- the flat per-shape
-                # `resistance_ohm`/`current_limit_a` applies to the merged
-                # shape as a whole, per docs/cli/power.md's "one via shape
-                # = one resistor" caveat). `null` for the geometry an
-                # edge's kind does not have, matching `current_limit_a`'s
-                # own null convention.
-                "length_um": round(length_um, 6) if length_um is not None else None,
-                "cross_um": round(cross_um, 6) if cross_um is not None else None,
-                "area_um2": round(area_um2, 12) if area_um2 is not None else None,
-                # Issue #846, Phase 1c: this edge's own EM current-density
-                # limit, `null` when its `stackup`/`vias` role declared none
-                # -- see `_validate_stackup`/`_validate_vias` above and
-                # `docs/cli/power.md`'s "EM current-density verdict" section.
-                "current_limit_a": (
-                    round(current_limit_a, 12) if current_limit_a is not None else None
-                ),
-                "current_limit_source": current_limit_source,
-                # Issue #5791: where this edge's `resistance_ohm` came
-                # from -- the contributing role's spec citation
-                # (`stackup[].sheet_resistance_source` on a metal edge,
-                # `vias[].resistance_ohm_source` on a via edge), `null`
-                # when that role declared none.
-                "resistance_ohm_source": resistance_ohm_source,
-                # Issue #3401: cuts this via edge's `resistance_ohm` was
-                # divided across (`null` on a metal edge); `n_cuts_source`
-                # is "spec" when `cut_size_um`/`cut_space_um` derived it,
-                # "assumed" when absent (one cut, the flat per-shape model).
-                "n_cuts": n_cuts,
-                "n_cuts_source": n_cuts_source,
-            }
-        )
-
-    decomposed = {"segments": 0, "cells": 0}
-    for entry in stackup:
-        region = l2n.polygons_of_net(net, layer_index[entry["name"]]).merged()
-        for polygon in region.each():
-            if polygon.is_box():
-                endpoints = _model_box_polygon(
-                    polygon.bbox(), entry, dbu, add_node, add_edge
-                )
-            else:
-                cells, reason = decompose_manhattan_polygon(
-                    polygon, max_decomposition_cells
-                )
-                if cells is None:
-                    return (
-                        [],
-                        [],
-                        f"a non-rectangular {entry['name']} segment could not be "
-                        f"decomposed into rectangles -- {reason}",
-                    )
-                decomposed["segments"] += 1
-                decomposed["cells"] += len(cells)
-                endpoints = _model_mesh_polygon(cells, entry, dbu, add_node, add_edge)
-            if endpoints:
-                # `region`/`bbox` scope each via tap's endpoint search to the
-                # polygon it lands on (issue #2259) -- see `rails_under_via`.
-                rails_by_layer[entry["name"]].append(
-                    {
-                        "endpoints": endpoints,
-                        "region": kdb.Region(polygon),
-                        "bbox": polygon.bbox(),
-                    }
-                )
-
-    if decomposed["segments"]:
-        warnings.append(
-            f"power net {net_name!r} island {island_id!r}: "
-            f"{decomposed['segments']} non-rectangular segment(s) decomposed "
-            f"into {decomposed['cells']} rectangular sub-segment(s) -- "
-            "resistance is modelled per sub-segment, not from a bounding box"
-        )
-
-    for via in vias:
-        region = l2n.polygons_of_net(net, via_layer_index[via["name"]]).merged()
-        for polygon in region.each():
-            box = polygon.bbox()
-            cx = (box.left + box.right) / 2 * dbu
-            cy = (box.bottom + box.top) / 2 * dbu
-            layer_a, layer_b = via["between"]
-            # Scoped to the merged polygon this via actually lands on, per
-            # role -- never the whole net's rails (issue #2259).
-            via_region = kdb.Region(polygon)
-            node_a = _nearest_endpoint(
-                rails_under_via(rails_by_layer[layer_a], via_region, box), cx, cy
-            )
-            node_b = _nearest_endpoint(
-                rails_under_via(rails_by_layer[layer_b], via_region, box), cx, cy
-            )
-            if node_a is None or node_b is None:
-                missing = layer_a if node_a is None else layer_b
-                warnings.append(
-                    f"power net {net_name!r} island {island_id!r}: a "
-                    f"{via['name']!r} via at ({cx:.3f}, {cy:.3f}) um lands on no "
-                    f"modelled {missing!r} segment of this net -- skipped"
-                )
-                continue
-            n_cuts, n_cuts_source = _count_via_cuts(
-                polygon, via, dbu, net_name, island_id, warnings
-            )
-            add_edge(
-                "via",
-                via["name"],
-                node_a,
-                node_b,
-                via["resistance_ohm"] / n_cuts,
-                via["current_limit_a"],
-                via["current_limit_source"],
-                # Issue #2345: a via edge's geometry is its merged polygon's
-                # area, not a length/width -- the flat per-shape model
-                # applies to the merged shape as a whole (issue #2345's
-                # "per-cut vs per-merged-polygon" caveat, now visible in
-                # data).
-                area_um2=polygon.area() * dbu * dbu,
-                n_cuts=n_cuts,
-                n_cuts_source=n_cuts_source,
-                resistance_ohm_source=via["resistance_ohm_source"],
-            )
-
-    # The connectivity model already declared these nodes one island, so the
-    # network built from it must be one connected component (issue #2259).
-    _warn_if_network_fragmented(nodes, edges, net_name, island_id, warnings)
-
-    return nodes, edges, None
-
-
 def _em_coverage(
     networks: list[dict[str, Any]], ir_drop_map: dict[str, Any] | None
 ) -> dict[str, Any]:
@@ -1422,7 +961,8 @@ def _compute_em_verdict(
     (``ir_drop_map``'s per-segment currents, Phase 1b) against that edge's
     own ``current_limit_a`` (this module's Phase 1a extraction, scaled from
     the spec's per-layer ``current_limit_a_per_um``/``current_limit_a`` --
-    see ``_build_island_network`` above), citing the exact limit and its
+    see ``_build_island_network`` in :mod:`klayout_tools._power_network`),
+    citing the exact limit and its
     ``current_limit_source`` for every edge it checks.
 
     ``None`` when there is nothing to check: either no IR-drop solve ran at
@@ -1894,8 +1434,8 @@ def run_power(
     to at least one island).
     """
     corner = _resolve_resistance_corner(deck, resistance_corner)
-    spec = _load_spec_json(spec_path, PowerError)
-    _reject_unknown_keys(spec, _SPEC_KEYS, spec_path, "", PowerError)
+    spec = load_spec_json(spec_path, PowerError)
+    reject_unknown_keys(spec, _SPEC_KEYS, spec_path, "", PowerError)
     power_net_entries = _validate_power_nets(spec, spec_path)
     power_nets = [entry["name"] for entry in power_net_entries]
     stackup = _validate_stackup(spec, spec_path)

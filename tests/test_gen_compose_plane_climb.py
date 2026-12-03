@@ -18,9 +18,11 @@ import pytest
 
 from klayout_tools import gen_compose
 from klayout_tools.decks import get_extraction_deck
+from klayout_tools.gen_compose_plane_change import RouteConflict
 
 LI1 = (67, 20)
 MET1 = (68, 20)
+MET2 = (69, 20)
 DBU = 0.001
 
 
@@ -130,6 +132,159 @@ def test_climb_is_disabled_when_the_net_named_its_own_plane():
     rejected = [leg for leg in result["legs"] if not leg["routed"]]
     assert rejected
     assert "reaches the pin from behind" in rejected[0]["reason"]
+
+
+def _rejected_leg(fixture, **overrides):
+    """The single rejected leg of a bundle whose climb lost on every plane."""
+    result = _climb_bundle(fixture, **overrides)
+    assert result["routed"] is False, result["reason"]
+    [leg] = [leg for leg in result["legs"] if not leg["routed"]]
+    return leg
+
+
+def test_failed_climb_keeps_the_verdict_and_names_each_rejected_plane():
+    # #8625: a climb that ran and lost on every plane folds its per-plane
+    # rejections into the leg's reason after the verdict that started it --
+    # the one string every surface already carries (nets[].legs[].reason,
+    # unrouted_reasons[], drc_hints.notes). A rejection's `` -- ``
+    # elaboration is elided and only the lowest three planes are quoted, so
+    # a five-plane stack cannot swamp the leg's own verdict.
+    def conflict(points_um, via_drops=None, stub_widen=None, layer=None):
+        return RouteConflict(
+            f"crosses already-routed net 'N{layer[0]}' -- remedy", f"N{layer[0]}"
+        )
+
+    leg = _rejected_leg(_same_facing_row_fixture(), leg_conflict=conflict)
+    verdict, climb = leg["reason"].split("; plane climb: ", 1)
+    assert verdict.startswith("backbone's 0.17um-wide drawn path crosses")
+    assert verdict.endswith("issue #1168)")  # the pre-climb verdict, intact
+    assert climb == (
+        "(68, 20) rejected: crosses already-routed net 'N68' ...; "
+        "(69, 20) rejected: crosses already-routed net 'N69' ...; "
+        "(70, 20) rejected: crosses already-routed net 'N70' ...; "
+        "2 more planes rejected"
+    )
+    assert leg["blocking_net"] == "N68"  # the nearest plane's blocker
+
+
+def test_failed_climb_collapses_planes_rejected_for_the_same_wording():
+    # The mixed block's real shape (#8625): met1 is crossed by another net,
+    # met2..met5 all lose to one identical landing-pad verdict -- quoted
+    # once for the whole run.
+    def conflict(points_um, via_drops=None, stub_widen=None, layer=None):
+        if layer == MET1:
+            return "crosses already-routed net 'RC'"
+        return (
+            "via-drop landing pad sits 1.78um from already-routed net 'RC' on "
+            "that plane -- a 0.42um landing-pad footprint needs >= 0.56um"
+        )
+
+    leg = _rejected_leg(_same_facing_row_fixture(), leg_conflict=conflict)
+    assert leg["reason"].endswith(
+        "; plane climb: (68, 20) rejected: crosses already-routed net 'RC'; "
+        "(69, 20)..(72, 20) rejected: via-drop landing pad sits 1.78um from "
+        "already-routed net 'RC' on that plane ..."
+    )
+    assert "blocking_net" not in leg  # a bare-string hook names no net
+
+
+def test_failed_climb_breaks_a_run_at_the_plane_the_fallback_tried():
+    # #8625: the climb skips the configured cross-block plane when the route
+    # before it already tried that plane, so met1 and met3 sit side by side in
+    # the rejection list with met2 between them in the stack. A run must not
+    # span that gap: met2's verdict (net 'B') is the fallback diagnostic's.
+    # No block draws metal on any plane, so the router accepts li1 and the
+    # hook alone rejects it -- which is what sends the leg to the fallback.
+    def conflict(points_um, via_drops=None, stub_widen=None, layer=None):
+        return f"crosses already-routed net '{'B' if layer == MET2 else 'A'}'"
+
+    fixture = _same_facing_row_fixture()
+    undrawn = _geometry_for_layer(fixture[2], ())
+    leg = _rejected_leg(
+        fixture,
+        block_geometry_for=undrawn(LI1),
+        cross_block_geometry_for=undrawn(MET2),
+        geometry_for_layer=undrawn,
+        leg_conflict=conflict,
+        cross_block_route_layer=MET2,
+    )
+    assert leg["reason"].endswith(
+        "cross-block fallback crosses already-routed net 'B'; plane climb: "
+        "(68, 20) rejected: crosses already-routed net 'A'; "
+        "(70, 20)..(72, 20) rejected: crosses already-routed net 'A'"
+    )
+
+
+def test_climb_runs_follow_the_metals_stack_not_the_layer_numbers():
+    # Adjacency is the PDK's own stack order: planes whose layer numbers have
+    # gaps still collapse when neighbours in the stack, and neighbours by
+    # number do not when the stack puts another plane between them.
+    from klayout_tools.gen_compose_plane_climb import _climb_suffix
+
+    def lost(*planes):
+        return tuple((plane, RouteConflict("crosses net 'A'")) for plane in planes)
+
+    gapped = ((10, 0), (20, 0), (30, 0), (40, 0))
+    assert _climb_suffix(lost((20, 0), (30, 0), (40, 0)), gapped) == (
+        "(20, 0)..(40, 0) rejected: crosses net 'A'"
+    )
+    reordered = ((10, 0), (30, 0), (20, 0), (40, 0))
+    assert _climb_suffix(lost((20, 0), (30, 0), (40, 0)), reordered) == (
+        "(20, 0) rejected: crosses net 'A'; (30, 0) rejected: crosses net 'A'; "
+        "(40, 0) rejected: crosses net 'A'"
+    )
+
+
+def test_unattempted_climb_leaves_the_reason_untouched():
+    # A leg climb_leg() never attempts -- here the caller named the plane
+    # (auto False) and the absence of per-plane geometry, two guards of the
+    # same early return that also covers caller waypoints and a non-climbable
+    # rejection -- keeps its reason byte-for-byte.
+    reasons = {
+        label: _rejected_leg(_same_facing_row_fixture(), **overrides)["reason"]
+        for label, overrides in (
+            ("auto", {"auto_plane_climb": False}),
+            ("geometry", {"geometry_for_layer": None}),
+        )
+    }
+    assert len(set(reasons.values())) == 1
+    reason = next(iter(reasons.values()))
+    assert reason.endswith("issue #1168)")
+    assert "plane climb" not in reason
+
+
+def test_failed_climb_reports_a_plane_it_cannot_land_on():
+    # A port with no declared layer can never be climbed from: every plane
+    # is rejected before any route is drawn, reported once for the run.
+    fixture = _same_facing_row_fixture()
+    del fixture[0]["a"]["ports"]["Y"]["layer"]
+    leg = _rejected_leg(fixture)
+    assert leg["reason"].endswith(
+        "; plane climb: (68, 20)..(72, 20) rejected: no via ladder from the "
+        "ports to this plane"
+    )
+
+
+def test_failed_climb_quotes_the_routers_own_rejection():
+    # A plane the router itself could not draw on (the blocks draw their
+    # bbox on met1 too) is reported in route_two_pin's own words, and the
+    # planes above it -- whose li1 -> met1 -> metN ladder drops a pad onto
+    # that drawn metal -- in the landing-pad check's, exactly like a plane
+    # lost at the leg_conflict gate.
+    fixture = _same_facing_row_fixture()
+    geometry = _geometry_for_layer(fixture[2], (LI1, MET1))
+    leg = _rejected_leg(
+        fixture,
+        block_geometry_for=geometry(LI1),
+        geometry_for_layer=geometry,
+        leg_conflict=lambda *args: "crosses already-routed net 'PRE'",
+    )
+    assert leg["reason"].endswith(
+        "; plane climb: (68, 20) rejected: backbone's 0.17um-wide drawn path "
+        "crosses 10.08um of block 'b''s interior on the side *away* from its "
+        "own pin 'A' (which faces 0deg) ...; (69, 20)..(72, 20) rejected: "
+        "via-drop landing pad cannot be placed"
+    )
 
 
 def test_climbable_reason_classes():

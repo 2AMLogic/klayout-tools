@@ -280,9 +280,11 @@ def _parse_path_stage_region(
       ``slack = required - arrival``, so ``arrival - required ==
       -slack_ns``; a hold/removal (``min``) check prints
       ``slack = arrival - required``, so ``arrival - required ==
-      slack_ns``. Either form uses the same
-      :data:`_SLACK_CONSISTENCY_TOL_NS` tolerance the worst-path record
-      itself uses against the session aggregate. This is what binds the
+      slack_ns``. Either form uses the fixed absolute
+      :data:`_SLACK_CONSISTENCY_TOL_NS` tolerance (both sides are
+      path-precision values; the worst-path record's cross-check against
+      the lower-precision session aggregate uses it only as a floor,
+      issue #8324). This is what binds the
       table to *that* path: any other path's arrival/required pair fails
       it, and a failed gate is reported as ``unavailable`` with the
       numbers in ``reason``, never as a table for the wrong path."""

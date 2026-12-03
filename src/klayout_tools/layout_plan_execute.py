@@ -35,14 +35,18 @@ description alone):
    actually carry a length/width-style parameter in the Phase A digest *and*
    map one netlist device onto one generated unit device: ``mos_array``/
    ``diff_pair``/``esd_device`` (MOS ``L``/``W`` -> ``l_um``/``w_um``, or
-   ``finger_width_um`` for ``esd_device``) and ``res_array`` (resistor
-   ``L``/``W`` -> ``length_um``/``width_um``). ``resistor_strip`` (the
-   phase-1, PDK-agnostic reference generator ``res_array`` superseded, see
-   ``docs/cli/gen.md``) draws its ``num`` unit resistors as **one** 2-port
+   ``finger_width_um`` for ``esd_device``), ``res_array`` (resistor
+   ``L``/``W`` -> ``length_um``/``width_um``) and ``cap_array`` (capacitor
+   ``A``/``P`` solved back to ``plate_w_um``/``plate_h_um``, the larger
+   root first -- the digest keeps no ``W``/``L``; a ``cap_array`` bank,
+   ``connect="parallel"``/``stack`` > 1, is one netlist device for the
+   whole bank, so it derives nothing and warns, issue #8615). ``resistor_strip``
+   (the phase-1, PDK-agnostic reference generator ``res_array`` superseded,
+   see ``docs/cli/gen.md``) draws its ``num`` unit resistors as **one** 2-port
    (``P1``/``P2``) composite cell with no per-unit port at all, so it has no
    per-device mapping to derive sizing (or connectivity, scope decision 3
-   below) from either -- same treatment as ``guard_ring``/``cap_array``/
-   ``bond_pad``. ``bjt_array`` gets no netlist-derived sizing either -- a
+   below) from either -- same treatment as ``guard_ring``/``bond_pad``.
+   ``bjt_array`` gets no netlist-derived sizing either -- a
    real schematic-flow bipolar device (sky130's fixed-geometry ``pnp_05v5``
    family) carries no length/width call-site parameter at all (see
    ``netlist_normalize.py``'s own "Device family coverage" note), so there
@@ -126,7 +130,7 @@ description alone):
    ``nets`` (#5094, :mod:`layout_plan_routing`) are the only keys
    :data:`_ALLOWED_ROUTING_KEYS` recognises; an unrecognised
    ``request.routing`` key is a usage error, mirroring
-   ``layout_plan._ALLOWED_PDK_KEYS``/``_ALLOWED_NETLIST_KEYS``. Every other
+   ``layout_plan_fields._ALLOWED_PDK_KEYS``/``_ALLOWED_NETLIST_KEYS``. Every other
    request field is untouched -- Phase B's validator already ignores
    unknown top-level keys (``additionalProperties: true``), so a document
    carrying ``routing`` still validates unchanged against Phase B's schema.
@@ -153,7 +157,7 @@ description alone):
    ``_res_flavor_layers`` already hard-reject in ``gen.py`` itself) for
    every device whose declared class does not match what was actually
    drawn. A generator/family/selector pair with no static prediction
-   available (``_resolve_expected_device_class`` returns ``None``), or a
+   available (``resolve_expected_device_class`` returns ``None``), or a
    declared class that is one of KLayout's own generic primitive-element
    names (``RES``/``CAP``/..., see
    :data:`_GENERIC_PRIMITIVE_DEVICE_CLASSES`), is silently skipped --
@@ -179,16 +183,17 @@ from typing import Any
 
 from . import layout_plan, layout_plan_body_nets, layout_plan_ports
 from . import layout_plan_routing as nr
-from ._jsonnum import is_number
-from ._paths import _resolve_relative
-from .gen import GenError, _pdk_family, _resolve_expected_device_class, generate
+from ._paths import resolve_relative
+from .gen import GenError, generate, pdk_family, resolve_expected_device_class
 from .gen_compose import GenComposeError, compose, translate_bbox
+from .layout_plan_clearance import group_clearance_um
 from .layout_plan_diff_pair import apply_diff_pair_unit_w_um, apply_strap_splits
-from .layout_plan_fields import ingest_netlist
+from .layout_plan_fields import ingest_netlist, parse_netlist
+from .layout_plan_flavors import _resolve_family
 from .layout_plan_ports import (
-    _netlist_derived_size_params,
     apply_derived_flavors,
     apply_gate_contact,
+    derive_group_size_params,
     device_owned_port_names,
     diff_pair_leg_error,
     extract_raw_params_by_id,
@@ -209,7 +214,7 @@ SCHEMA_VERSION = 1
 _DEFAULT_ROUTING = {"layer_role": "metal", "width_um": 0.17}
 
 #: Allowed keys in ``request.routing`` -- mirrors
-#: ``klayout_tools.layout_plan._ALLOWED_PDK_KEYS``/``_ALLOWED_NETLIST_KEYS``:
+#: ``klayout_tools.layout_plan_fields._ALLOWED_PDK_KEYS``/``_ALLOWED_NETLIST_KEYS``:
 #: an unrecognised key is a usage error rather than a silent drop. Kept in
 #: sync with ``gen_compose.compose()``'s own ``routing`` field handling --
 #: see the module docstring's scope decision 7.
@@ -246,7 +251,7 @@ _INVERT_EDGE = {"top": "bottom", "bottom": "top", "left": "right", "right": "lef
 #: (``gen.py``'s ``_build_pcell_classes()`` -- grep the two ``"topology"``
 #: PCellDeclarationHelper params there) -- see :func:`_resolve_group_params`.
 #: ``diff_pair`` is deliberately excluded even though
-#: ``layout_plan._GENERATOR_TOPOLOGY_SUPPORT`` accepts a
+#: ``layout_plan_groups._GENERATOR_TOPOLOGY_SUPPORT`` accepts a
 #: ``device_groups[].topology: "common_centroid"`` declaration against it:
 #: ``diff_pair`` always draws a common-centroid cross-quad pattern and takes
 #: no ``params.topology`` of its own (``docs/cli/gen.md``), so a declared
@@ -353,6 +358,7 @@ def _resolve_group_params(
     digest_devices_by_key: dict[tuple[str, str], dict[str, Any]],
     overrides: dict[str, Any],
     digest: dict[str, Any] | None = None,
+    family: str | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
     """Resolve one ``device_groups[]`` entry's ``klt gen`` ``params`` --
     netlist-derived sizing first (from every device the group declares, per
@@ -361,37 +367,21 @@ def _resolve_group_params(
     :func:`extract_raw_params_by_id`) layered on top, every divergence
     between the two surfaced as a ``warnings[]`` entry (never silent, per
     the spike's own precedence rule).
-    """
-    warnings: list[str] = []
-    derived: dict[str, float] = {}
 
-    for device_ref in group["devices"]:
-        key = (device_ref["name"], device_ref["device_class"])
-        digest_device = digest_devices_by_key.get(key)
-        if digest_device is None:
-            continue
-        for gen_param, value in _netlist_derived_size_params(
-            group["generator"], digest_device["params"]
-        ).items():
-            if gen_param not in derived:
-                derived[gen_param] = value
-            elif abs(derived[gen_param] - value) > 1e-9:
-                warnings.append(
-                    f"device_groups (id '{group['id']}'): devices disagree on "
-                    f"netlist-derived '{gen_param}' (device '{device_ref['name']}' "
-                    f"reports {value}, an earlier device in this group already "
-                    f"resolved {derived[gen_param]}) -- using {derived[gen_param]}"
-                )
+    The derivation (including the ``cap_array`` plate solve and its bank /
+    not-derivable ``warnings[]``, issue #8615) is
+    :func:`~klayout_tools.layout_plan_ports.derive_group_size_params`.
+    """
+    derived, warnings = derive_group_size_params(
+        group, digest_devices_by_key, overrides
+    )
 
     resolved: dict[str, Any] = dict(derived)
     # gate_contact (#5093): derived from gate-net fan-out; overrides win below.
     warnings.extend(
         apply_gate_contact(resolved, group, digest, digest_devices_by_key, overrides)
     )
-    # strap_splits (#5557): derived for diff_pair groups resolving splits > 1;
-    # recorded in `derived` so a diverging explicit override still gets the
-    # generic divergence warning from the loop below.
-    warnings.extend(apply_strap_splits(resolved, derived, group, overrides))
+    warnings.extend(apply_strap_splits(resolved, derived, group, overrides, family))
     # `device_groups[].topology` is a top-level plan field (Phase B's own
     # matching-pattern concept, already validated against the named
     # generator's own support table) but only `mos_array`/`bjt_array` accept
@@ -403,7 +393,7 @@ def _resolve_group_params(
     #
     # A generator outside `_TOPOLOGY_PARAM_GENERATORS` (today, only
     # `diff_pair`) that still declares a topology is left alone here: Phase
-    # B's own `layout_plan._GENERATOR_TOPOLOGY_SUPPORT` already limits which
+    # B's own `layout_plan_groups._GENERATOR_TOPOLOGY_SUPPORT` already limits which
     # generator/value pairs reach this point at all, and the one pair it
     # allows through for such a generator -- `diff_pair`/`common_centroid`
     # -- is a plan-level assertion that already matches what `diff_pair`
@@ -481,7 +471,7 @@ def _device_class_mismatch_warnings(
     ``kdb.NetlistSpiceReader`` assigns every device class it builds from SPICE
     text (confirmed against the installed ``klayout.db`` module -- e.g. a
     ``rm1``-model resistor call digests as ``"RM1"``, never ``"rm1"``) --
-    while :func:`klayout_tools.gen._resolve_expected_device_class` reports the
+    while :func:`klayout_tools.gen.resolve_expected_device_class` reports the
     lower-case class names ``klt extract``/the curated decks
     (``klayout_tools.decks.*.EXTRACTION_DECK``) actually use. These are the
     same device class under two different naming conventions from two
@@ -496,16 +486,16 @@ def _device_class_mismatch_warnings(
     PDK device class, so it can neither confirm nor contradict what the
     generator drew.
 
-    Never raises: :func:`klayout_tools.gen._resolve_expected_device_class`
+    Never raises: :func:`klayout_tools.gen.resolve_expected_device_class`
     returning ``None`` (this generator/family/selector combination has no
     static device-class prediction) is treated as "nothing to check," not a
     mismatch, so this returns ``[]`` for every generator/family
-    :func:`klayout_tools.gen._resolve_expected_device_class` does not yet
+    :func:`klayout_tools.gen.resolve_expected_device_class` does not yet
     cover -- no false positives for `mos_array`/`diff_pair`/`bjt_array`/
     `cap_array`/`guard_ring`/`bond_pad`/`resistor_strip`/`esd_device`/
     `well_island` groups today.
     """
-    expected_class = _resolve_expected_device_class(
+    expected_class = resolve_expected_device_class(
         group["generator"], family, resolved_params
     )
     if expected_class is None:
@@ -691,22 +681,6 @@ def _abutment_target_offset(
     return offset
 
 
-def _group_min_spacing_um(generator_report: dict[str, Any]) -> float:
-    """Extract a generated group's own declared minimum same-layer spacing
-    (``generator_report.drc_hints.min_spacing_um``) -- mirrors
-    ``gen_compose._parse_blocks``'s identical parsing so both modules treat
-    an absent/unusable value the same way: "no clearance claimed" (``0.0``),
-    never an error.
-    """
-    drc_hints = generator_report.get("drc_hints")
-    if not isinstance(drc_hints, dict):
-        return 0.0
-    spacing = drc_hints.get("min_spacing_um")
-    if not is_number(spacing):
-        return 0.0
-    return max(0.0, float(spacing))
-
-
 def _place_rows(
     rows: list[dict[str, Any]],
     bboxes_um: dict[str, dict[str, float]],
@@ -736,17 +710,27 @@ def _place_rows(
         )
         align = row["align"]
         cursor_x1: float | None = None
+        previous_group_id: str | None = None
         row_top = cumulative_y + row_height
         for group_id in order:
             bbox = bboxes_um[group_id]
             # Same recurrence as ``compute_row_offsets`` (first block
             # untranslated, each successor ``spacing_um`` past the previous
             # block's right edge), but built from the *snapped* predecessor.
-            if cursor_x1 is None:
+            if cursor_x1 is None or previous_group_id is None:
                 x = 0.0
             else:
-                x = snap(group_id, "x", (cursor_x1 + row["spacing_um"]) - bbox["x0"])
+                spacing_um = row["spacing_um"]
+                if spacing_um is None:
+                    # Omitted (#8613): this pair's gap is the larger of its two
+                    # groups' declared clearance (per pair, not row-wide).
+                    spacing_um = max(
+                        min_spacing_um_by_group.get(previous_group_id, 0.0),
+                        min_spacing_um_by_group.get(group_id, 0.0),
+                    )
+                x = snap(group_id, "x", (cursor_x1 + spacing_um) - bbox["x0"])
             cursor_x1 = bbox["x1"] + x
+            previous_group_id = group_id
             if align == "bottom":
                 y = cumulative_y - bbox["y0"]
             elif align == "top":
@@ -835,7 +819,7 @@ def _resolve_placement(
     **Inter-row margin (issue #1170).** Before stacking a row on top of the
     previous one, an inter-row margin is added to ``cumulative_y``: a row's
     own explicit ``rows[].margin_um`` (parsed by
-    :func:`klayout_tools.layout_plan._parse_rows`) wins when set (``0.0`` is
+    :func:`klayout_tools.layout_plan_fields.parse_rows`) wins when set (``0.0`` is
     a legitimate, explicit "stack flush" choice, distinct from "unset");
     otherwise it defaults to the tallest ``min_spacing_um_by_group`` value
     declared by any group in either the previous row or this row, so a
@@ -844,6 +828,11 @@ def _resolve_placement(
     ``gen_compose``'s own "closer than declared drc_hints.min_spacing_um"
     clearance warning. The first row has no predecessor, so no margin is
     added before it.
+
+    **Intra-row spacing (issue #8613).** The horizontal twin: an explicit
+    ``rows[].spacing_um`` wins (``0.0`` is a deliberate flush row); an omitted
+    one (``None``) derives each adjacent pair's gap as the larger of that
+    pair's two ``min_spacing_um_by_group`` values.
 
     **Manufacturing-grid snap (issues #4202, #4267).** When ``grid_um > 0``
     every origin is snapped onto the grid *as it is resolved*, before any
@@ -1004,25 +993,26 @@ def execute_layout_plan(
             )
             if leg_error:
                 raise LayoutPlanExecuteError(leg_error)
-            params, param_warnings = _resolve_group_params(
-                group,
-                digest_devices_by_key,
-                raw_params,
-                digest,
-            )
-            warnings.extend(param_warnings)
-            resolved_params_by_id[group["id"]] = params
-            gen_request = {
-                "generator": group["generator"],
-                "pdk": pdk_spec,
-                "params": params,
-                "options": {
-                    "cell_name": f"{group['id']}_0",
-                    "output": os.path.join(work_directory, f"{group['id']}.gds"),
-                },
-            }
             try:
-                warnings.extend(apply_derived_flavors(group, params, pdk_spec, family))
+                family = _resolve_family(pdk_spec, family)
+                params, param_warnings = _resolve_group_params(
+                    group, digest_devices_by_key, raw_params, digest, family
+                )
+                warnings.extend(param_warnings)
+                resolved_params_by_id[group["id"]] = params
+                gen_request = {
+                    "generator": group["generator"],
+                    "pdk": pdk_spec,
+                    "params": params,
+                    "options": {
+                        "cell_name": f"{group['id']}_0",
+                        "output": os.path.join(work_directory, f"{group['id']}.gds"),
+                    },
+                }
+                derived = apply_derived_flavors(
+                    group, params, pdk_spec, family, digest_devices_by_key
+                )
+                warnings.extend(derived)
                 generated[group["id"]] = generate(gen_request)
             except GenError as exc:
                 raise LayoutPlanExecuteError(
@@ -1032,7 +1022,7 @@ def execute_layout_plan(
                 raise LayoutPlanExecuteError(str(exc)) from exc
 
             # Reuse the actual PDK family when resolving subsequent groups.
-            family = _pdk_family(generated[group["id"]]["pdk"]["variant"])
+            family = pdk_family(generated[group["id"]]["pdk"]["variant"])
             warnings.extend(_device_class_mismatch_warnings(group, params, family))
 
         bboxes_um = {
@@ -1040,8 +1030,7 @@ def execute_layout_plan(
         }
         group_ids = {group["id"] for group in device_groups}
         min_spacing_um_by_group = {
-            group_id: _group_min_spacing_um(generated[group_id])
-            for group_id in group_ids
+            group_id: group_clearance_um(generated[group_id]) for group_id in group_ids
         }
         offsets_um, placement_warnings = _resolve_placement(
             validated["rows"],
@@ -1050,7 +1039,7 @@ def execute_layout_plan(
             group_ids,
             min_spacing_um_by_group,
             _family_mfg_grid_um(
-                _pdk_family(generated[device_groups[0]["id"]]["pdk"]["variant"])
+                pdk_family(generated[device_groups[0]["id"]]["pdk"]["variant"])
             ),
         )
         warnings.extend(placement_warnings)
@@ -1155,8 +1144,8 @@ def execute_layout_plan_document(
             "request is missing required field: netlist"
         )
 
-    netlist_spec = layout_plan._parse_netlist(request["netlist"])
-    resolved_path = _resolve_relative(netlist_spec["path"], request_dir or os.getcwd())
+    netlist_spec = parse_netlist(request["netlist"])
+    resolved_path = resolve_relative(netlist_spec["path"], request_dir or os.getcwd())
 
     digest = ingest_netlist(netlist_spec, resolved_path)
 

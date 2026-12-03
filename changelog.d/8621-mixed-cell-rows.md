@@ -1,0 +1,1 @@
+- `klt array-check --cells` checks cell order, pitch, alignment and orientation across a row of mixed-size unit cells (#8621).

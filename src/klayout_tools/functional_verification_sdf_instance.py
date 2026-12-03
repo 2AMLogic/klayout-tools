@@ -13,23 +13,28 @@ guard (#3740) and the empty-``INSTANCE`` mis-scope guard (#4521) never see
 it.
 
 Also home to what the SDF preflight guards and drop passes share: the
-gate-level module lookup (:func:`_find_gate_level_module`) and the scope
-context both unresolvable-instance guards read (:func:`_load_sdf_scope_context`).
+gate-level module lookup (:func:`_find_gate_level_module`), the scope
+context both unresolvable-instance guards read (:func:`_load_sdf_scope_context`),
+and the scope module's ports the SDF-path drop passes read
+(:func:`_sdf_scope_and_ports`, issue #8380).
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING
 
 from .functional_verification_base import (
     FunctionalVerificationError,
 )
 from .functional_verification_sdf_rename import _sdf_divider
 
+if TYPE_CHECKING:
+    from .verilog_netlist import ParsedVerilogModule
 
-def _parse_sdf_inventory_module(chunk: str) -> list[dict[str, object]]:
+
+def _parse_sdf_inventory_module(chunk: str) -> list[ParsedVerilogModule]:
     """Read cell instances even when a continuous assignment cannot be resolved.
 
     SDF inventory callers use only cell and instance names. Keep the full parse
@@ -56,13 +61,13 @@ def _find_gate_level_module(
     hdl_toplevel: str,
     *,
     parse_module: Callable[
-        [str], list[dict[str, object]]
+        [str], list[ParsedVerilogModule]
     ] = _parse_sdf_inventory_module,
-) -> dict[str, Any] | None:
+) -> ParsedVerilogModule | None:
     """The first of ``source_texts`` containing a
     ``module <hdl_toplevel> ... endmodule`` chunk, parsed by ``parse_module``
-    into that chunk's module description (``{"name", "ports", "instances",
-    "port_aliases"}``,
+    into that chunk's module description (a ``ParsedVerilogModule`` --
+    ``{"name", "ports", "instances", "port_aliases"}``,
     :func:`klayout_tools.verilog_netlist.parse_gate_level_verilog`'s shape)
     -- the one lookup behind both
     :func:`functional_verification_sdf._find_gate_level_instances` (which
@@ -163,6 +168,41 @@ def _load_sdf_scope_context(
     if divider not in (".", "/"):
         return None
     return text, scope_module, names, divider
+
+
+def _sdf_scope_and_ports(
+    source_paths: list[str],
+    hdl_toplevel: str,
+    scope: str | None,
+    toplevel_ports: list[tuple[str, str, str]],
+) -> tuple[str, list[tuple[str, str, str]]]:
+    """The module and ports SDF paths are relative to: those of the module ``scope``
+    names under ``hdl_toplevel``, since a bit-selected port in an
+    ``INTERCONNECT`` endpoint is a port of the SDF's root module -- the
+    netlist (the DUT) when a bench wraps it, never of the bench (issue
+    #8380: a DUT input the bench ties off is not a bench port at all).
+
+    Returns ``(hdl_toplevel, toplevel_ports)`` -- the parsed ports of
+    ``hdl_toplevel`` -- whenever the scope module *is* ``hdl_toplevel``
+    (no scope: the exact pre-#8380 set), cannot be resolved, or declares a
+    header that parser refuses: a normalization pass must never turn a
+    previously passing run into a new refusal.
+    """
+    from .functional_verification_sdf import (
+        _parse_toplevel_ports,
+        _read_verilog_source_texts,
+        _resolve_sdf_scope_module,
+    )
+
+    scope_module = _resolve_sdf_scope_module(
+        _read_verilog_source_texts(source_paths), hdl_toplevel, scope
+    )
+    if scope_module is None or scope_module == hdl_toplevel:
+        return hdl_toplevel, toplevel_ports
+    try:
+        return scope_module, _parse_toplevel_ports(source_paths, scope_module)
+    except FunctionalVerificationError:
+        return hdl_toplevel, toplevel_ports
 
 
 def _sdf_unresolvable_cell_instances(
