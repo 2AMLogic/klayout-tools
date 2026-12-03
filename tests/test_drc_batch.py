@@ -40,9 +40,11 @@ CORPUS = (
     / "layout-corpus"
     / "nfet-unit"
 )
-#: Recorded on issue #8360 for all eight committed sky130 corpus layouts.
+#: Recorded on issue #8360 for all eight committed sky130 corpus layouts, and
+#: re-recorded on issue #8101 when `decks/sky130.py`'s docstrings moved from
+#: `_PDK_ROLE_LAYERS` to `PDK_ROLE_LAYERS` (the deck identity covers its bytes).
 SKY130_DECK_HASH = (
-    "sha256:a12234d5571813c9f89b3dc0ff8d2a42600ea72276c29cef92b4985e4ab0f20b"
+    "sha256:325e3e3961a67f0ea98be5aa5157fff686d63cad5943c2c18bcc8ac5d0f2f1fc"
 )
 WRONG_HASH = "sha256:" + "0" * 64
 

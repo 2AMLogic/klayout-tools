@@ -32,8 +32,8 @@ from ._layout import load_layout, write_layout
 from .gen_compose_base import GenComposeError, orient_port
 from .gen_compose_draw import draw_routed_entry
 from .gen_compose_routing import (
-    _pdk_family,
     min_width_um_for_layer,
+    pdk_family,
     read_block_layer_geometry,
     resolve_label_layer,
     resolve_landing_pad_sizes,
@@ -80,7 +80,7 @@ def _resolve_routing(req: dict[str, Any]) -> tuple[Any, Any, Any]:
     variant = req["variant"]
     try:
         route_layer = resolve_route_layer(variant, req["layer_role"])
-        extraction_deck = get_extraction_deck(_pdk_family(variant))
+        extraction_deck = get_extraction_deck(pdk_family(variant))
     except (GenComposeError, GenError) as exc:
         raise RouteError(str(exc)) from exc
     floor = min_width_um_for_layer(variant, route_layer)

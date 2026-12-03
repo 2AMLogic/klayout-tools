@@ -45,10 +45,10 @@ from .decks.plain_rules import largest_plain_rule_um
 from .gen_base import MIN_SAME_LAYER_SPACING_UM, GenError
 from .gen_layer_params import (
     _DEFAULT_RES_FLAVOR,
-    _PDK_ROLE_LAYERS,
-    _pdk_family,
+    PDK_ROLE_LAYERS,
     _resistor_layer_params,
     mfg_grid_um,
+    pdk_family,
 )
 from .gen_res_head import _res_end_contact_um, _res_head_len_um, _res_head_note
 from .gen_snap import _grid_snapped
@@ -139,7 +139,7 @@ def _res_array_layer_params(
     database unit) and the deck's poly spacing minimum -- the floor of a
     headless body-to-body gap -- as the hidden ``res_poly_min_space_um``
     (issue #8651); the straight path leaves both at the PCell's ``0.0``."""
-    family = _pdk_family(pdk_info["variant"])
+    family = pdk_family(pdk_info["variant"])
     _res_serpentine_check_family(family, params)
     resolved = _resistor_layer_params(pdk_info, params)
     if params.get("runs", 1) <= 1:
@@ -147,7 +147,7 @@ def _res_array_layer_params(
     from .pdk_output_dbu import resolve_output_dbu
 
     grid_um = _res_serpentine_grid_um(
-        mfg_grid_um(family, _PDK_ROLE_LAYERS[family].get("poly")),
+        mfg_grid_um(family, PDK_ROLE_LAYERS[family].get("poly")),
         params.get("snap", True),
         resolve_output_dbu(pdk_info) or 0.001,
     )
@@ -172,7 +172,7 @@ def _res_serpentine_poly_min_space_um(family: str) -> float:
     body poly layer (sky130 ``poly.space.1``, 0.21um) -- what two headless
     runs of a serpentine must keep between them (issue #8651) -- or ``0.0``
     when the family's deck declares none."""
-    found = largest_plain_rule_um(family, _PDK_ROLE_LAYERS[family].get("poly"), "space")
+    found = largest_plain_rule_um(family, PDK_ROLE_LAYERS[family].get("poly"), "space")
     return round(found[0], 9) if found else 0.0
 
 
@@ -412,11 +412,11 @@ def _res_serpentine_describe(
         _res_short_length_warnings,
     )
 
-    family = _pdk_family(pdk_info["variant"])
+    family = pdk_family(pdk_info["variant"])
     flavor = params.get("flavor", _DEFAULT_RES_FLAVOR)
     end_contact = _res_end_contact_um(family, flavor)
     head_len_um = _res_head_len_um(family, flavor)
-    roles = _PDK_ROLE_LAYERS[family]
+    roles = PDK_ROLE_LAYERS[family]
     grid_um = _res_serpentine_grid_um(
         mfg_grid_um(family, roles.get("poly")), params.get("snap", True), dbu
     )
