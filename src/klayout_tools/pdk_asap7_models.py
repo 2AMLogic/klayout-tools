@@ -213,6 +213,11 @@ def verify_root(root: Path, pins: _PINS | None = None) -> list[str]:
     return problems
 
 
+def _cache_problems(root: Path, pins: _PINS) -> list[str] | None:
+    """Unverified files in publication order, or None for a cold cache."""
+    return verify_root(root, pins) if os.path.isdir(root) else None
+
+
 def _json_bytes(value: dict[str, Any]) -> bytes:
     return (json.dumps(value, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
@@ -398,7 +403,8 @@ def acquire_asap7_models(
     pins = _pins(pins)
     fetch = fetch or _fetch_url
     root = model_root(cache_dir)
-    if not verify_root(root, pins):
+    problems = _cache_problems(root, pins)
+    if problems == []:
         return _report(root, pins, ["cached"] * len(pins))
 
     try:
@@ -406,13 +412,18 @@ def acquire_asap7_models(
         # Keep the lock file in place so all writers open the same inode.
         with root.with_name(f".{root.name}.lock").open("a+b") as lock:
             _lock_writer(lock.fileno())
-            if not verify_root(root, pins):
+            problems = _cache_problems(root, pins)
+            if problems == []:
                 return _report(root, pins, ["cached"] * len(pins))
             return _install_models(root, pins, url_base, fetch)
     except OSError as exc:
         reason = _failure_reason(exc)
+        details = {"reason": reason}
+        message = "cannot write the ASAP7 model cache"
+        if problems:
+            filename = Path(problems[0]).name
+            details["file"] = filename
+            message = f"cannot restore {filename} in the ASAP7 model cache"
         raise Asap7ModelsError(
-            "asap7_models_cache_error",
-            f"cannot write the ASAP7 model cache: {reason}",
-            reason=reason,
+            "asap7_models_cache_error", f"{message}: {reason}", **details
         ) from exc

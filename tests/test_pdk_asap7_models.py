@@ -373,6 +373,7 @@ def test_cache_path_is_a_regular_file(tmp_path, capsys, upstream):
     assert code == 1 and captured.out == ""
     assert error["error"]["code"] == "asap7_models_cache_error"
     assert error["error"]["reason"] == "ENOTDIR"
+    assert "file" not in error["error"]
     assert str(cache) not in captured.err
     assert cache.read_text() == "keep this file"
 
