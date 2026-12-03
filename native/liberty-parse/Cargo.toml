@@ -1,0 +1,7 @@
+[package]
+name = "klt-liberty-parse"
+version = "0.1.0"
+edition = "2021"
+description = "Shared Liberty grammar, units, and NLDM table decoding for Statime and Techmap"
+license = "MIT"
+publish = false

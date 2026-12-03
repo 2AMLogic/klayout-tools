@@ -20,7 +20,12 @@ from __future__ import annotations
 from typing import Any
 
 from ._annotation import is_reserved_annotation_layer
-from ._layout import bbox_um_dict, cells_in_hierarchy, load_layout
+from ._layout import (
+    bbox_um_dict,
+    cell_placement_weights,
+    cells_in_hierarchy,
+    load_layout,
+)
 from ._provenance import layout_geometry_digest
 from ._stats_density import MAX_DENSITY_WINDOWS, density_windows
 
@@ -47,91 +52,6 @@ def _shape_vertex_count(shape: Any) -> int:
     return polygon.num_points() if polygon is not None else 0
 
 
-def _instance_weights(cells: list[Any]) -> dict[int, int]:
-    """Instance multiplicity for each cell *definition* in ``cells``.
-
-    Fixes issue #1105: a leaf cell placed via a single ``CellInstArray`` with
-    N copies previously contributed its shape area to ``_accumulate`` exactly
-    once (per cell *definition*), never multiplied by N, while the density
-    denominator (the top cell's hierarchy-inclusive ``bbox()``) already spans
-    every array position -- producing a near-zero density for
-    array-instanced macros.
-
-    This walks the instance graph restricted to ``cells`` (typically the
-    scope ``_accumulate`` is about to sum over -- either the whole stream or
-    one cell's hierarchy, see :func:`klayout_tools._layout.cells_in_hierarchy`)
-    and computes, for every cell definition in that scope, the total number
-    of times it is reached by walking instances from the scope's own
-    root(s) -- weighting each ``CellInstArray``/``Instance`` edge by
-    ``Instance.size()`` (``na * nb`` for an array, 1 for a single
-    placement), and multiplying by the weight already accumulated on the
-    parent so nested/repeated instantiation compounds correctly.
-
-    A cell with no parent *within the scope* (the scope's own root -- e.g.
-    the ``--top`` cell itself, or an orphan cell never instantiated anywhere
-    in a whole-stream scope) gets weight 1: it is counted once as its own
-    definition, matching the pre-#1105 convention for anything that isn't
-    reached through a multiplying instance edge.
-
-    The cell hierarchy is a DAG (KLayout does not allow instantiation
-    cycles), so a depth-first postorder walk from every such root, reversed,
-    is a valid topological order: every edge parent->child has parent
-    appearing first. Accumulating weights in that order guarantees a cell's
-    weight is fully resolved (every incoming edge counted) before it
-    contributes to its own children -- including diamond-shaped hierarchies,
-    where a cell is instantiated by more than one parent within scope.
-    """
-    scope_indices = {cell.cell_index() for cell in cells}
-    index_to_cell = {cell.cell_index(): cell for cell in cells}
-    children: dict[int, list[tuple[int, int]]] = {idx: [] for idx in scope_indices}
-    in_degree: dict[int, int] = dict.fromkeys(scope_indices, 0)
-
-    for idx in scope_indices:
-        for inst in index_to_cell[idx].each_inst():
-            child_idx = inst.cell_index
-            if child_idx not in scope_indices:
-                continue
-            children[idx].append((child_idx, inst.size()))
-            in_degree[child_idx] += 1
-
-    roots = [idx for idx in scope_indices if in_degree[idx] == 0]
-
-    visited: set[int] = set()
-    order: list[int] = []
-
-    def _visit(idx: int) -> None:
-        stack = [(idx, iter(children[idx]))]
-        visited.add(idx)
-        while stack:
-            node, edges = stack[-1]
-            advanced = False
-            for child_idx, _count in edges:
-                if child_idx not in visited:
-                    visited.add(child_idx)
-                    stack.append((child_idx, iter(children[child_idx])))
-                    advanced = True
-                    break
-            if not advanced:
-                order.append(node)
-                stack.pop()
-
-    for root_idx in roots:
-        _visit(root_idx)
-    order.reverse()
-
-    weights: dict[int, int] = dict.fromkeys(scope_indices, 0)
-    for root_idx in roots:
-        weights[root_idx] = 1
-    for idx in order:
-        weight = weights[idx]
-        if weight == 0:
-            continue
-        for child_idx, count in children[idx]:
-            weights[child_idx] += weight * count
-
-    return weights
-
-
 def _accumulate(
     cells: Any, layer_index: int, weights: dict[int, int]
 ) -> tuple[int, int, int, int, int]:
@@ -145,7 +65,8 @@ def _accumulate(
     report does not silently keep summing shapes drawn only in unrelated
     top-cell hierarchies.
 
-    ``weights`` (issue #1105, see :func:`_instance_weights`) maps each
+    ``weights`` (issue #1105, see
+    :func:`klayout_tools._layout.cell_placement_weights`) maps each
     cell's ``cell_index()`` to how many times it is instantiated within that
     scope. ``area_dbu2`` is multiplied by it: the density denominator
     (the scope's hierarchy-inclusive bounding box, see :func:`stats_report`)
@@ -375,6 +296,7 @@ def stats_report(
 
     dbu = layout.dbu
 
+    top_cell: Any
     if top is not None:
         top_cell = layout.cell(top)
         if top_cell is None:
@@ -399,7 +321,10 @@ def stats_report(
     # CellInstArray instances it within this scope, so an N-copy array
     # contributes N times its leaf area to the density numerator -- matching
     # the hierarchy-inclusive bbox above, which already spans every copy.
-    weights = _instance_weights(scope_cells)
+    scope_cell_indices = (
+        {c.cell_index() for c in scope_cells} if top is not None else None
+    )
+    weights = cell_placement_weights(layout, scope_cell_indices)
 
     total_area_dbu2 = 0
     total_merged_area_dbu2 = 0

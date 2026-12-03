@@ -52,20 +52,12 @@
       "lines": 1693
     },
     {
-      "path": "native/statime/src/liberty.rs",
-      "lines": 825
-    },
-    {
       "path": "native/statime/src/sta.rs",
       "lines": 772
     },
     {
       "path": "native/techmap/src/celllib.rs",
       "lines": 742
-    },
-    {
-      "path": "native/techmap/src/liberty.rs",
-      "lines": 845
     },
     {
       "path": "native/techmap/src/map.rs",
@@ -234,14 +226,6 @@
     {
       "path": "src/klayout_tools/env_provenance.py",
       "lines": 708
-    },
-    {
-      "path": "src/klayout_tools/equiv_replay.py",
-      "lines": 727
-    },
-    {
-      "path": "src/klayout_tools/equiv_sequential.py",
-      "lines": 1185
     },
     {
       "path": "src/klayout_tools/erc.py",
@@ -438,10 +422,6 @@
     {
       "path": "src/klayout_tools/power_intent.py",
       "lines": 568
-    },
-    {
-      "path": "src/klayout_tools/precheck.py",
-      "lines": 515
     },
     {
       "path": "src/klayout_tools/probit.py",

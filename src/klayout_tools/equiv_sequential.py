@@ -7,34 +7,56 @@ cells unproven, and -- before that fallback -- the register-transition
 correspondence proof of :mod:`klayout_tools.equiv_transition` (#8185), which
 decides a pair whose registers the name-based pairing cannot match. See
 :mod:`klayout_tools.equiv`'s own docstring, "Engine: yosys-sequential", for
-the full rationale. Split out of ``equiv.py`` (#3694);
-behaviour and JSON output are unchanged. The replay and stage-record helpers
-live in ``equiv_replay.py`` / ``equiv_stage.py`` (#4032); the shared Yosys
-runner and report helpers live in the leaf modules ``equiv_yosys.py`` /
-``equiv_report.py`` (#8630), so this module never imports ``equiv.py``.
+the full rationale. This module re-exports the replay, report, stage, trace,
+and Yosys helpers at their historical import paths.
 """
 
 from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass
 from typing import Any
 
 from ._provenance import yosys_version
 from ._yosys_error_messages import yosys_error_message
-from .equiv_errors import EquivError
-from .equiv_replay import (
-    DEFAULT_SIM_BACKEND,
-    diverging_names,
-    run_counterexample_confirmation,
+from .equiv_counterexample import (  # noqa: F401  (re-exported)
+    _write_sequential_stage2_script,
+    run_stage2,
 )
-from .equiv_report import _build_report
+from .equiv_errors import EquivError
+from .equiv_replay import DEFAULT_SIM_BACKEND
+from .equiv_replay import diverging_names as diverging_names
+from .equiv_replay import (
+    run_counterexample_confirmation as run_counterexample_confirmation,
+)
+from .equiv_report import _build_report as _build_report
+from .equiv_seq_stage1 import (  # noqa: F401  (re-exported)
+    _parse_unproven_equiv_signals,
+    _resume_report_from_committed_stage1,
+    _SequentialReportContext,
+    _transition_artifacts,
+    _write_equiv_blacklist,
+    _write_sequential_stage1_script,
+)
+from .equiv_seq_trace import (  # noqa: F401  (re-exported)
+    _MODULE_END_RE,
+    _MODULE_START_RE,
+    _PORT_DECL_RE,
+    _SEQ_SIM_DISPLAY_RE,
+    _SEQ_TIME_HEADER_RE,
+    _SIMPLE_IDENT_RE,
+    _build_sequential_counterexample,
+    _build_sequential_testbench,
+    _confirm_sequential_counterexample,
+    _parse_module_ports,
+    _parse_multicycle_signal_table,
+    _parse_sequential_replay_outputs,
+    _verilog_ident,
+)
 from .equiv_stage import (
     EQUIV_ALL_PROVEN_RE,
     STAGE1_ALL_PROVEN,
     STAGE1_UNPROVEN_CELLS,
-    UNPROVEN_EQUIV_RE,
     load_stage1_for_resume,
     stage1_refinement_diagnostics,
     stage_fingerprint,
@@ -42,13 +64,11 @@ from .equiv_stage import (
     write_partial_stage_record,
     write_stage_record,
 )
+from .equiv_stage import UNPROVEN_EQUIV_RE as UNPROVEN_EQUIV_RE
 from .equiv_transition import TransitionOutcome, run_transition_check
-from .equiv_yosys import (
-    _decode_bin,
-    _run_yosys_subprocess,
-    _side_prep_lines,
-    _write_yosys_log,
-)
+from .equiv_yosys import _decode_bin as _decode_bin
+from .equiv_yosys import _run_yosys_subprocess, _write_yosys_log
+from .equiv_yosys import _side_prep_lines as _side_prep_lines
 
 #: `equiv_make`'s own degenerate-case line: zero `$equiv` cells were even
 #: created (no matching gold/gate wire names found at all) -- a request-
@@ -57,35 +77,6 @@ from .equiv_yosys import (
 #: (misleading) `"inconclusive"` verdict.
 _EQUIV_NONE_FOUND_RE = re.compile(r"No \$equiv cells found in")
 
-#: Multi-cycle counterpart of `_SIGNAL_TABLE_HEADER_RE`/`_parse_signal_table`
-#: -- `sat -seq N`'s own dump prepends a leading "Time" column and repeats
-#: the "Signal Name / Dec / Hex / Bin" table once per timestep (see
-#: `_parse_multicycle_signal_table`).
-_SEQ_TIME_HEADER_RE = re.compile(r"Time Signal Name.*Bin\s*$")
-
-_SEQ_SIM_DISPLAY_RE = re.compile(r"^EQUIV_SIM_CYCLE (\d+) (gold|gate) (\S+) ([01xz]+)$")
-
-#: Parses one `write_verilog -noattr`-emitted port declaration line, e.g.
-#: `  input clk;`, `  output [3:0] sum;` or -- for a Verilog *escaped*
-#: identifier -- `  output \q.x ;` (issue #1999). An escaped identifier is
-#: terminated by whitespace, not by the next non-identifier character, so
-#: Yosys emits a space between the name and the `;`; the `\s*` before the
-#: `;` is what lets such a port be recognised at all. Without it the port
-#: is silently invisible to `_parse_module_ports`, and `_run_sequential`'s
-#: cut-point refinement then mistakes a top-level port for an internal wire
-#: and blacklists away the very obligation that defines equivalence.
-_PORT_DECL_RE = re.compile(
-    r"^\s*(input|output|inout)\s+(?:\[[^\]]+\]\s+)?(\S+?)\s*;\s*$"
-)
-_MODULE_START_RE = re.compile(r"^\s*module\s+(\S+)\s*\(")
-_MODULE_END_RE = re.compile(r"^\s*endmodule\s*$")
-
-#: A Verilog-2005 *simple* identifier: no escape needed when emitting it
-#: into generated source. Anything else (a flattened hierarchical name
-#: `q.x`, a bit-blasted `q[0]`, a path-shaped `top/u1/z`) must be written as
-#: a whitespace-terminated escaped identifier -- see `_verilog_ident`.
-_SIMPLE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]*$")
-
 #: How many times stage 1 may re-run `equiv_make` with a widened
 #: `-blacklist` before giving up and falling through to stage 2 (issue
 #: #1353's cut-point refinement loop -- see this module's docstring). The
@@ -93,649 +84,6 @@ _SIMPLE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]*$")
 #: refinement pass; the cap exists so a pathological design cannot spin, and
 #: every pass shares the one `timeout_s` budget regardless.
 _MAX_STAGE1_REFINEMENTS = 3
-
-
-# --------------------------------------------------------------------------- #
-# "yosys-sequential" engine (Phase 2, #1313): register-correspondence
-# sequential equivalence via equiv_make/equiv_simple/equiv_induct/
-# equiv_status, with a bounded-SAT fallback (stage 2) to extract a genuine,
-# confirmable counterexample when stage 1 leaves cells unproven -- see this
-# module's own docstring, "Engine: yosys-sequential" section, for the full
-# rationale.
-# --------------------------------------------------------------------------- #
-
-
-def _write_sequential_stage1_script(
-    *,
-    script_path: str,
-    gold: dict[str, Any],
-    gate: dict[str, Any],
-    port_map: dict[str, str],
-    netlist_path: str,
-    induction_depth: int,
-    blacklist_path: str | None = None,
-) -> None:
-    """Generate stage 1's ``.ys`` script: the named register-correspondence
-    technique (``equiv_make``/``equiv_simple``/``equiv_induct``/
-    ``equiv_status``) -- see this module's docstring "Engine:
-    yosys-sequential" section for the full recipe rationale.
-
-    ``blacklist_path``, when given, is passed to ``equiv_make -blacklist``:
-    the wire names listed in that file are not paired, so no ``$equiv``
-    cell -- and so no cut point -- is created for them. It is written by
-    stage 1's own cut-point refinement loop (:func:`_run_sequential`, issue
-    #1353) and never contains a top-level port; see this module's docstring,
-    "Stage 1 cut-point refinement", for why removing cut points is sound.
-
-    Also writes ``netlist_path`` (the plain, flattened, still-really-clocked
-    gold/gate netlist, *before* ``equiv_make``/``clk2fflogic`` run) --
-    reused both by :func:`_parse_module_ports` (to discover the shared
-    gold/gate port list) and by the stage-2 counterexample-confirmation
-    testbench (:func:`_confirm_sequential_counterexample`), the same
-    "write the netlist once, reuse it for confirmation" convention
-    :func:`_write_script` already uses for the combinational engine.
-    """
-    lines: list[str] = []
-    for label, side in (("gold", gold), ("gate", gate)):
-        lines += _side_prep_lines(label, side, port_map, extra_opt=True)
-
-    lines.append(f"design -copy-from gold_design -as gold {gold['top']}")
-    lines.append(f"design -copy-from gate_design -as gate {gate['top']}")
-    lines.append(f"write_verilog -noattr {netlist_path}")
-    if blacklist_path:
-        lines.append(f"equiv_make -blacklist {blacklist_path} gold gate equiv")
-    else:
-        lines.append("equiv_make gold gate equiv")
-    lines.append("hierarchy -top equiv")
-    # `clk2fflogic` (not `async2sync`): handles single- and multi-clock,
-    # sync- and async-reset designs uniformly via Yosys's own formal-
-    # verification `$ff` model -- see module docstring.
-    lines.append("clk2fflogic")
-    lines.append("equiv_simple")
-    lines.append(f"equiv_induct -seq {induction_depth}")
-    lines.append("equiv_status")
-
-    try:
-        with open(script_path, "w", encoding="utf-8") as handle:
-            handle.write("\n".join(lines) + "\n")
-    except OSError as exc:
-        raise EquivError(
-            f"could not write equiv script '{script_path}': {exc}"
-        ) from exc
-
-
-def _write_sequential_stage2_script(
-    *,
-    script_path: str,
-    gold: dict[str, Any],
-    gate: dict[str, Any],
-    port_map: dict[str, str],
-    ports: dict[str, str],
-    bmc_depth: int,
-    sat_timeout_s: int,
-) -> None:
-    """Generate stage 2's ``.ys`` script: a genuinely bounded (not
-    inductive) ``sat -seq <bmc_depth> -set-init-zero -prove-asserts`` search
-    for an actual violating trace, over the same gold/gate pairing rebuilt
-    with ``equiv_make -make_assert`` -- see this module's docstring "Engine:
-    yosys-sequential" section for why this stage exists and why
-    ``-set-init-zero`` is required.
-
-    ``-show <name>_gold -show <name>_gate`` is passed explicitly for every
-    port in ``ports`` (rather than the broader ``-show-public``) so a
-    genuine counterexample's dump is limited to the design's own actual
-    interface -- :func:`_parse_module_ports` discovers ``ports`` from the
-    plain netlist stage 1 already wrote.
-    """
-    lines: list[str] = []
-    for label, side in (("gold", gold), ("gate", gate)):
-        lines += _side_prep_lines(label, side, port_map, extra_opt=True)
-
-    lines.append(f"design -copy-from gold_design -as gold {gold['top']}")
-    lines.append(f"design -copy-from gate_design -as gate {gate['top']}")
-    lines.append("equiv_make -make_assert gold gate equiv2")
-    lines.append("hierarchy -top equiv2")
-    lines.append("clk2fflogic")
-    show_args = " ".join(
-        f"-show {name}_gold -show {name}_gate" for name in sorted(ports)
-    )
-    lines.append(
-        f"sat -seq {bmc_depth} -set-init-zero -prove-asserts -show-ports "
-        f"{show_args} -timeout {sat_timeout_s} equiv2"
-    )
-
-    try:
-        with open(script_path, "w", encoding="utf-8") as handle:
-            handle.write("\n".join(lines) + "\n")
-    except OSError as exc:
-        raise EquivError(
-            f"could not write equiv script '{script_path}': {exc}"
-        ) from exc
-
-
-def _parse_module_ports(netlist_path: str, module_name: str) -> dict[str, str]:
-    """Parse ``module_name``'s ``input``/``output``/``inout`` port
-    declarations out of the flattened Verilog ``write_verilog -noattr``
-    already wrote to ``netlist_path`` (see
-    :func:`_write_sequential_stage1_script`) -- ``{port_name: direction}``.
-
-    Gold and gate share identical port names by construction (``equiv_make``
-    can only match wires with identical names -- a request whose gold/gate
-    ports differ needs ``port_map``, exactly as the combinational engine
-    already requires), so parsing the ``gold`` module block alone gives the
-    complete, correct port list for both sides. ``inout`` ports are recorded
-    but treated the same as ``output`` everywhere else in this module (rare
-    at the gate-level netlists this engine targets; not specially modelled).
-
-    Port names are returned with Yosys's leading ``\\`` escape stripped --
-    the same spelling :func:`_parse_unproven_equiv_signals` produces, which
-    is what makes ``_run_sequential``'s "is this unproven signal a top-level
-    port?" test comparable at all (issue #1999), and the same spelling
-    ``sat -show``'s own signal table is parsed back into by
-    :func:`_parse_multicycle_signal_table`. Use :func:`_verilog_ident` when
-    emitting one of these names back into generated Verilog.
-    """
-    try:
-        with open(netlist_path, encoding="utf-8") as handle:
-            text = handle.read()
-    except OSError as exc:
-        raise EquivError(
-            f"could not read generated netlist '{netlist_path}': {exc}"
-        ) from exc
-
-    ports: dict[str, str] = {}
-    in_module = False
-    for line in text.splitlines():
-        if not in_module:
-            match = _MODULE_START_RE.match(line)
-            if match and match.group(1) == module_name:
-                in_module = True
-            continue
-        if _MODULE_END_RE.match(line):
-            break
-        match = _PORT_DECL_RE.match(line)
-        if match:
-            direction, name = match.groups()
-            ports.setdefault(name.lstrip("\\"), direction)
-    return ports
-
-
-def _verilog_ident(name: str) -> str:
-    """Render ``name`` -- a port name as
-    :func:`_parse_module_ports`/:func:`_parse_multicycle_signal_table`
-    return it, i.e. already stripped of Yosys's leading ``\\`` -- as a
-    legal Verilog identifier for emission into generated source.
-
-    Simple identifiers pass through verbatim, so every testbench this
-    module already generated is byte-for-byte unchanged. A name that is not
-    a simple identifier (a flattened hierarchical output ``q.x``, a
-    bit-blasted ``q[0]``) becomes a Verilog *escaped* identifier: a leading
-    ``\\`` and a **trailing space**, which is the escape's terminator and
-    therefore part of the token, not decoration (issue #1999).
-    """
-    if _SIMPLE_IDENT_RE.match(name):
-        return name
-    return f"\\{name} "
-
-
-def _parse_unproven_equiv_signals(stdout: str) -> set[str]:
-    """Extract the *original* wire names behind ``equiv_status``'s own
-    ``Unproven $equiv ...: \\foo_gold \\foo_gate`` report lines -- the input
-    to stage 1's cut-point refinement loop (:func:`_run_sequential`, issue
-    #1353).
-
-    ``equiv_make`` renames each side's copy of a paired wire by appending
-    ``_gold``/``_gate``, so the name to feed back to ``equiv_make
-    -blacklist`` is the reported signal with that suffix (and Yosys's
-    leading ``\\`` escape) stripped. Bit-select tokens (``[3]``) and the
-    synthetic ``$auto$...`` names Yosys generates for its own internal cells
-    carry no such suffix and are ignored: only real, named wires can be
-    blacklisted by name, and it is exactly the real, named wires a P&R tool
-    renames or repurposes.
-    """
-    names: set[str] = set()
-    for match in UNPROVEN_EQUIV_RE.finditer(stdout):
-        for token in match.group(1).split():
-            token = token.lstrip("\\")
-            for suffix in ("_gold", "_gate"):
-                if token.endswith(suffix):
-                    base = token[: -len(suffix)]
-                    if base:
-                        names.add(base)
-                    break
-    return names
-
-
-def _write_equiv_blacklist(path: str, names: set[str]) -> None:
-    """Write ``names``, one per line, as an ``equiv_make -blacklist`` file."""
-    try:
-        with open(path, "w", encoding="utf-8") as handle:
-            for name in sorted(names):
-                handle.write(f"{name}\n")
-    except OSError as exc:
-        raise EquivError(f"could not write equiv blacklist '{path}': {exc}") from exc
-
-
-def _parse_multicycle_signal_table(stdout: str) -> dict[str, dict[str, str]]:
-    """Parse ``sat -seq N -show-...``'s multi-cycle ``Time Signal Name ...
-    Bin`` table into ``{time_label: {signal_name: bin_string}}``.
-
-    ``time_label`` is ``"init"`` for the pre-first-cycle sample-tracking
-    block ``clk2fflogic``'s own internal helper signals populate (discarded
-    by :func:`_build_sequential_counterexample`, which only wants the
-    numbered cycles) or a stringified cycle number (``"1"``, ``"2"``, ...)
-    for every other block. Mirrors :func:`_parse_signal_table`'s own
-    whitespace-split parsing, generalised for the extra leading "Time"
-    column and the repeated per-timestep table blocks."""
-    lines = stdout.splitlines()
-    cycles: dict[str, dict[str, str]] = {}
-    seen_header = False
-    in_table = False
-    for line in lines:
-        if not seen_header:
-            if _SEQ_TIME_HEADER_RE.search(line):
-                seen_header = True
-            continue
-        stripped = line.strip()
-        if stripped.startswith("----"):
-            in_table = True
-            continue
-        if not in_table:
-            continue
-        if not stripped:
-            break
-        parts = stripped.split()
-        if len(parts) < 4:
-            break
-        time_label = parts[0]
-        name = parts[1].lstrip("\\")
-        bin_str = parts[-1]
-        cycles.setdefault(time_label, {})[name] = bin_str
-    return cycles
-
-
-def _build_sequential_counterexample(
-    cycles: dict[str, dict[str, str]], ports: dict[str, str]
-) -> dict[str, Any]:
-    """Turn :func:`_parse_multicycle_signal_table`'s parsed per-cycle signal
-    dump into the documented multi-cycle ``counterexample`` shape: a
-    ``cycles`` list (each entry the same ``inputs``/``gold_outputs``/
-    ``gate_outputs``/``diverging_outputs`` shape the combinational engine's
-    own :func:`_build_counterexample` produces, plus ``time``), a top-level
-    ``diverging_outputs`` (the union across every cycle), and
-    ``first_diverging_cycle`` (the earliest cycle with a nonempty
-    ``diverging_outputs``, or ``None``).
-
-    Every port's gold/gate values are read from the ``<name>_gold``/
-    ``<name>_gate`` signal pair ``-show`` dumped (see
-    :func:`_write_sequential_stage2_script`) -- for an ``input`` port, both
-    sides are ``equiv_make``-matched and asserted equal by construction, so
-    only the gold-side value is recorded once (matching the combinational
-    engine's own single-vector ``inputs`` shape); for an ``output``/
-    ``inout`` port, both sides are recorded separately so a genuine
-    divergence is visible.
-    """
-    time_labels = sorted((label for label in cycles if label != "init"), key=int)
-    cycle_entries: list[dict[str, Any]] = []
-    diverging_union: set[str] = set()
-
-    for label in time_labels:
-        signals = cycles[label]
-        inputs: dict[str, Any] = {}
-        gold_outputs: dict[str, Any] = {}
-        gate_outputs: dict[str, Any] = {}
-
-        for name, direction in ports.items():
-            gold_bin = signals.get(f"{name}_gold")
-            gate_bin = signals.get(f"{name}_gate")
-            if direction == "input":
-                bin_str = gold_bin if gold_bin is not None else gate_bin
-                if bin_str is not None:
-                    inputs[name] = {
-                        "bin": bin_str,
-                        "width": len(bin_str),
-                        "value": _decode_bin(bin_str),
-                    }
-            else:
-                if gold_bin is not None:
-                    gold_outputs[name] = {
-                        "bin": gold_bin,
-                        "width": len(gold_bin),
-                        "value": _decode_bin(gold_bin),
-                    }
-                if gate_bin is not None:
-                    gate_outputs[name] = {
-                        "bin": gate_bin,
-                        "width": len(gate_bin),
-                        "value": _decode_bin(gate_bin),
-                    }
-
-        diverging = sorted(
-            name
-            for name in gold_outputs
-            if name in gate_outputs
-            and gold_outputs[name]["bin"] != gate_outputs[name]["bin"]
-        )
-        diverging_union.update(diverging)
-        cycle_entries.append(
-            {
-                "time": int(label),
-                "inputs": inputs,
-                "gold_outputs": gold_outputs,
-                "gate_outputs": gate_outputs,
-                "diverging_outputs": diverging,
-            }
-        )
-
-    first_diverging_cycle = next(
-        (entry["time"] for entry in cycle_entries if entry["diverging_outputs"]),
-        None,
-    )
-
-    return {
-        "cycles": cycle_entries,
-        "diverging_outputs": sorted(diverging_union),
-        "first_diverging_cycle": first_diverging_cycle,
-        "confirmed_by_simulation": None,
-        "simulation": None,
-        "simulation_cross_check": None,
-    }
-
-
-def _build_sequential_testbench(
-    counterexample: dict[str, Any], ports: dict[str, str]
-) -> str:
-    """Generate a multi-cycle Verilog testbench that replays
-    ``counterexample``'s entire captured cycle-by-cycle input sequence (not
-    a single vector) through ``gold``/``gate`` (as written by
-    ``write_verilog`` to the stage-1 ``netlist_path``) and ``$display``s
-    both modules' output values after each cycle -- the sequential
-    generalisation of :func:`build_testbench`.
-
-    Every recorded input value is driven directly, cycle by cycle
-    (including any clock signal -- the real, still-``posedge``-clocked
-    gold/gate modules fire on the replayed transitions exactly as a real
-    testbench's clock generator would, since the solver's own ``-seq``
-    trace already encodes a self-consistent clock waveform); real Verilog
-    simulation semantics (undriven registers start at ``x``, not sat's own
-    ``-set-init-zero`` assumption) are why
-    :func:`_confirm_sequential_counterexample` checks for the reported
-    divergence reproducing *somewhere* in the trace rather than at the
-    identical cycle index -- see that function's own docstring.
-
-    Port names that are not simple Verilog identifiers (a flattened
-    hierarchical ``q.x``, a bit-blasted ``q[0]``) are emitted through
-    :func:`_verilog_ident` so the generated testbench still compiles; the
-    ``$display`` *text* keeps the plain, unescaped spelling, since that is
-    what :data:`_SEQ_SIM_DISPLAY_RE` parses back out (issue #1999).
-    """
-    input_names = sorted(
-        name for name, direction in ports.items() if direction == "input"
-    )
-    output_names = sorted(
-        name for name, direction in ports.items() if direction != "input"
-    )
-
-    def _tb_net(prefix: str, name: str) -> str:
-        """The testbench-local net carrying ``prefix``'s copy of ``name``."""
-        return _verilog_ident(f"{prefix}_{name}")
-
-    lines = ["module equiv_tb;"]
-    for name in input_names:
-        lines.append(f"  reg {_verilog_ident(name)};")
-    for name in output_names:
-        lines.append(f"  wire {_tb_net('gold', name)}, {_tb_net('gate', name)};")
-
-    def _conns(prefix: str) -> str:
-        conns = [
-            f".{_verilog_ident(name)}({_verilog_ident(name)})" for name in input_names
-        ]
-        conns += [
-            f".{_verilog_ident(name)}({_tb_net(prefix, name)})" for name in output_names
-        ]
-        return ", ".join(conns)
-
-    lines.append(f"  gold u_gold ({_conns('gold')});")
-    lines.append(f"  gate u_gate ({_conns('gate')});")
-    lines.append("  initial begin")
-    for cycle in counterexample["cycles"]:
-        for name in input_names:
-            entry = cycle["inputs"].get(name)
-            if entry is None:
-                continue
-            width = entry["width"]
-            if width == 1:
-                lines.append(f"    {_verilog_ident(name)} = 1'b{entry['bin']};")
-            else:
-                lines.append(f"    {_verilog_ident(name)} = {width}'b{entry['bin']};")
-        lines.append("    #1;")
-        time_value = cycle["time"]
-        for name in output_names:
-            lines.append(
-                f'    $display("EQUIV_SIM_CYCLE {time_value} gold {name} %b", '
-                f"{_tb_net('gold', name)});"
-            )
-            lines.append(
-                f'    $display("EQUIV_SIM_CYCLE {time_value} gate {name} %b", '
-                f"{_tb_net('gate', name)});"
-            )
-    lines.append("    $finish;")
-    lines.append("  end")
-    lines.append("endmodule")
-    return "\n".join(lines) + "\n"
-
-
-def _confirm_sequential_counterexample(
-    *,
-    counterexample: dict[str, Any],
-    ports: dict[str, str],
-    netlist_path: str,
-    output_dir: str,
-    diagnostics: list[dict[str, str]],
-    sim_backend: str = DEFAULT_SIM_BACKEND,
-    request_doc: dict[str, Any],
-    request_dir: str,
-) -> None:
-    """Multi-cycle counterpart of :func:`confirm_counterexample`:
-    independently re-runs ``counterexample``'s entire captured trace through
-    the flattened ``gold``/``gate`` netlists via the selected replay backend
-    (``iverilog``/``vvp`` by default -- see this module's docstring,
-    "Replay backend").
-
-    Mutates ``counterexample`` in place (``confirmed_by_simulation``,
-    ``simulation``); appends to ``diagnostics`` on any degradation, exactly
-    as :func:`confirm_counterexample` does. ``request_doc``/``request_dir``
-    (issue #2423) are threaded down to :func:`run_replay_backend` the same
-    way.
-
-    **Confirmed if the reported divergence reproduces anywhere in the
-    trace, not necessarily at the identical cycle index.** A real Verilog
-    simulation's registers start at ``x`` (undefined) per standard Verilog
-    semantics, while the solver's own ``-set-init-zero`` search assumed an
-    all-zero start -- so the first one or two cycles can legitimately
-    disagree on timing/settling details even for a fully accurate replay.
-    Requiring only that the *same output signal* diverges *at some* replayed
-    cycle -- not literally the solver's own cycle index -- is the same
-    "confirm the reported divergence is real, not the solver's exact
-    bookkeeping" bar :func:`confirm_counterexample` already applies to the
-    combinational engine's single-vector case, generalised for the
-    additional timing degree of freedom a multi-cycle trace introduces.
-    """
-    if not ports:
-        diagnostics.append(
-            {
-                "severity": "warning",
-                "code": "simulation_unavailable",
-                "message": "could not determine gold/gate module port list "
-                "for the confirmation testbench",
-            }
-        )
-        return
-
-    def _summary(stdout):
-        cycles, diverging_union = _parse_sequential_replay_outputs(stdout)
-        fields = {"cycles": cycles}
-        fields["diverging_outputs"] = sorted(diverging_union)
-        by_time = {
-            entry["time"]: {
-                "gold": entry["gold_outputs"],
-                "gate": entry["gate_outputs"],
-            }
-            for entry in cycles
-        }
-        return fields, by_time
-
-    run_counterexample_confirmation(
-        counterexample=counterexample,
-        netlist_path=netlist_path,
-        output_dir=output_dir,
-        diagnostics=diagnostics,
-        tb_source=_build_sequential_testbench(counterexample, ports),
-        sequential=True,
-        parse_outputs=_summary,
-        sim_backend=sim_backend,
-        request_doc=request_doc,
-        request_dir=request_dir,
-    )
-
-
-def _parse_sequential_replay_outputs(
-    stdout: str,
-) -> tuple[list[dict[str, Any]], set[str]]:
-    """Split a multi-cycle replay run's ``stdout`` into its per-cycle
-    ``{time, gold_outputs, gate_outputs, diverging_outputs}`` entries plus
-    the union of every cycle's own diverging output names."""
-    sim_cycles: dict[int, dict[str, dict[str, str]]] = {}
-    for line in stdout.splitlines():
-        match = _SEQ_SIM_DISPLAY_RE.match(line.strip())
-        if not match:
-            continue
-        time_str, side, name, bits = match.groups()
-        entry = sim_cycles.setdefault(int(time_str), {"gold": {}, "gate": {}})
-        entry[side][name] = bits
-
-    sim_cycle_entries: list[dict[str, Any]] = []
-    sim_diverging_union: set[str] = set()
-    for time_value in sorted(sim_cycles):
-        gold_outputs = sim_cycles[time_value]["gold"]
-        gate_outputs = sim_cycles[time_value]["gate"]
-        diverging = diverging_names(gold_outputs, gate_outputs)
-        sim_diverging_union.update(diverging)
-        sim_cycle_entries.append(
-            {
-                "time": time_value,
-                "gold_outputs": gold_outputs,
-                "gate_outputs": gate_outputs,
-                "diverging_outputs": diverging,
-            }
-        )
-    return sim_cycle_entries, sim_diverging_union
-
-
-@dataclass(frozen=True)
-class _SequentialReportContext:
-    """The envelope fields that never change within one
-    ``"yosys-sequential"`` run, bound once by :func:`_run_sequential` so
-    every return path -- and a resumed run's reconstructed one -- reports
-    them identically. :meth:`build` adds the per-outcome fields through the
-    shared :func:`_build_report`, which is what keeps this engine's envelope
-    the combinational engine's own shape plus the two additive fields it
-    alone needs: ``induction_depth`` (the effective ``equiv_induct -seq``/
-    stage-2 ``sat -seq`` depth actually used) and
-    ``artifacts.stage2_script_path``/``artifacts.stage2_log_path``
-    (``None`` when stage 2 never ran, i.e. stage 1 alone reached
-    ``"equivalent"``). ``artifacts.script_path``/``artifacts.log_path`` keep
-    referring to stage 1 (always run), matching the combinational engine's
-    own singular ``script_path``/``log_path`` field names so a caller that
-    only reads those two fields still gets a meaningful path.
-
-    ``stage1_blacklist_path`` (issue #1353) is the ``equiv_make
-    -blacklist`` file stage 1's cut-point refinement loop wrote, or
-    ``None`` when no refinement was needed -- the auditable record of
-    exactly which internal wire pairings the proof dropped.
-
-    ``resume`` (issue #2280) is the additive ``resume`` envelope block,
-    attached only when ``--resume`` was requested (``None`` otherwise, so a
-    run without the flag emits byte-identical output to pre-#2280 builds --
-    the same present-only-when-requested convention ``klt sim``'s
-    ``environment.resume`` block uses).
-
-    :meth:`build`'s ``transition`` (issue #8185) is the register-transition
-    stage's outcome; it supplies the additive ``transition_check`` block
-    (``None`` when the stage did not run) and the three
-    ``artifacts.transition_*`` paths.
-    """
-
-    engine: str
-    engine_version: str | None
-    yosys_binary: str | None
-    sim_backend: str
-    gold: dict[str, Any]
-    gate: dict[str, Any]
-    port_map: dict[str, str] | None
-    timeout_s: float
-    induction_depth: int
-    stage1_script_path: str
-    stage1_log_path: str
-    netlist_path: str
-    resume: dict[str, Any] | None
-
-    def build(
-        self,
-        *,
-        status: str,
-        elapsed_s: float,
-        counterexample: dict[str, Any] | None,
-        diagnostics: list[dict[str, str]],
-        stage2_script_path: str | None = None,
-        stage2_log_path: str | None = None,
-        stage1_blacklist_path: str | None = None,
-        transition: TransitionOutcome | None = None,
-    ) -> dict[str, Any]:
-        report = _build_report(
-            resume=self.resume,
-            engine=self.engine,
-            engine_version=self.engine_version,
-            yosys_binary=self.yosys_binary,
-            sim_backend=self.sim_backend,
-            status=status,
-            gold=self.gold,
-            gate=self.gate,
-            port_map=self.port_map,
-            timeout_s=self.timeout_s,
-            elapsed_s=elapsed_s,
-            induction_depth=self.induction_depth,
-            counterexample=counterexample,
-            diagnostics=diagnostics,
-            script_path=self.stage1_script_path,
-            netlist_path=self.netlist_path,
-            log_path=self.stage1_log_path,
-            extra_artifacts={
-                "stage2_script_path": stage2_script_path,
-                "stage2_log_path": (
-                    stage2_log_path
-                    if stage2_log_path is not None and os.path.isfile(stage2_log_path)
-                    else None
-                ),
-                "stage1_blacklist_path": (
-                    stage1_blacklist_path
-                    if stage1_blacklist_path is not None
-                    and os.path.isfile(stage1_blacklist_path)
-                    else None
-                ),
-                **_transition_artifacts(transition),
-            },
-        )
-        # `transition_check` follows `diagnostics`, the verdict-shaped block
-        # it explains. `_build_report` is shared with the combinational
-        # engine, which never carries the key, so it is placed here.
-        keys = list(report)
-        at = keys.index("artifacts")
-        return {
-            **{key: report[key] for key in keys[:at]},
-            "transition_check": transition.block if transition is not None else None,
-            **{key: report[key] for key in keys[at:]},
-        }
 
 
 def _new_blacklist_candidates(
@@ -758,82 +106,6 @@ def _new_blacklist_candidates(
     if candidates <= blacklisted:
         return None
     return candidates - blacklisted
-
-
-def _resume_report_from_committed_stage1(
-    stage1_record: dict[str, Any],
-    *,
-    report_ctx: _SequentialReportContext,
-    blacklist_path: str,
-    resume_diagnostics: list[dict[str, str]],
-) -> tuple[dict[str, Any] | None, set[str], int, str | None]:
-    """Adopt a loader-validated stage-1 commit record (issue #2280): the
-    committed record IS stage 1's outcome, so reconstruct the exact
-    post-stage-1 state the interrupted run left -- blacklisted set,
-    refinement count, refinement diagnostic, blacklist artifact -- without
-    re-running Yosys. The loader has already corroborated the recorded
-    classification against the committed log's own bytes, which is what
-    makes this reconstruction safe to trust (see
-    :func:`load_committed_stage1`).
-
-    Returns ``(report, blacklisted, refinements, active_blacklist_path)``
-    where ``report`` is the final ``"equivalent"`` envelope when the
-    record's classification is ``all_proven`` (the run is done -- stage 2
-    must not run), or ``None`` when it is ``unproven_cells`` and the
-    caller falls through to stage 2 with the reconstructed state.
-    """
-    blacklisted = set(stage1_record["blacklist"])
-    refinements = stage1_record["refinements"]
-    if blacklisted and not os.path.isfile(blacklist_path):
-        # Regenerate the blacklist artifact deterministically (the same
-        # sorted names `_write_equiv_blacklist` always writes), so the
-        # resumed envelope's `artifacts.stage1_blacklist_path` matches the
-        # uninterrupted run's even when the resume happens on a host that
-        # received the record but not that one artifact file.
-        _write_equiv_blacklist(blacklist_path, blacklisted)
-    active_blacklist_path = blacklist_path if blacklisted else None
-
-    resume_block = report_ctx.resume
-    assert resume_block is not None  # a record is only ever loaded under resume
-    resume_block["resumed_stage"] = 1
-    refinement_diagnostics = resume_diagnostics + stage1_refinement_diagnostics(
-        refinements, blacklisted
-    )
-
-    if stage1_record["classification"] != STAGE1_ALL_PROVEN:
-        # classification == unproven_cells: fall through to stage 2,
-        # exactly as a live stage-1 run that left cells unproven would.
-        return None, blacklisted, refinements, active_blacklist_path
-
-    return (
-        report_ctx.build(
-            status="equivalent",
-            elapsed_s=0.0,
-            counterexample=None,
-            diagnostics=refinement_diagnostics,
-            stage1_blacklist_path=active_blacklist_path,
-        ),
-        blacklisted,
-        refinements,
-        active_blacklist_path,
-    )
-
-
-def _transition_artifacts(
-    transition: TransitionOutcome | None,
-) -> dict[str, str | None]:
-    """The transition stage's artifact paths for the envelope: a path the
-    stage never wrote is ``None``, the stage-2 artifacts' own convention."""
-
-    written = {
-        "transition_miter_path": transition.miter_path if transition else None,
-        "transition_script_path": transition.script_path if transition else None,
-        "transition_log_path": transition.log_path if transition else None,
-    }
-    return {
-        key: path if path is not None and os.path.isfile(path) else None
-        for key, path in written.items()
-    }
 
 
 def _run_transition_stage(
@@ -878,6 +150,69 @@ def _run_transition_stage(
             transition=transition,
         ),
     )
+
+
+def _run_stage1_refinement(
+    *,
+    script1_path: str,
+    log1_path: str,
+    blacklist_path: str,
+    gold: dict[str, Any],
+    gate: dict[str, Any],
+    port_map: dict[str, str],
+    netlist_path: str,
+    induction_depth: int,
+    effective_timeout_s: float,
+    yosys_binary: str,
+) -> tuple[Any, set[str], int, str | None, float]:
+    """Stage 1's bounded cut-point refinement loop (issue #1353): each pass
+    drops the wrongly-paired *internal* wires the previous pass could not
+    prove (never a top-level port) from ``equiv_make``'s matching. Returns
+    ``(last_stage1_result, blacklisted, refinements, active_blacklist_path,
+    total_elapsed_s)``."""
+    blacklisted: set[str] = set()
+    refinements = 0
+    total_elapsed_s = 0.0
+    active_blacklist_path: str | None = None
+    while True:
+        _write_sequential_stage1_script(
+            script_path=script1_path,
+            gold=gold,
+            gate=gate,
+            port_map=port_map,
+            netlist_path=netlist_path,
+            induction_depth=induction_depth,
+            blacklist_path=active_blacklist_path,
+        )
+
+        # Every refinement pass shares the single `timeout_s` budget (the
+        # first pass gets all of it, since `total_elapsed_s` is still 0), so
+        # the loop can never push stage 1 past the one-stage budget the JSON
+        # contract documents.
+        stage1 = _run_yosys_subprocess(
+            script1_path, effective_timeout_s - total_elapsed_s, yosys_binary
+        )
+        total_elapsed_s = round(total_elapsed_s + stage1.elapsed_s, 3)
+        _write_yosys_log(log1_path, stage1)
+
+        if (
+            stage1.timed_out
+            or stage1.returncode != 0
+            or _EQUIV_NONE_FOUND_RE.search(stage1.stdout)
+            or EQUIV_ALL_PROVEN_RE.search(stage1.stdout)
+            or refinements >= _MAX_STAGE1_REFINEMENTS
+            or effective_timeout_s - total_elapsed_s <= 0
+        ):
+            break
+
+        candidates = _new_blacklist_candidates(stage1.stdout, netlist_path, blacklisted)
+        if candidates is None:
+            break
+        blacklisted |= candidates
+        _write_equiv_blacklist(blacklist_path, blacklisted)
+        active_blacklist_path = blacklist_path
+        refinements += 1
+    return stage1, blacklisted, refinements, active_blacklist_path, total_elapsed_s
 
 
 def _run_sequential(
@@ -981,46 +316,24 @@ def _run_sequential(
         if resumed_report is not None:
             return resumed_report
     else:
-        while True:
-            _write_sequential_stage1_script(
-                script_path=script1_path,
-                gold=gold,
-                gate=gate,
-                port_map=port_map,
-                netlist_path=netlist_path,
-                induction_depth=induction_depth,
-                blacklist_path=active_blacklist_path,
-            )
-
-            # Every refinement pass shares the single `timeout_s` budget (the
-            # first pass gets all of it, since `total_elapsed_s` is still 0), so
-            # the loop can never push stage 1 past the one-stage budget the JSON
-            # contract documents.
-            stage1 = _run_yosys_subprocess(
-                script1_path, effective_timeout_s - total_elapsed_s, yosys_binary
-            )
-            total_elapsed_s = round(total_elapsed_s + stage1.elapsed_s, 3)
-            _write_yosys_log(log1_path, stage1)
-
-            if (
-                stage1.timed_out
-                or stage1.returncode != 0
-                or _EQUIV_NONE_FOUND_RE.search(stage1.stdout)
-                or EQUIV_ALL_PROVEN_RE.search(stage1.stdout)
-                or refinements >= _MAX_STAGE1_REFINEMENTS
-                or effective_timeout_s - total_elapsed_s <= 0
-            ):
-                break
-
-            candidates = _new_blacklist_candidates(
-                stage1.stdout, netlist_path, blacklisted
-            )
-            if candidates is None:
-                break
-            blacklisted |= candidates
-            _write_equiv_blacklist(blacklist_path, blacklisted)
-            active_blacklist_path = blacklist_path
-            refinements += 1
+        (
+            stage1,
+            blacklisted,
+            refinements,
+            active_blacklist_path,
+            total_elapsed_s,
+        ) = _run_stage1_refinement(
+            script1_path=script1_path,
+            log1_path=log1_path,
+            blacklist_path=blacklist_path,
+            gold=gold,
+            gate=gate,
+            port_map=port_map,
+            netlist_path=netlist_path,
+            induction_depth=induction_depth,
+            effective_timeout_s=effective_timeout_s,
+            yosys_binary=yosys_binary,
+        )
 
         refinement_diagnostics = resume_diagnostics + stage1_refinement_diagnostics(
             refinements, blacklisted
@@ -1159,10 +472,9 @@ def _run_sequential(
     refinement_diagnostics = refinement_diagnostics + [transition.diagnostic]
 
     # Stage 2: a genuinely bounded SAT search for an actual demonstrated
-    # counterexample (`equiv_counterexample.run_stage2`). Deferred import:
-    # that module uses this one's script writer and replay helpers.
-    from .equiv_counterexample import run_stage2
-
+    # counterexample (`equiv_counterexample.run_stage2`). `parse_module_ports`
+    # and `confirm_counterexample` are threaded through (like `run_yosys`) so a
+    # patch of this module's names is honored there too.
     return run_stage2(
         report_ctx=report_ctx,
         gold=gold,
@@ -1182,4 +494,6 @@ def _run_sequential(
         transition=transition,
         total_elapsed_s=total_elapsed_s,
         run_yosys=_run_yosys_subprocess,
+        parse_module_ports=_parse_module_ports,
+        confirm_counterexample=_confirm_sequential_counterexample,
     )

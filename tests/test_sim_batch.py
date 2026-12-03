@@ -1970,14 +1970,10 @@ def test_run_sim_batch_accepts_an_analysis_steps_request(tmp_path, monkeypatch):
     assert document["backend"] == "local-parallel"
 
 
-def test_run_sim_batch_report_is_structurally_identical_to_remote(
-    tmp_path, monkeypatch
-):
-    """Acceptance criterion: `--format json` from `batch` matches `remote`
-    for the same request. Both backends return whatever the off-host
-    `local-parallel` run reported, so feeding both the *same* job report must
-    produce the same response modulo the additive `environment.remote` block
-    (which is per-backend provisioning provenance by construction)."""
+def test_run_sim_batch_and_remote_report_structure(tmp_path, monkeypatch):
+    """Batch and SSH share corner results and report keys except for the closure
+    scope. Only the fresh single batch job uploads the captured inputs.
+    """
     runner = _FakeRunner()
     runner.default = fake_completed(_status("done"))
     runner.outputs = {"report.json": _sim_report()}
@@ -2004,7 +2000,11 @@ def test_run_sim_batch_report_is_structurally_identical_to_remote(
 
     assert set(batch_report) == set(remote_result)
     assert batch_report["corners"] == remote_result["corners"]
-    assert set(batch_report["environment"]) == set(remote_result["environment"])
+    batch_env = batch_report["environment"]
+    ssh_env = remote_result["environment"]
+    assert batch_env["netlist_closure_scope"] == "staged"
+    assert "netlist_closure_scope" not in ssh_env
+    assert batch_env.keys() - {"netlist_closure_scope"} == ssh_env.keys()
 
 
 def test_run_sim_remote_resume_still_raises(tmp_path):

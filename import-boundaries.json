@@ -258,7 +258,10 @@
         "klayout_tools.equiv_counterexample",
         "klayout_tools.equiv_errors",
         "klayout_tools.equiv_replay",
+        "klayout_tools.equiv_replay_backends",
         "klayout_tools.equiv_report",
+        "klayout_tools.equiv_seq_stage1",
+        "klayout_tools.equiv_seq_trace",
         "klayout_tools.equiv_sequential",
         "klayout_tools.equiv_stage",
         "klayout_tools.equiv_transition",
@@ -462,6 +465,7 @@
         "klayout_tools.gen_pitch",
         "klayout_tools.gen_layer_tables",
         "klayout_tools.gen_res_head",
+        "klayout_tools.gen_res_metal_floors",
         "klayout_tools.gen_res_serpentine",
         "klayout_tools.gen_pcells",
         "klayout_tools.gen_pcells.asap7_finfet",
@@ -519,7 +523,6 @@
         "klayout_tools.gen_compose_port_request",
         "klayout_tools.gen_compose_port_search",
         "klayout_tools.gen_compose_routing",
-        "klayout_tools.gen_compose_top_metal_floors",
         "klayout_tools.gen_compose_via_cuts"
       ]
     },
@@ -638,6 +641,7 @@
         "klayout_tools.lvs_gate_level_prune",
         "klayout_tools.lvs_hierarchy",
         "klayout_tools.lvs_include_closure",
+        "klayout_tools.lvs_klayout_compare",
         "klayout_tools.lvs_known_limits",
         "klayout_tools.lvs_label_coverage",
         "klayout_tools.lvs_layout_form",
@@ -798,7 +802,8 @@
         "klayout_tools.pdk_spice_cards",
         "klayout_tools.pdk_spice_writer",
         "klayout_tools.pdk_stackup",
-        "klayout_tools.pdk_store"
+        "klayout_tools.pdk_store",
+        "klayout_tools.pdk_top_metal_floors"
       ]
     },
     "pex": {
@@ -810,6 +815,7 @@
         "klayout_tools.pex_async",
         "klayout_tools.pex_binding",
         "klayout_tools.pex_errors",
+        "klayout_tools.pex_measure_command",
         "klayout_tools.pex_merged_leg",
         "klayout_tools.pex_merged_pins",
         "klayout_tools.pex_net_correspondence",
@@ -1203,6 +1209,7 @@
         "klayout_tools.sim_batch_memory",
         "klayout_tools.sim_batch_plan",
         "klayout_tools.sim_batch_observer",
+        "klayout_tools.sim_batch_netlist",
         "klayout_tools.sim_batch_receipt",
         "klayout_tools.sim_batch_version_remedy",
         "klayout_tools.sim_batch_warn",
@@ -1263,6 +1270,7 @@
         "klayout_tools.sim_netlist_identity",
         "klayout_tools.sim_netlist_source",
         "klayout_tools.sim_netlist_includes",
+        "klayout_tools.sim_netlist_scope",
         "klayout_tools.sim_noise",
         "klayout_tools.sim_noise_contributors",
         "klayout_tools.sim_noise_leaves",

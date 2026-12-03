@@ -115,7 +115,10 @@ _KIND_SOURCES: dict[str, _KindSource] = {
         ("drc_report_check", "DRC_RERUN_EXCLUDE_PATHS"),
         ("drc_report_check", "_rerun_diff_view"),
     ),
-    "lvs": _KindSource(("lvs", "_LVS_RERUN_EXCLUDE_PATHS"), None),
+    "lvs": _KindSource(
+        ("lvs", "_LVS_RERUN_EXCLUDE_PATHS"),
+        ("lvs_replay", "_canonicalize_lvs_report_for_rerun_diff"),
+    ),
     "erc": _KindSource(("_report_verify", "VOLATILE_PROVENANCE_PATHS"), None),
     "extract": _KindSource(
         ("_report_verify", "VOLATILE_PROVENANCE_PATHS"),

@@ -28,17 +28,40 @@ stamp exists to compare it with:
 
 from __future__ import annotations
 
+import hashlib
 from typing import TYPE_CHECKING, Any
 
+from ._provenance import sha256_file
 from .pdk_store import sources_revision_token
 from .sim_errors import SimError
 
 if TYPE_CHECKING:
-    from .sim_staging import StagedModelAsset
+    from .sim_staging import StagedModelAsset, StagedNetlist
 
 #: ``staged_model_inputs[].transform`` for a file whose ``.include``/``.lib``
 #: targets were rewritten to flat job-relative names.
 STAGED_TRANSFORM_INCLUDE_REWRITE = "include-path-rewrite"
+
+
+def closure_entries(
+    staged: StagedNetlist, repo_root: str | None
+) -> list[dict[str, Any]]:
+    """Source identities in staging order, followed by worker-resolved targets."""
+    from . import env_provenance
+
+    entries: list[dict[str, Any]] = []
+    for item in staged.files:
+        source = item.source_path or item.local_path
+        entry = dict(env_provenance.repo_relative_path(source, repo_root=repo_root))
+        entry["sha256"] = (
+            sha256_file(source)
+            if item.source_bytes is None
+            else hashlib.sha256(item.source_bytes).hexdigest()
+        )
+        entries.append(entry)
+    for target, reason in staged.host_resolved_detail:
+        entries.append({"target": target, "sha256": None, "unhashed_reason": reason})
+    return entries
 
 
 def staged_asset_json(asset: StagedModelAsset) -> dict[str, Any]:

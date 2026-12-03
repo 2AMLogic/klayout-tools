@@ -66,6 +66,8 @@ def _layout_info(pcell: _ResArrayAttrs, dbu: float) -> dict[str, Any]:
         pcell.res_contact_space_um,
         pcell.res_head_len_um,
         pcell.res_poly_heads_only,
+        pcell.metal_res_landing_min_um,
+        pcell.metal_res_landing_grid_um,
     )
 
 
@@ -281,12 +283,7 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 hidden=True,
             )
             declare_dummy_marker_params(self)
-            # `metal_level`'s own per-level geometry floors (issue #1639) --
-            # harness-computed from the resolved PDK family/level exactly
-            # like `cap_array`'s own `cap_top_via_min_w_um`/friends. `0.0`
-            # (the poly-body default) leaves `_res_unit_layout`'s generic
-            # CONTACT_SIZE_UM/ENCLOSURE_MARGIN_UM/MIN_SAME_LAYER_SPACING_UM
-            # geometry unchanged -- see that function's own docstring.
+            # Zero metal floors select _res_unit_layout's generic poly-body geometry.
             self.param(
                 "metal_res_via_min_w_um",
                 self.TypeDouble,
@@ -311,6 +308,24 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "Minimum spacing (um) between metal_level's end vias on "
                 "adjacent unit resistors on the resolved PDK family -- 0.0 "
                 "draws exactly the requested spacing_um",
+                default=0.0,
+                hidden=True,
+            )
+            self.param(
+                "metal_res_landing_min_um",
+                self.TypeDouble,
+                "Minimum drawn side (um), in both dimensions, of metal_level's "
+                "end landing pad on the resolved PDK variant (issue #8363: "
+                "the native top-metal MT.1/MT.4 floor on gf180mcu's Metal5) "
+                "-- 0.0 leaves the generic end head unchanged",
+                default=0.0,
+                hidden=True,
+            )
+            self.param(
+                "metal_res_landing_grid_um",
+                self.TypeDouble,
+                "Manufacturing grid (um) the landing pad's edges are drawn on "
+                "(issue #8363) -- 0.0 draws them centred on the body, ungridded",
                 default=0.0,
                 hidden=True,
             )
@@ -410,12 +425,11 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             # Issue #2997: series joints, on the unit end pads' layer (the
             # body layer for a metal_level resistor, whose end pad is the
             # body itself).
-            series, metal_level = self.series, self.metal_level
             _insert_boxes(
                 self.cell,
-                li_poly if metal_level else li_metal,
+                li_poly if self.metal_level else li_metal,
                 dbu,
-                _series_joint_boxes(info, series),
+                _series_joint_boxes(info, self.series),
                 0.0,
                 0.0,
             )

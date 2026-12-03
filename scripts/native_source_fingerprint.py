@@ -41,7 +41,9 @@ duplication cannot drift silently.
 Algorithm (keep both implementations in sync):
 
 1. Inputs are, relative to the crate directory: ``Cargo.toml``, ``build.rs``
-   (each when present) and every ``*.rs`` under ``src/`` recursively.
+   (each when present) and every ``*.rs`` under ``src/`` recursively. If the
+   crate has a ``fingerprint-deps.txt``, include that file and the manifest
+   and Rust sources of each path dependency listed there.
 2. Sort the relative paths (POSIX separators) lexicographically.
 3. For each, feed ``<relpath>\\n<byte-length>\\n<contents>`` into FNV-1a-64.
 4. Render the digest as 16 lowercase hex digits.
@@ -77,8 +79,14 @@ def fingerprint_inputs(crate_dir: Path) -> list[Path]:
     rels: list[Path] = [
         Path(name) for name in _ROOT_INPUTS if (crate_dir / name).is_file()
     ]
-    src_dir = crate_dir / "src"
-    if src_dir.is_dir():
+    src_dirs = [crate_dir / "src"]
+    deps = Path("fingerprint-deps.txt")
+    if (crate_dir / deps).exists():
+        rels.append(deps)
+        for dep in (crate_dir / deps).read_text(encoding="utf-8").splitlines():
+            rels.append(Path(dep) / "Cargo.toml")
+            src_dirs.append(crate_dir / dep / "src")
+    for src_dir in src_dirs:
         rels.extend(
             path.relative_to(crate_dir)
             for path in src_dir.rglob("*.rs")

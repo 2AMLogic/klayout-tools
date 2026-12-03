@@ -1051,7 +1051,7 @@ def _res_array_describe(
     family = _pdk_family(pdk_info["variant"])
     metal_level = params.get("metal_level", 0)
     floors = (
-        _metal_res_geometry_min_um(family, metal_level)
+        _metal_res_geometry_min_um(family, metal_level, pdk_info["variant"])
         if metal_level
         else {key: 0.0 for key in _METAL_RES_GEOMETRY_MIN_KEYS}
     )
@@ -1072,6 +1072,8 @@ def _res_array_describe(
         *end_contact,
         _res_sab_geometry_um(family, flavor, metal_level)[0],
         head_len_um,
+        landing_min_um=floors["landing_min_um"],
+        landing_grid_um=floors["landing_grid_um"],
     )
     unit = info["unit"]
     # A metal-level resistor's own body layer (metN) is already a routing
@@ -1091,18 +1093,20 @@ def _res_array_describe(
     ports = _res_array_ports(info, metal_layer, series, params["num"])
 
     notes = []
-    # The effective spacing actually drawn -- the requested `spacing_um`,
-    # floored under `metal_level`'s own minimum body/end-via spacing (issue
-    # #1639; only sky130's met5/via4 sets one today, so every other
-    # level/family's effective spacing is exactly what was asked for --
-    # mirrors `_cap_array_describe`'s own `cap_min_spacing_um` handling).
     effective_spacing_um = info["spacing_um"]
+    spacing_snapped = effective_spacing_um > max(
+        params["spacing_um"], floors["via_space_min_um"]
+    )
     if effective_spacing_um > params["spacing_um"]:
+        reason = (
+            f"to align landings to the {floors['landing_grid_um']}um manufacturing grid"
+            if spacing_snapped
+            else f"metal_level {metal_level}'s own end-via/landing spacing floor "
+            "(sky130 met5.space.1, gf180mcu MT.2a) binds above the requested value"
+        )
         notes.append(
             f"spacing_um was widened from {params['spacing_um']}um to "
-            f"{effective_spacing_um}um -- metal_level {metal_level}'s own "
-            "minimum body/end-via spacing rule (sky130's met5.space.1) "
-            "binds above the requested value"
+            f"{effective_spacing_um}um -- {reason}"
         )
     elif 0 <= effective_spacing_um < MIN_SAME_LAYER_SPACING_UM:
         notes.append(
@@ -1136,20 +1140,12 @@ def _res_array_describe(
             + _res_head_note(head_len_um)
         )
 
-    snapped = _grid_snapped(
+    snapped = spacing_snapped or _grid_snapped(
         dbu, params["length_um"], params["width_um"], effective_spacing_um
     )
 
-    # #2638: `min_spacing_um` above is this array's own *intra-array* pitch --
-    # the inter-unit spacing actually drawn, which the caller chooses and may
-    # deliberately widen far past any DRC rule (e.g. `num: 2` with a wide
-    # pitch, to open a span for other blocks to sit in). That is a different
-    # quantity from the clearance this block needs from *foreign* geometry,
-    # which is bounded by the real rules: `metal_level`'s own minimum
-    # body/end-via spacing, floored under the generic same-layer margin every
-    # other generator reports (`mos_array`, `guard_ring`). Reported
-    # separately so `klt gen-compose`'s "explicit" clearance advisory can read
-    # the clearance rather than misreading the pitch as a keep-out radius.
+    # #2638: gen-compose needs the rule clearance from foreign geometry.
+    # min_spacing_um reports the actual intra-array gap, which may be wider.
     foreign_clearance_um = max(MIN_SAME_LAYER_SPACING_UM, floors["via_space_min_um"])
 
     return {

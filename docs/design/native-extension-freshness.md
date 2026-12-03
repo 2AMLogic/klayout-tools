@@ -80,7 +80,10 @@ uv run --frozen … python scripts/native_source_fingerprint.py native/mom \
   own sources (`Cargo.toml`, `build.rs`, and every `src/**/*.rs`) at compile
   time and emits it as `KLT_NATIVE_SOURCE_FINGERPRINT`; the `#[pymodule]`
   exposes it as `__source_fingerprint__`. The extension therefore *carries the
-  identity of the sources it was actually built from*.
+  identity of the sources it was actually built from*. Statime also hashes
+  the manifests and Rust sources of the path dependencies listed in
+  `native/statime/fingerprint-deps.txt`. Cargo watches those source trees
+  so an incremental rebuild embeds the updated digest.
 - `scripts/native_source_fingerprint.py` recomputes the same digest from the
   checkout and compares. A mismatch — or a module with no
   `__source_fingerprint__` at all, i.e. one built before this guard existed —

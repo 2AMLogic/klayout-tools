@@ -25,7 +25,7 @@ import pytest
 
 from klayout_tools import gen
 from klayout_tools import gen_compose_layer_rules as layer_rules
-from klayout_tools import gen_compose_top_metal_floors as top_metal_floors
+from klayout_tools import pdk_top_metal_floors as top_metal_floors
 from klayout_tools.decks import get_deck
 from klayout_tools.gen_compose import (
     _VIA_LANDING_SIZE_UM,
@@ -61,7 +61,7 @@ def test_gf180mcu_5lm_top_metal_landing_pad_floors_to_native_mt4():
 def test_mt1_width_floor_still_sizes_the_pad_without_mt4(monkeypatch):
     # Retain the #6612 coverage: the width floor still binds on its own
     # -- with the MT.4 table emptied, 0.44um is what sizes the pad.
-    monkeypatch.setattr(top_metal_floors, "_TOP_METAL_LANDING_AREA_FLOOR_UM2", {})
+    monkeypatch.setattr(top_metal_floors, "TOP_METAL_LANDING_AREA_FLOOR_UM2", {})
     for variant in ("gf180mcuC", "gf180mcuD"):
         side = _layer_side(variant, (81, 0))
         assert side == pytest.approx(0.44)
@@ -147,12 +147,12 @@ def test_drawing_path_floor_names_the_native_rules():
         )
         assert floor_side == pytest.approx(0.75)
         named = dict(floors)
-        assert top_metal_floors._TOP_METAL_LANDING_WIDTH_FLOOR_RULE_ID in named
+        assert top_metal_floors.TOP_METAL_LANDING_WIDTH_FLOOR_RULE_ID in named
         assert named[
-            top_metal_floors._TOP_METAL_LANDING_WIDTH_FLOOR_RULE_ID
+            top_metal_floors.TOP_METAL_LANDING_WIDTH_FLOOR_RULE_ID
         ] == pytest.approx(0.44)
-        assert top_metal_floors._TOP_METAL_LANDING_AREA_FLOOR_RULE_ID in named
-        mt4_side = named[top_metal_floors._TOP_METAL_LANDING_AREA_FLOOR_RULE_ID]
+        assert top_metal_floors.TOP_METAL_LANDING_AREA_FLOOR_RULE_ID in named
+        mt4_side = named[top_metal_floors.TOP_METAL_LANDING_AREA_FLOOR_RULE_ID]
         assert mt4_side == pytest.approx(0.75)
     # No other variant/layer pair gains a floors entry.
     for variant in ("gf180mcuA", "gf180mcuB", "gf180mcuD"):
@@ -165,8 +165,8 @@ def test_drawing_path_floor_names_the_native_rules():
         assert all(
             rule_id
             not in (
-                top_metal_floors._TOP_METAL_LANDING_WIDTH_FLOOR_RULE_ID,
-                top_metal_floors._TOP_METAL_LANDING_AREA_FLOOR_RULE_ID,
+                top_metal_floors.TOP_METAL_LANDING_WIDTH_FLOOR_RULE_ID,
+                top_metal_floors.TOP_METAL_LANDING_AREA_FLOOR_RULE_ID,
             )
             for rule_id, _side in floors
         )
@@ -201,7 +201,7 @@ def test_override_at_the_mt4_floor_is_accepted():
 @pytest.mark.parametrize("with_area", [True, False], ids=["MT4", "MT1"])
 def test_small_override_identifies_the_native_runset(variant, with_area, monkeypatch):
     if not with_area:
-        monkeypatch.setattr(top_metal_floors, "_TOP_METAL_LANDING_AREA_FLOOR_UM2", {})
+        monkeypatch.setattr(top_metal_floors, "TOP_METAL_LANDING_AREA_FLOOR_UM2", {})
     rule = "MT.4" if with_area else "MT.1"
     minimum = "0.75um" if with_area else "0.44um"
     with pytest.raises(GenComposeError) as excinfo:
@@ -235,9 +235,9 @@ def test_composed_gf180mcuD_top_metal_landing_pad_width(
     both_pdk_root, tmp_path, monkeypatch, floor
 ):
     if floor != "MT4-and-MT1":
-        monkeypatch.setattr(top_metal_floors, "_TOP_METAL_LANDING_AREA_FLOOR_UM2", {})
+        monkeypatch.setattr(top_metal_floors, "TOP_METAL_LANDING_AREA_FLOOR_UM2", {})
     if floor == "former-pad":
-        monkeypatch.setattr(top_metal_floors, "_TOP_METAL_LANDING_WIDTH_FLOOR_UM", {})
+        monkeypatch.setattr(top_metal_floors, "TOP_METAL_LANDING_WIDTH_FLOOR_UM", {})
 
     # Read the actual GDS written by compose, including any pads merged into routes.
     def genblock(generator, cell):
