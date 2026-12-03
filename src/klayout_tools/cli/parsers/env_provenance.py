@@ -53,9 +53,8 @@ def add_emit_parser(
         help=(
             "the repo root each --path entry is normalised against, for a "
             "caller that cannot cd into the checkout a record belongs to "
-            "(default: the nearest ancestor of the current directory "
-            "holding .git). Relative --path values still resolve from the "
-            "current directory."
+            "(default: discovered automatically). Relative --path values "
+            "still resolve from the current directory."
         ),
     )
     add_format_arg(emit_parser)

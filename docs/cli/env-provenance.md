@@ -95,16 +95,27 @@ on.
   root at all, every path is `external`: the failure mode is losing detail,
   never leaking it.
 
-**Selecting the repo root: `--repo-root PATH`.** The root is discovered
-from the current directory, which is wrong for a caller that cannot `cd`
-into the checkout a record belongs to — a long-running driver, a library
-embedded in another tool, a record built for a different checkout. Such a
-caller gets every path back as `external`: safe, but a path that *is* in
-the repo silently loses the detail it should have had. `--repo-root` names
-that checkout explicitly and changes nothing else: relative `--path` values
-still resolve from the current directory (nothing is rebased onto the
-selected root), and only resolved paths inside it are `repo`-scoped. From
-checkout A, recording an input that lives in sibling checkout B:
+**Selecting the repo root: `--repo-root PATH`.** Without it the root is
+discovered automatically, and the result depends on the current directory:
+
+- **The current directory is inside a checkout.** That checkout is the root
+  for every `--path`. A caller that cannot `cd` into the checkout a record
+  belongs to — a long-running driver, a library embedded in another tool, a
+  record built for a different checkout — therefore gets that checkout's
+  paths back as `external`: safe, but a path that *is* in the repo silently
+  loses the detail it should have had.
+- **The current directory is inside no checkout.** Each `--path` is scoped
+  to the checkout that holds it (the nearest `.git` ancestor of the path's
+  own directory). Paths from two checkouts both come back `repo`-scoped,
+  each relative to *its own* root, so nothing in the report says which
+  checkout a path belongs to. Only a path inside no checkout at all is
+  `external`.
+
+`--repo-root` names one checkout explicitly, for both cases, and changes
+nothing else: relative `--path` values still resolve from the current
+directory (nothing is rebased onto the selected root), and only resolved
+paths inside it are `repo`-scoped. From checkout A, recording an input that
+lives in sibling checkout B:
 
 ```
 klt env-provenance emit --repo-root "$B" --path input="$B/design/input" \

@@ -2,10 +2,10 @@
 scoped to (issue #8854).
 
 The root decides which resolved paths count as `repo`. By default it is
-discovered from the process cwd, which silently loses detail for a caller
-that cannot `cd` into the checkout a record belongs to. These tests pin the
-override, the unchanged default, and that relative `--path` values stay
-anchored to the caller's cwd.
+discovered automatically (from the cwd, else from each path), which can
+scope a record to the wrong checkout, or to several at once. These tests pin
+the override, the unchanged default in both cases, and that relative `--path`
+values stay anchored to the caller's cwd.
 
 Lives beside `tests/test_env_provenance.py` because that file is at its
 per-file size ceiling (scripts/check_file_size_baseline.py, issue #2766).
@@ -102,6 +102,32 @@ def test_omitting_repo_root_keeps_discovery_from_the_cwd(tmp_path, capsys, monke
 
     assert paths["input"] == {"path": None, "scope": "external"}
     assert paths["other"] == {"path": "file", "scope": "repo"}
+
+
+def test_omitting_repo_root_outside_any_checkout_scopes_each_path_to_its_own(
+    tmp_path, capsys, monkeypatch
+):
+    """With the cwd in no checkout, discovery falls back to each path's own
+    directory: both inputs are `repo`-scoped, each relative to its own root.
+    This is the other half of the default `--repo-root` replaces."""
+    a, b = _sibling_checkouts(tmp_path)
+    (tmp_path / "outside").mkdir()
+    (tmp_path / "outside" / "loose").write_text("placeholder\n")
+    monkeypatch.chdir(tmp_path / "outside")
+
+    paths, _ = _emit_paths(
+        capsys,
+        "--path",
+        f"input={b / 'design' / 'input'}",
+        "--path",
+        f"other={a / 'file'}",
+        "--path",
+        f"loose={tmp_path / 'outside' / 'loose'}",
+    )
+
+    assert paths["input"] == {"path": "design/input", "scope": "repo"}
+    assert paths["other"] == {"path": "file", "scope": "repo"}
+    assert paths["loose"] == {"path": None, "scope": "external"}
 
 
 def test_emit_help_lists_the_repo_root_option(capsys):
