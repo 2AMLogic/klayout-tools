@@ -65,7 +65,6 @@ import importlib
 import os
 import sys
 from dataclasses import dataclass
-from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
 from ._layout import write_layout
@@ -169,10 +168,6 @@ _VENDOR_COMPAT_SHIMS: dict[str, _VendorCompatShim] = {
 
 #: Only a directory's first load reveals new names in KLayout's global registry.
 _LOAD_MEMO: dict[str, tuple[list[dict[str, Any]], list[dict[str, Any]]]] = {}
-
-#: Sibling imports and other PDK variants can reuse the same module object.
-#: Constructing its library twice destroys the first directory's cached handle.
-_REGISTERED_MODULES: set[ModuleType] = set()
 
 
 class PdkPCellError(GenError):
@@ -477,7 +472,7 @@ def _load_libraries(
     Attribute newly registered names to the directory that loaded them. Some
     packages register on import (IHP's ``sg13g2_native_pcell_lib``). Others
     only define a library class for their autoload macro to construct (sky130A's
-    ``cells``). Run that constructor only if the module has yet to register.
+    ``cells``). Skip constructors whose instances are already registered.
     """
     memo_key = os.path.abspath(lib_dir)
     memoized = _LOAD_MEMO.get(memo_key)
@@ -497,12 +492,10 @@ def _load_libraries(
 
     loaded: list[dict[str, Any]] = []
     unavailable: list[dict[str, Any]] = []
-    packages = _pcell_packages_in(memo_key)
-    for package in packages:
+    for package in _pcell_packages_in(memo_key):
         package_dir = os.path.join(memo_key, package)
         _apply_sys_path_hint(memo_key, package)
         before = set(kdb.Library.library_names())
-        modules_before = set(sys.modules)
         try:
             module = importlib.import_module(package)
         except Exception as exc:  # - reported, never re-raised
@@ -510,12 +503,7 @@ def _load_libraries(
             continue
 
         new_names = set(kdb.Library.library_names()) - before
-        if new_names:
-            # A sibling may have registered during this import (#2944).
-            _REGISTERED_MODULES.update(
-                _sibling_modules_imported_by(packages, package, modules_before)
-            )
-        elif module not in _REGISTERED_MODULES:
+        if not new_names:
             failure = _instantiate_library_classes(module, package, kdb)
             new_names = set(kdb.Library.library_names()) - before
             if not new_names and failure is not None:
@@ -527,7 +515,6 @@ def _load_libraries(
         for name in sorted(new_names):
             handle = kdb.Library.library_by_name(name)
             if handle is not None:
-                _REGISTERED_MODULES.add(module)
                 loaded.append({"library": name, "package": package, "handle": handle})
 
     # A later package's registration may have replaced an earlier library of
@@ -537,19 +524,6 @@ def _load_libraries(
     loaded.sort(key=lambda entry: entry["library"])
     _LOAD_MEMO[memo_key] = (loaded, unavailable)
     return loaded, unavailable
-
-
-def _sibling_modules_imported_by(
-    packages: list[str], package: str, modules_before: set[str]
-) -> set[ModuleType]:
-    """Return the modules of the other ``packages`` first imported as a side
-    effect of importing ``package`` (``modules_before`` is ``sys.modules``
-    beforehand)."""
-    return {
-        sys.modules[other]
-        for other in packages
-        if other != package and other in sys.modules and other not in modules_before
-    }
 
 
 def _reresolve_handles(loaded: list[dict[str, Any]], kdb: Any) -> list[dict[str, Any]]:
@@ -593,7 +567,7 @@ def _apply_sys_path_hint(lib_dir: str, package: str) -> None:
 def _instantiate_library_classes(
     module: Any, package: str, kdb: Any
 ) -> BaseException | None:
-    """Instantiate every ``pya.Library`` subclass ``package`` itself defines.
+    """Instantiate the package's ``pya.Library`` subclasses that have yet to register.
 
     Only called when importing the package registered nothing by itself. The
     vendor's own ``__init__`` does the registering -- klt just constructs the
@@ -616,6 +590,13 @@ def _instantiate_library_classes(
             continue
         origin = getattr(value, "__module__", "")
         if origin != package and not origin.startswith(prefix):
+            continue
+        # Reconstructing a sibling's or another variant's live library destroys
+        # its handle. KLayout retains the concrete Python class on that handle.
+        if any(
+            type(kdb.Library.library_by_id(lib_id)) is value
+            for lib_id in kdb.Library.library_ids()
+        ):
             continue
         try:
             value()
