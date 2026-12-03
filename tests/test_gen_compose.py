@@ -7066,8 +7066,8 @@ def test_compose_rejects_same_block_self_net_pair_whose_via_landing_pads_cross(
     assert len(rejected) == 1
     accepted_name = "NA" if rejected[0]["net"] == "NB" else "NB"
     blocker_leg = next(leg for leg in rejected[0]["legs"] if leg["reason"] is not None)
-    assert "crosses already-routed net" in blocker_leg["reason"]
-    assert accepted_name in blocker_leg["reason"]
+    assert blocker_leg["reason"].startswith("via-drop landing pad")
+    assert f"overlaps already-routed net '{accepted_name}'" in blocker_leg["reason"]
     assert report["unrouted_nets"] == [rejected[0]["net"]]
 
     # Whatever gen-compose reported, the composed layout itself must never

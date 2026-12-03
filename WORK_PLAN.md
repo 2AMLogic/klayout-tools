@@ -3,14 +3,13 @@
 Current work from GitHub labels. Long-term direction lives in [ROADMAP.md](ROADMAP.md).
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-03T10:25:25Z (snapshot; compare against live labels)_
+_Generated: 2026-12-03T19:43:41Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
 - **#7859**: feat: cadence-gated automatic patch releases via the fleet publisher *(held: Champion merge-risk hold. After #6962 merges, the existing tag job creates v0.10.0, and no release-bump PR is open, return to the operator for release.)*
 - **#7943**: Search for replayable per-net layer assignments in gen-compose *(held: champion merge-risk hold: human evidence gate)*
-- **#8803**: chore(loom): resync installed Loom to v0.20.78 *(held: champion merge-risk hold)*
 
 ## Very Important
 
@@ -26,12 +25,13 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 - **#5322**: lvs: no working GDS-to-verdict route for hierarchical compare of a large regular array (stub flattened, abstract-cell pin labels promoted) *(held)*
 - **#5945**: klt signoff --attest: evidence records that git can merge (one line per covered file, no committed aggregate), so concurrent chip PRs stop conflicting
 - **#8748**: klt verify publish: render without text labels by default, record DRC truthfully, document the standard README Layout section *(held)*
+- **#8839**: gf180mcu: ship a patched nfet/pfet_10v0_asym PCell (CO.4 drain fix) until fd_pr#59 lands
 
 ## Ready
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-_None._
+- **#8839**: gf180mcu: ship a patched nfet/pfet_10v0_asym PCell (CO.4 drain fix) until fd_pr#59 lands
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -59,9 +59,20 @@ Issues currently being built (`loom:building`).
 - **#8481**: klt signoff --attest: accept a result already produced earlier in the same CI job (split from #8480)
 - **#8488**: CodeQL default setup: 455 s of Rust analysis on every PR push and main push
 - **#8796**: Move the DRC argument registration out of the central CLI parser
-- **#8802**: Move Phase 1 coverage-block helpers into coverage_work.py to clear coverage.py's file-size and type baselines
 - **#8806**: Read the netlist once in the model-bin preflight
 - **#8807**: extract/lvs: rename_declared_pins with pin_source_cells matches non-pin child-cell labels and raises a false pin.declared_short
+- **#8811**: Share KLayout LVS comparer setup across the initial pass and both retries
+- **#8819**: Use the drawn landing-pad box for gen-compose conflict messages
+- **#8825**: Reuse the scalar measurement formatter for crossings results
+- **#8826**: Share numeric validation for STA input slew and output load
+- **#8834**: Correct future-CLI wording in the layout-plan execution reference
+- **#8835**: Skip MoM dielectric inference when background_permittivity is explicit
+- **#8840**: Split run_erc (760-line function) in erc.py into named helpers
+- **#8841**: Share the empty-net purge between extraction and LVS
+- **#8844**: stats: record the input byte hash and producer versions in the JSON report
+- **#8845**: klt gen --pdk-pcell writes gf180mcu at the tech-LEF 0.0005 um, so the native DBU rule fires on every vendor PCell (#5721 covered gen/gen-compose only)
+- **#8846**: pdk_pcell: resolving a second gf180mcu variant in one process destroys the first variant's library handle (#2944 covered sibling packages, not sibling lib_dirs)
+- **#8847**: klt yield: run-level provenance.seed cannot express a multi-request campaign (one seed per request)
 
 ## PRs Awaiting Review
 
@@ -74,6 +85,12 @@ PRs waiting on Judge (`loom:review-requested`).
 - **#6473**: docs: record asap7 residual M5.W.3 as route-dependent router metal *(held)*
 - **#6733**: fix: pluralize the signoff dependency count correctly *(held)*
 - **#6739**: test: accept changelog.d fragments in the lvs CATEGORY_* changelog guard *(held)*
+- **#8820**: fix(gen-compose): size pad-conflict messages from the drawn landing box
+- **#8843**: chore(loom): resync installed Loom to v0.20.82
+- **#8848**: feat: validate per-request RNG seeds in yield provenance
+- **#8849**: feat: record layout byte hashes and producer versions in stats reports
+- **#8850**: fix(gen): resolve the --pdk-pcell stream dbu like the built-in generators
+- **#8851**: fix(gen): stop a second PDK variant's load destroying the first's PCell library handle
 
 ## Approved (Awaiting Merge)
 
@@ -83,10 +100,14 @@ PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-me
 - **#7908**: fix: point kept batch decks at the submitted netlist and note a missing engine log — closes #7905
 - **#7943**: Search for replayable per-net layer assignments in gen-compose — closes #1962, #8633 *(held: champion merge-risk hold: human evidence gate)*
 - **#8797**: Move DRC argument registration into the CLI parsers package — closes #8796
-- **#8803**: chore(loom): resync installed Loom to v0.20.78 *(held: champion merge-risk hold)*
-- **#8804**: refactor: move Phase 1 coverage-block helpers into coverage_work.py — closes #8802
 - **#8808**: perf: reuse netlist text for the width preflight — closes #8806
 - **#8809**: fix: resolve declared-pin identity from pin_source_cells labels — closes #8807
+- **#8814**: refactor: share one KLayout LVS comparer setup across the first pass and both retries — closes #8811
+- **#8830**: refactor: share numeric validation for STA input slews and output loads — closes #8826
+- **#8832**: refactor: build crossings entries via the shared scalar formatter — closes #8825
+- **#8836**: docs: describe the shipped klt layout-plan execute wrapper and its exit codes — closes #8834
+- **#8837**: fix: skip MoM dielectric-slab inference when background_permittivity is explicit — closes #8835
+- **#8842**: refactor: share the empty-net purge between extract and lvs — closes #8841
 
 ## Proposed
 
@@ -124,12 +145,17 @@ Issues carrying `loom:curated`.
 - **#8748**: klt verify publish: render without text labels by default, record DRC truthfully, document the standard README Layout section *(curated)* *(held)*
 - **#8778**: Evidence client: send the artifact-broker's caller-reported run headers (2am#9177) *(curated)* *(held)*
 - **#8807**: extract/lvs: rename_declared_pins with pin_source_cells matches non-pin child-cell labels and raises a false pin.declared_short *(curated)*
+- **#8834**: Correct future-CLI wording in the layout-plan execution reference *(curated)*
+- **#8839**: gf180mcu: ship a patched nfet/pfet_10v0_asym PCell (CO.4 drain fix) until fd_pr#59 lands *(curated)*
+- **#8844**: stats: record the input byte hash and producer versions in the JSON report *(curated)*
+- **#8845**: klt gen --pdk-pcell writes gf180mcu at the tech-LEF 0.0005 um, so the native DBU rule fires on every vendor PCell (#5721 covered gen/gen-compose only) *(curated)*
+- **#8846**: pdk_pcell: resolving a second gf180mcu variant in one process destroys the first variant's library handle (#2944 covered sibling packages, not sibling lib_dirs) *(curated)*
+- **#8847**: klt yield: run-level provenance.seed cannot express a multi-request campaign (one seed per request) *(curated)*
 
 ## Proposed (Architect / Hermit)
 
 - **#485**: Live digital fleet validation — measure T_o/t, derive the K-selection rule *(architect)* *(held)*
 - **#8810**: Remove the stale eecircuit-engine version constant from the playground *(hermit)* *(held)*
-- **#8811**: Share KLayout LVS comparer setup across the initial pass and both retries *(hermit)*
 
 ## Epics
 
@@ -139,15 +165,15 @@ Issues carrying `loom:curated`.
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 3 |
+| Operator merge-risk holds | 2 |
 | Very important | 2 |
-| Important | 3 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 19 |
+| Important | 4 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
+| In Progress (`loom:building`) | 30 |
 | Held, no other bucket | 29 |
-| PRs awaiting review | 7 |
-| Approved PRs awaiting merge | 8 |
-| Curated | 32 |
-| Architect / Hermit proposals | 3 |
+| PRs awaiting review | 13 |
+| Approved PRs awaiting merge | 12 |
+| Curated | 38 |
+| Architect / Hermit proposals | 2 |
 | Active epics | 1 |
 <!-- guide:plan-body:end -->
