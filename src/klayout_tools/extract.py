@@ -402,12 +402,11 @@ from .extract_report_canonicalize import (
     normalized_netlist_sha256 as normalized_netlist_sha256,
 )
 from .extract_resistor_well import register_resistor_wells, resistor_bulk
-from .extract_spef import (
-    DefNetConnections,
-    _renamed_def_name,
-)
 from .extract_spef import ExtractError as ExtractError
 from .extract_spef import def_net_instance_pins as def_net_instance_pins
+from .extract_spef_block import (
+    _remap_def_net_connections as _remap_def_net_connections,
+)
 from .extract_spef_block import (
     _spef_missing_conn_warnings as _spef_missing_conn_warnings,
 )
@@ -673,42 +672,6 @@ def _label_layers_from_report(
         ):
             overrides[role] = (value[0], value[1])
     return overrides or None
-
-
-def _spef_warnings(
-    def_net_connections: Any,
-    def_pins: Any,
-    declared_pins: Any,
-    skipped_nets: Sequence[str],
-) -> list[str]:
-    """Warnings for the ``--spef`` writer (issue #3257 gaps A and C)."""
-    out: list[str] = []
-    # Gap A: DEF connectivity without a declared-port set leaves every
-    # labelled net a bare-name port; whether OpenSTA attaches it is
-    # layout-dependent. A warning only -- the SPEF bytes are unchanged.
-    if def_net_connections and def_pins is None and declared_pins is None:
-        out.append(
-            "--def-net-connections without --def-pins/--pins: every "
-            "labelled net is written as a top-level port, so whether "
-            "OpenSTA read_spef attaches the nets is layout-dependent "
-            "(bare-name port hubs, STA-1656), not a stable signature. "
-            "Pass --def-pins <routed.def> (or --pins) to declare only "
-            "the real ports."
-        )
-    # Gap C: same-named floating nets omitted from the SPEF.
-    if skipped_nets:
-        shown = ", ".join(skipped_nets[:5])
-        more = len(skipped_nets) - 5
-        out.append(
-            f"--spef: omitted *D_NET blocks for {len(skipped_nets)} "
-            "net(s) the DEF does not know (duplicate-named, unlabelled ($N), "
-            "sub-cell label nets, floating cell outputs / unrouted supplies): "
-            f"{shown}"
-            + (f", ... (+{more} more)" if more > 0 else "")
-            + ". Such *D_NET blocks are rejected by OpenSTA "
-            "(STA-1650) and attach to no driver."
-        )
-    return out
 
 
 def _timed(func: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
@@ -4744,54 +4707,6 @@ def _dotted_rename_warnings(renames: list[tuple[str, str, str]]) -> list[str]:
         "output all use the renamed spelling, and so must "
         "--critical-net/--distributed-rc/--mom-net/--mom-rlc-net"
     ]
-
-
-def _remap_def_net_connections(
-    def_net_connections: Mapping[str, Sequence[tuple[str, str]]] | None,
-    renames: list[tuple[str, str, str]],
-) -> Mapping[str, Sequence[tuple[str, str]]] | None:
-    """Re-key ``def_net_connections`` through the extractor's own dotted-net
-    rename (issue #2903).
-
-    :func:`_rewrite_dotted_net_names` renames ``a.b`` to ``a_b`` (or a
-    collision-suffixed ``a_b_1``) on the live net, so the SPEF writer sees the
-    renamed spelling while the DEF's own keys stay dotted. Using the rename's
-    actual ``before -> after`` triples (not a context-free ``.`` -> ``_``)
-    keeps collision outcomes identical. ``None`` / no renames return the
-    input unchanged, so dot-free runs are byte-identical.
-    """
-    if not def_net_connections or not renames:
-        return def_net_connections
-    after_by_before: dict[str, str] = {}
-    for _circuit, before, after in renames:
-        after_by_before.setdefault(before, after)
-    targets = set(after_by_before.values())
-
-    def remap_key(key: str) -> str:
-        return (
-            _renamed_def_name(after_by_before[key], key)
-            if key in after_by_before
-            else key
-        )
-
-    # Keep the observed net's DEF spelling, instance pins and port pins together.
-    # An absent DEF net with the same normalized spelling has no layout island.
-    remapped = {
-        remap_key(key): pins
-        for key, pins in def_net_connections.items()
-        if key in after_by_before or key not in targets
-    }
-    port_pins = getattr(def_net_connections, "port_pins", None)
-    if port_pins is None:
-        return remapped
-    return DefNetConnections(
-        {net: tuple(pins) for net, pins in remapped.items()},
-        {
-            remap_key(key): pins
-            for key, pins in port_pins.items()
-            if key in after_by_before or key not in targets
-        },
-    )
 
 
 def _rewrite_dotted_net_names(netlist: kdb.Netlist) -> list[tuple[str, str, str]]:
