@@ -20,7 +20,12 @@ import pytest
 
 from klayout_tools import pdk, pdk_stackup
 from klayout_tools.cli import main
-from klayout_tools.mom import MomError, _resolve_stackup_from_pdk, run_mom
+from klayout_tools.mom import (
+    MomError,
+    _resolve_stackup_from_pdk,
+    resolve_mom_spec,
+    run_mom,
+)
 
 # --------------------------------------------------------------------------- #
 # Fixtures: fabricated hermetic PDK installs (same pattern as
@@ -265,6 +270,64 @@ def test_conductors_in_the_same_slab_derive_one_permittivity(_mixed_eps_pdk_root
         {"pdk": "faketestA", "layers": ["m1"]}, "spec.json"
     )
     assert background_permittivity == 3.9
+
+
+def test_skipping_the_derivation_never_consults_the_slabs(_mixed_eps_pdk_root):
+    """With `derive_background_permittivity=False` the differing slabs are
+    never grouped or compared: both conductors resolve and the third return
+    value is `None` for the caller to ignore (issue #8835)."""
+    entries, _echo, background_permittivity = _resolve_stackup_from_pdk(
+        {"pdk": "faketestA", "layers": ["m1", "m2"]},
+        "spec.json",
+        derive_background_permittivity=False,
+    )
+
+    assert background_permittivity is None
+    assert [entry["conductor"] for entry in entries] == ["m1", "m2"]
+
+
+# --------------------------------------------------------------------------- #
+# `resolve_mom_spec` -- an explicit `background_permittivity` is honored even
+# when the named conductors' slabs disagree (issue #8835).
+# --------------------------------------------------------------------------- #
+
+
+def test_resolve_mom_spec_explicit_background_permittivity_skips_the_slab_check(
+    _mixed_eps_pdk_root, tmp_path
+):
+    """`m1` and `m2` sit in slabs with differing permittivity, but the spec
+    sets its own `background_permittivity` -- docs/cli/mom.md says that value
+    is always honored over the derived one, so the disagreement must not be
+    raised against a spec that never asked for a derivation."""
+    spec_path = tmp_path / "spec.json"
+    spec_path.write_text(
+        json.dumps(
+            {
+                "background_permittivity": 1.0,
+                "stackup_from_pdk": {"pdk": "faketestA", "layers": ["m1", "m2"]},
+            }
+        )
+    )
+
+    spec, _ports, echo = resolve_mom_spec(str(spec_path))
+
+    assert spec["background_permittivity"] == 1.0
+    assert [entry["conductor"] for entry in spec["stackup"]] == ["m1", "m2"]
+    assert [c["conductor"] for c in echo["conductors"]] == ["m1", "m2"]
+
+
+def test_resolve_mom_spec_omitted_background_permittivity_keeps_the_slab_error(
+    _mixed_eps_pdk_root, tmp_path
+):
+    spec_path = tmp_path / "spec.json"
+    spec_path.write_text(
+        json.dumps({"stackup_from_pdk": {"pdk": "faketestA", "layers": ["m1", "m2"]}})
+    )
+
+    with pytest.raises(MomError, match="differing permittivity") as excinfo:
+        resolve_mom_spec(str(spec_path))
+    assert "3.9" in str(excinfo.value)
+    assert "4.5" in str(excinfo.value)
 
 
 # --------------------------------------------------------------------------- #
