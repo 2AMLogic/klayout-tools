@@ -213,7 +213,8 @@ def _resolve_relative_to_checkout(path: str, spec: Mapping[str, Any]) -> str | N
         return None
     if not file or file.startswith(f"{URI_SCHEME}:"):
         return None
-    root = repo_root_for(file)
+    # A fleet checkout may link to a report produced in another checkout.
+    root = repo_root_for(os.path.realpath(file))
     # Compare only the directories. A symlink in the recorded path determines
     # which directory a subsequent ".." reaches.
     if root is None or root == os.getcwd():

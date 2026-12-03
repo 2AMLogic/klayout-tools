@@ -262,6 +262,23 @@ def test_yield_samples_through_symlink_use_the_reports_checkout(tmp_path, monkey
         assert citation["input_verified"] is True, cwd
 
 
+def test_linked_yield_report_uses_the_producers_samples(tmp_path, monkeypatch):
+    producer = _staged_checkout(tmp_path, "producer")
+    fleet = _staged_checkout(tmp_path, "fleet")
+    linked_report = fleet["repo"] / "reports" / "producer-yield.json"
+    linked_report.symlink_to(producer["yield"])
+    _git(fleet["repo"], "add", str(linked_report))
+
+    expected = producer["pins"]["samples"]
+    assert expected != fleet["pins"]["samples"]
+    evidence = {"6": {"file": str(linked_report), "content_hash": expected}}
+    for cwd in (tmp_path, producer["repo"], fleet["repo"]):
+        item = _item(_graded_from(evidence, cwd, monkeypatch), 6)
+        assert _verdict(item) == ("met", None), cwd
+        assert item["citation"]["content_hash"] == expected, cwd
+        assert item["citation"]["input_verified"] is True, cwd
+
+
 def test_fleet_roll_up_hashes_each_checkouts_own_root_relative_samples(
     tmp_path, monkeypatch
 ):
