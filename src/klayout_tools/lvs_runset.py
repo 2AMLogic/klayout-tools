@@ -3,7 +3,8 @@ KLayout LVS runset in batch and take the verdict from its ``.lvsdb``.
 
 The standalone application reads the supplied layout and schematic with the
 PDK's device definitions. GF180 requests with ``layout.abstract_cells`` pass
-temporary boundary stubs to the same runset. See ``docs/cli/lvs.md``.
+temporary boundary stubs to the same runset (opt-in name binding behind a
+wrapper: ``lvs_runset_name_binding``). See ``docs/cli/lvs.md``.
 
 A readable cross-reference database supplies the comparison even when the
 driver exits nonzero. A nonzero exit without a usable database raises
@@ -30,7 +31,20 @@ from .lvs_base import (
 )
 from .lvs_mismatch import _mismatch
 from .lvs_runset_census import _attach_reference_source, _build_coverage, _class_census
-from .lvs_runset_findings import _circuit_findings, _device_label, _paired_ok
+from .lvs_runset_findings import (
+    _circuit_findings,
+    _device_label,
+    _net_correspondence,
+    _paired_ok,
+)
+from .lvs_runset_name_binding import (
+    NAME_BINDING_OPTION,
+    name_binding_findings,
+    name_binding_script,
+    read_name_binding,
+    record_name_binding,
+    validate_name_binding_option,
+)
 from .lvs_runset_passthrough import passthrough_finding, reference_conversion_echo
 from .lvs_runset_ports import augment_verdict, strict_top_port_mode
 from .pdk_root_token import install_root_of, tokenise_pdk_path
@@ -52,7 +66,7 @@ RUNSET_DEFAULT_TIMEOUT_S = 600.0
 
 #: Request ``options`` keys this engine understands; anything else is refused,
 #: not silently ignored -- an option believed in force but absent is worse.
-_ALLOWED_OPTIONS = ("runset_timeout_s", "klayout_binary")
+_ALLOWED_OPTIONS = ("runset_timeout_s", "klayout_binary", NAME_BINDING_OPTION)
 
 #: Status vocabulary shared with the other engines (see ``cli/lvs_cmd.py``).
 STATUS_MATCH = "match"
@@ -83,7 +97,7 @@ def _parse_deck_vars(raw_vars: Any) -> dict[str, str]:
     )
 
 
-def _parse_options(raw: Any) -> dict[str, Any]:
+def _parse_options(raw: Any, layout: dict[str, Any]) -> dict[str, Any]:
 
     options = raw or {}
     if not isinstance(options, dict):
@@ -94,6 +108,7 @@ def _parse_options(raw: Any) -> dict[str, Any]:
             f"options.{bad[0]} is not supported by engine '{RUNSET_ENGINE}' "
             f"(supported: {', '.join(_ALLOWED_OPTIONS)})"
         )
+    validate_name_binding_option(options, layout)
     return options
 
 
@@ -115,7 +130,7 @@ def _validate_request(
         reference,
         deck_file,
         _parse_deck_vars(request.get("deck_vars")),
-        _parse_options(request.get("options")),
+        _parse_options(request.get("options"), request["layout"]),
     )
 
 
@@ -154,38 +169,6 @@ def _pair_counts(xref: Any) -> dict[str, dict[str, int]]:
                 bucket["reference"] += pair.second() is not None
                 bucket["matched"] += _paired_ok(pair)
     return counts
-
-
-def _net_correspondence(xref: Any) -> list[dict[str, Any]]:
-    """Every net the runset's compare paired successfully, in ``klt lvs``'s
-    documented ``net_correspondence[]`` shape (issue #2870).
-    Item 11's LVS half proves a supply "took part in the compare" by finding
-    it paired here (``signoff_power_delivery._lvs_reference_carries_supplies``),
-    so this lists only *matched* nets -- same rule as the curated engine's
-    ``_build_net_correspondence``. Deduplicated on ``(circuit, layout,
-    reference)`` and sorted for a deterministic report."""
-    from .lvs import _name_or_none
-
-    rows: dict[tuple[str, str | None, str | None], dict[str, Any]] = {}
-    for cp in xref.each_circuit_pair():
-        circuit = cp.first() if cp.first() is not None else cp.second()
-        scope = circuit.name if circuit is not None else ""
-        for pair in xref.each_net_pair(cp):
-            if not _paired_ok(pair):
-                continue
-            layout_net = pair.first()
-            key = (scope, _name_or_none(layout_net), _name_or_none(pair.second()))
-            rows.setdefault(
-                key,
-                {
-                    "layout": key[1],
-                    "reference": key[2],
-                    "pin": bool(layout_net.pin_count() > 0),
-                },
-            )
-    return sorted(
-        rows.values(), key=lambda r: (r["reference"] or "", r["layout"] or "")
-    )
 
 
 #: ``power_pins_derivation.rule`` for this engine: no library pin-order data,
@@ -492,9 +475,10 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
             work_dir,
             deck_vars.get("metal_level", "6LM"),
         )
+        script = name_binding_script(work_dir, deck_file, abstract_echo, options)
         lvsdb_path, completed = runset_launch.run_runset(
             binary=binary,
-            deck_file=deck_file,
+            deck_file=script,
             layout=effective_layout,
             reference=ref_sp,
             top=top,
@@ -519,6 +503,7 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
             ) from exc
         augment_verdict(verdict, lvsdb_path)
         _attach_reference_source(verdict, ref_sp, deck_file)
+        record = read_name_binding(script, deck_file)
         unresolved = (
             _unresolved_reference_calls(
                 ref_sp,
@@ -529,6 +514,7 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
             )
             + passthrough_finding(passthrough, verdict)
             + abstract_findings(abstract_echo, lvsdb_path)
+            + name_binding_findings(record)
         )
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
@@ -563,6 +549,7 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
         "strict_top_port_mode": strict_top_port_mode(runset_output),
         "xref_log": verdict.pop("runset_xref_log", []),
     }
+    record_name_binding(abstract_echo, runset_block, record)
     provenance["runset"] = runset_block
 
     return {

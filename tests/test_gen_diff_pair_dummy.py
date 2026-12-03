@@ -15,9 +15,9 @@ import pytest
 from klayout_tools.drc import run_drc
 from klayout_tools.extract import run_extract
 from klayout_tools.gen import GenError, generate, list_generators
-from klayout_tools.gen_layer_params import _PDK_ROLE_LAYERS
+from klayout_tools.gen_layer_params import PDK_ROLE_LAYERS
 
-_SKY = _PDK_ROLE_LAYERS["sky130"]
+_SKY = PDK_ROLE_LAYERS["sky130"]
 
 #: The issue's standalone reproducer.
 _REPRO = {

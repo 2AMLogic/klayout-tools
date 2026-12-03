@@ -49,6 +49,7 @@
       "minItems": 1,
       "description": "Issue #8203. Present only when inline extraction applied layout.pin_source_cells: the cell names, sorted. Omitted otherwise. Replayed by --check --rerun."
     },
+    "abstract_cell_verification": {"$ref": "#/$defs/abstract_cell_verification"},
     "rename_declared_pins": {
       "type": "boolean",
       "const": true,
@@ -234,6 +235,49 @@
       },
       "additionalProperties": true
     },
+    "parent_net_row": {
+      "type": "array",
+      "description": "Labelled parent nets of abstracted cells, as {circuit, net} rows sorted by (circuit, net). An unbound row adds reason: 'circuit' when the reference has no circuit of that name, 'net' when that circuit has no net of that name, or 'ambiguous_layout_net' when disconnected layout nets carry the label.",
+      "items": {
+        "type": "object",
+        "required": ["circuit", "net"],
+        "properties": {
+          "circuit": {"type": "string"},
+          "net": {"type": "string"},
+          "reason": {"enum": ["circuit", "net", "ambiguous_layout_net"]}
+        },
+        "additionalProperties": true
+      }
+    },
+    "abstract_cell_verification": {
+      "type": "object",
+      "description": "klayout-runset engine only, when layout.abstract_cells abstracted at least one instance (issues #8427, #8560). Coverage disclosure of the boundary-only compare: interiors_verified and equivalent_parent_net_swaps_detected are always false. An overlay run (options.abstract_cell_name_binding: true) adds labelled_parent_net_swaps_detected -- true when at least one labelled parent net was bound, as provenance.runset.abstract_cell_name_binding.bound_parent_nets lists -- and unlabelled_equivalent_net_swaps_detected, always false. Two unlabelled equivalent parent nets can still swap undetected.",
+      "required": ["interiors_verified", "equivalent_parent_net_swaps_detected"],
+      "properties": {
+        "interiors_verified": {"const": false},
+        "equivalent_parent_net_swaps_detected": {"const": false},
+        "labelled_parent_net_swaps_detected": {"type": "boolean"},
+        "unlabelled_equivalent_net_swaps_detected": {"const": false}
+      },
+      "additionalProperties": true
+    },
+    "runset_provenance": {
+      "type": "object",
+      "description": "klayout-runset engine only: provenance.runset. comparison_mode names what produced the verdict -- 'foundry_runset' (the deck as installed, the default) or 'foundry_runset_plus_overlay' (issue #8560: the deck included, unmodified, behind klt's abstract-cell name-binding wrapper). An overlay run adds abstract_cell_name_binding. content_hash is always the foundry deck's own.",
+      "properties": {
+        "comparison_mode": {"enum": ["foundry_runset", "foundry_runset_plus_overlay"]},
+        "abstract_cell_name_binding": {
+          "type": "object",
+          "required": ["bound_parent_nets", "unbound_parent_nets"],
+          "properties": {
+            "bound_parent_nets": {"$ref": "#/$defs/parent_net_row"},
+            "unbound_parent_nets": {"$ref": "#/$defs/parent_net_row"}
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    },
     "name_pair": {
       "type": ["object", "null"],
       "description": "{layout, reference} names; either side may be null.",
@@ -403,7 +447,8 @@
             },
             "additionalProperties": true
           }
-        }
+        },
+        "runset": {"$ref": "#/$defs/runset_provenance"}
       },
       "additionalProperties": true
     },

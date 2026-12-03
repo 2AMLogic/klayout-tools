@@ -15,10 +15,15 @@ from __future__ import annotations
 
 import os
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .layers import LayersError, layers_report
 from .render_fit import geometry_dbox
+
+if TYPE_CHECKING:
+    import klayout.lay as lay
+
+_LayerNodes = dict[tuple[int, int], list["lay.LayerPropertiesNodeRef"]]
 
 #: Default render dimensions in pixels, chosen for gallery-thumbnail use.
 DEFAULT_WIDTH = 1024
@@ -191,25 +196,7 @@ def render_report(
     (but non-``None``) list, or ``bbox`` does not satisfy
     ``right > left and top > bottom``.
     """
-    if width <= 0 or height <= 0:
-        raise RenderError(f"invalid image size: {width}x{height}")
-    if not _BACKGROUND_RE.match(background):
-        raise RenderError(
-            f"invalid background color '{background}' (expected #rrggbb or #rgb)"
-        )
-    if fit not in FIT_MODES:
-        raise RenderError(
-            f"invalid fit mode '{fit}' (expected one of: {', '.join(FIT_MODES)})"
-        )
-    if layers is not None and not layers:
-        raise RenderError("--layers must contain at least one layer")
-    if bbox is not None:
-        bbox_left, bbox_bottom, bbox_right, bbox_top = bbox
-        if bbox_right <= bbox_left or bbox_top <= bbox_bottom:
-            raise RenderError(
-                "invalid --bbox: right/top must exceed left/bottom, got "
-                f"({bbox_left}, {bbox_bottom}, {bbox_right}, {bbox_top})"
-            )
+    _validate_render_args(width, height, background, fit, layers, bbox)
 
     try:
         report = layers_report(path, top=top)
@@ -232,97 +219,26 @@ def render_report(
     try:
         view.set_config("background-color", background)
         view.set_config("text-visible", "true" if labels else "false")
-        view.load_layout(path, 0)
+        view.load_layout(path, False)
     except Exception as exc:  # klayout raises RuntimeError for bad/unknown streams
         view.destroy()
         raise RenderError(f"could not read layout '{path}': {exc}") from exc
 
     try:
-        if top is not None:
-            # `layers_report(path, top=top)` above already validated `top`
-            # exists in this same stream, so this is not expected to fail --
-            # checked anyway (`cellview.cell is None` on an unknown name)
-            # rather than trusting that invariant silently, since a render
-            # against every cell in the stream instead of a nonexistent
-            # `--top` would be a silent wrong-answer, not a loud failure.
-            cellview = view.cellview(0)
-            cellview.set_cell_name(top)
-            if cellview.cell is None:
-                raise RenderError(f"top cell not found in stream: {top}")
-
-        view.add_missing_layers()
-        view.max_hier()
-        view.resize(width, height)
-        _set_viewport(view, bbox, fit)
-
-        actual_box = view.box()
-        actual_extent = {
-            "left": actual_box.left,
-            "bottom": actual_box.bottom,
-            "right": actual_box.right,
-            "top": actual_box.top,
-        }
-
-        nodes = []
-        it = view.begin_layers()
-        while not it.at_end():
-            nodes.append(it.current())
-            it.next()
-
-        if selected_pairs is not None:
-            # Restrict visibility to the requested layer set before the
-            # overview capture below, so the composite reflects the
-            # selection instead of leaking unrequested geometry (issue
-            # #673). With no selection, visibility is left exactly as
-            # `add_missing_layers()` set it up -- today's unchanged default
-            # (every layer visible).
-            for node in nodes:
-                node.visible = (
-                    node.source_layer,
-                    node.source_datatype,
-                ) in selected_pairs
-
-        # Capture the composite overview before switching to per-layer
-        # isolation below.
-        overview_path = os.path.join(resolved_output_dir, OVERVIEW_FILENAME)
-        try:
-            view.save_image(overview_path, width, height)
-        except Exception as exc:
-            raise RenderError(f"could not render overview: {exc}") from exc
-
-        for node in nodes:
-            node.visible = False
-
-        rendered: list[dict[str, Any]] = []
-        for entry in report["layers"]:
-            layer, datatype = entry["layer"], entry["datatype"]
-            is_selected = selected_pairs is None or (layer, datatype) in selected_pairs
-            if entry["shapes"] == 0 or not is_selected:
-                rendered.append({**entry, "path": None, "rendered": False})
-                continue
-
-            matches = [
-                node
-                for node in nodes
-                if node.source_layer == layer and node.source_datatype == datatype
-            ]
-            for node in matches:
-                node.visible = True
-
-            out_path = os.path.join(
-                resolved_output_dir, _layer_image_filename(layer, datatype)
-            )
-            try:
-                view.save_image(out_path, width, height)
-            except Exception as exc:
-                raise RenderError(
-                    f"could not render layer {layer}/{datatype}: {exc}"
-                ) from exc
-
-            for node in matches:
-                node.visible = False
-
-            rendered.append({**entry, "path": out_path, "rendered": True})
+        actual_extent = _prepare_view(view, top, width, height, bbox, fit)
+        nodes = _index_layer_nodes(view, selected_pairs)
+        overview_path = _render_overview(
+            view, nodes, resolved_output_dir, width, height
+        )
+        rendered = _render_per_layer(
+            view,
+            nodes,
+            report["layers"],
+            selected_pairs,
+            resolved_output_dir,
+            width,
+            height,
+        )
     finally:
         view.destroy()
 
@@ -356,6 +272,135 @@ def render_report(
         "fit": fit,
         "layers": rendered,
     }
+
+
+def _validate_render_args(
+    width: int,
+    height: int,
+    background: str,
+    fit: str,
+    layers: list[tuple[int, int]] | None,
+    bbox: tuple[float, float, float, float] | None,
+) -> None:
+    if width <= 0 or height <= 0:
+        raise RenderError(f"invalid image size: {width}x{height}")
+    if not _BACKGROUND_RE.match(background):
+        raise RenderError(
+            f"invalid background color '{background}' (expected #rrggbb or #rgb)"
+        )
+    if fit not in FIT_MODES:
+        raise RenderError(
+            f"invalid fit mode '{fit}' (expected one of: {', '.join(FIT_MODES)})"
+        )
+    if layers is not None and not layers:
+        raise RenderError("--layers must contain at least one layer")
+    if bbox is not None:
+        bbox_left, bbox_bottom, bbox_right, bbox_top = bbox
+        if bbox_right <= bbox_left or bbox_top <= bbox_bottom:
+            raise RenderError(
+                "invalid --bbox: right/top must exceed left/bottom, got "
+                f"({bbox_left}, {bbox_bottom}, {bbox_right}, {bbox_top})"
+            )
+
+
+def _prepare_view(
+    view: lay.LayoutView,
+    top: str | None,
+    width: int,
+    height: int,
+    bbox: tuple[float, float, float, float] | None,
+    fit: str,
+) -> dict[str, float]:
+    """Select the hierarchy and return the extent KLayout actually displays."""
+    if top is not None:
+        # `layers_report(path, top=top)` above already validated `top`
+        # exists in this same stream, so this is not expected to fail --
+        # checked anyway (`cellview.cell is None` on an unknown name)
+        # rather than trusting that invariant silently, since a render
+        # against every cell in the stream instead of a nonexistent
+        # `--top` would be a silent wrong-answer, not a loud failure.
+        cellview = view.cellview(0)
+        cellview.set_cell_name(top)
+        if cellview.cell is None:
+            raise RenderError(f"top cell not found in stream: {top}")
+
+    view.add_missing_layers()
+    view.max_hier()
+    view.resize(width, height)
+    _set_viewport(view, bbox, fit)
+
+    actual_box = view.box()
+    return {
+        "left": actual_box.left,
+        "bottom": actual_box.bottom,
+        "right": actual_box.right,
+        "top": actual_box.top,
+    }
+
+
+def _index_layer_nodes(
+    view: lay.LayoutView, selected: set[tuple[int, int]] | None
+) -> _LayerNodes:
+    """Group display nodes and apply the requested visibility for the overview."""
+    nodes: _LayerNodes = {}
+    it = view.begin_layers()
+    while not it.at_end():
+        node = it.current()
+        pair = (node.source_layer, node.source_datatype)
+        nodes.setdefault(pair, []).append(node)
+        if selected is not None:
+            node.visible = pair in selected
+        it.next()
+    return nodes
+
+
+def _save_image(
+    view: lay.LayoutView, path: str, width: int, height: int, subject: str
+) -> None:
+    try:
+        view.save_image(path, width, height)
+    except Exception as exc:
+        raise RenderError(f"could not render {subject}: {exc}") from exc
+
+
+def _render_overview(
+    view: lay.LayoutView, nodes: _LayerNodes, output_dir: str, width: int, height: int
+) -> str:
+    path = os.path.join(output_dir, OVERVIEW_FILENAME)
+    _save_image(view, path, width, height, "overview")
+    # Start each per-layer capture with only its own display nodes visible.
+    for matches in nodes.values():
+        for node in matches:
+            node.visible = False
+    return path
+
+
+def _render_per_layer(
+    view: lay.LayoutView,
+    nodes: _LayerNodes,
+    entries: list[dict[str, Any]],
+    selected: set[tuple[int, int]] | None,
+    output_dir: str,
+    width: int,
+    height: int,
+) -> list[dict[str, Any]]:
+    rendered = []
+    for entry in entries:
+        pair = (entry["layer"], entry["datatype"])
+        if entry["shapes"] == 0 or (selected is not None and pair not in selected):
+            rendered.append({**entry, "path": None, "rendered": False})
+            continue
+        matches = nodes.get(pair, [])
+        for node in matches:
+            node.visible = True
+
+        layer, datatype = pair
+        path = os.path.join(output_dir, _layer_image_filename(layer, datatype))
+        _save_image(view, path, width, height, f"layer {layer}/{datatype}")
+        for node in matches:
+            node.visible = False
+        rendered.append({**entry, "path": path, "rendered": True})
+    return rendered
 
 
 def _set_viewport(

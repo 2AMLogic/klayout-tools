@@ -1,85 +1,29 @@
-"""Recover a capacitor device's real device-class name across a
-``klt extract``-written, bare-``C``-card SPICE round trip (issue #1876).
+"""Recover device classes a SPICE round trip loses, so ``klt lvs`` can still
+compare them by name.
 
-**Background.** Issue #1558 stopped ``klt extract -o netlist.spice`` from
-writing an unbound capacitor's device-class name as a trailing (4th) token
-on its ``C`` card (``C$1 a b 1.19e-13 <class>``), because ngspice's native
-``C``-element parser reads that token as a required capacitor ``.model``
-reference -- and no deck's internal capacitor-class label is a real
-``.model``/``.subckt`` name. The card is now bare and value-only
-(``C$1 a b 1.19e-13``), simulatable, but with nothing in the card's text
-for ``kdb.NetlistSpiceReader`` to recover the class from on read-back --
-it registers the device under KLayout's generic/anonymous capacitor class
-(name ``"CAP"``) instead, breaking ``klt lvs``'s name-based device-class
-correspondence whenever the *other* side of the compare (a hand-authored/
-schematic-derived reference, or a pre-#1558 ``klt``-extracted layout
-netlist) names the class explicitly.
+* **Bare ``C`` cards (issue #1876).** ``klt extract`` writes an unbound
+  capacitor's card value-only (issue #1558), so the card itself carries no
+  class. :func:`parse_capacitor_class_comments` finds the ``* device instance
+  <name> ... <class>`` comment KLayout's own writer emits ahead of every
+  device card, and :func:`make_capacitor_class_recovery_reader` reattaches
+  that class on read-back. Without a well-formed comment (a hand-edited file)
+  the device falls back to KLayout's generic ``CAP`` class, as before.
+* **Deck-backed ``X`` cards.** A class with no SPICE element letter is
+  written as a subcircuit call, which a plain reader compares as an abstract
+  circuit by name rather than as a device. Given a resolved deck, the same
+  reader recognises three families -- a MoM capacitor (issue #1942,
+  :func:`custom_device_classes_for_deck`), a drawn resistor (issue #1157,
+  :func:`~klayout_tools.netlist_resistor_recovery.resistor_classes_for_deck`)
+  and a spiral inductor (issue #6726,
+  :func:`~klayout_tools.netlist_inductor_recovery.inductor_classes_for_deck`)
+  -- and builds a real device that joins the ordinary device-level compare. A
+  ``.subckt`` the netlist itself defines takes precedence (issue #5665): a
+  defined name is a real circuit, never a device model.
 
-**The fix.** ``kdb.NetlistSpiceWriter`` itself (not ``klt`` code) already
-emits one ``* device instance <name> <transform...> <x,y> [<class>]``
-comment line immediately before *every* device card it writes, trailing
-class name included -- see
-:func:`klayout_tools.pdk_models.create_model_binding_delegate`'s own
-docstring; ``tests/test_extract.py`` locks the exact comment text. This
-module scans a SPICE netlist's own
-text for that comment (:func:`parse_capacitor_class_comments`) and builds a
-``kdb.NetlistSpiceReaderDelegate``-backed reader
-(:func:`make_capacitor_class_recovery_reader`) that reattaches the recovered
-class to an otherwise-bare ``C`` card's device -- instead of falling back to
-KLayout's generic ``CAP`` class -- while deferring every other device/card to
-KLayout's own default reading behaviour, byte-for-byte unchanged.
-
-A missing or malformed comment (a hand-edited file, or a bare ``C`` card
-KLayout's own writer -- not ``klt`` -- produced with no preceding
-device-instance comment) degrades gracefully: the device reads as the
-generic ``CAP`` class, as it did before this module existed. This never
-changes what is written to disk -- only how ``klt`` re-reads a netlist for
-``klt lvs``'s pre-extracted ``layout.netlist`` and reference reads; the
-#1558 card format is unaffected.
-
-**Custom device classes round-tripped as ``X`` subcircuit calls (issue
-#1942).** A device class ``klt extract`` recognises through a custom
-``kdb.GenericDeviceExtractor`` -- today, exactly
-:class:`~klayout_tools.decks.MomCapacitorDevice` (IHP's ``cap_cmomi``/
-``cap_cmomf`` MoM capacitors, issue #1466) -- has no native SPICE element
-letter (it is not MOS/resistor/capacitor/bipolar/diode-shaped), so
-``kdb.NetlistSpiceWriter`` writes it as an ``X`` subcircuit-call card (e.g.
-``XD_$1 A B cap_cmomi W=1U L=2U`` -- unit-suffixed and ``PARAMS:``-free as
-of issue #2355; the ``PARAMS:`` separator is still accepted on read, since
-KLayout's own reader treats it as an optional no-op token). Read back
-through a plain ``kdb.NetlistSpiceReader()``, an ``X`` card naming an
-undefined subcircuit synthesises an *abstract circuit* whose parameters
-are baked into its mangled name (``CAP_CMOMI(L=2U,W=1U)``) -- compared by
-that name string, never as a device: invisible to the census and
-``options.parameter_tolerance``, and any mismatch degrades to a generic
-``circuit could not be matched`` triple.
-
-:func:`custom_device_classes_for_deck` reads the same
-``ExtractionDeck.mom_capacitors`` table :func:`klayout_tools.extract
-._build_mom_capacitor_extractor` (the layout-extraction side) registers its
-device classes from, and :func:`make_capacitor_class_recovery_reader`'s
-``custom_device_classes`` parameter wires a ``wants_subcircuit``/``element``
-override that recognises an ``X`` card naming one of those classes and
-creates a real :class:`~klayout.db.Device` of a
-:func:`klayout_tools.extract.mom_capacitor_device_class`-shaped
-``DeviceClass`` instead -- so both sides of a compare (a pre-extracted
-``layout.netlist`` with ``layout.deck`` given, and a ``reference.netlist``
-with ``reference.deck`` given) recognise the identical device class for the
-identical name, and the device participates in ``klt lvs``'s ordinary
-device-level compare (census, ``parameter_tolerance``, named
-``device.unmatched``/``device.property`` mismatches) like an M/R/C/D card
-already does. Without a resolved deck on that side, this recognition cannot
-run -- the ``X`` card still degrades to the pre-#1942 abstract-circuit
-fallback described above; see ``docs/cli/lvs.md``'s "Custom device
-classes" section.
-
-**Drawn-resistor classes round-tripped as ``X`` subcircuit calls (issue
-#1157).** A 3-terminal (bulk-bearing) drawn-resistor class is likewise an
-``X`` call; :func:`~klayout_tools.netlist_resistor_recovery
-.resistor_classes_for_deck` and :func:`make_capacitor_class_recovery_reader`'s
-``resistor_classes`` parameter recover it the same way, and it yields to a
-``.subckt`` name the text itself defines (issue #5665) like the MoM claim does
--- see :mod:`klayout_tools.netlist_resistor_recovery`.
+Nothing here changes what is written, only how ``klt lvs`` re-reads a
+netlist. Card examples and history live in ``docs/cli/lvs.md``: "Custom
+device classes round-tripped through an ``X`` card" and the ``layout``
+shapes' "Capacitor device-class recovery" note.
 """
 
 from __future__ import annotations

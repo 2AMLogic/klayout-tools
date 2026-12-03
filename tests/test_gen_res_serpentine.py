@@ -78,7 +78,7 @@ def _region(gds, role):
     layout = kdb.Layout()
     layout.read(str(gds))
     top = layout.top_cell()
-    pair = gen._PDK_ROLE_LAYERS["sky130"][role]
+    pair = gen.PDK_ROLE_LAYERS["sky130"][role]
     return kdb.Region(top.begin_shapes_rec(layout.layer(*pair))).merged(), layout.dbu
 
 

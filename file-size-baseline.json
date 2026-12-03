@@ -348,10 +348,6 @@
       "lines": 521
     },
     {
-      "path": "src/klayout_tools/mom.py",
-      "lines": 716
-    },
-    {
       "path": "src/klayout_tools/netlist_batch.py",
       "lines": 649
     },
@@ -518,10 +514,6 @@
     {
       "path": "src/klayout_tools/tap_distance.py",
       "lines": 589
-    },
-    {
-      "path": "src/klayout_tools/yield_analysis.py",
-      "lines": 1232
     },
     {
       "path": "src/klayout_tools/yield_campaign.py",

@@ -1,7 +1,7 @@
 """``klt artifact`` argument parser, split out of :mod:`parser` (per-file size
 ratchet, issue #5464) so the ``verify --local`` wiring (issue #5591) could land
 without growing :mod:`parser` past its ceiling -- the same move
-:mod:`parser_pex` made for ``klt pex``. Parser-wide helpers are callables the
+:mod:`parsers.pex` made for ``klt pex``. Parser-wide helpers are callables the
 caller passes in, so this module never imports :mod:`parser` back.
 
 The verb's logic lives in :mod:`klayout_tools.artifact_objects`,

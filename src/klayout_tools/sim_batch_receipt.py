@@ -177,6 +177,25 @@ def _records_closure(
     return netlist_closure is not None and recorded == list(netlist_closure)
 
 
+def _unverifiable_closure_details(recorded: Any) -> list[str]:
+    """The unverifiable entries of a receipt's recorded ``netlist_closure``
+    (issue #8697): the directives left to the executing host and the
+    unresolvable closures ``sim_checkpoint.netlist_closure_key`` keys under a
+    fresh nonce, so they match no later run -- not even an unchanged deck.
+    A malformed value has none to name."""
+    if not isinstance(recorded, list):
+        return []
+    details: list[str] = []
+    for entry in recorded:
+        if not isinstance(entry, dict):
+            continue
+        if "host_resolved" in entry:
+            details.append(f"{entry['host_resolved']!r} ({entry.get('reason')})")
+        elif "unresolved" in entry:
+            details.append(f"unresolved: {entry['unresolved']}")
+    return details
+
+
 def check_attach_receipt(
     artifacts_dir: str,
     job_id: str,
@@ -189,7 +208,10 @@ def check_attach_receipt(
     unreadable one, or one for a different job id -> proceed unchanged.
 
     Returns whether the receipt recorded the supplied include-closure key
-    (issue #8400) -- ``False`` whenever it records nothing this run can vouch for."""
+    (issue #8400) -- ``False`` whenever it records nothing this run can vouch
+    for. A recorded closure holding entries no later run can re-match (issue
+    #8697) refuses with a diagnostic that names them rather than claiming an
+    edit, since restoring files on disk can never satisfy their nonce."""
     from . import sim_batch
 
     receipt = _read_receipt(artifacts_dir)
@@ -217,6 +239,15 @@ def check_attach_receipt(
             code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
         )
     if "netlist_closure" in receipt and not _records_closure(receipt, netlist_closure):
+        unverifiable = _unverifiable_closure_details(receipt["netlist_closure"])
+        if unverifiable:
+            raise SimError(
+                f"--attach {job_id}: cannot verify the submitted include closure "
+                f"on this host (receipt {path} recorded unverifiable include "
+                f"entries, keyed to never match a later run): "
+                f"{'; '.join(unverifiable)}",
+                code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+            )
         raise SimError(
             f"--attach {job_id}: the netlist's include closure differs from the "
             f"submitted one (receipt {path} records netlist_closure "

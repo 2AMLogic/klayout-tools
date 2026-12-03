@@ -89,11 +89,6 @@
       "complexity": 12
     },
     {
-      "file": "src/klayout_tools/cli/mom_cmd.py",
-      "function": "_print_text",
-      "complexity": 14
-    },
-    {
       "file": "src/klayout_tools/cli/sim_cmd.py",
       "function": "_print_text",
       "complexity": 15
@@ -202,11 +197,6 @@
       "file": "src/klayout_tools/functional_verification_sdf.py",
       "function": "_split_sdf_bus_port_interconnects",
       "complexity": 12
-    },
-    {
-      "file": "src/klayout_tools/gen.py",
-      "function": "_coerce_param",
-      "complexity": 11
     },
     {
       "file": "src/klayout_tools/gen.py",
@@ -419,11 +409,6 @@
       "complexity": 12
     },
     {
-      "file": "src/klayout_tools/mom.py",
-      "function": "run_mom",
-      "complexity": 11
-    },
-    {
       "file": "src/klayout_tools/netlist_normalize.py",
       "function": "tokenize",
       "complexity": 11
@@ -462,11 +447,6 @@
       "file": "src/klayout_tools/post_route_sta.py",
       "function": "run_sta",
       "complexity": 16
-    },
-    {
-      "file": "src/klayout_tools/render.py",
-      "function": "render_report",
-      "complexity": 21
     },
     {
       "file": "src/klayout_tools/restructure.py",
@@ -532,21 +512,6 @@
       "file": "src/klayout_tools/synthesize.py",
       "function": "run_synthesize",
       "complexity": 16
-    },
-    {
-      "file": "src/klayout_tools/yield_analysis.py",
-      "function": "_measurements_from_sim_report",
-      "complexity": 13
-    },
-    {
-      "file": "src/klayout_tools/yield_analysis.py",
-      "function": "run_yield",
-      "complexity": 11
-    },
-    {
-      "file": "src/klayout_tools/yield_sampling_fields.py",
-      "function": "_sampling_from",
-      "complexity": 12
     },
     {
       "file": "tests/helpers/extract_klayout_oracle.py",
