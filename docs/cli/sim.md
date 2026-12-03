@@ -12707,10 +12707,17 @@ pin the closure:
   with `error.code: "resume_fingerprint_mismatch"` (exit `1`) before any
   poll, collection or launch -- the same refusal, and the same remedy
   (restore the original files), as an edited top deck. An unchanged closure
-  collects with zero launches. `--resume` applies the same rule to implicit
-  reuse: a changed closure submits afresh and grades the edited deck instead
-  of re-attaching. Attach captures the source and staged inputs before polling.
-  Resume takes receipt evidence from the receipt that selected the job.
+  collects with zero launches. A receipt whose closure holds unverifiable
+  entries refuses with the same `error.code` but a different diagnostic,
+  whether or not verified digests sit beside them (issue
+  [#8697](https://github.com/2AMLogic/klayout-tools/issues/8697)): it states
+  that `--attach` cannot verify the closure on this host and names each
+  `host_resolved` / `unresolved` entry, since those are keyed to never match
+  a later run -- restoring files cannot change that. `--resume` applies the
+  same rule to implicit reuse: a changed closure submits afresh and grades the
+  edited deck instead of re-attaching. Attach captures the source and staged
+  inputs before polling. Resume takes receipt evidence from the receipt that
+  selected the job.
 - **The runner's report decides when the receipt cannot.** No receipt (an
   empty artifacts dir, one for another job), an unreadable one, or one
   predating the field lets collection proceed under the existing rules. If
