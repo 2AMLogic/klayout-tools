@@ -14,15 +14,11 @@ from test_gen_compose import _isolate as _isolate
 MET1, LI1 = (68, 20), (67, 20)
 
 
-def _compose_cell_strips(tmp_path, specs, connectivity, *, extra_strips=None):
-    """Hand-drawn ``blocks[].cell`` strips with declared ports, composed and
-    extracted -- the fixture shape issue #7325's reproducer established.
+def _cell_strip_request(tmp_path, specs, connectivity, *, extra_strips=None):
+    """Hand-drawn ``blocks[].cell`` strips with declared ports on sky130A.
 
-    An empty sky130A root keeps every deck spacing rule unresolved, so the
-    only rejection these tests can produce is an electrical-contact one.
     ``specs`` maps a block id to ``(layer, box, port_xy, direction_deg,
-    origin)``; every net routes against the same metal2/metal3 request
-    defaults the reproducer used.
+    origin)``. The request defaults to a 0.14um-wide met1 route.
     """
     layout = kdb.Layout()
     layout.dbu = 0.001
@@ -56,25 +52,29 @@ def _compose_cell_strips(tmp_path, specs, connectivity, *, extra_strips=None):
     layout.write(str(library))
     (tmp_path / "pdk" / "sky130A" / "libs.tech").mkdir(parents=True)
     output = str(tmp_path / "top.gds")
-    result = compose(
-        {
-            "pdk": {"variant": "sky130A", "root": str(tmp_path / "pdk")},
-            "blocks": blocks,
-            "placement": {
-                "strategy": "explicit",
-                "order": list(specs),
-                "origins_um": {
-                    name: {"x": origin[0], "y": origin[1]}
-                    for name, (_l, _b, _p, _d, origin) in specs.items()
-                },
+    return {
+        "pdk": {"variant": "sky130A", "root": str(tmp_path / "pdk")},
+        "blocks": blocks,
+        "placement": {
+            "strategy": "explicit",
+            "order": list(specs),
+            "origins_um": {
+                name: {"x": origin[0], "y": origin[1]}
+                for name, (_l, _b, _p, _d, origin) in specs.items()
             },
-            "connectivity": connectivity,
-            "routing": {"layer_role": "metal2", "width_um": 0.14},
-            "options": {"cell_name": "top", "output": output},
         },
-        request_dir=str(tmp_path),
+        "connectivity": connectivity,
+        "routing": {"layer_role": "metal2", "width_um": 0.14},
+        "options": {"cell_name": "top", "output": output},
+    }
+
+
+def _compose_cell_strips(tmp_path, specs, connectivity, *, extra_strips=None):
+    request = _cell_strip_request(
+        tmp_path, specs, connectivity, extra_strips=extra_strips
     )
-    return result, run_extract(output, "sky130", top="top")
+    result = compose(request, request_dir=str(tmp_path))
+    return result, run_extract(request["options"]["output"], "sky130", top="top")
 
 
 def _net_b_on_metal3():
