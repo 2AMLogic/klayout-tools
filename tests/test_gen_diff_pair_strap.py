@@ -233,7 +233,15 @@ def test_gen_list_documents_strap_splits():
     report = list_generators()
     generator = next(g for g in report["generators"] if g["name"] == "diff_pair")
     strap = next(p for p in generator["params"] if p["name"] == "strap_splits")
-    assert "strap" in strap["description"].lower()
+    description = strap["description"].lower()
+    assert "strap" in description
+    assert "sky130" in description
+    assert "gate_contact" in description
+    assert "at least 0.42 µm" in description
+    assert "below 2.35 µm" in description
+    assert "channel below the pads" in description
+    assert "at 2.35 µm and above" in description
+    assert "within the pad height" in description
 
 
 # --- DRC + extraction (issue #5557's acceptance matrix) ------------------------
