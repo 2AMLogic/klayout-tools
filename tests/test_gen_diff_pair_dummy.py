@@ -265,6 +265,23 @@ def test_implant_and_well_cover_dummies(tmp_path, pdk_root):
 # --- strap_splits --------------------------------------------------------------
 
 
+@pytest.mark.parametrize("w_um", [1.0, 2.35])
+def test_strapped_dummy_diffusion_aligns_with_active_rows(tmp_path, pdk_root, w_um):
+    params = {**_REPRO, "w_um": w_um, "strap_splits": True, "add_guard_ring": False}
+    _gen(tmp_path, pdk_root, params, "aligned")
+    layout = _read(tmp_path / "aligned.gds")
+    # Outer columns are dummies, inner columns are active splits. Compare
+    # both diffusion edges in database units, independently for each row.
+    columns = {}
+    for shape in _region(layout, _SKY["active"]).each():
+        box = shape.bbox()
+        columns.setdefault(box.left, []).append((box.bottom, box.top))
+    assert len(columns) == 4
+    left, inner_left, inner_right, right = [sorted(columns[x]) for x in sorted(columns)]
+    assert len(inner_left) == 2 and inner_left[0][1] < inner_left[1][0]
+    assert left == inner_left == inner_right == right
+
+
 def test_strapped_pair_with_dummies_straps_only_active_devices(tmp_path, pdk_root):
     params = {
         "w_um": 3.0,

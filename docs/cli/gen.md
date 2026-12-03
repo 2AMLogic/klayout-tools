@@ -2168,12 +2168,32 @@ margins, the rows grow by the gate-pad growth, and the automatically-sized
 ring, tap pads and well box follow). Constraints, all enforced as clean
 errors: `gate_contact` is required (the gate strap lands on the gate pads'
 local metal — a bare-poly gate has nothing to strap onto), `w_um` must be at
-least the four S/D tracks' floor (`2.35` µm), and the family must be one the
-strapped geometry is verified on (`sky130` — any other family is rejected
-before any geometry is drawn, never drawn unverified). `splits=1` draws no
+least `0.42` µm (the unit's own structural floor — the smallest S/D pad that
+encloses its contact; anything narrower has no legal landing and is refused),
+and the family must be one the strapped geometry is verified on (`sky130` —
+any other family is rejected before any geometry is drawn, never drawn
+unverified). `splits=1` draws no
 strap rails beyond the single pads it has but still reports the same
 device-level names, so a caller's port list shape does not change with the
 split count.
+
+*Narrow devices (issue #8610).* At `w_um >= 2.35` µm the four S/D strap
+tracks sit centred inside the S/D pads' height — the placement every
+previously-supported width keeps unchanged. Below `2.35` µm the four tracks
+move into a 2.12 µm *channel* under each row's pads (row 0's at the bottom of
+the core, row 1's in the inter-row band, clear of row 0's gate rails), and
+every S/D pad grows an li1 stub down to its own rail, which carries that net's
+mcon. The met1 rails cross the other nets' li1 stubs without connecting, the
+track/lane assignment and port x anchors are the centred placement's, and
+the report still carries the same six device-level ports; the cell is taller
+by the two channels (the ring, tap pads and well box follow), and
+`drc_hints.notes` says so. Measured on sky130A (gate contacts, HVI nfet,
+`l_um=0.5`, `splits=2`, with and without the guard ring): `w_um` 0.42, 0.5,
+1.0, 2.0 and 2.35 are each clean under the curated `sky130` DRC deck and
+extract four devices on two legs with six distinct S/D/G nets; odd `splits`
+and pfet are covered at 1.0 and 0.42 µm. `0.42` µm is therefore the floor —
+the 0.5 µm case needs no special handling.
+`layout-plan execute`'s automatic strapping uses the same `0.42` µm floor.
 
 **Flanking dummy columns (`dummy`, `dummy_ports`; issue #8609).** `dummy: N`
 adds `N` unit devices on each side of *both* rows, at the resolved column
@@ -2245,7 +2265,7 @@ above for why, and the hand-drawn-recipe workaround.
 | `flavor`           | string | `"nfet"`| Device flavor: `"nfet"` (no additional well drawn) or `"pfet"` (device pair enclosed in a well on PDK families that check one). Must be `"nfet"` or `"pfet"`. |
 | `voltage_flavor`   | string | `""`    | Optional medium-voltage/thick-oxide device-class marker — same semantics as `mos_array`'s own `voltage_flavor` above. `"medium_voltage"` resolves on `gf180mcu`, `"hv"` resolves on `ihp-sg13g2`/`ihp-sg13cmos5l`, `"hvi"`/`"lvt"`/`"native"`/`"nvt"` resolve on `sky130`; an unrecognised name on a family with a voltage-flavour table raises an error (exit 1) listing the accepted names (a family with no table falls back to `drc_hints.notes`). |
 | `gate_contact`     | bool   | `false` | Draw a contact + local-metal pad on each gate landing pad and report `*_G` on the `metal` role instead of `poly` — see `mos_array`'s equivalent note above. Grows each device row (and the automatically-sized guard ring with it) by `0.4` µm. |
-| `strap_splits`     | bool   | `false` | Strap each device's `splits` sub-instances together in-cell on the second routing plane (met1 via mcon on sky130) and report one `S`/`D`/`G` port triple per device on the strap rails instead of one triple per sub-instance — see "Strapping the splits" above. Requires `gate_contact`, `w_um` >= the S/D track floor, and a verified family (`sky130`); anything else is rejected with a named error, never drawn unverified. |
+| `strap_splits`     | bool   | `false` | Strap each device's `splits` sub-instances together in-cell on the second routing plane (met1 via mcon on sky130) and report one `S`/`D`/`G` port triple per device on the strap rails instead of one triple per sub-instance — see "Strapping the splits" above. Requires `gate_contact`, `w_um` >= 0.42 µm (below 2.35 µm the S/D rails ride a channel under the pads), and a verified family (`sky130`); anything else is rejected with a named error, never drawn unverified. |
 | `dummy`            | int    | `0`     | Dummy unit-device columns on each side of both rows, at the resolved column pitch, gate-covered by the PDK dummy marker — see "Flanking dummy columns" above. Must be `>= 0`. |
 | `dummy_ports`      | bool   | `false` | Report each dummy's terminals as `D<k>_S`/`D<k>_D`/`D<k>_G` (`k` from `0`, row-major, left to right). `false` reports only the active devices' ports. |
 

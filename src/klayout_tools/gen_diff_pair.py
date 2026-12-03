@@ -19,6 +19,7 @@ from .gen_diff_pair_strap import (
     _STRAP_MARGIN_LEFT_UM,
     _STRAP_MARGIN_RIGHT_UM,
     _strap_layout_um,
+    _strap_sd_channel_um,
 )
 
 
@@ -85,11 +86,15 @@ def _diff_pair_layout(
     right by the trunk margin, and reports its geometry under ``"strap"``;
     see :mod:`klayout_tools.gen_diff_pair_strap` for the geometry and
     :func:`_strap_layout_um` for the box computation. Requires
-    ``gate_contact`` (the gate strap lands on the gate pads' local metal)
-    and ``w_um >= STRAP_MIN_W_UM`` (the four S/D tracks must fit the pads);
-    ``_diff_pair_validate`` enforces both, and
+    ``gate_contact`` (the gate strap lands on the gate pads' local metal);
+    ``_diff_pair_validate`` enforces it, and
     ``_diff_pair_layer_params`` rejects every family but the verified one
-    before any geometry is drawn. ``strap_grid_um`` is the family's
+    before any geometry is drawn. Below :data:`STRAP_MIN_W_UM` the four
+    S/D tracks cannot sit inside the pads, so they ride a channel under
+    each row's pads instead (issue #8610, :func:`_strap_sd_channel_um`):
+    the checkerboard is lifted by the channel height and the row pitch
+    grows by it, so the guard ring, tap pads and well box follow the grown
+    core through the same arithmetic. ``strap_grid_um`` is the family's
     manufacturing grid for the strap's track/lane centres (0.0 -- no
     snapping -- only when the caller cannot resolve one; the harness and
     the report path always pass the deck-resolved grid).
@@ -141,7 +146,11 @@ def _diff_pair_layout(
         gate_pad_growth_um=gate_pad_growth_um,
     )
     min_col_pitch = unit["total_len_um"] + MIN_SAME_LAYER_SPACING_UM
-    row_pitch = unit["bbox_height_um"] + row_spacing_um
+    # The S/D channel (issue #8610) is 0.0 unless strapped and narrower than
+    # STRAP_MIN_W_UM: it lifts the checkerboard and grows the row pitch by
+    # the same amount, so row 1's channel lands in the inter-row band.
+    sd_channel_um = _strap_sd_channel_um(w_um, strap_splits)
+    row_pitch = unit["bbox_height_um"] + row_spacing_um + sd_channel_um
     col_pitch, pitch_x_clamped = _clamp_pitch_override(pitch_x_um, min_col_pitch)
 
     dummy_ext_um = dummy * col_pitch
@@ -151,7 +160,10 @@ def _diff_pair_layout(
     counts = {"A": 0, "B": 0}
     cells = []
     strap_shift_um = left_ext_um
+    dummy_cells = []
+    dummy_cols = [*range(-dummy, 0), *range(splits, splits + dummy)]
     for row in range(2):
+        row_y0_um = sd_channel_um + row * row_pitch
         for col in range(splits):
             label = "A" if (row + col) % 2 == 0 else "B"
             counts[label] += 1
@@ -162,22 +174,18 @@ def _diff_pair_layout(
                     "label": label,
                     "n": counts[label],
                     "x0_um": col * col_pitch + strap_shift_um,
-                    "y0_um": row * row_pitch,
+                    "y0_um": row_y0_um,
                 }
             )
 
-    # Flanking dummy columns (#8609), row-major and left-to-right -- the
-    # order `D<k>` ports are numbered in.
-    dummy_cells = []
-    for row in range(2):
-        dummy_cols = list(range(-dummy, 0)) + list(range(splits, splits + dummy))
+        # Dummy ports are numbered row-major, left to right.
         for col in dummy_cols:
             dummy_cells.append(
                 {
                     "row": row,
                     "col": col,
                     "x0_um": col * col_pitch + strap_shift_um,
-                    "y0_um": row * row_pitch,
+                    "y0_um": row_y0_um,
                 }
             )
 
@@ -194,10 +202,12 @@ def _diff_pair_layout(
         strap = _strap_layout_um(
             unit,
             cells,
-            row_pitch,
             g_cy - pad_half_um - gate_pad_growth_um / 2,
             g_cy + pad_half_um + gate_pad_growth_um / 2,
             strap_grid_um,
+            sd_channel_um,
+            # The S/D stubs are the pads' own width (issue #8610).
+            pad_half_um,
         )
 
     ring = None
@@ -230,6 +240,7 @@ def _diff_pair_layout(
         "row_pitch_um": row_pitch,
         "core_w_um": core_w,
         "core_h_um": core_h,
+        "strap_sd_channel_um": sd_channel_um,
         "ring": ring,
         "ring_offset_um": ring_offset,
         "tap_pads": tap_pads,
