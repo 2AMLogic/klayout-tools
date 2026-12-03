@@ -1,7 +1,7 @@
 """``klt functional-verification`` argument parser, split out of :mod:`parser`
 (per-file size ratchet) so the ``--mutations`` help example (issue #5679) could
 land without growing :mod:`parser` past its ceiling -- the same move
-:mod:`parser_sim` made for ``klt sim`` and :mod:`parser_artifact` for
+:mod:`klayout_tools.cli.parsers.sim` made for ``klt sim`` and :mod:`parser_artifact` for
 ``klt artifact``. Parser-wide helpers are callables the caller passes in, so
 this module never imports :mod:`parser` back.
 

@@ -50,6 +50,13 @@ def _print_coverage_gaps(coverage: dict) -> None:
             f"warning: {len(unmodeled)} foundry rule(s) not enforced by this "
             f"deck: {_abbreviate(unmodeled)} (see coverage.unmodeled_rules)"
         )
+    # Issue #8663: the abbreviated list above can elide a whole family of
+    # checks, so each deck-declared note states that family in words.
+    for note in coverage.get("unmodeled_notes") or []:
+        print(
+            f"warning: {note['description']} "
+            f"(rules: {', '.join(note['rules'])}; see coverage.unmodeled_notes)"
+        )
 
 
 def _print_coverage_assertion(assertion: dict | None) -> None:
@@ -75,6 +82,11 @@ def _print_coverage_assertion(assertion: dict | None) -> None:
             f"({assertion.get('expected')} expected, "
             f"{assertion.get('observed')} declared)"
         )
+    if "omitted_decks" in assertion:  # issue #8338
+        omitted = assertion["omitted_decks"]
+        print("  omitted decks: " + (", ".join(omitted) if omitted else "unknown"))
+    if assertion.get("unsatisfied_reason"):
+        print(f"  reason: {assertion['unsatisfied_reason']}")
 
 
 def _print_rule_selection(selection: dict | None) -> None:

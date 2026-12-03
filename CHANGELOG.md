@@ -14,6 +14,96 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`klt layout-plan` accepts an explicit `null` for `rows[].spacing_um`**
+  (issue #8660, 2026-12-02, additive — no `schema_version` change): the
+  normalized plan has echoed an omitted `spacing_um` as `null` since #8613,
+  but the request parser refused that `null` (`request.rows[N].spacing_um
+  must be a number`, exit 2) while the same row's `margin_um: null` was
+  accepted, so a response's `rows[]` could not be copied back into a
+  request. Omission and `null` now mean the same thing for both fields —
+  derive the gap at execute time — and a number, including `0.0`, still
+  overrides it. `docs/schemas/layout-plan-request.schema.json` admits
+  `number | null` for both `spacing_um` and `margin_um` (the latter was
+  already accepted by the parser but rejected by the published schema),
+  keeping `minimum: 0`. Strings, booleans and negative numbers remain usage
+  errors.
+
+- **`klt layout-plan execute` derives a `cap_array` group's plate from the
+  netlist capacitor** (issue #8615, 2026-12-02, no JSON shape change —
+  `resolved_params` and `warnings[]` gain values, no new fields): the digest
+  carries a capacitor as `A`/`P` (plate area/perimeter), not `W`/`L`, so a
+  `W=9 L=9` MIM capacitor drew the generator's 5 x 5 µm default (25 µm² for
+  an 81 µm² device) with `resolved_params: {"num": 1}`, no warning, and a
+  default `klt lvs` `match` (`A`/`P` are secondary parameters).
+  `plate_w_um`/`plate_h_um` are now solved from `A`/`P`, the larger root
+  always `plate_w_um`; a `params.plate_*` override still wins and is flagged
+  as a divergence. A capacitor whose `A`/`P` are `0.0`/absent or admit no
+  rectangle keeps the generator default with a `warnings[]` entry naming it,
+  as does a `connect: "parallel"`/`stack: 2` bank (its netlist device is the
+  whole bank, not a unit).
+
+- **`klt sim --resume` leaves a shard map `--attach` can read** (issue #8440,
+  2026-12-02, no JSON shape change — `batch-shards.json` `schema_version`
+  unchanged): a resumed sharded `batch` run re-split the outstanding units into
+  replacement shards that took indices `0..hosts-1` and overwrote the entries of
+  the shards it had just harvested. The map then described part of the request,
+  so `--attach <batch-shards.json> --collect-partial` given the original request
+  recovered none of the completed units (all `lost_shard`), and a second
+  interruption lost the record of the shards that had finished. The map now
+  keeps the harvested shards after the replacement ones, and `--attach` groups
+  shards by each entry's recorded `units` (checked against `units_sha256`)
+  instead of slicing the request by `hosts`, so contiguous and scattered
+  completed shards are both recovered, in request order, with nothing submitted.
+  `hosts` counts every listed shard; an unresumed map reads exactly as before.
+
+- **`klt sim --resume` / `--attach` no longer reuse Monte Carlo samples drawn
+  from another seed** (issue #8390, 2026-11-30, no JSON shape change — `klt
+  sim` `schema_version` unchanged): the resume fingerprint keyed the corner
+  ids and `seed_scope`/`seed_mode` but not the drawn seeds, so a request
+  differing only in `monte_carlo.seed` matched a checkpoint or shard map
+  written at the old seed. Then `checkpoint.json` reuse, the `--resume`
+  harvest of a retained `batch-shards.json` and `--attach <batch-shards.json>`
+  (on a blocking run's map, which has no `request_sha256`) returned the old
+  seed's samples. The fingerprint now also carries a digest of every MC
+  sample's drawn `process_seed`/`mismatch_seed`/`rndseed`. A changed seed makes
+  a local checkpoint count as absent (fresh run). A shard map is refused with
+  `resume_fingerprint_mismatch` before any collect. Non-MC fingerprints are
+  byte-identical. **One-time cost:** an MC checkpoint or shard map written
+  before this change no longer matches and cannot be resumed.
+- **`klt signoff --attest` provenance names the build by commit** (issue
+  #8347, 2026-11-30, additive — `schema_version` unchanged): both attest
+  producers (item 2 `--input STREAM` and the inventory-driven items 1/8/9/10)
+  now write `provenance.klt_git_commit` and `provenance.klt_reinstall_spec`
+  from the same helper every other `klt` report envelope uses, so an
+  attestation can be bound to a commit-pinned klt like a `drc`/`lvs` report.
+  Both are `null` when the build identity is unknown, never fabricated. They
+  are already in the `--check` exclusion set, so evidence committed without
+  them still reports `match`; `build_drift`/`--require-build-match` are
+  unchanged.
+- **gf180mcu recognises the 6 V native-Vt NMOS `nfet_06v0_nvt`** (issue
+  #8334, 2026-11-30, additive, no `schema_version` change): the curated
+  deck ignored `NAT` (5/0), so a native device extracted as a regular
+  `nfet_06v0`, and a `subckt-call` reference naming `nfet_06v0_nvt` was
+  rejected as "not a known device". A new `06v0_nvt` MOS flavour, declared
+  ahead of `06v0`, claims an NMOS gate under `NAT` and `Dualgate` (55/0),
+  outside `Nwell` and `DNWELL` (12/0). It binds `nfet_06v0_nvt` under
+  `klt extract --pdk`, mirroring the PDK runset's `ngate_nat`. The
+  reference reader now accepts the model with no `reference.device_map`,
+  and `options.compare_mos_flavour: true` tells it apart from a regular
+  6 V NFET. `devices[].class` stays `"nfet"`. Known divergences from the
+  runset, which emits no MOS card here: `NAT` without `Dualgate` binds
+  `nfet_03v3`, and `NAT` under `DNWELL` binds `nfet_06v0`.
+- **`klt sta` no longer flags rounding-only worst-path/aggregate
+  differences as `inconsistent`** (issue #8324, 2026-11-30, `klt sta`
+  `schema_version` unchanged, no field added or removed): the engine's
+  aggregate WNS keeps about six significant digits, so the fixed 1e-4 ns
+  comparison marked `worst_setup_path`/`worst_hold_path` as
+  `status: "inconsistent"`, `consistent_with_aggregate: false` once |WNS|
+  reached the hundreds of ns (e.g. path `-240.71360` vs aggregate
+  `-240.714`). The cross-check now allows half a unit in the aggregate's
+  last printed digit (1e-4 ns floor), so an adjacent printed value, a 1 ns
+  shift and the #4089 1000x unit mismatch are still reported. The
+  per-stage table's 1e-4 ns arrival/required gate is unchanged.
 - **`klt lvs` echoes the inline-extraction pin restrictions, so `--check
   --rerun` replays them** (issue #8203, 2026-11-30, additive — `klt lvs`
   `schema_version` unchanged): a request whose layout side needed

@@ -204,7 +204,9 @@ def test_missing_spectrum_rawfile_warns(tmp_path):
 
 def test_size_guard_code_stays_the_main_artifacts_code():
     assert sim_noise_spectrum.TOO_LARGE_CODE == sim.WAVEFORM_TOO_LARGE_CODE
-    assert sim.WAVEFORM_TOO_LARGE_CODE in sim.DIAGNOSTIC_CODES
+    # Issue #8552: a grading marker, so emitted-but-never-selectable.
+    assert sim.WAVEFORM_TOO_LARGE_CODE in sim._GRADING_MARKER_CODES
+    assert sim.WAVEFORM_TOO_LARGE_CODE not in sim.DIAGNOSTIC_CODES
 
 
 # ------------------------------------------------------- batch: not a gate

@@ -32,8 +32,12 @@ def _lex(line: str) -> list[str]:
     current: list[str] = []
     quote = ""
     depth = 0
-    for ch in line:
+    chars = iter(line)
+    for ch in chars:
         if quote:
+            if ch == "\\":
+                current.extend((ch, next(chars, "")))
+                continue
             quote = "" if ch == quote else quote
         elif ch in "'\"":
             quote = ch

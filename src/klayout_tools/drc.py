@@ -1,7 +1,9 @@
 """Run a DRC deck headless against a GDSII/OASIS stream.
 
 Pure library: :func:`run_drc` returns plain Python data (a ``dict`` of
-JSON-serialisable primitives) and never prints, mirroring ``layers.py``.
+JSON-serialisable primitives) and never writes to stdout or the report,
+mirroring ``layers.py``; its one output is the slow-rule progress line
+:mod:`klayout_tools.drc_rule_progress` prints to stderr (issue #8307).
 
 Headless invariant (default engine, :func:`run_drc`): uses only the pip
 ``klayout`` package's batch database API (``klayout.db``) — specifically
@@ -47,8 +49,8 @@ from . import env_provenance
 from ._drc_edge_pair_hull import _edge_pair_hull_points
 from ._layout import cells_in_hierarchy, load_layout
 from ._layout import select_top_cells as _select_top_cells
-from ._paths import _load_request_json
 from ._paths import load_request_arg as _shared_load_request_arg
+from ._paths import load_request_json
 from ._paths import validate_request_shape as _shared_validate_request_shape
 from ._provenance import build_provenance, content_hash
 from ._report_verify import (
@@ -75,10 +77,10 @@ from .decks import (
     get_marker_blind_layers,
     get_nominal_dbu,
     get_unchecked_rules,
-    get_unmodeled_rules,
     get_unmodeled_voltage_markers,
 )
 from .decks.sky130_cuts import CUT_SELECTION_LAYERS
+from .decks.unmodeled_notes import unmodeled_coverage
 from .drc_attribution import attribute_to_instance as _attribute_to_instance
 from .drc_attribution import attribute_violation
 from .drc_butted_diffusion import butted_fields, select_not_butted, validate_butted
@@ -96,6 +98,7 @@ from .drc_check_kinds import (
     rule_threshold_fields,
 )
 from .drc_edge_band import edge_band_fields, run_edge_band_check, validate_edge_band
+from .drc_implant_extension import run_implant_extension, validate_implant_extension
 from .drc_layer_selection import (
     cell_other_region,
     cell_primary_region,
@@ -104,12 +107,13 @@ from .drc_layer_selection import (
 )
 from .drc_report_check import (
     drc_rerun_result,
-    recorded_negative_control_kwargs,
     report_checks,
     resolve_report_deck,
 )
+from .drc_rule_progress import run_rules as _run_rules
 from .drc_sg13g2_implant import implant_coverage
 from .drc_text_exempt import text_exempt
+from .drc_violation_cap import cap_report_violations, source_cell_rollup
 from .metrics import is_registered
 from .pdk import PdkNotFoundError, find_pdk_for_deck
 
@@ -136,8 +140,9 @@ _NET_SPACE_CHECKS = {"net_space"}
 
 def _spec_layers(rule: DrcRule) -> set[tuple[int, int]]:
     """Layers referenced by the rule's spec descriptors, if any."""
-    specs = [rule.region_spec, rule.net_spec, rule.text_exempt, rule.band_spec]
-    specs.append(rule.butted_spec)
+    region_specs = (rule.region_spec, rule.net_spec, rule.text_exempt)
+    edge_specs = (rule.band_spec, rule.butted_spec, rule.extension_spec)
+    specs = region_specs + edge_specs
     return {layer for spec in specs if spec is not None for layer in spec.layers()}
 
 
@@ -241,7 +246,7 @@ def load_request(request_path: str) -> dict[str, Any]:
     (user-authored input, never emitted by this tool) -- when one *is*
     present, ``cli/drc_cmd.py`` checks it against :data:`REQUEST_SCHEMA`.
     """
-    request = _load_request_json(request_path, DrcError)
+    request = load_request_json(request_path, DrcError)
     return _validate_request_shape(request, "request file")
 
 
@@ -658,9 +663,8 @@ def _derived_region_unscoped(
         # is measured against the joined outline, not either layer's seam.
         return base_region + intersect_region
     if derived.mode in ("overlapping", "not_interacting"):
-        # Marker-scoped whole-polygon selection (#1110): here `sized_by_um`
-        # is a guard band around the *marker* (`intersect_with`), not around
-        # `base`.
+        # Marker-scoped whole-polygon selection (#1110): here `sized_by_um` is a guard
+        # band around the *marker* (`intersect_with`), not around `base`.
         marker_region = (
             intersect_region.sized(size_dbu) if size_dbu else intersect_region
         )
@@ -1190,27 +1194,6 @@ def _apply_waivers(
     return kept, rule_counts, fields
 
 
-def _source_cell_rollup(
-    violations: list[dict[str, Any]], waived: list[dict[str, Any]] | None
-) -> list[dict[str, Any]]:
-    """Per-``source_cell`` x rule counts (issue #4520), sorted by cell (the
-    unattributed ``None`` cell last) then rule. ``waived`` entries are counted
-    in a separate ``waived_count`` so a policy decision on waiving a third-party
-    macro can be made from the report alone."""
-    counts: dict[tuple[str | None, str], list[int]] = {}
-    for index, group in enumerate((violations, waived or [])):
-        for entry in group:
-            slot = counts.setdefault((entry.get("source_cell"), entry["rule"]), [0, 0])
-            slot[index] += 1
-    ordered = sorted(
-        counts.items(), key=lambda kv: (kv[0][0] is None, kv[0][0] or "", kv[0][1])
-    )
-    return [
-        {"source_cell": cell, "rule": rule, "count": kept, "waived_count": waived_n}
-        for (cell, rule), (kept, waived_n) in ordered
-    ]
-
-
 def _runset_correspondence(
     deck: list[DrcRule], violations: list[dict[str, Any]], waived: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
@@ -1718,17 +1701,15 @@ def _edge_pairs_for_rule(
     other_region: Any,
 ) -> tuple[Any, Any]:
     """``(edge_pairs, outside_region)`` for an edge-pair-reporting ``rule``."""
+    if rule.extension_spec is not None:
+        return run_implant_extension(cell, setup, rule, region, other_region)
     if rule.band_spec is not None or rule.butted_spec is not None:
         return run_edge_band_check(cell, setup, rule, region, other_region)
     if rule.check in _NET_SPACE_CHECKS:
         return _run_net_space_check(cell, setup.layout, rule, setup.dbu_scale), None
     if rule.check in _VERTEX_CHECKS:
-        # Vertex checks (issue #2642). Dispatched here rather than inside `_run_check`
-        # because neither reads `threshold_dbu` (and `"ongrid"` needs the layout's own
-        # `dbu`, which `_run_check`'s `dbu_scale` has already divided out) -- but both
-        # return the same `EdgePairs` shape, so everything downstream (bbox/polygon
-        # extraction, `rule_counts`, `violations[]`) is reused verbatim. Neither kind
-        # has an `outside_region` term.
+        # Vertex checks use the layout grid directly and return edge pairs
+        # without an outside region (#2642).
         return _run_vertex_check(region, rule, setup.layout.dbu), None
     return _run_check(region, other_region, rule, setup.dbu_scale)
 
@@ -1817,6 +1798,7 @@ def _evaluate_rule(rule: DrcRule, setup: _DrcSetup, state: _DrcState) -> None:
     _validate_other_layer_selection(rule)
     _validate_layer_selection(rule)
     validate_edge_band(rule)
+    validate_implant_extension(rule)
 
     # Gates that skip a rule before any layer resolution below -- see
     # `_rule_skipped_before_evaluation` for each one and why. Like a missing
@@ -2044,7 +2026,7 @@ def _build_coverage(setup: _DrcSetup, state: _DrcState) -> dict[str, Any]:
         **implant_coverage(setup),
         "marker_blind_layers_in_stream": marker_blind_layers_in_stream,
         "deck_scope": sorted({rule.scope for rule in deck if rule.scope}),
-        "unmodeled_rules": get_unmodeled_rules(deck_name),
+        **unmodeled_coverage(deck_name),  # + `unmodeled_notes` where declared
         # Shared coverage rollup used by klt signoff (#1996).
         **build_check_coverage(
             checked=sorted(rules_checked),
@@ -2109,7 +2091,7 @@ def _assemble_report(
     if setup.waivers is not None or any(
         v.get("source_cell") is not None for v in (*violations, *waived_entries)
     ):
-        waiver_fields["source_cell_rollup"] = _source_cell_rollup(
+        waiver_fields["source_cell_rollup"] = source_cell_rollup(
             violations, waived_entries
         )
     runset_notes = _runset_correspondence(setup.deck, violations, waived_entries)
@@ -2174,6 +2156,7 @@ def run_drc(
     tile: str | tuple[int, int] | None = None,
     negative_control: str | None = None,
     negative_control_categories: list[str] | None = None,
+    max_violations: int | None = None,
 ) -> dict[str, Any]:
     """Run ``deck_name``'s rules against the layout at ``path``.
 
@@ -2190,6 +2173,8 @@ def run_drc(
             "violation_count": <int>,
             "rule_counts": {<rule id>: <int>, ...},
             "metrics": {"drc__error__count": <int>},
+            "violations_truncated": True,  # only when `max_violations` bit (#8215)
+            "violations_serialized": <int>,  # only with `violations_truncated`
             "violations": [
                 {
                     "rule": str, "description": str, "check": str,
@@ -2215,7 +2200,7 @@ def run_drc(
                 ],
                 "marker_blind_layers_in_stream": ["<layer>/<datatype>", ...],
                 "deck_scope": [<scope identifier>, ...],
-                "unmodeled_rules": [<official rule id>, ...],
+                "unmodeled_rules": [<official rule id>, ...],  # + unmodeled_notes
                 "nothing_checked": bool,
                 "nothing_checked_reasons": [<reason code>, ...],
                 "approximated_rules": [
@@ -2441,12 +2426,29 @@ def run_drc(
 
     ``negative_control`` (issue #4320, ``--negative-control``) names a
     known-bad layout the same deck is run over *first*, with the same
-    ``top``/``rules``/pdk options but no waivers (a waiver must not hide the
-    control's violations). A fixture with no violation, or one missing a
+    ``rules``/pdk options but no waivers (a waiver must not hide the
+    control's violations). ``top`` is the real layout's scope: a fixture
+    without that cell but with exactly one top cell of its own is checked on
+    that cell (issue #8218) and the block records it as ``"top"``; any other
+    error the fixture run raises is prefixed ``negative control '<path>':``.
+    A fixture with no violation, or one missing a
     ``negative_control_categories`` rule id, raises :class:`DrcError` (code
     ``negative_control_failed``) and no verdict is reached for ``path``. On
     success the report gains the native engine's ``negative_control`` block;
     it is absent without the flag, so a default report is unchanged.
+
+    ``max_violations`` (issue #8215, ``--max-violations``) caps what is
+    *serialized*, never what is *counted*: the klayout engine's #4464
+    contract, now shared by both engines. Applied last, after every count
+    above was taken over the full post-waiver list, it trims ``violations``
+    to its first ``N`` entries (``0`` = summary-only) while
+    ``violation_count``, ``rule_counts``, ``metrics``, ``status``,
+    ``coverage``, ``source_cell_rollup`` and ``waived``/``waived_*`` keep the
+    true totals; the control run is never capped and ``waived`` is not
+    capped. A capped report gains ``violations_truncated: True`` and
+    ``violations_serialized``; both are absent otherwise, and a run without
+    the flag is byte-identical to before. See
+    :mod:`klayout_tools.drc_violation_cap`.
 
     Raises :class:`DrcError` if the file is missing/unreadable, the deck
     name is unknown, ``top`` names a cell absent from the stream, a rule is
@@ -2463,62 +2465,31 @@ def run_drc(
     tile_pair = parse_tile(tile) if isinstance(tile, str) else tile
     control_result = None
     if negative_control is not None:
-        control = run_drc(
+        # Function-level: `drc_negative_control` imports this module.
+        from .drc_negative_control import run_curated_control
+
+        control_result = run_curated_control(
             negative_control,
-            deck_name=deck_name,
-            top=top,
-            pdk_variant=pdk_variant,
-            pdk_root=pdk_root,
-            rules=rules,
-        )
-        control_result = _grade_negative_control(
-            control, negative_control, negative_control_categories
+            deck_name,
+            top,
+            pdk_variant,
+            pdk_root,
+            rules,
+            negative_control_categories,
         )
     setup = _prepare_drc(
         path, deck_name, top, pdk_variant, pdk_root, rules, waivers_file, tile_pair
     )
     state = _DrcState()
 
-    # Issue #2768: a rule left out of a `--rules` subset is never dispatched
-    # -- not run-and-filtered (see `_dispatched_rules`). It is recorded
-    # separately from `rules_skipped` (absent-layer skips) so the omission
-    # cannot be reclassified as inapplicable work.
-    for rule in _dispatched_rules(setup.deck, setup.omitted_ids):
-        _evaluate_rule(rule, setup, state)
+    # Deck order, timed per rule (`drc_rule_progress`, #8307); a `--rules`
+    # omission never reaches the loop (#2768, see `run_rules`).
+    _run_rules(_dispatched_rules(setup.deck, setup.omitted_ids), setup, state)
 
     report = _assemble_report(path, setup, state, waivers_file)
     if control_result is not None:
         report["negative_control"] = control_result
-    return report
-
-
-def _grade_negative_control(
-    control: dict[str, Any],
-    control_path: str,
-    categories: list[str] | None,
-) -> dict[str, Any]:
-    """Require a known-bad fixture to trigger the specified categories on this deck."""
-    found = sorted({v["rule"] for v in control["violations"]})
-    missing = sorted(set(categories or []) - set(found))
-    if control["violation_count"] < 1 or missing:
-        detail = (
-            f"missing expected categories {missing}"
-            if control["violation_count"] and missing
-            else "no violations reported"
-        )
-        raise DrcError(
-            f"negative control {control_path!r} failed on the same deck: "
-            f"{detail} -- the deck may not have executed its rules, so a "
-            "clean verdict on the real layout cannot be trusted",
-            code=CODE_NEGATIVE_CONTROL_FAILED,
-        )
-    return {
-        "file": control_path,
-        "status": "passed",
-        "violation_count": control["violation_count"],
-        "rules_found": found,
-        "expected_categories": sorted(categories or []),
-    }
+    return cap_report_violations(report, max_violations)
 
 
 def drc_exit_code(report: dict[str, Any]) -> int:
@@ -2542,34 +2513,34 @@ def drc_exit_code(report: dict[str, Any]) -> int:
 
 
 def check_drc_report(
-    report_path: str, *, input_path: str | None = None, deck_path: str | None = None
+    report_path: str,
+    *,
+    input_path: str | None = None,
+    deck_path: str | None = None,
+    pdk_root: str | None = None,
 ) -> dict[str, Any]:
     """``klt drc --check`` (cheap mode, issue #1106): verify a previously
     committed ``klt drc --format json`` report at ``report_path`` still
-    reproduces, without re-running the DRC engine at all.
+    reproduces, without re-running the DRC engine.
 
     Re-hashes the input layout stream (``committed["file"]``) and the deck
-    (:func:`resolve_report_deck`; ``deck_path`` = ``--deck-file`` wins) and
-    compares each against the ``sha256:``-prefixed digest already recorded
-    in its own ``provenance.input.content_hash``/``provenance.deck
-    .content_hash`` -- reusing :func:`klayout_tools._provenance
-    .sha256_file`/its internal ``sha256:``-prefixing convention, never
-    reimplementing hashing (see ``_provenance.py``). Returns the shared
-    ``--check`` payload built by
-    :func:`klayout_tools._report_verify.build_check_result`: ``status:
-    "match"`` when both hashes agree, ``"drifted"`` (naming which one moved)
-    otherwise. A recorded hash that is itself ``None`` (a report predating
-    issue #331, before ``provenance.input``/``deck.content_hash`` existed)
-    never counts as a match -- see
-    :func:`klayout_tools._report_verify.hash_check`'s docstring.
-
-    Raises :class:`DrcError` for a missing/unparseable committed report
-    (:func:`klayout_tools._report_verify.load_committed_report`) -- never a
-    traceback.
+    (:func:`resolve_report_deck`; ``deck_path`` = ``--deck-file`` wins; a
+    ``$PDK_ROOT/`` deck token expands against ``pdk_root`` = ``--pdk-root``
+    first, issue #8493) and compares each against the ``sha256:`` digest
+    recorded in ``provenance.input.content_hash``/``provenance.deck
+    .content_hash`` (:func:`klayout_tools._report_verify.hash_check`; a
+    ``None`` recorded hash never matches). Returns the shared ``--check``
+    payload of :func:`~klayout_tools._report_verify.build_check_result`:
+    ``status: "match"`` or ``"drifted"`` (naming which hash moved). Raises
+    :class:`DrcError` for a missing/unparseable committed report.
     """
     committed = _load_committed_report(report_path, DrcError)
     checks = report_checks(
-        committed, report_path=report_path, input_path=input_path, deck_path=deck_path
+        committed,
+        report_path=report_path,
+        input_path=input_path,
+        deck_path=deck_path,
+        pdk_root=pdk_root,
     )
     if not checks:
         raise DrcError(
@@ -2598,32 +2569,32 @@ def rerun_drc_report(
     resolved as recorded), and rule selectors and tile for curated reruns.
 
     Diffs the fresh report against the committed one via
-    :func:`klayout_tools.drc_report_check.drc_rerun_result`. Its
-    ``DRC_RERUN_EXCLUDE_PATHS`` covers volatile provenance versions, including
-    ``provenance.klayout_module_version``, the host-local binary path and SHA-256,
-    and ``repeat``. Native output and retained files (``deck_output`` and
-    ``deck_artifacts``) are excluded because paths and timings vary between runs.
-    ``status: "drifted"`` reports other differences, including violations
-    and the input content hash, which ``--check`` also verifies.
+    :func:`klayout_tools.drc_report_check.drc_rerun_result`, whose
+    ``DRC_RERUN_EXCLUDE_PATHS`` covers volatile provenance versions, the
+    host-local binary path and hash, ``repeat``, and the per-run native output
+    and retained files. ``status: "drifted"`` reports every other difference,
+    including violations and the input content hash ``--check`` also verifies.
 
     Raises :class:`DrcError` for a missing/unparseable committed report, a
     report missing ``file``/``deck`` to rerun, or any error the rerun itself
     raises (bad file, unknown deck, engine error) -- never a traceback.
 
-    Explicit ``--pdk`` and ``--pdk-root`` flags select the fresh run's PDK.
-    Without them, replay uses the recorded variant. For a native 3LM run
-    originally given an explicit root, replay recovers that install from
-    the deck path. Other runs use the usual root search. A report with no
-    recorded PDK or override keeps null PDK provenance, even with ``$PDK`` set.
+    Explicit ``--pdk`` and ``--pdk-root`` flags select the fresh run's PDK;
+    ``--pdk-root`` also places a ``$PDK_ROOT/`` deck token first (issue
+    #8493), ahead of the recorded variant's install and the host's own roots.
+    Without flags, replay uses the recorded variant. For a native 3LM run
+    originally given an explicit root, replay recovers that install from the
+    deck path; other runs use the usual root search. A report with no recorded
+    PDK or override keeps null PDK provenance, even with ``$PDK`` set.
     """
     # Replay helpers live in `.drc_rerun_replay` (this module's size
     # ceiling), function-level like the `drc_klayout_engine` import below.
     from .drc_rerun_replay import (
         _recorded_rule_selectors,
         _recorded_tile,
-        _recorded_top,
         _rerun_pdk_selection,
         recorded_native_deck_vars,
+        shared_rerun_kwargs,
     )
 
     committed = _load_committed_report(report_path, DrcError)
@@ -2646,11 +2617,11 @@ def rerun_drc_report(
         raise DrcError(
             "--deck-file cannot be combined with --check --rerun on a curated report"
         )
-    top = _recorded_top(committed)
+    shared_kwargs = shared_rerun_kwargs(committed)
     eff_variant, eff_root = _rerun_pdk_selection(committed, pdk_variant, pdk_root)
     if committed.get("engine") == "klayout":
         # Issue #5709: same resolver as --check (override, recorded, packaged).
-        deck, missing = resolve_report_deck(committed, deck_path)
+        deck, missing = resolve_report_deck(committed, deck_path, pdk_root)
         if missing is not None:
             raise DrcError(
                 f"deck not found: {missing['resolved']} (packaged name "
@@ -2670,13 +2641,12 @@ def rerun_drc_report(
         fresh = run_drc_klayout_engine(
             file_path,
             deck,
-            top=top,
             allow_deck_errors=bool(committed.get("engine_deck_errors")),
             pdk_variant=eff_variant,
             pdk_root=eff_root,
             **_rerun_assertion_kwargs(committed),
             **native_kwargs,
-            **recorded_negative_control_kwargs(committed),
+            **shared_kwargs,
         )
     else:
         # Issue #2768: a committed `--rules` subset replays its own recorded
@@ -2686,7 +2656,6 @@ def rerun_drc_report(
         fresh = run_drc(
             file_path,
             deck,
-            top=top,
             pdk_variant=eff_variant,
             pdk_root=eff_root,
             rules=_recorded_rule_selectors(committed),
@@ -2694,7 +2663,7 @@ def rerun_drc_report(
             waivers_file=get_path(committed, ("provenance", "waivers", "file")),
             # Issue #4226: replay the abutment context the report was run in.
             tile=_recorded_tile(committed),
-            **recorded_negative_control_kwargs(committed),  # issue #8217
+            **shared_kwargs,
         )
 
     return drc_rerun_result(report_path=report_path, committed=committed, fresh=fresh)

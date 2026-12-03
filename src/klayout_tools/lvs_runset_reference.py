@@ -39,9 +39,7 @@ def refuse_unsupported(
                 f"the {RUNSET_ENGINE} engine delegates the whole compare to "
                 "the PDK's own runset"
             )
-    # ``reference.form: "subckt-call"`` (+ ``deck``/``device_map``) converts the
-    # reference with the "klayout" engine's own conversion before the runset
-    # sees it; every other ``reference.*`` key stays refused.
+    # Only subckt-call conversion consumes deck and device_map.
     ref_form = ref_spec.get("form", "plain-element")
     if ref_form not in _RUNSET_REFERENCE_FORMS:
         raise LvsError(
@@ -55,7 +53,12 @@ def refuse_unsupported(
     if "device_map" in ref_spec and not isinstance(ref_spec["device_map"], dict):
         raise LvsError("request.reference.device_map must be a JSON object")
     for side, spec, allowed, why in (
-        ("layout", layout_spec, ("file", "top"), "the runset does its own extraction"),
+        (
+            "layout",
+            layout_spec,
+            ("file", "top", "abstract_cells"),
+            "the runset does its own extraction",
+        ),
         (
             "reference",
             ref_spec,
@@ -127,7 +130,7 @@ def _sg13g2_reference_cards(
     """Write native element cards and preserve hierarchical or unresolved X calls."""
     from ._spice_text import fold_spice_continuations
     from .lvs_runset_sg13g2_cards import native_card, native_primitive_names
-    from .netlist_normalize import _binding_known, _split_params, _tokenize
+    from .netlist_normalize import binding_known, split_params, tokenize
     from .netlist_normalize_scan import recovery_subckt_names
 
     primitives = _SG13G2_RF_CARDS | native_primitive_names()
@@ -145,13 +148,13 @@ def _sg13g2_reference_cards(
             enclosing = ""
         elif head[0][:1].lower() == "x":
             # The CDL pin/model separator is not a terminal of the native card.
-            tokens = [token for token in _tokenize(line) if token != "/"]
-            positional, params = _split_params(tokens[1:])
+            tokens = [token for token in tokenize(line) if token != "/"]
+            positional, params = split_params(tokens[1:])
             name = positional[-1] if positional else ""
             model = name.upper()
             if model not in primitives or name in explicit:
                 continue
-            if model in _SG13G2_RF_CARDS and _binding_known(name, binding):
+            if model in _SG13G2_RF_CARDS and binding_known(name, binding):
                 continue
             # A fixture may name its top after the primitive it contains.
             # Keep hierarchy and calls with a native-only backslash separator.
@@ -183,13 +186,13 @@ def _protect_passthrough_calls(
     no curated/``device_map`` binding claims (curated wins) behind comment
     markers, so the conversion leaves them for the runset's own reader."""
     from .netlist_normalize import (
-        _binding_known,
-        _build_subckt_map,
-        _split_params,
-        _tokenize,
+        binding_known,
+        build_subckt_map,
+        split_params,
+        tokenize,
     )
 
-    binding, explicit = _build_subckt_map(deck, device_map)
+    binding, explicit = build_subckt_map(deck, device_map)
     kept: set[int] = set()
     if sg13g2_reference is not None:
         text, kept = _sg13g2_reference_cards(text, sg13g2_reference, binding, explicit)
@@ -199,10 +202,10 @@ def _protect_passthrough_calls(
     for i, line in enumerate(lines):
         if line.strip()[:1] not in ("X", "x"):
             continue
-        positional, _ = _split_params(_tokenize(line)[1:])
+        positional, _ = split_params(tokenize(line)[1:])
         name = positional[-1] if positional else ""
         if i not in kept:
-            if name.upper() not in passthrough or _binding_known(name, binding):
+            if name.upper() not in passthrough or binding_known(name, binding):
                 continue
             callees.append(name)
         marker = f"* __klt_passthrough_{i}__"

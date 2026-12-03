@@ -11,6 +11,7 @@ from typing import Any
 from .coverage import work_id
 from .drc_klayout_abort import _klayout_deck_error_lines, deck_starts
 from .pdk_native_drc import gf180_main_path
+from .pdk_root_token import tokenise_pdk_path
 
 # Use the same KLayout Ruby as the real run. Register the installed rules
 # without opening a layout or invoking any registered block.
@@ -135,9 +136,21 @@ def selection_coverage(
 
 
 def selection_fields(
-    selection: dict[str, Any] | None, native_deck: dict[str, Any] | None
+    selection: dict[str, Any] | None,
+    native_deck: dict[str, Any] | None,
+    pdk_root: str | None = None,
 ) -> dict[str, Any]:
-    """Keep the resolved family script and its measured execution in one block."""
+    """Keep the resolved family script and its measured execution in one block.
+
+    ``pdk_root`` (issue #8493) records ``native_deck.deck_file`` as
+    ``$PDK_ROOT/<relative>`` when the script sits inside that root, the same
+    token the report's ``deck`` carries; the launch itself already ran on the
+    real path."""
+    if native_deck is not None and pdk_root:
+        native_deck = {
+            **native_deck,
+            "deck_file": tokenise_pdk_path(native_deck.get("deck_file"), pdk_root),
+        }
     if selection is None:
         return {"native_deck": native_deck} if native_deck is not None else {}
     fields: dict[str, Any] = {

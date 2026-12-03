@@ -1,7 +1,7 @@
 """Report-only foreign-geometry overlap pass for ``klt route`` (#5205).
 
-Intersects each routed leg's drawn footprint with the flattened layout minus
-the routed net's own connected component, plus the footprints of nets already
+Intersects each routed net's drawn footprint with the flattened layout minus
+the routed net's own connected shapes, plus the footprints of nets already
 routed in the same request. A diagnostic only; ``klt drc`` stays authoritative.
 """
 
@@ -43,44 +43,37 @@ def _owner_cell(
 
 
 def _foreign_overlaps(
-    leg: dict[str, Any],
+    net: str,
+    layer: tuple[int, int],
+    footprint: Any,
+    endpoints: list[dict[str, Any]],
     nets_db: Any,
     layout: Any,
     instances: dict[str, dict[str, Any]],
     earlier: dict[tuple[int, int], list[tuple[str, Any]]],
     owner_cache: dict[str, Any],
 ) -> list[dict[str, Any]]:
-    """Positive-area overlaps of one routed leg's drawn footprint with
-    foreign metal on its route layer: layout shapes outside the routed net's
-    own connected component (the spike's "Foreign-geometry definition"), and
-    the footprints of nets already routed in this run."""
+    """Positive-area overlaps of one routed net's merged drawn footprint on
+    ``layer`` with foreign metal on that layer: layout shapes outside the
+    routed net's own connected shapes at any of its ``endpoints`` (the
+    spike's "Foreign-geometry definition"), and the footprints of nets
+    already routed in this run."""
     import klayout.db as kdb
 
-    from .gen_compose_routing import drawn_leg_footprint_region
-
-    layer = leg["route_layer"]
     dbu = nets_db.dbu
-    footprint = drawn_leg_footprint_region(
-        leg["points_um"],
-        leg["width_um"],
-        leg["via_drops"],
-        leg["stub_widen"],
-        dbu,
-        layer,
-    )
     layer_index = layout.find_layer(layer[0], layer[1])
     hits: list[tuple[Any, dict[str, Any]]] = []
 
     if layer in nets_db.flat and layer_index is not None:
         own = kdb.Region()
-        for endpoint in leg["endpoints"]:
-            net = nets_db.probe(
+        for endpoint in endpoints:
+            probed = nets_db.probe(
                 endpoint["pin_layer"],
                 int(round(endpoint["x_um"] / dbu)),
                 int(round(endpoint["y_um"] / dbu)),
             )
-            if net is not None:
-                own += nets_db.net_shapes(net, layer)
+            if probed is not None:
+                own += nets_db.net_shapes(probed, layer)
         own.merge()
         foreign = nets_db.flat[layer] - own
         overlap = footprint & foreign
@@ -109,7 +102,7 @@ def _foreign_overlaps(
 
     return [
         {
-            "net": leg["net"],
+            "net": net,
             "layer": {"layer": layer[0], "datatype": layer[1]},
             "foreign_owner": owner,
             "overlap_bbox_um": {
@@ -131,7 +124,11 @@ def _overlap_pass(
     instances: dict[str, dict[str, Any]],
     variant: str,
 ) -> list[dict[str, Any]]:
-    """Report-only foreign-geometry overlaps for every routed leg."""
+    """Report-only foreign-geometry overlaps for every routed net.
+
+    A net's legs are checked as one footprint against one set of its own
+    shapes, so the legs of a multi-pin net never report each other where
+    they meet, and a later net sees that footprint as one earlier net."""
     import klayout.db as kdb
 
     from .gen_compose_port_access import MacroNets
@@ -147,13 +144,9 @@ def _overlap_pass(
     scratch_top = scratch.cell(top.name)
     scratch_top.flatten(True)
     nets_db = MacroNets(scratch, scratch_top, variant)
-    earlier: dict[tuple[int, int], list[tuple[str, Any]]] = {}
-    owner_cache: dict[str, Any] = {}
-    overlaps: list[dict[str, Any]] = []
+    footprints: dict[tuple[str, tuple[int, int]], Any] = {}
+    endpoints_by_net: dict[str, list[dict[str, Any]]] = {}
     for leg in legs:
-        overlaps.extend(
-            _foreign_overlaps(leg, nets_db, layout, instances, earlier, owner_cache)
-        )
         footprint = drawn_leg_footprint_region(
             leg["points_um"],
             leg["width_um"],
@@ -162,5 +155,34 @@ def _overlap_pass(
             layout.dbu,
             leg["route_layer"],
         )
-        earlier.setdefault(leg["route_layer"], []).append((leg["net"], footprint))
+        key = (leg["net"], leg["route_layer"])
+        merged = footprints.get(key)
+        if merged is None:
+            footprints[key] = footprint
+        else:
+            merged = merged + footprint
+            merged.merge()
+            footprints[key] = merged
+        endpoints = endpoints_by_net.setdefault(leg["net"], [])
+        for endpoint in leg["endpoints"]:
+            if endpoint not in endpoints:
+                endpoints.append(endpoint)
+    earlier: dict[tuple[int, int], list[tuple[str, Any]]] = {}
+    owner_cache: dict[str, Any] = {}
+    overlaps: list[dict[str, Any]] = []
+    for (net, layer), footprint in footprints.items():
+        overlaps.extend(
+            _foreign_overlaps(
+                net,
+                layer,
+                footprint,
+                endpoints_by_net[net],
+                nets_db,
+                layout,
+                instances,
+                earlier,
+                owner_cache,
+            )
+        )
+        earlier.setdefault(layer, []).append((net, footprint))
     return overlaps

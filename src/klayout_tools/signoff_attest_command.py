@@ -24,7 +24,7 @@ from __future__ import annotations
 import os
 import subprocess
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from .signoff_attest_env import command_env
@@ -161,7 +161,7 @@ def _run_command(root: str, spec: Mapping[str, Any]) -> tuple[int | None, str | 
             stderr=subprocess.STDOUT,
             timeout=spec.get("timeout_s", _COMMAND_EVIDENCE_TIMEOUT_S),
             check=False,
-            env=command_env(),
+            env=command_env(bool(spec.get("takes_candidate"))),
         )
     except subprocess.TimeoutExpired:
         record_duration(key, started)
@@ -174,3 +174,34 @@ def _run_command(root: str, spec: Mapping[str, Any]) -> tuple[int | None, str | 
         if tail:
             _failed_output[key] = tail
     return completed.returncode, None
+
+
+CommandOutcome = tuple[int | None, str | None]
+
+
+def new_command_runner() -> Callable[[str, Mapping[str, Any]], CommandOutcome]:
+    """Share consecutive matching launches within this attestation build.
+
+    ``takes_candidate`` (issue #8413) is part of the match: a flagged command
+    reads the staged candidate envelope and an unflagged one must never see
+    it, so two declarations with equal ``argv`` but different flags are two
+    launches, in either order."""
+    reset_command_side_channels()
+    previous: tuple[str, str, tuple[str, ...], float, bool] | None = None
+    outcome: CommandOutcome = (None, None)
+
+    def run(root: str, spec: Mapping[str, Any]) -> CommandOutcome:
+        nonlocal previous, outcome
+        key = (
+            root,
+            spec["cwd"],
+            tuple(spec["argv"]),
+            spec.get("timeout_s", _COMMAND_EVIDENCE_TIMEOUT_S),
+            bool(spec.get("takes_candidate")),
+        )
+        if key != previous:
+            outcome = _run_command(root, spec)
+            previous = key
+        return outcome
+
+    return run

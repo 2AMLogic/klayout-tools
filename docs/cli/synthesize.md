@@ -473,8 +473,9 @@ anywhere in this flow.
   `OUTPUT_CAP_LOAD` for `sg13g2_stdcell`, which ships no ORFS platform
   config of its own), cross-checked against the installed liberty — the
   same "verified, never guessed" per-library reference-data posture
-  `place_and_route.py`'s `_CTS_BUFFER_CELLS`/`_ROUTING_LAYER_RANGE` tables
-  already use. Each entry cites its source in that table's own docstring.
+  `place_and_route_cell_libraries.py`'s `_CTS_BUFFER_CELLS` and
+  `place_and_route_layers.py`'s `_ROUTING_LAYER_RANGE` tables already use.
+  Each entry cites its source in that table's own docstring.
 - **`-constr` from the request** (issue #4662): `constraints.abc_constr`
   (`{"driving_cell": "<liberty cell>", "load_ff": <fF>}`) supplies the same
   two values for *any* `pdk.cell_library` — the way to turn on buffering,
@@ -806,10 +807,10 @@ fetch does not follow the open_pdks-wide `_fd_sc_`-marker/double-underscore
 convention `sky130_fd_sc_hd`/`gf180mcu_fd_sc_mcu9t5v0` both do: it names its
 standard-cell liberty views `sg13g2_stdcell_typ_1p20V_25C.lib` (a single
 underscore before the corner tag) and ships no `techlef/` subdirectory for
-its tech LEF. That gap — in the generic PDK-resolution layer (`pdk.py`'s
-`list_cell_libraries()`/`lef_files()`) and in this module's own
-`_resolve_liberty`, never in the per-library tables above — was **fixed in
-#1796**: `_resolve_liberty` now tries the single-underscore
+its tech LEF. That gap — in the generic PDK-resolution layer
+(`pdk_cells.py`'s `list_cell_libraries()`, `pdk.py`'s `lef_files()`) and in
+this module's own `_resolve_liberty`, never in the per-library tables above —
+was **fixed in #1796**: `_resolve_liberty` now tries the single-underscore
 `<cell_library>_<corner>.lib` form when the double-underscore one is absent
 (see "PDK / liberty resolution" above), so `klt synthesize` reaches these
 tables against a real IHP install.

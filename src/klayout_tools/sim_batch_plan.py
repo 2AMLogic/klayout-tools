@@ -11,15 +11,17 @@ import contextlib
 import io
 from typing import Any
 
+from .remote_transport import CommandRunner
 from .sim_batch import (
     BatchConfig,
     _apply_job_split,
     _assess_deck_support,
-    _assess_job_ceiling,
-    _resolve_batch_config,
+    assess_job_ceiling,
     dry_run_runner_check,
     refuse_hosts_over_units,
+    resolve_batch_config,
 )
+from .sim_batch_memory import assess_instance_memory, enforce_instance_memory
 
 
 def deck_serial_worst_s(units: list[dict[str, Any]]) -> float:
@@ -35,8 +37,10 @@ def plan_batch_job(
     *,
     unit_count: int,
     timeout_s: float,
+    request: dict[str, Any] | None = None,
     quiet: bool = False,
     hosts: int = 1,
+    runner: CommandRunner | None = None,
 ) -> tuple[dict[str, Any], int]:
     """Assess one job against the fleet's whole-job ceiling and plan its split
     (issues #2833, #3446): the single implementation the submit paths use and
@@ -52,24 +56,44 @@ def plan_batch_job(
     refuses on *that* -- never on the whole request as one job, which the
     submit path does not run. The returned job count is then at least
     ``hosts``, and the assessment says so through its ``split`` /
-    ``effective_hosts`` annotation."""
+    ``effective_hosts`` annotation.
+
+    ``request`` is the request ``config`` was resolved from. Every submit
+    path passes it, and with ``options.mem_per_worker_mb`` set the
+    instance-memory assessment (issue #8457,
+    :mod:`~klayout_tools.sim_batch_memory`) runs next, before the ceiling
+    policy acts and under the same ``quiet``: one read-only fleet
+    ``admission`` plus one EC2 lookup through ``runner``, the result nested
+    as ``job_ceiling.instance_memory``, and an ``enforce`` refusal raised
+    here too. Without it (a ceiling-only caller) no memory is assessed.
+    ``runner`` is ``sim_batch._run_subprocess`` when not given."""
     hosts = max(1, hosts)
     refuse_hosts_over_units(hosts, unit_count)
     with (
         contextlib.redirect_stderr(io.StringIO()) if quiet else contextlib.nullcontext()
     ):
-        job_ceiling = _assess_job_ceiling(
+        job_ceiling = assess_job_ceiling(
             unit_count=unit_count,
             per_unit_timeout_s=timeout_s,
             config=config,
             hosts=hosts,
         )
         job_ceiling["image_profile"] = config.image_profile or "sim"
+        instance_memory = assess_instance_memory(
+            config, request, runner=runner, quiet=quiet
+        )
+        if instance_memory is not None:
+            job_ceiling["instance_memory"] = instance_memory
+            enforce_instance_memory(instance_memory, quiet=quiet)
         return _apply_job_split(job_ceiling, config, hosts)
 
 
 def plan_deck_job(
-    config: BatchConfig, serial_worst_s: float, *, quiet: bool = False
+    config: BatchConfig,
+    serial_worst_s: float,
+    *,
+    quiet: bool = False,
+    request: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assess a deck list's **one** batch job against the fleet's whole-job
     ceiling (issue #5337): :func:`plan_batch_job` with the job as a single
@@ -77,9 +101,10 @@ def plan_deck_job(
     ``--batch-set`` preflight (:func:`_preflight_decks_request`) and the
     submit path (:func:`~klayout_tools.sim_decks._prepare_decks_batch`,
     issue #8243) share, so both refuse the same list; ``quiet`` only silences
-    the stderr notices, as the preflight needs."""
+    the stderr notices, as the preflight needs. ``request`` is passed through
+    for the instance-memory assessment, as :func:`plan_batch_job` takes it."""
     job_ceiling, _hosts = plan_batch_job(
-        config, unit_count=1, timeout_s=serial_worst_s, quiet=quiet
+        config, unit_count=1, timeout_s=serial_worst_s, request=request, quiet=quiet
     )
     return job_ceiling
 
@@ -89,11 +114,9 @@ def plan_explicit_batch_fleet(
 ) -> tuple[BatchConfig, dict[str, Any], int]:
     """Resolve the launch config once and assess the outstanding shards."""
     refuse_hosts_over_units(hosts, unit_count)
-    config = _resolve_batch_config(
-        request, corner_count=unit_count, timeout_s=timeout_s
-    )
+    config = resolve_batch_config(request, corner_count=unit_count, timeout_s=timeout_s)
     assessment, effective_hosts = plan_batch_job(
-        config, unit_count=unit_count, timeout_s=timeout_s, hosts=hosts
+        config, unit_count=unit_count, timeout_s=timeout_s, hosts=hosts, request=request
     )
     return config, assessment, effective_hosts
 
@@ -134,7 +157,11 @@ def dry_run_job_ceiling(
         refuse_hosts_over_units(hosts, corner_count)
         return diagnostic, None
     job_ceiling, _hosts = plan_batch_job(
-        config, unit_count=corner_count, timeout_s=timeout_s, hosts=hosts
+        config,
+        unit_count=corner_count,
+        timeout_s=timeout_s,
+        hosts=hosts,
+        request=request,
     )
     return diagnostic, job_ceiling
 
@@ -170,13 +197,24 @@ def preflight_batch_request(request_path: str, **overrides: Any) -> dict[str, An
     from .sim import (
         _prepare_sim_request,
         load_request,
+        with_forwarded_max_workers,
         with_pdk_root_override,
     )
 
     request = load_request(request_path)
     if "decks" in request:
+        # The effective pool is assessed, as the submit path stages it:
+        # `run_deck_request` writes the CLI `--max-workers` into
+        # `options.max_workers` before `plan_deck_job` reads it (issue #8457).
+        # Without this the preflight assessed the JSON pool, so an override
+        # in either direction passed or refused a member the submit would not.
         return _preflight_decks_request(
-            with_pdk_root_override(request, overrides.get("pdk_root")), request_path
+            with_forwarded_max_workers(
+                with_pdk_root_override(request, overrides.get("pdk_root")),
+                "batch",
+                overrides.get("max_workers"),
+            ),
+            request_path,
         )
     if sim_commands.COMMANDS_FIELD in request:
         # Command-list members (issue #5317) carry no corner grid: one command
@@ -204,7 +242,7 @@ def preflight_batch_request(request_path: str, **overrides: Any) -> dict[str, An
         pdk_root=overrides.get("pdk_root"),
     )
     points = resolved.corner_points
-    config = _resolve_batch_config(
+    config = resolve_batch_config(
         resolved.request,
         corner_count=len(points),
         timeout_s=resolved.timeout_s,
@@ -214,6 +252,7 @@ def preflight_batch_request(request_path: str, **overrides: Any) -> dict[str, An
         config,
         unit_count=len(points),
         timeout_s=resolved.timeout_s,
+        request=resolved.request,
         quiet=True,
         hosts=resolved.hosts,
     )
@@ -238,8 +277,8 @@ def _preflight_decks_request(
         allow_worker_form=False,
     )
     serial_worst_s = deck_serial_worst_s(units)
-    config = _resolve_batch_config(
+    config = resolve_batch_config(
         request, corner_count=1, timeout_s=serial_worst_s, check_runner=False
     )
     _assess_deck_support(request, config)
-    return plan_deck_job(config, serial_worst_s, quiet=True)
+    return plan_deck_job(config, serial_worst_s, quiet=True, request=request)

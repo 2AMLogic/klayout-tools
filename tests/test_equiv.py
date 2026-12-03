@@ -1934,10 +1934,10 @@ def test_sequential_engine_timeout_is_inconclusive_never_equivalent(tmp_path):
 
 
 def _mock_sequential_yosys_run(stage1_stdout: str, stage2_stdout: str):
-    """`subprocess.run` stand-in for `_run_sequential`'s two `yosys -s
-    <script>` stages plus the `yosys -V` version probe -- distinguishes the
-    two stages by their generated script filename (`equiv_seq_stage1.ys` /
-    `equiv_seq_stage2.ys`, per `_run_sequential`'s own naming), mirroring
+    """`subprocess.run` stand-in for `_run_sequential`'s `yosys -s <script>`
+    stages plus the `yosys -V` probe -- distinguishes them by generated script
+    filename (`equiv_seq_stage1.ys` / `equiv_seq_transition_analysis.ys`, which
+    gets stage 2's text and writes no JSON / `equiv_seq_stage2.ys`), mirroring
     `_mock_yosys_run`'s combinational-engine precedent above."""
 
     def _run(cmd, **kwargs):
@@ -1945,7 +1945,7 @@ def _mock_sequential_yosys_run(stage1_stdout: str, stage2_stdout: str):
             script_path = cmd[2]
             if script_path.endswith("stage1.ys"):
                 return fake_completed(stdout=stage1_stdout, returncode=0)
-            if script_path.endswith("stage2.ys"):
+            if script_path.endswith(("stage2.ys", "transition_analysis.ys")):
                 return fake_completed(stdout=stage2_stdout, returncode=0)
             raise AssertionError(f"unexpected yosys script in mock: {script_path!r}")
         if cmd == ["yosys", "-V"]:

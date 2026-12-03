@@ -2,34 +2,15 @@
 
 from __future__ import annotations
 
-import os
 from typing import TYPE_CHECKING, Any
 
-from .place_and_route_portable import PDK_ROOT_TOKEN, path_under_root
+from .lvs_netgen_sources import (
+    tokenise_pdk_pin_order_sources as _tokenise_pdk_pin_order_sources,
+)
+from .lvs_replay import _same_nets_echo
 
 if TYPE_CHECKING:
     from .lvs_gate_level_preparation import _GateLevelPreparation
-
-
-def _tokenise_pdk_pin_order_sources(sources: Any, pdk_root: str | None) -> Any:
-    """Issue #5812: ``pin_order_sources[].path`` for a file under the resolved
-    PDK root is recorded as ``"$PDK_ROOT/<relative>"`` (the token
-    ``portable_paths`` already produces) rather than an absolute host path, so
-    a committed report does not leak the PDK's install location. Paths outside
-    the PDK root (caller-supplied ``reference.pin_order_files``) are left
-    absolute -- ``portable_paths: true`` still handles those. Same type, no new
-    fields; the compare itself already ran on the real paths."""
-    if not pdk_root or not isinstance(sources, list):
-        return sources
-    out: list[Any] = []
-    for entry in sources:
-        path = entry.get("path") if isinstance(entry, dict) else None
-        if isinstance(path, str) and os.path.isabs(path):
-            relative = path_under_root(path, pdk_root)
-            if relative is not None and relative != ".":
-                entry = {**entry, "path": f"{PDK_ROOT_TOKEN}/{relative}"}
-        out.append(entry)
-    return out
 
 
 def _implicit_connect_disclosure(
@@ -79,8 +60,11 @@ def assemble_lvs_report(
     extracted_netlist_path: Any,
     equivalent_pins_applied: Any,
     constant_bindings: Any,
+    same_nets_hints: Any = (),
     power_connectivity: Any,
     body_verification: Any,
+    anchor_top_level_pins: Any,
+    anchored_pins: Any,
     device_parameter_coverage: Any,
     counts: Any,
     device_classes: Any,
@@ -117,6 +101,7 @@ def assemble_lvs_report(
         _reference_conversion_echo,
     )
     from .lvs_finfet_power import derive_finfet_gate_level_power
+    from .lvs_include_closure import closure_environment
     from .lvs_label_coverage import pin_set_difference
     from .verilog_module_names import reference_module_names
 
@@ -239,6 +224,8 @@ def assemble_lvs_report(
         # `pin_source_cells`/`rename_declared_pins` pin restrictions. Absent
         # when none was requested, so those reports stay byte-identical.
         **(layout_pin_options_echo or {}),
+        # Issue #8306: the applied `layout.form` conversion context, for replay.
+        **opts.layout_conversion_echo,
         "reference": env_provenance.repo_relative_path(
             reference_netlist_path, repo_root=repo_root
         ),
@@ -327,6 +314,7 @@ def assemble_lvs_report(
             # convention `power_connectivity` above follows, echoed unresolved
             # so a committed report round-trips back into the request document
             # it came from; what this run actually *did* is reported as the
+            # `top_level_pin_anchoring` block (issue #8197) and as the
             # `topology.top_level_pins_anchored` disclosure in `mismatches[]`.
             "anchor_top_level_pins": opts.anchor_top_level_pins_echo,
             # Issue #2845: the effective boolean (`false` when omitted).
@@ -356,10 +344,11 @@ def assemble_lvs_report(
         # always-present-but-nullable convention for an optional dict-shaped
         # echo -- never a spuriously present empty `{}`.
         "hints_applied": (equivalent_pins_applied if equivalent_pins_applied else None),
-        # Issue #3014: the `hints.constant_nets` bindings applied
-        # (`{constant: layout net}`), `null` when none -- the echo `--rerun`
-        # replays, like `hints_applied` above.
+        # Issues #3014/#8670: the applied `hints.constant_nets` bindings
+        # (`{constant: layout net}`) and the declared `hints.same_nets` pairs
+        # -- the echoes `--rerun` replays; `null`/absent when none.
         "constant_nets_applied": _constant_nets_echo(constant_bindings),
+        **_same_nets_echo(same_nets_hints),
         "status": status,
         # Issue #1952: the power/ground half of a `reference.form:
         # "gate-level-verilog"` compare, reported as its own verdict beside
@@ -395,6 +384,29 @@ def assemble_lvs_report(
         # layout with unverified bodies still reports `status: "match"` when
         # the compare matched. See `_body_verification_report`.
         "body_verification": body_verification,
+        # Issue #8197: the *effective* top-level pin anchoring state, a named
+        # block beside `status` like `power_connectivity`/`body_verification`
+        # above. `options.anchor_top_level_pins` stays the request echo
+        # (`null` when omitted) so a committed report round-trips into
+        # `--rerun`, which left "did anchoring run?" answerable only by
+        # pinning the `topology.top_level_pins_anchored` informational entry
+        # in `mismatches[]` -- a safety check coupled to an entry's shape and
+        # to the engine's current default rather than to a field.
+        # `enabled` is the setting `run_lvs` resolved (`anchor_top_level_pins`
+        # there, `ref_stage.anchor_top_level_pins`: the caller's boolean, else
+        # the form-dependent default), and `false` on the netgen engine, which
+        # has no `same_nets` hook to anchor through whatever the form
+        # resolved to. `anchored_pin_count` is how many pin names were
+        # asserted on the comparer for the reported pass -- the disclosure
+        # entry's own `details.pin_count` in a named place, `0` when enabled
+        # but the two sides share no anchorable pin name. The entry itself is
+        # unchanged; after a `compare.timeout` only the timeout is reported,
+        # so a nonzero count there states what was asserted before the
+        # compare ran out of time (`status: "inconclusive"`).
+        "top_level_pin_anchoring": {
+            "enabled": anchor_top_level_pins and engine == "klayout",
+            "anchored_pin_count": len(anchored_pins),
+        },
         # Issue #2461: per participating resistor/capacitor device class,
         # which of its declared parameters this compare actually covered and
         # why each of the others did not -- the gradeable form of the
@@ -437,6 +449,10 @@ def assemble_lvs_report(
             # launches no subprocess.
             "netgen_binary": netgen_binary,
             "layout_sha256": sha256_file(layout_hash_source),
+            # Issue #8424: a `layout.netlist`'s `.include` closure (or why not).
+            **closure_environment(
+                layout_hash_source, layout_input_role, repo_root=repo_root
+            ),
             "reference_sha256": (
                 prepared_reference.source_sha256
                 if prepared_reference is not None

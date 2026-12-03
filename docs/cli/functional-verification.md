@@ -835,6 +835,23 @@ to vpi_scan.`, SIGABRT) when the SDF has `INTERCONNECT` entries. The
 unresolvable-`INTERCONNECT`-instance check resolves against the scoped
 module, not `hdl_toplevel`.
 
+**The SDF-path passes read the scope's ports.** The `INTERCONNECT` passes that
+key on a bit-selected top-level port — the zero-delay
+`zero_delay_bus_port_source_interconnect` (#2984) and
+`zero_delay_physical_only_interconnect` (#2363) drops, the #1619 split, and the
+#5769 refusal attribution — resolve "top-level port" against the scope's module
+(the SDF's root), not `hdl_toplevel`. A bit-selected DUT input the bench ties off
+to a constant is therefore dropped at zero delay like an exposed one, instead of
+failing the run with `Could not find intermodpath!` (issue #8380); a non-zero
+entry from the same source still fails. Without a scope, or with one that cannot
+be resolved, the set is `hdl_toplevel`'s own as before, and the generated wrapper
+always declares `hdl_toplevel`'s ports.
+
+The output-alias rewrite and drop also read the scope module's assignments.
+A same-named alias in the bench leaves a valid DUT timing arc intact. The
+internal-bus drop checks the connecting net between pins in that same module.
+An internal bus in the bench cannot cause a scalar DUT connection to be dropped.
+
 **The SDF's `TIMESCALE` must match the HDL unit Icarus uses for each
 delay (issue #7983).** Icarus ignores an SDF file's `(TIMESCALE ...)` header.
 An `IOPATH` uses the annotated cell's time unit. An `INTERCONNECT` uses the
@@ -853,7 +870,11 @@ delay and refuses (exit 1) when it differs from the SDF's unit. The refusal
 names the SDF's unit, the target
 (``'u1' (CELLTYPE "and_cell", `timescale 1ns)``) and how far off each delay
 would be. The multiplier is part of the unit: a `10ps` file is refused on a
-`1ns/10ps` model, whose unit is `1ns`.
+`1ns/10ps` model, whose unit is `1ns`. The refusal is the default and stays;
+the producer-side fix is to ask `klt sta` (`sdf_time_unit`) or `klt
+place-and-route` (`post_route_sdf_time_unit`) for the models' unit, an exact
+rewrite of the export (issue #8332, see
+[`sta.md`](sta.md#explicit-sdf-time-unit-sdf_time_unit-issue-8332)).
 A `CELL` carrying only `TIMINGCHECK` entries, or whose entries a
 normalization pass removed, receives no delay and is not compared, and
 neither is a module no retained delay lands in.

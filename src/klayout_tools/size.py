@@ -34,6 +34,15 @@ Caveat kept here: the op-point vector is read as
 convention. Corner-set sections may not name their own ``lib`` (this command
 resolves one ``models_lib`` per request).
 
+Module layout: this module owns the request/response envelope and the
+single-device solver (:func:`_run_single_device_size`, which dispatches to
+:func:`_solve_sizing_corner` or :func:`_run_worst_case_margin`); the acyclic
+ngspice sweep leaf -- deck generation, the runner, the log parser,
+operating-point normalization and the curve math -- lives in
+:mod:`klayout_tools.size_sweep` (issue #8283), shared with the coupled
+topology solver in :mod:`klayout_tools.size_topology`, which this module
+imports lazily at its few call sites.
+
 Behaviour, request/response shape and worked examples:
 ``docs/cli/size.md``.
 """
@@ -44,20 +53,26 @@ import contextlib
 import copy
 import math
 import os
-import re
-import subprocess
 import tempfile
 from collections.abc import Iterator
 from typing import Any
 
 from . import design_centering, env_provenance
 from ._jsonnum import is_int, is_number
-from ._paths import _load_request_json, validate_request_shape
+from ._paths import load_request_json, validate_request_shape
 from ._provenance import build_provenance
-from ._text import line_containing as _line_containing
-from .ngspice_build import engine_version as _ngspice_engine_version
 from .pdk import PdkNotFoundError, find_pdk
 from .sim import CornerPoint, SimError, expand_corners, resolve_models_lib
+from .size_sweep import (
+    _find_bracket,
+    _interp_gm_id_at_width,
+    _log_interp,
+    _log_space,
+    _op_point_from_confirmed,
+    _point_unusable,
+    _run_sweep,
+    _valid_curve_points,
+)
 
 #: Bumped only on a non-additive (breaking) change to this command's own
 #: JSON shape -- see docs/json-contract.md.
@@ -162,43 +177,6 @@ DEFAULT_TIMEOUT_S = 180
 #: Default ``request.tolerance.gm_id_rel`` on achieved versus target gm/Id.
 DEFAULT_GM_ID_TOLERANCE = 0.03
 
-#: Loop-gain constant for the fixed-``Vds`` mode's feedback-regulated gate
-#: bias (issue #1015, see this module's docstring's "Fixed-Vds bias mode"
-#: section) -- normalized by the target current, not an absolute
-#: volts-per-amp gain, so the confirmed current's *relative* precision is
-#: roughly constant (~1e-4) regardless of the target current's absolute
-#: scale. Chosen empirically 100x below the value (``3e6``) at which
-#: ngspice's DC operating-point solver stops converging the normalized loop
-#: against this module's own synthetic square-law device library
-#: (``examples/size/``), swept from sub-nanoamp to milliamp targets and
-#: from ``w_min_um`` to ``w_max_um``.
-_FIXED_VDS_FEEDBACK_GAIN = 1e4
-
-_MARKER_RE = re.compile(r"^KLT_SIZE_POINT\s+(\d+)\s+(\S+)\s*$")
-_OP_VALUE_RE = re.compile(r"^@\S+\[(\w+)\]\s*=\s*([-+0-9.eEgGnN]+)\s*$")
-_FATAL_LOG_RE = re.compile(
-    r"fatal error|could not find a valid modelname|no simulations run|"
-    r"simulation\(s\)\s+aborted",
-    re.IGNORECASE,
-)
-
-#: Op-point vectors requested from ngspice for every point -- ``vth``/
-#: ``vdsat`` are not exposed by every compact model (e.g. a bare SPICE
-#: level=1 device omits them, verified while building this module's test
-#: fixtures), so parsing tolerates their absence; ``gm``/``id`` are required
-#: for the point to be usable at all (see ``run_size``'s ``valid_points``
-#: filter).
-_OP_PARAMS = ("gm", "id", "vgs", "vth", "vdsat")
-
-#: Response-field name each ``_OP_PARAMS`` entry parses into on a point dict.
-_OP_PARAM_KEYS = {
-    "gm": "gm_s",
-    "id": "id_a",
-    "vgs": "vgs_v",
-    "vth": "vth_v",
-    "vdsat": "vdsat_v",
-}
-
 
 class SizeError(Exception):
     """Raised when a sizing request cannot even be attempted: a missing/
@@ -221,7 +199,7 @@ def load_request(request_path: str) -> dict[str, Any]:
     (coupled multi-device mode, issue #768) -- the two modes are mutually
     exclusive, mirroring ``corner``/``corners``' own XOR rule).
     """
-    request = _load_request_json(request_path, SizeError)
+    request = load_request_json(request_path, SizeError)
     request = validate_request_shape(
         request,
         "request file",
@@ -795,10 +773,14 @@ def _run_single_device_size(
     #1326) can re-invoke exactly this solve a second time, at a grown
     device geometry, without re-parsing the request from a file path a
     second time.
+
+    Parses the request, owns the work directory, and dispatches to the
+    declared objective -- :func:`_solve_sizing_corner` or
+    :func:`_run_worst_case_margin` -- each of which returns the complete
+    payload.
     """
     device = _parse_device(request["device"])
     corner_points, sizing_index = _parse_corner_set(request)
-    sizing_corner = corner_points[sizing_index]
     target = _parse_target(request["target"])
     hold_across_corners = _parse_hold_across_corners(request)
     objective = _parse_objective(request)
@@ -846,190 +828,211 @@ def _run_single_device_size(
                 payload["environment"]["artifacts_dir"] = work_dir
             return payload
 
-        sweep_points_result, sweep_engine_version, sweep_log, sweep_diagnostic = (
-            _run_sweep(
-                device=device,
-                corner=sizing_corner,
-                target=target,
-                models_lib=models_lib,
-                w_values=w_grid,
-                work_dir=work_dir,
-                deck_name="sweep.cir",
-                log_name="sweep.log",
-                timeout_s=timeout_s,
-            )
+        return _solve_sizing_corner(
+            device=device,
+            corner_points=corner_points,
+            sizing_index=sizing_index,
+            target=target,
+            hold_across_corners=hold_across_corners,
+            corners_echo=corners_echo,
+            models_lib=models_lib,
+            repo_root=repo_root,
+            gm_id_rel_tol=gm_id_rel_tol,
+            w_grid=w_grid,
+            work_dir=work_dir,
+            timeout_s=timeout_s,
+            provenance=provenance,
+            keep_artifacts=keep_artifacts,
         )
 
-        valid_points = [
-            p
-            for p in sweep_points_result
-            if p["gm_s"] is not None and p["id_a"] not in (None, 0.0)
-        ]
-        for p in valid_points:
-            p["gm_id"] = abs(p["gm_s"]) / abs(p["id_a"])
 
-        environment = {
-            "engine": "ngspice",
-            "engine_version": sweep_engine_version,
-            # Issue #1274: `{path, scope}`, never the resolved absolute path --
-            # a PDK model library normally lives outside the repo (under the
-            # user's home directory) and would leak that layout into every
-            # committed report. `provenance.deck` still pins which library ran.
-            "models_lib": env_provenance.repo_relative_path(
-                models_lib, repo_root=repo_root
+def _environment_block(
+    models_lib: str, repo_root: str | None, engine_version: str | None
+) -> dict[str, Any]:
+    """The response's ``environment`` block, shared by both single-device
+    objectives."""
+    return {
+        "engine": "ngspice",
+        "engine_version": engine_version,
+        # Issue #1274: `{path, scope}`, never the resolved absolute path --
+        # a PDK model library normally lives outside the repo (under the
+        # user's home directory) and would leak that layout into every
+        # committed report. `provenance.deck` still pins which library ran.
+        "models_lib": env_provenance.repo_relative_path(
+            models_lib, repo_root=repo_root
+        ),
+    }
+
+
+def _unusable_data_reason(
+    message: str,
+    diagnostic: str | None,
+    log_label: str,
+    log_path: str,
+    keep_artifacts: bool,
+) -> str:
+    """The ``method.rationale`` text of a "no usable operating-point data"
+    error: ``message``, then the fatal log line if ngspice wrote one, then
+    the log path -- the last only when the caller keeps artifacts, since
+    otherwise the work directory is already gone."""
+    return (
+        message
+        + (f": {diagnostic}" if diagnostic else "")
+        + (f" (see {log_label}: {log_path})" if keep_artifacts else "")
+    )
+
+
+def _interpolate_sizing_width(
+    valid_points: list[dict[str, Any]],
+    bracket: tuple[dict[str, Any], dict[str, Any]] | None,
+    target_gm_id: float,
+) -> float:
+    """The width to confirm: log-interpolated between the bracketing sweep
+    points, or -- when the target is infeasible within ``[w_min, w_max]`` --
+    the swept point closest to it, as the best achievable result (never
+    silently "pass")."""
+    if bracket is None:
+        return min(valid_points, key=lambda p: abs(p["gm_id"] - target_gm_id))["w_um"]
+    lo, hi = bracket
+    return _log_interp(lo["w_um"], lo["gm_id"], hi["w_um"], hi["gm_id"], target_gm_id)
+
+
+def _solve_sizing_corner(
+    *,
+    device: dict[str, Any],
+    corner_points: list[dict[str, Any]],
+    sizing_index: int,
+    target: dict[str, Any],
+    hold_across_corners: bool,
+    corners_echo: dict[str, Any],
+    models_lib: str,
+    repo_root: str | None,
+    gm_id_rel_tol: float,
+    w_grid: list[float],
+    work_dir: str,
+    timeout_s: float,
+    provenance: dict[str, Any],
+    keep_artifacts: bool,
+) -> dict[str, Any]:
+    """The default ``"sizing_corner"`` objective (issues #721/#729): one
+    coarse log-spaced width sweep at the declared sizing corner, a
+    log-interpolated candidate width confirmed by a fresh single-point run,
+    then a verification of that width at every other declared corner --
+    the whole ``"sizing_corner"`` half of :func:`_run_single_device_size`,
+    which owns the request parsing and the work directory around it."""
+    sizing_corner = corner_points[sizing_index]
+    sweep_points_result, sweep_engine_version, sweep_log, sweep_diagnostic = _run_sweep(
+        device=device,
+        corner=sizing_corner,
+        target=target,
+        models_lib=models_lib,
+        w_values=w_grid,
+        work_dir=work_dir,
+        deck_name="sweep.cir",
+        log_name="sweep.log",
+        timeout_s=timeout_s,
+    )
+    valid_points = _valid_curve_points(sweep_points_result)
+
+    environment = _environment_block(models_lib, repo_root, sweep_engine_version)
+
+    if len(valid_points) < 2:
+        return _error_payload(
+            device=device,
+            corner=sizing_corner,
+            corners=corners_echo,
+            target=target,
+            environment=environment,
+            provenance=provenance,
+            reason=_unusable_data_reason(
+                "ngspice did not return usable operating-point data for at "
+                "least 2 of the swept widths",
+                sweep_diagnostic,
+                "sweep log",
+                sweep_log,
+                keep_artifacts,
             ),
-        }
-
-        if len(valid_points) < 2:
-            return _error_payload(
-                device=device,
-                corner=sizing_corner,
-                corners=corners_echo,
-                target=target,
-                environment=environment,
-                provenance=provenance,
-                reason=(
-                    "ngspice did not return usable operating-point data for at "
-                    "least 2 of the swept widths"
-                    + (f": {sweep_diagnostic}" if sweep_diagnostic else "")
-                    + (f" (see sweep log: {sweep_log})" if keep_artifacts else "")
-                ),
-            )
-
-        bracket, feasibility_note = _find_bracket(valid_points, target["gm_id"])
-
-        if bracket is None:
-            # Infeasible within [w_min, w_max]: report the boundary point closest
-            # to the target as the best achievable result, never silently "pass".
-            boundary = min(
-                valid_points, key=lambda p: abs(p["gm_id"] - target["gm_id"])
-            )
-            w_star = boundary["w_um"]
-        else:
-            lo, hi = bracket
-            w_star = _log_interp(
-                lo["w_um"], lo["gm_id"], hi["w_um"], hi["gm_id"], target["gm_id"]
-            )
-
-        confirm_points, confirm_engine_version, confirm_log, confirm_diagnostic = (
-            _run_sweep(
-                device=device,
-                corner=sizing_corner,
-                target=target,
-                models_lib=models_lib,
-                w_values=[w_star],
-                work_dir=work_dir,
-                deck_name="confirm.cir",
-                log_name="confirm.log",
-                timeout_s=timeout_s,
-            )
         )
-        if confirm_engine_version is not None:
-            environment["engine_version"] = confirm_engine_version
 
-        confirmed = confirm_points[0] if confirm_points else None
-        if confirmed is None or confirmed["gm_s"] is None or not confirmed["id_a"]:
-            return _error_payload(
-                device=device,
-                corner=sizing_corner,
-                corners=corners_echo,
-                target=target,
-                environment=environment,
-                provenance=provenance,
-                reason=(
-                    "ngspice confirmation run at the interpolated width did not "
-                    "return usable operating-point data"
-                    + (f": {confirm_diagnostic}" if confirm_diagnostic else "")
-                    + (f" (see confirm log: {confirm_log})" if keep_artifacts else "")
-                ),
-            )
+    bracket, feasibility_note = _find_bracket(valid_points, target["gm_id"])
+    w_star = _interpolate_sizing_width(valid_points, bracket, target["gm_id"])
 
-        operating_point, confirmed_gm_id, vov, vov_is_approx = _op_point_from_confirmed(
-            confirmed, device, vds_v=target.get("vds_v")
+    confirm_points, confirm_engine_version, confirm_log, confirm_diagnostic = (
+        _run_sweep(
+            device=device,
+            corner=sizing_corner,
+            target=target,
+            models_lib=models_lib,
+            w_values=[w_star],
+            work_dir=work_dir,
+            deck_name="confirm.cir",
+            log_name="confirm.log",
+            timeout_s=timeout_s,
         )
-        gm_id_rel_error = (confirmed_gm_id - target["gm_id"]) / target["gm_id"]
-        id_rel_error = (abs(confirmed["id_a"]) - target["id_a"]) / target["id_a"]
-        inversion_level = operating_point["inversion_level"]
+    )
+    if confirm_engine_version is not None:
+        environment["engine_version"] = confirm_engine_version
 
-        feasible = bracket is not None
-        within_tolerance = abs(gm_id_rel_error) <= gm_id_rel_tol
-        sizing_status = "pass" if (feasible and within_tolerance) else "fail"
+    confirmed = confirm_points[0] if confirm_points else None
+    if confirmed is None or _point_unusable(confirmed):
+        return _error_payload(
+            device=device,
+            corner=sizing_corner,
+            corners=corners_echo,
+            target=target,
+            environment=environment,
+            provenance=provenance,
+            reason=_unusable_data_reason(
+                "ngspice confirmation run at the interpolated width did not "
+                "return usable operating-point data",
+                confirm_diagnostic,
+                "confirm log",
+                confirm_log,
+                keep_artifacts,
+            ),
+        )
 
-        if target.get("vds_v") is not None:
-            rationale_parts = [
-                f"gm/Id lookup via a fixed-Vds bias sweep: {device['kind']} "
-                f"'{device['model']}' at L={device['l_um']}um, Vds held at "
-                f"{target['vds_v']:.6g}V by an ideal bias source while a "
-                "feedback-regulated gate bias servos Vgs to hit the target "
-                f"current {target['id_a']:.6g}A (the confirmed current is "
-                "measured, not assumed exact the way the diode-connected mode's "
-                "ideal current source guarantees -- see margins.id_rel_error), "
-                f"width swept from {device['w_min_um']}um to "
-                f"{device['w_max_um']}um ({len(sweep_points_result)} points) to "
-                f"bracket the target gm/Id={target['gm_id']:.6g}, then "
-                "confirmed by a fresh ngspice operating-point run at the "
-                "interpolated width (never trusting the sweep grid or "
-                "interpolation alone)."
-            ]
-        else:
-            rationale_parts = [
-                "gm/Id lookup via a diode-connected bias sweep (Vds=Vgs): "
-                f"{device['kind']} '{device['model']}' at L={device['l_um']}um, "
-                "current fixed at "
-                f"{target['id_a']:.6g}A by an ideal bias source, width swept from "
-                f"{device['w_min_um']}um to {device['w_max_um']}um "
-                f"({len(sweep_points_result)} points) to bracket the target gm/Id="
-                f"{target['gm_id']:.6g}, then confirmed by a fresh ngspice operating-"
-                f"point run at the interpolated width (never trusting the sweep grid "
-                f"or interpolation alone)."
-            ]
-        if not feasible:
-            rationale_parts.append(
-                f"Target gm/Id={target['gm_id']:.6g} is not reachable within "
-                f"[{device['w_min_um']}, {device['w_max_um']}]um at this "
-                f"current -- {feasibility_note}; reporting the closest boundary "
-                "point actually achieved instead of extrapolating."
-            )
-        if vov is not None and not vov_is_approx:
-            rationale_parts.append(
-                f"Inversion level '{inversion_level}' from Vov=Vgs-Vth="
-                f"{vov:.4g}V (Vov<=0: weak; 0<Vov<0.1V: moderate; "
-                "Vov>=0.1V: strong -- a standard rule-of-thumb threshold, not a "
-                "precise inversion-coefficient computation)."
-            )
-        elif vov is not None and vov_is_approx:
-            rationale_parts.append(
-                f"Inversion level '{inversion_level}' from Vov~=Vdsat="
-                f"{vov:.4g}V (Vth not exposed by this device model; Vdsat "
-                "approximates Vov for a square-law device, same thresholds as "
-                "above -- less accurate for a model where the two genuinely "
-                "diverge)."
-            )
-        else:
-            rationale_parts.append(
-                "Inversion level could not be classified: the device model did "
-                "not expose Vth or Vdsat at this operating point."
-            )
+    operating_point, confirmed_gm_id, vov, vov_is_approx = _op_point_from_confirmed(
+        confirmed, device, vds_v=target.get("vds_v")
+    )
+    gm_id_rel_error = (confirmed_gm_id - target["gm_id"]) / target["gm_id"]
+    id_rel_error = (abs(confirmed["id_a"]) - target["id_a"]) / target["id_a"]
+    inversion_level = operating_point["inversion_level"]
 
-        bracket_w_um = (
+    feasible = bracket is not None
+    within_tolerance = abs(gm_id_rel_error) <= gm_id_rel_tol
+    sizing_status = "pass" if (feasible and within_tolerance) else "fail"
+
+    method = {
+        "name": _bias_method_name(target),
+        "bias": _bias_label(target),
+        "rationale": _build_sizing_rationale(
+            device=device,
+            target=target,
+            sweep_point_count=len(sweep_points_result),
+            feasible=feasible,
+            feasibility_note=feasibility_note,
+            inversion_level=inversion_level,
+            vov=vov,
+            vov_is_approx=vov_is_approx,
+        ),
+        "sweep_points": len(sweep_points_result),
+        "valid_sweep_points": len(valid_points),
+        "bracket_w_um": (
             [bracket[0]["w_um"], bracket[1]["w_um"]] if bracket is not None else None
-        )
-        method = {
-            "name": _bias_method_name(target),
-            "bias": _bias_label(target),
-            "rationale": " ".join(rationale_parts),
-            "sweep_points": len(sweep_points_result),
-            "valid_sweep_points": len(valid_points),
-            "bracket_w_um": bracket_w_um,
-            "interpolated_w_um": w_star,
-            "feasible": feasible,
-        }
+        ),
+        "interpolated_w_um": w_star,
+        "feasible": feasible,
+    }
 
-        # Verify the solved width across every OTHER declared corner -- a fresh
-        # single-point confirmation each, no further search (issue #729). The
-        # sizing corner's own entry is already fully computed above.
-        corner_results: list[dict[str, Any]] = [None] * len(corner_points)  # type: ignore[list-item]
-        corner_results[sizing_index] = {
+    # Verify the solved width across every OTHER declared corner -- a fresh
+    # single-point confirmation each, no further search (issue #729). The
+    # sizing corner's own entry is already fully computed above.
+    corner_results = _verify_other_corners(
+        device=device,
+        corner_points=corner_points,
+        sizing_index=sizing_index,
+        sizing_entry={
             "corner_id": sizing_corner["corner_id"],
             "process": sizing_corner["process"],
             "temperature_c": sizing_corner["temperature_c"],
@@ -1041,11 +1044,144 @@ def _run_single_device_size(
                 "id_rel_error": id_rel_error,
             },
             "diagnostic": None,
-        }
-        for index, other_corner in enumerate(corner_points):
-            if index == sizing_index:
-                continue
-            corner_results[index] = _verify_corner(
+        },
+        target=target,
+        models_lib=models_lib,
+        w_star=w_star,
+        work_dir=work_dir,
+        timeout_s=timeout_s,
+        gm_id_rel_tol=gm_id_rel_tol,
+    )
+    corners_echo["results"] = corner_results
+
+    payload = {
+        "schema_version": SCHEMA_VERSION,
+        "status": _aggregate_corner_status(
+            corner_results, sizing_status, hold_across_corners
+        ),
+        "device": device,
+        "corner": _corner_public(sizing_corner),
+        "corners": corners_echo,
+        "target": target,
+        # Issue #770: hoisted rationale fields, so a caller can read a
+        # device's gm/Id target/achieved/inversion-level without
+        # reconstructing them from `target`/`operating_point` by hand.
+        "gm_id_target": target["gm_id"],
+        "gm_id_achieved": confirmed_gm_id,
+        "inversion_level": inversion_level,
+        "tolerance": {"gm_id_rel": gm_id_rel_tol},
+        "operating_point": operating_point,
+        "margins": {
+            "gm_id_rel_error": gm_id_rel_error,
+            "id_rel_error": id_rel_error,
+        },
+        "method": method,
+        "environment": environment,
+        "provenance": provenance,
+    }
+
+    if keep_artifacts:
+        payload["environment"]["artifacts_dir"] = work_dir
+    return payload
+
+
+def _build_sizing_rationale(
+    *,
+    device: dict[str, Any],
+    target: dict[str, Any],
+    sweep_point_count: int,
+    feasible: bool,
+    feasibility_note: str,
+    inversion_level: str,
+    vov: float | None,
+    vov_is_approx: bool,
+) -> str:
+    """The ``"sizing_corner"`` payload's ``method.rationale``: the bias
+    mode and sweep that bracketed the target, whether the target was
+    reachable, and how the inversion level was classified."""
+    if target.get("vds_v") is not None:
+        rationale_parts = [
+            f"gm/Id lookup via a fixed-Vds bias sweep: {device['kind']} "
+            f"'{device['model']}' at L={device['l_um']}um, Vds held at "
+            f"{target['vds_v']:.6g}V by an ideal bias source while a "
+            "feedback-regulated gate bias servos Vgs to hit the target "
+            f"current {target['id_a']:.6g}A (the confirmed current is "
+            "measured, not assumed exact the way the diode-connected mode's "
+            "ideal current source guarantees -- see margins.id_rel_error), "
+            f"width swept from {device['w_min_um']}um to "
+            f"{device['w_max_um']}um ({sweep_point_count} points) to "
+            f"bracket the target gm/Id={target['gm_id']:.6g}, then "
+            "confirmed by a fresh ngspice operating-point run at the "
+            "interpolated width (never trusting the sweep grid or "
+            "interpolation alone)."
+        ]
+    else:
+        rationale_parts = [
+            "gm/Id lookup via a diode-connected bias sweep (Vds=Vgs): "
+            f"{device['kind']} '{device['model']}' at L={device['l_um']}um, "
+            "current fixed at "
+            f"{target['id_a']:.6g}A by an ideal bias source, width swept from "
+            f"{device['w_min_um']}um to {device['w_max_um']}um "
+            f"({sweep_point_count} points) to bracket the target gm/Id="
+            f"{target['gm_id']:.6g}, then confirmed by a fresh ngspice operating-"
+            f"point run at the interpolated width (never trusting the sweep grid "
+            f"or interpolation alone)."
+        ]
+    if not feasible:
+        rationale_parts.append(
+            f"Target gm/Id={target['gm_id']:.6g} is not reachable within "
+            f"[{device['w_min_um']}, {device['w_max_um']}]um at this "
+            f"current -- {feasibility_note}; reporting the closest boundary "
+            "point actually achieved instead of extrapolating."
+        )
+    if vov is not None and not vov_is_approx:
+        rationale_parts.append(
+            f"Inversion level '{inversion_level}' from Vov=Vgs-Vth="
+            f"{vov:.4g}V (Vov<=0: weak; 0<Vov<0.1V: moderate; "
+            "Vov>=0.1V: strong -- a standard rule-of-thumb threshold, not a "
+            "precise inversion-coefficient computation)."
+        )
+    elif vov is not None and vov_is_approx:
+        rationale_parts.append(
+            f"Inversion level '{inversion_level}' from Vov~=Vdsat="
+            f"{vov:.4g}V (Vth not exposed by this device model; Vdsat "
+            "approximates Vov for a square-law device, same thresholds as "
+            "above -- less accurate for a model where the two genuinely "
+            "diverge)."
+        )
+    else:
+        rationale_parts.append(
+            "Inversion level could not be classified: the device model did "
+            "not expose Vth or Vdsat at this operating point."
+        )
+    return " ".join(rationale_parts)
+
+
+def _verify_other_corners(
+    *,
+    device: dict[str, Any],
+    corner_points: list[dict[str, Any]],
+    sizing_index: int,
+    sizing_entry: dict[str, Any],
+    target: dict[str, Any],
+    models_lib: str,
+    w_star: float,
+    work_dir: str,
+    timeout_s: float,
+    gm_id_rel_tol: float,
+) -> list[dict[str, Any]]:
+    """``corners.results`` in declared order: ``sizing_entry`` at
+    ``sizing_index``, and a fresh single-point verification of ``w_star``
+    (:func:`_verify_corner`, no further search -- issue #729) at every
+    other declared corner. One entry appended per corner, so the list is
+    fully typed without ``None`` placeholders."""
+    corner_results: list[dict[str, Any]] = []
+    for index, other_corner in enumerate(corner_points):
+        if index == sizing_index:
+            corner_results.append(sizing_entry)
+            continue
+        corner_results.append(
+            _verify_corner(
                 device=device,
                 corner=other_corner,
                 target=target,
@@ -1057,52 +1193,31 @@ def _run_single_device_size(
                 timeout_s=timeout_s,
                 gm_id_rel_tol=gm_id_rel_tol,
             )
-        corners_echo["results"] = corner_results
+        )
+    return corner_results
 
-        # error > fail > pass, mirroring `klt sim`'s own aggregate precedence: an
-        # evaluator error at *any* declared corner always wins. Otherwise the
-        # sizing corner's own status sets the aggregate -- a non-sizing corner's
-        # "fail" is reported spread, not aggregate-failing, unless the request
-        # opts in via `targets.hold_across_corners`.
-        if any(result["status"] == "error" for result in corner_results):
-            status = "error"
-        elif sizing_status == "fail":
-            status = "fail"
-        elif hold_across_corners and any(
-            not result["is_sizing"] and result["status"] == "fail"
-            for result in corner_results
-        ):
-            status = "fail"
-        else:
-            status = "pass"
 
-        payload = {
-            "schema_version": SCHEMA_VERSION,
-            "status": status,
-            "device": device,
-            "corner": _corner_public(sizing_corner),
-            "corners": corners_echo,
-            "target": target,
-            # Issue #770: hoisted rationale fields, so a caller can read a
-            # device's gm/Id target/achieved/inversion-level without
-            # reconstructing them from `target`/`operating_point` by hand.
-            "gm_id_target": target["gm_id"],
-            "gm_id_achieved": confirmed_gm_id,
-            "inversion_level": inversion_level,
-            "tolerance": {"gm_id_rel": gm_id_rel_tol},
-            "operating_point": operating_point,
-            "margins": {
-                "gm_id_rel_error": gm_id_rel_error,
-                "id_rel_error": id_rel_error,
-            },
-            "method": method,
-            "environment": environment,
-            "provenance": provenance,
-        }
-
-        if keep_artifacts:
-            payload["environment"]["artifacts_dir"] = work_dir
-        return payload
+def _aggregate_corner_status(
+    corner_results: list[dict[str, Any]],
+    sizing_status: str,
+    hold_across_corners: bool,
+) -> str:
+    """The ``"sizing_corner"`` objective's aggregate ``status``."""
+    # error > fail > pass, mirroring `klt sim`'s own aggregate precedence: an
+    # evaluator error at *any* declared corner always wins. Otherwise the
+    # sizing corner's own status sets the aggregate -- a non-sizing corner's
+    # "fail" is reported spread, not aggregate-failing, unless the request
+    # opts in via `targets.hold_across_corners`.
+    if any(result["status"] == "error" for result in corner_results):
+        return "error"
+    if sizing_status == "fail":
+        return "fail"
+    if hold_across_corners and any(
+        not result["is_sizing"] and result["status"] == "fail"
+        for result in corner_results
+    ):
+        return "fail"
+    return "pass"
 
 
 def _parse_design_centering(request: dict[str, Any]) -> dict[str, Any] | None:
@@ -1351,81 +1466,6 @@ def _apply_design_centering(
     return grown_payload
 
 
-def _op_point_from_confirmed(
-    confirmed: dict[str, Any], device: dict[str, Any], *, vds_v: float | None = None
-) -> tuple[dict[str, Any], float, float | None, bool]:
-    """Build the ``operating_point`` response shape from one confirmed
-    sweep-log point -- shared by the sizing corner's own confirmation and
-    every other declared corner's verification run (:func:`_verify_corner`).
-
-    ``vds_v`` (issue #1015) echoes ``target.vds_v`` into
-    ``operating_point.vds_v`` for the fixed-Vds bias mode, where it is
-    enforced *exactly* by an ideal voltage source (see this module's
-    docstring's "Fixed-Vds bias mode" section) -- not a measured quantity,
-    so no op-point vector read is needed. Left ``None`` (the default) for
-    diode-connected single-device mode and for every coupled-topology
-    instance (issue #768), neither of which sits at a request-declared
-    fixed Vds -- the topology's own non-diode-connected instances measure
-    their real in-circuit Vds implicitly via their own Vgs/Vds node
-    voltages, which this shared helper does not have a uniform way to
-    surface without guessing.
-
-    Returns ``(operating_point, gm_id, vov, vov_is_approx)`` -- the latter
-    two are exposed separately because the sizing corner's rationale text
-    (built by its caller) needs them past what ``operating_point`` itself
-    carries.
-    """
-    gm_id = abs(confirmed["gm_s"]) / abs(confirmed["id_a"])
-    vgs = confirmed["vgs_v"]
-    vth = confirmed["vth_v"]
-    vdsat = confirmed["vdsat_v"]
-    # Overdrive is normalized to NMOS-style "how far above threshold", so
-    # `_classify_inversion`'s thresholds are written once for both device
-    # kinds. The polarity has to come from the *reported* Vth rather than
-    # from `device["kind"]`, because the two model conventions this module
-    # meets disagree: a bare SPICE `level=1` PMOS reports negative Vgs/Vth
-    # (so its overdrive is Vth-Vgs), while sky130's `__pfet_01v8` subcircuit
-    # reports both as positive magnitudes (so its overdrive is Vgs-Vth) --
-    # both verified against the installed sky130A PDK and this module's own
-    # synthetic test library while building the coupled-topology solver.
-    # Keying off sign(Vth) is correct under either convention. Without this,
-    # a PMOS on the negative-reporting convention reads back a negative Vov
-    # and is misreported as weakly inverted regardless of its actual bias
-    # (issue #768: the coupled topology's mirror load is a PMOS, and its
-    # inversion-level rationale is part of that issue's acceptance criteria).
-    vov_is_approx = False
-    if vgs is not None and vth is not None and vth != 0:
-        vov = math.copysign(1.0, vth) * (vgs - vth)
-    elif vdsat is not None:
-        # Fallback for a compact model that does not expose Vth via its
-        # internal op-point vectors (e.g. a bare SPICE level=1 device, see
-        # this module's test fixtures): Vdsat approximates Vov for a simple
-        # square-law model in saturation. Flagged as approximate in the
-        # rationale below -- not accurate for a model where Vdsat and Vov
-        # genuinely diverge (e.g. velocity-saturated short-channel BSIM).
-        # Magnitude only, same polarity normalization as above.
-        vov = abs(vdsat)
-        vov_is_approx = True
-    else:
-        vov = None
-    operating_point = {
-        "w_um": confirmed["w_um"],
-        "l_um": device["l_um"],
-        "nf": device["nf"],
-        "mult": device["mult"],
-        "id_a": abs(confirmed["id_a"]),
-        "gm_s": abs(confirmed["gm_s"]),
-        "gm_id": gm_id,
-        "vgs_v": vgs,
-        "vds_v": vds_v,
-        "vth_v": vth,
-        "vov_v": vov,
-        "vdsat_v": vdsat,
-        "inversion_level": _classify_inversion(vov),
-    }
-    return operating_point, gm_id, vov, vov_is_approx
-
-
 def _verify_corner(
     *,
     device: dict[str, Any],
@@ -1449,7 +1489,7 @@ def _verify_corner(
 
     ``is_sizing`` defaults to ``False`` (the ``"sizing_corner"`` objective's
     own usage -- called once per *other* declared corner, the sizing
-    corner's own entry is built inline by :func:`run_size`). The
+    corner's own entry is built by :func:`_solve_sizing_corner`). The
     ``"worst_case_margin"`` objective (:func:`_run_worst_case_margin`) calls
     this uniformly for *every* declared corner instead, passing
     ``is_sizing=True`` only for the one matching the request's declared
@@ -1468,7 +1508,7 @@ def _verify_corner(
         timeout_s=timeout_s,
     )
     confirmed = points[0] if points else None
-    if confirmed is None or confirmed["gm_s"] is None or not confirmed["id_a"]:
+    if confirmed is None or _point_unusable(confirmed):
         return {
             "corner_id": corner["corner_id"],
             "process": corner["process"],
@@ -1505,30 +1545,6 @@ def _verify_corner(
     }
 
 
-def _interp_gm_id_at_width(points: list[dict[str, Any]], w_um: float) -> float:
-    """Log-linear interpolate (or clamp at a boundary) the ``gm_id`` value
-    at an arbitrary width from one corner's own valid sweep points -- the
-    forward counterpart of :func:`_log_interp` (which solves the inverse:
-    the width at which a target ``gm_id`` is hit). ``points`` must be
-    sorted by ``w_um`` ascending and non-empty.
-    """
-    if w_um <= points[0]["w_um"]:
-        return points[0]["gm_id"]
-    if w_um >= points[-1]["w_um"]:
-        return points[-1]["gm_id"]
-    for lo, hi in zip(points, points[1:], strict=False):
-        if lo["w_um"] <= w_um <= hi["w_um"]:
-            if hi["w_um"] == lo["w_um"]:
-                return lo["gm_id"]
-            frac = (math.log(w_um) - math.log(lo["w_um"])) / (
-                math.log(hi["w_um"]) - math.log(lo["w_um"])
-            )
-            return lo["gm_id"] + frac * (hi["gm_id"] - lo["gm_id"])
-    return points[-1][
-        "gm_id"
-    ]  # pragma: no cover -- unreachable given the bounds checks above
-
-
 def _run_worst_case_margin(
     *,
     device: dict[str, Any],
@@ -1546,47 +1562,21 @@ def _run_worst_case_margin(
 ) -> dict[str, Any]:
     """``request.corners.objective: "worst_case_margin"`` (issue #769): find
     the single width that maximizes the *worst* per-corner gm/Id margin
-    across every declared corner -- see this module's docstring's "Worst-
-    corner margin objective" section for the minimax-bisection method and
-    its cost relative to the default ``"sizing_corner"`` objective
-    (:func:`run_size`, unchanged).
-    """
-    corner_curves: dict[int, list[dict[str, Any]]] = {}
-    corner_diagnostics: dict[int, tuple[str, str | None]] = {}
-    engine_version: str | None = None
+    across every declared corner -- see ``docs/cli/size.md``'s "Worst-corner
+    margin objective" section for the minimax-bisection method and its cost
+    relative to the default ``"sizing_corner"`` objective
+    (:func:`_solve_sizing_corner`)."""
+    corner_curves, corner_diagnostics, engine_version = _sweep_corners_for_margin(
+        device=device,
+        corner_points=corner_points,
+        target=target,
+        models_lib=models_lib,
+        w_grid=w_grid,
+        work_dir=work_dir,
+        timeout_s=timeout_s,
+    )
 
-    for index, corner in enumerate(corner_points):
-        points, version, log_path, diagnostic = _run_sweep(
-            device=device,
-            corner=corner,
-            target=target,
-            models_lib=models_lib,
-            w_values=w_grid,
-            work_dir=work_dir,
-            deck_name=f"sweep_corner{index}.cir",
-            log_name=f"sweep_corner{index}.log",
-            timeout_s=timeout_s,
-        )
-        if version is not None:
-            engine_version = version
-        valid = [
-            p for p in points if p["gm_s"] is not None and p["id_a"] not in (None, 0.0)
-        ]
-        for p in valid:
-            p["gm_id"] = abs(p["gm_s"]) / abs(p["id_a"])
-        if len(valid) < 2:
-            corner_diagnostics[index] = (log_path, diagnostic)
-        else:
-            corner_curves[index] = sorted(valid, key=lambda p: p["w_um"])
-
-    environment = {
-        "engine": "ngspice",
-        "engine_version": engine_version,
-        # Issue #1274 -- see `run_size`'s own `environment` block.
-        "models_lib": env_provenance.repo_relative_path(
-            models_lib, repo_root=repo_root
-        ),
-    }
+    environment = _environment_block(models_lib, repo_root, engine_version)
 
     if not corner_curves:
         first_index = next(iter(corner_diagnostics))
@@ -1608,72 +1598,23 @@ def _run_worst_case_margin(
             reason=reason,
         )
 
-    w_min_um, w_max_um = device["w_min_um"], device["w_max_um"]
+    w_star, feasible = _bisect_worst_case_width(
+        corner_curves, target, device["w_min_um"], device["w_max_um"]
+    )
 
-    def _bounds_error(w_um: float) -> tuple[float, float]:
-        errors = [
-            (_interp_gm_id_at_width(corner_curves[i], w_um) - target["gm_id"])
-            / target["gm_id"]
-            for i in corner_curves
-        ]
-        return max(errors), min(errors)
-
-    u_lo, l_lo = _bounds_error(w_min_um)
-    u_hi, l_hi = _bounds_error(w_max_um)
-    h_lo, h_hi = u_lo + l_lo, u_hi + l_hi
-
-    if h_lo >= 0:
-        # Every declared corner is already at or above target gm/Id even at
-        # the narrowest allowed width -- widening only makes it worse, so
-        # the least-bad achievable width is the lower bound.
-        w_star, feasible = w_min_um, False
-    elif h_hi <= 0:
-        # The mirror image: every corner is still below target gm/Id even
-        # at the widest allowed width.
-        w_star, feasible = w_max_um, False
-    else:
-        lo_ln, hi_ln = math.log(w_min_um), math.log(w_max_um)
-        for _ in range(_WORST_CASE_BISECTION_ITERS):
-            mid_ln = (lo_ln + hi_ln) / 2
-            u_mid, l_mid = _bounds_error(math.exp(mid_ln))
-            if u_mid + l_mid < 0:
-                lo_ln = mid_ln
-            else:
-                hi_ln = mid_ln
-        w_star, feasible = math.exp((lo_ln + hi_ln) / 2), True
-
-    corner_results: list[dict[str, Any] | None] = [None] * len(corner_points)
-    for index, corner in enumerate(corner_points):
-        if index in corner_curves:
-            corner_results[index] = _verify_corner(
-                device=device,
-                corner=corner,
-                target=target,
-                models_lib=models_lib,
-                w_star=w_star,
-                work_dir=work_dir,
-                deck_name=f"confirm_corner{index}.cir",
-                log_name=f"confirm_corner{index}.log",
-                timeout_s=timeout_s,
-                gm_id_rel_tol=gm_id_rel_tol,
-                is_sizing=(index == sizing_index),
-            )
-        else:
-            log_path, diagnostic = corner_diagnostics[index]
-            corner_results[index] = {
-                "corner_id": corner["corner_id"],
-                "process": corner["process"],
-                "temperature_c": corner["temperature_c"],
-                "is_sizing": index == sizing_index,
-                "status": "error",
-                "operating_point": None,
-                "margins": None,
-                "diagnostic": (
-                    "ngspice did not return usable operating-point data for "
-                    "this corner's own width sweep"
-                    + (f": {diagnostic}" if diagnostic else "")
-                ),
-            }
+    corner_results = _confirm_margin_corners(
+        device=device,
+        corner_points=corner_points,
+        sizing_index=sizing_index,
+        target=target,
+        models_lib=models_lib,
+        w_star=w_star,
+        work_dir=work_dir,
+        timeout_s=timeout_s,
+        gm_id_rel_tol=gm_id_rel_tol,
+        corner_curves=corner_curves,
+        corner_diagnostics=corner_diagnostics,
+    )
     corners_echo["results"] = corner_results
 
     usable = [
@@ -1706,34 +1647,15 @@ def _run_worst_case_margin(
         else worst["status"]
     )
 
-    corners_used = [corner_points[i]["corner_id"] for i in sorted(corner_curves)]
-    rationale = (
-        "Width chosen to maximize the worst per-corner gm/Id margin across "
-        f"{len(corners_used)} declared corner(s) ({', '.join(corners_used)}) via "
-        "a bisection on ln(W), balancing each corner's own gm/Id(W) curve "
-        "(swept once per corner, confirmed by a fresh ngspice operating-point "
-        f"run at the converged width): W={w_star:.6g}um, worst margin at "
-        f"'{worst['corner_id']}' (gm_id_rel_error="
-        f"{worst['margins']['gm_id_rel_error']:+.4g})."
+    method = _margin_method(
+        target=target,
+        corner_points=corner_points,
+        corner_curves=corner_curves,
+        w_grid=w_grid,
+        w_star=w_star,
+        feasible=feasible,
+        worst=worst,
     )
-    if not feasible:
-        rationale += (
-            " Every declared corner sits on the same side of the target "
-            "throughout [w_min_um, w_max_um] -- reporting the boundary "
-            "width closest to equalizing the margin instead of "
-            "extrapolating."
-        )
-
-    method = {
-        "name": "worst-corner margin via minimax bisection across the declared PVT set",
-        "bias": _bias_label(target),
-        "rationale": rationale,
-        "sweep_points": len(w_grid),
-        "valid_sweep_points": min(len(corner_curves[i]) for i in corner_curves),
-        "bracket_w_um": None,
-        "interpolated_w_um": w_star,
-        "feasible": feasible,
-    }
 
     return {
         "schema_version": SCHEMA_VERSION,
@@ -1753,6 +1675,193 @@ def _run_worst_case_margin(
         "method": method,
         "environment": environment,
         "provenance": provenance,
+    }
+
+
+def _sweep_corners_for_margin(
+    *,
+    device: dict[str, Any],
+    corner_points: list[dict[str, Any]],
+    target: dict[str, Any],
+    models_lib: str,
+    w_grid: list[float],
+    work_dir: str,
+    timeout_s: float,
+) -> tuple[
+    dict[int, list[dict[str, Any]]], dict[int, tuple[str, str | None]], str | None
+]:
+    """One full width sweep per declared corner. Returns the per-corner
+    ``gm_id`` curves (width-sorted, only for corners with at least two
+    usable points), the ``(log_path, diagnostic)`` of every corner that had
+    fewer, and the engine version ngspice reported, if any."""
+    corner_curves: dict[int, list[dict[str, Any]]] = {}
+    corner_diagnostics: dict[int, tuple[str, str | None]] = {}
+    engine_version: str | None = None
+
+    for index, corner in enumerate(corner_points):
+        points, version, log_path, diagnostic = _run_sweep(
+            device=device,
+            corner=corner,
+            target=target,
+            models_lib=models_lib,
+            w_values=w_grid,
+            work_dir=work_dir,
+            deck_name=f"sweep_corner{index}.cir",
+            log_name=f"sweep_corner{index}.log",
+            timeout_s=timeout_s,
+        )
+        if version is not None:
+            engine_version = version
+        valid = _valid_curve_points(points)
+        if len(valid) < 2:
+            corner_diagnostics[index] = (log_path, diagnostic)
+        else:
+            corner_curves[index] = sorted(valid, key=lambda p: p["w_um"])
+    return corner_curves, corner_diagnostics, engine_version
+
+
+def _bisect_worst_case_width(
+    corner_curves: dict[int, list[dict[str, Any]]],
+    target: dict[str, Any],
+    w_min_um: float,
+    w_max_um: float,
+) -> tuple[float, bool]:
+    """The minimax width: bisect ``ln(W)`` on the point where the worst
+    over-target and worst under-target relative gm/Id errors across the
+    swept corners sum to zero. Returns ``(w_star, feasible)`` --
+    ``feasible`` is ``False`` when every corner sits on the same side of
+    the target throughout ``[w_min_um, w_max_um]``, in which case
+    ``w_star`` is the boundary width closest to equalizing the margin."""
+
+    def _bounds_error(w_um: float) -> tuple[float, float]:
+        errors = [
+            (_interp_gm_id_at_width(corner_curves[i], w_um) - target["gm_id"])
+            / target["gm_id"]
+            for i in corner_curves
+        ]
+        return max(errors), min(errors)
+
+    u_lo, l_lo = _bounds_error(w_min_um)
+    u_hi, l_hi = _bounds_error(w_max_um)
+    h_lo, h_hi = u_lo + l_lo, u_hi + l_hi
+
+    if h_lo >= 0:
+        # Every declared corner is already at or above target gm/Id even at
+        # the narrowest allowed width -- widening only makes it worse, so
+        # the least-bad achievable width is the lower bound.
+        return w_min_um, False
+    if h_hi <= 0:
+        # The mirror image: every corner is still below target gm/Id even
+        # at the widest allowed width.
+        return w_max_um, False
+
+    lo_ln, hi_ln = math.log(w_min_um), math.log(w_max_um)
+    for _ in range(_WORST_CASE_BISECTION_ITERS):
+        mid_ln = (lo_ln + hi_ln) / 2
+        u_mid, l_mid = _bounds_error(math.exp(mid_ln))
+        if u_mid + l_mid < 0:
+            lo_ln = mid_ln
+        else:
+            hi_ln = mid_ln
+    return math.exp((lo_ln + hi_ln) / 2), True
+
+
+def _confirm_margin_corners(
+    *,
+    device: dict[str, Any],
+    corner_points: list[dict[str, Any]],
+    sizing_index: int,
+    target: dict[str, Any],
+    models_lib: str,
+    w_star: float,
+    work_dir: str,
+    timeout_s: float,
+    gm_id_rel_tol: float,
+    corner_curves: dict[int, list[dict[str, Any]]],
+    corner_diagnostics: dict[int, tuple[str, str | None]],
+) -> list[dict[str, Any]]:
+    """A fresh single-point confirmation of ``w_star`` at every declared
+    corner, in declared order; a corner whose own sweep was unusable gets an
+    ``"error"`` entry instead. One entry appended per corner, so the list is
+    fully typed without ``None`` placeholders."""
+    corner_results: list[dict[str, Any]] = []
+    for index, corner in enumerate(corner_points):
+        if index in corner_curves:
+            corner_results.append(
+                _verify_corner(
+                    device=device,
+                    corner=corner,
+                    target=target,
+                    models_lib=models_lib,
+                    w_star=w_star,
+                    work_dir=work_dir,
+                    deck_name=f"confirm_corner{index}.cir",
+                    log_name=f"confirm_corner{index}.log",
+                    timeout_s=timeout_s,
+                    gm_id_rel_tol=gm_id_rel_tol,
+                    is_sizing=(index == sizing_index),
+                )
+            )
+        else:
+            log_path, diagnostic = corner_diagnostics[index]
+            corner_results.append(
+                {
+                    "corner_id": corner["corner_id"],
+                    "process": corner["process"],
+                    "temperature_c": corner["temperature_c"],
+                    "is_sizing": index == sizing_index,
+                    "status": "error",
+                    "operating_point": None,
+                    "margins": None,
+                    "diagnostic": (
+                        "ngspice did not return usable operating-point data for "
+                        "this corner's own width sweep"
+                        + (f": {diagnostic}" if diagnostic else "")
+                    ),
+                }
+            )
+    return corner_results
+
+
+def _margin_method(
+    *,
+    target: dict[str, Any],
+    corner_points: list[dict[str, Any]],
+    corner_curves: dict[int, list[dict[str, Any]]],
+    w_grid: list[float],
+    w_star: float,
+    feasible: bool,
+    worst: dict[str, Any],
+) -> dict[str, Any]:
+    """The ``"worst_case_margin"`` payload's ``method`` block: the minimax
+    bisection's rationale (the corners swept, the converged width, and the
+    corner whose margin is worst there) plus its sweep echo."""
+    corners_used = [corner_points[i]["corner_id"] for i in sorted(corner_curves)]
+    rationale = (
+        "Width chosen to maximize the worst per-corner gm/Id margin across "
+        f"{len(corners_used)} declared corner(s) ({', '.join(corners_used)}) via "
+        "a bisection on ln(W), balancing each corner's own gm/Id(W) curve "
+        "(swept once per corner, confirmed by a fresh ngspice operating-point "
+        f"run at the converged width): W={w_star:.6g}um, worst margin at "
+        f"'{worst['corner_id']}' (gm_id_rel_error="
+        f"{worst['margins']['gm_id_rel_error']:+.4g})."
+    )
+    if not feasible:
+        rationale += (
+            " Every declared corner sits on the same side of the target "
+            "throughout [w_min_um, w_max_um] -- reporting the boundary "
+            "width closest to equalizing the margin instead of "
+            "extrapolating."
+        )
+    return {
+        "name": "worst-corner margin via minimax bisection across the declared PVT set",
+        "bias": _bias_label(target),
+        "rationale": rationale,
+        "sweep_points": len(w_grid),
+        "valid_sweep_points": min(len(corner_curves[i]) for i in corner_curves),
+        "bracket_w_um": None,
+        "interpolated_w_um": w_star,
+        "feasible": feasible,
     }
 
 
@@ -1803,308 +1912,3 @@ def _error_payload(
         "environment": environment,
         "provenance": provenance,
     }
-
-
-def _classify_inversion(vov: float | None) -> str:
-    if vov is None:
-        return "unknown"
-    if vov <= 0:
-        return "weak"
-    if vov < 0.1:
-        return "moderate"
-    return "strong"
-
-
-def _log_space(lo: float, hi: float, n: int) -> list[float]:
-    """``n`` log-spaced points from ``lo`` to ``hi`` inclusive."""
-    if n == 1:
-        return [lo]
-    log_lo, log_hi = math.log(lo), math.log(hi)
-    step = (log_hi - log_lo) / (n - 1)
-    return [math.exp(log_lo + i * step) for i in range(n)]
-
-
-def _log_interp(
-    w_lo: float, g_lo: float, w_hi: float, g_hi: float, target: float
-) -> float:
-    """Interpolate the width at which ``gm/Id`` crosses ``target``, linear in
-    ``ln(w)`` between the two bracketing sweep points."""
-    if g_hi == g_lo:
-        return w_lo
-    frac = (target - g_lo) / (g_hi - g_lo)
-    log_w = math.log(w_lo) + frac * (math.log(w_hi) - math.log(w_lo))
-    return math.exp(log_w)
-
-
-def _find_bracket(
-    points: list[dict[str, Any]], target_gm_id: float
-) -> tuple[tuple[dict[str, Any], dict[str, Any]] | None, str]:
-    """Find the adjacent pair of (width-sorted) points whose ``gm_id``
-    brackets ``target_gm_id``. ``gm/Id`` is monotonically increasing in
-    width at fixed current (see this module's docstring) -- returns
-    ``(None, note)`` when the target falls outside the swept range instead
-    of extrapolating.
-    """
-    ordered = sorted(points, key=lambda p: p["w_um"])
-    if target_gm_id < ordered[0]["gm_id"]:
-        return None, (
-            f"target is below the lowest achievable gm/Id in the swept range "
-            f"({ordered[0]['gm_id']:.4g} at w_min={ordered[0]['w_um']:.4g}um) -- "
-            "gm/Id only increases with width at fixed current, so no width "
-            "in bounds reaches a lower value; lower w_min_um or accept a "
-            "larger gm/Id target"
-        )
-    if target_gm_id > ordered[-1]["gm_id"]:
-        return None, (
-            f"target exceeds the highest achievable gm/Id in the swept range "
-            f"({ordered[-1]['gm_id']:.4g} at w_max={ordered[-1]['w_um']:.4g}um) "
-            "-- gm/Id only increases with width at fixed current, so no "
-            "width in bounds reaches a higher value; raise w_max_um or "
-            "accept a smaller gm/Id target"
-        )
-    for lo, hi in zip(ordered, ordered[1:], strict=False):
-        if lo["gm_id"] <= target_gm_id <= hi["gm_id"]:
-            return (lo, hi), ""
-    # Non-monotonic sweep data (a real but non-ideal model can wobble at the
-    # edges of validity) -- fall back to "not bracketed" rather than
-    # picking an arbitrary pair.
-    return None, "sweep data was not monotonic across the requested range"
-
-
-def _write_sweep_deck(
-    *,
-    deck_path: str,
-    device: dict[str, Any],
-    corner: dict[str, Any],
-    target: dict[str, Any],
-    models_lib: str,
-    w_values: list[float],
-) -> None:
-    """Generate a single ngspice deck: one ``.lib`` parse, then one
-    ``op``-analysis point per ``w_values`` entry, using ``alterparam``/
-    ``reset`` between points (cheap re-elaboration, no re-parse of the model
-    library -- see this module's docstring's "Two-invocation-per-request
-    design").
-
-    ``target.vds_v`` (issue #1015) switches the bias topology from the
-    default diode-connected tie (``Vds=Vgs``) to a fixed-``Vds`` feedback
-    bias -- see this module's docstring's "Fixed-Vds bias mode" section.
-    Everything else (the ``alterparam``/``reset`` width sweep, the marker/
-    print protocol :func:`_parse_sweep_log` reads back) is identical between
-    the two modes.
-    """
-    kind = device["kind"]
-    model = device["model"]
-    op = device["op_point_element"]
-    id_a = target["id_a"]
-    vdd = corner["vdd_v"]
-    l_um = device["l_um"]
-    nf = device["nf"]
-    mult = device["mult"]
-    vds_v = target.get("vds_v")
-
-    lines = ["* klt size -- generated device sweep deck, do not edit"]
-    lines.append(f".param w_sweep={w_values[0]!r}")
-    process_sections = corner.get("process_sections")
-    if process_sections:
-        # Multi-section corner bundle (e.g. gf180mcu's per-device-family
-        # `.lib` cards) -- one line per declared section, in order, matching
-        # `sim.py`'s own `_write_corner_deck` handling of the same shape.
-        for section in process_sections:
-            lines.append(f".lib {models_lib} {section}")
-    else:
-        lines.append(f".lib {models_lib} {corner['process']}")
-    lines.append(f"Vdd vdd 0 DC {vdd!r}")
-    x_params = f"l={l_um!r} w={{w_sweep}} nf={nf!r} mult={mult!r}"
-    if vds_v is None:
-        if kind == "nmos":
-            lines.append(f"Idc vdd drain DC {id_a!r}")
-            lines.append(f"X1 drain drain 0 0 {model} {x_params}")
-        else:
-            lines.append(f"Idc drain 0 DC {id_a!r}")
-            lines.append(f"X1 drain drain vdd vdd {model} {x_params}")
-    else:
-        # Fixed-Vds bias (issue #1015): an ideal voltage source holds the
-        # drain (nmos: referenced to the grounded source; pmos: referenced
-        # to the vdd-tied source, so the drain sits vds_v *below* vdd) at
-        # exactly the requested Vds. `Bgate` is a behavioral source
-        # expressing the gate voltage as a clamped, high-loop-gain function
-        # of the current error normalized by the target current (see this
-        # module's docstring for why normalized, not absolute, gain) --
-        # ngspice's own DC Newton-Raphson solver resolves this closed loop
-        # directly at each `op` point, exactly like any other feedback
-        # network (e.g. an op-amp macro-model) at DC. `i(Vds)` (the current
-        # ngspice reports flowing through the `Vds` source) is the negative
-        # of the device's drawn current for an nmos (the source *delivers*
-        # current into the drain) and the positive for a pmos (the source
-        # *sinks* the current the device pulls from vdd) -- both signs
-        # verified empirically against this module's own synthetic device
-        # library while building this feature.
-        gain = _FIXED_VDS_FEEDBACK_GAIN
-        if kind == "nmos":
-            lines.append(f"Vds drain 0 DC {vds_v!r}")
-            gate_error = f"(1+i(Vds)/{id_a!r})"
-            lines.append(f"X1 drain gate 0 0 {model} {x_params}")
-        else:
-            lines.append(f"Vds drain 0 DC {(vdd - vds_v)!r}")
-            gate_error = f"(i(Vds)/{id_a!r}-1)"
-            lines.append(f"X1 drain gate vdd vdd {model} {x_params}")
-        lines.append(
-            f"Bgate gate 0 V=min(max({vdd / 2!r}+{gain!r}*{gate_error},0),{vdd!r})"
-        )
-    # A top-level dot-card, like `sim.py`'s own corner deck -- `.temp` is not
-    # a `.control`-block command. `reset` (used between sweep points below)
-    # re-elaborates the circuit from this same parsed source, so the
-    # temperature carries through every point without repeating the card.
-    lines.append(f".temp {corner['temperature_c']!r}")
-
-    lines.append(".control")
-    for index, w_value in enumerate(w_values):
-        if index > 0:
-            lines.append(f"alterparam w_sweep={w_value!r}")
-            lines.append("reset")
-        lines.append("op")
-        lines.append(f"echo KLT_SIZE_POINT {index} {w_value!r}")
-        for param in _OP_PARAMS:
-            lines.append(f"print @m.x1.{op}[{param}]")
-    lines.append("quit")
-    lines.append(".endc")
-    lines.append(".end")
-
-    with open(deck_path, "w", encoding="utf-8") as handle:
-        handle.write("\n".join(lines) + "\n")
-
-
-def _run_sweep(
-    *,
-    device: dict[str, Any],
-    corner: dict[str, Any],
-    target: dict[str, Any],
-    models_lib: str,
-    w_values: list[float],
-    work_dir: str,
-    deck_name: str,
-    log_name: str,
-    timeout_s: float,
-) -> tuple[list[dict[str, Any]], str | None, str, str | None]:
-    """Run one ngspice invocation sweeping ``w_values``, returning
-    ``(points, engine_version, log_path, diagnostic)``. ``points`` always has
-    exactly ``len(w_values)`` entries, in order; a value ngspice did not
-    print for a given point is ``None`` in that point's dict rather than the
-    point being dropped, so callers can tell "ran but incomplete" from
-    "never ran". ``diagnostic`` is the first fatal-error line found in the
-    log (see :data:`_FATAL_LOG_RE`), or ``None`` if none was found -- folded
-    into the error payload's ``method.rationale`` when the run is otherwise
-    unusable. Never raises -- a launch failure or timeout yields ``gm_s:
-    None`` for every point and a synthetic ``diagnostic`` instead.
-    """
-    deck_path = os.path.join(work_dir, deck_name)
-    log_path = os.path.join(work_dir, log_name)
-    _write_sweep_deck(
-        deck_path=deck_path,
-        device=device,
-        corner=corner,
-        target=target,
-        models_lib=models_lib,
-        w_values=w_values,
-    )
-
-    log_text, engine_version, diagnostic = _invoke_ngspice(
-        deck_path, log_path, timeout_s
-    )
-    points = _parse_sweep_log(log_text, len(w_values), w_values)
-    return points, engine_version, log_path, diagnostic
-
-
-def _invoke_ngspice(
-    deck_path: str, log_path: str, timeout_s: float
-) -> tuple[str, str | None, str | None]:
-    """Launch ``ngspice -b <deck_path> -o <log_path>``, returning
-    ``(log_text, engine_version, diagnostic)``. Shared by every ``klt size``
-    ngspice invocation -- the single-device sweep/confirm decks
-    (:func:`_run_sweep`) and the coupled-topology joint solve's per-candidate
-    deck (:func:`_run_joint_solve`) alike -- so the subprocess-launch,
-    timeout, and fatal-error-detection handling (:data:`_FATAL_LOG_RE`) is
-    written once. Never raises -- a launch failure or timeout yields an
-    empty/partial ``log_text`` and a synthetic ``diagnostic`` instead.
-    """
-    engine_version: str | None = None
-    launch_diagnostic: str | None = None
-    try:
-        completed = subprocess.run(
-            ["ngspice", "-b", deck_path, "-o", log_path],
-            capture_output=True,
-            text=True,
-            timeout=timeout_s,
-        )
-        engine_version = _ngspice_engine_version(completed.stdout)
-    except subprocess.TimeoutExpired:
-        launch_diagnostic = f"ngspice did not complete within {timeout_s}s, killed"
-    except FileNotFoundError as exc:
-        launch_diagnostic = f"could not launch ngspice: {exc}"
-
-    log_text = ""
-    if os.path.isfile(log_path):
-        try:
-            with open(log_path, encoding="utf-8", errors="replace") as handle:
-                log_text = handle.read()
-        except OSError:
-            log_text = ""
-
-    diagnostic = launch_diagnostic
-    if diagnostic is None:
-        fatal_match = _FATAL_LOG_RE.search(log_text)
-        if fatal_match:
-            diagnostic = _line_containing(log_text, fatal_match.start())
-
-    return log_text, engine_version, diagnostic
-
-
-def _parse_sweep_log(
-    log_text: str, expected_count: int, w_values: list[float]
-) -> list[dict[str, Any]]:
-    points: list[dict[str, Any] | None] = [None] * expected_count
-    current_index: int | None = None
-    current_values: dict[str, float] = {}
-
-    def _flush() -> None:
-        if current_index is None:
-            return
-        entry: dict[str, Any] = {"w_um": w_values[current_index]}
-        for param in _OP_PARAMS:
-            key = _OP_PARAM_KEYS[param]
-            entry[key] = current_values.get(param)
-        points[current_index] = entry
-
-    for raw_line in log_text.splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
-        marker = _MARKER_RE.match(line)
-        if marker:
-            _flush()
-            current_index = int(marker.group(1))
-            current_values = {}
-            continue
-        value_match = _OP_VALUE_RE.match(line)
-        if value_match and current_index is not None:
-            key, raw_value = value_match.groups()
-            try:
-                current_values[key] = float(raw_value)
-            except ValueError:
-                continue
-    _flush()
-
-    return [
-        p
-        if p is not None
-        else {
-            "w_um": w_values[i],
-            "gm_s": None,
-            "id_a": None,
-            "vgs_v": None,
-            "vth_v": None,
-            "vdsat_v": None,
-        }
-        for i, p in enumerate(points)
-    ]

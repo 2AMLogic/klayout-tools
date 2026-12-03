@@ -8,18 +8,15 @@
 //! multi-corner `operating_conditions` selection (real STA does; this spike
 //! reads whichever single `.lib` file it is pointed at, exactly the same
 //! single-corner scope `klt synthesize`'s own `abc -liberty` invocation
-//! already has, per `docs/design/yosys-synthesis-spike.md`). It *is* a
-//! general recursive-descent parser for liberty's group/attribute grammar
-//! (`group_name (args) { ... }`, `simple_attr : value ;`,
-//! `complex_attr (v1, v2, ...) ;`), so any well-formed `.lib` file parses
-//! structurally even where semantic extraction below only reads a subset of
-//! it -- the tokenizer/parser is not hand-tuned to sky130's file.
+//! already has, per `docs/design/yosys-synthesis-spike.md`).
+//! The shared `klt-liberty-parse` crate parses the grammar, units, and NLDM tables.
 
-mod liberty_parse;
-
-use liberty_parse::{parse_top, Group, Member, Value};
+use klt_liberty_parse::{
+    find_complex_attr, find_groups, find_simple_attr, parse_arc_kind, parse_cap_unit,
+    parse_table_parts, parse_time_unit, parse_top, Group, Member,
+};
+pub use klt_liberty_parse::{ArcKind, LibertyError};
 use std::collections::HashMap;
-use std::fmt;
 
 // ---------------------------------------------------------------------
 // Semantic model
@@ -42,22 +39,6 @@ pub enum TimingSense {
     Positive,
     Negative,
     NonUnate,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ArcKind {
-    /// `timing_type` absent, or one of the `combinational*` values.
-    Combinational,
-    /// `timing_type: rising_edge` -- the clock-to-Q arc of a positive-edge
-    /// register.
-    RisingEdge,
-    /// `timing_type: falling_edge`.
-    FallingEdge,
-    /// Anything else (setup/hold/recovery/removal/min_pulse_width/clear/
-    /// preset/three_state...) -- recorded but never used for delay
-    /// propagation. See module docs: async set/reset paths and constraint
-    /// checks are out of scope for this spike.
-    Other,
 }
 
 /// A 2D NLDM lookup table: rows indexed by `index_1` (input transition,
@@ -106,104 +87,12 @@ pub struct Library {
     pub cells: HashMap<String, Cell>,
 }
 
-#[derive(Debug)]
-pub struct LibertyError(pub String);
-
-impl fmt::Display for LibertyError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-
-fn parse_time_unit(s: &str) -> f64 {
-    // e.g. "1ns", "1ps", "10ps"
-    let s = s.trim();
-    let split_at = s
-        .find(|c: char| !c.is_ascii_digit() && c != '.')
-        .unwrap_or(s.len());
-    let (num, unit) = s.split_at(split_at);
-    let num: f64 = if num.is_empty() {
-        1.0
-    } else {
-        num.parse().unwrap_or(1.0)
-    };
-    let unit = unit.trim().to_ascii_lowercase();
-    let base_to_ns = match unit.as_str() {
-        "ns" => 1.0,
-        "ps" => 1e-3,
-        "us" => 1e3,
-        "s" => 1e9,
-        _ => 1.0,
-    };
-    num * base_to_ns
-}
-
-fn parse_cap_unit(args: &[Value]) -> f64 {
-    // capacitive_load_unit(1.0, "pf") or (1.0, "ff")
-    if args.len() < 2 {
-        return 1.0;
-    }
-    let num: f64 = args[0].as_str().parse().unwrap_or(1.0);
-    let unit = args[1].as_str().to_ascii_lowercase();
-    let base_to_pf = match unit.as_str() {
-        "pf" => 1.0,
-        "ff" => 1e-3,
-        "nf" => 1e3,
-        _ => 1.0,
-    };
-    num * base_to_pf
-}
-
-fn parse_number_list(s: &str) -> Vec<f64> {
-    s.split(',')
-        .filter_map(|tok| tok.trim().parse::<f64>().ok())
-        .collect()
-}
-
-fn find_complex_attr<'a>(members: &'a [Member], name: &str) -> Option<&'a Vec<Value>> {
-    members.iter().find_map(|m| match m {
-        Member::ComplexAttr(n, args) if n == name => Some(args),
-        _ => None,
-    })
-}
-
-fn find_simple_attr<'a>(members: &'a [Member], name: &str) -> Option<&'a Value> {
-    members.iter().find_map(|m| match m {
-        Member::SimpleAttr(n, v) if n == name => Some(v),
-        _ => None,
-    })
-}
-
-fn find_groups<'a>(members: &'a [Member], name: &str) -> Vec<&'a Group> {
-    members
-        .iter()
-        .filter_map(|m| match m {
-            Member::Group(g) if g.name == name => Some(g),
-            _ => None,
-        })
-        .collect()
-}
-
 fn parse_table(group: &Group) -> Table2D {
-    let index1 = find_complex_attr(&group.members, "index_1")
-        .and_then(|v| v.first())
-        .map(|v| parse_number_list(v.as_str()))
-        .unwrap_or_default();
-    let index2 = find_complex_attr(&group.members, "index_2")
-        .and_then(|v| v.first())
-        .map(|v| parse_number_list(v.as_str()))
-        .unwrap_or_default();
-    let values_args = find_complex_attr(&group.members, "values")
-        .cloned()
-        .unwrap_or_default();
-    let values: Vec<Vec<f64>> = values_args
-        .iter()
-        .map(|v| parse_number_list(v.as_str()))
-        .collect();
+    let parts = parse_table_parts(group);
     Table2D {
-        index1,
-        index2,
-        values,
+        index1: parts.index1,
+        index2: parts.index2,
+        values: parts.values,
     }
 }
 
@@ -212,18 +101,6 @@ fn parse_timing_sense(members: &[Member]) -> TimingSense {
         Some("positive_unate") => TimingSense::Positive,
         Some("negative_unate") => TimingSense::Negative,
         _ => TimingSense::NonUnate,
-    }
-}
-
-fn parse_arc_kind(members: &[Member]) -> ArcKind {
-    match find_simple_attr(members, "timing_type").map(|v| v.as_str()) {
-        None => ArcKind::Combinational,
-        Some("combinational") | Some("combinational_rise") | Some("combinational_fall") => {
-            ArcKind::Combinational
-        }
-        Some("rising_edge") => ArcKind::RisingEdge,
-        Some("falling_edge") => ArcKind::FallingEdge,
-        Some(_) => ArcKind::Other,
     }
 }
 
@@ -324,7 +201,7 @@ pub fn parse(src: &str) -> Result<Library, LibertyError> {
         .map(|v| parse_time_unit(v.as_str()))
         .unwrap_or(1.0);
     let cap_unit_to_pf = find_complex_attr(&top.members, "capacitive_load_unit")
-        .map(|args| parse_cap_unit(args))
+        .map(parse_cap_unit)
         .unwrap_or(1.0);
 
     let mut cells = HashMap::new();
@@ -347,8 +224,8 @@ mod tests {
 
     const MINI_LIB: &str = r#"
 library ("test_lib") {
-    time_unit : "1ns";
-    capacitive_load_unit(1.0, "pf");
+    time_unit : "10ps";
+    capacitive_load_unit(2.0, "ff");
 
     cell ("BUF1") {
         area : 1.0;
@@ -382,8 +259,8 @@ library ("test_lib") {
                 fall_transition ("d") {
                     index_1 ("0.01, 0.5");
                     index_2 ("0.005, 0.2");
-                    values ("0.05, 0.06", \
-                            "0.07, 0.08");
+                    values ("0.15, 0.16", \
+                            "0.17, 0.18");
                 }
             }
         }
@@ -436,6 +313,11 @@ library ("test_lib") {
                             "0.10, 0.11");
                 }
             }
+            timing () {
+                related_pin : "CLK";
+                timing_type : "falling_edge";
+                timing_sense : "negative_unate";
+            }
         }
     }
 }
@@ -445,8 +327,8 @@ library ("test_lib") {
     fn parses_library_units() {
         let lib = parse(MINI_LIB).unwrap();
         assert_eq!(lib.name, "test_lib");
-        assert_eq!(lib.time_unit_to_ns, 1.0);
-        assert_eq!(lib.cap_unit_to_pf, 1.0);
+        assert_eq!(lib.time_unit_to_ns, 0.01);
+        assert_eq!(lib.cap_unit_to_pf, 0.002);
         assert_eq!(lib.cells.len(), 2);
     }
 
@@ -463,6 +345,7 @@ library ("test_lib") {
         let arc = &y.arcs[0];
         assert_eq!(arc.related_pin, "A");
         assert_eq!(arc.kind, Some(ArcKind::Combinational));
+        assert_eq!(arc.sense, TimingSense::Positive);
         let table = arc.cell_rise.as_ref().unwrap();
         assert_eq!(table.index1, vec![0.01, 0.5]);
         assert_eq!(table.index2, vec![0.005, 0.2]);
@@ -477,63 +360,33 @@ library ("test_lib") {
         assert_eq!(d.arcs.len(), 1);
         assert_eq!(d.arcs[0].kind, Some(ArcKind::Other)); // setup_rising
         let q = &cell.pins["Q"];
-        assert_eq!(q.arcs.len(), 1);
+        assert_eq!(q.arcs.len(), 2);
         assert_eq!(q.arcs[0].kind, Some(ArcKind::RisingEdge));
+        assert_eq!(q.arcs[0].sense, TimingSense::NonUnate);
         assert_eq!(q.arcs[0].related_pin, "CLK");
+        assert_eq!(q.arcs[1].kind, Some(ArcKind::FallingEdge));
+        assert_eq!(q.arcs[1].sense, TimingSense::Negative);
     }
 
     #[test]
-    fn line_continuation_is_joined() {
-        // The MINI_LIB values() lists all use a trailing backslash before
-        // the newline -- if that weren't handled, parsing would fail
-        // outright (the continuation line has no leading attr name).
+    fn parses_fall_delay_and_transition_tables() {
         let lib = parse(MINI_LIB).unwrap();
-        let table = lib.cells["BUF1"].pins["Y"].arcs[0]
-            .cell_rise
-            .as_ref()
-            .unwrap();
-        assert_eq!(table.values.len(), 2);
-        assert_eq!(table.values[1], vec![0.30, 0.40]);
+        let arc = &lib.cells["BUF1"].pins["Y"].arcs[0];
+        for (table, expected_rows) in [
+            (&arc.cell_fall, [[0.11, 0.21], [0.31, 0.41]]),
+            (&arc.rise_transition, [[0.05, 0.06], [0.07, 0.08]]),
+            (&arc.fall_transition, [[0.15, 0.16], [0.17, 0.18]]),
+        ] {
+            let table = table.as_ref().unwrap();
+            assert_eq!(table.index1, [0.01, 0.5]);
+            assert_eq!(table.index2, [0.005, 0.2]);
+            assert_eq!(table.values, expected_rows);
+        }
     }
 
     #[test]
-    fn truncated_group_returns_err_not_panic() {
-        // Issue #5629: the file ends right after the opening brace -- EOF
-        // inside an open group body must surface as a group-body
-        // diagnostic through the `Result<_, LibertyError>` the public
-        // signature already promises, never as a panic. This pins the
-        // direct Rust caller of `parse` (the standalone `klt-statime` CLI,
-        // `lib.rs`'s `run_critical_path`); the pyo3 entry point
-        // `critical_path_json` already wraps its call in `catch_unwind`
-        // and re-raises a panic as `ValueError`, so the Python boundary
-        // was never the failure site.
-        let err = parse("library (demo) {").unwrap_err();
-        assert!(
-            err.0.contains("unexpected token in group body"),
-            "unexpected diagnostic: {}",
-            err.0
-        );
-    }
-
-    #[test]
-    fn empty_input_returns_err_not_panic() {
-        // Initial EOF is distinct from EOF inside an open group: the whole
-        // file is empty, reported as such rather than as a group-body
-        // diagnostic.
-        let err = parse("").unwrap_err();
-        assert_eq!(err.0, "empty liberty file");
-    }
-
-    #[test]
-    fn malformed_nested_member_returns_err_not_panic() {
-        // `area` with neither ':' nor '(' after it -- reached through the
-        // nested-group recursion, same error path as the truncation above.
-        let err = parse(r#"library (demo) { cell (A) { area } }"#).unwrap_err();
-        assert!(
-            err.0
-                .contains("expected ':' or '(' after member name 'area'"),
-            "unexpected diagnostic: {}",
-            err.0
-        );
+    fn reports_structural_parse_error() {
+        let err: LibertyError = parse("library (demo) {").unwrap_err();
+        assert_eq!(err.0, "unexpected token in group body: None");
     }
 }

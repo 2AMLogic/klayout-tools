@@ -15,7 +15,10 @@ klt socket-check <file> --socket <descriptor.json> [--top <cell>]
 - `--socket` -- required. Path to a socket descriptor JSON file (see
   [Descriptor schema](#descriptor-schema) below). Not validated by argparse --
   a missing, unreadable, or malformed descriptor exits `1` with a clean error
-  rather than argparse's usage-error exit `2`.
+  rather than argparse's usage-error exit `2`. A numeric field carrying a
+  non-finite value (`Infinity`, `-Infinity` or `NaN`, which Python's JSON
+  reader accepts but strict JSON does not) is refused the same way, naming
+  the field (issue #8657).
 - `--top` -- top cell to check when the stream has more than one; omit to
   check every top cell (today's default, unchanged). Every check is scoped
   to that cell's own hierarchy -- itself plus every cell it calls, directly
@@ -25,7 +28,8 @@ klt socket-check <file> --socket <descriptor.json> [--top <cell>]
 - `--require-power-ports` -- run the [`power_ports`](#power_ports) check
   even when the descriptor declares no `power_ports` object (issue #2839).
 - `--edge-band-um` -- the `power_ports` edge band in micrometres,
-  overriding the descriptor's `power_ports.edge_band_um`.
+  overriding the descriptor's `power_ports.edge_band_um`. Must be finite and
+  non-negative; `inf`, `-inf` and `nan` exit `1` with a clean error.
 - `--format` -- `text` (default, a human-readable summary) or `json`.
 
 ## Why this is a separate verb from `klt precheck`
@@ -91,10 +95,22 @@ A socket descriptor is a JSON document validated against
 - `outline` -- **required**. `{x0, y0, x1, y1}` in micrometres, the same
   coordinate space `pins[].x`/`pins[].y` use. `x1 > x0` and `y1 > y0` are
   enforced.
-- `pins` -- optional (default `[]`). Each entry: `name` (the expected label
-  text), `layer` (`[layer, datatype]` the label is expected on), `x`/`y`
-  (expected position, micrometres), and optionally `tolerance_um` (default
-  `0`, exact match), `width_um`/`height_um`, and `direction`/`use`.
+- `pins` -- optional (default `[]`). Each entry: `name` (the published pin
+  name -- and, unless `label` is given, the expected label text), `layer`
+  (`[layer, datatype]` the label is expected on), `x`/`y` (expected
+  position, micrometres), and optionally `tolerance_um` (default `0`, exact
+  match), `width_um`/`height_um`, and `direction`/`use`.
+
+  **`label`** (issue #8370) -- optional (`null` = absent): the physical text
+  drawn in the layout when it differs from the published `name`, for a block
+  whose internal labels (per-cell role names, say) are not its
+  integrator-facing contract. The `pins` check and the `power_ports` facts
+  match on `label` when it is given, else on `name`; diagnostics, the LEF
+  `PIN <name>` and `klt lef-abstract`'s report keep using `name`. Several
+  pins may share one `label` (one `ROLE_VDD` text at each of two supply
+  locations, published as `PORT0`/`PORT1`): each is told apart by its own
+  position and layer, which is why this is a per-pin field and not a
+  document-wide `label -> name` map.
 
   **`width_um`/`height_um`/`direction`/`use` are descriptive metadata only in
   this version** -- `klt socket-check` never checks any of them against
@@ -151,7 +167,7 @@ derivation, lives in [`klt lef-abstract`'s own doc](lef-abstract.md#socket-descr
 | Socket descriptor field | LEF translation |
 | --- | --- |
 | `outline` | The macro's `ORIGIN 0 0` + `SIZE`. |
-| `pins[]` | One `PIN <name>` block each — `direction`/`use` from the descriptor when given, else a documented name-based heuristic; `PORT` geometry from real drawn metal at the pin's position, else a synthesized placeholder box (with `klt lef-abstract --no-layout`, always synthesized — the descriptor alone is sufficient input). |
+| `pins[]` | One `PIN <name>` block each, under the published `name` (a pin's `label`, issue #8370, is never written to the LEF) — `direction`/`use` from the descriptor when given, else a documented name-based heuristic; `PORT` geometry from real drawn metal at the pin's position, else a synthesized placeholder box (with `klt lef-abstract --no-layout`, always synthesized — the descriptor alone is sufficient input). |
 | `reserved_layers[]` | **Not translated** — describes layers reserved *for the integrator*, the opposite of a macro's own `OBS`. |
 | `budgets[]` | **Not translated** — no LEF representation for an unverified interface budget. |
 | (everything else drawn, on a routing-type layer) | `OBS`, per LEF layer. |
@@ -170,16 +186,18 @@ by issue #2839; the first three keep their positions):
 
 Every declared pin has a text label somewhere in the layout matching its
 `name` verbatim, on its declared `layer`, within `tolerance_um` (per-axis,
-Chebyshev distance) of its declared `(x, y)`. Three distinct failure reasons,
+Chebyshev distance) of its declared `(x, y)`. The text matched is the pin's
+`label` when it declares one (issue #8370), else its `name`; a violation
+always names the pin by its published `name`. Three distinct failure reasons,
 checked in this priority order per pin:
 
 1. **`missing`** -- no text label anywhere in the layout matches the pin's
-   `name` at all.
-2. **`wrong_layer`** -- a label matching `name` exists, but not on the
-   declared `layer` (every matching label found is reported under `actual`,
+   text (`label`, else `name`) at all.
+2. **`wrong_layer`** -- a matching label exists, but not on the declared
+   `layer` (every matching label found is reported under `actual`,
    regardless of position).
-3. **`misplaced`** -- a label matching `name` exists on the declared `layer`,
-   but not within `tolerance_um` of the declared position (every matching
+3. **`misplaced`** -- a matching label exists on the declared `layer`, but
+   not within `tolerance_um` of the declared position (every matching
    label on the right layer is reported under `actual`).
 
 **Skipped when the descriptor declares no `pins`.**
@@ -207,7 +225,10 @@ port-accessibility amendment (2AMLogic/product#134, unratified). A
 declared, else [`klt lef-abstract`](lef-abstract.md)'s own name heuristic
 (`VDD`/`VPWR`/`VCC`/`VPB` -> `POWER`, `VSS`/`VGND`/`GND`/`VNB` -> `GROUND`),
 so this check and the emitted LEF never disagree about which pins are
-supplies. For each supply pin the port is the merged, connected drawn
+supplies. A supply pin's label is looked up by the [`pins`](#pins) check's
+own rule (`label`, else `name`; issue #8370), so a port published under a
+name other than its layout text is still found. For each supply pin the
+port is the merged, connected drawn
 conductor on its `metal_layer` (else `layer`) that touches the declared
 position. The port is **edge-accessible** when, on at least one counted
 edge, its bounding box lies within `edge_band_um` of the outline (inclusive)
@@ -315,10 +336,10 @@ units), `klt socket-check` reports positions/bounding boxes in
 
 | Field      | Type            | Description                                                                 |
 | ---------- | --------------- | ------------------------------------------------------------------------- |
-| `pin`      | string          | The declared pin's `name`.                                                 |
+| `pin`      | string          | The declared pin's published `name` -- never its `label` (issue #8370).   |
 | `reason`   | string          | `"missing"`, `"wrong_layer"`, or `"misplaced"` -- see [Checks](#checks) above. |
-| `expected` | object          | `{"layer", "x_um", "y_um", "tolerance_um"}` -- the descriptor's declared values. |
-| `actual`   | array\<object\> | `[]` for `"missing"`; otherwise every matching-name label found: `{"layer", "x_um", "y_um", "cell"}`, sorted by `(cell, layer, x_um, y_um)`. |
+| `expected` | object          | `{"layer", "x_um", "y_um", "tolerance_um"}` -- the descriptor's declared values; plus `"label"` only when the pin declares one (issue #8370): the text that was looked up. |
+| `actual`   | array\<object\> | `[]` for `"missing"`; otherwise every matching label found: `{"layer", "x_um", "y_um", "cell"}`, sorted by `(cell, layer, x_um, y_um)`. |
 
 #### `outline` violations
 

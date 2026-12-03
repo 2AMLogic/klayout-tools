@@ -183,21 +183,21 @@ from __future__ import annotations
 
 import math
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from functools import cache, partial
 from typing import Any
 
 from . import gen_compose_port_request as _pr
 from ._jsonnum import is_finite_number, is_int
 from ._layout import write_layout
-from ._paths import _load_request_json, _resolve_relative
+from ._paths import load_request_json, resolve_relative
 from ._provenance import build_provenance, layout_geometry_digest
 from .decks import ExtractionDeck, get_extraction_deck
 from .gen import (
     CONTACT_SIZE_UM,
     ENCLOSURE_MARGIN_UM,
     GenError,
-    _pdk_family,
+    pdk_family,
 )
 from .gen_compose_base import (
     _ORIENTATION_KDB_ARGS as _ORIENTATION_KDB_ARGS,
@@ -236,6 +236,7 @@ from .gen_compose_draw import (
 from .gen_compose_draw import (
     _insert_via_cuts as _insert_via_cuts,
 )
+from .gen_compose_draw import apply_interface_labels, draw_routed_entries
 from .gen_compose_footprints import _bbox_contains, check_composed_footprints
 from .gen_compose_footprints import (
     check_placement_overlap as check_placement_overlap,
@@ -250,9 +251,11 @@ from .gen_compose_landing_pads import (
     _pad_other_block_contact_reason,
     _parse_landing_pad_override,
 )
+from .gen_compose_layer_override import effective_width_um, resolve_override_layer
 from .gen_compose_layer_rules import _is_gf180_9k_11k_top, _route_spacing_rule
 from .gen_compose_pad_conflicts import leg_pad_notch_conflict
 from .gen_compose_pad_ports import endpoint_pad_ports
+from .gen_compose_pin_labels import plan_pin_label
 from .gen_compose_plane_change import RouteConflict, _blocking_net_field
 from .gen_compose_port_access import derive_label_ports, parse_ports_from_labels
 
@@ -300,10 +303,9 @@ from .gen_compose_routing import (
 )
 from .gen_compose_routing import manhattan_backbone as manhattan_backbone
 from .gen_compose_routing import route_two_pin as route_two_pin
-from .gen_compose_via_cuts import (
-    _cut_fixed_size_um as _cut_fixed_size_um,
-)
 from .gen_compose_via_cuts import _via_fixed_size_um as _via_fixed_size_um
+from .gen_compose_via_cuts import cut_fixed_size_um as cut_fixed_size_um
+from .gen_compose_via_cuts import fixed_cut_side_um as fixed_cut_side_um
 from .gen_compose_via_cuts import own_via_cut_clearance_reason, via_drop_cut_side_um
 from .gen_layer_params import mfg_grid_um
 from .pdk import PdkNotFoundError, find_pdk
@@ -349,7 +351,7 @@ def load_generator_report_arg(
     A relative path string resolves against ``request_dir`` (the directory
     holding the request document itself -- defaults to the current working
     directory when omitted, e.g. for a caller with no request file at all),
-    mirroring ``klt lvs``'s ``load_request_arg``/``_resolve_relative``
+    mirroring ``klt lvs``'s ``load_request_arg``/``resolve_relative``
     convention (``lvs.py``) rather than the process's own cwd. An absolute
     path is unaffected by ``request_dir``.
 
@@ -364,11 +366,11 @@ def load_generator_report_arg(
             "blocks[].generator_report must be a JSON object or a path to one"
         )
 
-    resolved = _resolve_relative(value, request_dir or os.getcwd())
+    resolved = resolve_relative(value, request_dir or os.getcwd())
     if not os.path.isfile(resolved):
         raise GenComposeError(f"generator_report file not found: '{resolved}'")
 
-    data = _load_request_json(resolved, GenComposeError)
+    data = load_request_json(resolved, GenComposeError)
 
     if not isinstance(data, dict):
         raise GenComposeError(
@@ -654,7 +656,7 @@ def _explicit_placement_clearance_warnings(
             if other_id == owner_id:
                 continue
             clearance_um = _bbox_clearance_um(owner_bbox, placed_bboxes_um[other_id])
-            if clearance_um >= min_spacing_um:
+            if clearance_um >= min_spacing_um - 1e-9:  # #8613: float noise
                 continue
             if other_id in blocks[owner_id].get("abuts", ()) or owner_id in blocks[
                 other_id
@@ -1157,7 +1159,7 @@ def _parse_cell_block(
     # #2935: keep the spelling the request used for the response's
     # `source_path` echo -- the resolved (absolute) value is internal only.
     spelled_gds_path = gds_path
-    gds_path = _resolve_relative(gds_path, request_dir or os.getcwd())
+    gds_path = resolve_relative(gds_path, request_dir or os.getcwd())
 
     ports = _parse_cell_ports(raw_cell.get("ports"), where)
 
@@ -1189,14 +1191,14 @@ def _merge_label_ports(
     parsed_cell: dict[str, Any],
     pdk_variant: str | None,
     pad_override_um: float | None = None,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
-    """``(ports, derived_port_reports, warnings)`` for a ``cell`` block:
-    its hand-declared ``ports[]`` plus any ``ports_from_labels`` (#2927)
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str], Any]:
+    """``(ports, derived_port_reports, warnings, label_nets)`` for a ``cell``
+    block: its hand-declared ``ports[]`` plus any ``ports_from_labels`` (#2927)
     derived ports. A name in both is rejected as ambiguous."""
     spec = parsed_cell["ports_from_labels"]
     declared = parsed_cell["ports"]
     if spec is None:
-        return declared, [], []
+        return declared, [], [], None
     if pdk_variant is None:
         raise GenComposeError(
             f"block '{block_id}': ports_from_labels needs a resolved PDK"
@@ -1207,7 +1209,7 @@ def _merge_label_ports(
             f"block '{block_id}': port name(s) {', '.join(sorted(ambiguous))} "
             "declared in both ports[] and ports_from_labels -- ambiguous"
         )
-    derived, reports, warnings = derive_label_ports(
+    derived, reports, warnings, label_nets = derive_label_ports(
         block_id,
         parsed_cell["gds_path"],
         parsed_cell["cell_name"],
@@ -1215,7 +1217,7 @@ def _merge_label_ports(
         pdk_variant,
         pad_override_um,
     )
-    return declared + derived, reports, warnings
+    return declared + derived, reports, warnings, label_nets
 
 
 def _parse_blocks(
@@ -1273,7 +1275,7 @@ def _parse_blocks(
             gds_path = parsed_cell["gds_path"]
             spelled_gds_path = parsed_cell["spelled_gds_path"]
             bbox_um = parsed_cell["bbox_um"]
-            ports, derived_reports, derived_warnings = _merge_label_ports(
+            ports, derived_reports, derived_warnings, label_nets = _merge_label_ports(
                 block_id, parsed_cell, pdk_variant, pad_override_um
             )
             navigable_regions = parsed_cell["navigable_regions"]
@@ -1311,7 +1313,7 @@ def _parse_blocks(
                 where=f"blocks[{index}] (id '{block_id}').generator_report",
             )
             ports = report.get("ports") or []
-            derived_reports, derived_warnings = [], []
+            derived_reports, derived_warnings, label_nets = [], [], None
             navigable_regions = _require_navigable_regions(
                 report.get("navigable_regions"),
                 where=f"blocks[{index}] (id '{block_id}').generator_report",
@@ -1389,6 +1391,7 @@ def _parse_blocks(
             "abuts": _parse_abuts(raw_block, index, block_id),
             "derived_ports": derived_reports,
             "derived_port_warnings": derived_warnings,
+            "label_nets": label_nets,
         }
 
     _validate_abuts(blocks)
@@ -2386,60 +2389,6 @@ def _check_pin_vs_connectivity(
     return True
 
 
-def _plan_pin_label(
-    entry: dict[str, Any],
-    port: Any,
-    variant: Any,
-    offsets_um: dict[str, dict[str, float]],
-    notes: list[str],
-) -> tuple[bool, dict[str, Any] | None]:
-    """Decide how one promoted ``pins[]`` entry is labelled (#210, #2881).
-
-    Returns ``(labelled, placement)``: ``placement`` is the composed-frame
-    ``{net, x_um, y_um, layer}`` label to write as a ``kdb.Text``, or ``None``
-    when no label is written. Three cases write no label, each appending a
-    ``notes`` entry: a ``router_labelled`` pin (a connectivity[] net of the
-    same name -- the router already labels it, so ``labelled`` is ``True``), a
-    port with no reported geometry, and a port whose drawn layer has no PDK
-    label-layer convention (both ``labelled`` ``False``).
-    """
-    net_label = entry["net"]
-    where = f"pin '{net_label}' (block '{entry['block']}' port '{entry['port']}')"
-    if entry.get("router_labelled"):
-        # #2881: promotion of a connectivity[]-wired net -- the router
-        # already labels it; a second kdb.Text would be a duplicate.
-        notes.append(
-            f"{where} is also wired by a connectivity[] net of the same name -- "
-            "reported in ports[] only; its label is supplied by the router, no "
-            "duplicate label was written"
-        )
-        return True, None
-    if not _port_has_geometry(port):
-        notes.append(
-            f"{where} has no reported {{x_um, y_um, layer}} geometry -- it was "
-            "not labelled"
-        )
-        return False, None
-    draw_layer = (port["layer"]["layer"], port["layer"]["datatype"])
-    pin_label_layer = resolve_label_layer(variant, draw_layer)
-    if pin_label_layer is None:
-        notes.append(
-            f"{where} is on layer {draw_layer[0]}/{draw_layer[1]}, which has no "
-            "PDK label-layer convention `klt extract` recognises -- the pin was "
-            "not labelled, so it will not survive as a named .SUBCKT pin "
-            "after extraction"
-        )
-        return False, None
-    offset = offsets_um[entry["block"]]
-    placement = {
-        "net": net_label,
-        "x_um": port["x_um"] + offset["x"],
-        "y_um": port["y_um"] + offset["y"],
-        "layer": pin_label_layer,
-    }
-    return True, placement
-
-
 def _label_promoted_pins(
     promoted_pins: list[dict[str, Any]],
     blocks: dict[str, dict[str, Any]],
@@ -2448,9 +2397,10 @@ def _label_promoted_pins(
     port_request_plans: dict[int, dict[str, Any]],
     routed_geometry: list[dict[str, Any]],
     notes: list[str],
+    labelled_nets: set[str],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Label every ``pins[]`` entry (#210); returns ``(label placements,
-    response pins)``.
+    response pins)``. ``labelled_nets`` are the nets whose route wrote a label.
 
     An entry with a planned ``request`` (#3971) is labelled at its achieved
     coordinate, its stub is appended to ``routed_geometry`` (drawn by
@@ -2469,7 +2419,9 @@ def _label_promoted_pins(
                 "x_um": plan["achieved"]["x_um"] - offsets_um[block_id]["x"],
                 "y_um": plan["achieved"]["y_um"] - offsets_um[block_id]["y"],
             }
-        labelled, placement = _plan_pin_label(entry, port, variant, offsets_um, notes)
+        labelled, placement = plan_pin_label(
+            entry, port, variant, offsets_um, notes, labelled_nets
+        )
         if placement is not None:
             pin_placements.append(placement)
         response_pin: dict[str, Any] = {
@@ -2569,7 +2521,7 @@ def promote_composed_ports(
         offset = offsets_um[block_id]
         ports.append(
             {
-                "name": net_label,
+                "name": entry.get("label_text", net_label),
                 "net": net_label,
                 "layer": port["layer"],
                 "x_um": port["x_um"] + offset["x"],
@@ -2685,7 +2637,7 @@ def _pdk_mfg_grid_um(pdk_info: dict[str, Any], layer: tuple[int, int] | None) ->
     """The manufacturing grid (um) for ``layer`` in ``pdk_info``'s PDK family,
     or ``0.0`` (no snap) when the family cannot be resolved (issue #2932)."""
     try:
-        return mfg_grid_um(_pdk_family(pdk_info["variant"]), layer)
+        return mfg_grid_um(pdk_family(pdk_info["variant"]), layer)
     except GenError:
         return 0.0
 
@@ -2873,8 +2825,22 @@ def _net_landing_verdicts(
     return legs_landed, (all(drawn) if drawn else None)
 
 
-def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str, Any]:
+def compose(
+    request: dict[str, Any],
+    request_dir: str | None = None,
+    *,
+    interface_labels: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
     """Run one composition request end-to-end and return the response envelope.
+
+    ``interface_labels`` (#8617) is a caller-side argument, not a request
+    field: ``{net: label text}`` for the nets that make up the composed cell's
+    interface (``klt layout-plan execute`` passes its subcircuit's ports). When
+    given, only those nets are labelled -- under the mapped text, which may
+    spell the net differently -- and every other routed net is internal and
+    written unlabelled; JSON fields keep the net's own identifier. ``None``
+    (every other caller, ``klt gen-compose`` included) labels each routed net
+    by its own name.
 
     ``request`` follows the ``klt.gen_compose.request/1`` shape (spike
     section 2)::
@@ -2914,7 +2880,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
 
     ``request_dir`` is the directory a relative ``blocks[].generator_report``
     path string resolves against (mirrors ``klt lvs``'s
-    ``load_request_arg``/``_resolve_relative`` convention, ``lvs.py``) --
+    ``load_request_arg``/``resolve_relative`` convention, ``lvs.py``) --
     normally the request document's own directory, passed in by
     ``cli/gen_compose_cmd.py``. Defaults to the current working directory
     when omitted (``None``), so a direct/library caller with no request file
@@ -3172,7 +3138,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
         # Resolved once for the whole request (issue #454) -- route_two_pin's
         # via-drop check (5) consults this same ExtractionDeck.metals/.vias
         # stack per net, never a second, private via table.
-        extraction_deck = get_extraction_deck(_pdk_family(pdk_info["variant"]))
+        extraction_deck = get_extraction_deck(pdk_family(pdk_info["variant"]))
 
         if landing_pad_override_um is not None:  # baseline resolver when absent
             side_for_pair = _make_landing_pad_side_um(
@@ -3306,27 +3272,6 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
     _override_geometry_fetchers: dict[tuple[int, int], Any] = {}
     _labelless_override_roles: set[str] = set()
 
-    def _resolve_override_layer(role: str, where: str) -> tuple[int, int]:
-        """Resolve a per-net/per-leg ``layer_role`` to ``(layer, datatype)``.
-
-        Deliberately the *same* resolver (and therefore the same role table,
-        the same unknown-role/absent-layer errors) ``routing.layer_role``
-        uses -- only the field name quoted in the message is re-labelled, so
-        a bad per-net role points the caller at their own field rather than
-        at the request-level one (mirrors
-        :func:`_resolve_cross_block_route_layer`'s own re-labelling).
-        """
-        if role not in _override_role_layers:
-            try:
-                _override_role_layers[role] = resolve_route_layer(
-                    pdk_info["variant"], role
-                )
-            except GenComposeError as exc:
-                raise GenComposeError(
-                    str(exc).replace("routing.layer_role", where)
-                ) from exc
-        return _override_role_layers[role]
-
     def _override_label_layer(
         layer: tuple[int, int], role: str
     ) -> tuple[int, int] | None:
@@ -3390,46 +3335,6 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
 
             _override_geometry_fetchers[layer] = _fetch
         return _override_geometry_fetchers[layer]
-
-    def _effective_width_um(
-        layer: tuple[int, int] | None,
-        requested_um: float | None,
-        inherited_um: float,
-        where: str,
-    ) -> float:
-        # `where` names this entry's own width field (e.g.
-        # "request.connectivity[2] (net 'VBIAS').width_um").
-        """Resolve (and floor-check) one net's/leg's own drawn width.
-
-        ``requested_um`` is that entry's own ``width_um`` when it declared
-        one; otherwise the width is *inherited* (``routing.width_um`` for a
-        net, the net's own effective width for a leg), which is what keeps a
-        request that names only a ``layer_role`` from silently changing the
-        width it draws at. Either way the result is floored against the
-        effective layer's own minimum-width rule from the same curated deck
-        `klt drc` judges the composed layout with (#1501's lookup, reused) --
-        an inherited width that does not clear a *different* plane's stricter
-        floor is an application error naming this entry's own ``width_um``
-        as the fix, never a silent widening of the primary plane (the
-        regression #1620 fixed for ``cross_block_width_um``).
-        """
-        width = inherited_um if requested_um is None else requested_um
-        floor = min_width_um_for_layer(pdk_info["variant"], layer)
-        if floor is not None and width < floor[0] - 1e-9:
-            floor_um, rule_id = floor
-            if requested_um is None:
-                raise GenComposeError(
-                    f"the layer this entry routes on has a stricter PDK deck "
-                    f"minimum width ('{rule_id}', >= {floor_um}um) than the "
-                    f"inherited routing width ({width}um) -- set {where} "
-                    "rather than widening routing.width_um for every net"
-                )
-            raise GenComposeError(
-                f"{where} ({width}um) is narrower than the resolved PDK "
-                "deck's own minimum width for the layer this entry routes on "
-                f"-- '{rule_id}' requires >= {floor_um}um"
-            )
-        return width
 
     required_dbu = required_stream_dbu(pdk_info)
 
@@ -3538,10 +3443,14 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
         net_auto_climb = net_layer_role is None
         if not declare_only:
             if net_layer_role is not None:
-                net_route_layer = _resolve_override_layer(
-                    net_layer_role, f"{net_where}.layer_role"
+                net_route_layer = resolve_override_layer(
+                    pdk_info,
+                    net_layer_role,
+                    f"{net_where}.layer_role",
+                    _override_role_layers,
                 )
-            net_width_um = _effective_width_um(
+            net_width_um = effective_width_um(
+                pdk_info,
                 net_route_layer,
                 entry.get("width_um"),
                 width_um,
@@ -3580,11 +3489,17 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
                 leg_layer = (
                     net_route_layer
                     if leg_role is None
-                    else _resolve_override_layer(leg_role, f"{leg_where}.layer_role")
+                    else resolve_override_layer(
+                        pdk_info,
+                        leg_role,
+                        f"{leg_where}.layer_role",
+                        _override_role_layers,
+                    )
                 )
                 resolved_leg = dict(leg)
                 if leg_role is not None or leg.get("width_um") is not None:
-                    leg_width_um = _effective_width_um(
+                    leg_width_um = effective_width_um(
+                        pdk_info,
                         leg_layer,
                         leg.get("width_um"),
                         net_width_um,
@@ -3622,8 +3537,10 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
                     leg_where,
                     net_width_um,
                     leg_layer_widths,
-                    resolve_layer=_resolve_override_layer,
-                    effective_width=_effective_width_um,
+                    resolve_layer=partial(
+                        resolve_override_layer, pdk_info, cache=_override_role_layers
+                    ),
+                    effective_width=partial(effective_width_um, pdk_info),
                     label_layer=_override_label_layer,
                 )
                 resolved_legs.append(resolved_leg)
@@ -3698,9 +3615,8 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
             same as it always excluded a single-hop drop's *far* (port-side)
             pad.
 
-            Intermediate and far pads are checked on their own physical layers.
-            Area, edge or corner contact can short a pad to another route or
-            a block hosting no pin of this net, even on a different backbone layer.
+            Intermediate and far pads are checked on their own physical layers
+            against routes, bystander blocks and an endpoint's foreign metal (#8716).
 
             Intermediate entries skip the *spacing* half of the check
             (``check_spacing=False``) that the primary entry still runs --
@@ -4093,8 +4009,11 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
             blocks=blocks,
             offsets_um=offsets_um,
             placed_bboxes_um=placed_bboxes_um,
-            resolve_layer=lambda role: _resolve_override_layer(
-                role, "request.pins[].request.layer_role"
+            resolve_layer=lambda role: resolve_override_layer(
+                pdk_info,
+                role,
+                "request.pins[].request.layer_role",
+                _override_role_layers,
             ),
             grid_for_layer=lambda layer: _pdk_mfg_grid_um(pdk_info, layer),
             min_width_for_layer=lambda layer: (
@@ -4107,6 +4026,9 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
             routed_regions=accepted_route_regions,
             dbu=_drawing_dbu(),
         )
+    labelled_nets = apply_interface_labels(
+        routed_geometry, promoted_pins, interface_labels, label_layer
+    )
     pin_placements, response_pins = _label_promoted_pins(
         promoted_pins,
         blocks,
@@ -4115,6 +4037,7 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
         port_request_plans,
         routed_geometry,
         notes,
+        labelled_nets,
     )
 
     # The composed cell's own ports[] (#1189) -- promoted from the pins[]
@@ -4165,8 +4088,8 @@ def compose(request: dict[str, Any], request_dir: str | None = None) -> dict[str
     # #2074 adds each pair's enclosure floor using the resolved via size
     # above, independently on both sides of each hop. Missing area or
     # enclosure rules leave the other floors intact. The loop itself lives in
-    # `resolve_landing_pad_sizes` (beside `_landing_pad_side_um_for_layer`,
-    # which was likewise extracted rather than inlined) instead of inline
+    # `resolve_landing_pad_sizes` (beside `_landing_pad_floor_um`, which was
+    # likewise extracted rather than inlined) instead of inline
     # here, so this function -- already the worst entry in the repo's `C901`
     # ratchet baseline -- does not grow by drawing DRC-clean landing pads
     # (PR #2075 review).
@@ -4623,37 +4546,17 @@ def _write_composed_gds(
                 kdb.CellInstArray(sub_cell.cell_index(), kdb.Trans(rot, mirrx, ox, oy))
             )
 
-    # A pins[].request stub (#3971) carries its own `route_layer`, so a request
-    # with no routing plane at all still draws it.
-    if routed_geometry and (
-        route_layer is not None
-        or any(route.get("route_layer") for route in routed_geometry)
-    ):
-        # Per-entry drawing layer (#1168): each `routed_geometry` entry may
-        # carry its own "route_layer"/"label_layer" -- the *effective* layer
-        # that particular leg drew on, which can differ from the request's
-        # primary `route_layer`/`label_layer` when a same-block self-net leg
-        # fell back to a configured `routing.cross_block_layer_role` (see
-        # route_two_pin's docstring). `.get(..., route_layer)`/`.get(...,
-        # label_layer)` fall back to the primary pair for any entry that
-        # omits the key, so a pre-#1168 caller's hand-built entries (or a
-        # unit test constructing `routed_geometry` directly) draw exactly as
-        # before. `kdb.Layout.layer()` is itself idempotent for a repeated
-        # `(layer, datatype)` pair, but resolving it once per distinct pair
-        # here avoids a redundant lookup per entry on the common single-layer
-        # path.
-        for route in routed_geometry:
-            _draw_routed_entry(
-                layout,
-                top,
-                route,
-                dbu,
-                route_layer,
-                label_layer,
-                via_drop_size_um,
-                landing_pad_size_um,
-                intermediate_landing_pad_size_um,
-            )
+    draw_routed_entries(
+        layout,
+        top,
+        routed_geometry,
+        dbu,
+        route_layer,
+        label_layer,
+        via_drop_size_um,
+        landing_pad_size_um,
+        intermediate_landing_pad_size_um,
+    )
 
     draw_pins_and_boundary(top, layout, pin_placements, boundary_bbox_um)
 

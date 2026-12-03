@@ -31,6 +31,10 @@ a climb fit. A net whose own plane was *named* by the caller
 and a caller-supplied ``waypoints_um`` path is never re-routed (the caller
 owns that path, #634).
 
+If every plane rejects a climb, ``retry_rejected_leg`` appends the per-plane
+rejections to the original verdict in ``unrouted_reasons[]`` (#8625).
+A leg the climb never attempts keeps its original reason.
+
 ``route_two_pin`` is imported *inside* the retry methods rather than at
 module scope -- the same deferred-import discipline
 ``gen_compose_plane_change.py`` uses -- because ``gen_compose_routing``
@@ -92,7 +96,7 @@ _CLIMBABLE_REASON_MARKERS = (
     "shares a conductive edge with already-routed net",
     "shares a conductive corner with already-routed net",
     "a pad touches a block hosting no pin of its net",
-    "touches foreign port",
+    "touches foreign",  # a named port or unlabelled endpoint metal
     "self-net backbone crosses",
     "self-net between two same-facing ports",
     "self-net's drawn",
@@ -136,6 +140,47 @@ def _endpoint_geometry_for(
         if blocks[pin["block"]].get("source") == "cell":
             geometry = fetch(pin["block"])
     return geometry
+
+
+#: One plane the automatic climb tried and lost: the plane and its verdict.
+_ClimbRejection = tuple[tuple[int, int], RouteConflict]
+
+#: Runs the reason quotes before it only counts the planes left (#8625).
+_CLIMB_QUOTED_RUNS = 3
+
+
+def _climb_verdict(reason: str) -> str:
+    """The rejection's first clause (before `` -- ``), capped at 200 characters."""
+    head = reason.partition(" -- ")[0][:200].rstrip()
+    return head + ("" if head == reason else " ...")
+
+
+def _climb_suffix(
+    rejections: tuple[_ClimbRejection, ...], stack: tuple[tuple[int, int], ...]
+) -> str:
+    """``<plane> rejected: <verdict>; ...`` for a climb that lost on every
+    plane it tried (#8625): planes rejected for the same wording collapse into
+    one ``<lo>..<hi>`` run only when they are neighbours in ``stack`` (the
+    metals stack, in order) -- a plane the climb skipped breaks the run, and
+    layer numbers can have gaps -- and past :data:`_CLIMB_QUOTED_RUNS` runs
+    only the number of planes left is named."""
+    above = dict(zip(stack, stack[1:], strict=False))  # plane -> neighbour above
+    runs: list[list] = []
+    for plane, conflict in rejections:
+        text = _climb_verdict(conflict.reason)
+        if runs and runs[-1][2] == text and above.get(runs[-1][1]) == plane:
+            runs[-1][1] = plane
+            runs[-1][3] += 1
+        else:
+            runs.append([plane, plane, text, 1])
+    parts = [
+        f"{lo} rejected: {text}" if lo == hi else f"{lo}..{hi} rejected: {text}"
+        for lo, hi, text, _ in runs[:_CLIMB_QUOTED_RUNS]
+    ]
+    hidden = sum(run[3] for run in runs[_CLIMB_QUOTED_RUNS:])
+    if hidden:
+        parts.append(f"{hidden} more plane{'s' if hidden != 1 else ''} rejected")
+    return "; ".join(parts)
 
 
 class PlaneClimbContext(NamedTuple):
@@ -238,10 +283,22 @@ class PlaneClimbContext(NamedTuple):
                     conflict.blocking_net or fallback.blocking_net,
                 )
             tried_cross = True
-        climbed = self.climb_leg(
+        climbed, rejections = self.climb_leg(
             i, j, waypoints, width_um, conflict.reason, tried_cross
         )
-        return (climbed, None) if climbed is not None else (result, conflict)
+        if climbed is not None:
+            return climbed, None
+        if rejections:
+            # Lost on every plane (#8625): keep the caller's verdict, add the climb's.
+            suffix = _climb_suffix(rejections, self.planes_above())
+            blocker = next(
+                (c.blocking_net for _, c in rejections if c.blocking_net), None
+            )
+            conflict = RouteConflict(
+                f"{conflict.reason}; plane climb: {suffix}",
+                conflict.blocking_net or blocker,
+            )
+        return result, conflict
 
     def climb_leg(
         self,
@@ -251,29 +308,35 @@ class PlaneClimbContext(NamedTuple):
         leg_width_um: float,
         reason: str | None,
         tried_cross: bool,
-    ) -> dict[str, Any] | None:
+    ) -> tuple[dict[str, Any] | None, tuple[_ClimbRejection, ...]]:
         """Automatic metals-stack plane climb (issue #6920): retry the
-        rejected leg on each higher plane, first clean win is the leg's
-        result. Skipped for a net whose plane the caller named (``auto`` is
-        False), for a caller-supplied waypoint path, for a rejection class a
-        higher plane cannot lift, and when no per-plane geometry fetcher is
-        available (the #1656/#1681 exemptions the climb depends on read
-        drawn geometry per plane). The configured ``cross_block_route_layer``
-        is skipped only if the preceding route already tried it."""
+        rejected leg on each higher plane; the first clean win is the leg's
+        result, with no rejections, else ``None`` and one ``(plane, conflict)``
+        per plane tried and lost (#8625) -- empty when nothing was tried, so
+        such a leg keeps its reason. Skipped for a net whose plane the caller
+        named (``auto`` is False), for a caller-supplied waypoint path, for a
+        rejection class a higher plane cannot lift, and when no per-plane
+        geometry fetcher is available (the #1656/#1681 exemptions the climb
+        depends on read drawn geometry per plane). The configured
+        ``cross_block_route_layer`` is skipped only if the preceding route
+        already tried it."""
+        rejections: list[_ClimbRejection] = []
         if (
             not self.auto
             or leg_waypoints_um is not None
             or not _climbable(reason)
             or self.geometry_for_layer is None
         ):
-            return None
+            return None, ()
         for plane in self.planes_above():
             if tried_cross and plane == self.cross_block_route_layer:
                 continue
-            retry = self._attempt_on(i, j, plane, leg_width_um)
-            if retry is not None:
-                return retry
-        return None
+            retry, rejection = self._attempt_on(i, j, plane, leg_width_um)
+            if rejection is None:
+                # ``_attempt_on`` pairs a result with ``None``: the accepted one.
+                return retry, ()
+            rejections.append((plane, rejection))
+        return None, tuple(rejections)
 
     def _can_land(self, index: int, plane: tuple[int, int]) -> bool:
         """A climb needs either a same-plane port or a physical via ladder."""
@@ -374,9 +437,10 @@ class PlaneClimbContext(NamedTuple):
 
     def _attempt_on(
         self, i: int, j: int, plane: tuple[int, int], leg_width_um: float
-    ) -> dict[str, Any] | None:
+    ) -> tuple[dict[str, Any], None] | tuple[None, RouteConflict]:
         """One full ``route_two_pin()`` pass on ``plane`` plus the
-        ``leg_conflict`` gate. The attempt draws at the plane's own deck
+        ``leg_conflict`` gate: the accepted result, or the rejection that
+        lost the plane (#8625). The attempt draws at the plane's own deck
         minimum when the leg's width is below it -- the same flooring
         ``routing.cross_block_width_um`` applies to the configured cross
         plane (#1620), so a climb never draws sub-minimum metal on a plane
@@ -384,11 +448,11 @@ class PlaneClimbContext(NamedTuple):
         from .gen_compose_routing import route_two_pin
 
         if not all(self._can_land(index, plane) for index in (i, j)):
-            return None
+            return None, RouteConflict("no via ladder from the ports to this plane")
         # The 3LM 30K top requires thick-metal enclosures and a via array.
         # The ordinary one-cut ladder cannot guarantee those rules.
         if self.pdk_variant == "gf180mcuA" and plane == (42, 0):
-            return None
+            return None, RouteConflict("thick-metal top needs a via array")
         width_um = leg_width_um
         if (
             plane == self.cross_block_route_layer
@@ -424,14 +488,13 @@ class PlaneClimbContext(NamedTuple):
             grid_um=self.grid_um,
         )
         if not retry["routed"] or not self._landings_clear(retry["via_drops"], plane):
-            return None
-        if conflict_check is not None:
-            conflict = conflict_check(
-                retry["points_um"],
-                retry.get("via_drops", []),
-                retry.get("stub_widen", []),
-                retry.get("route_layer"),
+            return None, (
+                RouteConflict(retry["reason"], retry.get("blocking_net"))
+                if not retry["routed"]
+                else RouteConflict("via-drop landing pad cannot be placed")
             )
+        if conflict_check is not None:
+            conflict = _leg_conflict_reason(retry, conflict_check)
             if conflict is not None:
-                return None
-        return retry
+                return None, conflict
+        return retry, None
