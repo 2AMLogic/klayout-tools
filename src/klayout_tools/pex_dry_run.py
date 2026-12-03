@@ -20,7 +20,7 @@ from dataclasses import replace
 from typing import Any
 
 from . import env_provenance, pex_async
-from ._paths import _resolve_relative
+from ._paths import resolve_relative
 from .decks import UnknownExtractionDeckError, get_parasitics_deck
 from .decks.parasitics import (
     InvalidDeckOptionError,
@@ -39,7 +39,6 @@ from .pex import (
     _find_dut_include,
     _load_testbench_request,
     _require_single_dut,
-    _resolve_measured_reference,
     _resolve_reference_netlist_path,
     _validate_measure_mode,
 )
@@ -62,7 +61,8 @@ ALWAYS_NOT_CHECKED = (
     # label roles a deck reads are actually present in the layout.
     "extraction",
     # pin_count_mismatch / pin_order_mismatch / flat_dut_mismatch /
-    # model_mismatch -- all compare the extracted netlist's own text.
+    # model_mismatch / instance_params_not_carried -- all compare the
+    # extracted netlist's own text.
     "netlist_diagnostics",
     # The extracted-side `klt sim` staging, which runs against a DUT-swapped
     # request pointing at a netlist that does not exist yet.
@@ -234,7 +234,7 @@ def _resolve_testbenches(
         request = _load_testbench_request(testbench_path, timeout_s)
         schematic_probes(request)
         request_dir = os.path.dirname(os.path.abspath(testbench_path))
-        schematic_body_path = _resolve_relative(request["netlist"], request_dir)
+        schematic_body_path = resolve_relative(request["netlist"], request_dir)
         if not os.path.isfile(schematic_body_path):
             raise PexError(
                 f"testbench '{testbench_path}': netlist not found: "
@@ -412,13 +412,8 @@ def run_pex_dry_run(
     )
     resolved_top, tops_block = _preflight_tops(layout_path, deck_name, tops, options)
 
-    measured_reference_netlist = (
-        _resolve_measured_reference(reference_netlist)
-        if command is not None and reference_netlist is not None
-        else None
-    )
     reference_netlist_path = _resolve_reference_netlist_path(
-        extract_only, measured_reference_netlist, dut_paths
+        extract_only, reference_netlist, dut_paths
     )
 
     _bound_testbenches(schematic_top, resolved_top, reference_netlist_path, body_paths)

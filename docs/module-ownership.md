@@ -30,7 +30,7 @@ The `characterize` verb turns one standard cell's SPICE netlist — or a batch o
 - **characterize_cmd** (`cli/characterize_cmd.py`): CLI interface, JSON envelope output, request document handling
 - **characterize** (`characterize.py`): Core extraction engine — request resolution, single-deck grid stimulus generation, `klt sim` driving, `.meas` reshape into NLDM tables, and the `native/statime` round-trip check
 - **characterize_arcs** (`characterize_arcs.py`): Liberty boolean-`function` parsing and combinational timing-arc derivation — which arcs exist, each arc's `timing_sense`, and the side-input state it must be measured under. Pure logic, no simulation
-- **liberty_writer** (`liberty_writer.py`): Liberty **write** path — the NLDM data model (`Library`/`Cell`/`Pin`/`TimingArc`/`InternalPower`/`LeakagePower`/`Table2D`) and its renderer. The counterpart to `native/statime/src/liberty.rs`'s reader; deliberately Python rather than Rust (see that module's docstring for the rationale)
+- **liberty_writer** (`liberty_writer.py`) renders Liberty text and re-exports the NLDM data model from `liberty_writer_model.py`, including `Library`, `Cell`, `Pin`, `TimingArc`, `ConstraintArc`, `InternalPower`, `LeakagePower`, and `Table2D`. The writer's docstring explains how it complements the reader in `native/statime/src/liberty.rs`.
 - **liberty_compare** (`liberty_compare.py`): arc-by-arc comparison of two Liberty files (delay, transition, internal power, leakage) under per-field `max(rel * |ref|, abs)` tolerances — the `--compare-to` accuracy harness. Pure: two paths in, a JSON-serialisable report out
 
 ### deck
@@ -50,6 +50,8 @@ The `extract` verb extracts SPICE-compatible netlists from layout. Its implement
 - **extract** (`extract.py`): Core netlist extraction engine; main public API (`run_extract()`) and data structures
 - **extract_abstract** (`extract_abstract.py`): Black-box cell abstraction subsystem (cell-level abstractions with pins, per `--abstract-cells`)
 - **extract_parasitics** (`extract_parasitics.py`): RC-parasitics measurement and critical-net analysis (geometry-based R/C computation)
+- **extract_parasitics_coupling** (`extract_parasitics_coupling.py`): Net-to-net coupling capacitance for `--parasitics` — vertical-overlap coupling and critical-net-scoped lateral sidewall coupling; a leaf module split out of `extract_parasitics.py` (issue #8256)
+- **extract_parasitics_emit** (`extract_parasitics_emit.py`): SPICE device emitters behind `_inject_parasitics` — the per-net distributed ladder, star, Gamma-shunt and lumped ground C/L branches plus the coupled-pair `cc_*` capacitors; a leaf module split out of `extract_parasitics.py` (issue #8384)
 - **extract_progress** (`extract_progress.py`): Per-stage wall-clock timing (the response's additive `timing` object) and stderr progress/heartbeat for long runs
 - **extract_report** (`extract_report.py`): Netlist-report-description subsystem — shapes an already-resolved `kdb.Circuit`/`kdb.LayoutToNetlist` into the response's `devices[]`/`nets[]` arrays, `device_counts`, and the layer/net warning lists (`merged_net_labels`, `unbiased_pmos_body_nets`, `single_terminal_nets`, `ignored_layers`, `device_recognition_only_layers`, the `parasitics` deck-gap reports)
 - **extract_spef** (`extract_spef.py`): SPEF (Standard Parasitic Exchange Format) export subsystem (identifiers, netgen integration, RC-star node generation)
@@ -62,6 +64,7 @@ The `functional_verification` verb orchestrates cocotb-based testbench execution
 - **functional_verification_cmd** (`cli/functional_verification_cmd.py`): CLI interface, job orchestration, JSON output
 - **functional_verification** (`functional_verification.py`): Core testbench invocation, cocotb orchestration, result collection
 - **functional_verification_sdf** (`functional_verification_sdf.py`): SDF (Standard Delay Format) timing annotation subsystem (DEF→SDF mapping, annotation generation)
+- **functional_verification_sdf_pipeline** (`functional_verification_sdf_pipeline.py`): SDF back-annotation orchestration — pre-run SDF normalization pipeline and DUT wrapper/`$sdf_annotate` shim generation (`prepare_sdf_annotation`), and the post-run diagnostic gate (`verify_sdf_diagnostics`)
 
 ### gen
 
@@ -108,9 +111,12 @@ The `place_and_route` verb runs placement, global/detail routing, and post-PnR o
 - **place_and_route_cmd** (`cli/place_and_route_cmd.py`): CLI interface, JSON envelope and request document handling
 - **place_and_route** (`place_and_route.py`): Core place-and-route engine coordination (tool invocation, flow control)
 - **place_and_route_request** (`place_and_route_request.py`): Request validation — the pure validators/resolvers for the request document plus `PlaceAndRouteError` (issue #3699); re-exported from `place_and_route`
+- **place_and_route_pdn_presets** (`place_and_route_pdn_presets.py`): Data-only table of named per-platform PDN preset recipes for `request.power.preset` (issue #2123), each transcribed and cited from its platform's own PDN config; re-exported from `place_and_route_request`
+- **place_and_route_power_request** (`place_and_route_power_request.py`): `request.power` validation — preset resolution, power/ground net names, strap and via-stack connect geometry, and the `tapcell` distance override (issues #1091, #1133, #2123, #3051); re-exported from `place_and_route_request`
 - **place_and_route_gds_merge** (`place_and_route_gds_merge.py`): Post-PnR GDS file merging, port cleanup, and design finalization
 - **place_and_route_min_area** (`place_and_route_min_area.py`): Post-route minimum-**area** repair pass over the merged GDS — floors routed metal against the resolved PDK family's own `*.area.*` deck rules and reports what it could not repair safely (issue #2139); called only from `place_and_route_gds_merge._merge_def_to_gds`
 - **place_and_route_sta** (`place_and_route_sta.py`): Post-routing static timing analysis integration (timing closure, slew/delay annotation)
+- **place_and_route_stage_output** (`place_and_route_stage_output.py`): Per-stage OpenROAD output interpretation — engine-failure diagnosis and the multicycle request-error check, the antenna-violation count, and the `stages[]` entry built from each stage's `-metrics` dump (issue #8224); re-exported from `place_and_route`
 - **place_and_route_power_audit** (`place_and_route_power_audit.py`): Power-delivery audit of the produced DEF — measured tapcell/endcap/filler counts and PDN `SPECIALNETS` structure behind the response's `power.placed` block and `warnings` (issue #2086)
 
 ### signoff
@@ -119,7 +125,8 @@ The `signoff` verb grades digital RTL-flow blocks and coordinates multi-stage ve
 
 - **signoff_cmd** (`cli/signoff_cmd.py`): CLI interface, job orchestration, JSON output
 - **signoff** (`signoff.py`): Core digital RTL-flow grading, multi-stage verification coordination (STA/functional verification per kind)
-- **signoff_envelopes** (`signoff_envelopes.py`): Typed evidence-envelope shapes the ingestion boundary validates against — one `TypedDict` per `_classify` kind, the `_EvidenceEnvelope` union they narrow to, and the `_ENVELOPE_SHAPES`/`_SCALAR_CHECKS`/`_UNION_ORIGINS` lookup tables `signoff.py`'s validator walks them with (issue #2313). Pure declarations, no runtime logic
+- **signoff_envelopes** (`signoff_envelopes.py`): Typed evidence-envelope shapes the ingestion boundary validates against — one `TypedDict` per `_classify` kind, the `_EvidenceEnvelope` union they narrow to, and the `_ENVELOPE_SHAPES`/`_SCALAR_CHECKS`/`_UNION_ORIGINS` lookup tables `signoff_classify`'s validator walks them with (issue #2313). Pure declarations, no runtime logic
+- **signoff_classify** (`signoff_classify.py`): Envelope classification and typed validation — `_classify` detects an ingested envelope's kind through the ordered `_STRUCTURAL_KINDS` predicate table (one `_is_*_shape` per kind) and `_validate_envelope` checks it against that kind's declared shape; imported by `signoff.py`'s `--manifest` grading and by `signoff_attest_item8` so both recognise the same envelopes (issues #2033, #2198; moved out of `signoff.py` in #8165)
 - **signoff_power_delivery** (`signoff_power_delivery.py`): T1 item 11's ("Power delivery (structural)") grading subsystem — reading and hash-verifying a cited `klt erc` supply spec, the LVS and place-and-route halves of the item's two branches, and rendering the item's report entry (issue #2626)
 - **signoff_store_pin** (`signoff_store_pin.py`): Store-pinned evidence companions (issue #5963) — resolving a `yield` citation's samples-document hash offline from a committed artifact-store manifest, plus the report-relative companion-path resolvers shared by the yield/erc lookups (issues #2197, #2608; moved out of `signoff.py` for its size-ratchet ceiling)
 
@@ -134,6 +141,17 @@ The `sim` verb runs SPICE simulations over generated netlists and produces struc
 - **sim_injected** (`sim_injected.py`): `monte_carlo.injected` design-owned per-instance mismatch (issue #2911) — request validation, instance resolution against the netlist closure, the seeded per-sample draws, and the deck `.param` lines
 - **sim_remote** (`sim_remote.py`): Remote simulation orchestration (AMI/cloud runner invocation and result retrieval)
 - **sim_remote_common** (`sim_remote_common.py`): Helpers shared by the remote backend's dispatch paths — request validation, launcher construction, SSH readiness wait, `environment.remote` metadata (issue #8127)
+
+### size
+
+The `size` verb solves a device's width from a gm/Id target and a current budget, with `ngspice` on the real PDK models as the evaluator.
+
+- **size_cmd** (`cli/size_cmd.py`): CLI interface, JSON envelope output, request document handling
+- **size** (`size.py`): Request/response envelope and the single-device solver — request parsing, the `sizing_corner` solve (`_solve_sizing_corner` plus its corner-verification and aggregate-status helpers), the `worst_case_margin` minimax search (`_run_worst_case_margin` and helpers), and the design-centering growth pass
+- **size_sweep** (`size_sweep.py`): The acyclic ngspice sweep leaf (issue #8283) — device sweep deck generation, the `ngspice -b` runner, the sweep-log parser, operating-point normalization, and the log-space curve math both solvers interpolate with; imports nothing from the solver or reporting modules
+- **size_topology** (`size_topology.py`): Coupled `diff_pair_mirror_tail` topology sizing orchestration (issue #768, split in #8659) — topology request parsing, Phase A per-role curve characterization (`_characterize_topology_roles`), and Phase B orchestration (`_run_topology_size`)
+- **size_topology_solve** (`size_topology_solve.py`): Coupled `diff_pair_mirror_tail` joint solver and SPICE deck/log helpers (issue #8659) — topology instance/role metadata, single-role curve inversion (`_invert_curve`), the coupled fixed-point iteration (`_run_joint_solve`), the `diff_pair_mirror_tail` deck writer (`_write_topology_deck`), and its log parser (`_parse_topology_log`)
+- **size_topology_report** (`size_topology_report.py`): Coupled `diff_pair_mirror_tail` reporting (issue #8659) — measured coupled-bias summary (`_measured_bias`), per-instance operating-point and rationale assembly (`_build_topology_device_results`, `_instance_rationale`), and method/error envelope builders (`_topology_method`, `_topology_error_payload`)
 
 ### sta
 
@@ -152,18 +170,30 @@ The `synthesize` verb maps RTL to a standard-cell netlist against a resolved lib
 - **synthesize** (`synthesize.py`): Core synthesis engine — request/PDK/liberty resolution, `.ys` script generation and Yosys invocation, `stat`/ABC/`sta` report parsing, the `klt equiv` acceptance gate, and the timing-restructuring pass
 - **synthesize_arithmetic** (`synthesize_arithmetic.py`): Arithmetic-architecture selection subsystem (`request.arithmetic`, issue #1722) — `$add` width probing, per-architecture adder generation and its `klt equiv` proof, per-candidate trial synthesis, and the winner-selection rule
 
+### trajectory
+
+The `trajectory` verb turns an append-only JSONL optimization-trajectory log into a Markdown milestone table and a self-contained objective-vs-turn SVG plot (issue #388).
+
+- **trajectory_cmd** (`cli/trajectory_cmd.py`): CLI interface, JSON envelope output, `--plot` SVG file writing
+- **trajectory** (`trajectory.py`): JSONL log reading/validation (`read_log`), the `klt eval` envelope → record bridge (`record_from_eval`, `append_record`; issue #437), milestone detection (`detect_milestones`) and the single `build_trajectory` entry point
+- **trajectory_render** (`trajectory_render.py`): Pure-stdlib Markdown table and SVG plot renderers (`render_markdown_table`, `render_plot_svg`); a leaf module split out of `trajectory.py` (issue #8561) and re-exported from it under the same names
+
 ### yield
 
 `klt yield` turns a Monte Carlo sample set plus spec limits into a yield estimate (confidence interval, Cpk/sigma-to-spec).
 
 - **yield_cmd** (`cli/yield_cmd.py`): CLI interface for yield analysis
-- **yield_analysis** (`yield_analysis.py`): Core yield analysis engine — distribution fit, CI/Cpk, negative-control and analytic-cross-check discipline (delegates the numeric core to the `klt_yield_native` Rust extension)
+- **yield_analysis** (`yield_analysis.py`): Public entry point of the `yield` group — `run_yield` (spec-limit merging, the native request, the report payload) and the input-document readers; delegates the numeric core to the `klt_yield_native` Rust extension. Re-exports every name its siblings below hold, so `klayout_tools.yield_analysis.<name>` resolves as it always did (issue #8724)
+- **yield_base** (`yield_base.py`): Leaf vocabulary every `yield_*` sibling needs before any of them can be imported — `YieldError`, `SAMPLE_SET_SCHEMA_VERSION`, `_SIM_INCONCLUSIVE_STATUS` — replacing the lazy-import `_yield_error` shim (issue #8724)
+- **yield_readers** (`yield_readers.py`): Measurement readers — a `klt sim` report's or a sample-set document's measurements into the request shape (`_measurements_from_sim_report`, `_measurements_from_sample_set`, and the limits / draw-count / negative-control validators); the one place the draw-screening rules live
+- **yield_provenance** (`yield_provenance.py`): Run provenance and per-measurement `spec_row` helpers (issue #2840)
+- **yield_sampling_fields** (`yield_sampling_fields.py`): Per-measurement `analytic_cross_check` and `sampling` readers (issues #817, #907)
 
 **Naming trap**: there is no `yield.py` — the verb's core module is `yield_analysis.py`.
 
-`klt yield-samples` (issue #2563) is a separate verb whose CLI module is `cli/yield_samples_cmd.py`, but whose core (`derive_sample_set`) deliberately lives in `yield_analysis.py`: it reuses `klt yield`'s own sim-report reader so the draw-screening rules exist in exactly one place.
+`klt yield-samples` (issue #2563) is a separate verb whose CLI module is `cli/yield_samples_cmd.py`, but whose core (`derive_sample_set`) lives in `yield_samples.py` beside `klt yield`'s own modules, split out of `yield_analysis.py` in issue #8724: it reuses `klt yield`'s own sim-report reader (`yield_readers._measurements_from_sim_report`) so the draw-screening rules exist in exactly one place.
 
-`klt yield-csv` (issue #2931) follows the same split: CLI in `cli/yield_csv_cmd.py`, core (`derive_sample_set_from_csv`) in `yield_analysis.py`.
+`klt yield-csv` (issue #2931) follows the same split: CLI in `cli/yield_csv_cmd.py`, core (`derive_sample_set_from_csv`) in `yield_csv_control.py` (moved there from `yield_analysis.py` in issue #8724, beside `derive_csv_samples`, which pairs a nominal CSV with a negative-control one), with `yield_csv_reader.py` as its leading-metadata CSV row reader.
 
 **Not part of this split**: `klt yield-campaign` and `klt yield-sensitivity` are separate, independently-registered CLI verbs (their own `set_defaults` entries in `cli/parser.py`), not additional files of `klt yield` itself, despite the shared `yield*` module-name prefix:
 
@@ -177,7 +207,7 @@ Both fit the single-implementation-module pattern (see "Single-File Verbs" below
 
 The following verbs have all their implementation in a single module (`src/klayout_tools/<verb>.py`) with a corresponding CLI module (`src/klayout_tools/cli/<verb>_cmd.py`):
 
-arith_gen, cells, clip, components, design_centering, draw, drc, economy, env_provenance, equiv, erc, eval, interface_check, kb, layers, layout_metrics, lef_abstract, mom, pex, power, power_intent, precheck, render, report, reset_coverage, ring_check, seam_check, size, socket_check, stats, tap_distance, techmap, trajectory, version, wave, yield_campaign, yield_sensitivity
+arith_gen, cells, clip, components, design_centering, draw, drc, economy, env_provenance, equiv, erc, eval, interface_check, kb, layers, layout_metrics, lef_abstract, mom, pex, power, power_intent, precheck, render, report, reset_coverage, ring_check, seam_check, socket_check, stats, tap_distance, techmap, version, wave, yield_campaign, yield_sensitivity
 
 These verbs follow the simpler pattern: a single implementation module (e.g., `extract.py`) paired with a CLI command module (e.g., `cli/extract_cmd.py`).
 

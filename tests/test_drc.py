@@ -656,7 +656,7 @@ def test_json_contract(tmp_path, capsys):
     ]
     assert keys == sorted(keys)
 
-    coverage = data["coverage"]
+    coverage = {k: v for k, v in data["coverage"].items() if k != "unmodeled_notes"}
     assert set(coverage.keys()) == {
         "schema_version",
         "known",
@@ -8857,12 +8857,12 @@ def test_eval_gate_does_not_pass_a_partial_drc_run(tmp_path, monkeypatch):
     """`klt eval`'s gate mirrors `klt drc`'s own exit status (0 for a partial
     run) while still refusing to call it a pass: an optimizer must not be
     told a candidate cleared DRC on a run that skipped requested work."""
-    from klayout_tools.eval import _status_drc
+    from klayout_tools.eval_status import status_drc
 
     _antenna_partial_deck(monkeypatch)
     path = _antenna_layout(tmp_path, "antenna_eval.gds", protection=False)
 
-    status, exit_code, count = _status_drc(run_drc(str(path), "synthetic"))
+    status, exit_code, count = status_drc(run_drc(str(path), "synthetic"))
 
     assert (status, exit_code, count) == ("fail", 0, 0)
 

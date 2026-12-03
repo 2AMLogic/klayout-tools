@@ -20,6 +20,14 @@ pdks/*
 # tracked; only the emitted blocks/<slug>/output/layout.json is checked in.
 .cache/canary-repos/
 
+# Fetched LibreLane public test corpora (scripts/fetch-librelane-corpora.sh,
+# issue #8207) — pinned shallow checkouts used as test inputs, resolved by
+# tests/helpers/librelane_corpus.py. Never committed: two of the three
+# corpora carry no repo-level licence file, and the ~400 MB on disk is
+# already versioned upstream (docs/design/librelane-corpora.md). The fetch
+# script's scratch directories land here too.
+.cache/librelane-corpora/
+
 # klt render output (build artifact, not checked in — see docs/cli/render.md).
 # The gallery content pipeline (issue #651/#942) checks in the all-layers
 # `overview.png` composite, every non-empty per-layer PNG, and each block's
@@ -136,6 +144,7 @@ native/*/target/
 .loom/.install.lock
 .loom/logs/
 .loom/.resync-in-progress
+.loom/.*-*-started
 .loom/gh-config/
 .loom/gh-config.*/
 .loom/gh-config-*/

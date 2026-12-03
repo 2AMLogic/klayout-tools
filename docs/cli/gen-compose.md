@@ -1381,7 +1381,7 @@ Metal1→TopMetal1/TopMetal2 stacks) now exposes that
 second level as a second `routing.layer_role` (`"metal2"`) plus the via role
 that connects it back to the base `"metal"` role (`"via1"`) — sourced
 directly from the deck's own `metals`/`vias` tuples in
-`klayout_tools.gen._PDK_ROLE_LAYERS`, never a second, private layer map.
+`klayout_tools.gen.PDK_ROLE_LAYERS`, never a second, private layer map.
 sky130's deck now declares a third level too (met2, issue #508): `"metal3"`
 plus `"via2"` (the met1↔met2 via) work the same way one level up. Before
 issue #1567, a `"metal3"` backbone could only via-drop one level down (to a
@@ -1553,7 +1553,7 @@ rather than drawing something that does not connect:
   on `sg13g2`, Metal4/TopMetal1 on `sg13cmos5l`), remain unexposed as
   `routing.layer_role` roles at all (each curated `EXTRACTION_DECK` declares
   the full metals stack for extraction, but `klayout_tools.gen
-  ._PDK_ROLE_LAYERS` stops at `"metal3"` for every family), so a route can
+  .PDK_ROLE_LAYERS` stops at `"metal3"` for every family), so a route can
   never be asked to reach them via `routing.layer_role`/via-drop in the
   first place.
 - A pin on the deck's bare **`poly`** layer — a `mos_array`/`diff_pair` gate
@@ -3308,6 +3308,20 @@ rejected too, since no via ladder reaches the label's metal from it (issue
 `ports_from_labels.access.up_to`, or the name's own `access.up_to`, to a metal
 role. `routing.layer_role` and `connectivity[]` overrides do not affect this
 search.
+
+**Default landing (no `access`).** The port sits at the label. On each plane
+of its via ladder, the router checks the pad against the block's metal and
+connectivity on the output GDS grid. This includes a derived landing on a
+block that also has a hand-declared pin on the routed net. The pad may touch
+metal already connected to the port through an existing via.
+
+If a pad touches a separate conductor, the router can retry on a higher
+plane under the usual plane-climb rules. If the leg cannot route, it reports
+`routed: false`. The reason in `drc_hints.notes[]` identifies the pad layer
+and the foreign port when the contacted net has a known name, even if its
+label is on another layer or the request routes nothing to it. For unlabelled
+metal the reason identifies the endpoint block. Use `access` to search for a
+clear landing on the port's net (issue #8716).
 
 **Cut arrays (`via_array`).** `[rows, cols]` makes every hop of the ladder a
 rows x cols cut array centred on the landing point, at a pitch of the cut side

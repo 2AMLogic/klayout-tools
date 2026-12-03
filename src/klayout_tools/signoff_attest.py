@@ -74,15 +74,17 @@ from .build_identity import build_version, klayout_version
 from .env_provenance import find_repo_root
 from .signoff import (
     _ITEMS_REQUIRING_ANCHORED_GENERIC_EVIDENCE,
-    _classify,
     _generic_item_binding_refusal,
 )
-from .signoff_attest_command import _run_command, reset_command_side_channels
+from .signoff_attest_command import CommandOutcome, new_command_runner
 from .signoff_attest_drift import drift_result
-from .signoff_attest_env import klt_shim_scope
 from .signoff_attest_glob import expand_entry
-from .signoff_attest_input import attestation_block, input_binding
-from .signoff_attest_pins import item9_pin_checks
+from .signoff_attest_input import (
+    attestation_block,
+    attestation_provenance,
+    input_binding,
+)
+from .signoff_attest_pins import item9_pin_checks as _pin_checks
 from .signoff_attest_presence import file_check as _file_check
 from .signoff_attest_presence import git_source_checks, path_checks, split_entries
 from .signoff_attest_recorded import recorded_hash_check, validated_recorded
@@ -94,6 +96,7 @@ from .signoff_base import (
 from .signoff_base import STREAM_ATTESTABLE_ITEM as STREAM_ATTESTABLE_ITEM
 from .signoff_base import AttestationError as AttestationError
 from .signoff_base import SignoffError as SignoffError
+from .signoff_classify import _classify
 from .signoff_git_source import GitPath, git_entry, git_source
 
 #: The attestation-inventory schema version this build mints against. The
@@ -321,6 +324,7 @@ def _command_spec(
     against the repository root. Optional ``local_only: true`` marks a check
     that needs a toolchain the ``--check`` runner may lack: ``--attest`` runs
     it, ``--attest --check`` skips it and carries the committed outcome.
+    Optional ``takes_candidate: true`` marks an audit of the baseline (#8413).
     ``documented_argv`` enables the item-9 ``documented_argv`` disclosure
     (:func:`item9.documented_spec`); elsewhere the key is refused."""
     if not isinstance(raw, Mapping):
@@ -340,11 +344,12 @@ def _command_spec(
     else:
         cwd = _normalize_repo_path(cwd_raw, f"{field}.cwd", root)
     spec: dict[str, Any] = {"argv": list(argv), "cwd": cwd}
-    local_only = raw.get("local_only", False)
-    if not isinstance(local_only, bool):
-        raise AttestationError(f"'{field}.local_only' must be a boolean")
-    if local_only:
-        spec["local_only"] = True
+    for key in ("local_only", "takes_candidate"):
+        value = raw.get(key, False)
+        if not isinstance(value, bool):
+            raise AttestationError(f"'{field}.{key}' must be a boolean")
+        if value:
+            spec[key] = True
     if "timeout_s" in raw:
         timeout_s = raw["timeout_s"]
         if (
@@ -605,9 +610,9 @@ def _validated_derived(
 
 
 def _command_check(
-    root: str, spec: Mapping[str, Any], role: str, **identity: Any
+    outcome: CommandOutcome, spec: Mapping[str, Any], role: str, **identity: Any
 ) -> dict[str, Any]:
-    exit_status, error = _run_command(root, spec)
+    exit_status, error = outcome
     check: dict[str, Any] = {
         "check": "command",
         "role": role,
@@ -615,13 +620,13 @@ def _command_check(
         "argv": list(spec["argv"]),
         "cwd": spec["cwd"],
         "exit_status": exit_status,
-        "passed": exit_status == 0,
+        "passed": exit_status == 0 and error is None,
     }
     if error is not None:
         check["error"] = error
     if spec.get("local_only"):
         check["local_only"] = True
-    check.update(item9.documented_fields(spec))
+    check.update(item9.declared_fields(spec))
     return check
 
 
@@ -635,7 +640,7 @@ def _skipped_check(
     check with the same identity is carried through (its outcome is the
     attest-time one, never a result of this run) and marked ``skipped``. With
     no committed counterpart the check is a failure -- nothing vouches for it.
-    The ``documented_argv`` disclosure is overlaid from the current spec."""
+    ``documented_argv`` and ``takes_candidate`` come from the current spec."""
     for committed in committed_checks:
         if (
             committed.get("check") == "command"
@@ -654,7 +659,7 @@ def _skipped_check(
         "passed": False,
         "local_only": True,
         "skipped": True,
-        **item9.documented_fields(spec),
+        **item9.declared_fields(spec),
     }
 
 
@@ -719,19 +724,11 @@ def _run_checks(
     item: int,
     root: str,
     normalized: Mapping[str, Any],
-    committed_checks: Sequence[Mapping[str, Any]] | None = None,
+    command: Callable[..., dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Run the item's artifact and command checks in deterministic order.
-    Item 9's pin checks follow once the envelope's build version is known.
-    With ``committed_checks`` (the ``--check`` path) local-only commands skip."""
-    reset_command_side_channels()
+    """Run the item's checks in deterministic order, each declared command through
+    ``command``. Item 9's pin checks follow once the build version is known."""
     checks: list[dict[str, Any]] = []
-
-    def command(spec: Mapping[str, Any], role: str, **identity: Any) -> dict[str, Any]:
-        if committed_checks is not None and spec.get("local_only"):
-            return _skipped_check(spec, role, committed_checks, **identity)
-        return _command_check(root, spec, role, **identity)
-
     for field, role in _PATH_LISTS[item]:
         checks.extend(path_checks(root, normalized, field, role))
     if item == 1:
@@ -793,42 +790,43 @@ def build_attestation(
         )
     inventory_rel = os.path.relpath(absolute, root).replace(os.sep, "/")
     normalized = _validated_inventory(inventory, item, root, inventory_path)
-    with klt_shim_scope():
-        checks = _run_checks(item, root, normalized, committed_checks)
-    prov, digest = input_binding(item, root, normalized, inventory_rel, inventory_hash)
     klt_version = build_version()
-    if item == 9:
-        pins = normalized["pins"]
-        checks.extend(item9_pin_checks(pins, root, _normalize_repo_path, klt_version))
-    passed_count = sum(1 for check in checks if check["passed"])
-    status = "pass" if passed_count == len(checks) else "fail"
-    envelope: dict[str, Any] = {
-        "schema_version": SCHEMA_VERSION,
-        "kind": "generic",
-        "status": status,
-        "t1_item": item,
-        "summary": (
-            f"T1 item {item} ({_ITEM_TITLES[item]}): {passed_count}/{len(checks)} "
-            f"attestation checks passed ({PRODUCER})"
-        ),
-        "source": inventory_rel,
-        "attestation": attestation_block(
-            PRODUCER,
-            HASH_ALGORITHM,
-            checks,
-            passed_count,
-            inventory=inventory,
-        ),
-        "provenance": {
-            "klt_version": klt_version,
-            "klayout_version": klayout_version(),
-            "pdk": None,
-            "deck": None,
-            "input": prov,
-        },
-    }
-    _self_check(envelope, item, digest)
-    return envelope
+
+    def assemble(command: Callable[..., dict[str, Any]]) -> dict[str, Any]:
+        checks = _run_checks(item, root, normalized, command)
+        prov, digest = input_binding(
+            item, root, normalized, inventory_rel, inventory_hash
+        )
+        if item == 9:
+            pins = normalized["pins"]
+            checks.extend(_pin_checks(pins, root, _normalize_repo_path, klt_version))
+        passed_count = sum(1 for check in checks if check["passed"])
+        status = "pass" if passed_count == len(checks) else "fail"
+        envelope: dict[str, Any] = {
+            "schema_version": SCHEMA_VERSION,
+            "kind": "generic",
+            "status": status,
+            "t1_item": item,
+            "summary": (
+                f"T1 item {item} ({_ITEM_TITLES[item]}): {passed_count}/{len(checks)} "
+                f"attestation checks passed ({PRODUCER})"
+            ),
+            "source": inventory_rel,
+            "attestation": attestation_block(
+                PRODUCER,
+                HASH_ALGORITHM,
+                checks,
+                passed_count,
+                inventory=inventory,
+            ),
+            "provenance": attestation_provenance(klt_version, klayout_version(), prov),
+        }
+        _self_check(envelope, item, digest)
+        return envelope
+
+    from .signoff_candidate import build_envelope
+
+    return build_envelope(assemble, new_command_runner(), root, committed_checks)
 
 
 def _self_check(envelope: Mapping[str, Any], item: int, content_hash: str) -> None:

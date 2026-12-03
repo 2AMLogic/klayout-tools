@@ -21,12 +21,14 @@ one.
 
 from __future__ import annotations
 
+import os
 from typing import Any, NamedTuple
 
 from ._power_activity import validate_power_activity
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_multicycle import validated_entries as validate_multicycle_entries
 from .place_and_route_pins import check_io_pin_constraints
+from .place_and_route_preplaced_pins import check_preplaced_pin_constraints
 from .place_and_route_request import (
     PlaceAndRouteError,
     _reject_unsupported_netlist_constructs,
@@ -52,6 +54,8 @@ from .place_and_route_request import (
     _validate_target_stage,
 )
 from .place_and_route_threads import resolve_threads
+from .place_and_route_timing_repair import TimingRepairMargins, validate_margins
+from .sdf_time_unit import validate_unit as _validate_sdf_unit
 
 
 class _RequestLevelChecks(NamedTuple):
@@ -95,6 +99,8 @@ class _RequestLevelChecks(NamedTuple):
     output_dbu_um: float | None
     post_route_sdf: bool
     multicycle: list[dict[str, Any]] | None
+    post_route_sdf_time_unit: str | None
+    timing_margins: TimingRepairMargins
 
 
 def _validate_request_level(
@@ -184,11 +190,15 @@ def _validate_request_level(
     sweep_corners = _validate_sweep_corners(pdk_spec.get("sweep_corners"))
 
     floorplan = _validate_floorplan(request["floorplan"])
+    floorplan = _resolve_floorplan_def_path(floorplan, request_dir)
     library = _validate_library(request.get("library"), cell_library)
     io_spec = _validate_io(request.get("io"), cell_library, library)
     # Issue #3885: a pattern naming no real port is an error, never a silent
     # no-op.
     check_io_pin_constraints(io_spec, netlist_path, hdl_toplevel)
+    # Issue #8293: constraints on a DEF that already places every port could
+    # never take effect (that run emits no `place_pins`).
+    check_preplaced_pin_constraints(floorplan, io_spec, netlist_path, hdl_toplevel)
     macros = _validate_macros(request.get("macros"), request_dir, netlist_path)
     target_stage = _validate_target_stage(request.get("target_stage", "route"))
     groups = _validate_instance_groups(request.get("instance_groups"), target_stage)
@@ -207,6 +217,10 @@ def _validate_request_level(
     # Issue #4914: same validation/semantics as `klt sta`'s (issue #3744).
     power_activity = validate_power_activity(
         request.get("constraints") or {}, PlaceAndRouteError
+    )
+    # Issue #8464: `repair_timing -setup_margin`/`-hold_margin` margins.
+    timing_margins = validate_margins(
+        request.get("constraints") or {}, clocks.period_ns
     )
     seed = _validate_seed(request["seed"])
     route_critical_nets_percentage = _validate_route_critical_nets_percentage(
@@ -227,6 +241,13 @@ def _validate_request_level(
     output_dbu_um = _validate_output_dbu_um(request.get("output_dbu_um"))
     post_route_sdf = _validate_post_route_sdf(
         request.get("post_route_sdf"), post_route_spef=post_route_spef
+    )
+    # Issue #8332: the delivered SDF's time unit; omitted keeps the Liberty unit.
+    post_route_sdf_time_unit = _validate_sdf_unit(
+        request.get("post_route_sdf_time_unit"),
+        "request.post_route_sdf",
+        post_route_sdf,
+        PlaceAndRouteError,
     )
     if post_route_spef:
         _require_extract_deck_for_cell_library(cell_library)
@@ -265,4 +286,38 @@ def _validate_request_level(
         output_dbu_um=output_dbu_um,
         post_route_sdf=post_route_sdf,
         multicycle=multicycle,
+        post_route_sdf_time_unit=post_route_sdf_time_unit,
+        timing_margins=timing_margins,
     )
+
+
+def _resolve_floorplan_def_path(
+    floorplan: dict[str, Any], request_dir: str
+) -> dict[str, Any]:
+    """Issue #8295: anchor a relative ``floorplan.def_path`` on the request
+    file's own directory -- the rule ``netlist`` and ``macros[].lef`` follow
+    and ``docs/cli/place-and-route.md`` promises for it.
+
+    ``_floorplan_init_lines`` writes ``def_path`` into the floorplan Tcl
+    verbatim and OpenROAD runs in the caller's cwd, so a relative value used
+    to resolve against wherever ``klt place-and-route`` was invoked from:
+    ``ORD-0003`` from any directory but the request's own, or a same-named
+    DEF there read silently instead. Only a non-empty relative string under
+    the ``def`` method is rewritten; an absolute path and every other method
+    come back as-is, and nothing is judged here (a missing DEF stays
+    OpenROAD's own ``ORD-0003``). Returns a new dict and never touches the
+    request document: the batch backend uploads the raw request for a runner
+    that resolves it against its own staged request directory.
+    """
+    def_path = floorplan.get("def_path")
+    if (
+        floorplan.get("method") != "def"
+        or not isinstance(def_path, str)
+        or not def_path
+        or os.path.isabs(def_path)
+    ):
+        return floorplan
+    return {
+        **floorplan,
+        "def_path": os.path.abspath(os.path.join(request_dir, def_path)),
+    }

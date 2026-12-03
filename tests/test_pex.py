@@ -46,7 +46,6 @@ from klayout_tools.pex import (
     _find_dut_include,
     _flat_dut_mismatch,
     _model_mismatch,
-    _normalize_measurement_document,
     _pin_count_mismatch,
     _pin_count_mismatch_from_report,
     _pin_order_mismatch,
@@ -60,6 +59,7 @@ from klayout_tools.pex import (
     _validate_tie_nets,
     run_pex,
 )
+from klayout_tools.pex_measure_command import _normalize_measurement_document
 
 # --------------------------------------------------------------------------- #
 # `.include`/`.inc` DUT-swap mechanics
@@ -2307,7 +2307,7 @@ def _prepared_models(tmp_path: Path, models: dict) -> tuple[dict, Path, Path]:
 def test_prepare_extracted_request_pdk_relative_lib_resolves_via_pdk(tmp_path):
     """Issue #1395: a `{"pdk": ..., "lib": "<relative>"}` models block must
     keep resolving against the *PDK-variant* directory on the extracted-side
-    leg, exactly as `sim._resolve_models_lib` does for the schematic-side
+    leg, exactly as `sim.resolve_models_lib` does for the schematic-side
     leg. Before the fix, `_prepare_extracted_request` unconditionally joined
     the relative `lib` against the *request file's* directory, producing
     `<request-dir>/libs.tech/combined/sky130.lib.spice` and a
@@ -2324,10 +2324,10 @@ def test_prepare_extracted_request_pdk_relative_lib_resolves_via_pdk(tmp_path):
 
     # The extracted-side copy must resolve to the same library the original
     # request does -- not to a request-dir-relative join.
-    assert sim._resolve_models_lib(
+    assert sim.resolve_models_lib(
         extracted_models, request_dir=str(work_dir)
-    ) == sim._resolve_models_lib(models, request_dir=str(request_dir))
-    assert sim._resolve_models_lib(extracted_models, request_dir=str(work_dir)) == str(
+    ) == sim.resolve_models_lib(models, request_dir=str(request_dir))
+    assert sim.resolve_models_lib(extracted_models, request_dir=str(work_dir)) == str(
         lib_path
     )
     assert str(request_dir) not in json.dumps(extracted_models)
@@ -2351,7 +2351,7 @@ def test_prepare_extracted_request_literal_relative_lib_still_resolved_eagerly(
     lib_path.write_text(".lib tt\n.endl tt\n")
 
     assert extracted_models["lib"] == str(lib_path)
-    assert sim._resolve_models_lib(extracted_models, request_dir=str(work_dir)) == str(
+    assert sim.resolve_models_lib(extracted_models, request_dir=str(work_dir)) == str(
         lib_path
     )
 
@@ -2359,7 +2359,7 @@ def test_prepare_extracted_request_literal_relative_lib_still_resolved_eagerly(
 def test_prepare_extracted_request_env_var_lib_left_expandable(tmp_path, monkeypatch):
     """Regression guard for the documented workaround shape
     (`"$PDK_ROOT/<variant>/<path>"`, no `models.pdk`): env-var expansion
-    happens in `_resolve_relative`, so the eagerly-resolved copy must still
+    happens in `resolve_relative`, so the eagerly-resolved copy must still
     point at the same absolute file."""
     install_root = tmp_path / "install"
     lib_path = _make_fake_pdk_install(install_root)
@@ -2369,14 +2369,14 @@ def test_prepare_extracted_request_env_var_lib_left_expandable(tmp_path, monkeyp
         tmp_path, {"lib": "$PDK_ROOT/sky130A/libs.tech/combined/sky130.lib.spice"}
     )
 
-    assert sim._resolve_models_lib(extracted_models, request_dir=str(work_dir)) == str(
+    assert sim.resolve_models_lib(extracted_models, request_dir=str(work_dir)) == str(
         lib_path
     )
 
 
 def test_prepare_extracted_request_absolute_lib_with_pdk_left_untouched(tmp_path):
     """An already-absolute `lib` alongside `models.pdk` must survive
-    verbatim (`_resolve_models_lib`'s own `os.path.isabs` check)."""
+    verbatim (`resolve_models_lib`'s own `os.path.isabs` check)."""
     install_root = tmp_path / "install"
     lib_path = _make_fake_pdk_install(install_root)
     models = {"pdk": "sky130A", "pdk_root": str(install_root), "lib": str(lib_path)}
@@ -2384,7 +2384,7 @@ def test_prepare_extracted_request_absolute_lib_with_pdk_left_untouched(tmp_path
     extracted_models, _request_dir, work_dir = _prepared_models(tmp_path, models)
 
     assert extracted_models["lib"] == str(lib_path)
-    assert sim._resolve_models_lib(extracted_models, request_dir=str(work_dir)) == str(
+    assert sim.resolve_models_lib(extracted_models, request_dir=str(work_dir)) == str(
         lib_path
     )
 
@@ -2537,7 +2537,7 @@ def test_run_pex_outdir_relative_with_dotdot_does_not_double_the_path(tmp_path):
     once. Before the fix, `work_dir` in `run_pex` was `artifacts_dir` used
     verbatim (never made absolute) -- the still-relative `../...` string got
     written into the extracted-request JSON's `netlist` field, then
-    `run_sim`/`_resolve_relative` re-joined it against an *already-resolved*
+    `run_sim`/`resolve_relative` re-joined it against an *already-resolved*
     request directory, doubling the `reports/klt-pex-artifacts/<name>`
     segment and raising "netlist not found". Resolving `work_dir` to an
     absolute path up front (mirroring the fallback branch, which already

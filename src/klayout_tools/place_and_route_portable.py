@@ -23,25 +23,8 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from .env_provenance import _absolute_paths_in, find_repo_root, repo_relative_path
-
-PDK_ROOT_TOKEN = "$PDK_ROOT"
-
-
-def path_under_root(path: str, root: str) -> str | None:
-    """``path`` relative to ``root`` (POSIX, ``"."`` for the root itself), or
-    ``None`` when it is not inside it.
-
-    Public (issue #5812): ``klt lvs``'s report assembly reuses this to
-    tokenise ``provenance.pin_order_sources[].path`` -- a symbol two verb
-    groups both need cannot stay private behind the import-boundary gate."""
-    resolved = os.path.realpath(path)
-    base = os.path.realpath(root)
-    if resolved == base:
-        return "."
-    if not resolved.startswith(base.rstrip(os.sep) + os.sep):
-        return None
-    return os.path.relpath(resolved, base).replace(os.sep, "/")
+from .env_provenance import absolute_paths_in, find_repo_root, repo_relative_path
+from .pdk_root_token import PDK_ROOT_TOKEN, path_under_root
 
 
 def _portable_value(value: str, *, repo_root: str | None, pdk_root: str | None) -> Any:
@@ -56,7 +39,7 @@ def _portable_text(text: str, *, repo_root: str | None, pdk_root: str | None) ->
     """``text`` (a message, not a bare path) with each embedded absolute path
     replaced by its string form: ``$PDK_ROOT/...``, a repo-relative path, or
     ``<external>``."""
-    for found in sorted(set(_absolute_paths_in(text, ())), key=len, reverse=True):
+    for found in sorted(set(absolute_paths_in(text, ())), key=len, reverse=True):
         value = _portable_value(found, repo_root=repo_root, pdk_root=pdk_root)
         if isinstance(value, dict):
             value = value["path"] if value["path"] is not None else "<external>"

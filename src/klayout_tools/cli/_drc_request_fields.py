@@ -1,7 +1,7 @@
 """``klt drc`` request-document field parsers (split out of
 ``cli/drc_cmd.py``, which is under a file-size ratchet; the pure move
 offsets issue #5806's wiring, following the precedents ``cli/parsers/
-extract.py`` and ``cli/parser_sim.py``)."""
+extract.py`` and ``cli/parsers/sim.py``)."""
 
 from __future__ import annotations
 

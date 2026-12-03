@@ -4301,6 +4301,1718 @@ not `klt --version`, if you need to detect this kind of drift. See
   The engine-side cause is not diagnosed and not yet reported upstream; see
   `docs/cli/drc.md`'s "Reproducibility" section.
 
+- **`klt layout-plan` accepts an explicit `null` for `rows[].spacing_um`**
+  (issue #8660, 2026-12-02, additive — no `schema_version` change): the
+  normalized plan has echoed an omitted `spacing_um` as `null` since #8613,
+  but the request parser refused that `null` (`request.rows[N].spacing_um
+  must be a number`, exit 2) while the same row's `margin_um: null` was
+  accepted, so a response's `rows[]` could not be copied back into a
+  request. Omission and `null` now mean the same thing for both fields —
+  derive the gap at execute time — and a number, including `0.0`, still
+  overrides it. `docs/schemas/layout-plan-request.schema.json` admits
+  `number | null` for both `spacing_um` and `margin_um` (the latter was
+  already accepted by the parser but rejected by the published schema),
+  keeping `minimum: 0`. Strings, booleans and negative numbers remain usage
+  errors.
+
+- **`klt layout-plan execute` derives a `cap_array` group's plate from the
+  netlist capacitor** (issue #8615, 2026-12-02, no JSON shape change —
+  `resolved_params` and `warnings[]` gain values, no new fields): the digest
+  carries a capacitor as `A`/`P` (plate area/perimeter), not `W`/`L`, so a
+  `W=9 L=9` MIM capacitor drew the generator's 5 x 5 µm default (25 µm² for
+  an 81 µm² device) with `resolved_params: {"num": 1}`, no warning, and a
+  default `klt lvs` `match` (`A`/`P` are secondary parameters).
+  `plate_w_um`/`plate_h_um` are now solved from `A`/`P`, the larger root
+  always `plate_w_um`; a `params.plate_*` override still wins and is flagged
+  as a divergence. A capacitor whose `A`/`P` are `0.0`/absent or admit no
+  rectangle keeps the generator default with a `warnings[]` entry naming it,
+  as does a `connect: "parallel"`/`stack: 2` bank (its netlist device is the
+  whole bank, not a unit).
+
+- **`klt sim --resume` leaves a shard map `--attach` can read** (issue #8440,
+  2026-12-02, no JSON shape change — `batch-shards.json` `schema_version`
+  unchanged): a resumed sharded `batch` run re-split the outstanding units into
+  replacement shards that took indices `0..hosts-1` and overwrote the entries of
+  the shards it had just harvested. The map then described part of the request,
+  so `--attach <batch-shards.json> --collect-partial` given the original request
+  recovered none of the completed units (all `lost_shard`), and a second
+  interruption lost the record of the shards that had finished. The map now
+  keeps the harvested shards after the replacement ones, and `--attach` groups
+  shards by each entry's recorded `units` (checked against `units_sha256`)
+  instead of slicing the request by `hosts`, so contiguous and scattered
+  completed shards are both recovered, in request order, with nothing submitted.
+  `hosts` counts every listed shard; an unresumed map reads exactly as before.
+
+- **`klt sim --resume` / `--attach` no longer reuse Monte Carlo samples drawn
+  from another seed** (issue #8390, 2026-11-30, no JSON shape change — `klt
+  sim` `schema_version` unchanged): the resume fingerprint keyed the corner
+  ids and `seed_scope`/`seed_mode` but not the drawn seeds, so a request
+  differing only in `monte_carlo.seed` matched a checkpoint or shard map
+  written at the old seed. Then `checkpoint.json` reuse, the `--resume`
+  harvest of a retained `batch-shards.json` and `--attach <batch-shards.json>`
+  (on a blocking run's map, which has no `request_sha256`) returned the old
+  seed's samples. The fingerprint now also carries a digest of every MC
+  sample's drawn `process_seed`/`mismatch_seed`/`rndseed`. A changed seed makes
+  a local checkpoint count as absent (fresh run). A shard map is refused with
+  `resume_fingerprint_mismatch` before any collect. Non-MC fingerprints are
+  byte-identical. **One-time cost:** an MC checkpoint or shard map written
+  before this change no longer matches and cannot be resumed.
+- **`klt signoff --attest` provenance names the build by commit** (issue
+  #8347, 2026-11-30, additive — `schema_version` unchanged): both attest
+  producers (item 2 `--input STREAM` and the inventory-driven items 1/8/9/10)
+  now write `provenance.klt_git_commit` and `provenance.klt_reinstall_spec`
+  from the same helper every other `klt` report envelope uses, so an
+  attestation can be bound to a commit-pinned klt like a `drc`/`lvs` report.
+  Both are `null` when the build identity is unknown, never fabricated. They
+  are already in the `--check` exclusion set, so evidence committed without
+  them still reports `match`; `build_drift`/`--require-build-match` are
+  unchanged.
+- **gf180mcu recognises the 6 V native-Vt NMOS `nfet_06v0_nvt`** (issue
+  #8334, 2026-11-30, additive, no `schema_version` change): the curated
+  deck ignored `NAT` (5/0), so a native device extracted as a regular
+  `nfet_06v0`, and a `subckt-call` reference naming `nfet_06v0_nvt` was
+  rejected as "not a known device". A new `06v0_nvt` MOS flavour, declared
+  ahead of `06v0`, claims an NMOS gate under `NAT` and `Dualgate` (55/0),
+  outside `Nwell` and `DNWELL` (12/0). It binds `nfet_06v0_nvt` under
+  `klt extract --pdk`, mirroring the PDK runset's `ngate_nat`. The
+  reference reader now accepts the model with no `reference.device_map`,
+  and `options.compare_mos_flavour: true` tells it apart from a regular
+  6 V NFET. `devices[].class` stays `"nfet"`. Known divergences from the
+  runset, which emits no MOS card here: `NAT` without `Dualgate` binds
+  `nfet_03v3`, and `NAT` under `DNWELL` binds `nfet_06v0`.
+- **`klt sta` no longer flags rounding-only worst-path/aggregate
+  differences as `inconsistent`** (issue #8324, 2026-11-30, `klt sta`
+  `schema_version` unchanged, no field added or removed): the engine's
+  aggregate WNS keeps about six significant digits, so the fixed 1e-4 ns
+  comparison marked `worst_setup_path`/`worst_hold_path` as
+  `status: "inconsistent"`, `consistent_with_aggregate: false` once |WNS|
+  reached the hundreds of ns (e.g. path `-240.71360` vs aggregate
+  `-240.714`). The cross-check now allows half a unit in the aggregate's
+  last printed digit (1e-4 ns floor), so an adjacent printed value, a 1 ns
+  shift and the #4089 1000x unit mismatch are still reported. The
+  per-stage table's 1e-4 ns arrival/required gate is unchanged.
+- **`klt lvs` echoes the inline-extraction pin restrictions, so `--check
+  --rerun` replays them** (issue #8203, 2026-11-30, additive — `klt lvs`
+  `schema_version` unchanged): a request whose layout side needed
+  `layout.top_cell_pins`, `layout.declared_pins`,
+  `layout.pin_source_cells` or `layout.rename_declared_pins` produced a
+  correct report, but `klt lvs --check <report> --rerun` always reported
+  `status: "drifted"` (exit 3) on it — full mode rebuilt the request from
+  the report alone, nothing recorded those four fields, and each was
+  reconstructed at its default, so the unrestricted re-extraction promoted
+  the pins the option had demoted and the rerun reported the resulting
+  `counts.pins.layout`/`counts.pins.matched` difference as drift. The
+  response now carries the applied option as a top-level field of the same
+  name — `top_cell_pins`/`rename_declared_pins` as `true`,
+  `declared_pins`/`pin_source_cells` as the sorted name list — each
+  **omitted when not applied**, so every other report (and every report
+  committed before the field existed) is byte-identical; `--check --rerun`
+  rebuilds the request from those echoes the way it already does for
+  `label_layers`/`abstract_cells`/`def_pins`. A historical report carries
+  no echo and replays unrestricted exactly as before (use cheap `--check`
+  for one that depended on an option). The pre-extracted
+  `layout.netlist` shape never applied the options and echoes nothing.
+  `docs/schemas/lvs-response.schema.json` documents the four optional
+  fields; `reference.device_bulk` remains the one unechoed request field.
+
+- Statime and Techmap now share the Liberty grammar, unit conversion, and NLDM table decoder (#7810).
+
+- **GF180 Pplus enclosure now selects each tap edge by its distance to a well** (#7969). `pplus.enclosing.comp.1` measures the strict `PP.5b` and `PP.5dii` edge portions at 0.16 µm. The far rule combines the outside-band selection with its existing Nplus-coincident edge exclusion and 0.02 µm projection measurement. This removes 445 strict markers on the five #5084 layouts. The two rule IDs and thresholds are stable. Their `derived_layer` entries in `klt drc --list-rules` drop the whole-polygon context fields. The far rule continues to expose its `butted_edges` selection. See “Edge-selected `PP.5`” in `docs/cli/drc.md`.
+
+- `klt drc --engine klayout --keep-deck-artifacts DIR` keeps the raw report database and both full deck logs from the same run. The JSON report records each file’s SHA-256 and byte count (#8137).
+
+- sky130 `well_island` now snaps its tap ring, opening and well onto the
+  manufacturing grid like `guard_ring` does, so an off-grid
+  `ring_gap_offset_um` or inner dimension no longer emits `ongrid` DRC
+  findings. Well isolation is checked against the snapped well, so a request
+  whose unsnapped well sat exactly on the 1.27 µm `nwell.2` floor is now
+  rejected with a `GenError` instead of writing a DRC-dirty layout (#8138).
+
+- `klt pex --dry-run --extract-only --reference-netlist <schematic.spice>` now
+  resolves the explicit reference the way the real run does instead of
+  discarding it: a missing file, or one that declares no circuit, is exit 1
+  with the real run's own message before anything would be extracted, and a
+  valid one is reported in the dry run's `reference_netlist` field (no longer
+  `{path: null, scope: "absent"}`). A bare `--extract-only` is unchanged. Both
+  PEX entry points now select the reference through the one shared resolver
+  (#8156).
+
+- **`klt signoff`'s envelope classifier is its own leaf module** (#8165):
+  `_classify` and the typed-shape validation it feeds moved out of the
+  6,337-line `signoff.py` into `signoff_classify.py`, and the inline
+  `if/elif` chain ahead of the `_STRUCTURAL_KINDS` predicate table (#2839)
+  folded into that same table as one `_is_*_shape` entry per kind, in the
+  same recognition order. Behaviour-preserving: no JSON field, error
+  message or classification result changes, and `build.grading_ruleset_id`
+  still covers the code (it hashes every `signoff*.py`). The attestation
+  path (`signoff_attest_item8`) now recognises cited envelopes without
+  importing the orchestrator, and `_classify`'s complexity-baseline entry
+  (15 > 10) is retired. `signoff._classify` still resolves for callers.
+
+- **`klt equiv`'s `yosys-sequential` engine proves pairs whose registers the
+  name-based pairing cannot match** (#8185, additive -- `klt equiv`
+  `schema_version` unchanged): stage 1 pairs gold/gate wires by name
+  (`equiv_make`), so a mapping step that renumbers instances leaves the
+  registers under different auto-generated names, the cut-point refinement
+  blacklists the true register pairs along with the false ones, and an
+  equivalent pair ended `status: "inconclusive"`. A register-transition
+  check now runs whenever stage 1 leaves cells unproven (live or resumed):
+  it maps the flip-flops one-to-one through stable RTL names aliasing their
+  Q nets, requires the same flip-flop type, ports and `init` values on each
+  pair, removes the flip-flops and proves every primary output bit and
+  flip-flop input bit equal for every state and input in one `sat` run. The
+  envelope gains `transition_check` (`status` `proven`/`not_proven`/
+  `unsupported`/`inconclusive`, register and compared-bit counts, the
+  mapping, the differing bits) and `artifacts.transition_miter_path`/
+  `transition_script_path`/`transition_log_path`, plus one diagnostic
+  (`equiv_transition_proven`, `equiv_transition_not_proven`,
+  `equiv_transition_unsupported`, `equiv_transition_inconclusive`). The
+  check is a sufficient proof only: a found model, an unsupported map, a
+  timeout or a Yosys error falls through to the bounded stage-2 search
+  unchanged, so no pair that was `inconclusive` or `counterexample` becomes
+  `equivalent` without this proof. Tiny Tapeout Phase 2's `tt_um_CKPope_top`
+  row (169 -> 219 under `abc-area-map`) moves from `unestablished` to
+  `equivalent`; the headline is now `mean -22.2097% across 4 designs, 0
+  excluded`. A resumed `unproven_cells` run re-proves the pair and matches
+  the uninterrupted envelope. See `docs/cli/equiv.md`,
+  "Register-transition check".
+
+- Blocking batch simulations with explicit hosts now apply the whole-job timeout policy before launch and report the assessment and planned shard count in `environment.remote.job_ceiling` (#8187).
+
+- **`klt lvs` matches ASAP7 folded-stack and series-order cells under
+  `options.normalize_stacks`** (issue #8191): the 28 `KNOWN_UNSUPPORTED_ASAP7_CELLS`
+  masters now match their CDL with `options.anchor_top_level_pins: true` when the
+  opt-in, FinFET-only `options.normalize_stacks: true` is set. Before the comparer
+  runs, every circuit pair the two netlists share is reduced to one canonical
+  form -- series chains re-ordered by gate key through nodes that carry nothing
+  but two same-class MOS source/drain terminals, parallel series stacks with the
+  same gates folded (`NFIN` summed), and the device groups along a path of such
+  series cuts sorted -- on the layout and the reference alike, per library cell
+  and before any flatten. A pair whose two sides already draw their stacks the
+  same way is left untouched, so the 181 masters that match today get no entry; a
+  tap, gate, pin or subcircuit pin on a node takes it out of every reduction.
+  Each applied reduction adds a `severity: "warning"` `topology.stack_normalised`
+  entry to `mismatches[]` (`details`: `circuit`, `kind` of `series-order` or
+  `parallel-fold`, `chains`, `devices_before`, `devices_after`, plus `stages` for
+  series-order and `status` for parallel-fold), so a match reached this way is
+  never indistinguishable from an identity match. The option is echoed as
+  `options.normalize_stacks` (`false` when omitted), replayed by `--check
+  --rerun`, and refused (exit 1) on a planar deck. A still-mismatching pinned cell
+  keeps its `topology.known_limitation` warning, worded for the option's state.
+  With the option off every verdict and entry is unchanged.
+
+- **`klt pex` names the reference call-site parameters the extracted cards
+  leave out** (#8196): a new additive top-level field
+  `instance_params_not_carried` (`{model: [param, ...]}`, `null` without a
+  reference netlist, `{}` when every parameter on a shared model is
+  carried). A schematic symbol writes call-site parameters the PDK
+  subcircuit declares with a default (sky130's `nrd`/`nrs`, computed from
+  `W`), while the extractor measures only geometry and writes exactly
+  `L`/`W`/`AS`/`AD`/`PS`/`PD` on a bound MOS `X` card — so the extracted
+  leg simulated every such device at the subcircuit's own default while the
+  reference leg used the symbol's override, with `model_mismatch: null`
+  (the same models on both sides) and nothing in the report to say part of
+  a `delta[]` was a parameter default rather than parasitics. The field is
+  the parameter-*name* set difference over the leaf device models both
+  netlists instantiate (matched case-insensitively, keyed by the
+  reference's spelling, `.include`s read through, local `.subckt` calls
+  followed as hierarchy and never reported as models); values are never
+  compared and nothing is carried onto the extracted cards. Reported in
+  testbench, `--measure-command`, `--flatten-schematic`, multi-top,
+  `--attach` and `--extract-only --reference-netlist` modes under both
+  engines; `--format text` prints one line when it is non-empty. Disclosure
+  only: `status`, `delta[]`, `coverage`, `extraction` and the exit code are
+  unchanged. Additive; no `schema_version` bump.
+
+- **`klt lvs` reports whether top-level pin anchoring ran in a named
+  `top_level_pin_anchoring` block** (#8197, 2026-11-30, additive — `klt lvs`
+  `schema_version` unchanged): `options.anchor_top_level_pins` in the
+  response is the request echo (`null` when the option was omitted), so that
+  a committed report round-trips back into the request it came from on
+  `--check --rerun`; it could not answer "did anchoring run?", and the only
+  trace of the outcome was the informational
+  `topology.top_level_pins_anchored` entry in `mismatches[]`. A consumer
+  asserting that anchoring ran — the property that stops a bit-reversed
+  boundary bus on a black-box macro from comparing clean (#2692) — had to
+  pin that entry's presence and `details.pin_count`. The new always-present
+  top-level block `{"enabled": <boolean>, "anchored_pin_count": <integer>}`
+  states it directly: `enabled` is the option as resolved (the caller's
+  boolean, else the form-dependent default — on for
+  `reference.form: "gate-level-verilog"`, off for every other form; always
+  `false` on `"engine": "netgen"`, which cannot anchor), and
+  `anchored_pin_count` is how many top-level pin names were asserted as
+  compare anchors for the reported pass — the same number as the disclosure
+  entry's `details.pin_count`, `0` when enabled but no pin name is declared
+  on both sides. `options.anchor_top_level_pins`, the disclosure entry and
+  every verdict are unchanged; `--check --rerun` does not report drift for a
+  report committed before the block existed. The block is omitted on
+  `"engine": "klayout-runset"`, which has no such option.
+  `examples/signoff/lvs.json` is regenerated to carry it.
+  `docs/schemas/lvs-response.schema.json` describes the block.
+
+- **`klt signoff --attest 2` docs say which interpreter a declared check gets
+  and how to pin `klayout` for it** (#8201, 2026-11-30): `docs/cli/signoff.md`'s
+  "Item 2 declared checks" section now states that the tool venv's `bin` is
+  stripped from `PATH` whenever klt runs in any virtualenv — including the
+  repository's own `.venv` under `uv run`, where a bare `python3` falls
+  through to the system interpreter — qualifies the absolute-interpreter-path
+  advice (`checks[].argv` is recorded verbatim, so a committed absolute path
+  fails `klt env-provenance lint-envelope` — and `scan` when under a home
+  directory — and breaks `--attest 2 --check` elsewhere with `launch_failed`), and documents three
+  portable recipes for pinning the engine a regeneration check runs under (a
+  pinned project venv beside a separate tool env, a non-venv CI Python, or the
+  exec-wrapper). `docs/json-contract.md` no longer claims
+  `provenance.klayout_version` is the engine a declared command ran against.
+  Docs only; no runtime, CLI flag, inventory-schema, envelope-field or
+  `schema_version` change.
+
+- **`klt equiv`'s `yosys-sequential` engine still runs the register-transition
+  proof after a stage-1 process timeout** (#8204, additive -- `schema_version`
+  unchanged): on a large mapped pair stage 1 could spend the whole `timeout_s`
+  before the transition check (issue #8185) got a chance, so a pair that check
+  proves on its own in well under the budget ended `inconclusive`. The check
+  now runs after a stage-1 timeout too, under its own full `timeout_s` (no new
+  flag or request key; a timed-out stage 1 plus the check is at most about 2x
+  the budget). A timed-out stage still supplies no evidence, so only a `proven`
+  check yields `status: "equivalent"`, with the `error` `process_timeout`
+  diagnostic retained first and `equiv_transition_proven` after it; `not_proven`,
+  `unsupported` and `inconclusive` leave the run `inconclusive`, never
+  `counterexample`, because stage 2 does not start on this path. The stage-1
+  timeout message now says the stage supplies no evidence of equivalence rather
+  than that the run's proof is inconclusive (code and severity unchanged; the
+  combinational and stage-2 messages are untouched). The `partial: true` record
+  a timeout leaves is still never adopted by `--resume`. The `transition_check`
+  block gains `elapsed_s` (seconds the check took on every path), so a run's
+  total can be split between its stages; like the envelope's `elapsed_s` it is
+  excluded from the `--rerun` diff. See `docs/cli/equiv.md`, "Timeout and the
+  inconclusive verdict".
+
+- **`klt pex` no longer reports a false `model_mismatch` when the schematic
+  netlist writes the optional `PARAMS:` separator before a device's parameter
+  tail** (#8205): the device-model tally, the instantiated-device count and
+  the "is the reference hierarchical?" check each took a card's model to be
+  its last token without `=`, so a positional `PARAMS:` displaced the real
+  model -- `XM1 d g s b sky130_fd_pr__nfet_01v8 PARAMS: NRD=... NRS=...` was
+  tallied as a `PARAMS:` device family, the NFET showed up in
+  `extracted_only`, and a marked call into a locally defined `.subckt` was
+  counted as a device instead of a hierarchy edge. All three now resolve the
+  model as the token before the parameter tail, through the same
+  `split_card_assignments` reader the instance and multiplier lints use; a
+  genuinely different model still reports `model_mismatch`.
+
+- New `scripts/fetch-librelane-corpora.sh` fetches the LibreLane public test
+  corpora (`librelane-ci-designs`, `librelane-step-unit-tests`,
+  `librelane-metrics`) at the commits pinned in
+  `scripts/librelane-corpora-pins.env` into the gitignored
+  `.cache/librelane-corpora/` (idempotent, fails closed, never commits or
+  redistributes them), and `tests/helpers/librelane_corpus.py` lets a test
+  skip with a specific reason when that cache is absent while refusing a
+  cache at the wrong commit (the marker and the checkout's real `HEAD` must
+  both equal the pin). `docs/design/librelane-corpora.md` inventories
+  each corpus: URL, pin, licence, size, PDKs and which `klt` checks apply
+  (#8207).
+
+- New `tests/test_librelane_step_layouts.py` runs `klt drc`, `klt diff` and
+  `klt lvs` on the layouts of LibreLane's `librelane-step-unit-tests` corpus
+  and asserts the verdict class each upstream `handler.py` expects (clean,
+  violations or bad input; expectations transcribed at the pin, never
+  executed), gated on the #8207 corpus cache, a sky130A install and the
+  binaries each engine needs. Two native clean-GDS assertions require
+  standalone KLayout ≥ 0.30.12 (#8394). `klayout.drc` (3 cases) and `klayout.xor`
+  (6 cases; polygon counts outside each case's ignore list, labels as a
+  separate fact) agree with their handlers; `magic.drc` (7 cases: all six
+  asserted rows agree, including `005-bad-def` after #8296 fixed #8289; the
+  upstream-ignored seventh is listed and recorded, not asserted);
+  `netgen.lvs`: the AES case stops at two documented input errors (#8306);
+  the two SPM cases reach the comparison on both engines since #8298 and
+  report a mismatch (asserted per engine; native Netgen counts kept separate).
+  Malformed inputs yield the contract error envelope. Results tables:
+  `docs/design/librelane-step-layouts.md` (#8208).
+
+- `docs/design/metric-namespace.md` now says how `klt`'s
+  `design__instance__count` differs in scope from LibreLane's metric of the
+  same name, that `drc__error__count` is this repo's own family-shaped name
+  absent from every upstream report, and quotes a real upstream corner
+  qualifier. A new skip-gated `tests/test_librelane_metrics_crosscheck.py`
+  checks the metric registry against the pinned LibreLane CI reports (names,
+  units, value types) and renders the mapping table in
+  `docs/design/librelane-corpora.md`, asserting the table equals its render
+  (#8209).
+
+- New `tests/test_librelane_ci_design_layouts.py` runs the layouts
+  `librelane-ci-designs` ships (five distinct sky130A GDS files at seven
+  paths, three distinct layouts: the `spm` macro, the `user_proj_example`
+  design as three byte-distinct files that differ only in header metadata and
+  top cell name, and the gzipped `aes_example`) through `klt drc` (the curated `sky130` deck and, where a
+  sky130A install and a `klayout` binary exist, the PDK's own pinned
+  `sky130A_mr.drc`), `klt extract`, `klt erc` with each layout's own supply
+  rails declared, and `klt lvs`. The only completed LVS comparison, `spm`,
+  matches its shipped gate-level Verilog on signal and power. The AES comparison
+  timed out during extraction. The `spm` tests include rail-bridge (ERC, LVS
+  and both DRC decks) and rewired-Verilog negative controls. The native-deck test skips unless the
+  `klayout` binary is 0.30.12; 0.30.10 reports 37 findings on the same deck. The `spm` tests are the default tier;
+  every check on an 8–16 MB layout carries the existing `slow` marker, and all
+  of them skip when the fetched-corpus cache (#8207) is absent.
+  `docs/design/librelane-corpora.md` records the inspection, each klt verdict
+  with its wall time, the tier of every test and the designs that still need a
+  LibreLane run to produce a layout (#8210).
+
+- **LibreLane step unit tests as contract tests for the `klt synthesize` and
+  `klt place-and-route` wrappers** (#8211): `tests/test_librelane_step_wrappers.py`
+  replays the pinned `librelane-step-unit-tests` cases at the
+  request-translation boundary (a case's `config.json` keys mapped onto the
+  `klt` request schema, the generated Yosys/OpenROAD script compared with the
+  invocation LibreLane's own step Tcl emits), and
+  `tests/test_librelane_step_wrappers_live.py` runs them for real against
+  Yosys (`slow`) and OpenROAD (`live_openroad`). `docs/design/librelane-corpora.md`
+  gains the per-step mapping table and the findings, including #8293
+  (`place_pins` fails on a floorplan DEF whose signal pins are already
+  placed) and #8295 (a relative `floorplan.def_path` resolves against the
+  process cwd, not the request directory); each is pinned by a strict
+  `xfail`. No `klt` behaviour changes; tests only.
+
+- **`klt signoff --attest` docs no longer say a bare `python3` resolves to
+  "the repo's interpreter"** (#8214, 2026-11-30): `docs/json-contract.md`'s
+  "Declared commands see the caller's `PATH`" bullet now says the stripped venv
+  `bin` leaves a bare `python3` as whatever comes first on the remaining
+  `PATH` — never klt's own interpreter, and the system one when klt sits in
+  the repository's own `.venv` — and points at `docs/cli/signoff.md` instead of
+  restating it. The `provenance.klayout_version` sentences in
+  `docs/json-contract.md` and `docs/cli/signoff.md` no longer treat an
+  unchanged or non-venv `PATH` as making the declared `python3` klt's
+  interpreter or the recorded engine the one that wrote the bytes. Docs only;
+  no runtime, CLI flag, inventory-schema, envelope-field or `schema_version`
+  change.
+
+- **`klt drc --engine curated --max-violations N` caps the serialized
+  `violations[]` list** (#8215, 2026-11-30, additive — `klt drc`
+  `schema_version` unchanged). The curated engine rejected the flag ("the
+  curated report is bounded by its rule set"), which a per-vertex
+  `*.ongrid.1` rule on a large via array disproves: 1,418,845 markers made a
+  673 MB JSON envelope whose verdict-bearing fields were a few KB, so a
+  failing dense run could not be recorded as checkable evidence. The
+  klayout engine's #4464 contract now holds on both engines: `N` keeps the
+  first `N` entries in the report's sort order, `0` is summary-only, and
+  `violation_count`, `rule_counts`, `metrics.drc__error__count`, `status`
+  (so exit `3` too), `coverage`, `source_cell_rollup` and `waived`/`waived_*`
+  carry the true post-waiver totals. A capped report gains
+  `violations_truncated: true` and `violations_serialized`; both are absent
+  otherwise, and a run without the flag is byte-identical to before. The
+  cap applies last — after waivers — and never to the `--negative-control`
+  run or to `waived[]`. `--engine both` still rejects the flag, and
+  `--check --rerun` does not replay it (the same as the klayout engine).
+
+- **`klt drc --negative-control` accepts a fixture drawn under its own top
+  cell name** (#8218): `--top` describes the layout under test, but both
+  engines replayed it on the known-bad fixture too, so a generic fixture
+  whose top cell was not called what `--top` named failed the whole run with
+  `top cell not found in stream: <TOP>` -- an error that read as a wrong
+  `--top` on the real input. A fixture without the `--top` cell but with
+  exactly one top cell of its own is now checked on that cell, and the
+  `negative_control` block records it as an optional `"top"` key (absent
+  when `--top` is not given or the fixture has that cell, so existing
+  reports and their `--check --rerun` are unchanged). Every other error of
+  the fixture run keeps its `error.code` and gains a
+  `negative control '<path>': ` message prefix; only
+  `negative_control_failed`, which already names the fixture, is unchanged.
+  Additive; no `schema_version` bump.
+
+- **`klt drc --check --rerun` forwards `error.code` on a failed replay** (#8220,
+  2026-11-30, additive — `schema_version` unchanged): a coded `DrcError` raised
+  during a rerun (a recorded negative control that no longer flags, for
+  example) reached the JSON error envelope without the `error.code` a fresh run
+  emits for the same failure, so a caller branching on the code saw it vanish
+  depending on which path reported. The rerun wrapper now forwards the
+  exception's fields like the fresh-run handler does; the exit code (`1`) and
+  message are unchanged, and an uncoded error still emits no `code` key.
+
+- **`klt drc --check --rerun` replays a capped report's `--max-violations`
+  cap** (#8226, 2026-12-01, both engines, no JSON field added —
+  `schema_version` unchanged). A report whose `violations[]` was truncated
+  by `--max-violations N` could never re-verify: the replay ran uncapped, so
+  an unchanged layout and deck always drifted on `violations`,
+  `violations_truncated` and `violations_serialized` (exit `3`). Both
+  engines already record the cap when it bites (`violations_truncated:
+  true` with `violations_serialized == N`, `0` included), so the rerun now
+  replays `violations_serialized` as the cap; a report without the pair
+  replays uncapped as before, and a malformed pair is an exit-`1` error.
+  Real drift still shows: a changed total behind identical first markers, a
+  total falling to `N` or below, and a moved serialized marker all exit `3`.
+  The recorded `top`, cap and negative control are now assembled once
+  (`shared_rerun_kwargs`) for both engine branches. `--max-violations` with
+  `--check` (cheap or `--rerun`) is now an exit-`1` error like `--rules`,
+  `--waivers` and `--tile`, instead of being silently ignored.
+
+- **`klt extract --top-cell-pins` keeps a disconnected child net internal
+  when it shares a drawn name with a top-level port** (#8236). The exported
+  port keeps the plain name. A device-bearing island retains its drawn label
+  in JSON and gets a distinct node name in SPICE. The same fix applies to
+  `klt lvs` requests with `layout.top_cell_pins` enabled.
+
+- **`klt route` routes nets of three or more pins and accepts endpoints by
+  position** (#8241). `request.nets[].pins` now takes two or more entries, each
+  either a label pin (`label`/`layers`, as before) or a position pin
+  (`{"cell", "x_um", "y_um"}` in the child cell's own frame, with an optional
+  deck-metal `layer`); a net is routed as one spanning tree on
+  `routing.layer_role` and reported as one `routes[]` row. Two-pin rows are
+  unchanged; a row for a larger net carries `legs[]` (one entry per drawn leg)
+  and all of the net's `endpoints` instead of a top-level `points_um`, with
+  `endpoints[].label` `null` for position pins. Unknown (`unknown_pin`) and
+  ambiguous (`ambiguous_pin`) positions are request errors. Additive;
+  `schema_version` stays `1`. For both pin forms, `direction_deg` is the escape
+  direction in the top-cell frame and defaults to 0 (+x).
+
+- **A `device_map` bipolar entry can now state its emitter geometry** (#8242).
+  `reference.device_map` object entries with `kind: "bipolar"` accept an
+  optional `emitter_area_um2` (square micrometres) and, with it,
+  `emitter_perimeter_um`; the converted `Q` card carries `AE=`/`PE=` exactly
+  as a curated sky130 `pnp_05v5` cell's does, so a layout BJT matches under
+  the default full-parameter compare instead of reporting `AE = 0` against
+  the extracted emitter area. Both keys are refused on any other `kind`, and
+  a perimeter without an area is an application error (exit 1); an entry
+  that states neither converts exactly as before.
+
+- **`klt sim` deck-list `batch` requests get the whole-job ceiling check and
+  a requested-vs-observed worker-pool diagnostic** (issue #8243, 2026-11-30,
+  additive — `klt sim` `schema_version` unchanged): a `decks[]` submit ran
+  none of the corner path's pre-submit ceiling assessment, so
+  `batch.job_ceiling_check: "enforce"` was accepted, forwarded and ignored
+  and an over-ceiling list was launched only to be killed with every unit
+  `batch_job_timeout` — the exact failure the check exists to prevent,
+  reached through the deck-list door, while `--batch-set` refused the same
+  request. The one deck job is now assessed exactly as the `--batch-set`
+  preflight assesses it (`unit_count: 1`, bound = the decks' serial worst
+  case or the stated `batch.job_timeout_s`) before any S3 write: `enforce`
+  refuses with `batch_job_ceiling_exceeded`, the default `warn` warns and
+  submits, and the assessment rides the blocking report as
+  `environment.remote.job_ceiling` (synthesized failure reports included)
+  and the `--submit-only` payload as `job_ceiling` (no longer `null`).
+  `--attach` still assesses nothing. Separately, a fleet runner whose `klt`
+  predates the client ignores the forwarded `options.max_workers` and runs
+  the list on its own default pool, silently; the worker's report carries
+  the pool it used (`environment.max_workers`), so the client now compares
+  it with the request after collection and, when they differ, adds
+  `environment.remote.pool_diagnostic` (`code:
+  "batch_max_workers_mismatch"`, `severity: "warning"`, `requested` /
+  `observed`) plus a stderr warning — absent when the pools agree, when no
+  `options.max_workers` was requested, or when the report has no pool.
+  Evidence only; `status` is unchanged. Behaviour change to note: a `warn`
+  deck split (`batch.max_units_per_job`) whose slice's serial bound exceeds
+  the ceiling is now refused before any upload, as `--batch-set` already
+  refused it, and a batch deck `--dry-run` refuses what the submit refuses.
+  See `docs/cli/sim.md`, "Deck-list jobs and the fleet's whole-job ceiling".
+
+- **`klt sim` refuses an over-wide XSPICE bridge card before dispatch**: a `dac_bridge` / `adc_bridge` A-card whose node vector exceeds 128 nodes (the bound established against ngspice-47, which corrupts its own heap from 150 nodes and otherwise surfaces only as a remote `engine_killed`) is refused at request validation on both the corner `netlist` and the `decks[]` paths with `error.code: "xspice_bridge_width_exceeded"`, naming the file, the card, its model and the observed width (#8279).
+
+- Fix Tiny Tapeout draws for empty macro names by retaining integer shuttle addresses, including zero, and their analog pin and author attribution (#8285).
+
+- **The DEF→GDS merge refuses a DEF with an empty statement (a stray
+  `;`)** (issue #8289, 2026-11-30): `klt place-and-route --from-def`
+  accepted `by_id/magic.drc/005-bad-def/inverter.def` — byte-identical to
+  a well-formed DEF except for one statement ending `... STEP 6900 ; ;` —
+  merged it, and let both DRC engines grade the result clean, while the
+  reference flow refuses the same DEF (Magic reports it as a fatal input
+  error). KLayout's own DEF reader tolerates the malformation, so the
+  check is klt's: `_merge_def_to_gds` now scans the DEF line by line
+  before the read (streaming — a routed DEF is never loaded whole) and
+  raises `PlaceAndRouteError` on a `;` with no token before it since the
+  previous `;`, naming the DEF path and the 1-based line
+  (`DEF '<path>' has an empty statement (stray ';') at line N`). The scan
+  skips exactly what KLayout's lexer skips: `#` comments to end of line,
+  `"…"` strings (which may span lines and hold `;`), and
+  backslash-escaped characters (`\;` inside a name). Legal layouts — `;`
+  at end of line, several statements on one line, `;` alone after a
+  multi-line statement, CRLF — merge exactly as before (byte-identical
+  GDS on the existing fixtures), and the full flow's OpenROAD-written DEFs
+  pass through the same check unchanged. **`schema_version` unchanged**:
+  no response field is added or altered — this only adds a new refusal of
+  input that was previously accepted, through the existing error envelope
+  (exit 1), and writes no `_from_def.gds`. Deliberately narrow: no other
+  malformed-DEF class is checked.
+
+- **LVS accepts a connectionless instance of an undeclared cell in gate-level Verilog references** (#8291, 2026-11-30).
+  `test_cell test_instance();` -- a module with no ports, instantiated with no
+  connections, that no pin-order source declares -- no longer aborts
+  `reference.form: "gate-level-verilog"` with `no resolvable pin order`: an
+  instance that names no pin needs none, so it is written as a pinless
+  `.SUBCKT test_cell` / `.ENDS test_cell` stub and a call with no nets,
+  keeping the instance in the compare (a layout without it still mismatches).
+  The decision is per cell type across every instance; an unknown cell with
+  any named pin, `.A()` and `.A(net)` alike, still errors. A `.subckt <name>`
+  header with no pins now parses as an explicit zero-pin order instead of
+  being skipped.
+
+- **`klt place-and-route` continues from a DEF whose signal pins are
+  already placed** (issue #8293, 2026-11-30, behaviour fix, `klt
+  place-and-route` `schema_version` unchanged): with `floorplan.method:
+  "def"`, the `place` stage always emitted `place_pins`. OpenROAD rejects
+  that (`PPL-0106`/`PPL-0107`) when the DEF already places the pins, as
+  any post-IO-placement DEF from LibreLane's `OpenROAD.IOPlacement` does.
+  The stage now omits `set_io_pin_constraint`/`place_pins` when the DEF's
+  `PINS` section places (`PLACED`/`FIXED`/`COVER`) **every** top-level port
+  bit of the netlist. Every other request, including a DEF with only some
+  ports placed, gets the byte-identical script it got before.
+  `io.pin_constraints` on such a DEF is now a request error naming
+  `io.pin_constraints` and `floorplan.def_path`, because those constraints
+  could not take effect. No request or response field was added.
+
+- **`klt place-and-route` resolves a relative `floorplan.def_path` against the request file's own directory** (#8295, 2026-11-30).
+  The `def` floorplan method handed the path to OpenROAD verbatim, so it
+  resolved against the process working directory instead of the request's
+  own directory, unlike `netlist`: a request failed with `ORD-0003` when
+  invoked from any other directory, and a same-named DEF in that directory
+  was read silently instead of the requested one. An absolute `def_path`
+  and every other floorplan method are unchanged.
+
+- **`klt lvs` gate-level power-pin derivation skips a library cell that
+  declares zero pins** (#8297, 2026-11-30): a `gate-level-verilog` reference
+  whose library declares an instantiated cell with an empty pin list used to
+  contribute an empty set to the every-instantiated-master intersection,
+  emptying the power/ground universe and reporting
+  `power_connectivity.status: "unchecked"` for the whole design — so
+  *declaring* the cell switched the power check off while *not* declaring it
+  left it on. Such a master is now treated as no evidence and skipped under
+  both the single-library and the per-library rule: it is absent from
+  `power_pins_derivation.masters`, `libraries[]` and `master_count`, and the
+  derivation equals what it would have been had the reference not instantiated
+  it. When every instantiated cell declares zero pins the universe stays empty
+  and the status stays `unchecked`, with a `reason` that now names the skip
+  instead of claiming the reference instantiates no library cell.
+
+- **`klt lvs --engine netgen` compares `layout.form: "subckt-call"` against
+  gate-level Verilog with cell SPICE libraries, and `--check` verifies library
+  digests** (#8306). When `layout.form: "subckt-call"` and `reference.form:
+  "gate-level-verilog"` run on `engine: "netgen"` without a requested
+  KLayout-side transform (flattening, combining, stack normalisation), Netgen
+  receives the original layout SPICE, the resolved cell SPICE/CDL libraries in
+  declared order, and the reference Verilog directly, matching LibreLane's
+  `netgen.lvs/001-success-top-level-pins` AES case (`match`, exit 0) and
+  catching a grounded-buffer fault (`mismatch`, exit 3, 1 `net.unmatched`).
+  `provenance.pin_order_sources` now records each read library's `sha256`, and,
+  for a library that `.include`s other files (which Netgen follows), an
+  `includes` closure of `{path, sha256}` records found by Netgen's own rules
+  (first token after the directive, relative to the including file, so a
+  trailing `$`/`;` comment, quoting, `+` continuation, a set `PDK_ROOT` or a
+  missing sibling never hides a readable file). `klt lvs --check` verifies
+  both (`drifted` naming the changed library or included file, `unverifiable`
+  when missing, `match` when restored); an include it could not pin (a `$VAR`
+  target, or one missing or unreadable when the report was written) is listed
+  under `skipped`. A report written before the source route existed has no
+  digests, and `--check --rerun` replays it on the serialized-SPICE route that
+  wrote it, so the build's own improvement is not reported as drift. On this
+  route the report no longer discloses `topology.power_only_pruned` or
+  `topology.reference_port_alias_joined`: Netgen compares the original files, so
+  neither transform reached it, and a power-only filler present on the layout
+  alone is reported by Netgen itself.
+
+- **`klt lvs` accepts `layout.form: "subckt-call"`** (#8306, 2026-11-30). A
+  pre-extracted simulation-form layout netlist (Magic's, for one) is converted
+  with the reference-side converter instead of refused; omitting the field keeps
+  the refusal. The conversion is echoed as `layout_conversion` and replayed by
+  `--check --rerun`, and sky130's `sky130_fd_pr__pfet_01v8_hvt` is now a
+  curated MOS model. The pinned AES case converts fully but still reports a
+  mismatch because the planar gate-level reference has pin-only cell stubs; see
+  `docs/cli/lvs.md`.
+
+- **`klt drc` (curated engine) reports each slow rule on stderr** (#8307,
+  2026-11-30, no JSON change — `schema_version` unchanged): the default
+  curated deck checks every rule against the whole layout flattened per top
+  cell, so on a ~100 k-placement macro it neither finished in 51 minutes nor
+  printed anything — indistinguishable from a hang. A rule that took 5 s or
+  more now prints one line to stderr as it finishes, `drc: rule <id> took
+  <n>s`, so a long run shows progress and a run that stalls is narrowed by
+  elimination (the last line plus the deck's fixed rule order). stdout and
+  the JSON report are untouched — elapsed times are not reproducible, and a
+  committed report must still replay to `match` under `--check --rerun` — so
+  a run with no slow rule is byte-identical to before. The line is progress,
+  not a warning, and prints live under `--format json` rather than being
+  deferred. `docs/cli/drc.md` gains a "Large layouts" note with the measured
+  `librelane-ci-designs` rows (53 k top-level placements: 143 s; 105 k:
+  unfinished at 51 min, while `--engine klayout` with the PDK deck took
+  282 s) and the guidance to prefer `--engine klayout` above roughly 50 k
+  top-level placements; `--tile` does not address size.
+
+- **`klt place-and-route --backend batch` now refuses a floorplan DEF outside the request directory** (#8311, 2026-11-30). `floorplan.def_path` is a declared input, so an outside-tree DEF fails before upload with `batch_input_outside_tree` instead of failing on the fleet.
+
+- **`klt sim` gains `options.waveform_vectors`, exporting a subset as the
+  waveform without shrinking what measurements read** (issue #8317,
+  2026-11-30, additive — `klt sim` `schema_version` unchanged): under
+  `save_mode: "netlist"` the `.meas` coverage and the waveform export were one
+  saved set, so a deck with many measurement-only vectors wrote a rawfile over
+  `options.waveform_max_bytes` and lost its whole waveform. The new list
+  becomes the operands of the ngspice `write`, so `waveform.raw` /
+  `waveform.raw.json` carry only those vectors plus the scale and the cap is
+  judged on that subset, while `save all` / `save_vectors` / the netlist's
+  `.save` cards still decide residency and every measurement (including the
+  rawfile-reading forms, which write their own rawfiles) is unchanged. Needs
+  `options.waveforms` and the ngspice engine. An unknown name yields a
+  `waveform_vectors_missing` warning and no waveform; each corner echoes the
+  applied `waveform_vectors`, and an off-host corner without that echo gets a
+  `waveform_vectors_unsupported_worker` warning. The `waveform_too_large` hint
+  now names `options.waveform_vectors` and offers `options.save_vectors` only
+  where it is usable (not under `save_mode: "netlist"`). A stale
+  `waveform.raw` left in a reused corner directory is now removed before the
+  engine runs, so it can never be reported as the new run's waveform. See
+  `docs/cli/sim.md`, "Exporting a subset: `options.waveform_vectors`".
+
+- **`klt place-and-route --backend batch` now runs requests that name in-tree inputs by absolute path** (#8318). An absolute `netlist`, macro `lef`/`gds` or `floorplan.def_path` inside the request directory is staged in each job's request as its archive-relative name. The worker resolves it in its extracted tree instead of failing on a submit-host path, such as OpenROAD `ORD-0003` for the DEF. This applies to both the single job and the per-corner jobs. The request file is left unchanged, and an input outside the request directory is still refused with `batch_input_outside_tree`.
+
+- **`klt lvs` checks abstracted standard cells' n-well body pins**
+  (issue #8319, 2026-11-30, additive — `klt lvs` `schema_version`
+  unchanged): with `layout.abstract_cell_lef`, `power_connectivity` used to
+  set every well/substrate-layer LEF pin aside (`excluded_pins`, #4363), so
+  an `expected_nets` naming sky130 `VPB` or gf180mcu `VNW` landed in
+  `unchecked_expected_pins`. `klt extract --abstract-cells
+  --abstract-cell-lef` now probes an n-well-layer `PORT` box on the
+  restored well conductor only (never the metal fallback that picked up
+  whatever crossed the box centre), and marks the netlist header; `klt lvs`
+  then checks those pins like metal power pins — a cut well tie or a well
+  tied to another net is a `mismatch` naming the pin and net — and reports
+  the new `power_connectivity.well_pin_method`
+  (`{"method": "abstract-well-conductor", "pins": [...]}`, else `null`). A
+  pre-extracted netlist without the header comment keeps the #4363
+  disclosure, with a re-extract `reason`. Substrate-layer pins (`VNB`,
+  `VPW`) stay excluded: they bind to the synthesized substrate global.
+  The header comment is per master and pin
+  (`* klt: … bound to the restored well conductor: <MASTER> <PIN>`) and is
+  written only for pins that landed on the `nwell` conductor through a LEF
+  n-well box or a `well_label` text — a pin resolved from a metal label
+  (cross-layer fallback) is never marked, nor is another master next to a
+  marked one. `abstracted_cells[]` gains `nwell_body_pins` when non-empty.
+
+- **`klt lvs` checks abstracted standard cells' substrate body pins from a
+  flat bulk-net analysis** (issue #8325, additive — `schema_version`
+  unchanged): after #8319/#8326 a substrate-layer LEF pin (sky130 `VNB`,
+  gf180mcu `VPW`) named in `power_connectivity.expected_nets` still landed in
+  `excluded_pins` and `unchecked_expected_pins`, because abstract-cell
+  extraction binds it to the deck's synthesized substrate global, which
+  reads the same whether the substrate is tied, untied or miswired. When the
+  layout is a GDS `klt lvs` extracts itself, a second, flat extraction of the
+  same file (no abstraction) now reads the NMOS devices' bulk nets and
+  answers the pin at pin-name level, graded only on the devices inside a
+  placed instance of a cell whose LEF declares it (never the whole layout, so
+  another master's or DNWELL island's bodies neither blame nor vouch for the
+  pin): tied -> `match`; no substrate tap ->
+  `mismatch` naming the pin and `vsubs`; taps on the wrong rail ->
+  `mismatch` naming the pin and the net reached; one of two taps cut ->
+  still `match`. The new `power_connectivity.substrate_pin_method`
+  (`{"method": "flat-device-bulk", "pins": [...]}`, else `null`) names the
+  method; `well_pin_method` is unchanged. The flat run happens only when a
+  substrate-layer pin is named in `expected_nets` (3.4–4.2 s on a ~6,200-device
+  GF180 block). A pre-extracted `layout.netlist`, a failed flat extraction,
+  a layout with no NMOS and a pin with no NMOS inside its declaring cells stay
+  indeterminate: the pin is kept in `excluded_pins` with a `reason` naming the
+  cause, and a pin only an unplaced LEF macro declares stays in
+  `unchecked_expected_pins`. A body on the deck's synthesized substrate
+  identity (`vsubs`, `vsubs_iso<n>`) never matches a declared rail, even one
+  named `VSUBS`; a block whose only checkable pins are body pins keeps the
+  resolved `expected_nets` and its unobserved declarations.
+
+- **`klt sta` `sdf_time_unit` and `klt place-and-route`
+  `post_route_sdf_time_unit` deliver the SDF in an explicit time unit**
+  (issue #8332, 2026-11-30, additive — `schema_version` unchanged on both
+  verbs): OpenSTA's `write_sdf` always writes the Liberty `time_unit`
+  (`set_cmd_units -time` does not change it), so on a ps-Liberty PDK with ns
+  Verilog models — public ASAP7 — `klt functional-verification` refused both
+  producers' own export (#7983). The new optional field (`"1ps"`, `"1ns"` or
+  `"1us"`, only with `sdf: true` / `post_route_sdf: true`) rewrites the
+  written file exactly: the `TIMESCALE` header and every delay and
+  timing-check value move by a power of ten as decimal strings, nothing
+  else changes, and an unsupported time-bearing construct is an error that
+  delivers no file. The report adds `sdf.time_unit`/`converted_from`
+  (`klt sta`) or `spef_sta.sdf_time_unit`/`sdf_converted_from`/
+  `sdf_content_hash` (`klt place-and-route`), hashing the delivered bytes.
+  Omitted, both producers' SDF and JSON are unchanged. Measured on a routed
+  ASAP7 pair, a timed Icarus bench sees 0.080 ns / 0.790 ns (0.02 / 0.2 pF)
+  with the converted file. See `docs/cli/sta.md`, "Explicit SDF time unit".
+
+- **`klt components` documents a Kelvin-tap (force vs. sense) verification
+  recipe** (#8335): a Kelvin resistor's force and sense taps are separate
+  Metal1 islands on one poly head, which the gf180mcu deck extracts as one
+  end net by design, so `klt lvs` cannot see a force–sense metal strap. The
+  new "Kelvin-tap verification (force vs. sense)" section in
+  `docs/cli/components.md` gives two copy-pasteable gf180mcu stacks —
+  metal-only (Metal1/Metal2/Via1: four taps must land in four components)
+  and head-joined (plus `head` = Poly2 minus `RES_MK`, joined by Contact:
+  each sense must share a component with its own force) — the strap negative
+  control, the misplaced-sense-pad case, and the probe's blind spots (no
+  contact-level bridge detection; no four-terminal device compare).
+  `docs/cli/extract.md`'s "Drawn resistors" links to it. No CLI, JSON schema
+  or deck change; `tests/test_components_kelvin_recipe.py` runs the
+  documented commands verbatim so the recipe cannot drift.
+
+- **`klt lef-abstract` merges same-named socket pins into one `PIN`**
+  (#8336, 2026-11-30): a socket that declares one pin name at several
+  positions (a net tied at two edges) now writes a single `PIN <name>` with
+  one `PORT` per entry, each with its own `LAYER` and `RECT`s, in socket order,
+  instead of duplicate `PIN` blocks that failed the self-check (`duplicate_pin`,
+  exit 3). Same-named entries whose `DIRECTION` or `USE` differ are an
+  application error (exit 1) and no file is written. `unroutable_pins[]` now
+  reports each entry's own declared layer when a name repeats. The JSON report
+  keeps one `pins[]` entry per socket entry, so `pin_count` can exceed the
+  number of LEF `PIN` blocks; `schema_version` unchanged.
+
+- **`klt extract` gives a flavoured NMOS inside an isolation island that
+  island's body net** (#8337, `klt extract` `schema_version` unchanged): a
+  gf180mcu `Dualgate` 6 V NMOS inside a `DNWELL`
+  island used to report its body as the deck-wide `vsubs`, while its own P+
+  tie resolved to the island net. It now takes the island net,
+  `vsubs_iso<n>` or the tie's label, as a default-class NMOS already did, so
+  `klt lvs` can match a reference that gives the device its own body
+  terminal. Layouts with no flavoured NMOS inside an island extract
+  unchanged.
+
+- **`klt drc --engine klayout`: coverage assertions on a narrowed GF180 selection
+  require measured deck starts** (#8338). With `--deck-var decks=all,-<tag>`, a
+  matching `--expect-rule-categories[-file]` assertion now counts as satisfied
+  only when the omitted decks are known and every selected deck started. The
+  run then reports `clean_partial`, and `coverage_assertion.omitted_decks` names
+  the excluded decks. An unmeasured or partly started selection records
+  `satisfied: false` with `unsatisfied_reason: "unmeasured_deck_selection"` and
+  stays `coverage_unknown`. A count or set mismatch still fails with exit 1.
+  The docs require a fault-fixture control run on the same selection.
+
+- **`klt sim` warns when a gate-level XSPICE deck shares the solver with
+  analog elements** (issue #8340, 2026-11-30, additive — `klt sim`
+  `schema_version` unchanged): an ngspice run declaring
+  `netlist_source: "gate-level"` whose deck has a `d_genlut`/`d_dff`
+  model in scope beside an analog element gets one non-fatal top-level
+  `diagnostics[]` entry, `code: "gate_level_mixed_signal_caveat"`. It cites
+  a single reporter's unreproduced observation of a lost transition (cause
+  unconfirmed). Grades, `status` and exit codes are unchanged, and the
+  ngspice pin is untouched. `SUPPORTED_NETLIST_SOURCES` moved to
+  `klayout_tools.sim_netlist_source` and is still importable from
+  `klayout_tools.sim`.
+
+- **`klt sim --backend batch` now honours `max_workers`, and the pool can be
+  capped by memory** (#8348, 2026-11-30). `options.max_workers` and
+  `--max-workers` used to be dropped before the batch job was staged, so the
+  worker always ran `--max-workers "$EDA_PHYSICAL_CORES"`. They now reach the
+  staged request on the one-job, sharded, `--submit-only` and `--batch-set`
+  member paths (CLI value wins). Deck-list requests are unchanged. The new
+  `options.mem_per_worker_mb` lowers the `local-parallel` pool to what fits
+  the running host's `/proc/meminfo` less 2 GiB, with one stderr notice.
+  Corner reports gain `environment.max_workers` (plus `mem_per_worker_mb` /
+  `memory_cap` when the option is set).
+
+- **gf180mcu: 6.0 V-area high-sheet-rho poly resistors extract as `ppolyf_u_<n>k_6p0`** (#8351, 2026-11-30).
+  JSON-visible change for layouts that draw a `Resistor`-marked poly resistor
+  inside Dualgate (55/0), such as the 5/6 V PCell. `klt extract`/`klt lvs`
+  device classes now report `ppolyf_u_1k_6p0`/`_2k_6p0`/`_3k_6p0` (chosen by
+  `poly_res`) where they previously reported the base `ppolyf_u_<n>k`, matching
+  the foundry runset. Bodies outside Dualgate are unchanged. The
+  `subckt-call` reference converter now accepts the three `_6p0` names without
+  a `device_map`. A 6 V reference against a 3.3 V layout, or the reverse, is now
+  a class mismatch instead of matching through an alias. DNWELL variants are
+  tracked in #8355.
+
+- **gf180mcu extraction now reports drawn Metal4 resistors as `rm4`**
+  (#8354, 2026-11-30). A Metal4 (46/0) strip under `metal4_res` (110/14)
+  used to be treated as plain metal: `klt extract` reported no device and a
+  single shorted net. It now appears in `devices`/`device_counts` (and in
+  `device_classes`) as `rm4` at 0.09 Ω/□. A `subckt-call` LVS reference
+  using `rm4` now matches without a `device_map`, and `--pdk` binds it to
+  `.subckt rm4`. Who is affected: 5LM and 6LM gf180mcu layouts that use
+  `metal4_res`. They gain one `rm4` device and one extra net per marked strip.
+  The curated deck models the 5LM stack, so a 4LM layout's marked Metal4
+  is also reported as `rm4`, where the foundry runset reports `tm*`. See
+  `docs/cli/extract.md`.
+
+- **gf180mcu: high-sheet-rho poly resistors inside DNWELL extract as `ppolyf_u_<n>k[_6p0]_dw`** (#8355, 2026-12-02).
+  JSON-visible change to `klt extract` `devices[]`/`device_counts` and `klt lvs`
+  for layouts with a `Resistor`-marked poly resistor near DNWELL (12/0). A body
+  fully inside DNWELL used to produce no device at all. It now extracts as
+  `ppolyf_u_1k_dw`/`_2k_dw`/`_3k_dw`, or `ppolyf_u_<n>k_6p0_dw` inside Dualgate,
+  selected by `poly_res` as the foundry runset does with
+  `consider_dn_dw_features=true`. SAB is not required inside DNWELL. Its
+  third terminal `w` is the DNWELL net, which a contacted N+ tap (Comp and
+  Nplus inside DNWELL, outside LVPWELL and RES_MK, and not touching Poly2)
+  names; it is no longer the substrate. The well and tap are only set up when
+  a `_dw` body exists, so layouts without one keep their nets. A body that crosses the DNWELL edge used to extract as a shorter
+  substrate resistor (750 or 500 ohm for a 1,000 ohm body). It now extracts no
+  resistor, like the runset, and the existing unclaimed-marker warning
+  reports it. A well beside the body or touching its edge leaves the
+  substrate resistor unchanged. The `subckt-call` reference converter accepts
+  the six `_dw` names without a `device_map` and computes R from `r_length` and
+  `r_width`. `sm141064.ngspice` has no model for them, so simulation netlists
+  do not bind them.
+
+- **`klt sim` says whether a `SIGKILL` was a memory kill, on stated evidence**
+  (#8357, additive -- `schema_version` unchanged). `engine_killed` used to
+  name three equally weighted causes for any signal; it now names the pool
+  width and host memory (`MemAvailable` of `MemTotal`) on every kill, and on
+  `SIGKILL` the corner gains `memory_kill`: `kernel_oom_counter` when the
+  host's own cgroup `oom_kill` counter rose during the run, both samples from
+  the same counter file (reported), else
+  `declared_footprint_exceeds_host` when `workers x options.mem_per_worker_mb`
+  exceeds the host's available memory (inferred, labelled probable). A kill
+  matching neither keeps today's message and carries no field; any other
+  signal is never a memory kill; neither basis names a victim unit or an RSS.
+
+- **`klt sim --cancel` on a queued, never-launched batch job keeps its refusal
+  and says the fleet side must cancel it** (#8359, additive —
+  `schema_version` unchanged): a job the fleet accepted but had not yet
+  provisioned (`--job-status` reads `state: "pending"`) is refused by the
+  fleet's cancel verb with `batch_cancel_nothing_to_cancel`, because that verb
+  short-circuits before the `status.json` write that would keep the fleet's
+  `reconcile` from launching the job later. The refusal adds `error.hint` only
+  if `status.json` explicitly reports `pending`, or if S3 confirms that
+  `status.json` is missing and `job.json` exists. Other states and inconclusive
+  reads keep the plain refusal. Both forms have the same `error.code` and
+  exit code. The `--batch-set` `not_launched`
+  messages no longer advise cancelling the job: they name `klt sim --job-status
+  <id>` and the attach forms (`--attach <id>`, or `--attach <batch-shards.json>`
+  for a sharded run). `docs/cli/sim.md` and `docs/json-contract.md` record the
+  limitation and the field. Marking a queued job terminal is a fleet-side
+  change (2AMLogic/2am `cmd_cancel`) and is not part of this change.
+
+- **`klt drc --backend batch`**: one layout's DRC can run on the batch runner through the same S3 job contract as `klt extract --backend batch` (default `$KLT_DRC_BACKEND`, else `local`, which is unchanged). The run's request is forwarded field for field from a git-tracked input tree; `--expect-deck-hash` is asserted on the runner; host-path fields (`pdk_root`, `klayout_binary`, `keep_deck_artifacts`) are refused before any upload; `--wait-for-capacity` / `batch.capacity_wait_s` waits through capacity refusals as `klt sim` does; the report gains `environment.remote`, and every batch failure is exit 1 with no local fallback (#8360).
+
+- **`klt gen res_array` draws gf180mcu `rm4` resistors with `metal_level=4` on
+  the 5LM variants** (#8363, 2026-12-02, no new parameter, `klt gen`
+  `schema_version` unchanged). `metal_level=4` used to fail with "not a
+  recognised metal-resistor level" on gf180mcu. On `gf180mcuC` (9K) and
+  `gf180mcuD` (11K) it now draws a Metal4 (46/0) body under `metal4_res`
+  (110/14) with fixed 0.26 µm Via4 cuts to Metal5 (81/0) landings, which
+  `klt extract` reads back as `rm4` at 0.09 Ω/□ (0.36 Ω for a 4 × 1 µm body).
+  The Metal5 landings are drawn at least 0.75 µm on both sides (native `MT.1`
+  and `MT.4`, which the curated deck cannot check) and spaced at least 0.46 µm
+  apart (`MT.2a`), widening a smaller `spacing_um` and its row pitch with a
+  `drc_hints.notes` entry. Every landing edge sits on the 0.005 µm
+  manufacturing grid. Column spacing rounds up to that grid. An off-grid
+  body length or width raises an error before writing GDS, as does a length
+  below 0.46 µm, because the two landings of one resistor are exactly
+  `length_um` apart. Who is affected: `res_array` requests with
+  `metal_level=4` on `gf180mcuA` (3LM) or `gf180mcuB` (4LM) now fail with a
+  message naming the variant and the 5LM requirement, before any output file
+  is written (on 4LM the same Metal4 strip extracts as `tm11k`: 0.24 Ω against
+  0.54 Ω as `rm4` for one six-square strip). Level 5 on gf180mcu, and levels 0
+  to 3 on every variant, keep their geometry and ports. One text change:
+  `drc_hints.notes` entry for a widened `spacing_um` now names both families'
+  rules ("sky130 met5.space.1, gf180mcu MT.2a"). See `docs/cli/gen.md`.
+
+- **`klt extract`'s n-well binding marker docstring states the real rule**
+  (issue #8369, 2026-12-02): the `NWELL_BODY_BINDING_MARKER` comment in
+  `extract_abstract.py` said a header line is written only for a pin whose
+  every access point was a LEF n-well box, and that a pin resolved from an
+  in-cell label "gets no line" — but the #8319 code (and
+  `docs/cli/extract.md`) marks a `well_label` text point too, whenever every
+  instance's winning probe hit the restored `nwell` conductor; a
+  `well_label` point that missed the well and reached metal only through the
+  cross-layer fallback was already unbound and unmarked (the suspected false
+  checked match was refuted by measurement). The docstring now says exactly
+  that, and a parameterized regression test pins it: a `64/5` `VPB` text
+  parked off the well over parent met1 named `DECOY` or `VPWR` emits no
+  marker, keeps `VPB` out of `nwell_body_pins`, and leaves it in `klt lvs`'s
+  `unchecked_expected_pins` with `well_pin_method` `null`. Docs and tests
+  only; no behaviour change.
+
+- **`klt socket-check` matches a pin on an optional per-pin `label`** (#8370).
+  `pins[].name` stays the published interface name -- what `klt lef-abstract`
+  writes as `PIN <name>` and what every diagnostic reports -- while a new
+  optional `pins[].label` names the physical text drawn in the layout, for a
+  block whose internal labels are not its integrator-facing contract. The
+  `pins` check and the `power_ports` facts (one shared matcher) look up
+  `label` when given, else `name` as before; several pins may share one
+  label, each told apart by its own position and layer. A violation's
+  `expected` block gains a `label` entry only when one is declared, so a
+  descriptor without `label` reports exactly what it always did. The
+  schema (`klt.socket/1`, unchanged) accepts `label`; the CLI rejects a
+  non-string or empty one.
+
+- **`klt sim` deck lists now honour `options.mem_per_worker_mb`** (#8373,
+  2026-12-01). The option reached the corner path only (#8348); a deck-list
+  request accepted it and silently ran its `local-parallel` pool from cores
+  alone, and an invalid value was not refused. The deck path now resolves its
+  pool through the same cap (`min(requested_or_default, memory cap)`, floored
+  at one), deck reports gain the same `environment.mem_per_worker_mb` /
+  `memory_cap` fields, and a `remote`/`batch` deck job forwards the option in
+  its worker request so the job instance applies it to its own memory. An
+  invalid value is an application error before any upload or launch. Unset,
+  nothing changes. A batch deck report no longer carries the
+  `batch_max_workers_mismatch` warning when the worker's own memory cap set
+  the pool.
+
+- **`klt sim --resume` re-reports a finished sharded `batch` run instead of
+  re-submitting it** (issue #8379, 2026-11-30, behavior fix — `klt sim`
+  `schema_version` unchanged, no JSON field added): a sharded run that finishes
+  with no unrun unit now writes `<artifacts-dir>/batch-complete.json` (fingerprint,
+  per-unit id/sample/seed digest, final corner reports) before removing its shard
+  map. A later `--resume` with the same `-o` (including every member of a
+  `--batch-set --resume` pass) rebuilds the report locally with nothing
+  submitted and no remote read; a record for another request, another Monte
+  Carlo seed, or a changed resolved netlist (including a transitive
+  `.include`) is refused with `resume_fingerprint_mismatch`, as is one whose
+  netlist or `.include` closure cannot be resolved or fully hashed now (an
+  include only the executing host holds, recorded with `sha256: null`, is
+  never reused on an identity that cannot see an edit to it); a run without
+  `--resume` discards it before dispatching.
+
+- `klt functional-verification` with `options.sdf.scope` set to a DUT instance under a bench `hdl_toplevel` now reads the bit-selected top-level input ports for the SDF-text `INTERCONNECT` passes (`zero_delay_bus_port_source_interconnect`, `zero_delay_physical_only_interconnect`, the #1619 split and the #5769 refusal attribution) from the scoped module -- the SDF's root -- instead of from the bench. A bit-selected DUT input the bench ties off to a constant is therefore pre-dropped at zero delay like an exposed one, instead of failing the run with `Could not find intermodpath!`; a non-zero entry from the same source still fails as before. Without a scope, or with one that cannot be resolved, the port set is unchanged, and the generated wrapper still declares the bench's own ports (#8380).
+
+- **`klt drc --engine klayout`: the `klayout -v` version probe's 15 s wall-clock budget is configurable through `$KLT_KLAYOUT_PROBE_TIMEOUT_S`, and a timeout error now says whether the host stalled or the installation broke** (#8383, 2026-12-01). On a loaded shared host the probe was refused with `did not complete within 15.0s. Check the installation.` even though the binary was fine (0.18 s of CPU over ~10 s of wall clock under a load average around 90 on 16 vCPUs), with no way to raise the budget and no way to tell a scheduling stall from a broken install. Set `KLT_KLAYOUT_PROBE_TIMEOUT_S` to a finite number of seconds `> 0` and `<= 600` (unset or empty keeps the 15 s default); both the strict `--min-klayout-version` probe and the soft probe that runs without one honor it, as does `--list-rule-categories`. The timeout error keeps its `cannot verify the minimum KLayout version (...)` prefix and `did not complete within` wording, and now names the budget used, the host's 1-minute load average and logical CPU count where the platform reports them, and the variable to raise. An invalid value (`abc`, `0`, negative, `nan`/`inf`, above `600`) is never ignored: with a minimum declared it is an exit-1 error naming the variable, the accepted range and the value, raised before KLayout starts; without one the run proceeds on the default budget with a `klt: warning:` line (deferred under `--format json`). `--allow-deck-errors`/`--allow-missing-host-tools` still never bypass the strict probe. No `schema_version` change: the JSON envelope is unchanged, only `error.message` text.
+
+- **`klt drc` docs: false `m3.4` on clean sky130A geometry with KLayout 0.30.10
+  is a fixed engine regression** (#8394, 2026-12-01): the native sky130A
+  deck's `m3.enclosing(via2, 0.065, euclidian)` reports four markers on a
+  clean LibreLane inverter with the standalone 0.30.10 application and none on
+  0.30.11 or 0.30.12 (flat and deep), while `m3.merged` is clean on every
+  build; each false marker sits on a raw metal3 polygon edge internal to the
+  merged layer. `docs/cli/drc.md` records the per-build table with binary
+  SHA-256s, the marker geometry, the fault control (a real 50 nm enclosure is
+  flagged and 100 nm accepted on all three builds), the upstream disposition
+  (KLayout #2416/#2423, both fixed in 0.30.11) and the existing guard,
+  `--min-klayout-version 0.30.12`. Docs only; no klt behaviour, flag or
+  default changes.
+
+- **`klt sim --resume`/`--attach` no longer reuse partial results after a
+  transitive `.include` edit** (issue #8395, 2026-11-30, `klt sim`
+  `schema_version` unchanged, no field added or removed): the shared resume
+  fingerprint hashed only the top deck, so changing a second-level include
+  left a partial `checkpoint.json` or a blocking shard map valid and fed the
+  old samples into the report (a fresh run failing with exit 3 resumed to a
+  pass). The fingerprint now keys the resolved include closure: included
+  file bytes (on the local backends a `models.pdk_root` / `$PDK_ROOT`
+  include is expanded as the deck writer does and its file and transitive
+  closure hashed, so editing or deleting it invalidates the key; off-host its
+  bytes cannot be verified, so an unverified target never matches a saved
+  checkpoint or shard map), and an unresolvable closure as never matching
+  anything, itself included. The closure is walked
+  with local semantics, so the off-host staging refusals (more than 64
+  include files or 32 MiB, an absolute `.lib` outside `$PDK_ROOT`) do not
+  stop it and a nested edit is still seen on such decks. Decks without includes keep
+  their fingerprint. Checkpoints and shard maps written earlier for decks
+  with includes no longer match: the checkpoint is ignored and the shard map
+  is refused with `resume_fingerprint_mismatch`.
+
+- **`klt sim --attach <job_id>` and implicit `--resume` no longer return a
+  stale pass after a transitive `.include` edit** (issue #8400, 2026-12-02,
+  `klt sim` `schema_version` unchanged; adds the receipt's `netlist_closure`,
+  `environment.netlist_closure_scope`, and `environment.remote`'s
+  `runner_netlist_closure` / `netlist_closure_verified_by`): the single-job
+  submit receipt identified a job by its request digest and top-deck digest
+  only, so editing only a nested include between `--submit-only` and
+  `--attach` collected the job that ran the *submitted* bytes and presented
+  them against the *edited* closure (a divider that now failed read as a
+  pass, with the edited include's digest beside the old measurements). Both
+  unsharded corner-job receipts (the blocking submit's and `--submit-only`'s)
+  now record the shared closure key (#8395): an `--attach` whose matching
+  receipt carries a different key is refused with `resume_fingerprint_mismatch`
+  before any poll, collection or launch, and a `--resume` whose receipt does
+  submits afresh and grades the edited deck. Receipts written earlier have no
+  key and verify nothing; there the runner's own report decides -- when it
+  carries include digests that conflict with the staged inputs the run fails
+  with `batch_netlist_digest_mismatch` after one collection, and a legacy
+  runner is checked against its top deck as before. A report whose closure is
+  only the collecting client's scan says so with
+  `netlist_closure_scope: "client-at-collection"`; a fresh single-job submission, a
+  matching receipt or a matching runner report yields `"staged"`. A fresh
+  sharded, local or SSH run omits the scope for its pre-dispatch scan.
+
+- Fixed scoped SDF annotation of internal bus connections with Icarus. The zero-delay drop now uses the annotated DUT's nets and instance pins even when the bench reuses those names. (#8405)
+
+- **`klt sim` removes each `crossings_<k>.raw` once its edge list is
+  extracted** (issue #8412, 2026-12-01, `klt sim` `schema_version`
+  unchanged, no field added or removed): under `options.keep_artifacts:
+  true` every corner kept one whole-waveform ASCII sidecar per
+  `measurements[].crossings` entry (~15 MB each on a multi-corner batch
+  run) although the report already carries the reduced `crossings` series
+  and nothing reads the sidecar afterwards, so a record-keeping caller
+  paid for the dumps or lost the provenance artifacts. The sidecar is now
+  deleted right after a successful extraction, whatever `keep_artifacts`
+  is, so a kept corner carries its deck, log and waveform but no
+  measurement intermediate; a sidecar whose extraction failed (unresolved
+  signal, malformed or empty file) is left in place as the evidence
+  behind its `measurement` diagnostic, and a failed unlink (read-only
+  directory) is ignored rather than failing the measurement. The other
+  sidecar-backed measurement forms (`energy`, `stress`, `cycle_mean`, ...)
+  are unchanged. See `docs/cli/sim.md`, "What `klt sim` generates, and why
+  it works off-host".
+
+- **`klt signoff --attest`: a command check that audits the committed baseline can take the
+  candidate envelope** (#8413). A `command` in an attestation inventory (item 9 `cold_start`,
+  item 10 `checks[]`, item 1 `derived[].check`, item 8 `envelope_checks`; item 2 refuses it)
+  may declare `"takes_candidate": true` (boolean, default `false`; anything else is refused,
+  exit `1`). `--attest` then mints in two passes: the unflagged commands run first and the
+  envelope they produce -- with each flagged check standing in as passed -- is the
+  **candidate**, written to a run-scoped scratch file outside the repository whose absolute
+  path each flagged command reads as `$KLT_ATTEST_CANDIDATE`. The flagged commands run
+  once each and gate exactly as before; the envelope is then re-assembled, re-measuring
+  every inventoried file, the input binding and the pins *after* they ran, and compared byte
+  for byte with the candidate. A flagged command that passed while its own run moved the
+  envelope it audited is re-emitted with `exit_status: 0`, `passed: false` and the new
+  `error` value `"candidate_mismatch"`, so `status` is `fail` (exit `3`, nothing written).
+  A pass is only ever minted when the audit saw exactly the envelope that gets written,
+  which gives re-attesting after an inventoried file changed a supported order of
+  operations instead of a hand-predicted envelope. The flag is echoed on the emitted
+  `attestation.checks[]` entry as `"takes_candidate": true` (part of `--check` drift, and
+  taken from the current inventory on a carried `local_only` check); an unflagged command
+  never sees the variable; the scratch file is removed on success, failure and timeout and
+  its path never enters the envelope. Execution order moves (flagged commands run after
+  every unflagged one); declaration order inside the envelope does not. Additive, no
+  `schema_version` bump: an inventory without the flag mints the bytes it always did.
+
+- **`klt lvs --check` now catches an edit inside a pre-extracted layout netlist's `.include`d files** (#8424). A `layout.netlist` report records `environment.layout_netlist_closure`, the resolved include closure with one SHA-256 per file. `--check` re-hashes each include and names any that moved. Before this, `environment.layout_sha256` pinned only the top-level file, so a leaf edit that flipped the verdict still checked `match`. A closure the shared resolver cannot record, for example one past its 64-file / 32 MiB limit, is disclosed as `environment.layout_netlist_closure_error` and listed under `--check`'s `skipped`. It never changes the compare. `layout_sha256`, `provenance.input.content_hash`, `layout.file` reports, and reports written before this change are unchanged. With `--layout <B>`, `--check` re-walks the includes from `<B>` (relative from it, absolute as written) instead of hashing the saved report's recorded files.
+
+- **`klt sim` removes the `energy`, `stress`, `cycle_mean`, `settled`, `eye`
+  and `step_resolution` measurement rawfiles once they are reduced** (#8425,
+  2026-11-30, `schema_version` unchanged, no field added or removed). Under
+  `options.keep_artifacts: true` a kept corner used to carry one
+  whole-waveform ASCII rawfile per such entry, although the report already
+  holds the reduced value and nothing reads the file afterwards (1.06 to
+  1.98 MB per file, measured with ngspice at a 10 ps step on a 200 ns
+  transient). Each is now deleted right after
+  a successful reduction; a rawfile whose extraction failed (unresolved signal,
+  malformed or empty file, reduction error) stays as the evidence behind its
+  `measurement` diagnostic, and a failed unlink is ignored. The requested
+  waveform, `sim_passes` and `complex_vectors` rawfiles, and the
+  `transfer`/`snm`/`slope_band`/`noise_mechanism`/`twoport` readers are
+  unchanged.
+
+- `klt lvs` can compare the labelled boundary of abstracted GF180 pad cells with the stock runset and report the limits of that comparison (#8427).
+
+- **`klt extract` no longer extracts a gf180mcu N-LDMOS inside `DNWELL`**
+  (#8438, `klt extract` `schema_version` unchanged): `nfet_10v0_asym` is now
+  derived minus `DNWELL` (12/0), as the foundry `gf180mcu.lvs` does
+  (`mos_derivations.lvs`; MDN.14 forbids `MVSD` on `DNWELL`). `DNWELL` is
+  subtracted from the device geometry, so a partial overlap narrows or splits
+  a finger; a finger left without a gate adjacent to distinct source and drain
+  recognition regions (the foundry's `nsd_ldmos`, closed by 0.37 um, so a
+  stripe of 0.74 um or less across the gate) yields no device and no
+  `nfet_06v0`/`nfet_03v3` fall-through. If every device under an `LDMOS_XTOR` shape is removed, the
+  shape is reported in `unsupported_devices[]` (`kind: "ldmos"`). `DNWELL`
+  closer than 6 um without overlapping remains a DRC finding only, and the
+  device is still extracted. `pfet_10v0_asym` is unchanged.
+
+- **`klt sim --resume` on a sharded batch run no longer leaves stale shards
+  in the shard map** (#8440; `batch-shards.json` fields and `schema_version`
+  unchanged). A resume re-splits the outstanding units under the new shard
+  count, but the rewritten map kept every entry of the prior map: `hosts`
+  said 83 while `shards[]` listed 98, the extra entries being old job ids
+  whose units the new shards already covered. The map now has exactly
+  `hosts` entries with disjoint units; a map written by an older client is
+  repaired by the next flush, and the "submitted but never launched" notice
+  counts only shards below `hosts`. `--attach --collect-partial` already
+  stopped at `hosts` and never probed the tail.
+
+- **CI runs the native-deck cross-checks instead of silently skipping them** (#8443). A new `native-extraction-cross-check` job in `.github/workflows/ci.yml` installs the `klayout` binary (the same cached apt 0.28.16 `.deb` closure `asap7-drc-deck` uses) and provisions `sky130A` and `gf180mcuD` at the pinned open_pdks commit with ciel (library lists `sky130_fd_pr` / `gf180mcu_fd_pr`, cached under a key that carries the pin and both lists), then runs `tests/test_lvs_native_extraction_cross_check.py`, `tests/test_lvs_native_extraction_cross_check_gf180mcu.py` and `tests/test_golden_deck.py` and fails if any test in them skips. Before this the `test` job had neither the binary nor a real PDK install, so all 274 tests in those three files -- every "# agrees with the native deck" verdict that pins the curated decks to the foundry runsets -- were collected and skipped on every CI leg, and a provisioning regression still read as a pass. Measured on the job's first CI run: 274 passed, 0 skipped, on KLayout 0.28.16, 306 s end to end with a cold PDK cache; the job carries a 900 s row in `.github/ci-wall-clock-budget.json`.
+
+- **`klt sim` records `options.mem_per_worker_mb` in `REQUEST_FEATURE_MIN_RUNNER_VERSION` as `unreleased`** (#8445): the option (#8348) rode to `remote`/`batch` corner-job workers with no runner-feature registry row, so a fleet runner image that predates it accepted the staged option and ran its pool from cores alone with nothing refusing it before launch. The row is a `None` placeholder (no tag contains the feature yet) and gates nothing today; it records the release-time obligation to pin the first shipped version, add its `_RELEASED_FEATURE_DETECTORS` row and decide `_MANDATORY_RUNNER_FEATURES` membership. The `docs/cli/sim.md` table gains the matching `unreleased` row. No runtime behavior change.
+
+- **CI runs `tests/test_drc_klayout_engine.py`'s six real-binary tests instead of skipping them everywhere** (#8451). The `asap7-drc-deck` job -- the only one with the standalone `klayout` binary -- now runs that file in its own step (`-vv -rs`, tee'd to a log) and a following step fails the job if that log reports any skip. Before, no workflow ran the file with the binary, so its `@_SKIP_NO_KLAYOUT_BINARY` tier (the only real-binary check of `klt drc --engine klayout`'s preflight/subprocess behaviour) skipped on every leg and a provisioning regression read as a pass. No product code changes.
+
+- **`klt lvs` inline extraction no longer runs the dead-metal pass, and
+  `--abstract-cells` label filtering no longer scales with instance count**
+  (issue #8453, 2026-12-01, no `schema_version` change, no field added or
+  removed): `klt lvs` discarded the `dead_metal` report, yet on a large
+  full-chip layout that pass kept the request from finishing. It is now
+  skipped for `klt lvs` only; `klt extract` still runs it with unchanged
+  output. Separately, removing an abstracted cell's own labels (`klt extract
+  --abstract-cells`, `klt lvs` `layout.abstract_cells`) now matches the cell
+  patterns once per cell and lets KLayout's recursive iterator skip the
+  matched subtrees, instead of walking every instance in Python. The
+  resulting labels are unchanged.
+
+- **`klt sim --backend batch` assesses a declared memory footprint before any
+  S3 write** (#8457). With `options.mem_per_worker_mb` set, the client asks
+  the fleet which instance types a launch would be admitted to request (2am's
+  read-only `batch-fleet-provision.sh admission`, 2am#9011), looks each one's
+  installed memory up with one `aws ec2 describe-instance-types` call, and
+  compares both with `options.max_workers × mem_per_worker_mb` (one worker
+  when `max_workers` is unset). A demand no admitted type holds is refused
+  under `batch.job_ceiling_check: "enforce"` with
+  `error.code: "batch_instance_memory_exceeded"` and warned under `"warn"`
+  and `"split"`; a demand that fits only some types is warned in every mode,
+  never refused. The assessment rides `environment.remote.job_ceiling` as a
+  nested `instance_memory` object; a read that cannot be made records
+  `assessed: false` and submits on one notice. Without the option nothing is
+  asked of the fleet.
+
+- **`klt lvs` on the curated gf180mcu deck compares Metal4 `rm4` and Metal5
+  `tm11k` resistors in one run** (#8462, 2026-12-01, `klt lvs`
+  `schema_version` unchanged, no field added or removed, no source change).
+  A bank mixing a drawn Metal4 resistor with a top-metal one had no single
+  pinned deck that read both classes: the PDK runset isolates every `tm*`
+  terminal (#8371) and, before #8362, the curated deck could not read an
+  `rm4` card, so the consumer withheld its `resmet_m5` and `vdaisy_v4`
+  reference structures. Since #8362 the curated deck carries `rm4` beside
+  the `tm*` flavour set; this change pins that on `main` with
+  `tests/test_lvs_gf180mcu_rm4_tm.py`. The mixed cell, a shared net through
+  a Via4 stack and the alternating Metal4 / Via4 / Metal5 chain (one minimum
+  Via4 per turn) each read `status: match`; a doubled reference length, an
+  `rm4` ↔ `tm11k` class swap, an open body, a deleted Via4 and a `tm11k`
+  reference under the default `metal_top` each read `mismatch`.
+  `docs/cli/lvs.md` now records the exact request and states the two options
+  it depends on, each a measured false pass when left out:
+  `options.anchor_top_level_pins: true` (without it the class swap and a
+  deleted Via4 under a port read `match`) and `options.compare_parameters`
+  naming `L`/`W` (resistor geometry is otherwise not compared, so a doubled
+  length reads `match`). Needs a release containing #8362 (`c417cb7bf`);
+  `v0.9.2` does not.
+
+- **`klt place-and-route`: `constraints.setup_margin_ns` / `hold_margin_ns`
+  drive `repair_timing`'s own `-setup_margin`/`-hold_margin`** (#8464):
+  `repair_timing` ran only in `place` (setup + hold) and `cts` (`-hold`),
+  each right after `estimate_parasitics -placement`, and the request had no
+  way to ask it for slack margin — so a route whose in-flow `corners[]` read
+  met at every corner could still fail `klt sta` on its extracted SPEF at a
+  slow low-voltage corner (one gf180mcu block: `+0.97 … +1.39 ns` in-flow
+  versus `−0.13 … −0.51 ns` on SPEF at `ss_125C_1v62`), and the only lever,
+  a longer `clock_period_ns`, shifted every reported slack, `fmax_mhz` and
+  `spef_sta` with it. Each field is independently optional, a finite number
+  `>= 0` when given, and requires a clock (an unconstrained run skips
+  repair). Both flags are appended to `place`'s `repair_timing` and to
+  `cts`'s `repair_timing -hold`, whose setup margin protects the slack
+  `place` built from hold-buffer insertion. Reported slack is unchanged:
+  the corner sweep and the `post_route_spef` pass still measure true slack
+  against `clock_period_ns`. The response gains an additive top-level
+  `timing_repair` block (`setup_margin_ns`, `hold_margin_ns`, and
+  `parasitic_basis` — `"placement"` when a constrained run reached `place`
+  or later, `null` when no repair ran) so a consumer can cite, next to
+  `corners[]`, what the repair was enforced against. Omitted, the generated
+  Tcl is byte-identical and every number is unchanged. No `schema_version`
+  bump. See `docs/cli/place-and-route.md` "Timing-repair margins".
+
+- **The op-sanity expansion-cap regression test bounds the work, not the wall clock** (#8466):
+  `test_parse_netlist_fan_out_case_returns_quickly_at_the_default_cap` no longer
+  asserts an elapsed time under 2 s, which failed two unrelated PRs on the
+  covered Python 3.12 CI job (2.03 s and 2.02 s) while both of its functional
+  assertions passed. It now keeps the `expansion_truncated` and exact
+  `expanded_instances` checks, counts `_walk_instance` visits against a
+  `2 * _MAX_EXPANDED_INSTANCES` budget (20,033 observed at the default cap) and
+  keeps a 10 s `time.process_time()` CPU backstop;
+  `test_parse_netlist_fan_out_walk_budget_trips_when_the_cap_is_disabled` is the
+  negative control proving the budget trips when the cap stops working. Both
+  tests now live in `tests/test_op_sanity_fan_out.py`, split out of the
+  already-oversized `tests/test_op_sanity.py` so it stays within the file-size
+  ratchet. No `klt` behaviour changes; tests only.
+
+- **`klt extract` / `klt lvs` `--progress` announce entry into the long
+  GIL-holding `LayoutToNetlist.extract_netlist()` call** (issue #8469,
+  2026-12-01, additive — `klt extract` `schema_version` unchanged): KLayout's
+  C++ `extract_netlist()` holds the interpreter lock for its whole run, so
+  the 30 s heartbeat thread cannot print during it. On the full-die
+  gf180mcu layout of #8453 that silent stretch is about 11 minutes (384 s and
+  408 s in the two `klt lvs --progress` logs read on PR #8460; not
+  re-measured here), and the only line a caller saw beforehand was
+  `device_extraction started`, emitted before ~129 s of layer preparation —
+  so a slow run and a hang looked the same. The call is now its own nested
+  stage, `l2n_extract_netlist`, shared by the planar and FinFET extractors
+  and by `klt lvs`'s inline extraction: with `--progress` it writes
+  `klt extract: l2n_extract_netlist started (129s total) -- no further output
+  until it returns` on stderr immediately before the call and the ordinary
+  `l2n_extract_netlist finished in Ns (…s total)` line after it, so the
+  silence is distinguishable from a hang without a stack sample.
+  `timing.stages` gains the `l2n_extract_netlist` key (exclusive seconds, so
+  `device_extraction` shrinks by that amount on the same run and
+  `sum(stages) + unattributed_seconds ≈ total_seconds` still holds); the
+  default heartbeat-only mode and `--no-progress` emit no new line, and
+  stdout is unchanged. Emitting a heartbeat *during* the call would need
+  KLayout to release the lock and is out of scope.
+
+- refactor(extract): split `extract_spef.py` into a standard-library-only
+  `extract_spef_def.py` (SPEF identifier spelling and the DEF `NETS` scanner)
+  and a grown `extract_spef_rc.py` (per-`*D_NET` node planning and
+  `*CONN`/`*CAP`/`*RES` block formatting), leaving `extract_spef.py` a
+  short orchestrator under the 500-line limit with no complexity-baseline
+  debt. No behaviour change: emitted SPEF, DEF parse results and error
+  envelopes are byte-identical, and every symbol previously importable from
+  `klayout_tools.extract_spef` is still re-exported there (#8471).
+
+- **Signoff attestation** shares a single command launch between adjacent checks with identical arguments, working directory and effective timeout. Each named check records the outcome, including failures (#8480).
+
+- Fixed scoped SDF annotation of separately assigned output bits with Icarus. Alias detection and whole-vector rewrites now follow the annotated DUT, preserving valid delays when the bench has a same-named output. (#8482)
+
+- **CI: a push to `main` whose commit already passed its merge group no longer
+  repeats the full suite** (#8483, 2026-12-01): a new fail-closed probe
+  (`scripts/ci-merge-group-coverage.sh`) asks the forge for a
+  `completed`/`success` `merge_group` run of the push's own SHA; when one
+  exists, every `ci.yml` job except `lint` (which keeps the live canary read,
+  ruff and the ratchets) and the `tt-corpus-sample.yml` sample are skipped,
+  with a `::notice::` naming the covering run. A direct push, a failed or
+  still-running group run, or an API error runs everything as before. A daily
+  scheduled `ci.yml` run keeps the main-scoped caches warm, and the
+  wall-clock budget's baseline now reads `merge_group` runs (the
+  `rolling_window.baseline_branch` budget key and `--baseline-branch` flag are
+  retired). Required contexts on PRs and merge groups are unchanged.
+
+- **`klt drc`/`klt lvs`: PDK deck paths are recorded as `$PDK_ROOT/<relative>`,
+  not the host's mount point** (#8493): `klt drc --engine klayout` now writes
+  `deck` and `native_deck.deck_file`, and `klt lvs --engine klayout-runset`
+  `deck_file` and `provenance.runset.deck_file`, as the same
+  `"$PDK_ROOT/<relative>"` token `provenance.pin_order_sources[].path` already
+  used (#5812) whenever the deck sits inside the resolved PDK root -- whether
+  that root came from `--pdk-root`, from `$PDK_ROOT`, or was the install the
+  deck was found in -- so a committed report no longer changes with where the
+  PDK is mounted. A deck outside the root, and a relative `--deck-file` echo
+  (#5795), stay as before. `--check`/`--check --rerun` (and `klt signoff`'s
+  runset re-hash) place the token again on the verifying host -- its
+  `--pdk-root` first, then the recorded variant's install, then `$PDK_ROOT` --
+  so a report verifies from a relocated PDK mount; a token no root can place
+  is the existing deck-not-found diagnostic, and the deck hash check gains an
+  additive `resolved` key naming the file it hashed. `klt drc --check --rerun`
+  now also replays a GF180 family-script run's whole `native_deck` block when
+  it loaded no 3LM macro (it used to drop the block and report six leaves of
+  drift on a report that reproduced exactly). Reports written before this
+  change carry absolute paths and keep verifying. Same field types, no
+  `schema_version` bump. See `docs/cli/drc.md` "--check" and `docs/cli/lvs.md`
+  "klayout-runset".
+
+- **`klt sim --attach` reports a shard map under the wrong basename with its
+  own `error.code`** (issue #8503, 2026-12-01, an `error.code` change on a
+  single failure path — `klt sim` `schema_version` unchanged, no field
+  added or removed): `--attach` routes any `*.json` argument to the
+  shard-map path, but both handlers (the corner grid's and the deck list's)
+  refused the file unless its basename was literally `batch-shards.json`,
+  and reported that as `error.code: "resume_fingerprint_mismatch"` — the
+  code `sim.md` defines as a request-digest / fingerprint mismatch — with
+  a message ("expected a job id or a batch-shards.json shard map") that
+  read as if the caller had passed the wrong kind of input. The refusal
+  fired before the file was opened, so a caller who archived maps per
+  member as `<member>.batch-shards.json` hit it on every map and was sent
+  to check the request digest instead of the filename. The constraint
+  itself stays (the corner path re-opens the map as
+  `<dir>/batch-shards.json`), but the refusal now carries `error.code:
+  "batch_shard_manifest_filename"` and a message naming the required
+  basename, the offending one and the fix (copy or rename it to
+  `<dir>/batch-shards.json`, or pass a job id); `docs/cli/sim.md` and
+  `docs/json-contract.md` document the requirement and the new code. The
+  "unreadable" branch of the same handlers keeps
+  `resume_fingerprint_mismatch`.
+
+- **`klt env-provenance check-engine FILE…` checks a committed report's
+  recorded KLayout engine against the current environment** (#8511).
+  `klayout-tools` declares `klayout>=0.30` — a floor, not a pin (decision
+  reaffirmed, `docs/design/klayout-engine-version-pin.md`) — so a pinned
+  `klayout-tools==X` resolves a different `klayout` wheel over time and a
+  report's `provenance.klayout_version` is not reproducible from the klt pin
+  alone. The new subcommand reads the recorded engine version from each
+  `.json`/`.json.gz` report and compares it with the engine this environment
+  would use: for a binary-backed report (`provenance.klayout_module_version`
+  present, i.e. `klt drc --engine klayout`) the standalone application's
+  recorded `-v` against the selected application (`--klayout-binary`, then
+  `$KLT_KLAYOUT_BINARY`, then `PATH`), with the pip wheel compared separately
+  and reported as `wheel`. Older standalone DRC reports record only the
+  wheel, so the application version is reported as unrecorded. Wheel-backed
+  reports are compared to the pip wheel. Exit `0` only
+  when every file matches; `3` on a mismatch, an unrecorded engine version or
+  an undeterminable current engine; `1` on an unreadable file or an unrunnable
+  named binary. README's Install section now documents pinning the engine axis
+  with `uvx --from "klayout-tools==X" --with "klayout==Y"`.
+
+- The ERC antenna-ratio limits, gate-level verdicts, remedies and coverage
+  calculations now live together in `klayout_tools.erc_antenna` (#8536).
+
+- **`klt lvs --check`: a hashed include recorded `scope: "external"` is
+  `unverifiable`, no longer `skipped`** (#8547): `environment
+  .layout_netlist_closure` records an include outside the report's git
+  repository with a hash but no path (a host path never lands in committed
+  evidence), and `--check` used to list it under `skipped` and leave
+  `status` to the checks that ran -- so a report whose request, reference,
+  top netlist and mid include sat in a repository but whose leaf include sat
+  outside it still answered `match` (exit 0) after that leaf was edited. The
+  entry is now a `checks[]` result with `actual: null`, `match: false`,
+  `status: "unverifiable"` and a `reason`, the same treatment as any other
+  recorded digest whose input cannot be read on this checkout, so the report
+  is `unverifiable` (exit 4) unless another check drifted it (a known edit
+  keeps exit 3, with both entries visible). Consequence: such a report now
+  exits 4 under plain `--check` even when untouched; re-anchor the walk with
+  `--layout <netlist>`, plus `--reference <ref>` when the top-level inputs
+  are outside the repository too. Includes recorded unhashed (a `$VAR` or
+  `$PDK_ROOT` target) and a recorded `layout_netlist_closure_error` stay
+  under `skipped` with `status` unchanged: no hash was ever recorded for
+  them. `klt sim --check` is unchanged. Existing status value, no
+  `schema_version` bump. See `docs/cli/lvs.md` "--check".
+
+- **`klt sim` exits `1` when `options.fail_on_diagnostic` names a
+  post-grading record** (#8552): `waveform_too_large`,
+  `convergence_retry`, `waveform_vectors_missing` and
+  `waveform_vectors_unsupported_worker` are attached after a corner's status
+  is settled, so the option's match, which runs before grading, could never
+  see them. They were nonetheless accepted as selectable codes, and a request
+  listing one graded every corner exactly as if the entry were absent -- an
+  accepted, inert selection that read as a binding policy. Naming any of the
+  four is now an application error, raised up front like a typo'd code:
+  `klt sim` fails before any corner is dispatched with
+  `options.fail_on_diagnostic cannot select <code> (emitted, never
+  selectable codes: ...)` on stderr and exit `1`. The same holds for the
+  `--fail-on-diagnostic` flag. **Behaviour change:** a request that exited
+  `0` with one of these entries listed now exits `1`. Remove the entry to
+  restore the previous behaviour; the grading is identical, because the entry
+  never affected it. An unknown code keeps its separate `unknown diagnostic
+  code` error, and a selectable code a run does not emit stays a no-op. No
+  JSON field changes. See `docs/cli/sim.md` "Failure classification".
+
+- **`klt sim` batch shards capped by `--max-concurrent-jobs` now wait for capacity from their own launch** (#8558): `--wait-for-capacity` / `batch.capacity_wait_s` was one run-wide deadline, so once it was spent every later shard of a capped run that met a fleet-cap refusal made a single no-wait attempt and came back `lost_shard` with nothing on stderr, while the dispatch moved on. Under a cap below the shard count each shard's budget now starts when its own launch does; uncapped fan-out keeps the run-wide deadline. Every refusal that ends a shard's launch is named on stderr (`klt sim: shard <i> (<job id>): launch refused [<code>] -- <why>; shard left submitted, not launched`), and a run that leaves shards unlaunched closes its launch progress with a `K never launched` count instead of a line that reads `0 pending`. JSON fields and exit codes are unchanged; such a run still exits `4` and stays resumable with `--resume`.
+
+- **`klt lvs --engine klayout-runset` gains an opt-in name-binding overlay
+  for `layout.abstract_cells`: `options.abstract_cell_name_binding`**
+  (#8560, 2026-12-02, additive — `klt lvs` `schema_version` unchanged):
+  the boundary-only `abstract_cells` verdict of #8427 runs the foundry
+  runset's own compare, which binds no net names, so a die-side swap of two
+  labelled pad pins landing on otherwise-equivalent parent nets reported
+  `match`. With `options.abstract_cell_name_binding: true`, klt generates a
+  wrapper that overrides the engine's `compare`, binds every labelled parent
+  net a selected instance's CDL port connects to with `same_nets!` (by parent
+  circuit and net name, deduplicated across repeated and transformed
+  instances; the substrate port and nets no selected instance reaches are
+  never bound), and includes the foundry runset by absolute path — nothing
+  is copied, patched or vendored, and the deck and its rule decks stay
+  byte-identical. Measured on KLayout 0.30.12 with the pinned GF180 deck
+  (`09a4f1f1a6fe1fc1`) and the `gf180mcu_fd_io__asig_5p0` IO pad: the
+  equal-load VDD/VSS swap gives `mismatch` with the overlay and `match`
+  without; the intact and open controls keep `match`/`mismatch` in both
+  modes. `provenance.runset.comparison_mode` (`"foundry_runset"` /
+  `"foundry_runset_plus_overlay"`) and
+  `provenance.runset.abstract_cell_name_binding` (`bound_parent_nets`,
+  `unbound_parent_nets`) record which mode produced the verdict and what it
+  bound; `content_hash` keeps hashing the foundry deck itself.
+  `abstract_cell_verification` adds `labelled_parent_net_swaps_detected` and
+  `unlabelled_equivalent_net_swaps_detected` (always `false` because two unlabelled
+  equivalent parent nets can still swap undetected). Because the runset
+  silently ignores a `same_nets!` it cannot resolve, a layout label with no
+  same-named reference net is a new `abstract_cell.parent_net_unbound` error
+  instead (`mismatch`). The option must be `true` or `false` and requires
+  `layout.abstract_cells`; a pattern matching no instance keeps the stock
+  path. The default report is unchanged. `docs/cli/lvs.md` records the
+  operator's exception to the unmodified-runset rule; `docs/json-contract.md`
+  and `docs/schemas/lvs-response.schema.json` describe the new fields.
+
+- refactor(trajectory): split the Markdown table and SVG plot renderers out
+  of `trajectory.py` into a pure-stdlib leaf `trajectory_render.py`
+  (`render_markdown_table`, `render_plot_svg`), re-exported from
+  `klayout_tools.trajectory` under the same names, and break
+  `_validate_record` into per-section validators so no function in the module
+  exceeds cyclomatic complexity 10. No behaviour change: `__all__`, CLI flags,
+  Markdown/SVG output and JSON envelopes are byte-identical. Retires
+  `trajectory.py`'s file-size and complexity baseline entries and
+  `tests/test_trajectory.py`'s file-size entry (#8561).
+
+- refactor(layout_plan): move the `netlist`/`pdk`/`rows`/`abutment` request
+  parsers into `layout_plan_fields.py` and the `device_groups[]` shape parsing
+  and reference validation into a new `layout_plan_groups.py` leaf, leaving
+  `layout_plan.py` under the 500-line limit with no file-size, complexity or
+  type-baseline debt. No behaviour change: validation responses, error
+  messages, exception classes and exit codes are identical, and
+  `LayoutPlanError`, `LayoutPlanUsageError`, `exit_code_for`,
+  `validate_layout_plan*` and `REQUEST_SCHEMA` are still imported from
+  `klayout_tools.layout_plan` (#8564).
+
+- **The first OpenROAD `invocation.json` snapshot is published atomically**
+  (#8565). The launch-time record under `openroad-logs/<id>/` is written to a
+  temp file and linked into place, so a concurrent reader finds it absent or
+  complete, never empty. A pre-existing record is still preserved and reported
+  in `retention_errors`.
+
+- refactor(lvs): split the gate-level Verilog parser out of `verilog_netlist.py`
+  into three acyclic `shared-core` leaves -- `_verilog_netlist_expr.py`
+  (expressions, constants, ranges, `VerilogNetlistError` and the new
+  `ParsedVerilogModule`/`ParsedVerilogInstance` `TypedDict`s),
+  `_verilog_netlist_assign.py` (`assign`/concatenation/alias resolution) and
+  `_verilog_netlist_parse.py` (module/header/instance parsing and the public
+  `parse_gate_level_verilog`/`collect_gate_level_port_aliases`) -- leaving
+  `verilog_netlist.py` the SPICE `.SUBCKT` half plus re-exports, under the
+  500-line limit. `parse_gate_level_verilog` now returns
+  `list[ParsedVerilogModule]`, retiring the file-size, complexity and type
+  baseline entries the untyped return carried and the `cast`/`# type: ignore`
+  workarounds in `verilog_pin_bind.py`, `verilog_module_names.py` and the
+  consumers. No behaviour change: parsed output and SPICE are byte-identical,
+  the strict parser still rejects unsupported part-select assigns while the
+  SDF inventory still recovers every instance (#7831), and `klayout_tools.verilog_netlist`
+  continues to export its public API and the private helpers used by repository
+  callers (#8577).
+
+- The `klt verify` action gains an opt-in `publish-release-tag` input (empty
+  = off): with `render` in `verbs` it publishes `overview.png` as the asset
+  of one rolling release under that tag in the calling repo, replaced in
+  place on every run, with notes naming the commit, the layout path, the
+  layout's SHA-256 and the DRC verdict read from `drc.json` -- so a README
+  can link a stable image URL. Needs `permissions: contents: write`; skips
+  with a notice on a fork's `pull_request` (#8580).
+
+- **`klt sim --batch-set`: a frozen `set-manifest.json` row's `job_id` now
+  agrees with its own `job_ids`** (issue #8585, 2026-12-02, fix, no
+  `schema_version` change): a member's `job_ids` list and its scalar
+  `job_id` are written in two flushed steps, so a member abandoned between
+  them kept the first shard's id as its single `job_id` while `job_ids`
+  already held two. `_Manifest.finalize` now derives the scalar from the final
+  list on every freeze — the one id, or `null` for zero or several — matching
+  the returned envelope and the rule documented in `docs/cli/sim.md`.
+
+- **`klt gen res_array` draws one folded (serpentine) poly resistor with `params.runs`** (#8605, 2026-12-02). An even `runs` folds a long sky130 `generic`/`high`/`xhigh` poly resistor into one continuous body with both contacted heads on the same side; `length_um` is the total body length (the netlist `L`, so `klt layout-plan` needs no change), and the cell is curated-DRC clean, extracts as **one** device whose `L` equals the request (runs and gaps are counted in grid steps so the sum is exact) and matches a one-resistor schematic in `klt lvs` without `combine_devices`. Odd `runs`, `runs` combined with `num`/`dummy`/`rows`/`series`/`metal_level`, a run too short for the body width, and non-sky130 families are refused with a `GenError`; the achieved run/gap split is in `drc_hints.serpentine`. `runs: 1` (default) output is unchanged; `series: true` + `rows` stays the matched-chain route.
+
+- **`klt characterize` forwards each cell's own netlist closure** (#8612). Every `cells[].simulation` block now carries the `klt sim` report's `environment.netlist_closure` verbatim (`netlist_closure_error` instead when that report could not resolve it; neither for a report predating #2799) -- the generated testbench first, then the cell's resolved netlist and its transitive includes -- so a batch consumer can pin each cell's tables to the exact bytes they were characterized from. Previously only `provenance.input.content_hash` was reported, which pins the first successful cell's netlist alone and stays unchanged when a later cell's own file is edited. Single-cell responses mirror the field at the top level; batch responses keep the top-level `simulation` `null`. Additive, no `schema_version` bump.
+
+- **`klt layout-plan execute` derives `voltage_flavor` for sky130 MOS groups
+  from the netlist's device models** (#8614, additive — `schema_version`
+  unchanged): a `mos_array`/`diff_pair` group whose `params` omit
+  `voltage_flavor` now draws `hvi` for `sky130_fd_pr__*_g5v0d10v5`, `lvt` for
+  `*_01v8_lvt` and `nvt` for `*_05v0_nvt`, recorded in `resolved_params` with a
+  `warnings[]` entry. Before, a `form: "subckt-call"` netlist of 5 V devices
+  without hand-written `voltage_flavor` produced a 1.8 V layout with exit 0
+  and a default `klt lvs` `match` (only `compare_mos_flavour` caught it). An
+  explicit `voltage_flavor` still wins; one that contradicts the model, or a
+  group mixing models that need different markers, now warns. Layouts that
+  relied on the missing marker now gain `hvi` (75/20) geometry. Other PDK
+  families and the read-only `hvt` model are unchanged.
+
+- **`klt gen cap_array` insets `C<i>_BOT` / `C_BOT` into the bottom plate's
+  left margin** (#8616, 2026-12-02): the bottom-plate port sits at
+  `x_um = margin / 2` (0.25 µm on sky130, 0.30 µm on sg13g2, 0.53 µm on
+  gf180mcu) instead of on the plate's very edge, still facing
+  `direction_deg: 180`. A `klt gen-compose` via-drop landing pad centred on
+  the edge hung half outside the plate, which the PDK's own
+  `sky130A.lydrc` reports as `m3.3ab` (wide-metal spacing) while the curated
+  `sky130` deck — which does not model that rule — called the same stream
+  clean. `klt gen-compose` also inserts an identical landing-pad box once
+  per composed cell instead of once per ladder hop or leg sharing it (the
+  mixed sky130 block's top cell carried two copies of the `C0_BOT` met3 pad
+  and six of the `C0_TOP` one); differently sized pads at one centre are
+  both kept, and `klt route` keeps its per-leg emission. `ports[].x_um`
+  keeps its name and meaning — only the bottom-plate ports' value moves.
+
+- **Vendor PCell availability documented per PDK family** (#8620, 2026-12-02):
+  `docs/cli/gen.md` now has a note under the "PDK-family support" table saying
+  which families' own PCell library `klt gen --pdk-pcell` can reach. sky130A
+  is not reachable in a stock environment (missing `gdsfactory`/`kfactory`;
+  fall back to `mos_array`/`res_array`), `gf180mcu` varies by install and by
+  package, and `sg13g2` needs a provisioned install. Exit `5` from
+  `klt pdk pcell-check` means the probe reported at least one unavailable
+  package or library. Its JSON output gives the cause in `unavailable[].reason`
+  and lists usable libraries in `libraries[]`. The Phase-1 scope table includes
+  the open_pdks `gf180mcuD` partial-load example.
+
+- `klt array-check --cells` checks cell order, pitch, alignment and orientation across a row of mixed-size unit cells (#8621).
+
+- **`klt gen` rejects unknown `voltage_flavor` names on families with flavour tables** (#8622).
+  `mos_array`, `diff_pair`, `guard_ring`, and `esd_device` now raise `GenError`
+  (exit 1, JSON error envelope) when `params.voltage_flavor` is non-empty and
+  not in `_PDK_VOLTAGE_FLAVOR_LAYERS[family]`, naming the bad value, the
+  resolved PDK family, and its sorted accepted names (e.g. `hvi, lvt, native,
+  nvt` on `sky130`). The `drc_hints.notes` "no marker layer resolved" entry is
+  reserved for a PDK family with no voltage-flavour table at all.
+
+- **`klt layout-plan execute` / `klt gen-compose` name why an automatic plane
+  climb lost** (issue #8625, 2026-12-02, no JSON shape change — no field added
+  and no `schema_version` bump): a leg the router tried to lift onto a higher
+  metal plane, and that failed on every plane, kept only the pre-climb verdict
+  ("route to a `layer_role` with a metal2/via stack instead ...") — advice the
+  router had just followed and failed. The leg's `reason` (so
+  `nets[].legs[].reason`, `unrouted_reasons[]` and `drc_hints.notes`) now keeps
+  that verdict and appends `; plane climb: <plane> rejected: <why>; ...`, runs
+  of planes rejected for the same wording collapsed to `<lo>..<hi>` (only
+  planes that are neighbours in the metals stack share a run, so a plane the
+  cross-block fallback already tried is never swallowed into one), at most
+  three runs quoted. `blocking_net` is filled from the nearest rejected plane
+  that names a blocker when the verdict named none. A leg the climb never
+  attempts (caller-named plane, caller waypoints, a rejection a higher plane
+  cannot lift) keeps its reason byte-for-byte. **String-matching consumers:**
+  the reason of a climbed-and-lost leg is longer; match on its prefix, not on
+  equality.
+
+- **CI rejects relative docs links whose `#fragment` does not resolve** (#8629). `scripts/check_docs_fragments.py` checks every `[x](path.md#frag)` link under `docs/` against the target file's GitHub heading slugs and its `<a id>` / `<a name>` anchors, offline and stdlib-only, as a `lint` job step. GitHub renders a dangling fragment as a normal link that simply does not scroll, so a reworded heading or a deleted anchor used to break readers silently. Seventeen links already broken in ten `docs/` files are repaired, and `docs/cli/drc.md` gains an explicit `where-the-expected-names-must-come-from` anchor.
+
+- `klt socket-check` reports a field-specific error when a pin's `direction`
+  or `use` is a JSON array or object. The JSON error envelope includes the
+  same list of allowed values as an invalid string. (#8636)
+
+- **`klt layout-plan execute` no longer tells a `cap_array` bank to set the
+  plate keys it already set** (#8642). A `connect: "parallel"` / `stack > 1`
+  bank skips the netlist plate solve because its `A`/`P` describe the whole
+  bank, and warned `set params.plate_w_um/plate_h_um explicitly (the generator
+  default applies otherwise)` even when the group set both, so `warnings[]`
+  asked for action already taken and claimed a default that did not apply. The
+  entry now fires only while at least one of the two keys is missing; the
+  wording for that case is unchanged, and `resolved_params` was and is the
+  explicit values.
+
+- **`klt gen res_array` serpentines floor each run gap from the shapes facing it** (#8651, 2026-12-02, additive JSON: `drc_hints.serpentine` gains `gap_floors_um`; no `schema_version` bump). The head-clearance floor (`pad_height - width + 0.4`, `1.19`µm at `xhigh`/`1.41`µm) used to be applied to every one of the `runs - 1` gaps, although only `runs: 2` puts the two contacted heads face to face. It is now kept for that one gap only; in a longer fold the two head-adjacent gaps clear the contacted head pad by the `0.4`µm margin (`0.795`µm) and every interior gap is floored at the curated deck's minimum poly spacing (`poly.space.1`, `0.21`µm), read from the deck by layer. The same `600`µm `xhigh`/`1.41`µm body is `8.23`µm high in four runs (was `10.01`µm, −17.8%) and `11.47`µm in six (was `15.22`µm); the two-run geometry, an explicit wide `spacing_um` and the exact on-grid body length are unchanged, and the narrowed cells are curated-DRC clean, extract as one device of the requested `L`/`W` and LVS-match a one-resistor reference with `combine_devices` off. `drc_hints.min_spacing_um` now reports the smallest floor used (was the uniform one) and the `spacing_um widened` note names each widened gap kind.
+
+- **`klt socket-check` refuses a non-finite number in the socket descriptor
+  instead of crashing or echoing invalid JSON** (#8657, 2026-12-02): Python's
+  JSON reader accepts the non-standard `Infinity` / `-Infinity` / `NaN` tokens,
+  and the descriptor validators let them through. A non-finite
+  `outline.x0/y0/x1/y1`, `pins[].x/y/tolerance_um` escaped as a raw
+  `OverflowError` / `ValueError` traceback with no error envelope, while a
+  non-finite `budgets[].value` or `power_ports.edge_band_um` was accepted and
+  echoed into the report as a non-standard `Infinity` / `NaN` token. Every
+  numeric descriptor field (including `pins[].width_um` / `height_um`) and the
+  `--edge-band-um` override now refuse a non-finite value -- and an integer too
+  large for a float -- with a `SocketCheckError` naming the field, so
+  `--format json` emits the standard error envelope (`error.command ==
+  "socket-check"`), exit `1`, empty stdout. `klt lef-abstract` loads the same
+  descriptor and surfaces the same message through its own error. **Behaviour
+  change:** a hand-written descriptor that currently loads with `inf` in
+  `budgets[].value` or `power_ports.edge_band_um` is now refused. Finite
+  descriptors are unaffected, `docs/schemas/socket.schema.json` is unchanged
+  (JSON Schema `number` already excludes the tokens) and `schema_version` is
+  not bumped.
+
+- **`klt drc --deck sky130` now says in plain words that nsdm/psdm implant
+  enclosure and overlap are unchecked** (#8663, 2026-12-02): a bare 2 × 2 µm
+  box on diffusion (`65/20`) or tap (`65/44`) with no implant drawn reports
+  `clean` with zero violations, and the only hint was seven ids
+  (`n/psdm.5a`/`5b`/`6`/`7`/`8`/`10a`/`10b`) inside a 348-entry
+  `coverage.unmodeled_rules` that the text report cuts off after eight. The
+  curated sky130 `coverage` block gains **`unmodeled_notes`**, one
+  `{topic, rules, description}` object per group of unmodeled rules; the
+  sky130 deck declares `implant_enclosure_overlap`, whose description says the
+  deck does not check implant enclosure of diffusion and tap, implant overlap,
+  or implant area (`10a`/`10b` are the area rules), and that a clean verdict
+  says nothing about them. The text report prints the same wording as a
+  `warning:` line. It describes the deck, not any shape, so it appears whether
+  or not the stream draws the implant layers. **Additive JSON**: the key is
+  absent for every other deck and for `--engine klayout`; `status`,
+  `violations`, `rule_counts`, the seven ids in `unmodeled_rules` and exit
+  codes are unchanged, so no `schema_version` bump. Nothing is newly checked:
+  the implant geometry rules themselves remain unmodeled. See
+  [`docs/cli/drc.md`](docs/cli/drc.md)'s "`coverage.unmodeled_notes`".
+
+- **`klt lvs` echoes declared `hints.same_nets` pairs as a top-level
+  `same_nets_applied` field and replays them on `--check --rerun`**
+  (#8670, 2026-12-02, additive — `klt lvs` `schema_version` unchanged):
+  `hints.same_nets` pairs were passed to the comparer on the first compare
+  and on every `options.parameter_tolerance` retry pass, but the report
+  never recorded them, so `klt lvs --check <report> --rerun` rebuilt the
+  request without the anchors and reported a different compare as drift —
+  a three-resistor ladder whose rounded values only paired under two
+  internal anchors went from `match` (exit 0) to `drifted` with a fresh
+  `mismatch` (exit 3) on unchanged inputs. The report now carries the
+  declared `[layout_net, reference_net]` pairs, in declaration order and
+  by resolved net name, whether the comparer confirmed or refused each one
+  (a refusal is still a `hints.rejected` entry), and `--rerun` re-asserts
+  them beside `hints.constant_nets` in one `hints` block. The field is
+  omitted when no pair was declared and on the `netgen` and
+  `klayout-runset` engines, so every other report — and the
+  `klt evidence canonicalize --kind lvs` view — is byte-identical;
+  `hints_applied` keeps its `hints.equivalent_pins`-only meaning. A report
+  committed before the echo existed carries no `same_nets_applied` and
+  replays as before, without drift on the new field alone.
+  `docs/schemas/lvs-response.schema.json` describes the optional property.
+
+- **`klt synthesize` reads the resolved Liberty once for its leakage and
+  missing-area reporting** (#8679, 2026-12-02, behaviour-preserving —
+  `schema_version` unchanged): `leakage_power_nw`/`leakage_by_type_nw` and
+  `cells_without_area` both derive from the Liberty's `cell (...)` groups, but
+  the two calculations each opened and walked the whole library (the parser
+  cache spared only the second parse, not the second ~13 MB read for
+  sky130). One read and one walk now serve both; empty instance counts still
+  read nothing, and the empty, partial-coverage, unavailable and error
+  results are unchanged.
+
+- refactor(drc): split the `klayout` engine into leaf modules, retiring all
+  three of `drc_klayout_engine.py`'s ratchet entries: RDB report parsing into
+  a new `drc_klayout_rdb.py` (`_parse_klayout_rdb_report`, decomposed into
+  `_parse_rdb_categories`/`_parse_rdb_item` so no function exceeds cyclomatic
+  complexity 10 and the one mypy `[assignment]` diagnostic is gone), deck
+  host-command/`-rd` global preflight and deck-tree identity into a new
+  `drc_klayout_preflight.py`, and the `coverage` block with the packaged
+  ASAP7 gap tables into a new `drc_klayout_coverage.py`; the completion
+  judgement (`_check_klayout_run`, `_klayout_deck_output`) moves to
+  `drc_klayout_launch.py` and the assertion validation, manifest loader and
+  `--rerun` deserialiser to `drc_klayout_assertion.py`. `drc_klayout_engine.py`
+  drops from 1,485 to 485 lines and keeps every name callers and tests import
+  or monkeypatch through it (`X as X` re-exports), so `klt drc` output, JSON
+  envelopes, error messages and exit codes are identical (#8696).
+
+- **`klt sim --attach <job_id>` no longer reports an unverifiable include
+  closure as an edit** (issue #8697, 2026-12-03, `klt sim` `schema_version`
+  unchanged, no field added or removed; message text only): a receipt whose
+  `netlist_closure` holds entries keyed to never match a later run (a
+  `$PDK_ROOT/...` or `models.pdk_root` include left to the executing host, or
+  an unresolvable closure; see #8400) was refused with "the netlist's include
+  closure differs from the submitted one ... supply the original include
+  files" -- a cause that was false and a remedy that could not work, since
+  every such entry carries a fresh nonce and matches not even an unchanged
+  deck. The refusal is unchanged (still `resume_fingerprint_mismatch`, still
+  before any poll, collection or launch) and now says `--attach` cannot
+  verify the closure on this host, naming each `host_resolved` target with its
+  reason and each `unresolved` detail. A receipt holding only verified
+  `sha256` entries keeps the edit diagnostic and its restore-the-files remedy.
+
+- **`klt layout-plan`'s published request schema accepts `null` for
+  `pdk.variant`, `pdk.root` and `device_groups[].topology`**
+  (#8699, 2026-12-02, additive — `klt layout-plan` `schema_version`
+  unchanged): the normalized plan echoes an omitted PDK as
+  `{"variant": null, "root": null}` and an undeclared group topology as
+  `topology: null`, and the request parser already accepted those `null`s
+  — but `docs/schemas/layout-plan-request.schema.json` still declared all
+  three as non-nullable `string`, so an agent that copied a response's
+  request-shaped fields back into a request and validated it against the
+  published schema was told the response was invalid input even though
+  `klt layout-plan` would have taken it. The schema now declares
+  `string | null` for the three fields, `topology`'s enum admits `null`
+  beside its four strings, and both PDK members keep `minLength: 1`, so
+  an empty string, an unknown topology string, or any other JSON type is
+  still a schema error. No parser, placement, or response change; the
+  request field table in `docs/cli/layout-plan.md` documents `null` as
+  unset for all three. The companion widening for
+  `rows[].spacing_um`/`rows[].margin_um` lands separately (#8660).
+
+- The `klt verify` action gains `drc-engine`, `drc-deck-file`, `drc-pdk`,
+  `drc-pdk-root`, `drc-deck-vars` and `drc-timeout-s` inputs for the `drc`
+  verb: a caller can run a PDK-native deck through the standalone KLayout
+  application under a subprocess timeout, as `docs/cli/drc.md` recommends
+  for large layouts. Omitted, they keep the `klt` defaults (the curated
+  deck). A native-only run that exceeds the timeout is recorded as a DRC error
+  and the later verbs still run, so a rolling release still publishes, with
+  `DRC: failed to run` in its notes (#8707).
+
+- **`klt signoff` rejects a `power_ports.edge_band_um` that is not a finite,
+  non-negative number** (#8708, 2026-12-02, no JSON shape change — no field
+  added and no `schema_version` bump): the manifest reader guarded this one
+  numeric policy field with `is_number` rather than `is_finite_number`, so an
+  in-memory manifest carrying `Infinity` or `NaN` was graded under a
+  non-finite band and echoed it into the report as the non-standard
+  `Infinity`/`NaN` tokens, and an integer too large for a float (`10**400`)
+  escaped `klt signoff --manifest M --format json` as a raw `OverflowError`
+  traceback -- empty stdout and no JSON error envelope. The field now uses
+  the same finite-number guard as the socket-descriptor loaders (#8657), so
+  all four inputs raise the existing field-level `SignoffError` (`block
+  manifest 'power_ports.edge_band_um' must be a non-negative number`) before
+  grading: exit 1, empty stdout, the JSON error envelope on stderr. An
+  omitted or `null` field keeps its `0.0` default; `0`, finite positive
+  bands, the exact band boundary, negative bands and booleans are unchanged
+  (`-Infinity` already raised the same error by another route). Literal
+  `Infinity`/`NaN` and overflowing `1e400` tokens in a manifest *file* were
+  already refused earlier by the strict JSON reader and are unchanged.
+
+- **gen-compose rejects a landing pad that merges with foreign metal on a label-derived port's own block** (#8716). A `ports_from_labels` port derived without an `access` block lands at its label, and the via ladder's intermediate pads now clear every plane of the endpoint block against the metal the extracted connectivity keeps outside the port's net, not only the leg's route layer. A pad meeting that metal fails the leg closed -- naming the labelled net it would merge with, even when the request routes nothing to it -- instead of composing `routed: true` with `unrouted_nets: []` while `klt extract` reads one merged node. Metal already tied to the port's own net may still be landed on, and an explicit `access` search relocates the landing as before.
+
+- **`klt lvs --engine netgen`: the "did not produce a report file" error
+  shows both of netgen's output streams** (#8717): `netgen -batch` always
+  prints its version banner to stdout, so the old `stdout or stderr` chain
+  never reached stderr -- the stream a diagnostic such as `Cannot find cell
+  <name> in layout netlist` lands on. The error now joins the non-empty
+  stdout and stderr text (in that order, one per line, ANSI escapes
+  stripped) and no longer guesses that a netlist failed to read. The
+  `did not produce a report file` prefix, the exit code, and the JSON error
+  schema are unchanged; no verdict is affected.
+
+- refactor(yield): split `yield_analysis.py` (1,232 lines) into sibling
+  modules inside the `yield` group — a leaf `yield_base.py` (`YieldError`,
+  `SAMPLE_SET_SCHEMA_VERSION`, `_SIM_INCONCLUSIVE_STATUS`),
+  `yield_readers.py` (the sim-report / sample-set measurement readers),
+  `yield_samples.py` (`klt yield-samples`' `derive_sample_set`) and the
+  `klt yield-csv` core (`derive_sample_set_from_csv`) beside
+  `derive_csv_samples` in `yield_csv_control.py` — and delete the
+  `_yield_error` lazy-import cycle shim. Every moved name is re-exported
+  from `klayout_tools.yield_analysis`, so the JSON contracts, CLI and
+  import paths are unchanged; retires `yield_analysis.py`'s file-size entry
+  and all three `groups.yield` complexity baseline entries (#8724).
+
+- Rolling layout releases show the GF180 native deck selection alongside the DRC verdict, including selectors such as `decks=all,-cup` (#8727).
+
+- **`klt render --no-labels` / `--fit geometry`, and a legible published overview** (#8729). `--no-labels` hides text labels (KLayout's `text-visible`), and `--fit geometry` frames the non-text geometry instead of a whole-layout extent stretched by far-away text anchors; `render.json` gains additive `labels` and `fit` fields, and `klt render`'s defaults are unchanged. The `klt verify` action now renders with both by default, so the `publish-release-tag` overview of a pad-ring die is no longer dominated by overprinted pad names; the new `render-labels: "true"` input restores labels and the original framing.
+
+- `klt lvs --check --rerun` reopens a deck-qualified SPICE layout as a
+  netlist when the report records its include closure or a closure diagnostic.
+  The replay retains the original deck and honors `--layout` overrides (#8738).
+
+- KLayout version detection now handles undecodable diagnostics from the standalone executable during DRC, environment checks and runset launch (#8747).
+
+- SKY130 strapped differential pairs now keep at least 0.210 µm between gate polysilicon shapes in adjacent rows, including when the requested row spacing is zero (#8758).
+
 ## 0.9.2 (2026-11-14)
 
 - **`klt sim`'s per-measurement `min`/`max` skip an infinite value** (#5580,

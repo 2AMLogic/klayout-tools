@@ -19,7 +19,12 @@ from .gen_diff_pair_strap import (
     _STRAP_MARGIN_LEFT_UM,
     _STRAP_MARGIN_RIGHT_UM,
     _strap_layout_um,
+    _strap_sd_channel_um,
 )
+
+# Strapped pairs are supported on SKY130, whose poly.space.1 rule applies
+# between the lower row's gate landing pad and the upper row's gate endcap.
+_SKY130_POLY_SPACE_UM = 0.210
 
 
 def _diff_pair_layout(
@@ -42,6 +47,7 @@ def _diff_pair_layout(
     tap_reach_um: float = 0.0,
     strap_splits: bool = False,
     strap_grid_um: float = 0.0,
+    dummy: int = 0,
 ) -> dict[str, Any]:
     """Two matched devices (``"A"``/``"B"``), each split into ``splits``
     unit sub-instances, interleaved in a true common-centroid cross-quad
@@ -84,14 +90,32 @@ def _diff_pair_layout(
     right by the trunk margin, and reports its geometry under ``"strap"``;
     see :mod:`klayout_tools.gen_diff_pair_strap` for the geometry and
     :func:`_strap_layout_um` for the box computation. Requires
-    ``gate_contact`` (the gate strap lands on the gate pads' local metal)
-    and ``w_um >= STRAP_MIN_W_UM`` (the four S/D tracks must fit the pads);
-    ``_diff_pair_validate`` enforces both, and
+    ``gate_contact`` (the gate strap lands on the gate pads' local metal);
+    ``_diff_pair_validate`` enforces it, and
     ``_diff_pair_layer_params`` rejects every family but the verified one
-    before any geometry is drawn. ``strap_grid_um`` is the family's
+    before any geometry is drawn. Below :data:`STRAP_MIN_W_UM` the four
+    S/D tracks cannot sit inside the pads, so they ride a channel under
+    each row's pads instead (issue #8610, :func:`_strap_sd_channel_um`):
+    the checkerboard is lifted by the channel height and the row pitch
+    grows by it, so the guard ring, tap pads and well box follow the grown
+    core through the same arithmetic. ``strap_grid_um`` is the family's
     manufacturing grid for the strap's track/lane centres (0.0 -- no
     snapping -- only when the caller cannot resolve one; the harness and
     the report path always pass the deck-resolved grid).
+
+    ``dummy`` (issue #8609) flanks each of the two rows with ``dummy``
+    extra unit devices on each side at the resolved column pitch -- the
+    ``mos_array`` dummy-column convention. They are returned separately
+    under ``"dummy_cells"`` (``row``/``col``/``x0_um``/``y0_um``, ``col``
+    negative on the left and ``>= splits`` on the right) so only the active
+    ``"cells"`` reach the checkerboard numbering and the strap. The active
+    cells shift right by the left flank so the core box keeps its origin at
+    ``(0, 0)``, and the core widens to enclose the flanks -- the guard ring,
+    well, marker and tap-pad geometry all follow from the core box. Under
+    ``strap_splits`` each side's extent is the larger of the dummy flank and
+    the strap trunk margin: the met1 trunks may pass over a dummy's li1 pads
+    (met1 only joins li1 through an mcon, and none lands on a dummy), so the
+    dummies keep the column pitch. ``0`` (default) is a strict no-op.
     """
 
     from klayout_tools.gen import (
@@ -126,13 +150,29 @@ def _diff_pair_layout(
         gate_pad_growth_um=gate_pad_growth_um,
     )
     min_col_pitch = unit["total_len_um"] + MIN_SAME_LAYER_SPACING_UM
-    row_pitch = unit["bbox_height_um"] + row_spacing_um
+    # The S/D channel (issue #8610) is 0.0 unless strapped and narrower than
+    # STRAP_MIN_W_UM: it lifts the checkerboard and grows the row pitch by
+    # the same amount, so row 1's channel lands in the inter-row band.
+    sd_channel_um = _strap_sd_channel_um(w_um, strap_splits)
+    row_pitch = unit["bbox_height_um"] + row_spacing_um + sd_channel_um
     col_pitch, pitch_x_clamped = _clamp_pitch_override(pitch_x_um, min_col_pitch)
+
+    if strap_splits:
+        poly = unit["boxes_um"]["poly"]
+        poly_height_um = max(box[3] for box in poly) - min(box[1] for box in poly)
+        row_pitch = max(row_pitch, poly_height_um + _SKY130_POLY_SPACE_UM)
+
+    dummy_ext_um = dummy * col_pitch
+    left_ext_um = max(dummy_ext_um, _STRAP_MARGIN_LEFT_UM if strap_splits else 0.0)
+    right_ext_um = max(dummy_ext_um, _STRAP_MARGIN_RIGHT_UM if strap_splits else 0.0)
 
     counts = {"A": 0, "B": 0}
     cells = []
-    strap_shift_um = _STRAP_MARGIN_LEFT_UM if strap_splits else 0.0
+    strap_shift_um = left_ext_um
+    dummy_cells = []
+    dummy_cols = [*range(-dummy, 0), *range(splits, splits + dummy)]
     for row in range(2):
+        row_y0_um = sd_channel_um + row * row_pitch
         for col in range(splits):
             label = "A" if (row + col) % 2 == 0 else "B"
             counts[label] += 1
@@ -143,16 +183,26 @@ def _diff_pair_layout(
                     "label": label,
                     "n": counts[label],
                     "x0_um": col * col_pitch + strap_shift_um,
-                    "y0_um": row * row_pitch,
+                    "y0_um": row_y0_um,
+                }
+            )
+
+        # Dummy ports are numbered row-major, left to right.
+        for col in dummy_cols:
+            dummy_cells.append(
+                {
+                    "row": row,
+                    "col": col,
+                    "x0_um": col * col_pitch + strap_shift_um,
+                    "y0_um": row_y0_um,
                 }
             )
 
     # True units' footprint at any pitch (#5764): the old shortcut only
     # equals this at the default pitch (`col_pitch == min_col_pitch`).
     core_w = (splits - 1) * col_pitch + unit["total_len_um"]
-    core_h = 2 * row_pitch - row_spacing_um
-    if strap_splits:
-        core_w += _STRAP_MARGIN_LEFT_UM + _STRAP_MARGIN_RIGHT_UM
+    core_h = cells[-1]["y0_um"] + unit["bbox_height_um"]
+    core_w += left_ext_um + right_ext_um
 
     strap = None
     if strap_splits:
@@ -161,10 +211,12 @@ def _diff_pair_layout(
         strap = _strap_layout_um(
             unit,
             cells,
-            row_pitch,
             g_cy - pad_half_um - gate_pad_growth_um / 2,
             g_cy + pad_half_um + gate_pad_growth_um / 2,
             strap_grid_um,
+            sd_channel_um,
+            # The S/D stubs are the pads' own width (issue #8610).
+            pad_half_um,
         )
 
     ring = None
@@ -190,12 +242,14 @@ def _diff_pair_layout(
     return {
         "unit": unit,
         "cells": cells,
+        "dummy_cells": dummy_cells,
         "col_pitch_um": col_pitch,
         "min_col_pitch_um": min_col_pitch,
         "pitch_x_clamped": pitch_x_clamped,
         "row_pitch_um": row_pitch,
         "core_w_um": core_w,
         "core_h_um": core_h,
+        "strap_sd_channel_um": sd_channel_um,
         "ring": ring,
         "ring_offset_um": ring_offset,
         "tap_pads": tap_pads,

@@ -1,11 +1,11 @@
 """Typed envelope shapes ``klt signoff`` validates ingested evidence against.
 
-Pure declarations: one ``TypedDict`` per :func:`klayout_tools.signoff._classify`
-kind, the union they narrow to, and the two runtime lookup tables
-(:data:`_SCALAR_CHECKS`, :data:`_UNION_ORIGINS`)
-:func:`klayout_tools.signoff._validate_envelope` walks them with. No runtime
-logic lives here -- ``signoff.py`` imports the shapes and tables it still
-references by name (issue #2313).
+Pure declarations: one ``TypedDict`` per
+:func:`klayout_tools.signoff_classify._classify` kind, the union they narrow
+to, and the two runtime lookup tables (:data:`_SCALAR_CHECKS`,
+:data:`_UNION_ORIGINS`) :func:`klayout_tools.signoff_classify._validate_envelope`
+walks them with. No runtime logic lives here -- ``signoff_classify.py`` imports
+the shapes and tables it validates against by name (issues #2313, #8165).
 """
 
 from __future__ import annotations

@@ -43,6 +43,7 @@ klt = "klayout_tools.cli:main"
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0",
+    "pytest-xdist>=3.8",
     # Report-only coverage measurement (issue #3223): one CI leg runs pytest
     # with --cov and publishes per-module line+branch numbers. See
     # docs/guides/test-coverage.md.

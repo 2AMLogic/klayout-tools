@@ -22,6 +22,7 @@ inside functions (or under ``TYPE_CHECKING``), never at module level.
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
 from .decks import UnknownDeckError, get_deck, get_nominal_dbu
@@ -30,15 +31,15 @@ from .gen_compose_base import GenComposeError
 from .gen_compose_pad_notch import _pad_introduced_notches_dbu
 from .gen_compose_routing import (
     _BACKBONE_OFF_METALS_REASON,
-    _pdk_family,
-    _resolve_route_layer,
     _resolve_via_drop_layer,
+    pdk_family,
+    resolve_route_layer,
 )
 from .gen_compose_via_cuts import _array_extra_um, _stack_sizes, landing_pad_half_dbu
 from .gen_layer_params import mfg_grid_um
 
 if TYPE_CHECKING:
-    from .gen_compose_port_access import _LayerPair, _MacroNets
+    from .gen_compose_port_access import MacroNets, _LayerPair
 
 #: Hard bound on how many grid points one net's bounding box may enumerate
 #: before the caller must coarsen ``access.grid_um``.
@@ -51,7 +52,7 @@ _REJECTION_SAMPLES = 3
 def _min_spacing_um(variant: str, layer: _LayerPair) -> float:
     """Tightest plain ``space`` rule (um) on ``layer``; ``0.0`` if none."""
     try:
-        family = _pdk_family(variant)
+        family = pdk_family(variant)
         rules = get_deck(family)
         dbu_um = get_nominal_dbu(family)
     except (GenError, UnknownDeckError):
@@ -82,7 +83,7 @@ def _array_pitches_um(
         return {}
     pitches: dict[_LayerPair, float] = {}
     for via, side in cuts_um.items():
-        unit = 2 * (mfg_grid_um(_pdk_family(variant), via) or dbu_um)
+        unit = 2 * (mfg_grid_um(pdk_family(variant), via) or dbu_um)
         raw = side + _min_spacing_um(variant, via)
         pitches[via] = math.ceil(raw / unit - 1e-9) * unit
     return pitches
@@ -286,8 +287,26 @@ def _grid_candidates(
     return points[:cap], len(points) > cap
 
 
+def _foreign_metal(nets: MacroNets, own: Iterable[Any], pair: _LayerPair) -> Any:
+    """Metal on ``pair`` that is not electrically part of ``own``.
+
+    ``own`` is the extracted net a landing belongs to (several, for a net
+    with two pins on the block): the layer's merged region minus those nets'
+    shapes, in the macro's own frame at its own dbu. The obstacle
+    :func:`_stack_obstacles` subtracts for the access search, and the same
+    answer the default landing's own-block pad check needs for the pads it
+    draws without a search (#8716).
+    """
+    import klayout.db as kdb
+
+    foreign = nets.flat.get(pair, kdb.Region())
+    for net in own:
+        foreign = foreign - nets.net_shapes(net, pair)
+    return foreign
+
+
 def _stack_obstacles(
-    nets: _MacroNets,
+    nets: MacroNets,
     net: Any,
     pad_half: dict[_LayerPair, int],
     cut_half: dict[_LayerPair, int],
@@ -302,15 +321,14 @@ def _stack_obstacles(
     obstacles: dict[_LayerPair, Any] = {}
     self_region: dict[_LayerPair, Any] = {}
     for pair in pad_half:
-        layer_region = nets.flat.get(pair, kdb.Region())
-        obstacles[pair] = layer_region - nets.net_shapes(net, pair)
-        self_region[pair] = layer_region
+        obstacles[pair] = _foreign_metal(nets, (net,), pair)
+        self_region[pair] = nets.flat.get(pair, kdb.Region())
     for pair in cut_half:
         obstacles[pair] = nets.flat.get(pair, kdb.Region())
     return obstacles, self_region
 
 
-def _keepout_region(nets: _MacroNets, layers: list[_LayerPair]) -> Any:
+def _keepout_region(nets: MacroNets, layers: list[_LayerPair]) -> Any:
     """Merged region of the caller's keep-out layers, or ``None`` if unset."""
     import klayout.db as kdb
 
@@ -326,7 +344,7 @@ def _keepout_region(nets: _MacroNets, layers: list[_LayerPair]) -> Any:
 
 
 def _search_landing(
-    nets: _MacroNets,
+    nets: MacroNets,
     variant: str,
     name: str,
     net: Any,
@@ -337,7 +355,7 @@ def _search_landing(
 ) -> dict[str, Any]:
     """Find the nearest legal via-stack landing on ``net``; raises a
     ``GenComposeError`` listing per-category rejections when none exists."""
-    up_to_layer = _resolve_route_layer(variant, access["up_to"])
+    up_to_layer = resolve_route_layer(variant, access["up_to"])
     ladder, ladder_error = _resolve_via_drop_layer(nets.deck, up_to_layer, net_layer)
     if ladder_error == _BACKBONE_OFF_METALS_REASON:
         # That reason is worded for a routing leg; this search takes its layer
@@ -374,7 +392,7 @@ def _search_landing(
     obstacles, self_region = _stack_obstacles(nets, net, pad_half, cut_half)
     keepout = _keepout_region(nets, access["keepout_layers"])
 
-    mfg = mfg_grid_um(_pdk_family(variant), net_layer) or dbu
+    mfg = mfg_grid_um(pdk_family(variant), net_layer) or dbu
     mfg_dbu = max(1, int(round(mfg / dbu)))
     wanted_dbu = int(
         round((access["grid_um"] or pads_um.get(net_layer, 0.0) / 4.0) / dbu)

@@ -15,7 +15,6 @@ from .lvs import (
     LvsError,
     _parse_anchor_top_level_pins,
     _parse_compare_mos_flavour,
-    _parse_compare_parameters,
     _parse_layout_abstract_cells,
     _parse_layout_def_net_names,
     _parse_layout_def_pins,
@@ -27,11 +26,13 @@ from .lvs_combine import (
     _parse_combine_devices_max_attempts,
     _parse_combine_devices_per_circuit,
 )
+from .lvs_compare_parameters import parse_compare_parameters
 from .lvs_finfet import prepare_finfet_request
 from .lvs_layout_short_nets import parse_layout_short_nets
 from .lvs_mismatch import _parse_parameter_tolerance
 from .lvs_mos_options import parse_ignore_mos_bulk
 from .lvs_power import _parse_power_connectivity
+from .lvs_replay import _layout_conversion_echo
 from .lvs_supply import parse_supply_nets
 from .lvs_timeout import parse_compare_timeout
 
@@ -54,6 +55,7 @@ class _LvsRunOptions:
     options: Any
     finfet_layout: Any
     finfet_bulk: Any
+    normalize_stacks: bool
     keep_extracted: Any
     combine_devices: Any
     combine_device_classes: Any
@@ -76,6 +78,7 @@ class _LvsRunOptions:
     flatten_layout: Any
     netgen_setup_echo: Any
     layout_short_nets: Any
+    layout_conversion_echo: Any
 
 
 def _parse_flatten_reference(
@@ -158,8 +161,9 @@ def _parse_lvs_run_options(
     # Issue #2813: a FinFET extraction deck's devices are only correct with
     # their geometry-counted `nfin` compared exactly -- every request shape or
     # option that would drop or relax it is refused up front, and the
-    # nfin-preserving reference reader is selected below.
-    finfet_layout, finfet_bulk = prepare_finfet_request(
+    # nfin-preserving reference reader is selected below. `normalize_stacks`
+    # (issue #8191) is parsed in the same call and refused on a planar deck.
+    finfet_layout, finfet_bulk, normalize_stacks = prepare_finfet_request(
         layout_spec, reference_spec, options, engine
     )
     keep_extracted = bool(options.get("keep_extracted", False))
@@ -209,10 +213,10 @@ def _parse_lvs_run_options(
     parameter_tolerance = _parse_parameter_tolerance(options)
     # Issue #1928: the resolved `{<device-class>: [<parameter>, ...]}`
     # mapping, or `None` when the option was omitted -- see
-    # `_parse_compare_parameters`. Class/parameter names are validated once
-    # each netlist is resolved (`_apply_compare_parameters`, further down),
+    # `parse_compare_parameters`. Class/parameter names are validated once
+    # each netlist is resolved (`apply_compare_parameters`, further down),
     # the same two-stage split `options.combine_devices`'s list shape uses.
-    compare_parameters = _parse_compare_parameters(options)
+    compare_parameters = parse_compare_parameters(options)
     # Issue #1952: the per-cell-instance power/ground pin-to-net check that
     # pairs with a signal-only `reference.form: "gate-level-verilog"`
     # compare -- see `_power_connectivity_report`. Parsed unconditionally
@@ -277,6 +281,7 @@ def _parse_lvs_run_options(
         options=options,
         finfet_layout=finfet_layout,
         finfet_bulk=finfet_bulk,
+        normalize_stacks=normalize_stacks,
         keep_extracted=keep_extracted,
         combine_devices=combine_devices,
         combine_device_classes=combine_device_classes,
@@ -299,4 +304,5 @@ def _parse_lvs_run_options(
         flatten_layout=flatten_layout,
         netgen_setup_echo=netgen_setup_echo,
         layout_short_nets=layout_short_nets,
+        layout_conversion_echo=_layout_conversion_echo(layout_spec),
     )

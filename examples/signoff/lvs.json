@@ -34,7 +34,8 @@
       "VPWR",
       "VSS"
     ],
-    "finfet_bulk": null
+    "finfet_bulk": null,
+    "normalize_stacks": false
   },
   "hints_applied": null,
   "constant_nets_applied": null,
@@ -48,6 +49,8 @@
     "expected_nets": null,
     "unchecked_expected_pins": [],
     "excluded_pins": [],
+    "well_pin_method": null,
+    "substrate_pin_method": null,
     "findings": [],
     "finding_count": 0
   },
@@ -59,6 +62,10 @@
     "inspected_count": 0,
     "findings": [],
     "finding_count": 0
+  },
+  "top_level_pin_anchoring": {
+    "enabled": false,
+    "anchored_pin_count": 0
   },
   "device_parameter_coverage": [
     {
@@ -129,6 +136,13 @@
     "engine_version": "0.30.13",
     "netgen_binary": null,
     "layout_sha256": "1bc1899ad636c1bac4c903b45d7fecd99112056a2bf633cf50c13b5bd93ba692",
+    "layout_netlist_closure": [
+      {
+        "path": "examples/signoff/layout.spice",
+        "scope": "repo",
+        "sha256": "1bc1899ad636c1bac4c903b45d7fecd99112056a2bf633cf50c13b5bd93ba692"
+      }
+    ],
     "reference_sha256": "b3db003a75370b595c42edd12c525cfec7d6595b0b63fb312c1c46fd70aacb99",
     "extracted_netlist": null
   },

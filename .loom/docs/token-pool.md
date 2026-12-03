@@ -284,11 +284,15 @@ mark, so its row is `blocked`, not a frozen `exhausted` one (#14317).
 #14265, #14317).** `tokens check --ranking` (the probe path) does not blindly
 overwrite the file. When an account's previous row was `exhausted` and this
 round's row carries no probe evidence — `error` (timeout, connection, 5xx) or
-`blocked` (empty token, credential-shape mismatch, `401`), or a codex `unknown`
-while the held reset is still in the future — the previous `exhausted` row is
-written back unchanged, so one failed probe cannot shorten an active weekly
-hold to the 6h fixed cooldown. Positive evidence (`available`, `rate_limited`,
-a fresh `exhausted`) overwrites as before. Two consequences for an operator
+`blocked` (empty token, credential-shape mismatch, `401`), or an `available`
+with no 5h-utilization header (#14195), or a codex `unknown` — the last two only
+while the held reset is still in the future and within the eight-day credibility
+horizon (`MAX_WEEKLY_RESET_HORIZON_SECS`) — the previous `exhausted` row is
+written back unchanged, so one failed or header-less probe cannot shorten an
+active weekly hold to the 6h fixed cooldown. Once that reset has passed (or is
+missing, unparseable or beyond the horizon) the fresh row overwrites. Measured
+evidence (`available` with a 5h utilization, `rate_limited`, a fresh
+`exhausted`) overwrites as before. Two consequences for an operator
 reading `.ranking` directly:
 
 - **A row may be a previous round's record, and nothing on disk marks it as
@@ -297,12 +301,22 @@ reading `.ranking` directly:
   measurement view: its `probed` field says whether a request was sent in *this*
   run, and a failed round's `status`/`error` show what this round saw even when
   `.ranking` kept the older `exhausted` row.
-- **A carried row is re-measured only by a round that gets evidence.** It stays
-  until a probe of that account returns a real answer, so while a probe keeps
-  failing the `exhausted` row (with its recorded reset) persists, and the
-  selector's `exhausted` hard exclusion keeps applying to it. Carrying never
-  widens the selectable set: `error` and `blocked` are excluded or ranked after
-  every selectable status anyway.
+- **What releases a carried row depends on why it was carried.** For `error` /
+  `blocked`, the row stays until a round gets evidence for that account, so
+  while a probe keeps failing the `exhausted` row (with its recorded reset)
+  persists. For a codex `unknown` or a header-less `available`, a later probe
+  that answers the same way does **not** release it — a header-less 2xx is a
+  real answer but carries no 5h-utilization evidence — so the release is the
+  carried reset elapsing (or being missing, unparseable or beyond the eight-day
+  horizon), not the next answered probe. A round that measures (`available`
+  with a 5h utilization, `rate_limited`, a fresh `exhausted`) overwrites at
+  any time.
+  Throughout, the selector's `exhausted` hard exclusion keeps applying to the
+  carried row. Carrying never widens the selectable set, for all four carried
+  statuses: `error` and `blocked` are excluded or ranked after every selectable
+  status anyway, and for `unknown` / header-less `available` the fresh row
+  would have been selectable, so carrying the `exhausted` row can only narrow
+  the set.
 
 The carry-forward does **not** apply to an account with a standing `auth` or
 `malformed-timestamp` mark: that account's `blocked` row comes from the mark,
@@ -537,6 +551,15 @@ non-exported `LOOM_TOKEN_MODE=...`) so callers `eval` the output directly
 instead of round-tripping through a JSON parser; `--auto-unpin` runs the
 pinned-account auto-recovery pre-flight (see below) before selecting, and
 `--role <name>` supplies the prompt-cache affinity key described next.
+`--pin-account <name>` (#14981) replaces the draw with exactly that Claude
+account and fails closed (exit 78, nothing selected) when it is missing, empty,
+bad-marked or ranked exhausted/blocked: a seat-stored session resume only works
+in the account whose config dir holds the transcript. The daemon exports
+`LOOM_RESUME_ACCOUNT` / `LOOM_RESUME_SESSION_STORE` for such a resume;
+`spawn-claude.sh` passes the former as `--pin-account` (refusing a daemon that
+lacks the flag, unlike the degrading `--auto-unpin` / `--model` probes) and
+refuses a launch whose account or store differs. The flag is not env-backed, so
+`claude-wrapper.sh`'s post-failure rotation is never re-pinned.
 
 ### Prompt-cache affinity: a preference tier, off by default (issue #8146)
 
@@ -1339,8 +1362,9 @@ earlier one) and validating provider/account/exit-code before trusting it:
   spawnable no matter how many times it had already died.
 
 Both share the same log-parsing primitives
-(`sweep_registry::parse_terminal_result_after` /
-`sweep_registry::parse_token_name_after`) rather than each reimplementing
+(`sweep_registry::parse_terminal_result_in` over each surface's own bounded
+log region, and `sweep_registry::parse_token_name_after` /
+`parse_token_name_in`) rather than each reimplementing
 terminal-line parsing. If a third dispatch surface starts running the codex
 runtime, it needs its own producer wired the same way — the gate above never
 writes a hold, it only ever reads one.
@@ -2057,12 +2081,30 @@ Terminal policy is intentionally conservative:
   design (#5687).
 - `RECOVERABLE` and `SESSION_LIMIT` apply short temporary backoffs.
 - Success records freshness and clears transient counters.
-- Timeouts, fatal/configuration failures, refusals, deleted-cwd outcomes and
-  `SANDBOX_UNAVAILABLE` (#10003: the session exited 0 but its sandbox refused
-  every tool call), `SESSION_DOWN` (#10455: the session container was not
-  running) and `SESSION_MOUNT_STALE` (#10364: it was running but did not mount
-  the tick's working directory) do not poison account health. Those three also
-  record no freshness, because nothing ran.
+- Timeouts, fatal/configuration failures, refusals, deleted-cwd outcomes,
+  `SESSION_DOWN` (#10455: the session container was not running) and
+  `SESSION_MOUNT_STALE` (#10364: it was running but did not mount the tick's
+  working directory) do not poison account health. Those two also record no
+  freshness, because nothing ran.
+- `SANDBOX_UNAVAILABLE` (#10003: the session exited 0 but its sandbox refused
+  every tool call) writes nothing to `account-health.json` either, and records
+  no freshness — but on a **sweep step** (#14455) or a **role-runner tick**
+  (#14500) it is no longer invisible to selection. It writes `.sandbox-seat-hold.json` into the Codex
+  profile it ran on for `LOOM_RUNTIME_SANDBOX_HOLD_SECS` (default 1800; `0`
+  disables), and every read of the pool overlays that deadline onto the
+  **effective** health snapshot as `cooldown_until` with reason
+  `TransientFailure`, provenance `sandbox-unavailable:v1`. So it **is** a
+  possible cause of a cooling-down Codex seat: `tokens check` shows the seat
+  `rate_limited` / `transient_backoff` (or `sandbox_hold_unreadable`, status
+  `blocked`, when the hold file cannot be read), the selector rejects it with
+  `cooldown_until=<deadline>`, and a sticky `reauth_required` reason is
+  preserved while the deadline still applies. The hold is shared by every
+  workspace using that profile and clears when a later dispatch on that same
+  profile — a sweep step or a role-runner tick — records a `SUCCESS` with at
+  least one exec result that ran a command. A **role-runner tick** also arms
+  the host-wide runtime hold; a sweep step arms only the seat hold. The full
+  split is in
+  [`runtime-adapters.md` § 3. Error classification](runtime-adapters.md#3-error-classification).
 
 Capacity reporting makes no use of utilization: Status/capacity
 reports raw, enabled, healthy, cooldown, and reauth-required counts;

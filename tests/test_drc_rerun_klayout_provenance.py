@@ -51,7 +51,7 @@ def _stub_klayout(monkeypatch) -> None:
     """``klayout -v`` answers a version; any other call is a deck launch that
     writes a finding-free report."""
 
-    def fake_run(cmd, capture_output, text, timeout):
+    def fake_run(cmd, capture_output, text, timeout, *, errors=None):
         if cmd[1:] == ["-v"]:
             return fake_completed(stdout="KLayout 0.30.12\n")
         report = next(a for a in cmd if a.startswith("report=")).split("=", 1)[1]
@@ -142,7 +142,7 @@ def _divergent_host(monkeypatch) -> None:
 
     monkeypatch.setattr(_provenance, "klayout_version", lambda: "0.30.13")
     monkeypatch.setattr(
-        build_identity, "_recorded_klayout_version_expected", lambda: "0.30.12"
+        build_identity, "recorded_klayout_version_expected", lambda: "0.30.12"
     )
 
 

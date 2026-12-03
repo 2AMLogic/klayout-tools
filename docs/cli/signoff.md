@@ -558,7 +558,7 @@ the ones it can't (a spec-diff) rather than fabricate a verdict for them.
 
 Issue #1952/#1964 added an additive `power_connectivity` block to every
 `klt lvs` envelope, deliberately reported *beside* `status` rather than
-folded into it — see [`lvs.md`](lvs.md#power-ground-connectivity-issue-1952) for the
+folded into it — see [`lvs.md`](lvs.md#powerground-connectivity-issue-1952) for the
 full field table. Issue #1965 makes `klt signoff`'s `lvs` pass rule read
 that block: a check whose top-level `status` is `"match"` but whose
 `power_connectivity.status` is `"mismatch"` (a `reference.form:
@@ -566,7 +566,7 @@ that block: a check whose top-level `status` is `"match"` but whose
 net) is a **hard fail**, not a pass — matching #1952's own motivation that
 a signoff citing "gate-level LVS clean" should mean the compare *and* the
 power/ground wiring were both actually clean, per
-[`lvs.md`](lvs.md#power-ground-connectivity-issue-1952)'s guidance that a caller
+[`lvs.md`](lvs.md#powerground-connectivity-issue-1952)'s guidance that a caller
 wanting full LVS on a digital block gates on both fields.
 
 `power_connectivity.status: "unchecked"` still counts as passing — every
@@ -630,6 +630,11 @@ exception, the cell hashes to `cell_hash` in the block layout **and** in
 `rules`. Any other violation, a count that moves, or a changed hash leaves
 item 3 `unmet` (`check_failed`), with
 `detail.foundry_cell_exceptions = {"applied": false, "lapsed": [...]}`.
+A report capped by `--max-violations` (`violations_truncated: true`;
+[drc.md](drc.md)) is not gradeable — only its first N violations are
+serialized, so the dropped ones cannot be checked against the excepted
+cells — and lapses as `violations_truncated`; cite an uncapped report (or
+one capped at `N >= violation_count`) instead.
 A `--rules` subset report never qualifies. Paths resolve against the working
 directory.
 
@@ -958,6 +963,11 @@ always present, `null` included, for exactly that reason — an omitted key
 would leave the silent case silent. A verdict-changing remedy (a distinct
 `input_changed` reason, failing the item when a re-hash disagrees) is a
 deliberate follow-up, not part of this change.
+For a list-form item, `--format text` prints one
+`input CHANGED (member i of n): <label>` line for every `citations_graded[]`
+entry whose `input_verified` is `false`, the primary citation included, so a
+changed input on a later member is visible in the text report too
+(issue #8341); `true` and `null` members print nothing.
 
 ### A check that checked nothing is refused, not reported
 
@@ -2624,6 +2634,8 @@ klt signoff --attest 2 --input layout/top.gds --inventory evidence/item2-inv.jso
 
 `checks` is a non-empty list with the same entry shape as item 10 (`name`,
 `argv` run directly with no shell, optional `cwd`, `timeout_s`, `local_only`).
+`takes_candidate` is refused here (exit `1`): the stream attestation mints no
+candidate envelope to hand a command.
 Each command runs after the built-in checks and is recorded in
 `attestation.checks[]` as a `role: "audit"` command check (argv, cwd,
 `exit_status`, `passed`); any non-zero exit makes the envelope `fail` (exit
@@ -2695,8 +2707,14 @@ by `--check`, which an argv-dependent value could not be. `klt signoff
 --attest 2 --input STREAM` with no `--inventory` has nowhere to put one.
 
 Declared `argv` commands run with the tool virtualenv's `bin` directory
-removed from `PATH` when klt itself runs inside a venv (`uvx`, pipx), so a bare
-`python3` in an `argv` is the repository's interpreter, not klt's. The one
+removed from `PATH` whenever klt itself runs inside any virtualenv
+(`sys.prefix != sys.base_prefix`: `uv tool`, `uv run`, pipx, `uvx` or a plain
+`python3 -m venv`), so a bare `python3` in an `argv` never resolves to klt's
+own interpreter. The removal keys on the running interpreter alone, not on how
+it was installed: when `klayout-tools` sits in the repository's **own** `.venv`
+(`uv run klt signoff …` or `.venv/bin/klt …`), the directory removed is
+`.venv/bin` itself, and a bare `python3` falls through to the *system*
+interpreter rather than the repository's `.venv` (issue #8201). The one
 name that removal must not take is restored: a run-scoped shim directory
 holding a single `klt` symlink to the venv's entry point is prepended to the
 command's `PATH`, so a bare `klt` resolves to the very `klt` running the
@@ -2730,6 +2748,21 @@ command's interpreter already sees. Verified 2026-11-17 on klt 0.9.x
 `["python3", "-c", "import tomli_w"]` fails as above, and the same check with
 the absolute path of a separate venv that has `tomli_w` passes.
 
+An absolute interpreter path is a debugging aid, not a committed recipe.
+`checks[].argv` is recorded **verbatim** in `attestation.checks[].argv`, so the
+host path lands in the envelope: `klt env-provenance lint-envelope` then fails
+on `attestation.checks.<n>.argv.0` — `klt env-provenance scan` too when the
+path sits under a home directory ([env-provenance.md](env-provenance.md)) — and
+`klt signoff --attest 2 --check` fails the check with `error: "launch_failed"`
+on any checkout or CI runner that lacks the path. `local_only: true` avoids the
+`launch_failed` (the command is skipped, its committed outcome carried) but the
+recorded path still fails the lint. Measured 2026-11-30 on Linux (klt on main
+`30d158bf3`): a passing absolute-path check yields `violations` on
+`attestation.checks.3.argv.0` and a `home-path` leak under `scan`, and
+`--check` after that venv was removed reports `(launch_failed)`. Keep `argv`
+host-independent (`["python3", ...]`) in anything you commit, and pin the
+interpreter's *environment* instead.
+
 A third option keeps the bare `python3` in `argv`: put an **exec-wrapper**
 `python3` in a directory of your own on `PATH`, mirroring the symlink-dir
 recipe consumer READMEs give for exposing a pinned `klt`. The wrapper is a
@@ -2745,9 +2778,71 @@ the same check through the wrapper passes, and the venv's own `python3 -I`
 passes). The strip stays deliberate (#4192, #5860, #5565): klt removes only
 the tool venv's own `bin` directory from `PATH`, and the wrapper directory is
 the consumer's, so it survives — putting the venv's `bin` itself on `PATH`
-changes nothing, that being the one directory stripped. The absolute
-interpreter path remains the more explicit choice: the wrapper changes what
-every bare `python3` in the inventory means.
+changes nothing, that being the one directory stripped. The wrapper is still
+the blunter tool — it changes what every bare `python3` in the inventory
+means — but the absolute interpreter path is recorded verbatim (above), so it
+suits a one-off run, not a committed envelope.
+
+**Pinning `klayout` for item-2 regeneration and `klayout.db` checks (issue
+#8201).** The module that matters most here is `klayout` itself. The usual
+item-2 declared check — regenerate the stream under the pinned engine and
+compare bytes — needs the *same* `klayout` wheel the attesting klt resolved.
+The stream's bytes depend on the exact `klayout` that wrote them, and
+`klayout-tools` declares only a floor (`klayout>=0.30`), so an unpinned
+install resolves whatever release the index serves that day. Under the
+stripping above, a bare `python3` that falls through to the system interpreter
+has either no `klayout` (`ModuleNotFoundError`) or a different one, and the
+byte comparison then fails outright, or — when the system interpreter carries
+a different `klayout` — passes under an engine `provenance.klayout_version`
+does not describe. Read the target version first — `klayout_version` from
+`klt version --format json` on the build that will attest, or the committed
+envelope's `provenance.klayout_version`: the `klayout` the attesting klt
+resolved, which is the engine behind the bytes only when the declared
+command's own interpreter carried that same `klayout` — never
+`klayout_version_expected` (the "Recorded" case in
+[version.md](version.md#pinning-the-klayout-engine-version)) — then keep
+`checks[].argv` host-independent (`["python3", "tools/regen.py",
+"layout/top.gds"]`) and make the interpreter that bare `python3` resolves to
+carry `klayout==<version>`:
+
+- **Two environments.** Provision `klayout==<version>` in a dedicated check or
+  project venv whose `bin` sits on `PATH` ahead of the system directories, and
+  invoke klt from a *separate* tool environment pinned to the same engine:
+  `uvx --with "klayout==<version>" --from "klayout-tools==<klt_version>" klt
+  signoff --attest 2 …`, or a separate tool venv's `bin/klt`. Only the tool
+  environment's `bin` is stripped, so `python3` resolves to the project venv
+  while a bare `klt` still resolves to the attesting klt through the shim.
+- **A non-venv CI Python.** Where klt runs with
+  `sys.prefix == sys.base_prefix` — e.g. `actions/setup-python` with
+  `pip install "klayout-tools==<klt_version>" "klayout==<version>"` — `PATH`
+  is left unchanged, so the declared `python3` is still just the first
+  `python3` on the caller's `PATH`: it is the interpreter klt resolved its
+  engine in only when that is the same `python3` the packages were installed
+  into (confirm with `which python3` from the shell that runs klt).
+- **A single venv plus the exec-wrapper.** When `klayout-tools` and
+  `klayout==<version>` share one venv (the repository's own `.venv` under
+  `uv run`), put the exec-wrapper `python3` directory above on `PATH`: it
+  re-execs that venv's interpreter, whose `klayout` is the one klt resolved.
+
+Measured 2026-11-30 on Linux through `klt signoff --attest 2 --inventory`
+(klt on main `30d158bf3`, KLayout 0.30.13), regenerating a one-rectangle GDS
+with `gds2_write_timestamps` off and comparing its bytes with the committed
+stream. With klt invoked from the repository's own `.venv` and only that
+`bin` and the system directories on `PATH`, `python3 tools/regen.py` resolves
+to `/usr/bin/python3` and fails with `ModuleNotFoundError: No module named
+'klayout'` (exit `3`). With a project venv pinned to `klayout==0.30.13` ahead
+of the system directories on `PATH` and klt from a separate tool venv, the
+same bare `python3` passes with an identical GDS, a control that regenerates
+the rectangle 10 nm wider fails the byte comparison, and the committed `argv`
+stays `["python3", "tools/regen.py", "layout/top.gds"]` with `lint-envelope`
+clean — as does the exec-wrapper recipe. Nothing in klt compares the two
+engines: with `klayout==0.30.14` in the project venv and the attesting klt on
+0.30.13, a declared check asserting `klayout.__version__ == "0.30.13"` fails
+(exit `3`) — the command ran 0.30.14 while the attesting process, the only
+thing `provenance.klayout_version` measures, resolved 0.30.13. The pin is
+therefore a version *match*, not a bare `pip install klayout`. The same
+interpreter selection is reported on the 0.9.2 PyPI wheel (KLayout 0.30.14)
+in #8201.
 
 ##### Minting above the grading pin
 
@@ -2836,12 +2931,17 @@ an inventory the author did not write.
 | | `unbenched_rows`: list of `{"row": "<id>", "issue": <positive int>}` | no | one `unbenched_row` check per entry (role `row`), **passing**: the gap and its owner issue are visible to the grader, not refused. Empty/duplicate `row` or a non-positive `issue` is refused (exit `1`). Whether bench-less rows should fail T1 item 9 is a grading-policy decision this producer does not make. *First ships in 0.9.0; 0.8.0 refuses `unbenched_rows` as an unknown field.* |
 | | `pins`: `{"pdk": {"name", "revision"} \| {"none": true, "reason"}, "tools": {<tool>: <version \| {"from", "key"}>} }` | checked, not structurally required | `pdk.name` and `pdk.revision` non-empty, or, for a partition whose cold start consumes no PDK, the explicit no-PDK form `{"none": true, "reason": "<non-empty>"}` (`pin`, role `pdk`; `none` mixed with `name`/`revision`, or with an empty `reason`, fails; an absent `pdk` still fails -- silence never means "no PDK"; a `pdk` of the wrong type, e.g. a string, fails with an additive `reason` naming the type error rather than reading as missing); `tools` a non-empty map of non-empty versions (`pin`, role `tools`). A missing pin is a **failed check**, not a malformed inventory. Each of `pdk.name`, `pdk.revision` and every `tools.<tool>` value may be a **literal** (checked for shape only -- klt never compares a literal with the thing it names) or a `{"from", "key"}` **reference** resolved from a repo JSON file at attest and `--check` time (issue #5563). Starting in `klt 0.10.0`, a declared `tools.klt` is the one exception to shape-only: it also gets a `pin` check with role `tool_version` against the running build. See the item-9 example below. |
 | **10** Repo hygiene | `hygiene`: list of paths — each entry a literal path, a `{"glob": "<pattern>"}` object (schema 2), or a `{"path", "attest": "presence"\|"content"\|"yaml", "select"?}` object (mixing is fine) | yes, non-empty | each file exists (`present`, role `hygiene`); a `"presence"` entry omits `content_hash`, so content edits are not drift; a `"yaml"` entry (optional `select`, item 10 only) binds the canonical parse (`sha256-canonical-yaml-v1`), so comments and reformatting are not drift while a change to the canonical representation of the selected content is |
-| | `checks`: list of `{name, argv, cwd?, local_only?, timeout_s?}` | yes, non-empty | each exits `0` (`command`, role `audit`); `name` must be unique |
+| | `checks`: list of `{name, argv, cwd?, local_only?, takes_candidate?, timeout_s?}` | yes, non-empty | each exits `0` (`command`, role `audit`); `name` must be unique |
 
 A **command** is `{"argv": ["prog", "arg", ...], "cwd": "<repo-relative dir>", "local_only": false}`.
 `local_only` is optional (boolean, default `false`; anything else is refused,
 exit `1`). It marks a command that needs a toolchain the `--check` runner may
 not have (xschem, a PDK): see "CI usage" below.
+`takes_candidate` is optional (boolean, default `false`; anything else is
+refused, exit `1`). It marks a command that audits the committed baseline: it
+runs after every unflagged command, with the envelope being minted staged for
+it as `$KLT_ATTEST_CANDIDATE`. Item 2 refuses it. See "A command that audits
+the committed baseline" below.
 `documented_argv` is optional and accepted **only** on an item-9 `cold_start`
 (a non-empty list of non-empty strings; anything else, including the key on an
 item-1 `derived[].check`, an item-8 `envelope_checks` entry or an item-2/10
@@ -2851,6 +2951,13 @@ item-1 `derived[].check`, an item-8 `envelope_checks` entry or an item-2/10
 a string, boolean, non-positive, non-finite or larger value is refused, exit
 `1`). It raises or lowers that one command's time limit; omitted, the command
 gets the default `1800` s, the same as command-backed manifest evidence.
+Within one attestation build, consecutive executed commands with identical
+`argv`, `cwd` and effective `timeout_s` share one launch. Each declaration
+keeps its own named check and receives the same exit status or error. An
+intervening command starts a new launch, including a generator that rewrites
+an input for the next measurement. A skipped or carried `local_only` check
+supplies no result. Each new mint or check starts with a fresh launch.
+
 `argv` is run directly, never through a shell, with stdin closed. A failing
 command's merged stdout+stderr is kept as a bounded tail (last 20 lines, at most
 2048 bytes) and emitted as the failing check's additive `output_tail` string in
@@ -2881,7 +2988,9 @@ live-only; `output_tail` and `hint` are absent unless the check failed in
 this run, while `duration_s` marks every command this run launched. `cwd`
 defaults to the repository root. A command that cannot
 be launched or times out fails its check with `exit_status: null` and
-`error: "launch_failed"`/`"timeout"`.
+`error: "launch_failed"`/`"timeout"`; a `takes_candidate` command that passed
+while its own run moved the envelope it audited fails with `exit_status: 0`
+and `error: "candidate_mismatch"`.
 
 **Path rules.** Every path, including a command's `cwd`, is
 repository-relative. The repository is the nearest ancestor of the inventory
@@ -3083,6 +3192,8 @@ byte-identical output.
   },
   "provenance": {
     "klt_version": "0.9.3",
+    "klt_git_commit": "221bfd74818ba167a0e685ab8c29a9dd076f80ee",
+    "klt_reinstall_spec": "klayout-tools==0.9.3",
     "klayout_version": null,
     "pdk": null,
     "deck": null,
@@ -3658,26 +3769,27 @@ other `--attest` the command runs, and gates, at mint time.
 This makes one case circular. A check that also verifies committed evidence
 *downstream* of the item-10 envelope (a lint for record freshness, or for
 envelope-to-manifest pins) fails whenever a record citing that envelope is
-stale, and such a record cannot be re-minted until the envelope exists. There
-are three ways out:
+stale, and such a record cannot be re-minted until the envelope exists.
+**The supported flow is to let the audit see the envelope being minted**:
+mark that check `takes_candidate: true` (issue #8413). It then runs after
+every unflagged command, with the envelope `--attest` is about to write
+staged for it as `$KLT_ATTEST_CANDIDATE`, and gates exactly as before -- the
+minted envelope must equal the one the audit saw, or the attestation fails
+(see "A command that audits the committed baseline" below). Evaluating the
+project's own record against that candidate is the audit's job; `klt`
+supplies the candidate and nothing else. Reaching the fixed point by hand --
+predicting the passing envelope, committing it, and requiring the real
+`--attest` to reproduce it -- is not a supported flow.
 
-1. Keep the downstream-verifying lint out of the item-10 `checks[]` inventory
-   and run it in CI instead.
-2. Keep it in the inventory and follow the required order: mint item 10 first,
-   on a tree whose baseline still holds, then re-mint the downstream records
-   that cite the new envelope.
-3. When no such tree is left, run the record → envelope → record sequence
-   below.
-
-**Editing an inventoried file leaves no tree for way out no. 2 (issue
-#5538).** Way out no. 2 needs a moment at which the committed record still
-holds. An edit to an inventoried file (or to the inventory itself, which is
-what adding one means) removes it: the envelope must be re-minted and the
-record that cites it goes stale in the same moment. `--attest` then refuses
-to write, because the record it checks is stale, and the record cannot be
-regraded to a correct value, because it grades an envelope that has not been
-rewritten yet. Break the cycle by running the two producers in this order,
-from the deadlocked tree:
+An audit that cannot take the candidate keeps the record → envelope → record
+sequence below (issue #5538). It needs a moment at which the committed record
+still holds, and **editing an inventoried file leaves no such tree**: an edit
+to an inventoried file (or to the inventory itself, which is what adding one
+means) makes the envelope stale and the record that cites it stale in the
+same moment. `--attest` then refuses to write, because the record it checks
+is stale, and the record cannot be regraded to a correct value, because it
+grades an envelope that has not been rewritten yet. Break the cycle by
+running the two producers in this order, from the deadlocked tree:
 
 1. **Regenerate the record.** It grades the item `unmet` with
    `reason: "stale_evidence"` — the honest verdict for an envelope that has
@@ -3704,6 +3816,51 @@ Exit `3` on this shape otherwise reads like any other failing check, so a
 worded conditionally — *if* that record cites this envelope — because the
 manifest named in `argv` is deliberately not parsed; an unrelated failing
 record check therefore gets advice that is still accurate.
+
+#### A command that audits the committed baseline (`takes_candidate`, issue #8413)
+
+A command may declare `"takes_candidate": true` on an item-9 `cold_start`,
+an item-10 `checks[]` entry, an item-1 `derived[].check` or an item-8
+`envelope_checks` entry (optional boolean, default `false`; anything else is
+refused, exit `1`, naming the field). Item 2 refuses it (exit `1`). It marks
+a check that audits the *committed* baseline — one that re-hashes the
+committed envelope against the tree, or re-derives a record that pins the
+envelope's `status` / `passed_count` — and could therefore never pass while
+the envelope is being re-minted. With the flag, `--attest` mints in two
+passes:
+
+1. Every unflagged command runs as usual, once. Each flagged command is not
+   run yet; its check stands in as passed. The envelope assembled this way is
+   the **candidate**: byte for byte what `-o` would write if every flagged
+   command passed and nothing moved.
+2. The candidate's bytes are written to a run-scoped scratch file outside the
+   repository, and each flagged command runs with that file's absolute path in
+   `$KLT_ATTEST_CANDIDATE` (removed when the run ends, on success, failure
+   and timeout alike). The command reads it and evaluates its own record or
+   pin against *that* envelope. It gates exactly as before: a non-zero exit,
+   a launch failure or a timeout fails its check and the envelope (exit `3`,
+   nothing written).
+3. The envelope is assembled again, re-measuring every inventoried file, the
+   input binding and the pins *after* the flagged commands ran, and compared
+   byte for byte with the candidate. Equal: `-o` is the envelope the audit
+   saw. Different — the audit's own run moved an inventoried file — and every
+   flagged check is re-emitted with `exit_status: 0`, `passed: false` and
+   `error: "candidate_mismatch"`, so `status` is `fail` (exit `3`, nothing
+   written). A pass is only ever minted when the audit saw exactly the
+   envelope that gets written.
+
+The flag is recorded on the emitted `attestation.checks[]` entry as
+`"takes_candidate": true`, so it is part of the envelope and of `--check`
+drift; on a carried `local_only` check it is taken from the current
+inventory, like `documented_argv`, so toggling it is drift. `argv` is
+unchanged — the scratch path never enters the envelope — and an unflagged
+command never sees `KLT_ATTEST_CANDIDATE`, not even one inherited from a
+nested attest. **Execution order moves:** flagged commands run after every
+unflagged one, while declaration order inside the envelope does not. An
+inventory without the flag mints the bytes it always did. `--check` takes the
+same path and diffs the result against the committed envelope; a flagged
+`local_only` command is carried, not run, under `--check` and
+`--skip-local-only`, and takes no candidate.
 
 #### Exit codes
 
@@ -6218,7 +6375,7 @@ one electrical net — every alias is joined with `|`, e.g.
 `|`-split alias set and considers a declared supply name proven when it
 equals *any one* alias, not only when it equals the row's entire joined
 spelling — mirroring how `klt erc`'s own supply matching treats a net's
-comma-split `expanded_name()` as a label set (`_match_net_clusters`). A
+comma-split `expanded_name()` as a label set (`match_net_clusters`). A
 supply that is genuinely never paired to the reference (no alias contains
 the declared name) still renders `lvs_supply_unproven`.
 
@@ -7320,8 +7477,14 @@ pins the KLayout engine, add its `klayout==<version>` requirement to the same
 pip install.
 
 The producer writes `provenance.klt_version` and `provenance.klayout_version`
-from the running build. A newer host build would record its own provenance and
-may generate different checks or envelope fields.
+from the running build, and (issue #8347) the same `provenance.klt_git_commit`
+and `provenance.klt_reinstall_spec` build handle every `klt` report envelope
+carries — the values `klt version --format json` reports as `git_commit` and
+`reinstall_spec`, so evidence can be bound to a commit-pinned klt by commit.
+Both are `null` when the build identity is unknown (for example a tarball
+install reporting `X.Y.Z.dev0+unknown`); the spec is also `null` on a dirty
+tree. Neither is ever fabricated. A newer host build would record its own
+provenance and may generate different checks or envelope fields.
 [See `signoff_attest.py`.](https://github.com/2AMLogic/klayout-tools/blob/94950eeee19e4219d938b81cf742065bd333d750/src/klayout_tools/signoff_attest.py#L1042-L1045)
 
 Tag visibility in the installer's cache can also affect the version string

@@ -19,12 +19,7 @@ from ._common_params import (
     declare_cut_and_metal_params,
     declare_dummy_marker_params,
 )
-
-
-def _pcell_params(pcell: object, *names: str) -> list:
-    """Read declared PCell parameters by name (they are attached dynamically,
-    so a plain ``self.<name>`` is an untyped-attribute diagnostic under mypy)."""
-    return [getattr(pcell, name) for name in names]
+from ._res_array_attrs import _ResArrayAttrs
 
 
 def _series_joint_boxes(info: dict, series: bool) -> list:
@@ -32,22 +27,48 @@ def _series_joint_boxes(info: dict, series: bool) -> list:
     return [j["box_um"] for j in info["jumpers"]] if series else []
 
 
-def _declare_double_param(
-    helper: Any, name: str, description: str, *, hidden: bool = False
-) -> None:
-    """Declare a ``0.0``-default ``TypeDouble`` PCell parameter.
-
-    Takes the helper as ``Any`` so a new parameter does not grow the type
-    baseline with another untyped ``PCellDeclarationHelper`` attribute access.
-    """
-    helper.param(name, helper.TypeDouble, description, default=0.0, hidden=hidden)
-
-
 def _grow_boxes_across_axis(
     boxes: list[tuple[float, float, float, float]], extension_um: float
 ) -> list[tuple[float, float, float, float]]:
     """Grow each box by ``extension_um`` on both y sides (0.0 = unchanged)."""
     return [(x0, y0 - extension_um, x1, y1 + extension_um) for x0, y0, x1, y1 in boxes]
+
+
+def _layout_info(pcell: _ResArrayAttrs, dbu: float) -> dict[str, Any]:
+    """Lay out one serpentine body for multiple runs, or a straight unit array."""
+    if pcell.runs > 1:
+        from klayout_tools.gen_res_serpentine import _res_serpentine_layout
+
+        return _res_serpentine_layout(
+            pcell.length_um,
+            pcell.width_um,
+            pcell.spacing_um,
+            pcell.runs,
+            (pcell.end_contact_w_um, pcell.end_contact_h_um),
+            pcell.res_head_len_um,
+            pcell.res_run_grid_um or dbu,
+            pcell.res_poly_min_space_um,
+        )
+    from klayout_tools.gen import _res_array_layout
+
+    return _res_array_layout(
+        pcell.length_um,
+        pcell.width_um,
+        pcell.spacing_um,
+        pcell.num,
+        pcell.dummy,
+        pcell.rows,
+        pcell.metal_res_via_min_w_um,
+        pcell.metal_res_via_enclosure_min_um,
+        pcell.metal_res_via_space_min_um,
+        pcell.end_contact_w_um,
+        pcell.end_contact_h_um,
+        pcell.res_contact_space_um,
+        pcell.res_head_len_um,
+        pcell.res_poly_heads_only,
+        pcell.metal_res_landing_min_um,
+        pcell.metal_res_landing_grid_um,
+    )
 
 
 def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
@@ -67,11 +88,10 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         _MAX_RES_FLAVOR_LAYERS,
         _clamp_cut_boxes,
         _insert_boxes,
-        _res_array_layout,
     )
     from klayout_tools.gen_res_head import _res_flavor_mask_box_um
 
-    class _ResArrayPCell(kdb.PCellDeclarationHelper):
+    class _ResArrayPCell(_ResArrayAttrs, kdb.PCellDeclarationHelper):
         """Unit resistor/capacitor array (spike section 4's family 2): a row
         of ``num`` matched unit elements (see :func:`_res_unit_layout`) with
         ``dummy`` dummy elements at each end, per the
@@ -115,12 +135,23 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             )
             self.param(
                 "series",
-                kdb.PCellParameterDeclaration.TypeBoolean,
+                self.TypeBoolean,
                 "Join the num unit resistors end to end (R<i>_B to "
                 "R<i + 1>_A) with short local-metal jumpers so the array is "
                 "one logical series resistor; default False draws "
                 "independent units (issue #2997)",
                 default=False,
+            )
+            self.param(
+                "runs",
+                self.TypeInt,
+                "Draw ONE serpentine poly body of this many parallel runs "
+                "(an even number >= 2) joined by poly bridges, both contacted "
+                "heads on the same side, instead of straight units; "
+                "length_um is then the total body length and the cell "
+                "extracts as one device. Default 1 draws straight units "
+                "(issue #8605)",
+                default=1,
             )
             self.param(
                 "flavor",
@@ -152,7 +183,7 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             )
             self.param(
                 "snap",
-                kdb.PCellParameterDeclaration.TypeBoolean,
+                self.TypeBoolean,
                 "Poly-body only: round length_um to the nearest multiple of "
                 "the PDK manufacturing grid before drawing (default True; "
                 "the requested/realised lengths and the resistance delta are "
@@ -162,7 +193,7 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             )
             self.param(
                 "short_length",
-                kdb.PCellParameterDeclaration.TypeString,
+                self.TypeString,
                 "Poly-body only: what to do when the (snapped) length_um is "
                 "below the deck's SAB/implant minimum mask width -- 'refuse' "
                 "(default, error naming the floor) or 'lengthen' (raise to "
@@ -234,11 +265,12 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 )
                 # Issue #3000: > 0.0 grows this mask across the body axis,
                 # beyond the poly body (gf180mcu SAB, SB.9/SB.10).
-                _declare_double_param(
-                    self,
+                self.param(
                     f"res_flavor_{i}_side_extension_um",
+                    self.TypeDouble,
                     f"Extension (um) of res_flavor_{i}_layer past the body "
                     "edges across the current-flow axis -- 0.0 matches the body",
+                    default=0.0,
                     hidden=True,
                 )
             self.param(
@@ -251,12 +283,7 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 hidden=True,
             )
             declare_dummy_marker_params(self)
-            # `metal_level`'s own per-level geometry floors (issue #1639) --
-            # harness-computed from the resolved PDK family/level exactly
-            # like `cap_array`'s own `cap_top_via_min_w_um`/friends. `0.0`
-            # (the poly-body default) leaves `_res_unit_layout`'s generic
-            # CONTACT_SIZE_UM/ENCLOSURE_MARGIN_UM/MIN_SAME_LAYER_SPACING_UM
-            # geometry unchanged -- see that function's own docstring.
+            # Zero metal floors select _res_unit_layout's generic poly-body geometry.
             self.param(
                 "metal_res_via_min_w_um",
                 self.TypeDouble,
@@ -284,6 +311,24 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 default=0.0,
                 hidden=True,
             )
+            self.param(
+                "metal_res_landing_min_um",
+                self.TypeDouble,
+                "Minimum drawn side (um), in both dimensions, of metal_level's "
+                "end landing pad on the resolved PDK variant (issue #8363: "
+                "the native top-metal MT.1/MT.4 floor on gf180mcu's Metal5) "
+                "-- 0.0 leaves the generic end head unchanged",
+                default=0.0,
+                hidden=True,
+            )
+            self.param(
+                "metal_res_landing_grid_um",
+                self.TypeDouble,
+                "Manufacturing grid (um) the landing pad's edges are drawn on "
+                "(issue #8363) -- 0.0 draws them centred on the body, ungridded",
+                default=0.0,
+                hidden=True,
+            )
             # Issue #2449: rectangular precision-poly end contact (sky130
             # high/xhigh licon.1b/c = 0.19um x 2.0um); 0.0 = square cut.
             self.param(
@@ -304,26 +349,47 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             )
             # Issue #3000: gf180mcu salicide block (SAB) clearance from the
             # end contacts (SB.4); 0.0 = the generic enclosure margin.
-            _declare_double_param(
-                self,
+            self.param(
                 "res_contact_space_um",
+                self.TypeDouble,
                 "Minimum space (um) from the body-segment marker / salicide "
                 "block to the end contact -- 0.0 keeps the generic margin",
+                default=0.0,
                 hidden=True,
             )
             # Issue #5704: sky130 high/xhigh end-head extension to the PDK's
             # 2.16um precision-resistor contact-extension rule (licon.1c +
             # li.5); 0.0 = the generic enclosure-derived head.
-            _declare_double_param(
-                self,
+            self.param(
                 "res_head_len_um",
+                self.TypeDouble,
                 "Minimum end-head length (um) along the current-flow axis -- "
                 "0.0 keeps the generic enclosure-derived head",
+                default=0.0,
+                hidden=True,
+            )
+            # Issue #8605: the step a serpentine's run/gap lengths are counted
+            # in (the poly mfg grid under `snap`); 0.0 = the layout's dbu.
+            self.param(
+                "res_run_grid_um",
+                self.TypeDouble,
+                "Step (um) the serpentine run and gap lengths are counted in "
+                "-- 0.0 uses the layout database unit",
+                default=0.0,
+                hidden=True,
+            )
+            # Issue #8651: the deck's minimum poly spacing, floor of a headless gap.
+            self.param(
+                "res_poly_min_space_um",
+                self.TypeDouble,
+                "Minimum poly spacing (um) between two headless serpentine "
+                "runs -- 0.0 keeps only the requested spacing_um",
+                default=0.0,
                 hidden=True,
             )
             self.param(
                 "res_poly_heads_only",
-                self.TypeBoolean,  # type: ignore[attr-defined]
+                self.TypeBoolean,
                 "Draw poly_layer as only the two end heads (the resistive "
                 "body is the res_mark_layer segment alone, abutting them) -- "
                 "the IHP sg13g2 PCell convention (issue #2679)",
@@ -343,22 +409,7 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             li_poly = self.layout.layer(self.poly_layer)
             li_contact = self.layout.layer(self.contact_layer)
             li_metal = self.layout.layer(self.metal_layer)
-            info = _res_array_layout(
-                self.length_um,
-                self.width_um,
-                self.spacing_um,
-                self.num,
-                self.dummy,
-                self.rows,
-                self.metal_res_via_min_w_um,
-                self.metal_res_via_enclosure_min_um,
-                self.metal_res_via_space_min_um,
-                self.end_contact_w_um,
-                self.end_contact_h_um,
-                getattr(self, "res_contact_space_um"),  # noqa: B009
-                getattr(self, "res_head_len_um"),  # noqa: B009
-                self.res_poly_heads_only,  # type: ignore[attr-defined]
-            )
+            info = _layout_info(self, dbu)
             unit_boxes = info["unit"]["boxes_um"]
             all_cells = info["cells"] + info["dummy_cells"]
             for c in all_cells:
@@ -374,12 +425,11 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             # Issue #2997: series joints, on the unit end pads' layer (the
             # body layer for a metal_level resistor, whose end pad is the
             # body itself).
-            series, metal_level = _pcell_params(self, "series", "metal_level")
             _insert_boxes(
                 self.cell,
-                li_poly if metal_level else li_metal,
+                li_poly if self.metal_level else li_metal,
                 dbu,
-                _series_joint_boxes(info, series),
+                _series_joint_boxes(info, self.series),
                 0.0,
                 0.0,
             )

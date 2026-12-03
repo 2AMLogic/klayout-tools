@@ -144,48 +144,45 @@ def _print_text(report: dict) -> None:
     for diag in report["diagnostics"]:
         print(f"  diagnostic: {diag['code']} - {diag['message']}")
 
-    counterexample = report["counterexample"]
-    if counterexample is not None and "cycles" in counterexample:
+    _print_counterexample(report["counterexample"])
+    _print_artifacts(report["artifacts"])
+
+
+def _print_vectors(entry: dict, prefix: str = "") -> None:
+    """One input vector and its diverging outputs; ``prefix`` is ``"t=N "``
+    for a sequential cycle, empty for the combinational single vector."""
+    for name, value in entry["inputs"].items():
+        print(f"  {prefix}in  {name} = {value['bin']}b ({value['value']})")
+    for name in entry["diverging_outputs"]:
+        gold_entry = entry["gold_outputs"][name]
+        gate_entry = entry["gate_outputs"][name]
+        print(
+            f"  {prefix}out {name}: gold={gold_entry['bin']}b "
+            f"({gold_entry['value']})  gate={gate_entry['bin']}b "
+            f"({gate_entry['value']})"
+        )
+
+
+def _print_counterexample(counterexample: dict | None) -> None:
+    if counterexample is None:
+        return
+    print()
+    if "cycles" in counterexample:
         # "yosys-sequential" engine's own multi-cycle shape (issue #1313) --
         # see docs/cli/equiv.md's "Sequential equivalence" section.
-        print()
         first_diverging = counterexample["first_diverging_cycle"]
         print(f"counterexample (first diverging cycle: {first_diverging}):")
         for cycle in counterexample["cycles"]:
-            for name, entry in cycle["inputs"].items():
-                print(
-                    f"  t={cycle['time']} in  {name} = {entry['bin']}b "
-                    f"({entry['value']})"
-                )
-            for name in cycle["diverging_outputs"]:
-                gold_entry = cycle["gold_outputs"][name]
-                gate_entry = cycle["gate_outputs"][name]
-                print(
-                    f"  t={cycle['time']} out {name}: gold={gold_entry['bin']}b "
-                    f"({gold_entry['value']})  gate={gate_entry['bin']}b "
-                    f"({gate_entry['value']})"
-                )
-        confirmed = counterexample["confirmed_by_simulation"]
-        print(f"  confirmed_by_simulation: {confirmed}")
-        _print_cross_check(counterexample)
-    elif counterexample is not None:
-        print()
+            _print_vectors(cycle, f"t={cycle['time']} ")
+    else:
         print("counterexample:")
-        for name, entry in counterexample["inputs"].items():
-            print(f"  in  {name} = {entry['bin']}b ({entry['value']})")
-        for name in counterexample["diverging_outputs"]:
-            gold_entry = counterexample["gold_outputs"][name]
-            gate_entry = counterexample["gate_outputs"][name]
-            print(
-                f"  out {name}: gold={gold_entry['bin']}b "
-                f"({gold_entry['value']})  gate={gate_entry['bin']}b "
-                f"({gate_entry['value']})"
-            )
-        confirmed = counterexample["confirmed_by_simulation"]
-        print(f"  confirmed_by_simulation: {confirmed}")
-        _print_cross_check(counterexample)
+        _print_vectors(counterexample)
+    confirmed = counterexample["confirmed_by_simulation"]
+    print(f"  confirmed_by_simulation: {confirmed}")
+    _print_cross_check(counterexample)
 
-    artifacts = report["artifacts"]
+
+def _print_artifacts(artifacts: dict) -> None:
     print()
     print(f"script: {artifacts['script_path']}")
     if artifacts["netlist_path"]:

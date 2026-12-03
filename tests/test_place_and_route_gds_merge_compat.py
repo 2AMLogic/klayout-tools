@@ -46,3 +46,26 @@ def test_merge_gds_view_avoids_read_bytes_write_bytes(tmp_path):
     box = cell.bbox()
     assert main.dbu == 0.0005
     assert (box.width(), box.height()) == (200, 200)
+
+
+def test_merge_reads_each_layer_map_once_per_invocation(tmp_path, monkeypatch):
+    from test_place_and_route import _tie_cell_merge_inputs, _write_tie_cell_def
+
+    inputs = _tie_cell_merge_inputs(tmp_path)
+    def_path = tmp_path / "design.def"
+    _write_tie_cell_def(def_path, nets="- tied ( u_tie1 HI ) + USE SIGNAL ;\n")
+    read_map = merge._lef_net_layer_gds_map
+    calls = []
+
+    def observe(path, purposes=("NET",)):
+        calls.append((path, purposes))
+        return read_map(path, purposes)
+
+    monkeypatch.setattr(merge, "_lef_net_layer_gds_map", observe)
+    for i in range(2):
+        calls.clear()
+        result = merge._merge_def_to_gds(
+            def_path=str(def_path), out_path=str(tmp_path / f"merged-{i}.gds"), **inputs
+        )
+        assert result["def_net_names"]["single_pin_markers"] == 1
+        assert calls == [(result["path"], ("NET",)), (result["path"], ("NET", "VIA"))]

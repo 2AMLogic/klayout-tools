@@ -54,7 +54,6 @@ from klayout_tools.decks.extraction import layer_operand_leaves
 from klayout_tools.extract import (
     PARASITIC_MODEL_SCOPE,
     ExtractError,
-    _apply_size_filter,
     _describe_devices,
     _describe_matched_device_groups,
     _detect_single_terminal_nets,
@@ -70,6 +69,7 @@ from klayout_tools.extract import (
     run_extract,
 )
 from klayout_tools.extract_abstract import _abstract_pin_net_score
+from klayout_tools.extract_bipolar import _apply_size_filter
 from klayout_tools.extract_parasitics import (
     _n_squares,
     _region_n_squares,
@@ -9559,10 +9559,10 @@ def test_gf180mcu_deck_declares_dualgate_mos_flavour():
     assert [f.flavour for f in deck.mos_flavours] == [
         "10v0_asym_n",
         "10v0_asym_p",
+        "06v0_nvt",
         "06v0",
     ]
-    flavour = deck.mos_flavours[-1]
-    assert flavour.marker == (55, 0)
+    assert deck.mos_flavours[-1].marker == (55, 0)
 
 
 def _make_gf180mcu_straddling_dualgate_mos_layout() -> kdb.Layout:
@@ -13239,7 +13239,7 @@ def test_parasitics_by_layer_single_metal_level_is_one_entry(tmp_path):
 def test_parasitics_by_layer_spans_multiple_metal_levels(tmp_path):
     """Issue #1701: a net routed up through two curated metal levels
     (extending `_make_sg13g2_inverter_layout()`'s `Y` net onto Metal2, the
-    same fixture `tests/test_extract_body_nets_sg13g2.py`'s
+    same fixture `tests/test_extract_sg13g2_parasitics.py`'s
     `test_sg13g2_parasitics_metal1_metal2_report_nonzero_rc` uses) gets one
     `by_layer` entry per level (`metal0` = Metal1, `metal1` =
     Metal2), and their sum reproduces that net *object*'s scalar totals --
@@ -25545,28 +25545,6 @@ def test_canonicalize_matches_reference_for_shuffled_reports():
             ),
         )
         assert got == expected
-
-
-def test_normalized_netlist_hash_scales_roughly_linearly():
-    import time
-
-    from klayout_tools.extract import normalized_netlist_sha256
-
-    def timed(n_nets: int) -> float:
-        devices = [
-            {"name": f"M{i}", "nets": {"D": f"\\${i}", "G": f"\\${(i + 1) % n_nets}"}}
-            for i in range(n_nets)
-        ]
-        nets = [{"name": f"\\${i}", "net_id": i} for i in range(n_nets)]
-        start = time.perf_counter()
-        normalized_netlist_sha256(devices, nets)
-        return time.perf_counter() - start
-
-    small = min(timed(3000) for _ in range(5))
-    large = min(timed(12000) for _ in range(5))
-    # 4x the nets: ~4x when linear, ~16x when quadratic. The bound sits between
-    # the two, loose enough to absorb shared-runner noise (issue #3610).
-    assert large < small * 12, (small, large)
 
 
 # --progress / `timing` (issue #3181) ----------------------------------------

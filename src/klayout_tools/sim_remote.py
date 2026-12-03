@@ -79,6 +79,9 @@ if TYPE_CHECKING:
 # Fleet shard/merge engine (Epic #375 Phase 1A, #376) -- pure logic, no AWS
 # --------------------------------------------------------------------------- #
 
+#: One shard's ``(corners, engine_version, remote_environment)`` triple.
+ShardResult = tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]
+
 #: The callable a shard's slice of the expanded unit list is handed to,
 #: returning that shard's own ``(corners, engine_version,
 #: remote_environment)`` triple -- exactly the shape a :data:`_BACKENDS`
@@ -90,10 +93,7 @@ if TYPE_CHECKING:
 #: `local`/`local-parallel` (they consume ``corner_points`` directly, with
 #: no separate "request document" to slice) and is why `hosts > 1` already
 #: works end to end for those two backends without any new AWS-facing code.
-ShardRunner = Callable[
-    [list["CornerPoint"]],
-    tuple[list[dict[str, Any]], str | None, dict[str, Any] | None],
-]
+ShardRunner = Callable[[list["CornerPoint"]], ShardResult]
 
 
 def _shard_corner_points(
@@ -319,6 +319,7 @@ def _run_sharded(
     measurements_spec: list[dict[str, Any]],
     max_concurrent: int | None = None,
     on_interrupt: Callable[[BaseException], str | None] | None = None,
+    shards: list[list[CornerPoint]] | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """The fleet shard/merge engine: slice ``corner_points`` into ``hosts``
     contiguous shards (:func:`_shard_corner_points`), run each shard through
@@ -347,6 +348,9 @@ def _run_sharded(
     interrupt it absorbs yields the partial merge, every unfinished shard
     reported lost with the hook's reason.
 
+    ``shards`` (issue #8440) replaces the ``hosts``-way slicing with a grouping
+    the caller holds (an ``--attach`` shard map's); the merge follows its order.
+
     ``engine_version`` is derived the same "last non-``None`` wins, in
     corner-list order" way every backend already computes it -- shards are
     visited in shard order (itself global-unit order, since shards are
@@ -363,21 +367,17 @@ def _run_sharded(
     """
     from .sim import _shard_corner_points
 
-    shards = _shard_corner_points(corner_points, hosts)
+    shards = _shard_corner_points(corner_points, hosts) if shards is None else shards
 
-    def _run_one(
-        shard_points: list[CornerPoint],
-    ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
+    def _run_one(shard_points: list[CornerPoint]) -> ShardResult:
         if not shard_points:
             return [], None, None
         return shard_runner(shard_points)
 
-    results: list[
-        tuple[list[dict[str, Any]], str | None, dict[str, Any] | None] | None
-    ] = [None] * len(shards)
+    results: list[ShardResult | None] = [None] * len(shards)
     lost_reasons: list[str | None] = [None] * len(shards)
 
-    workers = max(1, hosts)
+    workers = max(1, len(shards))
     if max_concurrent is not None:
         workers = min(workers, max(1, max_concurrent))
     with ThreadPoolExecutor(max_workers=workers) as pool:

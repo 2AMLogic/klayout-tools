@@ -199,19 +199,6 @@ def _components(net_name: str | None) -> set[str]:
     }
 
 
-#: One layout-side ``inductor2`` as :func:`collect_inductor_rows` sees it:
-#: plain data, so the detection rule is testable without klayout objects.
-INDUCTOR_ROW_KEYS = (
-    "circuit",
-    "device",
-    "reference_device",
-    "pair_ok",
-    "t1_net",
-    "t2_net",
-    "reference_t1_net",
-)
-
-
 def _winding_net(device: Any, suffix: str) -> str | None:
     """Name of the net on ``device``'s winding terminal ``_<suffix>``
     (``inductor_1``/``inductor_2``; ``_sub`` ignored). ``None`` when the
@@ -225,12 +212,11 @@ def _winding_net(device: Any, suffix: str) -> str | None:
 
 
 def collect_inductor_rows(xref: Any) -> list[dict[str, Any]]:
-    """Walk ``xref`` and return one plain-data row (see
-    :data:`INDUCTOR_ROW_KEYS`) per paired circuit pair's layout-side
-    ``inductor``-class device: the device labels, whether the device pair
-    compared OK, the two winding-terminal net names, and the paired
-    reference device's first winding-terminal net name (``None`` when the
-    pair carries no reference device -- an unpaired layout device cannot
+    """Walk ``xref`` and return one plain-data row per paired circuit pair's
+    layout-side ``inductor``-class device: the device labels, whether the
+    device pair compared OK, the two winding-terminal net names, and the
+    paired reference device's first winding-terminal net name (``None`` when
+    the pair carries no reference device -- an unpaired layout device cannot
     be judged against the reference convention and is skipped by the
     detection rule)."""
     from .lvs_runset_findings import _device_label, _name, _paired_ok

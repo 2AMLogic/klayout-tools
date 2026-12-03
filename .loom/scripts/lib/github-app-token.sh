@@ -42,6 +42,12 @@
 # entry points are never even invoked with real work to do -- byte-identical
 # behavior to a host that has never heard of this feature.
 #
+# A config the resolver could not read is NOT that case (#15873): the loader
+# returns the resolver's own status (never 1), `github_app_configured`
+# propagates it, and the CLI reports it as `error` with the reason, so a
+# broken config read never passes for "no App configured" and falls back to
+# ambient -- a personal -- auth.
+#
 # # Secret handling
 #
 # - The private key is read only by `openssl` (as a `-sign` keyfile argument);
@@ -111,6 +117,22 @@ _GH_APP_LAST_ERROR=""
 GITHUB_APP_INSTALLATION_ID=""
 GITHUB_APP_TOKEN_EXPIRES_AT=""
 
+# The read half of config-resolver.sh's dotted-path getter, run on a config
+# that is already resolved: the same `try getpath` (a path through a
+# non-object reads as absent), the same null-or-absent -> empty, and `-r`, so
+# every scalar comes out exactly as the getter prints it (#15895).
+# shellcheck disable=SC2016  # jq expands $path / $dotted, never bash
+_GH_APP_CFG_READ_FILTER='
+  ($dotted | split(".")) as $path
+  | try getpath($path) catch null
+  | if . == null then empty else . end'
+
+# _github_app_cfg_read <appId|privateKeyPath> -> stdin: a resolved effective
+# config; stdout: forge.githubApp.<key>, read the way the getter would read it.
+_github_app_cfg_read() {
+  jq -r --arg dotted "forge.githubApp.$1" "$_GH_APP_CFG_READ_FILTER"
+}
+
 # _github_app_load_config [owner] -> resolves _GH_APP_ID / _GH_APP_KEY_PATH
 # from env (highest precedence) or config (forge.githubApp.appId /
 # forge.githubApp.privateKeyPath), matching the #4061 GiteaConfig precedence
@@ -127,6 +149,16 @@ GITHUB_APP_TOKEN_EXPIRES_AT=""
 # sides pick the same App for the same config.
 # `_GH_APP_OWNER` remembers the owner so a later `github_app_configured` call
 # from inside the token flow (JWT signing) resolves the same App.
+#
+# A failed config resolve (jq itself) returns the resolver's status -- never
+# 1 (a resolver status of 1 is mapped to 2, #16021) -- with
+# `_GH_APP_LAST_ERROR` naming it (#15873). Before, the resolve was
+# piped straight into jq, so a failure left `writer` empty and both keys empty
+# too: `github_app_configured` then reported "not configured", which every
+# caller takes as "fall back to ambient (a personal) auth" -- the #15793
+# consequence. The two keys are read from the resolved `$cfg` the same way
+# (#15895): a failed read sets the reason and returns non-zero -- never 1 --
+# before `github_app_configured` can read the empty values as "not configured".
 _GH_APP_OWNER=""
 _github_app_load_config() {
   _GH_APP_OWNER="${1:-}"
@@ -134,11 +166,22 @@ _github_app_load_config() {
   _GH_APP_KEY_PATH="${LOOM_GITHUB_APP_KEY_PATH:-}"
 
   if [[ ( -z "$_GH_APP_ID" || -z "$_GH_APP_KEY_PATH" ) ]] && command -v jq >/dev/null 2>&1; then
-    local root
+    local root cfg rc=0
     root="$(_github_app_config_root)"
+    # The explicit `|| rc=$?` keeps the failure fatal when the caller tests
+    # github_app_configured in an `if`/`||` context (errexit suspended).
+    cfg=$(loom_resolve_config_checked "$root" "github-app-token") || rc=$?
+    if [[ "$rc" -ne 0 ]]; then
+      _GH_APP_LAST_ERROR="config resolution failed (rc=$rc) for $root; resync .loom/scripts or check jq"
+      # 1 is "not configured" to every caller -- the ambient-auth fallback
+      # (#15873) -- and a failed resolve must never arrive as that, whatever
+      # jq exited with (#16021). The message keeps the resolver's own status.
+      [[ "$rc" -ne 1 ]] || rc=2
+      return "$rc"
+    fi
     if [[ -n "$_GH_APP_OWNER" && -z "$_GH_APP_ID" && -z "$_GH_APP_KEY_PATH" ]]; then
       local writer
-      writer="$(loom_resolve_config "$root" | jq -r --arg owner "$_GH_APP_OWNER" '
+      writer="$(printf '%s\n' "$cfg" | jq -r --arg owner "$_GH_APP_OWNER" '
         def trim: gsub("^\\s+|\\s+$"; "");
         try ((.forge.identities.writers // [])
           | if type == "array" then . else [] end
@@ -161,11 +204,26 @@ _github_app_load_config() {
         return 0
       fi
     fi
+    # One resolve serves the whole function: the getter would merge the tier
+    # chain again for each key, and when jq failed inside it the status came
+    # back non-zero with no reason set -- the CLI envelope said "error" with
+    # an empty message (#15895).
+    local read_key="" read_rc=0
     if [[ -z "$_GH_APP_ID" ]]; then
-      _GH_APP_ID="$(loom_config_get "$root" "forge.githubApp.appId" "")"
+      read_key="appId"
+      _GH_APP_ID="$(printf '%s\n' "$cfg" | _github_app_cfg_read "$read_key")" || read_rc=$?
     fi
-    if [[ -z "$_GH_APP_KEY_PATH" ]]; then
-      _GH_APP_KEY_PATH="$(loom_config_get "$root" "forge.githubApp.privateKeyPath" "")"
+    if [[ "$read_rc" -eq 0 && -z "$_GH_APP_KEY_PATH" ]]; then
+      read_key="privateKeyPath"
+      _GH_APP_KEY_PATH="$(printf '%s\n' "$cfg" | _github_app_cfg_read "$read_key")" || read_rc=$?
+    fi
+    if [[ "$read_rc" -ne 0 ]]; then
+      _GH_APP_LAST_ERROR="reading forge.githubApp.${read_key} from the resolved config failed (rc=$read_rc) for $root; check jq"
+      # 1 is "not configured" to every caller -- the ambient-auth fallback
+      # (#15873) -- and a failed read must never arrive as that, whatever jq
+      # exited with.
+      [[ "$read_rc" -ne 1 ]] || read_rc=2
+      return "$read_rc"
     fi
   fi
 }
@@ -175,8 +233,13 @@ _github_app_load_config() {
 # reason in $_GH_APP_LAST_ERROR. This is the single gate every production
 # entry point checks before doing any work -- absent config is NOT an error,
 # just "fall back to ambient auth" (the load-bearing default, #4430 AC1).
+#
+# Status 1 is that fallback case and nothing else. A failed config resolve is
+# NOT "absent config": the loader's own status (never 1) propagates, so a
+# caller testing for "not configured" does not take the ambient-auth path on
+# a config it could not read (#15873).
 github_app_configured() {
-  _github_app_load_config "${1:-}"
+  _github_app_load_config "${1:-}" || return $?
   if [[ -z "$_GH_APP_ID" ]]; then
     _GH_APP_LAST_ERROR="github app not configured (set LOOM_GITHUB_APP_ID or forge.githubApp.appId)"
     return 1
@@ -227,7 +290,8 @@ _github_app_b64url_decode_to_file() {
 
 # github_app_jwt -> mints a fresh RS256 JWT on stdout using the configured
 # app id + private key. Returns 1 (with $_GH_APP_LAST_ERROR set) when not
-# configured or signing fails. Pure/local -- no network call, so this is
+# configured or signing fails, and the resolver's own status when the config
+# could not be resolved (#15873). Pure/local -- no network call, so this is
 # fully unit-testable with a throwaway keypair (test-github-app-token.sh).
 #
 # `iat` is backdated 60s to tolerate clock skew between this host and
@@ -236,9 +300,7 @@ _github_app_b64url_decode_to_file() {
 # out, inside GitHub's 10-minute ceiling with headroom for the request
 # round-trip.
 github_app_jwt() {
-  if ! github_app_configured "$_GH_APP_OWNER"; then
-    return 1
-  fi
+  github_app_configured "$_GH_APP_OWNER" || return $?
 
   local now iat exp header payload header_b64 payload_b64 signing_input signature_b64
   now=$(date +%s)
@@ -454,12 +516,29 @@ _gh_app_capture() {
   "$@" 2>/dev/null && printf '\nok' || printf '\nerr\n%s' "$_GH_APP_LAST_ERROR"
 }
 
+# _gh_app_emit_unconfigured <rc> -> the envelope for a failed
+# github_app_configured. Status 1 is the fallback-first "not configured" case
+# (#4430): no App anywhere, the daemon uses ambient auth. Any other status is
+# a config-resolution failure (#15873) and goes out as "error" with its
+# reason, so the daemon does not read "could not read the config" as "no App
+# configured" and silently fall back to a personal token. Envelope keys and
+# bytes for the status-1 case are unchanged.
+_gh_app_emit_unconfigured() {
+  local status="error"
+  if [[ "$1" -eq 1 ]]; then
+    status="not_configured"
+  fi
+  jq -cn --arg status "$status" --arg message "$_GH_APP_LAST_ERROR" '{status:$status, message:$message}'
+}
+
 # github_app_get_token <owner/repo> [force] -> echoes a valid installation
 # token on stdout, minting or reusing the cache as needed. On success also sets
 # GITHUB_APP_INSTALLATION_ID and GITHUB_APP_TOKEN_EXPIRES_AT (non-secret).
 # Returns 1 (with $_GH_APP_LAST_ERROR set) on any failure -- callers MUST
 # treat that as "fall back to ambient auth", not a hard error (#4430 AC:
-# expired/revoked/unreadable key falls back rather than hard-failing).
+# expired/revoked/unreadable key falls back rather than hard-failing) -- and
+# the resolver's own status (never 1) when the config could not be read
+# (#15873), which is not a fallback case.
 #
 # A non-empty second argument (`force`) BYPASSES the token cache and always
 # mints (#6074). An installation token is minted with the permissions the
@@ -477,13 +556,11 @@ github_app_get_token() {
   local owner="${nwo%%/*}"
   if [[ -z "$owner" || "$owner" == "$nwo" ]]; then
     # Keep the legacy ordering: an unconfigured host reports "not configured".
-    github_app_configured || return 1
+    github_app_configured || return $?
     _GH_APP_LAST_ERROR="expected owner/repo, got '${nwo}'"
     return 1
   fi
-  if ! github_app_configured "$owner"; then
-    return 1
-  fi
+  github_app_configured "$owner" || return $?
 
   local installation_id captured
   installation_id=$(cat "$(_github_app_installation_cache_path "$owner")" 2>/dev/null || echo "")
@@ -576,11 +653,13 @@ if [[ "${BASH_SOURCE[0]:-$0}" == "${0}" ]]; then
   _gh_app_cmd="${1:-}"
   case "$_gh_app_cmd" in
     status)
-      if github_app_configured; then
+      _gh_app_cfg_rc=0
+      github_app_configured || _gh_app_cfg_rc=$?
+      if [[ "$_gh_app_cfg_rc" -eq 0 ]]; then
         jq -cn --arg app_id "$_GH_APP_ID" --arg key_path "$_GH_APP_KEY_PATH" \
           '{status:"configured", app_id:$app_id, key_path:$key_path}'
       else
-        jq -cn --arg message "$_GH_APP_LAST_ERROR" '{status:"not_configured", message:$message}'
+        _gh_app_emit_unconfigured "$_gh_app_cfg_rc"
       fi
       ;;
     get-token)
@@ -599,8 +678,10 @@ if [[ "${BASH_SOURCE[0]:-$0}" == "${0}" ]]; then
         jq -cn '{status:"error", message:"owner/repo argument required"}'
         exit 0
       fi
-      if ! github_app_configured "${_nwo%%/*}"; then
-        jq -cn --arg message "$_GH_APP_LAST_ERROR" '{status:"not_configured", message:$message}'
+      _gh_app_cfg_rc=0
+      github_app_configured "${_nwo%%/*}" || _gh_app_cfg_rc=$?
+      if [[ "$_gh_app_cfg_rc" -ne 0 ]]; then
+        _gh_app_emit_unconfigured "$_gh_app_cfg_rc"
         exit 0
       fi
       # `github_app_get_token` sets GITHUB_APP_INSTALLATION_ID /
@@ -650,8 +731,10 @@ if [[ "${BASH_SOURCE[0]:-$0}" == "${0}" ]]; then
         jq -cn '{status:"error", message:"owner/repo argument required"}'
         exit 0
       fi
-      if ! github_app_configured "${_nwo%%/*}"; then
-        jq -cn --arg message "$_GH_APP_LAST_ERROR" '{status:"not_configured", message:$message}'
+      _gh_app_cfg_rc=0
+      github_app_configured "${_nwo%%/*}" || _gh_app_cfg_rc=$?
+      if [[ "$_gh_app_cfg_rc" -ne 0 ]]; then
+        _gh_app_emit_unconfigured "$_gh_app_cfg_rc"
         exit 0
       fi
       # #5401 pattern, with the #14680-review fix: the function must run in

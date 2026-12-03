@@ -14,12 +14,11 @@ into a LEF abstract OpenROAD can place as a hard macro
 (``klt place-and-route``, #425) alongside its own standard cells.
 
 Reuses ``socket_check.py``'s own descriptor loader/validator
-(``_load_descriptor``) rather than duplicating ~150 lines of shape
-validation -- an intentional cross-module import of a private helper, the
-same precedent ``gen_compose.py`` already set importing ``gen.py``'s
-``_PDK_ROLE_LAYERS``/``_pdk_family`` (each verb module stays self-contained
-for *its own* logic, but a shared, already-tested validator is reused rather
-than copy-pasted).
+(:func:`klayout_tools.socket_check.load_socket_descriptor`) rather than
+duplicating ~150 lines of shape validation -- a public cross-module import
+under the ``lef_abstract -> socket_check`` group edge (each verb module stays
+self-contained for *its own* logic, but a shared, already-tested validator is
+reused rather than copy-pasted).
 
 Translation from socket descriptor to LEF ``MACRO``
 ------------------------------------------------------
@@ -90,13 +89,12 @@ from .lef_abstract_no_layout import (
     resolve_dbu_um,
     resolve_tech_context,
 )
+from .lef_abstract_pins import group_pins_by_name, unroutable_pins
 from .lef_abstract_resource import resolve_obs_regions, routing_resource
 from .socket_check import (
-    GROUND_NAME_TOKENS,
-    POWER_NAME_TOKENS,
     SocketCheckError,
-    _load_descriptor,
     classify_pin_by_name,
+    load_socket_descriptor,
 )
 
 #: Bumped only on a non-additive (breaking) change to this command's own
@@ -109,14 +107,6 @@ from .socket_check import (
 #: ``provenance.input`` layout can be re-verified by `klt signoff` from any
 #: checkout. ``socket`` and ``output`` stay plain strings.
 SCHEMA_VERSION = 2
-
-#: The supply-pin name heuristic (``_GROUND_TOKENS``/``_POWER_TOKENS``) and
-#: :func:`_classify_pin` live in :mod:`klayout_tools.socket_check` since
-#: issue #2839 (as :func:`~klayout_tools.socket_check.classify_pin_by_name`),
-#: so `klt socket-check`'s ``power_ports`` check and this command's emitted
-#: ``PIN USE`` share one classification and can never disagree.
-_GROUND_TOKENS = GROUND_NAME_TOKENS
-_POWER_TOKENS = POWER_NAME_TOKENS
 
 #: Fallback synthesized-pin square size (micrometres) when neither the
 #: descriptor's ``width_um``/``height_um`` nor a resolved tech-LEF routing
@@ -181,7 +171,7 @@ def run_lef_abstract(
         top_cell = resolve_top_cell(layout, top, LefAbstractError, path=layout_path)
 
     try:
-        descriptor = _load_descriptor(socket_path)
+        descriptor = load_socket_descriptor(socket_path)
     except SocketCheckError as exc:
         raise LefAbstractError(str(exc)) from exc
 
@@ -227,7 +217,6 @@ def run_lef_abstract(
         origin_y_dbu=origin_y_dbu,
         width_dbu=round(width_um / dbu_um),
         height_dbu=round(height_um / dbu_um),
-        dbu_um=dbu_um,
         obs_mode=obs_mode,
     )
     obs_report = [
@@ -235,6 +224,10 @@ def run_lef_abstract(
         for name, region in sorted(obs_regions.items())
     ]
 
+    try:
+        pin_groups = group_pins_by_name(pins_report)
+    except ValueError as exc:  # issue #8336: same-named pins that disagree
+        raise LefAbstractError(str(exc)) from exc
     _write_lef(
         output_path=output_path,
         macro_name=macro_name,
@@ -242,7 +235,7 @@ def run_lef_abstract(
         symmetry=symmetry or [],
         width_um=width_um,
         height_um=height_um,
-        pins=pins_report,
+        pin_groups=pin_groups,
         obs=obs_report,
     )
 
@@ -295,7 +288,7 @@ def run_lef_abstract(
             for pin in pins_report
         ],
         "pin_count": len(pins_report),
-        "unroutable_pins": _unroutable_pins(pins_report, descriptor["pins"]),
+        "unroutable_pins": unroutable_pins(pins_report),
         "obs_mode": obs_mode,
         "obs": [
             {"layer": layer_name, "shape_count": len(shapes)}
@@ -575,23 +568,6 @@ def _warn_oversize_pin_rects(
             )
 
 
-def _unroutable_pins(
-    pins_report: list[dict[str, Any]], descriptor_pins: list[dict[str, Any]]
-) -> list[dict[str, Any]]:
-    """Issue #464's top-level ``unroutable_pins[]`` echo: every emitted pin
-    with ``geometry_source: "none"`` (no ``PORT`` at all), paired with its
-    original *declared* GDS ``(layer, datatype)`` -- the same information
-    the per-pin ``warnings[]`` string already reports in prose, promoted to
-    a structured, programmatically-checkable field. Name-sorted, matching
-    ``pins_report``'s own sort order."""
-    descriptor_layer_by_name = {pin["name"]: pin["layer"] for pin in descriptor_pins}
-    return [
-        {"name": pin["name"], "layer": list(descriptor_layer_by_name[pin["name"]])}
-        for pin in pins_report
-        if pin["geometry_source"] == "none"
-    ]
-
-
 def _pin_classification(pin: dict[str, Any]) -> tuple[str, str]:
     direction = pin.get("direction")
     use = pin.get("use")
@@ -690,7 +666,7 @@ def _write_lef(
     symmetry: list[str],
     width_um: float,
     height_um: float,
-    pins: list[dict[str, Any]],
+    pin_groups: list[list[dict[str, Any]]],
     obs: list[tuple[str, list[dict[str, Any]]]],
 ) -> None:
     lines: list[str] = [
@@ -707,18 +683,16 @@ def _write_lef(
     if symmetry:
         lines.append(f"  SYMMETRY {' '.join(symmetry)} ;")
 
-    for pin in pins:
-        lines.append(f"  PIN {pin['name']}")
-        lines.append(f"    DIRECTION {pin['direction']} ;")
-        lines.append(f"    USE {pin['use']} ;")
-        if pin["rects_um"]:
-            lines.append("    PORT")
-            lef_layer = pin["lef_layer"]
-            lines.append(f"      LAYER {lef_layer} ;")
-            for x0, y0, x1, y1 in pin["rects_um"]:
-                lines.append(_rect_line(x0, y0, x1, y1))
+    for group in pin_groups:
+        name = group[0]["name"]
+        lines.append(f"  PIN {name}")
+        lines.append(f"    DIRECTION {group[0]['direction']} ;")
+        lines.append(f"    USE {group[0]['use']} ;")
+        for pin in (pin for pin in group if pin["rects_um"]):
+            lines += ["    PORT", f"      LAYER {pin['lef_layer']} ;"]
+            lines += [_rect_line(*rect) for rect in pin["rects_um"]]
             lines.append("    END")
-        lines.append(f"  END {pin['name']}")
+        lines.append(f"  END {name}")
 
     for lef_layer, shapes in obs:
         if not shapes:

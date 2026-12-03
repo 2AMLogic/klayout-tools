@@ -9,14 +9,19 @@ from __future__ import annotations
 from typing import Any
 
 from ._jsonnum import is_finite_number
-from ._paths import _resolve_relative
+from ._paths import resolve_relative
 from ._request_fields import check_known_fields
 from .gen_compose_base import GenComposeError
+from .gen_compose_port_access import _parse_layer_pair
 
 #: Top-level request fields (``schema`` is accepted by ``check_known_fields``).
 _KNOWN_FIELDS = ("layout", "pdk", "routing", "nets", "options")
 
 _OVERLAP_CHECKS = ("report",)
+
+_LABEL_KEYS = ("label", "layers", "access")
+_POSITION_KEYS = ("x_um", "y_um", "layer")
+_PIN_KEYS = ("cell",) + _LABEL_KEYS + ("direction_deg",) + _POSITION_KEYS
 
 
 class RouteError(Exception):
@@ -63,12 +68,19 @@ def _check_keys(raw: dict[str, Any], known: tuple[str, ...], where: str) -> None
 # --- request parsing ----------------------------------------------------------
 
 
-def _parse_pin(raw: Any, where: str) -> dict[str, Any]:
+def _parse_direction(pin: dict[str, Any], where: str) -> int | None:
+    direction = pin.get("direction_deg")
+    if direction is not None and (
+        not is_finite_number(direction)
+        or float(direction) not in (0.0, 90.0, 180.0, 270.0)
+    ):
+        raise RouteError(f"{where}.direction_deg must be one of 0, 90, 180, 270")
+    return None if direction is None else int(direction)
+
+
+def _parse_label_pin(pin: dict[str, Any], cell: str, where: str) -> dict[str, Any]:
     from .gen_compose_port_access import parse_ports_from_labels
 
-    pin = _require_object(raw, where)
-    _check_keys(pin, ("cell", "label", "layers", "access", "direction_deg"), where)
-    cell = _require_str(pin, "cell", where)
     label = _require_str(pin, "label", where)
     name: Any = label
     if pin.get("access") is not None:
@@ -80,18 +92,74 @@ def _parse_pin(raw: Any, where: str) -> dict[str, Any]:
     except GenComposeError as exc:
         raise RouteError(str(exc)) from exc
     assert spec is not None
-    direction = pin.get("direction_deg")
-    if direction is not None and (
-        not is_finite_number(direction)
-        or float(direction) not in (0.0, 90.0, 180.0, 270.0)
-    ):
-        raise RouteError(f"{where}.direction_deg must be one of 0, 90, 180, 270")
     return {
         "cell": cell,
         "label": label,
         "spec": spec,
-        "direction_deg": None if direction is None else int(direction),
+        "direction_deg": _parse_direction(pin, where),
+        "port_key": label,
     }
+
+
+def _parse_position_pin(pin: dict[str, Any], cell: str, where: str) -> dict[str, Any]:
+    for key in ("x_um", "y_um"):
+        if not is_finite_number(pin.get(key)):
+            raise RouteError(
+                f"{where}.{key} is required (a finite number, um in the cell's "
+                "own frame)"
+            )
+    layer = pin.get("layer")
+    if layer is not None:
+        try:
+            layer = _parse_layer_pair(layer, f"{where}.layer")
+        except GenComposeError as exc:
+            raise RouteError(str(exc)) from exc
+    x_um, y_um = float(pin["x_um"]), float(pin["y_um"])
+    return {
+        "cell": cell,
+        "x_um": x_um,
+        "y_um": y_um,
+        "layer": layer,
+        "direction_deg": _parse_direction(pin, where),
+        "port_key": f"({x_um!r}, {y_um!r})",
+    }
+
+
+def _parse_pin(raw: Any, where: str) -> dict[str, Any]:
+    """One ``pins[]`` entry (#8241): either a *label pin* (``label`` with the
+    ``ports_from_labels`` ``layers``/``access``) or a *position pin*
+    (``x_um``/``y_um`` in the named cell's own frame, on an optional deck
+    metal ``layer``) -- never a mix. Both name a ``cell`` and may carry
+    ``direction_deg``, and both get a ``port_key``: the label text, or the
+    position, which is the pin's name on its block."""
+    pin = _require_object(raw, where)
+    _check_keys(pin, _PIN_KEYS, where)
+    cell = _require_str(pin, "cell", where)
+    label_keys = [key for key in _LABEL_KEYS if pin.get(key) is not None]
+    position_keys = [key for key in _POSITION_KEYS if pin.get(key) is not None]
+    if label_keys and position_keys:
+        raise RouteError(
+            f"{where} mixes label field(s) {', '.join(label_keys)} with position "
+            f"field(s) {', '.join(position_keys)} -- a pin is either a label "
+            f"({', '.join(_LABEL_KEYS)}) or a position ({', '.join(_POSITION_KEYS)})"
+        )
+    if position_keys:
+        return _parse_position_pin(pin, cell, where)
+    return _parse_label_pin(pin, cell, where)
+
+
+def _disambiguate_port_keys(nets: list[dict[str, Any]]) -> None:
+    """Keep every position pin's port name clear of every label pin's: a
+    label spelled exactly like a position key pushes that key off it."""
+    labels = {pin["port_key"] for net in nets for pin in net["pins"] if "label" in pin}
+    for net in nets:
+        for pin in net["pins"]:
+            if "label" in pin:
+                continue
+            key = pin["port_key"]
+            while key in labels:
+                key = f"@{key}"
+            pin["port_key"] = key
 
 
 def parse_request(request: Any, request_dir: str) -> dict[str, Any]:
@@ -100,7 +168,7 @@ def parse_request(request: Any, request_dir: str) -> dict[str, Any]:
 
     layout = _require_object(request.get("layout"), "request.layout")
     _check_keys(layout, ("gds_path", "top_cell"), "request.layout")
-    gds_path = _resolve_relative(
+    gds_path = resolve_relative(
         _require_str(layout, "gds_path", "request.layout"), request_dir
     )
     top_cell = layout.get("top_cell")
@@ -131,11 +199,8 @@ def parse_request(request: Any, request_dir: str) -> dict[str, Any]:
             raise RouteError(f"request.nets contains duplicate net '{name}'")
         seen.add(name)
         raw_pins = net.get("pins")
-        if not isinstance(raw_pins, list) or len(raw_pins) != 2:
-            raise RouteError(
-                f"{where}.pins must have exactly two pins (slice 1 routes "
-                "two-pin nets only)"
-            )
+        if not isinstance(raw_pins, list) or len(raw_pins) < 2:
+            raise RouteError(f"{where}.pins must have at least two pins")
         nets.append(
             {
                 "net": name,
@@ -145,6 +210,7 @@ def parse_request(request: Any, request_dir: str) -> dict[str, Any]:
                 ],
             }
         )
+    _disambiguate_port_keys(nets)
 
     options = _require_object(request.get("options", {}), "request.options")
     _check_keys(options, ("overlap_check", "output"), "request.options")
@@ -165,5 +231,5 @@ def parse_request(request: Any, request_dir: str) -> dict[str, Any]:
         "layer_role": layer_role,
         "width_um": float(width_um),
         "nets": nets,
-        "output": None if output is None else _resolve_relative(output, request_dir),
+        "output": None if output is None else resolve_relative(output, request_dir),
     }

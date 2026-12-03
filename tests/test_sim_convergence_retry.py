@@ -114,6 +114,26 @@ def test_nonconvergence_unit_is_retried_with_same_seeds(tmp_path, monkeypatch):
     assert len(seeds) == 1
 
 
+def test_fail_on_diagnostic_naming_convergence_retry_is_rejected(tmp_path, monkeypatch):
+    """Issue #8552: the retry record is attached after the unit is graded
+    (the retried unit above grades `pass` with the warning present), so
+    naming it in `options.fail_on_diagnostic` was accepted and inert. It is
+    now an application error."""
+    decks: list[str] = []
+    _stub(monkeypatch, fail_first={1: "Error: time step too small"}, decks=decks)
+    request = _request(
+        tmp_path,
+        {
+            "retry_on_convergence_error": True,
+            "fail_on_diagnostic": ["convergence_retry"],
+        },
+    )
+    with pytest.raises(sim.SimError, match="emitted, never selectable") as excinfo:
+        sim.run_sim(str(request))
+    assert "convergence_retry" in str(excinfo.value)
+    assert decks == []
+
+
 def test_unit_still_failing_stays_error_with_retry_recorded(tmp_path, monkeypatch):
     decks: list[str] = []
     _stub(monkeypatch, fail_first={0: "always:Error: time step too small"}, decks=decks)

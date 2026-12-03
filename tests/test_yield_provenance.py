@@ -9,9 +9,11 @@ from __future__ import annotations
 import importlib.util
 import json
 import math
+from types import SimpleNamespace
 
 import pytest
 
+from klayout_tools import yield_analysis
 from klayout_tools.cli import main
 from klayout_tools.yield_analysis import YieldError, derive_sample_set, run_yield
 
@@ -148,6 +150,56 @@ def test_spec_row_in_limits_file_wins_and_is_echoed(tmp_path):
     )
     report = run_yield(_prov_doc(tmp_path, spec_row="ROW-A"), limits_path=str(limits))
     assert report["measurements"][0]["spec_row"] == "ROW-B"
+
+
+def test_spec_rows_round_trip_by_name_across_native_call(tmp_path, monkeypatch):
+    samples = tmp_path / "samples.json"
+    samples.write_text(
+        json.dumps(
+            {
+                "provenance": {"seed": 17},
+                "measurements": [
+                    {"name": "vref", "samples": [1.2], "spec_row": "OLD"},
+                    {"name": "iq", "samples": [4], "limits": {"max": 5}},
+                    {"name": "unbounded", "samples": [2], "spec_row": "UNUSED"},
+                ],
+            }
+        )
+    )
+    limits = tmp_path / "limits.json"
+    limits.write_text(
+        json.dumps({"measurements": {"vref": {"min": 1.1, "spec_row": "VREF-1"}}})
+    )
+
+    def analyze(request_json):
+        entries = json.loads(request_json)["measurements"]
+        assert [(e["name"], e["limits"]) for e in entries] == [
+            ("vref", {"min": 1.1}),
+            ("iq", {"max": 5}),
+        ]
+        assert all("spec_row" not in entry for entry in entries)
+        # Return the measurements in reverse order to detect positional matching.
+        return json.dumps(
+            {
+                "schema_version": 1,
+                "measurements": [{"name": "iq"}, {"name": "vref"}],
+                "warnings": ["native warning"],
+            }
+        )
+
+    native = SimpleNamespace(analyze_yield_json=analyze)
+    monkeypatch.setattr(yield_analysis, "_load_native", lambda: native)
+    report = run_yield(str(samples), limits_path=str(limits))
+
+    assert report["measurements"] == [
+        {"name": "iq", "spec_row": None},
+        {"name": "vref", "spec_row": "VREF-1"},
+    ]
+    assert report["source"]["provenance"] == {"seed": 17}
+    assert report["source"]["sample_count"] == 2
+    skipped, native_warning = report["warnings"]
+    assert "unbounded" in skipped
+    assert native_warning == "native warning"
 
 
 @requires_native

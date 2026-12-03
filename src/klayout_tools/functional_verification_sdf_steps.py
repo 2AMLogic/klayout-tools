@@ -93,9 +93,7 @@ def _apply_sdf_header_normalization(sdf_path: str, output_dir: str) -> str:
     Returns ``sdf_path`` unchanged when the header needed nothing (a run on
     such an SDF is byte-identical to before), else the normalized-copy path.
     Nothing is dropped, so no ``environment.sdf.dropped`` class is recorded:
-    Icarus selects no delay from these fields. A separate function for the
-    same cyclomatic-complexity reason ``_apply_sdf_physical_only_drop``'s
-    docstring records.
+    Icarus selects no delay from these fields.
     """
     normalized = _normalize_sdf_header_triples(sdf_path)
     if normalized is None:
@@ -266,12 +264,10 @@ def _apply_sdf_bus_port_source_drop(
     ports: list[tuple[str, str, str]],
     sdf_pre_dropped_counts: dict[str, int],
 ) -> str:
-    """Issue #2984's zero-delay bit-selected-input-source SDF-text drop, the
-    sibling of :func:`_apply_sdf_physical_only_drop` and kept as its own
-    function for the same reason (no new branch in
-    :func:`run_functional_verification`). Runs after the physical-only pass,
-    so entries that pass claimed keep their class and are not double counted.
-    Counts under :data:`SDF_BUS_PORT_SOURCE_DROPPED_CLASS`.
+    """Issue #2984's zero-delay bit-selected-input-source SDF-text drop,
+    counted under :data:`SDF_BUS_PORT_SOURCE_DROPPED_CLASS`. Runs after the
+    physical-only pass (:data:`SDF_PHYSICAL_ONLY_DROPPED_CLASS`), so entries
+    that pass claimed keep their class and are not double counted.
 
     Returns ``annotate_source_path`` unchanged when nothing was dropped, or
     a new normalized-copy path otherwise.
@@ -474,9 +470,9 @@ def _sdf_refusal_error(
     dict (internal keys; the report's ``environment.sdf`` is built
     field-by-field and never sees them). The caller also passes the
     already-built ``environment.sdf.dropped``-shaped report -- built by
-    ``functional_verification._sdf_dropped_report``, which this module
-    cannot import at module level (that module imports this one) -- and it
-    is attached as the exception's ``details`` attribute only when at
+    ``functional_verification_sdf_pipeline._sdf_dropped_report``, which this
+    module cannot import at module level (that module imports this one) --
+    and it is attached as the exception's ``details`` attribute only when at
     least one class was dropped: a refusal with an empty accounting keeps
     the exact attribute set every other refusal path's error has. The CLI
     merges ``details`` flat into ``error``: the path is

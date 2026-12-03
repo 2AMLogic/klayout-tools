@@ -38,17 +38,18 @@ from .sim_batch import (
     _aws_argv,
     _prepare_batch_job_spec,
     _read_status,
-    _resolve_batch_config,
     _submit_batch_shards,
     _write_batch_receipt,
     job_uri,
     launch_job,
     new_job_id,
+    resolve_batch_config,
     submit_job,
 )
 from .sim_batch import (
     refuse_hosts_over_units as refuse_hosts_over_units,
 )
+from .sim_batch_netlist import BatchNetlist, job_netlist
 from .sim_batch_plan import plan_batch_job
 from .sim_batch_shards import (  # noqa: F401
     ShardFingerprint,
@@ -132,6 +133,7 @@ def submit_only(
     shard_fingerprint: ShardFingerprint | None = None,
     hosts: int | None = None,
     netlist_sha256: str | None = None,
+    batch_netlist: BatchNetlist | None = None,
 ) -> dict[str, Any]:
     """Upload and launch one batch job, then return its identity at once.
 
@@ -142,7 +144,8 @@ def submit_only(
 
     When ``artifacts_dir`` is given, the same ``batch-receipt.json`` the
     blocking path writes (issue #3065) is written after ``launch`` with
-    ``state: null``, so the job id survives the caller. The receipt is
+    ``state: null``, so the job id survives the caller; like the blocking
+    path's, it records the include-closure key (issue #8400). The receipt is
     best-effort: a write failure is a stderr warning, never a failed submit.
 
     A request the batch config splits (``max_units_per_job`` / ``split``
@@ -156,11 +159,16 @@ def submit_only(
     it submits, as ``--dry-run`` and the ``--batch-set`` preflight do
     (issue #8011).
     """
-    config = _resolve_batch_config(
+    config = resolve_batch_config(
         request, corner_count=len(corner_points), timeout_s=timeout_s
     )
     job_ceiling, hosts = plan_batch_job(
-        config, unit_count=len(corner_points), timeout_s=timeout_s, hosts=hosts or 1
+        config,
+        unit_count=len(corner_points),
+        timeout_s=timeout_s,
+        hosts=hosts or 1,
+        runner=runner,
+        request=request,
     )
     if hosts > 1:
         return _submit_sharded(
@@ -178,6 +186,7 @@ def submit_only(
             hosts=hosts,
             job_ceiling=job_ceiling,
         )
+    batch_netlist = job_netlist(request, netlist_path, batch_netlist, netlist_sha256)
     try:
         spec = _prepare_batch_job_spec(
             request,
@@ -188,6 +197,7 @@ def submit_only(
             keep_artifacts=keep_artifacts,
             want_waveforms=want_waveforms,
             request_dir=request_dir,
+            captured_netlist=batch_netlist.require_staged(),
         )
     except BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
@@ -196,7 +206,9 @@ def submit_only(
         config=config,
         spec=spec,
         receipt_identity=sim_batch_receipt.corner_receipt_identity(
-            request, netlist_sha256
+            request,
+            batch_netlist.sha256,
+            batch_netlist.closure_key(),
         ),
         unit_count=len(corner_points),
         job_ceiling=job_ceiling,
@@ -280,14 +292,14 @@ def launch_prepared_job(
     spec: Any,
     unit_count: int,
     job_ceiling: dict[str, Any] | None,
-    receipt_identity: dict[str, str] | None = None,
+    receipt_identity: dict[str, Any] | None = None,
     artifacts_dir: str | None = None,
     runner: remote_transport.CommandRunner | None = None,
 ) -> dict[str, Any]:
     """Upload and launch an already-built job spec, then return the
     ``status: "submitted"`` payload. Shared by the corner and deck-list
-    paths (issue #3958); ``job_ceiling`` is ``None`` where the path does not
-    assess one (the deck-list path today)."""
+    paths (issue #3958); ``job_ceiling`` is the pre-submit assessment each
+    path makes (the deck-list path's since issue #8243)."""
     job_id = new_job_id()
     try:
         submit_job(config, job_id, spec, runner=runner)
@@ -427,7 +439,7 @@ def read_job_status(
         )
     # Resolved at call time so a patched default transport is honoured.
     run = runner if runner is not None else sim_batch._run_subprocess
-    config = _resolve_batch_config(
+    config = resolve_batch_config(
         request, corner_count=0, timeout_s=0.0, check_runner=False
     )
     try:

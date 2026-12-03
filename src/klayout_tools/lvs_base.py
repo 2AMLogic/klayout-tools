@@ -1,4 +1,7 @@
-"""Stable LVS mismatch categories, report constants, and request errors."""
+"""Stable LVS mismatch categories, report constants, request errors, and the
+shared case-insensitive device-class lookup."""
+
+from typing import Any
 
 #: Stable mismatch-category ids (spike section 2b). Never renumbered/
 #: repurposed once shipped -- the same contract guarantee a DRC rule id
@@ -65,7 +68,7 @@ CATEGORY_DEVICE_PARAMETER_TOLERATED = "device.parameter_tolerated"
 #: parameter via `klayout.db.DeviceClass.enable_parameter(name, False)`
 #: before the comparer ran -- the disclosure that a `"match"` verdict rests
 #: on a caller-scoped subset of that class's parameters, not the full set the
-#: class declares (see `_apply_compare_parameters`).
+#: class declares (see `lvs_compare_parameters.apply_compare_parameters`).
 CATEGORY_DEVICE_PARAMETER_EXCLUDED = "device.parameter_excluded"
 #: Issue #2461: a resistor/capacitor device class took part in this compare
 #: with one or more of its own declared parameters *never compared* -- KLayout's
@@ -226,6 +229,15 @@ CATEGORY_PIN_DECLARED_SHORT = "pin.declared_short"
 #: ``_unresolved_reference_subckt_calls``.
 CATEGORY_REFERENCE_UNRESOLVED_SUBCKT_CALL = "reference.unresolved_subckt_call"
 
+#: Issue #8191: `options.normalize_stacks` reordered series chains, permuted
+#: series stages or folded parallel series stacks in a circuit on this side
+#: before comparing -- the disclosure that a `"match"` verdict rests on that
+#: normalisation (the two sides drew the stack differently while the
+#: switch-level circuit is the same). Always `severity: "warning"`; one entry
+#: per (side, circuit, kind) that was changed. See
+#: `lvs_stack_normalise.stack_disclosures`.
+CATEGORY_TOPOLOGY_STACK_NORMALISED = "topology.stack_normalised"
+
 #: Issue #1952: ``power_connectivity.status`` values. Deliberately a
 #: *separate* verdict from the report's top-level ``status``, which stays
 #: exactly what it has always been -- ``NetlistComparer.compare()``'s own
@@ -376,3 +388,19 @@ class LvsError(Exception):
     that is a trustworthy verdict, not a failure to run (see this module's
     docstring).
     """
+
+
+def find_device_class(netlist: Any, name: str) -> Any:
+    """The device class named ``name`` in ``netlist``, matched exactly first
+    and then case-insensitively -- ``NetlistSpiceReader`` upper-cases a
+    ``.model``/element model name (``res_x`` -> ``RES_X``), so a request
+    naturally written in the netlist's own lower-case spelling still
+    resolves. ``None`` when no class matches."""
+    exact = netlist.device_class_by_name(name)
+    if exact is not None:
+        return exact
+    lowered = name.lower()
+    for candidate in netlist.each_device_class():
+        if candidate.name.lower() == lowered:
+            return candidate
+    return None

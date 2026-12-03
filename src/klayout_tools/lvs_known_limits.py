@@ -14,10 +14,15 @@ CATEGORY_TOPOLOGY_KNOWN_LIMITATION = "topology.known_limitation"
 
 #: Issue #4819 / #8084: ASAP7 RVT library cells whose drawn stack topology
 #: differs from the library CDL (11 folded-stack, 6 series-order, 11
-#: series-order-port-swap). Nothing is turned green, and ``klt lvs`` adds a
-#: ``topology.known_limitation`` warning naming the cell so the signal is
-#: in-band. Pinned against the corpus in ``tests/test_asap7_finfet.py`` and
-#: ``tests/test_asap7_port_swap.py``.
+#: series-order-port-swap). By default nothing is turned green, and
+#: ``klt lvs`` adds a ``topology.known_limitation`` warning naming the cell
+#: so the signal is in-band. With ``options.normalize_stacks`` (issue #8191)
+#: each of them matches its CDL under series-order and parallel-stack
+#: normalisation, disclosed as ``topology.stack_normalised``. The name is
+#: kept: ``examples/asap7-lvs-keepout/`` and
+#: ``tests/test_place_and_route_dont_use.py`` import it. Pinned against the
+#: corpus in ``tests/test_asap7_finfet.py``, ``tests/test_asap7_port_swap.py``
+#: and ``tests/test_asap7_stack_normalise.py``.
 KNOWN_UNSUPPORTED_ASAP7_CELLS: dict[str, str] = {
     **{
         f"{name}_ASAP7_75t_R": "folded-stack"
@@ -64,7 +69,7 @@ def count_unsupported_asap7_instances(netlist: Any, top: str | None) -> dict[str
     placed under the top) contributes nothing. Circuit names are matched
     case-insensitively and reported in the canonical library spelling.
 
-    ``top`` resolves like :func:`klayout_tools.lvs._select_circuit` (by name,
+    ``top`` resolves like :func:`klayout_tools.lvs.select_circuit` (by name,
     else the netlist's sole top circuit) but resolves to "no root" -- ``{}``
     -- instead of raising: the authoritative error for an unresolvable top
     comes from circuit selection itself, later, and this census must never
@@ -97,17 +102,44 @@ def count_unsupported_asap7_instances(netlist: Any, top: str | None) -> dict[str
     return dict(unsupported)
 
 
-def _limitation_description(kind: str, *, block: bool) -> str:
-    """Describe the library difference in a single-cell or block report."""
+def _limitation_description(
+    kind: str, *, block: bool, normalize_stacks: bool = False
+) -> str:
+    """Describe the library difference in a single-cell or block report.
+
+    With ``normalize_stacks`` on, the known topology difference is no longer
+    the expected cause of a mismatch (issue #8191), so the text says so and
+    points at the normalisation entries instead."""
+    if normalize_stacks:
+        reconciled = (
+            "which options.normalize_stacks normally reconciles by series-order "
+            "and parallel-stack normalisation"
+        )
+        if block:
+            return (
+                f"its drawn {kind} transistor topology differs from the library "
+                f"CDL, {reconciled}, so those instances are not the expected "
+                "contributor to this block-level mismatch -- read the "
+                "topology.stack_normalised entries and the device and net errors"
+            )
+        return (
+            f"its drawn {kind} transistor topology differs from the library CDL, "
+            f"{reconciled}, so this mismatch is not the known topology "
+            "difference -- read the topology.stack_normalised entries and the "
+            "device and net errors"
+        )
     if kind == "series-order-port-swap":
         return (
             "its drawn series-stack order matches the library CDL only under a "
             "commutative swap of symmetric input ports. This difference can "
-            "contribute to a mismatch when pin anchors or block wiring prevent the swap"
+            "contribute to a mismatch when pin anchors or block wiring prevent "
+            "the swap; options.normalize_stacks (issue #8191) compares the two "
+            "orders as equal"
         )
     cause = (
         f"its drawn {kind} transistor topology differs from the library CDL and "
-        "klt lvs performs no stack normalisation"
+        "klt lvs performs no stack normalisation unless "
+        "options.normalize_stacks is set (issue #8191)"
     )
     if block:
         return (
@@ -126,6 +158,7 @@ def note_known_limit(
     *specs: dict[str, Any],
     layout_counts: dict[str, int] | None = None,
     reference_counts: dict[str, int] | None = None,
+    normalize_stacks: bool = False,
 ) -> None:
     """Append one ``severity: "warning"`` ``topology.known_limitation`` entry
     to ``mismatches`` (re-sorted) when a mismatching FinFET compare's top cell
@@ -133,9 +166,17 @@ def note_known_limit(
     entry per pinned master *instantiated* beneath either selected top (issue
     #6931: ``layout_counts``/``reference_counts`` are
     :func:`count_unsupported_asap7_instances` censuses taken before each
-    side's optional flatten). Never changes ``status``; no-op otherwise."""
+    side's optional flatten). Never changes ``status``; no-op otherwise.
+    ``normalize_stacks`` (issue #8191) selects the wording for a compare that
+    ran with the normalisation on."""
     if not (finfet_layout and status == "mismatch"):
         return
+
+    def describe(kind: str, *, block: bool) -> str:
+        return _limitation_description(
+            kind, block=block, normalize_stacks=normalize_stacks
+        )
+
     appended = False
     for spec in specs:
         cell = spec.get("top") or ""
@@ -146,7 +187,7 @@ def note_known_limit(
                     CATEGORY_TOPOLOGY_KNOWN_LIMITATION,
                     "warning",
                     f"cell '{cell}' is a known ASAP7 RVT library limitation: "
-                    f"{_limitation_description(kind, block=False)} "
+                    f"{describe(kind, block=False)} "
                     "(docs/cli/lvs.md, 'Pinned ASAP7 RVT corpus')",
                     "layout",
                     details={"cell": cell, "limitation": kind},
@@ -168,7 +209,7 @@ def note_known_limit(
                 "warning",
                 f"block instantiates {layout_n} layout and {reference_n} "
                 f"reference instance(s) of cell '{cell}', a known ASAP7 RVT "
-                f"library limitation: {_limitation_description(kind, block=True)} "
+                f"library limitation: {describe(kind, block=True)} "
                 "(docs/cli/lvs.md, 'Pinned ASAP7 RVT corpus')",
                 "both",
                 details={

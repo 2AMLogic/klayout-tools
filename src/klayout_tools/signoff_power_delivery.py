@@ -40,7 +40,7 @@ import json
 from pathlib import Path
 from typing import Any, cast
 
-from ._jsonnum import is_int, is_number
+from ._jsonnum import is_finite_number, is_int
 from ._provenance import content_hash
 from .signoff_artifact import report_artifact_unavailable
 from .signoff_base import SignoffError, _read_json_source
@@ -654,9 +654,9 @@ def _lvs_reference_carries_supplies(
     the row's full joined string -- exact-string equality would reject
     exactly the shape `klt lvs` produces for a real supply grid (issue
     #2405). This mirrors the alias-membership interpretation
-    ``_match_net_clusters`` already applies on the erc side of item 11
+    ``match_net_clusters`` already applies on the erc side of item 11
     (``erc.py``), keeping the two halves' notion of "the declared name
-    matches this net" consistent -- ``_match_net_clusters`` splits
+    matches this net" consistent -- ``match_net_clusters`` splits
     ``expanded_name()`` on KLayout's own ``,`` separator (the raw,
     un-escaped spelling ERC reads directly from ``pya``), while this
     function splits on ``|`` (the ``spice_safe_net_name``-escaped spelling
@@ -1139,7 +1139,7 @@ def _policy_required(value: Any) -> bool | None:
 
 
 def _policy_edge_band(value: Any) -> float | None:
-    return None if not is_number(value) or value < 0 else float(value)
+    return None if not is_finite_number(value) or value < 0 else float(value)
 
 
 def _policy_edges(value: Any) -> list[str] | None:

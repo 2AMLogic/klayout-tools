@@ -64,11 +64,8 @@ together.
 The work finder's step tick sets `step` on every row it publishes: each
 row is one drawn `(item, step)` (`step_dispatch/tick.rs`, #11909).
 
-The dashboard port (`mergeFleetQueue`, below) folds by the same
-`repo#issue` + `step` key and breaks the final ordering tie on `step`, as
-the Rust merge does. The fixture's last case pins
-that tie-break: one host, one issue at two steps, the same state and
-position.
+The final fixture case covers one host reporting the same issue at two
+steps with equal state and position. The merge breaks that tie on `step`.
 
 ### 2. Pick the primary
 
@@ -120,10 +117,8 @@ fleet order:     #600 (a, round 0), #700 (b, round 0), #601 (a, round 1), #602 (
 own `.loom/config.json`, so host A's `priority: 100` and host B's
 `priority: 100` are two unrelated operators numbering their own repos.
 Comparing them across hosts would let one host's local numbering silently
-reorder another host's queue. It is not a merge input — not in
-`merge_plans`, and not in the dashboard port. Within a host it has already
-done its work: it is one of the comparator keys that produced `position`,
-which is exactly what the interleave consumes.
+reorder another host's queue. Each host uses its own weight when assigning
+`position`. The fleet interleave reads that position.
 
 **Wall-clock inputs** (`created_at`, and how long ago an observation
 arrived) are not merge inputs either, for the same reason: each host already
@@ -136,46 +131,19 @@ the input slice, never on its order, and an empty fleet merges to an empty
 plan. A single-host fleet is a pass-through — every row becomes one item with
 no `others`, in that host's own plan order.
 
-## Two implementations, one fixture
+## Changing the merge rule
 
-The rule is implemented twice, because the daemon and the browser both need
-it:
-
-- `loom-daemon/src/work_finder/dispatch_plan_merge.rs` — `merge_plans`, over
-  the `HostPlan` / `FleetPlan` types in
-  `loom-daemon/src/types/fleet_plan.rs`.
-- `2AMLogic/loom-ui:web/src/workQueue.ts` — `mergeFleetQueue`, over the per-host
-  per-host queue records the fleet backend stores.
-
-They are pinned to the same JSON fixture, kept as two identical copies:
-
-- `loom-daemon/tests/fixtures/dispatch-plan-merge.json`, which
-  `loom-daemon/src/work_finder/dispatch_plan_merge_tests.rs` reads with
-  `include_str!`;
-- the dashboard's TypeScript twin keeps its own copy beside its
-  `mergeFleetQueue` test. That port carries the full merge rule, `step`
-  included; before it, the port folded by `repo#issue` alone and pinned no
-  fixture.
-
-The two copies must stay byte-identical. Neither side owns the fixture: a
-change to the rule changes it in both repos, and fails the *other*
-language's test until it is ported too. (The same cross-language fixture
-pattern as `loom-daemon/tests/fixtures/sweep-identity.json`.)
-
-**To change the rule**: edit the fixture case that pins the behaviour, then
-make both implementations agree with it, then update this document. Do not
-add a second ordering rule in one language only — that is precisely the
-drift the shared fixture exists to prevent.
+`merge_plans` in `loom-daemon/src/work_finder/dispatch_plan_merge.rs`
+merges the `HostPlan` rows into the `FleetPlan` defined in
+`loom-daemon/src/types/fleet_plan.rs`. To change the ordering, update the
+relevant case in `loom-daemon/tests/fixtures/dispatch-plan-merge.json`,
+the Rust implementation and this guide. The tests in
+`loom-daemon/src/work_finder/dispatch_plan_merge_tests.rs` read that
+fixture and also check empty input and input-order independence.
 
 ## Pre-#9288 rows
 
-A daemon older than #9288 sends rows with no plan fields at all. The
-dashboard port treats those rows as follows, so a mixed-version fleet still
-merges sensibly:
-
-- `plan_state` falls back to the row's coarse `state`: `running` stays
-  `running`, `ready` becomes `queued` (it is waiting in the plan), `blocked`
-  stays `blocked`.
-- `position` falls back to `rank`, the only dispatch order such a row
-  reports. A row that *does* carry a plan but no `position` is genuinely
-  outside its host's plan and sorts last instead.
+A host can report a row without plan fields. The Rust reader defaults its
+state to `Unknown`, leaves `position` absent, and resolves a missing
+`step` to `builder`. Within the same state and host, rows with a reported
+position sort ahead of rows without one.

@@ -581,10 +581,65 @@ assert_eq "124" "$api_f_rc" "a stalled 'gh api … -F body=x' expires (124)"
 assert_eq "1" "$(call_count)" "…with exactly ONE attempt — a typed-field POST is a write and gets no retry (#14011)"
 assert_eq "" "$(cat "$TMP_ROOT/timeout-api-F.out")" "…and no partial stdout"
 
-# Classification (#14011), asserted directly against the wrapper module:
-# BOTH predicates — parse_gh_args (cacheability) and is_write_invocation
-# (retry policy) — must treat typed -F/--field (including -F body=@-)
-# and literal -f/--raw-field as writes. Field-less API reads stay cacheable.
+# Fail-closed retry policy (#16049): a timed-out invocation is retried only
+# when positively classified as a READ. The shapes the retired deny-list did
+# not know — a joined `--method=POST`, an `--input` body, a subcommand outside
+# the view/list/search/status family — each get exactly ONE attempt, exactly
+# like the `--method POST` control. GH_CACHE_DISABLE=1 takes the direct run_gh
+# path, so these exercise the retry policy alone; LOOM_GH_BIN names the stub.
+stall_expires_once() {  # <label> <args...>
+    local label="$1"; shift
+    reset_calls
+    LOOM_GH_BIN="$SLOW_DIR/gh" GH_CACHE_DIR="$CACHE_DIR" GH_CACHE_DISABLE=1 \
+    LOOM_GH_TIMEOUT_S=0.1 "$GH_CACHED" "$@" >"$TMP_ROOT/stall.out" 2>"$TMP_ROOT/stall.err"
+    local rc=$?
+    assert_eq "124" "$rc" "$label: a stalled invocation expires (124)"
+    assert_eq "1" "$(call_count)" "$label: exactly ONE attempt — not positively a read, so never retried"
+    case "$(cat "$TMP_ROOT/stall.err")" in
+      *"gh-cached: gh timed out after 0.1s (attempts=1)"*) sdiag="yes" ;;
+      *) sdiag="no: $(cat "$TMP_ROOT/stall.err")" ;;
+    esac
+    assert_eq "yes" "$sdiag" "$label: …with the attempts=1 diagnostic"
+    assert_eq "" "$(cat "$TMP_ROOT/stall.out")" "$label: …and no partial stdout"
+}
+stall_expires_once "gh api --method=POST (joined form)" api repos/o/r/releases --method=POST
+stall_expires_once "gh api -XPOST (joined short form)" api repos/o/r/releases -XPOST
+stall_expires_once "gh api --input body.json" api repos/o/r/issues/42/comments --input body.json
+stall_expires_once "gh workflow run build.yml" workflow run build.yml
+stall_expires_once "gh pr ready 42" pr ready 42
+stall_expires_once "gh api --method POST (control)" api repos/o/r/releases --method POST
+# Joined field-flag forms (#16059): gh accepts --field=k=v and -fk=v, and
+# switches to POST when a field is present with no method flag, so each is a
+# write that must get no retry — same as the separated forms above.
+stall_expires_once "gh api --field=body=x (joined form)" api repos/o/r/issues/42/comments --field=body=x
+stall_expires_once "gh api -fbody=x (shorthand-joined form)" api repos/o/r/issues/42/comments -fbody=x
+stall_expires_once "gh api -iXPOST (bundled -i, #16061)" api repos/o/r/releases -iXPOST
+stall_expires_once "gh api -ifbody=x (bundled -i, #16061)" api repos/o/r/issues/42/comments -ifbody=x
+stall_expires_once "gh api -iFbody=@- (bundled -i, #16061)" api repos/o/r/issues/42/comments -iFbody=@-
+
+# A genuine read still gets its one bounded retry.
+stall_retries_once() {  # <label> <args...>
+    local label="$1"; shift
+    reset_calls
+    LOOM_GH_BIN="$SLOW_DIR/gh" GH_CACHE_DIR="$CACHE_DIR" GH_CACHE_DISABLE=1 \
+    LOOM_GH_TIMEOUT_S=0.1 "$GH_CACHED" "$@" >/dev/null 2>&1
+    local rc=$?
+    assert_eq "124" "$rc" "$label: a stalled READ expires (124)"
+    assert_eq "2" "$(call_count)" "$label: still retried exactly once (2 attempts)"
+}
+stall_retries_once "gh issue view" issue view 4242 --json labels
+stall_retries_once "gh api with no method flag" api repos/o/r/issues/42/comments
+stall_retries_once "gh api -iXGET (bundled -i, GET stays a read)" api repos/o/r/issues/42 -iXGET
+
+# Classification (#14011, #16049), asserted directly against the wrapper
+# module. ONE allow-list — is_read_invocation — decides both the retry policy
+# (run_gh) and cacheability (parse_gh_args): what is not positively a read is
+# neither retried nor cached. Field flags (typed -F/--field incl. -F body=@-,
+# literal -f/--raw-field) in every spelling gh accepts — separated, joined
+# (--field=k=v) or shorthand-joined (-fk=v; #16059) — every non-GET method form
+# (separated or joined), --input bodies and subcommands outside the
+# view/list/search/status family are NOT reads; field-less and GET-shaped API
+# calls are, whatever other flags they carry.
 python3 -B - "$GH_CACHED" <<'PY'
 import importlib.util, sys
 from importlib.machinery import SourceFileLoader
@@ -597,30 +652,121 @@ writes = [
     ["api", "repos/o/r/issues/42/comments", "--raw-field", "body=x"],
     ["api", "repos/o/r/issues/42/comments", "-F", "body=@-"],
     ["api", "repos/o/r/issues/42/comments", "-f", "body=x"],
+    ["api", "repos/o/r/issues/42/comments", "--field"],
+    ["api", "repos/o/r/issues/42/comments", "--field=body=x"],
+    ["api", "repos/o/r/issues/42/comments", "--raw-field=body=x"],
+    ["api", "repos/o/r/issues/42/comments", "-fbody=x"],
+    ["api", "repos/o/r/issues/42/comments", "-f=body=x"],
+    ["api", "repos/o/r/issues/42/comments", "-Fbody=@-"],
+    ["api", "repos/o/r/issues/42/comments", "-X", "GET", "--field=k=v"],
     ["api", "repos/o/r/issues/42/labels", "-X", "POST", "-f", "labels[]=loom:pr"],
+    ["api", "repos/o/r/releases", "--method", "POST"],
+    ["api", "repos/o/r/releases", "--method=POST"],
+    ["api", "repos/o/r/releases", "-XPOST"],
+    ["api", "repos/o/r/releases", "-Xpost"],
+    ["api", "repos/o/r/releases", "--method=DELETE"],
+    ["api", "repos/o/r/releases", "--method"],
+    ["api", "repos/o/r/releases", "-iXPOST"],
+    ["api", "repos/o/r/releases", "-iiXPOST"],
+    ["api", "repos/o/r/releases", "-iX", "POST"],
+    ["api", "repos/o/r/releases", "-i", "--method", "POST"],
+    ["api", "repos/o/r/issues/42/comments", "-ifbody=x"],
+    ["api", "repos/o/r/issues/42/comments", "-iFbody=@-"],
+    ["api", "repos/o/r/issues/42/comments", "--input", "body.json"],
+    ["api", "repos/o/r/issues/42/comments", "--input=body.json"],
+    ["api", "repos/o/r/issues/42/comments", "-X", "GET", "--input", "body.json"],
+    ["api", "graphql", "-f", "query=query{viewer{login}}"],
     ["issue", "comment", "42", "--body", "x"],
+    ["workflow", "run", "build.yml"],
+    ["run", "rerun", "123"],
+    ["release", "upload", "v1", "dist/f.bin"],
+    ["pr", "ready", "42"],
+    ["pr", "checks", "42"],
+    ["workflow"],
+    [],
 ]
 reads = [
     ["api", "repos/o/r/issues/42/comments"],
     ["api", "repos/o/r/issues/42", "-X", "GET"],
+    ["api", "repos/o/r/issues/42", "-XGET"],
+    ["api", "repos/o/r/issues/42", "--method", "GET"],
+    ["api", "repos/o/r/issues/42", "--method=GET"],
+    ["api", "repos/o/r/issues/42", "--method", "get"],
+    ["api", "repos/o/r/issues/42/comments?page=2", "--paginate"],
+    ["api", "repos/o/r/issues/42", "-i"],
+    ["api", "repos/o/r/issues/42", "-iXGET"],
+    ["api", "repos/o/r/issues/42", "-iX", "GET"],
+    ["api", "repos/o/r/issues/42", "-i", "--method", "GET"],
+    ["api", "repos/o/r/issues/42", "-HiXPOST"],
+    ["api", "repos/o/r/issues/42", "-H", "Accept: application/vnd.github+json", "--jq", ".number"],
     ["pr", "list", "--state", "open"],
+    ["issue", "view", "42", "--json", "labels"],
+    ["label", "list", "--limit", "100"],
 ]
+# A passthrough command is a read (so it is retried) that is never cached.
+passthrough_reads = [["repo", "view", "--json", "name"], ["auth", "status"]]
 bad = []
 for args in writes:
-    if not mod.is_write_invocation(args):
-        bad.append(f"is_write_invocation=True expected: {' '.join(args[:4])}")
+    if mod.is_read_invocation(args):
+        bad.append(f"is_read_invocation=False expected: {' '.join(args[:4])}")
     if mod.parse_gh_args(args)["cacheable"]:
         bad.append(f"cacheable=False expected: {' '.join(args[:4])}")
 for args in reads:
-    if mod.is_write_invocation(args):
-        bad.append(f"is_write_invocation=False expected: {' '.join(args[:4])}")
+    if not mod.is_read_invocation(args):
+        bad.append(f"is_read_invocation=True expected: {' '.join(args[:4])}")
     if not mod.parse_gh_args(args)["cacheable"]:
         bad.append(f"cacheable=True expected: {' '.join(args[:4])}")
+for args in passthrough_reads:
+    if not mod.is_read_invocation(args):
+        bad.append(f"is_read_invocation=True expected (passthrough): {' '.join(args[:4])}")
+    if mod.parse_gh_args(args)["cacheable"]:
+        bad.append(f"cacheable=False expected (passthrough): {' '.join(args[:4])}")
 if bad:
     print("; ".join(bad))
     sys.exit(1)
 PY
-assert_eq "0" "$?" "both predicates classify typed and literal field flags as writes and cache field-less API reads (#14011)"
+assert_eq "0" "$?" "one read allow-list classifies fields (separated, joined, shorthand-joined and bundled behind -i), non-GET method forms (separated, joined and bundled behind -i), --input and unknown subcommands as non-reads on BOTH predicates; GET-shaped API reads (bundled behind -i or not) and view/list stay reads (#14011, #16049, #16059, #16061)"
+
+# The SAME classifier decides cacheability: a shape that is not positively a
+# read is never cached either, while the GET-shaped control still is. A stub
+# that succeeds for every shape isolates the cache decision from rc != 0.
+OK_DIR="$TMP_ROOT/okbin"
+mkdir -p "$OK_DIR"
+cat > "$OK_DIR/gh" <<'OK'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$GH_STUB_CALL_LOG"
+echo '{"ok":true}'
+OK
+chmod +x "$OK_DIR/gh"
+ghc_ok() {
+    PATH="$OK_DIR:$PATH" \
+    GH_CACHE_DIR="$CACHE_DIR" \
+    GH_CACHE_TTL="${TTL_OVERRIDE:-30}" \
+    LOOM_ETAG_LIST_DISABLE=1 \
+      "$GH_CACHED" "$@"
+}
+not_cached() {  # <label> <args...>
+    local label="$1"; shift
+    reset_cache
+    ghc_ok "$@" >/dev/null
+    ghc_ok "$@" >/dev/null
+    assert_eq "2" "$(call_count)" "$label: NOT cached (two invocations, two real gh calls)"
+}
+not_cached "gh api --method=POST" api repos/o/r/releases --method=POST
+not_cached "gh api --input body.json" api repos/o/r/issues/42/comments --input body.json
+not_cached "gh api --field=body=x (joined form)" api repos/o/r/issues/42/comments --field=body=x
+not_cached "gh api -fbody=x (shorthand-joined form)" api repos/o/r/issues/42/comments -fbody=x
+not_cached "gh api -iXPOST (bundled -i, #16061)" api repos/o/r/releases -iXPOST
+not_cached "gh api -ifbody=x (bundled -i, #16061)" api repos/o/r/issues/42/comments -ifbody=x
+not_cached "gh workflow run build.yml" workflow run build.yml
+reset_cache
+ghc_ok api repos/o/r/issues/42 --method=GET >/dev/null
+ghc_ok api repos/o/r/issues/42 --method=GET >/dev/null
+assert_eq "1" "$(call_count)" "gh api --method=GET (control): cached as before (second call is a hit)"
+reset_cache
+ghc_ok api repos/o/r/issues/42 -iXGET >/dev/null
+ghc_ok api repos/o/r/issues/42 -iXGET >/dev/null
+assert_eq "1" "$(call_count)" "gh api -iXGET (bundled -i, GET control, #16061): cached as before (second call is a hit)"
 
 # A read that stalls ONCE then succeeds: the retry returns the good output.
 FLAKY_DIR="$TMP_ROOT/flakybin"

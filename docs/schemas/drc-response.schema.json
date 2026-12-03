@@ -51,7 +51,7 @@
           "properties": {"drc__error__count": {"type": "integer", "minimum": 0}},
           "additionalProperties": true
         },
-        "violations_truncated": {"const": true, "description": "`--engine klayout` with `--max-violations N` only (issue #4464): present, `true`, when more than N violations were found so `violations` holds just the first N. Absent on an uncapped or not-exceeded run."},
+        "violations_truncated": {"const": true, "description": "A `--max-violations N` run (either engine; issue #4464 for `--engine klayout`, #8215 for `--engine curated`): present, `true`, when more than N violations were found (after waivers, on the curated engine) so `violations` holds just the first N. Absent on an uncapped or not-exceeded run."},
         "violations_serialized": {"type": "integer", "minimum": 0, "description": "Present with `violations_truncated`: `len(violations)`. `violation_count` stays the true total."},
         "violations": {"type": "array", "description": "Equals `violation_count` entries unless `violations_truncated`.", "items": {"$ref": "#/$defs/violation"}},
         "coverage": {
@@ -67,6 +67,7 @@
         "coverage_assertion": {"$ref": "#/$defs/coverage_assertion"},
         "deck_output": {"$ref": "#/$defs/deck_output"},
         "repeat": {"$ref": "#/$defs/repeat"},
+        "deck_artifacts": {"$ref": "#/$defs/deck_artifacts"},
         "native_deck": {
           "type": "object",
           "description": "`--engine klayout`/`both` without `--deck-file`, when the PDK's family main script (gf180mcu `tech/drc/gf180mcu.drc`) was resolved (issue #4002). Absent otherwise.",
@@ -92,15 +93,14 @@
         }
       },
       "else": {
-        "description": "Curated report: `metrics` is always present; `rule_selection` only for a `--rules` run; the klayout-only fields never appear.",
+        "description": "Curated report: `metrics` is always present; `rule_selection` only for a `--rules` run; the klayout-only fields never appear. `violations_truncated`/`violations_serialized` appear on a `--max-violations N` run that capped the list, as on either engine (#8215).",
         "required": ["metrics"],
         "properties": {
           "engine_deck_errors": false,
           "coverage_assertion": false,
           "deck_output": false,
           "repeat": false,
-          "violations_truncated": false,
-          "violations_serialized": false
+          "deck_artifacts": false
         }
       },
       "additionalProperties": true
@@ -390,7 +390,9 @@
       "required": ["kind", "satisfied"],
       "properties": {
         "kind": {"type": "string", "enum": ["expected_rule_categories", "expected_rule_category_names"]},
-        "satisfied": {"type": "boolean"}
+        "satisfied": {"type": "boolean"},
+        "omitted_decks": {"type": ["array", "null"], "items": {"type": "string"}, "description": "Issue #8338: present only on a narrowed GF180 native selection; the decks the selection excluded (`null` when the registry could not be read)."},
+        "unsatisfied_reason": {"const": "unmeasured_deck_selection", "description": "Issue #8338: a matching assertion withheld because the narrowed selection's omitted decks or starts were not measured, or a selected deck never started."}
       },
       "oneOf": [
         {
@@ -413,6 +415,34 @@
         }
       ],
       "additionalProperties": true
+    },
+    "deck_artifact_file": {
+      "type": "object",
+      "required": ["sha256", "bytes"],
+      "properties": {
+        "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "bytes": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": false
+    },
+    "deck_artifacts": {
+      "description": "Raw files from this native KLayout execution, retained on explicit request. File names are relative to dir.",
+      "type": "object",
+      "required": ["dir", "files"],
+      "properties": {
+        "dir": {"type": "string"},
+        "files": {
+          "type": "object",
+          "required": ["report.lyrdb", "deck-stdout.log", "deck-stderr.log"],
+          "properties": {
+            "report.lyrdb": {"$ref": "#/$defs/deck_artifact_file"},
+            "deck-stdout.log": {"$ref": "#/$defs/deck_artifact_file"},
+            "deck-stderr.log": {"$ref": "#/$defs/deck_artifact_file"}
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
     },
     "deck_output": {
       "description": "The deck's own captured stdout, kept as additive execution evidence on every `--engine klayout` run that produced a report (issue #6613) -- citable, never a verdict change. `stdout` holds the whole log (work-dir paths scrubbed to a placeholder) or, past the 500-line cap, its tail; `line_count` counts the whole captured stdout, so `truncated: true` means `line_count - 500` lines were dropped. Excluded from the `--rerun` diff.",

@@ -13,7 +13,8 @@ generation, subprocess invocation and report parsing for these STA passes.
 Caller-supplied paths and corner names use the shared ``tcl_literal`` helper.
 
 Tcl emitters come from the script module, script/metrics I/O from ``_openroad_io``
-(issue #8051); the engine-error hook is resolved from the orchestrator at run time.
+(issue #8051); the engine-failure helpers come from ``place_and_route_stage_output``
+(issue #8224), so this module never loads the orchestrator.
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ from ._openroad_engine import (
     write_sdf_line,
 )
 from ._openroad_io import read_metrics, write_script
-from ._paths import _count_spef_nets_annotated, _tcl_net_list
+from ._paths import count_spef_nets_annotated, tcl_net_list
 from ._sta_multicycle import multicycle_lines
 from ._sta_request_diag import SPEF_SKIP_DRIVER_ONLY
 from ._tcl import tcl_literal as _tcl_literal
@@ -63,6 +64,8 @@ from .place_and_route_script import (
     _violation_count_lines,
     _wire_rc_lines,
 )
+from .place_and_route_stage_output import _check_multicycle_error, _engine_error_message
+from .sdf_time_unit import deliver_prefixed as _deliver_sdf_unit
 
 
 def _write_stage_script(script: str, lines: list[str]) -> None:
@@ -265,7 +268,7 @@ def _spef_sta_script_lines(
       driver-only internal nets, as in standalone ``klt sta``):
       how many timed nets the SPEF names; ``annotation_complete`` keys on it.
 
-    Net names are embedded verbatim, not glob-escaped. ``_tcl_net_list``
+    Net names are embedded verbatim, not glob-escaped. ``tcl_net_list``
     wraps each in Tcl braces, and brace-quoting performs no backslash
     substitution -- so a backslash-escaped ``a\\[10\\]`` would reach
     ``get_nets`` still carrying its backslashes and match nothing, while the
@@ -310,7 +313,7 @@ def _spef_sta_script_lines(
     lines += clocks.delay_lines(input_delay_ns, output_delay_ns)
     lines += multicycle_lines(multicycle, mode="apply")
     lines += [
-        f"set klt_spef_nets [list {_tcl_net_list(net_names)}]",
+        f"set klt_spef_nets [list {tcl_net_list(net_names)}]",
         "set klt_spef_annotated 0",
         "foreach klt_spef_net $klt_spef_nets {",
         "    set klt_spef_have($klt_spef_net) 1",
@@ -460,6 +463,7 @@ def _post_route_spef_metrics(
     clocks: ClockConstraints,
     checkpoint_in: str,
     write_sdf: bool = False,
+    sdf_time_unit: str | None = None,
     max_transition_ns: float | None = None,
     max_capacitance_pf: float | None = None,
     max_fanout: float | None = None,
@@ -498,16 +502,12 @@ def _post_route_spef_metrics(
             "annotation_warning": str | None,
         }
 
-    ``write_sdf`` (``request.post_route_sdf``, issue #1002, survey §4.3):
-    when true, the same OpenSTA session also writes its delays out as an
-    IEEE-1497 SDF file, immediately after ``read_spef`` -- so the emitted
-    cell and interconnect delays are the real ones this session computed
-    from the resolved liberty plus the extracted routed parasitics, never a
-    synthetic or uniform model. The path is reported as ``sdf_path``
-    (``None`` when not requested), mirroring ``spef_path``. It is the
-    artifact ``klt functional-verification``'s ``options.sdf`` block
-    consumes; see :func:`_spef_sta_script_lines` for the two ``write_sdf``
-    flags that make the output consumable by a Verilog simulator at all.
+    ``write_sdf`` (``request.post_route_sdf``, #1002, survey §4.3): this
+    session also writes its real routed delays as an IEEE-1497 SDF right
+    after ``read_spef``, reported as ``sdf_path`` -- what ``klt
+    functional-verification``'s ``options.sdf`` consumes (flags:
+    :func:`_spef_sta_script_lines`). ``sdf_time_unit`` (#8332) converts it
+    and adds ``sdf_time_unit``/``sdf_converted_from``/``sdf_content_hash``.
 
     Two independent coverage ratios are reported, because they answer
     different questions (see :func:`_spef_sta_script_lines`):
@@ -610,8 +610,6 @@ def _post_route_spef_metrics(
     :data:`~klayout_tools.place_and_route._CTS_BUFFER_CELLS` and its call
     sites).
     """
-    from .place_and_route import _check_multicycle_error, _engine_error_message
-
     extract_deck = _require_extract_deck_for_cell_library(cell_library)
 
     # Local import (mirrors `_merge_def_to_gds`'s own local `klayout.db`
@@ -716,6 +714,7 @@ def _post_route_spef_metrics(
                 f"success but wrote no SDF file at '{sdf_path}'"
             )
 
+        unit_fields = _deliver_sdf_unit(sdf_path, sdf_time_unit, PlaceAndRouteError)
         metrics = _read_stage_metrics(metrics_path, "route_spef_sta")
     setup_violation_count = count_violations(
         completed.stdout, _SETUP_VIOLATIONS_BEGIN, _SETUP_VIOLATIONS_END
@@ -723,7 +722,7 @@ def _post_route_spef_metrics(
     hold_violation_count = count_violations(
         completed.stdout, _HOLD_VIOLATIONS_BEGIN, _HOLD_VIOLATIONS_END
     )
-    nets_check = _count_spef_nets_annotated(
+    nets_check = count_spef_nets_annotated(
         completed.stdout,
         begin=_SPEF_NET_CHECK_BEGIN,
         end=_SPEF_NET_CHECK_END,
@@ -764,6 +763,7 @@ def _post_route_spef_metrics(
         # Additive (issue #1002): `None` unless `request.post_route_sdf` was
         # `true`, mirroring `spef_path`'s own shape.
         "sdf_path": sdf_path,
+        **unit_fields,
         "worst_slack_ns": round(worst_slack, 5) if worst_slack is not None else None,
         "total_negative_slack_ns": round(tns, 5) if tns is not None else None,
         # Additive (issue #1865): whether this block's own `worst_slack_ns`
@@ -911,8 +911,6 @@ def _run_corner_sweep(
     sweep would undermine the very multi-corner evidence claim they exist
     to support (T1 checklist item 5, ``docs/design-evidence-tiers.md``).
     """
-    from .place_and_route import _check_multicycle_error, _engine_error_message
-
     reports = prepare_reports(output_dir, hdl_toplevel)
     if not corners:
         return None, None, [], None, None, None, None, None

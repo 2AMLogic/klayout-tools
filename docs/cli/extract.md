@@ -105,11 +105,13 @@ two disagree, this document (and the code) win.
   `--no-netlist` is replayed as `--no-netlist` by `--check --rerun`.
 - `--progress` / `--no-progress` — stderr liveness for long runs (issue
   #3181). `--progress` writes a `klt extract: <stage> started|finished …`
-  line per stage and a `<stage> still running (…)` heartbeat every 30 s;
-  `--no-progress` writes nothing. Unset (the default) is heartbeat-only and
-  only when stderr is not a TTY, so a short run leaves stderr empty (the
-  error envelope lives there) while an agent or CI log still shows life on a
-  long one. stdout is never touched. See "Progress and timing" below.
+  line per stage and a `<stage> still running (…)` heartbeat every 30 s; a
+  stage that holds the interpreter lock until it returns says so on its
+  `started` line (issue #8469); `--no-progress` writes nothing. Unset (the
+  default) is heartbeat-only and only when stderr is not a TTY, so a short run
+  leaves stderr empty (the error envelope lives there) while an agent or CI
+  log still shows life on a long one. stdout is never touched. See "Progress
+  and timing" below.
 - `--top` — top cell to extract when the stream has more than one (required
   in that case; optional otherwise, and must name the sole top cell if
   given).
@@ -126,7 +128,8 @@ two disagree, this document (and the code) win.
   instanced sub-cell, which are ordinary internal nodes once instanced (issue
   #291). With this flag such a below-top label keeps its net *name* but is not
   forced to a pin, so instancing a verified sub-cell no longer leaks its port
-  labels out as spurious parent pins. Independent of the flag, a `warnings`
+  labels out as spurious parent pins. A disconnected island stays internal
+  even when its label spells the name of a top-cell port (issue #8236). A `warnings`
   entry names any net whose promotion came from a label found below the top
   cell — so the promotion is always visible rather than silently inferred from
   an unexpected pin count. A flat layout (no instances), or any layout whose
@@ -1021,10 +1024,12 @@ names them separately.
 gf180mcu's own module sets it) disables this scoping entirely: a deck that
 declares no `substrate_isolation` extracts exactly as it did before this
 field existed, and gf180mcu's own existing (non-isolated) corpus fixtures
-are unaffected either way, since none of them draw `DNWELL`. Applies only
-to a deck's *default* (non-`mos_flavours`) NMOS device recognition and to
-the `tap`/derived-tap substrate-tie slice — a flavoured NMOS device
-(`mos_flavours`), a `bulk_to_substrate` resistor's `W` terminal, or a
+are unaffected either way, since none of them draw `DNWELL`. Applies to a
+deck's NMOS device recognition, default class and `mos_flavours` alike (a
+flavoured NMOS such as gf180mcu's `Dualgate` 6 V device gets its island's
+body net since issue #8337; the `nfet_10v0_asym` N-LDMOS is never extracted
+inside `DNWELL`, issue #8438), and to the `tap`/derived-tap substrate-tie
+slice. A `bulk_to_substrate` resistor's `W` terminal, or a
 collector-less bipolar's collector, whose own geometry happens to sit
 inside an isolated region, still resolves to the single global
 `substrate_net` identity: a known, documented residual gap left for a
@@ -1200,8 +1205,11 @@ two things let a caller tell a slow run from a hang and budget the step:
   `device_extraction` with `--parasitics`, whose `parasitics_compute` runs
   inside it). Use the stderr line to see how long a stage has been open, and
   `timing.stages` to see where the time went. Stages, in order:
-  `read_layout`, `device_extraction` (the `LayoutToNetlist` run plus dead-metal
-  and passive-region work; **excludes** the `--parasitics` compute),
+  `read_layout`, `device_extraction` (device recognition and connectivity
+  setup plus dead-metal and passive-region work; **excludes** the nested
+  `l2n_extract_netlist` stage and the `--parasitics` compute),
+  `l2n_extract_netlist` (KLayout's own C++ `LayoutToNetlist.extract_netlist()`
+  call, opened inside `device_extraction`; issue #8469, see below),
   `parasitics_compute` (the per-net R/C accumulation and coupling-pair search,
   run while the `LayoutToNetlist` is still live; issue #5716; present only with
   `--parasitics`), `diagnostics` (voltage-domain and flavour-marker checks),
@@ -1216,6 +1224,27 @@ two things let a caller tell a slow run from a hang and budget the step:
   netlist is written, absent under `--no-netlist`). `--progress` heartbeats name
   whichever of these is open, so the parasitics phases are no longer silent.
   `--check --rerun` ignores `timing` (a measurement, not evidence).
+
+**Long GIL-holding calls are announced** (issue #8469). KLayout's C++
+`LayoutToNetlist.extract_netlist()` holds the interpreter lock for its whole
+run — about 11 minutes on the layout reported in #8453 — so the heartbeat
+thread cannot print while it runs, and a caller could not tell that silence
+from a hang. With `--progress`, entering the call is narrated as its own stage
+whose `started` line carries a note:
+
+```
+klt extract: l2n_extract_netlist started (129s total) -- no further output until it returns
+klt extract: l2n_extract_netlist finished in 662.1s (791s total)
+```
+
+No output is expected between those two lines, so the silence itself is not a
+hang signal — a `finished` line that never arrives is. A previous run's
+`timing.stages.l2n_extract_netlist` gives the duration to expect. The note is
+on the `started` line only (the `finished in Ns` line is unchanged); the
+default heartbeat-only mode and `--no-progress` emit nothing new, and stdout
+is untouched. The planar and FinFET (`asap7`) extractors share the stage, and
+so does `klt lvs`'s inline extraction (it runs `klt extract`'s extractor under
+its own `extract_layout` stage).
 
 Before issue #5716 the `--parasitics` compute was folded into
 `device_extraction` and the injection was in no stage at all, so a long
@@ -1268,7 +1297,9 @@ and ~1,586 s unattributed (all of it in the unstaged unsupported-device
 diagnostic, py-spy attributed). After the candidate-restricted MOS-capacitor
 claim scan and the per-gate flavour split's whole-island shortcut: 83.6 s
 total, `device_extraction` 80.4 s (of which `l2n.extract_netlist()` — the
-KLayout C++ engine — is the bulk; the remaining Python leg is
+KLayout C++ engine — is the bulk, reported under that stage because the
+measurement predates the `l2n_extract_netlist` split of issue #8469; the
+remaining Python leg is
 `apportion_shared_sd`'s per-device pass over mixed S/D polygons), ~1.3 s
 unattributed, netlist byte-identical (same SHA-256), warnings identical.
 The 2x2 `tt_um_2048_vga_game` (66,459 devices) took 112.0 s on that host.
@@ -1407,6 +1438,29 @@ every occurrence of that type):
    no map file, or a LEF layer the map does not name) that port box carries
    no layer and is probed against the deck's **signal** conductor stack
    bottom-up (`metals[]`, then `poly`) instead, exactly as before.
+
+   **An n-well `PORT` box is probed on the well (issue #8319).** A box whose
+   LEF `LAYER` names an n-well (`nwell`/`Nwell`, not deep n-well) is a
+   standard cell's n-well body pin — sky130 `VPB`, gf180mcu `VNW`. It is
+   probed on the cell's restored `nwell` conductor (issues #2082/#2434) and
+   nowhere else, with no `--pdk` needed and no metal fallback: the bottom-up
+   fallback used to land on whatever conductor crossed the box centre (for
+   gf180mcu `VNW`, the cell's own `VDD` metal1 — an answer that did not
+   depend on whether the well was tied at all). The pin now reaches the net
+   the merged well reaches: the tied rail, a floating `$<n>` net for an
+   untied well, or the other net for a well tied elsewhere. When any cell is
+   abstracted, the netlist's header carries one comment per bound pin,
+   `* klt: abstract-cell n-well body pin bound to the restored well
+   conductor: <MASTER> <PIN>`, which a two-step `klt lvs` reads before it
+   checks those pins (see `klt lvs` `power_connectivity.well_pin_method`).
+   Only a pin whose every access point is a well one (a LEF n-well box or
+   text on the deck's `well_label` layer) and which landed on the `nwell`
+   conductor on every instance is listed (and reported as
+   `abstracted_cells[].nwell_body_pins`). A pin resolved from a label on
+   metal gets no line — even when the LEF also declares it on an n-well,
+   the label wins and the cross-layer fallback applies — and a listed
+   master never vouches for another one. Substrate-layer
+   ports (`pwell`/`psub`/`subs`) are unchanged: see "LEF merge" below.
 
    Passing `--pdk` matters for a **hard macro** here. Its ports sit on an
    upper metal, while a routed parent's power grid runs on a lower one
@@ -2148,7 +2202,7 @@ plate" pair of independently-drawn layers the way a MiM cap's `top_plate`/
 `bottom_plate` split assumes.
 
 `klt extract` runs this recognition through a dedicated
-`kdb.GenericDeviceExtractor` subclass (`extract.py`'s
+`kdb.GenericDeviceExtractor` subclass (`extract_mom_capacitor.py`'s
 `_build_mom_capacitor_extractor`, a Python transcription of upstream's own
 `CapMomExtractor`, an `RBA::GenericDeviceExtractor`) rather than a built-in
 `DeviceExtractorCapacitor` call, since no built-in KLayout device extractor
@@ -2285,7 +2339,7 @@ which draws:
 | `double` | PLUS pad left, MINUS pad right, both on `mmax`         | same metal, same y (pad centre height), far apart in x          |
 | `none`   | no pads; pins inside the outer `mmax` bars             | same metal, at *opposite* y edges of the marker                 |
 
-`klt extract` classifies from exactly that (`extract_passive_regions.py`'s
+`klt extract` classifies from exactly that (`extract_mom_capacitor_class.py`'s
 `_mom_feed_variant`): different port metals that overlap → `same`; same
 metal and ≥ 50% of the marker width apart in x, then ports within 25% of the
 marker height in y → `double`, or ≥ 75% → `none`. A port layout matching none
@@ -2459,10 +2513,14 @@ passes LVS silently.
 | `sky130`   | `res_generic_m4` | `sky130_fd_pr__res_generic_m4` | `met4.drawing` 71/20 | `met4.res` 71/13 | — | **0.047 Ω/□** | — |
 | `sky130`   | `res_generic_m5` | `sky130_fd_pr__res_generic_m5` | `met5.drawing` 72/20 | `met5.res` 72/13 | — | **0.029 Ω/□** | — |
 | `gf180mcu` | `ppolyf_u` | `gf180mcu_fd_pr__ppolyf_u` (P+ poly, unsalicided) | `Poly2` 30/0 | `RES_MK` 110/5 | `Pplus` 31/0, `SAB` 49/0 | **350 Ω/□** | — |
-| `gf180mcu` | `ppolyf_u_1k`/`_2k`/`_3k` | `gf180mcu_fd_pr__ppolyf_u_{1k,2k,3k}` (`POLY_RES` default `1k`, caller-selectable via `--deck-option poly_res=`) | `Poly2` 30/0 | `RES_MK` 110/5 | `SAB` 49/0, `Resistor` 62/0 | **1000/2000/3000 Ω/□** | — |
+| `gf180mcu` | `ppolyf_u_1k`/`_2k`/`_3k` | `gf180mcu_fd_pr__ppolyf_u_{1k,2k,3k}` (`POLY_RES` default `1k`, caller-selectable via `--deck-option poly_res=`) | `Poly2` 30/0 | `RES_MK` 110/5 | `SAB` 49/0, `Resistor` 62/0; wholly outside `Dualgate` 55/0 and `DNWELL` 12/0 (touching the well edge counts as outside) | **1000/2000/3000 Ω/□** | — |
+| `gf180mcu` | `ppolyf_u_1k_6p0`/`_2k_6p0`/`_3k_6p0` | `gf180mcu_fd_pr__ppolyf_u_{1k,2k,3k}_6p0` (6.0 V area, issue #8351; same `poly_res` selection) | `Poly2` 30/0 | `RES_MK` 110/5 | `SAB` 49/0, `Resistor` 62/0, `Dualgate` 55/0; wholly outside `DNWELL` 12/0 | **1000/2000/3000 Ω/□** | — |
+| `gf180mcu` | `ppolyf_u_1k_dw`/`_2k_dw`/`_3k_dw` | runset class `ppolyf_u_{1k,2k,3k}_dw` (inside DNWELL, issue #8355; same `poly_res` selection; `w` is the DNWELL net) | `Poly2` 30/0 | `RES_MK` 110/5 | `Resistor` 62/0 (**no** `SAB`), wholly inside `DNWELL` 12/0, outside `Dualgate` 55/0 | **1000/2000/3000 Ω/□** | — |
+| `gf180mcu` | `ppolyf_u_1k_6p0_dw`/`_2k_6p0_dw`/`_3k_6p0_dw` | runset class `ppolyf_u_{1k,2k,3k}_6p0_dw` (Dualgate inside DNWELL, issue #8355; `w` is the DNWELL net) | `Poly2` 30/0 | `RES_MK` 110/5 | `Resistor` 62/0, `Dualgate` 55/0 (**no** `SAB`), wholly inside `DNWELL` 12/0 | **1000/2000/3000 Ω/□** | — |
 | `gf180mcu` | `rm1` | `gf180mcu_fd_pr__rm1` (drawn Metal1 resistor, issue #1640) | `Metal1` 34/0 | `metal1_res` 110/11 | — | **0.09 Ω/□** | — |
 | `gf180mcu` | `rm2` | `gf180mcu_fd_pr__rm2` | `Metal2` 36/0 | `metal2_res` 110/12 | — | **0.09 Ω/□** | — |
 | `gf180mcu` | `rm3` | `gf180mcu_fd_pr__rm3` | `Metal3` 42/0 | `metal3_res` 110/13 | — | **0.09 Ω/□** | — |
+| `gf180mcu` | `rm4` | `gf180mcu_fd_pr__rm4` (drawn Metal4 resistor, issue #8354; 5LM/6LM class, see the stack note below the table) | `Metal4` 46/0 | `metal4_res` 110/14 | — | **0.09 Ω/□** | — |
 | `gf180mcu` | `efuse` | `gf180mcu_fd_pr__efuse` (eFuse, issue #4312; link `Poly2 & plfuse` inside `efuse_mk`, anode = `Poly2 & lvs_source` 100/8, cathode = the rest of that shape; `A` is always the anode net and `B` the cathode net, whatever the orientation; `klt lvs` leaves `R` out of the compare by default, as the PDK does) | `Poly2` 30/0 | `plfuse` 125/5 | `efuse_mk` 80/5 (scope) | **28.5714 Ω/□** | — |
 | `gf180mcu` | `tm6k`/`tm9k`/`tm11k`/`tm30k` | `gf180mcu_fd_pr__tm{6k,9k,11k,30k}` (top-metal thickness flavour, `METAL_TOP` default `9K`, caller-selectable via `--deck-option metal_top=`) | `Metal5` 81/0 (this curated deck's own top-of-stack — see `decks/gf180mcu.py`'s module docstring for the 6LM/`MetalTop` approximation this makes) | `metal5_res` 110/15 | — | **0.06/0.04/0.04/0.0095 Ω/□** | — |
 
@@ -2512,16 +2570,97 @@ device. `tests/test_extract_gf180mcu_sab_resistor.py` covers the
 compliant, exact-body, wide-lead and shared-halo (two SAB bodies at SB.2's
 0.42 µm minimum, in series through the gap) cases.
 
+#### Drawn resistors inside an isolation well
+
+gf180mcu's high-sheet-rho poly bodies (issue #8355) are judged **whole**
+against `DNWELL` (12/0) before the poly is cut into heads
+(`ResistorDevice.well`, a `ResistorWell`). This follows the foundry runset
+with `consider_dn_dw_features=true`:
+
+| Body vs. `DNWELL` | Extracted resistor | `w` terminal |
+| ----------------- | ------------------ | ------------ |
+| No overlap, or touching the well edge | `ppolyf_u_<n>k` / `ppolyf_u_<n>k_6p0` | substrate (`substrate_net`) |
+| Wholly inside | `ppolyf_u_<n>k_dw` / `ppolyf_u_<n>k_6p0_dw` | the DNWELL net |
+| Crossing the well edge | none | — |
+
+- **Pins.** `a`/`b` are the two contacted poly heads. They stay separate
+  from the well unless routing joins them. `w` is the drawn DNWELL
+  conductor. It is not the per-island substrate identity that
+  `substrate_isolation` gives NMOS bodies. A contacted n-tap names the net.
+  The tap is `Comp` 22/0 AND `Nplus` 32/0 inside `DNWELL`, minus `LVPWELL`
+  204/0 and `RES_MK` 110/5, as in the runset's `ntap_dw`. A tap shape that
+  touches `Poly2` 30/0 is dropped: N+ a gate crosses is a MOS
+  source/channel/drain, not a tap, so a transistor in the well never shorts
+  through it. A tap under `Nwell` 21/0 still counts. Two DNWELL islands give two `w` nets; a DNWELL
+  bridge merges them. Without a tap, `w` is an anonymous net of its own.
+  The same DNWELL also joins the LDPMOS body (issue #4570), so one physical
+  well is one net. The well conductor and tap are set up only when a `_dw`
+  body is recognised; a layout with no inside-well resistor keeps the nets it
+  had before #8355.
+- **No SAB inside the well.** The runset's `ppolyf_u[_6p0]_dw_h` has no
+  `.and(sab)`, so the `_dw` classes do not require `SAB` 49/0. The
+  outside-well classes still do.
+- **Crossing bodies.** Upstream's two one-head fragments extract nothing.
+  Here no class claims the body, so it stays ordinary poly. The
+  unclaimed-marker warning (`... claimed by no declared resistor class ...`)
+  names it. Before #8355 such a body extracted as a shortened substrate
+  resistor (750 or 500 Ω for a 1,000 Ω body).
+- **Runset default.** Without `consider_dn_dw_features` (default `false`),
+  the foundry runset reports the same inside-well bodies under the base
+  names (`ppolyf_u_<n>k`, `ppolyf_u_<n>k_6p0`), still with `W => dnwell`.
+  This deck always uses the `_dw` names.
+- **Models.** `sm141064.ngspice` at open_pdks `f6eeac7` declares none of the
+  six `_dw` names. `--pdk` therefore binds no subcircuit for them. They keep
+  the unbound three-terminal card (`X$2 RC RD W1 ppolyf_u_1k_dw r=1000 L=4U
+  W=4U`), while `--pdk` rewrites a bound `ppolyf_u_1k` to `r_length`/`r_width`.
+  See "SPICE model binding". `klt lvs` still accepts the names in a
+  `subckt-call` reference (see `docs/cli/lvs.md`).
+- **Still unsupported.** The 350 Ω/□ `ppolyf_u` keeps its plain `DNWELL`
+  exclusion: no `ppolyf_u_dw`, and a crossing body is still truncated. The
+  `npolyf_*`/`ppolyf_s` and diffusion `_dw` families are not modelled, and
+  neither is the `v5_xtor` exclusion.
+
+A Kelvin tap pair — separate force and sense Metal1 islands, each with its
+own contacts, on one `ppolyf_u` head — extracts as **one** end net by
+design (both labels land on the same terminal of the two-terminal device),
+so `klt lvs` cannot see a force–sense metal strap; verify that property
+with the two-stack `klt components` recipe in
+[`docs/cli/components.md` → "Kelvin-tap verification (force vs. sense)"](components.md#kelvin-tap-verification-force-vs-sense)
+(issue #8335).
+
 sky130's `res_generic_m1`..`res_generic_m5` (issue #1621) have no `.subckt`
 in the real sky130 device library — only a bare `.model
 sky130_fd_pr__res_generic_mN r ...` card — so `--pdk` leaves them as the
 bare `R`-card form, never a guessed `X` subcircuit call; see "SPICE model
 binding" below and the "no gen generator yet" note under "Resistor
-flavours beyond what's wired". gf180mcu's `rm1`/`rm2`/`rm3`/`tm6k`/`tm9k`/
-`tm11k`/`tm30k` (issue #1640) are the opposite case: all seven **do** have a
-real two-terminal `.subckt` in the vendored `sm141064.ngspice` device
+flavours beyond what's wired". gf180mcu's `rm1`..`rm4`/`tm6k`/`tm9k`/
+`tm11k`/`tm30k` (issues #1640, #8354) are the opposite case: all eight **do**
+have a real two-terminal `.subckt` in the vendored `sm141064.ngspice` device
 library, so `--pdk` binds each to a genuine `X` subcircuit call, the same as
 `ppolyf_u`/`ppolyf_u_1k` above — see "SPICE model binding" below.
+
+**gf180mcu `rm4` depends on the metal stack; this deck models 5LM.** The
+curated `gf180mcu` deck models the 5LM stack: Metal5 is its top metal (the
+`tm*` row above), and Metal4 is an ordinary routing level. So a Metal4 strip
+under `metal4_res` (110/14) is always extracted as `rm4` at 0.09 Ω/□, with no
+stack option. The PDK's own runset (`res_extraction.lvs` at open_pdks
+`f6eeac7d`) agrees on 5LM and 6LM, but on **4LM** Metal4 *is* the top metal,
+and the same strip is a top-metal `tm*` device. Measured on one 6 µm × 1 µm
+marked Metal4 strip with `metal_top=11K` (issue #8354):
+
+| Same GDS | This deck | Native 4LM | Native 5LM | Native 6LM |
+| --- | --- | --- | --- | --- |
+| Marked Metal4 | `rm4`, 0.54 Ω | `tm11k`, 0.24 Ω | `rm4`, 0.54 Ω | `rm4`, 0.54 Ω |
+
+The 4LM result is **not reproduced**: a 4LM design gets `rm4` at 0.54 Ω here
+where the foundry reports `tm11k` at 0.24 Ω, so compare such a design with
+`--engine klayout-runset`, or against a reference that uses `rm4`. Marked
+Metal5 (110/15) on a 6LM stack was not measured, and this deck still reports
+it as `tm*` only. The `metal_top` option selects among the Metal5 `tm*`
+flavours only, and does not change the `rm4` result. A marked Metal4 strip
+next to a MiM capacitor (whose bottom plate is also Metal4) extracts as one
+`rm4` and one cap. The deck still does not subtract `metal4_res` from the
+cap's bottom plate, so a marker drawn *over* a bottom plate is not modelled.
 
 KLayout computes `R = L / W * sheet_rho` from the recognised segment's own
 geometry, corrected by `klt extract` itself (issue #518) to
@@ -3372,6 +3511,15 @@ labels are unaffected either way (every MOS device, flavoured or not, still
 reports the deck's ordinary `"nfet"`/`"pfet"` class; only the *bound SPICE
 model name* differs).
 
+**Native-Vt NMOS (issue #8334).** gf180mcu also declares `06v0_nvt`, claimed
+ahead of `Dualgate`: an NMOS gate overlapping `NAT` (5/0) and `Dualgate` (55/0),
+outside `Nwell` (21/0) and `DNWELL` (12/0), binds `nfet_06v0_nvt` under
+`--pdk`. This mirrors the PDK runset's `ngate_nat = ngate_6v_n_dw.and(nat)`.
+Classification is per gate, so on shared diffusion only the gate under `NAT` is
+native. Two geometries differ from the runset, which emits no MOS card for
+them: `NAT` without `Dualgate` binds the default `nfet_03v3`, and `NAT` under
+`DNWELL` falls through to `nfet_06v0`.
+
 **Drain-extended LDMOS (issue #4570).** gf180mcu also declares two asymmetric
 flavours, claimed ahead of `Dualgate` because the device sits inside it:
 `nfet_10v0_asym` (islands interacting `MVSD` 210/0 and `LDMOS_XTOR` 226/0) and
@@ -3385,6 +3533,27 @@ the source/drain nets (and `AS`/`AD`/`PS`/`PD`) follow that side even in a
 mirrored layout. This is stricter than the PDK's own `gf180mcu.lvs`, whose
 KLayout MOS extractor orders S/D geometrically (`tests/test_lvs_native_extraction_cross_check_gf180mcu.py`
 compares the two on the unmirrored layout, where they agree on L, W and AS/AD/PS/PD).
+
+**N-LDMOS excludes `DNWELL` (issue #8438).** `nfet_10v0_asym` is derived from
+its claimed active *minus* `DNWELL` (12/0), as the foundry runset's
+`mos_derivations.lvs` derives `ngate_ldmos`/`ns_ldmos`/`nd_ldmos` (lines
+109-113); MDN.14 forbids `MVSD` on `DNWELL`, and the PDK has no deep-well
+`nfet_10v0_asym` model. `DNWELL` is subtracted from the device geometry, so a
+partial overlap narrows or splits a finger (the remaining slabs extract at
+their reduced `W`). Source/drain recognition follows the foundry's
+`nsd_ldmos`: the diffusion is closed by 0.37 um and takes per-polygon extents,
+so a finger left without a gate adjacent to two distinct source and drain
+regions yields no device (for example a `DNWELL` stripe of 0.74 um or less
+across the gate, which the close bridges), and the geometry never falls
+through to `nfet_06v0`/`nfet_03v3`. A surviving finger keeps the global `vsubs` body,
+like the foundry's `'W' => sub`, even where its cut diffusion touches the
+`DNWELL` island. When `DNWELL` removes every device under an `LDMOS_XTOR`
+shape, that shape is reported in `unsupported_devices[]` (below). This is
+overlap only: `DNWELL` closer than MDN.14's 6 um but not overlapping is a
+DRC violation (`mvsd.separation.dnwell.1`), and both extractors still find
+the device. `pfet_10v0_asym` (which lives in `DNWELL`) is unchanged.
+`tests/test_lvs_native_cross_check_gf180mcu_ldmos_dnwell.py` checks the
+counts against the native runset.
 
 The PDK's own `nfet_10v0_asym` PCell (`klt gen --pdk-pcell
 gf180mcu_klayoutapi/nfet_10v0_asym`) extracts as this flavour (issue #4949). It
@@ -3501,7 +3670,8 @@ gf180mcu also registers `LDMOS_XTOR` (226/0, issue #4568), the marker on the
 curated deck extracts recognised LDMOS devices through its `mos_flavours`
 (issue #4570), so a 226/0 component on a recognised LDMOS island is not
 reported. A 226/0 shape that is not part of a recognised LDMOS (for example a
-bare marker with no gate or drain marker) still yields an
+bare marker with no gate or drain marker, or an N-LDMOS whose every device
+`DNWELL` removed, issue #8438) still yields an
 `unsupported_devices[]` entry with `kind: "ldmos"` (and a `warnings[]` line)
 instead of dropping the device silently.
 
@@ -4287,19 +4457,27 @@ below an instance boundary keeps its net *name* (still useful in the written
 SPICE and in `nets[]`) but is **not** promoted to a pin — it stays the internal
 node it actually is once instanced.
 
-How the two sets are distinguished: the strings on each label layer drawn
-directly in the top cell (`Cell.shapes`) versus the full recursive flatten
-(`Cell.begin_shapes_rec`); a string present recursively but never directly in
-the top cell is a below-top label. A net's global/substrate name (from
-`connect_global`, not a drawn text) is never a below-top label, so the substrate
-pin is never affected.
+**How the extractor identifies top-cell ports.** With `--top-cell-pins`, the
+extractor probes the conductor at each top-cell label's position. A label
+directly over an instance's metal can mark that net as a port. A label in
+empty space marks nothing. A separate child net whose naming labels are all
+inside instances stays internal, even when a top-level pad has the same name.
+This also applies to nets with multiple labels. A physical substrate tie
+retains its `connect_global` port, including when its own label is inside
+an instance.
 
-**Always** — with or without the flag — a `warnings` entry names any net whose
-pin promotion came from a below-top label, so the behaviour is visible rather
-than something you deduce from an unexpected pin count. Without the flag the
-warning reports the promotion (default behaviour is unchanged, so existing
-output is byte-for-byte identical); with the flag it reports that the net was
-kept internal.
+For example, a top-cell `vdd` pad and a disconnected transistor supply
+labelled `vdd` in a child produce one `vdd` port. Both nets keep the drawn
+name in `nets[]`. The child's row has `pin: false` and `pin_index: null`.
+In SPICE, the top-cell pad gets `vdd` and the internal supply gets a distinct
+name such as `vdd$1`. A demoted island without a device terminal drops out
+of the resulting netlist.
+
+With the flag, the warning lists names of nets kept internal. The default
+promotion warning identifies label strings found exclusively below the top
+cell. The `--pins`, `--def-pins`, and `--pin-source-cells` filters retain
+their existing name matching. In particular, `--def-pins` keeps same-named
+disconnected pins visible for split-net diagnosis (#2000).
 
 A flat layout (no instances), or any layout whose pin labels all live in the top
 cell, has an empty below-top set: `--top-cell-pins` is then a no-op and no
@@ -5555,8 +5733,8 @@ convention), so combining `--pdk` with a non-default flavour emits
 flavour changes *which* subcircuit is called; it never changes
 `devices[].class` handling or the extracted resistance, which the deck
 computes from that flavour's own sheet rho either way. The same is true of
-`rm1`/`rm2`/`rm3` and every value `--deck-option metal_top=` accepts
-(`tm6k`/`tm9k`/`tm11k`/`tm30k`, issue #1640) — all seven have a real,
+`rm1`..`rm4` and every value `--deck-option metal_top=` accepts
+(`tm6k`/`tm9k`/`tm11k`/`tm30k`, issues #1640, #8354) — all eight have a real,
 two-terminal `.subckt` in `sm141064.ngspice` (confirmed the same way), so
 none of them fall back to a bare `R` card under `--pdk` either.
 
@@ -9244,7 +9422,7 @@ scope (see [`../design/metric-namespace.md`](../design/metric-namespace.md)'s
 | -------- | --------------------------- | ------------------------------------------------------------------------------------------------ |
 | `name`   | string                      | The device's instance name in the written netlist (e.g. `"$1"`, matching the `M$1 ...` line). **This field is deliberately NOT backslash-escaped** (contrast `nets[].name` below): a KLayout-synthesized `$<n>` anonymous-device name is never the first token on an instance line — always preceded by a class-letter prefix (`M$1774`, `R$22`, etc.) — so the leading-`$` ngspice inline-comment hazard that `spice_safe_net_name()` guards against in net-name fields does not apply to device names. See "Anonymous nets are backslash-escaped" for the full rationale. |
 | `class`  | string                      | The deck's device-class name (`"nfet"` / `"pfet"`, a declared bipolar class like `"pnp"` / `"bjt"`, a declared MiM-capacitor class like `"sky130_fd_pr__model__cap_mim"` / `"cap_mim_2f0_m4m5_noshield"`, a declared drawn-resistor class like `"res_generic_po"` on sky130 / `"ppolyf_u"` on gf180mcu — see "Drawn resistors" — or a declared junction-diode class like `"diode_nd2ps_06v0"` on gf180mcu, see "Junction diodes"). |
-| `nets`   | object\<string, string\|null\> | Terminal → net-name map (same `\|`-joined spelling as `nets[].name` for a label-merged net, issue #696). MOS: `"s"`, `"g"`, `"d"`, `"b"`. Bipolar: `"c"`, `"b"`, `"e"` (collector/base/emitter — see "Bipolar (BJT) device recognition" above), plus `"s"` (substrate) only for a deck entry declaring the optional four-terminal `substrate` layer, same section. MiM capacitor: `"a"`, `"b"` (the two plates — see "MiM capacitor device recognition" above). MoM capacitor (`cap_cmomi`/`cap_cmomf`, issue #1466): `"a"`, `"b"`, declared **equivalent** (order is arbitrary — see "MoM capacitor devices" above). Drawn resistor: `"a"`, `"b"` (the two heads), plus `"w"` for a resistor with a bulk terminal (gf180mcu's `ppolyf_u`, tied to the deck's substrate global — see "Drawn resistors"). Junction diode: `"a"`, `"c"` (anode/cathode — see "Junction diodes" above). `null` only if a terminal has no connected net at all (never observed for `s`/`g`/`d` in this deck's extraction; MOS `b`, bipolar `b` and a diode's `Nwell`-side terminal can be `null`-free but anonymous, see "Coverage"). |
+| `nets`   | object\<string, string\|null\> | Terminal → net-name map (same `\|`-joined spelling as `nets[].name` for a label-merged net, issue #696). MOS: `"s"`, `"g"`, `"d"`, `"b"`. Bipolar: `"c"`, `"b"`, `"e"` (collector/base/emitter — see "Bipolar (BJT) device recognition" above), plus `"s"` (substrate) only for a deck entry declaring the optional four-terminal `substrate` layer, same section. MiM capacitor: `"a"`, `"b"` (the two plates — see "MiM capacitor device recognition" above). MoM capacitor (`cap_cmomi`/`cap_cmomf`, issue #1466): `"a"`, `"b"`, declared **equivalent** (order is arbitrary — see "MoM capacitor devices" above). Drawn resistor: `"a"`, `"b"` (the two heads), plus `"w"` for a resistor with a bulk terminal (gf180mcu's `ppolyf_u`, tied to the deck's substrate global, or a `ppolyf_u_<n>k[_6p0]_dw` body's DNWELL net, issue #8355 — see "Drawn resistors"). Junction diode: `"a"`, `"c"` (anode/cathode — see "Junction diodes" above). `null` only if a terminal has no connected net at all (never observed for `s`/`g`/`d` in this deck's extraction; MOS `b`, bipolar `b` and a diode's `Nwell`-side terminal can be `null`-free but anonymous, see "Coverage"). |
 | `params` | object\<string, number\>    | MOS: `"w_um"` / `"l_um"`, the extracted gate width/length in micrometres, plus `"as_um2"` / `"ad_um2"` (source/drain junction area, square micrometres) and `"ps_um"` / `"pd_um"` (source/drain junction perimeter, micrometres) — the same measured junction geometry a `--pdk`-bound `X` card's own `AS`/`AD`/`PS`/`PD` carry (issue #695), present here regardless of `--pdk` since `devices[]` is built from the extracted device objects before the netlist is written. Bipolar: empty (KLayout's `DeviceClassBJT3Transistor` reports area/perimeter parameters this field does not extract — see "SPICE model binding" above for how those measured values are still surfaced, via a `warnings[]` entry, when `--pdk` binds a `pnp` device onto a fixed-geometry target subcircuit). MiM capacitor: `"c_f"` (extracted capacitance, in **Farads**), `"area_um2"` (the plates' overlap area, in square micrometres), and `"perimeter_um"` (the plates' overlap perimeter, in micrometres, issue #512) — `c_f = area_um2 * area_cap + perimeter_um * perim_cap`, see "MiM capacitor device recognition" above (`perim_cap` defaults to `0.0` for a deck that has not set `CapacitorDevice.perim_cap_f_um`, reproducing the pre-#512 area-only formula bit-for-bit). MoM capacitor (`cap_cmomi`/`cap_cmomf`, issue #1466): `"w_um"` / `"l_um"` — the marker's own bounding-box height/width — plus `"mmin"` / `"mmax"` (issue #2435), the **inclusive, 1-based metal-index range** the device's fingers are drawn on (`1` = `Metal1`), measured from the drawn per-metal conductor geometry enclosed by the recognition marker and emitted as integers (dimensionless layer indices, hence no `_um`-style suffix); and deliberately **no** `"c_f"`/`"area_um2"`/`"perimeter_um"` key at all, since the real device's capacitance is supplied by the SPICE/Verilog-A model from `density[N]*active_area + Cfeed`, not computed by LVS extraction; see "MoM capacitor devices" above for the full JSON-contract decision. Drawn resistor: `"w_um"` / `"l_um"` for the resistive segment's own width/length, plus `"r_ohm"` — the extracted resistance, `l_um / w_um * sheet_rho + fixed_offset_ohm` (issue #518; `fixed_offset_ohm` defaults to `0.0` for a deck that has not set `ResistorDevice.fixed_offset_ohm`, reproducing the pre-#518 `l_um / w_um * sheet_rho`-only formula bit-for-bit — see "Drawn resistors" above). Junction diode: `"area_um2"` / `"perimeter_um"`, the recognised junction's own area/perimeter (issue #542) — no I-V model is extracted, see "Junction diodes" above. |
 | `instance_path` | array\<object\> | Additive field (issue #1666). The chain of GDS-level cell placements this device's recognition geometry sits inside, **outermost first**: `[{"cell": str, "array_index": [ia, ib] \| null}, ...]`. `array_index` is the element's 0-based position within its `CellInstArray` for a regular array, `null` for a plain single placement. `[]` means the geometry was drawn directly in the top cell, inside no placed sub-cell — the normal result for a flat design. This is the device-level counterpart to `nets[].label_positions_um`/`pin_index`: the only thing in the report that tells otherwise-identical devices from repeated copies of the same leaf cell apart. Resolved positionally after extraction (see "Per-device GDS instance attribution" above for why, and for the caveat that `[ia, ib]`'s axis is the GDS file's rather than your authoring order). |
 
@@ -9574,7 +9752,8 @@ above, issue #217). The following remain out of scope:
   high-sheet-rho variant (the `_2k`/`_3k` siblings are geometrically
   indistinguishable from `_1k` in a drawn layout — see `decks/gf180mcu.py`)
   and, since issue #1640, its drawn `Metal1`/`Metal2`/`Metal3` resistor
-  family (`rm1`/`rm2`/`rm3`) plus its top-metal thickness flavour set
+  family (`rm1`/`rm2`/`rm3`; `Metal4`'s `rm4` since issue #8354, 5LM
+  stack only — see "Drawn resistors") plus its top-metal thickness flavour set
   (`tm6k`/`tm9k`/`tm11k`/`tm30k`, `METAL_TOP` default `9K`), but not its
   salicided or N+ poly, diffusion, or well resistors. These remaining
   flavours are deliberately excluded rather than approximated — see "Drawn

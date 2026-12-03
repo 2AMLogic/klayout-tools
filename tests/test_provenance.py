@@ -255,7 +255,7 @@ def test_build_provenance_mismatch_false_when_versions_agree(monkeypatch):
 
     monkeypatch.setattr(_provenance, "klayout_version", lambda: "0.30.10")
     monkeypatch.setattr(
-        build_identity, "_recorded_klayout_version_expected", lambda: "0.30.10"
+        build_identity, "recorded_klayout_version_expected", lambda: "0.30.10"
     )
     prov = _provenance.build_provenance(include_klayout_version_mismatch=True)
     assert prov["klayout_version_mismatch"] is False
@@ -266,7 +266,7 @@ def test_build_provenance_mismatch_true_when_versions_differ(monkeypatch, capsys
 
     monkeypatch.setattr(_provenance, "klayout_version", lambda: "0.30.12")
     monkeypatch.setattr(
-        build_identity, "_recorded_klayout_version_expected", lambda: "0.30.10"
+        build_identity, "recorded_klayout_version_expected", lambda: "0.30.10"
     )
     prov = _provenance.build_provenance(include_klayout_version_mismatch=True)
     assert prov["klayout_version_mismatch"] is True
@@ -287,7 +287,7 @@ def test_build_provenance_mismatch_false_when_expected_unresolvable(monkeypatch)
 
     monkeypatch.setattr(_provenance, "klayout_version", lambda: "0.30.12")
     monkeypatch.setattr(
-        build_identity, "_recorded_klayout_version_expected", lambda: None
+        build_identity, "recorded_klayout_version_expected", lambda: None
     )
     prov = _provenance.build_provenance(include_klayout_version_mismatch=True)
     assert prov["klayout_version_mismatch"] is False
@@ -298,7 +298,7 @@ def test_build_provenance_mismatch_false_when_actual_unresolvable(monkeypatch):
 
     monkeypatch.setattr(_provenance, "klayout_version", lambda: None)
     monkeypatch.setattr(
-        build_identity, "_recorded_klayout_version_expected", lambda: "0.30.10"
+        build_identity, "recorded_klayout_version_expected", lambda: "0.30.10"
     )
     prov = _provenance.build_provenance(include_klayout_version_mismatch=True)
     assert prov["klayout_version_mismatch"] is False
@@ -317,7 +317,7 @@ def test_build_provenance_mismatch_check_does_not_shell_out(monkeypatch):
     # Build identity intentionally probes source installs; isolate the
     # engine-pin check this test covers from that independent resolution.
     monkeypatch.setattr(_provenance.build_identity, "build_version", lambda: "0.5.0")
-    monkeypatch.setattr(_provenance, "_klt_build_handle", lambda: (None, None))
+    monkeypatch.setattr(_provenance, "klt_build_handle", lambda: (None, None))
     monkeypatch.setattr(_provenance.subprocess, "run", _fail)
     prov = _provenance.build_provenance(include_klayout_version_mismatch=True)
     assert prov["klayout_version_mismatch"] in (True, False)

@@ -103,7 +103,11 @@ backstop and the filing lock apply. Its exit codes 3 (duplicate) and 75
 `0` valid or applied, `1` refused (contract), `2` bad usage or unreadable
 input, `4` a forge read or write failed. With `--new`, `create-issue.sh`'s
 `3`/`75` pass through. `resolve` adds `5` (not an attended session) and `6` (the
-recorded resolution does not verify as an operator's; nothing was released).
+recorded resolution does not verify as an operator's; nothing was released). A
+`--confirmation` attestation that is refused, unverified or replayed is `1`; a
+malformed or unreadable attestation file is `2`; a dispatched run, or no
+trusted client key, is `5`. An `--attended-session` run under a dispatched run
+is `5`; a missing or malformed `--round`/`--question` is `2`.
 
 ## Resolving a decision: the attended return path (#14399)
 
@@ -124,7 +128,10 @@ loom-daemon operator-decision resolve 1234 --option a --effect proceed --release
 `resolve` is the only thing that mints the record, and it is attended: it needs
 a terminal on stdin and stderr, makes you type the option id to confirm, and
 exits `5` under a dispatched sweep (`LOOM_SWEEP_ID`,
-`LOOM_AGENT_SESSION_PID`). It then:
+`LOOM_AGENT_SESSION_PID`) — or, since #15384, takes a confirmation a trusted
+client attests ("Confirming from an attended chat session" below), or, since
+#16032, records an attended session's ruling with `--attended-session`
+("Recording from an attended session" below). It then:
 
 1. reads the published decision with the ranked-options parser and shows what
    you are approving. When the body carries no ` ```decision ` block at all —
@@ -151,6 +158,11 @@ exits `5` under a dispatched sweep (`LOOM_SWEEP_ID`,
    `loom:operator`. The issue then re-enters its normal review queue under its
    existing labels; Curator and Champion keep their own claims, review checks
    and promotion rules.
+
+A shell with no terminal on stdin or stderr — an agent harness's shell
+passthrough, a pipe — exits `5` as well, and that refusal prints the exact
+command to paste into a terminal (a `--from -` slate as a file-path
+placeholder); the dispatched-run refusal prints no such command.
 
 `--effect` says what the choice means: `proceed` approves the proposal as
 filed. `reject`, `defer` and `rescope` are recorded for the audit trail but
@@ -189,6 +201,223 @@ recording run needs the terminal on stdin for its confirmation.
 `--dry-run` reviews every item and records nothing; `--release` and
 `--effect` apply to the whole batch (`--release` still requires
 `--effect proceed`).
+
+After a confirmed batch, `resolve --from` prints `BATCH_RECORDED=` (items with
+a verified receipt, including matching prior receipts), `BATCH_FAILED=` (items
+with an incomplete operation), and a `BATCH_SUMMARY` table in input order with
+one row per input — including any item refused at review, and separating a
+verified receipt from a failed hold release (#15385). The first failed attempt
+sets the exit code. Once an attempt verifies the receipt and completes any
+requested release, it clears earlier failures for the same repository, issue
+and option from the retry file. All reviews happen before recording, so this
+also clears a review failure for a duplicate further down the input file. The
+command prints any remaining retries in input order in a delimited block and
+omits the block when none remain. All comment and delimiter lines start with
+`#`, so `resolve --from` reads the block verbatim.
+
+```text
+BATCH_RECORDED=4
+BATCH_FAILED=2
+BATCH_SUMMARY
+ITEM               STATUS  RECEIPT     RELEASE   REASON
+owner/repo-a#12=a  ok      verified    released  -
+owner/repo-b#34=a  ok      verified    released  -
+owner/repo-c#56=a  failed  unverified  skipped   record: recording the resolution on #56 failed: HTTP 403
+owner/repo-c#57=a  failed  verified    failed    release: removing loom:operator from #57 failed: HTTP 500
+owner/repo-d#78=a  ok      verified    released  -
+# --- BEGIN RETRY --from ---
+# Save this block as retry.txt and rerun:
+#   loom-daemon operator-decision resolve --from retry.txt --effect proceed --release
+owner/repo-c#56=a
+owner/repo-c#57=a
+# --- END RETRY --from ---
+```
+
+Save the block between (or including) `# --- BEGIN RETRY --from ---` and
+`# --- END RETRY --from ---` to a file such as `retry.txt` and run the printed
+command to reuse the original `--effect` and `--release` flags. Items whose
+receipt already verified (such as `owner/repo-c#57=a` above) record
+`RECORDED=already` without posting a second comment and finish removing the
+hold.
+
+### Confirming from an attended chat session (#15384)
+
+An attended chat session — the operator and an agent in one client — has no
+terminal for the agent's shell, so every `resolve` from it exited `5` and the
+operator approved again from a second window. The operator's ruling on #15384
+lets a **confirmation issued by a trusted client** stand in for the typed one,
+and only when config names that client's public key. With no key configured
+nothing changes: `--prepare` still runs (it is a read-only review, like
+`--dry-run`) but notes that no confirmation can verify, and `--confirmation`
+is refused with exit `5`, the terminal path's refusal, with the command to
+paste into a terminal.
+
+```json
+{
+  "operatorDecision": {
+    "trustedClientKey": { "id": "my-client", "publicKey": "ed25519:<64 hex>" }
+  }
+}
+```
+
+`id` is what an attestation's `key=` must name (letters, digits, `. _ : -`);
+`publicKey` is the Ed25519 verification key. Neither is a secret. The key is
+read from the effective config like any other key (fleet, repo, local tiers).
+
+The exchange, in order:
+
+1. **`--prepare`** runs the review the terminal path prints, then prints the
+   **reviewed slate**: a canonical document binding every item's repository,
+   issue, option id, decision digest, option digest and scope digest, plus
+   the effect, the release choice and a one-time nonce. It records nothing
+   and needs no terminal; the only write is the nonce, remembered as
+   `nonce → slate digest` in `~/.loom/operator-decision-attestations/` for
+   30 minutes. A refused item is left out of the slate and still fails the
+   run (exit `1`), as in a dry run. Either resolve form prepares:
+
+   ```bash
+   loom-daemon operator-decision resolve 1234 --option a --prepare --release
+   loom-daemon operator-decision resolve --from slate.txt --prepare --effect proceed --release
+   ```
+
+   ```text
+   PREPARE=true
+   SLATE_DIGEST=5f3c9a…
+   # --- BEGIN OPERATOR-DECISION SLATE ---
+   loom-operator-slate v=1
+   nonce=9d41e2…
+   effect=proceed
+   release=true
+   items=1
+   item
+   repo=owner/repo
+   issue=1234
+   option=a
+   decision=…
+   option-digest=…
+   scope=…
+   end
+   # --- END OPERATOR-DECISION SLATE ---
+   ```
+
+2. **The trusted client** shows the operator the review and the slate and, on
+   the operator's deliberate approval, writes the attestation file: one
+   marker line, then the slate document verbatim (trailing whitespace does
+   not count). The signature is Ed25519, over the bytes
+   `loom-operator-attestation-v1\nresponse=operator\n` followed by the
+   document.
+
+   ```text
+   <!-- loom:operator-attestation v=1 key=my-client nonce=9d41e2… slate=5f3c9a… response=operator sig=<128 hex> -->
+   loom-operator-slate v=1
+   …
+   end
+   ```
+
+3. **`--confirmation FILE`** refuses a dispatched run (exit `5`) before it
+   reads the file, then checks the attestation — the configured key's `id`,
+   the document's digest, the nonce binding, `response=operator`, then the
+   signature — and takes the nonce: it must have been issued, be unused,
+   unexpired and bound to this exact slate. Only then does it re-review every
+   item, refuse any whose decision, proposal or option changed since the
+   operator approved the slate (that item alone, as in a batch), and record
+   through the same re-read/verify/release steps as the terminal path. The
+   resolution comment is byte-identical to the terminal path's, so
+   `premise-check` reads it the same way.
+
+   ```bash
+   loom-daemon operator-decision resolve --confirmation att.txt
+   ```
+
+   The effect and the release choice come from the slate, so `--confirmation`
+   takes no `--effect`, `--release`, `--issue`, `--option`, `--from`, `--repo`
+   or `--dry-run`.
+
+**A refused attestation records nothing, releases nothing and takes nothing**:
+the nonce stays for a valid attestation. Refused with exit `1`: a slate that
+does not hash to `slate=` (altered), a signature that does not verify under
+the configured key, a marker naming another key, a marker nonce that is not the
+slate's, `response=auto` (an auto-selection is never an operator resolution),
+or a nonce that was never issued, was issued for a different slate, has
+expired, or was already used — an attestation confirms one run, so a retry
+re-prepares. A malformed or unreadable attestation file is exit `2`. Once a
+verified attestation has taken its nonce, a failed item needs a fresh
+`--prepare`; the retry block a failed run prints says so.
+
+**Residual limit: the key holder, not a forge account, is the trusted party.**
+Whatever holds the signing key can confirm, and the daemon cannot tell a
+deliberate human response from a client that signs without asking. Name a key
+only for a client that shows the exact review and attests to the operator's
+answer outside the agent's control — never on the strength of agent-session
+output. The client that signs is a separate slice; until one exists, leave the
+key unset and the path stays dormant, and an attended session records through
+`--attended-session` instead (next section). The nonce ledger is the daemon user's
+own state: an actor who can rewrite it can replay an attestation, so it gives
+one-time use, not tamper evidence.
+
+### Recording from an attended session (#16032)
+
+The attested path needs a signing client, and none exists; the operator does
+not want one, or a second terminal. Their ruling on the round of 2026-11-30
+(`/fleet:decide` r21-od1) is that **the answer the operator gives in an
+attended session is the approval**, and the session records it.
+`--attended-session` runs `resolve` with no terminal and no key, in either
+form:
+
+```bash
+loom-daemon operator-decision resolve 1234 --option a --attended-session \
+  --round 20261126-r21 --question r21-od1 --release
+loom-daemon operator-decision resolve --from slate.txt --attended-session \
+  --round 20261126-r21 --question r21-od1 --effect proceed --release
+```
+
+Both forms review every item (the review blocks the terminal path prints),
+ask nothing, and run the same re-read, record, read-back and release steps per
+item: one receipt per item, `RECORDED=`/`VERIFIED=`/`RELEASED=`, the
+`BATCH_SUMMARY` table, and the retry block on a failed run — whose printed
+command carries `--attended-session --round … --question …`, so a retry stays
+a session run. `--from -` reads the slate from stdin here too: nothing needs
+the terminal. Before recording, the run prints `VIA=attended-session`,
+`VIA_ROUND=` and `VIA_QUESTION=` (namespaced so they cannot be read as the
+review block's per-item `QUESTION=`). Each receipt's marker carries
+`via=attended-session round=20261126-r21 question=r21-od1`, and its text names
+the round and question, so it is told apart from a typed terminal confirmation
+and from a `--confirmation` attestation (neither writes `via=`; the attested
+comment stays byte-identical to the terminal one). `premise-check` verifies
+it through the same `verify`: a marker without `via=` reads as before,
+`via=attended-session` requires both ids, and any other `via=`, or a
+`round=`/`question=` without it, is a malformed operator record.
+
+- **Round and question are required**: `--round` and `--question`, each
+  letters, digits, `. _ : -` (e.g. `20261126-r21`, `r21-od1`). A missing one,
+  an unmarkable one, or a `--round`/`--question` without
+  `--attended-session`, is a usage error (exit `2`) before any forge call.
+- **A dispatched run is refused** (exit `5`) before anything is read, on any
+  of `LOOM_SWEEP_ID`, `LOOM_AGENT_SESSION_PID`,
+  `LOOM_SWEEP_LEASE_RENEW_DISPATCHED` — the same gate as `--confirmation`.
+  That list is the only thing separating an attended session from a
+  dispatched run, and it already does: `LOOM_AGENT_SESSION_PID` is set only
+  by the daemon's worker launcher, never by a session the operator attends.
+- **`--attended-session` conflicts** with `--dry-run`, `--prepare` and
+  `--confirmation`. The attested path is unchanged and stays the optional
+  stronger mode.
+
+**Residual limit: the trusted party is whoever holds the operator credential
+in the attended session.** Nothing is typed and nothing signs, so the daemon
+verifies nothing about the caller's claim to be attended or that the operator
+really answered; it can only refuse the markers of a dispatched run. The
+control is the audit trail: the ruling comment that quotes the operator, named
+by the receipt's round and question, next to the receipt itself. Read the two
+together before trusting a `via=attended-session` resolution.
+
+**Caller rule: a `--yolo` auto-selection is never an operator resolution.**
+A session that auto-selected an option — a `--yolo` round, a default, a timed
+choice, the agent's own recommendation — must not record it with
+`--attended-session`; nothing is recorded until the operator answers in their
+own words. The daemon **cannot verify this**: a session that passes the flag
+after an auto-selection produces a receipt identical to a real one. The rule
+binds the caller, and the round's quoted ruling is what an auditor checks it
+against.
 
 ### What the resolution binds
 
@@ -243,7 +472,9 @@ ignored (and counted as `RESOLUTION-IGNORED-UNAUTHORIZED` on the gate).
 **Residual limit.** The forge reports an account, not a person. If automation
 authenticates as the operator's own user account, the forge cannot tell it from
 the operator; `resolve`'s attended checks are the defence, not a proof. Keep
-agent credentials on an App or a separate account.
+agent credentials on an App or a separate account. A client-issued
+confirmation (#15384) carries the same limit one level up: there the trusted
+party is the holder of the configured key.
 
 ## Repairing `loom:decision-malformed`
 

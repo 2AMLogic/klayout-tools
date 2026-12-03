@@ -3,6 +3,7 @@
 import klayout.db as kdb
 import pytest
 
+from helpers.extract_inverter_fixtures import _make_sg13cmos5l_inverter_layout
 from klayout_tools.extract import run_extract
 from klayout_tools.extract_report import _describe_nets
 from klayout_tools.pex_net_correspondence import (
@@ -10,7 +11,6 @@ from klayout_tools.pex_net_correspondence import (
     build_probes,
     correspondence,
 )
-from test_extract_body_nets_sg13cmos5l import _make_sg13cmos5l_inverter_layout
 
 
 def _join(

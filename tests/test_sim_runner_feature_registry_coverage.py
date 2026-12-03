@@ -41,8 +41,11 @@ _CODE_TO_FEATURE = {
 
 #: Echo-check constants that deliberately carry no registry row, each with a
 #: one-line reason (e.g. a field that predates the oldest fleet image and so
-#: needs no version gate). Empty today.
-_WAIVED: dict[str, str] = {}
+#: needs no version gate).
+_WAIVED: dict[str, str] = {
+    # Export selection is advisory on older workers. Measurements stay valid.
+    "WAVEFORM_VECTORS_UNSUPPORTED_WORKER_CODE": "warn-only waveform export selection",
+}
 
 
 def _echo_codes() -> dict[str, str]:

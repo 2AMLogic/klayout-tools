@@ -659,7 +659,7 @@
     },
     {
       "deck": "extraction",
-      "content_hash": "sha256:cf93eb6edec18675499f73122af046176a25abf698f990926776d6784f91a689",
+      "content_hash": "sha256:ede2ef7061d923d423e31854be79f0bad4c74845e4de07355d702a56de247d44",
       "git_tag": "v0.10.0",
       "git_commit": null,
       "package_version": "0.10.0"
@@ -672,15 +672,22 @@
       "package_version": "0.10.0"
     },
     {
+      "deck": "extraction_resistor_well",
+      "content_hash": "sha256:0d2a0655008a00d1b7cedd6eb749b3aa31e9fa30a3659fdf38cd3de9810fed0a",
+      "git_tag": "v0.10.0",
+      "git_commit": null,
+      "package_version": "0.10.0"
+    },
+    {
       "deck": "finfet",
-      "content_hash": "sha256:06b83b10577d8f44aa28973030f30781a82e06f91fc079f49c193c7ae3cc0826",
+      "content_hash": "sha256:0045d55f2a440bc42bbb04023af3a4f95f194dd9e4696b92d529988b741bc169",
       "git_tag": "v0.10.0",
       "git_commit": null,
       "package_version": "0.10.0"
     },
     {
       "deck": "gf180mcu",
-      "content_hash": "sha256:6cb7af10a98dcb4157b98433c2bec95ebe115dc77ed7c2dd9739264197385f5b",
+      "content_hash": "sha256:09232d1d451d53937b8796d243788049c5f3b124531b0d089f9e37b1fe1c5ea9",
       "git_tag": "v0.10.0",
       "git_commit": null,
       "package_version": "0.10.0"
@@ -688,6 +695,13 @@
     {
       "deck": "gf180mcu_bond_pad",
       "content_hash": "sha256:f99094f0612f532ccd030d04009913cf76210c90fab5d6037632e7ae3d728f74",
+      "git_tag": "v0.10.0",
+      "git_commit": null,
+      "package_version": "0.10.0"
+    },
+    {
+      "deck": "gf180mcu_lvs_provenance",
+      "content_hash": "sha256:f4409931e4e8483bc5a30e5ca93fa4166e96abbfd90664fbf36b653bc1d3b2c5",
       "git_tag": "v0.10.0",
       "git_commit": null,
       "package_version": "0.10.0"
@@ -729,7 +743,7 @@
     },
     {
       "deck": "rules",
-      "content_hash": "sha256:04c50dd1e5d58b5a1b77e2f4e5c6ce8f05762a358850e8be63ca84b2f63c01df",
+      "content_hash": "sha256:623f3bfd8567ecdef49203a4936e2616e820a6c34e51ffad4795d466af13def4",
       "git_tag": "v0.10.0",
       "git_commit": null,
       "package_version": "0.10.0"
@@ -785,7 +799,7 @@
     },
     {
       "deck": "sky130",
-      "content_hash": "sha256:a12234d5571813c9f89b3dc0ff8d2a42600ea72276c29cef92b4985e4ab0f20b",
+      "content_hash": "sha256:325e3e3961a67f0ea98be5aa5157fff686d63cad5943c2c18bcc8ac5d0f2f1fc",
       "git_tag": "v0.10.0",
       "git_commit": null,
       "package_version": "0.10.0"
@@ -814,6 +828,13 @@
     {
       "deck": "sky130_unmodeled",
       "content_hash": "sha256:9b1b8923a96aea75a9a25a394c0294d682ec9e1fcf3da5bcfa9007723c3e5542",
+      "git_tag": "v0.10.0",
+      "git_commit": null,
+      "package_version": "0.10.0"
+    },
+    {
+      "deck": "unmodeled_notes",
+      "content_hash": "sha256:fbfe405217a473eadeddee34268c18113ac5793c61a1b08a618bdb82221f262c",
       "git_tag": "v0.10.0",
       "git_commit": null,
       "package_version": "0.10.0"

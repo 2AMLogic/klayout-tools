@@ -6,12 +6,12 @@ issue #5407).
 ``_circuit_findings`` walks one circuit pair of the cross-reference and
 delegates to the per-kind ``_device_findings`` / ``_net_findings`` /
 ``_pin_findings``; the labels and the ``Match``/``MatchWithWarning`` pair
-grade live here too. The verdict rules themselves (``_classify``,
-``read_lvsdb_verdict``) stay in :mod:`klayout_tools.lvs_runset`, which
-imports this module at module scope; this module never imports that one at
-module scope (``_circuit_findings`` pulls ``CATEGORY_RUNSET_INCOMPLETE``
-from it lazily, mirroring the deferred-import discipline of
-``lvs_mismatch.py``).
+grade live here too, as does ``_net_correspondence`` (moved for #8560). The
+verdict rules themselves (``_classify``, ``read_lvsdb_verdict``) stay in
+:mod:`klayout_tools.lvs_runset`, which imports this module at module scope;
+this module never imports that one at module scope (``_circuit_findings``
+pulls ``CATEGORY_RUNSET_INCOMPLETE`` from it lazily, mirroring the
+deferred-import discipline of ``lvs_mismatch.py``).
 """
 
 from __future__ import annotations
@@ -249,3 +249,35 @@ def _circuit_findings(xref: Any, cp: Any) -> tuple[list[dict[str, Any]], bool]:
             )
         )
     return found, False
+
+
+def _net_correspondence(xref: Any) -> list[dict[str, Any]]:
+    """Every net the runset's compare paired successfully, in ``klt lvs``'s
+    documented ``net_correspondence[]`` shape (issue #2870).
+    Item 11's LVS half proves a supply "took part in the compare" by finding
+    it paired here (``signoff_power_delivery._lvs_reference_carries_supplies``),
+    so this lists only *matched* nets -- same rule as the curated engine's
+    ``_build_net_correspondence``. Deduplicated on ``(circuit, layout,
+    reference)`` and sorted for a deterministic report."""
+    from .lvs import _name_or_none
+
+    rows: dict[tuple[str, str | None, str | None], dict[str, Any]] = {}
+    for cp in xref.each_circuit_pair():
+        circuit = cp.first() if cp.first() is not None else cp.second()
+        scope = circuit.name if circuit is not None else ""
+        for pair in xref.each_net_pair(cp):
+            if not _paired_ok(pair):
+                continue
+            layout_net = pair.first()
+            key = (scope, _name_or_none(layout_net), _name_or_none(pair.second()))
+            rows.setdefault(
+                key,
+                {
+                    "layout": key[1],
+                    "reference": key[2],
+                    "pin": bool(layout_net.pin_count() > 0),
+                },
+            )
+    return sorted(
+        rows.values(), key=lambda r: (r["reference"] or "", r["layout"] or "")
+    )

@@ -35,6 +35,11 @@ from typing import Any
 
 from .._jsonnum import is_int
 from .extraction_inductor import InductorDevice
+from .extraction_resistor_well import (
+    ResistorWell,
+    check_resistor_well,
+    resistor_well_layers,
+)
 from .rules import RuleProvenance
 
 
@@ -99,28 +104,15 @@ class ResistorDevice:
     PDK/DRM source it came from inline, the same way the DRC decks cite
     rule ids.
 
-    ``fixed_offset_ohm`` (issue #518) is an optional second coefficient: a
-    per-instance resistance added on top of ``L / W * sheet_rho_ohm_sq``,
-    for a precision-resistor flavour whose real PDK model composes a
-    length-scaling *body* term with a fixed-length *head*/end-effect term
-    at the metal-to-resistor contact (sky130's ``res_high_po``'s SPICE
-    ``.subckt`` wires an ``rhead`` sub-resistor -- a constant contact
-    resistance, independent of the segment's own drawn length -- in series
-    with an ``rbody`` sub-resistor that scales with drawn length). KLayout's
-    ``kdb.DeviceExtractorResistor``/``...ResistorWithBulk`` constructors
-    only take one sheet-rho coefficient, so -- mirroring
-    ``CapacitorDevice.perim_cap_f_um``'s post-extraction correction using
-    the already-computed ``A``/``P`` device parameters -- this is *not*
-    threaded into that constructor call: ``extract.py``'s
-    ``_apply_device_parameter_corrections`` reads the already-computed ``R``
-    device parameter back and rewrites it in place to ``L / W *
-    sheet_rho_ohm_sq + fixed_offset_ohm`` after extraction, before the
-    netlist reaches the SPICE writer or ``klt lvs``'s comparer (issue
-    #521). Defaults to ``0.0``, which reproduces ``R = L / W *
-    sheet_rho_ohm_sq`` only -- today's behaviour, bit-for-bit. A deck that
-    transcribes (or, as for sky130's ``res_high_po``, measures via ngspice
-    against) its PDK's composite head-plus-body resistor model should set
-    this rather than leave the fixed head/end term silently dropped.
+    ``fixed_offset_ohm`` (issue #518) is an optional per-instance resistance
+    added to ``L / W * sheet_rho_ohm_sq``, for a PDK model that puts a
+    fixed *head* term in series with the length-scaling *body* (sky130's
+    ``res_high_po`` ``rhead`` + ``rbody``). KLayout's resistor extractors
+    take one sheet-rho coefficient, so ``extract_device_corrections.py``'s
+    ``_apply_device_parameter_corrections`` rewrites the computed ``R`` after
+    extraction, before the SPICE writer or ``klt lvs`` comparer sees it
+    (issue #521), like ``CapacitorDevice.perim_cap_f_um``. ``0.0`` (default)
+    leaves ``R = L / W * sheet_rho_ohm_sq`` unchanged.
 
     ``end_term_ohm_um``/``width_offset_um`` (issue #2652) are two more
     optional coefficients covering a composite PDK resistor model
@@ -151,14 +143,13 @@ class ResistorDevice:
       it.
 
     Both are applied in the same post-extraction correction
-    (``extract.py``'s ``apply_resistor_fixed_offset_corrections``), in the
-    same order relative to series ``combine_devices()`` folding as
-    ``fixed_offset_ohm`` -- once per surviving, possibly-combined device,
-    using its own already-combined ``R``/``W`` (correct: a uniform-width
-    string's combined ``R`` stays linear in the summed ``L``, and only the
-    folded string's two true end contacts get an end term). Both default to
-    ``0.0``, the identity: every entry that does not set them extracts ``R``
-    bit-for-bit as before.
+    (``extract_device_corrections.py``'s ``apply_resistor_fixed_offset_corrections``),
+    in the same order relative to series ``combine_devices()`` folding as
+    ``fixed_offset_ohm`` -- once per surviving, possibly-combined device, using its own
+    already-combined ``R``/``W`` (correct: a uniform-width string's combined ``R`` stays
+    linear in the summed ``L``, and only the folded string's two true end contacts get
+    an end term). Both default to ``0.0``, the identity: every entry that does not set
+    them extracts ``R`` bit-for-bit as before.
 
     ``topology`` (issue #2679) selects how ``body``/``marker`` relate:
 
@@ -199,6 +190,10 @@ class ResistorDevice:
     body's ``W`` terminal region: with a distinct ``tap`` layer (issue #490) a
     contacted substrate-tie ring names the bulk net, else the synthesized
     ``substrate_net`` global is used.
+
+    ``well`` (issue #8355, a :class:`ResistorWell`) classifies each whole
+    body against a well layer: outside, fully inside (``W`` on the well
+    conductor) or crossing (no device). See ``extraction_resistor_well``.
 
     ``flavour_option``/``flavours`` (issue #595) declare an optional,
     caller-selectable **sheet-rho flavour set** for a resistor family whose
@@ -260,8 +255,10 @@ class ResistorDevice:
     terminal_enclosure_um: float = 0.0
     anode_marker: tuple[int, int] | None = None
     ignored_parameters: tuple[str, ...] = ()
+    well: ResistorWell | None = None
 
     def __post_init__(self) -> None:
+        check_resistor_well(self)
         if self.topology not in RESISTOR_TOPOLOGIES:
             raise ValueError(
                 f"ResistorDevice '{self.name}': unknown topology "
@@ -428,20 +425,19 @@ class MOSFlavour:
 
     ``drain_marker``/``pfet_only``/``body`` (issue #4570) express an
     *asymmetric* device -- gf180mcu's drain-extended LDMOS
-    (``nfet_10v0_asym``/``pfet_10v0_asym``), whose source and drain are
-    distinct terminals. All default to off, leaving every other flavour
-    unchanged:
+    (``nfet_10v0_asym``/``pfet_10v0_asym``) with distinct source and drain.
+    All default to off, leaving every other flavour unchanged:
 
     - ``drain_marker``: a layer (``mvsd``/``mvpsd``) marking the drain side.
-      The gate is cut back by it, the diffusion it covers becomes the drain
-      terminal (``tD``) and the rest the source terminal (``tS``), so the
-      extracted ``D``/``S`` terminals are stable rather than interchangeable.
+      The gate is cut back by it; the diffusion it covers is the drain
+      (``tD``) and the rest the source (``tS``), so ``D``/``S`` are stable.
     - ``pfet_only``: the claimed island is a PMOS regardless of ``nwell``
-      (the LDPMOS sits in ``DNWELL`` with no ``Nwell`` over it); the mirror of
-      ``nfet_only``.
-    - ``body``: the layer used as the PMOS body ("W") terminal instead of
-      ``nwell`` (``DNWELL`` for the LDPMOS); it is joined to ``nwell`` so a
-      drawn ``Nwell`` tap ring ties it to its supply.
+      (the LDPMOS has no ``Nwell``); the mirror of ``nfet_only``.
+    - ``body``: the PMOS "W" layer instead of ``nwell`` (``DNWELL`` for the
+      LDPMOS), joined to ``nwell`` so a drawn ``Nwell`` tap ring ties it.
+    - ``exclude_layers`` (issue #8438): layers subtracted from the claimed
+      geometry, so gate/S/D inside them yield no device and no fall-through
+      (gf180mcu LDNMOS minus ``DNWELL``, as ``mos_derivations.lvs`` does).
     """
 
     marker: tuple[int, int]
@@ -455,6 +451,7 @@ class MOSFlavour:
     drain_marker: tuple[int, int] | None = None
     pfet_only: bool = False
     body: tuple[int, int] | None = None
+    exclude_layers: tuple[tuple[int, int], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -676,10 +673,10 @@ class ExtractionDeck:
     real silicon (an un-isolated p-substrate genuinely is one continuous
     node) -- this is a per-*isolated-region* split, not a full per-instance
     one. ``None`` (the default) disables this scoping entirely: every NMOS
-    body/substrate-tie shares one identity. Applies only to this deck's
-    *default* (non-``mos_flavours``) NMOS device recognition and the ``tap``/
-    derived-tap substrate-tie slice -- a flavoured NMOS device, a
-    ``bulk_to_substrate`` resistor's ``W`` terminal, or a collector-less
+    body/substrate-tie shares one identity. Applies to this deck's NMOS
+    device recognition, default class and ``mos_flavours`` alike (flavours
+    since issue #8337), and to the ``tap``/derived-tap substrate-tie slice.
+    A ``bulk_to_substrate`` resistor's ``W`` terminal or a collector-less
     :class:`BipolarDevice`'s collector inside an isolated region still
     resolves to the global ``substrate_net``: a known, documented gap.
 
@@ -991,6 +988,7 @@ class ExtractionDeck:
             layers.update(resistor.excludes)
             # filter(None, ...) keeps this ratcheted function's complexity put.
             layers.update(filter(None, (resistor.terminal, resistor.anode_marker)))
+            layers.update(resistor_well_layers(resistor))
         for diode in self.diodes:
             layers.add(diode.marker)
             layers.update(diode.anode_requires)
@@ -1097,42 +1095,32 @@ class ExtractionDeck:
         silent mis-extraction into a diagnostic (the extraction-side analogue
         of ``klt drc``'s ``coverage.layers_in_stream_without_rules``).
 
-        Includes the MOS-recognition layers (``active``/``poly``/``nwell``/
-        ``contact``, plus optional ``tap``/``tap_nplus``/``tap_pplus``/
-        ``tap_nplus_complement``), the
-        ``metals``/``vias`` stack
-        (:attr:`merge_layers`) and every label layer (``well_label``/
-        ``poly_label``/``metal_labels``), and each ``bipolars``/
-        ``capacitors``/``resistors``/``diodes`` entry's own recognition
-        layers (:attr:`device_recognition_layers`). ``None`` entries (an
-        absent optional layer) are skipped.
+        The union of the three role sets, so each role has one place to
+        maintain and this property cannot drift from
+        :attr:`device_recognition_only_layers`, which subtracts the same
+        sets:
+
+        * :attr:`_structural_recognition_layers` -- the MOS-core layers
+          (``active``/``poly``/``nwell``/``contact``, plus optional
+          ``tap``/``tap_nplus``/``tap_pplus``/``tap_nplus_complement``/
+          ``well_label``/``poly_label``/``dummy``) and every ``metal_labels``
+          entry. ``None`` entries (an absent optional layer) are skipped.
+        * :attr:`merge_layers` -- the ``metals``/``vias`` stack.
+        * :attr:`device_recognition_layers`` -- each ``bipolars``/
+          ``capacitors``/``resistors``/``diodes`` entry's own recognition
+          layers, resolved on ``self`` so a subclass override (the FinFET
+          deck's fin/implant/marker layers) is included here as well.
 
         Note this does *not* distinguish a ``metals``/``vias`` connectivity
         level from a layer read for device recognition only -- see
         :attr:`device_recognition_only_layers` for that distinction (issue
         #619).
         """
-        layers: set[tuple[int, int]] = {
-            self.active,
-            self.poly,
-            self.nwell,
-            self.contact,
-        }
-        for optional in (
-            self.tap,
-            self.tap_nplus,
-            self.tap_pplus,
-            self.tap_nplus_complement,
-            self.well_label,
-            self.poly_label,
-            self.dummy,
-        ):
-            if optional is not None:
-                layers.add(optional)
-        layers.update(self.merge_layers)
-        layers.update(label for label in self.metal_labels if label is not None)
-        layers.update(self.device_recognition_layers)
-        return frozenset(layers)
+        return (
+            self._structural_recognition_layers
+            | self.merge_layers
+            | self.device_recognition_layers
+        )
 
     @property
     def label_layer_roles(self) -> tuple[str, ...]:
@@ -1878,7 +1866,7 @@ class CapacitorDevice:
     ``c_f`` becomes ``area_cap_f_um2 * A + perim_cap_f_um * P`` -- ``A``/``P``
     are the same overlap area/perimeter KLayout's own
     ``DeviceClassCapacitor`` already computes and exposes as its ``A``/``P``
-    device parameters (``extract.py``'s
+    device parameters (``extract_device_corrections.py``'s
     ``_apply_device_parameter_corrections`` reads both back and rewrites
     ``C`` in place after extraction, before the netlist reaches the SPICE
     writer or ``klt lvs``'s comparer -- issue #521; KLayout's

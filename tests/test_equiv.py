@@ -495,7 +495,7 @@ def test_yosys_error_message_wasi_sandbox_script_not_found_hint(tmp_path):
         "reading: No such file or directory\n"
     )
 
-    message = equiv._yosys_error_message("", stderr, 1)
+    message = equiv.yosys_error_message("", stderr, 1)
 
     assert "yosys equivalence check failed:" in message
     assert "WASI-sandboxed build" in message
@@ -514,7 +514,7 @@ def test_yosys_error_message_missing_script_no_hint(tmp_path):
         "reading: No such file or directory\n"
     )
 
-    message = equiv._yosys_error_message("", stderr, 1)
+    message = equiv.yosys_error_message("", stderr, 1)
 
     assert message == (
         "yosys equivalence check failed: ERROR: Can't open script file "
@@ -603,7 +603,7 @@ def test_yosys_error_message_wasi_hint_tempdir_branch(tmp_path, monkeypatch, cas
         "reading: No such file or directory\n"
     )
 
-    message = equiv._yosys_error_message("", stderr, 1)
+    message = equiv.yosys_error_message("", stderr, 1)
 
     assert message.startswith("yosys equivalence check failed: ERROR: Can't open")
     _assert_wasi_hint(message, fake_tempdir, expect)
@@ -624,7 +624,7 @@ def test_yosys_error_message_missing_script_inside_tempdir_no_hint(
         "reading: No such file or directory\n"
     )
 
-    message = equiv._yosys_error_message("", stderr, 1)
+    message = equiv.yosys_error_message("", stderr, 1)
 
     assert "WASI" not in message
     assert "temp directory" not in message
@@ -639,7 +639,7 @@ def test_yosys_error_message_unrelated_error_inside_tempdir_no_hint(
     )
     stderr = f"ERROR: Syntax error in `{script}' near line 1\n"
 
-    message = equiv._yosys_error_message("", stderr, 1)
+    message = equiv.yosys_error_message("", stderr, 1)
 
     assert "WASI" not in message
     assert "temp directory" not in message
@@ -1934,10 +1934,10 @@ def test_sequential_engine_timeout_is_inconclusive_never_equivalent(tmp_path):
 
 
 def _mock_sequential_yosys_run(stage1_stdout: str, stage2_stdout: str):
-    """`subprocess.run` stand-in for `_run_sequential`'s two `yosys -s
-    <script>` stages plus the `yosys -V` version probe -- distinguishes the
-    two stages by their generated script filename (`equiv_seq_stage1.ys` /
-    `equiv_seq_stage2.ys`, per `_run_sequential`'s own naming), mirroring
+    """`subprocess.run` stand-in for `_run_sequential`'s `yosys -s <script>`
+    stages plus the `yosys -V` probe -- distinguishes them by generated script
+    filename (`equiv_seq_stage1.ys` / `equiv_seq_transition_analysis.ys`, which
+    gets stage 2's text and writes no JSON / `equiv_seq_stage2.ys`), mirroring
     `_mock_yosys_run`'s combinational-engine precedent above."""
 
     def _run(cmd, **kwargs):
@@ -1945,7 +1945,7 @@ def _mock_sequential_yosys_run(stage1_stdout: str, stage2_stdout: str):
             script_path = cmd[2]
             if script_path.endswith("stage1.ys"):
                 return fake_completed(stdout=stage1_stdout, returncode=0)
-            if script_path.endswith("stage2.ys"):
+            if script_path.endswith(("stage2.ys", "transition_analysis.ys")):
                 return fake_completed(stdout=stage2_stdout, returncode=0)
             raise AssertionError(f"unexpected yosys script in mock: {script_path!r}")
         if cmd == ["yosys", "-V"]:

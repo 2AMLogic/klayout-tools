@@ -45,9 +45,12 @@ from klayout_tools import _paths as paths_module
 from klayout_tools import pdk, remote_transport, sim, sim_batch, sim_remote, sim_steps
 from klayout_tools import remote_launcher as rl
 from klayout_tools import sim_batch_hints as sbh
+from klayout_tools import sim_echo_checks as echo_checks
 from klayout_tools import sim_expr_hint as expr_hint
 from klayout_tools import sim_measurement_grading as smg
 from klayout_tools import sim_measurement_results as smr
+from klayout_tools import sim_memory_cap as pool_policy
+from klayout_tools import sim_xyce_log as xyce_log
 from klayout_tools.cli import main
 
 pytestmark = pytest.mark.usefixtures(
@@ -360,67 +363,6 @@ def test_write_xyce_deck_process_corner_lib_cards(tmp_path):
     assert ".lib /pdk/corner.lib bjt_tt" in text
 
 
-def test_extract_xyce_version_from_log():
-    log = (
-        "*****\n***** Welcome to the Xyce(TM) Parallel Electronic Simulator\n"
-        "*****\n***** This is version XyceNF Release 7.10.0\n"
-        "***** Date: Tue Sep 22 12:10:20 PDT 2026\n"
-    )
-    assert sim._extract_xyce_version(log) == "7.10.0"
-    # The open-source (non-NORAD) build labels itself without the NF.
-    opensource_banner = "***** This is version Xyce Release 7.9\n"
-    assert sim._extract_xyce_version(opensource_banner) == "7.9"
-    assert sim._extract_xyce_version("no banner here") is None
-
-
-def test_parse_xyce_measurements():
-    # The exact shapes XyceNF 7.10.0 prints in its "Measure Functions"
-    # section: value lines with analysis-specific trailers, FAILED lines,
-    # and the summary lines around the section (which must not parse).
-    log = (
-        "***** Netlist sensitive analysis...\n"
-        "\n ***** Measure Functions ***** \n"
-        "\n"
-        "VMAX = 9.691320e-01 at time = 6.544640e-09\n"
-        "\n"
-        "VOUT_MID = 5.000000e-01 for AT = 2.500000e+00\n"
-        "\n"
-        "TPHL = 1.391548e-09 with targ = 3.641548e-09 and trig = 2.250000e-09\n"
-        "\n"
-        "TDEAD = FAILED with targ = not found and trig = not found\n"
-        "\n"
-        "Measure Start Time= 0.000000e+00\tMeasure End Time= 8.000000e-09\n"
-        "***** Total Simulation Solvers Run Time: 0.01 seconds\n"
-    )
-    values = sim._parse_xyce_measurements(log)
-    # Xyce upper-cases names; the parser lower-cases them for the
-    # case-insensitive lookup `_run_corner` performs.
-    assert values == {
-        "vmax": pytest.approx(9.691320e-01),
-        "vout_mid": pytest.approx(5.000000e-01),
-        "tphl": pytest.approx(1.391548e-09),
-    }
-    # A failed measurement is absent, never zero-parsed into a value.
-    assert "tdead" not in values
-    # Section-scoped: nothing outside "Measure Functions" parses.
-    assert sim._parse_xyce_measurements("Time= 1.0 V(a)=2.0") == {}
-
-
-def test_classify_xyce_diagnostics():
-    log = (
-        "Netlist error in file lib at or near line 3\n"
-        " Simulation aborted due to error.\n"
-    )
-    diagnostics = sim._classify_xyce_diagnostics(log)
-    codes = [d["code"] for d in diagnostics]
-    assert "netlist" in codes
-    assert "unknown" in codes
-    # All Xyce classifications start fatal; `_recovered_from_stepping` owns
-    # any downgrade (same rule as the ngspice path).
-    assert all(d["severity"] == "error" for d in diagnostics)
-    assert sim._classify_xyce_diagnostics("***** End of Xyce(TM) Simulation") == []
-
-
 def test_xyce_downgraded_singular_matrix_when_measurements_returned():
     # Xyce's Amesos "numerically singular matrix, returning zero" narration
     # can accompany a run that ultimately produced every measurement; the
@@ -429,20 +371,20 @@ def test_xyce_downgraded_singular_matrix_when_measurements_returned():
         [{"name": "v"}],
         [{"name": "v", "value": 1.0, "status": "pass", "unit": None, "margin": None}],
         "Netlist warning: Numerically singular matrix found by Amesos",
-        aborted_re=sim._XYCE_SIMULATION_ABORTED_RE,
+        aborted_re=xyce_log.SIMULATION_ABORTED_RE,
     )
     # But never when a measurement is missing or the abort trailer fired.
     assert not sim._recovered_from_stepping(
         [{"name": "v"}],
         [{"name": "v", "value": None, "status": "error", "unit": None, "margin": None}],
         "Netlist warning: Numerically singular matrix found by Amesos",
-        aborted_re=sim._XYCE_SIMULATION_ABORTED_RE,
+        aborted_re=xyce_log.SIMULATION_ABORTED_RE,
     )
     assert not sim._recovered_from_stepping(
         [{"name": "v"}],
         [{"name": "v", "value": 1.0, "status": "pass", "unit": None, "margin": None}],
         "Simulation aborted due to error",
-        aborted_re=sim._XYCE_SIMULATION_ABORTED_RE,
+        aborted_re=xyce_log.SIMULATION_ABORTED_RE,
     )
 
 
@@ -1015,7 +957,7 @@ def test_resolve_models_lib_via_pdk_variant(tmp_path):
     # A minimal libs.tech marker so pdk.find_pdk recognises the variant.
     (install_root / "sky130A" / "libs.tech" / "klayout").mkdir()
 
-    resolved = sim._resolve_models_lib(
+    resolved = sim.resolve_models_lib(
         {
             "pdk": "sky130A",
             "pdk_root": str(install_root),
@@ -1029,7 +971,7 @@ def test_resolve_models_lib_via_pdk_variant(tmp_path):
 
 def test_resolve_models_lib_via_pdk_missing_install_raises(tmp_path):
     with pytest.raises(sim.SimError):
-        sim._resolve_models_lib(
+        sim.resolve_models_lib(
             {
                 "pdk": "sky130A",
                 "pdk_root": str(tmp_path / "nope"),
@@ -1043,7 +985,7 @@ def test_resolve_models_lib_env_var_expansion(tmp_path, monkeypatch):
     lib_path = _write_corner_lib(tmp_path)
     monkeypatch.setenv("PDK_ROOT", str(tmp_path))
 
-    resolved = sim._resolve_models_lib(
+    resolved = sim.resolve_models_lib(
         {"lib": "$PDK_ROOT/corner.lib"}, request_dir=str(tmp_path)
     )
 
@@ -1053,19 +995,19 @@ def test_resolve_models_lib_env_var_expansion(tmp_path, monkeypatch):
 def test_resolve_models_lib_relative_to_request_dir(tmp_path):
     _write_corner_lib(tmp_path)
 
-    resolved = sim._resolve_models_lib({"lib": "corner.lib"}, request_dir=str(tmp_path))
+    resolved = sim.resolve_models_lib({"lib": "corner.lib"}, request_dir=str(tmp_path))
 
     assert resolved == str(tmp_path / "corner.lib")
 
 
 def test_resolve_models_lib_missing_lib_field_raises(tmp_path):
     with pytest.raises(sim.SimError, match="models.lib"):
-        sim._resolve_models_lib({}, request_dir=str(tmp_path))
+        sim.resolve_models_lib({}, request_dir=str(tmp_path))
 
 
 def test_resolve_models_lib_missing_file_raises(tmp_path):
     with pytest.raises(sim.SimError, match="not found"):
-        sim._resolve_models_lib({"lib": "nope.lib"}, request_dir=str(tmp_path))
+        sim.resolve_models_lib({"lib": "nope.lib"}, request_dir=str(tmp_path))
 
 
 # --------------------------------------------------------------------------- #
@@ -2154,19 +2096,19 @@ def test_parse_measurements_ignores_unrelated_lines():
 
 def test_classify_diagnostics_singular_matrix():
     log = "Warning: singular matrix:  check node b\n"
-    codes = [d["code"] for d in sim._classify_diagnostics(log)]
+    codes = [d["code"] for d in sim.classify_diagnostics(log)]
     assert codes == ["singular_matrix"]
 
 
 def test_classify_diagnostics_nonconvergence():
     log = "Warning: Dynamic gmin stepping failed\n"
-    codes = [d["code"] for d in sim._classify_diagnostics(log)]
+    codes = [d["code"] for d in sim.classify_diagnostics(log)]
     assert "nonconvergence" in codes
 
 
 def test_classify_diagnostics_netlist_error():
     log = "Error: unknown subckt: foo\n"
-    codes = [d["code"] for d in sim._classify_diagnostics(log)]
+    codes = [d["code"] for d in sim.classify_diagnostics(log)]
     assert "netlist" in codes
 
 
@@ -2181,7 +2123,7 @@ def test_classify_diagnostics_missing_include():
         "    While reading /home/ubuntu/job/netlist.cir\n"
         "Error: no such device or model name vtail\n"
     )
-    diagnostics = sim._classify_diagnostics(log)
+    diagnostics = sim.classify_diagnostics(log)
     codes = [d["code"] for d in diagnostics]
     assert "missing_include" in codes
     (diag,) = [d for d in diagnostics if d["code"] == "missing_include"]
@@ -2200,7 +2142,7 @@ def test_classify_diagnostics_no_such_vector():
         "Error: no such vector as v(mid).\n"
         " .meas dc mout_val find v(mid) at=0 failed!\n"
     )
-    diagnostics = sim._classify_diagnostics(log)
+    diagnostics = sim.classify_diagnostics(log)
     codes = [d["code"] for d in diagnostics]
     assert "no_such_vector" in codes
     (diag,) = [d for d in diagnostics if d["code"] == "no_such_vector"]
@@ -2210,7 +2152,7 @@ def test_classify_diagnostics_no_such_vector():
 
 def test_classify_diagnostics_clean_log_is_empty():
     log = "Note: Transient op finished successfully\nngspice-46 done\n"
-    assert sim._classify_diagnostics(log) == []
+    assert sim.classify_diagnostics(log) == []
 
 
 def test_classify_diagnostics_does_not_false_positive_on_title_text():
@@ -2220,7 +2162,7 @@ def test_classify_diagnostics_does_not_false_positive_on_title_text():
         "Circuit: * a singular matrix test circuit\n"
         "Note: Transient op finished successfully\n"
     )
-    assert sim._classify_diagnostics(log) == []
+    assert sim.classify_diagnostics(log) == []
 
 
 # --------------------------------------------------------------------------- #
@@ -2234,7 +2176,7 @@ _NO_LEVEL72_LOG = (
 
 
 def test_unsupported_model_level_names_the_missing_capability():
-    diagnostics = sim._classify_diagnostics(_NO_LEVEL72_LOG)
+    diagnostics = sim.classify_diagnostics(_NO_LEVEL72_LOG)
     codes = [d["code"] for d in diagnostics]
     # The follow-on modelname error is a consequence, not a bin range.
     assert codes == ["unsupported_model_level"]
@@ -2247,7 +2189,7 @@ def test_unsupported_model_level_names_the_missing_capability():
 
 def test_osdi_abi_mismatch_names_the_missing_capability():
     log = 'NGSPICE only supports OSDI v0.3 but "bsimcmg.osdi" targets v0.4!\n'
-    (diag,) = sim._classify_diagnostics(log)
+    (diag,) = sim.classify_diagnostics(log)
     assert diag["code"] == "osdi_abi_mismatch"
     assert diag["severity"] == "error"
     assert "prerequisite missing" in diag["message"]
@@ -2261,7 +2203,7 @@ def test_osdi_load_failure_names_the_missing_capability():
         'Error opening osdi lib "x.osdi": no such file\n'
         "Error: Library x.osdi couldn't be loaded!\n"
     )
-    (diag,) = sim._classify_diagnostics(log)
+    (diag,) = sim.classify_diagnostics(log)
     assert diag["code"] == "osdi_load_failed"
     assert "prerequisite missing" in diag["message"]
     assert "fetch-sg13g2-sim-toolchain.sh" in diag["message"]
@@ -2304,9 +2246,9 @@ _MODELNAME_LOG = "Error: could not find a valid modelname\n"
 def test_classify_diagnostics_modelname_without_netlist_falls_back_to_raw_line():
     # No netlist_path provided (matches every pre-#1214 caller/test) --
     # falls back to ngspice's own raw, uninformative line.
-    codes = [d["code"] for d in sim._classify_diagnostics(_MODELNAME_LOG)]
+    codes = [d["code"] for d in sim.classify_diagnostics(_MODELNAME_LOG)]
     assert codes == ["model_bin_range"]
-    (diag,) = sim._classify_diagnostics(_MODELNAME_LOG)
+    (diag,) = sim.classify_diagnostics(_MODELNAME_LOG)
     assert diag["message"] == "Error: could not find a valid modelname"
     assert diag["severity"] == "error"
 
@@ -2315,7 +2257,7 @@ def test_classify_diagnostics_modelname_with_wide_w_names_culprit(tmp_path):
     netlist = tmp_path / "netlist.spice"
     netlist.write_text("X5 d g s b nfet_06v0 w=150u l=0.6u nf=1 m=1\n")
 
-    (diag,) = sim._classify_diagnostics(_MODELNAME_LOG, str(netlist))
+    (diag,) = sim.classify_diagnostics(_MODELNAME_LOG, str(netlist))
 
     assert diag["code"] == "model_bin_range"
     assert diag["severity"] == "error"
@@ -2330,7 +2272,7 @@ def test_classify_diagnostics_modelname_with_wide_nf_names_culprit(tmp_path):
     netlist = tmp_path / "netlist.spice"
     netlist.write_text("X5 d g s b nfet_06v0 w=128u l=0.6u nf=64 m=1\n")
 
-    (diag,) = sim._classify_diagnostics(_MODELNAME_LOG, str(netlist))
+    (diag,) = sim.classify_diagnostics(_MODELNAME_LOG, str(netlist))
 
     assert diag["code"] == "model_bin_range"
     assert "nf=64" in diag["message"]
@@ -2345,7 +2287,7 @@ def test_classify_diagnostics_modelname_with_m_workaround_finds_no_culprit(tmp_p
     netlist = tmp_path / "netlist.spice"
     netlist.write_text("X5 d g s b nfet_06v0 w=50u l=0.6u m=450\n")
 
-    (diag,) = sim._classify_diagnostics(_MODELNAME_LOG, str(netlist))
+    (diag,) = sim.classify_diagnostics(_MODELNAME_LOG, str(netlist))
 
     assert diag["code"] == "model_bin_range"
     assert diag["message"] == "Error: could not find a valid modelname"
@@ -2355,13 +2297,13 @@ def test_classify_diagnostics_modelname_narrow_width_finds_no_culprit(tmp_path):
     netlist = tmp_path / "netlist.spice"
     netlist.write_text("M1 d g s b nfet_06v0 w=5u l=0.6u\n")
 
-    (diag,) = sim._classify_diagnostics(_MODELNAME_LOG, str(netlist))
+    (diag,) = sim.classify_diagnostics(_MODELNAME_LOG, str(netlist))
 
     assert diag["message"] == "Error: could not find a valid modelname"
 
 
 def test_classify_diagnostics_modelname_missing_netlist_file_falls_back(tmp_path):
-    (diag,) = sim._classify_diagnostics(
+    (diag,) = sim.classify_diagnostics(
         _MODELNAME_LOG, str(tmp_path / "does-not-exist.spice")
     )
     assert diag["message"] == "Error: could not find a valid modelname"
@@ -2528,7 +2470,7 @@ def test_nonconvergence_pattern_alone_misses_ngspice_timestep_text():
 
 
 def test_classify_diagnostics_timestep_too_small_structured_fields():
-    (diagnostic,) = sim._classify_diagnostics(_TIMESTEP_ABORT_LOG)
+    (diagnostic,) = sim.classify_diagnostics(_TIMESTEP_ABORT_LOG)
     assert diagnostic["code"] == "timestep_too_small"
     assert diagnostic["severity"] == "error"
     assert diagnostic["time_s"] == pytest.approx(1.0001e-09)
@@ -2547,7 +2489,7 @@ def test_classify_diagnostics_timestep_too_small_structured_fields():
     ],
 )
 def test_classify_diagnostics_timestep_too_small_without_detail(line):
-    (diagnostic,) = sim._classify_diagnostics(line + "\n")
+    (diagnostic,) = sim.classify_diagnostics(line + "\n")
     assert diagnostic["code"] == "timestep_too_small"
     assert diagnostic["time_s"] is None
     assert diagnostic["timestep_s"] is None
@@ -2561,8 +2503,8 @@ def test_classify_diagnostics_timestep_trnoise_hint_only_when_netlist_uses_it(
     noisy.write_text("Vn n 0 trnoise(1m 1n 0 0)\nVctl ctl 0 PWL(0 0 1n 1)\n")
     quiet = tmp_path / "quiet.spice"
     quiet.write_text("Vctl ctl 0 PWL(0 0 1n 1)\n")
-    (with_hint,) = sim._classify_diagnostics(_TIMESTEP_ABORT_LOG, str(noisy))
-    (without_hint,) = sim._classify_diagnostics(_TIMESTEP_ABORT_LOG, str(quiet))
+    (with_hint,) = sim.classify_diagnostics(_TIMESTEP_ABORT_LOG, str(noisy))
+    (without_hint,) = sim.classify_diagnostics(_TIMESTEP_ABORT_LOG, str(quiet))
     assert "trnoise()" in with_hint["message"]
     assert "trnoise" not in without_hint["message"]
 
@@ -2572,17 +2514,8 @@ def test_classify_diagnostics_timestep_beside_recovered_stepping_narration():
     # noise on its own) plus the terminal transient abort -- both classify,
     # each under its own code.
     log = "Warning: Dynamic gmin stepping failed\n" + _TIMESTEP_ABORT_LOG
-    codes = [d["code"] for d in sim._classify_diagnostics(log)]
+    codes = [d["code"] for d in sim.classify_diagnostics(log)]
     assert codes == ["timestep_too_small", "nonconvergence"]
-
-
-def test_classify_xyce_diagnostics_time_step_unchanged():
-    # Xyce's own `Time step too small` wording stays `nonconvergence`.
-    codes = [
-        d["code"]
-        for d in sim._classify_xyce_diagnostics("Time step too small at 1e-9\n")
-    ]
-    assert codes == ["nonconvergence"]
 
 
 def test_timestep_too_small_is_a_selectable_diagnostic_code():
@@ -3809,7 +3742,7 @@ def test_bare_fatal_error_message_carries_cause_lines():
         "Error: third " + "x" * 500 + "\n"
         "fatal error in ngspice, exit(1)\n"
     )
-    (diag,) = sim._classify_diagnostics(log)
+    (diag,) = sim.classify_diagnostics(log)
     assert diag["code"] == "ngspice_fatal"
     assert diag["message"].startswith("fatal error in ngspice, exit(1)")
     assert "can't find model 'nfet'" in diag["message"]
@@ -3818,7 +3751,7 @@ def test_bare_fatal_error_message_carries_cause_lines():
 
 
 def test_bare_fatal_error_without_cause_is_unchanged():
-    (diag,) = sim._classify_diagnostics("fatal error in ngspice, exit(1)\n")
+    (diag,) = sim.classify_diagnostics("fatal error in ngspice, exit(1)\n")
     assert diag["message"] == "fatal error in ngspice, exit(1)"
 
 
@@ -6275,8 +6208,8 @@ def _stripped_report(report: dict) -> dict:
     # chosen (flag/request/default), which differs by design between runs
     # that otherwise execute identically.
     clone["environment"].pop("backend", None)
-    # Issues #2970/#5648: thread pin + its `.spiceinit` differ by backend.
-    for key in ("engine_version", "threads_per_worker", "ngspice_init"):
+    # Issues #2970/#5648/#8348: thread pin, `.spiceinit`, pool differ by backend.
+    for key in ("engine_version", "threads_per_worker", "ngspice_init", "max_workers"):
         clone["environment"].pop(key, None)
     for corner in clone["corners"]:
         corner.pop("runtime_s", None)
@@ -6475,7 +6408,7 @@ def test_run_sim_local_parallel_default_max_workers_is_used(tmp_path, monkeypatc
             super().__init__(*args, max_workers=max_workers, **kwargs)
 
     monkeypatch.setattr(sim, "ThreadPoolExecutor", _RecordingPool)
-    monkeypatch.setattr(sim, "_default_max_workers", lambda: 2)
+    monkeypatch.setattr(pool_policy, "_default_max_workers", lambda: 2)
 
     sim.run_sim(str(request))
 
@@ -6526,22 +6459,6 @@ def test_run_sim_invalid_max_workers_raises(tmp_path, bad_value):
         sim.run_sim(str(request))
 
 
-def test_default_max_workers_derives_from_cpu_count(monkeypatch):
-    # Pinned to "no host cap" (issue #2286) so the derived-default contract is
-    # asserted on its own terms even when the box running pytest exports
-    # `KLT_SIM_MAX_WORKERS` -- which is exactly what that feature asks a
-    # shared box to do.
-    monkeypatch.delenv(sim.MAX_WORKERS_ENV, raising=False)
-    monkeypatch.setattr(sim.os, "cpu_count", lambda: 32)
-    assert sim._default_max_workers() == 4
-
-    monkeypatch.setattr(sim.os, "cpu_count", lambda: 1)
-    assert sim._default_max_workers() == 1
-
-    monkeypatch.setattr(sim.os, "cpu_count", lambda: None)
-    assert sim._default_max_workers() == 1
-
-
 # --------------------------------------------------------------------------- #
 # Host-level worker cap: $KLT_SIM_MAX_WORKERS (issue #2286)
 # --------------------------------------------------------------------------- #
@@ -6589,12 +6506,12 @@ def _parallel_request(tmp_path, *, options=None, name="request.json", **extra):
 def test_host_max_workers_cap_unset_is_unchanged(tmp_path, monkeypatch, capsys):
     # Acceptance criterion: unset -> behaviour identical to before #2286.
     monkeypatch.delenv(sim.MAX_WORKERS_ENV, raising=False)
-    assert sim._host_max_workers_cap() is None
+    assert pool_policy.host_max_workers_cap() is None
 
-    monkeypatch.setattr(sim.os, "cpu_count", lambda: 32)
-    assert sim._default_max_workers() == 4
-    assert sim._resolve_max_workers(None) == 4
-    assert sim._resolve_max_workers(64) == 64
+    monkeypatch.setattr(pool_policy.os, "cpu_count", lambda: 32)
+    assert pool_policy._default_max_workers() == 4
+    assert pool_policy.resolve_max_workers(None) == 4
+    assert pool_policy.resolve_max_workers(64) == 64
 
     request = _parallel_request(tmp_path, options={"max_workers": 6})
     _stub_subprocess_run(monkeypatch)
@@ -6609,29 +6526,29 @@ def test_host_max_workers_cap_unset_is_unchanged(tmp_path, monkeypatch, capsys):
 def test_host_max_workers_cap_empty_string_means_unset(monkeypatch):
     # `KLT_SIM_MAX_WORKERS=` (an empty entry in a shell env file) is "no cap",
     # not a malformed cap -- see `_host_max_workers_cap`.
-    monkeypatch.setattr(sim.os, "cpu_count", lambda: 32)
+    monkeypatch.setattr(pool_policy.os, "cpu_count", lambda: 32)
     for blank in ("", "   "):
         monkeypatch.setenv(sim.MAX_WORKERS_ENV, blank)
-        assert sim._host_max_workers_cap() is None
-        assert sim._default_max_workers() == 4
-        assert sim._resolve_max_workers(64) == 64
+        assert pool_policy.host_max_workers_cap() is None
+        assert pool_policy._default_max_workers() == 4
+        assert pool_policy.resolve_max_workers(64) == 64
 
 
 def test_host_max_workers_cap_bounds_the_derived_default(monkeypatch):
     # Set, with no explicit max_workers anywhere: the CPU-derived default is
     # bounded by the cap.
-    monkeypatch.setattr(sim.os, "cpu_count", lambda: 32)
+    monkeypatch.setattr(pool_policy.os, "cpu_count", lambda: 32)
 
     monkeypatch.setenv(sim.MAX_WORKERS_ENV, "2")
-    assert sim._host_max_workers_cap() == 2
-    assert sim._default_max_workers() == 2
-    assert sim._resolve_max_workers(None) == 2
+    assert pool_policy.host_max_workers_cap() == 2
+    assert pool_policy._default_max_workers() == 2
+    assert pool_policy.resolve_max_workers(None) == 2
 
     # A cap *above* the derived default leaves it alone -- the cap is an upper
     # bound, never a floor that widens the pool.
     monkeypatch.setenv(sim.MAX_WORKERS_ENV, "16")
-    assert sim._default_max_workers() == 4
-    assert sim._resolve_max_workers(None) == 4
+    assert pool_policy._default_max_workers() == 4
+    assert pool_policy.resolve_max_workers(None) == 4
 
 
 def test_host_max_workers_cap_bounds_default_pool_end_to_end(
@@ -6640,7 +6557,7 @@ def test_host_max_workers_cap_bounds_default_pool_end_to_end(
     # The same thing through `run_sim`, which is the path the CLI, a library
     # caller, and this test suite's own simulation fixtures all share.
     monkeypatch.setenv(sim.MAX_WORKERS_ENV, "1")
-    monkeypatch.setattr(sim.os, "cpu_count", lambda: 64)
+    monkeypatch.setattr(pool_policy.os, "cpu_count", lambda: 64)
     request = _parallel_request(tmp_path)
     _stub_subprocess_run(monkeypatch)
     seen_workers = _recording_pool(monkeypatch)
@@ -6667,7 +6584,7 @@ def test_host_max_workers_cap_leaves_request_below_cap_alone(
     assert sim.MAX_WORKERS_ENV not in capsys.readouterr().err
 
     # An exactly-at-the-cap request is likewise untouched.
-    assert sim._resolve_max_workers(4) == 4
+    assert pool_policy.resolve_max_workers(4) == 4
 
 
 def test_host_max_workers_cap_clamps_request_above_cap(tmp_path, monkeypatch, capsys):
@@ -6726,9 +6643,9 @@ def test_host_max_workers_cap_notice_is_once_per_sweep(tmp_path, monkeypatch, ca
     request = _parallel_request(tmp_path, options={"max_workers": 16})
     _stub_subprocess_run(monkeypatch)
 
-    sim._reset_worker_cap_notices()
-    assert sim._resolve_max_workers(16) == 2
-    assert sim._resolve_max_workers(16) == 2
+    pool_policy.reset_worker_cap_notices()
+    assert pool_policy.resolve_max_workers(16) == 2
+    assert pool_policy.resolve_max_workers(16) == 2
     assert (
         len(
             [
@@ -6808,7 +6725,7 @@ def test_invalid_host_max_workers_cap_is_an_application_error(
     # silently degrading to "uncapped" would defeat the point of the cap.
     monkeypatch.setenv(sim.MAX_WORKERS_ENV, bad_value)
     with pytest.raises(sim.SimError, match=sim.MAX_WORKERS_ENV):
-        sim._host_max_workers_cap()
+        pool_policy.host_max_workers_cap()
 
     request = _parallel_request(tmp_path)
     _stub_subprocess_run(monkeypatch)
@@ -10646,7 +10563,7 @@ def test_examples_sim_monte_carlo_statistics_shape():
 
 def test_pdk_module_is_the_only_resolution_path(monkeypatch, tmp_path):
     """Guard against a future regression re-introducing a hand-rolled PDK
-    path lookup: `_resolve_models_lib`'s pdk-variant branch must go through
+    path lookup: `resolve_models_lib`'s pdk-variant branch must go through
     `klayout_tools.pdk.find_pdk` (issue #45), not a private reimplementation."""
     calls = []
     original = pdk.find_pdk
@@ -10662,7 +10579,7 @@ def test_pdk_module_is_the_only_resolution_path(monkeypatch, tmp_path):
     (variant_dir / "ngspice").mkdir(parents=True)
     (variant_dir / "ngspice" / "sky130.lib.spice").write_text(".lib tt\n.endl tt\n")
 
-    sim._resolve_models_lib(
+    sim.resolve_models_lib(
         {
             "pdk": "sky130A",
             "pdk_root": str(install_root),
@@ -10815,20 +10732,20 @@ def test_examples_sim_remote_reference_reports_agree_across_backends():
 # --------------------------------------------------------------------------- #
 _DIAGNOSTIC_SOURCE_MODULES = (sim, sim_remote, sim_batch, sbh, expr_hint, sim_steps)
 _DIAGNOSTIC_SOURCE_MODULES += (smr, sim.sim_noise_mechanism, sim.sim_homotopy, smg)
+_DIAGNOSTIC_SOURCE_MODULES += (xyce_log, sim.sim_waveform_artifact, echo_checks)
 
 #: Emission sites whose code comes from the site's *caller* or a table it
 #: iterates, so no literal can be read off the site; each fan-in's vocabulary
 #: is derived by a separate rule (pattern tables; `_unrun_corner_report` calls).
-#:
 #: This is a list of **mechanisms**, not of codes: adding a new diagnostic
 #: code never changes it, which is the whole point. Adding a new *way* to
 #: emit one does, and then `_emittable_diagnostic_codes` fails with the new
 #: site's location rather than silently skipping it.
 _EXPECTED_INDIRECT_CODE_SITES = {
-    # `for code, pattern in _DIAGNOSTIC_PATTERNS` / `_XYCE_DIAGNOSTIC_PATTERNS`
-    # -- the loop variable; the tables themselves are rule 1.
-    ("klayout_tools.sim", "_classify_xyce_diagnostics", "code"),
-    ("klayout_tools.sim", "_classify_diagnostics", "code"),
+    # `for code, pattern in _DIAGNOSTIC_PATTERNS` /
+    # `xyce_log.DIAGNOSTIC_PATTERNS` -- the loop variable; the tables are rule 1.
+    ("klayout_tools.sim_xyce_log", "classify_diagnostics", "code"),
+    ("klayout_tools.sim", "classify_diagnostics", "code"),
     # `code` is this function's own parameter; its call sites are rule 3.
     ("klayout_tools.sim_remote", "_unrun_corner_report", "code"),
     # The probe supplies its own code. The two schedulers use a nullable
@@ -10982,7 +10899,7 @@ def _emittable_diagnostic_codes() -> set[str]:
     emission mechanism cannot slip past this guard either.
     """
     codes: set[str] = {code for code, _ in sim._DIAGNOSTIC_PATTERNS}
-    codes |= {code for code, _ in sim._XYCE_DIAGNOSTIC_PATTERNS}
+    codes |= {code for code, _ in xyce_log.DIAGNOSTIC_PATTERNS}
     codes |= set(sim_remote._UNRUN_MESSAGES)
 
     indirect: set[tuple[str, str, str]] = set()
@@ -11066,7 +10983,7 @@ def test_validate_fail_on_diagnostic_normalises_accepted_values(value, expected)
         ([""], "non-empty diagnostic code strings"),
         (["singular-matrix"], "unknown diagnostic code"),
         (["Singular_Matrix"], "unknown diagnostic code"),
-        (["inconclusive"], "unknown diagnostic code"),
+        (["inconclusive"], "emitted, never selectable"),  # issue #8552
     ],
 )
 def test_validate_fail_on_diagnostic_rejects_bad_values(value, match):
@@ -12146,7 +12063,7 @@ def test_expand_corners_bundle_per_section_libs():
     assert point.process_sections == ["mos_tt", "cap_tt"]
     assert point.process_section_libs == ["mos.lib", "cap.lib"]
     # Nothing is resolved at expansion time -- the declared refs are what a
-    # fleet shard is handed (see `_resolve_corner_section_libs`).
+    # fleet shard is handed (see `resolve_corner_section_libs`).
     assert point.process_section_libs_resolved is None
     assert point.corner_id == "tt/novdd/27C"
 
@@ -12287,7 +12204,7 @@ def test_write_corner_deck_per_section_libs_emit_their_own_lib_file(tmp_path):
 def test_write_corner_deck_unresolved_per_section_libs_use_the_declared_ref(
     tmp_path,
 ):
-    """A point that never went through `_resolve_corner_section_libs` (a
+    """A point that never went through `resolve_corner_section_libs` (a
     direct caller, not `run_sim`) still names the declared ref rather than
     silently falling back to `models.lib`."""
     point = sim.CornerPoint(
@@ -12340,7 +12257,7 @@ def test_resolve_corner_section_libs_resolves_relative_to_the_request_dir(tmp_pa
         [],
     )
 
-    libs = sim._resolve_corner_section_libs([point], {}, str(tmp_path))
+    libs = sim.resolve_corner_section_libs([point], {}, str(tmp_path))
 
     assert libs == (str(cap),)
     assert point.process_section_libs_resolved == [str(cap)]
@@ -12365,7 +12282,7 @@ def test_resolve_corner_section_libs_expands_env_vars(tmp_path, monkeypatch):
         [],
     )
 
-    assert sim._resolve_corner_section_libs([point], {}, str(tmp_path)) == (str(cap),)
+    assert sim.resolve_corner_section_libs([point], {}, str(tmp_path)) == (str(cap),)
 
 
 def test_resolve_corner_section_libs_joins_relative_refs_against_the_pdk_variant(
@@ -12397,7 +12314,7 @@ def test_resolve_corner_section_libs_joins_relative_refs_against_the_pdk_variant
         },
         [],
     )
-    libs = sim._resolve_corner_section_libs(
+    libs = sim.resolve_corner_section_libs(
         [point],
         {"pdk": "sky130A", "pdk_root": str(install_root)},
         str(tmp_path),
@@ -12417,7 +12334,7 @@ def test_resolve_corner_section_libs_missing_file_raises(tmp_path):
     )
 
     with pytest.raises(sim.SimError, match="corner section library not found"):
-        sim._resolve_corner_section_libs([point], {}, str(tmp_path))
+        sim.resolve_corner_section_libs([point], {}, str(tmp_path))
 
 
 def test_resolve_corner_section_libs_deduplicates_in_first_appearance_order(tmp_path):
@@ -12442,7 +12359,7 @@ def test_resolve_corner_section_libs_deduplicates_in_first_appearance_order(tmp_
         [],
     )
 
-    assert sim._resolve_corner_section_libs(points, {}, str(tmp_path)) == (
+    assert sim.resolve_corner_section_libs(points, {}, str(tmp_path)) == (
         str(cap),
         str(bjt),
     )
@@ -12453,7 +12370,7 @@ def test_resolve_corner_section_libs_leaves_ordinary_points_alone(tmp_path):
         {"process": ["tt", {"name": "ss", "sections": ["ss", "bjt_ss"]}]}, []
     )
 
-    assert sim._resolve_corner_section_libs(points, {}, str(tmp_path)) == ()
+    assert sim.resolve_corner_section_libs(points, {}, str(tmp_path)) == ()
     assert [p.process_section_libs_resolved for p in points] == [None, None]
 
 
@@ -13766,7 +13683,7 @@ def test_expand_netlist_includes_plain_netlist_untouched(tmp_path):
 
 
 def test_classify_diagnostics_missing_include_ngspice42_wording():
-    diagnostics = sim._classify_diagnostics("Error: .include filename missing\n")
+    diagnostics = sim.classify_diagnostics("Error: .include filename missing\n")
     assert "missing_include" in [d["code"] for d in diagnostics]
 
 
@@ -15529,7 +15446,7 @@ def test_analysis_aborted_is_error_even_when_all_measurements_returned(
 def test_analysis_aborted_absent_without_trailer():
     assert (
         sim._analysis_aborted_diagnostic(
-            _RECOVERED_SINGULAR_MATRIX_LOG, sim._SIMULATION_ABORTED_RE
+            _RECOVERED_SINGULAR_MATRIX_LOG, sim.SIMULATION_ABORTED_RE
         )
         is None
     )
@@ -15570,7 +15487,7 @@ def test_run_sim_stubbed_recovered_stepping_has_no_analysis_aborted(
 
 def test_analysis_aborted_xyce_trailer():
     log = "Fatal: bad thing\nSimulation aborted due to error. There are 1 MSG_FATAL\n"
-    diag = sim._analysis_aborted_diagnostic(log, sim._XYCE_SIMULATION_ABORTED_RE)
+    diag = sim._analysis_aborted_diagnostic(log, xyce_log.SIMULATION_ABORTED_RE)
     assert diag["severity"] == "error"
     assert "bad thing" in diag["message"]
 
@@ -15598,7 +15515,7 @@ def test_param_brace_in_step_analysis_args_rejected():
 
 def test_par_call_cap_log_classified():
     log = "Circuit: x\nERROR: More than 99 function calls to par()\n"
-    diagnostics = sim._classify_diagnostics(log)
+    diagnostics = sim.classify_diagnostics(log)
     par = [d for d in diagnostics if d["code"] == "par_call_cap"]
     assert len(par) == 1
     assert par[0]["severity"] == "error"
@@ -15616,7 +15533,7 @@ def test_par_call_cap_real_ngspice_46_log_classified():
         "  Limited to 99 per input file\n\n"
         "ERROR: fatal error in ngspice, exit(1)\n"
     )
-    codes = [d["code"] for d in sim._classify_diagnostics(log)]
+    codes = [d["code"] for d in sim.classify_diagnostics(log)]
     assert codes.count("par_call_cap") == 1
 
 
