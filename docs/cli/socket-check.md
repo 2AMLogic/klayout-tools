@@ -167,7 +167,7 @@ derivation, lives in [`klt lef-abstract`'s own doc](lef-abstract.md#socket-descr
 | Socket descriptor field | LEF translation |
 | --- | --- |
 | `outline` | The macro's `ORIGIN 0 0` + `SIZE`. |
-| `pins[]` | One `PIN <name>` block each, under the published `name` (a pin's `label`, issue #8370, is never written to the LEF) — `direction`/`use` from the descriptor when given, else a documented name-based heuristic; `PORT` geometry from real drawn metal at the pin's position, else a synthesized placeholder box (with `klt lef-abstract --no-layout`, always synthesized — the descriptor alone is sufficient input). |
+| `pins[]` | One `PIN <name>` per distinct published `name` — a net exposed at two pad positions is two `pins[]` entries sharing a name, emitted as a single `PIN` with one `PORT` per entry that has port geometry. The LEF carries the published `name`; a pin's `label` (issue #8370) is only the layout text `klt socket-check` matches, never written to the LEF. `DIRECTION`/`USE`, `PORT` geometry (drawn, else synthesized — from the descriptor alone under `klt lef-abstract --no-layout`) and the same-name rules: see the [Pins section of the `klt lef-abstract` guide](lef-abstract.md#pins). |
 | `reserved_layers[]` | **Not translated** — describes layers reserved *for the integrator*, the opposite of a macro's own `OBS`. |
 | `budgets[]` | **Not translated** — no LEF representation for an unverified interface budget. |
 | (everything else drawn, on a routing-type layer) | `OBS`, per LEF layer. |
