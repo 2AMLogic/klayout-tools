@@ -2053,29 +2053,16 @@ def _validate_input_transitions(
     rules as the I/O delay maps (clock port rejected here; existence and
     direction are checked in the engine session by :func:`_port_check_lines`).
     """
-    scalar = _validate_transition_value(
+    scalar = _validate_non_negative_number(
         constraints.get("input_transition_ns"),
         "request.constraints.input_transition_ns",
     )
-    field = "request.constraints.input_transitions"
-    value = constraints.get("input_transitions")
-    if value is None:
-        return scalar, None
-    if not isinstance(value, dict):
-        raise PostRouteStaError(
-            f"{field} must be a JSON object mapping port names to numbers"
-        )
-    parsed: dict[str, float] = {}
-    for port, entry in value.items():
-        _check_port_delay_key(field, "input", port, clock_port)
-        if entry is None:
-            raise PostRouteStaError(
-                f"{field}[{port!r}] must be a finite non-negative number"
-            )
-        validated = _validate_transition_value(entry, f"{field}[{port!r}]")
-        assert validated is not None  # entry is not None, checked above
-        parsed[port] = validated
-    return scalar, parsed or None
+    return scalar, _validate_port_number_map(
+        constraints.get("input_transitions"),
+        "request.constraints.input_transitions",
+        "input",
+        clock_port,
+    )
 
 
 def _validate_driving_cell(value: Any, field: str) -> dict[str, str]:
@@ -2190,35 +2177,23 @@ def _validate_output_loads(
     """The ``output_load_pf`` / ``output_loads`` half of
     :func:`_validate_boundary` (only the supplied, non-empty keys)."""
     boundary: dict[str, Any] = {}
-    scalar = _validate_load_value(
+    scalar = _validate_non_negative_number(
         constraints.get("output_load_pf"), f"{prefix}output_load_pf"
     )
     if scalar is not None:
         boundary["output_load_pf"] = scalar
-    field = f"{prefix}output_loads"
-    loads = constraints.get("output_loads")
+    loads = _validate_port_number_map(
+        constraints.get("output_loads"), f"{prefix}output_loads", "output", clock_port
+    )
     if loads is not None:
-        if not isinstance(loads, dict):
-            raise PostRouteStaError(
-                f"{field} must be a JSON object mapping port names to numbers"
-            )
-        parsed_loads: dict[str, float] = {}
-        for port, entry in loads.items():
-            _check_port_delay_key(field, "output", port, clock_port)
-            validated = _validate_load_value(entry, f"{field}[{port!r}]")
-            if validated is None:
-                raise PostRouteStaError(
-                    f"{field}[{port!r}] must be a finite non-negative number"
-                )
-            parsed_loads[port] = validated
-        if parsed_loads:
-            boundary["output_loads"] = parsed_loads
+        boundary["output_loads"] = loads
     return boundary
 
 
-def _validate_load_value(value: Any, field: str) -> float | None:
-    """One output load (pF): ``None`` when omitted, else a finite,
-    non-boolean number ``>= 0``."""
+def _validate_non_negative_number(value: Any, field: str) -> float | None:
+    """One output load (pF) or input-transition value (ns): ``None`` when
+    omitted, else a finite, non-boolean number ``>= 0`` (``0`` is a valid
+    load, and an ideal edge)."""
     if value is None:
         return None
     if not is_finite_number(value) or value < 0:
@@ -2226,14 +2201,31 @@ def _validate_load_value(value: Any, field: str) -> float | None:
     return float(value)
 
 
-def _validate_transition_value(value: Any, field: str) -> float | None:
-    """One input-transition value: ``None`` when omitted, else a finite,
-    non-boolean number ``>= 0`` (``0`` is an ideal edge)."""
+def _validate_port_number_map(
+    value: Any, field: str, which: str, clock_port: str
+) -> dict[str, float] | None:
+    """One ``{"<port>": <number>}`` map -- ``input_transitions`` or
+    ``output_loads``: ``None`` when omitted or empty, else every entry through
+    :func:`_validate_non_negative_number`. Keys take the I/O delay maps'
+    literal-port checks (:func:`_check_port_delay_key`) for direction
+    ``which``, which rejects the clock port for ``"input"`` only; existence
+    and direction are checked in the engine session."""
     if value is None:
         return None
-    if not is_finite_number(value) or value < 0:
-        raise PostRouteStaError(f"{field} must be a finite non-negative number")
-    return float(value)
+    if not isinstance(value, dict):
+        raise PostRouteStaError(
+            f"{field} must be a JSON object mapping port names to numbers"
+        )
+    parsed: dict[str, float] = {}
+    for port, entry in value.items():
+        _check_port_delay_key(field, which, port, clock_port)
+        number = _validate_non_negative_number(entry, f"{field}[{port!r}]")
+        if number is None:
+            raise PostRouteStaError(
+                f"{field}[{port!r}] must be a finite non-negative number"
+            )
+        parsed[port] = number
+    return parsed or None
 
 
 def _validate_port_delay_maps(

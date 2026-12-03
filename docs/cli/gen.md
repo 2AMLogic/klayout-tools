@@ -3301,9 +3301,12 @@ plus one additive `pdk_pcell` object:
   `<cell>_0`. A `--cell-name` equal to the vendor cell name is refused with
   an application error (exit `1`): the vendor child keeps its own name, so
   the top and the child would collide (issue #6128).
-- `dbu_um` is resolved from the PDK's tech LEF exactly as for a built-in
-  generator, so a `--pdk-pcell` block and a built-in block resolved against
-  the same PDK agree by construction.
+- `dbu_um` is the PDK's required *stream* dbu, resolved exactly as for a
+  built-in generator (see "Output database unit (dbu)": gf180mcu writes
+  `0.001` even though its tech LEF declares `DATABASE MICRONS 2000`, issue
+  #8845; a family with no requirement uses its tech LEF's unit), so a
+  `--pdk-pcell` block and a built-in block resolved against the same PDK
+  agree by construction.
 - `device_count` is always `1` and `ports` is always `[]`: a vendor PCell is
   instantiated as an **opaque** cell. klt does not interpret its geometry to
   infer devices or pins — doing so would be exactly the "transcribe a vendor
