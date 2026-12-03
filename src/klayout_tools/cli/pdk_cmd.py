@@ -1,6 +1,6 @@
 """``klt pdk`` command: discover/resolve an installed PDK.
 
-Eleven subcommands, all emitting through the shared envelope helpers in
+Thirteen subcommands, all emitting through the shared envelope helpers in
 :mod:`.output` (see ``docs/json-contract.md``):
 
 - ``find`` — resolve one install/variant and report its paths.
@@ -10,6 +10,11 @@ Eleven subcommands, all emitting through the shared envelope helpers in
   asset directories contain a dangling symlink (issue #1406) -- a scriptable
   CI gate for the "install looks complete but part of it cannot actually be
   opened" failure mode ``find``/``env`` also report but do not gate on.
+- ``osdi`` — digest-verify (and optionally load-probe) the resolved variant's
+  declared ngspice OSDI model set (:mod:`.pdk_osdi_cmd`).
+- ``asap7-models`` — fetch the pinned ASAP7 RVT/TT Verilog cell models into
+  the klt cache, SHA-256-check them, and print a root usable as
+  ``request.pdk.root`` (issue #8772; :mod:`klayout_tools.pdk_asap7_models`).
 - ``cells`` — per standard-cell library device flavor(s) and nominal supply.
 - ``macros`` — per hard-macro IP library (`*_fd_ip_*` or lef+lib), which views it ships.
 - ``decks`` — the KLayout DRC decks and LVS runsets the variant ships and the
@@ -53,13 +58,20 @@ from ..pdk import (
     list_hard_macro_libraries,
     list_pdks,
 )
+from ..pdk_asap7_models import Asap7ModelsError, acquire_asap7_models
 from ..pdk_cells import list_cell_libraries
 from ..pdk_em import em_limits
 from ..pdk_pcell import PdkPCellError, list_pdk_pcells
 from ..pdk_stackup import PdkStackupError, stackup
-from .output import emit_error, emit_success
+from .output import (
+    ERROR_EXIT_CODE,
+    EXIT_USAGE_ERROR,
+    emit_error,
+    emit_success,
+)
 from .pdk_expect import bundle_expectation, expectations_exit
 from .pdk_text import (
+    _print_asap7_models_text,
     _print_cells_text,
     _print_check_text,
     _print_corners_text,
@@ -232,4 +244,22 @@ def run_pcell_check(args: argparse.Namespace) -> int:
 
     if report["unavailable"]:
         return EXIT_PCELL_UNAVAILABLE
+    return 0
+
+
+def run_asap7_models(args: argparse.Namespace) -> int:
+    try:
+        report = acquire_asap7_models(cache_dir=args.cache_dir, url_base=args.url_base)
+    except Asap7ModelsError as exc:
+        usage_error = exc.code == "asap7_models_bad_source"
+        return emit_error(
+            "pdk asap7-models",
+            str(exc),
+            args.format,
+            exit_code=EXIT_USAGE_ERROR if usage_error else ERROR_EXIT_CODE,
+            code=exc.code,
+            details=exc.details,
+        )
+
+    emit_success(report, args.format, _print_asap7_models_text)
     return 0

@@ -408,10 +408,6 @@
       "lines": 3908
     },
     {
-      "path": "src/klayout_tools/power.py",
-      "lines": 2120
-    },
-    {
       "path": "src/klayout_tools/power_intent.py",
       "lines": 568
     },
