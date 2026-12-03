@@ -1932,7 +1932,7 @@ def _well_island_isolation(
         if regions or params["net"]:
             notes.append(
                 f"the resolved PDK family ('{family}') has no well layer in "
-                "klayout_tools.gen._PDK_ROLE_LAYERS -- no well shape was drawn, "
+                "klayout_tools.gen.PDK_ROLE_LAYERS -- no well shape was drawn, "
                 "so this island encloses no well to isolate or to name"
             )
             warnings.append(
@@ -2124,7 +2124,7 @@ def _well_island_describe(
     elif not label_present:
         notes.append(
             f"params.net is '{net}' but the resolved PDK family ('{family}') "
-            "has no metal label layer in klayout_tools.gen._PDK_ROLE_LAYERS -- "
+            "has no metal label layer in klayout_tools.gen.PDK_ROLE_LAYERS -- "
             "no net label was drawn"
         )
 
@@ -2656,7 +2656,7 @@ def _esd_device_describe(
             f"the resolved PDK family ('{family}') has no citable ESD "
             "device-class marker layer in this repo's curated deck -- no "
             "esd_mark shape was drawn (see the esd_mark role's own comment "
-            "in _PDK_ROLE_LAYERS)"
+            "in PDK_ROLE_LAYERS)"
         )
     if (
         params["salicide_block"]
