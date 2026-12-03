@@ -106,8 +106,8 @@ description alone):
    silently drop... let the caller judge it benign"). Only BJT ``C`` is
    still such a terminal; MOS ``B`` was too until #5546 bound it
    group-level -- see :func:`~klayout_tools.layout_plan_body_nets.bind_body_nets`.
-6. **The shell surface is a thin wrapper**: ``klt layout-plan execute``
-   (``run_execute``) calls :func:`execute_layout_plan_document` on the request file.
+6. **Shell surface.** The ``klt layout-plan execute`` handler (``run_execute``)
+   passes the decoded JSON request to :func:`execute_layout_plan_document`.
 7. **Routing layer/width**: Phase B's merged schema has no ``routing``
    field. This module accepts an optional, additive ``request.routing``
    field -- ``layer_role``/``width_um``, defaulting to
@@ -160,17 +160,16 @@ description alone):
    :data:`_GENERIC_PRIMITIVE_DEVICE_CLASSES`), is silently skipped --
    "cannot determine" is deliberately not treated as "confirmed mismatch."
 
-**Exit-code trichotomy** (per the issue's acceptance criteria): this module raises
-:class:`LayoutPlanExecuteError` for every application-error condition (exit 1) -- an
-unresolvable generation/PDK/placement failure. Partial success (exit 3 -- placed, but
-``unrouted_nets``/``unmapped_netlist_nets`` non-empty) is not an exception at all -- it
-is a normal, successful return value; call :func:`partial_success`/:func:`exit_code_for`
-on the response to decide. There is no usage-error tier here: exit 2 is the
-``klt layout-plan execute`` wrapper's argparse layer (missing request path, bad
-``--format``). Its ``run_execute`` reports any raised error (unreadable/invalid-JSON
-request file, Phase B :class:`klayout_tools.layout_plan.LayoutPlanError`, or a
-:class:`LayoutPlanExecuteError`) through the shared error envelope as exit 1, and
-emits a returned response before returning :func:`exit_code_for` (0, or 3).
+**Exit codes.** Argparse exits with 2 for an omitted request argument or
+unsupported ``--format``. The CLI handler returns 1 if it cannot read or parse
+the request file. Given the decoded request, :func:`execute_layout_plan_document`
+raises :class:`klayout_tools.layout_plan.LayoutPlanError` for validation failures
+(including its subclass ``LayoutPlanUsageError``) and :class:`LayoutPlanExecuteError`
+for execution failures. The handler reports either exception as exit 1.
+When the library returns a response, the handler prints a text summary by default or the
+full response with ``--format json``, then returns :func:`exit_code_for`.
+This is 3 when ``unrouted_nets`` or ``unmapped_netlist_nets`` is non-empty
+(:func:`partial_success`), and 0 otherwise.
 """
 
 from __future__ import annotations
@@ -269,8 +268,7 @@ class LayoutPlanExecuteError(Exception):
     entry with no reachable placement (no ``rows[]`` entry and no resolvable
     ``abutment[]`` chain), a ``diff_pair`` group whose declared devices are
     not electrically distinct legs (#5765), or a ``gen_compose.compose()``
-    failure. Exit code 1 -- see the module docstring's "Exit-code
-    trichotomy" note.
+    failure. The CLI reports this as exit 1.
     """
 
 
@@ -286,11 +284,10 @@ def partial_success(response: dict[str, Any]) -> bool:
 
 def exit_code_for(response: dict[str, Any]) -> int:
     """Map an :func:`execute_layout_plan`/:func:`execute_layout_plan_document`
-    response to the exit code a caller should use: ``3`` for partial success,
-    ``0`` otherwise. The ``klt layout-plan execute`` handler emits the
-    response, then returns this. A raised :class:`LayoutPlanExecuteError` (or
-    :class:`klayout_tools.layout_plan.LayoutPlanError`) is always exit 1,
-    outside this function's scope (there is no response to inspect).
+    response to ``3`` for partial success or ``0`` otherwise. The
+    ``klt layout-plan execute`` handler prints the response in the selected
+    format before returning this code. If validation or execution raises a
+    plan error, the handler returns ``1`` without calling this helper.
     """
     return 3 if partial_success(response) else 0
 
