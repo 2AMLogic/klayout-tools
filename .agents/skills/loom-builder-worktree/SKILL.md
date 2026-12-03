@@ -277,7 +277,7 @@ cd "$WORKTREE_ROOT_DIR/issue-XX"              # 7. re-apply: cherry-pick, patch,
   one-shot script every time it exits, forever (#8478: 25 orphaned `ngspice`,
   load 58, 12h of suppressed dispatch).
 - Long compute → the repo's batch backend, or scoped to fit the session, or
-  `loom:blocked` naming the compute gap: `.loom/docs/long-running-compute.md`.
+  the recorded capability or transient-capacity wait described in `builder.md` and `.loom/docs/long-running-compute.md`.
 
 **Never `git push --force`, and never a bare `--force-with-lease`**
 - A bare lease trusts `refs/remotes/origin/<branch>`, shared by every worktree: a sibling's fetch makes it silently overwrite their push (#9487). Pin it (`loom-daemon push-lease pin-flag`)
@@ -295,154 +295,46 @@ To minimize conflicts in the first place:
 
 ## Claiming Workflow (Parallel Mode)
 
-When working with parallel agents (multiple Builders running simultaneously), use the atomic claiming system to prevent race conditions.
+A queue scan and a parallel dispatch use the same [claim guard and issue lease](../loom-builder/SKILL.md#argument-handling). A losing manual queue scan can select the next eligible candidate. A numbered dispatch reports its refusal and ends. Before taking additional queue work, honor any stop signal from your coordinator (`signal.sh check "$AGENT_ID"`).
 
-### Why Use Atomic Claims?
+## Installed Loom files
 
-**The Problem with Labels Alone:**
-- Two Builders see `loom:issue` at the same time
-- Both try to claim by adding `loom:building`
-- Race condition: both may succeed, causing duplicate work
+### Never run `resync-installed.sh` against main; mirror inside your worktree (#4563, #11291)
 
-**The Solution:**
-- Use `loom-claim` for atomic file-based locking
-- Label change is still needed (for visibility), but loom-claim prevents races
-- First Builder to claim wins; others move to next issue
+**Do not run `./.loom/scripts/resync-installed.sh` bare or with `--allow-worktree`
+mid-issue**: it resolves installed `.loom/` against the **primary** checkout, so
+from the issue worktree (`$WORKTREE_ROOT_DIR/issue-<N>`; root default
+`.loom/worktrees`) it writes into **main** (invisible in your
+`git status`; `check-main-clean.sh` quarantines it). A refusal (exit `1`) means
+stop. `--output` does not help either: it stages a copy of the *primary's*
+`defaults/`, not your unmerged edits.
 
-> `loom-claim` is a PATH shim over `loom-daemon claim` (issue #4275 ported the
-> implementation from Python to native Rust). The command name, positional
-> grammar and exit codes below are unchanged, and the shim needs no pip install
-> — it is provisioned next to the `loom-daemon` binary. The `command -v
-> loom-claim` degradation guard below still applies unchanged.
+In `2AMLogic/loom` the installed mirrors are tracked and CI requires them current
+before merge (`check-hooks-defaults-parity.sh`, `check-dangling-links.sh`). So when your diff touches one, update it by hand
+**inside your worktree** (paths via `$WORKTREE_ABS`):
 
-### Claiming Workflow
+- `defaults/hooks/X.sh` -> `cp -p defaults/hooks/X.sh .loom/hooks/X.sh`
+- new `defaults/docs/X.md` -> `ln -s ../../defaults/docs/X.md .loom/docs/X.md`
+- roles, scripts: `.loom/roles`, `.loom/scripts` are directory symlinks; nothing to do
+- skill copies: `loom-daemon generate-agent-skills`
 
-**1. Check for stop signals before claiming new work:**
+Then run the parity scripts above. Consumer repos: next section.
 
-```bash
-# Check if stop signal exists (graceful shutdown)
-if ./.loom/scripts/signal.sh check "$AGENT_ID"; then
-  echo "Stop signal received, completing current work and exiting"
-  exit 0
-fi
-```
+### Never fix an installed Loom file in place (consumer repos)
 
-**2. Attempt atomic claim before label change:**
+Outside `2AMLogic/loom` itself, `.loom/hooks|scripts|roles|docs|bin/` and
+`.claude/commands/loom/` are resync-refreshed copies of Loom's `defaults/`. An
+in-place fix there is reverted by the next resync — or, if you *added* the file,
+orphaned with no upstream counterpart — silently, after your PR merges. Only two
+dispositions are valid:
 
-```bash
-# Try to claim atomically (prevents race conditions)
-if loom-claim claim "$ISSUE_NUMBER" "$AGENT_ID"; then
-  # Claim succeeded - now update labels for visibility
-  gh issue edit "$ISSUE_NUMBER" --remove-label "loom:issue" --add-label "loom:building"
-  echo "Claimed issue #$ISSUE_NUMBER"
-else
-  # Another agent claimed it first
-  echo "Issue #$ISSUE_NUMBER already claimed, trying next issue"
-  continue  # In a loop, move to next issue
-fi
-```
+1. **Upstream it** — PR `2AMLogic/loom`'s `defaults/<same relative path>`; the
+   fix returns via the normal `chore: resync installed Loom surfaces` commit.
+2. **Pin it** — add the path to that repo's `.loom/resync-ignore`, with a comment
+   saying why and which upstream PR retires the pin if it is temporary.
 
-**3. Extend claim for long-running work:**
-
-```bash
-# If work takes longer than 30 minutes, extend the claim
-loom-claim extend "$ISSUE_NUMBER" "$AGENT_ID" 3600  # Extend by 1 hour
-```
-
-**4. Release claim on completion or abandonment:**
-
-```bash
-# When PR is created or work is blocked, release the claim
-loom-claim release "$ISSUE_NUMBER" "$AGENT_ID"
-```
-
-### Full Parallel Mode Example
-
-```bash
-#!/bin/bash
-AGENT_ID="${AGENT_ID:-builder-$$}"
-source ./.loom/scripts/lib/worktree-root.sh || exit 1   # worktree root (default .loom/worktrees)
-WORKTREE_ROOT_DIR=$(loom_worktree_root "$(pwd -P)") || exit 1
-
-while true; do
-  # Check for stop signal
-  if ./.loom/scripts/signal.sh check "$AGENT_ID"; then
-    echo "Stop signal received, exiting"
-    exit 0
-  fi
-
-  # Find available issues
-  EXCL="$(./.loom/scripts/skip-labels.sh --jq-not)"
-  ISSUES=$(gh issue list --label="loom:issue" --state=open --limit 500 --json number,labels --jq ".[] | select($EXCL) | .number")
-
-  for ISSUE_NUMBER in $ISSUES; do
-    # Try atomic claim
-    if loom-claim claim "$ISSUE_NUMBER" "$AGENT_ID" 1800; then
-      # Claim succeeded
-      gh issue edit "$ISSUE_NUMBER" --remove-label "loom:issue" --add-label "loom:building"
-
-      # Create worktree and do work
-      ./.loom/scripts/worktree.sh "$ISSUE_NUMBER"
-      cd "$WORKTREE_ROOT_DIR/issue-$ISSUE_NUMBER"
-
-      # ... implement feature ...
-      # ... run tests ...
-      # ... create PR ...
-
-      # Release claim (PR will handle the rest)
-      loom-claim release "$ISSUE_NUMBER" "$AGENT_ID"
-
-      break  # Move to next iteration
-    fi
-  done
-
-  # No issues available, wait before retrying
-  sleep 60
-done
-```
-
-### Claim Commands Reference
-
-| Command | Purpose |
-|---------|---------|
-| `loom-claim claim <issue> [agent-id] [ttl]` | Atomically claim an issue (default TTL: 30 min) |
-| `loom-claim extend <issue> <agent-id> [seconds]` | Extend claim TTL for long work |
-| `loom-claim release <issue> [agent-id]` | Release claim when done |
-| `loom-claim check <issue>` | Check if issue is claimed |
-| `loom-claim list` | List all active claims |
-| `loom-claim cleanup` | Remove expired claims |
-
-### Signal Commands Reference
-
-| Command | Purpose |
-|---------|---------|
-| `signal.sh stop <agent-id\|all>` | Send stop signal |
-| `signal.sh check <agent-id>` | Check for stop signal (exit 0 if signal exists) |
-| `signal.sh clear <agent-id\|all>` | Clear stop signal |
-
-### When to Use Parallel Mode
-
-**Use atomic claiming when:**
-- Multiple Builder agents run simultaneously (Daemon Mode dispatching parallel sweeps)
-- Risk of two agents picking the same issue
-- Need graceful shutdown capability
-
-**Skip atomic claiming when:**
-- Single Builder in Manual Orchestration Mode
-- Human directly assigns issues
-- Testing/debugging workflows
-
-### Graceful Degradation
-
-If `loom-claim` or `signal.sh` don't exist (older installations), fall back to label-only claiming:
-
-```bash
-# Check if claiming system exists
-if command -v loom-claim &>/dev/null; then
-  # Use atomic claiming
-  loom-claim claim "$ISSUE_NUMBER" "$AGENT_ID" || continue
-fi
-
-# Always update labels (works with or without claiming system)
-gh issue edit "$ISSUE_NUMBER" --remove-label "loom:issue" --add-label "loom:building"
-```
+**The tell is a fix you are re-applying because a resync reverted it.** Meeting
+that a second time means only upstreaming or pinning will make it stick — change
+strategy, do not repeat the edit. Adding a file under those prefixes needs the
+same decision made explicitly, not by default. Full rule:
+`.loom/docs/repo-owned-files.md`.

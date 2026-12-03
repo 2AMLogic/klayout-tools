@@ -931,6 +931,28 @@ no-op rather than an error. The full config surface —
 and their `LOOM_TMPFS_SCRATCH_GC*` env overrides — is tabulated in
 [`daemon-reference.md`](daemon-reference.md) → "tmpfs scratch reclaim (#8512)".
 
+### The daemon's RSS climbs into gigabytes on Linux (#16591)
+
+**Symptom**: `loom-daemon` on a Linux worker grows by hundreds of MB an hour
+for as long as it dispatches (one host reached 11.86 GB of anonymous memory),
+and a restart only resets the clock.
+
+**Measure from outside, read-only.** The Linux daemon binary runs on jemalloc
+(#16587, #16645); the daemon does not log allocator counters, and glibc's
+`MALLOC_*` / `mallopt` knobs do not govern its Rust heap. Sample the process
+with:
+
+```bash
+loom-daemon allocator-probe --duration-secs 1800
+```
+
+It writes RSS, PSS, anonymous memory, thread count and a per-region breakdown
+to a TSV and exits `4` if the PID changes mid-window. The glibc `heap_*`
+columns apply to a glibc-malloc process (an older daemon, or a child); for the
+jemalloc daemon read `anon_kb` and `other_anon_rss_kb`. The measurements and
+what is still unverified are in
+[`docs/notes/linux-daemon-memory-attribution-16591.md`](https://github.com/2AMLogic/loom/blob/main/docs/notes/linux-daemon-memory-attribution-16591.md).
+
 ### A worktree vanished mid-session — who removed it? (#5950)
 
 **Symptom**: a Builder's worktree and/or its `feature/issue-N` branch disappears
@@ -2423,14 +2445,15 @@ kill notification:
 **Loom's own internal precedent for this pattern** (worked examples, not a
 reusable shared primitive external callers can import — they solve Loom's own
 coordination problems, not a general-purpose external-mutex library):
-- `heartbeat_claim` (`loom-daemon/src/activity/claims.rs`, wired into the IPC
-  layer at `loom-daemon/src/ipc.rs:2712-2741`) keeps the `issue_claims` table's
-  `last_heartbeat` column current for a live claim holder; `claim_issue` in the
-  same file breaks a claim as stale only when `age_secs > stale_threshold` at
-  the moment of the **next acquire attempt** — the "on next acquire, not
-  scheduled" half of the pattern above, which is exactly why a resource nobody
-  else ever tries to (re-)claim can stay stale-held indefinitely under this
-  model alone.
+- `claim_issue` (`loom-daemon/src/script_helpers/claim.rs:157`, the writer
+  behind `loom-daemon claim`) breaks an existing claim as stale — an expired
+  `expires_at` or a heartbeat gone stale, via `claim_is_expired` /
+  `claim_is_abandoned` (`loom-daemon/src/worktree_ops/claim_file.rs`) — only
+  when the **next acquire attempt** finds the lock directory already present:
+  the "on next acquire, not scheduled" half of the pattern above, which is
+  exactly why a resource nobody else ever tries to (re-)claim can stay
+  stale-held indefinitely under this model alone. (The SQLite `issue_claims`
+  registry once cited here was retired in #15410.)
 - The scheduled-reaper half is now the forge lease record
   ([`lease-record.md`](lease-record.md)): a lease expires by its own
   forge-assigned `updated_at`, and a still-live holder renews it. (The safehouse

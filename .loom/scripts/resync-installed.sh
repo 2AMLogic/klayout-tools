@@ -39,7 +39,9 @@
 # either exist in the source tree or are explicitly declared retired (see
 # "RETIRED PAYLOAD FILES" below) — repo-specific files with no source
 # counterpart and no retirement entry are left alone — never clobbers a
-# symlinked install target, and supports --dry-run.
+# symlinked install target, never writes through a symlinked managed DIRECTORY
+# either (linked install mode, #16390: it is reported as linked and skipped),
+# and supports --dry-run.
 #
 # Surfaces resynced (#4239 widened this from hooks+scripts to the full pure-copy
 # surface map — note the asymmetric source->target mapping):
@@ -1873,6 +1875,76 @@ trap 'cleanup_on_exit; exit 130' INT
 trap 'cleanup_on_exit; exit 143' TERM
 trap 'cleanup_on_exit; exit 129' HUP
 
+# ---------- linked managed directories (#16390) ----------
+#
+# Linked install mode (#16387): a consumer commits a managed directory as a
+# symlink into a shared, immutable host install tree. Every writer below must
+# treat such a directory as read-only — no clean, copy, mkdir, mktemp, rename
+# or rm may go through it, or one consumer's resync would mutate the host
+# install for every consumer sharing it. `-L` is lstat, so it catches a
+# DANGLING link as well as a live one; `-d` alone would silently skip the
+# dangling case instead of reporting it.
+#
+# Every linked directory already reported this run, space-delimited, so a
+# link that sits above several surfaces (`.loom/hooks` over `hooks/` and
+# `hooks/tests/`) is reported once rather than once per surface.
+LINKED_REPORTED=" "
+
+# symlink_resolves_in_repo <link>
+#   Returns 0 when the symlink <link> is a live directory link whose physical
+#   target lies inside $WRITE_ROOT (and not inside .git). That is the in-repo
+#   layout #11426 supports (`.claude/commands -> ../.agents/commands`): a write
+#   through it lands in the consumer's own tree, so it is NOT a linked install.
+#   Dangling links, loops, file links and links leaving the repo return 1.
+symlink_resolves_in_repo() {
+    local real root
+    [[ -d "$1" ]] || return 1
+    real="$(abs_path "$1")" || return 1
+    root="$(abs_path "$WRITE_ROOT")" || return 1
+    [[ -n "$real" && -n "$root" ]] || return 1
+    case "$real" in
+        "$root"/.git|"$root"/.git/*) return 1 ;;
+        "$root"/*) return 0 ;;
+    esac
+    return 1
+}
+
+# symlink_ancestor_under_write_root <path>
+#   Prints the first path component of <path>, walking up from <path> to
+#   $WRITE_ROOT (exclusive — the write root itself and everything above it are
+#   never consulted), that is a symlink. Returns 0 and prints it when found;
+#   returns 1 and prints nothing otherwise (including when <path> does not
+#   exist yet, or lies outside $WRITE_ROOT).
+symlink_ancestor_under_write_root() {
+    local cur="$1"
+    while [[ -n "$cur" && "$cur" != "$WRITE_ROOT" && "$cur" == "$WRITE_ROOT"/* ]]; do
+        if [[ -L "$cur" ]] && ! symlink_resolves_in_repo "$cur"; then
+            printf '%s\n' "$cur"
+            return 0
+        fi
+        # One component up, no fork: the shortest `/*` suffix. An empty result
+        # (a path with no separator left) ends the loop through `-n` above.
+        cur="${cur%/*}"
+    done
+    return 1
+}
+
+# skip_linked_dir <dst_dir>
+#   Returns 0 when <dst_dir>, or any directory between $WRITE_ROOT and it, is
+#   a symlink — reporting the link once as `skipped ... (linked -> target)` and
+#   counting it in N_SKIPPED — so the caller must not walk into it. Returns 1
+#   when the path is safe to write. Reads only: --dry-run reports the same.
+skip_linked_dir() {
+    local link
+    link="$(symlink_ancestor_under_write_root "$1")" || return 1
+    if [[ "$LINKED_REPORTED" != *" $link "* ]]; then
+        LINKED_REPORTED+="$link "
+        note "  ${YELLOW}skipped${NC}   ${link#"$WRITE_ROOT/"} ${YELLOW}(linked -> $(readlink "$link" 2>/dev/null))${NC}"
+        N_SKIPPED=$((N_SKIPPED + 1))
+    fi
+    return 0
+}
+
 # ---------- per-file sync ----------
 #
 # sync_one <src_file> <dst_file> <rel_label> [link_in_dogfood]
@@ -1907,6 +1979,15 @@ sync_one() {
     if is_ignored "$rel"; then
         note "  ${YELLOW}skipped${NC}   $rel ${YELLOW}(pinned in .loom/resync-ignore)${NC}"
         N_SKIPPED=$((N_SKIPPED + 1))
+        return 0
+    fi
+
+    # #16390: defense in depth behind the per-walk skip_linked_dir() guards —
+    # a directory above this file is a symlink, so the staged copy would be
+    # renamed into the linked host install. Never reached for a surface whose
+    # own directory is linked (the walk stopped before it); catches a linked
+    # SUBDIRECTORY inside a real one, e.g. `.loom/scripts/lib -> ...`.
+    if skip_linked_dir "$(dirname "$dst")"; then
         return 0
     fi
 
@@ -2143,6 +2224,9 @@ resync_tree() {
     local src_dir="$1" dst_dir="$2" report_prefix="$3" defaults_prefix="$4"
     local link_in_dogfood="${5:-0}"
     [[ -d "$src_dir" ]] || return 0
+    # #16390: a linked destination directory (or a linked directory above it)
+    # is never walked into — reported once, and nothing below it is synced.
+    skip_linked_dir "$dst_dir" && return 0
     info "Resyncing ${dst_dir#"$WRITE_ROOT/"}/ from ${src_dir#"$REPO_ROOT/"}/ ..."
     local src rel
     while IFS= read -r -d '' src; do
@@ -2174,6 +2258,10 @@ resync_tree() {
 resync_agent_skills() {
     local src_dir="$1" dst_dir="$2"
     [[ -d "$src_dir" ]] || return 0
+    # #16390: an UNCONDITIONAL surface — `.agents/skills` is force-populated —
+    # so a linked (or dangling-linked) root must stop the walk here, before the
+    # marker pre-filter reads and sync_one() writes through the link.
+    skip_linked_dir "$dst_dir" && return 0
     info "Resyncing ${dst_dir#"$WRITE_ROOT/"}/ from ${src_dir#"$REPO_ROOT/"}/ (marker-gated, #8673) ..."
     local src rel dst first_line
     while IFS= read -r -d '' src; do
@@ -2218,6 +2306,10 @@ RETIRED_AGENT_SKILL_PATHS=()
 retire_agent_skills() {
     local src_dir="$1" dst_dir="$2"
     [[ -d "$src_dir" && -d "$dst_dir" ]] || return 0
+    # #16390: never `rm` a "retired" skill out of a linked host install. The
+    # per-skill `! -L` test on each `loom-*/` entry below already steps over a
+    # linked skill directory; this covers a linked root or ancestor.
+    skip_linked_dir "$dst_dir" && return 0
 
     local s valid=0
     for s in "$src_dir"/loom-*/SKILL.md; do
@@ -2336,6 +2428,12 @@ remove_retired_files() {
         if is_ignored "$rel"; then
             note "  ${YELLOW}skipped${NC}   $rel ${YELLOW}(pinned in .loom/resync-ignore)${NC}"
             N_SKIPPED=$((N_SKIPPED + 1))
+            continue
+        fi
+
+        # #16390: a directory above the retired file is a symlink — the `rm -f`
+        # below would unlink inside the linked host install.
+        if skip_linked_dir "$(dirname "$dst")"; then
             continue
         fi
 
@@ -2476,7 +2574,10 @@ clear_resync_marker() {
 
 # ---------- walk hooks (top-level *.sh, matching the installer) ----------
 
-if [[ -d "$DEFAULTS_DIR/hooks" && -d "$INSTALLED_HOOKS" ]]; then
+# #16390: skip_linked_dir runs BEFORE the `-d` test on each destination so a
+# DANGLING link (which `-d` rejects) is still reported as linked rather than
+# silently skipped; the same shape guards every `-d`-gated surface below.
+if [[ -d "$DEFAULTS_DIR/hooks" ]] && ! skip_linked_dir "$INSTALLED_HOOKS" && [[ -d "$INSTALLED_HOOKS" ]]; then
     info "Resyncing .loom/hooks/ from ${DEFAULTS_DIR#"$REPO_ROOT/"}/hooks/ ..."
     shopt -s nullglob
     for src in "$DEFAULTS_DIR/hooks/"*.sh; do
@@ -2520,7 +2621,9 @@ fi
 # The top-level walk above never reached defaults/hooks/tests/. Synced when the
 # repo already has the directory (not force-populated); otherwise, and for any
 # file a pin or a symlink kept back, the drift is named instead of silent.
-if [[ -d "$DEFAULTS_DIR/hooks/tests" && -d "$INSTALLED_HOOKS" ]]; then
+# #16390: a linked `.loom/hooks` or `.loom/hooks/tests` is reported as linked,
+# not as un-synced drift, and nothing is written into it.
+if [[ -d "$DEFAULTS_DIR/hooks/tests" && -d "$INSTALLED_HOOKS" ]] && ! skip_linked_dir "$INSTALLED_HOOKS/tests"; then
     if [[ -d "$INSTALLED_HOOKS/tests" && ! -L "$INSTALLED_HOOKS/tests" ]]; then
         resync_tree "$DEFAULTS_DIR/hooks/tests" "$INSTALLED_HOOKS/tests" "hooks/tests" "hooks/tests"
     else
@@ -2536,7 +2639,7 @@ fi
 
 # ---------- walk scripts (recursive, matching the installer's verify walk) ----------
 
-if [[ -d "$DEFAULTS_DIR/scripts" && -d "$INSTALLED_SCRIPTS" ]]; then
+if [[ -d "$DEFAULTS_DIR/scripts" ]] && ! skip_linked_dir "$INSTALLED_SCRIPTS" && [[ -d "$INSTALLED_SCRIPTS" ]]; then
     info "Resyncing .loom/scripts/ from ${DEFAULTS_DIR#"$REPO_ROOT/"}/scripts/ ..."
     while IFS= read -r -d '' src; do
         rel="${src#"$DEFAULTS_DIR/scripts/"}"
@@ -2551,10 +2654,10 @@ fi
 # (custom roles, repo-specific skills) have no source counterpart and are left
 # untouched — the same rule that protects repo-specific hooks/scripts.
 
-if [[ -d "$WRITE_ROOT/.loom/roles" ]]; then
+if ! skip_linked_dir "$WRITE_ROOT/.loom/roles" && [[ -d "$WRITE_ROOT/.loom/roles" ]]; then
     resync_tree "$DEFAULTS_DIR/roles" "$WRITE_ROOT/.loom/roles" "roles" "roles"
 fi
-if [[ -d "$WRITE_ROOT/.loom/docs" ]]; then
+if ! skip_linked_dir "$WRITE_ROOT/.loom/docs" && [[ -d "$WRITE_ROOT/.loom/docs" ]]; then
     # `1` = opt this surface into the #8841 dogfood NEW-FILE symlink path: in
     # THIS source repo every `.loom/docs/*.md` is a symlink to its
     # `defaults/docs/` counterpart (#7752, enforced by
@@ -2575,18 +2678,16 @@ fi
 # sufficient to both create `.loom/runtimes/` on hosts that never had it and
 # keep it fresh on hosts that already do.
 resync_tree "$DEFAULTS_DIR/runtimes" "$WRITE_ROOT/.loom/runtimes" "runtimes" "runtimes"
-if [[ -d "$WRITE_ROOT/.loom/bin" ]]; then
+if ! skip_linked_dir "$WRITE_ROOT/.loom/bin" && [[ -d "$WRITE_ROOT/.loom/bin" ]]; then
     resync_tree "$DEFAULTS_DIR/.loom/bin" "$WRITE_ROOT/.loom/bin" "bin" ".loom/bin"
 fi
-if [[ -d "$WRITE_ROOT/.claude/commands/loom" ]]; then
+if ! skip_linked_dir "$WRITE_ROOT/.claude/commands/loom" && [[ -d "$WRITE_ROOT/.claude/commands/loom" ]]; then
     resync_tree "$DEFAULTS_DIR/.claude/commands/loom" "$WRITE_ROOT/.claude/commands/loom" "commands/loom" ".claude/commands/loom"
 fi
 # `.claude/agents/` (#11033): the subagent definitions. A symlinked directory is
 # the dogfood link (loom-daemon/src/init/git.rs) and its target is the source.
-if [[ -L "$WRITE_ROOT/.claude/agents" ]]; then
-    note "  ${YELLOW}skipped${NC}   .claude/agents ${YELLOW}(symlink)${NC}"
-    N_SKIPPED=$((N_SKIPPED + 1))
-elif [[ -d "$WRITE_ROOT/.claude/agents" ]]; then
+# #16390: any symlink here or above it is reported as linked and never walked.
+if ! skip_linked_dir "$WRITE_ROOT/.claude/agents" && [[ -d "$WRITE_ROOT/.claude/agents" ]]; then
     resync_tree "$DEFAULTS_DIR/.claude/agents" "$WRITE_ROOT/.claude/agents" "agents" ".claude/agents"
 fi
 # `.agents/skills/` (#8673): deliberately UNCONDITIONAL, like `.loom/runtimes/`

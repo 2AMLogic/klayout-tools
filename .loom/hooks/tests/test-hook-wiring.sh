@@ -29,6 +29,10 @@
 
 set -uo pipefail
 
+# Clear any inherited LOOM_PROJECT_ROOT so every fixture controls its own root
+# instead of letting hook-wiring.sh resolve the caller's workspace (#16681).
+unset LOOM_PROJECT_ROOT
+
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 
@@ -106,15 +110,16 @@ mkdir -p "$EMPTY_HOME" "$EMPTY_LOOM_HOME"
 #
 # Runs the launcher the way a settings.json entry does, from inside the
 # workspace. Prints "<exit>|<stdout>|<stderr>".
-run_launcher() {
-    local ws="$1" event="$2" name="$3"; shift 3
+run_launcher_at() { # <launcher> <workspace> <event> <name> [env assignments...]
+    local launcher="$1" ws="$2" event="$3" name="$4"; shift 4
     local out err rc=0
     out="$TMPROOT/out.$$"; err="$TMPROOT/err.$$"
-    ( cd "$ws" && env HOME="$EMPTY_HOME" LOOM_HOME="$EMPTY_LOOM_HOME" "$@" \
-        bash "$ws/.loom/hooks/hook-wiring.sh" "$event" "$name" ) \
+    ( cd "$ws" && env -u LOOM_PROJECT_ROOT HOME="$EMPTY_HOME" LOOM_HOME="$EMPTY_LOOM_HOME" "$@" \
+        bash "$launcher" "$event" "$name" ) \
         </dev/null >"$out" 2>"$err" || rc=$?
     printf '%s|%s|%s' "$rc" "$(cat "$out")" "$(cat "$err")"
 }
+run_launcher() { run_launcher_at "$1/.loom/hooks/hook-wiring.sh" "$@"; }
 
 field() { printf '%s' "$1" | cut -d'|' -f"$2"; }
 
@@ -152,6 +157,20 @@ assert_contains "rung 3: the hook STILL RUNS (zero lost coverage)" "RAN:guard-de
 assert_contains "rung 3: warns on stderr" "BROKEN GUARD INSTALL" "$(field "$R" 3)"
 assert_contains "rung 3: names the repair" "chmod +x" "$(field "$R" 3)"
 assert_contains "rung 3: writes a hook-errors.log line" "not executable" "$(cat "$WS/.loom/logs/hook-errors.log" 2>/dev/null)"
+
+# --- #16394: every rung that runs the hook passes LOOM_PROJECT_ROOT -----------
+# The hooks log to the CONSUMER's .loom/logs through it; under a linked install
+# the hook's own directory is a read-only host tree.
+cat > "$WS/.loom/hooks/probe.sh" <<'HOOK'
+#!/usr/bin/env bash
+printf 'ROOT=%s\n' "${LOOM_PROJECT_ROOT:-<unset>}"
+HOOK
+chmod +x "$WS/.loom/hooks/probe.sh"
+R="$(run_launcher "$WS" PreToolUse probe.sh)"
+assert_eq "rung 1: exports LOOM_PROJECT_ROOT=<consumer root> to the hook" "ROOT=$WS" "$(field "$R" 2)"
+chmod -x "$WS/.loom/hooks/probe.sh"
+R="$(run_launcher "$WS" PreToolUse probe.sh)"
+assert_eq "rung 3: exports LOOM_PROJECT_ROOT=<consumer root> to the hook" "ROOT=$WS" "$(field "$R" 2)"
 
 # --- rung 4a: machine-level fallback runs when no user-scope entry wires it --
 WS="$(new_workspace ws-machine)"
@@ -245,6 +264,87 @@ OUT="$( ( cd "$WS" && env HOME="$EMPTY_HOME" LOOM_HOME="$EMPTY_LOOM_HOME" \
 assert_eq "no arguments: exits 0" "0" "$RC"
 assert_eq "no arguments: emits no deny" "" "$OUT"
 assert_contains "no arguments: says so on stderr" "hook-wiring.sh" "$(cat "$TMPROOT/args.err")"
+
+# --- rung 4 (#16394): a dangling .loom/hooks symlink is a broken install -----
+# A linked install points `.loom/hooks` at a host-level install. When that
+# target is gone the entry still exists, so the workspace opted into per-repo
+# hooks — but `-d` fails, which used to read as "not a Loom workspace" further
+# up the inline wiring and as "no copy here" in this launcher's machine-level
+# fallback: a silent allow, for every guard. It must instead deny (PreToolUse)
+# naming the missing target, and write nothing under it.
+LINK_ROOT="$TMPROOT/missing-link-root"
+DANGLE_TARGET="$LINK_ROOT/loom/versions/0.20.68/hooks"
+WS="$TMPROOT/ws-dangling"
+mkdir -p "$WS/.loom" "$WS/bin"
+git init -q "$WS"
+cp "$SRC_LAUNCHER" "$WS/bin/hook-wiring.sh"
+ln -s "$DANGLE_TARGET" "$WS/.loom/hooks"
+R="$(run_launcher_at "$WS/bin/hook-wiring.sh" "$WS" PreToolUse guard-destructive.sh)"
+assert_eq "dangling link, PreToolUse: exits 0 (a deny is a decision)" "0" "$(field "$R" 1)"
+DENY="$(field "$R" 2)"
+assert_contains "dangling link, PreToolUse: denies" '"permissionDecision":"deny"' "$DENY"
+if printf '%s' "$DENY" | jq empty 2>/dev/null; then
+    ok "dangling link, PreToolUse: the deny document is valid JSON"
+else
+    bad "dangling link, PreToolUse: the deny document is valid JSON" "$DENY"
+fi
+assert_contains "dangling link, PreToolUse: the deny names the dangling link" "dangling symlink" "$DENY"
+assert_contains "dangling link, PreToolUse: the deny names the missing target" "$DANGLE_TARGET" "$DENY"
+assert_contains "dangling link, PreToolUse: the deny names the repair" "install-loom.sh" "$DENY"
+assert_contains "dangling link, PreToolUse: warns on stderr too" "BROKEN GUARD INSTALL" "$(field "$R" 3)"
+assert_contains "dangling link, PreToolUse: stderr names the missing target" "$DANGLE_TARGET" "$(field "$R" 3)"
+assert_contains "dangling link: logs to the CONSUMER's .loom/logs" "dangling symlink" "$(cat "$WS/.loom/logs/hook-errors.log" 2>/dev/null)"
+assert_contains "dangling link: the log line names the missing target" "$DANGLE_TARGET" "$(cat "$WS/.loom/logs/hook-errors.log" 2>/dev/null)"
+if [[ -e "$DANGLE_TARGET" || -e "$LINK_ROOT" ]]; then
+    bad "dangling link: nothing is written under the link root" "$LINK_ROOT exists"
+else
+    ok "dangling link: nothing is written under the link root"
+fi
+
+R="$(run_launcher_at "$WS/bin/hook-wiring.sh" "$WS" PreToolUse guard-destructive.sh LOOM_GUARD_WIRING_FAILOPEN=1)"
+assert_eq "dangling link, escape hatch: no deny is emitted" "" "$(field "$R" 2)"
+assert_contains "dangling link, escape hatch: STILL reports (never silent)" "dangling symlink" "$(field "$R" 3)"
+
+R="$(run_launcher_at "$WS/bin/hook-wiring.sh" "$WS" Stop guard-background-subagents.sh)"
+assert_eq "dangling link, Stop event: no deny (no such channel)" "" "$(field "$R" 2)"
+assert_contains "dangling link, Stop event: reports the broken install" "dangling symlink" "$(field "$R" 3)"
+
+# ...and a non-Loom repo stays silent: it has no .loom/ directory, so a
+# dangling link is never mistaken for one, and vice versa.
+R="$(run_launcher_at "$PLAIN/bin/hook-wiring.sh" "$PLAIN" PreToolUse guard-destructive.sh)"
+assert_eq "dangling link section: a non-Loom repo still exits 0 silently" "0||" "$R"
+
+# ...the same through the launcher with a target holding a space, a quote and
+# a backslash: the decision stays valid JSON and names the target verbatim.
+SPECIAL_TARGET="$TMPROOT/missing link root/loom/versions/0.20.68 \"canary\"\\hooks"
+WS="$TMPROOT/ws-dangling-special"
+mkdir -p "$WS/.loom" "$WS/bin"
+git init -q "$WS"
+cp "$SRC_LAUNCHER" "$WS/bin/hook-wiring.sh"
+ln -s "$SPECIAL_TARGET" "$WS/.loom/hooks"
+R="$(run_launcher_at "$WS/bin/hook-wiring.sh" "$WS" PreToolUse guard-destructive.sh)"
+if REASON="$(printf '%s' "$(field "$R" 2)" | jq -r '.hookSpecificOutput.permissionDecisionReason' 2>/dev/null)" \
+    && [[ "$REASON" == *"is a dangling symlink whose target is missing: $SPECIAL_TARGET"* ]]; then
+    ok "dangling link with special characters: the deny is valid JSON naming the target verbatim"
+else
+    bad "dangling link with special characters: the deny is valid JSON naming the target verbatim" "$(field "$R" 2)"
+fi
+assert_contains "dangling link with special characters: stderr names the target verbatim" "$SPECIAL_TARGET" "$(field "$R" 3)"
+
+# A symlink whose target IS there is a healthy linked install: the hook runs
+# from it, and LOOM_PROJECT_ROOT is still the consumer, not the host tree.
+HOST="$TMPROOT/host-install/hooks"
+install_hook "$HOST" guard-destructive.sh
+cp "$SRC_LAUNCHER" "$HOST/hook-wiring.sh"
+chmod +x "$HOST/hook-wiring.sh"
+WS="$TMPROOT/ws-linked"
+mkdir -p "$WS/.loom"
+git init -q "$WS"
+ln -s "$HOST" "$WS/.loom/hooks"
+R="$(run_launcher "$WS" PreToolUse guard-destructive.sh)"
+assert_eq "linked install: exits 0" "0" "$(field "$R" 1)"
+assert_contains "linked install: the hook runs through the link" "RAN:guard-destructive.sh" "$(field "$R" 2)"
+assert_eq "linked install: silent on stderr" "" "$(field "$R" 3)"
 
 # ---------------------------------------------------------------------------
 # The real .claude/settings.json wirings
@@ -372,6 +472,70 @@ else
         R="$(run_wired "$WS")"
         assert_contains "roll-pause, hook installed: the hook runs" "RAN:roll-pause.sh" "$(field "$R" 2)"
     fi
+
+    # (h) #16394: the real guard entry hands the hook LOOM_PROJECT_ROOT on the
+    # inline rung too (launcher not yet resynced), so its logs land in the
+    # consumer whatever directory the hook itself was loaded from.
+    CMD="$(printf '%s\n' "$COMMANDS" | grep -m1 'guard-destructive\.sh' | cut -f2-)"
+    CMD="${CMD#bash -c }"
+    WS="$(new_workspace ws-wired-root)"
+    rm -f "$WS/.loom/hooks/hook-wiring.sh"
+    cat > "$WS/.loom/hooks/guard-destructive.sh" <<'HOOK'
+#!/usr/bin/env bash
+printf 'ROOT=%s\n' "${LOOM_PROJECT_ROOT:-<unset>}"
+HOOK
+    chmod +x "$WS/.loom/hooks/guard-destructive.sh"
+    R="$(run_wired "$WS")"
+    assert_eq "wiring, inline rung: exports LOOM_PROJECT_ROOT=<consumer root> to the guard" "ROOT=$WS" "$(field "$R" 2)"
+
+    # (i) #16394: a dangling `.loom/hooks` symlink — a linked install whose
+    # target is gone — denies through the real entry's inline fallback, naming
+    # the missing target; the escape hatch and a non-Loom repo behave as above.
+    WS="$TMPROOT/ws-wired-dangling"
+    LINK_ROOT="$TMPROOT/wired-missing-link-root"
+    DANGLE_TARGET="$LINK_ROOT/loom/versions/0.20.68/hooks"
+    mkdir -p "$WS/.loom"
+    git init -q "$WS"
+    ln -s "$DANGLE_TARGET" "$WS/.loom/hooks"
+    R="$(run_wired "$WS")"
+    assert_eq "wiring, dangling link: exits 0" "0" "$(field "$R" 1)"
+    assert_contains "wiring, dangling link: the inline fallback DENIES" '"permissionDecision":"deny"' "$(field "$R" 2)"
+    if printf '%s' "$(field "$R" 2)" | jq -e '.hookSpecificOutput.permissionDecisionReason' >/dev/null 2>&1; then
+        ok "wiring, dangling link: the deny document is valid JSON"
+    else
+        bad "wiring, dangling link: the deny document is valid JSON" "$(field "$R" 2)"
+    fi
+    assert_contains "wiring, dangling link: the deny names the missing target" "$DANGLE_TARGET" "$(field "$R" 2)"
+    assert_contains "wiring, dangling link: stderr names the missing target" "$DANGLE_TARGET" "$(field "$R" 3)"
+    assert_contains "wiring, dangling link: reports the broken install" "BROKEN GUARD INSTALL" "$(field "$R" 3)"
+    if [[ -e "$LINK_ROOT" ]]; then
+        bad "wiring, dangling link: nothing is written under the link root" "$LINK_ROOT exists"
+    else
+        ok "wiring, dangling link: nothing is written under the link root"
+    fi
+    R="$( cd "$WS" && env -u LOOM_PROJECT_ROOT HOME="$EMPTY_HOME" LOOM_HOME="$EMPTY_LOOM_HOME" \
+        LOOM_GUARD_WIRING_FAILOPEN=1 bash -c "${CMD:1:${#CMD}-2}" </dev/null 2>&1 )"
+    if [[ "$R" == *"BROKEN GUARD INSTALL"*"$DANGLE_TARGET"* && "$R" != *'"permissionDecision"'* ]]; then
+        ok "wiring, dangling link: LOOM_GUARD_WIRING_FAILOPEN=1 downgrades the deny, still reported"
+    else
+        bad "wiring, dangling link: LOOM_GUARD_WIRING_FAILOPEN=1 downgrades the deny, still reported" "$R"
+    fi
+    # Every PreToolUse guard entry, not just the Bash one: each denies and
+    # names the target. roll-pause.sh is the one fail-open entry.
+    while IFS=$'\t' read -r event command; do
+        [[ "$event" == "PreToolUse" ]] || continue
+        name="$(printf '%s' "$command" | grep -o '\.loom/hooks/[A-Za-z0-9._-]*\.sh' | grep -v hook-wiring | head -1 | sed 's|.*/||')"
+        [[ -n "$name" && "$name" != "roll-pause.sh" ]] || continue
+        body="${command#bash -c }"
+        OUT="$( cd "$WS" && env -u LOOM_PROJECT_ROOT -u LOOM_GUARD_WIRING_FAILOPEN HOME="$EMPTY_HOME" LOOM_HOME="$EMPTY_LOOM_HOME" \
+            bash -c "${body:1:${#body}-2}" </dev/null 2>/dev/null )"
+        if [[ "$OUT" == *'"permissionDecision":"deny"'* && "$OUT" == *"$DANGLE_TARGET"* ]] \
+            && printf '%s' "$OUT" | jq -e '.hookSpecificOutput.hookEventName == "PreToolUse"' >/dev/null 2>&1; then
+            ok "$name: a dangling link denies, naming the missing target"
+        else
+            bad "$name: a dangling link denies, naming the missing target" "$OUT"
+        fi
+    done <<< "$COMMANDS"
 fi
 
 # ---------------------------------------------------------------------------

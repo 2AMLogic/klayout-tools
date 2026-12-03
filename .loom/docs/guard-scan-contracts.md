@@ -136,6 +136,7 @@ list.
 | `worktree-write-confinement-unresolved-var` (×3) | `COMMAND_ASK_SCAN`, `COMMAND_WT_MKTEMP_SCAN` |
 | `worktree-write-confinement` | `COMMAND_ASK_SCAN`, `COMMAND_WT_MKTEMP_SCAN` |
 | `stash-scope:create-redirect` | `COMMAND_STASH_SCAN` |
+| `masker-failed` (#16331) | *none* — the recorded `_MASKER_FAILED` flag, never a masked copy. The fail-closed catch-all fired at the final ALLOW when any awk pass that produces the copies above exited non-zero; it exists precisely because such a pass leaves its copy empty, so a site reading the empty copy would silently allow. |
 
 **`ask` tier**
 

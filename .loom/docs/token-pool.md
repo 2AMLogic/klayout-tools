@@ -446,7 +446,7 @@ data is a valid numeric `0` (no pressure), but a read that produces no
 number at all — a denied or failed call, empty or non-numeric output —
 reports `unavailable` and is treated as pressure-UNKNOWN: deferred, bounded
 by the same ceiling, never a silent proceed (#14162). Full mechanism:
-`defaults/.claude/commands/loom/guide.md` → "Step 4b: Check Token-Pool
+`defaults/.claude/commands/loom/guide-documents.md` → "Step 4b: Check Token-Pool
 Pressure".
 
 #### It goes through `loom-daemon tokens pressure`, not a file read (#13839)
