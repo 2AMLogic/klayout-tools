@@ -97,8 +97,45 @@ def _slab_for_conductor(
     return None
 
 
+def _derive_background_permittivity(
+    dielectrics: list[dict[str, Any]],
+    by_name: dict[str, dict[str, Any]],
+    names: list[str],
+    spec_path: str,
+) -> float | None:
+    """The permittivity shared by every dielectric slab the named conductors'
+    z-extents sit inside, or ``None`` when no matched slab states one.
+
+    Raises :class:`MomError` when the matched slabs disagree -- ``klt mom``'s
+    MVP solves a single homogeneous medium, so a value is never averaged or
+    picked. Only called for a spec that omits ``background_permittivity``: an
+    explicit value is always honored over this derivation, and a spec that
+    sets one never consults the slabs at all, so a PDK curated with per-slab
+    permittivities that differ across the named conductors' slabs resolves
+    fine there (issue #8835). The caller only errors on a ``None`` return
+    when the spec sets no explicit ``background_permittivity`` of its own.
+    """
+    permittivities: dict[float, list[str]] = {}
+    for name in names:
+        slab = _slab_for_conductor(dielectrics, by_name[name])
+        if slab is not None and slab["permittivity"] is not None:
+            permittivities.setdefault(slab["permittivity"], []).append(name)
+
+    if len(permittivities) > 1:
+        detail = "; ".join(
+            f"{eps:g} ({', '.join(matched)})" for eps, matched in permittivities.items()
+        )
+        raise MomError(
+            f"spec '{spec_path}': stackup_from_pdk.layers span dielectric slabs "
+            f"with differing permittivity ({detail}) -- klt mom's MVP solves a "
+            "single homogeneous medium, so pick conductors that sit in one slab "
+            "or set an explicit 'background_permittivity'"
+        )
+    return next(iter(permittivities)) if permittivities else None
+
+
 def _resolve_stackup_from_pdk(
-    request: Any, spec_path: str
+    request: Any, spec_path: str, *, derive_background_permittivity: bool = True
 ) -> tuple[list[dict[str, Any]], dict[str, Any], float | None]:
     """Expand a spec's ``stackup_from_pdk`` object into the same per-entry
     shape a hand-authored ``stackup[]`` array uses, resolved against
@@ -117,6 +154,15 @@ def _resolve_stackup_from_pdk(
     ``"tech-lef"`` mode would introduce (they would mesh as opens), so that
     mode is never reachable through this path.
 
+    ``derive_background_permittivity`` (keyword-only, default ``True``) says
+    whether the caller needs a permittivity derived from the dielectric
+    slabs. Pass ``False`` for a spec that sets its own explicit
+    ``background_permittivity`` (always honored over the derived value, per
+    ``docs/cli/mom.md``): the slabs are then never looked up, grouped or
+    compared, so conductors spanning slabs with differing permittivity
+    resolve instead of raising (issue #8835). Conductor lookup, geometry,
+    conductivity and the ``echo`` are identical on both paths.
+
     Returns ``(entries, echo, background_permittivity)``:
 
     - ``entries`` -- ``stackup[]``-shaped dicts (``layer``, ``conductor``,
@@ -128,16 +174,18 @@ def _resolve_stackup_from_pdk(
       resolve differently): ``{"pdk", "root", "corner", "conductors"}``.
     - ``background_permittivity`` -- derived from the dielectric slab every
       named conductor's z-extent sits inside, when every matched slab that
-      states a permittivity agrees; ``None`` when no matched slab states
-      one (the caller only errors on that when the spec sets no explicit
-      ``background_permittivity`` of its own).
+      states a permittivity agrees; ``None`` when
+      ``derive_background_permittivity`` is ``False`` or no matched slab
+      states one (the caller only errors on that when the spec sets no
+      explicit ``background_permittivity`` of its own).
 
     Raises :class:`MomError` for a malformed ``stackup_from_pdk`` object, an
     unresolvable PDK install/family (wrapping
     :class:`klayout_tools.pdk.PdkNotFoundError` /
     :class:`klayout_tools.pdk_stackup.PdkStackupError`), a named conductor
-    absent from the resolved stackup, or named conductors whose z-extents
-    sit in dielectric slabs with differing (non-null) permittivity.
+    absent from the resolved stackup, or -- only when deriving -- named
+    conductors whose z-extents sit in dielectric slabs with differing
+    (non-null) permittivity.
     """
     if not isinstance(request, dict):
         raise MomError(f"spec '{spec_path}': 'stackup_from_pdk' must be an object")
@@ -177,7 +225,6 @@ def _resolve_stackup_from_pdk(
         )
 
     entries: list[dict[str, Any]] = []
-    permittivities: dict[float, list[str]] = {}
     for name in names:
         conductor = by_name[name]
         entry: dict[str, Any] = {
@@ -190,21 +237,13 @@ def _resolve_stackup_from_pdk(
             entry["conductivity_S_per_m"] = conductor["conductivity_S_per_m"]
         entries.append(entry)
 
-        slab = _slab_for_conductor(resolved["dielectrics"], conductor)
-        if slab is not None and slab["permittivity"] is not None:
-            permittivities.setdefault(slab["permittivity"], []).append(name)
-
-    if len(permittivities) > 1:
-        detail = "; ".join(
-            f"{eps:g} ({', '.join(matched)})" for eps, matched in permittivities.items()
+    background_permittivity = (
+        _derive_background_permittivity(
+            resolved["dielectrics"], by_name, names, spec_path
         )
-        raise MomError(
-            f"spec '{spec_path}': stackup_from_pdk.layers span dielectric slabs "
-            f"with differing permittivity ({detail}) -- klt mom's MVP solves a "
-            "single homogeneous medium, so pick conductors that sit in one slab "
-            "or set an explicit 'background_permittivity'"
-        )
-    background_permittivity = next(iter(permittivities)) if permittivities else None
+        if derive_background_permittivity
+        else None
+    )
 
     echo = {
         "pdk": resolved["pdk"],
@@ -270,7 +309,11 @@ def resolve_mom_spec(
                 "'Deriving a stackup from an installed PDK' section)"
             )
         derived_entries, stackup_from_pdk_echo, derived_background_permittivity = (
-            _resolve_stackup_from_pdk(stackup_from_pdk_request, spec_path)
+            _resolve_stackup_from_pdk(
+                stackup_from_pdk_request,
+                spec_path,
+                derive_background_permittivity="background_permittivity" not in spec,
+            )
         )
         spec = {**spec, "stackup": derived_entries}
 
