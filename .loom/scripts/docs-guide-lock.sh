@@ -10,7 +10,7 @@
 #
 # Why this exists
 # ----------------
-# guide.md's Document Maintenance Step 1 used to be a plain check-then-act:
+# guide-documents.md's Document Maintenance Step 1 used to be a plain check-then-act:
 # query for an open `docs/guide-update*` PR, and if none is open, proceed
 # through docs-worktree.sh (which resets a SINGLE shared worktree slot),
 # write the docs, and `gh pr create`. Two Guide ticks starting within the same
@@ -38,7 +38,7 @@
 # `worktree.sh` process for the duration of a single `git worktree add`, so
 # checking whether that PID is still alive is a meaningful staleness signal.
 # This lock is different: the Guide's Document Maintenance phase is a role
-# PROMPT (defaults/.claude/commands/loom/guide.md) that an agent executes as a
+# PROMPT (defaults/.claude/commands/loom/guide-documents.md) that an agent executes as a
 # sequence of separate Bash tool-call subprocesses (interleaved with Edit tool
 # calls to write the docs) across one turn — there is no single process alive
 # for the whole Step-1-through-Step-5 window. The PID recorded by the
@@ -80,7 +80,7 @@
 # host. Do NOT assume acquiring this lock guarantees you are the only Guide
 # tick in flight fleet-wide -- it only guarantees that for THIS host.
 #
-# The cross-host gap is closed separately, in guide.md's create_docs_pr()
+# The cross-host gap is closed separately, in guide-documents.md's create_docs_pr()
 # (Step 5): an immediate re-check of the open-docs-PR search right before
 # `gh pr create`, using an uncached `gh` call so a PR opened moments earlier
 # by another host is never masked by gh-cached's read TTL. That shrinks the
@@ -88,7 +88,7 @@
 # window) down to "the gap between that recheck and `gh pr create`" -- the
 # same narrowing tactic Judge/Champion's Verdict-Time CAS Recheck uses for
 # the analogous PR-label race, not a hard fleet-wide guarantee. See
-# guide.md's Step 1 and Step 5 comments for the full mechanism.
+# guide-documents.md's Step 1 and Step 5 comments for the full mechanism.
 
 set -euo pipefail
 
@@ -119,7 +119,7 @@ Commands:
   status    Exit 0 if the lock is currently held and not stale, 1 otherwise.
   age       Print the age (whole seconds) of the currently-held lock to
             stdout and exit 0, or print nothing and exit 1 if the lock is
-            not held. Used by guide.md to compute a Document Maintenance
+            not held. Used by guide-documents.md to compute a Document Maintenance
             phase-duration proxy for guide-docs-telemetry.sh (issue #6136) --
             staleness does not affect this, it reports raw elapsed time.
 

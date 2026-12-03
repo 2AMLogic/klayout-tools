@@ -346,7 +346,8 @@ count_project_entry() {
 # Project-level commands that are NOT the launcher form (#15741): every
 # `.loom/hooks/<name>` entry must name hook-wiring.sh, the broken-install
 # signal, and `exec bash "$L" <its own event> <name>`. Prints them, one per
-# line, so an empty output means every entry conforms.
+# line, so an empty output means every entry conforms. A jq failure is not
+# hidden (#16414): it reaches stderr and becomes the non-zero exit status.
 unlaunched_commands() {
     local file="$1"
     jq -r '
@@ -354,14 +355,20 @@ unlaunched_commands() {
         | .value[]? | .hooks[]? | .command // ""
         | select(contains(".loom/hooks/")) | select(contains("defaults/hooks/") | not)
         | [ ., ([ match("\\.loom/hooks/(?<n>[A-Za-z0-9._-]+\\.sh)"; "g") | .captures[0].string
-                 | select(. != "hook-wiring.sh") ][0] // "") ]
-        | select((.[0] | startswith("bash -c \u0027") and endswith("\u0027")
+                 | select(. != "hook-wiring.sh") ][0] // "") ] as $pair
+        | select(($pair[0] | startswith("bash -c \u0027") and endswith("\u0027")
                   and contains("hook-wiring.sh")
                   and contains("BROKEN GUARD INSTALL")
-                  and contains("exec bash \"$L\" " + $event + " " + .[1])) | not)
-        | .[0]' "$file" 2>/dev/null
+                  and contains("exec bash \"$L\" " + $event + " " + $pair[1])) | not)
+        | $pair[0]' "$file"
 }
-count_unlaunched() { unlaunched_commands "$1" | grep -c . ; }
+# Print the count; on a jq failure print no count and return non-zero, so an
+# `assert_eq "$(count_unlaunched f)" "0"` cannot pass vacuously (#16414).
+count_unlaunched() {
+    local out
+    out=$(unlaunched_commands "$1") || return 1
+    printf '%s\n' "$out" | grep -c .
+}
 
 # Build a "pre-Phase-6 transition repo" fixture: .loom/hooks/ copies present.
 make_transition_repo() {
@@ -413,6 +420,28 @@ for n in guard-destructive.sh guard-background-subagents.sh; do
     [[ -x "$R10/.loom/hooks/$n" ]] && pass "wired entry for $n points at an executable copy" \
         || fail "wired entry for $n points at a missing/non-executable copy"
 done
+
+# ── Test 10b (#16414): count_unlaunched's `0` above is earned, not vacuous ────
+# The helper's jq program once indexed the command STRING with `.[1]` where it
+# meant the enclosing pair, so one launcher-form entry aborted jq (rc=5); the
+# error was swallowed by `2>/dev/null` and every count read 0. Each case adds
+# ONE entry to a copy of the converged $S10: the launcher entries must be
+# recognised and only the added one listed.
+echo "Test 10b: count_unlaunched lists a non-launcher entry, stays 0 on a converged file, and fails on a jq error (#16414)"
+S10B_DIR=$(mktemp -d); S10B="$S10B_DIR/settings.json"; E10B="$S10B_DIR/stderr"
+HAND10B='bash .loom/hooks/other.sh'
+jq --arg c "$HAND10B" '.hooks.PreToolUse[0].hooks += [{type:"command",command:$c}]' "$S10" > "$S10B"
+assert_eq "$(count_unlaunched "$S10B")" "1" "a launcher entry plus one hand-written .loom/hooks/<name> entry counts 1, not 0 (#16414)"
+assert_eq "$(unlaunched_commands "$S10B")" "$HAND10B" "only the hand-written entry is listed; the converged launcher entries are not"
+jq --arg c "$(_phook_project_cmd UserPromptSubmit skill-router.sh)" '.hooks.Stop[0].hooks += [{type:"command",command:$c}]' "$S10" > "$S10B"
+assert_eq "$(count_unlaunched "$S10B")" "1" "a launcher command wired under an event other than the one it names is listed (its own event)"
+OUT10B=$(count_unlaunched "$S10" 2>"$E10B")
+assert_eq "$OUT10B|$(cat "$E10B")" "0|" "a fully converged file: count 0 with nothing on stderr (no jq error)"
+printf 'not json\n' > "$S10B"
+OUT10B=$(count_unlaunched "$S10B" 2>"$E10B"); RC10B=$?
+assert_eq "$OUT10B" "" "a jq failure prints no count, so an assert_eq against \"0\" fails instead of passing vacuously"
+[[ "$RC10B" -ne 0 ]] && pass "a jq failure exits non-zero (got $RC10B)" || fail "a jq failure must exit non-zero (got $RC10B)"
+[[ -s "$E10B" ]] && pass "the jq error reaches stderr, never a redirect" || fail "the jq error must reach stderr"
 
 # ── Test 11: idempotent — a second install must not duplicate entries ────────
 echo "Test 11: re-running is idempotent (no duplicate project-level entries)"

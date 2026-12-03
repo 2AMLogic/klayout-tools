@@ -1090,7 +1090,12 @@ SELECT="$TMP/selection"
 mkdir -p "$SELECT/bin"
 cat > "$SELECT/bin/gh" <<'EOF'
 #!/usr/bin/env bash
-case "$*" in
+if [[ "$1 $2" = "repo view" ]]; then
+    [[ "$3" = "$(git remote get-url origin)" && "$FIXTURE_JSON" != unreadable-origin ]] || exit 1
+    echo "fixture.test/fixture/loom"
+    exit 0
+fi
+case "${*//fixture.test\//}" in
     "pr view 71 --repo fixture/loom --json isCrossRepository,headRefName,headRepository")
         [[ "$FIXTURE_JSON" != unreadable ]] || exit 1
         printf '%s\n' "$FIXTURE_JSON"
@@ -1209,6 +1214,7 @@ for role in judge doctor; do
 done
 run_selection judge existing-managed "$same" present ready 'entered issue-71'
 run_selection judge missing-managed "$same" absent ready $'PR helper\nentered pr-71'
+run_selection doctor missing-origin-metadata unreadable-origin present ready ''
 run_selection doctor managed "$same" absent ready $'issue helper\ncheckout issue-71\nentered issue-71'
 run_selection judge detached "$ad_hoc" absent detached $'PR helper\nentered pr-71'
 run_selection doctor detached "$ad_hoc" absent detached 'PR helper'

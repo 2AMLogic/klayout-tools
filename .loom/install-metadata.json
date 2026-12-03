@@ -1,6 +1,6 @@
 {
-  "loom_version": "0.20.65",
-  "loom_commit": "38e2d998fb79c038707e053aeff209fd9cd66e5b",
+  "loom_version": "0.20.77",
+  "loom_commit": "062327fc764b751e80eae828e5e76cc44cb0a164",
   "install_date": "2026-08-02",
   "installed_files": [
     ".claude/agents/loom-architect.md",
@@ -39,8 +39,6 @@
     ".claude/commands/loom/imagine.md",
     ".claude/commands/loom/judge-reference.md",
     ".claude/commands/loom/judge.md",
-    ".claude/commands/loom/loom-iteration.md",
-    ".claude/commands/loom/loom-parent.md",
     ".claude/commands/loom/loom.md",
     ".claude/commands/loom/probe-protocol.md",
     ".claude/commands/loom/sweep.md",
@@ -647,7 +645,6 @@
     ".loom/scripts/tests/test-check-shell-syntax.sh",
     ".loom/scripts/tests/test-forge-transient-classification.sh",
     ".loom/scripts/tests/test-merge-pr-app-permission-fallback.sh",
-    ".loom/scripts/tests/test-repo-mismatch-fallback.sh",
     ".loom/scripts/tests/test-resync-installed-dogfood-symlink.sh",
     ".loom/scripts/tests/test-resync-installed-gh-config-guard.sh",
     ".loom/scripts/tests/test-resync-installed-guard-check.sh",
@@ -743,9 +740,23 @@
     ".loom/scripts/tests/test-guide-work-plan-provenance.sh",
     ".loom/scripts/tests/test-resolve-role-model.sh",
     ".loom/scripts/tests/test-resync-installed-gitignore-stub.sh",
-    ".loom/scripts/tests/test-resync-installed-manifest-prune.sh"
+    ".loom/scripts/tests/test-resync-installed-manifest-prune.sh",
+    ".agents/skills/loom-guide-documents/SKILL.md",
+    ".claude/commands/loom/guide-documents.md",
+    ".loom/roles/guide-documents.md",
+    ".loom/scripts/tests/test-builder-tracker-marker-skip.sh",
+    ".loom/scripts/tests/test-ci-result-gate.sh",
+    ".loom/scripts/tests/test-guide-work-plan-never-list.sh",
+    ".loom/docs/llm-gateway.md",
+    ".loom/pricing.json",
+    ".loom/scripts/docs-guide-lock.sh",
+    ".loom/scripts/tests/test-guide-skip-docs.sh",
+    ".loom/scripts/tests/test-guide-work-log-provenance.sh",
+    ".loom/scripts/tests/test-guide-work-plan-receipt.sh",
+    ".loom/scripts/tests/test-guide-work-plan-roadmap-convention.sh",
+    ".loom/scripts/tests/test-guide-work-plan-stamp.sh"
   ],
-  "last_resync": "2026-12-01",
+  "last_resync": "2026-12-03",
   "loom_source_remote": "https://github.com/2AMLogic/loom.git",
   "requires_daemon": "0.20.62"
 }

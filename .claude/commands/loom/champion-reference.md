@@ -704,54 +704,7 @@ schema, the matcher, and the condition vocabulary.
 
 ### Edge Case 14: Follow-on Issue Creation
 
-**Scenario**: Merged PR contains TODOs, FIXMEs, deferred scope sections, or review comments suggesting future work.
-
-**Handling**:
-```bash
-# After merge, scan for follow-on indicators
-# Stage 1: Extract TODO/FIXME from diff with file:line attribution
-TODOS=$(gh pr diff "$PR_NUMBER" | awk '...')  # See champion-pr-merge.md
-
-# Stage 2: Parse PR body for follow-on sections
-FOLLOWON=$(echo "$PR_BODY" | sed -n '/^## Follow-on/,/^## /p')
-
-# Stage 3: Parse review comments for deferred suggestions
-NOTES=$(gh api repos/.../pulls/$PR_NUMBER/comments --jq '...')
-
-# Stage 4: Apply threshold logic
-# - 1+ critical (FIXME/HACK/XXX) -> always create
-# - Explicit follow-on section -> always create
-# - 3+ TODOs -> create consolidated
-# - Otherwise -> skip (too noisy)
-
-# Stage 5: Duplicate detection
-EXISTING=$(gh issue list --search "Follow-on from PR #$PR_NUMBER" --limit 500)
-
-# Stage 6: Create issue with proper linking
-./.loom/scripts/create-issue.sh --title "Follow-on: Work identified in PR #$PR_NUMBER" --label "$LABEL"
-```
-
-**Decision**: **Create follow-on issue if thresholds met** - captures future work.
-
-**Rationale**: Prevents valuable context about follow-on work from being lost when PRs merge. TODOs in code, deferred scope items, and review suggestions become trackable issues.
-
-**Threshold Logic**:
-
-| Indicator | Threshold | Action |
-|-----------|-----------|--------|
-| Critical patterns (FIXME, HACK, XXX) | 1+ | Always create |
-| Explicit follow-on section | Any | Always create |
-| Standard TODOs | 3+ | Create consolidated |
-| Below threshold | < 3 TODOs, no sections | Skip |
-
-**Follow-on Issue Labeling**: Follow-on issues are created with the `loom:triage` label (Curator admission first, #11820).
-
-**Edge Cases Within Follow-on**:
-
-1. **PR with no original issue**: Use PR title instead of issue title for context
-2. **TODO without colon**: Pattern requires `TODO:` not just `TODO` to avoid false positives
-3. **Multi-line TODOs**: Only first line captured, truncated at 200 chars
-4. **Duplicate follow-on issue exists**: Search before creation, skip if found
+Use Step 5.5 in `.claude/commands/loom/champion-pr-merge.md` after merge. For example, three TODOs added as parser fixtures are example inputs. When the linked issue is complete, leave them in the PR. For a demonstrated failure that persists on the merged revision, Step 5.5 checks existing coverage and uses `create-issue.sh` to file uncovered work in triage.
 
 ---
 
@@ -784,7 +737,7 @@ EXISTING=$(gh issue list --search "Follow-on from PR #$PR_NUMBER" --limit 500)
 | PR matches an operator-declared standing authorization class (`champion.standingAuthorizations`, #6850) and every stated condition holds | Allow | The `merge-risk` criterion passes without the four-axis judgment; runs after the sticky-hold precheck and docs-only fast path, orthogonal to `loom:auto-merge-ok`; no config present = unchanged behavior |
 | API rate limit | Error | Comment and continue |
 | Multiple approvals | Allow | Label is source of truth |
-| Follow-on indicators found | Create | If thresholds met |
+| Follow-on indicators found | Inspect | File verified, uncovered work under Step 5.5 |
 
 ---
 

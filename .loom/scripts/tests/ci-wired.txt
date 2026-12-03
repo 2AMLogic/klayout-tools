@@ -39,6 +39,7 @@ test-build-gate-runner.sh
 test-build-gate-timeout.sh
 test-build-rs-watchset.sh
 test-build-slot.sh
+test-builder-tracker-marker-skip.sh
 test-cargo-test-daemon-guard.sh
 test-champion-capped-hold-routing.sh
 test-champion-ci-checks-no-checks-signal.sh
@@ -165,6 +166,7 @@ test-guide-work-plan-held-approved-reason.sh
 test-guide-work-plan-held-issue-suffix.sh
 test-guide-work-plan-held-unbucketed-count.sh
 test-guide-work-plan-inventory-read-guard.sh
+test-guide-work-plan-never-list.sh
 test-guide-work-plan-operator-hold-exclude.sh
 test-guide-work-plan-provenance.sh
 test-guide-work-plan-ready-open-pr-exclude.sh
@@ -213,7 +215,6 @@ test-random-file.sh
 test-rebase-stacked-children.sh
 test-record-noop-release.sh
 test-recover-orphaned-shepherds-diagnostics.sh
-test-repo-mismatch-fallback.sh
 test-require-daemon-bin.sh
 test-require-daemon-bin-provenance.sh
 test-resolve-config-checked.sh
@@ -410,3 +411,9 @@ test-resolve-role-model.sh
 # spawn-worker.sh handoff, self-pin precedence, malformed/failing --version, and
 # skip-switch immunity. Hermetic: controlled daemon/CLI stubs only.
 test-spawn-agy-daemon-floor.sh
+# #16347: scripts/ci-result-gate.sh — the pass/fail rule behind `CI Result`,
+# the one required check. Runs the real gate with EVENT_NAME/NEEDS_JSON
+# fixtures and asserts exit code + the named problem line. Hermetic: bash +
+# jq only. SKIPs (exit 0) in an installed copy, where the repo-root gate is
+# not shipped.
+test-ci-result-gate.sh
