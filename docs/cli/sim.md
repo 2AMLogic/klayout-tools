@@ -3697,8 +3697,12 @@ the submitting host ([#7905](https://github.com/2AMLogic/klayout-tools/issues/79
   corner. These copies preserve the worker's include expansion and the
   corner's swept supply levels. Includes of staged DUT files point back to
   their original files on the submitting host, even when staging renamed
-  two files with the same basename. Replay still requires any worker-resolved
-  model libraries at their recorded paths. Portable records keep their
+  two files with the same basename. On a receiptless attach to a legacy job
+  that reported no input digests, a missing local include prevents klt from
+  mapping those paths. The report and any retained log are still collected,
+  and the generated netlist keeps the worker's staged include paths.
+  Replay still requires any worker-resolved model libraries at their
+  recorded paths. Portable records keep their
   `$REQUEST_DIR` and `$CORNER_DIR` tokens.
 
 - **A missing engine log is stated.** If a corner reports no log, or its

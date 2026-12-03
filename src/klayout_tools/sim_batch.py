@@ -2893,7 +2893,7 @@ def _run_batch_job(
 
         @cache
         def attached_include_sources() -> dict[str, str]:
-            return sim_batch_receipt.staged_include_sources(snapshot.require_staged())
+            return sim_batch_receipt.staged_include_sources(snapshot.staged)
 
         return _poll_and_collect(
             config=submitted,

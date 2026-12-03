@@ -20,10 +20,13 @@ from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_hints as sbh
 from klayout_tools import sim_batch_kept_artifacts as kept
 from test_sim_batch import (
+    _batch_request,
     _FakeRunner,
+    _install_fake_batch_transport,
     _run_failed_job,
     _sim_report,
     _status,
+    _write_request,
 )
 
 JOB_ROOT = "/var/tmp/eda-job-1"
@@ -412,6 +415,40 @@ def _run_kept_job(tmp_path, monkeypatch, *, log: bool):
         artifacts_dir=str(artifacts),
     )
     return corners[0], environment, artifacts
+
+
+@pytest.mark.parametrize(
+    "generated", ["netlist.expanded.cir", "netlist.supply_waveforms.cir"]
+)
+def test_receiptless_legacy_attach_keeps_artifacts_with_missing_include(
+    tmp_path, monkeypatch, generated
+):
+    (tmp_path / "body.spice").write_text('.include "lost.inc"\n')
+    request = _batch_request(tmp_path, options={"keep_artifacts": True})
+    path = _write_request(tmp_path, request)
+    runner = _FakeRunner()
+    runner.default = fake_completed(_status("done"))
+    runner.outputs = _job_outputs(log=True)
+    corner = "tt_1.800_27"
+    unresolved = f'.include "{JOB_ROOT}/inputs/lost.inc"\n'
+    runner.outputs[f"artifacts/{corner}/corner.cir"] = _deck(
+        f"{REMOTE}/{corner}/{generated}"
+    )
+    runner.outputs[f"artifacts/{corner}/{generated}"] = unresolved
+    _install_fake_batch_transport(monkeypatch, runner=runner)
+    out = tmp_path / "kept"
+
+    report = sim.run_sim(str(path), attach_job_id="job-1", artifacts_dir=str(out))
+
+    assert report["environment"]["remote"]["job_id"] == "job-1"
+    (result,) = report["corners"]
+    assert result["corner_id"] == corner
+    deck = Path(result["artifacts"]["deck"])
+    assert deck == out / corner / "corner.cir"
+    assert deck.read_text() == _deck(str(deck.with_name(generated)))
+    assert deck.with_name(generated).read_text() == unresolved
+    assert Path(result["artifacts"]["log"]).read_bytes() == b"solver output"
+    assert len(runner.argvs_matching("outputs/", "--recursive")) == 1
 
 
 def test_a_kept_batch_job_returns_a_runnable_deck_and_its_log(tmp_path, monkeypatch):
