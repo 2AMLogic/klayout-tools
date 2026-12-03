@@ -266,9 +266,12 @@ The measurements and both hashes use the same private copy of the input
 stream. This requires temporary space for one copy of the GDSII or OASIS file.
 If a publisher switches a symlink to another layout and then rolls it back,
 all three values still describe the captured bytes. The report's `file` field
-keeps the path you supplied. If the file's identity, size, modification time
-or change time differs between the start and end of the read, the command
-exits `1` with a `layout changed while it was being read` error.
+keeps the path you supplied. If the path is missing or refers to a different
+file at the end of the read, the command exits `1` with a
+`layout changed while it was being read` error. For regular files, the same
+check covers size, modification time and change time. With a pipe, as in
+`cat box.gds | klt stats /dev/stdin --format json`, stats reads through EOF
+once and computes the report from the captured bytes.
 
 The digest covers the **whole stream** and is never scoped by `--top`, unlike
 the area/density/count figures. Two runs over the same file with different

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 
@@ -50,6 +51,9 @@ def _input_stamp(path: str) -> tuple[int, ...] | None:
         st = os.stat(path)
     except OSError:
         return None
+    if stat.S_ISFIFO(st.st_mode):
+        # Writing to a named pipe can change its timestamps during a normal read.
+        return st.st_dev, st.st_ino
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
@@ -61,7 +65,8 @@ def _read_stats_input(
     try:
         with TemporaryDirectory(prefix="klt-stats-") as directory:
             snapshot = os.path.join(directory, "layout")
-            shutil.copyfile(path, snapshot)
+            with open(path, "rb") as source, open(snapshot, "wb") as destination:
+                shutil.copyfileobj(source, destination)
             try:
                 layout = load_layout(snapshot, StatsError)
             except StatsError as exc:

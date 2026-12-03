@@ -7,6 +7,9 @@ the way `tests/test_sim_stub_delegation.py` reuses `test_sim`'s.
 
 import hashlib
 import json
+import os
+import subprocess
+import sys
 
 import jsonschema
 import klayout
@@ -85,6 +88,72 @@ def test_cli_provenance_identifies_stream_and_producer(tmp_path, capsys, suffix,
     assert provenance["klayout_version"] == klayout.__version__
     assert (report["geometry_digest"] is not None) == bool(flags)
     jsonschema.validate(report, _SCHEMA)
+
+
+@pytest.mark.skipif(not os.path.lexists("/dev/stdin"), reason="requires /dev/stdin")
+@pytest.mark.parametrize("suffix", [".gds", ".oas"])
+@pytest.mark.parametrize("flags", [[], ["--geometry-digest"]])
+def test_cli_stats_from_pipe(tmp_path, suffix, flags):
+    from klayout_tools._provenance import layout_geometry_digest
+
+    path = tmp_path / f"design{suffix}"
+    _make_layout().write(str(path))
+    stream = path.read_bytes()
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "klayout_tools.cli",
+            "stats",
+            "/dev/stdin",
+            "--format",
+            "json",
+            *flags,
+        ],
+        input=stream,
+        capture_output=True,
+        timeout=30,
+    )
+
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["file"] == "/dev/stdin"
+    assert report["total"]["area_um2"] == 2.125
+    assert report["provenance"]["input"]["content_hash"] == (
+        "sha256:" + hashlib.sha256(stream).hexdigest()
+    )
+    assert report["geometry_digest"] == (
+        layout_geometry_digest(str(path)) if flags else None
+    )
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="requires POSIX FIFOs")
+def test_cli_stats_from_named_fifo(tmp_path):
+    path = tmp_path / "design.gds"
+    _make_layout().write(str(path))
+    fifo = tmp_path / "published.gds"
+    os.mkfifo(fifo)
+    os.utime(fifo, (1, 1))
+
+    # The writer waits for stats to open the FIFO before delivering the bytes.
+    with (
+        path.open("rb") as fixture,
+        subprocess.Popen(
+            ["tee", str(fifo)], stdin=fixture, stdout=subprocess.DEVNULL
+        ) as writer,
+    ):
+        try:
+            result = subprocess.run(
+                [sys.executable, "-m", "klayout_tools.cli", "stats", str(fifo)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+        finally:
+            writer.kill()
+
+    assert result.returncode == 0, result.stderr
+    assert "area_um2: 2.125" in result.stdout.splitlines()
 
 
 def test_v1_schema_accepts_older_reports_and_checks_provenance(tmp_path):
