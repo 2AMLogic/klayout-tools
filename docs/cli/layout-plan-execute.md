@@ -33,7 +33,7 @@ It adds no routing, placement or geometry logic, and no `--output` /
 | --- | --- |
 | 0 | Executed; every net routed and mapped |
 | 1 | Unreadable request file, invalid JSON, plan validation failure (`LayoutPlanError`/`LayoutPlanUsageError`), or execution failure (`LayoutPlanExecuteError`) |
-| 2 | Usage error from argparse (missing path, bad `--format`) |
+| 2 | Usage error from argparse: the `request` argument omitted, or an unsupported `--format` value — exits before the request file is read |
 | 3 | Placed, but `unrouted_nets[]` or `unmapped_netlist_nets[]` is non-empty; full payload still on stdout |
 
 Existing limits apply unchanged: topologies are generator-keyed and there
@@ -925,12 +925,28 @@ that only extraction and LVS report.
 
 ## Exit codes
 
+The exit codes of the shipped `klt layout-plan execute` command, matching
+its table under "Command line" above:
+
 | Exit code | Meaning |
 | --- | --- |
 | `0` | Every device group generated, every row/abutment placed, every resolvable net routed, and `unmapped_netlist_nets[]` is empty. |
-| `1` | `LayoutPlanExecuteError` (or a propagated `klayout_tools.layout_plan.LayoutPlanError` from Phase B's own validation) — an unresolvable PDK, a generation failure (an invalid resolved `params` value), an empty `device_groups[]` (nothing to build), a `device_groups[]` entry with no `rows[]`/`abutment[]` path to a placed position, a `diff_pair` group whose declared devices are not electrically distinct legs (#5765), or a `gen-compose.compose()` failure. |
-| `2` | Reserved for a future CLI subcommand's own argparse usage-error layer — this phase adds none. |
-| `3` | Partial success — `partial_success(response)` is `True`: every group placed, but `unrouted_nets[]` and/or `unmapped_netlist_nets[]` is non-empty. `exit_code_for(response)` returns this. |
+| `1` | Application error, reported through the shared error envelope: an unreadable request file or invalid JSON; a plan validation failure (`LayoutPlanError`/`LayoutPlanUsageError` from Phase B's own validation); or a `LayoutPlanExecuteError` — an unresolvable PDK, a generation failure (an invalid resolved `params` value), an empty `device_groups[]` (nothing to build), a `device_groups[]` entry with no `rows[]`/`abutment[]` path to a placed position, a `diff_pair` group whose declared devices are not electrically distinct legs (#5765), or a `gen-compose.compose()` failure. |
+| `2` | Usage error from argparse, before the request file is read: the `request` argument omitted, or an unsupported `--format` value. |
+| `3` | Partial success — `partial_success(response)` is `True`: every group placed, but `unrouted_nets[]` and/or `unmapped_netlist_nets[]` is non-empty. `exit_code_for(response)` returns this; the full payload is still on stdout. |
+
+Each code is decided at a single layer. argparse owns `2`, exiting before
+the command's handler (`run_execute` in
+`src/klayout_tools/cli/layout_plan_cmd.py`) runs. The handler reads the
+request file, calls `execute_layout_plan_document()`, and turns every raised
+error — a file it could not read or parse, a `LayoutPlanError` (either
+class) from validation, or a `LayoutPlanExecuteError` — into `1`. A returned
+response is a success at the library level: the handler emits the payload
+and returns `exit_code_for(response)`, which is `3` when either
+`unrouted_nets[]` or `unmapped_netlist_nets[]` is non-empty and `0`
+otherwise. A Python caller of `execute_layout_plan_document()` gets no exit
+code for the `1` conditions at all — it gets the raised exception, as in
+"Using it" above.
 
 **Gate on the payload (e.g. `unrouted_nets[]`/`unmapped_netlist_nets[]`),
 not the exit code.** These codes are additive — a future release may add a
