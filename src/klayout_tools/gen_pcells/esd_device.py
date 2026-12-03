@@ -266,7 +266,7 @@ def _build_esd_device_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 self.TypeBoolean,
                 "Draw the PDK's salicide-block layer over the finger array "
                 "on families that curate one (see the esd_mark/salicide_block "
-                "role comments in _PDK_ROLE_LAYERS)",
+                "role comments in PDK_ROLE_LAYERS)",
                 default=False,
             )
             _declare_flavor_and_width_params(self)

@@ -1,7 +1,7 @@
 """Argparse ``type=`` callables shared across ``klt`` subparsers (split out
 of ``parser.py`` to keep that module under its file-size ceiling; the move
 offsets issue #5806's wiring, following the pure-move precedents
-``cli/parsers/extract.py`` and ``cli/parser_sim.py``)."""
+``cli/parsers/extract.py`` and ``cli/parsers/sim.py``)."""
 
 from __future__ import annotations
 

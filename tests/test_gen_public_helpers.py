@@ -117,3 +117,54 @@ def test_coerce_param_refuses_an_unsupported_ptype():
     assert str(excinfo.value) == (
         "generator 'mos_array': params.layer has an unsupported PCell parameter type"
     )
+
+
+@pytest.fixture()
+def pdk_root(tmp_path, monkeypatch):
+    """A minimal open_pdks-layout ``sky130A`` install (just the layout probe)
+    -- the same shape as ``tests/test_gen.py``'s fixture of the same name, kept
+    local here for the one test below that generates."""
+    monkeypatch.delenv("PDK_ROOT", raising=False)
+    monkeypatch.delenv("PDK", raising=False)
+    root = tmp_path / "pdk_install"
+    (root / "sky130A" / "libs.tech").mkdir(parents=True)
+    return root
+
+
+def test_emitted_strings_name_the_public_layer_role_table(
+    tmp_path, pdk_root, monkeypatch
+):
+    """The four emitted strings that point a reader at the layer-role table
+    name the public ``klayout_tools.gen.PDK_ROLE_LAYERS``, never the retired
+    ``_PDK_ROLE_LAYERS`` private name (issue #8117): the
+    ``esd_device.salicide_block`` param description ``klt gen --list`` prints,
+    and the three fallback notes (no ``esd_mark`` layer, no well layer, no
+    metal label layer)."""
+
+    def generate_to(generator, **params):
+        return gen.generate(
+            {
+                "generator": generator,
+                "pdk": {"variant": "sky130A", "root": str(pdk_root)},
+                "params": params,
+                "options": {"output": str(tmp_path / f"{generator}.gds")},
+            }
+        )
+
+    esd = next(
+        g for g in gen.list_generators()["generators"] if g["name"] == "esd_device"
+    )
+    salicide_block = next(p for p in esd["params"] if p["name"] == "salicide_block")
+    emitted = [salicide_block["description"]]
+
+    emitted += generate_to("esd_device")["drc_hints"]["notes"]
+
+    roles = dict(gen_layer_tables.PDK_ROLE_LAYERS["sky130"])
+    roles["well"] = None
+    roles["metal_label"] = None
+    monkeypatch.setitem(gen_layer_tables.PDK_ROLE_LAYERS, "sky130", roles)
+    emitted += generate_to("well_island", net="VB")["drc_hints"]["notes"]
+
+    table_refs = [text for text in emitted if "PDK_ROLE_LAYERS" in text]
+    assert len(table_refs) == 4
+    assert all("_PDK_ROLE_LAYERS" not in text for text in table_refs)

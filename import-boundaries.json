@@ -518,6 +518,7 @@
         "klayout_tools.gen_compose_pad_conflicts",
         "klayout_tools.gen_compose_pad_notch",
         "klayout_tools.gen_compose_pad_ports",
+        "klayout_tools.gen_compose_pin_labels",
         "klayout_tools.gen_compose_plane_change",
         "klayout_tools.gen_compose_plane_climb",
         "klayout_tools.gen_compose_port_access",
@@ -605,6 +606,7 @@
         "klayout_tools.layout_plan_flavors",
         "klayout_tools.layout_plan_groups",
         "klayout_tools.layout_plan_ports",
+        "klayout_tools.layout_plan_route_fallback",
         "klayout_tools.layout_plan_routing"
       ]
     },
@@ -1150,7 +1152,7 @@
       "modules": [
         "klayout_tools.asap7_bsimcmg",
         "klayout_tools.device_multiplier_lint",
-        "klayout_tools.cli.parser_sim",
+        "klayout_tools.cli.parsers.sim",
         "klayout_tools.cli.sim_check_cmd",
         "klayout_tools.cli.sim_cmd",
         "klayout_tools.cli.sim_job_cancel",
@@ -1845,6 +1847,11 @@
       "consumer": "layout_metrics",
       "exporter": "layers",
       "reason": "Existing public cross-verb call at policy seed (issue #2767); review before adding more."
+    },
+    {
+      "consumer": "layout_plan",
+      "exporter": "drc",
+      "reason": "A complete fallback route must pass the curated DRC deck before layout-plan can select it (#8633)."
     },
     {
       "consumer": "layout_plan",

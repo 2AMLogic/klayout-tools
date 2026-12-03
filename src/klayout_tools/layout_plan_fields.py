@@ -279,15 +279,20 @@ def net_echo(group: dict[str, Any]) -> dict[str, str]:
 
 
 def validate_group_nets(groups: list[dict[str, Any]], digest_nets: Any) -> None:
-    """Application-error pass: ``net`` only on a ``guard_ring`` group, and it
-    must name a net of the ingested netlist digest."""
+    """Require distinct digest net keys and resolve each guard ring's net."""
     from .layout_plan import LayoutPlanError
 
-    names = {
-        n["name"]
-        for n in (digest_nets if isinstance(digest_nets, list) else [])
-        if isinstance(n, dict) and isinstance(n.get("name"), str)
-    }
+    names: set[str] = set()
+    for entry in digest_nets if isinstance(digest_nets, list) else []:
+        if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
+            continue
+        name = entry["name"]
+        if name in names:
+            raise LayoutPlanError(
+                f"ambiguous canonical net name '{name}' in the netlist digest: "
+                "distinct nets must have distinct connectivity and routing keys"
+            )
+        names.add(name)
     for group in groups:
         if "net" not in group:
             continue

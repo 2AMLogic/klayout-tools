@@ -51,7 +51,7 @@ import copy
 import os
 import shutil
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any, NamedTuple
 
 from ._jsonnum import is_int
@@ -65,6 +65,8 @@ from .gen_compose_port_request import CODE_CONFLICT
 #: on the large compositions the issue describes (65 nets and up), where the
 #: candidate space is astronomically larger than any practical budget.
 DEFAULT_SUGGESTION_BUDGET = 32
+
+ComposeTrial = Callable[[dict[str, Any], str | None], dict[str, Any]]
 
 _STATUS_RESOLVED = "resolved"
 _STATUS_CONFLICT = "conflict"
@@ -100,7 +102,10 @@ def compose_with_layer_suggestions(
         staged = _assignment_request(
             request, (), (), (), os.path.join(scratch, "baseline.gds")
         )
-        baseline = _trial_unrouted(staged, request_dir)
+        report = _trial_report(staged, request_dir, compose)
+        baseline = (
+            report if isinstance(report, GenComposeError) else report["unrouted_nets"]
+        )
     searchable = tuple(
         index
         for index, entry in enumerate(connectivity)
@@ -141,6 +146,7 @@ def compose_with_layer_suggestions(
         roles,
         budget,
         baseline if isinstance(baseline, list) else [],
+        compose,
     )
     common = {
         "nets_searched": len(searchable),
@@ -187,6 +193,39 @@ def compose_with_layer_suggestions(
             "note": note,
             **common,
         },
+    )
+
+
+def verified_layer_route(
+    request: dict[str, Any],
+    baseline: dict[str, Any],
+    request_dir: str | None,
+    compose_trial: ComposeTrial,
+    accept: Callable[[dict[str, Any]], bool],
+) -> dict[str, Any]:
+    """Retry a partial composition, keeping the original if no verified trial wins."""
+    searchable = tuple(
+        i
+        for i, net in enumerate(request["connectivity"])
+        if net.get("layer_role") is None
+    )
+    roles = alternative_routing_roles(
+        baseline["pdk"]["variant"], request["routing"]["layer_role"]
+    )
+    search = _search_for_assignment(
+        request,
+        request_dir,
+        searchable,
+        roles,
+        DEFAULT_SUGGESTION_BUDGET,
+        baseline["unrouted_nets"],
+        compose_trial,
+        accept,
+    )
+    if search.winner is None:
+        return baseline
+    return compose_trial(
+        _assignment_request(request, searchable, roles, search.winner), request_dir
     )
 
 
@@ -246,14 +285,13 @@ def _validated_connectivity(request: dict[str, Any]) -> list[dict[str, Any]]:
     return connectivity
 
 
-def _trial_unrouted(
-    candidate: dict[str, Any], request_dir: str | None
-) -> list[str] | GenComposeError:
-    """Return the open nets or the layer-dependent reason this trial was rejected."""
-    from .gen_compose import compose
+def _trial_report(
+    candidate: dict[str, Any], request_dir: str | None, compose_trial: ComposeTrial
+) -> dict[str, Any] | GenComposeError:
+    """Return the composition or the layer-dependent reason this trial was rejected."""
 
     try:
-        return list(compose(candidate, request_dir)["unrouted_nets"])
+        return compose_trial(candidate, request_dir)
     except GenComposeError as exc:
         obstacle = (exc.details or {}).get("conflicts_with", {})
         if isinstance(exc, LayerRuleError) or (
@@ -284,6 +322,8 @@ def _search_for_assignment(
     roles: tuple[str, ...],
     budget: int,
     baseline_unrouted: list[str],
+    compose_trial: ComposeTrial,
+    accept: Callable[[dict[str, Any]], bool] | None = None,
 ) -> _SearchOutcome:
     """Evaluate candidates until a win, the budget, or the space runs out.
 
@@ -308,10 +348,13 @@ def _search_for_assignment(
                 output=os.path.join(workdir, f"candidate_{evaluated}.gds"),
             )
             evaluated += 1
-            unrouted = _trial_unrouted(candidate, request_dir)
-            if isinstance(unrouted, GenComposeError):
+            report = _trial_report(candidate, request_dir, compose_trial)
+            if isinstance(report, GenComposeError):
                 continue
+            unrouted = report["unrouted_nets"]
             if not unrouted:
+                if accept is not None and not accept(report):
+                    continue
                 winner = climbs
                 break
             if not best_unrouted or len(unrouted) < len(best_unrouted):

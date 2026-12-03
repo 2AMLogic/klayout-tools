@@ -1,4 +1,4 @@
-"""``klt sim`` argument parser, split out of :mod:`parser` (size ratchet)."""
+"""Register the arguments for ``klt sim``."""
 
 from __future__ import annotations
 
@@ -6,8 +6,8 @@ import argparse
 from collections.abc import Callable
 from typing import Any
 
-from . import sim_check_cmd
-from ._batch_parser_args import add_wait_for_capacity_arg
+from .. import sim_check_cmd
+from .._batch_parser_args import add_wait_for_capacity_arg
 
 
 def add_sim_parser(

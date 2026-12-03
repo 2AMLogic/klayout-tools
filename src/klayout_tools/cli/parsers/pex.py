@@ -1,5 +1,5 @@
 """``klt pex`` argument parser, split out of :mod:`parser` (size ratchet,
-issue #5464) -- the same move :mod:`parser_sim` made for ``klt sim``.
+issue #5464) -- the same move :mod:`klayout_tools.cli.parsers.sim` made for ``klt sim``.
 
 This module registers the verb and the options that shape the run itself;
 the ``klt extract`` passthrough flags live in :mod:`pex_extract`.
