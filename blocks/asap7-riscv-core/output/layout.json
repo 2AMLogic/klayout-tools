@@ -79,6 +79,6 @@
     "ref": "09ca37af7c44d1a6ee3fd410d005fb2ef4fac3bd",
     "path": "layout/cve2_top.gds"
   },
-  "downloadable": true,
+  "downloadable": false,
   "status": "ok"
 }
