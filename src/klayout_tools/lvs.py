@@ -351,7 +351,7 @@ from .netlist_capacitor_recovery import (
     resistor_classes_for_deck,
 )
 from .netlist_inductor_recovery import bare_inductor_x_cards, inductor_classes_for_deck
-from .netlist_normalize_scan import recovery_subckt_names
+from .netlist_normalize_scan import read_subckt_headers, recovery_subckt_names
 from .pdk import PdkNotFoundError, find_pdk, list_pdks
 from .place_and_route_portable import portable_response
 from .verilog_netlist import (
@@ -2771,6 +2771,7 @@ def read_reference_netlist(
     resistor_value_classes: Sequence[str] | None = None,
     deck_options: Mapping[str, str] | None = None,
     mos_flavour_classes: bool = False,
+    subckt_headers: list[tuple[str, str]] | None = None,
 ) -> kdb.Netlist:
     """Parse ``path`` via ``NetlistSpiceReader``, in the reference netlist's
     declared ``form`` (issue #280, extended by issue #1336).
@@ -2810,6 +2811,9 @@ def read_reference_netlist(
     ``mos_flavour_classes`` (issue #3650), ``form="subckt-call"`` only, puts a
     flavoured MOS model's devices into a flavour-specific device class (see
     :func:`~klayout_tools.netlist_normalize.convert_reference_netlist`).
+
+    When supplied, ``subckt_headers`` collects the original-case names and
+    arguments of the active declarations in the SPICE files KLayout reads.
 
     ``gate_level_port_aliases`` (issue #2021) is the same kind of optional
     *output* collector, populated only for ``form="gate-level-verilog"``:
@@ -2866,12 +2870,7 @@ def read_reference_netlist(
 
     text = _read_reference_text(path, prepared=gate_level_converted)
     text, read_path, tmp_path = _quote_includes_for_read(text, path, form)
-    # Issue #1876: the recovery scan below runs over whichever text is
-    # actually handed to `NetlistSpiceReader` -- the original file for the
-    # default (already-plain-element) form, or the *converted* text for the
-    # two conversion forms, since a converted reference is not expected to
-    # carry `klt extract`'s own device-instance comments but could, in
-    # principle, if a caller's own upstream tooling produced one that does.
+    # Recover device classes from the effective SPICE text, including after conversion.
     read_text = text
 
     converted: str | None = None
@@ -2978,12 +2977,13 @@ def read_reference_netlist(
     except Exception as exc:
         message = _reference_parse_message(path, exc)
         raise _ReferenceNetlistParseError(message) from exc
+    else:
+        if subckt_headers is not None:
+            subckt_headers.extend(read_subckt_headers(read_path))
     finally:
         if tmp_path is not None:
-            try:
+            with contextlib.suppress(OSError):
                 os.remove(tmp_path)
-            except OSError:
-                pass
     return netlist
 
 

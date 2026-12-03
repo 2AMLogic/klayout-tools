@@ -481,6 +481,7 @@ def test_port_spellings_skip_disconnected_pins_and_handle_unreadable_header(tmp_
     import klayout.db as kdb
 
     from klayout_tools.netlist_digest import _port_spellings
+    from klayout_tools.netlist_normalize_scan import read_subckt_headers
 
     netlist = kdb.Netlist()
     circuit = kdb.Circuit()
@@ -489,11 +490,7 @@ def test_port_spellings_skip_disconnected_pins_and_handle_unreadable_header(tmp_
     signal = circuit.create_pin("SIGNAL")
     circuit.create_pin("SPARE")
     circuit.connect_pin(signal, circuit.create_net("SIGNAL"))
-    path = tmp_path / "block.spice"
-    path.write_text(".subckt Block Signal Spare\n.ends\n")
-
-    assert _port_spellings(circuit, str(path)) == {"SIGNAL": "Signal"}
-    path.write_text(".subckt Block Signal Missing\n.ends\n")
-    assert _port_spellings(circuit, str(path)) is None
-    path.unlink()
-    assert _port_spellings(circuit, str(path)) is None
+    assert _port_spellings(circuit, [("Block", "Signal Spare")]) == {"SIGNAL": "Signal"}
+    assert _port_spellings(circuit, [("Block", "Signal Missing")]) is None
+    missing = read_subckt_headers(str(tmp_path / "missing.spice"))
+    assert _port_spellings(circuit, missing) is None

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import collections
+import gzip
 
 import klayout.db as kdb
 import pytest
@@ -183,6 +184,52 @@ def test_included_interface_excludes_implicit_global(tmp_path, pdk_root, ports):
     assert response["unrouted_nets"] == []
     assert _top_texts(response["gds_path"]) == dict.fromkeys(ports, 1)
     assert {pin["net"] for pin in response["pins"]} == {port.upper() for port in ports}
+
+
+@pytest.mark.parametrize("ports", [_DECLARED_PORTS, set()], ids=["four", "zero"])
+def test_gzip_root_interface_excludes_implicit_global(tmp_path, pdk_root, ports):
+    netlist = ".global S3\n" + _MIXED_CASE_NETLIST
+    if not ports:
+        netlist = netlist.replace("gate_rail Vbias d1 D2 d3", "gate_rail")
+    request = _gate_rail_request(tmp_path, pdk_root, netlist)
+    compressed = tmp_path / "gate_rail.spice.gz"
+    compressed.write_bytes(gzip.compress(netlist.encode()))
+    request["netlist"]["path"] = str(compressed)
+    response = execute_layout_plan_document(request, request_dir=str(tmp_path))
+
+    assert response["unrouted_nets"] == []
+    assert _top_texts(response["gds_path"]) == dict.fromkeys(ports, 1)
+    assert sorted(pin["net"] for pin in response["pins"]) == sorted(
+        port.upper() for port in ports
+    )
+
+
+@pytest.mark.parametrize(
+    ("include", "ports"),
+    [("gate_rail.spice", _DECLARED_PORTS), ('"gate_rail.spice"', {"d1"})],
+    ids=["bare", "quoted"],
+)
+def test_symlinked_root_uses_reader_include_for_ports(
+    tmp_path, pdk_root, include, ports
+):
+    # The fixture writes the four-port gate_rail.spice beside the symlink.
+    request = _gate_rail_request(tmp_path, pdk_root, _MIXED_CASE_NETLIST)
+    library = tmp_path / "library"
+    library.mkdir()
+    (library / "top.spice").write_text(f".include {include}\n")
+    (library / "gate_rail.spice").write_text(
+        _MIXED_CASE_NETLIST.replace("gate_rail Vbias d1 D2 d3", "gate_rail d1")
+    )
+    link = tmp_path / "top.spice"
+    link.symlink_to(library / "top.spice")
+    request["netlist"]["path"] = str(link)
+    response = execute_layout_plan_document(request, request_dir=str(tmp_path))
+
+    assert response["unrouted_nets"] == []
+    assert _top_texts(response["gds_path"]) == dict.fromkeys(ports, 1)
+    assert sorted(pin["net"] for pin in response["pins"]) == sorted(
+        port.upper() for port in ports
+    )
 
 
 @pytest.mark.parametrize(

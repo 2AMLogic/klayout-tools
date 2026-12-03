@@ -80,12 +80,11 @@ No CLI subcommand is added by this module (deliberately -- see the issue);
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
 from ._spice_tokens import split_spice_tokens
-from ._text import read_text
 from .extract_base import spice_safe_net_name
-from .netlist_normalize_scan import iter_subckt_headers
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -95,18 +94,17 @@ _PARAMETER_SUFFIX = re.compile(r"\([^(),=]+=.*\)")
 
 
 def _header_port_tokens(
-    path: str, circuit_name: str, reader: kdb.NetlistSpiceReaderDelegate
+    headers: Iterable[tuple[str, str]],
+    circuit_name: str,
+    reader: kdb.NetlistSpiceReaderDelegate,
 ) -> list[str] | None:
     """Recover the selected header's positional tokens in their original case."""
-    text = read_text(path)
-    if text is None:
-        return None
     wanted = circuit_name.upper()
     # An exact declaration can itself look like a parameter specialization.
     # Defer prefix matches until the includes and active library sections
     # have been searched. Keep the longest literal name before a suffix.
     specialized: dict[str, str] = {}
-    for token, fields in iter_subckt_headers(text, path):
+    for token, fields in headers:
         name = reader.translate_net_name(token.upper())
         if name == wanted:
             return _source_port_tokens(fields, reader)
@@ -142,7 +140,9 @@ def _source_port_tokens(
     return ports
 
 
-def _port_spellings(circuit: kdb.Circuit, path: str) -> dict[str, str] | None:
+def _port_spellings(
+    circuit: kdb.Circuit, headers: Iterable[tuple[str, str]]
+) -> dict[str, str] | None:
     """Map declared pins to their nets. None means the header was unavailable
     or could not be reconciled with the reader. An empty mapping is a known
     interface with no connected ports.
@@ -150,7 +150,7 @@ def _port_spellings(circuit: kdb.Circuit, path: str) -> dict[str, str] | None:
     import klayout.db as kdb
 
     reader = kdb.NetlistSpiceReaderDelegate()
-    tokens = _header_port_tokens(path, circuit.name, reader)
+    tokens = _header_port_tokens(headers, circuit.name, reader)
     if tokens is None:
         return None
     # A .global can add pins in KLayout. Resolve the declared tokens by pin
@@ -306,7 +306,10 @@ def build_netlist_digest(
     """
     from .lvs import read_reference_netlist, select_circuit
 
-    netlist = read_reference_netlist(path, form=form, deck=deck, device_map=device_map)
+    headers: list[tuple[str, str]] = []
+    netlist = read_reference_netlist(
+        path, form=form, deck=deck, device_map=device_map, subckt_headers=headers
+    )
     circuit = select_circuit(netlist, top, "netlist")
 
     # In the circuit's own device order: `_attach_model_flavours` pairs the
@@ -327,7 +330,7 @@ def build_netlist_digest(
     # part of the sort key too, for a fully deterministic order even
     # when two different-class devices share a name.
     devices.sort(key=lambda entry: (entry["name"], entry["device_class"]))
-    port_spellings = _port_spellings(circuit, path)
+    port_spellings = _port_spellings(circuit, headers)
     spellings = port_spellings or {}
     nets = sorted(
         (_net_digest(net, spellings) for net in circuit.each_net()),

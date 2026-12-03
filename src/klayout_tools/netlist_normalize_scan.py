@@ -110,13 +110,23 @@ def _scan_subckt_headers(
     return headers, children
 
 
-def _read_include(path: str) -> str:
+def _read_spice_text(path: str) -> str | None:
     # Like KLayout, recognize a gzip stream by its magic bytes.
-    with open(path, "rb") as stream:
-        if stream.peek(2).startswith(b"\x1f\x8b"):
-            with gzip.GzipFile(fileobj=stream) as compressed:
-                return compressed.read().decode("utf-8", errors="replace")
-        return stream.read().decode("utf-8", errors="replace")
+    try:
+        with open(path, "rb") as stream:
+            if stream.peek(2).startswith(b"\x1f\x8b"):
+                with gzip.GzipFile(fileobj=stream) as compressed:
+                    return compressed.read().decode("utf-8", errors="replace")
+            return stream.read().decode("utf-8", errors="replace")
+    except (OSError, EOFError, zlib.error):
+        return None
+
+
+def read_subckt_headers(path: str) -> Iterator[tuple[str, str]]:
+    """Scan the same root file and relative includes as the SPICE reader."""
+    text = _read_spice_text(path)
+    if text is not None:
+        yield from iter_subckt_headers(text, path)
 
 
 def iter_subckt_headers(text: str, source_path: str) -> Iterator[tuple[str, str]]:
@@ -140,9 +150,8 @@ def iter_subckt_headers(text: str, source_path: str) -> Iterator[tuple[str, str]
         if source in seen:
             continue
         seen.add(source)
-        try:
-            included = _read_include(real_path)
-        except (OSError, EOFError, zlib.error):
+        included = _read_spice_text(real_path)
+        if included is None:
             continue
         headers, children = _scan_subckt_headers(included, *source)
         yield from headers
