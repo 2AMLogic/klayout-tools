@@ -183,13 +183,17 @@ The `trajectory` verb turns an append-only JSONL optimization-trajectory log int
 `klt yield` turns a Monte Carlo sample set plus spec limits into a yield estimate (confidence interval, Cpk/sigma-to-spec).
 
 - **yield_cmd** (`cli/yield_cmd.py`): CLI interface for yield analysis
-- **yield_analysis** (`yield_analysis.py`): Core yield analysis engine — distribution fit, CI/Cpk, negative-control and analytic-cross-check discipline (delegates the numeric core to the `klt_yield_native` Rust extension)
+- **yield_analysis** (`yield_analysis.py`): Public entry point of the `yield` group — `run_yield` (spec-limit merging, the native request, the report payload) and the input-document readers; delegates the numeric core to the `klt_yield_native` Rust extension. Re-exports every name its siblings below hold, so `klayout_tools.yield_analysis.<name>` resolves as it always did (issue #8724)
+- **yield_base** (`yield_base.py`): Leaf vocabulary every `yield_*` sibling needs before any of them can be imported — `YieldError`, `SAMPLE_SET_SCHEMA_VERSION`, `_SIM_INCONCLUSIVE_STATUS` — replacing the lazy-import `_yield_error` shim (issue #8724)
+- **yield_readers** (`yield_readers.py`): Measurement readers — a `klt sim` report's or a sample-set document's measurements into the request shape (`_measurements_from_sim_report`, `_measurements_from_sample_set`, and the limits / draw-count / negative-control validators); the one place the draw-screening rules live
+- **yield_provenance** (`yield_provenance.py`): Run provenance and per-measurement `spec_row` helpers (issue #2840)
+- **yield_sampling_fields** (`yield_sampling_fields.py`): Per-measurement `analytic_cross_check` and `sampling` readers (issues #817, #907)
 
 **Naming trap**: there is no `yield.py` — the verb's core module is `yield_analysis.py`.
 
-`klt yield-samples` (issue #2563) is a separate verb whose CLI module is `cli/yield_samples_cmd.py`, but whose core (`derive_sample_set`) deliberately lives in `yield_analysis.py`: it reuses `klt yield`'s own sim-report reader so the draw-screening rules exist in exactly one place.
+`klt yield-samples` (issue #2563) is a separate verb whose CLI module is `cli/yield_samples_cmd.py`, but whose core (`derive_sample_set`) lives in `yield_samples.py` beside `klt yield`'s own modules, split out of `yield_analysis.py` in issue #8724: it reuses `klt yield`'s own sim-report reader (`yield_readers._measurements_from_sim_report`) so the draw-screening rules exist in exactly one place.
 
-`klt yield-csv` (issue #2931) follows the same split: CLI in `cli/yield_csv_cmd.py`, core (`derive_sample_set_from_csv`) in `yield_analysis.py`.
+`klt yield-csv` (issue #2931) follows the same split: CLI in `cli/yield_csv_cmd.py`, core (`derive_sample_set_from_csv`) in `yield_csv_control.py` (moved there from `yield_analysis.py` in issue #8724, beside `derive_csv_samples`, which pairs a nominal CSV with a negative-control one), with `yield_csv_reader.py` as its leading-metadata CSV row reader.
 
 **Not part of this split**: `klt yield-campaign` and `klt yield-sensitivity` are separate, independently-registered CLI verbs (their own `set_defaults` entries in `cli/parser.py`), not additional files of `klt yield` itself, despite the shared `yield*` module-name prefix:
 

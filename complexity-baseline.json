@@ -549,21 +549,6 @@
       "complexity": 16
     },
     {
-      "file": "src/klayout_tools/yield_analysis.py",
-      "function": "_measurements_from_sim_report",
-      "complexity": 13
-    },
-    {
-      "file": "src/klayout_tools/yield_analysis.py",
-      "function": "run_yield",
-      "complexity": 11
-    },
-    {
-      "file": "src/klayout_tools/yield_sampling_fields.py",
-      "function": "_sampling_from",
-      "complexity": 12
-    },
-    {
       "file": "tests/helpers/extract_klayout_oracle.py",
       "function": "run_extract_klayout_engine",
       "complexity": 13
