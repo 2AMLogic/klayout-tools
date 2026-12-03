@@ -309,16 +309,6 @@
       "complexity": 13
     },
     {
-      "file": "src/klayout_tools/gen_pcells/mos_array.py",
-      "function": "_build_mos_array_pcell",
-      "complexity": 17
-    },
-    {
-      "file": "src/klayout_tools/gen_pcells/mos_array.py",
-      "function": "produce_impl",
-      "complexity": 14
-    },
-    {
       "file": "src/klayout_tools/gen_pcells/res_array.py",
       "function": "_build_res_array_pcell",
       "complexity": 12
