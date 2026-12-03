@@ -11,6 +11,28 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-03
 
+- **PR #8814**: refactor: share one KLayout LVS comparer setup across the first pass and both retries
+- **PR #8855**: fix: exclude the gap after the final CI step from compute
+- **PR #8808**: perf: reuse netlist text for the width preflight
+- **PR #8820**: fix(gen-compose): size pad-conflict messages from the drawn landing box
+- **PR #8848**: feat: validate per-request RNG seeds in yield provenance
+- **PR #8850**: fix(gen): resolve the --pdk-pcell stream dbu like the built-in generators
+- **PR #8830**: refactor: share numeric validation for STA input slews and output loads
+- **PR #8836**: docs: describe the shipped klt layout-plan execute wrapper and its exit codes
+- **PR #8837**: fix: skip MoM dielectric-slab inference when background_permittivity is explicit
+- **PR #8842**: refactor: share the empty-net purge between extract and lvs
+- **PR #8832**: refactor: build crossings entries via the shared scalar formatter
+- **Issue #8811** (closed): Share KLayout LVS comparer setup across the initial pass and both retries
+- **Issue #8853** (closed): Exclude time after the final CI step from compute budgets
+- **Issue #8806** (closed): Read the netlist once in the model-bin preflight
+- **Issue #8819** (closed): Use the drawn landing-pad box for gen-compose conflict messages
+- **Issue #8847** (closed): klt yield: run-level provenance.seed cannot express a multi-request campaign (one seed per request)
+- **Issue #8845** (closed): klt gen --pdk-pcell writes gf180mcu at the tech-LEF 0.0005 um, so the native DBU rule fires on every vendor PCell (#5721 covered gen/gen-compose only)
+- **Issue #8826** (closed): Share numeric validation for STA input slew and output load
+- **Issue #8834** (closed): Correct future-CLI wording in the layout-plan execution reference
+- **Issue #8835** (closed): Skip MoM dielectric inference when background_permittivity is explicit
+- **Issue #8841** (closed): Share the empty-net purge between extraction and LVS
+- **Issue #8825** (closed): Reuse the scalar measurement formatter for crossings results
 - **PR #8818**: refactor: move PEX extraction formatters into the report module
 - **PR #8804**: refactor: move Phase 1 coverage-block helpers into coverage_work.py
 - **PR #8817**: refactor(gen): share MOS terminal port construction across diff_pair and esd_device
