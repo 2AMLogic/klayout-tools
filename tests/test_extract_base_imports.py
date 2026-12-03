@@ -26,6 +26,14 @@ import pytest
             "pdk_variant=None, pdk_root=None, device_models=None)",
         ),
         (
+            "extract_parasitics_block",
+            "from inspect import signature\n"
+            "kwargs = dict.fromkeys(signature(m.build_parasitics_report).parameters)\n"
+            "assert m.build_parasitics_report(**kwargs) is None\n"
+            "assert 'klayout_tools.mom' not in sys.modules\n"
+            "assert 'klt_mom_native' not in sys.modules",
+        ),
+        (
             "extract_parasitics_coupling",
             "from klayout_tools.decks import sky130\n"
             "assert m.compute_coupling(kdb.Circuit(), sky130.PARASITICS, 0.001, "
