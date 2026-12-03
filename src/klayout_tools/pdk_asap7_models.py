@@ -39,6 +39,7 @@ import http.client
 import json
 import os
 import shutil
+import sys
 import tempfile
 import time
 import urllib.error
@@ -329,7 +330,7 @@ def _report(root: Path, pins: _PINS, states: Sequence[str]) -> dict[str, Any]:
 
 def _lock_writer(fd: int) -> None:
     """Wait for the cache writer. Closing the file releases the lock."""
-    if os.name == "nt":
+    if sys.platform == "win32":
         import msvcrt
 
         # LK_LOCK waits for ten seconds per attempt. A cold download may
