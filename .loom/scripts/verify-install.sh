@@ -54,6 +54,10 @@ EXIT_DANGLING_LINKS=6
 #       resync-installed.sh prunes retired entries (#14012) but never adds the
 #       files a later release ships, so a file only that script delivered is
 #       Loom-owned, unlisted, and not drift-tracked here (#15745).
+#       An optional "links" map (issue #16391) records the managed directory
+#       symlinks of a linked install (".loom/scripts": {"target": "..."}),
+#       read from install-metadata.json's "installed_links"; it is omitted
+#       entirely for a copy-mode install, whose manifest is unchanged.
 # cmd_verify refuses to compare a manifest whose version != MANIFEST_VERSION
 # and instructs the caller to regenerate, rather than reporting false drift.
 MANIFEST_VERSION=2
@@ -148,6 +152,15 @@ ${BOLD}TRACKED FILE SET:${NC}
     the biome configs) that has no file on disk. Install-once files and the
     runtime denylist below are never flagged for being absent.
 
+    Linked installs (issue #16391): a managed directory delivered as a
+    symlink (.loom/scripts -> /opt/agent-tools/loom/stable/scripts) is
+    recorded in install-metadata.json "installed_links" instead of as files.
+    generate writes it to an optional "links" map in the manifest (so a
+    linked consumer with an empty installed_files still generates), and
+    verify requires each one to be a symlink, to point where it was recorded
+    to point, and not to dangle -- a missing, repointed or dangling link is
+    drift. Files reached through such a link are never hashed or walked.
+
 ${BOLD}NOT TRACKED (runtime/user/merge-target files):${NC}
     .loom/config.json              Local terminal config
     .loom/daemon-state.json        Daemon runtime state
@@ -160,7 +173,8 @@ ${BOLD}NOT TRACKED (runtime/user/merge-target files):${NC}
 
 ${BOLD}EXIT CODES:${NC}
     0    generate succeeded, or verify found no drift
-    1    verify found modified, missing, marker-malformed, or listed-but-absent files
+    1    verify found modified, missing, marker-malformed, or listed-but-absent
+         files, or a broken managed symlink (missing, repointed, dangling)
     2    Invalid arguments
     3    Manifest not found (verify mode)
     4    Environment error (not a git repo, no SHA command)
@@ -268,6 +282,75 @@ parse_installed_files() {
     ' "$metadata_path"
 }
 
+# Parse the "installed_links" array from install-metadata.json (linked
+# installs, issue #16391) into "<path><TAB><target>" lines. Same jq-free awk
+# shape as parse_installed_files; the array is read up to the first "]" after
+# its own "[", so it can never run into a neighbouring field. Absent or empty
+# field (every copy-mode install) -> no output.
+parse_installed_links() {
+    local metadata_path="$1"
+    awk '
+        { buf = buf $0 "\n" }
+        END {
+            idx = index(buf, "\"installed_links\"")
+            if (idx == 0) exit
+            rest = substr(buf, idx)
+            lb = index(rest, "[")
+            if (lb == 0) exit
+            rest = substr(rest, lb + 1)
+            rb = index(rest, "]")
+            if (rb == 0) exit
+            n = split(substr(rest, 1, rb - 1), items, "}")
+            for (i = 1; i <= n; i++) {
+                p = ""; t = ""
+                if (match(items[i], /"path"[[:space:]]*:[[:space:]]*"[^"]*"/)) {
+                    p = substr(items[i], RSTART, RLENGTH)
+                    sub(/^"path"[[:space:]]*:[[:space:]]*"/, "", p)
+                    sub(/"$/, "", p)
+                }
+                if (match(items[i], /"target"[[:space:]]*:[[:space:]]*"[^"]*"/)) {
+                    t = substr(items[i], RSTART, RLENGTH)
+                    sub(/^"target"[[:space:]]*:[[:space:]]*"/, "", t)
+                    sub(/"$/, "", t)
+                }
+                if (p != "") print p "\t" t
+            }
+        }
+    ' "$metadata_path"
+}
+
+# Return 0 when some strict parent component of <root>/<repo-relative path>
+# is a symlink -- i.e. the path is reached through a linked managed directory
+# (issue #16391). Ported from scripts/install/manifest.sh
+# (_has_symlink_ancestor_under); this is a shipped script and cannot source it.
+# <root> itself is never tested.
+has_symlink_ancestor() {
+    local root="$1" rel="$2"
+    rel="${rel#./}"
+    rel="${rel%/}"
+    [[ -n "$rel" && "$rel" != "/" && "$rel" != "." ]] || return 1
+    local parent="${rel%/*}"
+    while [[ "$parent" != "$rel" ]]; do
+        if [[ -L "$root/$parent" ]]; then
+            return 0
+        fi
+        [[ "$parent" == */* ]] || break
+        parent="${parent%/*}"
+    done
+    return 1
+}
+
+# `find` below a walked directory of collect_tracked_files_walk, printing
+# NUL-separated matches. A directory that is itself a symlink (linked install,
+# issue #16391) is never walked: the files behind it belong to the shared host
+# install the link points at, not to this repo's manifest.
+find_under() {
+    local root="$1" dir="$2"
+    shift 2
+    [[ -L "$root/$dir" ]] && return 0
+    find "$root/$dir" "$@" -print0 2>/dev/null || true
+}
+
 # Legacy fallback: hard-coded directory walk (pre-#3450 installs, or when
 # install-metadata.json is absent/empty). This is the historical behavior and
 # intentionally still captures .claude/agents/*.md by glob — it is only reached
@@ -279,27 +362,27 @@ collect_tracked_files_walk() {
     # .loom/roles/*.md and *.json
     while IFS= read -r -d '' f; do
         files+=("${f#"$root"/}")
-    done < <(find "$root/.loom/roles" -maxdepth 1 -type f \( -name "*.md" -o -name "*.json" \) -print0 2>/dev/null || true)
+    done < <(find_under "$root" .loom/roles -maxdepth 1 -type f \( -name "*.md" -o -name "*.json" \))
 
     # .loom/scripts/* (recursive, all files)
     while IFS= read -r -d '' f; do
         files+=("${f#"$root"/}")
-    done < <(find "$root/.loom/scripts" -type f -print0 2>/dev/null || true)
+    done < <(find_under "$root" .loom/scripts -type f)
 
     # .loom/docs/*
     while IFS= read -r -d '' f; do
         files+=("${f#"$root"/}")
-    done < <(find "$root/.loom/docs" -type f -print0 2>/dev/null || true)
+    done < <(find_under "$root" .loom/docs -type f)
 
     # .claude/commands/loom/*.md
     while IFS= read -r -d '' f; do
         files+=("${f#"$root"/}")
-    done < <(find "$root/.claude/commands/loom" -maxdepth 1 -type f -name "*.md" -print0 2>/dev/null || true)
+    done < <(find_under "$root" .claude/commands/loom -maxdepth 1 -type f -name "*.md")
 
     # .claude/agents/*.md
     while IFS= read -r -d '' f; do
         files+=("${f#"$root"/}")
-    done < <(find "$root/.claude/agents" -maxdepth 1 -type f -name "*.md" -print0 2>/dev/null || true)
+    done < <(find_under "$root" .claude/agents -maxdepth 1 -type f -name "*.md")
 
     # .claude/settings.json
     if [[ -f "$root/.claude/settings.json" ]]; then
@@ -356,6 +439,12 @@ collect_tracked_files_walk() {
 # .claude/agents/anvil-*.md) never enter the manifest. Falls back to the legacy
 # directory walk (with a warning) when the metadata is absent or yields no
 # usable entries.
+#
+# Linked install (issue #16391): an installed_files entry reached through a
+# symlinked managed directory is skipped -- `[[ -f ]]` is TRUE through the
+# link, and hashing would read the host install's copy. When the metadata
+# records managed links ("installed_links"), an empty file set is a final
+# answer (the links are what `verify` checks), not a pre-#3450 install to walk.
 collect_tracked_files() {
     local root="$1"
     local metadata_path="$root/.loom/install-metadata.json"
@@ -371,6 +460,7 @@ collect_tracked_files() {
         while IFS= read -r rel; do
             [[ -z "$rel" ]] && continue
             is_untracked_runtime_file "$rel" && continue
+            has_symlink_ancestor "$root" "$rel" && continue
             # Nothing to hash for an entry with no file; `verify` reports
             # those separately when the path is Loom-shipped (#15714).
             [[ -f "$root/$rel" ]] || continue
@@ -383,11 +473,25 @@ collect_tracked_files() {
         fi
     fi
 
+    if [[ -n "$(collect_tracked_links "$root")" ]]; then
+        return 0
+    fi
+
     # Fallback: metadata missing or empty (pre-#3450 install).
     echo "Warning: .loom/install-metadata.json missing or has no installed_files;" \
-         "falling back to legacy directory walk (pre-#3450 install?)." \
-         "Sibling-installer files may be captured; re-run install to refresh metadata." >&2
+          "falling back to legacy directory walk (pre-#3450 install?)." \
+          "Sibling-installer files may be captured; re-run install to refresh metadata." >&2
     collect_tracked_files_walk "$root"
+}
+
+# Collect the managed directory symlinks a linked install recorded
+# (issue #16391) as "<path><TAB><target>" lines, in file order. Empty for
+# every copy-mode install (no "installed_links" field).
+collect_tracked_links() {
+    local root="$1"
+    local metadata_path="$root/.loom/install-metadata.json"
+    [[ -f "$metadata_path" ]] || return 0
+    parse_installed_links "$metadata_path"
 }
 
 # ----------------------------------------------------------------------------
@@ -497,7 +601,11 @@ resolve_link_target() {
 
     # A directory target is satisfied if anything lives beneath it.
     if [[ -d "$resolved" ]]; then
-        [[ -n "$(find "$resolved" -type f -print -quit 2>/dev/null)" ]]
+        # `-L` (issue #16391): a managed directory reached through a symlink
+        # (linked install) is a directory to the shell but a symlink to `find`,
+        # which without -L reports the link itself and descends into nothing --
+        # so every directory target behind a link read as dangling.
+        [[ -n "$(find -L "$resolved" -type f -print -quit 2>/dev/null)" ]]
         return $?
     fi
 
@@ -660,7 +768,14 @@ cmd_generate() {
     local tracked_files
     tracked_files=$(collect_tracked_files "$root")
 
-    if [[ -z "$tracked_files" ]]; then
+    # Collect the managed directory symlinks of a linked install (issue
+    # #16391); empty for every copy-mode install.
+    local tracked_links
+    tracked_links=$(collect_tracked_links "$root")
+
+    # A linked consumer may legitimately have no hashable file at all (an
+    # empty installed_files), so only "no files AND no links" is an error.
+    if [[ -z "$tracked_files" && -z "$tracked_links" ]]; then
         echo "Error: No tracked files found. Is Loom installed?" >&2
         exit $EXIT_ENV_ERROR
     fi
@@ -736,8 +851,27 @@ cmd_generate() {
             printf '    }'
         done <<< "$tracked_files"
 
-        printf '\n  }\n'
-        printf '}\n'
+        printf '\n  }'
+        # Linked install (issue #16391): an optional "links" map after "files".
+        # Omitted entirely when empty, so a copy-mode manifest is byte-for-byte
+        # what it was.
+        if [[ -n "$tracked_links" ]]; then
+            printf ',\n  "links": {\n'
+            local first_link=true link_path link_target json_path json_target
+            while IFS=$'\t' read -r link_path link_target; do
+                [[ -z "$link_path" ]] && continue
+                if [[ "$first_link" == "true" ]]; then
+                    first_link=false
+                else
+                    printf ',\n'
+                fi
+                json_path=$(printf '%s' "$link_path" | sed 's/\\/\\\\/g; s/"/\\"/g')
+                json_target=$(printf '%s' "$link_target" | sed 's/\\/\\\\/g; s/"/\\"/g')
+                printf '    "%s": {\n      "target": "%s"\n    }' "$json_path" "$json_target"
+            done <<< "$tracked_links"
+            printf '\n  }'
+        fi
+        printf '\n}\n'
     } > "$tmp_path"
 
     # Atomic write
@@ -746,6 +880,9 @@ cmd_generate() {
     if [[ "$quiet" != "true" ]]; then
         echo -e "${GREEN}Manifest generated: .loom/manifest.json${NC}"
         echo -e "  Files tracked: ${BOLD}$file_count${NC}"
+        if [[ -n "$tracked_links" ]]; then
+            echo -e "  Links tracked: ${BOLD}$(printf '%s\n' "$tracked_links" | wc -l | tr -d '[:space:]')${NC} (managed directory symlinks)"
+        fi
         echo -e "  Generated at: $generated_at"
     fi
 
@@ -884,19 +1021,62 @@ cmd_verify() {
             [[ -z "$shipped_rel" ]] && continue
             is_untracked_runtime_file "$shipped_rel" && continue
             is_loom_shipped_path "$shipped_rel" || continue
+            # Delivered through a managed link (issue #16391): the link is
+            # checked below, as a link -- never as a file reached through it.
+            has_symlink_ancestor "$root" "$shipped_rel" && continue
             [[ -f "$root/$shipped_rel" ]] && continue
             uninstalled+=("$shipped_rel")
         done < <(parse_installed_files "$metadata_path")
     fi
 
+    # Managed directory symlinks (linked install, issue #16391). Every link
+    # `generate` recorded must be a symlink, point where it was recorded to
+    # point, and not dangle: `[[ -e ]]` follows the link, so a dangling one
+    # fails it even though `[[ -L ]]` passes. Any link install-metadata.json
+    # still records but the manifest does not carry is checked for presence
+    # too, so a deleted link is reported even before the manifest is
+    # regenerated. Entries are "<path>|<problem>|<expected target>|<actual>".
+    local link_failures=()
+    local manifest_link_paths
+    manifest_link_paths=$(jq -r '.links // {} | keys[]' "$manifest_path" 2>/dev/null || true)
+    local link_path link_expected link_actual
+    while IFS=$'\t' read -r link_path link_expected; do
+        [[ -z "$link_path" ]] && continue
+        if [[ ! -L "$root/$link_path" ]]; then
+            if [[ -e "$root/$link_path" ]]; then
+                link_failures+=("$link_path|replaced by a real path (no longer a symlink)|$link_expected|-")
+            else
+                link_failures+=("$link_path|missing (no symlink on disk)|$link_expected|-")
+            fi
+            continue
+        fi
+        link_actual=$(readlink "$root/$link_path")
+        if [[ "$link_actual" != "$link_expected" ]]; then
+            link_failures+=("$link_path|repointed (readlink target differs)|$link_expected|$link_actual")
+            continue
+        fi
+        if [[ ! -e "$root/$link_path" ]]; then
+            link_failures+=("$link_path|dangling (target does not exist)|$link_expected|$link_actual")
+        fi
+    done < <(jq -r '.links // {} | to_entries[] | "\(.key)\t\(.value.target)"' "$manifest_path" 2>/dev/null || true)
+    while IFS=$'\t' read -r link_path link_expected; do
+        [[ -z "$link_path" ]] && continue
+        # Already checked above when the manifest carries it.
+        grep -Fxq -- "$link_path" <<< "$manifest_link_paths" && continue
+        if [[ ! -L "$root/$link_path" ]]; then
+            link_failures+=("$link_path|missing (no symlink on disk; not in manifest yet)|$link_expected|-")
+        fi
+    done < <(collect_tracked_links "$root")
+
     local modified_count=${#modified_files[@]}
     local missing_count=${#missing_files[@]}
     local marker_integrity_count=${#marker_integrity_failures[@]}
     local uninstalled_count=${#uninstalled[@]}
+    local link_failure_count=${#link_failures[@]}
     local status="ok"
     local exit_code=$EXIT_OK
 
-    if [[ $modified_count -gt 0 ]] || [[ $missing_count -gt 0 ]] || [[ $marker_integrity_count -gt 0 ]] || [[ $uninstalled_count -gt 0 ]]; then
+    if [[ $modified_count -gt 0 ]] || [[ $missing_count -gt 0 ]] || [[ $marker_integrity_count -gt 0 ]] || [[ $uninstalled_count -gt 0 ]] || [[ $link_failure_count -gt 0 ]]; then
         status="drift"
         exit_code=$EXIT_DRIFT
     fi
@@ -996,6 +1176,29 @@ cmd_verify() {
                 done
                 printf '\n  '
             fi
+            printf '],\n'
+
+            # Broken managed symlinks array (issue #16391).
+            printf '  "links": ['
+            if [[ $link_failure_count -gt 0 ]]; then
+                local first=true
+                for entry in "${link_failures[@]}"; do
+                    IFS='|' read -r path problem exp act <<< "$entry"
+                    if [[ "$first" == "true" ]]; then
+                        first=false
+                        printf '\n'
+                    else
+                        printf ',\n'
+                    fi
+                    printf '    {\n'
+                    printf '      "path": "%s",\n' "$path"
+                    printf '      "problem": "%s",\n' "$problem"
+                    printf '      "expected_target": "%s",\n' "$exp"
+                    printf '      "actual_target": "%s"\n' "$act"
+                    printf '    }'
+                done
+                printf '\n  '
+            fi
             printf ']\n'
             printf '}\n'
             ;;
@@ -1021,6 +1224,9 @@ cmd_verify() {
             fi
             if [[ $uninstalled_count -gt 0 ]]; then
                 echo -e "  UNINSTALLED: ${RED}$uninstalled_count installed_files entries name no file${NC}"
+            fi
+            if [[ $link_failure_count -gt 0 ]]; then
+                echo -e "  LINKS:     ${RED}$link_failure_count managed symlink(s) broken${NC}"
             fi
 
             if [[ $modified_count -gt 0 ]]; then
@@ -1066,11 +1272,25 @@ cmd_verify() {
                 echo "Fix: ./.loom/scripts/resync-installed.sh restores a file still shipped and prunes an entry retired upstream."
             fi
 
+            if [[ $link_failure_count -gt 0 ]]; then
+                echo ""
+                echo "Broken managed directory symlinks (linked install):"
+                local entry
+                for entry in "${link_failures[@]}"; do
+                    local path problem exp act
+                    IFS='|' read -r path problem exp act <<< "$entry"
+                    echo -e "  ${RED}$path${NC}: $problem"
+                    [[ -n "$exp" && "$exp" != "-" ]] && echo "    recorded target: $exp"
+                    [[ -n "$act" && "$act" != "-" ]] && echo "    actual target:   $act"
+                done
+                echo "Fix: re-run the linked install so the link is recreated where it was recorded to point."
+            fi
+
             echo ""
             if [[ "$status" == "ok" ]]; then
                 echo -e "Status: ${GREEN}ALL FILES MATCH${NC}"
             else
-                echo -e "Status: ${RED}DRIFT DETECTED${NC} ($modified_count modified, $missing_count missing, $marker_integrity_count marker issue(s), $uninstalled_count uninstalled)"
+                echo -e "Status: ${RED}DRIFT DETECTED${NC} ($modified_count modified, $missing_count missing, $marker_integrity_count marker issue(s), $uninstalled_count uninstalled, $link_failure_count broken link(s))"
             fi
             ;;
 

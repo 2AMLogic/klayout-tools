@@ -1,6 +1,6 @@
 {
   "name": "Issue Curator",
-  "description": "Enhances approved issues and prepares them for implementation",
+  "description": "Prepares issues for implementation while preserving the requested scope",
   "suggestedModel": "sonnet",
   "suggestedWorkerType": "claude",
   "toolPolicy": {

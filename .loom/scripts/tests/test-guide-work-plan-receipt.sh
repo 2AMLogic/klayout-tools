@@ -52,15 +52,15 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-# guide.md is shipped (installed at .claude/commands/loom/guide.md), so
+# guide.md is shipped (installed at .claude/commands/loom/guide-documents.md), so
 # resolve it the way each layout actually lays it out: the installed path
 # first (consumer repos, and Loom's own dogfooded checkout), falling back
 # to the defaults/ source-tree path (a bare source checkout with no
 # .claude/commands/loom/ copy yet). See issue #6194 / #6241.
-if [[ -f "$REPO_ROOT/.claude/commands/loom/guide.md" ]]; then
-    GUIDE_MD="$REPO_ROOT/.claude/commands/loom/guide.md"
+if [[ -f "$REPO_ROOT/.claude/commands/loom/guide-documents.md" ]]; then
+    GUIDE_MD="$REPO_ROOT/.claude/commands/loom/guide-documents.md"
 else
-    GUIDE_MD="$REPO_ROOT/defaults/.claude/commands/loom/guide.md"
+    GUIDE_MD="$REPO_ROOT/defaults/.claude/commands/loom/guide-documents.md"
 fi
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/assert.sh"
@@ -402,10 +402,10 @@ echo "Test 7: the loom-guide SKILL.md mirror carries the receipt contract"
 # Same installed-first resolution as guide.md above: the skill mirror ships
 # under defaults/, and a consumer repo's installed copy (if it has one) sits
 # at .agents/skills/. Neither layout present -> nothing to assert here.
-if [[ -f "$REPO_ROOT/.agents/skills/loom-guide/SKILL.md" ]]; then
-    SKILL_MD="$REPO_ROOT/.agents/skills/loom-guide/SKILL.md"
-elif [[ -f "$REPO_ROOT/defaults/.agents/skills/loom-guide/SKILL.md" ]]; then
-    SKILL_MD="$REPO_ROOT/defaults/.agents/skills/loom-guide/SKILL.md"
+if [[ -f "$REPO_ROOT/.agents/skills/loom-guide-documents/SKILL.md" ]]; then
+    SKILL_MD="$REPO_ROOT/.agents/skills/loom-guide-documents/SKILL.md"
+elif [[ -f "$REPO_ROOT/defaults/.agents/skills/loom-guide-documents/SKILL.md" ]]; then
+    SKILL_MD="$REPO_ROOT/defaults/.agents/skills/loom-guide-documents/SKILL.md"
 else
     echo "SKIP: no loom-guide SKILL.md mirror in this layout" >&2
     SKILL_MD=""

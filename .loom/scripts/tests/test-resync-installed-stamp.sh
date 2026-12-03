@@ -587,6 +587,51 @@ else
     fail "(#14222) bash-3.2 guard: expected >=2 tr '[:upper:]' '[:lower:]' lower-casings in resync-installed.sh, found $(grep -cF "tr '[:upper:]' '[:lower:]'" "$SCRIPT")"
 fi
 
+# --- bash 3.2 sweep over EVERY defaults/scripts shell file (#16146) ------------
+# The #14222 guard above scans resync-installed.sh only; the three live `${var,,}`
+# #16146 fixed sat in two OTHER scripts. case_modifier_hits <file> prints the live
+# `${var,,}` / `${var^^}` lines with their original line numbers: comment lines
+# (first non-blank char `#`) are dropped and an escaped `\$` is literal text, so
+# prose and PASS messages that only NAME the hazard are not hits. The controls
+# are built with printf so this file never carries a live modifier itself.
+echo ""
+echo "Test group: no bash-4+ case-modifier expansion in any defaults/scripts/**/*.sh (#16146)"
+case_modifier_hits() {
+    grep -nE '(^|[^\\])\$\{[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?(,,|\^\^)\}' "$1" | grep -vE '^[0-9]+:[[:space:]]*#'
+}
+CTL_DIR="$WORKDIR/case-modifier-controls"
+mkdir -p "$CTL_DIR"
+printf 'x="${OUT%s}"\n' ',,' > "$CTL_DIR/live.sh"
+printf 'y="${MAP[k]%s}"\n' '^^' >> "$CTL_DIR/live.sh"
+printf '# prose: ${var%s} is bash 4+\necho "escaped: \\${var%s}"\n' ',,' ',,' > "$CTL_DIR/literal.sh"
+CTL_LIVE_HITS="$(case_modifier_hits "$CTL_DIR/live.sh" | wc -l | tr -d ' ')"
+CTL_LITERAL_HITS="$(case_modifier_hits "$CTL_DIR/literal.sh" | tr '\n' ';')"
+if [[ "$CTL_LIVE_HITS" == 2 && -z "$CTL_LITERAL_HITS" ]]; then
+    pass "(#16146) sweep self-check: a live \${var,,}/\${var^^} is a hit; a comment line and an escaped \$ are not"
+else
+    fail "(#16146) sweep self-check: live hits=$CTL_LIVE_HITS (want 2), comment/escaped hits='$CTL_LITERAL_HITS' (want none)"
+fi
+SWEEP_ROOT="$(cd "$HELPERS_DIR" && pwd -P)"
+SWEEP_SCANNED=0
+SWEEP_NAMES=" "
+SWEEP_HITS=""
+while IFS= read -r -d '' f; do
+    SWEEP_SCANNED=$((SWEEP_SCANNED + 1))
+    SWEEP_NAMES+="$(basename "$f") "
+    hits="$(case_modifier_hits "$f" | head -5 | tr '\n' ';')"
+    [[ -n "$hits" ]] && SWEEP_HITS+="${f#"$SWEEP_ROOT"/}: $hits "
+done < <(find "$SWEEP_ROOT" -type f -name '*.sh' -print0)
+if [[ "$SWEEP_SCANNED" -gt 0 && "$SWEEP_NAMES" == *" test-resync-installed-stamp.sh "* ]]; then
+    pass "(#16146) sweep enumerated $SWEEP_SCANNED shell files under defaults/scripts (tests/ included)"
+else
+    fail "(#16146) sweep enumerated $SWEEP_SCANNED shell files under defaults/scripts; expected this test file among them"
+fi
+if [[ -z "$SWEEP_HITS" ]]; then
+    pass "(#16146) bash-3.2 sweep: no live \${var,,}/\${var^^} case modifier in any defaults/scripts/**/*.sh"
+else
+    fail "(#16146) bash-3.2 sweep: bash-4+ case-modifier expansions remain: $SWEEP_HITS"
+fi
+
 echo ""
 echo "Test group 15: no-answer forge lookup preserves tracked loom_source_remote on owner-only diff (#16127)"
 # run_tracked_remote_case <name> <tracked|__ABSENT__> <origin> <gh-stdout> <gh-exit>:

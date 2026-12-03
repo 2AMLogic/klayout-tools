@@ -2423,14 +2423,15 @@ kill notification:
 **Loom's own internal precedent for this pattern** (worked examples, not a
 reusable shared primitive external callers can import — they solve Loom's own
 coordination problems, not a general-purpose external-mutex library):
-- `heartbeat_claim` (`loom-daemon/src/activity/claims.rs`, wired into the IPC
-  layer at `loom-daemon/src/ipc.rs:2712-2741`) keeps the `issue_claims` table's
-  `last_heartbeat` column current for a live claim holder; `claim_issue` in the
-  same file breaks a claim as stale only when `age_secs > stale_threshold` at
-  the moment of the **next acquire attempt** — the "on next acquire, not
-  scheduled" half of the pattern above, which is exactly why a resource nobody
-  else ever tries to (re-)claim can stay stale-held indefinitely under this
-  model alone.
+- `claim_issue` (`loom-daemon/src/script_helpers/claim.rs:157`, the writer
+  behind `loom-daemon claim`) breaks an existing claim as stale — an expired
+  `expires_at` or a heartbeat gone stale, via `claim_is_expired` /
+  `claim_is_abandoned` (`loom-daemon/src/worktree_ops/claim_file.rs`) — only
+  when the **next acquire attempt** finds the lock directory already present:
+  the "on next acquire, not scheduled" half of the pattern above, which is
+  exactly why a resource nobody else ever tries to (re-)claim can stay
+  stale-held indefinitely under this model alone. (The SQLite `issue_claims`
+  registry once cited here was retired in #15410.)
 - The scheduled-reaper half is now the forge lease record
   ([`lease-record.md`](lease-record.md)): a lease expires by its own
   forge-assigned `updated_at`, and a still-live holder renews it. (The safehouse

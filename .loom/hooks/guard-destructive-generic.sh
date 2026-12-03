@@ -51,46 +51,72 @@
 # diagnostics, and results in an "allow" decision to prevent infinite retry
 # loops in Claude Code.
 
-# Determine log directory relative to this script's location
+# This script's own location: only to source the shared libs alongside it
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd 2>/dev/null || echo ".")"
 
-# Runtime log directory (#7882). At runtime SCRIPT_DIR is the INSTALLED hook's
-# own directory (.loom/hooks/), so ../logs is .loom/logs — the intended target.
+# Runtime log directory (#7882, #16394) — identical resolution in
+# guard-destructive-generic.sh, guard-loom-workflow.sh and
+# guard-readonly-dirs.sh, deliberately kept in lockstep so all three always
+# write to the same place: the CONSUMER's .loom/logs, never a path derived
+# from this script's own location. Under the linked install mode `.loom/hooks`
+# is a symlink into a read-only host install, so `${SCRIPT_DIR}/../logs` would
+# be a write into the link root; and a destination that depends on which copy
+# of the script ran is how live telemetry once landed in defaults/logs/ (#7882).
 #
-# But this file is ALSO invoked directly from its SOURCE location in the Loom
-# repo (defaults/hooks/) — by the tests/hooks suites, and by anyone manually
-# exercising the guard. There ../logs would be defaults/logs, i.e. runtime
-# telemetry deposited inside the VENDORED tree that is copy-installed into every
-# consumer repo and scanned by scripts/check-vendored-private-refs.sh — which
-# produced false CI failures on long-lived checkouts. So when the parent
-# directory is literally `defaults`, redirect to the repo's own .loom/logs
-# instead: the log destination must not depend on which copy of the script ran.
+#   1. LOOM_PROJECT_ROOT  — set by hook-wiring.sh and the settings.json
+#                           launcher; already worktree-aware.
+#   2. CLAUDE_PROJECT_DIR — exported by Claude Code.
+#   3. neither            — HOOK_LOG_DIR stays empty here and is resolved by
+#                           _loom_hook_log_dir() on the first log write: the
+#                           #3687 read-only fast path exits before REPO_ROOT
+#                           is resolved and never logs, so its fork budget is
+#                           untouched.
 #
-# Pure parameter expansion (no subshells): this runs on every hook invocation,
-# including ahead of the #3687 read-only fast path, so it must stay fork-free.
-_LOOM_HOOK_PARENT="${SCRIPT_DIR%/*}"
-if [[ "${_LOOM_HOOK_PARENT##*/}" == "defaults" ]]; then
-    HOOK_LOG_DIR="${_LOOM_HOOK_PARENT%/*}/.loom/logs"
-else
-    HOOK_LOG_DIR="${SCRIPT_DIR}/../logs"
+# Pure parameter expansion (no subshells) at this top level.
+HOOK_LOG_DIR=""
+if [[ -n "${LOOM_PROJECT_ROOT:-}" ]]; then
+    HOOK_LOG_DIR="$LOOM_PROJECT_ROOT/.loom/logs"
+elif [[ -n "${CLAUDE_PROJECT_DIR:-}" ]]; then
+    HOOK_LOG_DIR="$CLAUDE_PROJECT_DIR/.loom/logs"
 fi
 
-HOOK_ERROR_LOG="${HOOK_LOG_DIR}/hook-errors.log"
+# Resolve HOOK_LOG_DIR on first use when no env var named the consumer root.
+# `<common-dir>/..` is the MAIN checkout even from inside a linked worktree;
+# the substitution is emptiness-tested BEFORE the `cd` (an empty one would make
+# `cd /..` succeed at `/`). Never derives a path from SCRIPT_DIR. Returns 0.
+_loom_hook_log_dir() {
+    if [[ -z "$HOOK_LOG_DIR" ]]; then
+        local d=""
+        d="$(git rev-parse --git-common-dir 2>/dev/null)" || d=""
+        if [[ -n "$d" ]]; then
+            d="$(cd "$d/.." 2>/dev/null && pwd)" || d=""
+        fi
+        if [[ -n "$d" ]]; then
+            HOOK_LOG_DIR="$d/.loom/logs"
+        elif [[ -d "$PWD/.loom" ]]; then
+            HOOK_LOG_DIR="$PWD/.loom/logs"
+        else
+            HOOK_LOG_DIR="${HOME:-/tmp}/.loom/logs"
+        fi
+    fi
+    return 0
+}
 
-# Decision telemetry log (issue #3771) — a SEPARATE JSONL file from
-# HOOK_ERROR_LOG, in the same HOOK_LOG_DIR, so this resolves to
+# Decision telemetry log (issue #3771) — a SEPARATE JSONL file from the hook
+# error log, in the same HOOK_LOG_DIR, so this resolves to
 # .loom/logs/guard-decisions.log in a real install.
 # LOOM_GUARD_DECISION_LOG_FILE overrides the path (a test seam; also lets an
 # operator point the log elsewhere). Off by default — see
 # decision_log_enabled() below.
-DECISION_LOG="${LOOM_GUARD_DECISION_LOG_FILE:-${HOOK_LOG_DIR}/guard-decisions.log}"
+DECISION_LOG="${LOOM_GUARD_DECISION_LOG_FILE:-}"
 
 # Log a diagnostic error message (best-effort, never fails the script)
 log_hook_error() {
     local msg="$1"
     # Ensure log directory exists
-    mkdir -p "$(dirname "$HOOK_ERROR_LOG")" 2>/dev/null || true
-    echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] [guard-destructive] $msg" >> "$HOOK_ERROR_LOG" 2>/dev/null || true
+    _loom_hook_log_dir
+    mkdir -p "$HOOK_LOG_DIR" 2>/dev/null || true
+    echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] [guard-destructive] $msg" >> "$HOOK_LOG_DIR/hook-errors.log" 2>/dev/null || true
 }
 
 # =============================================================================
@@ -150,6 +176,10 @@ log_guard_decision() {
         '{ts:$ts, decision:$decision, pattern:$pattern, tier:$tier, command:$command}' \
         2>/dev/null) || return 0
     [[ -n "$line" ]] || return 0
+    if [[ -z "$DECISION_LOG" ]]; then
+        _loom_hook_log_dir
+        DECISION_LOG="$HOOK_LOG_DIR/guard-decisions.log"
+    fi
     mkdir -p "$(dirname "$DECISION_LOG")" 2>/dev/null || true
     # Group the append so a FAILED >> redirection (unwritable/nonexistent dir)
     # has its bash-level error caught by the group's stderr redirect too — a bare
@@ -1804,18 +1834,32 @@ resolve_default_branch() {
 # span visible exactly as before, so this only ever narrows a false positive
 # -- it never widens a deny into an allow on live substitution.
 # =============================================================================
+# =============================================================================
+# Per-character access is by ARRAY, never substr(str, i, 1). The one-true-awk
+# makes every substr() walk the string -- u8_char2byte from its start, then
+# u8_strlen over all of it (upstream d322b2b 2022-05-31 and 56dbbc2
+# 2023-10-28) -- so a substr-per-character walk is O(n^2) there: 0.04 s per
+# 40 KB on 20200816 (Apple awk's lineage), 6 s on 20251225 and every later
+# build, in every locale. gawk and mawk index in O(1). split() with an empty
+# separator is one O(n) pass on every awk the fleet runs and yields exactly
+# what substr(s, i, 1) yields (byte-for-byte on all of them, in byte and UTF-8
+# mode, newlines and control bytes included); its count equals length(s) on
+# each. The array is a LOCAL of each walker: has_live_subst runs on substrings
+# of s from inside qsplit's loop, and a shared global would be clobbered
+# under that (#16267).
 _HASLIVESUBST_AWK='
-function has_live_subst(str,    i, c, bs) {
+function has_live_subst(str,    i, c, bs, n, C) {
     bs = 0
-    for (i = 1; i <= length(str); i++) {
-        c = substr(str, i, 1)
+    n = split(str, C, "")
+    for (i = 1; i <= n; i++) {
+        c = C[i]
         if (c == "\\") {
             bs++
             continue
         }
         if (bs % 2 == 0) {
             if (c == "`") return 1
-            if (c == "$" && substr(str, i + 1, 1) == "(") return 1
+            if (c == "$" && i < n && C[i + 1] == "(") return 1
         }
         bs = 0
     }
@@ -1977,17 +2021,35 @@ function has_live_subst(str,    i, c, bs) {
 # also records that operator in the global qsplit_op[k] (k = 1..qsplit_nops,
 # reset per call), so qsplit_op[k] is the operator BETWEEN output segments k
 # and k+1. Callers that ignore it are unaffected; parse_force_ops() reads it.
+#
+# `&>` / `&>>` IS A REDIRECTION, NOT A SEPARATOR (#16203). bash reads `cmd &>f`
+# and `cmd &>>f` as ONE simple command with a combined stdout+stderr redirect;
+# only an `&` NOT immediately followed by `>` is the background operator (so
+# `cmd & >f`, with a space, really is `&`; `2>&1` never reached this branch,
+# its `&` is followed by `1`; and `&&>` still splits as `&&` because that test
+# runs first -- bash's longest-operator read). Splitting on it recorded a `&`
+# op, which every qsplit_op reader treats as a child-shell boundary, so
+# `cd /usr && f() ( rm -f x ) &>/dev/null && f` dropped the cd link and judged
+# the relative rm against the session cwd (allow) while the `>`-redirect twin
+# denied. Not splitting REMOVES a boundary -- the fail-OPEN direction in
+# general, like #8166 above -- but it is the correct parse, and the measured
+# flips on the 20-suite corpus were allow -> deny only (the rm-scope cd link;
+# the other readers at the cdpwd capture, pcm_text and sql_ddl_exec_match were
+# verdict-identical). One consumer needed to learn the shape: rm_command_text()
+# lists the redirections allowed after a subshell close, and without `&>>?`
+# there the `)` leaked in as a phantom operand and falsely denied an ephemeral
+# target under a cd'd directory.
 # =============================================================================
 _QSPLIT_AWK="$_HASLIVESUBST_AWK"'
-function qsplit(s, join_lines_only,   out, n, i, c, j, qc, ci, inner, SQ, DQ, k, ch, scanfrom, bs, bk) {
+function qsplit(s, join_lines_only,   out, n, i, c, j, qc, ci, inner, SQ, DQ, k, ch, scanfrom, bs, bk, C) {
     SQ = sprintf("%c", 39)   # single quote
     DQ = sprintf("%c", 34)   # double quote
     out = ""
     qsplit_nops = 0
-    n = length(s)
+    n = split(s, C, "")      # C[i] is character i of s; see the note above _HASLIVESUBST_AWK (#16267)
     i = 1
     while (i <= n) {
-        c = substr(s, i, 1)
+        c = C[i]
         if (c == DQ || c == SQ) {
             qc = c
             ci = 0
@@ -1995,7 +2057,7 @@ function qsplit(s, join_lines_only,   out, n, i, c, j, qc, ci, inner, SQ, DQ, k,
             while (1) {
                 ci = 0
                 for (j = scanfrom; j <= n; j++) {
-                    if (substr(s, j, 1) != qc) continue
+                    if (C[j] != qc) continue
                     if (qc == DQ) {
                         # ESCAPED CLOSING QUOTE (#8166 -- see the header
                         # comment above for the measured fail-OPEN this
@@ -2022,7 +2084,7 @@ function qsplit(s, join_lines_only,   out, n, i, c, j, qc, ci, inner, SQ, DQ, k,
                         # fail-open direction, for no correctness gain).
                         bs = 0
                         bk = j - 1
-                        while (bk > i && substr(s, bk, 1) == "\\") { bs++; bk-- }
+                        while (bk > i && C[bk] == "\\") { bs++; bk-- }
                         if (bs % 2 == 1) continue
                     }
                     ci = j; break
@@ -2041,7 +2103,7 @@ function qsplit(s, join_lines_only,   out, n, i, c, j, qc, ci, inner, SQ, DQ, k,
                 # word and any `;`/`&`/`|`/`$(`/backtick embedded inside a
                 # later chained span is judged in the correct (still-quoted)
                 # context rather than treated as if the word already ended.
-                if (qc == SQ && ci + 3 <= n && substr(s, ci + 1, 1) == "\\" && substr(s, ci + 2, 1) == SQ && substr(s, ci + 3, 1) == SQ) {
+                if (qc == SQ && ci + 3 <= n && C[ci + 1] == "\\" && C[ci + 2] == SQ && C[ci + 3] == SQ) {
                     scanfrom = ci + 4
                     continue
                 }
@@ -2092,14 +2154,15 @@ function qsplit(s, join_lines_only,   out, n, i, c, j, qc, ci, inner, SQ, DQ, k,
             out = out c   # the opening quote, emitted literally
             k = i + 1
             while (k < ci) {
-                ch = substr(s, k, 1)
+                ch = C[k]
                 if (ch == ";") { out = out "\n"; qsplit_op[++qsplit_nops] = ";"; k++; continue }
                 if (ch == "&") {
-                    if (substr(s, k + 1, 1) == "&") { out = out "\n"; qsplit_op[++qsplit_nops] = "&&"; k += 2; continue }
+                    if (C[k + 1] == "&") { out = out "\n"; qsplit_op[++qsplit_nops] = "&&"; k += 2; continue }
+                    if (C[k + 1] == ">") { out = out ch; k++; continue }   # &> / &>> redirection (#16203, see header)
                     out = out "\n"; qsplit_op[++qsplit_nops] = "&"; k++; continue
                 }
                 if (ch == "|") {
-                    if (substr(s, k + 1, 1) == "|") { out = out "\n"; qsplit_op[++qsplit_nops] = "||"; k += 2; continue }
+                    if (C[k + 1] == "|") { out = out "\n"; qsplit_op[++qsplit_nops] = "||"; k += 2; continue }
                     out = out "\n"; qsplit_op[++qsplit_nops] = "|"; k++; continue
                 }
                 out = out ch
@@ -2109,7 +2172,7 @@ function qsplit(s, join_lines_only,   out, n, i, c, j, qc, ci, inner, SQ, DQ, k,
             i = ci + 1
             continue
         }
-        if (c == "\\" && i < n && substr(s, i + 1, 1) == "\\") {
+        if (c == "\\" && i < n && C[i + 1] == "\\") {
             # BACKSLASH PARITY (#7978 -- MUST stay immediately above the
             # continuation branch below). An escaped literal backslash: emit
             # BOTH bytes and consume BOTH, so the second one can never be
@@ -2127,11 +2190,11 @@ function qsplit(s, join_lines_only,   out, n, i, c, j, qc, ci, inner, SQ, DQ, k,
             # even/odd backslash-parity scan has_live_subst() (line ~1539,
             # #7498) already performs for the same reason: only a backslash
             # preceded by an EVEN number of backslashes is itself live.
-            out = out c substr(s, i + 1, 1)
+            out = out c C[i + 1]
             i += 2
             continue
         }
-        if (c == "\\" && i < n && (substr(s, i + 1, 1) == DQ || substr(s, i + 1, 1) == SQ)) {
+        if (c == "\\" && i < n && (C[i + 1] == DQ || C[i + 1] == SQ)) {
             # ESCAPED QUOTE (#8025 -- MUST stay BELOW the `\\` pair branch
             # directly above, so backslash parity is already settled by the
             # time this is reached). Only a backslash with EVEN parity behind
@@ -2163,11 +2226,11 @@ function qsplit(s, join_lines_only,   out, n, i, c, j, qc, ci, inner, SQ, DQ, k,
             # emitted, nothing is elided), so qsplit()'"'"'s verbatim-value
             # contract -- depended on by extract_rm_targets()/
             # parse_force_ops() -- is unchanged.
-            out = out c substr(s, i + 1, 1)
+            out = out c C[i + 1]
             i += 2
             continue
         }
-        if (c == "\\" && i < n && substr(s, i + 1, 1) == "\n") {
+        if (c == "\\" && i < n && C[i + 1] == "\n") {
             # Unquoted line continuation (see header comment above): the real
             # shell deletes BOTH the backslash and the newline and joins the
             # two physical lines into one logical command -- so this emits
@@ -2186,11 +2249,12 @@ function qsplit(s, join_lines_only,   out, n, i, c, j, qc, ci, inner, SQ, DQ, k,
         if (join_lines_only) { out = out c; i++; continue }
         if (c == ";") { out = out "\n"; qsplit_op[++qsplit_nops] = ";"; i++; continue }
         if (c == "&") {
-            if (i < n && substr(s, i + 1, 1) == "&") { out = out "\n"; qsplit_op[++qsplit_nops] = "&&"; i += 2; continue }
+            if (i < n && C[i + 1] == "&") { out = out "\n"; qsplit_op[++qsplit_nops] = "&&"; i += 2; continue }
+            if (i < n && C[i + 1] == ">") { out = out c; i++; continue }   # &> / &>> redirection (#16203, see header)
             out = out "\n"; qsplit_op[++qsplit_nops] = "&"; i++; continue
         }
         if (c == "|") {
-            if (i < n && substr(s, i + 1, 1) == "|") { out = out "\n"; qsplit_op[++qsplit_nops] = "||"; i += 2; continue }
+            if (i < n && C[i + 1] == "|") { out = out "\n"; qsplit_op[++qsplit_nops] = "||"; i += 2; continue }
             out = out "\n"; qsplit_op[++qsplit_nops] = "|"; i++; continue
         }
         out = out c
@@ -2784,12 +2848,12 @@ BEGIN {
 # (a masked-away `>` can only DROP a write target, never invent a new deny).
 # =============================================================================
 _MASKGT_AWK='
-function mask_gt(s,   out, n, i, c, mode, SQ, DQ, MASK, adepth, tdepth, esc, btick, bq) {
+function mask_gt(s,   out, n, i, c, mode, SQ, DQ, MASK, adepth, tdepth, esc, btick, bq, C) {
     SQ = sprintf("%c", 39)    # single quote
     DQ = sprintf("%c", 34)    # double quote
     MASK = sprintf("%c", 1)   # SOH -- placeholder for a quoted/arith-context ">"/"<" (never a real char)
     out = ""
-    n = length(s)
+    n = split(s, C, "")    # C[i] is character i of s (#16267)
     i = 1
     mode = 0     # 0 = unquoted, 1 = single-quoted, 2 = double-quoted
     adepth = 0   # `((...))` arithmetic-context nesting depth (unquoted only)
@@ -2798,7 +2862,7 @@ function mask_gt(s,   out, n, i, c, mode, SQ, DQ, MASK, adepth, tdepth, esc, bti
     btick = 0    # inside an unquoted `...` command substitution (#8211)
     bq = 0       # quote state INSIDE a backtick span, for masking ">" only (#12076): 0 none, 1 single, 2 double
     while (i <= n) {
-        c = substr(s, i, 1)
+        c = C[i]
         if (esc) {
             # This byte is backslash-escaped literal data -- never a quote
             # toggle, an arithmetic/test span delimiter, or (outside
@@ -2840,25 +2904,25 @@ function mask_gt(s,   out, n, i, c, mode, SQ, DQ, MASK, adepth, tdepth, esc, bti
             }
             if (c == SQ && !btick) { mode = 1; out = out c; i++; continue }
             if (c == DQ && !btick) { mode = 2; out = out c; i++; continue }
-            if (c == "(" && i < n && substr(s, i + 1, 1) == "(") {
+            if (c == "(" && i < n && C[i + 1] == "(") {
                 adepth++
                 out = out "(("
                 i += 2
                 continue
             }
-            if (c == ")" && i < n && substr(s, i + 1, 1) == ")" && adepth > 0) {
+            if (c == ")" && i < n && C[i + 1] == ")" && adepth > 0) {
                 adepth--
                 out = out "))"
                 i += 2
                 continue
             }
-            if (c == "[" && i < n && substr(s, i + 1, 1) == "[") {
+            if (c == "[" && i < n && C[i + 1] == "[") {
                 tdepth++
                 out = out "[["
                 i += 2
                 continue
             }
-            if (c == "]" && i < n && substr(s, i + 1, 1) == "]" && tdepth > 0) {
+            if (c == "]" && i < n && C[i + 1] == "]" && tdepth > 0) {
                 tdepth--
                 out = out "]]"
                 i += 2
@@ -2886,8 +2950,8 @@ function mask_gt(s,   out, n, i, c, mode, SQ, DQ, MASK, adepth, tdepth, esc, bti
             # boundaries drift out of lockstep (see the #4934 header comment
             # on mask_ws() above).
             if (c == SQ) {
-                if (i + 3 <= n && substr(s, i + 1, 1) == "\\" && substr(s, i + 2, 1) == SQ && substr(s, i + 3, 1) == SQ) {
-                    out = out substr(s, i, 4)
+                if (i + 3 <= n && C[i + 1] == "\\" && C[i + 2] == SQ && C[i + 3] == SQ) {
+                    out = out (C[i] C[i + 1] C[i + 2] C[i + 3])
                     i += 4
                     continue
                 }
@@ -3011,19 +3075,19 @@ function mask_gt(s,   out, n, i, c, mode, SQ, DQ, MASK, adepth, tdepth, esc, bti
 # calls the other.
 # =============================================================================
 _MASKWS_AWK='
-function mask_ws(s,   out, n, i, c, mode, SQ, DQ, SPMASK, TABMASK, esc, btick) {
+function mask_ws(s,   out, n, i, c, mode, SQ, DQ, SPMASK, TABMASK, esc, btick, C) {
     SQ = sprintf("%c", 39)    # single quote
     DQ = sprintf("%c", 34)    # double quote
     SPMASK = sprintf("%c", 2)    # STX -- placeholder for a quoted space
     TABMASK = sprintf("%c", 3)   # ETX -- placeholder for a quoted tab
     out = ""
-    n = length(s)
+    n = split(s, C, "")    # C[i] is character i of s (#16267)
     i = 1
     mode = 0   # 0 = unquoted, 1 = single-quoted, 2 = double-quoted
     esc = 0    # previous byte was an unescaped backslash (mode 0/2 only, #8025)
     btick = 0  # inside an unquoted `...` command substitution (#8211)
     while (i <= n) {
-        c = substr(s, i, 1)
+        c = C[i]
         if (esc) {
             # This byte is backslash-escaped literal data -- never a quote
             # toggle (#8025). Byte-for-byte the same esc branch mask_gt()
@@ -3086,8 +3150,8 @@ function mask_ws(s,   out, n, i, c, mode, SQ, DQ, SPMASK, TABMASK, esc, btick) {
             # real interior space inside the idiom masked and the true
             # closing quote later in the word recognized as such.
             if (c == SQ) {
-                if (i + 3 <= n && substr(s, i + 1, 1) == "\\" && substr(s, i + 2, 1) == SQ && substr(s, i + 3, 1) == SQ) {
-                    out = out substr(s, i, 4)
+                if (i + 3 <= n && C[i + 1] == "\\" && C[i + 2] == SQ && C[i + 3] == SQ) {
+                    out = out (C[i] C[i + 1] C[i + 2] C[i + 3])
                     i += 4
                     continue
                 }
@@ -5293,7 +5357,10 @@ primary_checkout_document_only() {
 # Decode words once while their quotes are available. Consecutive literal
 # assignments in a simple command list can establish the next command's target.
 resolve_primary_mutations() {
-    printf '%s' "$1" | awk -v startcwd="$2" -v home="$HOME" -v shell_words="$(compgen -A keyword -b)" \
+    # #16475: the newline-separated keyword/builtin list travels in the
+    # environment, not `-v` -- BSD awk (macOS) rejects a newline in a `-v` value.
+    printf '%s' "$1" | PCM_SHELL_WORDS="$(compgen -A keyword -b)" \
+        awk -v startcwd="$2" -v home="$HOME" \
         "$_QSPLIT_AWK""$_CDEXPAND_AWK""$_CDQUOTE_AWK""$_MASKWS_AWK""$_CMDPREFIX_AWK"'
     # ---- command substitutions (#15505); see the header above ----
     #
@@ -5310,10 +5377,14 @@ resolve_primary_mutations() {
     # backquote closing an old-style span -- there the first unescaped
     # backquote ends it and quote characters inside carry no meaning.
     # 0 = unterminated in s.
-    function pcm_close(s, i, kind,    n, c, st, dep, j) {
+    # s is walked by index into C, the per-character array of s that the
+    # caller built with split(s, C, ""), passed by reference and never
+    # rebuilt here: the recursive calls below run on the same s. Not
+    # substr(s, i, 1) -- see the note above _HASLIVESUBST_AWK (#16267).
+    function pcm_close(s, i, kind, C,    n, c, st, dep, j) {
         n = length(s); st = ""; dep = 0
         while (i <= n) {
-            c = substr(s, i, 1)
+            c = C[i]
             if (st == SQ) { if (c == SQ) st = ""; i++; continue }
             if (c == "\\") { i += 2; continue }
             if (kind == "`") {
@@ -5323,15 +5394,15 @@ resolve_primary_mutations() {
             }
             if (st == DQ) {
                 if (c == DQ) st = ""
-                else if (c == "`") { j = pcm_close(s, i + 1, "`"); if (j == 0) return 0; i = j + 1; continue }
-                else if (c == "$" && substr(s, i + 1, 1) == "(") { j = pcm_close(s, i + 2, ")"); if (j == 0) return 0; i = j + 1; continue }
+                else if (c == "`") { j = pcm_close(s, i + 1, "`", C); if (j == 0) return 0; i = j + 1; continue }
+                else if (c == "$" && i + 1 <= n && C[i + 1] == "(") { j = pcm_close(s, i + 2, ")", C); if (j == 0) return 0; i = j + 1; continue }
                 i++
                 continue
             }
             if (c == SQ) { st = SQ; i++; continue }
             if (c == DQ) { st = DQ; i++; continue }
-            if (c == "`") { j = pcm_close(s, i + 1, "`"); if (j == 0) return 0; i = j + 1; continue }
-            if (c == "$" && substr(s, i + 1, 1) == "(") { j = pcm_close(s, i + 2, ")"); if (j == 0) return 0; i = j + 1; continue }
+            if (c == "`") { j = pcm_close(s, i + 1, "`", C); if (j == 0) return 0; i = j + 1; continue }
+            if (c == "$" && i + 1 <= n && C[i + 1] == "(") { j = pcm_close(s, i + 2, ")", C); if (j == 0) return 0; i = j + 1; continue }
             if (c == "(") { dep++; i++; continue }
             if (c == ")") { if (dep == 0) return i; dep--; i++; continue }
             i++
@@ -5346,15 +5417,15 @@ resolve_primary_mutations() {
     # when any part of the word was quoted. A bare word must start like an
     # identifier (so `(( 1<<2 ))` is not taken for an opener). Several
     # openers on one line queue in order: their bodies follow in that order.
-    function pcm_heredoc(t,    n, i, c, d, w, q, dash, j) {
-        n = length(t); i = 3; dash = 0
-        if (substr(t, i, 1) == "-") { dash = 1; i++ }
-        while (substr(t, i, 1) == " " || substr(t, i, 1) == "\t") i++
-        c = substr(t, i, 1)
+    function pcm_heredoc(t,    n, i, c, d, w, q, dash, j, C) {
+        n = split(t, C, ""); i = 3; dash = 0
+        if (i <= n && C[i] == "-") { dash = 1; i++ }
+        while (i <= n && (C[i] == " " || C[i] == "\t")) i++
+        c = (i <= n ? C[i] : "")
         if (!(c == SQ || c == DQ || c == "\\" || c ~ /[A-Za-z_]/)) return
         w = ""; q = 0
         while (i <= n) {
-            c = substr(t, i, 1)
+            c = C[i]
             if (c == SQ) {
                 j = index(substr(t, i + 1), SQ); q = 1
                 if (j == 0) { w = w substr(t, i + 1); break }
@@ -5363,14 +5434,14 @@ resolve_primary_mutations() {
             }
             if (c == DQ) {
                 q = 1; i++
-                while (i <= n && (c = substr(t, i, 1)) != DQ) {
-                    if (c == "\\" && substr(t, i + 1, 1) ~ /[$`"\\]/) { i++; c = substr(t, i, 1) }
+                while (i <= n && (c = C[i]) != DQ) {
+                    if (c == "\\" && i + 1 <= n && C[i + 1] ~ /[$`"\\]/) { i++; c = C[i] }
                     w = w c; i++
                 }
                 i++
                 continue
             }
-            if (c == "\\") { w = w substr(t, i + 1, 1); i += 2; q = 1; continue }
+            if (c == "\\") { w = w (i + 1 <= n ? C[i + 1] : ""); i += 2; q = 1; continue }
             if (c ~ /[ \t;&|<>()]/) break
             w = w c; i++
         }
@@ -5394,13 +5465,13 @@ resolve_primary_mutations() {
     # pcm_close finds each end. Entries are appended from index base (a
     # recursive call for an arithmetic expansion must not overwrite the
     # entries already found). Returns the number of entries.
-    function pcm_bodies(s, mode, B, base, top,    n, i, c, st, j, pfrom, kind, ne, k0, ac) {
-        n = length(s); i = 1; ne = base
+    function pcm_bodies(s, mode, B, base, top,    n, i, c, st, j, pfrom, kind, ne, k0, ac, C) {
+        n = split(s, C, ""); i = 1; ne = base   # C[i] is character i of s (#16267)
         # Quote state carries across physical lines at the top level (a
         # multi-line single-quoted argument); a nested scan starts clean.
         st = (top ? PCM_ST : "")
         while (i <= n) {
-            c = substr(s, i, 1)
+            c = C[i]
             if (mode == 1 && st == SQ) { if (c == SQ) st = ""; i++; continue }
             if (mode == 1 && st == "A") {
                 # ANSI-C quoting: a backslash escapes the next character, even a quote.
@@ -5411,19 +5482,19 @@ resolve_primary_mutations() {
             }
             if (c == "\\") { i += 2; continue }
             if (mode == 1) {
-                if (st == "" && c == "$" && substr(s, i + 1, 1) == SQ) { st = "A"; i += 2; continue }
+                if (st == "" && c == "$" && i + 1 <= n && C[i + 1] == SQ) { st = "A"; i += 2; continue }
                 if (st == "" && c == SQ) { st = SQ; i++; continue }
                 if (c == DQ) { st = (st == DQ) ? "" : DQ; i++; continue }
-                if (st == "" && c == "<" && substr(s, i, 3) == "<<<") { i += 3; continue }
-                if (st == "" && c == "<" && substr(s, i, 2) == "<<") {
+                if (st == "" && c == "<" && i + 2 <= n && (C[i] C[i + 1] C[i + 2]) == "<<<") { i += 3; continue }
+                if (st == "" && c == "<" && i + 1 <= n && (C[i] C[i + 1]) == "<<") {
                     ne++
                     B[ne, "k"] = "h"; B[ne, "o"] = i
                     i += 2
                     continue
                 }
             }
-            if (c == "$" && substr(s, i + 1, 2) == "((" \
-               && (ac = pcm_close(s, i + 3, ")")) > 0 && substr(s, ac + 1, 1) == ")") {
+            if (c == "$" && i + 2 <= n && (C[i + 1] C[i + 2]) == "((" \
+               && (ac = pcm_close(s, i + 3, ")", C)) > 0 && ac + 1 <= n && C[ac + 1] == ")") {
                 # An arithmetic expansion is not a command; a substitution
                 # nested in one is, and runs in the same cwd.
                 k0 = ne + 1
@@ -5433,11 +5504,11 @@ resolve_primary_mutations() {
                 continue
             }
             kind = ""
-            if (c == "$" && substr(s, i + 1, 1) == "(") { kind = ")"; pfrom = i + 2 }
+            if (c == "$" && i + 1 <= n && C[i + 1] == "(") { kind = ")"; pfrom = i + 2 }
             else if (c == "`") { kind = "`"; pfrom = i + 1 }
-            else if (mode == 1 && st == "" && (substr(s, i, 2) == "<(" || substr(s, i, 2) == ">(")) { kind = ")"; pfrom = i + 2 }
+            else if (mode == 1 && st == "" && i + 1 <= n && ((C[i] C[i + 1]) == "<(" || (C[i] C[i + 1]) == ">(")) { kind = ")"; pfrom = i + 2 }
             if (kind == "") { i++; continue }
-            j = pcm_close(s, pfrom, kind)
+            j = pcm_close(s, pfrom, kind, C)
             ne++
             B[ne, "k"] = "b"; B[ne, "o"] = i; B[ne, "c"] = kind; B[ne, "p"] = pfrom
             B[ne, "e"] = (j == 0) ? n + 1 : j
@@ -5466,12 +5537,12 @@ resolve_primary_mutations() {
     # Trim leading and trailing spaces/tabs by walking from the ends. An
     # unanchored `sub(/[ \t]+$/, "", seg)` scans from every byte of the blank
     # run pcm_blank just placed inside `$(...)` to the closing `)` (#16138).
-    function pcm_trim(s,    a, b, c) {
-        a = 1; b = length(s)
-        while (a <= b && ((c = substr(s, a, 1)) == " " || c == "\t")) a++
+    function pcm_trim(s,    a, b, c, n, C) {
+        a = 1; n = split(s, C, ""); b = n
+        while (a <= b && ((c = C[a]) == " " || c == "\t")) a++
         if (a > b) return ""
-        while (b > a && ((c = substr(s, b, 1)) == " " || c == "\t")) b--
-        return (a == 1 && b == length(s)) ? s : substr(s, a, b - a + 1)
+        while (b > a && ((c = C[b]) == " " || c == "\t")) b--
+        return (a == 1 && b == n) ? s : substr(s, a, b - a + 1)
     }
 
     # A context is the state of one shell environment: the cwd at each open
@@ -5526,10 +5597,10 @@ resolve_primary_mutations() {
     # (opened) and PCM_PC (closed). A `(` opens in front of the command word
     # of its segment and a `)` closes behind it; unquoted, neither can sit
     # among the words of a simple command.
-    function pcm_parens(t, mode,    n, i, c, st, j) {
-        n = length(t); st = ""; PCM_PO = 0; PCM_PC = 0
+    function pcm_parens(t, mode,    n, i, c, st, j, C) {
+        n = split(t, C, ""); st = ""; PCM_PO = 0; PCM_PC = 0
         for (i = 1; i <= n; i++) {
-            c = substr(t, i, 1)
+            c = C[i]
             if (mode != 2 && st == SQ) { if (c == SQ) st = ""; continue }
             if (mode != 2 && st == "A") {
                 if (c == "\\") { i += 2; continue }
@@ -5538,16 +5609,16 @@ resolve_primary_mutations() {
                 continue
             }
             if (c == "\\") { i += 2; continue }
-            if (c == "`") { j = pcm_close(t, i + 1, "`"); if (j == 0) return; i = j; continue }
-            if (c == "$" && substr(t, i + 1, 2) == "((") { j = pcm_close(t, i + 3, ")"); if (j == 0) return; i = j + 1; continue }
-            if (c == "$" && substr(t, i + 1, 1) == "(") { j = pcm_close(t, i + 2, ")"); if (j == 0) return; i = j; continue }
+            if (c == "`") { j = pcm_close(t, i + 1, "`", C); if (j == 0) return; i = j; continue }
+            if (c == "$" && i + 2 <= n && (C[i + 1] C[i + 2]) == "((") { j = pcm_close(t, i + 3, ")", C); if (j == 0) return; i = j + 1; continue }
+            if (c == "$" && i + 1 <= n && C[i + 1] == "(") { j = pcm_close(t, i + 2, ")", C); if (j == 0) return; i = j; continue }
             if (mode != 2) {
                 if (st == DQ) { if (c == DQ) st = ""; continue }
                 if (c == SQ) { st = SQ; continue }
                 if (c == DQ) { st = DQ; continue }
-                if (c == "$" && substr(t, i + 1, 1) == SQ) { st = "A"; i += 2; continue }
+                if (c == "$" && i + 1 <= n && C[i + 1] == SQ) { st = "A"; i += 2; continue }
             }
-            if (mode != 2 && (c == "<" || c == ">") && substr(t, i + 1, 1) == "(") { j = pcm_close(t, i + 2, ")"); if (j == 0) return; i = j; continue }
+            if (mode != 2 && (c == "<" || c == ">") && i + 1 <= n && C[i + 1] == "(") { j = pcm_close(t, i + 2, ")", C); if (j == 0) return; i = j; continue }
             if (c == "(") PCM_PO++
             else if (c == ")") PCM_PC++
         }
@@ -5555,11 +5626,12 @@ resolve_primary_mutations() {
 
     # Expand simple parameters only. Substituted bytes are data and never
     # go back through quote removal or parameter expansion.
-    function pcm_word(raw, mode,   out, q, i, c, tail, after, name, value) {
+    function pcm_word(raw, mode,   out, q, i, c, tail, after, name, value, n, C) {
         if (raw ~ /[\001\036\037]/) return UNKNOWN   # reserved by the record format
         out = q = ""
-        for (i = 1; i <= length(raw); i++) {
-            c = substr(raw, i, 1)
+        n = split(raw, C, "")   # C[i] is character i of raw (#16267)
+        for (i = 1; i <= n; i++) {
+            c = C[i]
             if (q == SQ) {
                 if (c == SQ) q = ""; else out = out c
             } else if (c == DQ) {
@@ -5567,7 +5639,7 @@ resolve_primary_mutations() {
             } else if (c == SQ && q == "") {
                 q = SQ
             } else if (c == "\\") {
-                tail = substr(raw, i + 1, 1)
+                tail = (i < n ? C[i + 1] : "")
                 if (tail == "") return UNKNOWN
                 if (q == "" || index(DQ "\\$`", tail)) { out = out tail; i++ }
                 else out = out c
@@ -5949,10 +6021,11 @@ resolve_primary_mutations() {
     # The line continues a substitution that is still open: its text up to
     # the closing delimiter of the innermost open frame is the body of that
     # frame. Returns what follows the delimiter, for the enclosing context.
-    function pcm_frame(line,    f, j, fmode) {
+    function pcm_frame(line,    f, j, fmode, C) {
         while (PCM_CUR > 0 && line != "") {
             f = PCM_CUR
-            j = pcm_close(line, 1, PCM_FK[f])
+            split(line, C, "")   # pcm_close indexes C (#16267)
+            j = pcm_close(line, 1, PCM_FK[f], C)
             # A frame inside an unquoted heredoc body holds shell code: live
             # text, quotes and all. Any other frame may hold a heredoc of its
             # own, whose body lines keep the mode of their delimiter.
@@ -5974,6 +6047,7 @@ resolve_primary_mutations() {
         simple_list = 1; next_op = ";"
         SQ = sprintf("%c", 39)
         DQ = sprintf("%c", 34)
+        shell_words = ENVIRON["PCM_SHELL_WORDS"]
         PCM_MAXD = 8
         TCTX = startcwd     # the context of the command text itself
         PCM_LCTX = startcwd # the context at the start of the current list
@@ -6404,7 +6478,11 @@ mask_ask_positional_args() {
             # non-quote-starting token, so anything after the argument list
             # (a pipe, &&, an unrelated command) is left fully visible.
             while (1) {
-                qc = substr(rest, 1, 1)
+                # rest is indexed through RC, not substr(rest, i, 1): a
+                # multi-KB quoted argument makes that quadratic on the
+                # one-true-awk (#16267; see the note above _HASLIVESUBST_AWK).
+                rn = split(rest, RC, "")
+                qc = (rn >= 1 ? RC[1] : "")
                 if (qc != DQ && qc != SQ) break
                 endpos = 0
                 if (qc == DQ) {
@@ -6413,9 +6491,8 @@ mask_ask_positional_args() {
                     # as the closing quote (#7516, mirroring the #7363 fix to
                     # mask_stash_scan_positional_args() below).
                     i = 2
-                    rlen = length(rest)
-                    while (i <= rlen) {
-                        c = substr(rest, i, 1)
+                    while (i <= rn) {
+                        c = RC[i]
                         if (c == BS) { i += 2; continue }
                         if (c == DQ) { endpos = i; break }
                         i++
@@ -6424,8 +6501,8 @@ mask_ask_positional_args() {
                     # Single-quoted: bash gives backslash no special meaning
                     # inside real single quotes, so a plain same-character
                     # scan is correct here.
-                    for (i = 2; i <= length(rest); i++) {
-                        if (substr(rest, i, 1) == qc) { endpos = i; break }
+                    for (i = 2; i <= rn; i++) {
+                        if (RC[i] == qc) { endpos = i; break }
                     }
                 }
                 if (endpos == 0) break
@@ -6434,11 +6511,12 @@ mask_ask_positional_args() {
                     gsub(/./, "X", inner)
                 }
                 out = out qc inner qc
-                rest = substr(rest, endpos + 1)
-                while (substr(rest, 1, 1) == " " || substr(rest, 1, 1) == "\t") {
-                    out = out substr(rest, 1, 1)
-                    rest = substr(rest, 2)
+                gi = endpos + 1
+                while (gi <= rn && (RC[gi] == " " || RC[gi] == "\t")) {
+                    out = out RC[gi]
+                    gi++
                 }
+                rest = substr(rest, gi)
             }
             s = rest
         }
@@ -6565,7 +6643,11 @@ mask_catastrophic_positional_args() {
             # (a pipe, &&, an unrelated command chained on the same line) is
             # left fully visible.
             while (1) {
-                qc = substr(rest, 1, 1)
+                # rest is indexed through RC, not substr(rest, i, 1): a
+                # multi-KB quoted argument makes that quadratic on the
+                # one-true-awk (#16267; see the note above _HASLIVESUBST_AWK).
+                rn = split(rest, RC, "")
+                qc = (rn >= 1 ? RC[1] : "")
                 if (qc != DQ && qc != SQ) break
                 endpos = 0
                 if (qc == DQ) {
@@ -6579,9 +6661,8 @@ mask_catastrophic_positional_args() {
                     # the catastrophic-tier phrase) unmasked and still visible to
                     # the raw scan below.
                     i = 2
-                    rlen = length(rest)
-                    while (i <= rlen) {
-                        c = substr(rest, i, 1)
+                    while (i <= rn) {
+                        c = RC[i]
                         if (c == BS) { i += 2; continue }
                         if (c == DQ) { endpos = i; break }
                         i++
@@ -6590,8 +6671,8 @@ mask_catastrophic_positional_args() {
                     # Single-quoted: bash gives backslash no special meaning
                     # inside real single quotes, so the plain same-character
                     # scan is correct here (unchanged from before #7515).
-                    for (i = 2; i <= length(rest); i++) {
-                        if (substr(rest, i, 1) == qc) { endpos = i; break }
+                    for (i = 2; i <= rn; i++) {
+                        if (RC[i] == qc) { endpos = i; break }
                     }
                 }
                 if (endpos == 0) break
@@ -6611,7 +6692,6 @@ mask_catastrophic_positional_args() {
                 }
                 argspan_raw = argspan_raw qc inner qc
                 argspan_masked = argspan_masked qc masked_inner qc
-                rest = substr(rest, endpos + 1)
                 # Consume trailing whitespace AND backslash-newline line
                 # continuations (valid, executable bash) before deciding
                 # whether the next token is a pipe. Without the second
@@ -6620,22 +6700,25 @@ mask_catastrophic_positional_args() {
                 # starting with `\`/`\n` instead of `|`, so the pipe check
                 # below missed it and the argument got masked even though
                 # it is piped straight to a real interpreter (#6207 review).
-                while (1) {
-                    gapc = substr(rest, 1, 1)
+                # Walked by index into RC (#16267); rest is cut once, after.
+                gi = endpos + 1
+                while (gi <= rn) {
+                    gapc = RC[gi]
                     if (gapc == " " || gapc == "\t") {
                         argspan_raw = argspan_raw gapc
                         argspan_masked = argspan_masked gapc
-                        rest = substr(rest, 2)
+                        gi++
                         continue
                     }
-                    if (gapc == "\\" && substr(rest, 2, 1) == "\n") {
-                        argspan_raw = argspan_raw substr(rest, 1, 2)
-                        argspan_masked = argspan_masked substr(rest, 1, 2)
-                        rest = substr(rest, 3)
+                    if (gapc == "\\" && gi + 1 <= rn && RC[gi + 1] == "\n") {
+                        argspan_raw = argspan_raw gapc RC[gi + 1]
+                        argspan_masked = argspan_masked gapc RC[gi + 1]
+                        gi += 2
                         continue
                     }
                     break
                 }
+                rest = substr(rest, gi)
             }
             if (is_echo_printf && substr(rest, 1, 1) == "|") {
                 out = out argspan_raw
@@ -6715,7 +6798,11 @@ mask_stash_scan_positional_args() {
             # following the anchor (whitespace-separated), same boundary
             # convention as mask_catastrophic_positional_args() above.
             while (1) {
-                qc = substr(rest, 1, 1)
+                # rest is indexed through RC, not substr(rest, i, 1): a
+                # multi-KB quoted argument makes that quadratic on the
+                # one-true-awk (#16267; see the note above _HASLIVESUBST_AWK).
+                rn = split(rest, RC, "")
+                qc = (rn >= 1 ? RC[1] : "")
                 if (qc != DQ && qc != SQ) break
                 endpos = 0
                 if (qc == DQ) {
@@ -6723,9 +6810,8 @@ mask_stash_scan_positional_args() {
                     # one atomic unit, so an escaped `\"` can never be misread
                     # as the closing quote.
                     i = 2
-                    rlen = length(rest)
-                    while (i <= rlen) {
-                        c = substr(rest, i, 1)
+                    while (i <= rn) {
+                        c = RC[i]
                         if (c == BS) { i += 2; continue }
                         if (c == DQ) { endpos = i; break }
                         i++
@@ -6734,8 +6820,8 @@ mask_stash_scan_positional_args() {
                     # Single-quoted: bash gives backslash no special meaning
                     # inside real single quotes, so a plain same-character
                     # scan is correct here.
-                    for (i = 2; i <= length(rest); i++) {
-                        if (substr(rest, i, 1) == qc) { endpos = i; break }
+                    for (i = 2; i <= rn; i++) {
+                        if (RC[i] == qc) { endpos = i; break }
                     }
                 }
                 if (endpos == 0) break
@@ -6744,11 +6830,12 @@ mask_stash_scan_positional_args() {
                     gsub(/./, "X", inner)
                 }
                 out = out qc inner qc
-                rest = substr(rest, endpos + 1)
-                while (substr(rest, 1, 1) == " " || substr(rest, 1, 1) == "\t") {
-                    out = out substr(rest, 1, 1)
-                    rest = substr(rest, 2)
+                gi = endpos + 1
+                while (gi <= rn && (RC[gi] == " " || RC[gi] == "\t")) {
+                    out = out RC[gi]
+                    gi++
                 }
+                rest = substr(rest, gi)
             }
             s = rest
         }
@@ -7393,12 +7480,38 @@ mask_catastrophic_filesink_heredocs() {
         # RFC 3339 as `date -u +%Y-%m-%dT%H:%M:%SZ` and its fractional and
         # numeric-offset spellings, the shape verdict-gate parses.
         TS = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9][Tt][0-9][0-9]:[0-9][0-9]:[0-9][0-9]([.][0-9]+)?([Zz]|[+-][0-9][0-9]:[0-9][0-9])"
+        # A double-quoted BARE variable reference (#16098): the spelling
+        # judge.md writes for the four value positions of the verdict opener
+        # (`"$VERDICT_SHA"`, `"$REVIEW_STARTED"`, `"<N>=$ISSUE_HASH_N"`), which
+        # #15504 admitted as literals only. Inside double quotes a bare name
+        # performs no substitution, no word splitting and no globbing, and the
+        # name admits none of the characters that could change that -- `(`,
+        # backtick, `[`, `!`, `#`, `:`, `-`, `\` or a blank -- so `$(...)`,
+        # `$((...))`, `${x:-...}`, `${x[...]}`, `${!x}`, an unquoted `$x` and
+        # a substitution glued to the name all leave the line unmatched. The
+        # opener must also be the first non-blank line (nblocks == 0 below), so
+        # no assignment in the same command can feed it. `[$]`, `[{]` and
+        # `[}]` are bracketed so no anchor or interval reads them, and there
+        # are no `{n}` intervals (mawk 1.3.3).
+        VNAME = "[A-Za-z_][A-Za-z0-9_]*"
+        VREF = "[$](" VNAME "|[{]" VNAME "[}])"
+        DQVAR = DQ VREF DQ
         # A closed FLAG SET in any order, repeated as often as post-verdict.sh
         # repeats it: exactly the two flags every approval carries (judge.md,
-        # #12614). Any other flag leaves the line unmatched.
-        FLAG = "(--review-started" SP TS "|--issue-body-sha" SP "[0-9]+=[[:xdigit:]]+)"
-        VERDICT = "^" WS "([.]/)?[.]loom/scripts/post-verdict[.]sh" SP "[0-9]+" SP \
-                  "(approved|changes-requested)" SP "[[:xdigit:]]+" SP \
+        # #12614). A value is the literal or, in double quotes, a bare variable
+        # reference -- and for --issue-body-sha `<number>=<hash>` with either
+        # half a literal or such a reference. Any other flag leaves the line
+        # unmatched.
+        FLAG = "(--review-started" SP "(" TS "|" DQVAR ")" \
+               "|--issue-body-sha" SP "([0-9]+=[[:xdigit:]]+" \
+               "|" DQ "([0-9]+|" VREF ")=([[:xdigit:]]+|" VREF ")" DQ \
+               "|" DQVAR "))"
+        # DQVAR is admitted in the four value positions of THIS opener only:
+        # LIT, ISSUE, the cat OPENER and the #9870 catastrophic consumer take
+        # literal words as before. post-verdict.sh validates each value itself
+        # and hands the flags on as quoted data, never through eval.
+        VERDICT = "^" WS "([.]/)?[.]loom/scripts/post-verdict[.]sh" SP "([0-9]+|" DQVAR ")" SP \
+                  "(approved|changes-requested)" SP "([[:xdigit:]]+|" DQVAR ")" SP \
                   "(" FLAG SP ")*" "--body-file" SP "-" WS HD WS "$"
         ISSUE = "^" WS "(gh" SP "issue" SP "create" \
                 "|([.]/)?[.]loom/scripts/create-issue[.]sh)" \
@@ -7538,6 +7651,44 @@ ask() {
     escaped_reason=$(echo "$reason" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\t/\\t/g; s/\n/\\n/g')
     echo "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"ask\",\"permissionDecisionReason\":\"${escaped_reason}\"}}"
     exit 0
+}
+
+# =============================================================================
+# FAIL-CLOSED BOOKKEEPING FOR THIS HOOK'S awk PASSES (#16331)
+#
+# Every deny()/ask() site below reads either a masked copy of $COMMAND
+# (COMMAND_NO_LITERAL_TEXT, COMMAND_NO_COMMENT, COMMAND_ASK_SCAN, ...) or a
+# segmented parse of it (_LIFECYCLE_CLOUD_REASONS, RM_TARGETS, WRITE_TARGETS,
+# _FORCE_OPS, ...), and every one of those is produced by an awk program. An
+# awk that exits non-zero -- a parse error on a stricter awk than the one this
+# hook was written against (BSD awk ends the program at a newline in a -v
+# value or at a bare / inside a bracket expression, #16172), a kill, an OOM --
+# produces NO output. That failure used to surface only as the non-zero status
+# of the top-level `VAR=$(...)` assignment that ran the pass, which the ERR
+# trap above turns into exit-0-with-no-decision: a silent ALLOW for every site
+# downstream. Measured under a stub awk exiting 2 (the #16331 enumeration):
+# `sudo halt`, `mysql -e 'DROP TABLE users'`, `git reset --hard`,
+# `git commit -m x && git push --force origin main` were ALL silently allowed.
+# Where a composite extractor swallowed the status with a `return 0`, the copy
+# was simply empty -- the same silent allow, without even a trap log entry.
+#
+# So each such assignment records the failure here instead of letting its
+# status reach the trap (`... || _mask_failed <pass> "$?"`), and the final
+# ALLOW at the end of this file refuses to fire while any pass is recorded: a
+# failed pass means no check saw the whole command, so none could prove it
+# safe. Same contract as guard-loom-workflow.sh's masker-failed deny
+# (#16267/#16310). The ERR trap itself is deliberately untouched: whether a
+# NON-awk internal error should fail closed is an operator policy call
+# (.loom/docs/fail-closed.md), not this file's. The #3687 read-only fast path
+# runs no awk, so `git status` / `ls` / `grep` keep flowing on a broken-awk
+# host; everything else that reaches a pass is denied with a reason that names
+# the cause, so the operator fixes awk rather than the hook.
+# =============================================================================
+_MASKER_FAILED=""
+_mask_failed() {  # <pass-name> <exit-status> -- record a failed awk pass; ALWAYS returns 0
+    _MASKER_FAILED="${_MASKER_FAILED}${_MASKER_FAILED:+,}$1"
+    log_hook_error "awk pass '$1' exited $2 with no output; the command is denied masker-failed (#16331)" || true
+    return 0
 }
 
 # =============================================================================
@@ -7718,7 +7869,7 @@ COMMAND_NO_LITERAL_TEXT="$COMMAND"  # scan-contract: COMMAND_NO_LITERAL_TEXT=cat
 # is whole-command rather than per-block. Anything else returns the buffer
 # unchanged. Cheap substring gate keeps the awk call off the hot path.
 if [[ "$COMMAND" == *"<<"* ]]; then
-    COMMAND_NO_LITERAL_TEXT=$(mask_catastrophic_filesink_heredocs "$COMMAND_NO_LITERAL_TEXT")
+    COMMAND_NO_LITERAL_TEXT=$(mask_catastrophic_filesink_heredocs "$COMMAND_NO_LITERAL_TEXT") || _mask_failed mask_catastrophic_filesink_heredocs "$?"
 fi
 # #6002: mask a fully-closed `for <var> in "<lit>" ...; do ... done` word
 # list's OWN quoted literals BEFORE every other pass below, so a phrase like
@@ -7736,7 +7887,7 @@ fi
 # substring gate keeps the awk call off the hot path for the vast majority
 # of commands that never contain a for-loop.
 if [[ "$COMMAND" == *"for "* && "$COMMAND" == *" in "* ]]; then
-    COMMAND_NO_LITERAL_TEXT=$(mask_catastrophic_forloop_wordlist "$COMMAND_NO_LITERAL_TEXT")
+    COMMAND_NO_LITERAL_TEXT=$(mask_catastrophic_forloop_wordlist "$COMMAND_NO_LITERAL_TEXT") || _mask_failed mask_catastrophic_forloop_wordlist "$?"
 fi
 # #5158: mask a leading grep/egrep/fgrep/rg invocation's own quoted pattern
 # argument BEFORE the flag-keyed strip below, so introspecting the guard's
@@ -7761,7 +7912,7 @@ fi
 if [[ "$COMMAND" == *"grep"* || "$COMMAND" == *"rg "* || \
       "$COMMAND" == *"check-duplicate"* || "$COMMAND" == *"jq"* || \
       "$COMMAND" == *"echo"* || "$COMMAND" == *"printf"* ]]; then
-    COMMAND_NO_LITERAL_TEXT=$(mask_catastrophic_positional_args "$COMMAND_NO_LITERAL_TEXT")
+    COMMAND_NO_LITERAL_TEXT=$(mask_catastrophic_positional_args "$COMMAND_NO_LITERAL_TEXT") || _mask_failed mask_catastrophic_positional_args "$?"
 fi
 # #6269: mask a bare `NAME='...'`/`NAME="..."` shell variable assignment
 # whose value is never read (via `$NAME`/`${NAME}`) anywhere else in the
@@ -7771,7 +7922,7 @@ fi
 # vast majority of commands that never assign a quoted literal to a
 # variable.
 if [[ "$COMMAND" == *"='"* || "$COMMAND" == *'="'* ]]; then
-    COMMAND_NO_LITERAL_TEXT=$(mask_catastrophic_var_assignment "$COMMAND_NO_LITERAL_TEXT" "$COMMAND")
+    COMMAND_NO_LITERAL_TEXT=$(mask_catastrophic_var_assignment "$COMMAND_NO_LITERAL_TEXT" "$COMMAND") || _mask_failed mask_catastrophic_var_assignment "$?"
 fi
 # #5797: "--arg" as a substring gate also covers "--argjson" (a superset
 # spelling of "--arg"), so no separate "--argjson" check is needed here.
@@ -7779,7 +7930,7 @@ if [[ "$COMMAND" == *"--body"* || "$COMMAND" == *"--message"* || \
       "$COMMAND" == *"--title"* || "$COMMAND" == *"--notes"* || \
       "$COMMAND" == *"--comment"* || "$COMMAND" == *"-m"* || \
       "$COMMAND" == *"--search"* || "$COMMAND" == *"--arg"* ]]; then
-    COMMAND_NO_LITERAL_TEXT=$(strip_literal_text "$COMMAND_NO_LITERAL_TEXT")
+    COMMAND_NO_LITERAL_TEXT=$(strip_literal_text "$COMMAND_NO_LITERAL_TEXT") || _mask_failed strip_literal_text "$?"
 fi
 # #6394: mask any WHOLE-LINE `#`-prefixed shell comment last, so a comment
 # that merely quotes a catastrophic-tier phrase for documentation/forensic
@@ -7793,7 +7944,7 @@ fi
 # only). Cheap substring gate keeps the awk call off the hot path for the
 # vast majority of commands that never contain a `#`.
 if [[ "$COMMAND" == *"#"* ]]; then
-    COMMAND_NO_LITERAL_TEXT=$(mask_catastrophic_comment_lines "$COMMAND_NO_LITERAL_TEXT")
+    COMMAND_NO_LITERAL_TEXT=$(mask_catastrophic_comment_lines "$COMMAND_NO_LITERAL_TEXT") || _mask_failed mask_catastrophic_comment_lines "$?"
 fi
 
 for pattern in "${ALWAYS_BLOCK_PATTERNS[@]}"; do
@@ -7990,7 +8141,7 @@ if [[ "$COMMAND" == *"@"* ]]; then
     if [[ "$COMMAND" == *"<<"* ]]; then
         COMMAND_HEREDOC_MASKED=$(printf '%s' "$COMMAND" | awk "$_MASKHEREDOC_AWK"'
         { buf = buf (NR > 1 ? "\n" : "") $0 }
-        END { printf "%s", mask_heredoc_bodies_selective(buf) }')
+        END { printf "%s", mask_heredoc_bodies_selective(buf) }') || _mask_failed mask_heredoc_bodies_selective "$?"
     else
         COMMAND_HEREDOC_MASKED="$COMMAND"
     fi
@@ -8024,13 +8175,13 @@ if [[ "$COMMAND" == *"@"* ]]; then
     # widens" regression tests in tests/hooks/test-guard-destructive.sh.
     COMMAND_GH_API_RAWFIELD_SCAN="$COMMAND_HEREDOC_MASKED"  # scan-contract: COMMAND_GH_API_RAWFIELD_SCAN=deny-safe from=COMMAND_HEREDOC_MASKED
     if [[ "$COMMAND_GH_API_RAWFIELD_SCAN" == *"check-duplicate.sh"* ]]; then
-        COMMAND_GH_API_RAWFIELD_SCAN=$(mask_ask_positional_args "$COMMAND_GH_API_RAWFIELD_SCAN")
+        COMMAND_GH_API_RAWFIELD_SCAN=$(mask_ask_positional_args "$COMMAND_GH_API_RAWFIELD_SCAN") || _mask_failed mask_ask_positional_args "$?"
     fi
     if [[ "$COMMAND_GH_API_RAWFIELD_SCAN" == *"--body"* || "$COMMAND_GH_API_RAWFIELD_SCAN" == *"--message"* || \
           "$COMMAND_GH_API_RAWFIELD_SCAN" == *"--title"* || "$COMMAND_GH_API_RAWFIELD_SCAN" == *"--notes"* || \
           "$COMMAND_GH_API_RAWFIELD_SCAN" == *"--comment"* || "$COMMAND_GH_API_RAWFIELD_SCAN" == *"-m"* || \
           "$COMMAND_GH_API_RAWFIELD_SCAN" == *"--search"* || "$COMMAND_GH_API_RAWFIELD_SCAN" == *"--arg"* ]]; then
-        COMMAND_GH_API_RAWFIELD_SCAN=$(strip_literal_text "$COMMAND_GH_API_RAWFIELD_SCAN")
+        COMMAND_GH_API_RAWFIELD_SCAN=$(strip_literal_text "$COMMAND_GH_API_RAWFIELD_SCAN") || _mask_failed strip_literal_text "$?"
     fi
     GH_API_RAWFIELD_BODY_AT_PATTERN="(^|[;&|[:space:]])gh[[:space:]]+api[^;&]*[[:space:]](-f|--raw-field)[[:space:]]*=?[[:space:]]*[\"']?body=[\"']?$GH_AT_PATHISH"
     if echo "$COMMAND_GH_API_RAWFIELD_SCAN" | grep -qE "$GH_API_RAWFIELD_BODY_AT_PATTERN"; then
@@ -8070,7 +8221,7 @@ fi
 if [[ "$COMMAND" == *"#"* ]]; then
     COMMAND_NO_COMMENT=$(printf '%s' "$COMMAND" | awk "$_MASKCOMMENT_AWK"'
     { buf = buf (NR > 1 ? "\n" : "") $0 }
-    END { printf "%s", mask_comment(buf) }')
+    END { printf "%s", mask_comment(buf) }') || _mask_failed mask_comment "$?"
 else
     COMMAND_NO_COMMENT="$COMMAND"
 fi
@@ -8157,7 +8308,7 @@ if [[ "$COMMAND_ASK_SCAN" == *"<<"* ]]; then
     COMMAND_ASK_SCAN=$(printf '%s' "$COMMAND_ASK_SCAN" | ORIG_COMMAND_FOR_READ_CHECK="$COMMAND" awk "$_MASKHEREDOC_AWK"'
     BEGIN { origcmd = ENVIRON["ORIG_COMMAND_FOR_READ_CHECK"] }
     { buf = buf (NR > 1 ? "\n" : "") $0 }
-    END { printf "%s", mask_unquoted_cat_heredoc_bodies(mask_heredoc_bodies_selective(buf, "", origcmd), origcmd) }')
+    END { printf "%s", mask_unquoted_cat_heredoc_bodies(mask_heredoc_bodies_selective(buf, "", origcmd), origcmd) }') || _mask_failed ask_scan_heredoc_mask "$?"
 fi
 
 # COMMAND_CLOUD_ASK_SCAN (#6002): a SEPARATE, further-redacted copy branched
@@ -8189,22 +8340,22 @@ fi
 # safety check depends on seeing, causing it to fail closed for no reason.
 COMMAND_CLOUD_ASK_SCAN="$COMMAND_ASK_SCAN"  # scan-contract: COMMAND_CLOUD_ASK_SCAN=ask-only from=COMMAND_ASK_SCAN
 if [[ "$COMMAND" == *"for "* && "$COMMAND" == *" in "* ]]; then
-    COMMAND_CLOUD_ASK_SCAN=$(mask_catastrophic_forloop_wordlist "$COMMAND_CLOUD_ASK_SCAN")
+    COMMAND_CLOUD_ASK_SCAN=$(mask_catastrophic_forloop_wordlist "$COMMAND_CLOUD_ASK_SCAN") || _mask_failed mask_catastrophic_forloop_wordlist "$?"
 fi
 if [[ "$COMMAND" == *"grep"* || "$COMMAND" == *"rg "* || \
       "$COMMAND" == *"check-duplicate"* || "$COMMAND" == *"jq"* ]]; then
-    COMMAND_CLOUD_ASK_SCAN=$(mask_catastrophic_positional_args "$COMMAND_CLOUD_ASK_SCAN")
+    COMMAND_CLOUD_ASK_SCAN=$(mask_catastrophic_positional_args "$COMMAND_CLOUD_ASK_SCAN") || _mask_failed mask_catastrophic_positional_args "$?"
 fi
 # #6269: same NAME='...'/NAME="..." dead-assignment masking as the
 # catastrophic-tier COMMAND_NO_LITERAL_TEXT copy above, applied here so a
 # CLOUD_ASK_PATTERNS phrase quoted the same way no longer false-asks either.
 if [[ "$COMMAND" == *"='"* || "$COMMAND" == *'="'* ]]; then
-    COMMAND_CLOUD_ASK_SCAN=$(mask_catastrophic_var_assignment "$COMMAND_CLOUD_ASK_SCAN" "$COMMAND")
+    COMMAND_CLOUD_ASK_SCAN=$(mask_catastrophic_var_assignment "$COMMAND_CLOUD_ASK_SCAN" "$COMMAND") || _mask_failed mask_catastrophic_var_assignment "$?"
 fi
 
 if [[ "$COMMAND_NO_COMMENT" == *"check-duplicate.sh"* ]]; then
-    COMMAND_ASK_SCAN=$(mask_ask_positional_args "$COMMAND_ASK_SCAN")
-    COMMAND_CLOUD_ASK_SCAN=$(mask_ask_positional_args "$COMMAND_CLOUD_ASK_SCAN")
+    COMMAND_ASK_SCAN=$(mask_ask_positional_args "$COMMAND_ASK_SCAN") || _mask_failed mask_ask_positional_args "$?"
+    COMMAND_CLOUD_ASK_SCAN=$(mask_ask_positional_args "$COMMAND_CLOUD_ASK_SCAN") || _mask_failed mask_ask_positional_args "$?"
 fi
 # #5797: "--arg" as a substring gate also covers "--argjson" (a superset
 # spelling of "--arg"), so no separate "--argjson" check is needed here.
@@ -8212,8 +8363,8 @@ if [[ "$COMMAND_NO_COMMENT" == *"--body"* || "$COMMAND_NO_COMMENT" == *"--messag
       "$COMMAND_NO_COMMENT" == *"--title"* || "$COMMAND_NO_COMMENT" == *"--notes"* || \
       "$COMMAND_NO_COMMENT" == *"--comment"* || "$COMMAND_NO_COMMENT" == *"-m"* || \
       "$COMMAND_NO_COMMENT" == *"--search"* || "$COMMAND_NO_COMMENT" == *"--arg"* ]]; then
-    COMMAND_ASK_SCAN=$(strip_literal_text "$COMMAND_ASK_SCAN")
-    COMMAND_CLOUD_ASK_SCAN=$(strip_literal_text "$COMMAND_CLOUD_ASK_SCAN")
+    COMMAND_ASK_SCAN=$(strip_literal_text "$COMMAND_ASK_SCAN") || _mask_failed strip_literal_text "$?"
+    COMMAND_CLOUD_ASK_SCAN=$(strip_literal_text "$COMMAND_CLOUD_ASK_SCAN") || _mask_failed strip_literal_text "$?"
 fi
 
 # COMMAND_ASK_SCAN_PRINTENV (#7355) was a THIRD branched copy here, built
@@ -8251,7 +8402,7 @@ fi
 # completely unaffected by this branch.
 COMMAND_STASH_SCAN="$COMMAND_ASK_SCAN"  # scan-contract: COMMAND_STASH_SCAN=deny-safe from=COMMAND_ASK_SCAN
 if [[ "$COMMAND" == *"grep"* || "$COMMAND" == *"awk"* || "$COMMAND" == *"rg "* ]]; then
-    COMMAND_STASH_SCAN=$(mask_stash_scan_positional_args "$COMMAND_STASH_SCAN")
+    COMMAND_STASH_SCAN=$(mask_stash_scan_positional_args "$COMMAND_STASH_SCAN") || _mask_failed mask_stash_scan_positional_args "$?"
 fi
 
 # =============================================================================
@@ -8347,7 +8498,7 @@ lifecycle_or_cloud_reason() {
 # The literal-redacted copy blanks only that quoted-value text; a real
 # `… ; halt` outside a flag value, or a `bash -c 'halt'` payload (never
 # redacted), still reaches this check and still denies.
-_LIFECYCLE_CLOUD_REASONS=$(lifecycle_or_cloud_reason "$COMMAND_ASK_SCAN")
+_LIFECYCLE_CLOUD_REASONS=$(lifecycle_or_cloud_reason "$COMMAND_ASK_SCAN") || _mask_failed lifecycle_or_cloud_reason "$?"
 _LIFECYCLE_DENY=$(printf '%s\n' "$_LIFECYCLE_CLOUD_REASONS" | grep '^system lifecycle command:' | head -1)
 if [[ -n "$_LIFECYCLE_DENY" ]]; then
     deny "BLOCKED: $_LIFECYCLE_DENY" "lifecycle"  # scan-reads: COMMAND_ASK_SCAN
@@ -8468,7 +8619,7 @@ sql_ddl_exec_match() {
 }
 # Cheap grep first so the awk and the config read stay off the hot path.
 if echo "$COMMAND_ASK_SCAN" | grep -qiE 'DROP DATABASE|DROP TABLE|DROP SCHEMA|TRUNCATE TABLE'; then
-    matched=$(sql_ddl_exec_match "$COMMAND_ASK_SCAN")
+    matched=$(sql_ddl_exec_match "$COMMAND_ASK_SCAN") || _mask_failed sql_ddl_exec_match "$?"
     if [[ -n "$matched" ]] && sql_guard_enabled; then
         deny "BLOCKED: Command matches dangerous pattern: $matched. Editing source that contains this statement? Use the Edit/Write tools." "sql-ddl"  # scan-reads: COMMAND_ASK_SCAN
     fi
@@ -8556,8 +8707,14 @@ _RM_CD_MARK=$'\037'
 _RM_CDUNRES_MARK=$'\035'
 
 extract_rm_targets() {
-    _extract_rm_targets_scan "$1" "" "$CWD"
-    heredoc_subst_span_text "$1"
+    # Propagate the FIRST awk pass's non-zero exit (#16331). The `return 0`
+    # that used to end this function swallowed it, handing the caller an empty
+    # target list with a clean status -- a silent allow for every rm-scope
+    # deny site below. The caller records the failure with `|| _mask_failed`,
+    # and the final ALLOW at the end of this file refuses to fire.
+    local _rm_rc=0
+    _extract_rm_targets_scan "$1" "" "$CWD" || _rm_rc=$?
+    heredoc_subst_span_text "$1" || _rm_rc=$?
     if [[ -n "$_HD_SPAN_TEXT" ]]; then
         # An unquoted heredoc body's `$( … )` runs in whatever directory the
         # OUTER command had reached by then. The span pass cannot see that
@@ -8566,9 +8723,9 @@ extract_rm_targets() {
         # the session cwd (#15169 review).
         local _span_unres=0
         printf '%s' "$1" | grep -qE '(^|[;&|({[:space:]])cd([[:space:]]|$)' && _span_unres=1
-        _extract_rm_targets_scan "$_HD_SPAN_TEXT" "$_RM_SPAN_MARK" "$CWD" "$_span_unres"
+        _extract_rm_targets_scan "$_HD_SPAN_TEXT" "$_RM_SPAN_MARK" "$CWD" "$_span_unres" || _rm_rc=$?
     fi
-    return 0
+    return "$_rm_rc"
 }
 
 _extract_rm_targets_scan() {
@@ -8605,7 +8762,7 @@ _extract_rm_targets_scan() {
     BEGIN {
         curcwd = startcwd; cdseen = 0; cdunres = 0; cdlink = 0; argbad = 0; brokebase = 0; cdwhy = ""
         if (startunres == 1) { cdseen = 1; cdunres = 1; cdlink = 1; cdwhy = "h" }
-        sdepth = 0
+        sdepth = 0; fdepth = 0
         CDM = sprintf("%c", 31); UNRM = sprintf("%c", 29); RSM = sprintf("%c", 30)
         SQ = sprintf("%c", 39); DQ = sprintf("%c", 34); BS = sprintf("%c", 92)
         BAD = "$`*?[ \t" SQ DQ BS CDM UNRM RSM
@@ -8624,6 +8781,18 @@ _extract_rm_targets_scan() {
         sdepth++
         st_cwd[sdepth] = curcwd; st_seen[sdepth] = cdseen; st_unres[sdepth] = cdunres
         st_link[sdepth] = cdlink; st_why[sdepth] = cdwhy
+    }
+    # Save/restore the directory state around the `}` of a brace-bodied
+    # function definition (#15463). The definition runs no body statement, so
+    # the state after its closing brace is exactly what its header saw.
+    function push_fn() {
+        fdepth++
+        fn_cwd[fdepth] = curcwd; fn_seen[fdepth] = cdseen; fn_unres[fdepth] = cdunres
+        fn_link[fdepth] = cdlink; fn_why[fdepth] = cdwhy
+    }
+    function pop_fn() {
+        curcwd = fn_cwd[fdepth]; cdseen = fn_seen[fdepth]; cdunres = fn_unres[fdepth]; cdlink = fn_link[fdepth]; cdwhy = fn_why[fdepth]
+        fdepth--
     }
     # Resolve one `cd` segment (toks[1..m]); updates curcwd/cdunres/cdseen.
     function track_cd(   k, arg, cls, bad, wasbroken) {
@@ -8679,6 +8848,8 @@ _extract_rm_targets_scan() {
     function scan_rm_line(line) {
         # An uncontinued newline breaks the link to an earlier cd (#15169).
         if (startunres != 1) cdlink = 0
+        # Only definitions opened on THIS line are closed on it (see pop_fn()).
+        fdepth = 0
         n = split(qsplit(line), segs, "\n")
         # qsplit_op[k] is the operator between segments k and k+1, but a literal
         # newline records none: when the counts disagree the operators cannot be
@@ -8692,6 +8863,19 @@ _extract_rm_targets_scan() {
             if (i > 1 && startunres != 1 && (!opsok || (qsplit_op[i - 1] != "&&" &&
                 !(qsplit_op[i - 1] == "&" && segs[i - 1] ~ /[<>][ \t]*$/)))) cdlink = 0
             sub(/^[ \t]+/, "", seg)
+            # THE `}` OF A BRACE-BODIED FUNCTION DEFINITION (#15463). Bash
+            # requires `;` (or a newline) before it, and qsplit() makes that
+            # `;` a segment separator, so the operator test above zeroed cdlink
+            # for it: a call after the definition replayed the body relative
+            # operands with no directory prefix (allow) while its top-level twin
+            # and the subshell-bodied spelling denied. A definition runs no body
+            # statement, so restore the directory state its header saw. Only a
+            # brace that closes a definition opened on this line qualifies,
+            # optionally followed by its own redirection: a `;` anywhere else,
+            # including the one AFTER the definition (`finish() { …; }; finish`)
+            # and the `}` of a plain `{ …; }` group, keeps the #15169 rule.
+            if (fdepth > 0 && (seg ~ /^\}[ \t]*$/ || seg ~ /^\}[ \t]+([0-9]+|\{[a-zA-Z_][a-zA-Z0-9_]*\})?[<>]/))
+                pop_fn()
             # FUNCTION-DEFINITION HEADERS AND GROUPING OPENERS BEFORE AN rm
             # (#15221). qsplit() breaks only on ;/&/|, so `probe() { rm -f
             # "$X/y"; }` keeps the rm mid-segment behind the definition
@@ -8701,11 +8885,12 @@ _extract_rm_targets_scan() {
             # invisible to every rm-scope check, while the same rm after any
             # earlier ; statement denied — the fail-open asymmetry #15221
             # reports. Strip a leading `name [()] {` / `name [()] (` or
-            # `function name [()] {` header (bash function names allow `-`,
-            # `.`, `:`, `/` and other non-metacharacter word chars beyond POSIX
-            # `NAME`, e.g. `loom-daemon() { ... }`) and leading `{ `/`( `
-            # openers, mirroring the cd-tracker opener strip in
-            # extract_write_targets() (#12082) and the
+            # `function name [()] {` header (the name is whatever precedes the
+            # parens as long as it holds no separator, since bash allows `-`,
+            # `.`, `:`, `/`, `!`, `[`, `#` and more beyond POSIX `NAME`, e.g.
+            # `loom-daemon() { ... }`; the parens may be spelled `( )`, #15246)
+            # and leading `{ `/`( ` openers, mirroring the cd-tracker opener
+            # strip in extract_write_targets() (#12082) and the
             # wt_write_tmp_cwd_loop_var_safe() strip (#11975) rather than
             # inventing a parser. `((` (arithmetic) is never a subshell opener;
             # `do`/`then`/`else`/`if` openers are deliberately NOT stripped
@@ -8718,15 +8903,21 @@ _extract_rm_targets_scan() {
             lead = 0   # number of subshells enclosing the command word
             fname = "" # function whose body this segment starts (its rm runs at CALL time)
             while (1) {
-                if (seg ~ /^[A-Za-z0-9_./+@%,:?~-]+[ \t]*\(\)[ \t]*[\{(]/) {
-                    fname = seg; sub(/[ \t]*\(\).*$/, "", fname)
-                    if (seg ~ /^[A-Za-z0-9_./+@%,:?~-]+[ \t]*\(\)[ \t]*\(/) lead++
-                    sub(/^[A-Za-z0-9_./+@%,:?~-]+[ \t]*\(\)[ \t]*[\{(][ \t]*/, "", seg)
+                if (seg ~ /^[^ \t;&|()<>]+[ \t]*\([ \t]*\)[ \t]*[\{(]/) {
+                    fname = seg; sub(/[ \t]*\([ \t]*\).*$/, "", fname)
+                    if (seg ~ /^[^ \t;&|()<>]+[ \t]*\([ \t]*\)[ \t]*\(/) lead++
+                    else push_fn()
+                    sub(/^[^ \t;&|()<>]+[ \t]*\([ \t]*\)[ \t]*[\{(][ \t]*/, "", seg)
                 }
-                else if (seg ~ /^function[ \t]+[A-Za-z0-9_./+@%,:?~-]+([ \t]*\(\))?[ \t]*[\{(]/) {
-                    fname = seg; sub(/^function[ \t]+/, "", fname); sub(/[ \t]*(\(\))?[ \t]*[\{(].*$/, "", fname)
-                    if (seg ~ /^function[ \t]+[A-Za-z0-9_./+@%,:?~-]+([ \t]*\(\))?[ \t]*\(/) lead++
-                    sub(/^function[ \t]+[A-Za-z0-9_./+@%,:?~-]+([ \t]*\(\))?[ \t]*[\{(][ \t]*/, "", seg)
+                else if (seg ~ /^function[ \t]+[^ \t;&|()<>]+([ \t]*\([ \t]*\))?[ \t]*[\{(]/) {
+                    fname = seg; sub(/^function[ \t]+/, "", fname); sub(/[ \t]*([ \t]*\([ \t]*\))?[ \t]*[\{(].*$/, "", fname)
+                    # Test the brace opener directly: a `... \(` test cannot tell
+                    # `function f() {` from `function f (` — ERE skips the
+                    # optional `()` and matches the `(` of `()` itself, reading
+                    # the brace body as a subshell (#15463).
+                    if (seg ~ /^function[ \t]+[^ \t;&|()<>]+([ \t]*\([ \t]*\))?[ \t]*\{/) push_fn()
+                    else lead++
+                    sub(/^function[ \t]+[^ \t;&|()<>]+([ \t]*\([ \t]*\))?[ \t]*[\{(][ \t]*/, "", seg)
                 }
                 else if (seg ~ /^\{[ \t]/)
                     sub(/^\{[ \t]+/, "", seg)
@@ -8818,7 +9009,9 @@ _extract_rm_targets_scan() {
                 if (tail ~ /^[) \t]+$/) return args
                 # A redirection or comment can follow the subshell. Only
                 # discard that trailer when no unquoted ${...} is still open.
-                if (tail !~ /^[) \t]+(([0-9]+|\{[a-zA-Z_][a-zA-Z0-9_]*\})?[<>]|#)/) continue
+                # `&>>?` is the combined stdout+stderr redirect (#16203): it
+                # reaches here intact now that qsplit() no longer splits on it.
+                if (tail !~ /^[) \t]+(([0-9]+|\{[a-zA-Z_][a-zA-Z0-9_]*\})?[<>]|&>>?|#)/) continue
                 # Only an unquoted, still-open ${...} could hide this paren;
                 # quoted text was skipped by the scan above.
                 if (bdepth == 0) return args
@@ -10038,10 +10231,17 @@ rm_scope_literal_same_command_resolve() {
 # shape), pays nothing at all.
 # =============================================================================
 extract_write_targets() {
-    _extract_write_targets_scan "$1" "$2"
-    heredoc_subst_span_text "$1"
-    [[ -n "$_HD_SPAN_TEXT" ]] && _extract_write_targets_scan "$_HD_SPAN_TEXT" "$2"
-    return 0
+    # Propagate the FIRST awk pass's non-zero exit (#16331) -- same contract as
+    # extract_rm_targets() just above; a `return 0` here used to hand the
+    # caller an empty list with a clean status (silent allow for every
+    # worktree-write-confinement deny site).
+    local _wt_rc=0
+    _extract_write_targets_scan "$1" "$2" || _wt_rc=$?
+    heredoc_subst_span_text "$1" || _wt_rc=$?
+    if [[ -n "$_HD_SPAN_TEXT" ]]; then
+        _extract_write_targets_scan "$_HD_SPAN_TEXT" "$2" || _wt_rc=$?
+    fi
+    return "$_wt_rc"
 }
 
 _extract_write_targets_scan() {
@@ -10941,10 +11141,14 @@ if [[ "$COMMAND_RM_SCAN" == *"<<"* ]]; then
     COMMAND_RM_SCAN=$(printf '%s' "$COMMAND_RM_SCAN" | ORIG_COMMAND_FOR_READ_CHECK="$COMMAND" awk "$_MASKHEREDOC_AWK"'
     BEGIN { origcmd = ENVIRON["ORIG_COMMAND_FOR_READ_CHECK"] }
     { buf = buf (NR > 1 ? "\n" : "") $0 }
-    END { printf "%s", mask_heredoc_bodies_selective(buf, 1, origcmd) }')
+    END { printf "%s", mask_heredoc_bodies_selective(buf, 1, origcmd) }') || _mask_failed rm_scan_heredoc_mask "$?"
 fi
 if echo "$COMMAND_RM_SCAN" | grep -qE 'rm[[:space:]]+-[a-zA-Z]*[rf]'; then
-    RM_TARGETS=$(extract_rm_targets "$COMMAND_RM_SCAN" | head -20)
+    # Split from `| head -20` (#16331): the pipe handed the guard head's exit
+    # status, so a failed awk pass inside extract_rm_targets was invisible
+    # even once that function propagated it. Truncate separately below.
+    RM_TARGETS=$(extract_rm_targets "$COMMAND_RM_SCAN") || _mask_failed extract_rm_targets "$?"
+    RM_TARGETS=$(printf '%s\n' "$RM_TARGETS" | head -20)
 
     for target in $RM_TARGETS; do
         # Strip the #8217 provenance mark (0x1E) the span pass prefixes onto
@@ -11166,7 +11370,7 @@ if echo "$COMMAND_RM_SCAN" | grep -qE 'rm[[:space:]]+-[a-zA-Z]*[rf]'; then
                         if [[ "$COMMAND_RM_MKTEMP_SCAN" == *"<<"* ]]; then
                             COMMAND_RM_MKTEMP_SCAN=$(printf '%s' "$COMMAND_RM_MKTEMP_SCAN" | awk "$_MASKHEREDOC_AWK"'
                             { buf = buf (NR > 1 ? "\n" : "") $0 }
-                            END { printf "%s", mask_heredoc_bodies(buf) }')
+                            END { printf "%s", mask_heredoc_bodies(buf) }') || _mask_failed mask_heredoc_bodies "$?"
                         fi
                     fi
                     if rm_scope_mktemp_same_command_safe "$target" "$COMMAND_RM_MKTEMP_SCAN"; then
@@ -11624,7 +11828,9 @@ if worktree_isolation_guard_enabled && \
         fi
     }
 
-    WRITE_TARGETS=$(extract_write_targets "$COMMAND_ASK_SCAN" "$CWD" | head -20)
+    # Split from `| head -20` (#16331), same reason as RM_TARGETS above.
+    WRITE_TARGETS=$(extract_write_targets "$COMMAND_ASK_SCAN" "$CWD") || _mask_failed extract_write_targets "$?"
+    WRITE_TARGETS=$(printf '%s\n' "$WRITE_TARGETS" | head -20)
     while IFS=$'\037' read -r _wcwd _wtarget; do
         [[ -z "$_wtarget" ]] && continue
 
@@ -11754,7 +11960,7 @@ if worktree_isolation_guard_enabled && \
                             if [[ "$COMMAND_WT_MKTEMP_SCAN" == *"<<"* ]]; then
                                 COMMAND_WT_MKTEMP_SCAN=$(printf '%s' "$COMMAND_WT_MKTEMP_SCAN" | awk "$_MASKHEREDOC_AWK"'
                                 { buf = buf (NR > 1 ? "\n" : "") $0 }
-                                END { printf "%s", mask_heredoc_bodies(buf) }')
+                                END { printf "%s", mask_heredoc_bodies(buf) }') || _mask_failed mask_heredoc_bodies "$?"
                             fi
                         fi
                         if wt_write_mktemp_same_command_safe "$_wtarget" "$COMMAND_WT_MKTEMP_SCAN"; then
@@ -11813,7 +12019,7 @@ if worktree_isolation_guard_enabled && \
                             if [[ "$COMMAND_WT_MKTEMP_SCAN" == *"<<"* ]]; then
                                 COMMAND_WT_MKTEMP_SCAN=$(printf '%s' "$COMMAND_WT_MKTEMP_SCAN" | awk "$_MASKHEREDOC_AWK"'
                                 { buf = buf (NR > 1 ? "\n" : "") $0 }
-                                END { printf "%s", mask_heredoc_bodies(buf) }')
+                                END { printf "%s", mask_heredoc_bodies(buf) }') || _mask_failed mask_heredoc_bodies "$?"
                             fi
                         fi
                         _wcombined="\$${_WT_WRITE_VARNAME}${_WT_WRITE_SUFFIX}/${_wtarget}"
@@ -12018,7 +12224,7 @@ if [[ "$COMMAND_ASK_SCAN" == *git* ]] && \
    echo "$COMMAND_ASK_SCAN" | grep -qE '(--force|--force-with-lease|(^|[[:space:]])-f([[:space:]]|$)|--hard)'; then
     _FORCE_MODE=$(force_scope_mode)
     if [[ "$_FORCE_MODE" != "off" ]]; then
-        _FORCE_OPS=$(parse_force_ops "$COMMAND_ASK_SCAN" "$CWD")
+        _FORCE_OPS=$(parse_force_ops "$COMMAND_ASK_SCAN" "$CWD") || _mask_failed parse_force_ops "$?"
         if [[ -n "$_FORCE_OPS" ]]; then
             if [[ "$_FORCE_MODE" == "all" ]]; then
                 # Preserve pre-#3674 behaviour byte-for-byte: any force op asks.
@@ -12346,7 +12552,8 @@ systemctl_ask_reason() {
         }
     }'
 }
-_SYSTEMCTL_ASK=$(systemctl_ask_reason "$COMMAND_NO_COMMENT" | head -1)
+_SYSTEMCTL_ASK=$(systemctl_ask_reason "$COMMAND_NO_COMMENT") || _mask_failed systemctl_ask_reason "$?"
+_SYSTEMCTL_ASK="${_SYSTEMCTL_ASK%%$'\n'*}"   # first line only (was `| head -1`; the pipe hid awk's exit status, #16331)
 if [[ -n "$_SYSTEMCTL_ASK" ]]; then
     ask "Command requires confirmation: $COMMAND" "ask:$_SYSTEMCTL_ASK"  # scan-reads: COMMAND_NO_COMMENT
 fi
@@ -12424,7 +12631,8 @@ ssh_cat_ask_reason() {
         }
     }'
 }
-_SSH_CAT_ASK=$(ssh_cat_ask_reason "$COMMAND_ASK_SCAN" | head -1)
+_SSH_CAT_ASK=$(ssh_cat_ask_reason "$COMMAND_ASK_SCAN") || _mask_failed ssh_cat_ask_reason "$?"
+_SSH_CAT_ASK="${_SSH_CAT_ASK%%$'\n'*}"   # first line only (was `| head -1`; the pipe hid awk's exit status, #16331)
 if [[ -n "$_SSH_CAT_ASK" ]]; then
     ask "Command requires confirmation: $COMMAND" "ask:$_SSH_CAT_ASK"  # scan-reads: COMMAND_ASK_SCAN
 fi
@@ -12497,7 +12705,8 @@ printenv_ask_reason() {
         }
     }'
 }
-_PRINTENV_ASK=$(printenv_ask_reason "$COMMAND_ASK_SCAN" | head -1)
+_PRINTENV_ASK=$(printenv_ask_reason "$COMMAND_ASK_SCAN") || _mask_failed printenv_ask_reason "$?"
+_PRINTENV_ASK="${_PRINTENV_ASK%%$'\n'*}"   # first line only (was `| head -1`; the pipe hid awk's exit status, #16331)
 if [[ -n "$_PRINTENV_ASK" ]]; then
     ask "Command requires confirmation: $COMMAND" "ask:$_PRINTENV_ASK"  # scan-reads: COMMAND_ASK_SCAN
 fi
@@ -12702,7 +12911,7 @@ cargo_clean_effective_target_dir() {
 }
 
 if echo "$COMMAND_ASK_SCAN" | grep -qE '(^|[;&|(`[:space:]])cargo[[:space:]]+clean'; then
-    _CARGO_CLEAN_MATCH=$(cargo_clean_scope_match "$COMMAND_ASK_SCAN")
+    _CARGO_CLEAN_MATCH=$(cargo_clean_scope_match "$COMMAND_ASK_SCAN") || _mask_failed cargo_clean_scope_match "$?"
     _CARGO_CLEAN_FLAG=$(printf '%s\n' "$_CARGO_CLEAN_MATCH" | sed -n '1p')
     if [[ "$_CARGO_CLEAN_FLAG" == "1" ]] && [[ -n "$REPO_ROOT" ]] && cargo_clean_guard_enabled; then
         _CARGO_CLEAN_ENV=$(printf '%s\n' "$_CARGO_CLEAN_MATCH" | sed -n '2p')
@@ -13491,9 +13700,20 @@ primary_checkout_registry_protected() {
 # commit or branch switch in the primary clone parks it off the default branch
 # (rjwalters/repo, loom-worker-4, 2026-11-04) and holds fleet sync.
 #
-# Agent step = LOOM_SWEEP_ID or LOOM_WORKTREE_PATH is exported (the dispatcher
-# sets them; an operator's interactive session has neither, so is untouched).
-# Deny, not ask: headless fleet runs have nobody to answer an ask.
+# Agent step = LOOM_SWEEP_ID, LOOM_WORKTREE_PATH or LOOM_WORKSPACE is exported
+# (the dispatcher sets them; an operator's interactive session has none, so is
+# untouched). Deny, not ask: headless fleet runs have nobody to answer an ask.
+#
+# LOOM_WORKSPACE is a marker too (#16371): the role runner starts every tick in
+# the workspace's primary checkout (role_runner/launch.rs:
+# current_dir(workspace_root)) and exports LOOM_WORKSPACE, LOOM_ROLE and
+# LOOM_RUNTIME into it — never LOOM_SWEEP_ID or LOOM_WORKTREE_PATH — so a
+# ratification reviewer that fetched a PR head and ran `git checkout prN` in
+# the cwd it was given was allowed, and three chip checkouts stayed parked on
+# PR branches for 17–22 h. Every Loom-spawned session exports LOOM_WORKSPACE
+# (sweep dispatch, role-runner tick, tmux/MOM launch, phase run); it is also
+# the scope variable below, so one variable both marks the step and names its
+# workspace.
 #
 # The workspace is the repository LOOM_WORKSPACE names (the dispatcher exports
 # it into the step's session). Its primary checkout uses the common Git
@@ -13555,7 +13775,7 @@ primary_checkout_registry_protected() {
 # the #14973 catch-all (a false deny).
 # Gated by primary_checkout_mutation_guard_enabled(), evaluated lazily.
 # =============================================================================
-if [[ -n "${LOOM_SWEEP_ID:-}${LOOM_WORKTREE_PATH:-}" ]] \
+if [[ -n "${LOOM_SWEEP_ID:-}${LOOM_WORKTREE_PATH:-}${LOOM_WORKSPACE:-}" ]] \
    && echo "$COMMAND_NO_COMMENT" | grep -qE '(^|[;&|(`{]|[[:space:]])((git[[:space:]].*(checkout|switch|commit))|(gh[[:space:]].*pr[[:space:]]+checkout))' \
    && primary_checkout_mutation_guard_enabled \
    && ! primary_checkout_document_only "$COMMAND"; then
@@ -13653,7 +13873,7 @@ if [[ -n "${LOOM_SWEEP_ID:-}${LOOM_WORKTREE_PATH:-}" ]] \
                 fi ;;
         esac
         if [[ "$_pcm_deny" == true ]]; then
-            deny "Blocked: $COMMAND ($_pcm_cmd in the PRIMARY checkout $_pcm_top during an agent step — this moves the workspace off the default branch or commits onto it, which holds fleet sync (wrong-branch). Builder/Doctor work happens in a worktree: run './.loom/scripts/worktree.sh <issue-number>' and work in .loom/worktrees/issue-<N>. Switching back to main/master and file restores ('git checkout -- <path>') remain allowed. To opt out repo-wide set guards.primaryCheckoutMutation:false in .loom/config.json, or export LOOM_GUARD_PRIMARY_CHECKOUT_MUTATION=0 in the agent's OWN environment before the session — an inline prefix does not reach this hook, which runs as a separate process)" "primary-checkout-mutation:$_pcm_sub"  # scan-reads: COMMAND_NO_COMMENT
+            deny "Blocked: $COMMAND ($_pcm_cmd in the PRIMARY checkout $_pcm_top during an agent step — this moves the workspace off the default branch or commits onto it, which holds fleet sync (wrong-branch). Builder/Doctor work happens in a worktree: run './.loom/scripts/worktree.sh <issue-number>' and work in .loom/worktrees/issue-<N>. To read a PR's tree use './.loom/scripts/pr-worktree.sh <PR>' or git show / git diff against a fetched ref. Switching back to main/master and file restores ('git checkout -- <path>') remain allowed. To opt out repo-wide set guards.primaryCheckoutMutation:false in .loom/config.json, or export LOOM_GUARD_PRIMARY_CHECKOUT_MUTATION=0 in the agent's OWN environment before the session — an inline prefix does not reach this hook, which runs as a separate process)" "primary-checkout-mutation:$_pcm_sub"  # scan-reads: COMMAND_NO_COMMENT
         fi
     done < <(resolve_primary_mutations "$COMMAND_NO_COMMENT" "$CWD")
 fi
@@ -13890,7 +14110,7 @@ if [[ "$_stash_is_recover" == true || "$_stash_is_create" == true ]] \
    && stash_scope_guard_enabled; then
     _stash_effective_cwd="$CWD"
     if [[ -n "$CWD" ]]; then
-        _stash_effective_cwd=$(resolve_stash_cwd "$COMMAND_NO_COMMENT" "$CWD")
+        _stash_effective_cwd=$(resolve_stash_cwd "$COMMAND_NO_COMMENT" "$CWD") || _mask_failed resolve_stash_cwd "$?"
         [[ -z "$_stash_effective_cwd" ]] && _stash_effective_cwd="$CWD"
     fi
     # Shell-accurate quote removal for cwd RESOLUTION (#5372, mirrors
@@ -14106,6 +14326,18 @@ done
 # file is the generic repository-hygiene guard, on its way to Repo Skills
 # (rjwalters/repo#13); the Loom-specific pair stays Loom-owned.
 # =============================================================================
+
+# =============================================================================
+# FAIL CLOSED ON A FAILED awk PASS (#16331) -- see _mask_failed() for the full
+# rationale. Every deny()/ask() site above has now had its chance to decide on
+# whatever text its passes produced; reaching here with a recorded failure
+# means no check saw the whole command, so none of them could prove it safe and
+# the ALLOW below must not fire. Reads only the recorded flag, never a masked
+# copy of $COMMAND.
+# =============================================================================
+if [[ -n "$_MASKER_FAILED" ]]; then
+    deny "BLOCKED [masker-failed]: an awk pass of this hook (${_MASKER_FAILED}) exited without output, so the masked copies and segment parses every check in this guard reads are incomplete and nothing here can be proven safe. Most likely the awk on this host rejected a construct in the hook (a stricter awk than the one it was written against); the command is denied rather than allowed unchecked (#16331)." "masker-failed"  # scan-reads: none
+fi
 
 # =============================================================================
 # ALLOW - Everything else passes through

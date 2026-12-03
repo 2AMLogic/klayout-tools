@@ -263,7 +263,10 @@ EOF
 # still possible — a claimant killed between its mkdir and its rename — so
 # acquire_worktree_lock also reclaims one by AGE, never before it is older
 # than LOOM_WORKTREE_LOCK_TIMEOUT, while a readable record naming a live
-# owner is never broken.
+# owner is never broken. That age verdict gets the same guard and re-check
+# (issue #16312): under the break guard the lock must still name nobody and
+# still be as old, so a waiter cannot remove one that another waiter broke
+# and re-took after its age read.
 #
 # Tunables (env vars, documented in show_help):
 #   LOOM_WORKTREE_LOCK_TIMEOUT       — seconds to wait (default 600 = 10min)
@@ -491,12 +494,36 @@ EOF
             local age
             age="$(_worktree_lock_age_secs "$lock")"
             if [[ "$age" -ge 0 ]] && [[ "$age" -ge "$LOOM_WORKTREE_LOCK_TIMEOUT" ]]; then
-                if [[ "$JSON_OUTPUT" != "true" ]]; then
-                    print_warning "Worktree lock with no readable owner, ${age}s old — cleaning up"
+                # That age was read a moment ago. Another waiter may have
+                # judged the same lock stale since, broken it and taken it
+                # (issue #16312), so act on the verdict only under the break
+                # guard, and only if the lock STILL names nobody AND is still
+                # this old: one taken since is fresh and records its new owner.
+                local guard="$lock.break" now_record="" now_pid="" now_age=""
+                if _worktree_lock_take_break_guard "$guard"; then
+                    now_record="$(cat "$lock/owner.json" 2>/dev/null || true)"
+                    now_pid="$(_worktree_lock_record_pid <<< "$now_record")"
+                    now_age="$(_worktree_lock_age_secs "$lock")"
+                    if ! [[ "$now_pid" =~ ^[1-9][0-9]*$ ]] \
+                        && [[ "$now_age" -ge 0 ]] \
+                        && [[ "$now_age" -ge "$LOOM_WORKTREE_LOCK_TIMEOUT" ]]; then
+                        if [[ "$JSON_OUTPUT" != "true" ]]; then
+                            print_warning "Worktree lock with no readable owner, ${age}s old — cleaning up"
+                        fi
+                        rm -rf "$lock" 2>/dev/null || true
+                        stale_retry_done=1
+                    else
+                        # The lock is somebody else's now: name them, should
+                        # this be the iteration that runs out of time.
+                        owner_pid="$now_pid"
+                    fi
+                    rm -rf "$guard" 2>/dev/null || true
+                    if [[ "$stale_retry_done" -eq 1 ]]; then
+                        continue
+                    fi
                 fi
-                rm -rf "$lock" 2>/dev/null || true
-                stale_retry_done=1
-                continue
+                # Another breaker holds the guard, or the lock changed hands:
+                # wait like any other waiter.
             fi
         fi
 

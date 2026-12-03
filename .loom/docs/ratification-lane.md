@@ -67,7 +67,11 @@ them. Selection also honors `champion.ratificationPaths` / `ratificationPhrases`
    backed off ([Attempt bound](#attempt-bound-15315)), are dispatched (#14797),
    `ratification-ee` and `ratification-market`, in that order when both are
    missing. Each prompt is, in order: the pinned instructions, the PR
-   reference, for a market review of a public repo the public-sources-only
+   reference, **Loom's note on where the session runs** (#16371: it starts
+   in the workspace's primary checkout; read the PR's tree through
+   `./.loom/scripts/pr-worktree.sh <PR>` or `git show` / `git diff` at the
+   named head, never `git checkout` / `git switch` / `gh pr checkout` there),
+   for a market review of a public repo the public-sources-only
    line, and last **Loom's lane output contract** (#15315) — one line saying
    that Loom posts the final message (so no comment and no
    `scripts/ratify-key.sh`), that the review starts at the key's review
