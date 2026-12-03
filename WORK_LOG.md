@@ -11,6 +11,22 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-03
 
+- **PR #8818**: refactor: move PEX extraction formatters into the report module
+- **PR #8804**: refactor: move Phase 1 coverage-block helpers into coverage_work.py
+- **PR #8817**: refactor(gen): share MOS terminal port construction across diff_pair and esd_device
+- **PR #8833**: refactor: move item 6 spec and statement row checks into signoff_na
+- **PR #8823**: refactor(sim): share ngspice diagnostic patterns with the batch log reader
+- **PR #8838**: docs: single-source LEF pin mapping in the lef-abstract guide
+- **PR #8829**: docs(layout_plan): shorten docstring, correct execution guidance
+- **PR #8827**: fix(signoff): resolve root-relative companions from the evidence checkout
+- **Issue #8816** (closed): Remove the circular import between PEX and its extraction report builders
+- **Issue #8802** (closed): Move Phase 1 coverage-block helpers into coverage_work.py to clear coverage.py's file-size and type baselines
+- **Issue #8815** (closed): Share MOS terminal port construction in diff_pair and esd_device reports
+- **Issue #8824** (closed): Consolidate item 6 spec and statement row validation in signoff_na
+- **Issue #8821** (closed): Let the batch log reader use ngspice diagnostic patterns without importing the simulation runner
+- **Issue #8831** (closed): Remove the duplicate LEF pin mapping walkthrough from the module overview
+- **Issue #8828** (closed): Shorten the layout-plan validator docstring and correct stale execution guidance
+- **Issue #8822** (closed): signoff: resolve repo-relative companions of file-backed evidence from outside its checkout
 - **PR #8800**: refactor: expose shared layer parsing and substrate net detection
 - **PR #8805**: refactor: move FinFET bulk policy into lvs_finfet_bulk
 - **PR #8795**: Move the extraction MoM ground cross-check into its own module
