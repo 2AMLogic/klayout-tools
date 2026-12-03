@@ -13,7 +13,6 @@ sizing policy:
 * ``_pad_is_intermediate`` -- whether a drop's own ``terminal_landing_layers``
   marking classifies one of its landings as a minimal-ladder intermediate
   (issue #6058);
-* ``_drawn_pad_side_um`` -- the side the composed GDS will really carry;
 * ``_pad_conflict_escape_note`` -- the named fix, per the pad's policy;
 * ``_conductive_contact_message`` -- the #7024/#7221 shared-edge or
   shared-corner short between a candidate and an accepted net;
@@ -39,7 +38,6 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from .gen_compose_base import _VIA_LANDING_SIZE_UM, _drop_array_extra_um
 from .gen_compose_pad_ports import EndpointBlocks, contacted_port
 from .gen_compose_plane_change import RouteConflict
 
@@ -232,14 +230,24 @@ def _landing_pad_conflict_reason(
     backbone-only.
 
     The message names the three things the caller needs to reconcile the
-    conflict: the pad footprint (the effective drawn side for this
-    ``(landing, via)`` pair), the terminal pitch (centre-to-centre, see
-    :func:`_terminal_pitch_um`; 0 for an outright overlap), and the
-    resolved deck's own spacing rule when the layer carries one -- plus the
-    ``routing.landing_pad_size_um`` override as the escape hatch where the
-    deck's floors allow a smaller pad.
+    conflict: the pad footprint (the side of the writer's own box for this
+    ``(landing, via)`` pair on the output grid), the terminal pitch
+    (centre-to-centre, see :func:`_terminal_pitch_um`; 0 for an outright
+    overlap), and the resolved deck's own spacing rule when the layer
+    carries one -- plus the ``routing.landing_pad_size_um`` override as the
+    escape hatch where the deck's floors allow a smaller pad.
+
+    The pad is the writer's own :func:`.gen_compose_via_cuts.drawn_landing_box`
+    built from the resolver's ``drawn_side`` and via side -- the box the #1520
+    own-block check tests -- and the reported side is read back off that box
+    (issue #8819). A second size calculation here re-applied the
+    ``_VIA_LANDING_SIZE_UM`` default over a smaller override, so a legal pad
+    was blamed for a backbone-only conflict and the escape hatch named the
+    override already in use. The cut-array growth is in the box once.
     """
     import klayout.db as kdb
+
+    from .gen_compose_via_cuts import drawn_landing_box
 
     if pad_layer is None:
         return None  # unknown candidate layer -- no pair-keyed pad to name
@@ -247,17 +255,18 @@ def _landing_pad_conflict_reason(
     if not pad_drops:
         return None  # backbone-only conflict -- generic message is accurate
 
-    def drawn_side_um(drop: dict[str, Any]) -> float:
-        return _drawn_pad_side_um(variant, side_for_pair, pad_layer, drop)
-
-    pad_region = kdb.Region()
-    for drop in pad_drops:
-        half_dbu = int(round(drawn_side_um(drop) / 2.0 / dbu))
-        cx = int(round(drop["x_um"] / dbu))
-        cy = int(round(drop["y_um"] / dbu))
-        pad_region.insert(
-            kdb.Box(cx - half_dbu, cy - half_dbu, cx + half_dbu, cy + half_dbu)
+    pad_boxes = [
+        drawn_landing_box(
+            drop,
+            side_for_pair.drawn_side(pad_layer, drop["via_layer"], drop),
+            side_for_pair.via_side_um(drop["via_layer"]),
+            dbu,
         )
+        for drop in pad_drops
+    ]
+    pad_region = kdb.Region()
+    for box in pad_boxes:
+        pad_region.insert(box)
     if spacing_um is None:
         if (pad_region & other_region).is_empty():
             return None  # the backbone conflicts, the pad does not
@@ -269,7 +278,7 @@ def _landing_pad_conflict_reason(
         ):
             return None  # the backbone is the near side, the pad is not
     drop = pad_drops[0]
-    side_um = drawn_side_um(drop)
+    side_um = (pad_boxes[0].right - pad_boxes[0].left) * dbu
     px, py = float(drop["x_um"]), float(drop["y_um"])
     pitch_um = _terminal_pitch_um(pad_region, other_region, px, py, side_um, dbu)
     spacing = spacing_lookup(pad_layer)
@@ -302,46 +311,6 @@ def _landing_pad_conflict_reason(
         f"pitch is below the landing-pad footprint cannot be landed on "
         f"independently: {escape}"
     )
-
-
-def _drawn_pad_side_um(
-    variant: str,
-    side_for_pair: Any,
-    pad_layer: tuple[int, int],
-    drop: dict[str, Any],
-) -> float:
-    """The side drawing will actually insert for this drop's pair on
-    ``pad_layer`` (the message path of issue #5803's pad-vs-pitch
-    rejection).
-
-    Report the same area and enclosure floors used by drawing. A
-    ``minimal_ladder`` intermediate landing (issue #6058) is the one pad
-    whose drawn side *excludes* the fixed baseline: the resolver built
-    with the mode answers its per-pair floor directly, so report that
-    rather than re-max-ing the baseline over it.
-    """
-    from .gen_compose_ladder_floors import _intermediate_landing_pad_floor_um
-    from .gen_compose_layer_rules import _landing_pad_floor_um
-    from .gen_compose_via_cuts import via_drop_cut_side_um
-
-    if getattr(side_for_pair, "minimal_ladder", False) and _pad_is_intermediate(
-        drop, pad_layer
-    ):
-        floor_side, _floors = _intermediate_landing_pad_floor_um(
-            variant,
-            pad_layer,
-            drop["via_layer"],
-            via_drop_cut_side_um(variant, drop["via_layer"]),
-        )
-        return floor_side + _drop_array_extra_um(drop)
-    pair_side = side_for_pair(pad_layer, drop["via_layer"])
-    floor_side, _floors = _landing_pad_floor_um(
-        variant,
-        pad_layer,
-        drop["via_layer"],
-        via_drop_cut_side_um(variant, drop["via_layer"]),
-    )
-    return max(pair_side, _VIA_LANDING_SIZE_UM, floor_side) + _drop_array_extra_um(drop)
 
 
 def _pad_conflict_escape_note(side_for_pair: Any, drop: dict[str, Any], pad_layer):

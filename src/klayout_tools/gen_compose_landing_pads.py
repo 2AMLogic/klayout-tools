@@ -21,7 +21,7 @@ those sizes feed on the *check* side of the router:
 The *message* cluster that turned a pad conflict into the named
 pad-vs-pitch rejection (``_leg_conflict_message``,
 ``_landing_pad_conflict_reason``, ``_terminal_pitch_um``,
-``_drawn_pad_side_um``, ``_pad_conflict_escape_note``,
+``_pad_conflict_escape_note``,
 ``_pad_is_intermediate``) moved to
 :mod:`.gen_compose_pad_conflicts` when #6058 grew it past this file's own
 size-ratchet ceiling; the still-referenced names are re-imported at module

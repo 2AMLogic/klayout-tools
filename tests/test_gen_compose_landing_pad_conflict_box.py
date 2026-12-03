@@ -1,0 +1,213 @@
+"""The pad-vs-pitch rejection measures the pad the writer draws (#8819).
+
+``_landing_pad_conflict_reason`` used to rebuild every landing pad from its
+own size calculation, which re-applied the 0.42um default over a smaller
+``routing.landing_pad_size_um`` override. A legal pad was then blamed for a
+backbone-only spacing miss, with a recommendation to request the override
+already in use. The diagnostic now builds the writer's own
+``drawn_landing_box`` from the resolver's ``drawn_side`` -- the box the #1520
+own-block check already uses -- and reads the reported size back off it.
+
+Geometry throughout: sky130A met1 (68, 20) over via1 (68, 44), one cut at
+(1, 1)um, dbu 0.001. A 0.32um pad spans 840..1160 dbu on each axis and the
+default pad 790..1210. The default-size message cases live in
+``test_gen_compose_landing_pad.py``, which sits at the 500-line file limit.
+"""
+
+import klayout.db as kdb
+import pytest
+
+from klayout_tools import gen_compose_landing_pads as pads
+from klayout_tools.gen_compose import _VIA_LANDING_SIZE_UM
+from test_gen_compose import _isolate as _isolate
+
+_MET1 = (68, 20)
+_MET2 = (69, 20)
+_VIA1 = (68, 44)
+_DBU = 0.001
+_OVERRIDE_UM = 0.32
+_MET1_SPACE = (0.14, "met1.space.1")
+#: The 0.32um pad the writer draws for the drop below, in dbu.
+_DRAWN_PAD = kdb.Box(840, 840, 1160, 1160)
+
+
+def _drop(**extra):
+    drop = {
+        "x_um": 1.0,
+        "y_um": 1.0,
+        "via_layer": _VIA1,
+        "landing_layers": (_MET1,),
+        "block_id": "a",
+    }
+    drop.update(extra)
+    return drop
+
+
+def _region(*boxes):
+    region = kdb.Region()
+    for box in boxes:
+        region.insert(box)
+    return region
+
+
+def _spacing_lookup(_layer):
+    return _MET1_SPACE
+
+
+def test_backbone_only_spacing_miss_is_not_blamed_on_an_overridden_pad():
+    """The issue's repro: the pad clears ``met1.space.1``, the backbone misses."""
+    sizes = pads._make_landing_pad_side_um("sky130A", _OVERRIDE_UM)
+    candidate = _region(kdb.Box(1000, 930, 1190, 1070), _DRAWN_PAD)
+    neighbour = _region(kdb.Box(1320, 950, 1400, 1050))
+    # The pad clears the rule by 0.02um; the backbone misses it by 0.01um.
+    assert (_region(_DRAWN_PAD).sized(140) & neighbour).is_empty()
+    assert not (candidate.sized(140) & neighbour).is_empty()
+
+    reason = pads._leg_conflict_message(
+        "sky130A",
+        [_drop()],
+        _MET1,
+        "other",
+        candidate,
+        neighbour,
+        _DBU,
+        sizes,
+        _spacing_lookup,
+        True,
+    )
+    # Still rejected -- as the backbone's own spacing miss, not the pad's.
+    assert reason == (
+        "comes within 0.14um of already-routed net 'other' -- closer "
+        "than the resolved deck's own 'met1.space.1' minimum same-layer "
+        "spacing rule (no literal overlap, but still a real "
+        "`klt drc` violation on the composed layout)"
+    )
+    assert (
+        pads._landing_pad_conflict_reason(
+            "sky130A",
+            [_drop()],
+            _MET1,
+            "other",
+            neighbour,
+            _DBU,
+            sizes,
+            _spacing_lookup,
+            spacing_um=_MET1_SPACE[0],
+        )
+        is None
+    )
+
+
+def test_neighbour_inside_the_drawn_pad_is_named_at_its_real_size():
+    """Positive control: the same neighbour moved inside the actual pad."""
+    sizes = pads._make_landing_pad_side_um("sky130A", _OVERRIDE_UM)
+    inside = _region(kdb.Box(1100, 950, 1200, 1050))
+    reason = pads._leg_conflict_message(
+        "sky130A",
+        [_drop()],
+        _MET1,
+        "other",
+        _region(_DRAWN_PAD),
+        inside,
+        _DBU,
+        sizes,
+        _spacing_lookup,
+        False,
+    )
+    assert reason is not None
+    assert f"({_OVERRIDE_UM:.4g}um square at (1, 1) on layer {_MET1})" in reason
+    assert "pitch 0um" in reason
+    assert "needs >= 0.46um of terminal pitch" in reason
+    assert f"{_VIA_LANDING_SIZE_UM:.4g}um" not in reason
+
+
+def test_neighbour_clearing_the_drawn_pad_is_no_pad_conflict():
+    """The issue's first case: 0.02um past the drawn pad is no overlap."""
+    sizes = pads._make_landing_pad_side_um("sky130A", _OVERRIDE_UM)
+    clear = _region(kdb.Box(1180, 950, 1200, 1050))
+    assert (
+        pads._landing_pad_conflict_reason(
+            "sky130A",
+            [_drop()],
+            _MET1,
+            "other",
+            clear,
+            _DBU,
+            sizes,
+            _spacing_lookup,
+        )
+        is None
+    )
+
+
+def test_spacing_pitch_is_measured_from_the_drawn_pad():
+    sizes = pads._make_landing_pad_side_um("sky130A", _OVERRIDE_UM)
+    near = _region(kdb.Box(1250, 950, 1300, 1050))  # 0.09um off the drawn pad
+    reason = pads._landing_pad_conflict_reason(
+        "sky130A",
+        [_drop()],
+        _MET1,
+        "other",
+        near,
+        _DBU,
+        sizes,
+        _spacing_lookup,
+        spacing_um=_MET1_SPACE[0],
+    )
+    assert reason is not None
+    # The 0.09um gap plus the 0.32um pad side is a 0.41um terminal pitch,
+    # against 0.32 + 0.14 = 0.46um needed.
+    assert "sits 0.41um (terminal pitch, centre-to-centre)" in reason
+    assert "needs >= 0.46um of terminal pitch" in reason
+
+
+def test_reported_size_is_the_own_block_check_box_with_array_growth_once():
+    sizes = pads._make_landing_pad_side_um("sky130A", _OVERRIDE_UM)
+    drop = _drop(array={"rows": 2, "cols": 1, "pitch_um": 0.26})
+    [(layer, _block, bounds, _owner)] = pads._landing_and_widen_pad_boxes(
+        [drop], [], _MET1, sizes, _DBU
+    )
+    assert layer == _MET1
+    assert bounds == pytest.approx((0.71, 0.71, 1.29, 1.29))
+    reason = pads._landing_pad_conflict_reason(
+        "sky130A",
+        [drop],
+        _MET1,
+        "other",
+        _region(kdb.Box(1250, 950, 1300, 1050)),
+        _DBU,
+        sizes,
+        _spacing_lookup,
+    )
+    assert reason is not None
+    assert f"({bounds[2] - bounds[0]:.4g}um square at (1, 1)" in reason
+    assert "needs >= 0.72um of terminal pitch" in reason
+
+
+@pytest.mark.parametrize(
+    ("mode", "extra", "expected_um"),
+    [
+        ({}, {}, _VIA_LANDING_SIZE_UM),
+        (
+            {"minimal_ladder": True},
+            {"landing_layers": (_MET1, _MET2), "terminal_landing_layers": (_MET2,)},
+            0.32,
+        ),
+    ],
+    ids=["default-terminal", "minimal-ladder-intermediate"],
+)
+def test_default_and_minimal_ladder_sizing_policies_are_unchanged(
+    mode, extra, expected_um
+):
+    sizes = pads._make_landing_pad_side_um("sky130A", **mode)
+    reason = pads._landing_pad_conflict_reason(
+        "sky130A",
+        [_drop(**extra)],
+        _MET1,
+        "other",
+        _region(kdb.Box(1000, 1000, 1400, 1400)),
+        _DBU,
+        sizes,
+        _spacing_lookup,
+    )
+    assert f"({expected_um:.4g}um square at (1, 1) on layer {_MET1})" in reason
