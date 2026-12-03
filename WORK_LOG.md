@@ -11,6 +11,32 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-03
 
+- **PR #8800**: refactor: expose shared layer parsing and substrate net detection
+- **PR #8805**: refactor: move FinFET bulk policy into lvs_finfet_bulk
+- **PR #8795**: Move the extraction MoM ground cross-check into its own module
+- **PR #6962**: chore(release): bump version to 0.10.0
+- **PR #8537**: chore: retire the interactive cloud-host command and document manual EC2 operation
+- **PR #8771**: Separate power specification, load, connectivity and EM analysis
+- **PR #8775**: feat: add `klt pdk asap7-models` to fetch the pinned ASAP7 RVT/TT Verilog models
+- **PR #8786**: Match PEX dry-run testbench validation order to execution
+- **PR #8794**: Move optional MOS array drawing into typed helpers
+- **PR #8641**: feat: write layout-plan interface labels in the subckt's spelling and report labelled from the stream
+- **PR #8791**: Honor the Pages file limit when refreshing canary downloads
+- **PR #8790**: Move simulation argument registration into cli.parsers
+- **PR #8785**: fix(gen): name public PDK_ROLE_LAYERS in emitted klt gen strings
+- **Issue #8799** (closed): Promote the last two cross-group private helpers to public and empty shared_private_permissions
+- **Issue #8801** (closed): Move FinFET bulk policy out of lvs_finfet.py to clear its file-size and type baselines
+- **Issue #8792** (closed): Remove the circular import between extraction and parasitics reporting for the MoM net cross-check
+- **Issue #8534** (closed): Retire remaining /repo:remote (repo-remote.sh) references; replace with runbook steps
+- **Issue #8767** (closed): Split spec, loads, connectivity, and EM verdict out of power.py and clear all five groups.power baselines
+- **Issue #8772** (closed): Provide a pinned path to the ASAP7 standard-cell Verilog models for gate-level simulation
+- **Issue #8783** (closed): Share PEX testbench validation so dry runs report the same first error as execution
+- **Issue #8789** (closed): Move optional shape-insertion blocks out of gen_pcells/mos_array.py to clear all three baselines
+- **Issue #8617** (closed): Write layout-plan GDS labels using the declared subcircuit ports and report label presence accurately
+- **Issue #7898** (closed): WORK_PLAN: installed Guide (v0.19.1302) lists issues that already have an open PR as Ready, and will overwrite hand-corrected plans
+- **Issue #8787** (closed): Keep oversized gallery streams out of the Pages upload after a canary refresh
+- **Issue #8784** (closed): Move the klt sim argument registration into cli/parsers under the parser-split tracker
+- **Issue #8117** (closed): Four emitted klt gen strings still name the retired `_PDK_ROLE_LAYERS` private symbol
 - **PR #8769**: Separate layout render stages and index display nodes by layer
 - **PR #8779**: fix(blocks): stage committed layouts for 15 canary gallery cards
 - **PR #8763**: refactor: use typed PCell parameters in the resistor array
