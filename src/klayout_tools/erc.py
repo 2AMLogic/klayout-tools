@@ -60,7 +60,7 @@ from ._paths import (
     load_spec_json,
     reject_unknown_keys,
 )
-from ._provenance import build_provenance, content_hash
+from ._provenance import content_hash
 from ._report_verify import (
     build_check_result,
     get_path,
@@ -75,7 +75,6 @@ from .decks import (
     ExtractionDeck,
     UnknownExtractionDeckError,
     deck_content_hash,
-    deck_source_path,
 )
 from .decks import get_extraction_deck as _get_extraction_deck
 from .erc_antenna import (  # noqa: F401 -- preserve ERC helper and reason imports
@@ -98,11 +97,11 @@ from .erc_disclosure import (
     _disclosed_undeclared_classes,
     _ties_disclosure_reason,
     excuse_floating_gates,
-    floating_gate_provenance,
     floating_gate_work,
     validate_floating_gate_allowed,
 )
 from .erc_keepouts import KeepoutOutcome, evaluate_keepouts, parse_keepouts
+from .erc_provenance import build_erc_provenance
 from .erc_spec import (
     _SPEC_KEYS,
     ErcError,
@@ -118,7 +117,6 @@ from .erc_substrate import (
     SubstrateOutcome,
     run_substrate_pass,
     substrate_coverage_work,
-    substrate_provenance,
 )
 from .erc_ties import (
     _degenerate_tie_reasons,
@@ -2313,7 +2311,8 @@ def run_erc(
     ``levels[].remedy``, and (issue #1968) a top-level ``status`` (
     ``"clean"`` only when ``erc_finding_count == 0`` *and* no
     ``gates[].levels[].verdict`` is ``"violate"``, else ``"violations"``)
-    plus the shared ``provenance`` block (:func:`._provenance.build_provenance`)
+    plus the shared ``provenance`` block
+    (:func:`erc_provenance.build_erc_provenance`)
     -- together the two things ``klt signoff`` needs to grade this output.
     That block additionally carries (issue #2036) a verb-local
     ``provenance.spec.content_hash``, pinning ``spec_path``'s contents the
@@ -2737,100 +2736,18 @@ def run_erc(
     )
     erc_status = rollup_status(erc_rollup, success="clean", failure="violations")
 
-    # `provenance.pdk` (issue #1968): `--pdk` here selects a built-in
-    # antenna-ratio limit table baked into this module (see
-    # `_ANTENNA_LIMITS_BY_PDK`), not an installed PDK directory resolved via
-    # `klayout_tools.pdk.find_pdk` the way `klt drc`/`klt extract`/`klt lvs`
-    # populate `provenance.pdk` -- there is no `--pdk-root` for `klt erc` to
-    # resolve against. So this builds the same `{variant, resolved_via,
-    # version}` shape `build_provenance` expects by hand, with
-    # `resolved_via: "built-in"` naming that distinction honestly rather
-    # than fabricating a filesystem resolution that never happened.
-    # `None` when `--pdk` was omitted, matching every other verb's
-    # conditional `pdk`/`deck` population.
-    provenance_pdk = (
-        {"variant": pdk, "resolved_via": "built-in", "version": None}
-        if pdk is not None
-        else None
+    provenance = build_erc_provenance(
+        pdk=pdk,
+        deck=deck,
+        file=file,
+        spec_path=spec_path,
+        devices_applied=devices_applied,
+        net_exclusions=net_exclusions,
+        fg_allowed=fg_allowed,
+        fg_echo=fg_echo,
+        label_layers=label_layers,
+        substrate_outcome=substrate_outcome,
     )
-
-    # `provenance.deck` (issue #2204): `--deck` names a curated extraction
-    # deck (see `_resolve_deck`), so this is populated exactly the way every
-    # other `--deck`-taking verb populates it (`deck_name`/`deck_path` -->
-    # `build_provenance`'s own `deck_block`), unlike `provenance.pdk`
-    # above, which is hand-built because `klt erc` resolves no filesystem
-    # PDK at all. `None` when `--deck` was omitted, matching every other
-    # verb's conditional `deck` population -- and this module's own
-    # byte-identical-when-unused guarantee for this feature.
-    provenance = build_provenance(
-        deck_name=deck,
-        deck_path=deck_source_path(deck) if deck is not None else None,
-        pdk=provenance_pdk,
-        input_path=file,
-    )
-
-    # `provenance.spec` (issue #2036): `klt erc` is validated against *two*
-    # inputs, not one -- the layout (`provenance.input`) and the stackup/
-    # vias/nets/ties spec. An ERC verdict is only meaningful relative to the
-    # declarations it was run against, so a report that pins the layout but
-    # not the spec still can't be re-verified: the spec can be edited (a
-    # dropped `ties` entry, a re-pointed `layer`) and a committed report goes
-    # on asserting a verdict for declarations it never saw. Attached here
-    # rather than via a second `build_provenance` parameter, following `klt
-    # lvs`'s precedent (`environment.reference_sha256`, `lvs.py`) of keeping
-    # a verb-specific second-input hash out of the shared helper's signature.
-    # `content_hash` (not the bare `sha256_file`) so this reads identically
-    # to the `sha256:`-prefixed `provenance.input.content_hash` beside it.
-    provenance["spec"] = {"content_hash": content_hash(spec_path)}
-
-    # `provenance.devices` (issue #2183): what the `devices[]` carve-out
-    # actually removed from the connectivity graph this verdict was computed
-    # on. A subtraction that changes which nets exist has to be visible in
-    # the report -- otherwise two runs of the same layout, one with a
-    # `devices[]` declaration and one without, disagree about
-    # `erc.supply_short` with nothing in either payload to say why. Each
-    # entry carries the *measured* `body_area_um2` -- the marker
-    # intersected with its role's own conductor region (issue #2226), not
-    # the marker layer's own area -- so a declaration that silently
-    # subtracted nothing (wrong datatype, wrong `on` role, marker layer
-    # absent from this stream) is distinguishable from one that bit. Always
-    # present; `[]` when no `devices` were declared and no `--deck` was
-    # selected.
-    #
-    # Issue #2204: when `--deck` selects a curated deck, every entry
-    # (hand-declared and deck-detected alike) additionally carries
-    # `"source"` (`"declared"` vs `"deck"`) and `"superseded_by"` (the
-    # declared device name that pre-empted a deck-detected carve-out for the
-    # same role, `None` otherwise) -- see `_deck_device_cuts`. Both keys are
-    # omitted entirely when no `--deck` was given, so a caller who never
-    # opts into this feature sees byte-identical `provenance.devices`
-    # entries to before this issue.
-    provenance["devices"] = devices_applied
-
-    # `provenance.net_exclusions` (issue #2524): what each declared
-    # `nets[].unlabelled_allowed_boxes` carve-out actually removed from the
-    # unlabelled remainder `erc.unlabelled_conductor` is graded on. The same
-    # auditability contract `provenance.devices` establishes one level down:
-    # a declaration that *suppresses a finding* has to be readable from the
-    # report, otherwise two runs of the same layout disagree about
-    # `erc.unlabelled_conductor` with nothing in either payload to say why.
-    # Each entry carries the *measured* effect (`excluded_islands` /
-    # `excluded_area_um2`), so a box over empty space -- a mis-transcribed
-    # coordinate, a fill region that moved -- is distinguishable from one
-    # that bit, exactly as `provenance.devices[].body_area_um2 == 0.0` is.
-    # Always present; `[]` when no declared net asked for one.
-    provenance["net_exclusions"] = net_exclusions
-    provenance.update(floating_gate_provenance(fg_allowed, fg_echo))  # issue #4820
-
-    # `provenance.label_layers` (issue #2415): the measured effect of every
-    # `stackup[].label_layer` declaration, in stackup order -- the same
-    # auditability contract as `provenance.devices[].body_area_um2`. A
-    # declared label layer carrying zero text otherwise reaches the JSON
-    # only as `erc.unconnected_net` / `gates[].net: null`, which reads like
-    # a real supply defect; its #2401 warning is stderr-only. Always
-    # present; `[]` when no stackup role declares a `label_layer`.
-    provenance["label_layers"] = label_layers
-    provenance.update(substrate_provenance(substrate_outcome))  # issues #5342/#5343
 
     # (issue #2965) Opt-in `--compact` summary of the per-gate scaffolding
     # this run omitted. Built before `gates` is emptied below.

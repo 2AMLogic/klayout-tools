@@ -283,6 +283,7 @@
         "klayout_tools.erc_disclosure",
         "klayout_tools.erc_keepouts",
         "klayout_tools.erc_pnr",
+        "klayout_tools.erc_provenance",
         "klayout_tools.erc_spec",
         "klayout_tools.erc_spec_boxes",
         "klayout_tools.erc_substrate",

@@ -88,7 +88,7 @@ _REMAINDER_FUNCS = (
     "_tie_findings",
     "_degenerate_tie_reasons",
     "_undeclared_stream_layers",
-    "build_provenance",
+    "build_erc_provenance",
 )
 
 
