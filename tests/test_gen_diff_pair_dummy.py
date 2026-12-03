@@ -335,3 +335,54 @@ def test_strapped_zero_dummies_unchanged(tmp_path, pdk_root):
     )
     assert omitted["ports"] == explicit["ports"]
     assert _geometry_equal(tmp_path / "s_omit.gds", tmp_path / "s_zero.gds")
+
+
+# --- shared S/D/G triple (#8815) -----------------------------------------------
+
+
+def _sdg_shape(ports):
+    """Widths, directions and offsets from S of one S/D/G triple."""
+    sx, sy = ports[0]["x_um"], ports[0]["y_um"]
+    return (
+        tuple(p["width_um"] for p in ports),
+        tuple(p["direction_deg"] for p in ports),
+        tuple(round(p["x_um"] - sx, 6) for p in ports),
+        tuple(round(p["y_um"] - sy, 6) for p in ports),
+    )
+
+
+@pytest.mark.parametrize("gate_contact", [False, True])
+def test_sdg_triples_share_one_table(tmp_path, pdk_root, gate_contact):
+    """The active cells, their dummies and `esd_device` build their S/D/G
+    triples from one table (#8815): each is S, D, G in that order, S and D
+    report the same width at 180 and 0 degrees, G its gate width at 90
+    degrees; within a pair, active and dummy triples are the same unit
+    device placed at each cell origin."""
+    shared = {"l_um": 0.5, "gate_contact": gate_contact, "add_guard_ring": False}
+    pair = _gen(
+        tmp_path,
+        pdk_root,
+        {**shared, "w_um": 2.0, "splits": 1, "dummy": 1, "dummy_ports": True},
+        "pair",
+    )
+    esd = generate(
+        {
+            "generator": "esd_device",
+            "pdk": {"variant": "sky130A", "root": str(pdk_root)},
+            "params": {**shared, "finger_width_um": 2.0},
+            "options": {"output": str(tmp_path / "esd.gds"), "cell_name": "esd"},
+        }
+    )
+    assert [p["name"] for p in esd["ports"]] == ["M1_S", "M1_D", "M1_G"]
+
+    by_device = {}
+    for p in pair["ports"]:
+        by_device.setdefault(p["name"].rsplit("_", 1)[0], []).append(p)
+    assert {device[0] for device in by_device} == {"Q", "D"}
+
+    for ports in [esd["ports"], *by_device.values()]:
+        assert [p["name"][-1] for p in ports] == list("SDG")
+        widths, directions, _, _ = _sdg_shape(ports)
+        assert directions == (180, 0, 90)
+        assert widths[0] == widths[1]
+    assert len({_sdg_shape(ports) for ports in by_device.values()}) == 1
