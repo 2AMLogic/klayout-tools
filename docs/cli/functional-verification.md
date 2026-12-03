@@ -660,9 +660,17 @@ user entry *named* `klt_init_seed` is a request error (see
   first cycle is lost on release; write stimulus after it. The testbench must
   drive a clock, and — for flops with a reset pin — keep that pin driven
   (an undriven `RESET_B` is `x`, and the real UDPs then capture `x`).
-- Hard macros (SRAM, IP), scan cells, and sequential cells whose model has no
+- Hard macros (SRAM, IP), scan cells, flops with a synchronous data-enable
+  pin (`DE`, sky130's `edfxtp`), and sequential cells whose model has no
   `D` or clock/enable pin are exit 1 naming the instance — never silently
-  skipped. Memory-macro arrays are not initialised.
+  skipped. Memory-macro arrays are not initialised. An enable flop is
+  refused (reason `enable_cell`, issue #8857) rather than driven: it
+  captures `D` only while `DE` is 1 at the clock edge, and a `DE` that is
+  itself derived from state being seeded on that same edge (the
+  hold-or-update register synthesis maps to an enable flop) is still `x`
+  at the capture edge — the flop would come out unknown while the report
+  counted it as driven. `DE` is not forced alongside `D` because the enable
+  net often carries another flop's `Q`, which a force would overwrite.
 - `engine: "verilator"` (no hierarchical `force` of cell-model pins) is exit 1,
   as is the combination with `--mutations` (not designed: the isolated
   per-mutant builds do not carry the shim).

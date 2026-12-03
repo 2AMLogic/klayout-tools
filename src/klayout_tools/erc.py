@@ -60,7 +60,7 @@ from ._paths import (
     load_spec_json,
     reject_unknown_keys,
 )
-from ._provenance import build_provenance, content_hash
+from ._provenance import content_hash
 from ._report_verify import (
     build_check_result,
     get_path,
@@ -75,7 +75,6 @@ from .decks import (
     ExtractionDeck,
     UnknownExtractionDeckError,
     deck_content_hash,
-    deck_source_path,
 )
 from .decks import get_extraction_deck as _get_extraction_deck
 from .erc_antenna import (  # noqa: F401 -- preserve ERC helper and reason imports
@@ -98,11 +97,11 @@ from .erc_disclosure import (
     _disclosed_undeclared_classes,
     _ties_disclosure_reason,
     excuse_floating_gates,
-    floating_gate_provenance,
     floating_gate_work,
     validate_floating_gate_allowed,
 )
 from .erc_keepouts import KeepoutOutcome, evaluate_keepouts, parse_keepouts
+from .erc_provenance import build_erc_provenance
 from .erc_spec import (
     _SPEC_KEYS,
     ErcError,
@@ -118,7 +117,6 @@ from .erc_substrate import (
     SubstrateOutcome,
     run_substrate_pass,
     substrate_coverage_work,
-    substrate_provenance,
 )
 from .erc_ties import (
     _degenerate_tie_reasons,
@@ -2147,6 +2145,189 @@ def validate_erc_spec(spec_path: str) -> dict[str, Any]:
     }
 
 
+def _accumulate_gates(
+    l2n: Any,
+    circuit: Any,
+    layout: Any,
+    top_cell: Any,
+    stackup: list[dict[str, Any]],
+    vias: list[dict[str, Any]],
+    layer_index: dict[str, int],
+    dbu: float,
+    *,
+    pdk: str | None,
+    findings_only: bool,
+    antenna_limits: dict[str, tuple[float, str]] | None,
+) -> tuple[list[dict[str, Any]], list[Any], list[bool]]:
+    """The antenna half of the report: one ``gates[]`` entry per net carrying
+    geometry on the gate role, in ``cluster_id`` order. Returns
+    ``(gates, gate_regions, gate_floating)`` -- parallel lists, the last two
+    read only by the ``erc.floating_gate`` rule.
+    """
+    gate_layer_index = layer_index[stackup[0]["name"]]
+    dbu2_um2 = dbu * dbu
+
+    # `active_layer` (issue #1979, optional): when the spec supplies a
+    # diffusion/active layer on `stackup[0]`, gate identification and the
+    # antenna-ratio denominator below are computed from `poly ∩ diff` --
+    # true gate (oxide) area -- rather than raw poly-net area. This is a
+    # plain geometric intersection against the active region, *not* a
+    # connectivity-graph registration: diffusion never needs to be traced
+    # for connectivity here (registering a derived layer would also renumber
+    # the clusters and so reorder `gates[]`). The region is loaded once into
+    # a bbox-indexed `_ActiveIndex` (issue #2751) so each net is intersected
+    # only with the active polygons near its own poly, not the whole chip.
+    # When omitted, `active_region` stays `None` and
+    # every net's raw poly area is used unchanged (today's behaviour) -- see
+    # docs/cli/erc.md's "Spec file" section for the documented caveat this
+    # leaves for tie/decap/filler-cell nets.
+    active_layer = stackup[0]["active_layer"]
+    active_region = (
+        _region(layout, top_cell, active_layer) if active_layer is not None else None
+    )
+    active_index = _ActiveIndex(active_region) if active_region is not None else None
+
+    # Every distinct net (cluster) is already one electrically-connected
+    # island by construction (`LayoutToNetlist` clusters connected geometry
+    # into one `Net` per cluster id) -- unlike `klt power`'s caller-named
+    # `power_nets`, no name match is needed to find "a gate": any net whose
+    # geometry touches the declared gate role qualifies. Sorted by
+    # `cluster_id` for deterministic, reproducible output.
+    nets = circuit.each_net() if circuit is not None else ()
+    candidates = sorted(
+        (net for net in nets if net.cluster_id != 0),
+        key=lambda net: net.cluster_id,
+    )
+
+    gates: list[dict[str, Any]] = []
+    # Parallel to `gates` (same order/length) -- each gate's own merged
+    # gate-role region, kept only for `_floating_gate_findings`'s `bbox`
+    # (not part of the `gates[]` JSON schema itself). Always the *raw* poly
+    # region regardless of `active_layer` -- only the area used for
+    # membership/the antenna-ratio denominator below changes with the fix.
+    gate_regions: list[Any] = []
+    # Parallel to `gates` too -- the `erc.floating_gate` predicate for each
+    # gate, computed from the accumulated `levels[]` on the normal path and
+    # directly off the connectivity graph on the `findings_only` one (issue
+    # #2219). Same answer either way; see `_gate_is_floating`.
+    gate_floating: list[bool] = []
+    gf180_violations: list[tuple[dict[str, Any], Any]] = []
+    for net in candidates:
+        gate_poly_region = l2n.polygons_of_net(net, gate_layer_index).merged()
+
+        # `gate_area_um2` (issue #1979): true gate (oxide) area is `poly ∩
+        # diff` when `active_layer` was supplied -- a tie-cell/decap/
+        # filler-cell poly resistor has `poly ∩ diff == 0` (no gate oxide)
+        # and is correctly excluded below by the existing zero-area skip.
+        # Falls back to raw poly-net area (today's behaviour) when
+        # `active_layer` is omitted.
+        gate_area_region = (
+            active_index.intersect(gate_poly_region)
+            if active_index
+            else gate_poly_region
+        )
+        gate_area_um2 = gate_area_region.area() * dbu2_um2
+        if gate_area_um2 <= 0:
+            continue
+
+        # The expensive part (issue #2219): one
+        # `polygons_of_net(...).merged().area()` per stackup role per gate
+        # net. A `findings_only` run never needs those numbers -- none of
+        # the `nets[]`/`ties[]`-driven findings read them, and the one rule
+        # that does (`erc.floating_gate`) has a cheaper equivalent
+        # predicate -- so it is skipped outright rather than computed and
+        # then reported `"unchecked"`.
+        if findings_only:
+            levels = _skipped_accumulation_levels(stackup)
+            is_floating = _gate_is_floating(l2n, net, stackup, layer_index, dbu2_um2)
+        else:
+            levels = _accumulated_levels(
+                l2n,
+                net,
+                stackup,
+                layer_index,
+                gate_poly_region,
+                gate_area_um2,
+                dbu2_um2,
+                antenna_limits,
+            )
+            is_floating = _levels_report_floating(levels)
+
+        gates.append(
+            {
+                "gate_id": f"gate{len(gates)}",
+                "net": net.name or None,
+                "gate_area_um2": round(gate_area_um2, 9),
+                "antenna_verdict": _antenna_verdict(levels),
+                "levels": levels,
+            }
+        )
+        gate_regions.append(gate_poly_region)
+        gate_floating.append(is_floating)
+        if pdk == "gf180mcu" and gates[-1]["antenna_verdict"] == "violate":
+            gf180_violations.append((gates[-1], net))
+
+    _gf180.annotate_contacted_diffusion(
+        gf180_violations, layout, top_cell, stackup, vias, active_region, l2n
+    )
+    return gates, gate_regions, gate_floating
+
+
+def _run_tie_substrate_step(
+    layout: Any,
+    top_cell: Any,
+    stackup: list[dict[str, Any]],
+    vias: list[dict[str, Any]],
+    device_cuts: dict[str, Any],
+    *,
+    deck: str | None,
+    deck_obj: ExtractionDeck | None,
+    spec: dict[str, Any],
+    ties: list[dict[str, Any]],
+    nets_decl: list[dict[str, Any]],
+    erc_findings: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, str], SubstrateOutcome]:
+    """The tie/substrate stage: extract the tap conductors in their own graph
+    (issue #2169), add the ``erc.missing_tie`` findings, and run the substrate
+    pass over that graph. Extends ``erc_findings`` in place -- the substrate
+    pass may also drop the ``erc.expected_short_missing`` findings its own
+    measurement supersedes -- and returns ``(tie_layers, degenerate_ties,
+    substrate_outcome)``: the tie graph's layer records, which of its ties are
+    degenerate, and what the substrate pass measured (the no-tie defaults when
+    the spec declares no ``ties``).
+    """
+    tie_layers: list[dict[str, Any]] = []
+    degenerate_ties: dict[str, str] = {}
+    substrate_outcome = SubstrateOutcome(missing=[NO_TIES_MISSING])
+    if ties:
+        tie_l2n, tie_circuit, _, tie_layers = _extract_connectivity(
+            layout, top_cell, stackup, vias, ties, device_cuts, verb=None
+        )
+        erc_findings.extend(_tie_findings(tie_l2n, tie_circuit, tie_layers))
+        degenerate_ties = _degenerate_tie_reasons(tie_layers)
+        substrate_outcome = run_substrate_pass(
+            layout=layout, top_cell=top_cell, deck=deck_obj, deck_name=deck,
+            common_native_substrate=spec.get("common_native_substrate", False),
+            tie_l2n=tie_l2n,
+            tie_circuit=tie_circuit, tie_layers=tie_layers, nets_decl=nets_decl,
+            degenerate_ties=degenerate_ties, erc_findings=erc_findings,
+        )  # fmt: skip
+    return tie_layers, degenerate_ties, substrate_outcome
+
+
+def _status_from_coverage(coverage: dict[str, Any], *, failed: bool) -> str:
+    """Roll one coverage block up to ``"clean"``/``"violations"`` -- the
+    vocabulary both halves of the report share: ``coverage`` decides
+    ``status`` (issue #1968) and ``erc_coverage`` decides ``erc_status``
+    (issue #2179), each on its own findings, by the common rollup rule
+    (issue #2109)."""
+    return rollup_status(
+        coverage_rollup({"coverage": coverage}, failed=failed),
+        success="clean",
+        failure="violations",
+    )
+
+
 def run_erc(
     file: str,
     spec_path: str,
@@ -2313,7 +2494,8 @@ def run_erc(
     ``levels[].remedy``, and (issue #1968) a top-level ``status`` (
     ``"clean"`` only when ``erc_finding_count == 0`` *and* no
     ``gates[].levels[].verdict`` is ``"violate"``, else ``"violations"``)
-    plus the shared ``provenance`` block (:func:`._provenance.build_provenance`)
+    plus the shared ``provenance`` block
+    (:func:`erc_provenance.build_erc_provenance`)
     -- together the two things ``klt signoff`` needs to grade this output.
     That block additionally carries (issue #2036) a verb-local
     ``provenance.spec.content_hash``, pinning ``spec_path``'s contents the
@@ -2433,111 +2615,18 @@ def run_erc(
     )
 
     gate_role = stackup[0]["name"]
-    gate_layer_index = layer_index[gate_role]
-    dbu2_um2 = dbu * dbu
-
-    # `active_layer` (issue #1979, optional): when the spec supplies a
-    # diffusion/active layer on `stackup[0]`, gate identification and the
-    # antenna-ratio denominator below are computed from `poly ∩ diff` --
-    # true gate (oxide) area -- rather than raw poly-net area. This is a
-    # plain geometric intersection against the active region, *not* a
-    # connectivity-graph registration: diffusion never needs to be traced
-    # for connectivity here (registering a derived layer would also renumber
-    # the clusters and so reorder `gates[]`). The region is loaded once into
-    # a bbox-indexed `_ActiveIndex` (issue #2751) so each net is intersected
-    # only with the active polygons near its own poly, not the whole chip.
-    # When omitted, `active_region` stays `None` and
-    # every net's raw poly area is used unchanged (today's behaviour) -- see
-    # docs/cli/erc.md's "Spec file" section for the documented caveat this
-    # leaves for tie/decap/filler-cell nets.
-    active_layer = stackup[0]["active_layer"]
-    active_region = (
-        _region(layout, top_cell, active_layer) if active_layer is not None else None
-    )
-    active_index = _ActiveIndex(active_region) if active_region is not None else None
-
-    # Every distinct net (cluster) is already one electrically-connected
-    # island by construction (`LayoutToNetlist` clusters connected geometry
-    # into one `Net` per cluster id) -- unlike `klt power`'s caller-named
-    # `power_nets`, no name match is needed to find "a gate": any net whose
-    # geometry touches the declared gate role qualifies. Sorted by
-    # `cluster_id` for deterministic, reproducible output.
-    nets = circuit.each_net() if circuit is not None else ()
-    candidates = sorted(
-        (net for net in nets if net.cluster_id != 0),
-        key=lambda net: net.cluster_id,
-    )
-
-    gates: list[dict[str, Any]] = []
-    # Parallel to `gates` (same order/length) -- each gate's own merged
-    # gate-role region, kept only for `_floating_gate_findings`'s `bbox`
-    # (not part of the `gates[]` JSON schema itself). Always the *raw* poly
-    # region regardless of `active_layer` -- only the area used for
-    # membership/the antenna-ratio denominator below changes with the fix.
-    gate_regions: list[Any] = []
-    # Parallel to `gates` too -- the `erc.floating_gate` predicate for each
-    # gate, computed from the accumulated `levels[]` on the normal path and
-    # directly off the connectivity graph on the `findings_only` one (issue
-    # #2219). Same answer either way; see `_gate_is_floating`.
-    gate_floating: list[bool] = []
-    gf180_violations: list[tuple[dict[str, Any], Any]] = []
-    for net in candidates:
-        gate_poly_region = l2n.polygons_of_net(net, gate_layer_index).merged()
-
-        # `gate_area_um2` (issue #1979): true gate (oxide) area is `poly ∩
-        # diff` when `active_layer` was supplied -- a tie-cell/decap/
-        # filler-cell poly resistor has `poly ∩ diff == 0` (no gate oxide)
-        # and is correctly excluded below by the existing zero-area skip.
-        # Falls back to raw poly-net area (today's behaviour) when
-        # `active_layer` is omitted.
-        gate_area_region = (
-            active_index.intersect(gate_poly_region)
-            if active_index
-            else gate_poly_region
-        )
-        gate_area_um2 = gate_area_region.area() * dbu2_um2
-        if gate_area_um2 <= 0:
-            continue
-
-        # The expensive part (issue #2219): one
-        # `polygons_of_net(...).merged().area()` per stackup role per gate
-        # net. A `findings_only` run never needs those numbers -- none of
-        # the `nets[]`/`ties[]`-driven findings read them, and the one rule
-        # that does (`erc.floating_gate`) has a cheaper equivalent
-        # predicate -- so it is skipped outright rather than computed and
-        # then reported `"unchecked"`.
-        if findings_only:
-            levels = _skipped_accumulation_levels(stackup)
-            is_floating = _gate_is_floating(l2n, net, stackup, layer_index, dbu2_um2)
-        else:
-            levels = _accumulated_levels(
-                l2n,
-                net,
-                stackup,
-                layer_index,
-                gate_poly_region,
-                gate_area_um2,
-                dbu2_um2,
-                antenna_limits,
-            )
-            is_floating = _levels_report_floating(levels)
-
-        gates.append(
-            {
-                "gate_id": f"gate{len(gates)}",
-                "net": net.name or None,
-                "gate_area_um2": round(gate_area_um2, 9),
-                "antenna_verdict": _antenna_verdict(levels),
-                "levels": levels,
-            }
-        )
-        gate_regions.append(gate_poly_region)
-        gate_floating.append(is_floating)
-        if pdk == "gf180mcu" and gates[-1]["antenna_verdict"] == "violate":
-            gf180_violations.append((gates[-1], net))
-
-    _gf180.annotate_contacted_diffusion(
-        gf180_violations, layout, top_cell, stackup, vias, active_region, l2n
+    gates, gate_regions, gate_floating = _accumulate_gates(
+        l2n,
+        circuit,
+        layout,
+        top_cell,
+        stackup,
+        vias,
+        layer_index,
+        dbu,
+        pdk=pdk,
+        findings_only=findings_only,
+        antenna_limits=antenna_limits,
     )
 
     # (issue #2896) A passive-only cell (poly resistors, MoM/MiM caps, no
@@ -2575,49 +2664,43 @@ def run_erc(
 
     # Extract the tap conductors in a separate graph (#2169) so ties cannot
     # affect gates, antenna ratios or the net findings already computed.
-    tie_layers: list[dict[str, Any]] = []
-    degenerate_ties: dict[str, str] = {}
-    asserted_ties: set[str] = set()
-    well_asserted_ties: set[str] = set()
-    well_assertion_coverage: list[dict[str, Any]] = []
-    substrate_outcome = SubstrateOutcome(missing=[NO_TIES_MISSING])
-    if ties:
-        tie_l2n, tie_circuit, _, tie_layers = _extract_connectivity(
-            layout, top_cell, stackup, vias, ties, device_cuts, verb=None
-        )
-        erc_findings.extend(_tie_findings(tie_l2n, tie_circuit, tie_layers))
-        degenerate_ties = _degenerate_tie_reasons(tie_layers)
-        substrate_outcome = run_substrate_pass(
-            layout=layout, top_cell=top_cell, deck=deck_obj, deck_name=deck,
-            common_native_substrate=spec.get("common_native_substrate", False),
-            tie_l2n=tie_l2n,
-            tie_circuit=tie_circuit, tie_layers=tie_layers, nets_decl=nets_decl,
-            degenerate_ties=degenerate_ties, erc_findings=erc_findings,
-        )  # fmt: skip
-        # Issue #2234: non-degenerate ties whose tap region rests on a caller
-        # assertion (`tap_boxes`) -- graded `checked_by_assertion`.
-        asserted_ties = {
-            tie["name"]
+    tie_layers, degenerate_ties, substrate_outcome = _run_tie_substrate_step(
+        layout,
+        top_cell,
+        stackup,
+        vias,
+        device_cuts,
+        deck=deck,
+        deck_obj=deck_obj,
+        spec=spec,
+        ties=ties,
+        nets_decl=nets_decl,
+        erc_findings=erc_findings,
+    )
+    # Issue #2234: non-degenerate ties whose tap region rests on a caller
+    # assertion (`tap_boxes`) -- graded `checked_by_assertion`.
+    asserted_ties: set[str] = {
+        tie["name"]
+        for tie in tie_layers
+        if tie["tap_asserted"] and tie["name"] not in degenerate_ties
+    }
+    # Issues #2255/#2540: the well-side analogue (asserted `well_boxes`
+    # region, or drawn shapes selected by literal boxes); its own
+    # `checked_by_well_assertion` list, never folded into the tap-side one.
+    well_asserted_ties: set[str] = {
+        tie["name"]
+        for tie in tie_layers
+        if tie["well_asserted"] and tie["name"] not in degenerate_ties
+    }
+    well_assertion_coverage: list[dict[str, Any]] = sorted(
+        (
+            tie["well_assertion_entry"]
             for tie in tie_layers
-            if tie["tap_asserted"] and tie["name"] not in degenerate_ties
-        }
-        # Issues #2255/#2540: the well-side analogue (asserted `well_boxes`
-        # region, or drawn shapes selected by literal boxes); its own
-        # `checked_by_well_assertion` list, never folded into the tap-side one.
-        well_asserted_ties = {
-            tie["name"]
-            for tie in tie_layers
-            if tie["well_asserted"] and tie["name"] not in degenerate_ties
-        }
-        well_assertion_coverage = sorted(
-            (
-                tie["well_assertion_entry"]
-                for tie in tie_layers
-                if tie["well_assertion_entry"] is not None
-                and tie["name"] not in degenerate_ties
-            ),
-            key=lambda entry: entry["id"],
-        )
+            if tie["well_assertion_entry"] is not None
+            and tie["name"] not in degenerate_ties
+        ),
+        key=lambda entry: entry["id"],
+    )
     erc_findings.sort(
         key=lambda f: (
             f["rule"],
@@ -2670,10 +2753,9 @@ def run_erc(
     # never be indistinguishable from a fully-graded one. Per-gate
     # `antenna_verdict` (`"pass_partial"`, #1997) is unchanged -- this only
     # changes the top-level roll-up across every gate.
-    rollup = coverage_rollup(
-        {"coverage": coverage}, failed=bool(erc_finding_count or any_antenna_violation)
+    status = _status_from_coverage(
+        coverage, failed=bool(erc_finding_count or any_antenna_violation)
     )
-    status = rollup_status(rollup, success="clean", failure="violations")
 
     # `erc_status`/`erc_coverage` (issue #2179) -- the connectivity half's own
     # roll-up, beside the antenna-driven `status` rather than folded into it.
@@ -2709,8 +2791,8 @@ def run_erc(
     # block, computed here because it needs the layout: the drawn layers this
     # spec declares nowhere, the inverse-direction counterpart of `klt drc`'s
     # `coverage.layers_in_stream_without_rules`. Reporting only -- it is not
-    # an input to `erc_rollup` below (nor to `rollup` above), emits no
-    # finding, and so cannot move `status`/`erc_status`. See
+    # an input to the `erc_status` roll-up below (nor to the `status` one
+    # above), emits no finding, and so cannot move `status`/`erc_status`. See
     # `_undeclared_stream_layers`.
     erc_coverage = _connectivity_coverage(
         gates,
@@ -2732,105 +2814,20 @@ def run_erc(
         substrate_outcome,
         keepout_outcome,
     )
-    erc_rollup = coverage_rollup(
-        {"coverage": erc_coverage}, failed=bool(erc_finding_count)
+    erc_status = _status_from_coverage(erc_coverage, failed=bool(erc_finding_count))
+
+    provenance = build_erc_provenance(
+        pdk=pdk,
+        deck=deck,
+        file=file,
+        spec_path=spec_path,
+        devices_applied=devices_applied,
+        net_exclusions=net_exclusions,
+        fg_allowed=fg_allowed,
+        fg_echo=fg_echo,
+        label_layers=label_layers,
+        substrate_outcome=substrate_outcome,
     )
-    erc_status = rollup_status(erc_rollup, success="clean", failure="violations")
-
-    # `provenance.pdk` (issue #1968): `--pdk` here selects a built-in
-    # antenna-ratio limit table baked into this module (see
-    # `_ANTENNA_LIMITS_BY_PDK`), not an installed PDK directory resolved via
-    # `klayout_tools.pdk.find_pdk` the way `klt drc`/`klt extract`/`klt lvs`
-    # populate `provenance.pdk` -- there is no `--pdk-root` for `klt erc` to
-    # resolve against. So this builds the same `{variant, resolved_via,
-    # version}` shape `build_provenance` expects by hand, with
-    # `resolved_via: "built-in"` naming that distinction honestly rather
-    # than fabricating a filesystem resolution that never happened.
-    # `None` when `--pdk` was omitted, matching every other verb's
-    # conditional `pdk`/`deck` population.
-    provenance_pdk = (
-        {"variant": pdk, "resolved_via": "built-in", "version": None}
-        if pdk is not None
-        else None
-    )
-
-    # `provenance.deck` (issue #2204): `--deck` names a curated extraction
-    # deck (see `_resolve_deck`), so this is populated exactly the way every
-    # other `--deck`-taking verb populates it (`deck_name`/`deck_path` -->
-    # `build_provenance`'s own `deck_block`), unlike `provenance.pdk`
-    # above, which is hand-built because `klt erc` resolves no filesystem
-    # PDK at all. `None` when `--deck` was omitted, matching every other
-    # verb's conditional `deck` population -- and this module's own
-    # byte-identical-when-unused guarantee for this feature.
-    provenance = build_provenance(
-        deck_name=deck,
-        deck_path=deck_source_path(deck) if deck is not None else None,
-        pdk=provenance_pdk,
-        input_path=file,
-    )
-
-    # `provenance.spec` (issue #2036): `klt erc` is validated against *two*
-    # inputs, not one -- the layout (`provenance.input`) and the stackup/
-    # vias/nets/ties spec. An ERC verdict is only meaningful relative to the
-    # declarations it was run against, so a report that pins the layout but
-    # not the spec still can't be re-verified: the spec can be edited (a
-    # dropped `ties` entry, a re-pointed `layer`) and a committed report goes
-    # on asserting a verdict for declarations it never saw. Attached here
-    # rather than via a second `build_provenance` parameter, following `klt
-    # lvs`'s precedent (`environment.reference_sha256`, `lvs.py`) of keeping
-    # a verb-specific second-input hash out of the shared helper's signature.
-    # `content_hash` (not the bare `sha256_file`) so this reads identically
-    # to the `sha256:`-prefixed `provenance.input.content_hash` beside it.
-    provenance["spec"] = {"content_hash": content_hash(spec_path)}
-
-    # `provenance.devices` (issue #2183): what the `devices[]` carve-out
-    # actually removed from the connectivity graph this verdict was computed
-    # on. A subtraction that changes which nets exist has to be visible in
-    # the report -- otherwise two runs of the same layout, one with a
-    # `devices[]` declaration and one without, disagree about
-    # `erc.supply_short` with nothing in either payload to say why. Each
-    # entry carries the *measured* `body_area_um2` -- the marker
-    # intersected with its role's own conductor region (issue #2226), not
-    # the marker layer's own area -- so a declaration that silently
-    # subtracted nothing (wrong datatype, wrong `on` role, marker layer
-    # absent from this stream) is distinguishable from one that bit. Always
-    # present; `[]` when no `devices` were declared and no `--deck` was
-    # selected.
-    #
-    # Issue #2204: when `--deck` selects a curated deck, every entry
-    # (hand-declared and deck-detected alike) additionally carries
-    # `"source"` (`"declared"` vs `"deck"`) and `"superseded_by"` (the
-    # declared device name that pre-empted a deck-detected carve-out for the
-    # same role, `None` otherwise) -- see `_deck_device_cuts`. Both keys are
-    # omitted entirely when no `--deck` was given, so a caller who never
-    # opts into this feature sees byte-identical `provenance.devices`
-    # entries to before this issue.
-    provenance["devices"] = devices_applied
-
-    # `provenance.net_exclusions` (issue #2524): what each declared
-    # `nets[].unlabelled_allowed_boxes` carve-out actually removed from the
-    # unlabelled remainder `erc.unlabelled_conductor` is graded on. The same
-    # auditability contract `provenance.devices` establishes one level down:
-    # a declaration that *suppresses a finding* has to be readable from the
-    # report, otherwise two runs of the same layout disagree about
-    # `erc.unlabelled_conductor` with nothing in either payload to say why.
-    # Each entry carries the *measured* effect (`excluded_islands` /
-    # `excluded_area_um2`), so a box over empty space -- a mis-transcribed
-    # coordinate, a fill region that moved -- is distinguishable from one
-    # that bit, exactly as `provenance.devices[].body_area_um2 == 0.0` is.
-    # Always present; `[]` when no declared net asked for one.
-    provenance["net_exclusions"] = net_exclusions
-    provenance.update(floating_gate_provenance(fg_allowed, fg_echo))  # issue #4820
-
-    # `provenance.label_layers` (issue #2415): the measured effect of every
-    # `stackup[].label_layer` declaration, in stackup order -- the same
-    # auditability contract as `provenance.devices[].body_area_um2`. A
-    # declared label layer carrying zero text otherwise reaches the JSON
-    # only as `erc.unconnected_net` / `gates[].net: null`, which reads like
-    # a real supply defect; its #2401 warning is stderr-only. Always
-    # present; `[]` when no stackup role declares a `label_layer`.
-    provenance["label_layers"] = label_layers
-    provenance.update(substrate_provenance(substrate_outcome))  # issues #5342/#5343
 
     # (issue #2965) Opt-in `--compact` summary of the per-gate scaffolding
     # this run omitted. Built before `gates` is emptied below.
