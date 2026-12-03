@@ -321,19 +321,19 @@ from .signoff_sta_geometry import (
 # The store-pin companion resolution (issue #5963): a `klt yield` citation
 # whose samples document lives in the artifact store, pinned offline through
 # a committed store manifest -- plus the report-relative path resolvers the
-# envelope-companion lookups share (issues #2197, #2608), moved here for
+# envelope-companion lookups share (issues #2197, #2608, #8822), moved here for
 # this file's size-ratchet ceiling and re-imported by name so
 # `signoff.<name>` keeps resolving exactly as it did before the move.
 from .signoff_store_pin import (
     CONTENT_HASH_BASIS_ARTIFACT_MANIFEST as CONTENT_HASH_BASIS_ARTIFACT_MANIFEST,
 )
+from .signoff_store_pin import _companion_candidates, store_pin_samples_entry
 from .signoff_store_pin import (
     _resolve_relative_to_report as _resolve_relative_to_report,
 )
 from .signoff_store_pin import (
     _resolve_relative_to_spec as _resolve_relative_to_spec,
 )
-from .signoff_store_pin import store_pin_samples_entry
 
 # The timing-margin rule (issue #4314), moved verbatim for this file's
 # size-ratchet ceiling (issue #7807); the `X as X` form marks a re-export.
@@ -3948,14 +3948,16 @@ def _yield_samples_content_hash(
     path is tried relative to the report file's own directory first (the way
     a reader opening the report and following its reference would --
     :func:`_resolve_relative_to_report`), then, if that does not exist,
-    relative to this process's own current working directory (the previous,
+    relative to the report's own checkout root (issue #8822: a run invoked
+    from the root records that spelling, which a caller outside the checkout
+    could not follow), then relative to this process's own cwd (the previous,
     pre-#2197 behaviour, kept as a compatibility fallback for a samples
-    document that genuinely lives elsewhere). For a **command-backed**
-    entry, the path is resolved relative to ``spec["cwd"]`` -- the same
-    directory the subprocess that produced ``samples`` ran in, so a relative
-    path in the report resolves exactly as it did for that subprocess, and
-    is unaffected by this issue (that directory is recorded independently of
-    where `klt signoff` itself is invoked from).
+    document that genuinely lives elsewhere) -- :func:`_companion_candidates`
+    holds that order. For a **command-backed** entry, the path is resolved
+    relative to ``spec["cwd"]``, the directory the subprocess that produced
+    ``samples`` ran in, so a relative path in the report resolves exactly as
+    it did for that subprocess (recorded independently of where `klt signoff`
+    itself is invoked from).
 
     **Store-pin fallback** (issue #5963): when -- and only when -- no disk
     candidate could be hashed and the entry names an ``artifact_manifest``,
@@ -3990,14 +3992,11 @@ def _yield_samples_content_hash(
     if not isinstance(samples, str):
         return None, None, None, None
 
-    candidates: list[str] = []
-    report_relative = _resolve_relative_to_report(samples, spec)
-    if report_relative is not None:
-        candidates.append(report_relative)
-    cwd_relative = _resolve_relative_to_spec(samples, spec)
-    if cwd_relative not in candidates:
-        candidates.append(cwd_relative)
-    candidates = [c for c in candidates if not is_untracked_working_tree_file(c)]
+    candidates = [
+        c
+        for c in _companion_candidates(samples, spec)
+        if not is_untracked_working_tree_file(c)
+    ]
     for candidate in candidates:
         digest = sha256_file(candidate)
         if digest is not None:
