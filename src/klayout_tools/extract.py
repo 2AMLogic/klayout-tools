@@ -151,6 +151,11 @@ from ._jsonnum import is_int
 from ._layout import complement_well_tie as _complement_well_tie
 from ._layout import region as _region
 from ._layout import texts as _texts
+
+# The empty-net purge shared with LVS (issue #8841), under the name
+# `_extract_netlist`'s `--abstract-cells` branch already uses; that call site
+# carries the reason this stage purges.
+from ._netlist_purge import purge_unconnected_nets as _purge_truly_floating_nets
 from ._paths import load_request_arg as _shared_load_request_arg
 from ._paths import load_request_json
 from ._paths import validate_request_shape as _shared_validate_request_shape
@@ -4676,36 +4681,6 @@ def _recognised_capacitor_top_regions(
             continue
         regions[capacitor.name] = top_region
     return regions
-
-
-def _purge_truly_floating_nets(netlist: kdb.Netlist) -> None:
-    """Remove every net, on every circuit, that has **no** pin, **no**
-    device terminal, and **no** subcircuit pin -- and nothing else (issue
-    #620's ``--abstract-cells`` purge path).
-
-    Unlike ``Netlist.purge()`` (and the ``_purge_preserving_named_nets``
-    rescue built on top of it), this never removes a circuit or a
-    ``SubCircuit`` instance, and never removes a net that carries *any*
-    connection at all, regardless of whether that connection eventually
-    leads to a real ``kdb.Device`` anywhere in the hierarchy. See the call
-    site's comment (in :func:`_extract_netlist`) for why that distinction
-    matters once a black-box abstraction -- which is, by definition,
-    device-free -- is in the netlist: ``Netlist.purge()`` judges an entire
-    subcircuit chain "unused" (and deletes the circuit, the ``SubCircuit``
-    instance, and the parent net it was wired to) whenever that chain is not
-    transitively connected to a real device, which is *always* true for a
-    pure black-box instance.
-    """
-    for circuit in netlist.each_circuit():
-        floating = [
-            net
-            for net in circuit.each_net()
-            if net.pin_count() == 0
-            and net.terminal_count() == 0
-            and net.subcircuit_pin_count() == 0
-        ]
-        for net in floating:
-            circuit.remove_net(net)
 
 
 def _dotted_rename_display(name: str) -> str:
