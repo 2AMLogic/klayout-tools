@@ -360,7 +360,7 @@ check_and_unblock_prs() {
   fi
   jq -c '.[] | select(.labels | type == "array" and all(.[]; .name != "loom:frozen"))' <<<"$listing" | while read -r pr_row; do
     local number body records deps dep_verdict resolved_deps='' pr_json trusted hold reason marker detail restore_label
-    local head park_hash episode='' handoff_marker='' handoff_status receipt='' reason_only=false base route
+    local head park_hash episode='' handoff_marker='' handoff_status reason_only=false
     number=$(jq -r '.number' <<<"$pr_row")
     body=$(jq -r '.body' <<<"$pr_row")
     records=$(printf '%s' "$body" | loom-daemon park-record parse --json) || continue
@@ -376,7 +376,7 @@ check_and_unblock_prs() {
       # the park lifts only when EVERY parsed dependency is in it.
       deps_fully_resolved "$deps" "$resolved_deps" || continue
     else
-      jq -e '.records | length == 1 and .[0].blocker == null' <<<"$records" >/dev/null || continue
+      pr_has_reason_only_park "$records" "$body" || continue
       reason_only=true
     fi
 
@@ -398,29 +398,20 @@ check_and_unblock_prs() {
       handoff_marker="<!-- loom:guide-conflict-handoff head=$head park=$park_hash event=$episode -->"
     fi
     if [ "$reason_only" = true ]; then
-      # This limited path never unblocks a mergeable reason-only PR. A checker,
-      # merge, or generic green-main observation cannot supply this evidence.
+      # Only confirmed conflicting reason-only parks route to Doctor; a
+      # mergeable or UNKNOWN reason-only PR stays parked.
       pr_conflict_snapshot "$pr_json" || continue
-      pr_has_reason_only_park "$records" || continue
       records='{"records":[]}'
     fi
     # A prior handoff may have added both Doctor labels while keeping the park.
     # Only our exact trusted marker makes that overlap an expected retry.
     reason=$(pr_has_superseding_block "$hold" "$records" "$trusted" "$pr_json" "$handoff_marker") || continue
-    if [ "$reason_only" = true ]; then
-      [ "$reason" = merge-conflict ] || continue
-      receipt=$(pr_park_clearance_marker "$head" "$park_hash" "$episode") || continue
-      if ! pr_trusted_marker "$receipt" "$trusted"; then
-        base=$(jq -r '.baseRefName' <<<"$pr_json") || continue
-        route=$(loom-daemon park-record guide-conflict-route --base-ref "$base") || continue
-        [ "$route" = enabled ] || continue
-        printf 'PR #%s: Guide must verify the exact recorded park cause before conflict routing. Receipt key %s\n' "$number" "$receipt"
-        continue
-      fi
+    if [ "$reason_only" = true ] && [ "$reason" != merge-conflict ]; then
+      continue
     fi
     if [ "$reason" = merge-conflict ] && pr_conflict_snapshot "$pr_json"; then
       handoff_status=0
-      route_parked_pr_conflict "$number" "$pr_json" "$trusted" "$handoff_marker" "$deps" "$receipt" "$episode" || handoff_status=$?
+      route_parked_pr_conflict "$number" "$pr_json" "$trusted" "$handoff_marker" "$deps" "$episode" || handoff_status=$?
       case "$handoff_status" in
         0) continue ;;
         3) reason=conflict-route-disabled ;;
@@ -442,9 +433,15 @@ check_and_unblock_prs() {
           conflict-route-disabled) detail="Doctor conflict routing is disabled; the conflict still needs an operator's attention" ;;
           *) detail="\`$reason\`" ;;
         esac
-        ./.loom/scripts/post-comment.sh "$number" --pr --body "$marker
+        if [ "$reason_only" = true ]; then
+          ./.loom/scripts/post-comment.sh "$number" --pr --body "$marker
+
+**Guide kept this PR parked.** The PR has a base conflict and a superseding block: $detail." || continue
+        else
+          ./.loom/scripts/post-comment.sh "$number" --pr --body "$marker
 
 **Guide kept this PR parked.** The original park cleared${resolved_deps:+ ($resolved_deps)}. The PR still has a superseding block: $detail." || continue
+        fi
         continue ;;
     esac
 
@@ -540,10 +537,15 @@ pr_conflict_snapshot() {
 }
 
 pr_has_reason_only_park() {
-  jq -e '.records | length == 1 and (.[0] | .blocker == null and (.by | IN("judge", "doctor", "curator", "guide"))
-    and (.at | type == "string") and .transient == null and
-    (.reason | type == "string" and length > 0 and (ascii_downcase | contains("ci-gate") | not)))' \
-    <<<"$1" >/dev/null
+  local records="$1" body="${2:-}"
+  jq -e --arg body "$body" '
+    (.records | length >= 1 and all(.[]; .blocker == null
+      and (.by | IN("judge", "doctor", "curator", "guide"))
+      and (.at | type == "string" and length > 0) and .transient == null
+      and (.reason | type == "string" and length > 0 and (ascii_downcase | contains("ci-gate") | not))))
+    and ($body | test("(^|\n)[ \t]*<!--[ \t]*loom:capability=[a-z0-9][a-z0-9:_-]*[ \t]*-->[ \t\r]*(\n|$)") | not)
+    and ($body | test("(^|\n)[ \t]*(<!-- loom:operator-decision:start -->|```decision[ \t]*(\r?\n|$))") | not)' \
+    <<<"$records" >/dev/null
 }
 
 pr_park_episode() {
@@ -555,45 +557,9 @@ pr_park_episode() {
   printf '%s\n' "${event#labeled }"
 }
 
-pr_park_clearance_marker() {
-  printf '<!-- loom:guide-park-cause-cleared head=%s park=%s event=%s -->\n' "$1" "$2" "$3"
-}
-
-pr_record_park_clearance() {
-  local number="$1" expected="$2" evidence_file="$3" pr_json body records trusted hold head park marker evidence episode base route
-  [[ "$number" =~ ^[0-9]+$ ]] && [ -s "$evidence_file" ] || return 1
-  evidence=$(cat "$evidence_file") || return 1
-  [ -n "$evidence" ] || return 1
-  pr_json=$(gh pr view "$number" --json state,body,labels,mergeable,mergeStateStatus,reviewDecision,headRefOid,baseRefOid,baseRefName,isDraft) || return 1
-  pr_conflict_snapshot "$pr_json" || return 1
-  body=$(jq -r '.body' <<<"$pr_json") || return 1
-  records=$(printf '%s' "$body" | loom-daemon park-record parse --json) || return 1
-  pr_has_reason_only_park "$records" || return 1
-  trusted=$(loom-daemon forge trusted-comments --fetch "$number" --with-body) || return 1
-  jq -e 'type == "array"' <<<"$trusted" >/dev/null || return 1
-  hold=$(loom-daemon champion-hold classify --pr "$number") || return 1
-  [ "$(pr_has_superseding_block "$hold" '{"records":[]}' "$trusted" "$pr_json")" = merge-conflict ] || return 1
-  head=$(jq -r '.headRefOid' <<<"$pr_json") || return 1
-  park=$(printf '%s' "$body" | git hash-object --stdin) || return 1
-  base=$(jq -r '.baseRefName' <<<"$pr_json") || return 1
-  route=$(loom-daemon park-record guide-conflict-route --base-ref "$base") || return 1
-  [ "$route" = enabled ] || return 1
-  episode=$(pr_park_episode "$number") || return 1
-  marker=$(pr_park_clearance_marker "$head" "$park" "$episode") || return 1
-  [ "$marker" = "$expected" ] || return 1
-  if ! pr_trusted_marker "$marker" "$trusted"; then
-    ./.loom/scripts/post-comment.sh "$number" --pr --body "$marker
-
-**Guide verified the recorded park cause cleared.**
-
-$evidence" || return 1
-  fi
-  check_and_unblock_prs "$number"
-}
-
 route_parked_pr_conflict() {
-  local number="$1" snapshot="$2" trusted="$3" marker="$4" deps="$5" receipt="$6" episode="$7"
-  local route after head same hold base current resolved
+  local number="$1" snapshot="$2" trusted="$3" marker="$4" deps="$5" episode="$6"
+  local route after head same hold base current resolved after_body after_records
   base=$(jq -r '.baseRefName' <<<"$snapshot") || return 1
   route=$(loom-daemon park-record guide-conflict-route --base-ref "$base") || return 1
   case "$route" in
@@ -603,10 +569,17 @@ route_parked_pr_conflict() {
   esac
   head=$(jq -r '.headRefOid' <<<"$snapshot") || return 1
   if ! pr_trusted_marker "$marker" "$trusted"; then
-    ./.loom/scripts/post-comment.sh "$number" --pr --body "$marker
+    if [ -n "$deps" ]; then
+      ./.loom/scripts/post-comment.sh "$number" --pr --body "$marker
 <!-- loom:base-conflict flagged -->
 
 **Guide verified the original park cleared.** The remaining base conflict at \`$head\` goes to Doctor via \`loom:changes-requested\` and \`loom:merge-conflict\`. The park is kept until the lane labels are confirmed." || return 1
+    else
+      ./.loom/scripts/post-comment.sh "$number" --pr --body "$marker
+<!-- loom:base-conflict flagged -->
+
+**Guide routed this reason-only parked conflict to Doctor.** The base conflict at \`$head\` goes to Doctor via \`loom:changes-requested\` and \`loom:merge-conflict\` so Doctor can rebase and re-evaluate on a fresh head. The park is kept until the lane labels are confirmed." || return 1
+    fi
   fi
   current=$(pr_park_episode "$number") || return 1
   [ "$current" = "$episode" ] || return 1
@@ -621,12 +594,14 @@ route_parked_pr_conflict() {
   jq -e 'type == "array"' <<<"$trusted" >/dev/null || return 1
   hold=$(loom-daemon champion-hold classify --pr "$number") || return 1
   [ "$(pr_has_superseding_block "$hold" '{"records":[]}' "$trusted" "$after" "$marker")" = merge-conflict ] || return 1
-  if [ -n "$receipt" ]; then
-    pr_trusted_marker "$receipt" "$trusted" || return 1
-  else
+  if [ -n "$deps" ]; then
     resolved=$(resolve_dep_states "$deps") || return 1
     [ "$(sed -n '1p' <<<"$resolved")" = true ] || return 1
     deps_fully_resolved "$deps" "$(sed -n '2p' <<<"$resolved")" || return 1
+  else
+    after_body=$(jq -r '.body' <<<"$after") || return 1
+    after_records=$(printf '%s' "$after_body" | loom-daemon park-record parse --json) || return 1
+    pr_has_reason_only_park "$after_records" "$after_body" || return 1
   fi
   base=$(jq -r '.baseRefName' <<<"$after") || return 1
   route=$(loom-daemon park-record guide-conflict-route --base-ref "$base") || return 1
@@ -637,15 +612,14 @@ route_parked_pr_conflict() {
 }
 ```
 
-When the sweep prints a reason-only candidate, Guide checks the PR's exact
-recorded cause. If concrete evidence confirms its recovery, save that evidence
-and its sources in a file and call
-`pr_record_park_clearance "$number" "$receipt_key" "$evidence_file"` with the
-key printed for the candidate. The same Guide pass supplies the trusted note
-and reruns just that PR. A changed head, park body, or label episode requires
-a new verification. Leave the park in place if evidence is unavailable. An
-unnamed `ci-gate` park belongs to its own recovery pass. A passing run on main
-alone cannot establish recovery of another actor's permission or log-read failure.
+A role-authored reason-only park (`by` in `judge`/`doctor`/`curator`/`guide`,
+dated, non-transient, non-`ci-gate`, with no capability marker or operator
+decision block) whose PR has a confirmed base conflict routes directly to Doctor
+in the same pass (#14810). Doctor rebases onto the base branch so Judge can
+re-evaluate on a fresh head. A **mergeable** or `UNKNOWN` reason-only PR stays
+parked. Human-, Champion-, and sweep-authored parks, `ci-gate` parks (owned by
+the CI-gate recovery pass), capability holds, explicit holds, stacked bases, and
+disabled conflict routing retain `loom:blocked`.
 
 **`previous_review_label`** — which review-lane label to restore
 (`loom:review-requested` or `loom:changes-requested`). Keep the one review lane
@@ -689,10 +663,11 @@ check_and_unblock_prs  # #8322 is CLOSED and #8314 is mergeable, so Guide restor
 
 Use `loom-daemon check-stale-blocked --repo OWNER/REPO --pr-resweep --limit 1000`
 for a one-off, read-only report. Add `--json` for the namespaced resweep rows.
-It distinguishes releasable named parks, a current conflict whose repair is a
-separate step, still-open dependencies, held parks and unreadable data. Unnamed
-parks need the cause review above. `dependent_issues` names parked same-repo
-issues that declare a PR eligible for the conflict handoff as their blocker.
+It distinguishes releasable named parks, conflicting parks routable to Doctor
+(both cleared named parks and eligible role-authored reason-only parks),
+still-open dependencies, held parks (including mergeable reason-only parks) and
+unreadable data. `dependent_issues` names parked same-repo issues that declare
+a PR eligible for the conflict handoff as their blocker.
 A releasable snapshot still goes through Guide's
 fresh PR and review checks. The report reads the current PR state, labels and
 formal review decision before reporting an eligible park. Incomplete state is
