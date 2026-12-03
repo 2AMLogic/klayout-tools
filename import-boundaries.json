@@ -1003,6 +1003,7 @@
         "klayout_tools._layout",
         "klayout_tools._macros_blackbox",
         "klayout_tools._native",
+        "klayout_tools._netlist_purge",
         "klayout_tools._openroad_engine",
         "klayout_tools._openroad_io",
         "klayout_tools._openroad_logs",
