@@ -1184,6 +1184,7 @@ and returns no root; the damaged root is left as found.
 | `error.code` | Meaning |
 | --- | --- |
 | `asap7_model_fetch_failed` | A model could not be downloaded. `error.reason` is a path-free cause: `HTTP 404`, `ECONNREFUSED`, `ENOENT` or `too_large`. |
+| `asap7_models_cache_error` | The model cache could not be written. `error.reason` carries the filesystem error, such as `EACCES` or `ENOTDIR`. |
 | `asap7_model_digest_mismatch` | The downloaded bytes are not the pinned model; `error.expected` and `error.actual` carry both digests. |
 | `asap7_models_bad_source` | `--from` is not an `https://`, `http://` or `file://` URL base — a usage error, exit `2`. |
 

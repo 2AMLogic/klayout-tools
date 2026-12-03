@@ -294,24 +294,44 @@ def test_damaged_cached_model_is_restored_and_verified(
     assert (Path(repaired["root"]) / "klt-pdk-sources.json").read_bytes() == sidecar
 
 
-def test_damaged_descriptor_is_restored_from_the_intact_models(
-    tmp_path, capsys, upstream, monkeypatch
+@pytest.mark.parametrize("filename", ["klt-pdk.json", "klt-pdk-sources.json"])
+@pytest.mark.parametrize("damage", ["changed", "missing"])
+def test_metadata_is_restored_from_the_intact_models(
+    tmp_path, capsys, upstream, monkeypatch, filename, damage
 ):
     url, pins = upstream
     cache = tmp_path / "cache"
     _, first, _ = _run_json(capsys, cache, "--from", url)
-    (Path(first["root"]) / "klt-pdk.json").write_text("{}")
+    metadata = Path(first["root"]) / filename
+    expected = metadata.read_bytes()
+    if damage == "missing":
+        metadata.unlink()
+    else:
+        metadata.write_text("{}")
     monkeypatch.setattr(
         models, "_fetch_url", lambda *_: pytest.fail("no model needs fetching")
     )
     code, repaired, _ = _run_json(capsys, cache, "--from", url)
     assert code == 0 and (repaired["cached"], repaired["fetched"]) == (5, 0)
+    assert metadata.read_bytes() == expected
     assert load_descriptor(repaired["root"])["views"][LIBRARY]["verilog"] == [
         str(Path(repaired["root"]) / models.model_relpath(m)) for m in pins
     ]
 
 
 # --- failures name the file and publish nothing ------------------------------
+
+
+def test_cache_path_is_a_regular_file(tmp_path, capsys, upstream):
+    cache = tmp_path / "cache"
+    cache.write_text("keep this file")
+    url, _ = upstream
+    code, error, captured = _run_json(capsys, cache, "--from", url)
+    assert code == 1 and captured.out == ""
+    assert error["error"]["code"] == "asap7_models_cache_error"
+    assert error["error"]["reason"] == "ENOTDIR"
+    assert str(cache) not in captured.err
+    assert cache.read_text() == "keep this file"
 
 
 def test_repair_that_cannot_succeed_names_the_file_and_returns_no_root(

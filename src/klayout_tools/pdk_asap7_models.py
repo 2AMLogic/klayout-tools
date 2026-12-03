@@ -179,12 +179,16 @@ def sources_document(root: Path, pins: _PINS | None = None) -> dict[str, Any]:
     outputs = {
         path.relative_to(root).as_posix(): _digest(path.read_bytes())
         for path in sorted(root.rglob("*"))
-        if path.is_file()
+        if path.is_file() and path != root / SOURCES_FILENAME
     }
+    return _sources_from_digests(_pins(pins), outputs)
+
+
+def _sources_from_digests(pins: _PINS, outputs: dict[str, str]) -> dict[str, Any]:
     return {
         "schema_version": 1,
         "commits": {".": ASAP7_COMMIT, CELLS_NAME: CELLS_COMMIT},
-        "inputs": {f"{CELLS_NAME}/Verilog/{m.name}": m.sha256 for m in _pins(pins)},
+        "inputs": {f"{CELLS_NAME}/Verilog/{m.name}": m.sha256 for m in pins},
         "outputs": outputs,
         "normalizations": {},
         "acquisition": {"repository": CELLS_REPOSITORY},
@@ -195,11 +199,13 @@ def verify_root(root: Path, pins: _PINS | None = None) -> list[str]:
     """Root-relative paths under ``root`` that do not match the pin.
 
     A model that is missing, unreadable or changed, plus
-    :data:`DESCRIPTOR_FILENAME` when it differs from :func:`descriptor_document`.
+    the descriptor or provenance sidecar when either differs from its pinned content.
     ``[]`` means the root may be used as is, with nothing fetched.
     """
     expected = {model_relpath(m): m.sha256 for m in _pins(pins)}
     expected[DESCRIPTOR_FILENAME] = _digest(_json_bytes(descriptor_document(pins)))
+    sidecar = _json_bytes(_sources_from_digests(_pins(pins), expected))
+    expected[SOURCES_FILENAME] = _digest(sidecar)
     problems = []
     for rel, want in expected.items():
         data = _read(root / rel)
@@ -340,28 +346,36 @@ def acquire_asap7_models(
     if not verify_root(root, pins):
         return _report(root, pins, ["cached"] * len(pins))
 
-    root.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(
-        dir=root.parent, prefix=f".{root.name}.stage-"
-    ) as tmp:
-        stage = Path(tmp) / "root"
-        states: list[str] = []
-        for model in pins:
-            relpath = model_relpath(model)
-            data = _read(root / relpath)
-            if data is not None and _digest(data) == model.sha256:
-                states.append("cached")
-            else:
-                data = _pinned_bytes(fetch, url_base, model)
-                states.append("fetched")
-            target = stage / relpath
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
-        (stage / DESCRIPTOR_FILENAME).write_bytes(
-            _json_bytes(descriptor_document(pins))
-        )
-        (stage / SOURCES_FILENAME).write_bytes(
-            _json_bytes(sources_document(stage, pins))
-        )
-        _publish(stage, root)
+    try:
+        root.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(
+            dir=root.parent, prefix=f".{root.name}.stage-"
+        ) as tmp:
+            stage = Path(tmp) / "root"
+            states: list[str] = []
+            for model in pins:
+                relpath = model_relpath(model)
+                data = _read(root / relpath)
+                if data is not None and _digest(data) == model.sha256:
+                    states.append("cached")
+                else:
+                    data = _pinned_bytes(fetch, url_base, model)
+                    states.append("fetched")
+                target = stage / relpath
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+            (stage / DESCRIPTOR_FILENAME).write_bytes(
+                _json_bytes(descriptor_document(pins))
+            )
+            (stage / SOURCES_FILENAME).write_bytes(
+                _json_bytes(sources_document(stage, pins))
+            )
+            _publish(stage, root)
+    except OSError as exc:
+        reason = _failure_reason(exc)
+        raise Asap7ModelsError(
+            "asap7_models_cache_error",
+            f"cannot write the ASAP7 model cache: {reason}",
+            reason=reason,
+        ) from exc
     return _report(root, pins, states)
