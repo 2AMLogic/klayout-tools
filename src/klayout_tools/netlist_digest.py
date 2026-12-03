@@ -80,6 +80,7 @@ No CLI subcommand is added by this module (deliberately -- see the issue);
 from __future__ import annotations
 
 import re
+from base64 import b64encode
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
@@ -95,6 +96,22 @@ _PARAMETER_SUFFIX = re.compile(r"\([^(),=]+=.*\)")
 _ASSIGNMENT = re.compile(r"\w+\s*=", re.ASCII)
 
 
+def _circuit_header_name(token: str, reader: kdb.NetlistSpiceReaderDelegate) -> str:
+    if not token.startswith(('"', "'")):
+        return spice_name_key(reader.translate_net_name(token))
+
+    # KLayout decodes a quoted word before unescaping the circuit name.
+    # Its public SPICE reader can read just that declaration from memory.
+    import klayout.db as kdb
+
+    declaration = f".subckt {token}\n.ends\n".encode()
+    netlist = kdb.Netlist()
+    netlist.read(
+        "data:" + b64encode(declaration).decode("ascii"), kdb.NetlistSpiceReader()
+    )
+    return netlist.top_circuit().name
+
+
 def _header_port_tokens(
     headers: Iterable[tuple[str, str]],
     circuit_name: str,
@@ -107,7 +124,7 @@ def _header_port_tokens(
     # have been searched. Keep the longest literal name before a suffix.
     specialized: dict[str, str] = {}
     for token, fields in headers:
-        name = spice_name_key(reader.translate_net_name(token))
+        name = _circuit_header_name(token, reader)
         if name == wanted:
             return _source_port_tokens(fields, reader)
         if wanted.startswith(name) and _PARAMETER_SUFFIX.fullmatch(wanted[len(name) :]):

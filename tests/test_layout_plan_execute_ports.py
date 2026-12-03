@@ -252,6 +252,32 @@ def test_quoted_or_escaped_port_keeps_global_internal(tmp_path, pdk_root, token,
     assert all(pin["labelled"] for pin in response["pins"])
 
 
+@pytest.mark.parametrize(
+    "circuit_token",
+    [
+        '"Drivers Clock"',
+        '"Driver\'s Clock"',
+        r'''"Driver\'s Clock"''',
+        r'''"Driver\"s Clock"''',
+        r'''"Driver\\s Clock"''',
+        r'''"Driver\047s Clock"''',
+        r'''"Driver\303\251 Clock"''',
+        r'''"Driver\x41 Clock"''',
+        r"Driver\x41",
+    ],
+)
+def test_circuit_name_decoding_keeps_global_internal(tmp_path, pdk_root, circuit_token):
+    netlist = ".global S3\n" + _MIXED_CASE_NETLIST.replace("gate_rail", circuit_token)
+    request = _gate_rail_request(tmp_path, pdk_root, netlist)
+    del request["netlist"]["top"]
+    response = execute_layout_plan_document(request, request_dir=str(tmp_path))
+
+    assert response["unrouted_nets"] == []
+    assert _top_texts(response["gds_path"]) == dict.fromkeys(_DECLARED_PORTS, 1)
+    assert len(response["pins"]) == 4
+    assert all(pin["labelled"] for pin in response["pins"])
+
+
 def test_non_ascii_port_name_keeps_global_internal(tmp_path, pdk_root):
     netlist = ".global S3\n" + _MIXED_CASE_NETLIST.replace("d1", "µé")
     request = _gate_rail_request(tmp_path, pdk_root, netlist)
