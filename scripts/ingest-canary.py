@@ -50,15 +50,11 @@ this same command** -- no separate refresh mechanism exists or is needed:
     python scripts/ingest-canary.py --repo 2AMLogic/sky130-bandgap
     python scripts/ingest-canary.py --repo 2AMLogic/gf180-bandgap
 
-Once a block's layout lands, this upgrades the entry to a normal
-`"ok"`/`"partial"` metrics record (layer/cell counts via the same `klt
-layers`/`klt cells` library functions `klt layout-metrics` uses) plus a
-fresh `renders.overview` render and `downloadable: true` -- same slug, same
-card, no hand-editing of `layout.json`. `tests/test_ingest_canary.py` covers
-this path (synthetic fixture and `gf180-bandgap`'s real routed GDS, issue
-#896); `tests/test_ingest_canary_latest_pointer.py` covers the
-`reports/LATEST` rules, incl. a refresh keeping its card's recorded component
-(issue #8586, `scripts/_canary_pointer.py`) and sky130-bandgap's GDS-less run.
+Once a block's layout lands, refresh adds layer and cell metrics, an overview,
+and the selected stream to the same card. Streams up to the 25 MiB Pages limit
+are downloadable. Larger streams stay in the block's output directory.
+See `tests/test_ingest_canary.py` for refresh coverage and
+`tests/test_ingest_canary_latest_pointer.py` for recorded components and GDS-less runs.
 
 `sim/` evidence is heterogeneous across repos (different harnesses, still
 evolving) -- see this module's docstrings on `_extract_bullet_nominal` /
@@ -99,6 +95,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CACHE_DIR = REPO_ROOT / ".cache" / "canary-repos"
 DEFAULT_BLOCKS_DIR = REPO_ROOT / "blocks"
 DEFAULT_MANIFEST = DEFAULT_BLOCKS_DIR / "canaries.json"
+MAX_PAGES_ASSET_BYTES = 25 * 1024 * 1024
 
 # A public repo of this org is a canary block when it is named `<pdk>-<name>`
 # for one of these PDK prefixes (`--check-manifest` / `--sync-manifest`). Value
@@ -887,6 +884,7 @@ def build_layout_json(
     gds_path, component = _locate_layout(repo_dir, prefer)
     if gds_path is not None:
         staged = gds_path if dry_run else _stage_gds(gds_path, block_dir)
+        downloadable = staged.stat().st_size <= MAX_PAGES_ASSET_BYTES
         parsed_ok = True
         try:
             layers = layers_report(str(staged))
@@ -904,6 +902,7 @@ def build_layout_json(
         if not dry_run:
             _attach_overview_render(slug, block_dir, staged, layout)
     else:
+        downloadable = True
         status = IN_DESIGN_STATUS
 
     readme_path = repo_dir / "README.md"
@@ -917,7 +916,7 @@ def build_layout_json(
         layout["signals"] = signals
 
     layout["source"] = layout_source(repo, ref, repo_dir, gds_path, component)
-    layout["downloadable"] = True
+    layout["downloadable"] = downloadable
     layout["status"] = status
     return layout
 
