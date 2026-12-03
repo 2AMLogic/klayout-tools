@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -42,6 +42,103 @@ class _CompareResult:
     passive_pairing: dict[str, Any] | None = None
 
 
+class _ComparerSetup(NamedTuple):
+    """One pass's fresh ``NetlistComparer`` and the disclosures its setup
+    produced (issue #8811): what a pass hands its ``compare()`` and the
+    report assembly afterwards."""
+
+    comparer: Any
+    logger: Any
+    same_nets_hints: list[tuple[str, str]]
+    equivalent_pins_applied: dict[str, list[list[str]]]
+    constant_bindings: list[_ConstantNetBinding]
+    constant_warnings: list[dict[str, Any]]
+    anchored_pins: list[_TopLevelPinAnchor]
+    anchor_warnings: list[dict[str, Any]]
+
+
+def _setup_comparer(
+    hints: dict[str, Any],
+    layout_circuit: kdb.Circuit,
+    reference_circuit: kdb.Circuit,
+    *,
+    anchor_top_level_pins: bool,
+) -> _ComparerSetup:
+    """Build one pass's fresh ``NetlistComparer`` and apply the request's
+    explicit pairings to it in the one order every pass of the ``klayout``
+    engine's compare shares (issue #8811): the top circuits, then the
+    ``hints.same_nets``/``equivalent_pins`` declarations, then the
+    ``hints.constant_nets`` bindings, then the top-level pin anchors.
+
+    That order is a precedence rule, not a list of independent steps: a
+    hand-written ``hints.same_nets`` pair is the authority on the nets it
+    names, so it goes first and each automatic step after it is told what was
+    already declared (``declared=``) and leaves those nets alone.
+
+    Every pass calls this -- the first compare, the
+    ``options.parameter_tolerance`` re-pass and the repeated-label retry
+    alike -- because hints, bindings and anchors are *comparer* state, not
+    netlist state. A fresh comparer that skipped this setup would silently
+    drop the caller's hints, compare on topology alone, and could reach a
+    ``match`` the anchored first pass had already refused (#2692, #3014).
+    """
+    import klayout.db as kdb
+
+    from . import lvs
+
+    logger = lvs._make_compare_logger(layout_circuit, reference_circuit)
+    comparer = kdb.NetlistComparer(logger)
+    # `select_circuit` + `_prune_extra_top_circuits` above already guarantee
+    # `layout_circuit`/`reference_circuit` are each netlist's *sole*
+    # remaining top circuit, so these two are unambiguously the pair the
+    # request declared -- pin that pairing explicitly instead of leaving it
+    # to `NetlistComparer`'s default name-based matching, which silently
+    # degrades to a generic "could not be matched to a counterpart" finding
+    # on both sides whenever `layout.top`/`reference.top` name different
+    # circuits (issue #231). Safe unconditionally: there is no other
+    # circuit either one could be confused with post-pruning.
+    comparer.same_circuits(layout_circuit, reference_circuit)
+    same_nets_hints, equivalent_pins_applied = lvs._apply_hints(
+        comparer, hints, layout_circuit, reference_circuit
+    )
+    # Issue #2692: applied *after* `_apply_hints` so a hand-written
+    # `hints.same_nets` pair stays the authority on the nets it names (see
+    # `_apply_top_level_pin_anchors`'s `declared` argument), and before
+    # `compare()` for the same reason `same_nets` itself must be: the
+    # assertions are comparer state read during the compare, not netlist
+    # state.
+    # Issue #3014: applied after `_apply_hints` (a hand-written
+    # `hints.same_nets` pair stays the authority on the nets it names) and
+    # before the pin anchors, which then leave a bound net alone.
+    constant_bindings, constant_warnings = lvs._apply_constant_nets(
+        comparer,
+        hints,
+        layout_circuit,
+        reference_circuit,
+        declared=same_nets_hints,
+    )
+    anchored_pins, anchor_warnings = lvs._apply_top_level_pin_anchors(
+        comparer,
+        layout_circuit,
+        reference_circuit,
+        enabled=anchor_top_level_pins,
+        declared=[
+            *same_nets_hints,
+            *lvs._constant_binding_pairs(constant_bindings),
+        ],
+    )
+    return _ComparerSetup(
+        comparer,
+        logger,
+        same_nets_hints,
+        equivalent_pins_applied,
+        constant_bindings,
+        constant_warnings,
+        anchored_pins,
+        anchor_warnings,
+    )
+
+
 def _run_klayout_compare(
     *,
     request: dict[str, Any],
@@ -56,8 +153,6 @@ def _run_klayout_compare(
     reference_deck_name: str | None,
 ) -> _CompareResult:
     """Apply the request hooks, compare the circuits and classify mismatches."""
-    import klayout.db as kdb
-
     from . import lvs
     from .lvs_passive_pairing import curated_pairing
 
@@ -150,48 +245,25 @@ def _run_klayout_compare(
     )
     excluded_parameters.update(placeholder_excluded)
 
-    logger = lvs._make_compare_logger(layout_circuit, reference_circuit)
-    comparer = kdb.NetlistComparer(logger)
-    # `select_circuit` + `_prune_extra_top_circuits` above already guarantee
-    # `layout_circuit`/`reference_circuit` are each netlist's *sole*
-    # remaining top circuit, so these two are unambiguously the pair the
-    # request declared -- pin that pairing explicitly instead of leaving it
-    # to `NetlistComparer`'s default name-based matching, which silently
-    # degrades to a generic "could not be matched to a counterpart" finding
-    # on both sides whenever `layout.top`/`reference.top` name different
-    # circuits (issue #231). Safe unconditionally: there is no other
-    # circuit either one could be confused with post-pruning.
-    comparer.same_circuits(layout_circuit, reference_circuit)
-    same_nets_hints, equivalent_pins_applied = lvs._apply_hints(
-        comparer, request.get("hints") or {}, layout_circuit, reference_circuit
-    )
-    # Issue #2692: applied *after* `_apply_hints` so a hand-written
-    # `hints.same_nets` pair stays the authority on the nets it names (see
-    # `_apply_top_level_pin_anchors`'s `declared` argument), and before
-    # `compare()` for the same reason `same_nets` itself must be: the
-    # assertions are comparer state read during the compare, not netlist
-    # state.
-    # Issue #3014: applied after `_apply_hints` (a hand-written
-    # `hints.same_nets` pair stays the authority on the nets it names) and
-    # before the pin anchors, which then leave a bound net alone.
-    constant_bindings, constant_warnings = lvs._apply_constant_nets(
+    (
         comparer,
+        logger,
+        same_nets_hints,
+        equivalent_pins_applied,
+        constant_bindings,
+        constant_warnings,
+        anchored_pins,
+        anchor_warnings,
+    ) = _setup_comparer(
         request.get("hints") or {},
         layout_circuit,
         reference_circuit,
-        declared=same_nets_hints,
-    )
-    anchored_pins, anchor_warnings = lvs._apply_top_level_pin_anchors(
-        comparer,
-        layout_circuit,
-        reference_circuit,
-        enabled=reference.anchor_top_level_pins,
-        declared=[*same_nets_hints, *lvs._constant_binding_pairs(constant_bindings)],
+        anchor_top_level_pins=reference.anchor_top_level_pins,
     )
 
-    # `logger` is already bound via the `NetlistComparer(logger)` constructor
-    # above, so the 2-arg overload is used here (not the 3-arg one, which
-    # would pass a second, redundant logger reference).
+    # `logger` is already bound to the comparer by `_setup_comparer` above,
+    # so the 2-arg overload is used here (not the 3-arg one, which would
+    # pass a second, redundant logger reference).
     compare_context = lvs._compare_context(layout_circuit, reference_circuit)
     compare_result, compare_timeout = lvs._guarded_compare(
         comparer,
@@ -222,40 +294,24 @@ def _run_klayout_compare(
                 lvs._tolerance_disclosure(snap, opts.parameter_tolerance)
                 for snap in snaps
             )
-            logger = lvs._make_compare_logger(layout_circuit, reference_circuit)
-            comparer = kdb.NetlistComparer(logger)
-            comparer.same_circuits(layout_circuit, reference_circuit)
-            # Re-declared on the fresh comparer: `same_nets`/
-            # `equivalent_pins` are comparer state, not netlist state, so
-            # the second pass would otherwise silently drop the caller's
-            # hints. Re-validation cannot raise here (the first call above
-            # already accepted every hint against these same circuits).
-            same_nets_hints, equivalent_pins_applied = lvs._apply_hints(
+            # The fresh comparer goes through the same setup as the first pass
+            # (hints, bindings and anchors are comparer state, not netlist
+            # state); re-validation cannot raise here -- the first pass already
+            # accepted every hint against these same circuits.
+            (
                 comparer,
+                logger,
+                same_nets_hints,
+                equivalent_pins_applied,
+                constant_bindings,
+                constant_warnings,
+                anchored_pins,
+                anchor_warnings,
+            ) = _setup_comparer(
                 request.get("hints") or {},
                 layout_circuit,
                 reference_circuit,
-            )
-            # Issue #2692: re-declared on the fresh comparer for exactly the same
-            # reason the hints above are -- an anchor is comparer state, so the
-            # second pass would otherwise compare on topology alone and could reach
-            # a `"match"` the first, anchored pass had already refused.
-            constant_bindings, constant_warnings = lvs._apply_constant_nets(
-                comparer,
-                request.get("hints") or {},
-                layout_circuit,
-                reference_circuit,
-                declared=same_nets_hints,
-            )
-            anchored_pins, anchor_warnings = lvs._apply_top_level_pin_anchors(
-                comparer,
-                layout_circuit,
-                reference_circuit,
-                enabled=reference.anchor_top_level_pins,
-                declared=[
-                    *same_nets_hints,
-                    *lvs._constant_binding_pairs(constant_bindings),
-                ],
+                anchor_top_level_pins=reference.anchor_top_level_pins,
             )
             compare_result, compare_timeout = lvs._guarded_compare(
                 comparer,
