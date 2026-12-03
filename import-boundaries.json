@@ -2335,20 +2335,7 @@
       "reason": "`klt em` discovers the request's repository root to anchor retained artifact paths."
     }
   ],
-  "shared_private_permissions": [
-    {
-      "consumer": "klayout_tools.route_request",
-      "exporter": "klayout_tools.gen_compose_port_access",
-      "symbol": "_parse_layer_pair",
-      "reason": "Issue #8241: a `klt route` position pin's optional `layer` is validated exactly like a `ports_from_labels` `layers[]` item, so the two request shapes cannot drift on what a layer pair is; promote to a public/shared name when next reworked."
-    },
-    {
-      "consumer": "klayout_tools.lvs_substrate",
-      "exporter": "klayout_tools.extract_detect_substrate_label",
-      "symbol": "_is_synthesized_substrate_net_name",
-      "reason": "Issue #8325: the one rule for which net names are the deck's synthesized substrate identities (substrate_net, substrate_net_iso<n>) -- its own docstring warns against a second copy drifting; promote to public with the other extract importers."
-    }
-  ],
+  "shared_private_permissions": [],
   "legacy_exceptions": {
     "private_symbols": [],
     "module_edges": []

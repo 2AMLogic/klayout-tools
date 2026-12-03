@@ -55,7 +55,7 @@ _MAX_ARRAY_SIDE = 16
 _LayerPair = tuple[int, int]
 
 
-def _parse_layer_pair(raw: Any, where: str) -> _LayerPair:
+def parse_layer_pair(raw: Any, where: str) -> _LayerPair:
     if (
         not isinstance(raw, dict)
         or not is_int(raw.get("layer"))
@@ -75,7 +75,7 @@ def _parse_layer_list(raw: Any, where: str, *, required: bool) -> list[_LayerPai
         raise GenComposeError(
             f"{where} must be a{' non-empty' if required else 'n'} array"
         )
-    return [_parse_layer_pair(item, f"{where}[{i}]") for i, item in enumerate(raw)]
+    return [parse_layer_pair(item, f"{where}[{i}]") for i, item in enumerate(raw)]
 
 
 def _parse_access(raw: Any, where: str) -> dict[str, Any]:

@@ -38,7 +38,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
-from .extract_detect_substrate_label import _is_synthesized_substrate_net_name
+from .extract_detect_substrate_label import is_synthesized_substrate_net_name
 from .lvs_base import (
     POWER_STATUS_MATCH,
     POWER_STATUS_MISMATCH,
@@ -124,7 +124,7 @@ def _bulk_hint(offending: list[str | None], expected: str, substrate_net: str) -
     synthesized = [
         net
         for net in offending
-        if net is not None and _is_synthesized_substrate_net_name(net, substrate_net)
+        if net is not None and is_synthesized_substrate_net_name(net, substrate_net)
     ]
     if not synthesized:
         return ""
@@ -160,7 +160,7 @@ def substrate_pin_findings(
         device.net
         for device in devices
         if device.net is None
-        or _is_synthesized_substrate_net_name(device.net, substrate_net)
+        or is_synthesized_substrate_net_name(device.net, substrate_net)
         or device.net.upper() != expected
     )
     if not offending:
