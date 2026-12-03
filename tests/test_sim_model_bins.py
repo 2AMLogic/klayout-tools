@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
+import pytest
+
 from klayout_tools import sim, sim_bin_range, sim_model_bins
 
 
@@ -83,3 +85,21 @@ def test_preflight_falls_back_to_heuristic_without_bins(tmp_path):
         assert diag["instance"] == "X1"
         assert "nearest_bin" not in diag
         assert sum(call.args[0] == str(netlist) for call in opened.call_args_list) == 1
+
+
+@pytest.mark.parametrize("failing_check", ["parse_bins", "find_miss"])
+def test_preflight_reuses_netlist_after_bin_error(tmp_path, failing_check):
+    netlist = tmp_path / "n.spice"
+    netlist.write_text("X1 d g s b nfet_03v3 w=128u l=1u\n")
+    lib = _lib(tmp_path)
+    with (
+        patch.object(sim_model_bins, failing_check, side_effect=ValueError),
+        patch("builtins.open", wraps=open) as opened,
+    ):
+        diag = _preflight(str(netlist), lib)
+
+    assert diag is not None
+    assert diag["instance"] == "X1"
+    assert diag["w_um"] == 128.0
+    assert "nearest_bin" not in diag
+    assert sum(call.args[0] == str(netlist) for call in opened.call_args_list) == 1
