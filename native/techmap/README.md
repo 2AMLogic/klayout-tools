@@ -28,7 +28,7 @@ generic-netlist-as-Verilog emitter that gate needs.
 
 | Module | What it does |
 | --- | --- |
-| `liberty.rs` | Parses `.lib`: `area`, per-pin `direction`/`function`, `timing()` NLDM tables, and each cell's optional `ff (...)` group (`clocked_on`/`next_state`/`clear`/`preset`). A fork, not a shared dependency, of `native/statime/src/liberty.rs` — same grammar, different (non-overlapping) semantic extraction; see that module's own doc comment for why forking beat a premature shared crate. |
+| `liberty.rs` | Builds the mapping model from the shared [Liberty parser](../liberty-parse/). Extracts cell area, pin order and functions, delay tables, and the optional flip-flop fields `clocked_on`, `next_state`, `clear`, and `preset`. |
 | `boolfn.rs` | A small Boolean-expression parser/evaluator over `function` attribute text (`!`/`&`/`|`/`^`/parens), used **by truth table**, not by string matching against a hand-picked set of literal function strings. |
 | `celllib.rs` | Classifies every liberty cell against the 10-primitive vocabulary by truth table (combinational) / `ff`-group shape (sequential), builds per-type candidate lists (`area_um2` + a representative `delay_ns`, from `nldm.rs`), and picks the best one per a tunable area/delay score. |
 | `nldm.rs` | Thin re-export of the shared `native/nldm-interp` crate's bilinear NLDM interpolation (issue #2272; was a verbatim fork of `native/statime/src/nldm.rs`) — used for a single representative-operating-point delay estimate, not a path-based STA graph. |

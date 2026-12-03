@@ -1,18 +1,4 @@
-//! The structural half of the liberty parser, split out of `liberty.rs`
-//! (issue #5629 review: that file sits at its file-size ratchet ceiling,
-//! so the fallible-grammar port lands here instead). This module owns the
-//! tokenizer and the recursive-descent grammar for liberty's
-//! group/attribute syntax (`group_name (args) { ... }`,
-//! `simple_attr : value ;`, `complex_attr (v1, v2, ...) ;`) -- any
-//! well-formed `.lib` file parses structurally here, with no semantics
-//! attached. `liberty.rs` keeps the semantic-extraction half (units,
-//! cells, pins, NLDM tables) and the public `parse`/`LibertyError` API.
-//!
-//! The grammar is fallible (issue #5629, the hand-port of techmap's own
-//! grammar): a truncated or malformed `.lib` surfaces as
-//! `Err(LibertyError)` rather than a panic, so every direct caller of
-//! `parse` (the standalone `klt-statime` CLI and `lib.rs`'s
-//! `run_critical_path`) receives a diagnostic instead of an unwind.
+//! Recursive-descent parser for Liberty groups and attributes.
 
 use std::fmt;
 
@@ -131,13 +117,13 @@ fn tokenize(src: &str) -> Vec<Token> {
 /// string. Liberty does not distinguish these at the grammar level; the
 /// distinction only matters when the caller pulls a specific attribute out.
 #[derive(Debug, Clone)]
-pub(super) enum Value {
+pub enum Value {
     Ident(String),
     Str(String),
 }
 
 impl Value {
-    pub(super) fn as_str(&self) -> &str {
+    pub fn as_str(&self) -> &str {
         match self {
             Value::Ident(s) | Value::Str(s) => s,
         }
@@ -152,14 +138,14 @@ impl fmt::Display for Value {
 
 /// A parsed group: `name (args) { members }`.
 #[derive(Debug, Clone)]
-pub(super) struct Group {
-    pub(super) name: String,
-    pub(super) args: Vec<Value>,
-    pub(super) members: Vec<Member>,
+pub struct Group {
+    pub name: String,
+    pub args: Vec<Value>,
+    pub members: Vec<Member>,
 }
 
 #[derive(Debug, Clone)]
-pub(super) enum Member {
+pub enum Member {
     Group(Group),
     /// `name : value ;`
     SimpleAttr(String, Value),
@@ -186,10 +172,7 @@ impl Parser {
     /// Parse one top-level group (liberty files are a single top-level
     /// `library (...) { ... }` group). `Ok(None)` means end-of-input
     /// *before* any group started -- distinct from `Err`, which covers
-    /// end-of-input inside an open group and every other syntax break
-    /// (issue #5629: this is the hand-port of techmap's fallible grammar;
-    /// a malformed `.lib` must reach callers as `LibertyError`, never as
-    /// a panic).
+    /// end-of-input inside an open group and every other syntax error.
     fn parse_group(&mut self) -> Result<Option<Group>, LibertyError> {
         let name = match self.next() {
             None => return Ok(None),
@@ -387,9 +370,62 @@ impl Parser {
     }
 }
 
-pub(super) fn parse_top(src: &str) -> Result<Group, LibertyError> {
+/// Parse the first top-level group in the input.
+pub fn parse_top(src: &str) -> Result<Group, LibertyError> {
     let tokens = tokenize(src);
     let mut p = Parser { tokens, pos: 0 };
     p.parse_group()?
         .ok_or_else(|| LibertyError("empty liberty file".to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_top, Member, Value};
+
+    #[test]
+    fn preserves_group_arguments_and_member_order() {
+        let top =
+            parse_top(r#"library (demo) { cell ("BUF") { area : 2; pins (A, "Y"); } }"#).unwrap();
+        assert_eq!(top.name, "library");
+        assert!(matches!(&top.args[..], [Value::Ident(name)] if name == "demo"));
+        let [Member::Group(cell)] = &top.members[..] else {
+            panic!("expected one cell group");
+        };
+        assert_eq!(cell.name, "cell");
+        assert!(matches!(&cell.args[..], [Value::Str(name)] if name == "BUF"));
+        let [Member::SimpleAttr(area, value), Member::ComplexAttr(pins, args)] = &cell.members[..]
+        else {
+            panic!("expected area followed by pins");
+        };
+        assert_eq!((area.as_str(), value.as_str()), ("area", "2"));
+        assert_eq!(pins, "pins");
+        assert!(matches!(&args[..], [Value::Ident(a), Value::Str(y)] if a == "A" && y == "Y"));
+    }
+
+    #[test]
+    fn malformed_input_diagnostics() {
+        for (src, message) in [
+            ("", "empty liberty file"),
+            ("library (", "unexpected token in arg list: None"),
+            ("library (demo) {", "unexpected token in group body: None"),
+            (
+                "library (demo) area : 6.256; }",
+                "expected '{' or ';' after group header, got Some(Ident(\"area\"))",
+            ),
+            (
+                "library (demo) { cell (1, 2, 3 }",
+                "unexpected token in complex-attr args: Some(RBrace)",
+            ),
+            (
+                r#"library (demo) { cell (AND2) { pin ("A"#,
+                "unexpected token in complex-attr args: None",
+            ),
+            (
+                "library (demo) { cell (A) { area } }",
+                "expected ':' or '(' after member name 'area', got Some(RBrace)",
+            ),
+        ] {
+            assert_eq!(parse_top(src).unwrap_err().to_string(), message, "{src:?}");
+        }
+    }
 }

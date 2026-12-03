@@ -484,11 +484,6 @@
       "complexity": 14
     },
     {
-      "file": "src/klayout_tools/precheck.py",
-      "function": "_check_pin_labels_over_drawing",
-      "complexity": 14
-    },
-    {
       "file": "src/klayout_tools/restructure.py",
       "function": "restructure_for_timing",
       "complexity": 12
@@ -537,11 +532,6 @@
       "file": "src/klayout_tools/sim_plot.py",
       "function": "render_waveform_svg",
       "complexity": 12
-    },
-    {
-      "file": "src/klayout_tools/stats.py",
-      "function": "_instance_weights",
-      "complexity": 14
     },
     {
       "file": "src/klayout_tools/synthesize.py",

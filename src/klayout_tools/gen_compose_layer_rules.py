@@ -17,7 +17,7 @@ import math
 from functools import lru_cache
 from typing import Any
 
-from . import gen_compose_top_metal_floors as _top_metal_floors
+from . import pdk_top_metal_floors as _top_metal_floors
 from ._jsonnum import is_int
 from .decks import UnknownDeckError, get_deck, get_nominal_dbu
 from .decks.plain_rules import largest_plain_rule_um
@@ -59,21 +59,21 @@ def resolve_route_layer(variant: str, layer_role: str) -> tuple[int, int]:
 
 
 # Native GF180 metaltop.rb selects the 9K/11K MT.1 and MT.2a rules on
-# these physical planes. Variant A uses a separate 30K rule table.
+# these physical planes (see the table's own docstring). Variant A uses a
+# separate 30K rule table.
 def _is_gf180_9k_11k_top(variant: str | None, layer: tuple[int, int] | None) -> bool:
-    return (variant, layer) in {
-        ("gf180mcuB", (46, 0)),
-        ("gf180mcuC", (81, 0)),
-        ("gf180mcuD", (81, 0)),
-    }
+    return (variant, layer) in _top_metal_floors.TOP_METAL_LANDING_SPACE_FLOOR_UM
 
 
 @lru_cache(maxsize=256)
 def _route_spacing_rule(
     variant: str, layer: tuple[int, int] | None
 ) -> tuple[float, str] | None:
-    if _is_gf180_9k_11k_top(variant, layer):
-        return (0.46, "MT.2a")
+    if layer is not None and _is_gf180_9k_11k_top(variant, layer):
+        return (
+            _top_metal_floors.TOP_METAL_LANDING_SPACE_FLOOR_UM[(variant, layer)],
+            _top_metal_floors.TOP_METAL_LANDING_SPACE_FLOOR_RULE_ID,
+        )
     return _min_rule_um_for_layer(variant, layer, "space")
 
 
@@ -187,7 +187,7 @@ def _top_metal_width_floor_um(
     variants) family resolution, so an unknown variant still degrades to
     ``None``, never raises.
     """
-    width_floor_um = _top_metal_floors._TOP_METAL_LANDING_WIDTH_FLOOR_UM.get(variant)
+    width_floor_um = _top_metal_floors.TOP_METAL_LANDING_WIDTH_FLOOR_UM.get(variant)
     if width_floor_um is None:
         return None
     if layer != _PDK_ROLE_LAYERS[_pdk_family(variant)]["top_metal"]:
@@ -209,7 +209,7 @@ def _top_metal_area_floor_side_um(
     clears it (``sqrt``), so the pad-size resolver can compose it as a
     plain ``max`` beside every other floor.
     """
-    area_floor_um2 = _top_metal_floors._TOP_METAL_LANDING_AREA_FLOOR_UM2.get(variant)
+    area_floor_um2 = _top_metal_floors.TOP_METAL_LANDING_AREA_FLOOR_UM2.get(variant)
     if area_floor_um2 is None:
         return None
     if layer != _PDK_ROLE_LAYERS[_pdk_family(variant)]["top_metal"]:
@@ -298,13 +298,13 @@ def _landing_pad_floor_um(
     width_floor = _top_metal_width_floor_um(variant, pad_layer)
     if width_floor is not None:
         floors.append(
-            (_top_metal_floors._TOP_METAL_LANDING_WIDTH_FLOOR_RULE_ID, width_floor)
+            (_top_metal_floors.TOP_METAL_LANDING_WIDTH_FLOOR_RULE_ID, width_floor)
         )
         floor_side = max(floor_side, width_floor)
     area_side = _top_metal_area_floor_side_um(variant, pad_layer)
     if area_side is not None:
         floors.append(
-            (_top_metal_floors._TOP_METAL_LANDING_AREA_FLOOR_RULE_ID, area_side)
+            (_top_metal_floors.TOP_METAL_LANDING_AREA_FLOOR_RULE_ID, area_side)
         )
         floor_side = max(floor_side, area_side)
     return floor_side, floors
@@ -327,8 +327,8 @@ def _landing_pad_side_um_for_pair(
             "native runset"
             if rule_id
             in (
-                _top_metal_floors._TOP_METAL_LANDING_WIDTH_FLOOR_RULE_ID,
-                _top_metal_floors._TOP_METAL_LANDING_AREA_FLOOR_RULE_ID,
+                _top_metal_floors.TOP_METAL_LANDING_WIDTH_FLOOR_RULE_ID,
+                _top_metal_floors.TOP_METAL_LANDING_AREA_FLOOR_RULE_ID,
             )
             else "resolved PDK deck"
         )
