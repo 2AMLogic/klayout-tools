@@ -455,3 +455,45 @@ def test_name_binding_wrapper_includes_the_runset_unmodified(tmp_path):
             {"circuit": "DIE", "net": "N0_X", "reason": "circuit"},
         ],
     }
+
+
+def test_unbound_parent_net_findings_from_overlay_record(tmp_path):
+    from klayout_tools.lvs_runset_name_binding import (
+        NAME_BINDING_RECORD,
+        name_binding_findings,
+        read_name_binding,
+    )
+
+    (tmp_path / NAME_BINDING_RECORD).write_text(
+        json.dumps(
+            {
+                "bound": [["DIE", "VDD"]],
+                "unbound": [
+                    ["DIE", "PAD", "ambiguous_layout_net"],
+                    ["DIE", "CLK", "net"],
+                    ["BLOCK", "CLK", "circuit"],
+                ],
+            }
+        )
+    )
+    record = read_name_binding(str(tmp_path / "overlay.lvs"), "foundry.lvs")
+    expected = {
+        ("DIE", "PAD"): (
+            "layout",
+            "multiple disconnected layout nets carry this label",
+        ),
+        ("DIE", "CLK"): (
+            "reference",
+            "the reference circuit 'DIE' has no net of that name",
+        ),
+        ("BLOCK", "CLK"): ("reference", "the reference circuit 'BLOCK' is absent"),
+    }
+    for finding in name_binding_findings(record):
+        circuit = finding["details"]["circuit"]
+        net = finding["details"]["net"]
+        side, explanation = expected.pop((circuit, net))
+        assert finding["category"] == "abstract_cell.parent_net_unbound"
+        assert finding["severity"] == "error"
+        assert finding["side"] == side
+        assert f"{circuit}.{net}: {explanation}" in finding["description"]
+    assert not expected
