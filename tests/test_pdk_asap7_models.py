@@ -4,7 +4,8 @@ Every tree is fabricated under ``tmp_path`` -- no vendored PDK data and no
 network: the ``upstream`` fixture plays the pinned ``Verilog/`` directory
 through a ``file://`` URL, and the pin table is swapped for the digests of the
 fixture's bytes (the installed :data:`PINNED_MODELS` stays the real table).
-The Icarus cases additionally need ``iverilog``/``vvp``.
+The gate-level consumption of the root is covered by
+``test_pdk_asap7_models_gate_level.py``.
 """
 
 from __future__ import annotations
@@ -12,14 +13,12 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
-import subprocess
 import urllib.error
 from pathlib import Path
 
 import pytest
 
 from helpers.pdk_install_fixtures import isolate_pdk_search_space
-from helpers.tool_probes import SKIP_NO_ICARUS
 from klayout_tools import pdk_asap7_models as models
 from klayout_tools.cli import main
 from klayout_tools.liberty_merge import CACHE_ENV
@@ -69,42 +68,6 @@ endmodule
 `endcelldefine
 """
 
-GATE_NETLIST = """`timescale 1ns/10ps
-// Gate-level AND2 + INV: y = a & b, n = ~y.
-module nand2_gate(input a, input b, output y, output n);
-  wire mid;
-  AND2x2_ASAP7_75t_R u_and (.Y(mid), .A(a), .B(b));
-  INVx2_ASAP7_75t_R u_inv (.Y(n), .A(mid));
-  assign y = mid;
-endmodule
-"""
-# Four vectors, each checked against the AND and the inverter.
-BENCH = """`timescale 1ns/10ps
-module tb_nand2;
-  reg a, b;
-  wire y, n;
-  integer errors = 0;
-  nand2_gate dut(.a(a), .b(b), .y(y), .n(n));
-  task check(input exp);
-    begin
-      #1;
-      if (y !== exp || n !== !exp) begin
-        $display("FAIL: a=%b b=%b y=%b n=%b want y=%b", a, b, y, n, exp);
-        errors = errors + 1;
-      end
-    end
-  endtask
-  initial begin
-    a = 0; b = 0; check(0);
-    a = 0; b = 1; check(0);
-    a = 1; b = 0; check(0);
-    a = 1; b = 1; check(1);
-    if (errors == 0) $display("PASS");
-    $finish;
-  end
-endmodule
-"""
-
 
 def _model_bytes(model: PinnedModel) -> bytes:
     group = model.name.removeprefix("asap7sc7p5t_").split("_")[0]
@@ -115,15 +78,14 @@ def _model_bytes(model: PinnedModel) -> bytes:
     return f"module {group.lower()}_fixture; endmodule\n".encode()
 
 
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch, tmp_path):
+def isolate(monkeypatch, tmp_path):
+    """Scrub the PDK search space and every cache-location variable."""
     isolate_pdk_search_space(monkeypatch, tmp_path)
     monkeypatch.delenv(CACHE_ENV, raising=False)
     monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
 
 
-@pytest.fixture
-def upstream(tmp_path, monkeypatch):
+def make_upstream(tmp_path, monkeypatch):
     """A local ``Verilog/`` directory holding the five models, plus the pin
     table for its bytes installed as the module's :data:`PINNED_MODELS`."""
     folder = tmp_path / "upstream" / "Verilog"
@@ -135,6 +97,16 @@ def upstream(tmp_path, monkeypatch):
         pins.append(PinnedModel(model.name, hashlib.sha256(data).hexdigest()))
     monkeypatch.setattr(models, "PINNED_MODELS", tuple(pins))
     return folder.as_uri(), tuple(pins)
+
+
+@pytest.fixture(autouse=True)
+def _isolate(monkeypatch, tmp_path):
+    isolate(monkeypatch, tmp_path)
+
+
+@pytest.fixture
+def upstream(tmp_path, monkeypatch):
+    return make_upstream(tmp_path, monkeypatch)
 
 
 def _run(cache, *options):
@@ -445,82 +417,3 @@ def test_oversized_download_is_refused(tmp_path, monkeypatch):
         "reason": "too_large",
     }
     assert not models.model_root(tmp_path / "cache").exists()
-
-
-# --- the downstream interface, from a separate project ------------------------
-
-
-def _write_project(project: Path, root: str, *, vectors: str = BENCH) -> Path:
-    project.mkdir()
-    (project / "nand2_gate.v").write_text(GATE_NETLIST)
-    (project / "tb_nand2.v").write_text(vectors)
-    subprocess.run(["git", "init", "-q", str(project)], check=True)
-    request = project / "request.json"
-    request.write_text(
-        json.dumps(
-            {
-                "schema": "klt.functional_verification.request/1",
-                "engine": "icarus",
-                "sources": ["nand2_gate.v", "tb_nand2.v"],
-                "hdl_toplevel": "nand2_gate",
-                "testbench": {
-                    "verilog_top": "tb_nand2",
-                    "pass_marker": "PASS",
-                    "fail_marker": "FAIL",
-                },
-                "pdk": {"variant": "asap7", "root": root, "cell_library": LIBRARY},
-            }
-        )
-    )
-    return request
-
-
-def _acquire(tmp_path, capsys, upstream) -> tuple[list[PinnedModel], str]:
-    url, pins = upstream
-    code, acquired, _ = _run_json(capsys, tmp_path / "cache", "--from", url)
-    assert code == 0
-    return list(pins), acquired["root"]
-
-
-@SKIP_NO_ICARUS
-def test_gate_level_request_resolves_the_models_from_a_separate_project(
-    tmp_path, capsys, upstream, monkeypatch
-):
-    pins, root = _acquire(tmp_path, capsys, upstream)
-    _write_project(tmp_path / "chip-block", root)
-    monkeypatch.chdir(tmp_path / "chip-block")
-
-    code = main(["functional-verification", "request.json", "--format", "json"])
-    report = json.loads(capsys.readouterr().out)
-
-    assert code == 0 and report["status"] == "pass"
-    assert (report["test_count"], report["passed_count"]) == (1, 1)
-    assert report["tests"][0]["name"] == "tb_nand2"
-    sources = report["environment"]["sources"]
-    assert sources[:5] == [
-        {"path": None, "scope": "external", "sha256": pin.sha256} for pin in pins
-    ]
-    assert [s["path"] for s in sources[5:]] == ["nand2_gate.v", "tb_nand2.v"]
-    # Nothing from the shared root was copied into the project.
-    assert not list((tmp_path / "chip-block").rglob("asap7sc7p5t_*.v"))
-
-
-@SKIP_NO_ICARUS
-def test_same_harness_fails_when_one_vector_expects_the_wrong_output(
-    tmp_path, capsys, upstream, monkeypatch
-):
-    pins, root = _acquire(tmp_path, capsys, upstream)
-    _write_project(
-        tmp_path / "chip-block", root, vectors=BENCH.replace("check(1);", "check(0);")
-    )
-    monkeypatch.chdir(tmp_path / "chip-block")
-
-    code = main(["functional-verification", "request.json", "--format", "json"])
-    report = json.loads(capsys.readouterr().out)
-
-    assert code == 3 and report["status"] == "fail"
-    assert report["tests"][0]["error_type"] == "VerilogBenchFailure"
-    assert "fail_marker" in report["tests"][0]["error_message"]
-    assert [s["sha256"] for s in report["environment"]["sources"][:5]] == [
-        pin.sha256 for pin in pins
-    ]
