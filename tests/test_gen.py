@@ -9701,6 +9701,45 @@ def test_esd_device_sky130_has_no_esd_mark_layer_and_notes_it(tmp_path, both_pdk
     assert any("esd_mark" in n for n in report["drc_hints"]["notes"])
 
 
+def test_gen_emitted_strings_name_public_pdk_role_layers(
+    tmp_path, pdk_root, monkeypatch
+):
+    """The four emitted strings that point a reader at the layer-role table
+    name the public `klayout_tools.gen.PDK_ROLE_LAYERS` (#8105), never the
+    retired `_PDK_ROLE_LAYERS` private name (#8117): the
+    `esd_device.salicide_block` param description `klt gen --list` prints, and
+    the three fallback notes (no `esd_mark` layer, no well layer, no metal
+    label layer)."""
+    from klayout_tools.gen import PDK_ROLE_LAYERS
+
+    esd = next(g for g in list_generators()["generators"] if g["name"] == "esd_device")
+    salicide_block = next(p for p in esd["params"] if p["name"] == "salicide_block")
+    emitted = [salicide_block["description"]]
+
+    esd_output = tmp_path / "esd_sky130.gds"
+    esd_report = generate(
+        {
+            "generator": "esd_device",
+            "pdk": {"variant": "sky130A", "root": str(pdk_root)},
+            "options": {"output": str(esd_output)},
+        }
+    )
+    emitted += esd_report["drc_hints"]["notes"]
+
+    roles = dict(PDK_ROLE_LAYERS["sky130"])
+    roles["well"] = None
+    roles["metal_label"] = None
+    monkeypatch.setitem(PDK_ROLE_LAYERS, "sky130", roles)
+    _, island_report = _well_island(
+        tmp_path, pdk_root, "sky130A", "no_well_no_label", net="VB"
+    )
+    emitted += island_report["drc_hints"]["notes"]
+
+    table_refs = [text for text in emitted if "PDK_ROLE_LAYERS" in text]
+    assert len(table_refs) == 4
+    assert all("_PDK_ROLE_LAYERS" not in text for text in table_refs)
+
+
 @pytest.mark.parametrize(
     "variant,deck,expect_layer",
     [("gf180mcuD", "gf180mcu", True), ("sky130A", "sky130", False)],
