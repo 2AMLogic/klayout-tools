@@ -26,7 +26,7 @@ from ._layout import (
     cells_in_hierarchy,
     load_layout,
 )
-from ._provenance import layout_geometry_digest
+from ._provenance import build_provenance, layout_geometry_digest
 from ._stats_density import MAX_DENSITY_WINDOWS, density_windows
 
 
@@ -195,6 +195,7 @@ def stats_report(
         {
             "schema_version": 1,
             "file": <path as provided>,
+            "provenance": <producer versions and hash of the input bytes>,
             "dbu_um": <database unit in micrometres, float>,
             "top_cell": <top cell name, or None if the layout has no cells>,
             "geometry_digest": <"sha256:<64 hex>" of the stream's decoded
@@ -289,6 +290,12 @@ def stats_report(
     (ambiguous bounding-box reference).
     """
     layout = load_layout(path, StatsError)
+    try:
+        provenance = build_provenance(input_path=path)
+    except OSError as exc:
+        raise StatsError(f"could not hash layout {path}: {exc}") from exc
+    if provenance["input"]["content_hash"] is None:
+        raise StatsError(f"could not hash layout: {path}")
 
     # Imported lazily (after load_layout, which already paid this cost) for
     # kdb.Box() below.
@@ -383,6 +390,7 @@ def stats_report(
     return {
         "schema_version": 1,
         "file": path,
+        "provenance": provenance,
         "dbu_um": dbu,
         "top_cell": top_cell.name if top_cell is not None else None,
         "geometry_digest": layout_geometry_digest(path) if geometry_digest else None,

@@ -1,16 +1,19 @@
-"""`klt stats`' `geometry_digest` field (issue #5551).
+"""`klt stats` geometry digest and input provenance.
 
 Lives beside `test_stats.py` rather than inside it: that module is over the
 repository's per-file line limit and may not grow. Fixtures are reused from it,
 the way `tests/test_sim_stub_delegation.py` reuses `test_sim`'s.
 """
 
+import hashlib
 import json
 
 import jsonschema
+import klayout
 import klayout.db as kdb
 import pytest
 
+from klayout_tools import build_identity
 from klayout_tools.cli import main
 from klayout_tools.stats import stats_report
 from test_stats import _SCHEMA, _make_layout, _make_multi_top_layout
@@ -53,10 +56,66 @@ def test_geometry_digest_ignores_the_embedded_write_timestamp(tmp_path):
     # for the wrong reason.
     assert with_stamp.read_bytes() != without_stamp.read_bytes()
 
+    first = stats_report(str(with_stamp), geometry_digest=True)
+    second = stats_report(str(without_stamp), geometry_digest=True)
+    assert first["geometry_digest"] == second["geometry_digest"]
     assert (
-        stats_report(str(with_stamp), geometry_digest=True)["geometry_digest"]
-        == stats_report(str(without_stamp), geometry_digest=True)["geometry_digest"]
+        first["provenance"]["input"]["content_hash"]
+        != second["provenance"]["input"]["content_hash"]
     )
+
+
+@pytest.mark.parametrize("suffix", [".gds", ".oas"])
+@pytest.mark.parametrize("flags", [[], ["--geometry-digest"]])
+def test_cli_provenance_identifies_stream_and_producer(tmp_path, capsys, suffix, flags):
+    path = tmp_path / f"design{suffix}"
+    _make_layout().write(str(path))
+    assert main(["stats", str(path), "--format", "json", *flags]) == 0
+    report = json.loads(capsys.readouterr().out)
+
+    provenance = report["provenance"]
+    assert provenance["input"]["role"] == "layout"
+    assert provenance["input"]["content_hash"] == (
+        "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+    )
+    build = build_identity.version_report()
+    assert provenance["klt_version"] == build["version"]
+    assert provenance["klt_git_commit"] == build["git_commit"]
+    assert provenance["klt_reinstall_spec"] == build["reinstall_spec"]
+    assert provenance["klayout_version"] == klayout.__version__
+    assert (report["geometry_digest"] is not None) == bool(flags)
+    jsonschema.validate(report, _SCHEMA)
+
+
+def test_v1_schema_accepts_older_reports_and_checks_provenance(tmp_path):
+    path = tmp_path / "design.gds"
+    _make_layout().write(str(path))
+    report = stats_report(str(path))
+    provenance = report.pop("provenance")
+    assert report["schema_version"] == 1
+    jsonschema.validate(report, _SCHEMA)
+
+    provenance["input"]["content_hash"] = "0" * 64
+    report["provenance"] = provenance
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(report, _SCHEMA)
+
+
+def test_stats_fails_if_input_disappears_after_decode(tmp_path, capsys, monkeypatch):
+    from klayout_tools import stats
+
+    path = tmp_path / "design.gds"
+    _make_layout().write(str(path))
+    load_layout = stats.load_layout
+
+    def load_then_remove(*args):
+        layout = load_layout(*args)
+        path.unlink()
+        return layout
+
+    monkeypatch.setattr(stats, "load_layout", load_then_remove)
+    assert main(["stats", str(path), "--format", "json"]) == 1
+    assert "hash" in json.loads(capsys.readouterr().err)["error"]["message"]
 
 
 def test_geometry_digest_is_format_independent(tmp_path):

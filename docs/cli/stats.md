@@ -38,8 +38,7 @@ The command runs fully headless via KLayout's batch database API
 
 ## Determinism
 
-The numbers this command reports are meant to be asserted against in test
-fixtures, so **the same input always produces the same output**:
+For a given input and set of flags, the layout measurements are deterministic.
 
 - Area and vertex counts are accumulated in database units as exact Python
   `int` arithmetic, then converted to micrometres with a single final
@@ -61,6 +60,18 @@ all `klt` commands (`schema_version`, error shape, exit codes).
 {
   "schema_version": 1,
   "file": "design.gds",
+  "provenance": {
+    "klt_version": "0.10.1.dev23+g624babdba2ec.dirty",
+    "klt_git_commit": "624babdba2ec7b9a5291cdcc529a584738e256c0",
+    "klt_reinstall_spec": null,
+    "klayout_version": "0.30.13",
+    "pdk": null,
+    "deck": null,
+    "input": {
+      "role": "layout",
+      "content_hash": "sha256:e1de3947668da26cc3c58742e548b76b72591f116ed94e5bf8a0a8a3ff743259"
+    }
+  },
   "dbu_um": 0.001,
   "top_cell": "TOP",
   "geometry_digest": "sha256:d3d5d5e8d70eec7829f978842083218f06e2e00aa0f2dc93045cab78a56a55f7",
@@ -128,6 +139,7 @@ With `--per-layer`, `layers` is a list instead of `null`:
 | ---------------- | ----------------------- | ----------------------------------------------------------------------------- |
 | `schema_version` | integer                 | Version of this command's JSON shape (starts at `1`; per-command).          |
 | `file`           | string                  | The input path exactly as provided on the command line.                     |
+| `provenance`     | object                  | Identifies the input bytes, the `klt` build, and the KLayout Python module version. Earlier version-1 reports may omit this block. See the [shared provenance contract](../json-contract.md#shared-provenance-block). |
 | `dbu_um`         | number (float)          | Database unit in micrometres (e.g. `0.001` = 1 nm).                         |
 | `top_cell`       | string \| null          | Name of the layout's single top cell, or `null` if the layout has no cells. |
 | `geometry_digest`| string \| null          | `"sha256:<64 hex>"` digest of the stream's **decoded geometry** when `--geometry-digest` is given; `null` otherwise, or if it cannot be computed. See "Geometry digest" below. |
@@ -243,20 +255,12 @@ each rendered canonically and then sorted. Container metadata that says nothing
 about the geometry is **never** read — the GDS/OASIS write timestamp, record
 order within a cell, cell-table indices, and the stream format itself.
 
-Two consequences follow, and they are the reason the field exists:
-
-- Re-writing geometrically identical output produces different **bytes** every
-  time (the header carries the write time), but the same `geometry_digest`.
-- A real geometry change always changes it.
-
-So `geometry_digest` answers "is this the same layout?", where a raw-byte
-SHA-256 (`provenance.input.content_hash` on every `klt` envelope, and what
-`klt drc`/`lvs`/`extract`/`sim` record) answers the narrower "is this the same
-file?". For the regenerate-and-compare gate this field is built for — and why
-that raw byte compare is within-version only, not a contract across a `klt`
-upgrade — see
-[`docs/json-contract.md`](../json-contract.md#stream-stability-contract-layout-stream-bytes-are-not-stable-across-klt-versions)
-→ "Stream-stability contract".
+Every successful JSON report records the SHA-256 of the entire GDSII or
+OASIS file in `provenance.input.content_hash`, with or without
+`--geometry-digest`. Compare it with `sha256sum <file>` after adding the
+`sha256:` prefix. Changing only a GDS write timestamp changes this byte hash.
+The requested `geometry_digest` stays the same for that pair and changes when
+the decoded geometry changes. See the [stream-stability contract](../json-contract.md#stream-stability-contract-layout-stream-bytes-are-not-stable-across-klt-versions).
 
 The digest covers the **whole stream** and is never scoped by `--top`, unlike
 the area/density/count figures. Two runs over the same file with different
