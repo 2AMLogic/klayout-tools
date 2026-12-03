@@ -24,6 +24,9 @@ by ``tests/test_sim_batch_hints.py`` and ``tests/test_sim_decks.py``.
 
 from __future__ import annotations
 
+import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -196,3 +199,24 @@ def test_unreadable_collected_log_has_no_evidence(tmp_path):
     from klayout_tools.sim_batch_log import read_collected_log
 
     assert read_collected_log(str(tmp_path / "absent"), 100) == ("", "")
+
+
+def test_late_evidence_does_not_load_sim_runner(tmp_path):
+    head = "x" * 32
+    error = "Error: Could not find include file missing.spice"
+    log = tmp_path / "ngspice.log"
+    log.write_text(f"{head}\nomitted waveform row\n{error}\n")
+
+    script = """\
+import json
+import sys
+from klayout_tools.sim_batch_log import read_collected_log
+
+print(json.dumps(read_collected_log(sys.argv[1], 32)))
+assert "klayout_tools.sim" not in sys.modules, "batch log reader loaded the runner"
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(log)], capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == [head, f"{head}\n{error}"]
