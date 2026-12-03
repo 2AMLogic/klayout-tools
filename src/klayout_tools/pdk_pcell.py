@@ -65,6 +65,7 @@ import importlib
 import os
 import sys
 from dataclasses import dataclass
+from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
 from ._layout import write_layout
@@ -172,6 +173,17 @@ _VENDOR_COMPAT_SHIMS: dict[str, _VendorCompatShim] = {
 #: correct on the *first* load of a directory -- every later call must be
 #: answered from here. See :func:`_load_libraries`.
 _LOAD_MEMO: dict[str, tuple[list[dict[str, Any]], list[dict[str, Any]]]] = {}
+
+#: Modules whose import or construction already registered a library, for any
+#: ``lib_dir``. ``sys.modules`` is process-global, so a second directory
+#: shipping the same package name gets the *first* directory's module back
+#: from ``import_module``; it registers nothing new, and constructing its
+#: library class again would replace the registered library and destroy the
+#: handle memoized for the first directory (issue #8846 -- the cross-directory
+#: form of the sibling case in issue #2944). Keyed by module identity, never
+#: by name: KLayout's library registry is name-keyed and cannot say which
+#: directory supplied a library. See :func:`_load_libraries`.
+_REGISTERED_MODULES: set[ModuleType] = set()
 
 
 class PdkPCellError(GenError):
@@ -486,7 +498,12 @@ def _load_libraries(
 
     Memoized per ``lib_dir`` (see :data:`_LOAD_MEMO`) because both
     ``sys.modules`` and KLayout's library registry are process-global, so the
-    diff only yields anything on the first pass.
+    diff only yields anything on the first pass. The memo is per directory
+    but ``sys.modules`` is not: a later directory shipping the same package
+    name gets the earlier directory's module back from ``import_module``,
+    which registers nothing new -- its library class is then *not*
+    constructed (see :data:`_REGISTERED_MODULES`), so that directory's own
+    result lists only what it registered itself plus its unloadable packages.
     """
     memo_key = os.path.abspath(lib_dir)
     memoized = _LOAD_MEMO.get(memo_key)
@@ -507,11 +524,6 @@ def _load_libraries(
     loaded: list[dict[str, Any]] = []
     unavailable: list[dict[str, Any]] = []
     packages = _pcell_packages_in(memo_key)
-    #: Sibling packages whose import was run by an earlier package's import
-    #: *and* registered a library: the vendor's own ``register()`` already ran
-    #: then, so constructing its library class again would replace the
-    #: registered library and destroy the handle taken for it (issue #2944).
-    registered_by_sibling: set[str] = set()
     for package in packages:
         package_dir = os.path.join(memo_key, package)
         _apply_sys_path_hint(memo_key, package)
@@ -525,10 +537,16 @@ def _load_libraries(
 
         new_names = set(kdb.Library.library_names()) - before
         if new_names:
-            registered_by_sibling.update(
-                _siblings_imported_by(packages, package, modules_before)
+            # Registered on import, perhaps by a sibling it pulled in first:
+            # that sibling's own turn is a `sys.modules` hit whose vendor
+            # `register()` has already run (issue #2944).
+            _REGISTERED_MODULES.update(
+                _sibling_modules_imported_by(packages, package, modules_before)
             )
-        elif package not in registered_by_sibling:
+        elif module not in _REGISTERED_MODULES:
+            # Already registered for this or another directory: constructing
+            # it again would replace that library and destroy its memoized
+            # handle (issue #8846).
             failure = _instantiate_library_classes(module, package, kdb)
             new_names = set(kdb.Library.library_names()) - before
             if not new_names and failure is not None:
@@ -540,6 +558,7 @@ def _load_libraries(
         for name in sorted(new_names):
             handle = kdb.Library.library_by_name(name)
             if handle is not None:
+                _REGISTERED_MODULES.add(module)
                 loaded.append({"library": name, "package": package, "handle": handle})
 
     # A later package's registration may have replaced an earlier library of
@@ -551,13 +570,14 @@ def _load_libraries(
     return loaded, unavailable
 
 
-def _siblings_imported_by(
+def _sibling_modules_imported_by(
     packages: list[str], package: str, modules_before: set[str]
-) -> set[str]:
-    """Return the other ``packages`` first imported as a side effect of
-    importing ``package`` (``modules_before`` is ``sys.modules`` beforehand)."""
+) -> set[ModuleType]:
+    """Return the modules of the other ``packages`` first imported as a side
+    effect of importing ``package`` (``modules_before`` is ``sys.modules``
+    beforehand)."""
     return {
-        other
+        sys.modules[other]
         for other in packages
         if other != package and other in sys.modules and other not in modules_before
     }
