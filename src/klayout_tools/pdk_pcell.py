@@ -12,9 +12,11 @@ declaration -- exactly the mechanism the PDK's own KLayout autoload macro uses
 (verified against sky130A's ``pymacros/sky130_pcells.lym``).
 
 **Wrap the proven engine, don't absorb it** (``docs/ARCHITECTURE.md``): klt
-never re-executes, re-implements, or transcribes vendor PCell semantics. It
-imports the vendor package as-is or reports, as a clean application error, why
-it could not.
+imports the vendor package as-is or reports, as a clean application error,
+why it could not -- it never re-implements vendor PCell semantics. The one
+operator-approved exception is a post-draw correction klt applies to a named
+vendor PCell whose stock geometry is broken upstream, only while the resolved
+PDK lacks the upstream fix (issue #8839, :mod:`klayout_tools.pdk_pcell_variant`).
 
 Phase 1 scope (issue #1535): only PyCell packages that import with no
 dependency beyond the Python standard library, ``pya``/``klayout``, and
@@ -65,7 +67,7 @@ import importlib
 import os
 import sys
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from ._layout import write_layout
 from .gen import PARAM_TYPE_NAMES, GenError, coerce_param
@@ -76,21 +78,12 @@ from .pdk import (
     _pcell_packages_in,
     _pcell_search_dirs,
     find_pdk,
-    resolve_pdk_dbu,
 )
-from .pdk_pcell_checks import check_pcell_variant
-
-if TYPE_CHECKING:  # pragma: no cover - typing only
-    import klayout.db as kdb
+from .pdk_pcell_variant import produce_pdk_pcell, with_post_draw
 
 #: Bumped only on a non-additive (breaking) change to this module's response
 #: JSON shapes -- see docs/json-contract.md.
 SCHEMA_VERSION = 1
-
-#: Fallback database unit (um) when the resolved PDK's tech LEF does not
-#: declare one -- the same 0.001 every built-in generator's ``_GeneratorSpec``
-#: carries (see :func:`klayout_tools.gen._produce`).
-_FALLBACK_DBU_UM = 0.001
 
 #: PCell parameter types this module can accept a request value for. KLayout
 #: also declares ``TypeShape`` (5), ``TypeCallback`` (7) and ``TypeNone`` (8),
@@ -312,6 +305,13 @@ def generate_pdk_pcell(request: dict[str, Any]) -> dict[str, Any]:
             "pdk_pcell": {"library": str, "cell": str, "package": str},
         }
 
+    For a vendor PCell with a klt-owned post-draw correction (issue #8839:
+    ``gf180mcu_klayoutapi/{n,p}fet_10v0_asym``) ``pdk_pcell`` also carries
+    ``source`` (``"stock"`` or ``"klt-substitute"``) and ``substitute`` (the
+    correction's own record, naming the upstream fix it mirrors), and the
+    correction's sentence joins ``drc_hints.notes``. See
+    :mod:`klayout_tools.pdk_pcell_variant`.
+
     ``device_count`` is always 1 and ``ports`` always empty: a vendor PCell is
     an **opaque** cell -- klt never interprets its geometry to infer devices
     or pins (the "transcribe a vendor artifact" step this feature avoids) and
@@ -357,7 +357,7 @@ def generate_pdk_pcell(request: dict[str, Any]) -> dict[str, Any]:
         raise PdkPCellError(f"output directory does not exist: {output_dir}")
 
     entry = _resolve_library(pdk_info, library_name)
-    layout, top_cell = _produce_pdk_pcell(
+    layout, top_cell, post_draw = produce_pdk_pcell(
         entry, cell_name_ref, cell_name, raw_params, pdk_info
     )
 
@@ -366,7 +366,7 @@ def generate_pdk_pcell(request: dict[str, Any]) -> dict[str, Any]:
     dbu = layout.dbu
     bbox = top_cell.bbox()
 
-    return {
+    report: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "generator": f"{entry['library']}/{cell_name_ref}",
         "pdk_pcell": {
@@ -402,6 +402,7 @@ def generate_pdk_pcell(request: dict[str, Any]) -> dict[str, Any]:
         },
         "warnings": [],
     }
+    return with_post_draw(report, post_draw)
 
 
 # --------------------------------------------------------------------------- #
@@ -907,61 +908,6 @@ def _apply_tkinter_workaround(package: str) -> None:
     if shim is None or not shim.needs_tkinter_workaround:
         return
     sys.modules.pop("tkinter", None)
-
-
-def _produce_pdk_pcell(
-    entry: dict[str, Any],
-    pcell_name: str,
-    cell_name: str,
-    raw_params: dict[str, Any],
-    pdk_info: dict[str, Any],
-) -> tuple[kdb.Layout, kdb.Cell]:
-    """Instantiate ``entry``'s ``pcell_name`` into a fresh layout, then
-    validate the variant -- KLayout swallows a vendor ``produce`` failure
-    and leaves an unnamed cell (issue #5936). Otherwise identical in shape
-    to klt's own ``_produce``: resolve the declaration, ``add_pcell_variant``,
-    insert into a fresh top cell; the dbu comes from the PDK's tech LEF (a
-    `klt gen-compose` precondition). See :mod:`klayout_tools.pdk_pcell_checks`.
-    """
-    import klayout.db as kdb
-
-    handle = entry["handle"]
-    try:
-        declaration = handle.layout().pcell_declaration(pcell_name)
-        available = sorted(handle.layout().pcell_names())
-    except Exception as exc:  # - vendor code, never a traceback
-        raise PdkPCellError(
-            f"PDK PCell library '{entry['library']}' is unusable: "
-            f"{type(exc).__name__}: {exc}"
-        ) from exc
-    if declaration is None:
-        raise PdkPCellError(
-            f"unknown PCell '{pcell_name}' in PDK PCell library "
-            f"'{entry['library']}' -- available: "
-            f"{', '.join(available) if available else '(none)'} "
-            "(see `klt gen --list-pdk-pcells`)"
-        )
-
-    values = _resolve_pcell_params(
-        entry["library"], pcell_name, declaration, raw_params
-    )
-
-    layout = kdb.Layout()
-    layout.dbu = resolve_pdk_dbu(pdk_info) or _FALLBACK_DBU_UM
-    _apply_tkinter_workaround(entry["package"])
-    try:
-        variant = layout.add_pcell_variant(handle, declaration.id(), values)
-        check_pcell_variant(layout, variant, entry["library"], pcell_name)
-        top = layout.create_cell(cell_name)
-        top.insert(kdb.CellInstArray(variant, kdb.Trans()))
-    except PdkPCellError:
-        raise
-    except Exception as exc:  # - vendor code, never a traceback
-        raise PdkPCellError(
-            f"PDK PCell '{entry['library']}/{pcell_name}' failed while "
-            f"producing geometry: {type(exc).__name__}: {exc}"
-        ) from exc
-    return layout, top
 
 
 def _resolve_pcell_params(
