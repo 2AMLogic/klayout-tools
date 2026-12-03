@@ -11,6 +11,44 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-03
 
+- **PR #8769**: Separate layout render stages and index display nodes by layer
+- **PR #8779**: fix(blocks): stage committed layouts for 15 canary gallery cards
+- **PR #8763**: refactor: use typed PCell parameters in the resistor array
+- **PR #8777**: fix: name unverifiable includes in the klt sim --attach refusal
+- **PR #8755**: refactor: separate MoM spec resolution and optional report printers
+- **PR #8740**: Split yield analysis readers, sample derivation, and CSV handling
+- **PR #8762**: Type resistor-array contact spacing and head length as floats
+- **PR #8774**: docs: condense the SPICE recovery module overview and add the inductor family
+- **PR #8776**: Clarify SKY130 split-strap widths in KLayout and CLI help
+- **PR #8714**: feat(lvs): opt-in name-binding overlay for klayout-runset abstract cells
+- **PR #8770**: Move PEX parser registration into cli/parsers
+- **PR #8759**: Handle undecodable output in the standalone KLayout version probe
+- **PR #8105**: refactor(gen): publicize the layer and param helpers and retire 12 import-boundary grants
+- **PR #8766**: Share the SPICE hierarchy walk for PEX diagnostics
+- **PR #8648**: feat(gen): draw gf180mcu rm4 resistors with res_array metal_level=4 on 5LM
+- **PR #8761**: Extract the PEX measurement command runner
+- **PR #8764**: fix: preserve gate clearance between strapped SKY130 rows
+- **PR #8725**: refactor: share cell_placement_weights and dedupe precheck's polygon walk
+- **PR #8749**: docs(action): show a complete chip README layout section
+- **Issue #8780** (closed): Verify three canary gallery cards in a browser after the #8578 data refresh
+- **Issue #8765** (closed): Decompose render_report and fix load_layout arg type to clear both groups.render baselines
+- **Issue #8578** (closed): Gallery: 39 of 83 canary blocks show no layout (no GDS, no overview render)
+- **Issue #8422** (closed): gen_pcells/res_array: retire the three remaining dynamic-param typing workarounds now that DynamicPCellAttrs exists
+- **Issue #8697** (closed): klt sim --attach: unverifiable include closure reports a misleading cause and an impossible remedy
+- **Issue #8751** (closed): Split spec and stackup parsing out of mom.py, simplify mom_cmd._print_text, and clear all three groups.mom baselines
+- **Issue #8671** (closed): res_array: annotate res_contact_space_um / res_head_len_um as float, not Any
+- **Issue #8724** (closed): Split yield_analysis.py into yield_base/readers/samples/csv_control, drop _yield_error shim, and clear all four groups.yield baselines
+- **Issue #8757** (closed): Clarify the SKY130 split-strap width floor in klt gen --list
+- **Issue #8773** (closed): Shorten the SPICE device recovery overview and include spiral inductors
+- **Issue #8560** (closed): lvs: opt-in name-binding overlay for klayout-runset abstract_cells (second mode after #8427)
+- **Issue #8768** (closed): Move the PEX argument registration into cli/parsers/ under the parser-split tracker
+- **Issue #8747** (closed): Soft KLayout version probe raises UnicodeDecodeError on non-UTF-8 diagnostics
+- **Issue #8101** (closed): Publish klayout_tools.gen layer and param helpers and retire 12 import-boundary grants
+- **Issue #8760** (closed): Share the SPICE subcircuit walk across PEX diagnostics
+- **Issue #8363** (closed): Generate gf180mcu rm4 resistors with res_array metal_level=4 on 5LM
+- **Issue #8754** (closed): Isolate the PEX measurement-command runner and remove the repeated stdout schema
+- **Issue #8758** (closed): SKY130 strapped diff_pair shorts the two gates at zero row spacing
+- **Issue #8718** (closed): Share cell_placement_weights between precheck and stats and retire all four baseline entries
 - **PR #8756**: fix: show native GF180 deck selections in release verdicts
 - **PR #8752**: refactor: share Liberty parsing between Statime and Techmap
 - **PR #8692**: fix(sim): pin the include closure in the single-job batch receipt and collected report
