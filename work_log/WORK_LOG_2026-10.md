@@ -2,6 +2,25 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-10-03
+
+- **PR #2737**: feat(mom): oriented segment paths for mixed-axis conductors
+- **PR #2731**: klt sim --backend batch: batch_no_capacity error.code + opt-in batch.capacity_wait_s
+- **PR #2717**: refactor(characterize): remove dead single-cell wrappers
+- **PR #2715**: feat(lvs): per-library power-pin universe for macro-backed designs
+- **PR #2714**: feat(release): publish klt-yield-native wheels and add the [yield] extra
+- **PR #2696**: fix(extract): probe a LEF-resolved abstract pin on its own PORT layer first
+- **PR #2694**: feat(lvs): accept vector-macro port connections (concat / range slice / wide constant) in gate-level-verilog
+- **PR #2687**: feat(extract): `--label-layer`, a per-request override of a deck's net/pin label purpose
+- **Issue #2728** (closed): Define oriented segment paths for mixed-axis MoM conductors
+- **Issue #2721** (closed): klt sim --backend batch: a Spot capacity refusal is terminal, with no wait-for-capacity option and no machine-readable error code
+- **Issue #2707** (closed): lvs gate-level-verilog: derive the power-pin universe per library, so a macro-backed design still gets a power-connectivity check
+- **Issue #2665** (closed): Remove dead single-cell wrappers in characterize.py: _resolve_cell, roundtrip_check, _probe_netlist
+- **Issue #2658** (closed): extract --abstract-cells: LEF-resolved hard-macro pins can collapse almost every declared pin onto one parent net
+- **Issue #2657** (closed): lvs gate-level-verilog converter rejects the concatenation / range-slice / wide-constant port connections write_verilog emits for vector-ported black-box macros
+- **Issue #2656** (closed): sg13cmos5l extraction deck reads net-name labels from the .pin purpose only; a layout whose names are on .text extracts with zero promoted top-level pins
+- **Issue #2531** (closed): Friction: klt_yield_native still has no prebuilt wheel after two closed friction reports asking for one
+
 ### 2026-10-02
 
 - **PR #2713**: feat(sim): multi-wave batching for single-host remote path (#2084)
