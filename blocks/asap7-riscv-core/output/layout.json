@@ -1,9 +1,50 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-10-30T19:07:32.720454+00:00",
+  "generated_at": "2026-12-03T01:22:30.116166+00:00",
   "slug": "asap7-riscv-core",
   "name": "Asap7 Riscv Core",
   "description": "RISC-V core place-and-route on ASAP7 (predictive, never fabricated) \u2014 2AM Logic canary block",
+  "layer_count": 33,
+  "cell_count": 211,
+  "instance_count": 421430,
+  "layout_file": "cve2_top.gds",
+  "renders": {
+    "overview": "renders/overview.png",
+    "layer_1_0": "renders/1_0.png",
+    "layer_1_251": "renders/1_251.png",
+    "layer_2_0": "renders/2_0.png",
+    "layer_3_251": "renders/3_251.png",
+    "layer_7_0": "renders/7_0.png",
+    "layer_10_0": "renders/10_0.png",
+    "layer_11_0": "renders/11_0.png",
+    "layer_12_0": "renders/12_0.png",
+    "layer_13_0": "renders/13_0.png",
+    "layer_16_0": "renders/16_0.png",
+    "layer_17_0": "renders/17_0.png",
+    "layer_18_0": "renders/18_0.png",
+    "layer_19_0": "renders/19_0.png",
+    "layer_19_251": "renders/19_251.png",
+    "layer_20_0": "renders/20_0.png",
+    "layer_20_251": "renders/20_251.png",
+    "layer_21_0": "renders/21_0.png",
+    "layer_25_0": "renders/25_0.png",
+    "layer_30_0": "renders/30_0.png",
+    "layer_35_0": "renders/35_0.png",
+    "layer_40_0": "renders/40_0.png",
+    "layer_40_251": "renders/40_251.png",
+    "layer_45_0": "renders/45_0.png",
+    "layer_50_0": "renders/50_0.png",
+    "layer_50_251": "renders/50_251.png",
+    "layer_55_0": "renders/55_0.png",
+    "layer_60_0": "renders/60_0.png",
+    "layer_60_251": "renders/60_251.png",
+    "layer_65_0": "renders/65_0.png",
+    "layer_70_0": "renders/70_0.png",
+    "layer_88_0": "renders/88_0.png",
+    "layer_100_0": "renders/100_0.png",
+    "layer_235_5": "renders/235_5.png",
+    "center_crop": "renders/center_crop/overview.png"
+  },
   "spec_summary": {
     "rows": [
       {
@@ -35,9 +76,9 @@
   },
   "source": {
     "repo": "2AMLogic/asap7-riscv-core",
-    "ref": "da4e1f2bbad141064788a28473b698c134b90896",
-    "path": "."
+    "ref": "09ca37af7c44d1a6ee3fd410d005fb2ef4fac3bd",
+    "path": "layout/cve2_top.gds"
   },
   "downloadable": true,
-  "status": "in design \u2014 simulation evidence"
+  "status": "ok"
 }
