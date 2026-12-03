@@ -1,6 +1,6 @@
 """``klt lvs`` argparse flags (split out of ``parser.py``, issue #5845, to
 keep that module under its file-size ceiling -- the same split
-``_drc_parser_args.py``/``parser_sim.py`` made before it).
+``_drc_parser_args.py``/``parsers/sim.py`` made before it).
 
 ``add_lvs_parser`` registers the whole ``lvs`` verb exactly as
 ``parser._add_lvs_parser`` used to inline; the shared helpers
