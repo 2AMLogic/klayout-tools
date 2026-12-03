@@ -45,6 +45,17 @@ def _provenance_from(raw: Any, where: str) -> dict[str, Any] | None:
     seed = raw.get("seed")
     if seed is not None and not is_int(seed):
         raise YieldError(f"{where}: provenance.seed must be an integer")
+    request_seeds = raw.get("request_seeds")
+    if "request_seeds" in raw and (
+        not isinstance(request_seeds, dict)
+        or not all(
+            isinstance(corner, str) and is_int(value)
+            for corner, value in request_seeds.items()
+        )
+    ):
+        raise YieldError(
+            f"{where}: provenance.request_seeds must be an object of integer seeds"
+        )
     rng = raw.get("rng")
     if rng is not None and not isinstance(rng, str):
         raise YieldError(f"{where}: provenance.rng must be a string")
