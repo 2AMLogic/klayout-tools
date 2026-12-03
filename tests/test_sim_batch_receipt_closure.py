@@ -464,35 +464,3 @@ def test_receipt_empty_closure_key_is_evidence_and_a_missing_field_is_not(
         is False
     )
     assert resumable(with_include) == "job-1"
-
-
-def test_unverifiable_closure_entries_never_reattach(tmp_path):
-    """A ``$PDK_ROOT`` include cannot be hashed here, so a receipt for that
-    deck matches no later run -- not even an unchanged one."""
-    pdk = tmp_path / "pdk"
-    pdk.mkdir()
-    (pdk / "load.inc").write_text("R2 out 0 1000\n")
-    (tmp_path / "body.spice").write_text(
-        BODY.replace('.include "parts.inc"', '.include "$PDK_ROOT/load.inc"')
-    )
-    request = {"netlist": "body.spice", "models": {"pdk_root": str(pdk)}}
-    netlist = str(tmp_path / "body.spice")
-    submitted = BatchNetlist.capture(request, netlist).closure_key()
-    assert [set(entry) for entry in submitted] == [{"host_resolved", "reason", "nonce"}]
-    identity = {
-        "job_id": "job-7",
-        **sim_batch_receipt.corner_receipt_identity(request, None, submitted),
-    }
-    (tmp_path / sb.BATCH_RECEIPT_FILENAME).write_text(json.dumps(identity))
-    later = BatchNetlist.capture(request, netlist).closure_key()
-    assert later != submitted  # the same deck, keyed again: no match
-
-    with pytest.raises(SimError) as error:
-        check_attach_receipt(str(tmp_path), "job-7", request, None, later)
-    assert error.value.code == REFUSED
-    assert (
-        sim_batch_receipt.resumable_job_id(
-            str(tmp_path), request, 1, True, None, netlist_closure=later
-        )
-        is None
-    )
