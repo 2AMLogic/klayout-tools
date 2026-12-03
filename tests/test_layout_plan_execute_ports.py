@@ -205,23 +205,29 @@ def test_gzip_root_interface_excludes_implicit_global(tmp_path, pdk_root, ports)
 
 
 @pytest.mark.parametrize(
-    ("include", "ports"),
-    [("gate_rail.spice", _DECLARED_PORTS), ('"gate_rail.spice"', {"d1"})],
-    ids=["bare", "quoted"],
+    ("include", "compressed_root", "ports"),
+    [
+        ("gate_rail.spice", False, _DECLARED_PORTS),
+        ('"gate_rail.spice"', False, {"d1"}),
+        ("gate_rail.spice", True, {"d1"}),
+    ],
+    ids=["bare", "quoted", "gzip-bare"],
 )
 def test_symlinked_root_uses_reader_include_for_ports(
-    tmp_path, pdk_root, include, ports
+    tmp_path, pdk_root, include, compressed_root, ports
 ):
     # The fixture writes the four-port gate_rail.spice beside the symlink.
     request = _gate_rail_request(tmp_path, pdk_root, _MIXED_CASE_NETLIST)
     library = tmp_path / "library"
     library.mkdir()
-    (library / "top.spice").write_text(f".include {include}\n")
+    target = library / "top.spice"
+    content = f".include {include}\n".encode()
+    target.write_bytes(gzip.compress(content) if compressed_root else content)
     (library / "gate_rail.spice").write_text(
         _MIXED_CASE_NETLIST.replace("gate_rail Vbias d1 D2 d3", "gate_rail d1")
     )
     link = tmp_path / "top.spice"
-    link.symlink_to(library / "top.spice")
+    link.symlink_to(target)
     request["netlist"]["path"] = str(link)
     response = execute_layout_plan_document(request, request_dir=str(tmp_path))
 
