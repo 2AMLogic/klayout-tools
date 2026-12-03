@@ -39,12 +39,6 @@
       "count": 1
     },
     {
-      "file": "src/klayout_tools/coverage.py",
-      "code": "union-attr",
-      "message": "Item \"None\" of \"Any | None\" has no attribute \"__iter__\" (not iterable)",
-      "count": 1
-    },
-    {
       "file": "src/klayout_tools/decks/__init__.py",
       "code": "attr-defined",
       "message": "\"object\" has no attribute \"flavour_option\"",
