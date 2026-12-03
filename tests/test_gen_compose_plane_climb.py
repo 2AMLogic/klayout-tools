@@ -175,14 +175,14 @@ def test_failed_climb_collapses_planes_rejected_for_the_same_wording():
         if layer == MET1:
             return "crosses already-routed net 'RC'"
         return (
-            "via-drop landing pad sits 1.78um from already-routed net 'RC' on "
+            "via-drop landing pad sits 0.505um from already-routed net 'RC' on "
             "that plane -- a 0.42um landing-pad footprint needs >= 0.56um"
         )
 
     leg = _rejected_leg(_same_facing_row_fixture(), leg_conflict=conflict)
     assert leg["reason"].endswith(
         "; plane climb: (68, 20) rejected: crosses already-routed net 'RC'; "
-        "(69, 20)..(72, 20) rejected: via-drop landing pad sits 1.78um from "
+        "(69, 20)..(72, 20) rejected: via-drop landing pad sits 0.505um from "
         "already-routed net 'RC' on that plane ..."
     )
     assert "blocking_net" not in leg  # a bare-string hook names no net

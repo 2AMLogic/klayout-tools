@@ -2057,23 +2057,21 @@ def _self_net_drawn_short(
     return overlap_um2, crossed
 
 
-def _unroutable(reason: str, blocking_net: str | None = None) -> dict[str, Any]:
-    """Build ``route_two_pin``'s minimal 4-key rejection result.
-
-    Every rejection path inside ``route_two_pin`` returns this exact shape
-    (``routed``/``route_length_um``/``points_um``/``reason``) -- a
-    deliberately minimal contract distinct from the function's 9-key success
-    return, not a partial version of it. Factored into one helper so the 12
-    call sites can't drift from each other. Since #6961 a rejection
-    naming an already-routed net also carries a ``blocking_net`` key.
-    """
-    return {
+def _unroutable(
+    reason: str, blocking_net: str | None = None, *, climbable: bool | None = None
+) -> dict[str, Any]:
+    """Build a rejected two-pin result, retaining the blocker's retry policy."""
+    result: dict[str, Any] = {
         "routed": False,
         "route_length_um": None,
         "points_um": None,
         "reason": reason,
-        **({} if blocking_net is None else {"blocking_net": blocking_net}),
     }
+    if blocking_net is not None:
+        result["blocking_net"] = blocking_net
+    if climbable is not None:
+        result["climbable"] = climbable
+    return result
 
 
 def _zero_junction_stubs(
@@ -3351,6 +3349,7 @@ def _same_block_cross_layer_retry(
         "own bbox) was tried first, and each one still conflicted; for a higher plane,"
         " name connectivity[].legs[].layer_role or legs[].waypoints_um (issue #7003)",
         blocking_net=conflict.blocking_net,
+        climbable=conflict.climbable,
     )
 
 
@@ -3455,6 +3454,7 @@ def _channel_track_retry(
         "the row, one route width's worth of clearance per track) "
         "were tried first, and each one still conflicted",
         blocking_net=conflict.blocking_net,
+        climbable=conflict.climbable,
     )
 
 
