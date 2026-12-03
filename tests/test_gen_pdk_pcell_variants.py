@@ -1,12 +1,19 @@
 """PCell library registration across variants of the same PDK (issue #8846)."""
 
 import shutil
+import sys
 
 import klayout.db as kdb
 import pytest
 
 from klayout_tools.pdk_pcell import PdkPCellError, generate_pdk_pcell, list_pdk_pcells
-from test_gen_pdk_pcell import _toy_pdk, _unique, _write_package
+from test_gen_pdk_pcell import (
+    _TOY_PACKAGE,
+    _make_install,
+    _toy_pdk,
+    _unique,
+    _write_package,
+)
 
 
 def _generate(root, variant, library, cell, path):
@@ -89,7 +96,9 @@ def test_importing_a_sibling_preserves_constructor_diagnostics(
     body = (
         "import pya\n\n"
         "class OptionalLibrary(pya.Library):\n"
+        "    attempts = 0\n"
         "    def __init__(self):\n"
+        "        type(self).attempts += 1\n"
         f"        import {missing}\n"
     )
     if wrapper_imports_registered:
@@ -109,5 +118,69 @@ def test_importing_a_sibling_preserves_constructor_diagnostics(
     assert [
         (u["package"], u["missing_dependency"]) for u in listing["unavailable"]
     ] == [(optional, missing)]
+    assert sys.modules[optional].OptionalLibrary.attempts == 1
     _generate(root, "gf180mcuD", library, cell, tmp_path / "second.gds")
     _assert_box_gds(tmp_path / "second.gds", cell)
+
+
+def _variants_with_registration(tmp_path, registration):
+    root = tmp_path / "pdk_install"
+    variant_d = _make_install(root, "gf180mcuD")
+    package = _unique("toy")
+    library = _unique("toy_lib")
+    body = _TOY_PACKAGE.format(
+        klass="ToyBox",
+        libklass="ToyLibrary",
+        library=library,
+        cell="ToyBox",
+        registration=registration,
+    )
+    _write_package(variant_d, package, body)
+    return root, variant_d, package, library
+
+
+@pytest.mark.parametrize(
+    "imported_by_sibling", [False, True], ids=["direct", "sibling"]
+)
+def test_registered_subclass_keeps_its_inherited_library_handle(
+    tmp_path, monkeypatch, imported_by_sibling
+):
+    root, variant_d, package, library = _variants_with_registration(
+        tmp_path, "class ActiveLibrary(ToyLibrary):\n    pass\n\nActiveLibrary()"
+    )
+    if imported_by_sibling:
+        _write_package(variant_d, _unique("aaa_importer"), f"import {package}\n")
+    shutil.copytree(variant_d, root / "gf180mcuA")
+
+    calls = []
+    register = kdb.Library.register
+
+    def spy(instance, name):
+        calls.append((type(instance).__name__, name))
+        return register(instance, name)
+
+    monkeypatch.setattr(kdb.Library, "register", spy)
+    _generate(root, "gf180mcuD", library, "ToyBox", tmp_path / "first.gds")
+    assert list_pdk_pcells(variant="gf180mcuA", root=str(root))["libraries"] == []
+    _generate(root, "gf180mcuD", library, "ToyBox", tmp_path / "second.gds")
+    _assert_box_gds(tmp_path / "second.gds", "ToyBox")
+    assert calls == [("ActiveLibrary", library)]
+
+
+def test_cached_self_registering_package_keeps_its_define_only_export_unconstructed(
+    tmp_path,
+):
+    optional = _unique("toy_optional")
+    root, variant_d, _, library = _variants_with_registration(
+        tmp_path,
+        "ToyLibrary()\n\n"
+        "class OptionalLibrary(pya.Library):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        f"        self.register({optional!r})",
+    )
+    shutil.copytree(variant_d, root / "gf180mcuA")
+    first = list_pdk_pcells(variant="gf180mcuD", root=str(root))
+    assert [entry["library"] for entry in first["libraries"]] == [library]
+    assert list_pdk_pcells(variant="gf180mcuA", root=str(root))["libraries"] == []
+    assert optional not in kdb.Library.library_names()

@@ -81,6 +81,8 @@ from .pdk_output_dbu import resolve_output_dbu
 from .pdk_pcell_checks import check_pcell_variant
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
+    from types import ModuleType
+
     import klayout.db as kdb
 
 #: Bumped only on a non-additive (breaking) change to this module's response
@@ -168,6 +170,10 @@ _VENDOR_COMPAT_SHIMS: dict[str, _VendorCompatShim] = {
 
 #: Only a directory's first load reveals new names in KLayout's global registry.
 _LOAD_MEMO: dict[str, tuple[list[dict[str, Any]], list[dict[str, Any]]]] = {}
+
+#: Each imported module gets one registration pass. Retain constructor errors
+#: so another variant can render its own diagnostic without running vendor code.
+_PACKAGE_REGISTRATION: dict[ModuleType, BaseException | None] = {}
 
 
 class PdkPCellError(GenError):
@@ -472,7 +478,7 @@ def _load_libraries(
     Attribute newly registered names to the directory that loaded them. Some
     packages register on import (IHP's ``sg13g2_native_pcell_lib``). Others
     only define a library class for their autoload macro to construct (sky130A's
-    ``cells``). Skip constructors whose instances are already registered.
+    ``cells``). Run the fallback only for packages that have yet to register.
     """
     memo_key = os.path.abspath(lib_dir)
     memoized = _LOAD_MEMO.get(memo_key)
@@ -481,37 +487,35 @@ def _load_libraries(
 
     import klayout.db as kdb
 
-    # The PDK's own autoload macro inserts this directory permanently
-    # (sky130A's sky130_pcells.lym: `sys.path.insert(0, lib_path)`), and it
-    # must stay: a vendor PCell produces its geometry lazily, at
-    # add_pcell_variant time, and may import a sibling module then. This is a
-    # deliberate divergence from `functional_verification`'s insert/remove
-    # pattern, which imports a self-contained testbench module up front.
+    # Keep the directory on sys.path, as the vendor autoload macro does.
+    # A PCell may import another module later, when it produces geometry.
     if memo_key not in sys.path:
         sys.path.insert(0, memo_key)
 
     loaded: list[dict[str, Any]] = []
     unavailable: list[dict[str, Any]] = []
-    for package in _pcell_packages_in(memo_key):
+    packages = _pcell_packages_in(memo_key)
+    for package in packages:
         package_dir = os.path.join(memo_key, package)
         _apply_sys_path_hint(memo_key, package)
         before = set(kdb.Library.library_names())
+        before_ids = set(kdb.Library.library_ids())
+        pending_packages = {name for name in packages if name not in sys.modules}
         try:
             module = importlib.import_module(package)
         except Exception as exc:  # - reported, never re-raised
             unavailable.append(_unavailable_entry(package, exc, package_dir, memo_key))
             continue
 
-        new_names = set(kdb.Library.library_names()) - before
-        if not new_names:
-            failure = _instantiate_library_classes(module, package, kdb)
-            new_names = set(kdb.Library.library_names()) - before
-            if not new_names and failure is not None:
-                unavailable.append(
-                    _unavailable_entry(package, failure, package_dir, memo_key)
-                )
-                continue
+        failure = _finish_package_registration(
+            module, pending_packages, before_ids, kdb
+        )
+        if failure is not None:
+            unavailable.append(
+                _unavailable_entry(package, failure, package_dir, memo_key)
+            )
 
+        new_names = set(kdb.Library.library_names()) - before
         for name in sorted(new_names):
             handle = kdb.Library.library_by_name(name)
             if handle is not None:
@@ -524,6 +528,31 @@ def _load_libraries(
     loaded.sort(key=lambda entry: entry["library"])
     _LOAD_MEMO[memo_key] = (loaded, unavailable)
     return loaded, unavailable
+
+
+def _finish_package_registration(
+    module: ModuleType, pending_packages: set[str], before_ids: set[int], kdb: Any
+) -> BaseException | None:
+    """Run the fallback only if this package still needs to register."""
+    after_import = set(kdb.Library.library_ids())
+    for lib_id in after_import - before_ids:
+        # An importer can also define its own, as-yet-unconstructed libraries.
+        # Attribute a sibling's import side effect to the package defining the
+        # concrete library. Native or third-party classes belong to the importer.
+        handle = kdb.Library.library_by_id(lib_id)
+        owner = type(handle).__module__.partition(".")[0]
+        registered = (
+            sys.modules.get(owner, module) if owner in pending_packages else module
+        )
+        _PACKAGE_REGISTRATION[registered] = None
+
+    if module not in _PACKAGE_REGISTRATION:
+        failure = _instantiate_library_classes(module, module.__name__, kdb)
+        if failure is not None and not set(kdb.Library.library_ids()) - after_import:
+            _PACKAGE_REGISTRATION[module] = failure.with_traceback(None)
+        else:
+            _PACKAGE_REGISTRATION[module] = None
+    return _PACKAGE_REGISTRATION[module]
 
 
 def _reresolve_handles(loaded: list[dict[str, Any]], kdb: Any) -> list[dict[str, Any]]:
