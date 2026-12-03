@@ -351,12 +351,6 @@
       "count": 2
     },
     {
-      "file": "src/klayout_tools/render.py",
-      "code": "call-overload",
-      "message": "No overload variant of \"load_layout\" of \"LayoutViewBase\" matches argument types \"str\", \"int\"",
-      "count": 1
-    },
-    {
       "file": "src/klayout_tools/signoff.py",
       "code": "arg-type",
       "message": "Argument 1 has incompatible type \"_DrcEnvelope | _LvsEnvelope | _SimEnvelope | _YieldEnvelope | _ExtractEnvelope | <13 more items>\"; expected \"dict[str, Any]\"",

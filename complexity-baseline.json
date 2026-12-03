@@ -469,11 +469,6 @@
       "complexity": 14
     },
     {
-      "file": "src/klayout_tools/render.py",
-      "function": "render_report",
-      "complexity": 21
-    },
-    {
       "file": "src/klayout_tools/restructure.py",
       "function": "restructure_for_timing",
       "complexity": 12
