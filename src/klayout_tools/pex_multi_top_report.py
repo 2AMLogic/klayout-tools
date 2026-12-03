@@ -13,10 +13,6 @@ the run then *reports*:
   netlist, reduced so it never reads cleaner than the worst top.
 - :func:`_tops_block` -- the additive ``tops`` field, where per-top
   attribution lives.
-
-Like its companion it imports nothing from :mod:`klayout_tools.pex` at
-module scope (``pex`` imports *it*); the two functions that need a ``pex``
-helper import it inside the call.
 """
 
 from __future__ import annotations
@@ -26,6 +22,8 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from . import env_provenance
+from .extract import SPICE_GLOBAL_GROUND_NODE
+from .pex_body_bias import _body_bias_report
 
 #: ``parasitics.integrity`` counters that are sums across extractions
 #: (issue #5494). The remaining keys (``short_threshold_ohm``,
@@ -203,6 +201,56 @@ def _combine_extract_reports(
     return combined
 
 
+def _substrate_tie_fields(parasitics: Mapping[str, Any]) -> dict[str, Any]:
+    tie = parasitics.get("substrate_dc_tie")
+    if tie is None:
+        return {}
+    return {"substrate_dc_tie": {**tie, "reference_node": SPICE_GLOBAL_GROUND_NODE}}
+
+
+def _parasitic_integrity_report(
+    parasitics: Mapping[str, Any],
+) -> dict[str, Any] | None:
+    """The ``extraction.parasitic_integrity`` block (issue #2764):
+    propagate the extraction's own per-net parasitic RC network integrity
+    diagnostics into this command's summary.
+
+    ``klt pex`` re-simulates the netlist the extraction wrote, so a broken
+    emitted network (a ladder split into islands, a shorted pair, a
+    NaN-valued resistor) is exactly the kind of defect that would otherwise
+    surface only as a confusing ``delta[]`` row. ``klt extract --parasitics``
+    already checks the network it emits and reports per-net status values;
+    `klt pex` carries them through so a committed pex record is
+    self-describing about the health of the network its numbers were
+    measured on.
+
+    ``None`` when the extraction report carries no ``integrity`` summary
+    (never for this command's own runs -- extraction always runs with
+    ``--parasitics`` here -- but kept for a caller-supplied report from an
+    older build). The per-net entries are re-attached from the extraction's
+    ``parasitics.nets[]`` entries (where ``run_extract`` inlines them, so
+    rerun canonicalization re-sorts them together) in that same order,
+    verbatim, under the summary's ``nets`` key -- byte-identical payloads to
+    ``klt extract``'s own inline blocks. This block is reported, never
+    folded into ``status``: like ``body_bias``, grading on it is a
+    policy decision for the evidence consumer, not one this command makes.
+    """
+    summary = parasitics.get("integrity")
+    if not isinstance(summary, dict):
+        return None
+    nets = [
+        {
+            "net": entry.get("net"),
+            "net_id": entry.get("net_id"),
+            "rc_model": entry.get("rc_model"),
+            "integrity": entry.get("integrity"),
+        }
+        for entry in parasitics.get("nets") or []
+        if isinstance(entry, dict) and entry.get("integrity") is not None
+    ]
+    return {**summary, "nets": nets}
+
+
 def _extraction_block(
     extract_report: Mapping[str, Any],
     *,
@@ -226,7 +274,6 @@ def _extraction_block(
     :func:`run_pex`), so the extract-time hash no longer identifies the file
     the report points at.
     """
-    from .pex import _parasitic_integrity_report, _substrate_tie_fields
     from .pex_asap7 import netlist_adaptation_for_deck
     from .pex_resistance_graph import _resistance_graph_echo
     from .pex_runset import extraction_fields
@@ -349,8 +396,6 @@ def _tops_block(
     reader needs to know *which* top contributed a count, a floating body or
     a mismatch, this is the field that answers.
     """
-    from .pex import _body_bias_report
-
     if not multi_top:
         return None
     entries: list[dict[str, Any]] = []
