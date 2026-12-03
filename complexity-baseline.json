@@ -464,26 +464,6 @@
       "complexity": 16
     },
     {
-      "file": "src/klayout_tools/power.py",
-      "function": "_compute_em_verdict",
-      "complexity": 11
-    },
-    {
-      "file": "src/klayout_tools/power.py",
-      "function": "_validate_current_model",
-      "complexity": 21
-    },
-    {
-      "file": "src/klayout_tools/power.py",
-      "function": "_validate_stackup",
-      "complexity": 15
-    },
-    {
-      "file": "src/klayout_tools/power.py",
-      "function": "run_power",
-      "complexity": 14
-    },
-    {
       "file": "src/klayout_tools/precheck.py",
       "function": "_check_pin_labels_over_drawing",
       "complexity": 14
