@@ -226,7 +226,10 @@ first. If the recorded pointer is stale or missing, the usual search resumes.
 
 If no pointer counts, a search bounded to three levels covers flatter layouts
 such as `gf180-bandgap`'s `layout/<block>/<block>.gds`. It skips `reports/`,
-`fixtures/`, `drc/`, `lvs/`, `renders/`, and `output/` subtrees.
+`fixtures/`, `drc/`, `lvs/`, `erc/`, `controls/`, `renders/`, and `output/`,
+plus the check directories `lvs-device-coverage/`, `lvs-recheck/`, `lvs-records/`,
+`erc-reports/`, and `erc-records/`. The search matches whole directory names,
+so layouts under `output-stage/` and `lvs-clean/` remain eligible.
 
 If all three locations miss, the selector reads `manifests/evidence/layout-gds.json`.
 With `status` equal to `pass` and `provenance.input.path.scope` equal to
@@ -239,6 +242,12 @@ refresh mechanism exists or is needed. The live integration test exercises
 both the pointed and flat layouts with public canaries.
 [Ingest tests](../tests/test_ingest_canary.py),
 [pointer tests](../tests/test_ingest_canary_latest_pointer.py)
+
+`ingest-canary.py --check-manifest` prints `with layout: N, without layout: M`
+over the manifest slugs. It counts staged layouts from each block's
+`output/layout.json`, using the recorded source path to exclude control
+streams and check fixtures. A source under `reports/<run>/` can count as
+a pointed layout. Entries awaiting their first ingest count as without layout.
 
 **Sim-evidence cards for pre-layout blocks.** A canary with no GDS
 findable this way (or a future wave-1+ canary that hasn't reached layout

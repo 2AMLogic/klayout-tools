@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     import klayout.db as kdb
 
 from ._common_params import (
+    DynamicPCellAttrs,
     declare_cut_and_metal_params,
     declare_guard_ring_voltage_flavor_params,
     declare_ring_gap_contact_enclosure,
@@ -49,15 +50,15 @@ def _build_guard_ring_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
     from klayout_tools.gen_ring_layout import standalone_ring_layout
     from klayout_tools.gen_voltage_flavor import _draw_voltage_flavor_marks
 
-    class _GuardRingPCell(kdb.PCellDeclarationHelper):
+    class _GuardRingPCell(DynamicPCellAttrs, kdb.PCellDeclarationHelper):
         """Substrate/well tap guard ring (spike section 4's family 3): a
         tap ring + local-metal ring with evenly-spaced contacts (see
         :func:`_ring_layout`), optionally enclosed by a well tie on PDK
         families whose curated deck checks one (see ``well_present``)."""
 
-        # Declared via ``self.param(...)`` below (including the shared
-        # param-declaration helpers); the PCellDeclarationHelper stubs
-        # cannot see them, so annotate for mypy.
+        # Declared via ``self.param(...)`` below; annotated so mypy checks
+        # the real types (a misspelled attribute is an ``attr-defined``
+        # error).
         mfg_grid_um: float
         contact_fixed_size_um: float
         gap_contact_enclosure_um: float
@@ -65,6 +66,17 @@ def _build_guard_ring_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         voltage_flavor_mark_present: bool
         voltage_flavor_extra_mark_layer: kdb.LayerInfo
         voltage_flavor_extra_mark_present: bool
+        add_well: bool
+        contact_layer: kdb.LayerInfo
+        inner_height_um: float
+        inner_width_um: float
+        metal_layer: kdb.LayerInfo
+        ring_implant_layer: kdb.LayerInfo
+        ring_implant_present: bool
+        ring_well_margin_um: float
+        tap_layer: kdb.LayerInfo
+        well_layer: kdb.LayerInfo
+        well_present: bool
 
         def __init__(self) -> None:
             super().__init__()

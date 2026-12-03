@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     import klayout.db as kdb
 
 from ._common_params import (
+    DynamicPCellAttrs,
     declare_cut_and_metal_params,
     declare_mos_stack_params,
     declare_ring_implant_params,
@@ -140,7 +141,7 @@ def _build_esd_device_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
 
     from ._ring_shapes import _draw_composed_guard_ring
 
-    class _EsdDevicePCell(kdb.PCellDeclarationHelper):
+    class _EsdDevicePCell(DynamicPCellAttrs, kdb.PCellDeclarationHelper):
         """Grounded-gate multi-finger ESD protection MOS (issue #569): one
         multi-finger unit device (see :func:`_mos_unit_layout` -- ``fingers``
         gate stripes across a shared diffusion, the standard ggNMOS ESD-clamp
@@ -172,9 +173,36 @@ def _build_esd_device_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         `_bjt_unit_layout` already documents for its own device).
         """
 
-        # Declared via ``self.param("mfg_grid_um", ...)`` below; the
-        # PCellDeclarationHelper stubs cannot see it, so annotate for mypy.
+        # Declared via ``self.param(...)`` below; annotated so mypy checks
+        # the real types (a misspelled attribute is an ``attr-defined``
+        # error).
         mfg_grid_um: float
+        active_layer: kdb.LayerInfo
+        add_guard_ring: bool
+        bottom_endcap_um: float
+        contact_fixed_size_um: float
+        contact_gate_offset_um: float
+        contact_layer: kdb.LayerInfo
+        esd_mark_layer: kdb.LayerInfo
+        esd_mark_present: bool
+        finger_width_um: float
+        fingers: int
+        gate_contact: bool
+        l_um: float
+        metal_layer: kdb.LayerInfo
+        poly_layer: kdb.LayerInfo
+        ring_gap_offset_um: float
+        ring_gap_side: str
+        ring_gap_um: float
+        ring_padding_um: float
+        salicide_block: bool
+        salicide_block_layer: kdb.LayerInfo
+        salicide_block_present: bool
+        sd_implant_layer: kdb.LayerInfo
+        sd_implant_margin_um: float
+        sd_implant_present: bool
+        tap_layer: kdb.LayerInfo
+        top_endcap_um: float
 
         def __init__(self) -> None:
             super().__init__()

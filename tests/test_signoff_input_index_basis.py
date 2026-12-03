@@ -270,8 +270,7 @@ def test_gitless_copy_with_repo_root_keeps_filesystem_presence(tmp_path):
     assert _item(in_checkout, 1)["reason"] == "unverifiable_provenance"
 
     copy = tmp_path / "archive-copy"
-    shutil.copytree(repo, copy)
-    shutil.rmtree(copy / ".git")
+    shutil.copytree(repo, copy, ignore=shutil.ignore_patterns(".git"))
     over_copy = build_tier_report(
         _manifest(
             evidence={"1": {"file": str(copy / "item1.json"), "content_hash": recorded}}

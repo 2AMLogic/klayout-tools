@@ -4,7 +4,7 @@ Render one PNG image per non-empty layer of a GDSII or OASIS layout stream,
 built on the same layer enumeration as [`klt layers`](layers.md).
 
 ```
-klt render <file> [-o/--output DIR] [--width N] [--height N] [--background #rrggbb] [--top <cell>] [--layers <json>] [--bbox xmin,ymin,xmax,ymax] [--format text|json]
+klt render <file> [-o/--output DIR] [--width N] [--height N] [--background #rrggbb] [--top <cell>] [--layers <json>] [--bbox xmin,ymin,xmax,ymax] [--labels|--no-labels] [--fit layout|geometry] [--format text|json]
 ```
 
 - `<file>` — path to a GDSII (`.gds`) or OASIS (`.oas`) file. KLayout
@@ -36,6 +36,20 @@ klt render <file> [-o/--output DIR] [--width N] [--height N] [--background #rrgg
   image — so pixels outside the requested extent are simply absent, not
   distorted. See `actual_extent` below for the extent actually rendered
   after that padding.
+- `--labels`/`--no-labels` — draw text labels (default: on, unchanged).
+  `--no-labels` turns KLayout's `text-visible` display option off, so on a
+  pad-ring die the pad and cell names no longer overprint each other or
+  spill past the die outline (issue #8729). Display only: `layers[]` shape
+  counts still include text shapes.
+- `--fit` — the viewport when `--bbox` is omitted. `layout` (default,
+  unchanged) is KLayout's whole-layout fit, whose extent includes every
+  text anchor, so a label far from the drawing shrinks the drawing in the
+  frame even with labels hidden. `geometry` fits the bounding box of the
+  non-text shapes reachable from the rendered cell, padded to
+  `--width`/`--height`'s aspect ratio like `--bbox`; a layout with no
+  non-text shapes falls back to `layout`. `--bbox` always wins over `--fit`.
+  The [`klt verify` action](../guides/github-action.md) renders with
+  `--no-labels --fit geometry` unless `render-labels: "true"`.
 - `--format` — `text` (default, a human-readable table) or `json`.
 
 `--layers` and `--bbox` may be used independently or together, and compose
@@ -150,7 +164,9 @@ all `klt` commands (`schema_version`, error shape, exit codes).
 | `rendered_count`  | integer         | Number of `layers[]` entries with `rendered: true`.                |
 | `requested_layers` | array\<[int,int]\> \| null | The `--layers` selection as `[layer, datatype]` pairs, or `null` when `--layers` was omitted. |
 | `requested_bbox`  | object \| null  | The `--bbox` window as given (micrometres, `{left, bottom, right, top}`), or `null` when `--bbox` was omitted. |
-| `actual_extent`   | object          | The viewport actually rendered (micrometres, `{left, bottom, right, top}`) — the whole-layout fit when `--bbox` is omitted, or the `--bbox` window padded to `--width`/`--height`'s aspect ratio when given. |
+| `actual_extent`   | object          | The viewport actually rendered (micrometres, `{left, bottom, right, top}`) — the `--fit` result when `--bbox` is omitted, or the `--bbox` window padded to `--width`/`--height`'s aspect ratio when given. |
+| `labels`          | boolean         | Whether text labels were drawn (`--labels`/`--no-labels`; default `true`). Additive (#8729). |
+| `fit`             | string          | The `--fit` mode, `layout` or `geometry` (default `layout`); `actual_extent` reports its result. Additive (#8729). |
 | `layers`          | array\<object\> | One entry per layer in the stream's layer table (see below).       |
 
 ### `layers[]` entries
@@ -188,7 +204,8 @@ layer  datatype  name    shapes  annotation  path
 ```
 
 `requested_layers`/`requested_bbox` lines are only printed when the
-corresponding flag was given, e.g.:
+corresponding flag was given (and `labels`/`fit` lines only when either
+differs from its default), e.g.:
 
 ```
 $ klt render design.gds --layers '[[1, 0]]' --bbox 0,0,5,5

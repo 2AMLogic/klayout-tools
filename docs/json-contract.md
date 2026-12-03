@@ -1061,7 +1061,8 @@ the same choice `klt lvs` made for its own second input
 
 `klt lvs` carries its own extra key on the same footing (issue #2693):
 `provenance.pin_order_sources`, present **only** when `reference.form` is
-`"gate-level-verilog"`, is one `{library, path, cells}` record per
+`"gate-level-verilog"`, is one `{library, path, cells, sha256}` record (plus
+`includes` when the library `.include`s other files) per
 `.spice`/`.cdl` pin-order file the run actually read, in read order
 (`library: null` for a `reference.pin_order_files` entry, which belongs to no
 named library). That form resolves each instantiated cell's pin order from a
@@ -2943,7 +2944,8 @@ routes through the one deferral (`klayout_tools._warn`): the engine-version
 mismatch warning (see [shared `provenance`](#shared-provenance-block)); the
 `klt drc --engine klayout` probe-budget fallback warning (an invalid
 `$KLT_KLAYOUT_PROBE_TIMEOUT_S` on a run that declared no
-`--min-klayout-version`, issue #8383); the
+`--min-klayout-version`, issue #8383, or on any other soft `klayout -v`
+probe, issue #8726); the
 `klt sim` advisories for ambiguous PDK installs and an ambient ngspice init
 file; the `klt sim` batch-planning warnings (runner-version,
 runner-feature and job-ceiling checks under `warn`, features the client

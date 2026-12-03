@@ -305,8 +305,10 @@ for the 8-bit ALU, `rewrite-area` for the 3-bit ALU, and each loses to the
 other on the remaining design. The LFSR is an exact tie at 337.8240 µm².
 `delay-recovery` wins nothing on this sample and maps the 3-bit ALU larger
 than the default. All three CKPope alternatives proved equivalent. Rewrite-area produced the smallest
-mapping at 1435.1264 µm², 58.8064 µm² below the default. A wider sample is tracked in #8183 and proof coverage in
-#8185.
+mapping at 1435.1264 µm², 58.8064 µm² below the default.
+[#8183](https://github.com/2AMLogic/klayout-tools/issues/8183) widened the corpus — see
+[The wide sample](#the-wide-sample) — and
+[#8185](https://github.com/2AMLogic/klayout-tools/issues/8185) raised the CKPope equivalence-proof coverage.
 
 ## Reproducing a Phase 2 number
 

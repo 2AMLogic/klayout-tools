@@ -146,6 +146,11 @@ def _validate_pins(pins: Any) -> list[dict[str, Any]]:
     return [_validate_pin(pin, i) for i, pin in enumerate(pins)]
 
 
+def _is_pin_enum(value: Any, choices: frozenset[str]) -> bool:
+    """Only strings can name an enum member in a JSON descriptor."""
+    return isinstance(value, str) and value in choices
+
+
 def _validate_pin(pin: Any, index: int) -> dict[str, Any]:
     """Validate one ``pins[index]`` entry and normalise it. Checks run in the
     descriptor's field order, so a pin with several faults always reports the
@@ -169,13 +174,13 @@ def _validate_pin(pin: Any, index: int) -> dict[str, Any]:
     tolerance_um = pin.get("tolerance_um")
 
     direction = pin.get("direction")
-    if direction is not None and direction not in _VALID_PIN_DIRECTIONS:
+    if direction is not None and not _is_pin_enum(direction, _VALID_PIN_DIRECTIONS):
         raise SocketCheckError(
             f"socket descriptor 'pins[{index}].direction' must be one of: "
             + ", ".join(sorted(_VALID_PIN_DIRECTIONS))
         )
     use = pin.get("use")
-    if use is not None and use not in _VALID_PIN_USES:
+    if use is not None and not _is_pin_enum(use, _VALID_PIN_USES):
         raise SocketCheckError(
             f"socket descriptor 'pins[{index}].use' must be one of: "
             + ", ".join(sorted(_VALID_PIN_USES))

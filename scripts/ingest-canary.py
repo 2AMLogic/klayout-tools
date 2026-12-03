@@ -121,6 +121,7 @@ SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from _canary_layout_inventory import is_excluded_search_dir, layout_counts  # noqa: E402
 from _canary_layout_streams import (  # noqa: E402
     file_within,
     find_via_layout_evidence,
@@ -155,16 +156,6 @@ IN_DESIGN_STATUS = "in design — simulation evidence"
 
 _LAYOUT_SEARCH_DIRS = ("layout", "gds", ".")
 
-# Directory names never worth descending into while hunting for the block's
-# own layout GDS -- issue #896. `reports`/`fixed-offset-variants`/`mim-
-# overlay-feasibility` hold historical run archives or feasibility probes
-# (many GDS files, none of them the current block), `drc`/`lvs` hold DRC/LVS
-# *report* trees (which may themselves contain unrelated fixture GDS, e.g.
-# gf180-bandgap's `layout/drc/fixtures/trivial_poly_res.gds`), and
-# `renders` holds this same pipeline's own PNG output on a re-run.
-_EXCLUDED_SEARCH_DIR_NAMES = frozenset(
-    {"reports", "fixtures", "drc", "lvs", "renders", "output"}
-)
 # How many directory levels to descend below a `_LAYOUT_SEARCH_DIRS` entry
 # when no `reports/LATEST` pointer is found (gf180-bandgap's
 # `layout/bandgap_top/bandgap_top.gds` is one level deep).
@@ -731,10 +722,10 @@ def build_signals(sim_dir: Path) -> dict[str, Any] | None:
 
 def _find_via_recursive_search(d: Path, repo_dir: Path) -> Path | None:
     """Bounded recursive fallback: walk up to `_MAX_SEARCH_DEPTH` directory
-    levels below `d`, skipping `_EXCLUDED_SEARCH_DIR_NAMES` subtrees (report
-    archives, DRC/LVS fixture/report trees, this pipeline's own render
-    output), and return the best GDS among every candidate found this way.
-    Covers gf180-bandgap's flatter `layout/bandgap_top/bandgap_top.gds`
+    levels below `d`, skipping excluded subtrees (report
+    archives, DRC/LVS/ERC fixture and record trees, this pipeline's own
+    render output), and return the best GDS among every candidate found this
+    way. Covers gf180-bandgap's flatter `layout/bandgap_top/bandgap_top.gds`
     shape (one level below `layout/`, no `reports/LATEST` pointer) while
     still excluding `layout/drc/fixtures/trivial_poly_res/*.gds`."""
     root_depth = len(d.parts)
@@ -744,7 +735,7 @@ def _find_via_recursive_search(d: Path, repo_dir: Path) -> Path | None:
         if depth >= _MAX_SEARCH_DEPTH:
             dirnames[:] = []
             continue
-        dirnames[:] = [n for n in dirnames if n not in _EXCLUDED_SEARCH_DIR_NAMES]
+        dirnames[:] = [n for n in dirnames if not is_excluded_search_dir(n)]
         for name in filenames:
             if is_layout_name(name):
                 path = Path(dirpath) / name
@@ -1143,7 +1134,13 @@ def _run_manifest_maintenance(args: argparse.Namespace) -> int:
             )
             print(f"ingest-canary: wrote {len(synced)} entries to {manifest_path}")
         if args.check_manifest:
-            problems = check_manifest(load_manifest(manifest_path), public)
+            entries = load_manifest(manifest_path)
+            with_layout, without_layout = layout_counts(args.blocks_dir, entries)
+            print(
+                f"ingest-canary: with layout: {with_layout}, "
+                f"without layout: {without_layout}"
+            )
+            problems = check_manifest(entries, public)
             for problem in problems:
                 print(f"ingest-canary: {problem}", file=sys.stderr)
             if problems:
@@ -1204,9 +1201,8 @@ def main(argv: list[str] | None = None) -> int:
         "--check-manifest",
         action="store_true",
         help=(
-            "Drift check, no ingest: exit 1 when a public canary repo of "
-            f"{CANARY_ORG} is missing from the manifest (--manifest, default "
-            "blocks/canaries.json) or a listed repo is no longer public."
+            f"Check --manifest against the public {CANARY_ORG} canaries (exit 1 on "
+            "drift), and count entries with and without a layout in --blocks-dir."
         ),
     )
     parser.add_argument(
