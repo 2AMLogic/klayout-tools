@@ -1174,12 +1174,13 @@ consumes the root through the unchanged
 | `pdk` | object | The `request.pdk` block to paste into a request: `{variant, root, cell_library}`. |
 
 **Bytes are checked on acquisition and on every reuse.** Each run re-hashes
-the five cached files and the descriptor. A model that is missing or changed
-is fetched again and re-checked; the complete set is staged beside the root
-and renamed onto it only after every file matched, so a bad download never
-leaves a partial root. A root that verifies costs no network call. When a
-repair cannot succeed the command exits `1`, names the file in `error.file`
-and returns no root; the damaged root is left as found.
+the five cached models, the descriptor (`klt-pdk.json`), and the provenance
+sidecar (`klt-pdk-sources.json`). When several processes share an empty
+cache, one process downloads and publishes the models. The others reuse that root.
+The command fetches any missing or changed model again and stages the
+complete set beside the root. It publishes the root after every file
+matches its pin. A verified root can be reused offline. If a model cannot
+be restored, the command exits `1` and names the file in `error.file`.
 
 | `error.code` | Meaning |
 | --- | --- |

@@ -81,8 +81,6 @@ FETCH_TIMEOUT_S = 60.0
 #: Largest model accepted; the pinned files are all far below this.
 MAX_MODEL_BYTES = 8 << 20
 
-_ALLOWED_SCHEMES = ("https", "http", "file")
-
 
 class PinnedModel(NamedTuple):
     """One model file: its upstream basename and the SHA-256 of its bytes."""
@@ -226,13 +224,20 @@ def _read(path: Path) -> bytes | None:
 
 
 def _checked_url_base(url_base: str) -> str:
-    parsed = urllib.parse.urlsplit(url_base.strip().rstrip("/"))
-    if parsed.scheme not in _ALLOWED_SCHEMES or not parsed.path:
-        raise Asap7ModelsError(
-            "asap7_models_bad_source",
-            "model source must be an https://, http:// or file:// URL base",
-        )
-    return url_base.strip().rstrip("/")
+    error = Asap7ModelsError(
+        "asap7_models_bad_source",
+        "model source must be an https://, http:// or file:// URL base",
+    )
+    try:
+        parsed = urllib.parse.urlsplit(url_base.strip())
+        if parsed.scheme in ("http", "https") and parsed.hostname:
+            # urlsplit validates the port only when this property is read.
+            _ = parsed.port
+        elif parsed.scheme != "file" or not parsed.path:
+            raise error
+    except ValueError as exc:
+        raise error from exc
+    return parsed._replace(path=parsed.path.rstrip("/")).geturl()
 
 
 def _failure_reason(exc: BaseException) -> str:
@@ -322,6 +327,55 @@ def _report(root: Path, pins: _PINS, states: Sequence[str]) -> dict[str, Any]:
     }
 
 
+def _lock_writer(fd: int) -> None:
+    """Wait for the cache writer. Closing the file releases the lock."""
+    if os.name == "nt":
+        import msvcrt
+
+        # LK_LOCK waits for ten seconds per attempt. A cold download may
+        # take longer, so keep waiting if the region is still locked.
+        while True:
+            try:
+                msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+                return
+            except OSError as exc:
+                if exc.errno != errno.EDEADLK:
+                    raise
+    else:
+        import fcntl
+
+        fcntl.flock(fd, fcntl.LOCK_EX)
+
+
+def _install_models(
+    root: Path, pins: _PINS, url_base: str, fetch: Fetch
+) -> dict[str, Any]:
+    with tempfile.TemporaryDirectory(
+        dir=root.parent, prefix=f".{root.name}.stage-"
+    ) as tmp:
+        stage = Path(tmp) / "root"
+        states: list[str] = []
+        for model in pins:
+            relpath = model_relpath(model)
+            data = _read(root / relpath)
+            if data is not None and _digest(data) == model.sha256:
+                states.append("cached")
+            else:
+                data = _pinned_bytes(fetch, url_base, model)
+                states.append("fetched")
+            target = stage / relpath
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        (stage / DESCRIPTOR_FILENAME).write_bytes(
+            _json_bytes(descriptor_document(pins))
+        )
+        (stage / SOURCES_FILENAME).write_bytes(
+            _json_bytes(sources_document(stage, pins))
+        )
+        _publish(stage, root)
+    return _report(root, pins, states)
+
+
 def acquire_asap7_models(
     *,
     cache_dir: str | os.PathLike[str] | None = None,
@@ -348,29 +402,12 @@ def acquire_asap7_models(
 
     try:
         root.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(
-            dir=root.parent, prefix=f".{root.name}.stage-"
-        ) as tmp:
-            stage = Path(tmp) / "root"
-            states: list[str] = []
-            for model in pins:
-                relpath = model_relpath(model)
-                data = _read(root / relpath)
-                if data is not None and _digest(data) == model.sha256:
-                    states.append("cached")
-                else:
-                    data = _pinned_bytes(fetch, url_base, model)
-                    states.append("fetched")
-                target = stage / relpath
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(data)
-            (stage / DESCRIPTOR_FILENAME).write_bytes(
-                _json_bytes(descriptor_document(pins))
-            )
-            (stage / SOURCES_FILENAME).write_bytes(
-                _json_bytes(sources_document(stage, pins))
-            )
-            _publish(stage, root)
+        # Keep the lock file in place so all writers open the same inode.
+        with root.with_name(f".{root.name}.lock").open("a+b") as lock:
+            _lock_writer(lock.fileno())
+            if not verify_root(root, pins):
+                return _report(root, pins, ["cached"] * len(pins))
+            return _install_models(root, pins, url_base, fetch)
     except OSError as exc:
         reason = _failure_reason(exc)
         raise Asap7ModelsError(
@@ -378,4 +415,3 @@ def acquire_asap7_models(
             f"cannot write the ASAP7 model cache: {reason}",
             reason=reason,
         ) from exc
-    return _report(root, pins, states)

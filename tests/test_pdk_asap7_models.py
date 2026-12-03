@@ -1,7 +1,7 @@
 """Pinned acquisition of the ASAP7 RVT/TT Verilog models (issue #8772).
 
 Every tree is fabricated under ``tmp_path`` -- no vendored PDK data and no
-network: the ``upstream`` fixture plays the pinned ``Verilog/`` directory
+external network: the ``upstream`` fixture plays the pinned ``Verilog/`` directory
 through a ``file://`` URL, and the pin table is swapped for the digests of the
 fixture's bytes (the installed :data:`PINNED_MODELS` stays the real table).
 The gate-level consumption of the root is covered by
@@ -12,8 +12,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import multiprocessing
 import shutil
+import threading
 import urllib.error
+from concurrent.futures import ProcessPoolExecutor
+from functools import partial
+from http.server import HTTPServer, SimpleHTTPRequestHandler
 from pathlib import Path
 
 import pytest
@@ -223,6 +228,43 @@ def test_empty_cache_acquires_every_model_from_the_upstream(tmp_path, capsys, up
     )[0] == [str(root / models.model_relpath(m)) for m in pins]
 
 
+def test_concurrent_cold_starts_share_one_download(tmp_path, upstream):
+    url, pins = upstream
+    cache = tmp_path / "cache"
+    root = models.model_root(cache)
+    ctx = multiprocessing.get_context("spawn")
+    workers = 4
+    start = ctx.Barrier(workers)
+    with ProcessPoolExecutor(
+        workers, mp_context=ctx, initializer=start.wait, initargs=(30,)
+    ) as pool:
+        futures = [
+            pool.submit(acquire_asap7_models, cache_dir=cache, url_base=url, pins=pins)
+            for _ in range(workers)
+        ]
+        reports = [future.result(timeout=45) for future in futures]
+    assert {report["root"] for report in reports} == {str(root)}
+    assert sorted(report["fetched"] for report in reports) == [0, 0, 0, 5]
+    assert models.verify_root(root, pins) == []
+
+
+@pytest.mark.parametrize("suffix", ["", "/"])
+def test_http_mirror_at_server_root(tmp_path, capsys, upstream, suffix):
+    url, pins = upstream
+    handler = partial(SimpleHTTPRequestHandler, directory=url.removeprefix("file://"))
+    with HTTPServer(("127.0.0.1", 0), handler) as server:
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            base = f"http://127.0.0.1:{server.server_port}{suffix}"
+            code, report, _ = _run_json(capsys, tmp_path / "cache", "--from", base)
+        finally:
+            server.shutdown()
+            thread.join()
+    assert code == 0 and report["fetched"] == len(pins)
+    assert models.verify_root(Path(report["root"]), pins) == []
+
+
 def test_populated_cache_returns_the_same_root_without_the_upstream(
     tmp_path, capsys, upstream, monkeypatch
 ):
@@ -245,7 +287,8 @@ def test_populated_cache_returns_the_same_root_without_the_upstream(
         == [(models.model_relpath(p), p.sha256) for p in pins]
     )
     assert [m["status"] for m in again["models"]] == ["cached"] * 5
-    assert not list(cache.glob(".asap7sc7p5t_rvt-tt-*.stage-*"))
+    root = models.model_root(cache)
+    assert not list(root.parent.glob(f".{root.name}.stage-*"))
 
 
 def test_text_output_prints_the_root_then_each_model(tmp_path, capsys, upstream):
@@ -354,7 +397,8 @@ def test_repair_that_cannot_succeed_names_the_file_and_returns_no_root(
     }
     # The damaged root is left as found, never returned, never half-rewritten.
     assert invbuf.read_bytes() == tampered
-    assert not list(cache.glob(".asap7sc7p5t_rvt-tt-*.replaced-*"))
+    root = models.model_root(cache)
+    assert not list(root.parent.glob(f".{root.name}.replaced-*"))
 
 
 def test_upstream_serving_other_bytes_is_rejected_without_publishing(
@@ -381,8 +425,8 @@ def test_upstream_serving_other_bytes_is_rejected_without_publishing(
         "actual": hashlib.sha256(other).hexdigest(),
     }
     # Not even the models that matched before the failing one are published.
-    assert not models.model_root(cache).exists()
-    assert list((cache / "pdk-models").iterdir()) == []
+    root = models.model_root(cache)
+    assert set(root.parent.iterdir()) == {root.with_name(f".{root.name}.lock")}
 
 
 def test_bad_initial_download_publishes_no_partial_root(tmp_path, capsys, upstream):
@@ -398,13 +442,24 @@ def test_bad_initial_download_publishes_no_partial_root(tmp_path, capsys, upstre
         "file": SEQ,
         "reason": "ENOENT",
     }
-    assert not models.model_root(cache).exists()
-    assert list((cache / "pdk-models").iterdir()) == []
+    root = models.model_root(cache)
+    assert set(root.parent.iterdir()) == {root.with_name(f".{root.name}.lock")}
 
 
-def test_bad_source_is_a_usage_error(tmp_path, capsys):
+@pytest.mark.parametrize(
+    "source",
+    [
+        "ftp://example.invalid",
+        "http://[::1",
+        "http:///Verilog",
+        "https://:443",
+        "https://mirror:bad",
+        "file://",
+    ],
+)
+def test_bad_source_is_a_usage_error(tmp_path, capsys, source):
     cache = tmp_path / "cache"
-    code, error, captured = _run_json(capsys, cache, "--from", "ftp://example.invalid")
+    code, error, captured = _run_json(capsys, cache, "--from", source)
     assert code == 2 and captured.out == ""
     assert error["error"]["code"] == "asap7_models_bad_source"
     assert not cache.exists()

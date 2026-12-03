@@ -1950,7 +1950,7 @@ they appear in `environment.sources` as five `external` entries carrying the
 model digests. A cached root is re-checked on every run, and a missing or
 changed model is fetched again — see
 [`klt pdk asap7-models`](pdk.md#klt-pdk-asap7-models) for the payload, the
-`--from`/`--cache-dir` flags and the two failure codes.
+`--from`/`--cache-dir` flags and the acquisition error codes.
 
 The CLI's `--pdk`/`--pdk-root` override `pdk.variant`/`pdk.root`
 respectively (the sibling-verb precedence); `cell_library` comes from the
