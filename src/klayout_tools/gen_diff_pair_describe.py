@@ -50,6 +50,44 @@ def _validate_strap_params(params: dict[str, Any]) -> None:
             )
 
 
+def _mos_terminal_ports(
+    unit: dict[str, Any],
+    prefix: str,
+    metal_layer: dict[str, Any],
+    gate_layer: dict[str, Any],
+    origin_um: tuple[float, float] = (0.0, 0.0),
+    *,
+    copy_layers: bool = False,
+) -> list[dict[str, Any]]:
+    """``<prefix>_S``/``<prefix>_D``/``<prefix>_G`` for one MOS unit device
+    whose cell origin is ``origin_um`` -- the S, D, G order, unit-coordinate
+    keys, reported widths and 180/0/90 directions the unstrapped ``diff_pair``
+    cells, their flanking dummies and ``esd_device``'s ``M1`` all share
+    (issue #8815). Each caller keeps its own cells and their order; this
+    builds one triple. Ports share ``metal_layer``/``gate_layer`` by
+    reference unless ``copy_layers`` gives each its own layer dict."""
+    ox, oy = origin_um
+    ports: list[dict[str, Any]] = []
+    for suffix, xy_key, layer, width_key, direction in (
+        ("S", "s_xy", metal_layer, "height_um", 180),
+        ("D", "d_xy", metal_layer, "height_um", 0),
+        ("G", "g_xy", gate_layer, "g_width_um", 90),
+    ):
+        px, py = unit[xy_key]
+        ports.append(
+            {
+                "name": f"{prefix}_{suffix}",
+                "net": None,
+                "layer": dict(layer) if copy_layers else layer,
+                "x_um": ox + px,
+                "y_um": oy + py,
+                "width_um": unit[width_key],
+                "direction_deg": direction,
+            }
+        )
+    return ports
+
+
 def _dummy_ports(
     info: dict[str, Any], metal_layer: dict[str, Any], gate_layer: dict[str, Any]
 ) -> list[dict[str, Any]]:
@@ -58,27 +96,19 @@ def _dummy_ports(
     ``mos_array`` ``dummy_ports`` convention (#2904). Each port sits on the
     dummy's own drawn pad (never a strap rail), so a tie-off can land on it
     independently of the active devices' nets."""
-    unit = info["unit"]
     ordered = sorted(info["dummy_cells"], key=lambda c: (c["row"], c["col"]))
     ports: list[dict[str, Any]] = []
     for k, c in enumerate(ordered):
-        for suffix, xy_key, layer, width_key, direction in (
-            ("S", "s_xy", metal_layer, "height_um", 180),
-            ("D", "d_xy", metal_layer, "height_um", 0),
-            ("G", "g_xy", gate_layer, "g_width_um", 90),
-        ):
-            px, py = unit[xy_key]
-            ports.append(
-                {
-                    "name": f"D{k}_{suffix}",
-                    "net": None,
-                    "layer": dict(layer),
-                    "x_um": c["x0_um"] + px,
-                    "y_um": c["y0_um"] + py,
-                    "width_um": unit[width_key],
-                    "direction_deg": direction,
-                }
+        ports.extend(
+            _mos_terminal_ports(
+                info["unit"],
+                f"D{k}",
+                metal_layer,
+                gate_layer,
+                (c["x0_um"], c["y0_um"]),
+                copy_layers=True,
             )
+        )
     return ports
 
 
@@ -268,44 +298,17 @@ def _diff_pair_describe(
                 }
             )
     else:
-        sx, sy = unit["s_xy"]
-        dx, dy = unit["d_xy"]
-        gx, gy = unit["g_xy"]
         for c in info["cells"]:
             device_num = 1 if c["label"] == "A" else 2
             base = f"{prefix}{device_num}_{c['n']}"
-            ports.append(
-                {
-                    "name": f"{base}_S",
-                    "net": None,
-                    "layer": metal_layer,
-                    "x_um": c["x0_um"] + sx,
-                    "y_um": c["y0_um"] + sy,
-                    "width_um": unit["height_um"],
-                    "direction_deg": 180,
-                }
-            )
-            ports.append(
-                {
-                    "name": f"{base}_D",
-                    "net": None,
-                    "layer": metal_layer,
-                    "x_um": c["x0_um"] + dx,
-                    "y_um": c["y0_um"] + dy,
-                    "width_um": unit["height_um"],
-                    "direction_deg": 0,
-                }
-            )
-            ports.append(
-                {
-                    "name": f"{base}_G",
-                    "net": None,
-                    "layer": gate_layer,
-                    "x_um": c["x0_um"] + gx,
-                    "y_um": c["y0_um"] + gy,
-                    "width_um": unit["g_width_um"],
-                    "direction_deg": 90,
-                }
+            ports.extend(
+                _mos_terminal_ports(
+                    unit,
+                    base,
+                    metal_layer,
+                    gate_layer,
+                    (c["x0_um"], c["y0_um"]),
+                )
             )
 
     if params["dummy_ports"]:

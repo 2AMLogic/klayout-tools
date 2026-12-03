@@ -176,10 +176,6 @@
       "lines": 1004
     },
     {
-      "path": "src/klayout_tools/coverage.py",
-      "lines": 529
-    },
-    {
       "path": "src/klayout_tools/decks/__init__.py",
       "lines": 679
     },
@@ -373,7 +369,7 @@
     },
     {
       "path": "src/klayout_tools/pex.py",
-      "lines": 3580
+      "lines": 3002
     },
     {
       "path": "src/klayout_tools/place_and_route.py",
