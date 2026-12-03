@@ -9,8 +9,39 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ## Entries
 
+### 2026-12-03
+
+- **PR #8756**: fix: show native GF180 deck selections in release verdicts
+- **PR #8752**: refactor: share Liberty parsing between Statime and Techmap
+- **PR #8692**: fix(sim): pin the include closure in the single-job batch receipt and collected report
+- **PR #8668**: gen diff_pair: support strap_splits below 2.35 um via an S/D channel
+- **PR #8746**: refactor(lvs): extract the KLayout comparison stage
+- **PR #8741**: refactor(equiv): break equiv_sequential/equiv_counterexample cycle and clear groups.equiv baselines
+- **PR #8739**: fix(lvs): normalize anonymous device handles in the --rerun comparison view
+- **Issue #8610** (closed): gen diff_pair: strap_splits rejects moderate unit widths (w_um < 2.35 um on sky130)
+- **Issue #8400** (closed): Verify the submitted include closure on single-job klt sim --attach and --resume
+- **Issue #7810** (closed): Extract duplicated Rust Liberty parser shared by native/statime and native/techmap
+- **Issue #5144** (closed): Continue splitting run_lvs into stage helpers (after #4126)
+- **Issue #8734** (closed): Break the equiv_sequential/equiv_counterexample cycle, split equiv_sequential and equiv_replay, and clear all five groups.equiv baselines
+- **Issue #5160** (closed): Extract compare-setup and klayout-engine branch from run_lvs (stage 4/6, after #4126)
+- **Issue #8736** (closed): klt lvs --check --rerun: anonymous device names in mismatches[] are not stable across runs, so an unchanged replay intermittently reports 'drifted'
+- **Issue #6914** (closed): klt lvs klayout-runset (ihp-sg13g2): measure a terminal-order normalisation for mirrored inductor2 and route the item 4/11 grading question (split from #6903 part D)
+
 ### 2026-12-02
 
+- **PR #8732**: klt render --no-labels / --fit geometry; action publishes a legible overview by default
+- **PR #8730**: refactor: bind shared backend kwargs once in sim corner dispatch
+- **PR #8423**: refactor(gen_pcells): type dynamic PCell attrs via a shared TYPE_CHECKING mixin
+- **PR #8745**: refactor(sim): move netlist declaration scans out of the runner
+- **PR #8742**: fix(lvs): replay deck-qualified SPICE layouts as netlists
+- **PR #8704**: fix: accept echoed nulls in the layout-plan request schema
+- **Issue #8729** (closed): klt verify publish: overview image is dominated by overlapping text labels; fit the frame to geometry
+- **Issue #8720** (closed): Share the 14 repeated backend arguments in simulation corner dispatch
+- **Issue #8418** (closed): Retire 273 gen_pcells type-baseline entries and B009/type-ignore workarounds via a shared PCell typing mixin
+- **Issue #8738** (closed): klt lvs --check --rerun opens a deck-qualified SPICE layout netlist as a GDS stream
+- **Issue #8699** (closed): Accept echoed nulls for pdk.variant, pdk.root and device_groups[].topology in the layout-plan request schema
+- **Issue #8744** (closed): Move netlist declaration helpers out of sim.py to remove the AlterNetlistScan import cycle
+- **Issue #8607** (closed): ingest-canary: hyphen-prefix directory exclusion can silently drop a real layout tree
 - **PR #8737**: Share standalone KLayout selection and -v probe in shared-core
 - **PR #8728**: fix(gen-compose): reject a label-derived port's ladder pad that merges with foreign metal on its own block
 - **PR #8647**: feat(layout-plan): derive sky130 voltage_flavor from netlist MOS models
@@ -5880,23 +5911,4 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 - **Issue #2735** (closed): design-agent: add an unscored sky130 device-level relaxation VCO alongside the behavioral reference
 - **Issue #2677** (closed): tests: sky130 op-sanity integration test's hard 60s ngspice budget makes check:ci nondeterministic on contended workers
 - **Issue #2667** (closed): klt sim: models.lib is a single file, so a PDK that splits corners across per-device-family .lib files cannot be expressed
-
-### 2026-10-03
-
-- **PR #2737**: feat(mom): oriented segment paths for mixed-axis conductors
-- **PR #2731**: klt sim --backend batch: batch_no_capacity error.code + opt-in batch.capacity_wait_s
-- **PR #2717**: refactor(characterize): remove dead single-cell wrappers
-- **PR #2715**: feat(lvs): per-library power-pin universe for macro-backed designs
-- **PR #2714**: feat(release): publish klt-yield-native wheels and add the [yield] extra
-- **PR #2696**: fix(extract): probe a LEF-resolved abstract pin on its own PORT layer first
-- **PR #2694**: feat(lvs): accept vector-macro port connections (concat / range slice / wide constant) in gate-level-verilog
-- **PR #2687**: feat(extract): `--label-layer`, a per-request override of a deck's net/pin label purpose
-- **Issue #2728** (closed): Define oriented segment paths for mixed-axis MoM conductors
-- **Issue #2721** (closed): klt sim --backend batch: a Spot capacity refusal is terminal, with no wait-for-capacity option and no machine-readable error code
-- **Issue #2707** (closed): lvs gate-level-verilog: derive the power-pin universe per library, so a macro-backed design still gets a power-connectivity check
-- **Issue #2665** (closed): Remove dead single-cell wrappers in characterize.py: _resolve_cell, roundtrip_check, _probe_netlist
-- **Issue #2658** (closed): extract --abstract-cells: LEF-resolved hard-macro pins can collapse almost every declared pin onto one parent net
-- **Issue #2657** (closed): lvs gate-level-verilog converter rejects the concatenation / range-slice / wide-constant port connections write_verilog emits for vector-ported black-box macros
-- **Issue #2656** (closed): sg13cmos5l extraction deck reads net-name labels from the .pin purpose only; a layout whose names are on .text extracts with zero promoted top-level pins
-- **Issue #2531** (closed): Friction: klt_yield_native still has no prebuilt wheel after two closed friction reports asking for one
 
