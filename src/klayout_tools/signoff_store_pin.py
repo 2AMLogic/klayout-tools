@@ -2,7 +2,7 @@
 resolving a ``klt yield`` citation's samples-document hash from a
 **committed** artifact-store manifest when the samples bytes are not on
 disk, plus the report-relative path resolvers the envelope-companion
-lookups share (issues #2197 and #2608; moved out of ``signoff.py`` for the
+lookups share (issues #2197, #2608 and #8822; moved out of ``signoff.py`` for the
 file-size ratchet, re-imported there by name).
 
 Per the operator ruling of 2026-11-17 (option ``a``, issue #5963): the
@@ -21,7 +21,8 @@ import os
 from collections.abc import Mapping
 from typing import Any
 
-from .artifact_verify import ArtifactError, load_manifest
+from .artifact_verify import URI_SCHEME, ArtifactError, load_manifest
+from .env_provenance import repo_root_for
 
 #: ``citation.content_hash_basis`` when the live hash is the ``sha256`` a
 #: committed store manifest records for the pinned companion (issue #5963):
@@ -179,3 +180,69 @@ def _resolve_relative_to_spec(path: str, spec: Mapping[str, Any]) -> str:
     if cwd and not os.path.isabs(path):
         return os.path.join(cwd, path)
     return path
+
+
+def _resolve_relative_to_checkout(path: str, spec: Mapping[str, Any]) -> str | None:
+    """Resolve ``path`` -- a relative reference a **file-backed** evidence
+    entry's own report names -- against the report file's own **checkout
+    root** (issue #8822): the root :func:`env_provenance.repo_root_for`
+    discovers from the report's own location, which is the directory a run
+    invoked from that root wrote its paths against.
+
+    Issues #2197 and #2608 taught the envelope-companion lookups to look
+    *beside* the report; a producer invoked from the checkout root records
+    something else -- ``"samples": "mc/samples.json"``, ``"input": {"path":
+    "reports/input.txt"}``, a path relative to the root. That spelling
+    resolved only for a caller whose cwd was the root, so one manifest
+    graded ``met`` from inside its checkout and ``unmet`` from the parent
+    directory. The root belongs to each report, so a fleet's blocks each
+    resolve against their own.
+
+    Returns ``None`` when there is nothing to resolve: ``path`` is already
+    absolute, the entry is command-backed (:func:`_resolve_relative_to_spec`
+    already resolves such a reference against the producing subprocess's
+    own ``cwd``), the entry names no report file, or the report is an
+    artifact-store URI rather than a file on disk (a fetched envelope has
+    no checkout to anchor on); when the report has no ``.git`` ancestor; and
+    when the caller's cwd *is* that root -- ``_resolve_relative_to_spec``
+    then already names the same file, and a second spelling of it would only
+    duplicate an entry in ``content_hash_unresolved["searched"]``.
+    """
+    file = spec.get("file")
+    if os.path.isabs(path) or spec.get("kind") != "file":
+        return None
+    if not file or file.startswith(f"{URI_SCHEME}:"):
+        return None
+    root = repo_root_for(file)
+    if root is None:
+        return None
+    candidate = os.path.join(root, path)
+    if os.path.abspath(candidate) == os.path.abspath(path):
+        return None
+    return candidate
+
+
+def _companion_candidates(path: str, spec: dict[str, Any]) -> list[str]:
+    """Every filesystem path ``path`` -- a document a **file-backed**
+    evidence entry's own report names -- could mean from this grading
+    context, in the order to try them: relative to the report file's own
+    directory (:func:`_resolve_relative_to_report`), then to the report's
+    checkout root (:func:`_resolve_relative_to_checkout`), then to the
+    directory the producing run itself used (:func:`_resolve_relative_to_spec`).
+
+    Shared by ``signoff._yield_samples_content_hash`` (the `klt yield`
+    samples document) and ``signoff_power_delivery._erc_supply_spec_candidates``
+    (the `klt erc` spec document) -- both are "the envelope points at a
+    second document this module has to read" -- so the two lookups cannot
+    drift in where they look (issues #2197, #2608 and #8822). A path named
+    twice keeps its first spelling only.
+    """
+    candidates: list[str] = []
+    for candidate in (
+        _resolve_relative_to_report(path, spec),
+        _resolve_relative_to_checkout(path, spec),
+        _resolve_relative_to_spec(path, spec),
+    ):
+        if candidate is not None and candidate not in candidates:
+            candidates.append(candidate)
+    return candidates

@@ -59,7 +59,7 @@ from .signoff_power_delivery_tie_coverage import (
     _erc_ties_checked_by_well_assertion,
 )
 from .signoff_runset import check_runset, runset_disclosure
-from .signoff_store_pin import _resolve_relative_to_report, _resolve_relative_to_spec
+from .signoff_store_pin import _companion_candidates
 from .signoff_unmet_reasons import (
     _REASON_CHECK_ERRORED,
     _REASON_CHECK_FAILED,
@@ -329,7 +329,7 @@ def _erc_supply_spec_candidates(spec_path: str, spec: dict[str, Any]) -> list[st
     grading happens in
     (:func:`~klayout_tools.signoff._resolve_input_artifact_value` documents
     the same hazard for the input-artifact re-hash, and resolves it the same
-    two-candidate way). So:
+    candidate way). So:
 
     - relative to the **evidence file's own directory** first
       (:func:`~klayout_tools.signoff._resolve_relative_to_report`), the way
@@ -341,25 +341,24 @@ def _erc_supply_spec_candidates(spec_path: str, spec: dict[str, Any]) -> list[st
       resolves only from there. ``None`` for a command-backed entry (the
       cwd resolution below already *is* "the producing run's own
       directory" for one) and for an absolute path (nothing to rebase).
+    - relative to the **evidence file's own checkout root** next (issue
+      #8822): a run invoked *from the checkout root* records ``"spec":
+      "erc/erc_supply_spec.json"``, a path only a caller whose cwd is that
+      root could follow. Discovered per report, so a fleet's blocks each
+      resolve against their own.
     - relative to the directory the producing run itself used
       (:func:`~klayout_tools.signoff._resolve_relative_to_spec`:
       ``spec["cwd"]`` for a
-      command-backed entry, this process's own cwd otherwise) second -- the
+      command-backed entry, this process's own cwd otherwise) last -- the
       pre-#2608 behaviour, kept as the compatibility fallback for a spec
       document that genuinely lives elsewhere.
 
     Exactly the resolution order issue #2197 gave `klt yield`'s samples
     document (:func:`~klayout_tools.signoff._yield_samples_content_hash`);
-    this was the last
-    "the envelope points at a second document" site still resolving from
-    one directory only.
+    both share :func:`~.signoff_store_pin._companion_candidates`, so the two
+    "the envelope points at a second document" sites cannot drift.
     """
-    candidates: list[str] = []
-    evidence_relative = _resolve_relative_to_report(spec_path, spec)
-    if evidence_relative is not None:
-        candidates.append(evidence_relative)
-    candidates.append(_resolve_relative_to_spec(spec_path, spec))
-    return list(dict.fromkeys(candidates))
+    return _companion_candidates(spec_path, spec)
 
 
 def _erc_supply_spec_document(
@@ -443,18 +442,18 @@ def _erc_supply_spec(
     is the same gap, and the same remedy, as `klt yield`'s missing
     ``provenance`` block (see
     :func:`~klayout_tools.signoff._yield_samples_content_hash`): read the
-    document the envelope names, via the same two-candidate resolution,
+    document the envelope names, via the same candidate resolution,
     rather than fabricate a verdict from its absence. ``klt signoff`` stays a
     pure *consumer* either way -- it changes no verb's own output.
 
     **Where the document is looked for** (issue #2608):
     :func:`_erc_supply_spec_candidates` -- the evidence file's own directory
-    first, then the producing run's own (``spec["cwd"]``, else this
-    process's cwd). An ERC envelope committed beside the spec it names is
-    resolvable only the first way, and one run from a directory this
-    grading process cannot know only the second; neither convention is
-    guessed at, both are tried, and :func:`_erc_supply_spec_document`
-    settles which is the cited document by hash.
+    first, then its checkout root (issue #8822), then the producing run's
+    own (``spec["cwd"]``, else this process's cwd). An ERC envelope
+    committed beside the spec it names, one naming it from the checkout
+    root, and one run from a directory this grading process cannot know are
+    each resolvable only one way; no convention is guessed at, all are
+    tried, and :func:`_erc_supply_spec_document` settles which is cited by hash.
 
     **Verified against the envelope's own hash of it** (issue #2496). A
     second document read off disk is only as trustworthy as its freshness:
