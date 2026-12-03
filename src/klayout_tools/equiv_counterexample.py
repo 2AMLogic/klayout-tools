@@ -10,10 +10,11 @@ that follows it -- left the pair undecided. It rebuilds the pairing with
 ``"equivalent"``. See :mod:`klayout_tools.equiv_sequential` and
 ``docs/cli/equiv.md``, "yosys-sequential", for the rationale. Split out of
 ``equiv_sequential.py`` when that file reached its file-size ceiling
-(#8185); behaviour and JSON output are unchanged. This module is imported
-lazily by ``_run_sequential``, and it reaches that module's script writer
-and replay helpers through the module itself at call time, so a patch of
-``equiv_sequential.<name>`` (as the tests do) is honored here too.
+(#8185); behaviour and JSON output are unchanged. It no longer imports
+``equiv_sequential`` (#8734): ``_run_sequential`` threads its own
+``parse_module_ports`` and ``confirm_counterexample`` into :func:`run_stage2`
+(as it does ``run_yosys``), so a patch of ``equiv_sequential.<name>`` (as the
+tests do) is honored here too.
 """
 
 from __future__ import annotations
@@ -25,16 +26,71 @@ from typing import TYPE_CHECKING, Any
 from ._yosys_error_messages import yosys_error_message
 from .equiv_errors import EquivError
 from .equiv_replay import replay_evidence_is_untrustworthy
-from .equiv_yosys import _classify_sat_result, _write_yosys_log
+from .equiv_seq_trace import (
+    _build_sequential_counterexample,
+    _confirm_sequential_counterexample,
+    _parse_module_ports,
+    _parse_multicycle_signal_table,
+)
+from .equiv_yosys import _classify_sat_result, _side_prep_lines, _write_yosys_log
 
 if TYPE_CHECKING:
-    from . import equiv_sequential as _sequential
+    from .equiv_seq_stage1 import _SequentialReportContext
     from .equiv_transition import TransitionOutcome
+
+
+def _write_sequential_stage2_script(
+    *,
+    script_path: str,
+    gold: dict[str, Any],
+    gate: dict[str, Any],
+    port_map: dict[str, str],
+    ports: dict[str, str],
+    bmc_depth: int,
+    sat_timeout_s: int,
+) -> None:
+    """Generate stage 2's ``.ys`` script: a genuinely bounded (not
+    inductive) ``sat -seq <bmc_depth> -set-init-zero -prove-asserts`` search
+    for an actual violating trace, over the same gold/gate pairing rebuilt
+    with ``equiv_make -make_assert`` -- see this module's docstring "Engine:
+    yosys-sequential" section for why this stage exists and why
+    ``-set-init-zero`` is required.
+
+    ``-show <name>_gold -show <name>_gate`` is passed explicitly for every
+    port in ``ports`` (rather than the broader ``-show-public``) so a
+    genuine counterexample's dump is limited to the design's own actual
+    interface -- :func:`_parse_module_ports` discovers ``ports`` from the
+    plain netlist stage 1 already wrote.
+    """
+    lines: list[str] = []
+    for label, side in (("gold", gold), ("gate", gate)):
+        lines += _side_prep_lines(label, side, port_map, extra_opt=True)
+
+    lines.append(f"design -copy-from gold_design -as gold {gold['top']}")
+    lines.append(f"design -copy-from gate_design -as gate {gate['top']}")
+    lines.append("equiv_make -make_assert gold gate equiv2")
+    lines.append("hierarchy -top equiv2")
+    lines.append("clk2fflogic")
+    show_args = " ".join(
+        f"-show {name}_gold -show {name}_gate" for name in sorted(ports)
+    )
+    lines.append(
+        f"sat -seq {bmc_depth} -set-init-zero -prove-asserts -show-ports "
+        f"{show_args} -timeout {sat_timeout_s} equiv2"
+    )
+
+    try:
+        with open(script_path, "w", encoding="utf-8") as handle:
+            handle.write("\n".join(lines) + "\n")
+    except OSError as exc:
+        raise EquivError(
+            f"could not write equiv script '{script_path}': {exc}"
+        ) from exc
 
 
 def run_stage2(
     *,
-    report_ctx: _sequential._SequentialReportContext,
+    report_ctx: _SequentialReportContext,
     gold: dict[str, Any],
     gate: dict[str, Any],
     port_map: dict[str, str],
@@ -52,21 +108,22 @@ def run_stage2(
     transition: TransitionOutcome | None,
     total_elapsed_s: float,
     run_yosys: Callable[..., Any],
+    parse_module_ports: Callable[[str, str], dict[str, str]] = _parse_module_ports,
+    confirm_counterexample: Callable[..., None] = _confirm_sequential_counterexample,
 ) -> dict[str, Any]:
     """The stage-2 driver, called by :func:`equiv_sequential._run_sequential`
     once the pair is still undecided: the final ``report_ctx`` envelope. Every
     argument is the caller's own local of the same name; ``run_yosys`` is the
     caller's resolved launcher so a patched ``_run_yosys_subprocess`` is
-    honored here too."""
+    honored here too; ``parse_module_ports`` and ``confirm_counterexample``
+    are likewise the caller's resolved helpers."""
 
-    from . import equiv_sequential as _sequential
-
-    ports = _sequential._parse_module_ports(netlist_path, "gold")
+    ports = parse_module_ports(netlist_path, "gold")
 
     script2_path = os.path.join(output_dir, "equiv_seq_stage2.ys")
     log2_path = os.path.join(output_dir, "equiv_seq_stage2.log")
 
-    _sequential._write_sequential_stage2_script(
+    _write_sequential_stage2_script(
         script_path=script2_path,
         gold=gold,
         gate=gate,
@@ -144,9 +201,9 @@ def run_stage2(
             transition=transition,
         )
 
-    cycles = _sequential._parse_multicycle_signal_table(stage2.stdout)
-    counterexample = _sequential._build_sequential_counterexample(cycles, ports)
-    _sequential._confirm_sequential_counterexample(
+    cycles = _parse_multicycle_signal_table(stage2.stdout)
+    counterexample = _build_sequential_counterexample(cycles, ports)
+    confirm_counterexample(
         counterexample=counterexample,
         ports=ports,
         netlist_path=netlist_path,

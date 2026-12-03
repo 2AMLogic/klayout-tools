@@ -69,11 +69,6 @@
       "complexity": 11
     },
     {
-      "file": "src/klayout_tools/cli/equiv_cmd.py",
-      "function": "_print_text",
-      "complexity": 14
-    },
-    {
       "file": "src/klayout_tools/cli/extract_text.py",
       "function": "_print_text",
       "complexity": 25
@@ -127,16 +122,6 @@
       "file": "src/klayout_tools/draw.py",
       "function": "draw",
       "complexity": 21
-    },
-    {
-      "file": "src/klayout_tools/equiv_replay.py",
-      "function": "run_counterexample_confirmation",
-      "complexity": 11
-    },
-    {
-      "file": "src/klayout_tools/equiv_sequential.py",
-      "function": "_run_sequential",
-      "complexity": 14
     },
     {
       "file": "src/klayout_tools/erc.py",
@@ -402,11 +387,6 @@
       "file": "src/klayout_tools/lvs.py",
       "function": "read_reference_netlist",
       "complexity": 16
-    },
-    {
-      "file": "src/klayout_tools/lvs.py",
-      "function": "run_lvs",
-      "complexity": 11
     },
     {
       "file": "src/klayout_tools/lvs_mismatch.py",
