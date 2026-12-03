@@ -481,15 +481,54 @@ execution's terminal step *is* a composition:
 
 ## Pin labels and supported scope (mixed-device sky130 blocks)
 
-**Port labels (#4966).** Each netlist subckt port (a digest net with `is_pin`)
-is promoted through `compose()`'s `pins[]` to a top-level label on its first
-resolved device port, so the output GDS carries one label per port name for
+**Port labels (#4966, #8617).** Each declared subcircuit port
+is promoted through `compose()`'s `pins[]` to a top-level label on its
+first resolved device port, so the output GDS carries one label per port for
 `klt lvs`. A port the router already wires (`connectivity[]`) is promoted
-without a duplicate label. A port that resolves to no device port (for
-example a BJT-collector-only net, which is deliberately unmapped, or a MOS
-bulk net whose group reported no tie port) gets a `warnings[]` entry and no
-label. A bound MOS body tie (#5546) *is* a resolved port, so a bulk net now
-carries a label on a family that draws taps. The labels appear in the response's `pins[]`.
+without a duplicate label: the router's own label is the port's. A port that
+resolves to no device port (for example a BJT-collector-only net, which is
+deliberately unmapped, or a MOS bulk net whose group reported no tie port) gets
+a `warnings[]` entry and no label. A bound MOS body tie (#5546) *is* a resolved
+port, so a bulk net now carries a label on a family that draws taps.
+
+The top cell's text is the block's interface and nothing else:
+
+- **Spelling.** A label reads exactly as the selected subcircuit's own `.subckt`
+  header spells the port (`flag_in`, `vdd33`, not `FLAG_IN`, `VDD33`), so the GDS
+  can be used as a block without editing its labels. KLayout's SPICE reader
+  upper-cases every net name, so the spelling is read from the header text
+  itself, including a port continued onto a `+` line and ahead of any
+  `name=value` parameters. KLayout decodes SPICE quotes and escapes, so
+  `"d1"` labels the GDS `d1`, and `\$1` labels it `$1`. Header lookup follows
+  `.include`, `.inc`, and the selected section of a `.lib` file. If the source
+  header is unavailable or its ports cannot be matched to the reader's pins,
+  labels use the upper-case digest names.
+- **Internal nets get none.** A routed net that is not a port (`RC`, `RCB` in the
+  glitch-filter fixture) is still routed, and still appears in `nets[]`, but is
+  not labelled: it extracts as an anonymous net and `klt lvs` matches it by
+  topology (`net_correspondence[].pin` is `false`), so `counts.pins.layout`
+  equals the subcircuit's port count with an empty `pin_set_difference`.
+  A `.global` net remains available for routing and gets a port label only
+  when the selected header also lists it. A `.subckt` header with zero ports
+  produces zero interface labels. A flat netlist with no interface declaration
+  keeps its route labels.
+- **Identifiers stay canonical.** Every JSON field, `connectivity` derivation and
+  `routing.nets` override key uses the digest's upper-case net name (`VBIAS`,
+  `VDD33`); only the text written into the stream follows the header. A
+  prebuilt digest without port spellings still executes, labelling its ports by
+  the names it has. If two distinct nets share a canonical key (for example
+  `Out.A` and `Out_A` both become `OUT_A`), validation reports the ambiguous
+  key before generating a layout.
+
+`pins[].labelled` is read back from the labels actually written, not from what
+was requested. For a promoted port it is `true` when a label exists in the stream
+for it: a single-terminal port labelled at its own geometry, a routed port
+carrying its net's one router label, or a *partially* routed port whose first
+drawn leg was labelled. It is `false` when no text was written: a port whose net
+drew no leg at all (its `unrouted_nets[]` entry says why), or one whose layer has
+no PDK label convention; the reason is in `drc_hints.notes[]`. Such a port is
+a hole in the block's interface, which `klt lvs` reports under
+`pin_set_difference.reference_only_pins`.
 
 **`gate_contact` derivation (#5093).** For `mos_array`, `diff_pair` and
 `esd_device` groups, `execute` sets `params.gate_contact: true` when any

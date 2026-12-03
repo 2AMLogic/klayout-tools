@@ -16,12 +16,74 @@ Drawing uses the dimensions and cut geometry shared with the route planner.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from itertools import chain
 from typing import Any
 
 from .gen_compose_base import _VIA_DROP_SIZE_UM, _VIA_LANDING_SIZE_UM
 from .gen_compose_routing import _polyline_midpoint_um as _polyline_midpoint_um
 from .gen_compose_via_cuts import _insert_via_cuts as _insert_via_cuts
 from .gen_compose_via_cuts import drawn_landing_box
+
+
+def route_label_layer(
+    route: dict[str, Any], default_label_layer: tuple[int, int] | None
+) -> tuple[int, int] | None:
+    """The layer ``route``'s net label is written on, or ``None`` when this
+    entry writes no text.
+
+    The one predicate :func:`draw_routed_entry` writes by and
+    :func:`emitted_label_nets` reports by, so what a response says was
+    labelled cannot drift from what is drawn. ``label`` is ``False`` for every
+    leg of a net after its first (#1073) and ``label_layer`` is ``None`` when
+    the PDK has no label convention for the leg's plane; a path under two
+    points draws nothing at all.
+    """
+    points = route["points_um"]
+    if not points or len(points) < 2 or not route.get("label", True):
+        return None
+    return route.get("label_layer", default_label_layer)
+
+
+def emitted_label_nets(
+    routed_geometry: list[dict[str, Any]],
+    default_label_layer: tuple[int, int] | None,
+) -> set[str]:
+    """The nets that have a label text written for them by ``routed_geometry``
+    (#8617). A net none of whose legs drew has no entry here, and neither has
+    one whose drawn legs write no text -- ``labelled`` is read from this, not
+    from what the request asked for."""
+    return {
+        route["net"]
+        for route in routed_geometry
+        if route_label_layer(route, default_label_layer) is not None
+    }
+
+
+def apply_interface_labels(
+    routed_geometry: list[dict[str, Any]],
+    promoted_pins: list[dict[str, Any]],
+    interface_labels: Mapping[str, str] | None,
+    default_label_layer: tuple[int, int] | None,
+) -> set[str]:
+    """Restrict route labels to ``interface_labels`` and return the labelled nets.
+
+    ``interface_labels`` maps a net's identifier to the text its label carries
+    (``None``: every routed net is labelled by its own name, the standalone
+    ``gen-compose`` behaviour, and nothing changes). With a mapping, a routed
+    net outside it is internal and its leg is marked unlabelled, while an
+    interface net -- and a promoted pin on one -- is written under the mapped
+    text; ``net`` keeps the identifier every JSON field reports. The returned
+    set is :func:`emitted_label_nets` of the result, for ``pins[].labelled``.
+    """
+    if interface_labels is not None:
+        for entry in chain(routed_geometry, promoted_pins):
+            text = interface_labels.get(entry["net"])
+            if text is None:
+                entry["label"] = False
+            else:
+                entry["label_text"] = text
+    return emitted_label_nets(routed_geometry, default_label_layer)
 
 
 def draw_routed_entry(
@@ -63,7 +125,7 @@ def draw_routed_entry(
         return
     entry_route_layer = route.get("route_layer", route_layer) or route_layer
     assert entry_route_layer is not None  # route_layer or the entry's own
-    entry_label_layer = route.get("label_layer", label_layer)
+    entry_label_layer = route_label_layer(route, label_layer)
     layer_index = layout.layer(entry_route_layer[0], entry_route_layer[1])
     path_points = [
         kdb.Point(int(round(x / dbu)), int(round(y / dbu))) for (x, y) in points
@@ -75,14 +137,18 @@ def draw_routed_entry(
     # its first (#1073): the legs are one conductor, so one kdb.Text
     # names it -- exactly as a two-pin net's single path gets exactly
     # one label. Absent/True keeps the pre-#1073 one-label-per-entry
-    # behaviour for any other caller.
-    if entry_label_layer is not None and route.get("label", True):
+    # behaviour for any other caller. `label_text` (#8617) is the text an
+    # interface net is written under when it is not spelled like its identifier.
+    if entry_label_layer is not None:
         lx_um, ly_um = _polyline_midpoint_um(points)
         label_point = kdb.Point(int(round(lx_um / dbu)), int(round(ly_um / dbu)))
         top.shapes(layout.layer(entry_label_layer[0], entry_label_layer[1])).insert(
             # Trans(Vector) -- the typed overload of the same translation
             # kdb.Trans(label_point) performs at runtime.
-            kdb.Text(route["net"], kdb.Trans(kdb.Vector(label_point.x, label_point.y)))
+            kdb.Text(
+                route.get("label_text", route["net"]),
+                kdb.Trans(kdb.Vector(label_point.x, label_point.y)),
+            )
         )
 
     # Via-drops (#454; generalized to a multi-hop ladder by issue
