@@ -320,7 +320,10 @@ def test_invalid_label_layer_message_matches(bench):
     )
 
 
-def test_missing_layout_message_matches(bench):
+@pytest.mark.parametrize("missing_body", [False, True])
+def test_missing_layout_message_matches(bench, missing_body):
+    if missing_body:
+        Path(bench["testbench"]).unlink()
     bench["layout"] = str(bench["root"] / "absent.gds")
     assert "file not found" in _assert_same_message(bench, [bench["request"]])
 
@@ -377,22 +380,19 @@ def test_measure_command_without_reference_message_matches(bench):
     _assert_same_message(bench, [], measure_command=["true"])
 
 
-def test_unloadable_testbench_request_message_matches(bench):
+@pytest.mark.parametrize("missing_body_first", [False, True])
+def test_unloadable_testbench_request_message_matches(bench, missing_body_first):
     broken = bench["root"] / "broken.json"
     broken.write_text("{not json")
-    _assert_same_message(bench, [str(broken)])
+    Path(bench["testbench"]).unlink()
+    paths = [bench["request"]] if missing_body_first else []
+    assert "not valid JSON" in _assert_same_message(bench, [*paths, str(broken)])
 
 
 def test_missing_testbench_body_message_matches(bench):
     orphan = bench["root"] / "orphan.json"
-    orphan.write_text(
-        json.dumps(
-            {
-                "netlist": str(bench["root"] / "gone.spice"),
-                "analysis": {"kind": "op"},
-            }
-        )
-    )
+    request = {"netlist": str(bench["root"] / "gone.spice"), "analysis": {"kind": "op"}}
+    orphan.write_text(json.dumps(request))
     assert "netlist not found" in _assert_same_message(bench, [str(orphan)])
 
 
