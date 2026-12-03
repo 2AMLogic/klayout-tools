@@ -21,7 +21,7 @@ from .artifact_verify import (
     target_for_entry,
     uri_key,
 )
-from .signoff_store_pin import _resolve_relative_to_spec
+from .signoff_store_pin import _resolve_relative_to_checkout, _resolve_relative_to_spec
 
 #: Per kind, the top-level envelope field(s) naming the **input artifact**
 #: whose bytes ``provenance.input.content_hash`` covers -- the file
@@ -270,6 +270,14 @@ def resolve_input_artifact_value(
       verifies on a **hash match**: a same-named file with different bytes
       reports a mismatch (``False``) unless another candidate matches, and
       it never verifies on its name alone.
+    - for a **relative** string, the **evidence file's own checkout root**
+      (issue #8822, :func:`~.signoff_store_pin._resolve_relative_to_checkout`):
+      a run invoked from its checkout root records a plain root-relative
+      path, which only a caller whose cwd *is* that root could follow --
+      the same manifest then graded ``met`` inside the checkout and
+      ``unmet`` from its parent. The root is discovered per evidence file,
+      so a fleet's blocks each resolve against their own; the same
+      matching-digest selection above decides, never the name.
 
     The ``{path, scope}`` shape (issue #1261 -- `klt sim`'s ``netlist``,
     `klt pex`'s ``layout``; issue #2879 -- `klt sta` schema 2's
@@ -308,6 +316,9 @@ def resolve_input_artifact_value(
                 basename = os.path.basename(value)
                 if basename:
                     candidates.append(os.path.join(evidence_dir, basename))
+        checkout_relative = _resolve_relative_to_checkout(value, spec)
+        if checkout_relative is not None:
+            candidates.append(checkout_relative)
     elif isinstance(value, Mapping) and value.get("scope") == "repo":
         candidates.extend(repo_scoped_candidates(value, spec, evidence_dir, repo_root))
     return [

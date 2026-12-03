@@ -1,168 +1,85 @@
 """``klt.layout_plan.request/1``: the plan-JSON contract + a pure reference
-validator (issue #1131, Phase B of
-``docs/design/netlist-driven-layout-spike.md`` -- read that document's
-section 2 ("Proposed declarative plan contract") first; it settles the
-request/response shape this module implements).
+validator.
+
+The shipped contract -- request fields, device references, supported
+topologies, the validation boundary, the response shape -- is
+``docs/cli/layout-plan.md``; where this docstring and that document
+disagree, the document (and the code) win. Executing a validated plan is
+:mod:`klayout_tools.layout_plan_execute`, reachable from the shell as
+``klt layout-plan execute`` (``docs/cli/layout-plan-execute.md``).
+
+**Validator entry points.** Each answers one question -- *is this plan
+document internally consistent, and does every reference it makes
+actually resolve?* -- and nothing more:
+
+* :func:`validate_layout_plan` ``(request, digest)`` -- the pure
+  function; no file I/O. ``digest`` is a
+  :func:`klayout_tools.netlist_digest.build_netlist_digest` result.
+* :func:`validate_layout_plan_document` ``(request, request_dir=None)``
+  -- builds the digest itself from the plan's own ``netlist`` fields.
+* :func:`validate_layout_plan_json` ``(raw_json, request_dir=None)``
+  -- the same, from JSON text; invalid JSON syntax is a
+  :class:`LayoutPlanUsageError`.
 
 **Scope: contract + validation only.** This module never generates
 geometry, never calls :func:`klayout_tools.gen.generate`/
 :func:`klayout_tools.gen_compose.compose`, and never writes a GDS/OASIS
-stream. Executing a plan (resolving a group's netlist-derived sizing,
-compiling ``rows``/``abutment`` onto ``gen_compose``'s ``"explicit"``
-placement, deriving ``connectivity[]`` from the netlist) is Phase C
-(the spike's §3/§4), implemented separately in
-:mod:`klayout_tools.layout_plan_execute` (issue #1155). Everything here
-answers one question: *is this plan document internally consistent and
-does every reference it makes actually resolve* -- nothing more.
-
-**Built on Phase A, not a second netlist reader.** :func:`validate_layout_plan`
-takes an already-built netlist digest (:mod:`klayout_tools.netlist_digest`,
-issue #1130) rather than parsing SPICE itself -- a plan's device references
-are checked against that digest's own ``devices[]`` entries, by
-``(name, device_class)`` (see the per-class note below).
-:func:`validate_layout_plan_document` is the convenience wrapper that builds
-the digest for the caller, from the plan's own ``netlist.path``/``top``/
-``form``/``deck``/``device_map`` fields, via
-:func:`klayout_tools.netlist_digest.build_netlist_digest`
--- the same ``klt lvs`` reference-side ingestion path Phase A itself reuses,
-never a private parse.
+stream. Netlist ingestion goes through ``klt lvs``'s own reference-side
+reader (via :mod:`klayout_tools.netlist_digest`), never a private SPICE
+parse. ``request.pdk`` is validated for shape only (the same
+:data:`klayout_tools.gen_compose._ALLOWED_PDK_KEYS` allow-list every
+``klt gen``-family verb uses); this module never calls
+:func:`klayout_tools.pdk.find_pdk`, so validating a plan needs no PDK on
+disk. Whether a group's devices all share one device class, and whether
+that class is one its generator can draw, are likewise left to execution,
+which compiles each group to one ``gen_compose`` ``blocks[]`` entry.
 
 **A digest device ``name`` is per-class, so a bare name can be ambiguous
 -- and an ambiguous reference is an error, never a silent first match.**
-Per :mod:`klayout_tools.netlist_digest`'s own module docstring ("Device
-``name`` is per-class"), ``NetlistSpiceReader`` strips the leading SPICE
-element-type letter from an instance token (``"M1"`` -> ``"1"``, ``"R1"``
--> ``"1"``), so ``"1"`` can be a legitimate, simultaneous name for one MOS
-device, one resistor, and one capacitor in the same circuit -- a real
-schematic's ordinary per-element-type SPICE counters make that the common
-case, not a contrived one. A validator resolving ``device_groups[].devices``
-against a flat ``{d["name"] for d in digest["devices"]}`` set would
-therefore report "resolves" for a plan that names the resistor when its
-author meant the MOS, which is a false pass on exactly the check this
-module exists to perform.
-
-So a ``device_groups[].devices`` entry is **either** the spike's §2 bare
+``NetlistSpiceReader`` strips the leading SPICE element-type letter from
+an instance token (``"M1"`` -> ``"1"``, ``"R1"`` -> ``"1"``), so ``"1"``
+can name a MOS device, a resistor, and a capacitor in the same circuit.
+A ``device_groups[].devices`` entry is therefore **either** a bare
 string (``"1"``) **or** a class-qualified object
-(``{"name": "1", "device_class": "PFET"}``) -- the same ``name`` + ``class``
-pairing ``klt lvs``'s own ``mismatches[].device`` already uses
-(``docs/cli/lvs.md``) and the digest's own ``devices[]`` entries already
-carry. Resolution rules:
+(``{"name": "1", "device_class": "PFET"}``). Resolution rules:
 
 * a **qualified** entry must match a digest device on *both* ``name`` and
   ``device_class`` (an unmatched pair is an application error naming the
   classes that name does have);
-* an **unqualified** entry must match exactly one digest device *class* for
-  that name -- unique, it resolves (and the response echoes the resolved
-  ``device_class``, so a validated plan states which device it bound to);
-  ambiguous across two or more classes, it is an application error telling
-  the author to qualify it, rather than a coin-flip binding.
+* an **unqualified** entry must match exactly one digest device *class*
+  for that name -- unique, it resolves (and the response echoes the
+  resolved ``device_class``); ambiguous across two or more classes, it
+  is an application error telling the author to qualify it.
 
-A bare-string plan against a single-class netlist -- the spike's own §2
-worked example -- therefore keeps working exactly as written; qualification
-is only ever *required* where it is actually load-bearing. This is a
-strictly additive sharpening of the spike's shape, not a divergence from
-it (issue #1131's curator review flagged the same collision from reading
-Phase A's merged digest module).
+**Exit-code trichotomy.** ``docs/json-contract.md`` normally reserves
+exit ``2`` for argparse's own CLI usage mistakes, but this module adds
+no ``klt`` subcommand, so ``2`` and ``1`` split the space it does own:
 
-**What is still deferred**: whether every device in one group belongs to
-the *same* class, and whether that class is one the group's named
-generator can actually draw, are not checked here -- "full shape-class
-consistency checking is deferred" per this issue's own acceptance
-criteria, and the generator-side device-class mapping does not exist until
-Phase C compiles a group into a real ``klt gen`` call.
-
-**Exit-code trichotomy, and why it splits differently from every other
-``klt`` verb.** Per ``docs/json-contract.md``, exit code ``2`` is normally
-argparse's own territory -- reserved for a CLI usage mistake, produced
-before any subcommand handler runs, and never raised by library code. This
-module adds **no** ``klt`` subcommand (see "No CLI subcommand" below), so
-there is no argparse layer to own that boundary; instead, ``2`` and ``1``
-split the space this module *does* own, using the same distinction
-``klt gen-compose``'s own validation already draws structurally --
-
-* :class:`LayoutPlanUsageError` (exit ``2``) -- the plan document itself
-  does not conform to the ``klt.layout_plan.request/1`` shape: invalid
-  JSON syntax, a field with the wrong JSON type, a required field missing,
-  or an enum-like field (``netlist.form``, ``device_groups[].topology``,
-  ``device_groups[].orientation`` (#1166 -- the same
-  ``klayout_tools.gen_compose.blocks[].orientation`` enum, imported
-  directly as :data:`klayout_tools.gen_compose._ORIENTATIONS`), ``rows[].align``,
-  ``abutment[].edge``) holding a value outside its known literal set. Every
-  one of these is checkable by reading the request document alone -- no
-  netlist digest, no generator table, no sibling ``device_groups[]`` entry
-  is needed to know the document is malformed.
+* :class:`LayoutPlanUsageError` (exit ``2``) -- the document does not
+  conform to the ``klt.layout_plan.request/1`` shape: invalid JSON
+  syntax, a wrong JSON type, a missing required field, or an enum-like
+  field (``netlist.form``, ``device_groups[].topology``,
+  ``device_groups[].orientation``, ``rows[].align``, ``abutment[].edge``)
+  outside its known literal set -- all decidable from the request
+  document alone.
 * :class:`LayoutPlanError` (exit ``1``) -- the document is shaped
-  correctly, but a value that is supposed to *reference* something does
-  not resolve: a ``device_groups[].devices`` name absent from the netlist
-  digest, a ``device_groups[].generator`` naming a generator ``klt gen``
-  does not have, a ``device_groups[].topology`` value the named generator
-  does not document supporting (see "Topology support" below), a
-  ``device_groups[].encloses``/``rows[].order``/``abutment[].a``/``.b`` id
+  correctly, but a reference does not resolve: a ``devices`` name absent
+  from the netlist digest (or ambiguous, above), a ``generator`` ``klt
+  gen`` does not have, a ``topology`` the named generator does not
+  support, an ``encloses``/``rows[].order``/``abutment[].a``/``.b`` id
   absent from the request's own ``device_groups[].id`` set, or an
-  ``abutment[]`` entry naming the same group for both sides. This is
-  exactly the "an unresolvable name is an application error, exit code 1"
-  convention this issue asks to mirror from
-  :func:`klayout_tools.gen_compose._parse_connectivity`/
-  :func:`klayout_tools.gen_compose._validate_block_port` -- generalised
-  here to reference sets a plan can point at (the digest, the generator
-  table, or a sibling ``device_groups[].id``), not just a same-request
-  block/port pair.
+  ``abutment[]`` entry naming the same group for both sides.
 
 :class:`LayoutPlanUsageError` subclasses :class:`LayoutPlanError`, so a
 caller that only wants "did this fail" can catch the base class; a caller
 that wants the exit code distinguishes with :func:`exit_code_for`.
 
-**Topology support: hard-reject, not flagged-but-accepted.** The spike's
-§2 field table names four ``device_groups[].topology`` values
-(``"array"``, ``"common_centroid"``, ``"interdigitated"``, ``"single"``)
-but is explicit that only two of them, and only for two generators, exist
-in ``klt gen`` today: ``mos_array``/``bjt_array``'s own ``params.topology``
-accepts exactly ``"array"``/``"common_centroid"`` (``docs/cli/gen.md``).
-``"interdigitated"``/``"single"`` are values the spike *proposes*
-generators grow support for later (§4 Phase E, deliberately deferred) --
-declaring either today, on any generator, cannot possibly compile to a
-real ``klt gen`` call. This module chooses to raise
-:class:`LayoutPlanError` (exit ``1``) rather than accept the plan with a
-``warnings[]`` note, for the same reason ``gen_compose.py`` hard-rejects an
-unsupported ``placement.strategy`` instead of silently ignoring it: a
-"validated" plan that names a topology no generator can execute is not a
-usable increment of work for whatever calls this validator next (a human,
-or Phase C once it exists) -- surfacing it as an error a caller must fix
-now is more useful than a warning a caller can (and likely will) ignore
-until Phase C fails on it anyway. ``diff_pair`` is treated as supporting
-only ``"common_centroid"`` even though it accepts no ``params.topology``
-of its own -- it always lays out a common-centroid cross-quad pattern
-(``docs/cli/gen.md``'s ``diff_pair`` section), so that is the one topology
-value consistent with what it actually draws; every other generator this
-module recognises documents no ``topology`` concept at all, so any
-``device_groups[].topology`` value declared against it is unsupported.
-
-**PDK resolution happens in Phase C, not here.** ``request.pdk`` is
-validated for shape only (``variant``/``root``, the same
-:data:`klayout_tools.gen_compose._ALLOWED_PDK_KEYS` allow-list every other
-``klt gen``-family verb already uses) -- this module never calls
-:func:`klayout_tools.pdk.find_pdk`. A plan's PDK does not need to resolve
-on disk to be a structurally/referentially valid *plan*; it resolves once
-:mod:`klayout_tools.layout_plan_execute` (issue #1155) actually calls
-``klt gen``/``klt gen compose`` (``pdk_spec = validated["pdk"]`` at
-``layout_plan_execute.py:803``), which is exactly where that check
-belongs, and keeps this module's own tests hermetic (no PDK install
-required to validate a plan document).
-
-**No ``klt`` CLI subcommand is added.** Per this issue's own acceptance
-criteria, a library-level validator alone satisfies Phase B --
-:func:`validate_layout_plan`/:func:`validate_layout_plan_document`/
-:func:`validate_layout_plan_json` are the complete public surface. A
-``klt plan validate``-shaped verb would need to decide how a caller
-supplies the digest (build it inline from ``request.netlist``, as
-:func:`validate_layout_plan_document` already does, or accept a
-pre-built one) with no clear win over calling this module directly from
-Python -- there is no rendering/formatting value a CLI wrapper would add
-that a caller integrating this into a larger pipeline (the whole point of
-a "plan" sitting between ingestion and generation) actually needs today.
-Revisit this if a caller wants to validate a plan from the shell before
-handing it to :mod:`klayout_tools.layout_plan_execute` (issue #1155) to
-compile.
+**Topology support: hard-reject, not flagged-but-accepted.** Which of the
+four contract ``topology`` values each generator supports today is
+tabulated in ``docs/cli/layout-plan.md`` ("Topology support") and encoded
+in :data:`klayout_tools.layout_plan_groups._GENERATOR_TOPOLOGY_SUPPORT`.
+A declared topology the named generator does not support raises
+:class:`LayoutPlanError` (exit ``1``), never a ``warnings[]`` note.
 """
 
 from __future__ import annotations
@@ -215,10 +132,11 @@ class LayoutPlanUsageError(LayoutPlanError):
 
 
 def exit_code_for(exc: LayoutPlanError) -> int:
-    """Map a raised :class:`LayoutPlanError` to the exit code a caller
-    (e.g. a future CLI wrapper) should use: ``2`` for
-    :class:`LayoutPlanUsageError`, ``1`` for any other
-    :class:`LayoutPlanError`.
+    """Map a raised :class:`LayoutPlanError` to the exit code a Python
+    caller should use: ``2`` for :class:`LayoutPlanUsageError`, ``1`` for
+    any other :class:`LayoutPlanError`. The shipped ``klt layout-plan
+    execute`` verb does not use this split -- it reports either class as
+    exit ``1`` and leaves ``2`` to argparse.
     """
     return 2 if isinstance(exc, LayoutPlanUsageError) else 1
 
