@@ -786,13 +786,8 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
 
       - name: cargo test
-        # The engine's own unit tests (liberty tokenizer, netlist parser,
-        # timing-graph propagation). Issue #925 integrated this crate
-        # without touching its numerics, so these must keep passing
-        # unmodified. NLDM bilinear-interpolation coverage moved to
-        # `native/nldm-interp`'s own `cargo test` (issue #2272, the
-        # `native-techmap` job below) when this crate's `nldm.rs` became a
-        # thin re-export of that shared crate.
+        # Exercises timing extraction, the netlist parser, and timing propagation.
+        # The native-techmap job also runs the shared Liberty and NLDM crate tests.
         run: cargo test
 
       - name: Set up uv
@@ -843,7 +838,7 @@ jobs:
         working-directory: .
         run: |
           uv run --frozen --extra dev --group statime pytest \
-            tests/test_sta.py tests/test_sta_corpus.py \
+            tests/test_sta.py tests/test_sta_corpus.py native/statime/tests/ \
             -v --capture=tee-sys
 
       - name: Smoke-test the pyo3 boundary end to end
@@ -952,6 +947,18 @@ jobs:
 
       - name: cargo test (nldm-interp)
         working-directory: native/nldm-interp
+        run: cargo test
+
+      - name: cargo fmt --check (liberty-parse)
+        working-directory: native/liberty-parse
+        run: cargo fmt --check
+
+      - name: cargo clippy (liberty-parse)
+        working-directory: native/liberty-parse
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: cargo test (liberty-parse)
+        working-directory: native/liberty-parse
         run: cargo test
 
   native-wave:

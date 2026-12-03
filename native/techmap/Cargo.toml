@@ -28,6 +28,7 @@ name = "klt_techmap_native"
 path = "src/lib.rs"
 
 [dependencies]
+klt-liberty-parse = { path = "../liberty-parse" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Shared bilinear-interpolation core, extracted (issue #2272) from

@@ -22,6 +22,7 @@ shipped `klt` verb — its own `pyproject.toml` reached from the top-level
 | [`techmap/`](techmap/) | `klt-techmap-native` | `klt techmap` (Liberty-driven technology mapping, standalone binary invoked as a subprocess) | Standalone binary + library — not (yet) folded into a `pyo3` extension |
 | [`wave/`](wave/) | `klt-wave-native` | `klt wave build` / `klt wave query` (VCD/FST waveform store build + query; standalone `klt-wave` binary invoked as a subprocess) | Standalone binary crate — no `pyo3`/dependency-group wiring (issues #1599/#1600) |
 | [`legalize/`](legalize/) | `klt-legalize-native` | Nothing shipped — an Abacus-style standard-cell row legalizer spike | **No-go** verdict (issue #784); kept as the spike's own artifact, not wired into `klt place-and-route`/`klt par` |
+| [`liberty-parse/`](liberty-parse/) | `klt-liberty-parse` | Liberty grammar, unit conversion, timing arc classification, and NLDM table decoding for `statime/` and `techmap/` | Internal library with no dependencies |
 | [`nldm-interp/`](nldm-interp/) | `klt-nldm-interp` | Not a `klt` CLI verb — shared liberty NLDM bilinear-interpolation core, consumed as a path dependency by `statime/` and `techmap/` | Internal library crate (issue #2272, extracted from a near-verbatim fork between `statime/` and `techmap/`); no `pyo3`, no dependency-group wiring |
 
 ## Building
@@ -84,5 +85,5 @@ Measured on Linux (x86_64, cargo 1.97.1) for `mom/`:
 maturin-installed extension module 0.64 MiB → 3.44 MiB, with an incremental
 release rebuild going from ~4.3 s to ~4.8 s.
 
-`nldm-interp/` has no `[profile.release]` of its own on purpose: it is a path
-dependency compiled under whichever parent crate is being built.
+The internal libraries `liberty-parse/` and `nldm-interp/` inherit the
+release profile of the engine that builds them.
