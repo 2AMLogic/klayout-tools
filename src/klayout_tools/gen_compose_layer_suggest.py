@@ -51,7 +51,8 @@ import copy
 import os
 import shutil
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
+from functools import partial
 from typing import Any, NamedTuple
 
 from ._jsonnum import is_int
@@ -74,7 +75,11 @@ _STATUS_BUDGET_EXHAUSTED = "budget_exhausted"
 
 
 def compose_with_layer_suggestions(
-    request: dict[str, Any], variant: str, request_dir: str | None = None
+    request: dict[str, Any],
+    variant: str,
+    request_dir: str | None = None,
+    *,
+    interface_labels: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Run ``request``'s composition as a per-net layer-role search (#1962).
 
@@ -90,6 +95,7 @@ def compose_with_layer_suggestions(
     """
     from .gen_compose import compose  # deferred: gen_compose imports this module
 
+    compose_trial = partial(compose, interface_labels=interface_labels)
     connectivity = _validated_connectivity(request)
     budget = _parse_budget(
         request["routing"].get("suggest_layers_budget", DEFAULT_SUGGESTION_BUDGET)
@@ -102,7 +108,7 @@ def compose_with_layer_suggestions(
         staged = _assignment_request(
             request, (), (), (), os.path.join(scratch, "baseline.gds")
         )
-        report = _trial_report(staged, request_dir, compose)
+        report = _trial_report(staged, request_dir, compose_trial)
         baseline = (
             report if isinstance(report, GenComposeError) else report["unrouted_nets"]
         )
@@ -115,7 +121,7 @@ def compose_with_layer_suggestions(
         # Nothing to fix: the request already routes every net exactly as
         # written, so the answer is the empty mapping -- never a search.
         return _with_suggestions(
-            compose(plain, request_dir),
+            compose_trial(plain, request_dir),
             {
                 "status": _STATUS_RESOLVED,
                 "assignments": {},
@@ -146,7 +152,7 @@ def compose_with_layer_suggestions(
         roles,
         budget,
         baseline if isinstance(baseline, list) else [],
-        compose,
+        compose_trial,
     )
     common = {
         "nets_searched": len(searchable),
@@ -159,7 +165,7 @@ def compose_with_layer_suggestions(
         # Re-run the winning assignment once at the caller's own output
         # path, so the returned report and the written GDS are exactly what
         # replaying the suggestion through the ordinary command produces.
-        final = compose(
+        final = compose_trial(
             _assignment_request(request, searchable, roles, search.winner),
             request_dir,
         )
@@ -183,7 +189,7 @@ def compose_with_layer_suggestions(
         "connectivity[].layer_role values by hand"
     )
     return _with_suggestions(
-        compose(plain, request_dir),
+        compose_trial(plain, request_dir),
         {
             "status": _STATUS_CONFLICT
             if search.covered_space

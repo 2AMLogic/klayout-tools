@@ -356,8 +356,8 @@ def test_candidate_read_error_propagates(tmp_path, pdk_root, monkeypatch):
     )
     original = gen_compose.compose
 
-    def remove_after_baseline(request, request_dir=None):
-        baseline = original(request, request_dir)
+    def remove_after_baseline(request, request_dir=None, *, interface_labels=None):
+        baseline = original(request, request_dir, interface_labels=interface_labels)
         Path(reports["bw"]["gds_path"]).unlink()
         return baseline
 

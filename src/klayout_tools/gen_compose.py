@@ -2929,7 +2929,7 @@ def compose(
     routing = request.get("routing") or {}
     if _layer_suggest.suggestions_enabled(routing):
         return _layer_suggest.compose_with_layer_suggestions(
-            request, pdk_info["variant"], request_dir
+            request, pdk_info["variant"], request_dir, interface_labels=interface_labels
         )
     routing = _layer_suggest.ordinary_routing(routing)
     landing_pad_override_um = None
