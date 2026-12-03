@@ -101,6 +101,7 @@ The `pdk` verb discovers and resolves an installed PDK, and answers queries agai
 - **pdk_cells** (`pdk_cells.py`): Standard-cell library device-flavor/voltage-domain queries and Liberty-corner resolution (`klt pdk cells`); split out of `pdk.py` per issue #1884
 - **pdk_pcell** (`pdk_pcell.py`): Reaches a resolved PDK's own shipped KLayout PyCell libraries (`klt pdk pcell-check`, issue #1535)
 - **pdk_stackup** (`pdk_stackup.py`): Normalized PDK cross-section/stackup dump (`klt pdk stackup`, issue #1609)
+- **pdk_asap7_models** (`pdk_asap7_models.py`): Pinned acquisition of the ASAP7 RVT/TT Verilog cell models — the pin table, SHA-256 verification and the published descriptor root (`klt pdk asap7-models`, issue #8772)
 
 `pdk_models.py` is **not** part of this split — it's a genuine cross-verb shared module (imported by `extract`, `lvs`, `sim`, `gen_layer_params`, and others), not `pdk`-exclusive code.
 

@@ -55,6 +55,20 @@ def _print_check_text(report: dict) -> None:
     _print_compatibility_text(report)
 
 
+def _print_asap7_models_text(report: dict) -> None:
+    print(f"root: {report['root']}")
+    print(f"variant: {report['variant']}")
+    print(f"cell_library: {report['cell_library']}")
+    print(f"revision: {report['revision']}")
+    models = report["models"]
+    print(
+        f"models: {len(models)} "
+        f"({report['fetched']} fetched, {report['cached']} cached)"
+    )
+    for model in models:
+        print(f"  {model['path']}  {model['sha256']}  [{model['status']}]")
+
+
 def _print_compatibility_text(report: dict) -> None:
     """Render the ``compatibility`` status; warn on stderr for mismatch or
     unknown (warning-only, issue #2759 -- never changes the exit code)."""
