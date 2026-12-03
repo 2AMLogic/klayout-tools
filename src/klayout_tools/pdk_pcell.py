@@ -61,13 +61,14 @@ contract-first rule (``docs/json-contract.md``).
 
 from __future__ import annotations
 
-import importlib
 import os
 import sys
 from dataclasses import dataclass
+from threading import RLock
 from typing import TYPE_CHECKING, Any
 
 from ._layout import write_layout
+from ._pdk_pcell_registration import load_package, observe_package_imports
 from .gen import PARAM_TYPE_NAMES, GenError, coerce_param
 from .pdk import (
     _PCELL_SHIM_ROOTS,
@@ -81,8 +82,6 @@ from .pdk_output_dbu import resolve_output_dbu
 from .pdk_pcell_checks import check_pcell_variant
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
-    from types import ModuleType
-
     import klayout.db as kdb
 
 #: Bumped only on a non-additive (breaking) change to this module's response
@@ -171,9 +170,8 @@ _VENDOR_COMPAT_SHIMS: dict[str, _VendorCompatShim] = {
 #: Only a directory's first load reveals new names in KLayout's global registry.
 _LOAD_MEMO: dict[str, tuple[list[dict[str, Any]], list[dict[str, Any]]]] = {}
 
-#: Each imported module gets one registration pass. Retain constructor errors
-#: so another variant can render its own diagnostic without running vendor code.
-_PACKAGE_REGISTRATION: dict[ModuleType, BaseException | None] = {}
+# Directory scans share sys.path, Python modules and the KLayout registry.
+_LOAD_LOCK = RLock()
 
 
 class PdkPCellError(GenError):
@@ -481,78 +479,54 @@ def _load_libraries(
     ``cells``). Run the fallback only for packages that have yet to register.
     """
     memo_key = os.path.abspath(lib_dir)
-    memoized = _LOAD_MEMO.get(memo_key)
-    if memoized is not None:
-        return memoized
+    with _LOAD_LOCK:
+        if memo_key not in _LOAD_MEMO:
+            _LOAD_MEMO[memo_key] = _scan_libraries(memo_key)
+        return _LOAD_MEMO[memo_key]
 
+
+def _scan_libraries(lib_dir: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     import klayout.db as kdb
 
     # Keep the directory on sys.path, as the vendor autoload macro does.
     # A PCell may import another module later, when it produces geometry.
-    if memo_key not in sys.path:
-        sys.path.insert(0, memo_key)
+    if lib_dir not in sys.path:
+        sys.path.insert(0, lib_dir)
 
     loaded: list[dict[str, Any]] = []
     unavailable: list[dict[str, Any]] = []
-    packages = _pcell_packages_in(memo_key)
-    for package in packages:
-        package_dir = os.path.join(memo_key, package)
-        _apply_sys_path_hint(memo_key, package)
-        before = set(kdb.Library.library_names())
-        before_ids = set(kdb.Library.library_ids())
-        pending_packages = {name for name in packages if name not in sys.modules}
-        try:
-            module = importlib.import_module(package)
-        except Exception as exc:  # - reported, never re-raised
-            unavailable.append(_unavailable_entry(package, exc, package_dir, memo_key))
-            continue
+    packages = _pcell_packages_in(lib_dir)
+    with observe_package_imports(lib_dir, kdb) as imported_ids:
+        for package in packages:
+            package_dir = os.path.join(lib_dir, package)
+            _apply_sys_path_hint(lib_dir, package)
+            before = set(kdb.Library.library_names())
+            try:
+                failure = load_package(package, kdb, imported_ids)
+            except Exception as exc:  # vendor import failed
+                unavailable.append(
+                    _unavailable_entry(package, exc, package_dir, lib_dir)
+                )
+                continue
+            if failure is not None:
+                unavailable.append(
+                    _unavailable_entry(package, failure, package_dir, lib_dir)
+                )
 
-        failure = _finish_package_registration(
-            module, pending_packages, before_ids, kdb
-        )
-        if failure is not None:
-            unavailable.append(
-                _unavailable_entry(package, failure, package_dir, memo_key)
-            )
-
-        new_names = set(kdb.Library.library_names()) - before
-        for name in sorted(new_names):
-            handle = kdb.Library.library_by_name(name)
-            if handle is not None:
-                loaded.append({"library": name, "package": package, "handle": handle})
+            new_names = set(kdb.Library.library_names()) - before
+            for name in sorted(new_names):
+                handle = kdb.Library.library_by_name(name)
+                if handle is not None:
+                    loaded.append(
+                        {"library": name, "package": package, "handle": handle}
+                    )
 
     # A later package's registration may have replaced an earlier library of
     # the same name; re-resolve so no destroyed handle is handed out.
     loaded = _reresolve_handles(loaded, kdb)
 
     loaded.sort(key=lambda entry: entry["library"])
-    _LOAD_MEMO[memo_key] = (loaded, unavailable)
     return loaded, unavailable
-
-
-def _finish_package_registration(
-    module: ModuleType, pending_packages: set[str], before_ids: set[int], kdb: Any
-) -> BaseException | None:
-    """Run the fallback only if this package still needs to register."""
-    after_import = set(kdb.Library.library_ids())
-    for lib_id in after_import - before_ids:
-        # An importer can also define its own, as-yet-unconstructed libraries.
-        # Attribute a sibling's import side effect to the package defining the
-        # concrete library. Native or third-party classes belong to the importer.
-        handle = kdb.Library.library_by_id(lib_id)
-        owner = type(handle).__module__.partition(".")[0]
-        registered = (
-            sys.modules.get(owner, module) if owner in pending_packages else module
-        )
-        _PACKAGE_REGISTRATION[registered] = None
-
-    if module not in _PACKAGE_REGISTRATION:
-        failure = _instantiate_library_classes(module, module.__name__, kdb)
-        if failure is not None and not set(kdb.Library.library_ids()) - after_import:
-            _PACKAGE_REGISTRATION[module] = failure.with_traceback(None)
-        else:
-            _PACKAGE_REGISTRATION[module] = None
-    return _PACKAGE_REGISTRATION[module]
 
 
 def _reresolve_handles(loaded: list[dict[str, Any]], kdb: Any) -> list[dict[str, Any]]:
@@ -591,47 +565,6 @@ def _apply_sys_path_hint(lib_dir: str, package: str) -> None:
     hint_path = os.path.join(lib_dir, *shim.sys_path_hint)
     if hint_path not in sys.path:
         sys.path.insert(0, hint_path)
-
-
-def _instantiate_library_classes(
-    module: Any, package: str, kdb: Any
-) -> BaseException | None:
-    """Instantiate the package's ``pya.Library`` subclasses that have yet to register.
-
-    Only called when importing the package registered nothing by itself. The
-    vendor's own ``__init__`` does the registering -- klt just constructs the
-    class the vendor exported, exactly as the PDK's own autoload macro does
-    (sky130A's ``sky130_pcells.lym``: ``from cells import sky130`` then
-    ``sky130()``).
-
-    Restricted to classes *defined by* this package (``__module__`` inside it)
-    so a class merely re-exported from a sibling package is not registered
-    twice under two different owners. Returns the first exception raised by a
-    vendor constructor, or ``None``; a failure never aborts the remaining
-    classes.
-    """
-    prefix = f"{package}."
-    failure: BaseException | None = None
-    for value in list(vars(module).values()):
-        if not isinstance(value, type) or not issubclass(value, kdb.Library):
-            continue
-        if value is kdb.Library:
-            continue
-        origin = getattr(value, "__module__", "")
-        if origin != package and not origin.startswith(prefix):
-            continue
-        # Reconstructing a sibling's or another variant's live library destroys
-        # its handle. KLayout retains the concrete Python class on that handle.
-        if any(
-            type(kdb.Library.library_by_id(lib_id)) is value
-            for lib_id in kdb.Library.library_ids()
-        ):
-            continue
-        try:
-            value()
-        except Exception as exc:  # - reported, never re-raised
-            failure = failure or exc
-    return failure
 
 
 def _unavailable_entry(

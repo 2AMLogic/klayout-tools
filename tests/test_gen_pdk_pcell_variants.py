@@ -139,6 +139,56 @@ def _variants_with_registration(tmp_path, registration):
     return root, variant_d, package, library
 
 
+@pytest.fixture
+def native_siblings(tmp_path):
+    library = _unique("native_library")
+    root, variant_d, package, unused = _variants_with_registration(
+        tmp_path,
+        "def register_native():\n"
+        "    lib = pya.Library()\n"
+        "    lib.layout().register_pcell('ToyBox', ToyBox())\n"
+        f"    lib.register({library!r})\n"
+        "register_native()",
+    )
+    wrapper = _unique("aaa_wrapper")
+    missing = _unique("missing_dependency")
+    _write_package(
+        variant_d,
+        wrapper,
+        f"import {package}\n"
+        "import pya\n\n"
+        "class WrapperLibrary(pya.Library):\n"
+        "    def __init__(self):\n"
+        f"        import {missing}\n",
+    )
+    shutil.copytree(variant_d, root / "gf180mcuA")
+    return root, library, unused, wrapper, missing
+
+
+def test_native_sibling_keeps_wrapper_diagnostic_and_live_handle(
+    tmp_path, native_siblings
+):
+    root, library, _, wrapper, missing = native_siblings
+    _generate(root, "gf180mcuD", library, "ToyBox", tmp_path / "first.gds")
+    with pytest.raises(PdkPCellError, match=missing) as excinfo:
+        _generate(root, "gf180mcuA", library, "ToyBox", tmp_path / "a.gds")
+    assert wrapper in str(excinfo.value)
+    listing = list_pdk_pcells(variant="gf180mcuA", root=str(root))
+    assert listing["libraries"] == []
+    assert [
+        (u["package"], u["missing_dependency"]) for u in listing["unavailable"]
+    ] == [(wrapper, missing)]
+    _generate(root, "gf180mcuD", library, "ToyBox", tmp_path / "second.gds")
+    _assert_box_gds(tmp_path / "second.gds", "ToyBox")
+
+
+def test_native_sibling_leaves_its_unused_library_unregistered(native_siblings):
+    root, library, unused, _, _ = native_siblings
+    listing = list_pdk_pcells(variant="gf180mcuD", root=str(root))
+    assert [entry["library"] for entry in listing["libraries"]] == [library]
+    assert unused not in kdb.Library.library_names()
+
+
 @pytest.mark.parametrize(
     "imported_by_sibling", [False, True], ids=["direct", "sibling"]
 )
