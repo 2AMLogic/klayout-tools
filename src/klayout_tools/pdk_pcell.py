@@ -76,8 +76,8 @@ from .pdk import (
     _pcell_packages_in,
     _pcell_search_dirs,
     find_pdk,
-    resolve_pdk_dbu,
 )
+from .pdk_output_dbu import resolve_output_dbu
 from .pdk_pcell_checks import check_pcell_variant
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -87,9 +87,9 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 #: JSON shapes -- see docs/json-contract.md.
 SCHEMA_VERSION = 1
 
-#: Fallback database unit (um) when the resolved PDK's tech LEF does not
-#: declare one -- the same 0.001 every built-in generator's ``_GeneratorSpec``
-#: carries (see :func:`klayout_tools.gen._produce`).
+#: Fallback database unit (um) when the resolved PDK's **stream** dbu does not
+#: resolve (no family requirement, no readable tech-LEF ``DATABASE MICRONS``)
+#: -- the same 0.001 every built-in generator's ``_GeneratorSpec`` carries.
 _FALLBACK_DBU_UM = 0.001
 
 #: PCell parameter types this module can accept a request value for. KLayout
@@ -890,8 +890,8 @@ def _produce_pdk_pcell(
     validate the variant -- KLayout swallows a vendor ``produce`` failure
     and leaves an unnamed cell (issue #5936). Otherwise identical in shape
     to klt's own ``_produce``: resolve the declaration, ``add_pcell_variant``,
-    insert into a fresh top cell; the dbu comes from the PDK's tech LEF (a
-    `klt gen-compose` precondition). See :mod:`klayout_tools.pdk_pcell_checks`.
+    insert into a fresh top cell at the PDK's required **stream** dbu (#8845;
+    a `klt gen-compose` precondition). See :mod:`klayout_tools.pdk_pcell_checks`.
     """
     import klayout.db as kdb
 
@@ -917,7 +917,7 @@ def _produce_pdk_pcell(
     )
 
     layout = kdb.Layout()
-    layout.dbu = resolve_pdk_dbu(pdk_info) or _FALLBACK_DBU_UM
+    layout.dbu = resolve_output_dbu(pdk_info) or _FALLBACK_DBU_UM
     _apply_tkinter_workaround(entry["package"])
     try:
         variant = layout.add_pcell_variant(handle, declaration.id(), values)
