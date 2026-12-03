@@ -18,9 +18,10 @@ import klayout.db as kdb
 import pytest
 
 from klayout_tools import gen_compose_landing_pads as pads
-from klayout_tools.gen_compose import _VIA_LANDING_SIZE_UM
+from klayout_tools.gen_compose import _VIA_LANDING_SIZE_UM, compose
 from klayout_tools.gen_compose_routing import drawn_leg_footprint_region
 from test_gen_compose import _isolate as _isolate
+from test_gen_compose_pad_block_contact import _cell_strip_request
 
 _MET1 = (68, 20)
 _MET2 = (69, 20)
@@ -160,6 +161,47 @@ def test_spacing_pitch_is_measured_from_the_drawn_pad():
     # against 0.32 + 0.14 = 0.46um needed.
     assert "sits 0.41um (terminal pitch, centre-to-centre)" in reason
     assert "needs >= 0.46um of terminal pitch" in reason
+
+
+@pytest.mark.parametrize("pinned", [False, True], ids=["automatic", "pinned-met1"])
+def test_pad_spacing_retries_on_met2_unless_the_net_pins_met1(tmp_path, pinned):
+    strip = (0, 0, 1, 0.14)
+    specs = {
+        "a1": (_MET1, strip, (1, 0.07), 0, (3, 5.35)),
+        "a2": (_MET1, strip, (0, 0.07), 180, (14, 5.35)),
+        "b1": (_MET2, strip, (1, 0.07), 0, (9, 4.93)),
+        "b2": (_MET2, strip, (0, 0.07), 180, (24, 4.93)),
+    }
+    nets = [
+        {
+            "net": "A",
+            "pins": [{"block": "a1", "port": "P"}, {"block": "a2", "port": "P"}],
+        },
+        {
+            "net": "B",
+            "pins": [{"block": "b1", "port": "P"}, {"block": "b2", "port": "P"}],
+        },
+    ]
+    if pinned:
+        nets[1]["layer_role"] = "metal2"  # sky130A met1
+    request = _cell_strip_request(tmp_path, specs, nets)
+    # B's pad rounds to 0.422um. Its top edge at 5.211um leaves only
+    # 0.139um to A's met1 backbone, one DBU short of met1.space.1.
+    request["routing"]["landing_pad_size_um"] = 0.421
+    result = compose(request, request_dir=str(tmp_path))
+    if pinned:
+        assert result["unrouted_nets"] == ["B"]
+        reason = result["nets"][1]["legs"][0]["reason"]
+        assert "0.422um square at (10, 5) on layer (68, 20)" in reason
+        assert "sits 0.561um (terminal pitch, centre-to-centre)" in reason
+    else:
+        assert result["unrouted_nets"] == [], result["nets"][1]["legs"][0]["reason"]
+        layout = kdb.Layout()
+        layout.read(request["options"]["output"])
+        met2_shapes = layout.cell("top").shapes(layout.layer(*_MET2))
+        assert [s.bbox() for s in met2_shapes.each() if s.is_path()] == [
+            kdb.Box(10000, 4930, 24000, 5070)
+        ]
 
 
 @pytest.mark.parametrize(

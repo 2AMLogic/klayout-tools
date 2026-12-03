@@ -58,10 +58,9 @@ from .gen_compose_plane_change import RouteConflict, _leg_conflict_reason
 
 #: Rejection-reason fragments a higher plane can lift. The #1895 far-side
 #: ("from behind") family and the block-interior crossings come from
-#: ``gen_compose_routing._obstacle_rejection_reason``; the three
-#: already-routed-net fragments from ``gen_compose_pad_conflicts`` -- the
-#: route-vs-route gate ``route_bundle()`` itself runs. The pad-contact marker
-#: covers a landing pad touching another net's block on the current plane.
+#: ``gen_compose_routing._obstacle_rejection_reason``. The route and pad
+#: conflicts come from ``gen_compose_pad_conflicts``, including a landing
+#: pad touching another net's block on the current plane.
 #:
 #: The self-net classes (``#433``'s pad footprint, ``#453``'s degenerate
 #: same-facing jog and drawn-metal overlap, ``#1527``'s own-block escape,
@@ -93,6 +92,7 @@ _CLIMBABLE_REASON_MARKERS = (
     "still crossed a placed block",
     "crosses already-routed net",
     "overlaps already-routed net",
+    "(terminal pitch, centre-to-centre) from already-routed net",
     "shares a conductive edge with already-routed net",
     "shares a conductive corner with already-routed net",
     "a pad touches a block hosting no pin of its net",
