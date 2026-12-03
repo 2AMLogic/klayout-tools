@@ -172,6 +172,9 @@ def _script(path, body):
         ("echo 'KLayout 0.30.14' >&2", "0.30.14"),  # stderr is scanned too
         ("echo 'KLayout 0.30.14'; exit 2", None),  # non-zero exit is rejected
         ("echo 'no version here'", None),
+        (r"printf '\377' >&2; exit 2", None),
+        (r"echo 'KLayout 0.30.12'; printf '\377' >&2", "0.30.12"),
+        (r"printf '\377' >&2", None),
     ],
 )
 def test_every_probe_answers_what_engine_klayout_records(
