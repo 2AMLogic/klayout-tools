@@ -252,6 +252,66 @@ def test_quoted_or_escaped_port_keeps_global_internal(tmp_path, pdk_root, token,
     assert all(pin["labelled"] for pin in response["pins"])
 
 
+def test_non_ascii_port_name_keeps_global_internal(tmp_path, pdk_root):
+    netlist = ".global S3\n" + _MIXED_CASE_NETLIST.replace("d1", "µé")
+    request = _gate_rail_request(tmp_path, pdk_root, netlist)
+    response = execute_layout_plan_document(request, request_dir=str(tmp_path))
+
+    assert response["unrouted_nets"] == []
+    assert _top_texts(response["gds_path"]) == {"Vbias": 1, "µé": 1, "D2": 1, "d3": 1}
+    assert {pin["net"] for pin in response["pins"]} == {"VBIAS", "µÉ", "D2", "D3"}
+
+
+@pytest.mark.parametrize("selection", ["circuit", "library"])
+def test_mass_does_not_use_sharp_s_header(tmp_path, pdk_root, selection):
+    if selection == "circuit":
+        netlist = '.subckt "Maß" d1\n.ends\n' + _MIXED_CASE_NETLIST.replace(
+            "gate_rail", "MASS"
+        )
+        top = "mass"
+    else:
+        (tmp_path / "corners.lib").write_text(
+            '.lib "Maß"\n.subckt gate_rail d1\n.ends\n.endl\n'
+            f".lib mass\n{_MIXED_CASE_NETLIST}.endl\n"
+        )
+        netlist = '.lib "corners.lib" MASS\n'
+        top = "gate_rail"
+    request = _gate_rail_request(tmp_path, pdk_root, netlist)
+    request["netlist"]["top"] = top
+    response = execute_layout_plan_document(request, request_dir=str(tmp_path))
+
+    assert response["unrouted_nets"] == []
+    assert _top_texts(response["gds_path"]) == dict.fromkeys(_DECLARED_PORTS, 1)
+    assert {pin["net"] for pin in response["pins"]} == set(_SPELLING)
+
+
+@pytest.mark.parametrize(
+    ("token", "label"),
+    [(r'"Volt\" A"', 'Volt" A'), (r"'Bus\' A'", "Bus' A"), (r'"End\\"', "End\\")],
+)
+def test_escaped_quotes_after_parameter_keep_port_spelling(
+    tmp_path, pdk_root, token, label
+):
+    netlist = _MIXED_CASE_NETLIST.replace("d1", token).replace(
+        ".subckt gate_rail Vbias", ".subckt gate_rail Vbias w=1"
+    )
+    request = _gate_rail_request(tmp_path, pdk_root, netlist)
+    del request["netlist"]["top"]  # KLayout specializes the circuit for w=1.
+    response = execute_layout_plan_document(request, request_dir=str(tmp_path))
+
+    assert response["unrouted_nets"] == []
+    assert _top_texts(response["gds_path"]) == {label: 1, "Vbias": 1, "D2": 1, "d3": 1}
+
+
+def test_final_port_spelling_after_a_similarly_named_parameter(tmp_path, pdk_root):
+    netlist = _MIXED_CASE_NETLIST.replace("D2 d3\n", "D2 D3value = 1 d3\n")
+    request = _gate_rail_request(tmp_path, pdk_root, netlist)
+    del request["netlist"]["top"]
+    response = execute_layout_plan_document(request, request_dir=str(tmp_path))
+
+    assert _top_texts(response["gds_path"]) == dict.fromkeys(_DECLARED_PORTS, 1)
+
+
 def test_colliding_routing_keys_are_reported_before_writing_gds(tmp_path, pdk_root):
     netlist = _MIXED_CASE_NETLIST.replace("d1", "Out.A").replace("D2", "Out_A")
     request = _gate_rail_request(tmp_path, pdk_root, netlist)

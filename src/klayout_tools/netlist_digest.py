@@ -85,12 +85,14 @@ from typing import TYPE_CHECKING, Any
 
 from ._spice_tokens import split_spice_tokens
 from .extract_base import spice_safe_net_name
+from .netlist_normalize_scan import spice_name_key
 
 if TYPE_CHECKING:
     import klayout.db as kdb
 
 #: KLayout appends (PARAM=value,...) to a specialized circuit's source name.
 _PARAMETER_SUFFIX = re.compile(r"\([^(),=]+=.*\)")
+_ASSIGNMENT = re.compile(r"\w+\s*=", re.ASCII)
 
 
 def _header_port_tokens(
@@ -99,13 +101,13 @@ def _header_port_tokens(
     reader: kdb.NetlistSpiceReaderDelegate,
 ) -> list[str] | None:
     """Recover the selected header's positional tokens in their original case."""
-    wanted = circuit_name.upper()
+    wanted = spice_name_key(circuit_name)
     # An exact declaration can itself look like a parameter specialization.
     # Defer prefix matches until the includes and active library sections
     # have been searched. Keep the longest literal name before a suffix.
     specialized: dict[str, str] = {}
     for token, fields in headers:
-        name = reader.translate_net_name(token.upper())
+        name = spice_name_key(reader.translate_net_name(token))
         if name == wanted:
             return _source_port_tokens(fields, reader)
         if wanted.startswith(name) and _PARAMETER_SUFFIX.fullmatch(wanted[len(name) :]):
@@ -129,11 +131,14 @@ def _source_port_tokens(
         while pos < len(fields) and fields[pos].isspace():
             pos += 1
         token = fields[pos : pos + len(field)]
-        if token.upper() != field:
+        if _ASSIGNMENT.match(fields, pos) or spice_name_key(token) != field:
             # With assignments between ports the positional fields are no
-            # longer a prefix. Recover exact token spellings where available,
+            # longer a prefix. Even the assignment's name can match a later
+            # port. Recover exact token spellings where available,
             # keeping KLayout's positional list as the interface in all cases.
-            source = {t.upper(): t for t in reversed(split_spice_tokens(fields))}
+            source = {
+                spice_name_key(t): t for t in reversed(split_spice_tokens(fields))
+            }
             return [source.get(name, name) for name in positional]
         ports.append(token)
         pos += len(field)
@@ -158,7 +163,7 @@ def _port_spellings(
     pins = {pin.name(): pin for pin in circuit.each_pin()}
     spellings: dict[str, str] = {}
     for token in tokens:
-        pin = pins.get(reader.translate_net_name(token.upper()))
+        pin = pins.get(reader.translate_net_name(spice_name_key(token)))
         if pin is None:
             return None
         net = circuit.net_for_pin(pin.id())

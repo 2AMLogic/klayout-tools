@@ -21,7 +21,7 @@ from ._spice_text import fold_spice_continuations
 _QUOTED = r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')"""
 _SUBCKT_RE = re.compile(
     rf"^\s*\.subckt\s+({_QUOTED}|[a-zA-Z0-9_.:,!+$/&\\#\[\]|<>]+)\s*(.*)$",
-    re.IGNORECASE,
+    re.IGNORECASE | re.ASCII,
 )
 _INCLUDE_LINE_RE = re.compile(r"^(\s*\.(?:include|inc)\s+)(\S.*?)\s*$", re.IGNORECASE)
 _LIB_ARG = rf"({_QUOTED}|[^\s;*]+)"
@@ -29,6 +29,19 @@ _LIB_LINE_RE = re.compile(
     rf"^\s*\.lib\s+{_LIB_ARG}(?:\s+{_LIB_ARG})?\s*(?:[;*].*)?$", re.IGNORECASE
 )
 _ENDL_RE = re.compile(r"^\s*\.endl(?:\s|$)", re.IGNORECASE)
+
+
+def spice_name_key(name: str) -> str:
+    """KLayout's case-insensitive identifier key (e.g. Maß → MAß, été → ÉTÉ)."""
+    if name.isascii():
+        return name.upper()
+    # The SPICE reader uses KLayout's Unicode case table. Bind the name as
+    # data so quotes and backslashes in it are preserved.
+    from klayout.tl import ExpressionContext
+
+    context = ExpressionContext()
+    context.var("name", name)
+    return str(context.eval("upcase(name)"))
 
 
 def defined_subckt_names(text: str) -> set[str]:
@@ -92,7 +105,7 @@ def _scan_subckt_headers(
         arguments = _lib_arguments(line)
         if arguments is not None and len(arguments) == 1:
             enclosing.append(active)
-            active = arguments[0].upper() == section
+            active = spice_name_key(arguments[0]) == section
         elif _ENDL_RE.match(line):
             active = enclosing.pop() if enclosing else read_unsectioned
         elif not active:
@@ -105,7 +118,11 @@ def _scan_subckt_headers(
         elif arguments is not None and len(arguments) == 2:
             # The two-argument form selects a section of another file.
             children.append(
-                (_include_path(base_dir, arguments[0]), arguments[1].upper(), False)
+                (
+                    _include_path(base_dir, arguments[0]),
+                    spice_name_key(arguments[1]),
+                    False,
+                )
             )
     return headers, children
 

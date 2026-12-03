@@ -416,14 +416,16 @@ def test_port_spelling_follows_nested_include_in_selected_library_section(
     }
 
 
-def test_quoted_and_unquoted_parentheses_identify_different_headers(tmp_path):
-    # The adjacent parentheses in the bare header start its first port.
+@pytest.mark.parametrize("suffix", ["(rail)", "ſ"])
+def test_quoted_and_unquoted_circuit_names_identify_different_headers(tmp_path, suffix):
+    # The suffix in the bare header starts its first port. This includes ſ,
+    # which Python's Unicode-aware [a-z] matches when ignoring case.
     # Both declarations are valid together and their remaining ports overlap.
     path = _write(
         tmp_path / "names.spice",
-        '.subckt gate(rail) d1\n.ends\n.subckt "gate(rail)" d1 Out\n.ends\n',
+        f'.subckt gate{suffix} d1\n.ends\n.subckt "gate{suffix}" d1 Out\n.ends\n',
     )
-    for top, ports in [("gate", {"(rail)", "d1"}), ("gate(rail)", {"d1", "Out"})]:
+    for top, ports in [("gate", {suffix, "d1"}), (f"gate{suffix}", {"d1", "Out"})]:
         digest = build_netlist_digest(path, top=top)
         assert {n["port_name"] for n in digest["nets"]} == ports
 
