@@ -499,10 +499,10 @@ The top cell's text is the block's interface and nothing else:
   upper-cases every net name, so the spelling is read from the header text
   itself, including a port continued onto a `+` line and ahead of any
   `name=value` parameters. KLayout decodes SPICE quotes and escapes, so
-  `"d1"` labels the GDS `d1`, and `\$1` labels it `$1`. A header that cannot be
-  read from the netlist file (the circuit comes from an `.include`) or whose
-  ports do not line up with the reader's pins falls back to the upper-case
-  digest name.
+  `"d1"` labels the GDS `d1`, and `\$1` labels it `$1`. Header lookup follows
+  `.include`, `.inc`, and the selected section of a `.lib` file. If the source
+  header is unavailable or its ports cannot be matched to the reader's pins,
+  labels use the upper-case digest names.
 - **Internal nets get none.** A routed net that is not a port (`RC`, `RCB` in the
   glitch-filter fixture) is still routed, and still appears in `nets[]`, but is
   not labelled: it extracts as an anonymous net and `klt lvs` matches it by

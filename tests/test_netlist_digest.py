@@ -392,19 +392,39 @@ def test_port_spelling_follows_the_selected_circuit_when_top_is_omitted(tmp_path
     }
 
 
-def test_port_spelling_is_absent_when_the_header_cannot_be_read(tmp_path):
-    # The circuit is defined in an included file, so its header is not in the
-    # file read for spelling: the digest still builds and simply carries no
-    # spelling (consumers fall back to the canonical name).
+def test_port_spelling_follows_nested_include_in_selected_library_section(tmp_path):
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    (lib / "process;corners.lib").write_text(
+        ".lib ff\n.subckt Inner Out_B\n.ends\n.endl\n"
+        ".lib tt\n.inc 'inner.spice'\n.endl\n"
+    )
     _write(
-        tmp_path / "inner.spice",
+        lib / "inner.spice",
         ".subckt Inner In_A Out_B\nM1 Out_B In_A 0 0 nfet L=0.5U W=1U\n.ends\n",
     )
-    outer = _write(tmp_path / "outer.spice", '.include "inner.spice"\n')
+    outer = _write(
+        tmp_path / "outer.spice", '.lib "lib/process;corners.lib" tt; active section\n'
+    )
     digest = build_netlist_digest(outer, top="inner")
     pins = [n for n in digest["nets"] if n["is_pin"]]
-    assert {n["name"] for n in pins} == {"IN_A", "OUT_B"}
-    assert all("port_name" not in n for n in pins)
+    assert digest["has_declared_interface"]
+    assert {n["name"]: n["port_name"] for n in pins} == {
+        "IN_A": "In_A",
+        "OUT_B": "Out_B",
+    }
+
+
+def test_quoted_and_unquoted_parentheses_identify_different_headers(tmp_path):
+    # The adjacent parentheses in the bare header start its first port.
+    # Both declarations are valid together and their remaining ports overlap.
+    path = _write(
+        tmp_path / "names.spice",
+        '.subckt gate(rail) d1\n.ends\n.subckt "gate(rail)" d1 Out\n.ends\n',
+    )
+    for top, ports in [("gate", {"(rail)", "d1"}), ("gate(rail)", {"d1", "Out"})]:
+        digest = build_netlist_digest(path, top=top)
+        assert {n["port_name"] for n in digest["nets"]} == ports
 
 
 def test_port_spelling_ignores_a_trailing_parameter_tail(tmp_path):

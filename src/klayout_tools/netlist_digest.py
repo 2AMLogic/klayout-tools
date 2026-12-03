@@ -29,9 +29,9 @@ private-symbol grant.
 plus ``"port_name"`` on a port net whose ``.subckt`` header spelling could be
 read (issue #8617): ``name`` is KLayout's upper-cased canonical key, ``port_name``
 is the header's spelling after SPICE quoting and escaping are decoded. It is absent for
-an internal net and whenever the header cannot be read from the file itself
-(a circuit pulled in through ``.include``) or its tokens do not line up with
-the circuit's pins, so a consumer falls back to ``name``.
+an internal net and whenever the source header cannot be recovered or its
+tokens do not line up with the circuit's pins. Header lookup follows SPICE
+includes and selected library sections.
 ``has_declared_interface`` records whether the header could be resolved, even
 when it declared zero ports. With a resolved header, only nets with a
 ``port_name`` are interface ports. KLayout also sets ``is_pin`` on implicit globals.
@@ -82,19 +82,16 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any
 
-from ._spice_text import fold_spice_continuations
 from ._spice_tokens import split_spice_tokens
 from ._text import read_text
 from .extract_base import spice_safe_net_name
+from .netlist_normalize_scan import iter_subckt_headers
 
 if TYPE_CHECKING:
     import klayout.db as kdb
 
-#: The circuit name can itself be quoted. Leave the port list intact for KLayout.
-_SUBCKT_HEADER = re.compile(
-    r"""^\.subckt\s+("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\S+)\s*(.*)$""",
-    re.IGNORECASE,
-)
+#: KLayout appends (PARAM=value,...) to a specialized circuit's source name.
+_PARAMETER_SUFFIX = re.compile(r"\([^(),=]+=.*\)")
 
 
 def _header_port_tokens(
@@ -104,13 +101,19 @@ def _header_port_tokens(
     text = read_text(path)
     if text is None:
         return None
-    wanted = circuit_name.split("(", 1)[0].upper()
-    # Fold before interpreting comments: a semicolon inside a quoted name
-    # is data, and KLayout reads a comment before a continuation as one tail.
-    for card in fold_spice_continuations(text.splitlines()):
-        match = _SUBCKT_HEADER.match(card.lstrip())
-        if match and reader.translate_net_name(match[1].upper()) == wanted:
-            return _source_port_tokens(match[2], reader)
+    wanted = circuit_name.upper()
+    # An exact declaration can itself look like a parameter specialization.
+    # Defer prefix matches until the includes and active library sections
+    # have been searched. Keep the longest literal name before a suffix.
+    specialized: dict[str, str] = {}
+    for token, fields in iter_subckt_headers(text, path):
+        name = reader.translate_net_name(token.upper())
+        if name == wanted:
+            return _source_port_tokens(fields, reader)
+        if wanted.startswith(name) and _PARAMETER_SUFFIX.fullmatch(wanted[len(name) :]):
+            specialized[name] = fields
+    if specialized:
+        return _source_port_tokens(specialized[max(specialized, key=len)], reader)
     return None
 
 

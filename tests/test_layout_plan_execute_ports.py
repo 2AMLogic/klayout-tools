@@ -147,6 +147,45 @@ def test_execute_labels_exactly_the_declared_ports_in_source_spelling(
 
 
 @pytest.mark.parametrize(
+    ("header_name", "parameters", "top"),
+    [
+        ('"gate(rail)"', "", "gate(rail)"),
+        ('"gate(rail)"', " w=1u", "gate(rail)(w=1u)"),
+        ('"gate(w=1u)"', "", "gate(w=1u)"),
+    ],
+)
+def test_parenthesized_circuit_uses_its_own_header(
+    tmp_path, pdk_root, header_name, parameters, top
+):
+    netlist = ".global S3\n.subckt gate d1\n.ends\n" + _MIXED_CASE_NETLIST.replace(
+        "gate_rail Vbias d1 D2 d3", f"{header_name} Vbias d1 D2 d3{parameters}"
+    )
+    request = _gate_rail_request(tmp_path, pdk_root, netlist)
+    request["netlist"]["top"] = top
+    response = execute_layout_plan_document(request, request_dir=str(tmp_path))
+
+    assert response["unrouted_nets"] == []
+    assert _top_texts(response["gds_path"]) == dict.fromkeys(_DECLARED_PORTS, 1)
+    assert {pin["net"] for pin in response["pins"]} == set(_SPELLING)
+
+
+@pytest.mark.parametrize("ports", [_DECLARED_PORTS, set()], ids=["four", "zero"])
+def test_included_interface_excludes_implicit_global(tmp_path, pdk_root, ports):
+    netlist = _MIXED_CASE_NETLIST
+    if not ports:
+        netlist = netlist.replace("gate_rail Vbias d1 D2 d3", "gate_rail")
+    (tmp_path / "inner.spice").write_text(netlist)
+    request = _gate_rail_request(
+        tmp_path, pdk_root, '.global S3\n.include "inner.spice"\n'
+    )
+    response = execute_layout_plan_document(request, request_dir=str(tmp_path))
+
+    assert response["unrouted_nets"] == []
+    assert _top_texts(response["gds_path"]) == dict.fromkeys(ports, 1)
+    assert {pin["net"] for pin in response["pins"]} == {port.upper() for port in ports}
+
+
+@pytest.mark.parametrize(
     ("token", "label"),
     [('"d1"', "d1"), (r"\$1", "$1"), ("'Bus A'", "Bus A"), ('"a;B=c,d"', "a;B=c,d")],
 )

@@ -11,14 +11,23 @@ import gzip
 import os
 import re
 import zlib
+from collections.abc import Iterator
 
 from ._spice_text import fold_spice_continuations
 
-_SUBCKT_RE = re.compile(r"^\s*\.subckt\s+(\S+)", re.IGNORECASE)
+# KLayout reads a quoted word or a bare name before parsing header arguments.
+# In particular, gate(rail) declares GATE with a port (RAIL), while
+# "gate(rail)" declares GATE(RAIL).
+_QUOTED = r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')"""
+_SUBCKT_RE = re.compile(
+    rf"^\s*\.subckt\s+({_QUOTED}|[a-zA-Z0-9_.:,!+$/&\\#\[\]|<>]+)\s*(.*)$",
+    re.IGNORECASE,
+)
 _INCLUDE_LINE_RE = re.compile(r"^(\s*\.(?:include|inc)\s+)(\S.*?)\s*$", re.IGNORECASE)
-_LIB_LINE_RE = re.compile(r"^\s*\.lib\s+(.+?)\s*$", re.IGNORECASE)
-# A `.lib` argument is a bare token or a single-/double-quoted string.
-_LIB_ARGUMENT_RE = re.compile(r'"([^"]*)"|\'([^\']*)\'|(\S+)')
+_LIB_ARG = rf"({_QUOTED}|[^\s;*]+)"
+_LIB_LINE_RE = re.compile(
+    rf"^\s*\.lib\s+{_LIB_ARG}(?:\s+{_LIB_ARG})?\s*(?:[;*].*)?$", re.IGNORECASE
+)
 _ENDL_RE = re.compile(r"^\s*\.endl(?:\s|$)", re.IGNORECASE)
 
 
@@ -56,16 +65,13 @@ def _lib_arguments(line: str) -> list[str] | None:
     match = _LIB_LINE_RE.match(line)
     if match is None:
         return None
-    return [
-        double or single or bare
-        for double, single, bare in _LIB_ARGUMENT_RE.findall(match.group(1))
-    ]
+    return [_unquote(arg) for arg in match.groups() if arg is not None]
 
 
-def _scan_recovery_file(
+def _scan_subckt_headers(
     text: str, source_path: str, section: str | None = None
-) -> tuple[set[str], list[tuple[str, str | None]]]:
-    """Deck class names defined in ``text`` and the directives to follow.
+) -> tuple[list[tuple[str, str]], list[tuple[str, str | None]]]:
+    """Active subcircuit headers in ``text`` and the directives to follow.
 
     With ``section`` set -- this file was reached through a two-argument
     ``.lib <file> <section>`` line -- only the named section's ``.SUBCKT``
@@ -79,7 +85,7 @@ def _scan_recovery_file(
     section the *target* is to be read in, ``None`` for a plain include.
     """
     base_dir = os.path.dirname(source_path)
-    names: set[str] = set()
+    headers: list[tuple[str, str]] = []
     children: list[tuple[str, str | None]] = []
     in_library_section = False
     inside_selected = False
@@ -101,16 +107,14 @@ def _scan_recovery_file(
             # match what KLayout's own reader does with the file.
             continue
         elif match := _SUBCKT_RE.match(line):
-            names.add(match.group(1).upper())
+            headers.append((match[1], match[2]))
         elif match := _INCLUDE_LINE_RE.match(line):
             target = _unquote(match.group(2))
             children.append((_include_path(base_dir, target), None))
         elif arguments is not None and len(arguments) == 2:
             # The two-argument form selects a section of another file.
-            children.append(
-                (_include_path(base_dir, _unquote(arguments[0])), arguments[1])
-            )
-    return names, children
+            children.append((_include_path(base_dir, arguments[0]), arguments[1]))
+    return headers, children
 
 
 def _read_include(path: str) -> str:
@@ -122,24 +126,16 @@ def _read_include(path: str) -> str:
         return stream.read().decode("utf-8", errors="replace")
 
 
-def recovery_subckt_names(
-    text: str, source_path: str, candidates: set[str]
-) -> set[str]:
-    """Deck class names defined as circuits in this netlist or its includes.
-
-    Start with the text and path passed to KLayout (possibly a converted
-    reference). Follow ``.include``/``.inc`` and corner-selected
-    ``.lib <file> <section>`` directives alike. Leave missing or unreadable
-    include diagnostics to its reader.
+def iter_subckt_headers(text: str, source_path: str) -> Iterator[tuple[str, str]]:
+    """Yield each active header's source name and arguments, including those
+    reached through relative includes and selected library sections.
     """
-    if not candidates:
-        return set()
     # KLayout anchors nested paths at the real file, including through symlinks.
     source_path = os.path.realpath(source_path)
-    names, pending = _scan_recovery_file(text, source_path)
-    defined = names & candidates
+    headers, pending = _scan_subckt_headers(text, source_path)
+    yield from headers
     seen: set[tuple[str, str | None]] = {(source_path, None)}
-    while pending and defined != candidates:
+    while pending:
         path, section = pending.pop()
         if not os.path.isfile(path):
             continue
@@ -154,9 +150,23 @@ def recovery_subckt_names(
             included = _read_include(real_path)
         except (OSError, EOFError, zlib.error):
             continue
-        names, children = _scan_recovery_file(included, real_path, section)
-        defined.update(names & candidates)
+        headers, children = _scan_subckt_headers(included, real_path, section)
+        yield from headers
         pending.extend(children)
+
+
+def recovery_subckt_names(
+    text: str, source_path: str, candidates: set[str]
+) -> set[str]:
+    """Deck class names defined in this netlist or its active includes."""
+    defined: set[str] = set()
+    if candidates:
+        for token, _ in iter_subckt_headers(text, source_path):
+            name = token.upper()
+            if name in candidates:
+                defined.add(name)
+                if defined == candidates:
+                    break
     return defined
 
 
