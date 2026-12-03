@@ -16,15 +16,17 @@ the two disagree, this document (and the code) win. The published JSON
 Schema is
 [`docs/schemas/layout-plan-request.schema.json`](../schemas/layout-plan-request.schema.json).
 
-> **There is no `klt plan` verb.** Phase B ships the contract plus a
+> **There is no validate-only `klt` verb.** Phase B ships the contract plus a
 > **library-level** reference validator
 > ([`src/klayout_tools/layout_plan.py`](../../src/klayout_tools/layout_plan.py)),
 > deliberately — the same library-first framing Phase A used. This file
 > lives under `docs/cli/` because it documents a request/response contract
 > in the field-table convention [`gen.md`](gen.md)/[`gen-compose.md`](gen-compose.md)
-> established, not because a subcommand exists. A `klt plan validate`-shaped
-> verb is worth revisiting once Phase C can actually execute a plan from the
-> shell.
+> established, not because a subcommand exists. **Validation is Python-only**
+> ("Using the validator" below). **Execution is a shell command**: Phase C
+> ships as [`klt layout-plan execute`](layout-plan-execute.md), which runs
+> this validator as its first step and then compiles the plan onto
+> `klt gen`/`klt gen-compose`.
 
 > **Checking a finished layout:** [`klt layout-plan check`](layout-plan-check.md)
 > verifies a layout against its plan (read-only; feeds `klt signoff`).
@@ -54,7 +56,7 @@ resolve?*
 
 | Not done at Phase B | Why / where it belongs |
 | --- | --- |
-| Generate any geometry, call `klt gen`/`klt gen-compose`, write a GDS/OASIS stream | Plan *execution* is Phase C (spike section 3), separate and not yet built. |
+| Generate any geometry, call `klt gen`/`klt gen-compose`, write a GDS/OASIS stream | Plan *execution* is Phase C (spike section 3), shipped separately as [`klt layout-plan execute`](layout-plan-execute.md). |
 | Resolve `pdk` against an installed PDK | `pdk` is shape-checked only (`variant`/`root`, the same allow-list every `klt gen`-family verb uses). A plan does not need a PDK on disk to be a valid *plan*; it needs one before Phase C calls `klt gen`. This also keeps validation hermetic in CI. |
 | Check that an `abutment[].edge` is geometrically satisfiable (heights match, shapes are compatible) | The groups have not been generated, so no group has a shape yet. Phase B checks that both sides *exist*, are distinct, and that `edge` is one of the four legal values — the plausibility this phase can establish without geometry. |
 | Check that one group's devices are all the same device class, or a class its generator can draw | The generator-side device-class mapping only exists once Phase C compiles a group into a real `klt gen` call. |
@@ -301,6 +303,13 @@ handler runs). Phase B adds no subcommand, so there is no argparse layer to
 own that boundary; `2` instead covers "the request document is malformed",
 which is the same class of caller mistake one contract layer up.
 
+**This split is the Python API's.** The shipped
+[`klt layout-plan execute`](layout-plan-execute.md) verb does not use
+`exit_code_for()`: it catches `LayoutPlanError` (both classes) and reports
+either as exit `1`, leaving `2` to argparse for its own usage mistakes.
+A shell caller therefore cannot distinguish a malformed document from an
+unresolved reference by exit code; a Python caller can.
+
 Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive
 contract, a future release may still add a code above `2`; a consumer
 should gate on the payload's own fields rather than assume the codes above
@@ -308,6 +317,9 @@ are exhaustive forever.
 
 ## See also
 
+- [`klt layout-plan execute`](layout-plan-execute.md) — the shipped
+  Phase C command that turns a validated plan into a placed/routed GDS;
+  it runs this validator first.
 - [`docs/design/netlist-driven-layout-spike.md`](../design/netlist-driven-layout-spike.md)
   — the accepted spike: section 2 (this contract's origin), section 3 (how
   Phase C should execute a plan by extending `gen_compose.compose()` rather
