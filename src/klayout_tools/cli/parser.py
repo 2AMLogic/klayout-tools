@@ -89,6 +89,7 @@ from .parsers.array_check import add_array_check_parser
 from .parsers.components import add_components_parser
 from .parsers.deck import add_deck_parser
 from .parsers.em import add_em_parser
+from .parsers.env_provenance import add_emit_parser
 from .parsers.extract import add_extract_parser
 from .parsers.pdk import add_pdk_parser
 from .parsers.pex import add_pex_parser
@@ -2446,33 +2447,7 @@ def _add_env_provenance_parser(subparsers: argparse._SubParsersAction) -> None:
     )
     env_parser.set_defaults(func=_no_subcommand_handler(env_parser))
 
-    emit_parser = env_sub.add_parser(
-        "emit",
-        help="emit the environment-provenance block for an evidence record",
-        description=(
-            "Emit the environment-provenance block: schema_version, host_id, "
-            "os (system/release/machine), python_version, klt_version, "
-            "klayout_version, and any --path entries normalised to "
-            "repo-relative form. A path outside the repo is reported as "
-            "{path: null, scope: 'external'} -- never as an absolute path; "
-            "pin such an input by identity (name/version/content hash) "
-            "instead. Refuses to emit (exit 1) if any collected value would "
-            "carry a local identifier."
-        ),
-    )
-    emit_parser.add_argument(
-        "--path",
-        dest="paths",
-        action="append",
-        metavar="LABEL=PATH",
-        default=None,
-        help=(
-            "a path to record under LABEL, normalised repo-relative (e.g. "
-            "--path netlist=sim/bandgap/bandgap.spice). Repeatable."
-        ),
-    )
-    _add_format_arg(emit_parser)
-    emit_parser.set_defaults(func=env_provenance_cmd.run_emit)
+    add_emit_parser(env_sub, _add_format_arg)
 
     scan_parser = env_sub.add_parser(
         "scan",
