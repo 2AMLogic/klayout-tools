@@ -18,7 +18,9 @@ output.
 from __future__ import annotations
 
 import os
-from typing import Any
+import shutil
+from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING, Any
 
 from ._annotation import is_reserved_annotation_layer
 from ._layout import (
@@ -30,6 +32,9 @@ from ._layout import (
 from ._provenance import build_provenance, layout_geometry_digest
 from ._stats_density import MAX_DENSITY_WINDOWS, density_windows
 
+if TYPE_CHECKING:
+    import klayout.db as kdb
+
 
 class StatsError(Exception):
     """Raised when a layout file cannot be read or its statistics computed.
@@ -40,23 +45,43 @@ class StatsError(Exception):
 
 
 def _input_stamp(path: str) -> tuple[int, ...] | None:
-    """Identity and change stamp of the file ``path`` names right now.
-
-    ``stats_report`` opens the path three times (KLayout decode, byte hash,
-    optional geometry digest). Comparing this stamp from before the first read
-    with one from after the last read tells it the reads all saw one file: an
-    atomic replacement (the way a layout generator publishes output) changes
-    the inode, and an in-place write changes the size or the modification or
-    change time. ``None`` when the path cannot be stat'ed.
-
-    A stamp is metadata, so an in-place rewrite of the same size inside one
-    filesystem timestamp tick is not caught.
-    """
+    """Detect a persistent change to the caller's path during the read."""
     try:
         st = os.stat(path)
     except OSError:
         return None
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def _read_stats_input(
+    path: str, geometry_digest: bool
+) -> tuple[kdb.Layout, dict[str, Any], str | None]:
+    """Decode and hash a private copy so every reader sees the same bytes."""
+    stamp_before = _input_stamp(path)
+    try:
+        with TemporaryDirectory(prefix="klt-stats-") as directory:
+            snapshot = os.path.join(directory, "layout")
+            shutil.copyfile(path, snapshot)
+            try:
+                layout = load_layout(snapshot, StatsError)
+            except StatsError as exc:
+                raise StatsError(str(exc).replace(snapshot, os.fspath(path))) from exc
+            provenance = build_provenance(input_path=snapshot)
+            if provenance["input"]["content_hash"] is None:
+                raise StatsError(f"could not hash layout: {path}")
+            digest = layout_geometry_digest(snapshot) if geometry_digest else None
+    except OSError as exc:
+        if exc.filename == os.fspath(path):
+            if isinstance(exc, FileNotFoundError):
+                raise StatsError(f"file not found: {path}") from exc
+            if isinstance(exc, IsADirectoryError):
+                raise StatsError(f"not a file: {path}") from exc
+        raise StatsError(
+            f"could not read layout '{path}': {exc.strerror or exc}"
+        ) from exc
+    if _input_stamp(path) != stamp_before:
+        raise StatsError(f"layout changed while it was being read: {path}")
+    return layout, provenance, digest
 
 
 def _is_area_shape(shape: Any) -> bool:
@@ -308,20 +333,10 @@ def stats_report(
     Raises :class:`StatsError` if the file is missing, unreadable, not a
     recognisable layout stream, ``top`` names a cell absent from the stream,
     or (with ``top`` omitted) the stream has more than one top cell
-    (ambiguous bounding-box reference), or the file is replaced or modified
-    while it is being read (the measurements and the hashes in
-    ``provenance``/``geometry_digest`` would otherwise describe different
-    files).
+    (ambiguous bounding-box reference), the input cannot be copied to
+    temporary storage, or its metadata changed during the read.
     """
-    # Stamped before the first read; compared after the last one (below).
-    stamp_before = _input_stamp(path)
-    layout = load_layout(path, StatsError)
-    try:
-        provenance = build_provenance(input_path=path)
-    except OSError as exc:
-        raise StatsError(f"could not hash layout {path}: {exc}") from exc
-    if provenance["input"]["content_hash"] is None:
-        raise StatsError(f"could not hash layout: {path}")
+    layout, provenance, digest = _read_stats_input(path, geometry_digest)
 
     # Imported lazily (after load_layout, which already paid this cost) for
     # kdb.Box() below.
@@ -412,10 +427,6 @@ def stats_report(
         if density_window is not None
         else None
     )
-
-    digest = layout_geometry_digest(path) if geometry_digest else None
-    if _input_stamp(path) != stamp_before:
-        raise StatsError(f"layout changed while it was being read: {path}")
 
     return {
         "schema_version": 1,

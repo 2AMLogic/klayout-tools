@@ -262,16 +262,13 @@ OASIS file in `provenance.input.content_hash`, with or without
 The requested `geometry_digest` stays the same for that pair and changes when
 the decoded geometry changes. See the [stream-stability contract](../json-contract.md#stream-stability-contract-layout-stream-bytes-are-not-stable-across-klt-versions).
 
-The measurements, `provenance.input.content_hash` and `geometry_digest` always
-describe one file. The command reads the path several times, so it records the
-file's identity (inode, size, modification and change time) before the first
-read and checks it after the last. A file that was replaced or modified in
-between — for example a generator publishing a new layout over the same path
-during the run — makes the command exit `1` with a `layout changed while it was
-being read` error instead of a report that mixes two files. That check compares
-metadata, so an in-place rewrite of the same size within one filesystem
-timestamp tick is not detected; run the command on a layout that no process is
-writing.
+The measurements and both hashes use the same private copy of the input
+stream. This requires temporary space for one copy of the GDSII or OASIS file.
+If a publisher switches a symlink to another layout and then rolls it back,
+all three values still describe the captured bytes. The report's `file` field
+keeps the path you supplied. If the file's identity, size, modification time
+or change time differs between the start and end of the read, the command
+exits `1` with a `layout changed while it was being read` error.
 
 The digest covers the **whole stream** and is never scoped by `--top`, unlike
 the area/density/count figures. Two runs over the same file with different
@@ -371,7 +368,7 @@ A layer whose `annotation` field is `true` renders as `yes` in the table.
 | Exit code | Meaning                                                              |
 | --------- | ------------------------------------------------------------------- |
 | `0`       | Success — report written to stdout.                                 |
-| `1`       | The file is missing, unreadable, not a recognisable layout, `--top` names a cell absent from the stream, the layout has more than one top cell and `--top` was not given, or the file was replaced or modified while it was being read. |
+| `1`       | The input is missing, unreadable, cannot be copied to temporary storage, or has an unrecognised layout format. Also returned if the file changes across the read, `--top` names an absent cell, or a multi-top layout needs `--top`. |
 | `2`       | Usage error (missing argument, bad `--format` value) — from argparse.|
 
 Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive

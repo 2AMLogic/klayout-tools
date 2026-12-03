@@ -115,7 +115,11 @@ def test_stats_fails_if_input_disappears_after_decode(tmp_path, capsys, monkeypa
 
     monkeypatch.setattr(stats, "load_layout", load_then_remove)
     assert main(["stats", str(path), "--format", "json"]) == 1
-    assert "hash" in json.loads(capsys.readouterr().err)["error"]["message"]
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert json.loads(captured.err)["error"]["message"] == (
+        f"layout changed while it was being read: {path}"
+    )
 
 
 def _publish_wider_box(path):
@@ -127,6 +131,49 @@ def _publish_wider_box(path):
     sibling = path.with_name("replacement" + path.suffix)
     layout.write(str(sibling))
     sibling.replace(path)
+
+
+@pytest.mark.parametrize(
+    ("reader", "flags"),
+    [
+        ("build_provenance", []),
+        ("build_provenance", ["--geometry-digest"]),
+        ("layout_geometry_digest", ["--geometry-digest"]),
+    ],
+)
+def test_stats_hashes_original_layout_during_publish_and_rollback(
+    tmp_path, capsys, monkeypatch, reader, flags
+):
+    from klayout_tools import stats
+
+    original = tmp_path / "original.gds"
+    _make_layout().write(str(original))
+    published = tmp_path / "published.gds"
+    _publish_wider_box(published)
+    current = tmp_path / "current.gds"
+    current.symlink_to(original)
+    incoming = tmp_path / "incoming"
+    incoming.symlink_to(published)
+    rollback = tmp_path / "rollback"
+    rollback.symlink_to(original)
+    expected_hash = "sha256:" + hashlib.sha256(original.read_bytes()).hexdigest()
+    expected_digest = stats.layout_geometry_digest(str(original)) if flags else None
+    read = getattr(stats, reader)
+
+    def read_during_publish(*args, **kwargs):
+        incoming.replace(current)
+        try:
+            return read(*args, **kwargs)
+        finally:
+            rollback.replace(current)
+
+    monkeypatch.setattr(stats, reader, read_during_publish)
+    assert main(["stats", str(current), "--format", "json", *flags]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["file"] == str(current)
+    assert report["total"]["area_um2"] == 2.125
+    assert report["provenance"]["input"]["content_hash"] == expected_hash
+    assert report["geometry_digest"] == expected_digest
 
 
 @pytest.mark.parametrize("flags", [[], ["--geometry-digest"]])
