@@ -144,7 +144,16 @@ def test_misspelled_dynamic_param_is_still_an_attr_defined_error(tmp_path):
         {
             "mos_array.py": ("self.fingers", "self.fingerz"),
             "res_array.py": ("pcell.spacing_um", "pcell.spcaing_um"),
+            "_mos_array_shapes.py": (
+                "pcell.sd_implant_present",
+                "pcell.sd_implant_presnt",
+            ),
         },
     )
     assert 'has no attribute "fingerz"' in typo and "[attr-defined]" in typo, typo
     assert 'has no attribute "spcaing_um"' in typo, typo
+    # The shape-insertion helpers moved out of ``mos_array.py`` keep typing
+    # their PCell argument as ``_MosArrayAttrs``: a misspelled param read
+    # inside one is still reported, as an ``attr-defined`` error.
+    moved = [line for line in typo.splitlines() if "sd_implant_presnt" in line]
+    assert moved and "[attr-defined]" in moved[0], typo

@@ -300,10 +300,6 @@
       "lines": 1019
     },
     {
-      "path": "src/klayout_tools/gen_pcells/mos_array.py",
-      "lines": 642
-    },
-    {
       "path": "src/klayout_tools/layout_plan_execute.py",
       "lines": 1195
     },
