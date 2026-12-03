@@ -46,7 +46,6 @@ from klayout_tools.pex import (
     _find_dut_include,
     _flat_dut_mismatch,
     _model_mismatch,
-    _normalize_measurement_document,
     _pin_count_mismatch,
     _pin_count_mismatch_from_report,
     _pin_order_mismatch,
@@ -60,6 +59,7 @@ from klayout_tools.pex import (
     _validate_tie_nets,
     run_pex,
 )
+from klayout_tools.pex_measure_command import _normalize_measurement_document
 
 # --------------------------------------------------------------------------- #
 # `.include`/`.inc` DUT-swap mechanics

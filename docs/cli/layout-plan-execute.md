@@ -499,27 +499,23 @@ gate. An explicit `device_groups[].params.gate_contact` (true or false) always
 wins. The derived choice shows in the group's `resolved_params` and as one
 `warnings[]` entry; plans with no such gate net resolve as before.
 
-**`strap_splits` derivation (#5557).** For `diff_pair` groups, `execute` sets
-`params.strap_splits: true` when the group's resolved `splits` is greater
-than one *and* the resolved unit `w_um` (netlist-derived `w_um` divided by
-the resolved `splits`, or an explicit `params.w_um` override taken as
-already-unit) is at least the strap's track floor — an unstrapped
-`splits > 1` group leaves every sub-instance but one per device floating,
-and `gen-compose` cannot strap the interleaved splits itself (measured,
-issue #5557). A plan whose width cannot fit the strap derives nothing and
-keeps the unstrapped sub-instance-level binding rather than failing a
-request the caller never made — but that binding leaves `splits - 1`
-sub-instances per device floating, so `execute` says so in one `warnings[]`
-entry naming the resolved unit `w_um`, the floor (`STRAP_MIN_W_UM`, 2.35 µm)
-and how many sub-instances stay unbound (a decline is never silent). A
-caller who wants the strap regardless sets
-`params.strap_splits` explicitly and hears about an unmet width from the
-generator's own validation. An explicit `device_groups[].params.strap_splits`
-override always wins, with the same divergence warning any other
-derived-param override gets. The derived choice shows in the group's
-`resolved_params` and as one `warnings[]` entry; the group's connectivity
-then binds the generator's device-level `Q1_S`-style ports with no change to
-the k-th-device ↔ k-th-candidate binding rule itself.
+**`strap_splits` derivation (#5557).** For a `diff_pair` on SKY130,
+`execute` derives `params.strap_splits: true` when the group has more than
+one split, gate contacts are enabled, and the unit width is at least
+0.42 µm (`STRAP_CHANNEL_MIN_W_UM`). An explicit `params.w_um` is already
+the unit width. For a netlist-derived width, `execute` divides the matched
+device's width by the resolved number of splits. The group reports the
+derived strap in `resolved_params` and `warnings[]`, and connectivity
+binds its six device-level ports.
+
+If gate contacts are absent or the PDK family does not support straps,
+the plan keeps the sub-instance ports. A warning gives the reason and the
+number of sub-instances left floating per device (`splits - 1`).
+A width below the floor also declines automatic strapping and remains
+subject to the generator's minimum device width. An explicit
+`device_groups[].params.strap_splits` override always wins. Disabling
+eligible straps produces the usual divergence warning. Enabling straps
+explicitly applies the generator's gate, family and width checks.
 
 **Scope.** Routing runs between the generated groups' ports exactly as in
 `gen-compose`; there is no "row of unlike devices" topology, and each
@@ -989,7 +985,7 @@ than only in a PR description:
   classes produce a disagreement warning. An explicit flavor or metal
   level wins and the post-generation mismatch check still applies.
   A metal-layer resistor `device_class` (e.g. `gf180mcu`'s
-  `rm1`/`rm2`/`rm3`, or sky130's `res_generic_m1`..`m5`) routed through
+  `rm1`..`rm4`, or sky130's `res_generic_m1`..`m5`) routed through
   `res_array` with no explicit `metal_level` override used to silently draw
   the poly-body default instead, with no diagnostic. This phase now checks
   every group right after its `generate()` call succeeds (via a small,

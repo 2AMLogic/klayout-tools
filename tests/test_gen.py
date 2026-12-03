@@ -3329,15 +3329,16 @@ def test_res_array_metal_level_multi_unit_rows_is_drc_clean(tmp_path, pdk_root):
 
 #: One `(metal_level, device_class, sheet_rho_ohm_sq)` triple per gf180mcu
 #: drawn metal-resistor device (`klayout_tools.decks.gf180mcu.EXTRACTION_DECK
-#: .resistors`' `rm1`/`rm2`/`rm3`, issue #1640) -- mirrors sky130's own
-#: `_METAL_RES_LEVELS` table above, scoped to the three levels this family's
-#: extraction deck recognises (its `tm6k`/`tm9k`/`tm11k`/`tm30k` top-metal
-#: flavour set is deliberately out of scope here -- see
-#: `_PDK_METAL_RES_LEVELS`'s own gf180mcu comment in `gen.py`).
+#: .resistors`' `rm1`..`rm4`, issues #1640/#8363) -- mirrors sky130's own
+#: `_METAL_RES_LEVELS` table above, scoped to the four levels this family's
+#: extraction deck recognises on `gf180mcuD` (level 4 is 5LM-only; its
+#: `tm6k`/`tm9k`/`tm11k`/`tm30k` top-metal set is out of scope, and `rm4`'s
+#: C/D/A/B coverage is in `test_gen_res_array_rm4.py`).
 _GF180MCU_METAL_RES_LEVELS = (
     (1, "rm1", 0.09),
     (2, "rm2", 0.09),
     (3, "rm3", 0.09),
+    (4, "rm4", 0.09),
 )
 
 
@@ -3418,23 +3419,6 @@ def test_gf180mcu_res_array_metal_level_default_zero_is_poly_body_unchanged(
     # suppressed by `klt extract` and count as ordinary `"ppolyf_u"` devices
     # alongside the `num` real ones.
     assert extract_report["device_counts"].get("ppolyf_u", 0) >= 3
-
-
-def test_gf180mcu_res_array_metal_level_4_rejected(tmp_path, both_pdk_root):
-    """gf180mcu only exposes `metal_level` `1`-`3` (`rm1`/`rm2`/`rm3`) --
-    `tm6k`/`tm9k`/`tm11k`/`tm30k` (this deck's own top-metal thickness
-    family, body on Metal5) is deliberately not wired up as a fourth level
-    (see `_PDK_METAL_RES_LEVELS`'s own gf180mcu comment), so `metal_level=4`
-    must fail clearly rather than silently drawing an unrecognised device."""
-    with pytest.raises(GenError, match="not a recognised metal-resistor level"):
-        generate(
-            {
-                "generator": "res_array",
-                "pdk": {"variant": "gf180mcuD", "root": str(both_pdk_root)},
-                "params": {"metal_level": 4},
-                "options": {"output": str(tmp_path / "out.gds")},
-            }
-        )
 
 
 def test_res_array_metal_level_narrow_width_notes_not_rejected(tmp_path, pdk_root):

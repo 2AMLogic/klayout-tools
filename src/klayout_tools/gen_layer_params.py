@@ -55,6 +55,14 @@ from .gen_layer_tables import (  # noqa: F401
     UNIT_MIN_W_UM,
 )
 from .gen_res_head import _res_end_contact_um, _res_head_len_um
+from .gen_res_metal_floors import (  # noqa: F401 -- re-exported
+    _METAL_RES_GEOMETRY_MIN_KEYS,
+    _PDK_METAL_RES_LEVEL_MIN_UM,
+    _PDK_METAL_RES_LEVEL_VARIANTS,
+    _check_metal_res_body,
+    _check_metal_res_variant,
+    _metal_res_landing_floors_um,
+)
 from .pdk_families import pdk_variant_family
 
 #: Per-PDK-family clearance (um) the unit device's gate-poly landing pad
@@ -1001,19 +1009,18 @@ def _res_flavor_min_width_um_floor(flavor: str) -> float:
 #: its ``contact`` role (``Contact`` 33/0, ``EXTRACTION_DECK.contact``) lands
 #: ``Metal1`` on poly/active, not on another routable metal, so there is no
 #: metal level below ``Metal1`` to land a level-1 unit's end via on. Levels
-#: 1-3 (``rm1``/``rm2``/``rm3``, ``klayout_tools.decks.gf180mcu
-#: .EXTRACTION_DECK.resistors``, issue #1640) land ``Metal1`` -> ``Via1`` ->
-#: ``Metal2``, ``Metal2`` -> ``Via2`` -> ``Metal3``, ``Metal3`` -> ``Via3`` ->
-#: ``Metal4`` respectively. The ``tm6k``/``tm9k``/``tm11k``/``tm30k``
-#: top-metal thickness family (same deck, body on ``Metal5``) is deliberately
-#: *not* added as a level here: unlike ``rm1``..``rm3`` (plain two-terminal
-#: devices), that family is itself caller-selectable via its own
-#: ``flavour_option="metal_top"`` axis -- folding a second, independent
-#: flavour selector into ``metal_level`` (which already repurposes
-#: ``res_array``'s ``flavor`` param for the poly-body case, ignored entirely
-#: once ``metal_level`` is non-zero) is a genuine design question, not the
-#: mechanical table lookup the rest of this entry is, so it is left for a
-#: follow-up rather than folded into this table by convention alone.
+#: 1-4 (``rm1``..``rm4``, ``klayout_tools.decks.gf180mcu.EXTRACTION_DECK
+#: .resistors``, issues #1640/#8354) land ``Metal1`` -> ``Via1`` -> ``Metal2``
+#: up to ``Metal4`` -> ``Via4`` -> ``Metal5`` respectively. Level 4 (issue
+#: #8363) is drawable on the 5LM variants only
+#: (:data:`_PDK_METAL_RES_LEVEL_VARIANTS`): on the 4LM stack the same Metal4 is
+#: the top metal and extracts as ``tm11k``, not ``rm4``. The ``tm6k``/``tm9k``/
+#: ``tm11k``/``tm30k`` top-metal thickness family (same deck, body on
+#: ``Metal5``) is *not* a level: unlike ``rm1``..``rm4`` (plain two-terminal
+#: devices), it is itself caller-selectable via its own
+#: ``flavour_option="metal_top"`` axis, and folding a second flavour selector
+#: into ``metal_level`` (which ignores ``res_array``'s ``flavor`` param once
+#: non-zero) is a design question, not a table lookup.
 #:
 #: Each entry's layer/datatype pairs are the *same* ones
 #: ``klayout_tools.decks.sky130``/``.sg13g2``/``.gf180mcu.EXTRACTION_DECK``
@@ -1021,12 +1028,12 @@ def _res_flavor_min_width_um_floor(flavor: str) -> float:
 #:
 #: - ``body``/``marker`` -- the exact ``ResistorDevice.body``/``.marker`` pair
 #:   for that level's device (sky130's ``res_generic_mN``; sg13g2's
-#:   ``res_metal1``/``res_metal2``; gf180mcu's ``rm1``/``rm2``/``rm3``).
+#:   ``res_metal1``/``res_metal2``; gf180mcu's ``rm1``..``rm4``).
 #: - ``via`` -- sky130: ``EXTRACTION_DECK.vias[N - 1]``, the via connecting
 #:   ``metN`` down to the level below (``mcon`` for ``met1``; ``via``/
 #:   ``via2``/``via3``/``via4`` for ``met2``..``met5``). sg13g2/gf180mcu: the
 #:   via connecting the body level up to the landing level (sg13g2's
-#:   ``Via1``/``Via2``; gf180mcu's ``Via1``/``Via2``/``Via3``, indexed the
+#:   ``Via1``/``Via2``; gf180mcu's ``Via1``..``Via4``, indexed the
 #:   same way -- ``EXTRACTION_DECK.vias[N - 1]`` connects ``metals[N - 1]``
 #:   to ``metals[N]``, so the *same* index expression that lands sky130 down
 #:   lands sg13g2/gf180mcu up).
@@ -1034,7 +1041,7 @@ def _res_flavor_min_width_um_floor(flavor: str) -> float:
 #:   that via lands on (``li1`` for ``met1``; ``met1``..``met4`` for
 #:   ``met2``..``met5``). sg13g2/gf180mcu: ``EXTRACTION_DECK.metals[N]`` (the
 #:   level *above* the body -- sg13g2's ``Metal2``/``Metal3``; gf180mcu's
-#:   ``Metal2``/``Metal3``/``Metal4``).
+#:   ``Metal2``..``Metal5``).
 #:
 #: ``sky130``, ``sg13g2``, and ``gf180mcu`` are populated today. No other
 #: family exposes a drawn metal-resistor device class yet (sg13cmos5l's
@@ -1135,10 +1142,18 @@ _PDK_METAL_RES_LEVELS: dict[str, dict[int, dict[str, tuple[int, int]]]] = {
             "via": (40, 0),  # Via3 (Metal3<->Metal4)
             "landing": (46, 0),  # Metal4
         },
-        # tm6k/tm9k/tm11k/tm30k (body on Metal5) are deliberately not added
-        # here -- see this table's own docstring above for why the
-        # top-metal thickness family needs its own design decision rather
-        # than a mechanical level-4 entry.
+        # EXTRACTION_DECK.resistors' rm4 (issues #8354/#8363), landing up
+        # through Via4 to Metal5 (vias[3] connects metals[3]/Metal4 to
+        # metals[4]/Metal5). Drawable on the 5LM variants only -- see
+        # :data:`_PDK_METAL_RES_LEVEL_VARIANTS`. Level 5 (tm6k/tm9k/tm11k/
+        # tm30k, body on Metal5) is still not a level -- see this table's
+        # own docstring above.
+        4: {
+            "body": (46, 0),  # Metal4
+            "marker": (110, 14),  # metal4_res
+            "via": (41, 0),  # Via4 (Metal4<->Metal5)
+            "landing": (81, 0),  # Metal5
+        },
     },
 }
 
@@ -1179,143 +1194,26 @@ def _metal_res_layers(family: str, level: int) -> dict[str, tuple[int, int]]:
         ) from None
 
 
-#: Per-PDK-family, per-``metal_level`` geometry floors (um) for the end
-#: via/landing-pad stack :func:`_res_unit_layout` draws when ``metal_level``
-#: is set (issue #1639) -- the metal-resistor sibling of
-#: :data:`_PDK_CAP_GEOMETRY_MIN_UM`, applied the same ``max(generic, floor)``
-#: way so a level/family absent from this table draws exactly the generic
-#: :data:`CONTACT_SIZE_UM`/:data:`ENCLOSURE_MARGIN_UM`/
-#: :data:`MIN_SAME_LAYER_SPACING_UM` geometry :func:`_res_unit_layout` already
-#: uses for the poly case.
-#:
-#: Keys (all optional per level, ``0.0`` when absent -- see
-#: :func:`_metal_res_geometry_min_um`):
-#:
-#: - ``via_min_w_um`` -- minimum drawn side of the end via connecting the
-#:   body down to the landing metal.
-#: - ``via_enclosure_min_um`` -- minimum enclosure of that via by *both* the
-#:   body and the landing metal (the stricter of sky130's two per-via
-#:   enclosure rules is used for both sides, matching this deck's own
-#:   documented "primary rule only" approximation elsewhere).
-#: - ``via_space_min_um`` -- minimum spacing between two adjacent unit
-#:   resistors' end vias *and* between their body-layer shapes (the stricter
-#:   of the two binds, since the body spans the full unit -- including both
-#:   end vias -- so widening ``params.spacing_um`` widens both gaps at once),
-#:   floored under ``params.spacing_um`` exactly like
-#:   :data:`_PDK_CAP_GEOMETRY_MIN_UM`'s own ``cap_min_spacing_um``.
-#: - ``body_width_min_um`` -- minimum drawn width (``params.width_um``) this
-#:   level's own body-layer width rule requires. Unlike the three keys above,
-#:   this is *never* applied to drawn geometry (``width_um`` stays exactly
-#:   what the request asks for, matching every other generator's "the caller
-#:   owns the primary requested dimension" convention -- see `mos_array`'s
-#:   `w_um`/`cap_array`'s `plate_w_um`/`plate_h_um`) -- it is surfaced as a
-#:   ``drc_hints.notes`` entry instead when the request falls short, mirroring
-#:   the existing ``spacing_um``-below-margin note.
-#:
-#: sky130 levels 1-4 need no entry at all: every DRC rule those levels' own
-#: via/enclosure/spacing/width checks impose (``mcon``/``via``/``via2``/
-#: ``via3`` and their enclosing ``met1``..``met4`` rules,
-#: ``klayout_tools.decks.sky130``) is already looser than the generic
-#: :data:`CONTACT_SIZE_UM` (0.22um) / :data:`ENCLOSURE_MARGIN_UM` (0.1um) /
-#: :data:`MIN_SAME_LAYER_SPACING_UM` (0.4um) / :data:`UNIT_MIN_W_UM` (0.42um)
-#: constants every other generator already relies on. Level 5 (``met5``/
-#: ``via4``) is the one exception -- sky130's top redistribution metal carries
-#: markedly coarser rules than every level below it:
-#:
-#: - ``via_min_w_um`` 0.8um -- ``via4.width.1`` (``sky130A_mr.drc`` rule
-#:   ``via4.1_a``).
-#: - ``via_enclosure_min_um`` 0.31um -- ``met5.enclosing.via4.1``
-#:   (``sky130A_mr.drc`` rule ``m5.3``; ``met4``'s own enclosure of the same
-#:   via, ``met4.enclosing.via4.1``/``via4.4``, is looser at 0.19um, so using
-#:   the stricter value for both sides is conservative, never a violation).
-#: - ``via_space_min_um`` 1.6um -- the *stricter* of ``via4.space.1``
-#:   (``sky130A_mr.drc`` rule ``via4.2``, 0.8um, the end-via-to-end-via gap)
-#:   and ``met5.space.1`` (rule ``m5.2``, 1.6um, the met5 body-to-body gap the
-#:   same ``params.spacing_um`` also controls, since the body spans the
-#:   entire unit including both end vias) -- 1.6um binds.
-#: - ``body_width_min_um`` 1.6um -- ``met5.width.1`` (``sky130A_mr.drc`` rule
-#:   ``m5.1``).
-#:
-#: sg13g2 (issue #1758) needs no entry for either of its two levels either,
-#: the same "generic floor already wins" reason as sky130's levels 1-4:
-#: every rule `klayout_tools.decks.sg13g2` declares for the Metal1/Via1/
-#: Metal2/Via2/Metal3 stack those two levels draw on is looser than the
-#: generic constants --
-#:
-#: - ``via_min_w_um``: ``via1.width.1``/``via2.width.1`` are both 0.19um,
-#:   under :data:`CONTACT_SIZE_UM` (0.22um).
-#: - ``via_enclosure_min_um``: ``metal1.enclosing.via1.1``/
-#:   ``metal2.enclosing.via2.1`` are 0.01um/0.005um, under
-#:   :data:`ENCLOSURE_MARGIN_UM` (0.1um) -- sg13g2's own via-enclosure rules
-#:   check only the *lower* metal (this table's ``body`` side for a
-#:   landing-up level, see :data:`_PDK_METAL_RES_LEVELS`'s own docstring), so
-#:   there is no second, ``landing``-side enclosure rule to compare against
-#:   at all.
-#: - ``via_space_min_um``: the stricter of ``via1.space.1``/``via2.space.1``
-#:   (0.22um both) and ``metal1.space.1``/``metal2.space.1`` (0.18um/0.21um)
-#:   is 0.22um, under :data:`MIN_SAME_LAYER_SPACING_UM` (0.4um).
-#: - ``body_width_min_um``: ``metal1.width.1``/``metal2.width.1`` are
-#:   0.16um/0.20um, under :data:`UNIT_MIN_W_UM` (0.42um).
-#:
-#: gf180mcu (issue #1731) needs a ``via_min_w_um`` entry at all three of its
-#: levels -- unlike sky130's levels 1-4 and both sg13g2 levels, its via size
-#: rule is *stricter* than the generic floor:
-#:
-#: - ``via_min_w_um`` 0.26um at levels 1-3 -- ``via1.width.1``/
-#:   ``via2.width.1``/``via3.width.1`` (DRM 7.14 Vian rule ``Vn.1``) are all
-#:   0.26um, over :data:`CONTACT_SIZE_UM` (0.22um) -- so, unlike every other
-#:   populated family/level, drawing this generic 0.22um square here would be
-#:   DRC-dirty against gf180mcu's own via rule.
-#: - ``via_enclosure_min_um``: needs no entry -- ``metal1.enclosing.via1.1``/
-#:   ``metal2.enclosing.via1.1`` (0.0um/0.01um), ``metal2.enclosing.via2.1``/
-#:   ``metal3.enclosing.via2.1`` (0.01um/0.01um), and
-#:   ``metal3.enclosing.via3.1``/``metal4.enclosing.via3.1`` (0.01um/0.01um)
-#:   are all under :data:`ENCLOSURE_MARGIN_UM` (0.1um).
-#: - ``via_space_min_um``: needs no entry -- the stricter of
-#:   ``vian.space.1`` (0.26um, all three levels) and ``metalN.space.1``
-#:   (0.23um for Metal1, 0.28um for Metal2/Metal3) is 0.28um, under
-#:   :data:`MIN_SAME_LAYER_SPACING_UM` (0.4um).
-#: - ``body_width_min_um``: needs no entry -- ``metal1.width.1``/
-#:   ``metal2.width.1``/``metal3.width.1`` (0.23um/0.28um/0.28um) are all
-#:   under :data:`UNIT_MIN_W_UM` (0.42um).
-_PDK_METAL_RES_LEVEL_MIN_UM: dict[str, dict[int, dict[str, float]]] = {
-    "sky130": {
-        5: {
-            "via_min_w_um": 0.8,  # via4.width.1 (via4.1_a)
-            "via_enclosure_min_um": 0.31,  # met5.enclosing.via4.1 (m5.3)
-            "via_space_min_um": 1.6,  # max(via4.space.1=0.8, met5.space.1=1.6)
-            "body_width_min_um": 1.6,  # met5.width.1 (m5.1)
-        },
-    },
-    "gf180mcu": {
-        1: {"via_min_w_um": 0.26},  # via1.width.1 (Vn.1)
-        2: {"via_min_w_um": 0.26},  # via2.width.1 (Vn.1)
-        3: {"via_min_w_um": 0.26},  # via3.width.1 (Vn.1)
-    },
-}
-
-#: Every geometry-floor key :data:`_PDK_METAL_RES_LEVEL_MIN_UM` may carry.
-#: The first three also name the exact hidden PCell params
-#: :func:`_resistor_layer_params` resolves and ``_ResArrayPCell`` declares
-#: (the ``metal_res_`` prefix distinguishes them there, mirroring
-#: :data:`_CAP_GEOMETRY_MIN_KEYS`'s own role) -- ``body_width_min_um`` is
-#: describe()-only (see the table's own docstring above) and is never passed
-#: to the PCell.
-_METAL_RES_GEOMETRY_MIN_KEYS = (
-    "via_min_w_um",
-    "via_enclosure_min_um",
-    "via_space_min_um",
-    "body_width_min_um",
-)
-
-
-def _metal_res_geometry_min_um(family: str, level: int) -> dict[str, float]:
+def _metal_res_geometry_min_um(
+    family: str, level: int, variant: str | None = None
+) -> dict[str, float]:
     """Every :data:`_METAL_RES_GEOMETRY_MIN_KEYS` geometry floor (um)
     resolved for ``family``/``level`` (see
     :data:`_PDK_METAL_RES_LEVEL_MIN_UM`), with ``0.0`` -- "no floor, draw the
     generic geometry" -- for each key that level does not override. Safe to
-    call with ``level=0`` (the poly-body default, never in the table)."""
-    floors = _PDK_METAL_RES_LEVEL_MIN_UM.get(family, {}).get(level, {})
+    call with ``level=0`` (the poly-body default, never in the table).
+
+    ``variant`` (issue #8363) adds the variant-keyed top-metal landing floors
+    (:func:`_metal_res_landing_floors_um`): ``landing_min_um`` (with the landing
+    layer's ``landing_grid_um``), and ``via_space_min_um`` raised to the
+    landing's ``MT.2a``. Omitted, they stay as the table has them."""
+    floors = dict(_PDK_METAL_RES_LEVEL_MIN_UM.get(family, {}).get(level, {}))
+    if variant is not None and level:
+        landing = _metal_res_layers(family, level)["landing"]
+        side, space = _metal_res_landing_floors_um(variant, landing)
+        floors["landing_min_um"] = side
+        floors["landing_grid_um"] = mfg_grid_um(family, landing)
+        floors["via_space_min_um"] = max(floors.get("via_space_min_um", 0.0), space)
     return {key: floors.get(key, 0.0) for key in _METAL_RES_GEOMETRY_MIN_KEYS}
 
 
@@ -1477,6 +1375,7 @@ _PDK_METAL_RES_DEVICE_CLASS: dict[str, dict[int, str]] = {
         1: "rm1",
         2: "rm2",
         3: "rm3",
+        4: "rm4",
     },
 }
 
@@ -2073,12 +1972,14 @@ def _resistor_layer_params(
     ``params.flavor`` is simply ignored in this mode (like
     `bond_pad`'s own `via_style`-has-no-effect precedent, an unused param in
     one mode is reported, not rejected -- see :func:`_res_array_describe`).
-    Also resolves the three ``metal_res_via_*`` geometry floors (see
-    :data:`_PDK_METAL_RES_LEVEL_MIN_UM`/:func:`_metal_res_geometry_min_um`);
+    Also resolves the ``metal_res_*`` geometry floors (see
+    :data:`_PDK_METAL_RES_LEVEL_MIN_UM`/:func:`_metal_res_geometry_min_um`,
+    which also folds in the variant-keyed Metal5 landing floors, issue #8363);
     the poly-body path (``metal_level=0``) leaves them at the PCell's own
     ``0.0`` default (omitted here), which :func:`_res_unit_layout`/
     :func:`_res_array_layout` already treat as "no floor, draw the generic
-    geometry"."""
+    geometry". A level the resolved *variant* may not draw (gf180mcu level 4 on
+    ``gf180mcuA``/``gf180mcuB``) raises here, before any GDS is written."""
     import klayout.db as kdb
 
     family = _pdk_family(pdk_info["variant"])
@@ -2091,6 +1992,9 @@ def _resistor_layer_params(
     metal_level = params.get("metal_level", 0)
     if metal_level:
         levels = _metal_res_layers(family, metal_level)
+        _check_metal_res_variant(family, pdk_info["variant"], metal_level)
+        floors = _metal_res_geometry_min_um(family, metal_level, pdk_info["variant"])
+        _check_metal_res_body(params["length_um"], params["width_um"], floors)
         resolved: dict[str, Any] = {
             "poly_layer": kdb.LayerInfo(*levels["body"]),
             "contact_layer": kdb.LayerInfo(*levels["via"]),
@@ -2106,7 +2010,8 @@ def _resistor_layer_params(
             resolved[f"res_flavor_{i}_present"] = False
             resolved[f"res_flavor_{i}_head_enclosure_um"] = 0.0
             resolved[f"res_flavor_{i}_side_extension_um"] = 0.0
-        floors = _metal_res_geometry_min_um(family, metal_level)
+        resolved["metal_res_landing_min_um"] = floors["landing_min_um"]
+        resolved["metal_res_landing_grid_um"] = floors["landing_grid_um"]
         resolved["metal_res_via_min_w_um"] = floors["via_min_w_um"]
         resolved["metal_res_via_enclosure_min_um"] = floors["via_enclosure_min_um"]
         resolved["metal_res_via_space_min_um"] = floors["via_space_min_um"]

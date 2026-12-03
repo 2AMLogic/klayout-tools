@@ -8,7 +8,7 @@ import json
 import os
 import threading
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from typing import Any
 
 from . import sim_analysis_overrides as _sao
@@ -263,23 +263,33 @@ def netlist_closure_key(
         staged = sim_local_closure.local_closure(
             netlist_path, roots=sim_staging.host_resolved_roots(request)
         )
-        key: list[dict[str, Any]] = [
-            {"sha256": sha256_file_required(item.source_path or item.local_path or "")}
+        digests = (
+            sha256_file_required(item.source_path or item.local_path or "")
             for item in staged.includes
-        ]
-        if local:
-            key += sim_local_closure.host_resolved_key(
-                [target for target, _ in staged.host_resolved_detail],
-                roots=sim_staging.host_resolved_roots(request),
-            )
-        else:
-            key += [
-                {"host_resolved": target, "reason": reason, "nonce": uuid.uuid4().hex}
-                for target, reason in staged.host_resolved_detail
-            ]
+        )
+        if not local:
+            return offhost_closure_key(digests, staged.host_resolved_detail)
+        return [
+            {"sha256": digest} for digest in digests
+        ] + sim_local_closure.host_resolved_key(
+            [target for target, _ in staged.host_resolved_detail],
+            roots=sim_staging.host_resolved_roots(request),
+        )
     except (sim_staging.IncludeStagingError, OSError) as exc:
-        return [{"unresolved": str(exc), "nonce": uuid.uuid4().hex}]
-    return key
+        return unresolved_closure_key(str(exc))
+
+
+def offhost_closure_key(
+    include_digests: Iterable[str], host_targets: Sequence[tuple[str, str]]
+) -> list[dict[str, Any]]:
+    return [{"sha256": digest} for digest in include_digests] + [
+        {"host_resolved": target, "reason": reason, "nonce": uuid.uuid4().hex}
+        for target, reason in host_targets
+    ]
+
+
+def unresolved_closure_key(error: str) -> list[dict[str, Any]]:
+    return [{"unresolved": error, "nonce": uuid.uuid4().hex}]
 
 
 def resume_fingerprint(

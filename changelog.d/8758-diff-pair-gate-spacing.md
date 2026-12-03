@@ -1,0 +1,1 @@
+- SKY130 strapped differential pairs now keep at least 0.210 µm between gate polysilicon shapes in adjacent rows, including when the requested row spacing is zero (#8758).
