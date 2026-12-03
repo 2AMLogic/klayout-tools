@@ -700,7 +700,8 @@
       "description": "`klt mom` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.mom_cmd",
-        "klayout_tools.mom"
+        "klayout_tools.mom",
+        "klayout_tools.mom_spec"
       ]
     },
     "netlist": {
@@ -1486,9 +1487,12 @@
       "modules": [
         "klayout_tools.cli.yield_cmd",
         "klayout_tools.yield_analysis",
+        "klayout_tools.yield_base",
         "klayout_tools.yield_csv_control",
         "klayout_tools.yield_csv_reader",
         "klayout_tools.yield_provenance",
+        "klayout_tools.yield_readers",
+        "klayout_tools.yield_samples",
         "klayout_tools.yield_sampling_fields"
       ]
     },

@@ -272,9 +272,10 @@ def _build_diff_pair_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "Strap each device's splits together in-cell on the second "
                 "routing plane (met1 via mcon on sky130) and report one "
                 "S/D/G port triple per device on the strap rails instead of "
-                "one triple per sub-instance. Requires gate_contact and a "
-                "device width the S/D strap tracks fit; verified on sky130 "
-                "only -- every other family is rejected (issue #5557)",
+                "one triple per sub-instance. SKY130 only. Requires gate_contact "
+                "and a unit width (w_um) of at least 0.42 µm. Below 2.35 µm, "
+                "the S/D rails run in a channel below the pads. At 2.35 µm and "
+                "above, the rails fit within the pad height.",
                 default=False,
             )
             self.param(
