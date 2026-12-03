@@ -14,6 +14,8 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     import klayout.db as kdb
 
+from ._common_params import DynamicPCellAttrs
+
 
 def _build_asap7_box_pcell(
     generator_name: str,
@@ -35,11 +37,7 @@ def _build_asap7_box_pcell(
 
     from klayout_tools.gen_asap7 import ASAP7_DBU_UM, ASAP7_LAYERS
 
-    # PCellDeclarationHelper exposes its declared params and Type* constants
-    # dynamically, which the type checker cannot see; type the base as Any.
-    pcell_base: Any = kdb.PCellDeclarationHelper
-
-    class _Asap7BoxPCell(pcell_base):
+    class _Asap7BoxPCell(DynamicPCellAttrs, kdb.PCellDeclarationHelper):
         __doc__ = doc
 
         def __init__(self) -> None:

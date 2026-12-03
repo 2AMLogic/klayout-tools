@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     import klayout.db as kdb
 
 from ._common_params import (
+    DynamicPCellAttrs,
     declare_cut_and_metal_params,
     declare_dummy_marker_params,
     declare_well_present,
@@ -44,7 +45,7 @@ def _build_bjt_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
 
     from ._ring_shapes import _draw_composed_guard_ring
 
-    class _BjtArrayPCell(kdb.PCellDeclarationHelper):
+    class _BjtArrayPCell(DynamicPCellAttrs, kdb.PCellDeclarationHelper):
         """Matched vertical-bipolar (PNP/BJT) array (Epic #152 phase 4): a
         ``rows`` x ``cols`` common-centroid grid of identical unit devices
         (see :func:`_bjt_unit_layout`), sharing one base well, surrounded by
@@ -63,9 +64,33 @@ def _build_bjt_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         exact device) is recorded there too.
         """
 
-        # Declared via ``self.param("mfg_grid_um", ...)`` below; the
-        # PCellDeclarationHelper stubs cannot see it, so annotate for mypy.
+        # Declared via ``self.param(...)`` below; annotated so mypy checks
+        # the real types (a misspelled attribute is an ``attr-defined``
+        # error).
         mfg_grid_um: float
+        active_layer: kdb.LayerInfo
+        add_collector_ring: bool
+        bjt_mark_layer: kdb.LayerInfo
+        bjt_mark_present: bool
+        cols: int
+        contact_fixed_size_um: float
+        contact_layer: kdb.LayerInfo
+        dummy: int
+        dummy_layer: kdb.LayerInfo
+        dummy_present: bool
+        emitter_um: float
+        metal_layer: kdb.LayerInfo
+        ring_gap_offset_um: float
+        ring_gap_side: str
+        ring_gap_um: float
+        rows: int
+        tap_layer: kdb.LayerInfo
+        topology: str
+        unit_base_implant_layer: kdb.LayerInfo
+        unit_emitter_implant_layer: kdb.LayerInfo
+        unit_implant_margin_um: float
+        well_layer: kdb.LayerInfo
+        well_present: bool
 
         def __init__(self) -> None:
             super().__init__()
@@ -77,7 +102,7 @@ def _build_bjt_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             )
             self.param(
                 "flavor",
-                self.TypeString,  # type: ignore[attr-defined]
+                self.TypeString,
                 "sg13g2 only: SiGe HBT cell to instantiate from the PDK's "
                 "sg13g2_pr.gds ('npn13G2' (default), 'npn13G2l' or "
                 "'npn13G2v'); must be empty on every other PDK family",
@@ -201,7 +226,7 @@ def _build_bjt_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             )
             self.param(
                 "unit_emitter_implant_layer",
-                self.TypeLayer,  # type: ignore[attr-defined]
+                self.TypeLayer,
                 "Implant drawn over each unit's emitter pad (P+; only used "
                 "when unit_implant_margin_um > 0)",
                 default=kdb.LayerInfo(0, 0),
@@ -209,7 +234,7 @@ def _build_bjt_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             )
             self.param(
                 "unit_base_implant_layer",
-                self.TypeLayer,  # type: ignore[attr-defined]
+                self.TypeLayer,
                 "Implant drawn over each unit's base-tie pad (N+; only used "
                 "when unit_implant_margin_um > 0)",
                 default=kdb.LayerInfo(0, 0),
@@ -217,7 +242,7 @@ def _build_bjt_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             )
             self.param(
                 "unit_implant_margin_um",
-                self.TypeDouble,  # type: ignore[attr-defined]
+                self.TypeDouble,
                 "Harness-resolved margin each unit emitter/base-tie implant extends "
                 "beyond its pad (0.0 = no unit implants drawn)",
                 default=0.0,
@@ -253,7 +278,7 @@ def _build_bjt_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 self.ring_gap_side,
                 self.ring_gap_um,
                 self.ring_gap_offset_um,
-                self.unit_implant_margin_um,  # type: ignore[attr-defined]
+                self.unit_implant_margin_um,
             )
             unit_boxes = info["unit"]["boxes_um"]
             all_cells = info["cells"] + info["dummy_cells"]
@@ -272,9 +297,9 @@ def _build_bjt_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 self.cell,
                 self.layout,
                 info,
-                self.unit_emitter_implant_layer,  # type: ignore[attr-defined]
-                self.unit_base_implant_layer,  # type: ignore[attr-defined]
-                self.unit_implant_margin_um,  # type: ignore[attr-defined]
+                self.unit_emitter_implant_layer,
+                self.unit_base_implant_layer,
+                self.unit_implant_margin_um,
             )
 
             if self.well_present:

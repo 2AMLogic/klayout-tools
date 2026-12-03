@@ -258,7 +258,10 @@
         "klayout_tools.equiv_counterexample",
         "klayout_tools.equiv_errors",
         "klayout_tools.equiv_replay",
+        "klayout_tools.equiv_replay_backends",
         "klayout_tools.equiv_report",
+        "klayout_tools.equiv_seq_stage1",
+        "klayout_tools.equiv_seq_trace",
         "klayout_tools.equiv_sequential",
         "klayout_tools.equiv_stage",
         "klayout_tools.equiv_transition",
@@ -477,8 +480,10 @@
         "klayout_tools.gen_pcells.pdk_cell",
         "klayout_tools.gen_pcells._common_params",
         "klayout_tools.gen_pcells._diff_pair_dummy",
+        "klayout_tools.gen_pcells._mos_array_attrs",
         "klayout_tools.gen_pcells._mos_array_ring_mv",
         "klayout_tools.gen_pcells._mos_array_shapes",
+        "klayout_tools.gen_pcells._res_array_attrs",
         "klayout_tools.gen_pcells._ring_frame_params",
         "klayout_tools.gen_pcells._ring_shapes",
         "klayout_tools.gen_pcells.mos_array",
@@ -636,6 +641,7 @@
         "klayout_tools.lvs_gate_level_prune",
         "klayout_tools.lvs_hierarchy",
         "klayout_tools.lvs_include_closure",
+        "klayout_tools.lvs_klayout_compare",
         "klayout_tools.lvs_known_limits",
         "klayout_tools.lvs_label_coverage",
         "klayout_tools.lvs_layout_form",
@@ -919,7 +925,8 @@
       "description": "`klt render` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.render_cmd",
-        "klayout_tools.render"
+        "klayout_tools.render",
+        "klayout_tools.render_fit"
       ]
     },
     "report": {
@@ -1043,7 +1050,8 @@
         "klayout_tools.verilog_netlist",
         "klayout_tools.verilog_pin_bind",
         "klayout_tools.runset_deck_vars",
-        "klayout_tools.runset_launch"
+        "klayout_tools.runset_launch",
+        "klayout_tools.klayout_app"
       ]
     },
     "signoff": {

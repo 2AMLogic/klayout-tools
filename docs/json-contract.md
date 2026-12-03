@@ -2957,7 +2957,8 @@ routes through the one deferral (`klayout_tools._warn`): the engine-version
 mismatch warning (see [shared `provenance`](#shared-provenance-block)); the
 `klt drc --engine klayout` probe-budget fallback warning (an invalid
 `$KLT_KLAYOUT_PROBE_TIMEOUT_S` on a run that declared no
-`--min-klayout-version`, issue #8383); the
+`--min-klayout-version`, issue #8383, or on any other soft `klayout -v`
+probe, issue #8726); the
 `klt sim` advisories for ambiguous PDK installs and an ambient ngspice init
 file; the `klt sim` batch-planning warnings (runner-version,
 runner-feature and job-ceiling checks under `warn`, features the client
