@@ -2145,6 +2145,19 @@ def validate_erc_spec(spec_path: str) -> dict[str, Any]:
     }
 
 
+def _status_from_coverage(coverage: dict[str, Any], *, failed: bool) -> str:
+    """Roll one coverage block up to ``"clean"``/``"violations"`` -- the
+    vocabulary both halves of the report share: ``coverage`` decides
+    ``status`` (issue #1968) and ``erc_coverage`` decides ``erc_status``
+    (issue #2179), each on its own findings, by the common rollup rule
+    (issue #2109)."""
+    return rollup_status(
+        coverage_rollup({"coverage": coverage}, failed=failed),
+        success="clean",
+        failure="violations",
+    )
+
+
 def run_erc(
     file: str,
     spec_path: str,
@@ -2669,10 +2682,9 @@ def run_erc(
     # never be indistinguishable from a fully-graded one. Per-gate
     # `antenna_verdict` (`"pass_partial"`, #1997) is unchanged -- this only
     # changes the top-level roll-up across every gate.
-    rollup = coverage_rollup(
-        {"coverage": coverage}, failed=bool(erc_finding_count or any_antenna_violation)
+    status = _status_from_coverage(
+        coverage, failed=bool(erc_finding_count or any_antenna_violation)
     )
-    status = rollup_status(rollup, success="clean", failure="violations")
 
     # `erc_status`/`erc_coverage` (issue #2179) -- the connectivity half's own
     # roll-up, beside the antenna-driven `status` rather than folded into it.
@@ -2708,8 +2720,8 @@ def run_erc(
     # block, computed here because it needs the layout: the drawn layers this
     # spec declares nowhere, the inverse-direction counterpart of `klt drc`'s
     # `coverage.layers_in_stream_without_rules`. Reporting only -- it is not
-    # an input to `erc_rollup` below (nor to `rollup` above), emits no
-    # finding, and so cannot move `status`/`erc_status`. See
+    # an input to the `erc_status` roll-up below (nor to the `status` one
+    # above), emits no finding, and so cannot move `status`/`erc_status`. See
     # `_undeclared_stream_layers`.
     erc_coverage = _connectivity_coverage(
         gates,
@@ -2731,10 +2743,7 @@ def run_erc(
         substrate_outcome,
         keepout_outcome,
     )
-    erc_rollup = coverage_rollup(
-        {"coverage": erc_coverage}, failed=bool(erc_finding_count)
-    )
-    erc_status = rollup_status(erc_rollup, success="clean", failure="violations")
+    erc_status = _status_from_coverage(erc_coverage, failed=bool(erc_finding_count))
 
     provenance = build_erc_provenance(
         pdk=pdk,
