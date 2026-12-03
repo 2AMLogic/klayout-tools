@@ -20,8 +20,10 @@ from __future__ import annotations
 import os
 import shutil
 import stat
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from tempfile import TemporaryDirectory
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from ._annotation import is_reserved_annotation_layer
 from ._layout import (
@@ -32,9 +34,6 @@ from ._layout import (
 )
 from ._provenance import build_provenance, layout_geometry_digest
 from ._stats_density import MAX_DENSITY_WINDOWS, density_windows
-
-if TYPE_CHECKING:
-    import klayout.db as kdb
 
 
 class StatsError(Exception):
@@ -57,24 +56,23 @@ def _input_stamp(path: str) -> tuple[int, ...] | None:
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
-def _read_stats_input(
-    path: str, geometry_digest: bool
-) -> tuple[kdb.Layout, dict[str, Any], str | None]:
-    """Decode and hash a private copy so every reader sees the same bytes."""
+@contextmanager
+def _stats_snapshot(path: str) -> Iterator[str]:
+    """Give the decoder and hash functions one stable copy of a file or FIFO."""
     stamp_before = _input_stamp(path)
     try:
         with TemporaryDirectory(prefix="klt-stats-") as directory:
             snapshot = os.path.join(directory, "layout")
-            with open(path, "rb") as source, open(snapshot, "wb") as destination:
-                shutil.copyfileobj(source, destination)
+            with open(path, "rb") as source:
+                mode = os.fstat(source.fileno()).st_mode
+                if not (stat.S_ISREG(mode) or stat.S_ISFIFO(mode)):
+                    raise StatsError(f"expected a regular file or FIFO: {path}")
+                with open(snapshot, "wb") as destination:
+                    shutil.copyfileobj(source, destination)
             try:
-                layout = load_layout(snapshot, StatsError)
+                yield snapshot
             except StatsError as exc:
                 raise StatsError(str(exc).replace(snapshot, os.fspath(path))) from exc
-            provenance = build_provenance(input_path=snapshot)
-            if provenance["input"]["content_hash"] is None:
-                raise StatsError(f"could not hash layout: {path}")
-            digest = layout_geometry_digest(snapshot) if geometry_digest else None
     except OSError as exc:
         if exc.filename == os.fspath(path):
             if isinstance(exc, FileNotFoundError):
@@ -86,7 +84,6 @@ def _read_stats_input(
         ) from exc
     if _input_stamp(path) != stamp_before:
         raise StatsError(f"layout changed while it was being read: {path}")
-    return layout, provenance, digest
 
 
 def _is_area_shape(shape: Any) -> bool:
@@ -234,6 +231,8 @@ def stats_report(
     density_window: float | None = None,
     window_layers: list[tuple[int, int]] | None = None,
     geometry_digest: bool = False,
+    *,
+    include_provenance: bool = True,
 ) -> dict[str, Any]:
     """Compute area/density/polygon/vertex statistics for a GDSII or OASIS stream.
 
@@ -335,13 +334,28 @@ def stats_report(
     (unchanged for a single-top-cell stream, since that hierarchy already is
     the whole stream). See :func:`klayout_tools._layout.cells_in_hierarchy`.
 
+    Set ``include_provenance=False`` to omit the provenance block. With both
+    hashes disabled, the decoder reads the supplied path directly.
+
     Raises :class:`StatsError` if the file is missing, unreadable, not a
     recognisable layout stream, ``top`` names a cell absent from the stream,
     or (with ``top`` omitted) the stream has more than one top cell
     (ambiguous bounding-box reference), the input cannot be copied to
     temporary storage, or its metadata changed during the read.
     """
-    layout, provenance, digest = _read_stats_input(path, geometry_digest)
+    source = (
+        _stats_snapshot(path)
+        if include_provenance or geometry_digest
+        else nullcontext(path)
+    )
+    with source as input_path:
+        layout = load_layout(input_path, StatsError)
+        provenance = (
+            build_provenance(input_path=input_path) if include_provenance else None
+        )
+        if provenance is not None and provenance["input"]["content_hash"] is None:
+            raise StatsError(f"could not hash layout: {path}")
+        digest = layout_geometry_digest(input_path) if geometry_digest else None
 
     # Imported lazily (after load_layout, which already paid this cost) for
     # kdb.Box() below.
@@ -436,7 +450,7 @@ def stats_report(
     return {
         "schema_version": 1,
         "file": path,
-        "provenance": provenance,
+        **({"provenance": provenance} if provenance is not None else {}),
         "dbu_um": dbu,
         "top_cell": top_cell.name if top_cell is not None else None,
         "geometry_digest": digest,

@@ -262,8 +262,10 @@ OASIS file in `provenance.input.content_hash`, with or without
 The requested `geometry_digest` stays the same for that pair and changes when
 the decoded geometry changes. See the [stream-stability contract](../json-contract.md#stream-stability-contract-layout-stream-bytes-are-not-stable-across-klt-versions).
 
-The measurements and both hashes use the same private copy of the input
-stream. This requires temporary space for one copy of the GDSII or OASIS file.
+Default text output reads the layout once, directly from the supplied path.
+JSON output and `--geometry-digest` use a private copy so the measurements
+and requested hashes describe the same bytes. These modes accept regular
+files and FIFOs and require temporary space for one copy of the input stream.
 If a publisher switches a symlink to another layout and then rolls it back,
 all three values still describe the captured bytes. The report's `file` field
 keeps the path you supplied. If the path is missing or refers to a different
@@ -371,7 +373,7 @@ A layer whose `annotation` field is `true` renders as `yes` in the table.
 | Exit code | Meaning                                                              |
 | --------- | ------------------------------------------------------------------- |
 | `0`       | Success — report written to stdout.                                 |
-| `1`       | The input is missing, unreadable, cannot be copied to temporary storage, or has an unrecognised layout format. Also returned if the file changes across the read, `--top` names an absent cell, or a multi-top layout needs `--top`. |
+| `1`       | The input is missing, unreadable, or has an unrecognised layout format. JSON and geometry-digest reports also fail if the input is an unsupported file type, cannot be copied to temporary storage, or changes during the read. Other errors include an absent `--top` cell and a multi-top layout that needs `--top`. |
 | `2`       | Usage error (missing argument, bad `--format` value) — from argparse.|
 
 Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive

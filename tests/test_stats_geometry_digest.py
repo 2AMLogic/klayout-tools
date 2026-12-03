@@ -8,6 +8,7 @@ the way `tests/test_sim_stub_delegation.py` reuses `test_sim`'s.
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 
@@ -154,6 +155,38 @@ def test_cli_stats_from_named_fifo(tmp_path):
 
     assert result.returncode == 0, result.stderr
     assert "area_um2: 2.125" in result.stdout.splitlines()
+
+
+def test_default_text_stats_with_limited_scratch_space(tmp_path):
+    resource = pytest.importorskip("resource")
+    path = tmp_path / "design.gds"
+    _make_layout().write(str(path))
+    limit = 128
+    assert path.stat().st_size > limit
+
+    result = subprocess.run(
+        [sys.executable, "-B", "-m", "klayout_tools.cli", "stats", str(path)],
+        preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit)),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "area_um2: 2.125" in result.stdout.splitlines()
+
+
+def test_stats_rejects_device_before_copying(capsys, monkeypatch):
+    def unexpected_copy(*args, **kwargs):
+        pytest.fail("stats tried to spool a character device")
+
+    monkeypatch.setattr(shutil, "copyfileobj", unexpected_copy)
+    assert main(["stats", os.devnull, "--format", "json"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    error = json.loads(captured.err)["error"]
+    assert error["command"] == "stats"
+    assert os.devnull in error["message"]
+    assert "expected a regular file or FIFO" in error["message"]
 
 
 def test_v1_schema_accepts_older_reports_and_checks_provenance(tmp_path):
