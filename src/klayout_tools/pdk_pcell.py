@@ -167,22 +167,11 @@ _VENDOR_COMPAT_SHIMS: dict[str, _VendorCompatShim] = {
     ),
 }
 
-#: Per-process memo of ``lib_dir -> (libraries, unavailable)``. Registering a
-#: ``pya.Library`` is process-global and permanent, and ``sys.modules`` caches
-#: the vendor package, so the "which library names appeared" diff below is only
-#: correct on the *first* load of a directory -- every later call must be
-#: answered from here. See :func:`_load_libraries`.
+#: Only a directory's first load reveals new names in KLayout's global registry.
 _LOAD_MEMO: dict[str, tuple[list[dict[str, Any]], list[dict[str, Any]]]] = {}
 
-#: Modules whose import or construction already registered a library, for any
-#: ``lib_dir``. ``sys.modules`` is process-global, so a second directory
-#: shipping the same package name gets the *first* directory's module back
-#: from ``import_module``; it registers nothing new, and constructing its
-#: library class again would replace the registered library and destroy the
-#: handle memoized for the first directory (issue #8846 -- the cross-directory
-#: form of the sibling case in issue #2944). Keyed by module identity, never
-#: by name: KLayout's library registry is name-keyed and cannot say which
-#: directory supplied a library. See :func:`_load_libraries`.
+#: Sibling imports and other PDK variants can reuse the same module object.
+#: Constructing its library twice destroys the first directory's cached handle.
 _REGISTERED_MODULES: set[ModuleType] = set()
 
 
@@ -485,25 +474,10 @@ def _load_libraries(
     "handle": <pya.Library>}`` and ``unavailable`` is the JSON-facing
     ``{"package", "missing_dependency", "reason"}`` shape.
 
-    A library is discovered by diffing ``pya.Library.library_names()`` across
-    the import: a PDK's PyCell package normally registers itself as an import
-    side effect (verified: ihp-sg13g2's ``sg13g2_native_pcell_lib`` ends with a
-    bare ``SG13G2_ViaLib()`` call). A package that instead only *defines* its
-    library class (verified: sky130A's ``cells`` exports ``class
-    sky130(pya.Library)`` for its ``.lym`` autoload macro to instantiate) is
-    handled by instantiating the exported subclass -- the vendor's own
-    ``__init__``, which calls the vendor's own ``register()``. Either way klt
-    never names, renames, or synthesizes a library: the name is whatever the
-    vendor registered.
-
-    Memoized per ``lib_dir`` (see :data:`_LOAD_MEMO`) because both
-    ``sys.modules`` and KLayout's library registry are process-global, so the
-    diff only yields anything on the first pass. The memo is per directory
-    but ``sys.modules`` is not: a later directory shipping the same package
-    name gets the earlier directory's module back from ``import_module``,
-    which registers nothing new -- its library class is then *not*
-    constructed (see :data:`_REGISTERED_MODULES`), so that directory's own
-    result lists only what it registered itself plus its unloadable packages.
+    Attribute newly registered names to the directory that loaded them. Some
+    packages register on import (IHP's ``sg13g2_native_pcell_lib``). Others
+    only define a library class for their autoload macro to construct (sky130A's
+    ``cells``). Run that constructor only if the module has yet to register.
     """
     memo_key = os.path.abspath(lib_dir)
     memoized = _LOAD_MEMO.get(memo_key)
@@ -537,16 +511,11 @@ def _load_libraries(
 
         new_names = set(kdb.Library.library_names()) - before
         if new_names:
-            # Registered on import, perhaps by a sibling it pulled in first:
-            # that sibling's own turn is a `sys.modules` hit whose vendor
-            # `register()` has already run (issue #2944).
+            # A sibling may have registered during this import (#2944).
             _REGISTERED_MODULES.update(
                 _sibling_modules_imported_by(packages, package, modules_before)
             )
         elif module not in _REGISTERED_MODULES:
-            # Already registered for this or another directory: constructing
-            # it again would replace that library and destroy its memoized
-            # handle (issue #8846).
             failure = _instantiate_library_classes(module, package, kdb)
             new_names = set(kdb.Library.library_names()) - before
             if not new_names and failure is not None:
