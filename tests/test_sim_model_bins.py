@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 from klayout_tools import sim, sim_bin_range, sim_model_bins
 
 
@@ -74,6 +76,10 @@ def test_preflight_names_instance_and_nearest_bin(tmp_path):
 def test_preflight_falls_back_to_heuristic_without_bins(tmp_path):
     netlist = tmp_path / "n.spice"
     netlist.write_text("X1 d g s b other_model w=128u l=1u\n")
-    diag = _preflight(str(netlist), _lib(tmp_path))
-    assert diag is not None and diag["instance"] == "X1" and "nearest_bin" not in diag
-    assert _preflight(str(netlist), None) is not None
+    for lib in (_lib(tmp_path), None):
+        with patch("builtins.open", wraps=open) as opened:
+            diag = _preflight(str(netlist), lib)
+        assert diag is not None
+        assert diag["instance"] == "X1"
+        assert "nearest_bin" not in diag
+        assert sum(call.args[0] == str(netlist) for call in opened.call_args_list) == 1
