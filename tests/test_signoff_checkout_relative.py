@@ -44,9 +44,8 @@ def _staged_checkout(tmp_path, name="evidence", *, decoys=False) -> dict:
     what a run invoked from the root records -- with the companions
     themselves at the root, so no report-relative spelling of them exists.
 
-    With ``decoys``, same-named files with different bytes sit beside the
-    reports too. They are staged as well, so the git-index filter keeps
-    them and only a *hash* match can tell them from the cited documents.
+    With ``decoys``, the generic input and ERC spec also have same-named,
+    staged copies beside their reports. Their hashes differ from the pins.
     """
     repo = _git_checkout(tmp_path, name, gitignore="")
     sources = repo / "design-sources.txt"
@@ -145,8 +144,9 @@ def test_root_relative_companions_grade_the_same_from_outside_the_checkout(
     """The same absolute reports graded from the checkout root and from its
     parent agree: item 1 verifies its tracked input, item 6 reports the
     samples digest (not merely ``met`` -- a null hash was the old rendering
-    from outside), and item 11 reads its spec. A same-named neighbour beside
-    the reports never wins: the matching digest does."""
+    from outside), and item 11 reads its spec. Generic inputs and ERC specs
+    are selected by matching digest. Yield hashes the first eligible samples
+    file it can read."""
     ev = _staged_checkout(tmp_path, decoys=decoys)
     from_root = _graded_from(_evidence(ev), ev["repo"], monkeypatch)
     from_parent = _graded_from(_evidence(ev), tmp_path, monkeypatch)
@@ -231,6 +231,35 @@ def test_untracked_checkout_root_companions_are_not_read_from_outside(
     # Only the caller-cwd spelling survives the filter; the report-relative
     # and checkout-root spellings are both untracked here.
     assert citation["content_hash_unresolved"]["searched"] == ["mc-samples.json"]
+
+
+def test_yield_samples_through_symlink_use_the_reports_checkout(tmp_path, monkeypatch):
+    producer = _git_checkout(tmp_path, "producer")
+    sibling = _git_checkout(tmp_path, "sibling")
+    for repo in (producer, sibling):
+        active = repo / "build" / "active"
+        active.mkdir(parents=True)
+        (active / "run.txt").write_text("active run\n")
+        (repo / "runs").symlink_to("build/active", target_is_directory=True)
+        (repo / "mc-samples.json").write_text(json.dumps({"canary": repo.name}))
+        _git(repo, "add", ".")
+
+    reports = producer / "reports"
+    reports.mkdir()
+    report = _write(
+        reports,
+        "yield.json",
+        {**YIELD_PASS_ENVELOPE, "samples": "runs/../../mc-samples.json"},
+    )
+    _git(producer, "add", "reports/yield.json")
+    expected = _hash_of(producer / "mc-samples.json")
+    assert expected != _hash_of(sibling / "mc-samples.json")
+
+    for cwd in (producer, sibling):
+        result = _graded_from({"6": report}, cwd, monkeypatch)
+        citation = _item(result, 6)["citation"]
+        assert citation["content_hash"] == expected, cwd
+        assert citation["input_verified"] is True, cwd
 
 
 def test_fleet_roll_up_hashes_each_checkouts_own_root_relative_samples(

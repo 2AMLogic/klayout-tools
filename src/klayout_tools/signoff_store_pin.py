@@ -214,12 +214,11 @@ def _resolve_relative_to_checkout(path: str, spec: Mapping[str, Any]) -> str | N
     if not file or file.startswith(f"{URI_SCHEME}:"):
         return None
     root = repo_root_for(file)
-    if root is None:
+    # Compare only the directories. A symlink in the recorded path determines
+    # which directory a subsequent ".." reaches.
+    if root is None or root == os.getcwd():
         return None
-    candidate = os.path.join(root, path)
-    if os.path.abspath(candidate) == os.path.abspath(path):
-        return None
-    return candidate
+    return os.path.join(root, path)
 
 
 def _companion_candidates(path: str, spec: dict[str, Any]) -> list[str]:

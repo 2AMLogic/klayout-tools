@@ -14,7 +14,7 @@
   Each lookup now also tries the path relative to the **evidence file's own
   checkout root**, discovered per report, so a fleet's blocks each resolve
   against their own. Generic input and yield samples keep their git-index
-  basis and every existing report-relative and cwd fallback; where several
-  candidates hold a same-named document a matching digest still decides,
-  never a name, and an edited input, samples document or spec still fails
-  against its recorded pin.
+  basis and existing report-relative and cwd fallbacks. Generic inputs and
+  ERC specs prefer a candidate whose digest matches the pin. Yield hashes
+  the first eligible samples file it can read, and a recorded samples pin
+  is checked against that digest.
