@@ -1986,19 +1986,37 @@ def _device_only_result_fields(
     }
 
 
-def _load_testbench_request(
-    testbench_path: str, timeout_s: float | None = None
-) -> dict[str, Any]:
-    """``load_request`` with a :class:`SimError` re-raised as a
-    :class:`PexError` naming the testbench."""
-    try:
-        request = load_request(testbench_path)
-        refuse_corner_only_flags(
-            request, pdk_root=None, timeout_s=timeout_s, collect_partial=False
-        )
-        return request
-    except SimError as exc:
-        raise PexError(f"testbench '{testbench_path}': {exc}", code=exc.code) from exc
+def _load_testbench_requests(
+    testbench_paths: Sequence[str],
+    timeout_s: float | None,
+) -> tuple[list[dict[str, Any]], list[tuple[str, ...]]]:
+    """Load every request before validating any per-side probe selectors."""
+    requests = []
+    for path in testbench_paths:
+        try:
+            request = load_request(path)
+            refuse_corner_only_flags(
+                request, pdk_root=None, timeout_s=timeout_s, collect_partial=False
+            )
+        except SimError as exc:
+            raise PexError(f"testbench '{path}': {exc}", code=exc.code) from exc
+        requests.append(request)
+    return requests, [pex_sim_evidence.schematic_probes(req) for req in requests]
+
+
+def _resolve_testbench_body(
+    testbench_path: str, request: Mapping[str, Any]
+) -> tuple[str, str]:
+    """Locate the schematic testbench and confirm its single include names a circuit."""
+    body_path = resolve_relative(
+        request["netlist"], os.path.dirname(os.path.abspath(testbench_path))
+    )
+    if not os.path.isfile(body_path):
+        raise PexError(f"testbench '{testbench_path}': netlist not found: {body_path}")
+    with open(body_path, encoding="utf-8") as handle:
+        _, dut_path = _find_dut_include(handle.read(), os.path.dirname(body_path))
+    _check_dut_declares_a_circuit(testbench_path, dut_path)
+    return body_path, dut_path
 
 
 def _require_single_dut(dut_paths: Sequence[str]) -> None:
@@ -2389,8 +2407,7 @@ def run_pex(
     )
 
     # Validate side selectors on every testbench before running extraction.
-    requests = [_load_testbench_request(path, timeout_s) for path in testbench_paths]
-    probe_names = [pex_sim_evidence.schematic_probes(request) for request in requests]
+    requests, probe_names = _load_testbench_requests(testbench_paths, timeout_s)
 
     # Issue #7818: the 24 extraction options every helper downstream of this
     # entry point reads, bundled once -- the flat keyword signature above is
@@ -2482,9 +2499,7 @@ def run_pex(
     single_testbench = len(testbench_paths) == 1
     labels: list[str] = []
     dut_paths: list[str] = []
-    # Issue #2875: per-testbench content identities of the schematic-side
-    # inputs, taken at the resolution points below -- before either side
-    # simulates -- so the digests describe the files this run used.
+    # Capture the resolved schematic inputs before either side simulates (#2875).
     input_identity: list[dict[str, Any]] = []
 
     # Check every DUT include before simulation. A missing include or testbenches
@@ -2493,34 +2508,18 @@ def run_pex(
         label = f"{index:02d}-{os.path.splitext(os.path.basename(testbench_path))[0]}"
         labels.append(label)
 
-        request = requests[index]
-        request_dir = os.path.dirname(os.path.abspath(testbench_path))
-        schematic_body_path = resolve_relative(request["netlist"], request_dir)
-        if not os.path.isfile(schematic_body_path):
-            raise PexError(
-                f"testbench '{testbench_path}': netlist not found: "
-                f"{schematic_body_path}"
-            )
-        with open(schematic_body_path, encoding="utf-8") as handle:
-            body_text = handle.read()
+        schematic_body_path, dut_path = _resolve_testbench_body(
+            testbench_path, requests[index]
+        )
+        dut_paths.append(dut_path)
         input_identity.append(
             {
                 "request_sha256": content_hash(testbench_path),
                 "netlist": schematic_body_path,
                 "netlist_sha256": content_hash(schematic_body_path),
+                "schematic_netlist_sha256": content_hash(dut_path),
             }
         )
-        _include_line, dut_path = _find_dut_include(
-            body_text, os.path.dirname(schematic_body_path)
-        )
-        # Gap 1 (issue #1255): the single `.include`/`.inc` target must
-        # itself plausibly be a DUT -- a shared corner/parameter file with
-        # no circuit content of its own used to be silently swapped in as
-        # if it were the DUT.
-        _check_dut_declares_a_circuit(testbench_path, dut_path)
-        dut_paths.append(dut_path)
-        input_identity[-1]["schematic_netlist_sha256"] = content_hash(dut_path)
-
     _require_single_dut(dut_paths)
     # Issue #4619: an `--attach` manifest must match this run's inputs.
     request_shas = {

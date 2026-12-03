@@ -26,6 +26,7 @@ if TYPE_CHECKING:
         contact_fixed_size_um: float
         contact_gate_offset_um: float
         contact_layer: kdb.LayerInfo
+        device_well_enclosure_um: float
         dogbone_terminals: bool
         dummy: int
         dummy_layer: kdb.LayerInfo
@@ -40,6 +41,7 @@ if TYPE_CHECKING:
         metal_label_layer: kdb.LayerInfo
         metal_label_present: bool
         metal_layer: kdb.LayerInfo
+        mfg_grid_um: float
         mirror: bool
         npc_layer: kdb.LayerInfo
         npc_margin_um: float
@@ -61,6 +63,11 @@ if TYPE_CHECKING:
         tap_layer: kdb.LayerInfo
         top_endcap_um: float
         topology: str
+        voltage_flavor_extra_mark_layer: kdb.LayerInfo
+        voltage_flavor_extra_mark_present: bool
+        voltage_flavor_mark_layer: kdb.LayerInfo
+        voltage_flavor_mark_margin_um: float
+        voltage_flavor_mark_present: bool
         w_um: float
         well_layer: kdb.LayerInfo
         well_present: bool

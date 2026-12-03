@@ -34,9 +34,7 @@
 # This is an OPERATIONAL script, not exercised by this repo's test suite or
 # CI (see CLAUDE.md's "headless always": an automated test must never spin
 # up real EC2 instances). It requires:
-#   - Real, working AWS credentials for the target account (the same
-#     AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY/AWS_REGION discipline
-#     `.claude/skills/repo/scripts/repo-remote.sh` uses).
+#   - Working AWS credentials for the target account and region.
 #   - The `aws` CLI and `jq` on PATH.
 #   - Real cloud spend: a build instance runs for the duration of the
 #     ngspice/PDK-deck/`klt`-package install (minutes), then `create-image`
@@ -78,7 +76,7 @@
 #
 #   Without --yes: prints the resolved build plan (PDK, region, base AMI,
 #   instance type, estimated one-time build cost) and exits — nothing is
-#   created ("plan shown before money is spent", as repo-remote.sh does).
+#   created.
 #   With --yes: actually launches, installs, snapshots, and updates the manifest.
 #
 # Exit codes: 0 success (including a dry-run plan), 2 usage/missing config,
@@ -201,10 +199,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# ── cost/config gate — mirrors repo-remote.sh's require_cost_config: fail
-# loudly on missing config, never a silent default (repo#52's discipline,
-# reused deliberately here per the design note's own instruction to reuse
-# repo-remote.sh's *patterns*, not its code). ─────────────────────────────
+# Require an explicit PDK and region before estimating the build cost.
 [[ -n "$PDK" ]] || die 2 "--pdk is required (sky130A|gf180mcu|sg13g2)"
 case "$PDK" in
   sky130A|gf180mcu|sg13g2) : ;;
@@ -283,8 +278,7 @@ fi
 aws sts get-caller-identity >/dev/null 2>&1 \
   || die 4 "AWS authentication failed (aws sts get-caller-identity)"
 
-# ── resolve a base Ubuntu 22.04 AMI (same source repo-remote.sh's
-# aws_resolve_image uses for a non-GPU host) ────────────────────────────────
+# Select Canonical's latest Ubuntu 22.04 amd64 server image in this region.
 BASE_AMI="$(aws ec2 describe-images --owners 099720109477 \
   --filters 'Name=name,Values=ubuntu/images/hvm-ssd/ubuntu-jammy-22.04-amd64-server-*' \
   --region "$REGION" \
