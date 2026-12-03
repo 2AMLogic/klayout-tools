@@ -89,7 +89,6 @@ from .parser_diff import add_diff_parser
 from .parser_economy import add_economy_parser
 from .parser_functional_verification import add_functional_verification_parser
 from .parser_netlist import add_netlist_parser
-from .parser_sim import add_sim_parser
 from .parsers.array_check import add_array_check_parser
 from .parsers.components import add_components_parser
 from .parsers.deck import add_deck_parser
@@ -97,6 +96,7 @@ from .parsers.em import add_em_parser
 from .parsers.extract import add_extract_parser
 from .parsers.pex import add_pex_parser
 from .parsers.signoff import add_signoff_parser
+from .parsers.sim import add_sim_parser
 from .parsers.version import add_version_parser
 from .pdk_expect import add_expect_bundle_arg, add_expect_version_arg
 
