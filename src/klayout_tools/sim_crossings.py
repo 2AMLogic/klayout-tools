@@ -320,6 +320,11 @@ class CrossingsOutcome:
             return self.selected_value
         return self.times[0] if self.sweep_axis else self.total
 
+    @property
+    def value(self) -> float:
+        """:meth:`graded_value`, read-only, for the shared scalar builder (#8825)."""
+        return self.graded_value()
+
     def report(self) -> dict[str, Any]:
         """The response's ``crossings`` object for this measurement."""
         out: dict[str, Any] = {
