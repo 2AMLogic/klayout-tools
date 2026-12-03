@@ -8,8 +8,8 @@ already in use. The diagnostic now builds the writer's own
 ``drawn_landing_box`` from the resolver's ``drawn_side`` -- the box the #1520
 own-block check already uses -- and reads the reported size back off it.
 
-Geometry throughout: sky130A met1 (68, 20) over via1 (68, 44), one cut at
-(1, 1)um, dbu 0.001. A 0.32um pad spans 840..1160 dbu on each axis and the
+The default fixture uses sky130A met1 (68, 20) over via1 (68, 44), one cut at
+(1, 1)um and dbu 0.001. A 0.32um pad spans 840..1160 dbu on each axis and the
 default pad 790..1210. The default-size message cases live in
 ``test_gen_compose_landing_pad.py``, which sits at the 500-line file limit.
 """
@@ -19,6 +19,7 @@ import pytest
 
 from klayout_tools import gen_compose_landing_pads as pads
 from klayout_tools.gen_compose import _VIA_LANDING_SIZE_UM
+from klayout_tools.gen_compose_routing import drawn_leg_footprint_region
 from test_gen_compose import _isolate as _isolate
 
 _MET1 = (68, 20)
@@ -159,6 +160,55 @@ def test_spacing_pitch_is_measured_from_the_drawn_pad():
     # against 0.32 + 0.14 = 0.46um needed.
     assert "sits 0.41um (terminal pitch, centre-to-centre)" in reason
     assert "needs >= 0.46um of terminal pitch" in reason
+
+
+@pytest.mark.parametrize(
+    "array_first", [False, True], ids=["single-first", "array-first"]
+)
+@pytest.mark.parametrize(
+    ("check_spacing", "neighbour_x", "expected_pitch"),
+    [
+        (False, 5300, "pitch 0um"),
+        (True, 5482, "sits 0.825um (terminal pitch, centre-to-centre)"),
+    ],
+    ids=["overlap", "spacing"],
+)
+def test_conflict_names_the_only_violating_drop(
+    array_first, check_spacing, neighbour_x, expected_pitch
+):
+    sizes = pads._make_landing_pad_side_um("sky130A", 0.425)
+    single = _drop(landing_layers=(_MET1, _MET2), terminal_landing_layers=(_MET2,))
+    array = _drop(x_um=5.0, array={"rows": 2, "cols": 1, "pitch_um": 0.26})
+    drops = [array, single] if array_first else [single, array]
+    candidate = drawn_leg_footprint_region(
+        [(1.0, 1.0), (5.0, 1.0)],
+        0.14,
+        drops,
+        [],
+        _DBU,
+        _MET1,
+        sizes.drawn_side,
+        sizes.via_side_um,
+    )
+    # The array ends at x=5343 dbu. Only its pad overlaps or misses clearance.
+    neighbour = _region(kdb.Box(neighbour_x, 950, neighbour_x + 100, 1050))
+    reason = pads._leg_conflict_message(
+        "sky130A",
+        drops,
+        _MET1,
+        "other",
+        candidate,
+        neighbour,
+        _DBU,
+        sizes,
+        _spacing_lookup,
+        check_spacing,
+    )
+    assert reason is not None
+    assert f"(0.686um square at (5, 1) on layer {_MET1})" in reason
+    assert expected_pitch in reason
+    assert "needs >= 0.826um of terminal pitch" in reason
+    assert "independently: request routing.landing_pad_size_um" in reason
 
 
 def test_reported_size_is_the_own_block_check_box_with_array_growth_once():

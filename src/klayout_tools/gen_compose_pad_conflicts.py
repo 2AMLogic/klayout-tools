@@ -251,36 +251,29 @@ def _landing_pad_conflict_reason(
 
     if pad_layer is None:
         return None  # unknown candidate layer -- no pair-keyed pad to name
-    pad_drops = [d for d in via_drops if pad_layer in (d.get("landing_layers") or ())]
-    if not pad_drops:
-        return None  # backbone-only conflict -- generic message is accurate
+    spacing_dbu = 0
+    if spacing_um is not None:
+        spacing_dbu = round(spacing_um / dbu)
+        if spacing_dbu <= 0:
+            return None
 
-    pad_boxes = [
-        drawn_landing_box(
+    for drop in via_drops:
+        if pad_layer not in (drop.get("landing_layers") or ()):
+            continue
+        box = drawn_landing_box(
             drop,
             side_for_pair.drawn_side(pad_layer, drop["via_layer"], drop),
             side_for_pair.via_side_um(drop["via_layer"]),
             dbu,
         )
-        for drop in pad_drops
-    ]
-    pad_region = kdb.Region()
-    for box in pad_boxes:
-        pad_region.insert(box)
-    if spacing_um is None:
-        if (pad_region & other_region).is_empty():
-            return None  # the backbone conflicts, the pad does not
+        if not (kdb.Region(box.enlarged(spacing_dbu)) & other_region).is_empty():
+            break
     else:
-        spacing_dbu = int(round(spacing_um / dbu))
-        if (
-            spacing_dbu <= 0
-            or (pad_region.sized(spacing_dbu) & other_region).is_empty()
-        ):
-            return None  # the backbone is the near side, the pad is not
-    drop = pad_drops[0]
-    side_um = (pad_boxes[0].right - pad_boxes[0].left) * dbu
+        return None  # no pad on this layer accounts for the conflict
+
+    side_um = box.width() * dbu
     px, py = float(drop["x_um"]), float(drop["y_um"])
-    pitch_um = _terminal_pitch_um(pad_region, other_region, px, py, side_um, dbu)
+    pitch_um = _terminal_pitch_um(kdb.Region(box), other_region, px, py, side_um, dbu)
     spacing = spacing_lookup(pad_layer)
     spacing_note = ""
     if spacing is not None:
