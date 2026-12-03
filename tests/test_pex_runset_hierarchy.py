@@ -26,6 +26,7 @@ from klayout_tools.pex import run_pex
 from klayout_tools.pex_netlist_text import (
     _device_model_counts,
     _instantiated_model_counts,
+    _leaf_params_of,
 )
 from klayout_tools.pex_runset import PexRunset, extraction_fields
 from test_extract_runset import _inputs
@@ -221,6 +222,18 @@ def _plain(counts):
 def test_a_flat_netlist_is_counted_by_the_plain_card_scan():
     assert _instantiated_model_counts(FLAT, "TOP") == _device_model_counts(FLAT)
     assert _instantiated_model_counts(FLAT, None) == _device_model_counts(FLAT)
+
+
+def test_flat_counts_keep_file_order_and_leaf_params_use_the_named_root():
+    text = """.subckt FIRST a b
+M1 a b b b MoD W=2
+.ends
+.subckt SECOND a b
+M2 a b b b mOd L=3
+.ends
+"""
+    assert _instantiated_model_counts(text, "second") == {"mod": ("MoD", 2)}
+    assert _leaf_params_of(text, "second") == {"mod": ("mOd", {"l"})}
 
 
 def test_calls_multiply_through_every_level():

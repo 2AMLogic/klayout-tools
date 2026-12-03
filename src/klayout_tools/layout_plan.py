@@ -172,7 +172,7 @@ import os
 from typing import Any
 
 from ._paths import resolve_relative
-from .gen import _GENERATOR_SPECS
+from .gen import GENERATOR_SPECS
 from .layout_plan_fields import (
     ingest_netlist,
     net_echo,
@@ -277,7 +277,7 @@ def validate_layout_plan(request: Any, digest: dict[str, Any]) -> dict[str, Any]
     circuit_name = digest.get("circuit") if isinstance(digest, dict) else None
 
     validate_device_group_references(
-        raw_groups, group_ids, classes_by_name, _GENERATOR_SPECS
+        raw_groups, group_ids, classes_by_name, GENERATOR_SPECS
     )
     validate_group_nets(raw_groups, digest_nets)
 

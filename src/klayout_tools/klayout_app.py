@@ -161,6 +161,7 @@ def klayout_app_version(binary: str) -> str | None:
             [binary, "-v"],
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=budget,
         )
     except (OSError, subprocess.TimeoutExpired):

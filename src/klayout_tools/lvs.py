@@ -333,6 +333,7 @@ from .lvs_replay import (
 )
 from .lvs_report import assemble_lvs_report
 from .lvs_runset import RUNSET_ENGINE, run_lvs_klayout_runset
+from .lvs_runset_name_binding import legacy_stock_mode_excludes
 from .lvs_runset_passthrough import passthrough_rerun_excludes
 from .lvs_short_nets import _short_nets_disclosure as _short_nets_disclosure
 from .lvs_short_nets import _short_nets_drop_devices as _short_nets_drop_devices
@@ -1992,6 +1993,7 @@ def rerun_lvs_report(
         passthrough_rerun_excludes(committed)
         | closure_rerun_excludes(committed)
         | pin_order_rerun_excludes(committed)
+        | legacy_stock_mode_excludes(committed, fresh)
     )
     if isinstance(committed.get("reference"), str) and not isinstance(
         fresh.get("reference"), str
@@ -2016,11 +2018,7 @@ def rerun_lvs_report(
         )
         if field not in committed
     )
-    # Issue #1952 (extended by #2692's `anchor_top_level_pins`): the same "a field the
-    # committed report never carried cannot itself have drifted" rule, one level down --
-    # a report committed after issue #1205 added the `options` echo but before one of
-    # these options existed has an `options` block without that key, and the current
-    # build's richer echo is not drift.
+    # Older reports can predate individual options inside the options block.
     committed_options = committed.get("options")
     for option in (
         "power_connectivity",

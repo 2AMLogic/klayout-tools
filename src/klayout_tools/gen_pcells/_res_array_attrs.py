@@ -21,6 +21,8 @@ if TYPE_CHECKING:
         length_um: float
         metal_layer: kdb.LayerInfo
         metal_level: int
+        metal_res_landing_grid_um: float
+        metal_res_landing_min_um: float
         metal_res_via_enclosure_min_um: float
         metal_res_via_min_w_um: float
         metal_res_via_space_min_um: float

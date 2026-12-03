@@ -72,7 +72,7 @@ def _stub_klayout(
     dir is private to :func:`list_klayout_deck_rule_categories`).
     """
 
-    def fake_run(cmd, capture_output, text, timeout):
+    def fake_run(cmd, capture_output, text, timeout, *, errors=None):
         if calls is not None:
             calls.append(list(cmd))
         report_arg = next((a for a in cmd if a.startswith("report=")), None)
@@ -108,7 +108,7 @@ def test_deck_runs_against_a_single_cell_geometry_free_layout(tmp_path, monkeypa
     so assert it really is empty -- one cell, no shapes, on any layer."""
     saved: dict[str, str] = {}
 
-    def fake_run(cmd, capture_output, text, timeout):
+    def fake_run(cmd, capture_output, text, timeout, *, errors=None):
         if cmd[1:] == ["-v"]:
             return fake_completed(stdout="KLayout 0.30.12\n")
         input_path = next(a for a in cmd if a.startswith("input=")).split("=", 1)[1]
@@ -155,7 +155,7 @@ def test_private_work_dir_is_removed_even_though_the_listing_succeeded(
 ):
     seen: dict[str, str] = {}
 
-    def fake_run(cmd, capture_output, text, timeout):
+    def fake_run(cmd, capture_output, text, timeout, *, errors=None):
         if cmd[1:] == ["-v"]:
             return fake_completed(stdout="KLayout 0.30.12\n")
         report_path = next(a for a in cmd if a.startswith("report=")).split("=", 1)[1]

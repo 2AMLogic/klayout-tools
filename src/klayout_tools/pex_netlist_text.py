@@ -16,6 +16,9 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Callable
+from operator import add, or_
+from typing import Generic, TypeVar
 
 from ._spice_text import fold_spice_continuations, strip_spice_inline_comment
 from ._spice_tokens import spice_nodes, split_card_assignments, split_spice_tokens
@@ -166,14 +169,12 @@ def _device_model_counts(netlist_text: str) -> dict[str, tuple[str, int]]:
     case-insensitive about model/subcircuit names the same way it is about
     `.subckt` names.
     """
-    counts: dict[str, tuple[str, int]] = {}
+    counts: _Counts = {}
     for line in _logical_lines(netlist_text):
-        stripped = line.strip()
-        if not stripped or stripped[0].upper() not in DEVICE_MODEL_CARD_PREFIXES:
+        card = _device_card(line)
+        if card is None:
             continue
-        model, _ = _model_and_assignments(split_spice_tokens(stripped))
-        if model is None:
-            continue  # no nodes/model at all -- not a real device instance
+        _, model, _ = card
         key = model.lower()
         existing_name, existing_count = counts.get(key, (model, 0))
         counts[key] = (existing_name, existing_count + 1)
@@ -181,22 +182,28 @@ def _device_model_counts(netlist_text: str) -> dict[str, tuple[str, int]]:
 
 
 _Counts = dict[str, tuple[str, int]]
+_ParamSets = dict[str, tuple[str, frozenset[str]]]
+_Assignments = list[tuple[str, str]]
+_Value = TypeVar("_Value")
+_DeviceCard = tuple[str, str, _Value]
 
 
-def _device_card(line: str) -> tuple[str, str] | None:
-    """``(card prefix, model/subcircuit name)`` of a device-instance line, by
-    :func:`_device_model_counts`'s own rule, or ``None`` for any other line."""
+def _device_card(line: str) -> _DeviceCard[_Assignments] | None:
+    """Return the prefix, original model spelling and parameter assignments."""
     stripped = line.strip()
     if not stripped or stripped[0].upper() not in DEVICE_MODEL_CARD_PREFIXES:
         return None
-    model, _ = _model_and_assignments(split_spice_tokens(stripped))
-    return None if model is None else (stripped[0].upper(), model)
+    model, assignments = _model_and_assignments(split_spice_tokens(stripped))
+    if model is None:
+        return None
+    return stripped[0].upper(), model, assignments
 
 
-def _subckt_cards(netlist_text: str) -> dict[str, list[tuple[str, str]]]:
-    """The device cards of each ``.subckt`` definition, keyed by lowercased
-    name; ``""`` holds the cards written outside any definition."""
-    scopes: dict[str, list[tuple[str, str]]] = {"": []}
+def _subckt_cards(
+    netlist_text: str, leaf_value: Callable[[_Assignments], _Value]
+) -> dict[str, list[_DeviceCard[_Value]]]:
+    """Group device cards by case-insensitive subcircuit name, or "" for file scope."""
+    scopes: dict[str, list[_DeviceCard[_Value]]] = {"": []}
     stack: list[str] = []
     for line in _logical_lines(netlist_text):
         header = _SUBCKT_RE.match(line)
@@ -209,37 +216,11 @@ def _subckt_cards(netlist_text: str) -> dict[str, list[tuple[str, str]]]:
         else:
             card = _device_card(line)
             if card:
-                scopes[stack[-1] if stack else ""].append(card)
+                prefix, model, assignments = card
+                scopes[stack[-1] if stack else ""].append(
+                    (prefix, model, leaf_value(assignments))
+                )
     return scopes
-
-
-def _add_counts(into: _Counts, found: _Counts) -> None:
-    for key, (shown, count) in found.items():
-        name, have = into.get(key, (shown, 0))
-        into[key] = (name, have + count)
-
-
-class _Instantiation:
-    """The devices a ``.subckt`` instantiates, following its local ``X`` calls
-    (``follow``) or, when no root is known, ignoring them."""
-
-    def __init__(self, cards: dict[str, list[tuple[str, str]]], follow: bool) -> None:
-        self._cards = cards
-        self._local = {name for name in cards if name}
-        self._follow = follow
-        self._memo: dict[str, _Counts] = {}
-
-    def expand(self, scope: str, trail: tuple[str, ...]) -> _Counts:
-        if scope not in self._memo:
-            out: _Counts = {}
-            for prefix, name in self._cards[scope]:
-                key = name.lower()
-                if prefix != "X" or key not in self._local:
-                    _add_counts(out, {key: (name, 1)})
-                elif self._follow and key not in trail:
-                    _add_counts(out, self.expand(key, (*trail, key)))
-            self._memo[scope] = out
-        return self._memo[scope]
 
 
 def _hierarchy_root(local: set[str], called: set[str], top: str | None) -> str | None:
@@ -250,6 +231,62 @@ def _hierarchy_root(local: set[str], called: set[str], top: str | None) -> str |
         return wanted
     roots = local - called
     return next(iter(roots)) if len(roots) == 1 else None
+
+
+class _DeviceHierarchy(Generic[_Value]):
+    def __init__(
+        self,
+        netlist_text: str,
+        top: str | None,
+        leaf_value: Callable[[_Assignments], _Value],
+    ) -> None:
+        self.cards = _subckt_cards(netlist_text, leaf_value)
+        self.local = set(self.cards) - {""}
+        called = {
+            model.lower()
+            for cards in self.cards.values()
+            for prefix, model, _ in cards
+            if prefix == "X" and model.lower() in self.local
+        }
+        self.has_local_calls = bool(called)
+        self.root = _hierarchy_root(self.local, called, top)
+
+    def collect(
+        self,
+        combine: Callable[[_Value, _Value], _Value],
+    ) -> dict[str, tuple[str, _Value]]:
+        """Fold leaf values per model, reusing each expanded cell once per call."""
+        memo: dict[str, dict[str, tuple[str, _Value]]] = {}
+
+        def merge(
+            into: dict[str, tuple[str, _Value]], found: dict[str, tuple[str, _Value]]
+        ) -> None:
+            for key, (shown, value) in found.items():
+                if key in into:
+                    shown, prior = into[key]
+                    value = combine(prior, value)
+                into[key] = (shown, value)
+
+        def expand(scope: str, trail: tuple[str, ...]) -> dict[str, tuple[str, _Value]]:
+            if scope in memo:
+                return memo[scope]
+            out: dict[str, tuple[str, _Value]] = {}
+            for prefix, model, value in self.cards[scope]:
+                key = model.lower()
+                if prefix != "X" or key not in self.local:
+                    merge(out, {key: (model, value)})
+                elif self.root is not None and key not in trail:
+                    merge(out, expand(key, (*trail, key)))
+            memo[scope] = out
+            return out
+
+        merged: dict[str, tuple[str, _Value]] = {}
+        for scope in [
+            "",
+            *([self.root] if self.root is not None else sorted(self.local)),
+        ]:
+            merge(merged, expand(scope, (scope,)))
+        return merged
 
 
 def _instantiated_model_counts(netlist_text: str, top: str | None) -> _Counts:
@@ -274,23 +311,10 @@ def _instantiated_model_counts(netlist_text: str, top: str | None) -> _Counts:
     every definition is counted once with its local calls dropped, so a cell
     name is still never reported as a device family.
     """
-    cards = _subckt_cards(netlist_text)
-    local = {name for name in cards if name}
-    called = {
-        name.lower()
-        for scope in cards.values()
-        for prefix, name in scope
-        if prefix == "X" and name.lower() in local
-    }
-    if not called:
+    hierarchy = _DeviceHierarchy(netlist_text, top, lambda _: 1)
+    if not hierarchy.has_local_calls:
         return _device_model_counts(netlist_text)
-
-    root = _hierarchy_root(local, called, top)
-    hierarchy = _Instantiation(cards, follow=root is not None)
-    merged: _Counts = {}
-    for scope in ["", *([root] if root is not None else sorted(local))]:
-        _add_counts(merged, hierarchy.expand(scope, (scope,)))
-    return merged
+    return hierarchy.collect(add)
 
 
 def _reference_is_hierarchical(netlist_text: str) -> bool:
@@ -344,117 +368,13 @@ def _expand_reference_includes(netlist_text: str, netlist_path: str) -> str:
     )
 
 
-#: One ``M``/``X``/``Q``/``D``/``N`` device card inside a ``.subckt`` scope:
-#: ``(card prefix, model/subcircuit name as written, lowercased call-site
-#: parameter names)``. See :func:`_device_param_cards`.
-_DeviceCard = tuple[str, str, frozenset[str]]
-
-#: Per lowercased leaf model: ``(model as first written, the union of its
-#: cards' lowercased call-site parameter names)`` -- the parameter-set
-#: analogue of :data:`_Counts`.
-_ParamSets = dict[str, tuple[str, frozenset[str]]]
-
-
-def _device_param_card(line: str) -> _DeviceCard | None:
-    """:func:`_device_card` with the card's call-site parameter names kept,
-    or ``None`` for any other line.
-
-    The model is the token before the parameter tail -- an optional
-    ``PARAMS:`` separator or the first ``name=value`` -- which
-    :func:`split_card_assignments` reads in every spelling the shared
-    tokenizer folds (spaced, ``{}``-wrapped, quoted, parenthesised). A card
-    with no parameter tail at all (a bipolar ``X`` card, or a
-    ``klayout-runset`` ``X`` card written without ``--device-param``) has no
-    such token, so there the model is the card's last token exactly as
-    :func:`_device_model_counts` reads it, and the parameter set is empty.
-    """
-    stripped = line.strip()
-    if not stripped or stripped[0].upper() not in DEVICE_MODEL_CARD_PREFIXES:
-        return None
-    model, assignments = _model_and_assignments(split_spice_tokens(stripped))
-    if model is None:
-        return None
-    return (
-        stripped[0].upper(),
-        model,
-        frozenset(name.lower() for name, _value in assignments),
-    )
-
-
-def _device_param_cards(netlist_text: str) -> dict[str, list[_DeviceCard]]:
-    """:func:`_subckt_cards` with each card's parameter names kept: every
-    ``.subckt`` definition's device cards, keyed by lowercased name, ``""``
-    holding the cards written outside any definition.
-
-    An ``X`` call targeting a locally defined ``.subckt`` is kept here as a
-    hierarchy edge for :func:`_leaf_params` to follow; it is never a leaf
-    device."""
-    scopes: dict[str, list[_DeviceCard]] = {"": []}
-    stack: list[str] = []
-    for line in _logical_lines(netlist_text):
-        header = _SUBCKT_RE.match(line)
-        if header:
-            stack.append(header.group("body").split()[0].lower())
-            scopes.setdefault(stack[-1], [])
-        elif _ENDS_RE.match(line):
-            if stack:
-                stack.pop()
-        else:
-            card = _device_param_card(line)
-            if card:
-                scopes[stack[-1] if stack else ""].append(card)
-    return scopes
-
-
-def _add_params(into: _ParamSets, found: _ParamSets) -> None:
-    for key, (shown, names) in found.items():
-        name, have = into.get(key, (shown, frozenset()))
-        into[key] = (name, have | names)
-
-
-def _leaf_params(cards: dict[str, list[_DeviceCard]], root: str | None) -> _ParamSets:
-    """Per leaf model, the union of its cards' call-site parameter names.
-
-    An ``X`` card whose target is defined in the same text is a hierarchy
-    edge, not a device -- the :class:`_Instantiation` rule -- so a local cell
-    name is never a key: with ``root`` it contributes what its target
-    instantiates, without one it contributes nothing and every definition is
-    read once on its own.
-    """
-    local = {name for name in cards if name}
-    memo: dict[str, _ParamSets] = {}
-
-    def expand(scope: str, trail: tuple[str, ...]) -> _ParamSets:
-        if scope in memo:
-            return memo[scope]
-        out: _ParamSets = {}
-        for prefix, model, params in cards[scope]:
-            key = model.lower()
-            if prefix != "X" or key not in local:
-                _add_params(out, {key: (model, params)})
-            elif root is not None and key not in trail:
-                _add_params(out, expand(key, (*trail, key)))
-        memo[scope] = out
-        return out
-
-    merged: _ParamSets = {}
-    for scope in ["", *([root] if root is not None else sorted(local))]:
-        _add_params(merged, expand(scope, (scope,)))
-    return merged
-
-
 def _leaf_params_of(netlist_text: str, top: str | None) -> _ParamSets:
-    """:func:`_leaf_params` over ``netlist_text``'s own cards, instantiated
-    from ``top`` by :func:`_instantiated_model_counts`'s root rule."""
-    cards = _device_param_cards(netlist_text)
-    local = {name for name in cards if name}
-    called = {
-        model.lower()
-        for scope in cards.values()
-        for prefix, model, _params in scope
-        if prefix == "X" and model.lower() in local
-    }
-    return _leaf_params(cards, _hierarchy_root(local, called, top))
+    """Collect the union of parameter names on leaf models reached from the root."""
+
+    def names(assignments: _Assignments) -> frozenset[str]:
+        return frozenset(name.lower() for name, _ in assignments)
+
+    return _DeviceHierarchy(netlist_text, top, names).collect(or_)
 
 
 def _instance_params_not_carried(
