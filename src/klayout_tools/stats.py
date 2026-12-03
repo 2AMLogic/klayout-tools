@@ -17,6 +17,7 @@ output.
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from ._annotation import is_reserved_annotation_layer
@@ -36,6 +37,26 @@ class StatsError(Exception):
     The CLI turns this into a clean stderr message + exit code 1, never a
     traceback.
     """
+
+
+def _input_stamp(path: str) -> tuple[int, ...] | None:
+    """Identity and change stamp of the file ``path`` names right now.
+
+    ``stats_report`` opens the path three times (KLayout decode, byte hash,
+    optional geometry digest). Comparing this stamp from before the first read
+    with one from after the last read tells it the reads all saw one file: an
+    atomic replacement (the way a layout generator publishes output) changes
+    the inode, and an in-place write changes the size or the modification or
+    change time. ``None`` when the path cannot be stat'ed.
+
+    A stamp is metadata, so an in-place rewrite of the same size inside one
+    filesystem timestamp tick is not caught.
+    """
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
 def _is_area_shape(shape: Any) -> bool:
@@ -287,8 +308,13 @@ def stats_report(
     Raises :class:`StatsError` if the file is missing, unreadable, not a
     recognisable layout stream, ``top`` names a cell absent from the stream,
     or (with ``top`` omitted) the stream has more than one top cell
-    (ambiguous bounding-box reference).
+    (ambiguous bounding-box reference), or the file is replaced or modified
+    while it is being read (the measurements and the hashes in
+    ``provenance``/``geometry_digest`` would otherwise describe different
+    files).
     """
+    # Stamped before the first read; compared after the last one (below).
+    stamp_before = _input_stamp(path)
     layout = load_layout(path, StatsError)
     try:
         provenance = build_provenance(input_path=path)
@@ -387,13 +413,17 @@ def stats_report(
         else None
     )
 
+    digest = layout_geometry_digest(path) if geometry_digest else None
+    if _input_stamp(path) != stamp_before:
+        raise StatsError(f"layout changed while it was being read: {path}")
+
     return {
         "schema_version": 1,
         "file": path,
         "provenance": provenance,
         "dbu_um": dbu,
         "top_cell": top_cell.name if top_cell is not None else None,
-        "geometry_digest": layout_geometry_digest(path) if geometry_digest else None,
+        "geometry_digest": digest,
         "bbox_um": bbox_um_dict(bbox, dbu),
         "total": {
             "area_um2": total_area_dbu2 * dbu * dbu,

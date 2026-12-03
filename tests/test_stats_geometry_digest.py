@@ -118,6 +118,63 @@ def test_stats_fails_if_input_disappears_after_decode(tmp_path, capsys, monkeypa
     assert "hash" in json.loads(capsys.readouterr().err)["error"]["message"]
 
 
+def _publish_wider_box(path):
+    """Atomically replace ``path`` with a different layout, the way a layout
+    generator publishes its output (write a sibling, then rename over)."""
+    layout = kdb.Layout()
+    top = layout.create_cell("TOP")
+    top.shapes(layout.layer(1, 0)).insert(kdb.Box(0, 0, 3000, 2000))
+    sibling = path.with_name("replacement" + path.suffix)
+    layout.write(str(sibling))
+    sibling.replace(path)
+
+
+@pytest.mark.parametrize("flags", [[], ["--geometry-digest"]])
+def test_stats_rejects_input_replaced_after_decode(
+    tmp_path, capsys, monkeypatch, flags
+):
+    """Replacing the file after KLayout decoded it must not yield a report that
+    pairs the old file's measurements with the new file's hashes (#8844)."""
+    from klayout_tools import stats
+
+    path = tmp_path / "design.gds"
+    _make_layout().write(str(path))
+    load_layout = stats.load_layout
+
+    def load_then_replace(*args):
+        layout = load_layout(*args)
+        _publish_wider_box(path)
+        return layout
+
+    monkeypatch.setattr(stats, "load_layout", load_then_replace)
+    assert main(["stats", str(path), "--format", "json", *flags]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "changed" in json.loads(captured.err)["error"]["message"]
+
+
+def test_stats_rejects_input_replaced_before_geometry_digest(
+    tmp_path, capsys, monkeypatch
+):
+    """The geometry digest reopens the path last; a swap just before it is
+    caught as well, not only one between decode and the byte hash."""
+    from klayout_tools import stats
+
+    path = tmp_path / "design.gds"
+    _make_layout().write(str(path))
+    digest = stats.layout_geometry_digest
+
+    def replace_then_digest(*args):
+        _publish_wider_box(path)
+        return digest(*args)
+
+    monkeypatch.setattr(stats, "layout_geometry_digest", replace_then_digest)
+    assert main(["stats", str(path), "--format", "json", "--geometry-digest"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "changed" in json.loads(captured.err)["error"]["message"]
+
+
 def test_geometry_digest_is_format_independent(tmp_path):
     """The same geometry hashes identically as GDS and as OASIS, so a
     regeneration claim survives a generator that writes the other format."""
