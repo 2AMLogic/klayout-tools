@@ -2145,6 +2145,134 @@ def validate_erc_spec(spec_path: str) -> dict[str, Any]:
     }
 
 
+def _accumulate_gates(
+    l2n: Any,
+    circuit: Any,
+    layout: Any,
+    top_cell: Any,
+    stackup: list[dict[str, Any]],
+    vias: list[dict[str, Any]],
+    layer_index: dict[str, int],
+    dbu: float,
+    *,
+    pdk: str | None,
+    findings_only: bool,
+    antenna_limits: dict[str, tuple[float, str]] | None,
+) -> tuple[list[dict[str, Any]], list[Any], list[bool]]:
+    """The antenna half of the report: one ``gates[]`` entry per net carrying
+    geometry on the gate role, in ``cluster_id`` order. Returns
+    ``(gates, gate_regions, gate_floating)`` -- parallel lists, the last two
+    read only by the ``erc.floating_gate`` rule.
+    """
+    gate_layer_index = layer_index[stackup[0]["name"]]
+    dbu2_um2 = dbu * dbu
+
+    # `active_layer` (issue #1979, optional): when the spec supplies a
+    # diffusion/active layer on `stackup[0]`, gate identification and the
+    # antenna-ratio denominator below are computed from `poly ∩ diff` --
+    # true gate (oxide) area -- rather than raw poly-net area. This is a
+    # plain geometric intersection against the active region, *not* a
+    # connectivity-graph registration: diffusion never needs to be traced
+    # for connectivity here (registering a derived layer would also renumber
+    # the clusters and so reorder `gates[]`). The region is loaded once into
+    # a bbox-indexed `_ActiveIndex` (issue #2751) so each net is intersected
+    # only with the active polygons near its own poly, not the whole chip.
+    # When omitted, `active_region` stays `None` and
+    # every net's raw poly area is used unchanged (today's behaviour) -- see
+    # docs/cli/erc.md's "Spec file" section for the documented caveat this
+    # leaves for tie/decap/filler-cell nets.
+    active_layer = stackup[0]["active_layer"]
+    active_region = (
+        _region(layout, top_cell, active_layer) if active_layer is not None else None
+    )
+    active_index = _ActiveIndex(active_region) if active_region is not None else None
+
+    # Every distinct net (cluster) is already one electrically-connected
+    # island by construction (`LayoutToNetlist` clusters connected geometry
+    # into one `Net` per cluster id) -- unlike `klt power`'s caller-named
+    # `power_nets`, no name match is needed to find "a gate": any net whose
+    # geometry touches the declared gate role qualifies. Sorted by
+    # `cluster_id` for deterministic, reproducible output.
+    nets = circuit.each_net() if circuit is not None else ()
+    candidates = sorted(
+        (net for net in nets if net.cluster_id != 0),
+        key=lambda net: net.cluster_id,
+    )
+
+    gates: list[dict[str, Any]] = []
+    # Parallel to `gates` (same order/length) -- each gate's own merged
+    # gate-role region, kept only for `_floating_gate_findings`'s `bbox`
+    # (not part of the `gates[]` JSON schema itself). Always the *raw* poly
+    # region regardless of `active_layer` -- only the area used for
+    # membership/the antenna-ratio denominator below changes with the fix.
+    gate_regions: list[Any] = []
+    # Parallel to `gates` too -- the `erc.floating_gate` predicate for each
+    # gate, computed from the accumulated `levels[]` on the normal path and
+    # directly off the connectivity graph on the `findings_only` one (issue
+    # #2219). Same answer either way; see `_gate_is_floating`.
+    gate_floating: list[bool] = []
+    gf180_violations: list[tuple[dict[str, Any], Any]] = []
+    for net in candidates:
+        gate_poly_region = l2n.polygons_of_net(net, gate_layer_index).merged()
+
+        # `gate_area_um2` (issue #1979): true gate (oxide) area is `poly ∩
+        # diff` when `active_layer` was supplied -- a tie-cell/decap/
+        # filler-cell poly resistor has `poly ∩ diff == 0` (no gate oxide)
+        # and is correctly excluded below by the existing zero-area skip.
+        # Falls back to raw poly-net area (today's behaviour) when
+        # `active_layer` is omitted.
+        gate_area_region = (
+            active_index.intersect(gate_poly_region)
+            if active_index
+            else gate_poly_region
+        )
+        gate_area_um2 = gate_area_region.area() * dbu2_um2
+        if gate_area_um2 <= 0:
+            continue
+
+        # The expensive part (issue #2219): one
+        # `polygons_of_net(...).merged().area()` per stackup role per gate
+        # net. A `findings_only` run never needs those numbers -- none of
+        # the `nets[]`/`ties[]`-driven findings read them, and the one rule
+        # that does (`erc.floating_gate`) has a cheaper equivalent
+        # predicate -- so it is skipped outright rather than computed and
+        # then reported `"unchecked"`.
+        if findings_only:
+            levels = _skipped_accumulation_levels(stackup)
+            is_floating = _gate_is_floating(l2n, net, stackup, layer_index, dbu2_um2)
+        else:
+            levels = _accumulated_levels(
+                l2n,
+                net,
+                stackup,
+                layer_index,
+                gate_poly_region,
+                gate_area_um2,
+                dbu2_um2,
+                antenna_limits,
+            )
+            is_floating = _levels_report_floating(levels)
+
+        gates.append(
+            {
+                "gate_id": f"gate{len(gates)}",
+                "net": net.name or None,
+                "gate_area_um2": round(gate_area_um2, 9),
+                "antenna_verdict": _antenna_verdict(levels),
+                "levels": levels,
+            }
+        )
+        gate_regions.append(gate_poly_region)
+        gate_floating.append(is_floating)
+        if pdk == "gf180mcu" and gates[-1]["antenna_verdict"] == "violate":
+            gf180_violations.append((gates[-1], net))
+
+    _gf180.annotate_contacted_diffusion(
+        gf180_violations, layout, top_cell, stackup, vias, active_region, l2n
+    )
+    return gates, gate_regions, gate_floating
+
+
 def _status_from_coverage(coverage: dict[str, Any], *, failed: bool) -> str:
     """Roll one coverage block up to ``"clean"``/``"violations"`` -- the
     vocabulary both halves of the report share: ``coverage`` decides
@@ -2445,111 +2573,18 @@ def run_erc(
     )
 
     gate_role = stackup[0]["name"]
-    gate_layer_index = layer_index[gate_role]
-    dbu2_um2 = dbu * dbu
-
-    # `active_layer` (issue #1979, optional): when the spec supplies a
-    # diffusion/active layer on `stackup[0]`, gate identification and the
-    # antenna-ratio denominator below are computed from `poly ∩ diff` --
-    # true gate (oxide) area -- rather than raw poly-net area. This is a
-    # plain geometric intersection against the active region, *not* a
-    # connectivity-graph registration: diffusion never needs to be traced
-    # for connectivity here (registering a derived layer would also renumber
-    # the clusters and so reorder `gates[]`). The region is loaded once into
-    # a bbox-indexed `_ActiveIndex` (issue #2751) so each net is intersected
-    # only with the active polygons near its own poly, not the whole chip.
-    # When omitted, `active_region` stays `None` and
-    # every net's raw poly area is used unchanged (today's behaviour) -- see
-    # docs/cli/erc.md's "Spec file" section for the documented caveat this
-    # leaves for tie/decap/filler-cell nets.
-    active_layer = stackup[0]["active_layer"]
-    active_region = (
-        _region(layout, top_cell, active_layer) if active_layer is not None else None
-    )
-    active_index = _ActiveIndex(active_region) if active_region is not None else None
-
-    # Every distinct net (cluster) is already one electrically-connected
-    # island by construction (`LayoutToNetlist` clusters connected geometry
-    # into one `Net` per cluster id) -- unlike `klt power`'s caller-named
-    # `power_nets`, no name match is needed to find "a gate": any net whose
-    # geometry touches the declared gate role qualifies. Sorted by
-    # `cluster_id` for deterministic, reproducible output.
-    nets = circuit.each_net() if circuit is not None else ()
-    candidates = sorted(
-        (net for net in nets if net.cluster_id != 0),
-        key=lambda net: net.cluster_id,
-    )
-
-    gates: list[dict[str, Any]] = []
-    # Parallel to `gates` (same order/length) -- each gate's own merged
-    # gate-role region, kept only for `_floating_gate_findings`'s `bbox`
-    # (not part of the `gates[]` JSON schema itself). Always the *raw* poly
-    # region regardless of `active_layer` -- only the area used for
-    # membership/the antenna-ratio denominator below changes with the fix.
-    gate_regions: list[Any] = []
-    # Parallel to `gates` too -- the `erc.floating_gate` predicate for each
-    # gate, computed from the accumulated `levels[]` on the normal path and
-    # directly off the connectivity graph on the `findings_only` one (issue
-    # #2219). Same answer either way; see `_gate_is_floating`.
-    gate_floating: list[bool] = []
-    gf180_violations: list[tuple[dict[str, Any], Any]] = []
-    for net in candidates:
-        gate_poly_region = l2n.polygons_of_net(net, gate_layer_index).merged()
-
-        # `gate_area_um2` (issue #1979): true gate (oxide) area is `poly ∩
-        # diff` when `active_layer` was supplied -- a tie-cell/decap/
-        # filler-cell poly resistor has `poly ∩ diff == 0` (no gate oxide)
-        # and is correctly excluded below by the existing zero-area skip.
-        # Falls back to raw poly-net area (today's behaviour) when
-        # `active_layer` is omitted.
-        gate_area_region = (
-            active_index.intersect(gate_poly_region)
-            if active_index
-            else gate_poly_region
-        )
-        gate_area_um2 = gate_area_region.area() * dbu2_um2
-        if gate_area_um2 <= 0:
-            continue
-
-        # The expensive part (issue #2219): one
-        # `polygons_of_net(...).merged().area()` per stackup role per gate
-        # net. A `findings_only` run never needs those numbers -- none of
-        # the `nets[]`/`ties[]`-driven findings read them, and the one rule
-        # that does (`erc.floating_gate`) has a cheaper equivalent
-        # predicate -- so it is skipped outright rather than computed and
-        # then reported `"unchecked"`.
-        if findings_only:
-            levels = _skipped_accumulation_levels(stackup)
-            is_floating = _gate_is_floating(l2n, net, stackup, layer_index, dbu2_um2)
-        else:
-            levels = _accumulated_levels(
-                l2n,
-                net,
-                stackup,
-                layer_index,
-                gate_poly_region,
-                gate_area_um2,
-                dbu2_um2,
-                antenna_limits,
-            )
-            is_floating = _levels_report_floating(levels)
-
-        gates.append(
-            {
-                "gate_id": f"gate{len(gates)}",
-                "net": net.name or None,
-                "gate_area_um2": round(gate_area_um2, 9),
-                "antenna_verdict": _antenna_verdict(levels),
-                "levels": levels,
-            }
-        )
-        gate_regions.append(gate_poly_region)
-        gate_floating.append(is_floating)
-        if pdk == "gf180mcu" and gates[-1]["antenna_verdict"] == "violate":
-            gf180_violations.append((gates[-1], net))
-
-    _gf180.annotate_contacted_diffusion(
-        gf180_violations, layout, top_cell, stackup, vias, active_region, l2n
+    gates, gate_regions, gate_floating = _accumulate_gates(
+        l2n,
+        circuit,
+        layout,
+        top_cell,
+        stackup,
+        vias,
+        layer_index,
+        dbu,
+        pdk=pdk,
+        findings_only=findings_only,
+        antenna_limits=antenna_limits,
     )
 
     # (issue #2896) A passive-only cell (poly resistors, MoM/MiM caps, no
