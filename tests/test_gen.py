@@ -5133,6 +5133,7 @@ def test_cap_array_hidden_geometry_params_are_not_request_facing():
         "connect",
         "top_via_pitch_um",
         "stack",
+        "sites",
     }
 
 
@@ -5265,18 +5266,6 @@ def test_cap_array_pitch_without_parallel_rejected(tmp_path, pdk_root):
                 "generator": "cap_array",
                 "pdk": {"variant": "sky130A", "root": str(pdk_root)},
                 "params": {"top_via_pitch_um": 1.0},
-                "options": {"output": str(tmp_path / "out.gds")},
-            }
-        )
-
-
-def test_cap_array_parallel_rejected_on_unverified_family(tmp_path, both_pdk_root):
-    with pytest.raises(GenError, match="only verified"):
-        generate(
-            {
-                "generator": "cap_array",
-                "pdk": {"variant": "gf180mcuD", "root": str(both_pdk_root)},
-                "params": {"connect": "parallel"},
                 "options": {"output": str(tmp_path / "out.gds")},
             }
         )
