@@ -1531,17 +1531,17 @@ def _add_gen_compose_parser(subparsers: argparse._SubParsersAction) -> None:
             "blocks[]/placement/connectivity[]/routing/options shape -- see "
             "docs/design/gen-composition-spike.md section 2 for the contract "
             "and docs/cli/gen-compose.md for the CLI surface. Supports "
-            'placement.strategy: "row" (single left-to-right strip), '
-            '"explicit" (each block at its own declared origin), and "array" '
-            "(one block repeated on a regular rows x cols grid, emitted as a "
-            "single hierarchical instance); "
+            'placement.strategy: "row" (single left-to-right strip), "explicit" '
+            '(each block at its own declared origin), "array" (one block repeated '
+            "on a regular rows x cols grid, emitted as a single hierarchical "
+            'instance), and "compact" (mixed-size blocks stacked into columns at '
+            "spacing_um); "
             "connectivity[] is always validated, and routed when `routing` "
             "is supplied (omitting/emptying `routing` is a declare-only "
             "validate-without-drawing request, #1188). Its own response is a "
             "valid blocks[].generator_report for a further run (generator: "
             "'gen-compose', plus a ports[] promoted from pins[]), so "
-            "compositions nest. A distinct top-level "
-            "verb (not a "
+            "compositions nest. A distinct top-level verb (not a "
             "`gen` sub-subcommand) -- see docs/cli/gen-compose.md's "
             "'CLI shape' note for why. Runs fully headless via KLayout's "
             "native pya -- no GUI, no Qt. Takes a request-document path (like "
