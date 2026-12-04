@@ -19,7 +19,7 @@ import os
 import re
 import shutil
 import tempfile
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from . import runset_launch
 from ._provenance import build_provenance, sha256_file
@@ -32,7 +32,7 @@ from .lvs_base import (
 from .lvs_mismatch import _mismatch
 from .lvs_runset_census import _attach_reference_source, _build_coverage, _class_census
 from .lvs_runset_findings import (
-    _circuit_findings,
+    _classify,
     _device_label,
     _net_correspondence,
     _paired_ok,
@@ -54,9 +54,6 @@ from .runset_deck_vars import (
 from .runset_deck_vars import (
     normalize_deck_vars,
 )
-
-if TYPE_CHECKING:
-    import klayout.db as kdb
 
 RUNSET_ENGINE = "klayout-runset"
 
@@ -132,24 +129,6 @@ def _validate_request(
         _parse_deck_vars(request.get("deck_vars")),
         _parse_options(request.get("options"), request["layout"]),
     )
-
-
-def _classify(
-    xref: kdb.NetlistCrossReference,
-) -> tuple[list[dict[str, Any]], bool, bool]:
-    """Walk the cross-reference. Returns ``(mismatches, any_error,
-    any_not_compared)``."""
-    mismatches: list[dict[str, Any]] = []
-    not_compared = False
-    for cp in xref.each_circuit_pair():
-        found, skipped = _circuit_findings(xref, cp)
-        mismatches.extend(found)
-        not_compared = not_compared or skipped
-    any_error = any(
-        m["severity"] == "error" and m["category"] != CATEGORY_RUNSET_INCOMPLETE
-        for m in mismatches
-    )
-    return mismatches, any_error, not_compared
 
 
 def _pair_counts(xref: Any) -> dict[str, dict[str, int]]:
@@ -326,7 +305,11 @@ def _empty_extraction_verdict(l2n: Any, reference_path: str | None) -> dict[str,
 
 
 def read_lvsdb_verdict(
-    lvsdb_path: str, reference_path: str | None = None, *, sg13g2: bool = False
+    lvsdb_path: str,
+    reference_path: str | None = None,
+    *,
+    sg13g2: bool = False,
+    pin_reference_path: str | None = None,
 ) -> dict[str, Any]:
     """Read ``lvsdb_path`` and derive the verdict, mismatches, census and
     coverage from its cross-reference. Raises ``LvsError`` when the
@@ -334,7 +317,8 @@ def read_lvsdb_verdict(
     with no cross-reference *and no extracted layout devices* (the runset
     recognized nothing, so it never compared) is graded instead: see
     :func:`_empty_extraction_verdict`. ``reference_path`` is the reference
-    SPICE, used when the db does not carry the reference netlist."""
+    SPICE, used when the db does not carry the reference netlist. When given,
+    ``pin_reference_path`` declares the required interface before deck transforms."""
     import klayout.db as kdb
 
     l2n = kdb.LayoutVsSchematic()
@@ -357,7 +341,10 @@ def read_lvsdb_verdict(
             "compare it to the schematic) -- no verdict is possible"
         )
 
-    mismatches, any_error, not_compared = _classify(xref)
+    layout_top = _first_circuit_name(xref, "first")
+    mismatches, any_error, not_compared = _classify(
+        xref, layout_top, pin_reference_path
+    )
     layout_declared, layout_counts, layout_unnamed = _class_census(xref.netlist_a())
     ref_declared, ref_counts, ref_unnamed = _class_census(xref.netlist_b())
     nothing = not (layout_counts or ref_counts)
@@ -399,14 +386,13 @@ def read_lvsdb_verdict(
         "device_census": {"layout": layout_counts, "reference": ref_counts},
         "counts": counts,
         "net_correspondence": _net_correspondence(xref),
-        "top": _first_circuit_name(xref, "first"),
+        "top": layout_top,
         "reference_top": _first_circuit_name(xref, "second"),
     }
 
 
 def _first_circuit_name(xref: Any, side: str) -> str | None:
-    """Name of the top circuit on ``side``: the first circuit pair's circuit
-    (the cross-reference lists the top-down order)."""
+    """Name of the first top circuit on the given side of the comparison."""
     netlist = xref.netlist_a() if side == "first" else xref.netlist_b()
     tops = list(netlist.top_circuits()) if netlist is not None else []
     return tops[0].name if tops else None
@@ -466,6 +452,9 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
         ref_sp, scan_top, source_top, passthrough = prepare_reference(
             reference, request, work_dir, deck_file
         )
+        pin_reference_path = (
+            ref_sp if deck_vars.get("top_lvl_pins", "").lower() == "true" else None
+        )
         effective_layout, ref_sp, abstract_echo = prepare_abstract_inputs(
             layout,
             ref_sp,
@@ -492,7 +481,12 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
                 request["reference"].get("deck") == "sg13g2"
                 or os.path.basename(deck_file) == "sg13g2.lvs"
             )
-            verdict = read_lvsdb_verdict(lvsdb_path, ref_sp, sg13g2=diagnose_passives)
+            verdict = read_lvsdb_verdict(
+                lvsdb_path,
+                ref_sp,
+                sg13g2=diagnose_passives,
+                pin_reference_path=pin_reference_path,
+            )
         except LvsError as exc:
             if completed.returncode == 0:
                 raise
