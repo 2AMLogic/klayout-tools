@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from .lvs_base import CATEGORY_DEVICE_CONNECTIVITY, CATEGORY_DEVICE_PROPERTY, LvsError
 from .lvs_mismatch import _mismatch
-from .netlist_digest import _header_port_tokens
+from .netlist_digest import header_port_tokens
 from .netlist_normalize_scan import read_subckt_headers, spice_name_key
 
 if TYPE_CHECKING:
@@ -164,7 +164,7 @@ def _declared_pins(path: str, reference_top: str) -> set[str]:
     import klayout.db as kdb
 
     reader = kdb.NetlistSpiceReaderDelegate()
-    tokens = _header_port_tokens(read_subckt_headers(path), reference_top, reader)
+    tokens = header_port_tokens(read_subckt_headers(path), reference_top, reader)
     if tokens is None:
         if reference_top == ".TOP":  # KLayout's implicit top has no port declaration.
             return set()
