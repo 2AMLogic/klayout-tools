@@ -2,19 +2,21 @@
 # Apt-mirror selection for scripts/ci-apt-install.sh.
 #
 # Which of the two Ubuntu archive mirrors GitHub's runners offer apt should
-# talk to: `sanitize_sources` probes both before the retry loop starts and
-# leaves the sources on the one that answers. The retry loop, its budget and
-# the packaging-error checks stay in the caller, whose header comment carries
-# the incident history behind this logic (#1219, #1224, #1665) and documents
-# the knobs read here (CI_APT_SOURCE_FILES, CI_APT_MIRROR_LIST_FILES,
-# CI_APT_MIRROR_PROBE_PATH, CI_APT_MIRROR_PROBE_TIMEOUT).
+# talk to: `sanitize_sources` picks one before the retry loop starts, and
+# `switch_mirror` is the loop's one mid-run switch to the other (issue
+# #8869). The retry loop, its budget and the packaging-error checks stay in
+# the caller, whose header comment carries the incident history behind this
+# logic (#1219, #1224, #1665, #8869) and documents the knobs read here
+# (CI_APT_SOURCE_FILES, CI_APT_MIRROR_LIST_FILES, CI_APT_MIRROR_PROBE_PATH,
+# CI_APT_MIRROR_PROBE_TIMEOUT).
 #
 # Meant to be sourced, never executed directly:
 #   source "$(dirname "${BASH_SOURCE[0]}")/_ci_apt_mirror.sh"
 #
-# The caller provides `log` and `as_root`.
+# The caller provides `log`, `as_root`, `remaining` (seconds left in the
+# budget) and `attempt` (the retry loop's attempt counter).
 
-# shellcheck disable=SC2154  # log/as_root come from the caller
+# shellcheck disable=SC2154  # log/as_root/remaining/attempt come from the caller
 set -euo pipefail
 
 PROBE_PATH="${CI_APT_MIRROR_PROBE_PATH:-/ubuntu/dists/noble/InRelease}"
@@ -40,13 +42,18 @@ probe_mirror() {
         "http://${host}${PROBE_PATH}" 2>/dev/null
 }
 
-# Rewrite the currently-configured mirror to the other candidate, in place,
-# in whichever source files actually reference it. Ubuntu 24.04 uses the
-# deb822 format (/etc/apt/sources.list.d/*.sources) by default, but the
-# runner image layout has varied, so both are handled. Rewriting the host
-# (rather than deleting the entry) keeps every suite/component the stanza
-# declares -- apt's "configured multiple times" warning on a resulting
-# duplicate is harmless and does not fail the update.
+# The apt source / mirror-list files the mirror rewrite can act on, and the
+# two candidate hosts as the run stands: CONFIGURED_MIRROR is the one those
+# files reference, ALTERNATE_MIRROR the other one. resolve_source_files
+# fills them in; rewrite_mirror keeps the two hosts current.
+SOURCE_PATHS=()
+CONFIGURED_MIRROR=""
+ALTERNATE_MIRROR=""
+
+# Find the apt source / mirror-list files that exist and work out which
+# candidate mirror they leave apt using. Ubuntu 24.04 uses the deb822 format
+# (/etc/apt/sources.list.d/*.sources) by default, but the runner image
+# layout has varied, so the classic `sources.list` is handled too.
 #
 # GitHub's real `ubuntu-24.04` runner images do not reference the mirror
 # hostname in *.sources/*.list at all: their `URIs:` line is
@@ -57,17 +64,10 @@ probe_mirror() {
 # source files below, not instead of them, since a non-GitHub or future
 # runner layout may still reference the mirror directly.
 #
-# Update (issue #1665): which mirror is "the currently-configured one" and
-# which is "the other candidate" is no longer hard-coded -- neither
-# `FLAKY_MIRROR` nor `GOOD_MIRROR` is assumed healthy. This function probes
-# before touching anything: if the mirror already in the files answers, it
-# leaves them alone; only when that one fails to answer *and* the other
-# candidate does answer does it rewrite. If neither answers, it leaves the
-# files untouched rather than guessing -- the invariant to preserve is that
-# apt is never left with exactly one mirror that hasn't been verified
-# reachable, and blindly deleting the only reachable mirror (as the previous
-# one-directional rewrite did on 2026-09-11) violates that.
-sanitize_sources() {
+# Returns 1, after saying why, when there is nothing the mirror rewrite
+# could act on -- a silent no-op is what let issue #1224 slip past #1226's
+# own 16/16-passing test suite.
+resolve_source_files() {
     local files=()
     if [[ -n "${CI_APT_SOURCE_FILES:-}" ]]; then
         read -r -a files <<<"${CI_APT_SOURCE_FILES}"
@@ -87,19 +87,20 @@ sanitize_sources() {
     fi
 
     local all_candidates=("${files[@]}" "${mirror_files[@]}")
-    local file existing_files=()
+    local file
+    SOURCE_PATHS=()
     for file in "${all_candidates[@]}"; do
         # Unmatched globs stay literal; -f skips them.
         [[ -f "$file" ]] || continue
-        existing_files+=("$file")
+        SOURCE_PATHS+=("$file")
     done
 
-    if ((${#existing_files[@]} == 0)); then
+    if ((${#SOURCE_PATHS[@]} == 0)); then
         log "WARNING: no apt source/mirror-list file found among candidates" \
             "(checked: ${all_candidates[*]}) -- nothing to sanitize; if" \
             "apt-get still fails below, CI_APT_SOURCE_FILES/" \
             "CI_APT_MIRROR_LIST_FILES needs updating for this runner"
-        return
+        return 1
     fi
 
     # Which candidate mirror(s) do the files currently reference? A file may
@@ -108,7 +109,7 @@ sanitize_sources() {
     # note below), or neither (unrecognized runner layout / enterprise
     # proxy).
     local references_flaky=0 references_good=0
-    for file in "${existing_files[@]}"; do
+    for file in "${SOURCE_PATHS[@]}"; do
         grep -q "${FLAKY_MIRROR}" "$file" 2>/dev/null && references_flaky=1
         grep -q "${GOOD_MIRROR}" "$file" 2>/dev/null && references_good=1
     done
@@ -120,46 +121,105 @@ sanitize_sources() {
             "${FLAKY_MIRROR} still shows up in apt-get output below, the" \
             "runner's real file/format has drifted from these paths and" \
             "CI_APT_SOURCE_FILES/CI_APT_MIRROR_LIST_FILES needs updating"
-        return
+        return 1
     fi
 
     # Prefer treating the flaky (runner-local) mirror as "currently
     # configured" when both are referenced, since that mirrors what the
     # runner ships with and what #1219's original rewrite targeted first.
-    local current other
     if ((references_flaky == 1)); then
-        current="$FLAKY_MIRROR"
-        other="$GOOD_MIRROR"
+        CONFIGURED_MIRROR="$FLAKY_MIRROR"
+        ALTERNATE_MIRROR="$GOOD_MIRROR"
     else
-        current="$GOOD_MIRROR"
-        other="$FLAKY_MIRROR"
+        CONFIGURED_MIRROR="$GOOD_MIRROR"
+        ALTERNATE_MIRROR="$FLAKY_MIRROR"
     fi
+}
 
-    if probe_mirror "$current"; then
-        log "mirror ${current} answered a reachability probe -- leaving apt sources as-is"
-        return
-    fi
-
-    if ! probe_mirror "$other"; then
-        log "WARNING: neither ${current} nor ${other} answered a" \
-            "reachability probe (http://<host>${PROBE_PATH}, ${PROBE_TIMEOUT}s" \
-            "timeout) -- leaving apt sources untouched rather than deleting" \
-            "the only configured mirror without a verified replacement; the" \
-            "apt-get retry loop below may still succeed if this was transient"
-        return
-    fi
-
-    log "mirror ${current} failed a reachability probe and ${other} answered -- rewriting ${current} -> ${other}"
-    for file in "${existing_files[@]}"; do
-        grep -q "${current}" "$file" 2>/dev/null || continue
-        log "rewriting ${current} -> ${other} in $file"
+# Rewrite the configured mirror to the alternate, in place, in whichever
+# source files actually reference it. Rewriting the host (rather than
+# deleting the entry) keeps every suite/component the stanza declares --
+# apt's "configured multiple times" warning on a resulting duplicate is
+# harmless and does not fail the update. The two hosts swap roles, so the
+# files and the CONFIGURED_MIRROR / ALTERNATE_MIRROR pair stay in step.
+rewrite_mirror() {
+    local from="$1" to="$2" file
+    for file in "${SOURCE_PATHS[@]}"; do
+        grep -q "${from}" "$file" 2>/dev/null || continue
+        log "rewriting ${from} -> ${to} in $file"
         # `-i.bak` (suffix attached, no space) is the one in-place form both
         # GNU and BSD/macOS sed accept identically -- bare `-i` means "edit
         # in place" on GNU but "use the next arg as the backup suffix" on
         # BSD, which silently eats the sed script as that suffix and the
         # file path as the script (issue #1337).
-        as_root sed -i.bak "s#${current//./\\.}#${other}#g" "$file"
+        as_root sed -i.bak "s#${from//./\\.}#${to}#g" "$file"
         as_root rm -f "${file}.bak"
     done
+    CONFIGURED_MIRROR="$to"
+    ALTERNATE_MIRROR="$from"
 }
 
+# Update (issue #1665): which mirror is "the currently-configured one" and
+# which is "the other candidate" is no longer hard-coded -- neither
+# `FLAKY_MIRROR` nor `GOOD_MIRROR` is assumed healthy. This function probes
+# before touching anything: if the mirror already in the files answers, it
+# leaves them alone; only when that one fails to answer *and* the other
+# candidate does answer does it rewrite. If neither answers, it leaves the
+# files untouched rather than guessing -- the invariant to preserve is that
+# apt is never left with exactly one mirror that hasn't been verified
+# reachable, and blindly deleting the only reachable mirror (as the previous
+# one-directional rewrite did on 2026-09-11) violates that.
+sanitize_sources() {
+    resolve_source_files || return 0
+
+    if probe_mirror "$CONFIGURED_MIRROR"; then
+        log "mirror ${CONFIGURED_MIRROR} answered a reachability probe -- leaving apt sources as-is"
+        return 0
+    fi
+
+    if ! probe_mirror "$ALTERNATE_MIRROR"; then
+        log "WARNING: neither ${CONFIGURED_MIRROR} nor ${ALTERNATE_MIRROR} answered a" \
+            "reachability probe (http://<host>${PROBE_PATH}, ${PROBE_TIMEOUT}s" \
+            "timeout) -- leaving apt sources untouched rather than deleting" \
+            "the only configured mirror without a verified replacement; the" \
+            "apt-get retry loop below may still succeed if this was transient"
+        return 0
+    fi
+
+    log "mirror ${CONFIGURED_MIRROR} failed a reachability probe and ${ALTERNATE_MIRROR} answered -- rewriting ${CONFIGURED_MIRROR} -> ${ALTERNATE_MIRROR}"
+    rewrite_mirror "$CONFIGURED_MIRROR" "$ALTERNATE_MIRROR"
+}
+
+# The retry loop's one bounded switch to the alternate mirror, after its
+# first failed attempt (issue #8869). Returns 0 only when the sources were
+# rewritten; the caller then re-arms `apt-get update`, because the index in
+# hand came from the mirror that just failed.
+switch_mirror() {
+    # Nothing to switch to: no source/mirror-list file exists, or none
+    # references a candidate mirror -- resolve_source_files said so already.
+    [[ -n "$ALTERNATE_MIRROR" ]] || return 1
+
+    # The probe, and the index refresh a switch makes necessary, are paid
+    # from the remaining budget. A switch that cannot be followed through
+    # would only cost the retry its last seconds, so it takes more than a
+    # full probe plus the least `run_apt` needs to start one apt-get call.
+    local rem
+    rem="$(remaining)"
+    if ((rem <= PROBE_TIMEOUT + 5)); then
+        log "not enough budget left for a mirror switch (${rem}s of ${DEADLINE}s;" \
+            "a probe plus an apt-get call needs more than $((PROBE_TIMEOUT + 5))s)" \
+            "-- retrying against ${CONFIGURED_MIRROR}"
+        return 1
+    fi
+
+    # Only the alternate is probed: the configured mirror has just failed to
+    # deliver, and its index answering a probe is what this switch exists to
+    # see past.
+    if ! probe_mirror "$ALTERNATE_MIRROR"; then
+        log "alternate mirror ${ALTERNATE_MIRROR} did not answer a reachability probe -- keeping ${CONFIGURED_MIRROR} for the retry"
+        return 1
+    fi
+
+    log "attempt ${attempt} failed against ${CONFIGURED_MIRROR} and ${ALTERNATE_MIRROR} answered a reachability probe -- switching ${CONFIGURED_MIRROR} -> ${ALTERNATE_MIRROR}"
+    rewrite_mirror "$CONFIGURED_MIRROR" "$ALTERNATE_MIRROR"
+}

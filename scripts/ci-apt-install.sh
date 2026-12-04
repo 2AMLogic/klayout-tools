@@ -41,6 +41,8 @@
 #     workflow step's own `timeout-minutes` budget, so a retry can still
 #     land. "Sized to fit" is now arithmetic the script checks and reports
 #     rather than an assertion -- see the issue #2662 note below.
+#   - Switches mirrors once, mid-loop, when the mirror it kept passes its
+#     index probe but a package fetch from it stalls (issue #8869).
 #
 # A genuine packaging failure (typo'd/nonexistent package) is NOT retried
 # and NOT masked: it is detected and fails immediately, non-zero.
@@ -117,9 +119,30 @@
 # makes a future mis-sizing visible in the CI log instead of surfacing as a
 # random red matrix leg weeks later.
 #
+# Update (issue #8869): the mirror was chosen exactly once, by
+# `sanitize_sources` before the retry loop, and the loop then retried that
+# same source for every attempt. On 2026-12-03 (PR #8849, run 47228635439,
+# `Tests (Python 3.12)`) the Azure mirror answered its index probe and
+# `apt-get update` finished in about seven seconds, but each of the three
+# `apt-get install ngspice` attempts then stalled fetching the same 4.4 MB
+# package from it -- caps of 90s, 90s and 54s -- until the 250s budget was
+# gone (`failed to install ngspice after 3 attempt(s) in 251s`). An index
+# that answers a probe says nothing about whether the mirror will serve a
+# package. So after the first attempt that fails for a non-packaging reason,
+# the loop now revisits its choice once: `switch_mirror` probes the *other*
+# candidate and, only if it answers, rewrites the sources toward it and
+# re-arms `update` (the index in hand came from the mirror that just
+# failed). The switch happens at most once per run, its probe and that index
+# refresh are paid out of the remaining budget (and it is skipped when less
+# than a probe plus one apt-get call remains), and it never happens when the
+# alternate does not answer -- the configured sources are then left exactly
+# as they were. A retry that keeps its mirror still reuses the successful
+# `update` as before.
+#
 # The apt-mirror selection -- which of the two candidate mirrors apt talks
-# to -- lives in `_ci_apt_mirror.sh`, sourced below; it was split out of this
-# file at the 500-line file-size ratchet (issue #8869).
+# to, both the startup probe-and-rewrite and that mid-loop switch -- lives
+# in `_ci_apt_mirror.sh`, sourced below; it was split out of this file at
+# the 500-line file-size ratchet (issue #8869).
 #
 # Knobs (all optional; defaults are tuned for `timeout-minutes: 5`):
 #   CI_APT_DEADLINE          total wall-clock budget, seconds (default 250)
@@ -248,7 +271,8 @@ report_budget() {
     local fits min_two
     fits="$(worst_case_attempts_that_fit)"
     log "budget: ${DEADLINE}s total; caps: update ${UPDATE_TIMEOUT}s (run" \
-        "once per run), per apt-get ${PER_CMD_TIMEOUT}s, backoff ${BACKOFF}s;" \
+        "once per run, and once more if the mirror switches, issue #8869)," \
+        "per apt-get ${PER_CMD_TIMEOUT}s, backoff ${BACKOFF}s;" \
         "${MAX_ATTEMPTS} attempt(s) configured, of which ${fits} fit the" \
         "deadline if every call times out at its cap (all ${MAX_ATTEMPTS}" \
         "remain reachable when failures are faster than that)"
@@ -289,6 +313,9 @@ report_budget
 sanitize_sources
 
 attempt=0
+# Set once the loop has had its one go at switching mirrors (issue #8869),
+# whether or not that switch happened -- see switch_mirror.
+mirror_switch_attempted=0
 # Cleared once `apt-get update` has succeeded: a retry then goes straight to
 # `install` instead of re-fetching indices it already has (issue #2662). The
 # retry still wraps the *pair* in the sense that matters for signature 2 --
@@ -343,6 +370,19 @@ while ((attempt < MAX_ATTEMPTS)); do
     fi
     log "transient failure; retrying in ${BACKOFF}s"
     sleep "$BACKOFF"
+
+    # The first transient failure is the loop's one occasion to revisit
+    # which mirror it is talking to (issue #8869): a mirror whose index
+    # answered the startup probe can still stall on every package. A switch
+    # re-arms `update`, since the index in hand came from the mirror that
+    # just failed; a retry that keeps its mirror reuses the successful
+    # `update` exactly as before.
+    if ((mirror_switch_attempted == 0)); then
+        mirror_switch_attempted=1
+        if switch_mirror; then
+            need_update=1
+        fi
+    fi
 done
 
 log "failed to install ${PACKAGES[*]} after ${attempt} attempt(s) in ${SECONDS}s" >&2

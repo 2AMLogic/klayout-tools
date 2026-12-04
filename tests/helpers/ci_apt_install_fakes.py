@@ -11,9 +11,9 @@ of real network access.
 Every fake apt-get invocation appends its argv to `FAKE_APT_LOG`, so tests
 can assert on attempt counts and on the options the script passed.
 
-Originally defined in `tests/test_ci_apt_install.py`; extracted so that
-further test modules for the script can share them (the per-file size
-ratchet caps that module, issue #8869).
+Originally defined in `tests/test_ci_apt_install.py`; extracted when
+`tests/test_ci_apt_install_mirror_switch.py` (issue #8869) needed the same
+fakes and the per-file size ratchet had capped that module.
 """
 
 from __future__ import annotations
@@ -27,6 +27,11 @@ SCRIPT = REPO_ROOT / "scripts" / "ci-apt-install.sh"
 # The apt-mirror selection `ci-apt-install.sh` sources.
 MIRROR_SCRIPT = REPO_ROOT / "scripts" / "_ci_apt_mirror.sh"
 
+# Per-run side logs of the fake binaries (issue #8869): which mirror each
+# apt-get call ran against, and which hosts the reachability probe was run on.
+MIRROR_LOG = "apt-mirrors-used.txt"
+PROBE_LOG = "curl-probes.txt"
+
 # Every fake apt-get invocation appends its argv to this file, so tests can
 # assert on attempt counts and on the options the script passed.
 _FAKE_APT = r"""#!/usr/bin/env bash
@@ -38,6 +43,15 @@ for arg in "$@"; do
         update|install) verb="$arg"; break ;;
     esac
 done
+
+# Which mirror the wrapper has apt pointed at -- the first entry of the
+# mirror-list file under test, when there is one -- recorded per invocation
+# for the issue #8869 tests.
+mirror=""
+if [[ -f "${CI_APT_MIRROR_LIST_FILES:-}" ]]; then
+    mirror="$(head -n 1 "$CI_APT_MIRROR_LIST_FILES")"
+    [[ -z "${FAKE_APT_MIRROR_LOG:-}" ]] || echo "$verb $mirror" >>"$FAKE_APT_MIRROR_LOG"
+fi
 
 updates="$(grep -c ' update' "$FAKE_APT_LOG" || true)"
 installs="$(grep -c ' install ' "$FAKE_APT_LOG" || true)"
@@ -58,6 +72,32 @@ case "$FAKE_APT_MODE" in
         if [[ "$verb" == "install" && "$installs" -eq 1 ]]; then
             echo "E: Failed to fetch .../ngspice.deb  Connection timed out" >&2
             exit 1
+        fi
+        exit 0
+        ;;
+    stalled_mirror_install)
+        # Issue #8869: the mirror serves its index (`update` succeeds) but a
+        # package fetch from it stalls, so `install` fails for as long as
+        # the mirror list names one of the space-separated hosts in
+        # $FAKE_APT_STALLED_MIRRORS. The stall outlasts the wrapper's
+        # per-command cap unless FAKE_APT_STALL_SECONDS says otherwise; a
+        # stall shorter than the cap then ends the way a real failed fetch
+        # does.
+        if [[ "$verb" == "install" ]]; then
+            host="${mirror#http://}"
+            host="${host%%/*}"
+            stalled=0
+            for candidate in ${FAKE_APT_STALLED_MIRRORS:-azure.archive.ubuntu.com}; do
+                [[ "$host" == "$candidate" ]] && stalled=1
+            done
+            if [[ "$stalled" == 1 ]]; then
+                echo "Get:3 ${mirror} noble/universe amd64 ngspice amd64" \
+                    "42+ds-3build1 [4,411 kB]"
+                sleep "${FAKE_APT_STALL_SECONDS:-60}"
+                echo "E: Failed to fetch ${mirror}pool/universe/n/ngspice/" \
+                    "ngspice_42+ds-3build1_amd64.deb  Connection timed out" >&2
+                exit 100
+            fi
         fi
         exit 0
         ;;
@@ -113,6 +153,7 @@ exit 0
 _FAKE_CURL = r"""#!/usr/bin/env bash
 url="${@: -1}"
 host="$(echo "$url" | sed -E 's#https?://([^/]+).*#\1#')"
+[[ -z "${FAKE_CURL_LOG:-}" ]] || echo "$host" >>"$FAKE_CURL_LOG"
 
 case "$FAKE_CURL_MODE" in
     all_ok)
@@ -164,12 +205,18 @@ def _run(
     bindir = _fake_bin(tmp_path)
     apt_log = tmp_path / "apt-invocations.txt"
     apt_log.write_text("")
+    mirror_log = tmp_path / MIRROR_LOG
+    mirror_log.write_text("")
+    probe_log = tmp_path / PROBE_LOG
+    probe_log.write_text("")
     env = dict(os.environ)
     env.update(
         {
             "PATH": f"{bindir}{os.pathsep}{env['PATH']}",
             "FAKE_APT_LOG": str(apt_log),
             "FAKE_APT_MODE": mode,
+            "FAKE_APT_MIRROR_LOG": str(mirror_log),
+            "FAKE_CURL_LOG": str(probe_log),
             "CI_APT_NO_SUDO": "1",
             "CI_APT_BACKOFF": "0",
             # No real source files unless a test opts in.
@@ -194,5 +241,9 @@ def _run(
     return proc, apt_log
 
 
+def _lines(path: Path) -> list[str]:
+    return [line for line in path.read_text().splitlines() if line.strip()]
+
+
 def _invocations(apt_log: Path) -> list[str]:
-    return [line for line in apt_log.read_text().splitlines() if line.strip()]
+    return _lines(apt_log)

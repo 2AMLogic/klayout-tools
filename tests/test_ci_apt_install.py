@@ -16,8 +16,9 @@ The mirror-sanitization tests also put a fake `curl` on `PATH` (issue
 anything, so these tests control which host(s) the fake probe reports as
 reachable via `FAKE_CURL_MODE`, independent of real network access.
 
-The fakes and the runner live in `helpers/ci_apt_install_fakes.py`, so that
-further test modules for the script can share them.
+The fakes and the runner live in `helpers/ci_apt_install_fakes.py`, shared
+with `test_ci_apt_install_mirror_switch.py` (issue #8869: the retry loop's
+one switch to the alternate mirror when a package fetch stalls).
 
 One test asserts the workflow wiring itself, so a future edit that
 reintroduces a bare `sudo apt-get update && sudo apt-get install` into a
