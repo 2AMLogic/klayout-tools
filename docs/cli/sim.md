@@ -5,7 +5,7 @@ report per-corner measurement pass/fail as structured data.
 
 ```
 klt sim <request.json> [-o|--outdir <dir>] [--report-out <path>] [--backend <name>] [--max-workers <n>] [--hosts <n>] [--max-units-per-job <n>] [--max-concurrent-jobs <n>] [--budget-s <seconds>] [--timeout-s <seconds>] [--resume] [--require-pdk-match] [--fail-fast-probe] [--fail-on-diagnostic <code>] [--dry-run] [--plot <dir>] [--op-lint [--op-lint-corner <corner_id>|all]] [--format text|json]
-klt sim --check <report.json> [--root <dir>] [--format text|json]
+klt sim --check <report.json> [--root <dir>] [--netlist-at <index>=<path>] [--format text|json]
 ```
 
 This is the build carried by the accepted spike,
@@ -217,6 +217,34 @@ this document (and the code) win.
   closure file missing from the tree is `drifted`, never `match`. `--root`
   re-anchors `scope: "repo"` entries; otherwise they resolve from the report's
   own location. Exit `0` match, `3` drifted, `1` missing/unparseable report.
+
+  `--netlist-at <index>=<path>` (issue #8865) re-hashes one closure entry at a
+  file you name instead of its recorded path. Use it when the recorded path
+  was a build location a clean checkout does not keep (`sim/build/...`, a
+  batch working directory) and the repository committed a byte-identical
+  snapshot beside the report — for a signoff manifest whose top deck is such
+  an entry:
+
+  ```sh
+  klt sim --check evidence/report.json --netlist-at 0=evidence/netlist.spice
+  ```
+
+  `<index>` is the zero-based `environment.netlist_closure` index that
+  `checks[].field` prints (`environment.netlist_closure[0].sha256` → `0`; the
+  top deck is always entry 0). `<path>` resolves from the working directory
+  (absolute paths work too). The trust model is unchanged: the report's own
+  recorded `sha256` and `netlist_identity` are the only things compared
+  against, and the named file feeds both — so a comment-only edit is still
+  `cosmetic`, a circuit edit `electrical`, and a missing or unreadable file
+  `indeterminate` naming the file it tried. Check-only and repeatable; the
+  mapping always wins (the named file is hashed even when the recorded path
+  still exists), closure order comes from the report rather than the flag
+  order, and every entry without a mapping resolves exactly as above,
+  `--root` included — a matching top deck cannot mask a changed include. A
+  malformed or repeated selector, one for an index the report does not have,
+  or one for an entry with no recorded `sha256` (a host-resolved include) is
+  a usage error (exit `2`): with nothing recorded there is nothing to
+  verify.
 
   `provenance.input.content_hash` stays **top-deck-only** (pinned equal to
   `environment.netlist_sha256`); the transitive `.include` set lives in

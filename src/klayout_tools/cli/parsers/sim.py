@@ -8,6 +8,7 @@ from typing import Any
 
 from .. import sim_check_cmd
 from .._batch_parser_args import add_wait_for_capacity_arg
+from .sim_check import add_sim_check_args
 
 
 def add_sim_parser(
@@ -479,22 +480,5 @@ def add_sim_parser(
             "exactly once; zero --corner flags submits zero jobs)"
         ),
     )
-    sim_parser.add_argument(
-        "--check",
-        dest="check",
-        metavar="REPORT",
-        default=None,
-        help=(
-            "instead of simulating, re-verify a finished klt sim report's "
-            "environment.netlist_closure/netlist_identity against the working "
-            "tree (no engine, network or PDK). Exit 0 match, 3 drifted, 1 "
-            "unreadable report. See docs/cli/sim.md."
-        ),
-    )
-    sim_parser.add_argument(
-        "--root",
-        dest="root",
-        default=None,
-        help="with --check: directory to anchor scope=repo closure entries to",
-    )
+    add_sim_check_args(sim_parser)
     sim_parser.set_defaults(func=sim_check_cmd.run)
