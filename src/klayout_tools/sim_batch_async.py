@@ -157,7 +157,8 @@ def submit_only(
     An explicit host count above one also selects the sharded path, and the
     ceiling assessment (``job_ceiling``) then describes the largest shard
     it submits, as ``--dry-run`` and the ``--batch-set`` preflight do
-    (issue #8011).
+    (issue #8011). ``batch_netlist`` is the caller's netlist snapshot: every
+    job, single or shard, is built from the bytes it captured (#8947).
     """
     config = resolve_batch_config(
         request, corner_count=len(corner_points), timeout_s=timeout_s
@@ -185,6 +186,7 @@ def submit_only(
             shard_fingerprint=resolve_fingerprint(shard_fingerprint),
             hosts=hosts,
             job_ceiling=job_ceiling,
+            batch_netlist=batch_netlist,
         )
     batch_netlist = job_netlist(request, netlist_path, batch_netlist, netlist_sha256)
     try:
@@ -242,6 +244,7 @@ def _submit_sharded(
     shard_fingerprint: str | None,
     hosts: int,
     job_ceiling: dict[str, Any],
+    batch_netlist: BatchNetlist | None = None,
 ) -> dict[str, Any]:
     """The sharded ``--submit-only`` payload (issue #4620)."""
     if artifacts_dir is None or shard_fingerprint is None:
@@ -266,6 +269,7 @@ def _submit_sharded(
             request_identity=shard_map_request_fields(request),
             request_dir=request_dir,
             runner=runner,
+            batch_netlist=batch_netlist,
         )
     except BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc

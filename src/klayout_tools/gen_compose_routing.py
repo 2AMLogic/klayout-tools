@@ -4340,6 +4340,40 @@ def route_bundle(
         route_dbu=route_dbu,
     )
 
+    def _route_default_plane_leg(
+        i: int,
+        j: int,
+        leg_width_um: float,
+        leg_waypoints_um: list[tuple[float, float]] | None,
+        geometry: Any,
+        cross_geometry: Any,
+    ) -> tuple[dict[str, Any], RouteConflict | None]:
+        result = route_two_pin(
+            pins[i],
+            pins[j],
+            blocks,
+            offsets_um,
+            placed_bboxes_um,
+            leg_width_um,
+            route_layer,
+            extraction_deck,
+            geometry,
+            waypoints_um=leg_waypoints_um,
+            cross_block_route_layer=cross_block_route_layer,
+            cross_block_geometry=cross_geometry,
+            cross_block_width_um=cross_block_width_um,
+            leg_conflict=leg_conflict,
+            block_geometry_for=block_geometry_for,
+            cross_block_geometry_for=cross_block_geometry_for,
+            grid_um=grid_um,
+        )
+        conflict = _leg_conflict_reason(result, leg_conflict)
+        if conflict is not None:
+            result, conflict = climb_ctx.retry_rejected_leg(
+                i, j, leg_waypoints_um, leg_width_um, cross_geometry, result, conflict
+            )
+        return result, conflict
+
     legs: list[dict[str, Any]] = []
     total_length_um = 0.0
     # Pin pairs an explicit *layer-pinned* leg (#1655) tried and failed on its
@@ -4467,36 +4501,14 @@ def route_bundle(
                     )
                 )
         else:
-            result = route_two_pin(
-                pins[i],
-                pins[j],
-                blocks,
-                offsets_um,
-                placed_bboxes_um,
+            result, conflict = _route_default_plane_leg(
+                i,
+                j,
                 leg_effective_width_um,
-                route_layer,
-                extraction_deck,
+                leg_spec.get("waypoints_um"),
                 geometry,
-                waypoints_um=leg_spec.get("waypoints_um"),
-                cross_block_route_layer=cross_block_route_layer,
-                cross_block_geometry=cross_geometry,
-                cross_block_width_um=cross_block_width_um,
-                leg_conflict=leg_conflict,
-                block_geometry_for=block_geometry_for,
-                cross_block_geometry_for=cross_block_geometry_for,
-                grid_um=grid_um,
+                cross_geometry,
             )
-            conflict = _leg_conflict_reason(result, leg_conflict)
-            if conflict is not None:
-                result, conflict = climb_ctx.retry_rejected_leg(
-                    i,
-                    j,
-                    leg_spec.get("waypoints_um"),
-                    leg_effective_width_um,
-                    cross_geometry,
-                    result,
-                    conflict,
-                )
         reason = conflict.reason if conflict is not None else None
         blocking_net = conflict.blocking_net if conflict is not None else None
         if reason is None and result["routed"]:
@@ -4548,30 +4560,9 @@ def route_bundle(
             continue
 
         geometry, cross_geometry = _leg_geometry(i, j)
-        result = route_two_pin(
-            pins[i],
-            pins[j],
-            blocks,
-            offsets_um,
-            placed_bboxes_um,
-            width_um,
-            route_layer,
-            extraction_deck,
-            geometry,
-            waypoints_um=waypoints_um,
-            cross_block_route_layer=cross_block_route_layer,
-            cross_block_geometry=cross_geometry,
-            cross_block_width_um=cross_block_width_um,
-            leg_conflict=leg_conflict,
-            block_geometry_for=block_geometry_for,
-            cross_block_geometry_for=cross_block_geometry_for,
-            grid_um=grid_um,
+        result, conflict = _route_default_plane_leg(
+            i, j, width_um, waypoints_um, geometry, cross_geometry
         )
-        conflict = _leg_conflict_reason(result, leg_conflict)
-        if conflict is not None:
-            result, conflict = climb_ctx.retry_rejected_leg(
-                i, j, waypoints_um, width_um, cross_geometry, result, conflict
-            )
         reason = conflict.reason if conflict is not None else None
         blocking_net = conflict.blocking_net if conflict is not None else None
 

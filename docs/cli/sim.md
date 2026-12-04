@@ -9163,6 +9163,15 @@ error rather than silently pushed — a closure that big is a host-resident
 library tree, which belongs under the PDK root or behind an environment
 variable.
 
+A sharded `batch` run stages the closure **once for the whole request**,
+before any shard uploads, and every fresh shard's job is built from that one
+captured snapshot
+([#8947](https://github.com/2AMLogic/klayout-tools/issues/8947)): the netlist
+is not walked again per shard, so an include edited while the shards are
+being submitted does not reach them, and every shard ships the same bytes the
+report's `netlist_closure` describes. An unresolvable include or model input
+still refuses the whole submit before the first S3 write.
+
 `local`/`local-parallel` are unaffected: they run on the host that resolved
 the paths in the first place.
 
