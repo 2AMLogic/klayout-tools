@@ -1233,6 +1233,7 @@ def _cap_array_describe(
         params["top_via_pitch_um"],
         params["stack"],
         _PDK_CAP_STACK_GEOMETRY_UM.get(family),
+        floors["cap_top_escape_clearance_min_um"],
     )
     unit = info["unit"]
     bottom_pair = layers["cap_bottom_plate"]

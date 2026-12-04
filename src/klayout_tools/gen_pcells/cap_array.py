@@ -192,6 +192,7 @@ def _build_cap_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         cap_top_via_metal_layer: kdb.LayerInfo
         cap_top_via_metal_min_w_um: float
         cap_top_via_metal_present: bool
+        cap_top_escape_clearance_min_um: float
         cap_top_via_min_w_um: float
         cap_top_via_present: bool
         num: int
@@ -329,6 +330,16 @@ def _build_cap_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 default=0.0,
                 hidden=True,
             )
+            self.param(
+                "cap_top_escape_clearance_min_um",
+                self.TypeDouble,
+                "Minimum distance (um) from the bottom plate's top edge to "
+                "the top-plate escape pad on the resolved PDK family (issue "
+                "#8914) -- 0.0 leaves the generic CAP_TOP_ESCAPE_CLEARANCE_UM "
+                "unchanged",
+                default=0.0,
+                hidden=True,
+            )
             # One static slot per mask the *widest* family in
             # `_PDK_CAP_TOP_PLATE_REQUIRES` needs (issue #1555), mirroring
             # `_ResArrayPCell`'s own `res_flavor_<i>_*` slots: a KLayout
@@ -390,6 +401,7 @@ def _build_cap_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 p.top_via_pitch_um,
                 p.stack,
                 _stack_geometry(p),
+                self.cap_top_escape_clearance_min_um,
             )
             unit_boxes = info["unit"]["boxes_um"]
             # Every extra mask this family's own MiM device class requires

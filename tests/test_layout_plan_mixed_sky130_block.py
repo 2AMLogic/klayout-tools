@@ -489,6 +489,52 @@ def test_mixed_block_cap_landing_pads_sit_inside_the_plate_once_each(
 
     # One met3 landing pad at `C0_TOP` too (down from six), and no met3
     # landing pad in the composed top cell duplicates another.
-    assert len(_boxes_containing(layout, top, _MET3, pins["C0_TOP"])) == 1
+    top_pads = _boxes_containing(layout, top, _MET3, pins["C0_TOP"])
+    assert len(top_pads) == 1
     met3_boxes = _top_cell_boxes(layout, top, _MET3)
     assert len(met3_boxes) == len(set(met3_boxes)), met3_boxes
+
+    # #8914: that one `C0_TOP` met3 pad keeps the PDK deck's `capm.2b_a`
+    # clearance from the deck-derived bottom plate.
+    _assert_top_pad_clears_derived_bottom_plate(layout, top, top_pads[0])
+
+
+#: sky130's MiM top-plate mark (`capm.drawing`).
+_CAPM = (89, 44)
+
+#: sky130A_mr.drc's `capm.2b_a` (libs.tech/klayout/drc, `m3_bot_plate =
+#: (capm.and(m3)).sized(0.14)`): every met3 shape that does not overlap the
+#: derived plate stays this far (um, euclidean) from it.
+_CAPM_2B_A_SIZE_UM = 0.14
+_CAPM_2B_A_SEPARATION_UM = 1.2
+
+
+def _assert_top_pad_clears_derived_bottom_plate(layout, top, pad):
+    """#8914: ``pad`` (the composed top cell's met3 landing pad at `C0_TOP`)
+    is farther than `capm.2b_a`'s 1.2um from the bottom plate as the PDK's own
+    deck derives it -- the *placed* capacitor's `capm` and `met3` overlap,
+    grown by 0.14um -- measured in layout dbu on the 1nm grid.
+
+    The curated sky130 deck does not model `capm.*` (`capm.2b_a` is in its
+    `coverage.unmodeled_rules`), so a geometry assertion is what holds this
+    line in the default suite. Pre-fix the gap was 825 dbu (0.50um escape
+    clearance: 0.465 pad edge + 0.50 capm margin - 0.14).
+    """
+    dbu = layout.dbu
+    size = round(_CAPM_2B_A_SIZE_UM / dbu)
+    keepout = round(_CAPM_2B_A_SEPARATION_UM / dbu)
+    capm = kdb.Region([b for b in _placed_block_boxes(layout, top, "c1", _CAPM)])
+    plate = kdb.Region([b for b in _placed_block_boxes(layout, top, "c1", _MET3)])
+    derived = (capm & plate).sized(size)
+    assert not derived.is_empty()
+
+    pad_region = kdb.Region(pad)
+    # The deck only measures met3 that does not overlap the derived plate.
+    assert pad_region.interacting(derived).is_empty(), (pad, derived.bbox())
+    # The escape pad sits north of the capacitor; the gap is the vertical run
+    # from the derived plate's top edge to the pad's bottom edge.
+    assert pad.bottom >= derived.bbox().top, (pad, derived.bbox())
+    gap = pad.bottom - derived.bbox().top
+    assert gap > keepout, f"{gap} dbu from the derived bottom plate; need > {keepout}"
+    # ...and the deck's own euclidean separation check finds nothing.
+    assert pad_region.separation_check(derived, keepout).is_empty()
