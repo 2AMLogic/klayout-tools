@@ -7162,10 +7162,12 @@ rule 3 fires, the named blocker is itself one of those rows.
 Nothing here re-grades anything. The four items are still graded exactly as
 before (an uncited one is still `unmet`, a cited-and-passing one still
 `met`), a block's `tier` still requires **every** T1 item including those
-four to be `"met"`, and each reported row is copied verbatim from that
-block's own tier report. Only *which* unmet item gets named first changed —
-which is why #2178 bumped the fleet report's `schema_version` to `2` and
-#2203 bumped it again to `3` (see
+four to be satisfied — `"met"`, or for item 6 alone a guarded
+[`"not_applicable"`](#item-6-not_applicable-issue-2865), which counts toward
+T1 and is never a gap the blocker names — and each reported row is copied
+verbatim from that block's own tier report. Only *which* unmet item gets
+named first changed — which is why #2178 bumped the fleet report's
+`schema_version` to `2` and #2203 bumped it again to `3` (see
 [`../json-contract.md`](../json-contract.md)'s rule on redefining what an
 already-shipped field means). `ungraded_items` lists exactly the same rows
 under `3` as it did under `2`; only `blocking_item` moved.
