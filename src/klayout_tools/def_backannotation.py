@@ -12,12 +12,14 @@ from tempfile import TemporaryDirectory
 
 import klayout.db as kdb
 
+from ._jsongz import open_text
 from ._layout import load_layout, resolve_top_cell
 from .decks import ExtractionDeck, get_extraction_deck
 from .def_backannotation_graph import Geometry, InstancePath, Layer, Piece, RouteGraph
+from .def_backannotation_pins import component_pins
 from .def_backannotation_vias import declared_vias
 from .extract_spef_def import DefNetConnections, def_net_instance_pins
-from .lef_header import read_lef_header
+from .lef_header import parse_lef_header
 from .place_and_route_gds_merge import read_routed_def
 
 PointSpec = tuple[Layer, int, int]
@@ -158,26 +160,6 @@ def _label_point(occ: Occurrence, pin: str, deck: ExtractionDeck) -> PointSpec:
     if len(points) != 1:
         raise ValueError(f"bind pin {pin!r} on {occ.cell.name!r} with pin_points")
     return points.pop()
-
-
-def _component_pins(top: kdb.Cell, lefs: Sequence[str | Path]) -> dict[str, list[str]]:
-    """Expand DEF wildcard supply terminals from the placed components' LEFs."""
-    macros = {
-        m["name"]: m["pins"]
-        for lef in lefs
-        for m in read_lef_header(str(lef))["macros"]
-    }
-    names: dict[str, list[str]] = defaultdict(list)
-    for ref in top.each_inst():
-        name = ref.property(1)
-        if name is not None:
-            if ref.cell.name not in macros:
-                raise ValueError(
-                    f"missing LEF pin declarations for wildcard component {name!r}"
-                )
-            for pin in macros[ref.cell.name]:
-                names[pin["name"]].append(name)
-    return names
 
 
 def _pin_anchors(
@@ -374,20 +356,21 @@ def backannotate_def(
     conventions. The first LEF supplies the technology database unit.
     """
     source, output = Path(source_gds), Path(output_gds)
+    if not lefs or not Path(layer_map).is_file():
+        raise ValueError("technology LEF and physical layer map are required")
+    def_path = Path(routed_def).resolve()
+    lef_paths = _route_lefs(def_path, lefs)
     if any(
         output.resolve() == Path(p).resolve()
         or (output.exists() and output.samefile(p))
-        for p in (source, routed_def, layer_map, *lefs)
+        for p in (source, def_path, layer_map, *lef_paths)
     ):
         raise ValueError("output_gds must be separate from all inputs")
-    if not lefs or not Path(layer_map).is_file():
-        raise ValueError("technology LEF and physical layer map are required")
     layout = load_layout(str(source), ValueError)
     top = resolve_top_cell(layout, None, ValueError)
     tree = _hierarchy(top)
-    tech = read_lef_header(str(lefs[0]))
-    def_path = Path(routed_def).resolve()
-    lef_paths = _route_lefs(def_path, lefs)
+    with open_text(lef_paths[0], errors="replace") as tech_lef:
+        tech = parse_lef_header(tech_lef.read())
 
     def read(path: Path) -> kdb.Layout:
         routed, _ = read_routed_def(
@@ -396,6 +379,7 @@ def backannotate_def(
             str(Path(layer_map).resolve()),
             tech["database_microns"],
             routes_only=True,
+            read_lef_with_def=False,
         )
         return routed
 
@@ -425,7 +409,7 @@ def backannotate_def(
         taps[layer].append(tree[path].transform * kdb.Point(x, y))
     graph = RouteGraph(raw, taps, rules.metals, rules.vias)
     wildcard = any(inst == "*" for pins in refs.values() for inst, _ in pins)
-    wildcards = _component_pins(route_top, lefs) if wildcard else {}
+    wildcards = component_pins(def_path, lef_paths) if wildcard else {}
     anchors = _pin_anchors(
         graph, refs, tree, instances or {}, pin_points or {}, rules, wildcards
     )

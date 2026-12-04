@@ -750,7 +750,10 @@ backannotate_def(
   conductor in master coordinates. A unique local metal label of the same
   name can supply the point. A route may reach a different part of that
   conductor through native metal and vias. Ordinary and special nets use the
-  terminals declared in the DEF.
+  terminals declared in the DEF. A wildcard such as `( * VDD )` binds every
+  component whose LEF master declares that pin. The importer uses the same
+  explicit and sibling LEFs (plain or gzip) for pin declarations and routing.
+  A missing master declaration raises an error before replacing the output.
 - `ports[(owner_path, formal_name)]` gives the flat DEF net, GDS metal layer
   and a point in the owner's local coordinates. Bind each DEF top pin and
   each child formal port that needs a label. Omit internal nodes such as

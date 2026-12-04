@@ -121,6 +121,7 @@ def read_routed_def(
     database_microns: int | None,
     *,
     routes_only: bool = False,
+    read_lef_with_def: bool = True,
 ) -> tuple[Any, dict[str, Any]]:
     """Read the DEF with its physical layer map and technology database unit."""
     import klayout.db as kdb
@@ -128,6 +129,7 @@ def read_routed_def(
     opts = kdb.LoadLayoutOptions()
     lefdef_config = opts.lefdef_config
     lefdef_config.lef_files = lef_files
+    lefdef_config.read_lef_with_def = read_lef_with_def
     if database_microns is not None:
         lefdef_config.dbu = 1.0 / database_microns
 
