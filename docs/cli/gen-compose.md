@@ -3031,7 +3031,10 @@ Compact placement works on the composed GDS grid (see `dbu_um`). It rounds
 the requested gap up to whole database units and rounds each oriented
 footprint out to the grid lines enclosing its declared `bbox_um`. For
 example, a 0.0004 µm gap on a 0.001 µm grid reserves one database unit.
-It assigns the resulting boxes in the declared order.
+For a library cell with no declared `bbox_um`, placement and the strict check
+measure the cell hierarchy on the output grid. Rotated geometry can have
+different bounding edges on its source grid. Compact placement assigns the
+resulting boxes in the declared order.
 
 1. The tallest footprint in the request is the **column height**.
 2. In `order`, each block goes to the **first column with vertical room** for

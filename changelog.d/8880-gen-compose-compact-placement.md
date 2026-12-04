@@ -8,4 +8,5 @@
   deterministic, every pair of footprints is at least `spacing_um` apart on one axis, and the
   reported `blocks[].offset_um` replay exactly as `"explicit"` `origins_um` (same placed boxes,
   instance transforms and routed endpoints). `drc_hints.min_spacing_um` reports the gap under
-  `"compact"` as it does under `"row"`. `"row"`, `"explicit"` and `"array"` are unchanged.
+  `"compact"` as it does under `"row"`. Placement and strict validation measure library-cell
+  footprints on the composed grid so hierarchical rotations retain the requested clearance.

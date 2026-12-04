@@ -219,6 +219,85 @@ def test_compact_subgrid_clearance_in_written_instances(
     assert boxes["t__t"].left - max(boxes[k].right for k in ("a__a", "b__b")) == steps
 
 
+@pytest.fixture
+def rotated_library_blocks(tmp_path):
+    import klayout.db as kdb
+
+    coarse = kdb.Layout()
+    coarse.dbu = 0.01
+    leaf = coarse.create_cell("leaf")
+    leaf.shapes(coarse.layer(34, 0)).insert(kdb.Box(0, 0, 102, 102))
+    coarse.create_cell("a").insert(
+        kdb.CellInstArray(leaf.cell_index(), kdb.ICplxTrans(1, 45, False, 0, 0))
+    )
+    rotated = tmp_path / "rotated.gds"
+    coarse.write(str(rotated))
+    fine = _write_library_gds(tmp_path / "fine.gds", {"b": (1, 2), "t": (1, 8)})
+    return _mixed_blocks(str(rotated), ["a"]) + _mixed_blocks(fine, ["b", "t"])
+
+
+@pytest.mark.parametrize("gap_nm", [1, 4000])
+def test_compact_reconciled_hierarchy_clearance_and_replay(
+    tmp_path, pdk_root, capsys, rotated_library_blocks, gap_nm
+):
+    order = ["a", "b", "t"]
+    output = tmp_path / "compact.gds"
+    request = _request(
+        pdk_root,
+        rotated_library_blocks,
+        _compact(order, gap_nm / 1000),
+        output,
+        options={"check_placement": True},
+    )
+    compact = _run_cli(tmp_path, capsys, request, "compact")
+    layout, top = _read_top(output)
+    boxes = {inst.cell.name: inst.bbox() for inst in top.each_inst()}
+    a, b, t = (boxes[f"{name}__{name}"] for name in order)
+    assert layout.dbu == 0.001
+    assert (t.left - a.right, b.bottom - a.top) == (gap_nm, gap_nm)
+    for block in compact["blocks"]:
+        box = boxes[f"{block['id']}__{block['id']}"]
+        assert block["bbox_um"] == {
+            "x0": box.left / 1000,
+            "y0": box.bottom / 1000,
+            "x1": box.right / 1000,
+            "y1": box.top / 1000,
+        }
+
+    replay_output = tmp_path / "replay.gds"
+    request["options"]["output"] = str(replay_output)
+    request["placement"] = {
+        "strategy": "explicit",
+        "order": order,
+        "origins_um": _offsets(compact),
+    }
+    replay = _run_cli(tmp_path, capsys, request, "replay")
+    assert _placement(compact) == _placement(replay)
+    assert _instance_transforms(output) == _instance_transforms(replay_output)
+    _, replay_top = _read_top(replay_output)
+    assert {inst.cell.name: inst.bbox() for inst in replay_top.each_inst()} == boxes
+
+
+def test_strict_gate_compares_declared_box_to_reconciled_hierarchy(
+    tmp_path, pdk_root, capsys, rotated_library_blocks
+):
+    # A encloses its geometry on the source grid, but grows on the 1 nm grid.
+    rotated_library_blocks[0]["cell"]["bbox_um"] = {
+        "x0": -0.72,
+        "y0": 0,
+        "x1": 0.72,
+        "y1": 1.44,
+    }
+    assert (
+        _run(tmp_path, pdk_root, rotated_library_blocks, _compact(["a", "b", "t"], 4))
+        == 1
+    )
+    message = json.loads(capsys.readouterr().err)["error"]["message"]
+    assert "block 'a' measured footprint" in message
+    assert "exceeds its declared bbox_um" in message
+    assert not (tmp_path / "out.gds").exists()
+
+
 def test_routed_compact_spacing_hint_matches_written_gaps(tmp_path, pdk_root, capsys):
     gds = _write_library_gds(
         tmp_path / "lib.gds", {"u1": (2.0, 1.2), "u2": (2.0, 1.2), "t": (2.0, 4.0)}
