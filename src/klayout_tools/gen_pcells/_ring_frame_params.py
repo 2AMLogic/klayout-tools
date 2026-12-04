@@ -7,6 +7,10 @@ Names, types, defaults and order are part of the ``klt gen --list`` JSON
 contract; the two wording knobs reproduce each generator's existing
 descriptions exactly. This lives beside ``_common_params.py`` rather than in
 it so that module stays under the 500-line file-size limit.
+
+The last three params -- the routing opening cut through the ring -- come
+from :func:`declare_ring_gap_params`, which ``mos_array``, ``diff_pair``,
+``bjt_array`` and ``esd_device`` also call directly (issue #8885).
 """
 
 from __future__ import annotations
@@ -63,6 +67,17 @@ def declare_ring_frame_params(
         "inner_height_um -- 0 (default) inherits contacts_per_side",
         default=0,
     )
+    declare_ring_gap_params(pcell, ring_noun=ring_noun, opening_noun="ring opening")
+
+
+def declare_ring_gap_params(pcell: Any, *, ring_noun: str, opening_noun: str) -> None:
+    """Declare the ``ring_gap_side``/``ring_gap_um``/``ring_gap_offset_um`` params.
+
+    ``ring_noun`` names the ring the opening is cut through (``"guard ring"``,
+    ``"collector ring"``, ``"tap ring"`` or ``"ring"``); ``opening_noun``
+    names the opening itself in the length and offset descriptions
+    (``"guard-ring opening"`` ... ``"ring opening"``).
+    """
     pcell.param(
         "ring_gap_side",
         pcell.TypeString,
@@ -73,13 +88,13 @@ def declare_ring_frame_params(
     pcell.param(
         "ring_gap_um",
         pcell.TypeDouble,
-        "Length of the ring opening along its side (um), when ring_gap_side is set",
+        f"Length of the {opening_noun} along its side (um), when ring_gap_side is set",
         default=0.0,
     )
     pcell.param(
         "ring_gap_offset_um",
         pcell.TypeDouble,
-        "Shift of the ring opening from its side's midpoint (um): "
+        f"Shift of the {opening_noun} from its side's midpoint (um): "
         "+x on 'N'/'S', +y on 'E'/'W'",
         default=0.0,
     )
