@@ -288,7 +288,7 @@ def test_sharded_run_reports_its_own_captured_closure(
 def test_shard_map_matches_uploaded_snapshot_on_retry(
     tmp_path, monkeypatch, split, source_name, staged_name, resistance, submit_only
 ):
-    """An edit after capture leaves both jobs and their retained map on the old circuit."""
+    """Both jobs and their map identify the circuit captured before the edit."""
     runner, path, artifacts = _sharded_divider(tmp_path, monkeypatch, split)
     source = tmp_path / source_name
     original = source.read_bytes()
@@ -325,4 +325,9 @@ def test_shard_map_matches_uploaded_snapshot_on_retry(
         sim.run_sim(str(path), artifacts_dir=artifacts, submit_only=True)
     assert error.value.code == sb.BATCH_SHARD_MANIFEST_CODE
     assert manifest.read_bytes() == recorded
+    assert runner.calls == []
+
+    source.write_bytes(original)
+    retry = sim.run_sim(str(path), artifacts_dir=artifacts, submit_only=True)
+    assert {shard["job_id"] for shard in retry["shards"]} == uploaded.keys()
     assert runner.calls == []
