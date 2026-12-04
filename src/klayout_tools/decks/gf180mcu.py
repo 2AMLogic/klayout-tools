@@ -19,12 +19,10 @@ the canonical source repository for this issue:
     ``LAYOUT RULE`` column each (no 3.3V/5V split), and the two are
     transcribed independently rather than one assumed to mirror the other:
     the values do coincide, but ``PP.3b``/``PP.3c`` order their sub-cases
-    the opposite way round from ``NP.3b``/``NP.3c``. Only ``NP.1``/``NP.2``/
-    ``NP.3a``/``NP.5a``/``NP.5b`` and their ``PP.*`` mirrors are
-    transcribed; the per-context splits (``NP.3b``-``NP.3e``, ``NP.4a``/
-    ``NP.4b``, ``NP.5c``, ``NP.6``-``NP.12``, and the ``PP.*`` equivalents)
-    each key off a ``DNWELL``/``LVPWELL``/``SAB``/butting-edge
-    context this deck's curated layer set does not draw.
+    the opposite way round from ``NP.3b``/``NP.3c``. The implant extension
+    checks include the ``NP.5c`` and ``NP.5d`` well-context splits described
+    below. Other per-context rules, including ``NP.4a``/``NP.4b`` and
+    ``NP.6``-``NP.12``, require additional implant or device context.
   - ``drm_07_13.rst`` / ``tables_clear/21_Contact_56.csv`` — 7.12 Contact (``CO.*``)
   - ``drm_07_14.rst`` / ``tables_clear/22_Metaln_58.csv`` — 7.13 Metaln (``Mn.*``,
     ``n = 1 to 5``, i.e. ``Metal1``-``Metal5``)
@@ -337,10 +335,10 @@ are always the real, unmodified DRM values:
   ``NP.5a``/``PP.5a`` violation can hide in), never a missed violation.
 - ``nplus.enclosing.comp.1`` checks NCOMP edges within 0.429um of a pure
   Nwell boundary at 0.16um (``NP.5di``) and edges deeper inside at 0.02um
-  (``NP.5dii``). On the remaining edges, ``NP.5b`` measures projection
-  against Nplus segments that do not coincide with PCOMP. The Nwell band
-  excludes Pplus-coincident NCOMP edges (#7987). The DNWELL/LVPWELL split
-  (``NP.5c``) retains its strict threshold.
+  (``NP.5dii``). Inside DNWELL, ``NP.5ci`` and ``NP.5cii`` measure by
+  projection at 0.16um near LVPWELL and 0.02um farther away. Both well
+  splits drop Pplus-coincident NCOMP edges. The strict fallback keeps
+  ``NP.5b``'s projection metric and its exclusion of PCOMP-butted Nplus.
 - ``pplus.enclosing.comp.1`` measures ``PP.5b`` against Pplus edge portions
   inside Nwell or inside DNWELL and outside LVPWELL. It excludes portions
   coincident with NCOMP. For PCOMP wholly outside DNWELL, ``PP.5dii``
@@ -1665,16 +1663,16 @@ DECK: list[DrcRule] = [
         # `band_spec` (issue #7955) adds the deck's `NP.5di`/`NP.5dii` split
         # per edge: within 0.429um of the boundary of a pure Nwell (one
         # touching no DNWELL) this 0.16 stands, deeper inside only 0.02 is
-        # required. `butted_spec` (issue #7970) gives `NP.5b` its operand and
-        # metric on the edges outside that split: `Nplus` edges coincident
-        # with a PCOMP edge are not measured, the rest is measured by
-        # `projection`. Remaining approximations: this module's docstring.
+        # required. NP.5c splits DNWELL taps by proximity to LVPWELL.
+        # For NP.5b, `butted_spec` drops Nplus edges coincident with PCOMP
+        # and measures by projection (issue #7970).
         band_spec=EdgeBandSpec(
             context_layers=((21, 0),),  # Nwell
             exclude_layers=((12, 0),),  # DNWELL
             band_width_um=0.429,
             inner_threshold_dbu=20,  # 0.02 um, NP.5dii
             mask_layers=((31, 0),),  # Pplus edges; the interior's `Nplus` too
+            lvpwell_layers=((204, 0),),  # NP.5ci/ii inside DNWELL
         ),
         butted_spec=ButtedEdgeSpec(  # NP.5b: `nplus.edges.not(nplus_butted_edges)`
             side="other", mask_layers=((31, 0),), mask_intersect=(22, 0)

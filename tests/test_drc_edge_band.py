@@ -202,23 +202,22 @@ def test_no_well_keeps_the_strict_extension(tmp_path, nplus_margin):
 
 
 @pytest.mark.parametrize(
-    "dnwell_box",
+    ("dnwell_box", "expected"),
     [
-        [-500, -500, 1500, 1500],  # covers the tap
-        [900, 900, 1500, 1500],  # clips one corner of the tap
-        [1500, -1000, 2000, 2000],  # overlaps the Nwell, clear of the tap
+        ([-500, -500, 1500, 1500], 0),  # NP.5cii inside DNWELL
+        ([900, 900, 1500, 1500], 4),  # clips one corner of the tap
+        ([1500, -1000, 2000, 2000], 4),  # overlaps Nwell, clear of the tap
     ],
 )
-def test_nwell_touching_dnwell_is_not_relaxed(tmp_path, dnwell_box):
-    """A Nwell that interacts with ``DNWELL`` is not a pure well, whatever
-    the ``DNWELL`` is to the tap itself: the tap keeps the strict 0.16 um
-    (the ``NP.5c`` DNWELL split is not expressed)."""
+def test_nwell_touching_dnwell_uses_dnwell_containment(tmp_path, dnwell_box, expected):
+    """Contact excludes the whole Nwell from NP.5d. NP.5c independently
+    selects a tap wholly inside DNWELL."""
     shapes = _tap_shapes(80, 1000)
     shapes.append({"layer": list(DNWELL), "box": dnwell_box})
 
     report = _run(tmp_path, shapes)
 
-    assert _marker_count(report) == 4, report["violations"]
+    assert _marker_count(report) == expected, report["violations"]
 
 
 def test_tap_touching_dnwell_stays_strict_in_a_pure_nwell(tmp_path):
@@ -285,6 +284,7 @@ def test_rule_keeps_its_identity_and_declares_the_band():
         band_width_um=0.429,
         inner_threshold_dbu=20,
         mask_layers=(PPLUS,),
+        lvpwell_layers=((204, 0),),
     )
 
 
@@ -299,6 +299,7 @@ def test_list_rules_reports_the_band_and_its_inner_threshold():
         "band_width_um": 0.429,
         "inner_threshold_um": 0.02,
         "mask_layers": ["31/0"],
+        "lvpwell_layers": ["204/0"],
     }
     # Additive: no rule without a band grows the key.
     banded = {rule.id for rule in get_deck("gf180mcu") if rule.band_spec is not None}
