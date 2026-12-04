@@ -22,6 +22,11 @@ from __future__ import annotations
 from typing import Any
 
 from .gen_base import WELL_ENCLOSURE_MARGIN_UM, GenError
+from .gen_cap_bank import (
+    _check_cap_parallel_supported,
+    cap_bank_geometry,
+    cap_bank_pcell_params,
+)
 from .gen_diff_pair_describe import (  # noqa: F401 -- re-exported
     # `_diff_pair_layer_params` moved to `gen_diff_pair_describe.py`
     # (file-size ratchet); re-exported here so `gen`'s
@@ -2131,29 +2136,6 @@ def _check_cap_stack_supported(family: str, params: dict[str, Any]) -> None:
         )
 
 
-def _check_cap_parallel_supported(family: str, params: dict[str, Any]) -> None:
-    """Reject ``connect="parallel"`` on a family it is not verified on, or a
-    unit plate side outside that family's characterised range (issue #3022).
-    A no-op for ``connect="independent"``."""
-    if params.get("connect", "independent") != "parallel":
-        return
-    unit_range = _PDK_CAP_PARALLEL_UNIT_RANGE_UM.get(family)
-    if unit_range is None:
-        raise GenError(
-            "generator 'cap_array': params.connect='parallel' is only verified "
-            f"on {', '.join(sorted(_PDK_CAP_PARALLEL_UNIT_RANGE_UM))}, not on "
-            f"PDK family '{family}'"
-        )
-    lo, hi = unit_range
-    for name in ("plate_w_um", "plate_h_um"):
-        if not lo <= params[name] <= hi:
-            raise GenError(
-                f"generator 'cap_array': params.{name} must be within the "
-                f"{family} MiM characterised unit range {lo}-{hi}um for "
-                f"connect='parallel' (got {params[name]})"
-            )
-
-
 def _cap_array_layer_params(
     pdk_info: dict[str, Any], params: dict[str, Any]
 ) -> dict[str, Any]:
@@ -2180,12 +2162,16 @@ def _cap_array_layer_params(
       masks that must cover the top plate for this family's own MiM device
       class to be recognised -- positionally handed to the PCell exactly like
       ``res_array``'s own ``res_flavor_<i>_*`` slots, with a family needing
-      fewer masks leaving its tail slots absent."""
+      fewer masks leaving its tail slots absent;
+    - the separate-plate bank's ``cap_bank_*`` floors and ``cap_bank_present``
+      (issue #8882), resolved from the variant for ``connect="parallel"``,
+      inactive defaults otherwise."""
     import klayout.db as kdb
 
     family = pdk_family(pdk_info["variant"])
+    variant = pdk_info["variant"]
     _check_cap_stack_supported(family, params)
-    _check_cap_parallel_supported(family, params)
+    _check_cap_parallel_supported(variant, family, params)
     layers = _cap_family_layers(family)
     top_via = layers["cap_top_via"]
     top_via_metal = layers["cap_top_via_metal"]
@@ -2225,6 +2211,13 @@ def _cap_array_layer_params(
             kdb.LayerInfo(*pair) if pair is not None else kdb.LayerInfo(0, 0)
         )
         resolved[f"cap_top_requires_{i}_present"] = pair is not None
+    resolved.update(
+        cap_bank_pcell_params(
+            cap_bank_geometry(variant, params.get("stack", 1))
+            if params.get("connect", "independent") == "parallel"
+            else None
+        )
+    )
     return resolved
 
 

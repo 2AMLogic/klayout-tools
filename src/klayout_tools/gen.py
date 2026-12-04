@@ -69,6 +69,13 @@ from .gen_base import (
     WELL_ENCLOSURE_MARGIN_UM,
     GenError,
 )
+from .gen_cap_bank import (
+    cap_array_cells,
+    cap_bank_layout,
+    cap_bank_spacing,
+)
+from .gen_cap_describe import cap_sites_default_num
+from .gen_cap_parallel import _cap_parallel_layout
 from .gen_cap_vpp import (
     _cap_vpp_array_describe,
     _cap_vpp_array_layer_params,
@@ -165,7 +172,6 @@ from .gen_layer_params import (
 )
 from .gen_layer_params import (
     CAP_BOTTOM_PLATE_MARGIN_UM,
-    CAP_PARALLEL_VIA_EDGE_INSET_UM,
     CAP_TOP_ESCAPE_CLEARANCE_UM,
     GUARD_RING_DEFAULT_CONTACTS_PER_SIDE,
     GUARD_RING_DEFAULT_PADDING_UM,
@@ -1931,6 +1937,8 @@ def _cap_array_layout(
     stack: int = 1,
     stack_geometry: dict[str, float] | None = None,
     top_escape_clearance_min_um: float = 0.0,
+    sites: list[Any] | None = None,
+    bank_geometry: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     """``num`` matched unit MiM capacitors (see :func:`_cap_unit_layout`) in
     a single row, spaced ``spacing_um`` apart -- the capacitor sibling of
@@ -1959,7 +1967,11 @@ def _cap_array_layout(
     returns exactly the dict it always did. ``stack=2`` (issue #3332, needs
     ``connect="parallel"`` and the family's ``stack_geometry``) additionally
     returns a ``"stack"`` entry: the second MiM level over the same footprint
-    (:func:`~klayout_tools.gen_cap_stack._cap_stack_layout`)."""
+    (:func:`~klayout_tools.gen_cap_stack._cap_stack_layout`).
+
+    ``bank_geometry`` (issue #8882, gf180mcuD) replaces both with a
+    ``"bank"`` entry: one bottom plate per unit on the ``sites`` grid, tied
+    on the landing metal (:func:`~klayout_tools.gen_cap_bank.cap_bank_layout`)."""
     unit = _cap_unit_layout(
         plate_w_um,
         plate_h_um,
@@ -1969,15 +1981,29 @@ def _cap_array_layout(
         top_escape_clearance_min_um,
     )
     effective_spacing_um = max(spacing_um, min_spacing_um)
+    if bank_geometry is not None:
+        effective_spacing_um = cap_bank_spacing(effective_spacing_um, bank_geometry)
     pitch = unit["total_w_um"] + effective_spacing_um
-    cells = [{"idx": i, "x0_um": i * pitch, "y0_um": 0.0} for i in range(num)]
+    row_pitch = unit["total_h_um"] + effective_spacing_um
+    cells = cap_array_cells(
+        num, pitch, row_pitch, sites or [], bank_geometry is not None
+    )
     result: dict[str, Any] = {
         "unit": unit,
         "pitch_um": pitch,
         "cells": cells,
         "spacing_um": effective_spacing_um,
     }
-    if connect == "parallel":
+    if bank_geometry is not None:
+        result["bank"] = cap_bank_layout(
+            unit,
+            cells,
+            effective_spacing_um,
+            top_via_pitch_um,
+            max(CONTACT_SIZE_UM, top_via_min_w_um),
+            bank_geometry,
+        )
+    elif connect == "parallel":
         result["parallel"] = _cap_parallel_layout(
             plate_w_um,
             plate_h_um,
@@ -2002,94 +2028,6 @@ def _cap_array_layout(
                 stack_geometry,
             )
     return result
-
-
-def _cap_parallel_layout(
-    plate_w_um: float,
-    plate_h_um: float,
-    unit: dict[str, Any],
-    cells: list[dict[str, Any]],
-    top_via_metal_min_w_um: float,
-    top_via_min_w_um: float,
-    bottom_plate_margin_min_um: float,
-    top_via_pitch_um: float,
-    top_escape_clearance_min_um: float = 0.0,
-) -> dict[str, Any]:
-    """Boxes (absolute ``cap_array`` coordinates, um) wiring ``cells`` into one
-    two-terminal capacitor (issue #3022): a single bottom plate under every
-    unit, each unit's own top plate carrying a grid of top-plate vias, and one
-    top-plate-metal strap over all the via grids that also runs a stub north
-    to a landing pad clear of the bottom plate -- the bank's one routable top
-    terminal, the parallel analogue of :func:`_cap_unit_layout`'s escape pad.
-
-    The via grid is ``top_via_pitch_um`` apart (``0.0`` = twice the drawn via
-    side), inset :data:`CAP_PARALLEL_VIA_EDGE_INSET_UM` from the plate edge and
-    centred on the plate, so every unit has the same grid and the strap is one
-    rectangle at the plate's mid-height."""
-    margin = max(CAP_BOTTOM_PLATE_MARGIN_UM, bottom_plate_margin_min_um)
-    via_side = max(CONTACT_SIZE_UM, top_via_min_w_um)
-    pad_side = max(via_side + 2 * ENCLOSURE_MARGIN_UM, top_via_metal_min_w_um)
-    enc = (pad_side - via_side) / 2.0
-    pitch = top_via_pitch_um if top_via_pitch_um > 0.0 else 2.0 * via_side
-    room_x = plate_w_um - 2 * CAP_PARALLEL_VIA_EDGE_INSET_UM - via_side
-    room_y = plate_h_um - 2 * CAP_PARALLEL_VIA_EDGE_INSET_UM - via_side
-    nx = max(1, int(room_x / pitch + 1e-9) + 1)
-    ny = max(1, int(room_y / pitch + 1e-9) + 1)
-
-    bank_w = cells[-1]["x0_um"] + unit["total_w_um"]
-    bottom_h = unit["total_h_um"]
-    cy = bottom_h / 2.0
-    half = via_side / 2.0
-    vias: list[tuple[float, float, float, float]] = []
-    top_plates: list[tuple[float, float, float, float]] = []
-    for c in cells:
-        ucx = c["x0_um"] + unit["total_w_um"] / 2.0
-        top_plates.append(
-            (
-                c["x0_um"] + margin,
-                margin,
-                c["x0_um"] + margin + plate_w_um,
-                margin + plate_h_um,
-            )
-        )
-        for ix in range(nx):
-            for iy in range(ny):
-                vx = ucx + (ix - (nx - 1) / 2.0) * pitch
-                vy = cy + (iy - (ny - 1) / 2.0) * pitch
-                vias.append(_snap_square_box_um(vx, vy, half, _GRID_DBU_UM))
-    first_cx = cells[0]["x0_um"] + unit["total_w_um"] / 2.0
-    last_cx = cells[-1]["x0_um"] + unit["total_w_um"] / 2.0
-    grid_half_w = ((nx - 1) * pitch) / 2.0 + half + enc
-    grid_half_h = ((ny - 1) * pitch) / 2.0 + half + enc
-    strap = (
-        first_cx - grid_half_w,
-        cy - grid_half_h,
-        last_cx + grid_half_w,
-        cy + grid_half_h,
-    )
-
-    cxb = bank_w / 2.0
-    pad_half = pad_side / 2.0
-    escape_clearance = max(CAP_TOP_ESCAPE_CLEARANCE_UM, top_escape_clearance_min_um)
-    escape_pad_cy = bottom_h + escape_clearance + pad_half
-    escape_pad_box = _snap_square_box_um(cxb, escape_pad_cy, pad_half, _GRID_DBU_UM)
-    escape_stub_box = (cxb - pad_half, strap[3], cxb + pad_half, escape_pad_box[1])
-
-    return {
-        "boxes_um": {
-            "bottom_plate": [(0.0, 0.0, bank_w, bottom_h)],
-            "top_plate": top_plates,
-            "top_via": vias,
-            "top_via_metal": [strap, escape_stub_box, escape_pad_box],
-        },
-        "total_w_um": bank_w,
-        "total_h_um": bottom_h,
-        "vias_per_unit": nx * ny,
-        "top_via_pitch_um": pitch,
-        "top_pad_w_um": pad_side,
-        "bot_xy": (margin / 2.0, cy),
-        "top_escape_xy": (cxb, escape_pad_cy),
-    }
 
 
 def _auto_ring_inner_size_um(info: dict[str, Any]) -> tuple[float, float]:
@@ -3333,6 +3271,8 @@ def _resolve_params(
         _esd_device_resolve_total_width(raw_params, resolved)
     if spec.name == "res_array":
         _res_runs_defaults(raw_params, resolved)  # issue #8605
+    if spec.name == "cap_array":
+        cap_sites_default_num(raw_params, resolved)  # issue #8882
     if spec.name in ("guard_ring", "well_island"):
         _validate_standalone_ring_implant_gap(spec.name, resolved, pdk_info, spec.dbu)
     if spec.name == "diode":
