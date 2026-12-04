@@ -2593,10 +2593,10 @@ with `consider_dn_dw_features=true`:
   source/channel/drain, not a tap, so a transistor in the well never shorts
   through it. A tap under `Nwell` 21/0 still counts. Two DNWELL islands give two `w` nets; a DNWELL
   bridge merges them. Without a tap, `w` is an anonymous net of its own.
-  The same DNWELL also joins the LDPMOS body (issue #4570), so one physical
-  well is one net. The well conductor and tap are set up only when a `_dw`
-  body is recognised; a layout with no inside-well resistor keeps the nets it
-  had before #8355.
+  The same DNWELL also joins the LDPMOS body (issues #4570, #8896), so one
+  physical well is one net even when no `_dw` resistor is present. The well
+  conductor and tap are set up only when a `_dw` body or an LDPMOS body on
+  `DNWELL` is extracted; a layout with neither keeps its nets.
 - **No SAB inside the well.** The runset's `ppolyf_u[_6p0]_dw_h` has no
   `.and(sab)`, so the `_dw` classes do not require `SAB` 49/0. The
   outside-well classes still do.
