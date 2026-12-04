@@ -112,12 +112,12 @@ def _circuit_header_name(token: str, reader: kdb.NetlistSpiceReaderDelegate) -> 
     return netlist.top_circuit().name
 
 
-def _header_port_tokens(
+def header_port_tokens(
     headers: Iterable[tuple[str, str]],
     circuit_name: str,
     reader: kdb.NetlistSpiceReaderDelegate,
 ) -> list[str] | None:
-    """Recover the selected header's positional tokens in their original case."""
+    """Return port tokens in their original case, or None if no header matches."""
     wanted = spice_name_key(circuit_name)
     # An exact declaration can itself look like a parameter specialization.
     # Defer prefix matches until the includes and active library sections
@@ -172,7 +172,7 @@ def _port_spellings(
     import klayout.db as kdb
 
     reader = kdb.NetlistSpiceReaderDelegate()
-    tokens = _header_port_tokens(headers, circuit.name, reader)
+    tokens = header_port_tokens(headers, circuit.name, reader)
     if tokens is None:
         return None
     # A .global can add pins in KLayout. Resolve the declared tokens by pin

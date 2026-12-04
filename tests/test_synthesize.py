@@ -47,6 +47,7 @@ import subprocess
 import uuid
 import warnings
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -5907,17 +5908,15 @@ def _no_pdk(monkeypatch):
 
 
 def test_check_synthesize_report_skip_deck_matches_without_a_pdk(tmp_path, monkeypatch):
-    """Issue #4315: `skip_deck` runs with no resolvable PDK; the deck entry is
-    absent from `checks[]` and named in `skipped[]`."""
-    request_path, _report, report_path = _committed_netlist_report(
-        tmp_path, monkeypatch
-    )
+    """Check one request snapshot on a PDK-free host and report the skipped deck."""
+    request_path, _, report_path = _committed_netlist_report(tmp_path, monkeypatch)
     _no_pdk(monkeypatch)
+    with patch.object(synthesize, "load_request", wraps=load_request) as request_loader:
+        result = synthesize.check_synthesize_report(
+            report_path, request_path, skip_deck=True
+        )
 
-    result = synthesize.check_synthesize_report(
-        report_path, request_path, skip_deck=True
-    )
-
+    request_loader.assert_called_once_with(request_path)
     assert result["status"] == "match"
     fields = [c["field"] for c in result["checks"]]
     assert "provenance.deck.content_hash" not in fields

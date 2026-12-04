@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import importlib
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from importlib.machinery import FileFinder, ModuleSpec, SourceFileLoader
 from importlib.util import find_spec
 from pathlib import Path
 from pkgutil import get_importer
+from threading import local
 from types import ModuleType
 from typing import Any
 
@@ -48,21 +49,58 @@ def import_vendor_module(name: str, package_dir: Path) -> ModuleType:
     return module
 
 
-def preloaded_libraries(directory: str, kdb: Any) -> dict[str, list[dict[str, Any]]]:
-    """Group live vendor libraries whose Python package belongs to this install."""
-    loaded: dict[str, list[dict[str, Any]]] = {}
-    for name in kdb.Library.library_names():
-        handle = kdb.Library.library_by_name(name)
-        if handle is None:
-            continue
-        package = type(handle).__module__.split(".", 1)[0]
-        origin = getattr(sys.modules.get(package), "__file__", None)
-        # Different PDK variants can ship identically named Python packages.
-        if _belongs_to_package(origin, Path(directory, package)):
-            loaded.setdefault(package, []).append(
-                {"library": name, "package": package, "handle": handle}
-            )
+def _owns_class(package_dir: Path, cls: type) -> bool:
+    # A package attribute can shadow its submodule or re-export a class from a
+    # different install. Check the module that actually defines the live class.
+    origin = cls.__module__
+    if origin != package_dir.name and not origin.startswith(package_dir.name + "."):
+        return False
+    module = sys.modules.get(origin)
+    return (
+        module is not None
+        and _belongs_to_package(getattr(module, "__file__", None), package_dir)
+        and any(value is cls for value in vars(module).values())
+    )
+
+
+def live_libraries(kdb: Any) -> dict[int, Any]:
+    """Snapshot the native registry, retaining the handle at each reusable ID."""
+    return {
+        lib_id: kdb.Library.library_by_id(lib_id)
+        for lib_id in kdb.Library.library_ids()
+    }
+
+
+def preloaded_libraries(directory: str, kdb: Any) -> dict[str, list[Any]]:
+    """Group live vendor library handles by their owning package in this install."""
+    loaded: dict[str, list[Any]] = {}
+    for handle in live_libraries(kdb).values():
+        cls = type(handle)
+        package = cls.__module__.split(".", 1)[0]
+        package_dir = Path(directory, package)
+        module = sys.modules.get(package)
+        if (
+            module is not None
+            and _belongs_to_package(getattr(module, "__file__", None), package_dir)
+            and _owns_class(package_dir, cls)
+        ):
+            loaded.setdefault(package, []).append(handle)
     return loaded
+
+
+def libraries_for_technology(
+    loaded: list[tuple[str, Any]], technology: str, kdb: Any
+) -> list[dict[str, Any]]:
+    """Select live libraries from this install for the requested technology."""
+    selected: dict[str, dict[str, Any]] = {}
+    for package, handle in loaded:
+        if handle._destroyed() or kdb.Library.library_by_id(handle.id()) is not handle:
+            continue
+        name = handle.name()
+        technologies = handle.technologies()
+        if technology in technologies or (not technologies and name not in selected):
+            selected[name] = {"library": name, "package": package, "handle": handle}
+    return [selected[name] for name in sorted(selected)]
 
 
 @contextmanager
@@ -112,10 +150,15 @@ def observe_package_imports(directory: str, kdb: Any) -> Iterator[set[int]]:
 
 
 def load_package(
-    package: str, directory: str, kdb: Any, imported_ids: set[int]
+    package: str,
+    directory: str,
+    kdb: Any,
+    imported_ids: set[int],
+    preloaded: Sequence[Any],
 ) -> BaseException | None:
     before = set(kdb.Library.library_ids())
-    module = import_vendor_module(package, Path(directory, package))
+    package_dir = Path(directory, package)
+    module = import_vendor_module(package, package_dir)
     after = set(kdb.Library.library_ids())
     # A custom loader can bypass our finder.
     if after - before - imported_ids:
@@ -123,7 +166,8 @@ def load_package(
     if module in _COMPLETED_MODULES:
         return None
 
-    failure = _instantiate_library_classes(module, package, kdb)
+    with _preserve_registrations(kdb.Library, preloaded, package_dir):
+        failure = _instantiate_library_classes(module, package_dir, kdb)
     registered = set(kdb.Library.library_ids()) - after - imported_ids
     if failure is not None and not registered:
         # This directory keeps its diagnostic. Another may supply the dependency.
@@ -132,8 +176,69 @@ def load_package(
     return None
 
 
+@contextmanager
+def _preserve_registrations(
+    library_class: Any, preloaded: Sequence[Any], package_dir: Path
+) -> Iterator[None]:
+    """Keep a fallback constructor from replacing an adopted library.
+
+    Only the vendor knows the name it will pass to register. Two subclasses
+    can share an initializer yet choose different names, or delegate through
+    different initializers and choose the same name.
+    """
+    if not preloaded:
+        yield
+        return
+    scan = local()
+    scan.protected = {(lib.name(), frozenset(lib.technologies())) for lib in preloaded}
+
+    def guarded(register: Any) -> Any:
+        def register_missing(library: Any, name: str) -> None:
+            protected = getattr(scan, "protected", None)
+            if protected and (name, frozenset(library.technologies())) in protected:
+                return
+            register(library, name)
+
+        return register_missing
+
+    # Each alias forwards to its own original method, including on other threads.
+    patched = []
+    try:
+        for owner, attr, original in _registration_bindings(package_dir, library_class):
+            wrapper = guarded(original)
+            setattr(owner, attr, wrapper)
+            patched.append((owner, attr, original, wrapper))
+        yield
+    finally:
+        del scan.protected  # A vendor may retain the wrapper.
+        for owner, attr, original, wrapper in reversed(patched):
+            if vars(owner).get(attr) is wrapper:
+                setattr(owner, attr, original)
+
+
+def _registration_bindings(
+    package_dir: Path, library_class: Any
+) -> Iterator[tuple[Any, str, Any]]:
+    """The register method and unbound aliases saved in vendor module globals."""
+    owners = [cls for cls in library_class.__mro__ if "register" in vars(cls)]
+    methods = tuple(vars(cls)["register"] for cls in owners)
+    yield owners[0], "register", methods[0]
+    package = package_dir.name
+    prefix = package + "."
+    for name, module in sys.modules.copy().items():
+        if name != package and not name.startswith(prefix):
+            continue
+        if module is None or not _belongs_to_package(
+            getattr(module, "__file__", None), package_dir
+        ):
+            continue
+        for attr, value in vars(module).copy().items():
+            if any(value is method for method in methods):
+                yield module, attr, value
+
+
 def _instantiate_library_classes(
-    module: Any, package: str, kdb: Any
+    module: ModuleType, package_dir: Path, kdb: Any
 ) -> BaseException | None:
     """Instantiate the package's ``pya.Library`` subclasses that have yet to register.
 
@@ -149,18 +254,16 @@ def _instantiate_library_classes(
     vendor constructor, or ``None``; a failure never aborts the remaining
     classes.
     """
-    prefix = f"{package}."
     failure: BaseException | None = None
     for value in list(vars(module).values()):
         if not isinstance(value, type) or not issubclass(value, kdb.Library):
             continue
         if value is kdb.Library:
             continue
-        origin = getattr(value, "__module__", "")
-        if origin != package and not origin.startswith(prefix):
+        if not _owns_class(package_dir, value):
             continue
-        # Reconstructing a sibling's or another variant's live library destroys
-        # its handle. KLayout retains the concrete Python class on that handle.
+        # A base and a derived export can register distinct names through the
+        # same constructor. Only an exact class match identifies a live export.
         if any(
             type(kdb.Library.library_by_id(lib_id)) is value
             for lib_id in kdb.Library.library_ids()

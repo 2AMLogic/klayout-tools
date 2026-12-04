@@ -222,7 +222,7 @@ def _role_drawn_regions(
     top_cell: kdb.Cell | None,
     deck: ExtractionDeck,
     parasitics_deck: ParasiticsDeck,
-    non_metal_role_names: list[str],
+    non_metal_role_names: set[str],
     num_metals: int,
 ) -> dict[str, kdb.Region]:
     """One :func:`_drawn_region` per conductor role, keyed by the role name
@@ -763,21 +763,12 @@ def _measure_ground_roles(
             deck, parasitics_deck, layout, top_cell, non_metal_roles
         )
 
-    # Per-fragment square counting (issue #2359) needs to know, for each
-    # conductor fragment, where current enters/leaves it. The role's drawn
-    # layer supplies the device-interface half (a fragment edge lying
-    # strictly inside it is a cut against a gate or a drawn resistor body);
-    # `via_index` supplies the inter-layer half, read back per net through
-    # the same `polygons_of_net` Pass 1 already uses. Both are optional: with
-    # neither, every fragment gets the whole-fragment long/short fit, exactly
-    # the pre-#2359 answer for a single-fragment net. Built once per role
-    # here, never per net.
     drawn = _role_drawn_regions(
         layout,
         top_cell,
         deck,
         parasitics_deck,
-        [role_name for role_name, _rc, _idx, _sub in non_metal_roles],
+        {name for name, _rc, _idx, _sub in non_metal_roles},
         state.num_metals,
     )
     contact_layer_index = layer_index.get("contact")
@@ -786,6 +777,7 @@ def _measure_ground_roles(
         resistance_graph,
         resistance_graph_r_cut_ohm,
         parasitics_deck,
+        mos_flavours=deck.mos_flavours,
         caps=resistance_graph_caps,
     )
 

@@ -521,14 +521,17 @@ categories including `device.unmatched`, `device.property`, `device.connectivity
 `net.unmatched`, `pin.unmatched` and `topology`. When a paired device mismatch
 has identical primary parameter values on both sides, `device.connectivity`
 reports the terminal mismatch. Both parameter dictionaries appear in `details`.
-A `pin.unmatched` entry whose pin pair the
-runset's own compare graded `Match`/`MatchWithWarning` — a reference pin with
-no layout counterpart, i.e. an *unlabelled* layout pin, the shape a runset
-global like IHP sg13g2's `ignore_top_ports_mismatch` exists to accept — is
-disclosed with `severity: "warning"` and does not gate the verdict: the
-wrapper's `status` stays in step with the engine it wrapped (issue #5664).
-`counts.pins` still reports the structural pin presence, and a pin pair the
-comparer itself graded otherwise remains `severity: "error"`.
+With `deck_vars.top_lvl_pins` set to `true` or `"true"`, every pin declared
+by the compared reference top needs a successful layout pin pair. Each
+missing pin produces a `pin.unmatched` error naming the reference pin and
+makes the verdict `mismatch` (exit 3), even when its net and all devices
+match. A pinless reference declares no required pins. Child-circuit pins
+and pins the deck creates on named internal nets keep their runset grading.
+`counts.pins` and `net_correspondence` report what the database contains.
+
+With the setting omitted or false, a one-sided pin pair graded `Match` or
+`MatchWithWarning` produces a `pin.unmatched` warning (issue #5664). A pin
+pair the comparer grades as mismatched produces an error in either mode.
 
 **The runset's strict top-port findings are first-class (issue #6903).** A
 PDK runset may check more than the compare: IHP's `sg13g2.lvs` runs
@@ -601,20 +604,20 @@ terminals on nets that never reach the metal below, so
 lower-metal connections**. The failure points in opposite directions for the
 two layouts measured. For a standalone `tm*` resistor on Metal5, with no
 connection down to Metal4, it can still compare the resistor's internal
-topology and reject a real internal open, but it can return `status: match`
-(exit 0) with both external pins unmatched — a false pass. That `match` is the
-hazard: it reads as a checked interface when none of the named terminals was
-checked. For a bank that also holds `rm4` and reaches the Metal5 resistor
-through Via4 the direction is reversed, a false failure: the stock runset
-rejected the intact three-resistor chain built on that bank
+topology and reject a real internal open. With `deck_vars.top_lvl_pins`
+omitted or false, it can return `status: match` (exit 0) with both external
+pins unmatched. Enabling the setting makes those missing declared pins fail
+the comparison (exit 3). On a bank that also holds `rm4` and reaches the
+Metal5 resistor through Via4, the stock runset rejected the intact
+three-resistor chain
 ([reporter's control](https://github.com/2AMLogic/klayout-tools/issues/8371#issuecomment-7296638536)),
 so a correct layout on such a bank can fail the compare.
 [Measured by the reporter](https://github.com/2AMLogic/klayout-tools/pull/8374#issuecomment-7297377464)
 on klt at `6c8e121249b5` (a docs-only head over main `277db2309`) with the
 stock runset, for the standalone Metal5-only case (LEFT/RIGHT labels on Metal5
 `81/10`, conductor `81/0`, resistor marker `110/15`, no connection down to
-Metal4, a reference declaring LEFT and RIGHT; identical verdicts with
-`deck_vars.top_lvl_pins` false **and** true, so neither setting helps here):
+Metal4, a reference declaring LEFT and RIGHT). The table records the
+results before issue #8903, when both settings gave the same verdict.
 
 | Layout | Stock result | What the report compared |
 | --- | --- | --- |
@@ -624,12 +627,8 @@ Metal4, a reference declaring LEFT and RIGHT; identical verdicts with
 | Two `tm11k` in series on Metal5 | match, exit 0 | Both devices and all three nets matched; 0 of 2 named pins matched |
 | Same pair, internal Metal5 wire cut | mismatch, exit 3 | Four layout nets vs three reference nets |
 
-The defect is in the upstream deck,
-which klt runs unmodified by design: no klt-side patch layer, option or
-warning is planned, and the real fix belongs in open_pdks / the gf180mcu
-LVS deck. Scoped to 5LM only; 4LM and 6LM were not examined. (The opt-in
-abstract-cell name-binding overlay of issue #8560, above, is the single
-sanctioned exception, and it wraps the deck rather than patching it.)
+Repairing the extracted connectivity requires a change to the upstream
+open_pdks gf180mcu LVS deck. These measurements cover 5LM only.
 
 *The mechanism — read, not executed* — against the pinned install's
 `libs.tech/klayout/tech/lvs/rule_decks/` (`~/.ciel/gf180mcuB`, `SOURCES` =
@@ -732,8 +731,8 @@ the report. (2) The reporter's copy, with one additional 5LM connection
 (`connect(via4_n_cap, top_metal_con)`), extracted the intact bank
 correctly (MID–RIGHT, `tm11k`) but accepted a disconnected terminal at a
 top-level port: with the right Via4 deleted it reported 2 of 3 pins matched
-and exit 0, even with `deck_vars.top_lvl_pins=true`. Only after a third
-resistor on RIGHT made that via an internal connection did it reject the
+and exit 0, even with `deck_vars.top_lvl_pins=true` (before #8903). Only
+after a third resistor on RIGHT made that via an internal connection did it reject the
 missing via (exit 3, two net and one device error) and match the intact
 chain (3 devices, 4 nets, 4 pins) that the stock runset rejects. The
 installed runset was untouched. For the two-terminal fault the curated

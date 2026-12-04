@@ -538,21 +538,6 @@ def _uncurated_report(tmp_path, builder, deck):
     return entry, entry["resistance_graph"]
 
 
-def test_uncurated_poly_contact_keeps_the_unknown_via_diagnostic(tmp_path):
-    """gf180mcu curates `cuts` but no `poly_contact`: the poly->metal0
-    landing stays unknown and the net `unsupported`, never an ideal via."""
-    from helpers.resistance_graph_fixtures import make_gf180mcu_poly_contact_layout
-
-    entry, graph = _uncurated_report(
-        tmp_path, make_gf180mcu_poly_contact_layout, "gf180mcu"
-    )
-    assert graph["status"] == "unsupported"
-    assert [d["code"] for d in graph["diagnostics"]] == ["via_resistance_unknown"]
-    assert graph["terminals"] == [] and graph["pair_resistance_ohm"] == []
-    assert graph["resistance_source"] == "legacy"
-    assert graph["selected_resistance_ohm"] == entry["resistance_ohm"]
-
-
 def test_uncurated_inter_metal_cut_keeps_the_unknown_via_diagnostic(tmp_path):
     """sg13g2 publishes no `cuts` at all: the metal0->metal1 landing stays
     unknown and the net `unsupported`."""

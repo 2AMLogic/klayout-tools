@@ -1,0 +1,1 @@
+- GF180 DRC now measures Nplus enclosure inside DNWELL at 0.16 µm near LVPWELL and 0.02 µm farther away, clearing false violations on guarded Schottky cells (#8930).

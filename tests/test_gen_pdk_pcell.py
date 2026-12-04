@@ -371,7 +371,7 @@ def test_destroyed_handle_while_describing_is_reported_as_unavailable(
     monkeypatch.setattr(
         pdk_pcell,
         "_load_libraries",
-        lambda _d: (
+        lambda _d, _tech: (
             [{"library": "dead_lib", "package": package, "handle": _Dead()}],
             [],
         ),
@@ -394,7 +394,7 @@ def test_destroyed_handle_while_producing_is_application_error(tmp_path, monkeyp
     monkeypatch.setattr(
         pdk_pcell,
         "_load_libraries",
-        lambda _d: (
+        lambda _d, _tech: (
             [{"library": "dead_lib", "package": package, "handle": _Dead()}],
             [],
         ),

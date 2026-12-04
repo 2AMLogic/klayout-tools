@@ -72,6 +72,8 @@ from typing import Any
 from ._layout import write_layout
 from ._pdk_pcell_registration import (
     VendorImportConflict,
+    libraries_for_technology,
+    live_libraries,
     load_package,
     observe_package_imports,
     preloaded_libraries,
@@ -165,8 +167,8 @@ _VENDOR_COMPAT_SHIMS: dict[str, _VendorCompatShim] = {
     ),
 }
 
-#: Only a directory's first load reveals new names in KLayout's global registry.
-_LOAD_MEMO: dict[str, tuple[list[dict[str, Any]], list[dict[str, Any]]]] = {}
+#: Only a directory's first load reveals which package registered each library.
+_LOAD_MEMO: dict[str, tuple[list[tuple[str, Any]], list[dict[str, Any]]]] = {}
 
 # Directory scans share sys.path, Python modules and the KLayout registry.
 _LOAD_LOCK = RLock()
@@ -271,7 +273,7 @@ def list_pdk_pcells(
     libraries: list[dict[str, Any]] = []
     unavailable: list[dict[str, Any]] = []
     if lib_dir is not None:
-        loaded, unavailable = _load_libraries(lib_dir)
+        loaded, unavailable = _load_libraries(lib_dir, pdk_info["variant"])
         libraries = _describe_loaded(loaded, unavailable)
 
     return {
@@ -440,7 +442,7 @@ def _resolve_library(pdk_info: dict[str, Any], library_name: str) -> dict[str, A
             "libs.tech/klayout/tech/pymacros/ directory)"
         )
 
-    loaded, unavailable = _load_libraries(lib_dir)
+    loaded, unavailable = _load_libraries(lib_dir, pdk_info["variant"])
     for entry in loaded:
         if entry["library"] == library_name:
             return {**entry, "package_dir": os.path.join(lib_dir, entry["package"])}
@@ -475,6 +477,7 @@ def _render(unavailable: list[dict[str, Any]]) -> str:
 
 def _load_libraries(
     lib_dir: str,
+    technology: str = "",
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Import every PyCell package under ``lib_dir`` and report what registered.
 
@@ -489,38 +492,43 @@ def _load_libraries(
     only define a library class for their autoload macro to construct (sky130A's
     ``cells``). Run the fallback only for packages that have yet to register.
     """
+    import klayout.db as kdb
+
     memo_key = os.path.abspath(lib_dir)
     with _LOAD_LOCK:
         if memo_key not in _LOAD_MEMO:
-            _LOAD_MEMO[memo_key] = _scan_libraries(memo_key)
-        return _LOAD_MEMO[memo_key]
+            _LOAD_MEMO[memo_key] = _scan_libraries(memo_key, kdb)
+        loaded, unavailable = _LOAD_MEMO[memo_key]
+        return libraries_for_technology(loaded, technology, kdb), unavailable.copy()
 
 
-def _scan_libraries(lib_dir: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    import klayout.db as kdb
-
+def _scan_libraries(
+    lib_dir: str, kdb: Any
+) -> tuple[list[tuple[str, Any]], list[dict[str, Any]]]:
     # Keep the directory on sys.path, as the vendor autoload macro does.
     # A PCell may import another module later, when it produces geometry.
     if lib_dir in sys.path:
         sys.path.remove(lib_dir)
     sys.path.insert(0, lib_dir)
 
-    loaded: list[dict[str, Any]] = []
+    loaded: list[tuple[str, Any]] = []
     unavailable: list[dict[str, Any]] = []
     packages = _pcell_packages_in(lib_dir)
     preloaded = preloaded_libraries(lib_dir, kdb)
     with observe_package_imports(lib_dir, kdb) as imported_ids:
         for package in packages:
-            # Reuse the live handles of libraries already constructed (a PDK's
-            # autoload macro), but still load the package: it may define
-            # others, and the per-class registration skips a class that
-            # already has a live instance.
-            loaded.extend(preloaded.get(package, ()))
+            # Reuse the autoloaded handles and construct missing libraries.
+            existing = [
+                handle
+                for handle in preloaded.get(package, ())
+                if not handle._destroyed()
+            ]
+            loaded.extend((package, handle) for handle in existing)
             package_dir = os.path.join(lib_dir, package)
             _apply_sys_path_hint(lib_dir, package)
-            before = set(kdb.Library.library_names())
+            before = live_libraries(kdb)
             try:
-                failure = load_package(package, lib_dir, kdb, imported_ids)
+                failure = load_package(package, lib_dir, kdb, imported_ids, existing)
             except Exception as exc:  # vendor import failed
                 unavailable.append(
                     _unavailable_entry(package, exc, package_dir, lib_dir)
@@ -531,34 +539,13 @@ def _scan_libraries(lib_dir: str) -> tuple[list[dict[str, Any]], list[dict[str, 
                     _unavailable_entry(package, failure, package_dir, lib_dir)
                 )
 
-            new_names = set(kdb.Library.library_names()) - before
-            for name in sorted(new_names):
-                handle = kdb.Library.library_by_name(name)
-                if handle is not None:
-                    loaded.append(
-                        {"library": name, "package": package, "handle": handle}
-                    )
+            loaded.extend(
+                (package, handle)
+                for lib_id, handle in live_libraries(kdb).items()
+                if before.get(lib_id) is not handle
+            )
 
-    # A later package's registration may have replaced an earlier library of
-    # the same name; re-resolve so no destroyed handle is handed out.
-    loaded = _reresolve_handles(loaded, kdb)
-
-    loaded.sort(key=lambda entry: entry["library"])
     return loaded, unavailable
-
-
-def _reresolve_handles(loaded: list[dict[str, Any]], kdb: Any) -> list[dict[str, Any]]:
-    """Re-fetch each library's live handle, dropping any no longer registered.
-
-    A later package's registration may have replaced an earlier library of the
-    same name, destroying the handle taken for it.
-    """
-    live: list[dict[str, Any]] = []
-    for entry in loaded:
-        handle = kdb.Library.library_by_name(entry["library"])
-        if handle is not None:
-            live.append({**entry, "handle": handle})
-    return live
 
 
 def _apply_sys_path_hint(lib_dir: str, package: str) -> None:
