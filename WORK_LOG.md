@@ -11,6 +11,13 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-04
 
+- **PR #8876**: docs(signoff): say T1 needs every item satisfied, not all met
+- **PR #8874**: docs(signoff): fix three passages that say every T1 item must be met
+- **PR #8872**: docs(signoff): shorten fleet blocker docstrings, fix T1 wording
+- **Issue #8873** (closed): signoff: exit-code table and build_tier_report docstring still say T1 needs every item met
+- **Issue #8871** (closed): Three more signoff copies say every T1 item must be met, ignoring item 6 not_applicable
+- **Issue #8866** (closed): Consolidate the fleet blocker rationale and correct the T1 exemption wording
+- **Issue #8875** (closed): CI flake: timing fetch in the wall-clock budget job fails with GitHub HTTP 502
 - **PR #8849**: feat: record layout byte hashes and producer versions in stats reports
 - **PR #8870**: Bump Repo Skills 0.27.3 -> 0.27.4
 - **Issue #8877** (closed): CI flake: lint exceeds wall-clock budget with 272 s between final log and job completion
