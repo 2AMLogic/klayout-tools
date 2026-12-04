@@ -46,6 +46,14 @@ from .gen_base import (
     WELL_ENCLOSURE_MARGIN_UM,
     GenError,
 )
+from .gen_cap_describe import (  # noqa: F401 -- re-exported
+    # `_cap_array_validate`/`_cap_array_describe` moved to
+    # `gen_cap_describe.py` (file-size ratchet); re-exported here so `gen`'s
+    # `from .gen_describe import _cap_array_validate, ...` keeps working
+    # (the `gen_snap.py` pattern).
+    _cap_array_describe,
+    _cap_array_validate,
+)
 from .gen_diff_pair_describe import (  # noqa: F401 -- re-exported
     # `_diff_pair_validate`/`_diff_pair_describe` moved to
     # `gen_diff_pair_describe.py` (file-size ratchet); re-exported here so
@@ -60,7 +68,6 @@ from .gen_layer_params import (
     _DEFAULT_RES_FLAVOR,
     _MAX_METAL_RES_LEVEL,
     _METAL_RES_GEOMETRY_MIN_KEYS,
-    _PDK_CAP_STACK_GEOMETRY_UM,
     CONTACT_GAP_SAFE_UM,
     ESD_FINGER_WIDTH_MAX_UM,
     ESD_FINGER_WIDTH_MIN_UM,
@@ -73,9 +80,6 @@ from .gen_layer_params import (
     TAP_PAD_REACH_UM,
     UNIT_MIN_W_UM,
     _bjt_unit_implant_margin_um,
-    _cap_family_layers,
-    _cap_geometry_min_um,
-    _check_cap_stack_supported,
     _contact_gate_extra_offset_um,
     _deck_min_width_um,
     _device_implant,
@@ -1173,306 +1177,6 @@ def _res_array_describe(
             )
             + _res_short_length_warnings(family, params)
         ),
-    }
-
-
-def _cap_array_validate(params: dict[str, Any]) -> None:
-    if params["plate_w_um"] < UNIT_MIN_W_UM:
-        raise GenError(
-            f"generator 'cap_array': params.plate_w_um must be >= {UNIT_MIN_W_UM}"
-        )
-    if params["plate_h_um"] < UNIT_MIN_W_UM:
-        raise GenError(
-            f"generator 'cap_array': params.plate_h_um must be >= {UNIT_MIN_W_UM}"
-        )
-    if params["spacing_um"] < 0:
-        raise GenError("generator 'cap_array': params.spacing_um must be >= 0")
-    if params["num"] < 1:
-        raise GenError("generator 'cap_array': params.num must be >= 1")
-    if params["connect"] not in ("independent", "parallel"):
-        raise GenError(
-            "generator 'cap_array': params.connect must be 'independent' or 'parallel'"
-        )
-    if params["stack"] not in (1, 2):
-        raise GenError("generator 'cap_array': params.stack must be 1 or 2")
-    pitch = params["top_via_pitch_um"]
-    if pitch < 0:
-        raise GenError("generator 'cap_array': params.top_via_pitch_um must be >= 0")
-    if pitch > 0 and params["connect"] != "parallel":
-        raise GenError(
-            "generator 'cap_array': params.top_via_pitch_um only applies to "
-            "connect='parallel'"
-        )
-    if 0 < pitch < 2 * CONTACT_SIZE_UM:
-        raise GenError(
-            "generator 'cap_array': params.top_via_pitch_um must be >= "
-            f"{2 * CONTACT_SIZE_UM} (twice the via side) or 0 for the default"
-        )
-
-
-def _cap_array_describe(
-    params: dict[str, Any], dbu: float, pdk_info: dict[str, Any]
-) -> dict[str, Any]:
-    from .gen import _cap_array_layout
-
-    family = pdk_family(pdk_info["variant"])
-    layers = _cap_family_layers(family)
-    _check_cap_stack_supported(family, params)
-    floors = _cap_geometry_min_um(family)
-    info = _cap_array_layout(
-        params["plate_w_um"],
-        params["plate_h_um"],
-        params["spacing_um"],
-        params["num"],
-        floors["cap_top_via_metal_min_w_um"],
-        floors["cap_top_via_min_w_um"],
-        floors["cap_bottom_plate_margin_min_um"],
-        floors["cap_min_spacing_um"],
-        params["connect"],
-        params["top_via_pitch_um"],
-        params["stack"],
-        _PDK_CAP_STACK_GEOMETRY_UM.get(family),
-        floors["cap_top_escape_clearance_min_um"],
-    )
-    unit = info["unit"]
-    bottom_pair = layers["cap_bottom_plate"]
-    bottom_layer = {"layer": bottom_pair[0], "datatype": bottom_pair[1], "name": None}
-    # The top-plate port reports the via's own landing-metal layer (`met4`)
-    # when one is configured -- the terminal a downstream router would
-    # actually connect to -- falling back to the bare top-plate mark
-    # (`capm`) layer for a family that declares plates but no top-plate via
-    # (see `_cap_family_layers`'s docstring; not exercised by sky130 today).
-    top_via_metal_pair = layers["cap_top_via_metal"] or layers["cap_top_plate"]
-    top_layer = {
-        "layer": top_via_metal_pair[0],
-        "datatype": top_via_metal_pair[1],
-        "name": None,
-    }
-    # Read straight off the landing pad `_cap_unit_layout` actually sized
-    # (issues #1455/#1555) rather than recomputing its sizing rule here, so a
-    # reported `C<i>_TOP` port width can never drift from the shape on the
-    # layout as more per-family floors (via size, landing-pad width) are
-    # added to :data:`_PDK_CAP_GEOMETRY_MIN_UM`.
-    has_top_via_metal = layers["cap_top_via_metal"] is not None
-    top_port_width_um = (
-        unit["top_pad_w_um"] if has_top_via_metal else params["plate_w_um"]
-    )
-
-    notes = []
-    ports = []
-    parallel = info.get("parallel")
-    stack = info.get("stack")
-    if stack is not None:
-        # Stacked bank (issue #3332): the outer plates (met3 + met5, tied
-        # outside the footprint) and the shared met4 middle plate.
-        outer_pair = PDK_ROLE_LAYERS[family]["cap2_top_via_metal"]
-        assert outer_pair is not None  # guaranteed by _check_cap_stack_supported
-        ports.append(
-            {
-                "name": "C_OUTER",
-                "net": None,
-                "layer": {
-                    "layer": outer_pair[0],
-                    "datatype": outer_pair[1],
-                    "name": None,
-                },
-                "x_um": stack["outer_xy"][0],
-                "y_um": stack["outer_xy"][1],
-                "width_um": stack["outer_pad_w_um"],
-                "direction_deg": RING_SIDE_DIRECTIONS["S"],
-            }
-        )
-        ports.append(
-            {
-                "name": "C_MID",
-                "net": None,
-                "layer": top_layer,
-                "x_um": stack["mid_xy"][0],
-                "y_um": stack["mid_xy"][1],
-                "width_um": stack["mid_pad_w_um"],
-                "direction_deg": RING_SIDE_DIRECTIONS["N"],
-            }
-        )
-        notes.append(
-            f"stack=2: {params['num']} unit(s) with the met3/capm and "
-            "met4/capm2 MiM levels over one footprint; the outer plates "
-            "(met3 + met5) are strapped outside the footprint (port C_OUTER) "
-            "and met4 is the shared middle plate (port C_MID)"
-        )
-    elif parallel is not None:
-        # One bank, one device: exactly two terminals (issue #3022).
-        ports.append(
-            {
-                "name": "C_BOT",
-                "net": None,
-                "layer": bottom_layer,
-                "x_um": parallel["bot_xy"][0],
-                "y_um": parallel["bot_xy"][1],
-                "width_um": parallel["total_h_um"],
-                "direction_deg": 180,
-            }
-        )
-        ports.append(
-            {
-                "name": "C_TOP",
-                "net": None,
-                "layer": top_layer,
-                "x_um": parallel["top_escape_xy"][0],
-                "y_um": parallel["top_escape_xy"][1],
-                "width_um": parallel["top_pad_w_um"],
-                "direction_deg": RING_SIDE_DIRECTIONS["N"],
-            }
-        )
-        notes.append(
-            f"connect='parallel': {params['num']} unit(s) share one bottom "
-            f"plate, each top plate carries {parallel['vias_per_unit']} "
-            "top-plate via(s), and all are strapped into one capacitor "
-            "(ports C_BOT/C_TOP)"
-        )
-    for c in [] if parallel is not None else info["cells"]:
-        idx = c["idx"]
-        bot_xy = unit["bot_xy"]
-        ports.append(
-            {
-                "name": f"C{idx}_BOT",
-                "net": None,
-                "layer": bottom_layer,
-                "x_um": c["x0_um"] + bot_xy[0],
-                "y_um": c["y0_um"] + bot_xy[1],
-                "width_um": unit["total_h_um"],
-                "direction_deg": 180,
-            }
-        )
-        if has_top_via_metal:
-            # Escape port (issue #1494): the landing pad past the bottom
-            # plate's own bbox (`_cap_unit_layout`'s `top_escape_xy`), not
-            # the interior centre directly over the bottom plate -- a via
-            # stack landed here can step down through the family's own
-            # metal/via stack without ever crossing the bottom plate's
-            # footprint. It faces due north out of the unit cell, so
-            # `direction_deg` is now the same geometrically-derived value
-            # `RING_SIDE_DIRECTIONS["N"]` reports for an edge-side port, not
-            # a fixed placeholder.
-            top_xy = unit["top_escape_xy"]
-            direction_deg = RING_SIDE_DIRECTIONS["N"]
-        else:
-            # No top-plate-via-metal layer configured for this family (not
-            # exercised by any currently-supported family -- see
-            # `_cap_family_layers`'s docstring): fall back to the legacy
-            # interior centre, since there is no landing-metal layer to
-            # escape on. There is no single geometrically-correct outward
-            # direction for an interior point, so this reports a fixed
-            # value, mirroring `mos_array`'s interior gate-contact port
-            # (`_mos_unit_layout`'s own `g_xy`, always `270`).
-            top_xy = unit["top_xy"]
-            direction_deg = 90
-            notes.append(
-                f"C{idx}_TOP is reported at the unit's interior centre, "
-                "directly over the bottom plate -- this PDK family has no "
-                "top-plate-via-metal layer to draw a routable escape pad "
-                "on; a via stack landed here may short the two plates "
-                "together"
-            )
-        ports.append(
-            {
-                "name": f"C{idx}_TOP",
-                "net": None,
-                "layer": top_layer,
-                "x_um": c["x0_um"] + top_xy[0],
-                "y_um": c["y0_um"] + top_xy[1],
-                "width_um": top_port_width_um,
-                "direction_deg": direction_deg,
-            }
-        )
-
-    # The effective spacing actually drawn -- the requested `spacing_um`,
-    # floored under this family's own minimum (issue #1555; only gf180mcu
-    # sets one today, so every other family's effective spacing is exactly
-    # what was asked for).
-    effective_spacing_um = info["spacing_um"]
-    if effective_spacing_um > params["spacing_um"]:
-        notes.append(
-            f"spacing_um was widened from {params['spacing_um']}um to "
-            f"{effective_spacing_um}um -- this PDK family's own minimum MiM "
-            "capacitor spacing rule (gf180mcu's mim.space.1, between the "
-            "oversized virtual bottom plates of adjacent units) binds above "
-            "the requested value"
-        )
-    elif 0 <= effective_spacing_um < MIN_SAME_LAYER_SPACING_UM:
-        notes.append(
-            "spacing_um is below the recommended "
-            f"{MIN_SAME_LAYER_SPACING_UM}um margin -- may violate the target "
-            "PDK's minimum same-layer spacing rule"
-        )
-
-    snapped = _grid_snapped(
-        dbu, params["plate_w_um"], params["plate_h_um"], params["spacing_um"]
-    )
-
-    # #2638: same split as `_res_array_describe`'s own -- `min_spacing_um`
-    # above is the *intra-array* inter-unit pitch actually drawn (caller's
-    # choice, deliberately widened on a `num: 2` request meant to open a span
-    # for other blocks); `foreign_clearance_um` is the clearance this block
-    # needs from *unrelated* geometry, bounded by this family's own MiM
-    # spacing rule (gf180mcu's `mim.space.1`) floored under the generic
-    # same-layer margin every other generator reports.
-    foreign_clearance_um = max(MIN_SAME_LAYER_SPACING_UM, floors["cap_min_spacing_um"])
-
-    described: dict[str, Any] = {
-        "device_count": (
-            2 if stack is not None else 1 if parallel is not None else params["num"]
-        ),
-        "ports": ports,
-        "drc_hints": {
-            "min_spacing_um": effective_spacing_um,
-            "foreign_clearance_um": foreign_clearance_um,
-            "matched_group_id": f"cap_array:{params['num']}",
-            "snapped_to_grid": snapped,
-            "notes": notes,
-        },
-        "warnings": (
-            ["one or more dimensions were rounded to the technology grid"]
-            if snapped
-            else []
-        ),
-    }
-    if parallel is not None:
-        described["expected"] = _cap_parallel_expected(family, params)
-    return described
-
-
-def _cap_parallel_expected(family: str, params: dict[str, Any]) -> dict[str, Any]:
-    """Expected extracted capacitance (issue #3022) of a ``connect='parallel'``
-    bank: ``num x (area_cap * W * H + perim_cap * 2 * (W + H))`` from the
-    family's extraction-deck :class:`~klayout_tools.decks.CapacitorDevice`
-    -- the same two-term law ``klt extract`` applies to each top plate."""
-    from .decks import get_extraction_deck
-
-    caps = get_extraction_deck(family).capacitors
-    cap = caps[0]
-    w, h = params["plate_w_um"], params["plate_h_um"]
-    unit_f = cap.area_cap_f_um2 * w * h + cap.perim_cap_f_um * 2.0 * (w + h)
-    if params["stack"] == 2:
-        # Both MiM levels, each `num` units, between the same two nets.
-        cap2 = caps[1]
-        unit2_f = cap2.area_cap_f_um2 * w * h + cap2.perim_cap_f_um * 2.0 * (w + h)
-        return {
-            "capacitance_f": (unit_f + unit2_f) * params["num"],
-            "unit_capacitance_f": unit_f + unit2_f,
-            "device_class": cap.name,
-            "area_cap_f_um2": cap.area_cap_f_um2,
-            "perim_cap_f_um": cap.perim_cap_f_um,
-            "levels": [
-                {"device_class": c.name, "unit_capacitance_f": u}
-                for c, u in ((cap, unit_f), (cap2, unit2_f))
-            ],
-        }
-    return {
-        "capacitance_f": unit_f * params["num"],
-        "unit_capacitance_f": unit_f,
-        "device_class": cap.name,
-        "area_cap_f_um2": cap.area_cap_f_um2,
-        "perim_cap_f_um": cap.perim_cap_f_um,
     }
 
 

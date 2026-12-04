@@ -15,6 +15,11 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     import klayout.db as kdb
 
+from ._cap_bank import (
+    cap_bank_pcell_geometry,
+    declare_cap_bank_params,
+    produce_cap_bank,
+)
 from ._common_params import DynamicPCellAttrs
 
 
@@ -105,9 +110,15 @@ def _produce_stack(
 
 
 def _produce_bank(pcell: Any, info: dict[str, Any], top_requires_layers: list) -> bool:
-    """Draw the shared-plate bank for ``stack=2`` / ``connect='parallel'``;
-    ``False`` (nothing drawn) for the independent per-unit layout."""
-    if pcell.stack == 2:
+    """Draw the bank for ``stack=2`` / ``connect='parallel'`` -- the
+    separate-plate bank (issue #8882) where the variant draws one, else the
+    shared-plate bank; ``False`` (nothing drawn) for the independent per-unit
+    layout."""
+    bank = info.get("bank")
+    if bank is not None:
+        produce_cap_bank(pcell, bank, top_requires_layers)
+        _clamp_top_via(pcell)
+    elif pcell.stack == 2:
         _produce_stack(pcell, info["stack"]["boxes_um"], top_requires_layers)
     elif pcell.connect == "parallel":
         _produce_parallel(pcell, info["parallel"]["boxes_um"], top_requires_layers)
@@ -198,6 +209,7 @@ def _build_cap_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         num: int
         plate_h_um: float
         plate_w_um: float
+        sites: list
         spacing_um: float
 
         def __init__(self) -> None:
@@ -228,15 +240,14 @@ def _build_cap_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "connect",
                 p.TypeString,
                 "'independent' draws num separate capacitors; 'parallel' "
-                "draws one shared bottom plate with the top plates strapped "
-                "into a single two-terminal capacitor of num x C_unit",
+                "connects the units into one two-terminal capacitor of num x C_unit",
                 default="independent",
             )
             self.param(
                 "top_via_pitch_um",
                 p.TypeDouble,
                 "connect='parallel' only: pitch (um) of the top-plate via "
-                "grid over each unit (0 = twice the drawn via side)",
+                "grid over each unit (0 uses the PDK default)",
                 default=0.0,
             )
             self.param(
@@ -247,7 +258,16 @@ def _build_cap_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "outer plates strapped (ports C_OUTER/C_MID)",
                 default=1,
             )
+            self.param(
+                "sites",
+                self.TypeList,
+                "connect='parallel' on gf180mcuD only: [column, row] grid "
+                "positions of the units, one unit per site at the pitch unit + "
+                "spacing on each axis; [] places num units in a row",
+                default=[],
+            )
             _declare_cap2_params(self)
+            declare_cap_bank_params(self)
             self.param(
                 "cap_top_plate_layer",
                 self.TypeLayer,
@@ -402,6 +422,8 @@ def _build_cap_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 p.stack,
                 _stack_geometry(p),
                 self.cap_top_escape_clearance_min_um,
+                p.sites,
+                cap_bank_pcell_geometry(p),
             )
             unit_boxes = info["unit"]["boxes_um"]
             # Every extra mask this family's own MiM device class requires

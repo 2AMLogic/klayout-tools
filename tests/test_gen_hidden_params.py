@@ -28,6 +28,8 @@ _HIDDEN_PARAM_CASES = [
     ("mos_array", "voltage_flavor_ring_margin_um"),
     # The per-family geometry floor that leaked into ``--list`` via #1455.
     ("cap_array", "cap_top_via_metal_min_w_um"),
+    # The gf180mcuD separate-plate bank's landing-metal floors (#8882).
+    ("cap_array", "cap_bank_metal_min_w_um"),
     # ``res_array``'s internal geometry knobs.
     ("res_array", "res_contact_space_um"),  # #3000
     ("res_array", "res_head_len_um"),  # #5704
