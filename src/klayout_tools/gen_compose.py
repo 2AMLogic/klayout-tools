@@ -19,16 +19,16 @@ Scope (phase 2, this module's current state):
 * **Placement**: resolve each ``blocks[]`` entry's own ``generator_report``
   (a ``klt gen`` response, given as a file path or inline object -- see
   :func:`load_generator_report_arg`), then compute each block's ``offset_um``
-  per ``placement.strategy`` -- either a single horizontal row placement from
-  each block's own reported ``bbox_um`` plus ``placement.spacing_um``
-  (``"row"``, see :func:`compute_row_offsets`), a caller-declared
-  ``placement.origins_um`` per block id (``"explicit"``, see
-  :func:`resolve_explicit_offsets`, #321) or its bbox-target alternative
-  ``placement.target_bbox_um`` (``"explicit"``, see
-  :func:`resolve_bbox_target_offsets`, #2410 -- exactly one of the two per
-  request), or a repeated single-block R rows x
-  C cols regular tiling (``"array"``, see :func:`_parse_array_placement`,
-  #1053) -- and write a composed GDS with each block's own top cell
+  per ``placement.strategy`` -- either a single horizontal row placement from each
+  block's own reported ``bbox_um`` plus ``placement.spacing_um`` (``"row"``, see
+  :func:`compute_row_offsets`), a caller-declared ``placement.origins_um`` per block id
+  (``"explicit"``, see :func:`resolve_explicit_offsets``, #321) or its bbox-target
+  alternative ``placement.target_bbox_um`` (``"explicit"``, see
+  :func:`resolve_bbox_target_offsets``, #2410 -- exactly one of the two per request),
+  a repeated single-block R rows x C cols regular tiling (``"array"``, see
+  :func:`_parse_array_placement``, #1053), or a first-fit column stacking of
+  mixed-size footprints (``"compact"``, #8880) -- and write a composed GDS with each
+  block's own top cell
   instantiated as a translated sub-cell instance under one new top cell (an
   ``"array"``-placed block instead gets one hierarchical
   ``kdb.CellInstArray`` row/column-vector instance covering every tile, never
@@ -228,6 +228,7 @@ from .gen_compose_base import (
     _port_has_geometry as _port_has_geometry,
 )
 from .gen_compose_boundary import draw_pins_and_boundary, parse_boundary
+from .gen_compose_compact import resolve_placement_targets
 from .gen_compose_dbu import DbuReconcileError, reconcile_block_dbu
 from .gen_compose_derived_frame import add_composed_frames as _framed
 from .gen_compose_draw import (
@@ -320,19 +321,18 @@ REQUEST_SCHEMA = "klt.gen_compose.request/1"
 #: response JSON shape -- see docs/json-contract.md.
 SCHEMA_VERSION = 1
 
-#: Placement strategies implemented at this phase. ``"row"`` computes a
-#: single horizontal row from each block's own ``bbox_um`` plus a shared
-#: ``spacing_um``; ``"explicit"`` instead takes a caller-declared per-block
-#: origin (``placement.origins_um``, #321) -- see :func:`resolve_explicit_offsets`;
-#: ``"array"`` repeats one block on a regular R rows x C cols grid
-#: (``placement.rows``/``cols``/``row_pitch_um``/``col_pitch_um``/
-#: ``origin_um``, #1053) -- see :func:`_parse_array_placement`.
-#: ``"grid"`` is a *different*, still-unimplemented feature reserved by the
-#: accepted spike for a later phase (a row-wrap layout of *distinct* blocks,
-#: see ``docs/design/gen-composition-spike.md`` section 5) -- deliberately
-#: not the name used for this module's repeated-single-block array strategy,
-#: to avoid colliding with that reservation.
-SUPPORTED_PLACEMENT_STRATEGIES = {"row", "explicit", "array"}
+#: Placement strategies implemented at this phase. ``"row"`` computes a single
+#: horizontal row from each block's own ``bbox_um`` plus a shared ``spacing_um``;
+#: ``"explicit"`` takes a caller-declared per-block origin (``placement.origins_um``,
+#: #321) -- see :func:`resolve_explicit_offsets`; ``"array"`` repeats one block on a
+#: regular R rows x C cols grid (``placement.rows``/``cols``/``row_pitch_um``/
+#: ``col_pitch_um``/``origin_um``, #1053) -- see :func:`_parse_array_placement`;
+#: ``"compact"`` stacks mixed-size blocks into columns (#8880, gen_compose_compact.py).
+#: ``"grid"`` is a *different*, still-unimplemented feature reserved by the accepted
+#: spike for a later phase (a row-wrap layout of *distinct* blocks into a caller-chosen
+#: column count, see ``docs/design/gen-composition-spike.md`` section 5) -- deliberately
+#: not the name of the repeated-single-block array strategy, to avoid colliding with it.
+SUPPORTED_PLACEMENT_STRATEGIES = {"row", "explicit", "array", "compact"}
 
 # The shared drawing defaults follow the generator's contact and enclosure rules.
 assert _VIA_DROP_SIZE_UM == CONTACT_SIZE_UM
@@ -1693,19 +1693,17 @@ def _parse_placement(
 ]:
     """Parse and validate ``request.placement``.
 
-    Returns ``(strategy, order, spacing_um, origins_um, target_bbox_um,
-    array_params)``. ``spacing_um`` is ``0.0`` (unused) and
-    ``origins_um``/``target_bbox_um``/``array_params`` are ``None`` for
-    ``strategy: "row"``; for ``strategy: "explicit"`` exactly one of
-    ``origins_um`` (a parsed dict, #321) or ``target_bbox_um`` (a parsed
-    dict, #2410) is set -- declaring both, or neither, is an application
-    error, mirroring the exactly-one-source rule ``blocks[]`` already
-    applies to ``generator_report``/``cell`` (the other is ``None``;
-    ``spacing_um``/``array_params`` unused, and ``placement.spacing_um``
-    alongside an ``"explicit"`` strategy is simply ignored, not rejected);
-    ``array_params`` is a parsed dict (and ``spacing_um``/``origins_um``/
-    ``target_bbox_um`` unused) for ``strategy: "array"`` (#1053, see
-    :func:`_parse_array_placement`).
+    Returns ``(strategy, order, spacing_um, origins_um, target_bbox_um, array_params)``.
+    ``spacing_um`` is ``0.0`` (unused) and ``origins_um``/``target_bbox_um``/
+    ``array_params`` are ``None`` for ``strategy: "row"`` and ``"compact"`` (#8880);
+    for ``strategy: "explicit"`` exactly one of ``origins_um`` (a parsed dict, #321) or
+    ``target_bbox_um`` (a parsed dict, #2410) is set -- declaring both, or neither, is
+    an application error, mirroring the exactly-one-source rule ``blocks[]`` already
+    applies to ``generator_report``/``cell`` (the other is ``None``; ``spacing_um``/
+    ``array_params`` unused, and ``placement.spacing_um`` alongside an ``"explicit"``
+    strategy is simply ignored, not rejected); ``array_params`` is a parsed dict (and
+    ``spacing_um``/``origins_um``/``target_bbox_um`` unused) for ``strategy: "array"``
+    (#1053, see :func:`_parse_array_placement`).
     """
     if not isinstance(raw_placement, dict):
         raise GenComposeError("request.placement must be a JSON object")
@@ -2997,6 +2995,9 @@ def compose(
         raise GenComposeError(f"output directory does not exist: {output_dir}")
 
     bboxes_um = {block_id: block["bbox_um"] for block_id, block in blocks.items()}
+    target_bbox_um = resolve_placement_targets(
+        strategy, order, bboxes_um, spacing_um, target_bbox_um
+    )
     if strategy == "row":
         offsets_um = compute_row_offsets(order, bboxes_um, spacing_um)
     elif strategy == "array":
@@ -4136,21 +4137,20 @@ def compose(
     matched_groups = _collect_matched_groups(blocks, order)
 
     min_spacing_um: float | None = None
-    if routed_geometry and strategy == "row":
-        # "row" placement always applies spacing_um between adjacent blocks;
-        # routing adds no spacing tighter than that at this phase (routes run
-        # through the placed channels), so the tightest spacing actually used
+    if routed_geometry and strategy in ("row", "compact"):
+        # "row"/"compact" placement always applies spacing_um between adjacent
+        # blocks; routing adds no spacing tighter than that at this phase (routes
+        # run through the placed channels), so the tightest spacing actually used
         # is the placement gap. Left null when nothing was routed (phase-1
-        # behaviour) -- checked via `routed_geometry` (populated only by legs
-        # that actually drew metal, #1198), not mere `connectivity[]`
-        # presence: a declare-only request (`routing` absent/{}, #1188) or an
-        # all-unroutable `connectivity[]` populates `connectivity[]` without
-        # ever drawing anything, and must still report `null` here. Also
-        # left null for "explicit" (#321) and "array" (#1053) placement --
-        # neither has a single shared spacing value to report ("explicit"'s
-        # per-pair separation is exactly what a caller-declared origin
-        # expresses; "array" has two independent pitches,
-        # row_pitch_um/col_pitch_um, not one).
+        # behaviour) -- checked via `routed_geometry` (populated only by legs that
+        # actually drew metal, #1198), not mere `connectivity[]` presence: a
+        # declare-only request (`routing` absent/{}, #1188) or an all-unroutable
+        # `connectivity[]` populates `connectivity[]` without ever drawing
+        # anything, and must still report `null` here. Also left null for
+        # "explicit" (#321) and "array" (#1053) placement -- neither has a single
+        # shared spacing value to report ("explicit"'s per-pair separation is
+        # exactly what a caller-declared origin expresses; "array" has two
+        # independent pitches, row_pitch_um/col_pitch_um, not one).
         min_spacing_um = spacing_um
 
     source_digests = _block_source_digests(blocks, order)

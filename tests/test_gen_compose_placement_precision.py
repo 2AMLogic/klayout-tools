@@ -35,7 +35,8 @@ def _run(tmp_path, pdk_root, blocks, placement):
 
 
 @pytest.mark.parametrize(
-    "source,b_x", [("row", None), ("origins_um", 0.5), ("target_bbox_um", 0.1)]
+    "source,b_x",
+    [("row", None), ("compact", None), ("origins_um", 0.5), ("target_bbox_um", 0.1)],
 )
 def test_decimal_edge_contact_after_translation(tmp_path, pdk_root, source, b_x):
     blocks = [
@@ -48,11 +49,37 @@ def test_decimal_edge_contact_after_translation(tmp_path, pdk_root, source, b_x)
         for name, x0, x1 in [("a", 0.0, 0.1), ("b", -0.4, 0.6)]
     ]
     placement = {"order": ["a", "b"]}
-    if source == "row":
-        placement.update(strategy="row", spacing_um=0.0)
+    if source in ("row", "compact"):
+        placement.update(strategy=source, spacing_um=0.0)
     else:
         placement.update(strategy="explicit")
         placement[source] = {"a": {"x": 0, "y": 0}, "b": {"x": b_x, "y": 0}}
+    assert _run(tmp_path, pdk_root, blocks, placement) == 0
+    assert (tmp_path / "out.gds").is_file()
+
+
+def test_compact_decimal_stack_contacts_the_exact_edge_under_the_strict_gate(
+    tmp_path, pdk_root
+):
+    # a spans y 0.1..0.3: its height is exactly 0.2 um, which binary floats
+    # subtract as 0.19999999999999998. Stacked under a at spacing 0 (#8880),
+    # b's lower edge has to land on a's *exact* upper edge -- a hair lower is
+    # a positive-area intersection for the gate.
+    edges = ("x0", "y0", "x1", "y1")
+    blocks = [
+        {
+            "id": name,
+            "generator_report": _gate_block(
+                tmp_path, name, dict(zip(edges, box, strict=True)), box
+            ),
+        }
+        for name, box in [
+            ("a", (0.0, 0.1, 0.3, 0.3)),
+            ("b", (0.0, 0.0, 0.3, 0.2)),
+            ("c", (0.0, 0.0, 0.1, 0.5)),
+        ]
+    ]
+    placement = {"strategy": "compact", "order": ["a", "b", "c"], "spacing_um": 0.0}
     assert _run(tmp_path, pdk_root, blocks, placement) == 0
     assert (tmp_path / "out.gds").is_file()
 

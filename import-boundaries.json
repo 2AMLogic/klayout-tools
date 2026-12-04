@@ -509,6 +509,7 @@
         "klayout_tools.gen_compose",
         "klayout_tools.gen_compose_base",
         "klayout_tools.gen_compose_boundary",
+        "klayout_tools.gen_compose_compact",
         "klayout_tools.gen_compose_dbu",
         "klayout_tools.gen_compose_derived_frame",
         "klayout_tools.gen_compose_draw",
