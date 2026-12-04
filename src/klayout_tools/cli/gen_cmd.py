@@ -178,6 +178,8 @@ def _print_pdk_pcell_list_text(report: dict) -> None:
 def _print_pdk_pcell_text(report: dict) -> None:
     ref = report["pdk_pcell"]
     print(f"pdk_pcell: {ref['library']}/{ref['cell']}  (package: {ref['package']})")
+    if "source" in ref:
+        print(f"source: {ref['source']}  ({ref['substitute']['summary']})")
     _print_text(report)
 
 
