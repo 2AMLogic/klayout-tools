@@ -1569,6 +1569,12 @@ centre directly over the bottom plate, a via stack landed at `C<i>_TOP`
 (following the family's own metal/via stack) does not touch, let alone
 merge with, the bottom plate's layer/net. `direction_deg` for `C<i>_TOP` is
 therefore a real, geometrically-derived `90` (due north), not a placeholder.
+The escape pad's near edge sits 1.0 µm above the bottom plate's top edge on
+sky130 (0.5 µm on the other families), so a via ladder landed on `C<i>_TOP`
+keeps its `met3` pad more than 1.2 µm from the bottom plate the PDK's own
+`sky130A_mr.drc` derives — its `capm.2b_a`, which the curated deck does not
+model (#8914); `connect: "parallel"`'s `C_TOP` and `stack: 2`'s `C_MID` use
+the same clearance.
 (A family with plates but no top-plate-via-metal layer — not exercised by
 any currently-supported family — falls back to the old, unroutable interior
 centre with a fixed `direction_deg` and a `drc_hints.notes` warning, mirroring
