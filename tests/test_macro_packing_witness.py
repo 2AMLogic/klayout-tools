@@ -401,10 +401,22 @@ def test_nothing_placed_has_no_box_and_no_verdict_area(tmp_path):
 # --- inputs that cannot be evaluated ---------------------------------------------
 
 
+def _assert_input_error(case: Path, placement: Path, code: str) -> None:
+    proc = _run(case, placement)
+    assert (proc.returncode, proc.stdout) == (2, "")
+    payload = json.loads(proc.stderr)
+    assert payload["schema_version"] == 1
+    error = payload["error"]
+    assert (error["command"], error["code"]) == ("verify_macro_packing", code)
+    assert error["message"]
+
+
 @pytest.mark.parametrize(
     ("changes", "code"),
     [
         ({"schema_version": 2}, "unsupported_schema_version"),
+        ({"schema_version": True}, "unsupported_schema_version"),
+        ({"schema_version": 1.0}, "unsupported_schema_version"),
         ({"case_id": ""}, "invalid_name"),
         ({"core_nm": [0, 0, 10]}, "invalid_rectangle"),
         ({"clearance_nm": -1}, "invalid_clearance"),
@@ -421,37 +433,44 @@ def test_malformed_manifest_gives_no_verdict(tmp_path, changes, code):
     doc = json.loads(case.read_text(encoding="utf-8"))
     doc.update(changes)
     case.write_text(json.dumps(doc), encoding="utf-8")
-    proc = _run(case, placement)
-    assert (proc.returncode, proc.stdout) == (2, "")
-    error = _json(proc.stderr)["error"]
-    assert (error["command"], error["code"]) == ("verify_macro_packing", code)
+    _assert_input_error(case, placement, code)
+
+
+@pytest.mark.parametrize(
+    ("row", "code"),
+    [
+        (b"A,0,0,ten,10", "invalid_integer"),
+        (b"A,0,0,10", "invalid_csv"),
+        (b",0,0,10,10", "invalid_name"),
+        (b'A,0,0,10,"10', "invalid_csv"),
+        (b"\xff,0,0,10,10", "invalid_csv"),
+    ],
+)
+def test_malformed_placement_gives_no_verdict(tmp_path, row, code):
+    case, placement = _fixture(tmp_path, {"A": (10, 10)}, [])
+    placement.write_bytes(HEADER.encode() + b"\n" + row + b"\n")
+    _assert_input_error(case, placement, code)
+
+
+@pytest.mark.skipif(not hasattr(sys, "get_int_max_str_digits"), reason="no digit limit")
+@pytest.mark.parametrize("digits", [4301, 4300], ids=["coordinate", "computed_edge"])
+def test_integer_conversion_limit_gives_no_verdict(tmp_path, monkeypatch, digits):
+    monkeypatch.setenv("PYTHONINTMAXSTRDIGITS", "4300")
+    case, placement = _fixture(tmp_path, {"A": (10, 10)}, [f"A,{'9' * digits},0,10,10"])
+    _assert_input_error(case, placement, "invalid_integer")
 
 
 def test_unreadable_or_malformed_inputs_give_no_verdict(tmp_path):
-    case, placement = _fixture(tmp_path, {"A": (10, 10)}, ["A,0,0,10,10"])
-    (tmp_path / "broken.json").write_text("{", encoding="utf-8")
-    (tmp_path / "bad_header.csv").write_text("id,x,y\nA,0,0\n", encoding="utf-8")
-    (tmp_path / "bad_cell.csv").write_text(
-        f"{HEADER}\nA,0,0,ten,10\n", encoding="utf-8"
-    )
-    (tmp_path / "bad_row.csv").write_text(f"{HEADER}\nA,0,0,10\n", encoding="utf-8")
-    (tmp_path / "bad_case_id.csv").write_text(
-        f"{HEADER}\n,0,0,10,10\n", encoding="utf-8"
-    )
-    attempts = [
-        (case, tmp_path / "missing.csv", "unreadable_input"),
-        (tmp_path / "missing.json", placement, "unreadable_input"),
-        (tmp_path / "broken.json", placement, "invalid_json"),
-        (case, tmp_path / "bad_header.csv", "invalid_csv"),
-        (case, tmp_path / "bad_cell.csv", "invalid_integer"),
-        (case, tmp_path / "bad_row.csv", "invalid_csv"),
-        (case, tmp_path / "bad_case_id.csv", "invalid_name"),
-    ]
-    for case_path, placement_path, code in attempts:
-        proc = _run(case_path, placement_path)
-        assert (proc.returncode, proc.stdout) == (2, "")
-        error = _json(proc.stderr)["error"]
-        assert (error["command"], error["code"]) == ("verify_macro_packing", code)
+    case, placement = _fixture(tmp_path, {"A": (10, 10)}, [])
+    _assert_input_error(case, tmp_path / "missing.csv", "unreadable_input")
+    _assert_input_error(tmp_path / "missing.json", placement, "unreadable_input")
+    placement.write_text("id,x,y\nA,0,0\n", encoding="utf-8")
+    _assert_input_error(case, placement, "invalid_csv")
+    case.write_text("{", encoding="utf-8")
+    _assert_input_error(case, PLACEMENT, "invalid_json")
+
+
+def test_wrong_argument_count_exits_two():
     usage = subprocess.run(
         [sys.executable, str(SCRIPT), "one-argument"],
         capture_output=True,

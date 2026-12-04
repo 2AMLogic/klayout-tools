@@ -32,6 +32,9 @@ offline. All arithmetic is integer, in the case's units (nanometres here);
 
 An illegal placement never meets the target. A legal one may still miss it:
 `geometry_legal` and `target_met` are independent apart from that rule.
+If a placement integer or computed geometry value exceeds Python's decimal
+integer conversion limit, the verifier exits `2` with the error code
+`invalid_integer`.
 
 ## Case manifest
 
@@ -56,7 +59,7 @@ An illegal placement never meets the target. A legal one may still miss it:
 
 | Field | Meaning |
 |-------|---------|
-| `schema_version` | Must be `1`. |
+| `schema_version` | Must be the JSON integer `1`. |
 | `case_id` | Stable name, echoed in the result. |
 | `units`, `source` | Provenance for readers; the verifier does not read them. |
 | `core_nm` | `[x0, y0, x1, y1]` rectangle every footprint must lie in. |
@@ -75,11 +78,11 @@ applied here.
 
 ## Placement CSV
 
-Header `id,x_nm,y_nm,width_nm,height_nm`; one row per footprint giving its
-absolute lower-left corner in top coordinates. Placement is by translation
-alone: the declaration decides every rectangle, and a row's `width_nm` and
-`height_nm` only have to agree with it. Swapped sides are reported as a
-quarter turn, any other disagreement as a resized footprint.
+Use UTF-8 CSV with the header `id,x_nm,y_nm,width_nm,height_nm` and one row
+per footprint giving its absolute lower-left corner in top coordinates.
+Placement is by translation alone. The declaration decides every rectangle,
+and a row's `width_nm` and `height_nm` only have to agree with it. Swapped
+sides are reported as a quarter turn, any other disagreement as a resized footprint.
 
 ## Result
 

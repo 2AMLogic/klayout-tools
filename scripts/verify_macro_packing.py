@@ -209,7 +209,7 @@ def load_case(path: Path) -> Case:
     if not isinstance(doc, dict):
         _fail("invalid_case", f"{path} must be a JSON object")
     version = doc.get("schema_version")
-    if version != SCHEMA_VERSION:
+    if type(version) is not int or version != SCHEMA_VERSION:
         _fail("unsupported_schema_version", f"{path}: schema_version {version!r}")
     clearance = _integer(_need(doc, "clearance_nm", "case"), "clearance_nm")
     if clearance < 0:
@@ -233,7 +233,10 @@ def load_case(path: Path) -> Case:
 def _csv_integer(text: str, where: str) -> int:
     if not _INTEGER.fullmatch(text):
         _fail("invalid_integer", f"{where} must be an integer, got {text!r}")
-    return int(text)
+    try:
+        return int(text)
+    except ValueError as exc:
+        raise InputError("invalid_integer", f"{where}: {exc}") from exc
 
 
 def _row(fields: dict[str | None], where: str) -> Placement:
@@ -250,7 +253,7 @@ def load_placement(path: Path) -> list[Placement]:
     """Parse a placement CSV: one translation per row, IDs kept as strings."""
     try:
         with path.open(newline="", encoding="utf-8") as handle:
-            reader = csv.DictReader(handle)
+            reader = csv.DictReader(handle, strict=True)
             header = reader.fieldnames or []
             if header != list(CSV_COLUMNS):
                 _fail(
@@ -261,7 +264,7 @@ def load_placement(path: Path) -> list[Placement]:
             return [_row(row, f"{path} row {n}") for n, row in enumerate(reader, 2)]
     except OSError as exc:
         _fail("unreadable_input", f"cannot read {path}: {exc.strerror}")
-    except csv.Error as exc:
+    except (csv.Error, UnicodeDecodeError) as exc:
         _fail("invalid_csv", f"{path}: {exc}")
 
 
@@ -452,8 +455,12 @@ def verify(case: Case, rows: list[Placement]) -> dict[str, Any]:
 
 
 def _emit(payload: dict[str, Any], stream: Any) -> None:
-    json.dump(payload, stream, indent=2)
-    stream.write("\n")
+    # A computed edge or area can exceed Python's digit limit even if its inputs fit.
+    try:
+        text = json.dumps(payload, indent=2)
+    except ValueError as exc:
+        raise InputError("invalid_integer", f"cannot encode result: {exc}") from exc
+    stream.write(text + "\n")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -467,6 +474,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         result = verify(load_case(args.case), load_placement(args.placement))
+        _emit(result, sys.stdout)
     except InputError as exc:
         _emit(
             {
@@ -480,7 +488,6 @@ def main(argv: list[str] | None = None) -> int:
             sys.stderr,
         )
         return INPUT_ERROR_EXIT
-    _emit(result, sys.stdout)
     return LEGAL_EXIT if result["geometry_legal"] else REJECTED_EXIT
 
 
