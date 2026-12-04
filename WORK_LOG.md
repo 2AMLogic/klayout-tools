@@ -11,6 +11,20 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-04
 
+- **PR #8910**: feat: back-annotate DEF routing into placed analog cell hierarchies
+- **PR #8918**: fix: model GF180 M1 contacts by MOS landing and extraction corner
+- **PR #8933**: feat: benchmark verified replay and column macro placements
+- **PR #8928**: fix(synthesize): reuse one request across report checks
+- **PR #8929**: feat: support step noise measurements and spectrum.frequency
+- **PR #8932**: fix: split GF180 Nplus enclosure inside DNWELL by LVPWELL proximity
+- **PR #8905**: fix(gen): stop rebuilding a pre-imported vendor PCell library
+- **Issue #8892** (closed): Back-annotate detailed DEF routes into analog GDS hierarchy for independent subcircuit LVS
+- **Issue #8907** (closed): GF180 resistance graph lacks per-landing M1 contact resistance for salicided MOS gates and diffusion
+- **Issue #8923** (closed): Load the request once in the synthesis report checker
+- **Issue #8893** (closed): Compare explicit and column macro placements under a fixed benchmark budget
+- **Issue #8926** (closed): klt sim: support measurements[].noise and spectrum.frequency inside analysis_steps noise steps
+- **Issue #8930** (closed): GF180 DRC applies the strict Nplus enclosure to NCOMP deep inside DNWELL
+- **Issue #8883** (closed): pdk_pcell: a vendor PCell package imported before klt's first scan loses its library and gets its live handle destroyed
 - **PR #8919**: fix(lvs): require declared top pins when runset pin checking is enabled
 - **PR #8927**: fix: extract GF180 Schottky diodes from their anode fingers
 - **PR #8925**: fix: measure the full shared GF180 LDPMOS drain

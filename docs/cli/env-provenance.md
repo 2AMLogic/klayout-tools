@@ -605,6 +605,17 @@ internally, exported so a `--format text` renderer for a *different* command
 reuse it instead of re-deriving the same three-way rendering) — a harness
 that formats its own records can use just the pieces it needs.
 
+For a field a record may not carry at all, the sibling module
+`env_provenance_render` adds the optional-field policy on top:
+`render_optional_path_field(value)` (issue #8935) hands a `{path, scope}`
+object or a non-empty string to `render_path_field()` and returns `None` for
+anything else — `None`, an empty string, a wrongly typed value — so the caller
+omits the line instead of printing `<unresolved>`, `None`, or a traceback. An
+*empty* mapping still renders `<unresolved>`: a field the record carries but
+could not resolve is announced, where a missing field is not. `klt report`'s
+DRC, LVS and measurements sections render their
+`file`/`layout`/`reference`/`netlist` through it.
+
 ## Non-goals
 
 - **Existing records are never rewritten.** A record id embeds a commit SHA;

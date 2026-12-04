@@ -16,6 +16,8 @@ if TYPE_CHECKING:
     from .extract_resistance_graph import PortInput
 
     GraphRole = tuple[str, float | None, kdb.Region, kdb.Region | None]
+    DevicePort = tuple[PortInput, kdb.NetTerminalRef | None]
+    GateShape = tuple[kdb.NetTerminalRef, kdb.Region]
 
 MOS_SD_ROLES = ("nfet_sd", "pfet_sd")
 
@@ -59,6 +61,7 @@ def mos_sd_layers(
 class MosContacts(NamedTuple):
     """Contacted diffusion, device-face edges and their graph patches."""
 
+    terminal: kdb.NetTerminalRef
     role: str
     diffusion: kdb.Region
     faces: kdb.Edges
@@ -69,7 +72,7 @@ def _asymmetric_contacts(
     l2n: kdb.LayoutToNetlist,
     net: kdb.Net,
     layer: AsymmetricLayers,
-    gates: list[tuple[str, kdb.Region]],
+    gates: list[GateShape],
     contacts: kdb.Region,
 ) -> Iterator[MosContacts]:
     """Follow each drain marker from the gate-facing COMP to its contacted stripes."""
@@ -81,10 +84,12 @@ def _asymmetric_contacts(
     drains = active & bridges
     contacted = drains.overlapping(contacts)
     contacted_bridges = bridges.overlapping(contacted)
-    for name, gate in gates:
-        if name == "S":
+    for terminal, gate in gates:
+        if terminal.terminal_def().name == "S":
             direct = sources.interacting(gate)
-            yield MosContacts(layer.role, direct, direct.edges() & gate.edges())
+            yield MosContacts(
+                terminal, layer.role, direct, direct.edges() & gate.edges()
+            )
             continue
         faces = drains.interacting(gate)
         markers = contacted_bridges.overlapping(faces)
@@ -96,7 +101,7 @@ def _asymmetric_contacts(
                 (layer.role, cut.bbox()) for cut in contacts.overlapping(stripes).each()
             )
             edges = faces.overlapping(markers).edges() & gate.edges()
-            yield MosContacts(layer.role, stripes, edges, patches)
+            yield MosContacts(terminal, layer.role, stripes, edges, patches)
 
 
 def _mos_contacts(
@@ -107,7 +112,7 @@ def _mos_contacts(
 ) -> Iterator[MosContacts]:
     import klayout.db as kdb
 
-    gates: dict[AsymmetricLayers, list[tuple[str, kdb.Region]]] = defaultdict(list)
+    gates: dict[AsymmetricLayers, list[GateShape]] = defaultdict(list)
     for terminal in net.each_terminal():
         name = terminal.terminal_def().name
         device = terminal.device()
@@ -122,7 +127,7 @@ def _mos_contacts(
         if layer is not None:
             # orient_asymmetric_mos may swap S and D. Their original terminal
             # shapes can then be empty on the corrected net; G stays in place.
-            gates[layer].append((name, gate))
+            gates[layer].append((terminal, gate))
         else:
             for index, region in l2n.shapes_of_terminal(terminal).items():
                 if index in layers.direct:
@@ -130,7 +135,7 @@ def _mos_contacts(
                     # A shared diffusion includes the neighbour's faces. Only
                     # the boundary along this device's gate belongs to its port.
                     edges = contacted.edges() & gate.edges()
-                    yield MosContacts(layers.direct[index], contacted, edges)
+                    yield MosContacts(terminal, layers.direct[index], contacted, edges)
     for layer, layer_gates in gates.items():
         yield from _asymmetric_contacts(l2n, net, layer, layer_gates, contacts)
 
@@ -141,25 +146,69 @@ def mos_graph_inputs(
     layers: MosLayers | None,
     contacts: kdb.Region | None,
     dbu: float,
-) -> tuple[list[GraphRole], list[PortInput]]:
+) -> tuple[list[GraphRole], list[DevicePort]]:
     """Build zero-sheet diffusion roles and ports at their extracted device faces."""
     import klayout.db as kdb
 
     if layers is None or contacts is None or contacts.is_empty():
         return [], []
     diffusion = {role: kdb.Region() for role in MOS_SD_ROLES}
-    ports = []
+    ports: list[DevicePort] = []
     for group in _mos_contacts(l2n, net, layers, contacts.merged()):
         diffusion[group.role].insert(group.diffusion)
         port = device_face_port(group.role, group.faces, dbu, group.cut_patches)
         if port is not None:
-            ports.append(port)
+            ports.append((port, group.terminal))
     roles: list[GraphRole] = [
         (role, 0.0, region.merged(), None)
         for role, region in diffusion.items()
         if not region.is_empty()
     ]
     return roles, ports
+
+
+def shared_net_gates(l2n: kdb.LayoutToNetlist, net: kdb.Net) -> list[GateShape]:
+    """Physical terminal shapes for nets with more than one MOS gate."""
+    import klayout.db as kdb
+
+    gates = [
+        ref
+        for ref in net.each_terminal()
+        if ref.terminal_def().name == "G"
+        and isinstance(ref.device().device_class(), kdb.DeviceClassMOS3Transistor)
+    ]
+    if len(gates) < 2:
+        # Single-gate reports expose the individual channel faces.
+        return []
+    return [
+        (ref, sum(l2n.shapes_of_terminal(ref).values(), kdb.Region())) for ref in gates
+    ]
+
+
+def gate_face_ports(
+    cuts: kdb.Edges,
+    gates: Iterable[tuple[kdb.NetTerminalRef | None, kdb.Region]],
+    dbu: float,
+) -> tuple[list[DevicePort], kdb.Edges]:
+    """Group poly cuts by gate, retaining every owner of a shared face."""
+    ports: list[DevicePort] = []
+    remaining = cuts
+    grouped: list[tuple[kdb.Edges, PortInput]] = []
+    for ref, gate in gates:
+        all_faces = cuts & gate.edges()
+        faces = remaining & all_faces
+        if faces.length() < all_faces.length():
+            # A previously grouped face also belongs to this gate. Record
+            # both owners on the same port so emission refuses the match.
+            for previous, previous_port in grouped:
+                if not (all_faces & previous).is_empty():
+                    ports.append((previous_port, ref))
+        port = device_face_port("poly", faces, dbu)
+        if port is not None:
+            ports.append((port, ref))
+            grouped.append((faces, port))
+            remaining = remaining - faces
+    return ports, remaining
 
 
 def device_face_port(
