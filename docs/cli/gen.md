@@ -1569,6 +1569,12 @@ centre directly over the bottom plate, a via stack landed at `C<i>_TOP`
 (following the family's own metal/via stack) does not touch, let alone
 merge with, the bottom plate's layer/net. `direction_deg` for `C<i>_TOP` is
 therefore a real, geometrically-derived `90` (due north), not a placeholder.
+The escape pad's near edge sits 1.0 µm above the bottom plate's top edge on
+sky130 (0.5 µm on the other families), so a via ladder landed on `C<i>_TOP`
+keeps its `met3` pad more than 1.2 µm from the bottom plate the PDK's own
+`sky130A_mr.drc` derives — its `capm.2b_a`, which the curated deck does not
+model (#8914); `connect: "parallel"`'s `C_TOP` and `stack: 2`'s `C_MID` use
+the same clearance.
 (A family with plates but no top-plate-via-metal layer — not exercised by
 any currently-supported family — falls back to the old, unroutable interior
 centre with a fixed `direction_deg` and a `drc_hints.notes` warning, mirroring
@@ -3133,17 +3139,15 @@ Under the native deck (fd_pv at `2ff7c8a`, KLayout 0.30.12, variant D,
 [fd_pv#55](https://github.com/fossi-foundation/globalfoundries-pdk-libs-gf180mcu_fd_pv/pull/55)
 clears without a layout change and which the substitute leaves alone. `klt
 extract` reads the substitute as the same `nfet_10v0_asym` / `pfet_10v0_asym`
-devices with the same wiring. Its PFET netlists are identical. On the NFET,
-the built-in extractor reports an `AD` increase of 0.07 µm × W and a `PD`
-increase of 0.14 µm per device, the added diffusion split across the two
-devices that share the drain. The operator approved these two NFET deltas in
-[#8839](https://github.com/2AMLogic/klayout-tools/issues/8839#issuecomment-7402952511).
+devices with the same wiring. For both polarities, each finger takes half
+of the added drain diffusion. Widening the drain by 0.14 µm increases `AD`
+by 0.07 µm × W and `PD` by 0.14 µm per finger.
 
 Use the foundry LVS extraction for post-layout characterization of both
-polarities. At the charge pump's W/L of 40/0.6 µm, the GF180D shuttle deck
-at `2fdf40d` measured the same increase on each NFET and PFET finger. Drain
-area grew from 34.8 to 37.6 µm² and perimeter from 41.74 to 41.88 µm.
-The built-in extractor reported 16 µm² for the PFET drain in both layouts.
+polarities. At the charge pump's W/L of 40/0.6 µm, `klt extract` and the
+GF180D shuttle deck at `2fdf40d` agree on each finger. Drain area grows
+from 34.8 to 37.6 µm² and perimeter from 41.74 to 41.88 µm. Source area
+is 17.6 µm² and perimeter is 80.88 µm in both layouts.
 [Charge-pump extraction measurements](https://github.com/2AMLogic/klayout-tools/issues/8839#issuecomment-7403124031).
 
 **From Python**, import the routines with the PDK's own signatures, so a

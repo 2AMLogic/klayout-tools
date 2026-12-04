@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -38,8 +39,6 @@ def _init_report(tmp_path, monkeypatch, *, home_init=None, options=None, **kw):
 
 
 def _sha(text):
-    import hashlib
-
     return "sha256:" + hashlib.sha256(text.encode()).hexdigest()
 
 
@@ -143,12 +142,15 @@ def test_ngspice_init_env_null_for_xyce_and_runner_offhost():
         ),
         # Pin resolves to None: no probe-dir file, behaviour unchanged.
         ("local", {}, {}, None),
-        # A declared init still follows the pin line, as for the corners.
+        # User lines follow the pin, including repeated overrides and UTF-8.
         (
             "local",
             {},
-            {"threads_per_worker": 1, "ngspice_init": ["set wnflag=1"]},
-            "set num_threads=1\nset wnflag=1\n",
+            {
+                "threads_per_worker": 1,
+                "ngspice_init": ["* café", "set num_threads=2", "set num_threads=2"],
+            },
+            "set num_threads=1\n* café\nset num_threads=2\nset num_threads=2\n",
         ),
     ],
 )
@@ -182,8 +184,12 @@ def test_fail_fast_probe_spiceinit_matches_corner_pin(
         assert not probe_init.exists()
         assert not corner_init.exists()
     else:
-        assert probe_init.read_text() == expected
-        assert probe_init.read_text() == corner_init.read_text()
+        corner_bytes = corner_init.read_bytes()
+        assert corner_bytes == expected.encode("utf-8")
+        assert probe_init.read_bytes() == corner_bytes
+        assert report["environment"]["ngspice_init"]["sha256"] == (
+            "sha256:" + hashlib.sha256(corner_bytes).hexdigest()
+        )
 
 
 @pytest.mark.parametrize(
