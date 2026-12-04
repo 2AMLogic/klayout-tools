@@ -2275,12 +2275,12 @@ when the deck module is imported.
   within the rule's distance of a tap"): the count is not a sound acceptance
   criterion for missing-tap closure. [`klt tap-distance`](tap-distance.md) is
   the verb that asserts the universal form per point; assert on its
-  `measurement.measured_max_distance_um`. `inside`
-  grows the tap in `step_um` octagon steps, clipping every step with the raw
-  `nwell` layer; `outside` uses a diamond candidate filter refined by a
-  Euclidean separation check. The two do not share one boundary metric. See
-  `docs/design/gf180mcu-comp-checks-spike.md` and the gf180mcu deck's "Known
-  approximations" (D1–D3, D7).
+  `measurement.measured_max_distance_um`. For `inside`, each `step_um`
+  octagon growth step is clipped to `all_nwell = (DNWELL − LVPWELL) ∪ Nwell`.
+  A nearby N+ tap can therefore reach P+ diffusion within the same deep N-well
+  even where no Nwell is drawn. The `outside` check uses a diamond candidate
+  filter refined by a Euclidean separation check. See the [design spike and
+  DF.13 correction](../design/gf180mcu-comp-checks-spike.md#5-discrepancies-source-vs-drm-text-vs-issue-proposal).
 - **Reporting**: one violation per selected polygon (`check: "tap_distance"`,
   real `bbox` and `polygon`). Evaluated flat, per top cell, on merged regions.
 - **Empty tap layers never skip the rule**: with active present and no tap
