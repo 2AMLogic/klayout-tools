@@ -1481,9 +1481,10 @@ backbone. For example, an ordinary guard-ring `TAP_*` port on `"metal"`
 accepts a `"metal"` route. When the layers differ, the router needs a
 supported via or contact path. A sky130A `cap_top_plate` or
 `cap2_top_plate` port has no supported drop from a routing metal, so both
-ordinary compose and layer suggestion report that leg as open. A pin on the
-deck's `nwell` layer is the exception: a well is not a terminal, so it still
-draws directly as before (issue #7957).
+ordinary compose and layer suggestion report that leg as open. A metal route
+to a bare N-well pin also needs a contacted well tap. For example, when a
+sky130A li1 backbone ends at an N-well pin (64/20), `klt gen-compose` lists
+the net in `unrouted_nets` and exits with code 3.
 
 One case draws a *contact* ladder down to a deck diffusion-class role instead
 of declining to act, one case draws a multi-level *ladder* between two metal

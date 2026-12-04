@@ -220,8 +220,7 @@ def _resolve_via_drop_layer(
 
     * ``(None, None)`` -- no drop needed: ``port_layer`` already *is* ``route_layer``
       (the pre-#454 single-metal path, unchanged), or no stack joins them to walk:
-      ``route_layer`` is not a member of ``deck.metals`` and neither is ``port_layer``,
-      or ``port_layer`` is ``deck.nwell`` (a well, not a terminal; as before).
+      both layers are outside ``deck.metals`` and the pin is not on N-well.
     * ``(ladder, None)`` -- a drop is needed and fully resolved. ``ladder`` is
       a non-empty, ordered tuple of :data:`_ViaDropHop` entries -- one per via
       the backbone must drop through between ``route_layer`` and
@@ -244,8 +243,8 @@ def _resolve_via_drop_layer(
       declares no via for one of the hops the ladder needs; the pin is a
       bare-``poly`` gate; the backbone is outside ``deck.metals`` while the
       pin is on it, issue #7957; or the pin is on a layer outside the stack
-      that no via reaches, e.g. a MiM plate) -- the caller reports the net
-      unroutable rather than drawing a disconnected short.
+      that no via reaches, e.g. a bare N-well or MiM plate). The caller
+      reports the net as unroutable.
 
     That last case is issue #492: before it, a metal-role backbone ending on
     a bare-poly gate port fell into the ``(None, None)`` "unrelated role,
@@ -259,6 +258,8 @@ def _resolve_via_drop_layer(
     """
     if route_layer == port_layer:
         return None, None
+    if port_layer == deck.nwell:
+        return None, "a bare N-well pin requires a contacted well tap"
     try:
         route_idx = deck.metals.index(route_layer)
     except ValueError:
@@ -334,8 +335,6 @@ def _resolve_via_drop_layer(
                     )
                 )
             return tuple(contact_ladder), None
-        if port_layer == deck.nwell:
-            return None, None  # a well is not a terminal: direct landing kept (#7957)
         return None, (
             "this pin is outside the deck's metal stack and the router has "
             "no supported via-drop to its layer"

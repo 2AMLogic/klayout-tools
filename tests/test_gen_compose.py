@@ -7278,11 +7278,10 @@ def test_resolve_via_drop_layer_same_layer_needs_no_drop():
 
 def test_resolve_via_drop_layer_rejects_an_unsupported_pin_layer():
     deck = get_extraction_deck("sky130")
-    # A MiM top plate is a terminal no via reaches; a well is not one (#7957).
+    # The metal backbone has no via to a MiM top plate.
     ladder, error = _resolve_via_drop_layer(deck, (67, 20), (89, 44))
     assert ladder is None
     assert error is not None and "no supported via-drop" in error
-    assert _resolve_via_drop_layer(deck, (67, 20), deck.nwell) == (None, None)
 
 
 def test_resolve_via_drop_layer_tap_role_port_resolves_a_contact_hop():

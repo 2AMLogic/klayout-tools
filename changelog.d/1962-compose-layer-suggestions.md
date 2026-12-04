@@ -1,2 +1,3 @@
 - `klt gen-compose` can search for per-net routing layers with `routing.suggest_layers`. The report includes a replayable assignment when all nets route and distinguishes a search budget limit from an exhausted set of assignments. (#1962)
+- `klt gen-compose` reports a metal route to a bare N-well pin as unroutable. On sky130A, a li1 backbone ending at an N-well pin now exits 3 with the net listed in `unrouted_nets`.
 - `klt layout-plan execute` retries incomplete routes with bounded per-net layer assignments. A replacement must match the reference under LVS and pass curated DRC. (#8633)
