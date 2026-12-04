@@ -116,8 +116,17 @@ def test_invalid_corner_names_deck_and_value(plates, deck, corner):
         run_pex_dry_run(plates, [], deck, extract_only=True, deck_options=options)
 
 
-@pytest.mark.parametrize(("corner", "cut_ohms"), [("hrlc", 15.0), ("lrhc", 0.0)])
-def test_corner_cuts_and_caller_override(corner, cut_ohms):
+@pytest.mark.parametrize(
+    ("corner", "poly", "ndiff", "pdiff", "via"),
+    [
+        ("nominal", 8.0, 6.3, 5.2, 4.5),
+        ("hrhc", 15.0, 15.0, 15.0, 15.0),
+        ("hrlc", 15.0, 15.0, 15.0, 15.0),
+        ("lrhc", 0.0, 0.0, 0.0, 0.0),
+        ("lrlc", 0.0, 0.0, 0.0, 0.0),
+    ],
+)
+def test_corner_cuts_and_caller_override(corner, poly, ndiff, pdiff, via):
     from klayout_tools.decks import get_parasitics_deck
     from klayout_tools.decks.parasitics import resolve_parasitic_corner
     from klayout_tools.extract_cut_resistance import cut_resistance_resolver
@@ -126,11 +135,17 @@ def test_corner_cuts_and_caller_override(corner, cut_ohms):
         "gf180mcu", get_parasitics_deck("gf180mcu"), {"parasitic_corner": corner}
     )
     select = cut_resistance_resolver(None, deck)
-    override = cut_resistance_resolver(2.5, deck)
-    for i in range(4):
-        roles = f"metal{i}", f"metal{i + 1}"
-        assert select(*roles) == cut_ohms
-        assert override(*roles) == 2.5
+    assert deck.diffusion is None
+    expected = {
+        ("poly", "metal0"): poly,
+        ("nfet_sd", "metal0"): ndiff,
+        ("pfet_sd", "metal0"): pdiff,
+    }
+    expected.update({(f"metal{i}", f"metal{i + 1}"): via for i in range(4)})
+    for roles, ohms in expected.items():
+        assert select(*roles) == ohms
+        for override in (0.0, 2.5):
+            assert cut_resistance_resolver(override, deck)(*roles) == override
 
 
 def test_corner_keeps_net_mom_override(plates):

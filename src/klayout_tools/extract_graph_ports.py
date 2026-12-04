@@ -29,6 +29,9 @@ if TYPE_CHECKING:
     from .extract_resistance_graph import PortInput, RoleInput
 
 
+_MOS_SD_ROLES = ("nfet_sd", "pfet_sd")
+
+
 def _cut_edge_boxes(region: kdb.Region, drawn: kdb.Region | None) -> list[kdb.Box]:
     """Axis-aligned boxes (zero width or height) for the merged runs of
     ``region``'s edges lying strictly inside ``drawn`` -- the device-body cut
@@ -205,7 +208,7 @@ def _graph_landings_and_ports(
     region_of = {name: region for name, _rs, region, _drawn in roles}
     joins: list[tuple[kdb.Region, list[str], str]] = []
     if contacts is not None:
-        joins.append((contacts, ["diffusion", "poly"], "metal0"))
+        joins.append((contacts, [*_MOS_SD_ROLES, "diffusion", "poly"], "metal0"))
     joins.extend((via, [f"metal{i}"], f"metal{i + 1}") for i, via in enumerate(vias))
 
     landings: list[Any] = []
@@ -284,6 +287,7 @@ class ResistanceGraphCollector:
         r_cut_ohm: float | None = None,
         deck: ParasiticsDeck | None = None,
         *,
+        drawn_active: kdb.Region | None = None,
         caps: Mapping[str, int] | None = None,
     ) -> None:
         self._l2n = l2n
@@ -299,6 +303,19 @@ class ResistanceGraphCollector:
         self._enabled = enabled
         self._r_cut_ohm = r_cut_ohm
         self._deck = deck
+        # KLayout registers flavoured and isolated source/drain layers with
+        # a suffix. Index these once for all terminal footprint queries.
+        self._sd_layers = (
+            {
+                l2n.layer_index(name): role
+                for name in l2n.layer_names()
+                for role in _MOS_SD_ROLES
+                if name == role or name.startswith(role + "_")
+            }
+            if enabled and deck and deck.diffusion_contacts
+            else {}
+        )
+        self._drawn_active = drawn_active
         self._caps = caps
         self._roles: dict[
             Any, list[tuple[str, float | None, kdb.Region, kdb.Region | None]]
@@ -311,6 +328,26 @@ class ResistanceGraphCollector:
         if self._enabled:
             self._roles[net] = []
             self._landings[net] = (contacts, vias)
+            if self._sd_layers and contacts is not None and not contacts.is_empty():
+                self._add_mos_terminals(net, contacts)
+
+    def _add_mos_terminals(self, net: kdb.Net, contacts: kdb.Region) -> None:
+        """Use the extracted device footprints to distinguish N+ and P+ on one net."""
+        import klayout.db as kdb
+
+        regions = {role: kdb.Region() for role in _MOS_SD_ROLES}
+        for terminal in net.each_terminal():
+            if terminal.terminal_def().name not in ("S", "D"):
+                continue
+            for index, region in self._l2n.shapes_of_terminal(terminal).items():
+                if index in self._sd_layers:
+                    regions[self._sd_layers[index]].insert(region)
+        for role, region in regions.items():
+            contacted = region.merged().overlapping(contacts)
+            if not contacted.is_empty():
+                # Each cut connects M1 to the same equipotential device face
+                # on this diffusion island. Its sheet adds no series term.
+                self.add_role(net, role, 0.0, contacted, self._drawn_active)
 
     def add_role(
         self,
