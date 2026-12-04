@@ -441,7 +441,7 @@
     },
     {
       "path": "src/klayout_tools/sim.py",
-      "lines": 8343
+      "lines": 7707
     },
     {
       "path": "src/klayout_tools/sim_batch.py",
