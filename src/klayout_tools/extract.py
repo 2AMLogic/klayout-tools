@@ -6502,12 +6502,10 @@ def _extract_netlist(
         l2n, deck, inductors, metals, metal_labels, nwell, isolation_islands
     )
 
-    # Drawn resistors: `R` the recognised segment, `C` the contacted head
-    # region (the conductor it was cut from, already in the graph below). The
-    # body is never `connect`ed: that is what stops it being a short. `W` is
-    # the substrate placeholder, or an inside-well entry's well (#8355).
+    # Drawn resistors (`R` segment, `C` head, `W` substrate or well; `R` is
+    # never `connect`ed) and inside-well taps for resistors/MOS bodies (#8896).
     resistor_wells = register_resistor_wells(
-        l2n, layout, top_cell, deck, contact, flavour_body, (r[0] for r in resistors)
+        l2n, layout, top_cell, deck, contact, flavour_body, resistors
     )
     for index, (spec, body, terminal, split) in enumerate(resistors):
         l2n.register(body, f"res{index}_body")

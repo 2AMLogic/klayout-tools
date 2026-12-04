@@ -24,7 +24,10 @@ from pathlib import Path
 import klayout.db as kdb
 import pytest
 
-from helpers.gf180mcu_ldmos import make_ldmos_layout
+from helpers.gf180mcu_ldmos import (
+    make_ldmos_layout,
+    make_standalone_ldpmos_pcell_layout,
+)
 from klayout_tools.drc import run_drc
 from klayout_tools.extract import run_extract
 from test_extract_gf180mcu_ldmos import _pdk_root, _two_gate_shared_drain_layout
@@ -238,3 +241,113 @@ def test_spacing_violation_is_not_an_overlap(tmp_path, case):
             _write(layout, tmp_path, f"{case}-drc"), "gf180mcu", rules=[MDN14]
         )
         assert drc["rule_counts"].get(MDN14, 0) == mdn14
+
+
+def _assert_two_finger_sgd(devices: list[dict]) -> None:
+    """Two W=40 um, L=0.6 um PFET fingers sharing one drain with distinct S/G/B."""
+    assert len(devices) == 2
+    for dev in devices:
+        assert dev["params"]["l_um"] == pytest.approx(0.6)
+        assert dev["params"]["w_um"] == pytest.approx(40.0)
+        assert len(set(dev["nets"].values())) == 4
+    n0, n1 = devices[0]["nets"], devices[1]["nets"]
+    assert n0["d"] == n1["d"]
+    assert n0["g"] != n1["g"]
+    assert n0["s"] != n1["s"]
+    assert n0["d"] not in {n0["s"], n1["s"], n0["g"], n1["g"]}
+    assert {n0["g"], n1["g"]}.isdisjoint({n0["s"], n1["s"]})
+
+
+def test_standalone_ldpmos_pcell_native_ring_connects_and_opens_body(tmp_path):
+    """Issue #8896: standalone two-finger `pfet_10v0_asym` (no `_dw` resistor,
+    no 21/0 Nwell tie) connects both bodies to `B` through the contacted native
+    N+ ring and disconnects both when only the ring contact cuts are removed."""
+    pdk_root = _pdk_root(tmp_path)
+    intact = _run(
+        make_standalone_ldpmos_pcell_layout(ring_contacts=True),
+        tmp_path,
+        "intact",
+        top_cell_pins_only=True,
+        pdk_variant="gf180mcuA",
+        pdk_root=pdk_root,
+    )
+    opened = _run(
+        make_standalone_ldpmos_pcell_layout(ring_contacts=False),
+        tmp_path,
+        "opened",
+        top_cell_pins_only=True,
+        pdk_variant="gf180mcuA",
+        pdk_root=pdk_root,
+    )
+    for report in (intact, opened):
+        assert report["device_counts"] == {"pfet": 2}
+        assert report["unsupported_devices"] == []
+        _assert_two_finger_sgd(report["devices"])
+        assert {n["name"] for n in report["nets"] if n["pin"]} >= {"B"}
+        lines = [
+            ln
+            for ln in Path(report["netlist_path"]).read_text().splitlines()
+            if ln.startswith("X")
+        ]
+        assert len(lines) == 2 and all(" pfet_10v0_asym " in ln for ln in lines)
+
+    assert [d["nets"]["b"] for d in intact["devices"]] == ["B", "B"]
+    assert intact["unbiased_pmos_body_nets"] == []
+
+    opened_bodies = [d["nets"]["b"] for d in opened["devices"]]
+    assert opened_bodies[0] == opened_bodies[1]
+    assert opened_bodies[0] not in {"B", "vsubs"}
+
+
+@pytest.mark.parametrize("mirrored", [False, True])
+@pytest.mark.parametrize("body_contact", [True, False], ids=["intact", "opened"])
+def test_ldpmos_native_tap_without_nwell_tie_controls(tmp_path, mirrored, body_contact):
+    """Curator single-finger control: removing 21/0 leaves the native `ntap_dw`
+    tie; removing only its contact cut disconnects `B` while keeping S/G/D."""
+    layout = make_ldmos_layout(
+        "p", mirrored=mirrored, nwell_tie=False, body_contact=body_contact
+    )
+    report = _run(layout, tmp_path, top_cell_pins_only=True)
+    assert report["device_counts"] == {"pfet": 1}
+    (dev,) = report["devices"]
+    assert (dev["nets"]["s"], dev["nets"]["g"], dev["nets"]["d"]) == ("S", "G", "D")
+    if body_contact:
+        assert dev["nets"]["b"] == "B"
+    else:
+        assert dev["nets"]["b"] not in {"B", "S", "G", "D", "vsubs"}
+
+
+def test_ldpmos_and_dw_resistor_register_dnwell_once(tmp_path, monkeypatch):
+    """`_DNWELL_INSIDE` is registered once when both a `_dw` resistor and a
+    native-tap LDPMOS use it, and zero times when neither is present."""
+    from klayout_tools import extract as extract_mod
+    from klayout_tools.extract_resistor_well import register_resistor_wells
+
+    counts: list[int] = []
+
+    def spy(*args, **kwargs):
+        wells = register_resistor_wells(*args, **kwargs)
+        counts.append(len(wells))
+        return wells
+
+    monkeypatch.setattr(extract_mod, "register_resistor_wells", spy)
+
+    _run(make_ldmos_layout("n"), tmp_path, "nmos_only")
+    _run(make_ldmos_layout("p", nwell_tie=False), tmp_path, "pmos_only")
+    layout = make_ldmos_layout("p", nwell_tie=False)
+    top = layout.top_cell()
+    # Add an enclosed `ppolyf_u_1k_dw` sharing the same DNWELL at y = -4..0 um.
+    top.shapes(layout.layer(12, 0)).insert(kdb.Box(-2000, -7000, 14000, 2200))
+    top.shapes(layout.layer(30, 0)).insert(kdb.Box(0, -6000, 12000, -2000))
+    top.shapes(layout.layer(110, 5)).insert(kdb.Box(4000, -6000, 8000, -2000))
+    top.shapes(layout.layer(62, 0)).insert(kdb.Box(3800, -6200, 8200, -1800))
+    for x, pin in ((1000, "RA"), (11000, "RB")):
+        top.shapes(layout.layer(33, 0)).insert(kdb.Box(x - 110, -4110, x + 110, -3890))
+        top.shapes(layout.layer(34, 0)).insert(kdb.Box(x - 400, -4400, x + 400, -3600))
+        top.shapes(layout.layer(34, 10)).insert(kdb.Text(pin, kdb.Trans(x, -4000)))
+    both = _run(layout, tmp_path, "both", top_cell_pins_only=True)
+
+    assert counts == [0, 1, 1]
+    by_class = {d["class"]: d for d in both["devices"]}
+    assert by_class["pfet"]["nets"]["b"] == "B"
+    assert by_class["ppolyf_u_1k_dw"]["nets"]["w"] == "B"
