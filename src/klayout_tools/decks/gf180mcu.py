@@ -365,13 +365,12 @@ are always the real, unmodified DRM values:
   (15 um) columns; the ``latchup_mk`` marker rules are not declared. Evaluated
   flat on merged regions as a ``klayout.db.Region`` translation of the
   upstream ``comp.rb`` operation sequence
-  (``docs/design/gf180mcu-comp-checks-spike.md``). Recorded approximations:
-  **D1** selection is of *whole* active polygons that do not interact with the
-  tap reach region, so a long active with one end near a tap is legal, as
-  upstream; **D2** ``DF.13`` clips every growth step with the raw ``Nwell``
-  layer exactly as upstream, not with ``Nwell`` plus ``DNWELL`` -- a
-  DNWELL-only well therefore flags its PCOMP; **D3** the LV selection (touching
-  neither ``v5_xtor`` nor ``dualgate``) and the MV one (overlapping
+  (``docs/design/gf180mcu-comp-checks-spike.md``). Following fd_pv PR #55,
+  DF.13 clips each octagon growth step to ``(DNWELL - LVPWELL) ∪ Nwell``.
+  Under **D1**, the check selects *whole* active polygons that miss the tap
+  reach region, so a long active with one end near a tap is legal.
+  Under **D3**, the LV selection (touching neither ``v5_xtor`` nor
+  ``dualgate``) and the MV one (overlapping
   ``dualgate``) are not complements, so active touching ``v5_xtor`` alone is
   covered by neither; **D7** only upstream's ``flat`` mode was compared, not
   its ``deep``/tiled modes. ``DF.13`` measures with octagon steps and
@@ -646,6 +645,15 @@ def _gf180mcu_klayout_deck_provenance(source_file: str, rule_id: str) -> RulePro
 # results against a layout written at a different dbu (see DrcRule's
 # docstring).
 NOMINAL_DBU_UM = 0.001
+
+
+def _df13_provenance(rule_id: str) -> RuleProvenance:
+    return RuleProvenance(
+        source_repo="fossi-foundation/globalfoundries-pdk-libs-gf180mcu_fd_pv",
+        source_path="klayout/drc/rule_decks/comp.rb",
+        rule_id=rule_id,
+        commit="0626045aeebcb94ea1bd45c8a537fb17e6fd9f37",
+    )
 
 
 def _tap_distance_spec(
@@ -1396,13 +1404,8 @@ DECK: list[DrcRule] = [
         check="tap_distance",
         threshold_dbu=0,  # no dbu threshold: the distance is in the spec
         region_spec=_tap_distance_spec("inside", "lv", 20.0),
-        # DRM 7.5 Comp, rule "DF.13": "Max distance of Nwell tap (NCOMP inside
-        # Nwell) from (PCOMP inside Nwell)" (3.3V column, 20 um). Re-derived from
-        # the PDK's executable `comp.rb` (pactive not interacting
-        # v5_xtor/dualgate/the 20um tap reach); see the module docstring's "Known
-        # approximations" note on `comp.tap_distance.nwell.lv.1`.
         scope="7.5 Comp",  # DRM section this rule is transcribed from (#566)
-        provenance=_gf180mcu_klayout_deck_provenance("comp", "DF.13_LV"),
+        provenance=_df13_provenance("DF.13_LV"),
         approximations=list(_TAP_DISTANCE_APPROXIMATIONS),  # D1/D3 (#5805)
     ),
     DrcRule(
@@ -1434,13 +1437,8 @@ DECK: list[DrcRule] = [
         check="tap_distance",
         threshold_dbu=0,  # no dbu threshold: the distance is in the spec
         region_spec=_tap_distance_spec("inside", "mv", 15.0),
-        # DRM 7.5 Comp, rule "DF.13": "Max distance of Nwell tap (NCOMP inside
-        # Nwell) from (PCOMP inside Nwell)" (5V/6V column, 15 um). Re-derived
-        # from the PDK's executable `comp.rb` (pactive overlapping dualgate and
-        # not interacting the 15um tap reach); see the module docstring's
-        # "Known approximations" note on `comp.tap_distance.nwell.mv.1`.
         scope="7.5 Comp",  # DRM section this rule is transcribed from (#566)
-        provenance=_gf180mcu_klayout_deck_provenance("comp", "DF.13_MV"),
+        provenance=_df13_provenance("DF.13_MV"),
         approximations=list(_TAP_DISTANCE_APPROXIMATIONS),  # D1/D3 (#5805)
     ),
     DrcRule(

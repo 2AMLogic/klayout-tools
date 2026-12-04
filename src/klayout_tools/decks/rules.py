@@ -347,7 +347,7 @@ class CompCoverageSpec:
 class TapDistanceSpec:
     """Deck-owned layer and distance inputs for ``tap_distance`` (#3607).
 
-    ``inside`` (DF.13) uses ``step_um`` octagon steps clipped to Nwell.
+    ``inside`` (DF.13) clips each octagon step to ``(DNWELL - LVPWELL) ∪ Nwell``.
     ``outside`` (DF.14) uses a diamond filter and Euclidean separation.
     The check selects whole active polygons outside tap reach. See the
     voltage selectors and limitations in ``docs/cli/drc.md`` and the upstream
