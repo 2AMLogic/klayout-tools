@@ -3485,10 +3485,9 @@ def _run_tap_distance_check(
     layer_names: dict[tuple[int, int], str],
 ) -> list[dict[str, Any]] | None:
     """``check="tap_distance"`` (issue #3607): gf180mcu ``DF.13`` / ``DF.14``,
-    a ``klayout.db.Region`` translation of the upstream operation sequence
-    (``docs/design/gf180mcu-comp-checks-spike.md`` sections 3 and 7; ported
-    from ``tests/helpers/gf180mcu_comp_spike.py``'s
-    ``evaluate_port_upstream_clip``).
+    a ``klayout.db.Region`` translation of the upstream operation sequence.
+    See ``docs/design/gf180mcu-comp-checks-spike.md`` for the derivations
+    and the DF.13 well-clip correction (D2).
 
     Evaluated flat per top cell on merged regions. Every layer other than the
     checked ``comp`` is read as an *empty* region when absent, so zero taps
@@ -3537,11 +3536,9 @@ def _run_tap_distance_check(
             continue
         any_checked = True
         if spec.well_domain == "inside":
-            # Upstream clips every growth step with the *raw* `nwell`, not
-            # `all_nwell` (spike discrepancy D2); reproduced faithfully.
             reach = tap
             for _ in range(steps):
-                reach = reach.sized(step, 1).merged() & nwell
+                reach = reach.sized(step, 1).merged() & all_nwell
             violating = active.not_interacting(reach)
         else:
             candidates = active.not_interacting(tap.sized(distance, 0))
