@@ -11,6 +11,12 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-04
 
+- **PR #8886**: fix(ci): switch apt mirrors once when a package fetch stalls
+- **PR #8887**: refactor(gen_pcells): share ring-gap param declarations across six generators
+- **PR #8851**: fix(gen): stop a second PDK variant's load destroying the first's PCell library handle
+- **Issue #8869** (closed): test flake: Install ngspice fails on Tests (Python 3.12)
+- **Issue #8885** (closed): Share the three ring-gap PCell parameter declarations across six generators
+- **Issue #8846** (closed): pdk_pcell: resolving a second gf180mcu variant in one process destroys the first variant's library handle (#2944 covered sibling packages, not sibling lib_dirs)
 - **PR #8867**: feat: add --netlist-at to klt sim --check for relocated snapshots
 - **PR #8809**: fix: resolve declared-pin identity from pin_source_cells labels
 - **PR #8797**: Move DRC argument registration into the CLI parsers package
