@@ -7508,7 +7508,7 @@ Tier-verdict report mode (`--manifest`):
 
 | Exit code | Meaning                                                                 |
 | --------- | ------------------------------------------------------------------------ |
-| `0`       | `tier: "T1"` — every rendered T1 item is `"met"`.                        |
+| `0`       | `tier: "T1"` — every rendered T1 item is satisfied: each is `"met"`, except that item 6 on a `digital` block (or the digital partition of a `mixed-signal` block) may instead carry a guarded [`"not_applicable"`](#item-6-not_applicable-issue-2865). |
 | `1`       | The manifest file was missing/unreadable/not valid JSON/not a JSON object, its `kind` was missing or invalid, its `evidence` field was not a JSON object, `docs/design-evidence-tiers.md` could not be parsed, `--repo-root` named a path that is not an existing directory, or `--manifest` was combined with `<file>...`/`--fleet`. |
 | `2`       | Usage error (bad `--format` value) — from argparse.                      |
 | `3`       | `tier: null` — ran successfully, but at least one T1 item is `"unmet"`.  |
@@ -7642,7 +7642,12 @@ whole T2-T4 ladder, renders `"unmet"` with no fabricated citation, and its
 check for it; `"tier_not_supported"`: this repo has no T2+ check mechanism
 at all) rather than leaving it ambiguous whether a check ran and failed.
 `klt signoff` exits `3` here (`tier: null`); it would exit `0` only once
-every T1 item's manifest entry resolves to a passing, fresh check.
+every T1 item is satisfied: each one's manifest entry resolves to a passing,
+fresh check, except that item 6 on a `digital` block (or the digital partition
+of a `mixed-signal` block) may instead carry a guarded
+[`"not_applicable"`](#item-6-not_applicable-issue-2865). That exemption is
+digital-only: an `analog` block like this one still requires item 6 to be
+`"met"`, like every other item.
 
 ### Proving a skipped check is caught, not silently passed
 
