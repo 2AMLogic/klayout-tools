@@ -30,13 +30,13 @@ class _Span:
         return offset, ceil((self.upper + Fraction(str(offset))) / dbu)
 
 
-def compute_compact_offsets(
+def compute_compact_placement(
     order: list[str],
     bboxes_um: dict[str, dict[str, float]],
     spacing_um: float,
     dbu_um: float,
-) -> dict[str, dict[str, float]]:
-    """Pack outward-rounded footprints with at least the requested clearance.
+) -> tuple[dict[str, dict[str, float]], float]:
+    """Return block offsets and the grid-rounded gap between footprints in µm.
 
     Each block takes the first column with vertical room up to the tallest
     footprint. Column widths follow their widest block. Place translations
@@ -76,4 +76,4 @@ def compute_compact_offsets(
             offsets[name]["x"] = dx
             right = max(right, end)
         column_x = right + gap
-    return offsets
+    return offsets, float(gap * dbu)

@@ -229,7 +229,7 @@ from .gen_compose_base import (
     _port_has_geometry as _port_has_geometry,
 )
 from .gen_compose_boundary import draw_pins_and_boundary, parse_boundary
-from .gen_compose_compact import compute_compact_offsets
+from .gen_compose_compact import compute_compact_placement
 from .gen_compose_dbu import DbuReconcileError, reconcile_block_dbu
 from .gen_compose_derived_frame import add_composed_frames as _framed
 from .gen_compose_draw import (
@@ -493,7 +493,7 @@ def resolve_bbox_target_offsets(
     }
 
 
-def _placement_offsets(
+def _resolve_placement(
     strategy: str,
     order: list[str],
     bboxes_um: dict[str, dict[str, float]],
@@ -502,20 +502,20 @@ def _placement_offsets(
     target_bbox_um: dict[str, dict[str, float]] | None,
     array_params: dict[str, Any] | None,
     drawing_dbu: Callable[[], float],
-) -> dict[str, dict[str, float]]:
-    """Resolve the validated strategy to the translations used by the writer."""
+) -> tuple[dict[str, dict[str, float]], float | None]:
+    """Return writer translations and the shared placement gap, when defined."""
     if strategy == "compact":
-        return compute_compact_offsets(order, bboxes_um, spacing_um, drawing_dbu())
+        return compute_compact_placement(order, bboxes_um, spacing_um, drawing_dbu())
     if strategy == "row":
-        return compute_row_offsets(order, bboxes_um, spacing_um)
+        return compute_row_offsets(order, bboxes_um, spacing_um), spacing_um
     if strategy == "array":
         assert array_params is not None
         # The instance array vectors place the remaining tiles relative to this one.
-        return {order[0]: dict(array_params["origin_um"])}
+        return {order[0]: dict(array_params["origin_um"])}, None
     if origins_um is not None:
-        return resolve_explicit_offsets(order, origins_um)
+        return resolve_explicit_offsets(order, origins_um), None
     assert target_bbox_um is not None
-    return resolve_bbox_target_offsets(order, bboxes_um, target_bbox_um)
+    return resolve_bbox_target_offsets(order, bboxes_um, target_bbox_um), None
 
 
 def array_placement_bbox_um(
@@ -894,17 +894,22 @@ def _declared_bbox_overlap_warnings(
 def _require_bbox(value: Any, where: str) -> dict[str, float]:
     if not isinstance(value, dict):
         raise GenComposeError(f"{where}.bbox_um must be a JSON object")
-    try:
-        return {
-            "x0": float(value["x0"]),
-            "y0": float(value["y0"]),
-            "x1": float(value["x1"]),
-            "y1": float(value["y1"]),
-        }
-    except (KeyError, TypeError, ValueError) as exc:
-        raise GenComposeError(
-            f"{where}.bbox_um must have numeric x0/y0/x1/y1 fields"
-        ) from exc
+    box = {}
+    for edge in ("x0", "y0", "x1", "y1"):
+        try:
+            coordinate = float(value[edge])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise GenComposeError(
+                f"{where}.bbox_um must have numeric x0/y0/x1/y1 fields"
+            ) from exc
+        except OverflowError:
+            coordinate = math.inf
+        if not math.isfinite(coordinate):
+            raise GenComposeError(
+                f"{where}.bbox_um.{edge} must be a finite number (um)"
+            )
+        box[edge] = coordinate
+    return box
 
 
 def _require_navigable_regions(value: Any, where: str) -> list[dict[str, float]]:
@@ -3004,7 +3009,7 @@ def compose(
         return required_dbu or min(_block_dbu(block_id) for block_id in order)
 
     bboxes_um = {block_id: block["bbox_um"] for block_id, block in blocks.items()}
-    offsets_um = _placement_offsets(
+    offsets_um, placement_gap_um = _resolve_placement(
         strategy,
         order,
         bboxes_um,
@@ -4127,22 +4132,8 @@ def compose(
     # --- drc_hints: matched-group echo + tightest spacing used --------------
     matched_groups = _collect_matched_groups(blocks, order)
 
-    min_spacing_um: float | None = None
-    if routed_geometry and strategy in ("row", "compact"):
-        # "row"/"compact" placement always applies spacing_um between adjacent
-        # blocks; routing adds no spacing tighter than that at this phase (routes
-        # run through the placed channels), so the tightest spacing actually used
-        # is the placement gap. Left null when nothing was routed (phase-1
-        # behaviour) -- checked via `routed_geometry` (populated only by legs that
-        # actually drew metal, #1198), not mere `connectivity[]` presence: a
-        # declare-only request (`routing` absent/{}, #1188) or an all-unroutable
-        # `connectivity[]` populates `connectivity[]` without ever drawing
-        # anything, and must still report `null` here. Also left null for
-        # "explicit" (#321) and "array" (#1053) placement -- neither has a single
-        # shared spacing value to report ("explicit"'s per-pair separation is
-        # exactly what a caller-declared origin expresses; "array" has two
-        # independent pitches, row_pitch_um/col_pitch_um, not one).
-        min_spacing_um = spacing_um
+    # Only legs that drew metal exercised the placement channels (#1198).
+    min_spacing_um = placement_gap_um if routed_geometry else None
 
     source_digests = _block_source_digests(blocks, order)
     response_blocks = [

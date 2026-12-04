@@ -2574,7 +2574,7 @@ exit codes).
 
 | Field | Type | Description |
 | ----- | ---- | ----------- |
-| `min_spacing_um` | number \| null | The tightest spacing actually used across placement and routing (the placement gap when any net was routed) — **`"row"` and `"compact"` placement only**. `null` whenever nothing was actually routed — no `connectivity[]` was supplied, `connectivity[]` was supplied but declare-only (`routing` absent/`{}`, #1188), or every net in `connectivity[]` failed to route — since none of those exercises any routing/placement spacing as a clearance (#1198). Also always `null` under `"explicit"` (#321) or `"array"` (#1053) placement — neither has a single shared spacing value to report (`"explicit"`'s per-pair separation is exactly what a caller-declared origin expresses; `"array"` has two independent pitches, `row_pitch_um`/`col_pitch_um`, not one). |
+| `min_spacing_um` | number \| null | The tightest spacing actually used across placement and routing (the placement gap when any net was routed) — **`"row"` and `"compact"` placement only**. Row reports the requested `spacing_um`. Compact reports that gap rounded up to whole output database units. `null` whenever nothing was actually routed — no `connectivity[]` was supplied, `connectivity[]` was supplied but declare-only (`routing` absent/`{}`, #1188), or every net in `connectivity[]` failed to route — since none of those exercises any routing/placement spacing as a clearance (#1198). Also always `null` under `"explicit"` (#321) or `"array"` (#1053) placement — neither has a single shared spacing value to report (`"explicit"`'s per-pair separation is exactly what a caller-declared origin expresses; `"array"` has two independent pitches, `row_pitch_um`/`col_pitch_um`, not one). |
 | `matched_groups[]` | array\<object\> | One entry per distinct `matched_group_id` seen among the input blocks' own `generator_report.drc_hints.matched_group_id` (in first-seen order): `matched_group_id` (echoed), `blocks` (the request-level block `id`s carrying it), and `placement_symmetric` (always `null` this phase — symmetry *verification* against a declared symmetry axis is out of scope). Empty when no input block carries a `matched_group_id`. |
 | `notes[]` | array\<string\> | Free-form composition notes — e.g. why a specific net was left unrouted (narrow channel, a route-vs-route collision with an already-routed net #1057, or, for a bundle net, which pins could not be reached plus the nearest per-leg rejection #1073), or that a `blocks[].abuts`-declared pair had its clearance advisory suppressed (#2638 — one entry per suppressed direction of the pair, naming both blocks, the clearance found, and the hint it sits inside). Always present, empty when there is nothing to report. |
 
@@ -3064,13 +3064,14 @@ What a caller can rely on:
   `offset_um` and placed `bbox_um`.
 - **Clearance.** Any two footprints are at least `spacing_um` apart on one
   axis; at `spacing_um: 0` they may touch edge to edge, which the placement
-  gate accepts.
+  gate accepts. When a net is routed, `drc_hints.min_spacing_um` reports
+  the grid-rounded gap. For example, a 1.0004 µm request on a 0.001 µm
+  grid yields a 1.001 µm gap.
 - **Replayable.** Feeding the reported `blocks[].offset_um` back as
   `"explicit"` `placement.origins_um`, with the same orientations, reproduces
   the placed boxes, the written instance transforms and the routed endpoints
   exactly — the way to read a compact placement back, verify it and hand it
-  to routing. `drc_hints.min_spacing_um` reports `spacing_um` whenever a net
-  was routed, as under `"row"`.
+  to routing.
 - **Not a packing guarantee.** This is a first-fit heuristic, not a
   minimum-area result: nothing rotates a block, and the outline follows from
   the footprints rather than from a caller-specified target.

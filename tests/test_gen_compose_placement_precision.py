@@ -17,6 +17,7 @@ from test_gen_compose_compact import (
     _placement,
     _read_top,
     _request,
+    _routable_request,
     _run_cli,
 )
 from test_gen_compose_dbu import _write_place_and_route_style_gds
@@ -122,6 +123,52 @@ def test_invalid_box_produces_cli_error(tmp_path, pdk_root, capsys, source, axis
     assert not (tmp_path / "out.gds").exists()
 
 
+@pytest.mark.parametrize(
+    "placement",
+    [
+        {"strategy": "row"},
+        {"strategy": "compact"},
+        {"strategy": "explicit", "origins_um": {"a": {"x": 0, "y": 0}}},
+        {"strategy": "explicit", "target_bbox_um": {"a": {"x": 0, "y": 0}}},
+        {
+            "strategy": "array",
+            "rows": 1,
+            "cols": 1,
+            "row_pitch_um": 1,
+            "col_pitch_um": 1,
+        },
+    ],
+)
+@pytest.mark.parametrize(
+    "source,edge,literal",
+    [("cell", "x1", "1e309"), ("generator_report", "y0", "-" + "9" * 400)],
+    ids=["overflowing-exponent", "oversized-integer"],
+)
+def test_out_of_range_bbox_edge_returns_json_error(
+    tmp_path, pdk_root, capsys, placement, source, edge, literal
+):
+    report = _gate_block(tmp_path, "a", _box(0, 1), (0, 0, 1, 1))
+    report["bbox_um"][edge] = "EDGE_LITERAL"
+    if source == "cell":
+        del report["generator"]
+    output = tmp_path / "out.gds"
+    request = _request(
+        pdk_root,
+        [{"id": "a", source: report}],
+        {**placement, "order": ["a"]},
+        output,
+        options={"check_placement": True},
+    )
+    path = tmp_path / "request.json"
+    path.write_text(json.dumps(request).replace('"EDGE_LITERAL"', literal))
+
+    assert main(["gen-compose", str(path), "--format", "json"]) == 1
+    message = json.loads(capsys.readouterr().err)["error"]["message"]
+    assert f"blocks[0] (id 'a').{source}.bbox_um.{edge}" in message
+    assert "finite" in message
+    assert not output.exists()
+
+
 @pytest.mark.parametrize("edge,sign", [("x0", -1), ("y0", -1), ("x1", 1), ("y1", 1)])
 def test_growth_threshold_is_inclusive_on_each_edge(edge, sign):
     declared = {"x0": -2.0, "x1": 2.0, "y0": -2.0, "y1": 2.0}
@@ -170,6 +217,26 @@ def test_compact_subgrid_clearance_in_written_instances(
     assert layout.dbu == expected_dbu
     assert boxes["b__b"].bottom - boxes["a__a"].top == steps
     assert boxes["t__t"].left - max(boxes[k].right for k in ("a__a", "b__b")) == steps
+
+
+def test_routed_compact_spacing_hint_matches_written_gaps(tmp_path, pdk_root, capsys):
+    gds = _write_library_gds(
+        tmp_path / "lib.gds", {"u1": (2.0, 1.2), "u2": (2.0, 1.2), "t": (2.0, 4.0)}
+    )
+    output = tmp_path / "compact.gds"
+    request = _routable_request(
+        pdk_root, gds, _compact(["u1", "u2", "t"], 1.0004), output
+    )
+    report = _run_cli(tmp_path, capsys, request, "routed")
+    assert report["nets"][0]["routed"] is True
+
+    layout, top = _read_top(output)
+    boxes = {inst.cell.name: inst.bbox() for inst in top.each_inst()}
+    x_gap = boxes["t__t"].left - boxes["u2__u2"].right
+    y_gap = boxes["u2__u2"].bottom - boxes["u1__u1"].top
+    assert layout.dbu == 0.001
+    assert x_gap == y_gap == 1001
+    assert report["drc_hints"]["min_spacing_um"] == pytest.approx(x_gap * layout.dbu)
 
 
 @pytest.mark.parametrize("axis", ["x", "y"])
