@@ -11,6 +11,12 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-04
 
+- **PR #8867**: feat: add --netlist-at to klt sim --check for relocated snapshots
+- **PR #8809**: fix: resolve declared-pin identity from pin_source_cells labels
+- **PR #8797**: Move DRC argument registration into the CLI parsers package
+- **Issue #8865** (closed): Allow klt sim --check to verify relocated netlist snapshots
+- **Issue #8807** (closed): extract/lvs: rename_declared_pins with pin_source_cells matches non-pin child-cell labels and raises a false pin.declared_short
+- **Issue #8796** (closed): Move the DRC argument registration out of the central CLI parser
 - **PR #8876**: docs(signoff): say T1 needs every item satisfied, not all met
 - **PR #8874**: docs(signoff): fix three passages that say every T1 item must be met
 - **PR #8872**: docs(signoff): shorten fleet blocker docstrings, fix T1 wording
