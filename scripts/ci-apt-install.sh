@@ -268,7 +268,11 @@ report_budget() {
         "${PER_CMD_TIMEOUT}s, backoff ${BACKOFF}s; ${MAX_ATTEMPTS} attempt(s) configured"
     log "full-length attempts that fit before probe time:" \
         "${reuse} with index reuse, ${switch} with a mirror switch"
-    if ((MAX_ATTEMPTS >= 2 && switch < 2)); then
+    # The warning is about the retry every transient failure gets, which
+    # reuses the index in hand. Judged on the switch path instead, no budget
+    # this repo configures fits two attempts and it fires on every run
+    # (issue #8895); that count is reported above, not gated.
+    if ((MAX_ATTEMPTS >= 2 && reuse < 2)); then
         min_reuse=$((UPDATE_TIMEOUT + 2 * PER_CMD_TIMEOUT + BACKOFF))
         log "WARNING: two full-length attempts need ${min_reuse}s with index reuse" \
             "and $((min_reuse + UPDATE_TIMEOUT))s with a mirror switch, before probe time"

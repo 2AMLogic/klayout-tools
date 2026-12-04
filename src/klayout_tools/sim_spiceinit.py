@@ -23,6 +23,7 @@ from typing import Any
 
 from . import _warn
 from .sim_batch_hints import is_model_selection_abort
+from .sim_errors import SimError
 
 #: ``source`` values. ``runner`` is for off-host backends: the init file is
 #: resolved by the worker, which this client cannot observe.
@@ -31,6 +32,45 @@ SOURCES = ("request", "thread_pin", "home", "none", "runner")
 
 BATCH_INIT_UNVERIFIED = "batch_ngspice_init_unverified"
 MODEL_SELECTION_INIT_HINT = "ngspice_model_selection_init_hint"
+
+
+def validate_ngspice_init(value: Any) -> tuple[str, ...]:
+    """Preserve the order, whitespace and duplicates in requested init lines."""
+    if value is None:
+        return ()
+    if not isinstance(value, (list, tuple)):
+        raise SimError(
+            "options.ngspice_init must be an array of ngspice .spiceinit "
+            'line strings (e.g. ["set ngbehavior=hsa"])'
+        )
+    lines: list[str] = []
+    for entry in value:
+        if not isinstance(entry, str) or not entry.strip():
+            raise SimError(
+                "options.ngspice_init entries must be non-empty ngspice "
+                "init-line strings"
+            )
+        lines.append(entry)
+    return tuple(lines)
+
+
+def _serialize_lines(lines: Iterable[str]) -> bytes:
+    return "".join(line + "\n" for line in lines).encode("utf-8")
+
+
+def write_spiceinit(run_dir: str, ngspice_init: tuple[str, ...]) -> None:
+    """Write the init file ngspice reads from its working directory.
+
+    An empty request removes a stale file left by a previous run that kept
+    artifacts in the same directory, restoring ngspice's home-file lookup.
+    """
+    spiceinit_path = os.path.join(run_dir, ".spiceinit")
+    if not ngspice_init:
+        if os.path.isfile(spiceinit_path):
+            os.remove(spiceinit_path)
+        return
+    with open(spiceinit_path, "wb") as handle:
+        handle.write(_serialize_lines(ngspice_init))
 
 
 def home_spiceinit_path() -> str:
@@ -52,7 +92,7 @@ def _digest(data: bytes) -> str:
 
 
 def _lines_digest(lines: tuple[str, ...] | list[str]) -> str:
-    return _digest("".join(line + "\n" for line in lines).encode("utf-8"))
+    return _digest(_serialize_lines(lines))
 
 
 def with_thread_pin(
