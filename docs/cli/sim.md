@@ -6182,18 +6182,21 @@ that dump restores the current plot, so the `expr` lets below still see the
 totals -- see "Noise spectrum: `artifacts.waveform_spectrum`".
 
 Inside `analysis_steps`, `$curplot` after a `noise` step is likewise the
-totals plot, so a step-scoped `expr` sees `onoise_total`/`inoise_total` only.
-A derived (top-level) or later-step `expr` reaches a `noise` step's spectra
-with the `<step>.spectrum.<vector>` reference, where `<vector>` is
-`inoise_spectrum` or `onoise_spectrum`:
+totals plot, so a step-scoped `expr` sees `onoise_total`/`inoise_total` (while
+a step-scoped `measurements[].noise` entry evaluates over that step's captured
+spectrum plot). A derived (top-level) or later-step `expr` reaches a `noise`
+step's spectrum plot with the `<step>.spectrum.<vector>` reference, where
+`<vector>` is `inoise_spectrum`, `onoise_spectrum`, or `frequency`:
 
 ```json
-{ "name": "a_spot", "expr": "a.spectrum.onoise_spectrum[10]", "unit": "V/sqrt(Hz)" }
+{ "name": "a_spot", "expr": "a.spectrum.onoise_spectrum[10]", "unit": "V/sqrt(Hz)" },
+{ "name": "a_freq", "expr": "a.spectrum.frequency[10]",       "unit": "Hz" }
 ```
 
 The spectrum plot name is captured per step (it is not a fixed `noise1`), so two
-`noise` steps resolve to their own distinct plots. The capture is emitted only
-for `noise` steps that a `.spectrum.` reference names, so every other deck is
+`noise` steps resolve to their own distinct plots and frequency grids. The
+capture is emitted only for `noise` steps that a `.spectrum.` reference or a
+step-scoped `measurements[].noise` entry reads, so every other deck is
 byte-identical. `<step>.spectrum.<vector>` on a non-`noise` step, an unknown
 vector, or a forward/unknown step fails validation naming the measurement and
 step. If the `noise` step fails, its dependents are reported
@@ -6703,7 +6706,13 @@ Exactly one of `at_hz` / `band_hz`. The `noise1.` plot prefix is internal; it
 is never part of a request. The value is an ordinary
 `corners[].measurements[]` entry (`limits`, `plausible_range`, `unit` work as
 for any measurement), and the entry is lowered to `let`/`print` lines in the
-generated `.control` block -- the same seam as `expr`.
+generated `.control` block -- the same seam as `expr`. Inside
+`analysis_steps[]`, a step whose `analysis.kind` is `"noise"` may declare total
+`noise` entries (`at_hz` or `band_hz`, without `mechanism`/`top_n`); each
+evaluates over that step's captured spectrum plot, reports as `<step>.<name>`,
+and can be read by later steps and top-level derived expressions while
+`inoise_total`/`onoise_total` expressions in the same step still read the
+integrated plot.
 
 On a reasonably dense grid the band value agrees with ngspice's own
 `onoise_total`/`inoise_total` from a band-limited re-run to well under 1e-3
@@ -6713,9 +6722,11 @@ one.
 
 Refused up front (exit 1, message names the entry): `noise` together with
 another form; `band_hz` with `lo >= hi`; a frequency outside the swept range
-of `analysis.args`; `noise` under a non-`noise` analysis; `noise` inside
-`analysis_steps`; `engine: "xyce"` (like `expr`, it needs ngspice's control
-block). The measurement name must match `[A-Za-z_][A-Za-z0-9_]*`.
+of `analysis.args`; `noise` under a non-`noise` analysis or step; a top-level
+`noise` entry on an `analysis_steps` request; `noise.mechanism` or
+`noise.top_n` inside `analysis_steps`; `engine: "xyce"` (like `expr`, it needs
+ngspice's control block). The measurement name must match
+`[A-Za-z_][A-Za-z0-9_]*`.
 
 ### Per-mechanism shares (`noise.mechanism`)
 
@@ -8572,6 +8583,10 @@ error, exit 1).
     grades `not_reached` under the qualified name, on evidence scoped to
     that step's own log region — see
     [Unreached `.meas` targets](#unreached-meas-targets-measurementson_unreached).
+  - `noise`: on a `"noise"` step, an input- or output-referred spot density
+    (`at_hz`) or band-integrated rms (`band_hz`) evaluated over that step's
+    captured spectrum plot — see
+    [Noise-spectrum measurements](#noise-spectrum-measurements-measurementsnoise).
 
   Names follow the `expr` naming rule and are unique within the step. In the
   response, a step measurement is reported as `<step>.<name>` (e.g.

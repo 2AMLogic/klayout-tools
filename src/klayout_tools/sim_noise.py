@@ -41,9 +41,10 @@ Lowered, before the deck is written, into ngspice ``let`` lines in the
 generated ``.control`` block (the seam ``expr`` uses): the entry becomes an
 ``expr`` measurement plus an ``expr_prelude`` of hidden helper vectors, so
 the harvest, grading, name-uniqueness and engine-refusal paths are the ones
-``expr`` already has. The spectra live in ngspice's *first* noise plot
-(``noise1``; the current plot after ``noise`` is the integrated one, issue
-#2893) -- that prefix is an implementation detail callers never see.
+``expr`` already has. For a scalar ``noise`` analysis the spectra live in
+ngspice's *first* noise plot (``noise1``; the current plot after ``noise`` is
+the integrated one, issue #2893); inside ``analysis_steps[]`` each ``noise``
+step lowers against its own captured ``klt_plot_<index>_spectrum`` plot.
 """
 
 from __future__ import annotations
@@ -232,6 +233,60 @@ def _refuse_missing_pts_per_summary(
     )
 
 
+def validate_step_noise_context(
+    measurements_spec: list[dict[str, Any]], step: dict[str, Any]
+) -> None:
+    """Validate step-scoped ``noise`` entries against their owning step."""
+    declared = [s for s in measurements_spec if is_noise(s)]
+    if not declared:
+        return
+    for spec in declared:
+        if sim_noise_mechanism.reads_spectra(spec):
+            key = (
+                "noise.mechanism"
+                if sim_noise_mechanism.is_mechanism(spec)
+                else "noise.top_n"
+            )
+            raise SimError(
+                f"measurement '{spec['name']}': '{key}' is not supported "
+                'with analysis_steps -- use the scalar analysis (kind "noise") '
+                "for per-device noise decomposition"
+            )
+    validate_noise_context(declared, step)
+
+
+def refuse_top_level_in_steps(spec: dict[str, Any]) -> None:
+    """Refuse a top-level ``noise`` declaration under ``analysis_steps[]``."""
+    if is_noise(spec):
+        raise SimError(
+            f"measurement {spec['name']!r}: declare a 'noise' measurement in a "
+            "noise step's measurements[]; with analysis_steps, a top-level "
+            "measurement is a derived expression ('expr')"
+        )
+
+
+def flatten_step_noise(
+    flat: dict[str, Any],
+    local: str,
+    log_key: str,
+    step: dict[str, Any],
+    index: int,
+) -> dict[str, Any]:
+    """Lower one step-scoped ``noise`` entry over its step's spectrum plot."""
+    sweep = (swept_range(step) or ("lin", 0.0, 0.0))[0]
+    plot = f"{{$klt_plot_{index}_spectrum}}"
+    prelude, expr = _lines(local, flat["noise"], sweep, plot=plot)
+    flat["expr"] = expr
+    flat["deck_lines"] = [
+        *prelude,
+        f"let {local} = {expr}",
+        f"let {log_key} = {local}",
+        f"print {log_key}",
+    ]
+    flat["spectrum_steps"] = [step["name"]]
+    return flat
+
+
 def lower_measurements(
     measurements_spec: list[dict[str, Any]], analysis: dict[str, Any]
 ) -> list[dict[str, Any]]:
@@ -259,20 +314,23 @@ def lower_measurements(
     return lowered
 
 
-def _lines(name: str, body: dict[str, Any], sweep: str) -> tuple[list[str], str]:
+def _lines(
+    name: str, body: dict[str, Any], sweep: str, plot: str = "noise1"
+) -> tuple[list[str], str]:
     p = f"__klt_nz_{name}_"
-    spectrum = f"noise1.{body['quantity']}_spectrum"
+    spectrum = f"{plot}.{body['quantity']}_spectrum"
+    freq = f"{plot}.frequency"
     prelude = [
-        f"let {p}n = length(noise1.frequency)",
-        f"let {p}f1 = noise1.frequency[0,{p}n-2]",
-        f"let {p}f2 = noise1.frequency[1,{p}n-1]",
+        f"let {p}n = length({freq})",
+        f"let {p}f1 = {freq}[0,{p}n-2]",
+        f"let {p}f2 = {freq}[1,{p}n-1]",
     ]
     if "at_hz" in body:
         hz = repr(float(body["at_hz"]))
         prelude += [
             f"let {p}s1 = {spectrum}[0,{p}n-2]",
             f"let {p}s2 = {spectrum}[1,{p}n-1]",
-            f"let {p}fm = vecmax(noise1.frequency)",
+            f"let {p}fm = vecmax({freq})",
             # The interval holding the point; the last one also owns fmax.
             f"let {p}m = ({p}f1 le {hz})*({hz} lt {p}f2)"
             f" + ({hz} ge {p}fm)*({p}f2 ge {p}fm)*({p}f1 lt {p}fm)",
