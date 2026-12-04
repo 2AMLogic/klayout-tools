@@ -838,8 +838,8 @@ when it names an off-host backend (`batch`/`remote`) it steps back to `local`
 for a single-unit run (one corner, or a `decks[]` list of one deck, does not
 repay a Spot boot), an
 `engine: "xyce"` request (the off-host toolchain pins ngspice), and
-`options.resume` — unless the output directory retains the state of a
-`batch` run, which the resume then continues on `batch`
+`options.resume`. A `batch` host default stays in effect when the request
+supports `batch` and the output directory retains state from a batch run
 ([#8915](https://github.com/2AMLogic/klayout-tools/issues/8915); see
 "Recovering from the same output directory" below). An explicit flag or
 request field is never overridden —
@@ -1346,19 +1346,21 @@ recovery command is the interrupted one plus `--resume`, for example
 `--backend` flag and no `request.backend`, the rerun resolves its backend
 from `$KLT_SIM_BACKEND` again, and the retained state decides where it runs:
 a `batch-shards.json`, `batch-receipt.json` or `batch-complete.json` in `-o`
-says the interrupted run was a `batch` run, so the resume keeps the host
-default's `batch`. It harvests the map, re-attaches through the receipt or
-re-reports the record, and dispatches only the outstanding units to the
-fleet — one unit left is dispatched there too — with or without
-`--wait-for-capacity`; a fully harvested map launches nothing. The report
-records `environment.backend` as
+says the interrupted run was a `batch` run. If the host default is `batch`
+and the request supports it, the resume harvests the map, re-attaches
+through the receipt or re-reports the record. It dispatches only the
+outstanding units to the fleet, even if just one unit remains, with or
+without `--wait-for-capacity`. A fully harvested map launches nothing.
+The report records `environment.backend` as
 `{"resolved": "batch", "source": "env", "requested": "batch"}`. Whether the
 retained state belongs to this request is still the batch readers' decision:
 state written for another request is refused with
 `resume_fingerprint_mismatch` or launched afresh, exactly as for an explicit
-`--backend batch`. An output directory without such an artifact — a local
-`checkpoint.json` alone — resumes on this host as before, and so does every
-run that names its backend explicitly. Before this change the resume stepped
+`--backend batch`. With only a local `checkpoint.json`, the host default
+steps back to `local`. A single-corner request with `netlist_overrides.subckt`
+also stays local because the rewritten includes live on the submitting host.
+An explicit `--backend` takes precedence over `request.backend`, and both
+take precedence over the host default. Before this change the resume stepped
 back to `local` before it looked at the directory, so `--wait-for-capacity`
 failed with `--wait-for-capacity requires backend 'batch' (got 'local')`,
 and without that flag the outstanding units ran on the submitting host.

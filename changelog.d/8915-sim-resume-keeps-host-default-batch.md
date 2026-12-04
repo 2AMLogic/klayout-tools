@@ -7,7 +7,7 @@
   exited 1 with `--wait-for-capacity requires backend 'batch' (got 'local')`,
   and the same command without that flag dispatched the outstanding units on
   the submitting host. A `batch-shards.json`, `batch-receipt.json` or
-  `batch-complete.json` in `-o` now keeps the resume on `batch`: it harvests
+  `batch-complete.json` in `-o` now keeps a batch-compatible resume on `batch`: it harvests
   the retained shard map, re-attaches through the receipt or re-reports the
   completion record, and dispatches only the outstanding units to the fleet,
   one unit left included. The report records `environment.backend` as

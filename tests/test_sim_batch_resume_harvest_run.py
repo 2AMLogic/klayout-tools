@@ -8,19 +8,17 @@ itself) to keep both modules under the per-file size ratchet."""
 from __future__ import annotations
 
 import json
-import subprocess
-import time
 from datetime import datetime
-from pathlib import Path
 
 import pytest
 
-from helpers.subprocess_fakes import _STUB_VERSION_BANNER, fake_completed
+from helpers.subprocess_fakes import _stub_subprocess_run, fake_completed
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from test_sim_batch import (
     _batch_request,
     _capture,
+    _Clock,
     _FakeRunner,
     _install_fake_batch_transport,
     _launches,
@@ -355,21 +353,21 @@ def test_checkpoint_only_resume_stays_local_under_a_batch_host_default(
             "corners": {"temperature_c": [-40, 27, 125]},
             "analysis": {"kind": "tran", "args": "1n 1u"},
             "measurements": [{"name": "v", "spice": ".meas tran v FIND v(out) AT=1u"}],
-            "options": {"resume": True, "wall_clock_budget_s": 0.05},
+            "options": {"resume": True, "wall_clock_budget_s": 1},
         },
     )
-    real_run = subprocess.run
+    _stub_subprocess_run(monkeypatch, log_text=_LOG)
+    stub_run = sim.subprocess.run
+    clock = _Clock()
+    monkeypatch.setattr(sim, "time", clock)
 
-    def slow_ngspice(cmd, **kwargs):
-        if "--version" in cmd:
-            return fake_completed(_STUB_VERSION_BANNER)
-        if "-o" not in cmd:
-            return real_run(cmd, **kwargs)
-        time.sleep(0.1)  # outlasts the budget, so the later corners are skipped
-        Path(cmd[cmd.index("-o") + 1]).write_text(_LOG)
-        return fake_completed("** ngspice-99\n")
+    def timed_run(cmd, **kwargs):
+        result = stub_run(cmd, **kwargs)
+        if "-o" in cmd:
+            clock.sleep(2)  # The first corner finishes after the budget expires.
+        return result
 
-    monkeypatch.setattr(sim.subprocess, "run", slow_ngspice)
+    monkeypatch.setattr(sim.subprocess, "run", timed_run)
     artifacts = tmp_path / "artifacts"
     first = sim.run_sim(str(path), artifacts_dir=str(artifacts))
     assert [c["status"] for c in first["corners"]] == ["pass", "error", "error"]

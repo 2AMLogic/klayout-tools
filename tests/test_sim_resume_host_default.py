@@ -13,6 +13,7 @@ test_sim_batch_receipt_closure.py and test_sim_batch_complete_resume.py.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -21,7 +22,9 @@ from klayout_tools import sim, sim_batch_complete
 from klayout_tools import sim_batch as sb
 from klayout_tools.sim import SimError
 from test_sim_batch import _launches
+from test_sim_batch_receipt_closure import _divider, _submitted_job
 from test_sim_batch_resume_harvest_run import _harvest_run_fixture
+from test_sim_subckt_override import _request as _override_request
 
 pytestmark = pytest.mark.usefixtures("bare_name_ngspice_resolution")
 
@@ -101,6 +104,38 @@ def test_env_selected_resume_refuses_a_map_written_for_another_request(
 
     assert error.value.code == "resume_fingerprint_mismatch"
     assert submitted == [] and len(_launches(runner)) == launches
+
+
+def test_env_selected_resume_keeps_subckt_override_local_with_a_batch_receipt(
+    tmp_path, monkeypatch
+):
+    runner, path, artifacts = _divider(tmp_path, monkeypatch, host_default=True)
+    _submitted_job(runner, path, artifacts)
+    assert (Path(artifacts) / sb.BATCH_RECEIPT_FILENAME).is_file()
+    _stub_subprocess_run(monkeypatch)
+    request = _override_request(tmp_path, batch=json.loads(path.read_text())["batch"])
+
+    report = sim.run_sim(request, resume=True, artifacts_dir=artifacts)
+
+    assert report["environment"]["backend"] == {
+        "resolved": "local",
+        "source": "env",
+        "requested": "batch",
+    }
+    assert report["environment"]["netlist_overrides"]["subckt"][0]["name"] == "big"
+    assert [corner["status"] for corner in report["corners"]] == ["pass"]
+    assert runner.calls == []
+
+
+def test_env_selected_resume_refuses_multi_corner_subckt_override_before_harvest(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv(sim.BACKEND_ENV, "batch")
+    request = _override_request(tmp_path, corners={"temperature_c": [10, 20]})
+    (tmp_path / sb.BATCH_SHARDS_FILENAME).write_text("{}")
+
+    with pytest.raises(SimError, match="this request has 2 corners"):
+        sim.run_sim(request, resume=True, artifacts_dir=str(tmp_path))
 
 
 def test_explicit_local_flag_resumes_on_host_despite_a_retained_map(

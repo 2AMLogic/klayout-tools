@@ -2643,6 +2643,9 @@ def _prepare_sim_request(
     backend = sim_batch_complete.resume_yield(
         backend, backend_from_host_default, resume, artifacts_dir
     )
+    backend = sim_subckt_override.resolve_host_default(
+        netlist_overrides_report, backend, backend_from_host_default, len(corner_points)
+    )
     # Issue #5492: that yield can land a run whose OSDI list was settled
     # off-host back on this host -- re-settle it against what executes.
     yielded_on_host = offhost_before_yield and backend not in OFFHOST_BACKENDS
@@ -2940,13 +2943,6 @@ def _run_sim_corners(
         else corner_points
     )
     fleet_hosts = sim_batch_resume.resume_hosts(hosts, corner_points, dispatch_points)
-    sim_subckt_override.refuse_on_host_default(
-        netlist_overrides_report,
-        backend_is_offhost=backend in OFFHOST_BACKENDS,
-        backend=backend,
-        backend_from_host_default=backend_from_host_default,
-        n_points=len(dispatch_points),
-    )
     # A single-unit run under a host default stays here: one corner does not
     # repay a Spot instance's minutes of boot ("probe one corner locally",
     # 2am#1004) -- unless it resumes a batch run, which stays off-host (#8915).
