@@ -307,24 +307,30 @@ def _record_def_net_refs(
         port_pins.setdefault(net, []).extend(ports)
 
 
-def _def_nets_section(text: str) -> tuple[list[str], int, bool]:
-    """The ``NETS`` section's body lines, its declared record count, and
+def _def_nets_section(
+    text: str, *, special: bool = False
+) -> tuple[list[str], int, bool] | None:
+    """The requested section's body lines, its declared record count, and
     whether an ``END NETS`` line closed it.
 
-    An absent section yields ``([], 0, False)``. A section the file's end
+    An absent section yields ``None``. A section the file's end
     cuts off before ``END NETS`` yields its remaining lines and ``False``,
     which the scanner reports as incomplete.
     """
+    begin = (
+        re.compile(r"^\s*SPECIALNETS\s+\d+\s*;\s*$") if special else _DEF_NETS_BEGIN_RE
+    )
+    finish = re.compile(r"^\s*END\s+SPECIALNETS\s*$") if special else _DEF_NETS_END_RE
     lines = text.splitlines()
     for index, line in enumerate(lines):
-        if not _DEF_NETS_BEGIN_RE.match(line):
+        if not begin.match(line):
             continue
         expected = int(line.split()[1].rstrip(";"))
         for end in range(index + 1, len(lines)):
-            if _DEF_NETS_END_RE.match(lines[end]):
+            if finish.match(lines[end]):
                 return lines[index + 1 : end], expected, True
         return lines[index + 1 :], expected, False
-    return [], 0, False
+    return None
 
 
 def _iter_def_net_records(
@@ -384,12 +390,15 @@ def _file_def_net_record(
     return well_formed
 
 
-def def_net_instance_pins(def_path: str) -> DefNetConnections:
+def def_net_instance_pins(
+    def_path: str, *, include_special: bool = False
+) -> DefNetConnections:
     """Read intended terminals from DEF NETS, preserving instance and port names.
 
     Only the prefix before the first + clause contains terminals. Subsequent
     coordinate tuples have the same shape. Routed signal and clock membership
     and completed section coverage are recorded for the physical route audit.
+    With include_special, also read explicit SPECIALNETS terminals.
     A missing or unreadable DEF returns an empty, incomplete mapping.
     """
     try:
@@ -401,13 +410,19 @@ def def_net_instance_pins(def_path: str) -> DefNetConnections:
     connections: dict[str, list[tuple[str, str]]] = {}
     port_pins: dict[str, list[str]] = {}
     result = DefNetConnections()
-    lines, expected, closed = _def_nets_section(text)
-    valid_records = True
-    records = 0
-    for net, body in _iter_def_net_records(lines, closed=closed):
-        records += 1
-        valid_records &= _file_def_net_record(result, connections, port_pins, net, body)
-    result.complete = closed and valid_records and records == expected
+    sections = [_def_nets_section(text)]
+    if include_special:
+        sections.append(_def_nets_section(text, special=True))
+    present = [section for section in sections if section is not None]
+    result.complete = bool(present)
+    for lines, expected, closed in present:
+        records = 0
+        for net, body in _iter_def_net_records(lines, closed=closed):
+            records += 1
+            result.complete &= _file_def_net_record(
+                result, connections, port_pins, net, body
+            )
+        result.complete &= closed and records == expected
     result.update({name: tuple(pairs) for name, pairs in connections.items()})
     result.port_pins = {name: tuple(pins) for name, pins in port_pins.items()}
     return result
