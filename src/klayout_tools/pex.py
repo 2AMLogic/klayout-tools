@@ -133,8 +133,8 @@ _PIN_COUNT_MISMATCH_RE = re.compile(
 #:   sim` request JSON testbenches, re-run schematic-side unmodified and
 #:   extracted-side with only their `.include`/`.inc` DUT line re-pointed.
 #: - ``"command"``: a caller-supplied command, run once per side with that
-#:   side's netlist path, printing a measurement document on stdout. See this
-#:   module's "Measuring with a caller-supplied command" docstring section.
+#:   side's netlist path, printing a measurement document on stdout. See
+#:   `docs/cli/pex.md`'s "Measuring with a caller-supplied command" section.
 MEASUREMENT_MODE_TESTBENCH = "testbench"
 MEASUREMENT_MODE_COMMAND = "command"
 MEASUREMENT_MODE_EXTRACT_ONLY = "extract-only"
