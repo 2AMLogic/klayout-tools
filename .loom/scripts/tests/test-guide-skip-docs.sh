@@ -37,7 +37,7 @@ first_stmt() {
 
 command -v jq >/dev/null 2>&1 || { echo "SKIP: jq not installed"; exit 0; }
 
-for copy in "defaults/.claude/commands/loom/guide.md" "defaults/.agents/skills/loom-guide/SKILL.md"; do
+for copy in "defaults/.claude/commands/loom/guide-documents.md" "defaults/.agents/skills/loom-guide-documents/SKILL.md"; do
     f="$REPO_ROOT/$copy"; echo "Copy: $copy"
     [[ -f "$f" ]] || { fail "$copy exists"; continue; }
 

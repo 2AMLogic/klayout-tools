@@ -17,7 +17,8 @@
 #   2. serialization — a second concurrent acquire is refused (busy) while
 #      the first holds the lock; only one of two truly concurrent,
 #      backgrounded acquire attempts wins (the actual race scenario, not
-#      just a sequential simulation of it).
+#      just a sequential simulation of it), and the lock stays exclusive
+#      under a non-atomic (uutils coreutils) mkdir on PATH (#14292).
 #   3. release is idempotent (safe even when the lock was never acquired).
 #   4. stale-lock recovery — a lock older than LOOM_DOCS_GUIDE_LOCK_STALE_SECS
 #      is reaped by the next acquire attempt, so a crashed tick can never
@@ -38,15 +39,15 @@ SCRIPTS_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO_ROOT="$(cd "$SCRIPTS_DIR/../.." && pwd)"
 
 LOCK_SH="$SCRIPTS_DIR/docs-guide-lock.sh"
-# guide.md is shipped (installed at .claude/commands/loom/guide.md), so
+# guide.md is shipped (installed at .claude/commands/loom/guide-documents.md), so
 # resolve it the way each layout actually lays it out: the installed path
 # first (consumer repos, and Loom's own dogfooded checkout), falling back
 # to the defaults/ source-tree path (a bare source checkout with no
 # .claude/commands/loom/ copy yet). See issue #6194 / #6241.
-if [[ -f "$REPO_ROOT/.claude/commands/loom/guide.md" ]]; then
-    GUIDE_MD="$REPO_ROOT/.claude/commands/loom/guide.md"
+if [[ -f "$REPO_ROOT/.claude/commands/loom/guide-documents.md" ]]; then
+    GUIDE_MD="$REPO_ROOT/.claude/commands/loom/guide-documents.md"
 else
-    GUIDE_MD="$REPO_ROOT/defaults/.claude/commands/loom/guide.md"
+    GUIDE_MD="$REPO_ROOT/defaults/.claude/commands/loom/guide-documents.md"
 fi
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/assert.sh"
@@ -163,9 +164,30 @@ race_attempt() {
     echo "$rc" > "$RESULTS_DIR/attempt-$id.rc"
 }
 
+# The resolved lock path attempt <id> recorded, or MISSING.
+race_resolved_path() {
+    local line
+    line="$(cat "$RESULTS_DIR/attempt-$1.path" 2>/dev/null || true)"
+    line="${line##*resolved-lock-path=}"
+    echo "${line:-MISSING}"
+}
+
 # Print everything needed to diagnose a Test 4 double-win / no-win (failure only).
 race_diagnostics() {
-    local id
+    local id rc1 rc2 fs mkdir_ver backend
+    # Summary FIRST, on one line: run-ci-suites.sh's failure excerpt keeps only
+    # the first FAIL line plus 3 lines of context, and on every hosted-runner
+    # #14292 recurrence that window cut this block off right after attempt 1's
+    # path. The whole comparison has to fit inside it to be readable from CI.
+    rc1="$(cat "$RESULTS_DIR/attempt-1.rc" 2>/dev/null || echo MISSING)"
+    rc2="$(cat "$RESULTS_DIR/attempt-2.rc" 2>/dev/null || echo MISSING)"
+    fs="$(stat -f -c %T "$SANDBOX_REPO" 2>/dev/null || stat -f %T "$SANDBOX_REPO" 2>/dev/null || echo unknown)"
+    mkdir_ver="$(mkdir --version 2>/dev/null | head -1 || true)"
+    backend=unknown
+    if source "$SCRIPTS_DIR/lib/atomic-mkdir.sh" 2>/dev/null; then
+        backend="$(loom_atomic_mkdir_backend 2>/dev/null || echo unknown)"
+    fi
+    echo "Test 4 summary (#14292): rc1=$rc1 rc2=$rc2 | lock1=$(race_resolved_path 1) | lock2=$(race_resolved_path 2) | fs=$fs | mkdir=${mkdir_ver:-unknown} | backend=$backend"
     echo "--- Test 4 diagnostics (#14292) ---"
     for id in 1 2; do
         echo "attempt $id rc=$(cat "$RESULTS_DIR/attempt-$id.rc" 2>/dev/null || echo MISSING)"
@@ -174,7 +196,7 @@ race_diagnostics() {
         sed 's/^/    /' "$RESULTS_DIR/attempt-$id.log" 2>/dev/null || echo "    MISSING"
     done
     echo "sandbox repo (pwd -P): $(cd "$SANDBOX_REPO" && pwd -P)"
-    echo "sandbox filesystem type: $(stat -f -c %T "$SANDBOX_REPO" 2>/dev/null || stat -f %T "$SANDBOX_REPO" 2>/dev/null || echo unknown)"
+    echo "sandbox filesystem type: $fs"
     echo "locks dir listing:"
     ls -la "$SANDBOX_REPO/.loom/locks" 2>&1 | sed 's/^/    /'
     echo "--- end Test 4 diagnostics ---"
@@ -362,6 +384,131 @@ assert_grep '[Ss][Aa][Mm][Ee]-[Hh][Oo][Ss][Tt]' "$LOCK_SH" \
     "docs-guide-lock.sh's header mentions same-host scope"
 assert_grep 'ZERO mutual exclusion across the fleet' "$LOCK_SH" \
     "docs-guide-lock.sh's header states it gives no cross-fleet protection"
+
+# --- Test 11: a non-atomic (uutils) mkdir on PATH cannot double-win (#14292) --
+# GitHub Actions' ubuntu-26.04 image ships uutils coreutils 0.10.0 as
+# /usr/bin/mkdir. Without -p it pre-checks path.exists() and then swallows
+# EEXIST when the path is a directory, so two concurrent `mkdir <lock>` calls
+# both exit 0 (38/200 two-racer trials measured on #15265). That double-won
+# Test 4 on every hosted-runner recurrence of #14292, and never on GNU
+# coreutils -- which is why the real race cannot be the regression test here.
+# The stub below reproduces the bug deterministically (a mkdir of an EXISTING
+# directory exits 0), so a sequential second acquire proves the lock no longer
+# depends on the PATH mkdir: docs-guide-lock.sh issues its lock mkdir through
+# lib/atomic-mkdir.sh (gnumkdir, else direct mkdir(2) via python3/perl).
+# Before the fix the script's bare `mkdir "$LOCK_PATH"` resolved to the stub
+# and the second acquire returned 0.
+echo ""
+echo "Test 11: a non-atomic (uutils) mkdir on PATH cannot double-win the lock (#14292)"
+
+REAL_BASH="$(command -v bash)"
+REAL_MKDIR="$(command -v gnumkdir 2>/dev/null || command -v mkdir)"
+STUB_ROOT="$SANDBOX/uutils-stubs"
+mkdir -p "$STUB_ROOT"
+
+# A mkdir that behaves like the broken uutils one: --version says so, `mkdir
+# -p` goes to the real binary, and a mkdir of an EXISTING directory exits 0.
+# Every non -p call is appended to <marker>, so a case can prove the lock
+# never went through it.
+make_uutils_stub() { # <bindir> <marker>
+    local stub="$1/mkdir"
+    mkdir -p "$1"
+    cat > "$stub" <<EOF
+#!$REAL_BASH
+if [[ "\${1:-}" == "--version" ]]; then echo "mkdir (uutils coreutils) 0.10.0"; exit 0; fi
+if [[ "\${1:-}" == "-p" ]]; then exec "$REAL_MKDIR" "\$@"; fi
+echo "called:\$*" >> "$2"
+"$REAL_MKDIR" "\$@" 2>/dev/null || [[ -d "\${!#}" ]]
+EOF
+    chmod +x "$stub"
+}
+
+# Control: the stub really is non-atomic (otherwise the cases below prove nothing).
+CONTROL="$STUB_ROOT/control"
+make_uutils_stub "$CONTROL" "$CONTROL/called.log"
+RC=0
+"$CONTROL/mkdir" "$CONTROL-target" && "$CONTROL/mkdir" "$CONTROL-target" || RC=$?
+if [[ "$RC" == "0" ]]; then
+    pass "control: the stub mkdir double-wins on an existing dir (the uutils bug)"
+else
+    fail "control: the stub mkdir refused an existing dir (rc=$RC) -- it does not model uutils, so the cases below prove nothing"
+fi
+
+# PATH that exposes the stub mkdir: prepended (gnu), or exclusive (nognu, so
+# a host's own gnumkdir cannot short-circuit the python3/perl fallback).
+stub_path() { # <bindir> <variant>
+    if [[ "$2" == "gnu" ]]; then echo "$1:$PATH"; else echo "$1"; fi
+}
+
+for variant in gnu nognu; do
+    REPO="$SANDBOX/uutils-repo-$variant"
+    mkdir -p "$REPO"
+    git init --quiet "$REPO"
+    FAKE_BIN="$STUB_ROOT/$variant"
+    MARKER="$FAKE_BIN/uutils-called.log"
+    make_uutils_stub "$FAKE_BIN" "$MARKER"
+    if [[ "$variant" == "gnu" ]]; then
+        printf '#!%s\nexec "%s" "$@"\n' "$REAL_BASH" "$REAL_MKDIR" > "$FAKE_BIN/gnumkdir"
+        chmod +x "$FAKE_BIN/gnumkdir"
+    else
+        # The script runs through `#!/usr/bin/env bash`, so bash itself must be
+        # on the exclusive PATH, next to every tool acquire/release call.
+        for tool in bash cat date dirname git python3 perl rm stat; do
+            tpath="$(command -v "$tool" 2>/dev/null || true)"
+            [[ -n "$tpath" ]] && ln -s "$tpath" "$FAKE_BIN/$tool"
+        done
+    fi
+    LOCK_DIR="$REPO/.loom/locks/docs-guide-lock"
+
+    # (a) A first acquire succeeds, and never through the broken mkdir.
+    RC=0
+    (cd "$REPO" && PATH="$(stub_path "$FAKE_BIN" "$variant")" "$LOCK_SH" acquire) >/dev/null 2>&1 || RC=$?
+    if [[ "$RC" == "0" && -d "$LOCK_DIR" ]]; then
+        pass "acquire succeeds under the uutils stub ($variant)"
+    else
+        fail "acquire under the uutils stub returned $RC, expected 0 with the lock dir present ($variant)"
+    fi
+    if [[ ! -e "$MARKER" ]]; then
+        pass "the lock mkdir bypassed the broken uutils mkdir ($variant)"
+    else
+        fail "the broken uutils mkdir was called for the lock ($variant): $(cat "$MARKER")"
+    fi
+
+    # (b) THE REGRESSION: a second acquire while held is refused. Under the
+    #     stub that is deterministic -- before the fix the bare mkdir returned 0.
+    RC=0
+    (cd "$REPO" && PATH="$(stub_path "$FAKE_BIN" "$variant")" "$LOCK_SH" acquire) >/dev/null 2>&1 || RC=$?
+    if [[ "$RC" == "1" ]]; then
+        pass "a second acquire while held is refused under the uutils stub ($variant) -- no double-win"
+    else
+        fail "second acquire under the uutils stub returned $RC, expected 1: the lock double-wins ($variant)"
+    fi
+
+    # (c) The stale-reap re-acquire site goes through the atomic backend too.
+    rm -f "$MARKER"
+    touch -t 202001010000 "$LOCK_DIR"
+    RC=0
+    OUT="$( (cd "$REPO" && PATH="$(stub_path "$FAKE_BIN" "$variant")" "$LOCK_SH" acquire) 2>&1 )" || RC=$?
+    if [[ "$RC" == "0" ]] && grep -q 'Reaping stale' <<<"$OUT"; then
+        pass "a stale lock is reaped and re-acquired under the uutils stub ($variant)"
+    else
+        fail "expected the stale lock to be reaped and re-acquired, got rc=$RC ($variant): $(sed $'s/\033\\[[0-9;]*m//g' <<<"$OUT" | tr '\n' ' ')"
+    fi
+    if [[ ! -e "$MARKER" ]]; then
+        pass "the stale-reap re-acquire bypassed the broken uutils mkdir ($variant)"
+    else
+        fail "the broken uutils mkdir was called by the stale-reap re-acquire ($variant): $(cat "$MARKER")"
+    fi
+
+    # (d) release never touches mkdir: still exits 0 and frees the lock.
+    RC=0
+    (cd "$REPO" && PATH="$(stub_path "$FAKE_BIN" "$variant")" "$LOCK_SH" release) >/dev/null 2>&1 || RC=$?
+    if [[ "$RC" == "0" && ! -d "$LOCK_DIR" ]]; then
+        pass "release under the uutils stub exits 0 and frees the lock ($variant)"
+    else
+        fail "release under the uutils stub returned $RC with the lock dir present=$([[ -d "$LOCK_DIR" ]] && echo yes || echo no) ($variant)"
+    fi
+done
 
 # ---------------------------------------------------------------------------
 echo ""

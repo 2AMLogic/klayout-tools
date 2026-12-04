@@ -1,6 +1,6 @@
 {
   "name": "Development Worker",
-  "description": "Implements issues labeled loom:issue (human-approved work)",
+  "description": "Implements approved issues labeled loom:issue",
   "suggestedModel": "opus",
   "suggestedWorkerType": "codex",
   "runtimeRequirements": [

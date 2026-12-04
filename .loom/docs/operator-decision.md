@@ -142,8 +142,10 @@ client attests ("Confirming from an attended chat session" below), or, since
    stood after that edit), and the digests bind to that exact text, so
    `resolve` and `premise-check` cannot disagree (#15108). The recovered
    version's editor must be one the trust policy believes (the daemon
-   identity, a trusted commenter or the operator); otherwise the refusal
-   names the editor. A body that still HAS a block, however it fails to parse,
+   identity, a trusted commenter, the operator, or a typed-human editor
+   whose live repository permission is `write`, `maintain` or `admin`);
+   an editor with lesser permission, a bot, or a failed permission lookup
+   is refused (fail closed), and the refusal names the editor. A body that still HAS a block, however it fails to parse,
    never falls back; a history with no recoverable block refuses and names
    the fix: re-publish the decision with `apply`;
 2. **re-reads the issue** and refuses (exit `1`) if the decision or the

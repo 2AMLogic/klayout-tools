@@ -48,6 +48,19 @@
 # to run a little later — never a re-run of this command, whose dedupe read
 # would be just as blind and would post a duplicate verdict comment.
 #
+# RUNTIME RECORD (#16709): every verdict comment also carries
+#
+#     <!-- loom:verdict-runtime runtime=<LOOM_RUNTIME> session=<LOOM_SWEEP_ID> -->
+#
+# appended here beside the verdict marker (a separate line: the verdict
+# marker's shape is matched byte-for-byte by its readers and stays unchanged).
+# A value that is unset or not a plain token is written `unknown`. A body that
+# already carries a runtime line is refused (exit 2): only this script writes
+# it. `loom-daemon forge verdict-proof` reads these back to tell whether two
+# different runtimes approved the same head (the protected-merge evidence of
+# #16708). A same-head approval from a different, known runtime is not
+# deduped as a repeat; the ordinary single-Judge path is otherwise unchanged.
+#
 # What this script deliberately does NOT do: decide FRESH/STALE/
 # UNVERIFIABLE — that reasoning, and the marker FORMAT it depends on, stays
 # single-sourced in verdict-staleness-guard.sh; this script's job is only to
@@ -304,6 +317,11 @@ if [[ -n "$BODY_FILE" ]]; then
 fi
 
 [[ -n "$BODY" ]] || { echo "post-verdict.sh: --body or --body-file is required (and must be non-empty)" >&2; exit 2; }
+# #16709: the runtime record is the script's to write, never the body's.
+if [[ "$BODY" == *"<!-- loom:verdict-runtime"* ]]; then
+  echo "post-verdict.sh: refusing to post: the body carries a loom:verdict-runtime line; this script appends the runtime record itself (#16709). Remove it and retry." >&2
+  exit 2
+fi
 # Is the body a rationale at all? (#9258) `gh pr comment --body @path` / `--body
 # @-` post the literal string (PR #4457 lost a review that way; #9258 merged on an
 # approval whose whole body was `@-`). The Bash guard matches literal command text
@@ -615,9 +633,17 @@ fi
 # Per-call token (#10581): lets verdict-reconcile find THIS caller's comment among
 # identical concurrent ones; cleared below when the gate dedupes (nothing posted).
 NONCE="$(date +%s%N)-$$-$RANDOM"
+# #16709: which runtime, in which session, rendered this verdict. The daemon
+# pins LOOM_RUNTIME on a dispatched session and LOOM_SWEEP_ID names it; an
+# unset or malformed value is recorded as `unknown` (never attributable).
+verdict_runtime_token() {
+  if [[ "$1" =~ ^[A-Za-z0-9._:-]{1,128}$ ]]; then printf '%s' "$1"; else printf 'unknown'; fi
+}
+RUNTIME_MARKER="<!-- loom:verdict-runtime runtime=$(verdict_runtime_token "${LOOM_RUNTIME:-}") session=$(verdict_runtime_token "${LOOM_SWEEP_ID:-}") -->"
 FULL_BODY="$FULL_BODY
 
 <!-- loom:verdict-nonce=$NONCE -->
+$RUNTIME_MARKER
 <!-- loom:verdict-sha sha=$SHA verdict=$VERDICT -->"
 
 # Loom writes only to repos it manages (#9548): vet the target, then name it

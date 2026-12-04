@@ -152,11 +152,27 @@ OUT_OF_BAND_PHRASES=(
     'manually confirm'
 )
 
+# ONE whole-item exemption from that vocabulary (#16385). An item whose entire
+# text -- after bullet/checkbox stripping, case-folding and removing ` * _
+# emphasis characters -- is exactly `out-of-band: none; all criteria are
+# ci-checkable` (optional `,`/`.`/`;` after `none`, optional trailing `.`)
+# DECLARES the absence of out-of-band checks and is classified CI-checkable.
+# Without this the group-4 phrase `out-of-band` matched it, and Champion held
+# the close on a fully CI-verified issue (kicad-tools #10971). Anchored and
+# whole-item on purpose: any additional text in the same item, and any other
+# phrasing of "none", still goes through the vocabulary unchanged.
+OUT_OF_BAND_NONE_RE='^out-of-band:[[:space:]]*none([,.;][[:space:]]*|[[:space:]]+)all[[:space:]]+criteria[[:space:]]+are[[:space:]]+ci-checkable\.?$'
+
 # Print the FIRST matching phrase for a criterion, or nothing. Case-insensitive;
-# iterates OUT_OF_BAND_PHRASES in declared order for determinism.
+# iterates OUT_OF_BAND_PHRASES in declared order for determinism. A whole-item
+# `out-of-band: none` declaration (OUT_OF_BAND_NONE_RE) matches nothing.
 _ac_out_of_band_phrase_match() {
-    local item="$1" phrase lower_item
+    local item="$1" phrase lower_item norm
     lower_item="$(printf '%s' "$item" | tr '[:upper:]' '[:lower:]')"
+    norm="$(printf '%s' "$lower_item" | tr -d '`*_')"
+    if [[ "$norm" =~ $OUT_OF_BAND_NONE_RE ]]; then
+        return 1
+    fi
     for phrase in "${OUT_OF_BAND_PHRASES[@]}"; do
         if printf '%s' "$lower_item" | grep -qE -- "(^|[^a-z0-9])${phrase}"; then
             printf '%s' "$phrase"

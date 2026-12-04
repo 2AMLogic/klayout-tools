@@ -10,7 +10,7 @@
 #
 # Why this exists
 # ----------------
-# guide.md's Document Maintenance Step 1 used to be a plain check-then-act:
+# guide-documents.md's Document Maintenance Step 1 used to be a plain check-then-act:
 # query for an open `docs/guide-update*` PR, and if none is open, proceed
 # through docs-worktree.sh (which resets a SINGLE shared worktree slot),
 # write the docs, and `gh pr create`. Two Guide ticks starting within the same
@@ -31,14 +31,15 @@
 # .loom/locks/docs-guide-lock/ — the same primitive worktree.sh's
 # worktree-add lock and lib/build-slot.sh use (`flock` is not available on
 # stock macOS, so `mkdir` is the only portable atomic filesystem op we can
-# rely on).
+# rely on), issued through lib/atomic-mkdir.sh so uutils coreutils on Ubuntu
+# 26.04 (GitHub-hosted runners) cannot double-grant (#14292).
 #
 # Staleness is AGE-based only, deliberately NOT PID-liveness (unlike
 # worktree.sh's lock). worktree.sh's lock is held by one continuously running
 # `worktree.sh` process for the duration of a single `git worktree add`, so
 # checking whether that PID is still alive is a meaningful staleness signal.
 # This lock is different: the Guide's Document Maintenance phase is a role
-# PROMPT (defaults/.claude/commands/loom/guide.md) that an agent executes as a
+# PROMPT (defaults/.claude/commands/loom/guide-documents.md) that an agent executes as a
 # sequence of separate Bash tool-call subprocesses (interleaved with Edit tool
 # calls to write the docs) across one turn — there is no single process alive
 # for the whole Step-1-through-Step-5 window. The PID recorded by the
@@ -80,7 +81,7 @@
 # host. Do NOT assume acquiring this lock guarantees you are the only Guide
 # tick in flight fleet-wide -- it only guarantees that for THIS host.
 #
-# The cross-host gap is closed separately, in guide.md's create_docs_pr()
+# The cross-host gap is closed separately, in guide-documents.md's create_docs_pr()
 # (Step 5): an immediate re-check of the open-docs-PR search right before
 # `gh pr create`, using an uncached `gh` call so a PR opened moments earlier
 # by another host is never masked by gh-cached's read TTL. That shrinks the
@@ -88,7 +89,7 @@
 # window) down to "the gap between that recheck and `gh pr create`" -- the
 # same narrowing tactic Judge/Champion's Verdict-Time CAS Recheck uses for
 # the analogous PR-label race, not a hard fleet-wide guarantee. See
-# guide.md's Step 1 and Step 5 comments for the full mechanism.
+# guide-documents.md's Step 1 and Step 5 comments for the full mechanism.
 
 set -euo pipefail
 
@@ -119,7 +120,7 @@ Commands:
   status    Exit 0 if the lock is currently held and not stale, 1 otherwise.
   age       Print the age (whole seconds) of the currently-held lock to
             stdout and exit 0, or print nothing and exit 1 if the lock is
-            not held. Used by guide.md to compute a Document Maintenance
+            not held. Used by guide-documents.md to compute a Document Maintenance
             phase-duration proxy for guide-docs-telemetry.sh (issue #6136) --
             staleness does not affect this, it reports raw elapsed time.
 
@@ -177,16 +178,28 @@ _lock_is_stale() {
     (( $(_lock_age_secs "$LOCK_PATH") > LOOM_DOCS_GUIDE_LOCK_STALE_SECS ))
 }
 
+# Atomic mkdir for the lock (#14292): a bare `mkdir` is not mutual exclusion on
+# uutils coreutils (Ubuntu 26.04's /usr/bin/mkdir swallows EEXIST under a
+# race, so two concurrent acquires can both win). Defensive like worktree.sh's
+# source: a partially-resynced .loom/ with no lib/atomic-mkdir.sh degrades to
+# plain mkdir (the pre-#14292 behaviour, atomic on GNU coreutils), never
+# breaks acquire or the always-exit-0 release.
+# shellcheck source=lib/atomic-mkdir.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/atomic-mkdir.sh" 2>/dev/null || true
+if ! declare -F loom_atomic_mkdir >/dev/null; then
+    loom_atomic_mkdir() { mkdir "$1" 2>/dev/null; }
+fi
+
 case "$CMD" in
     acquire)
         mkdir -p "$LOCKS_DIR" 2>/dev/null || true
 
-        if mkdir "$LOCK_PATH" 2>/dev/null; then
+        if loom_atomic_mkdir "$LOCK_PATH"; then
             : # acquired on the first try
         elif _lock_is_stale; then
             print_info "Reaping stale docs-guide lock (age > ${LOOM_DOCS_GUIDE_LOCK_STALE_SECS}s) — a prior tick likely crashed mid-phase"
             rm -rf "$LOCK_PATH" 2>/dev/null || true
-            if ! mkdir "$LOCK_PATH" 2>/dev/null; then
+            if ! loom_atomic_mkdir "$LOCK_PATH"; then
                 print_info "Lost the race to re-acquire after reaping — another tick got there first"
                 exit 1
             fi

@@ -52,8 +52,10 @@ and any UUID; never guess, and never change readiness or strand otherwise
 complete curation over them. The workspace root must be the main checkout
 monitored by the daemon.
 
-The command fetches the current body and rejects missing, malformed, duplicate
-or invalid points markers; backticks and fenced examples do not count. On
+The command reads the current issue and trusted comments. The newest trusted
+comment with a points marker takes precedence over a trusted issue body.
+Missing or invalid points in the winning source cause a refusal. Backticks
+and fenced examples do not count. On
 fetch/validation failure, keep the curation claim and retry or report the
 failure. Retrying is safe: it resolves the points again and re-applies the
 labels idempotently.

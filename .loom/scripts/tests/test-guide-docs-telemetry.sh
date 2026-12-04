@@ -38,7 +38,7 @@ REPO_ROOT="$(cd "$SCRIPTS_DIR/../.." && pwd)"
 
 TELEMETRY_SH="$SCRIPTS_DIR/guide-docs-telemetry.sh"
 LOCK_SH="$SCRIPTS_DIR/docs-guide-lock.sh"
-GUIDE_MD="$REPO_ROOT/defaults/.claude/commands/loom/guide.md"
+GUIDE_MD="$REPO_ROOT/defaults/.claude/commands/loom/guide-documents.md"
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/assert.sh"
 

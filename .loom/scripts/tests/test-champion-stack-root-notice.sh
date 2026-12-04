@@ -82,7 +82,10 @@ assert_lacks "$HELPER_BODY" 'issue edit' "the helper never edits an issue"
 assert_lacks "$HELPER_BODY" '--release-hold' "the helper never offers a release"
 assert_lacks "$HELPER_BODY" 'auto-merge-ok' "the helper never offers an override label"
 
-WORK=$(mktemp -d)
+# Canonical: on macOS mktemp answers under /var, a symlink to /private/var, and
+# the hermetic check below compares against what `readlink -f` resolves to.
+WORK=$(mktemp -d) || exit 1
+WORK=$(cd "$WORK" && pwd -P) || exit 1
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/.loom/scripts"
 cat >"$WORK/.loom/scripts/post-comment.sh" <<'EOF'

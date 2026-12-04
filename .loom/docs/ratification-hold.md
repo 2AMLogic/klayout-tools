@@ -53,7 +53,30 @@ or deferral. A denial or deferral in a numbered list also keeps the hold. The
 period in `1.` can introduce a list item governed by a condition above it.
 Each changed file is evaluated independently.
 
-A held PR that goes CONFLICTING is served by Doctor, hold intact (#13505): Doctor resolves and pushes, leaves `loom:blocked` and `loom:pr` on, and Judge re-reviews the new head; the operator then ratifies a clean head.
+A held PR that goes CONFLICTING is served by Doctor, hold intact (#13505): Doctor resolves and pushes, leaves `loom:blocked` and `loom:pr` on, and Judge re-reviews the new head; the keys (or the operator) then ratify the clean head.
+
+## The keys ratify; the operator vetoes after (#16711)
+
+Operator ruling 2026-12-03 (#16708): "I feel like we are overbuilding operator
+gates. … The system has to scale without so much involvement from the
+operator." The EE and market reviewer keys are now enough to ratify by merge.
+When both trusted keys approve the PR's **current head**, the verb answers
+`action=keys` (`keys=pass`) and the tick posts the ordinary
+`ratification-release-respected` marker with a
+`<!-- champion:ratification-keys-pass head=<sha> -->` line, then continues to
+the other criteria — for a new PR and one already held alike. The release
+reuses the existing marker on purpose: every reader of the released state
+(`standing_hold`, `merge-pr.sh`, the merge-queue clear gate, Doctor's and the
+digest's selectors) already honours it, so nothing else had to learn a new
+marker; the extra line tells a keys' release from a person's when auditing.
+
+What still holds: a missing, negative, untrusted or stale key (a push moves
+the head off the keys), an unreadable candidate file, and any **other**
+standing hold on the same PR — a merge-risk or critical-file hold (a
+permission increase, a kept-set change) is not waived by the keys. The
+operator's control moves after the merge: a 24-hour veto from the forge's
+merge timestamp, exercised by revert or by reopening the decision
+([`ratification-lane.md` § The post-merge veto](ratification-lane.md#the-post-merge-veto)).
 
 ## Why it is distinct from the critical-file hold
 
@@ -65,16 +88,17 @@ need no change), two deliberate differences:
    this hold is evaluated outside it, so no `champion.standingAuthorizations`
    class (any flag combination) applies. The #12950 self-release path skips it
    because it keys on the merge-risk hold's marker, not this one.
-2. **Release is a person's comment, not label absence.** The critical-file hold
-   treats a hand-removed `loom:blocked` as the release (#9016). Here the
-   operator must *act*, so a removed label is re-asserted by the next tick, and
-   only a trusted non-bot, non-Champion comment opening with `clear the hold —`
+2. **Release is the keys or a person's comment, not label absence.** The
+   critical-file hold treats a hand-removed `loom:blocked` as the release
+   (#9016). Here a removed label is re-asserted by the next tick, and only the
+   two approving keys at the head (#16711) or a trusted non-bot, non-Champion
+   comment opening with `clear the hold —`
    (the #12599 trusted-person rule; narrower than `merge-risk`'s phrases:
    `merge anyway` / `ok to merge` do not release a ratification) ends it.
 
 A release is scoped to a head. A later push that still declares ratification
-re-arms the hold: the text the operator released may not be the text now on the
-PR. The re-arm is a fresh hold notice recording the new head (#14833) — the
+re-arms the hold: the text the keys or the operator released may not be the
+text now on the PR. The re-arm is a fresh hold notice recording the new head (#14833) — the
 quiet `stands` answer is given only at the head the standing notice records —
 so the `champion:hold-state` marker that `merge-pr.sh --release-hold` reads
 never names a head the hold has moved off.

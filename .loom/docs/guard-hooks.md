@@ -13,6 +13,7 @@ see "Config tiers" below); the operating-core guides (`CLAUDE.md` and
 - [The Ungated Denial Floor](#the-ungated-denial-floor)
 - [Ask-Tier Composition (#7795)](#ask-tier-composition-7795)
 - [Credential content scan on commit and push (#9133)](#credential-content-scan-on-commit-and-push-9133)
+- [Failed command masker deny (`loom:masker-failed`, #16267)](#failed-command-masker-deny-loommasker-failed-16267)
 - [Per-role tool restriction (#8256)](#per-role-tool-restriction-8256)
 - [`loom-daemon guards status` and toggle messages (#10434)](#loom-daemon-guards-status-and-toggle-messages-10434)
 - [Custom Guard Hooks](#custom-guard-hooks)
@@ -195,6 +196,16 @@ outside that array for parsing reasons:
 | Container mass destruction | `docker system prune` | `ALWAYS_BLOCK_PATTERNS` |
 | System lifecycle | `halt` / `reboot` / `poweroff` / `shutdown` / `init 0` / `init 6` as a segment's **command word** | segment-parsed `lifecycle_or_cloud_reason()` — command-word anchored so it does not fire inside prose (#3584) |
 | Literal-`@path` comment data loss | `gh pr/issue comment --body @path` or `--body @-` (stdin spelling, #9258; only `gh api -F body=@-` reads stdin), the correlated shell-variable form, and `gh api … -f body=@path`/`=@-` (#4523, #4601) | raw-`$COMMAND` checks below the array |
+| Failed command masker | any non-blank command whose masked copy comes back empty, because the hook's own `awk` failed (tag `loom:masker-failed`) | `guard-loom-workflow.sh`, the other Bash guard — not an `ALWAYS_BLOCK_PATTERNS` entry; see "Failed command masker deny" below |
+
+**The last row is a different kind of member.** It is not a command shape, and
+it is not in `guard-destructive-generic.sh`. `guard-loom-workflow.sh` masks
+every command with `awk` before its checks read it, and when the masking passes
+return nothing for a non-blank command it denies instead of letting those
+checks read an empty command and allow. It is listed here for the one property
+it shares with the rest of the floor — no config value and no env var turns it
+off. The full entry is [Failed command masker deny (`loom:masker-failed`)](#failed-command-masker-deny-loommasker-failed-16267),
+below.
 
 **What is deliberately NOT in the floor** — and why that is the right line:
 
@@ -357,27 +368,29 @@ wins:
 | 1 | `.loom/hooks/<name>` is executable | exec it (unchanged fast path) |
 | 2 | Not a Loom workspace | exit 0, **silently** (unchanged) |
 | 3 | Present but **not executable** | run it via `bash <path>` (which needs only read permission) and report — **zero lost coverage** |
-| 4 | No per-repo copy, machine-level copy available | run the machine copy, or stand down quietly if the user-scope entry already wires it (never both — no double-reporting) |
-| 5 | Nothing anywhere | `PreToolUse` → **DENY**; other events → report loudly and allow (they have no deny channel) |
+| 4 | `.loom/hooks` is a **dangling symlink** (a linked install whose target is gone, #16394) | report it naming the missing target; `PreToolUse` → **DENY** — a link to a missing install is a broken install, not an opt-out |
+| 5 | No per-repo copy, machine-level copy available | run the machine copy, or stand down quietly if the user-scope entry already wires it (never both — no double-reporting) |
+| 6 | Nothing anywhere | `PreToolUse` → **DENY**; other events → report loudly and allow (they have no deny channel) |
 
-**Rung 5 is fail-closed, and that was a deliberate choice.** Three reasons:
+Rungs 4 and 6 are fail-closed (the inline fallback in `.claude/settings.json` carries the same gate), and that was a deliberate choice. Three reasons:
 ADR-0016 already states the principle for this surface ("'I don't understand
 this command' never falls through to an allow"), and "I have no guard to ask" is
 strictly weaker evidence than "I asked and could not classify"; the usual
-objection — fail-closed can wedge a workspace — is answered by rungs 3 and 4,
+objection — fail-closed can wedge a workspace — is answered by rungs 3 and 5,
 which remove both recoverable breakages (a lost `+x`, a migrated copy-free repo)
 from the deny path entirely, leaving only a genuinely absent guard; and a silent
 allow is unfalsifiable where a deny is self-reporting, naming the missing path
 and the repair command.
 
 Escape hatch: **`LOOM_GUARD_WIRING_FAILOPEN=1`** in the session's environment
-downgrades rung 5's deny to the same loud warn-and-allow. It is deliberately an
+downgrades the rung 4 and rung 6 denies to the same loud warn-and-allow. It is
+deliberately an
 environment variable and **not** a `guards.*` config key — a config key lives in
 a committed file, so one PR could restore the silent-allow hole for everyone,
 which is the exact failure this closes. Setting an env var on the session's own
 process is an operator act, not a repository change.
 
-Both channels always fire together in rungs 3-5: stderr (a human watching the
+Both channels always fire together in rungs 3-6: stderr (a human watching the
 session sees it immediately) **and** `.loom/logs/hook-errors.log` (a headless
 sweep leaves evidence behind). "No signal at all" was the bug; one channel would
 not be a fix.
@@ -387,7 +400,9 @@ case where the launcher **itself** has not been installed yet — it execs the
 hook directly (and via `bash` if the executable bit is missing), so a host whose
 `.loom/hooks/` lags this change keeps working exactly as before rather than
 bricking. Only when neither the launcher nor the hook is present, in a repo that
-does carry a `.loom/hooks/` directory, does the inline fallback emit the deny.
+does carry a `.loom/hooks/` entry — a directory, or a symlink whose target is
+missing (#16394) — does the inline fallback emit the deny; a workspace with no
+`.loom/hooks/` entry at all is not a Loom workspace and allows silently.
 
 **Check it before an agent runs, not after:**
 
@@ -498,7 +513,7 @@ It runs in three places, with one pattern list:
 
 | Where | Mode | Covers |
 |---|---|---|
-| `guard-loom-workflow.sh` (PreToolUse, every Loom repo) | `--for-command` | `git … commit`: everything the command could stage, including untracked files, since the hook runs before the command's own `git add`. `git … push`: every commit no remote-tracking ref has. |
+| `guard-loom-workflow.sh` (PreToolUse, every Loom repo, tag `loom:secret-scan`) | `--for-command` | `git … commit`: everything the command could stage, including untracked files, since the hook runs before the command's own `git add`. `git … push`: every commit no remote-tracking ref has. |
 | `.githooks/pre-commit`, `.githooks/pre-push` (this repo) | `--staged`, `--pre-push` | Commits made outside a Claude session. Needs `core.hooksPath=.githooks`. |
 | CI `Daemon Checks` → `Secret Scan` | `--range <base>..<head>` | Every PR, and every push to `main`, including one that bypassed the PR rules. |
 
@@ -513,6 +528,94 @@ guard allow, like every other unavailable check.
 A synthetic fixture that trips it goes in `.loom/secret-scan-allow`, one
 fingerprint per line with a reason. Never list a real credential there: remove
 it, and rotate it, since anything pushed to a public remote is disclosed.
+
+## Failed command masker deny (`loom:masker-failed`, #16267)
+
+Before it checks a command, `guard-loom-workflow.sh` builds a masked copy of
+it: five `awk` passes that blank out the parts that cannot execute (heredoc
+bodies, the values of text-carrying flags such as `--body` and `-m`, the
+quoted arguments of non-executing commands such as `grep`, `for`-loop item
+lists). The merge-redirect fallback, the secret scan and the cargo target-dir
+scan all read that copy. A pass only ever blanks data spans in a copy of the
+command, so none of them can turn non-blank text into an empty string. An
+empty copy therefore means a pass has exited without its output: the `awk`
+rejected a construct in the hook, was killed, or ran out of memory. Every
+check that reads an empty copy would allow, so the hook **denies instead** and
+names the cause:
+
+```text
+BLOCKED [masker-failed]: the command-masking passes of this hook produced no output for a non-blank command, so the masked copy every later check reads is empty and nothing here can be proven safe. Most likely the awk on this host rejected a construct in the hook (exit without output); the command is denied rather than allowed unchecked (#16267).
+```
+
+The command itself is not the problem. This is the first deny or ask the hook
+can emit, so while the `awk` is broken **every** Bash command in a Loom repo is
+denied with this one message — not only `gh`-shaped ones. A blank command is
+never denied. Before #16310 the same failure ended the hook with exit 0 and no
+decision, which reads as allow.
+
+**No toggle, on purpose.** No `guards.*` key and no `LOOM_*` environment
+variable governs this deny. An off switch would be the unchecked allow it
+exists to prevent, so the only way past it is a working `awk`. With the
+decision log on (§ "Decision Telemetry Log"), each fire is one row with
+`"pattern":"loom:masker-failed"` and `"tier":"catastrophic"`.
+
+**Identify the `awk`.** The hook calls bare `awk`, so the binary that matters
+is the first `awk` on the `PATH` of the session it guards:
+
+```bash
+command -v awk                    # the path the hook resolves
+readlink -f "$(command -v awk)"   # the binary behind an `alternatives` symlink
+awk --version 2>&1 | head -n 1    # version line, where the binary has one
+```
+
+The first two lines ask nothing of `awk`, so they work on a host whose `awk`
+rejects `--version` (busybox's does), and the resolved path already tells
+`gawk`, `mawk` and `busybox` apart. To reproduce the deny, run the following
+from the affected workspace's **main checkout root**, using the session's
+`PATH` and Loom environment. A wired project copy takes precedence. With
+user-scope wiring, the daemon's hooks directory takes precedence over the
+machine checkout when it contains the executable.
+
+```bash
+name=guard-loom-workflow.sh
+if [ -r ".loom/hooks/$name" ] && grep -Fq ".loom/hooks/$name" .claude/settings.json 2>/dev/null; then
+    hook="$PWD/.loom/hooks/$name"
+elif [ -n "${LOOM_HOOKS_HOME:-}" ] && [ -x "$LOOM_HOOKS_HOME/defaults/hooks/$name" ]; then
+    hook="$LOOM_HOOKS_HOME/defaults/hooks/$name"
+else
+    hook="${LOOM_HOME:-$HOME/.local/share/loom}/defaults/hooks/$name"
+fi
+
+printf 'Testing %s\n' "$hook"
+if grep -Fq '"loom:masker-failed"' "$hook"; then
+    printf '%s\n' '{"tool_input":{"command":"echo hi"}}' | LOOM_PROJECT_ROOT="$PWD" bash "$hook"
+else
+    printf 'Cannot verify the masker deny in %s. Check the hook path and installed version.\n' "$hook" >&2
+fi
+```
+
+A copy from before #16310 lacks the deny and cannot diagnose this failure.
+On a copy with the check, `BLOCKED [masker-failed]` confirms the failure.
+If `awk` prints an error on stderr, include it in the report. Silence after
+the path means this input did not reproduce the deny in that environment.
+
+**Repair.** Make an `awk` that parses the hook the first `awk` on that `PATH`
+— GNU awk (`gawk`) is the baseline the hook is written against — by
+installing it and reordering `PATH`, or by repointing the system's `awk`
+(`update-alternatives` on Debian/Ubuntu). A `PATH` change reaches the hook
+only through a new session: the hook is a separate process that inherits
+`PATH` from the session that launched it, so a profile change made later does
+not reach a running one. No Loom file needs editing. If the resolved binary is
+already a current `gawk` and the deny still fires, that is a Loom defect, not
+a host one: file it with the output of the three commands above and the `awk:`
+error text.
+
+**Not the same as `masker-failed`.** `guard-destructive-generic.sh` has its
+own fail-closed deny with the bracket label `[masker-failed]`, tagged
+`masker-failed` without the `loom:` prefix (#16331). Its reason starts "an awk
+pass of this hook"; this one starts "the command-masking passes". That one is
+listed in [`guard-scan-contracts.md`](guard-scan-contracts.md) ("`deny`
+tier").
 
 ## Per-role tool restriction (#8256)
 
@@ -547,8 +650,10 @@ loom-daemon role-tool-policy check [ROLE] --roles-dir <dir> --workspace <dir> --
 `ROLE` defaults to `$LOOM_ROLE`, with the daemon dispatch aliases resolved
 (`sweep-lifecycle` and `development-worker` map to builder, `pr-fixer` to
 doctor). Exit 0 allows. Exit 1 denies, with a reason on stdout that starts
-`BLOCKED [role-tool-policy]`. The matcher is a small shell lexer in
-`loom-daemon/src/role_tool_policy/command_match.rs`, unit-tested per capability:
+`BLOCKED [role-tool-policy]`; `guard-loom-workflow.sh` carries that verdict as
+a Bash PreToolUse denial (tag `loom:role-tool-policy`). The matcher is a small
+shell lexer in `loom-daemon/src/role_tool_policy/command_match.rs`,
+unit-tested per capability:
 
 | Capability | Denied when |
 |---|---|
@@ -1321,11 +1426,12 @@ cannot expand what a known target is permitted to do.
 
 **Which shapes resolve same-command, and which stay genuinely ambiguous**
 (from ADR-0016's "Ambiguity behavior (fail-closed, no exceptions)" table —
-`docs/adr/0016-write-target-confinement-approach.md`):
+`docs/adr/0016-write-target-confinement-approach.md`, as amended 2026-12-02 by
+#15453):
 
 | Ambiguity | Behavior | Basis |
 |---|---|---|
-| Nested loops, loop-bound variables at all, shadowed loop names, multiple bindings via a loop construct | **Deny.** No loop-based binding inference exists in this design — never reintroduced. A bare `$VAR` write target with no same-command *literal assignment* is unresolved regardless of any surrounding loop. | Structural: the inference category that would resolve this does not exist. |
+| Nested loops, loop-bound variables at all, shadowed loop names, multiple bindings via a loop construct | **Deny** for every `$VAR`-rooted or directory-bearing path, and whenever any whole-command binding is non-literal, `/`-bearing, or a `.`/`..` component, any suffix carries `/` or `..`, or `ln` appears in the command — **except** the narrow `/tmp` scratch-loop leaf exception below (#12285, ratified by ADR-0016's 2026-12-02 amendment, #15453). Root/directory path inference and `do...done` body-boundary scanning remain permanently barred; `resolve_var()` itself never resolves loop bindings. | `wt_write_tmp_cwd_loop_var_safe()` checks bindings across the whole command. Its segment numbers establish order only within a single input line. |
 | Unresolvable reassignment: command substitution (`$(...)`, backticks), `read`, a chained unresolved `$OTHER` | **Deny.** `resolve_var()` returns the token unchanged when the mapped value itself is not a plain literal (starts with `$`, or was never captured because `read`/pipelines don't produce a `NAME=value` token at all). | Verified directly (table above); Phase 2 adds this as a *named, tested* contract rather than an implicit one. |
 | Multiple/conflicting same-name assignments in one command | **Deny.** `record_assign()` poisons to `AMBIG` on the second differing assignment to the same name. | Verified directly (table above). |
 | No assignment found for the referenced name | **Deny.** Baseline #4921 behavior, unchanged. | Verified directly (table above). |
@@ -1373,19 +1479,31 @@ directory. Everything else still fails closed — a third assignment, the
 reverse order, `${NAME}` inside the `realpath` call, a canonicalization of a
 *different* variable, or any prefix/suffix around the admitted form.
 
-**`/tmp` scratch loops (#12285)**: `wt_write_tmp_cwd_loop_var_safe()` allows
-`cd /tmp/probe && for name in a b; do echo x > "$name.gds"; done`, i.e. a write
-target `$var`/`${var}` plus a literal suffix, when ALL hold: the tracked cwd is a
-literal `/tmp/<dir>` outside every managed worktree and the main checkout, set by
-an earlier `cd /tmp/<literal>` in the same command; the suffix has no `/`, `..`
-or expansion; every binding of `var` is a literal `for var in <words>` or
-`var=<word>` (non-absolute, `/`-free, `..`-free) and the first one precedes the
-write; and the command has no `ln` command word. Anything else (a variable
-directory component, `read`/`+=`/`eval` rebinding, no assignment, a `$`/`..` in the
-`cd` target, a write before the `cd`) still denies. **Residual gap**: a symlink
-that already exists in `/tmp/<dir>` from an *earlier* command is not seen — the
-guard is lexical and never resolves paths. No new toggle; it narrows an existing
-`worktreeIsolation` deny.
+**`/tmp` scratch loops (#12285; ratified in ADR-0016's 2026-12-02 amendment, #15453)**:
+`wt_write_tmp_cwd_loop_var_safe()` allows
+`cd /tmp/probe && for name in a b; do echo x > "$name.gds"; done` on one line.
+ADR-0016 requires the literal `cd` and the first binding to precede the first
+target use in the whole command. The helper compares segment numbers for those
+positions, and numbering restarts at 1 on each input line. Positions on different
+lines cannot establish that order. Splitting this example after `&&` and `do`,
+with `done` on its own line, makes the guard deny the same scratch write.
+
+The tracked cwd must be a literal `/tmp/<dir>` outside every managed worktree
+and the main checkout. The helper checks bindings across the entire command
+without scanning `do...done` boundaries or matching a single loop template.
+Every binding must be a literal `for var in <words>` or `var=<word>` whose
+words match `^[A-Za-z0-9_][A-Za-z0-9._-]*$`. The rebinding check includes
+`_mktemp_is_other_rebind()`. A bound basename may contain consecutive dots
+(`foo..bar`). Any literal suffix on `$var` or `${var}` must pass a separate
+check that excludes `/`, `..` anywhere, expansions and quotes. The command must
+contain no `ln` command word. Under the ADR's rule, these conditions confine
+each possible expansion to a leaf in the established directory. The multi-word
+loop in the example has no single literal value for `resolve_var()` to substitute.
+A variable root or directory component, a nonliteral rebinding, or an unbound
+name still triggers the existing deny. **Residual gap**: a symlink that
+already exists in `/tmp/<dir>` from an *earlier* command is not seen — the guard
+is lexical and never resolves paths. No new toggle; it narrows an existing
+`worktreeIsolation` deny (owned upstream by Repo Skills per #16455).
 
 **`$(cd "$NAME" && pwd -P)` is deliberately NOT admitted**, even though it
 looks like an equally safe canonicalization of the same shape: `cd ""` is a
@@ -1446,7 +1564,7 @@ In a repo that is **not** Loom's own source tree, `.loom/hooks|scripts|roles|doc
 The guard denies such a write on **both** `PreToolUse` matchers, so being denied on one is not an invitation to retry on the other:
 
 - **`Edit|Write`** — `guard-worktree-paths.sh`, on the resolved `file_path`.
-- **`Bash`** — `guard-loom-workflow.sh`, on the same write idioms `guard-destructive-generic.sh`'s write-confinement category already handles: `>`/`>>` redirection, `tee`, `sed -i`, and the destination of `cp`/`mv`. Reads (`cat`, `grep`), and *running* an installed script, are never matched.
+- **`Bash`** — `guard-loom-workflow.sh` (tag `loom:installed-file-write`), on the same write idioms `guard-destructive-generic.sh`'s write-confinement category already handles: `>`/`>>` redirection, `tee`, `sed -i`, and the destination of `cp`/`mv`. Reads (`cat`, `grep`), and *running* an installed script, are never matched.
 
 The deny message names the only two valid dispositions, with the concrete paths already substituted in: **upstream it** (a PR against `2AMLogic/loom`'s matching `defaults/<path>`, which returns here via the normal `chore: resync installed Loom surfaces` commit), or **pin it** (add the path to `.loom/resync-ignore`). A path already pinned there is **never denied** — the pin is the repo declaring the file its own, and denying it would block the very remedy the guard recommends.
 
@@ -2155,8 +2273,23 @@ the primary clone off the default branch (observed on loom-worker-4,
 2026-11-04) and holds fleet sync with a `wrong-branch` hold (self-heal: #13588).
 Builder and Doctor work in `.loom/worktrees/issue-<N>`.
 
-- **Agent step** = `LOOM_SWEEP_ID` or `LOOM_WORKTREE_PATH` is exported (set by
-  the dispatcher). An operator's interactive session has neither and is untouched.
+- **Agent step** = `LOOM_SWEEP_ID`, `LOOM_WORKTREE_PATH` or `LOOM_WORKSPACE` is
+  exported (set by the dispatcher). An operator's plain interactive session has none
+  of the three and is untouched; a tmux/MOM terminal started in the primary
+  checkout exports `LOOM_WORKSPACE`, so it is an agent step and is now guarded
+  (opt out with `LOOM_GUARD_PRIMARY_CHECKOUT_MUTATION=0`). `LOOM_WORKSPACE` joined the pair in #16371:
+  the role runner starts every tick in the workspace's primary checkout
+  (`role_runner/launch.rs`: `current_dir(workspace_root)`) and exports
+  `LOOM_WORKSPACE`, `LOOM_ROLE` and `LOOM_RUNTIME` into it — never
+  `LOOM_SWEEP_ID` or `LOOM_WORKTREE_PATH` — so a ratification reviewer's
+  `git fetch origin pull/N/head:prN && git checkout prN` in the cwd it was
+  given was allowed, and three fleet checkouts stayed parked on PR branches
+  for 17–22 h (#16000, ask 4). Every Loom-spawned session exports
+  `LOOM_WORKSPACE` (sweep dispatch, role-runner tick, tmux/MOM launch, phase
+  run), so the one variable both marks the step and names its workspace.
+  `LOOM_SWEEP_ID` itself was deliberately not exported from the role runner:
+  it is a sweep-identity marker (residue-reaper kill ownership, batch-compute
+  nesting, verdict attribution), not a generic "agent step" flag.
 - **The workspace's primary checkout** (#15483) shares the canonical common Git
   directory of the repository at `LOOM_WORKSPACE` and uses that directory as
   its own Git directory. The dispatcher can set `LOOM_WORKSPACE` to any linked
@@ -2187,7 +2320,10 @@ Builder and Doctor work in `.loom/worktrees/issue-<N>`.
   resolved cwd — honouring `cd X &&` and `git -C X` — is that primary checkout:
   `git commit`, `git switch <x>`/`-c`, `git checkout -b|-B <x>`, `--detach`,
   and `git checkout <branch|sha>`. The message names
-  `./.loom/scripts/worktree.sh <issue-number>` and this toggle.
+  `./.loom/scripts/worktree.sh <issue-number>` and this toggle; since #16371
+  it also names the review path — `./.loom/scripts/pr-worktree.sh <PR>`, or
+  `git show` / `git diff` against a fetched ref — because the session a
+  role-runner tick denies is a reviewer's, not a Builder's.
 - **Denied, #14973** (review sessions parking primary checkouts on PR heads):
   `git fetch origin pull/N/head:prN && git checkout prN` and the
   `refs/review/prN` variant — a `git checkout <target>` whose target is no ref
@@ -2254,13 +2390,37 @@ Builder and Doctor work in `.loom/worktrees/issue-<N>`.
       `--acknowledged-comment`, `--reviews-reconciled`, `--overrules-prior`, a
       non-hex `<sha>`, a date-only timestamp or a flag placed before `<n>` all
       leave the line unmatched.
+    - **Double-quoted bare variables in the four value positions of that
+      opener** (#16098): `<n>`, `<sha>`, the `--review-started` value and the
+      `--issue-body-sha` value may each be a double-quoted bare variable
+      reference — `"$NAME"` or `"${NAME}"`, the spelling judge.md prescribes
+      (`"$VERDICT_SHA"`, `"$REVIEW_STARTED"`, `"$N"`, `"$ISSUE_SHA"`) — and
+      `--issue-body-sha` also takes `"<n>=<hash>"` with either half such a
+      reference (`"7=$ISSUE_HASH_7"`, `"$N=${ISSUE_HASH_N}"`). Inside double
+      quotes a bare name performs no substitution, no word splitting and no
+      globbing, so nothing on the line can execute; the variable's *value*
+      cannot either, because `post-verdict.sh` validates `<n>`, `<sha>` and
+      the verdict itself and hands the flags on as quoted data, never through
+      `eval`. This is the one place a `$` is admitted: the name is
+      `[A-Za-z_][A-Za-z0-9_]*` and nothing else may sit between the quotes, so
+      a command substitution (`"$(…)"`, a backtick), arithmetic (`"$((…))"`),
+      a parameter-expansion operator (`"${x:-…}"`, `"${x[…]}"`, `"${!x}"`,
+      `"${#x}"`), a substitution glued to the name (`"$x$(…)"`), an unquoted
+      `$NAME`, a blank inside the quotes, a backslash and a `<` all leave the
+      line unmatched. The verdict opener must still be the **first** block, so
+      an assignment on an earlier line of the same command
+      (`REVIEW_STARTED=$(…)` then the opener) is never masked. `LIT` / `ISSUE`
+      (`gh issue create --title "$TITLE"`) and the `cat` target take literal
+      words only.
     - `gh issue create …` and `[./].loom/scripts/create-issue.sh …` — issue
       filing (the latter is the mandated form, #5047). Before `--body-file -`
       come literal option words only (the grammar of the `--body` shape below).
-    Every option word on these lines is literal and **may not contain `<`**:
-    the delimiter is read from the first `<<` on the line, so a `<` inside a
-    word would aim that read into the word — and, with a "terminator" placed
-    after the real one, mask a line the shell still executes.
+    Every option word on these lines is literal — apart from the bare variable
+    reference admitted in the verdict opener's value positions above — and
+    **may not contain `<`**: the delimiter is read from the first `<<` on the
+    line, so a `<` inside a word would aim that read into the word — and, with
+    a "terminator" placed after the real one, mask a line the shell still
+    executes.
   - **One issue/PR/comment writer whose single-quoted `--body` value spans
     lines** (#15504): `gh issue create`, `gh issue comment`, `gh pr create` or
     `[./].loom/scripts/create-issue.sh`. The whole command is that command plus
@@ -2281,25 +2441,48 @@ Builder and Doctor work in `.loom/worktrees/issue-<N>`.
   backslash-escaped delimiter, an interpreter sink (`bash <<'EOF'`,
   `python3 - <<'EOF'`, `bash -c '…'`) or any other non-`cat` sink (`tee`,
   `sudo cat`), a command substitution or `$` variable in a target or option
-  word, `--body-file <path>` where `-` (stdin) is required, a file-write block
-  placed before a stdin-fed writer, a path other than `[./].loom/scripts/…`,
-  and a redirect beyond the `cat` opener's single `>`/`>>` (`cat > f 2> err
-  <<'EOF'`, `EOF 2> err`, `--body '…' > out.txt`). Pinned by the `#15487` and
-  `#15504` blocks of
+  word (outside the four `post-verdict.sh` value positions above), a command
+  substitution or parameter-expansion operator inside a quoted verdict value
+  (`--review-started "$(…)"`, `"${x:-$(…)}"`, `"$x$(…)"`), an unquoted
+  `$NAME` value, `--body-file <path>` where `-` (stdin) is required, a
+  file-write block placed before a stdin-fed writer, a path other than
+  `[./].loom/scripts/…`, and a redirect beyond the `cat` opener's single
+  `>`/`>>` (`cat > f 2> err <<'EOF'`, `EOF 2> err`, `--body '…' > out.txt`).
+  Pinned by the `#15487`, `#15504` and `#16098` blocks of
   `tests/hooks/test-guard-destructive-primary-checkout.sh`: allow assertions
   "quoted cat heredoc contains checkout examples", "quoted verdict stdin
   contains a commit table row", "verdict flags are a set in any order and
   --issue-body-sha repeats", "single-quoted multiline gh issue body contains a
   checkout example", "create-issue.sh --body carries a checkout example", "gh
-  issue create reads a checkout example from stdin" and "create-issue.sh reads
-  a checkout example from stdin"; deny assertions "checkout after the heredoc
-  terminator", "commit chained after the closing body quote", "PR checkout
-  after a semicolon", "quoted heredoc fed to bash executes", "multiline bash -c
-  argument executes", "unquoted cat heredoc keeps its existing decision",
-  "verdict: unknown flag", "verdict: non-hex sha", "verdict: a file write
-  before it could replace its script", "gh issue create: '<' in a quoted word
-  plus a fake terminator after the real one" and "gh issue create: a file write
-  before it could replace gh".
+  issue create reads a checkout example from stdin", "create-issue.sh reads
+  a checkout example from stdin", "verdict variable: --review-started takes
+  a double-quoted variable", "verdict variable: --review-started takes a
+  braced double-quoted variable", "verdict variable: the judge.md approval
+  spelling in every value position", "verdict variable: braced variables, a
+  variable PR number and a variable issue number", "verdict variable:
+  --issue-body-sha takes a double-quoted variable" and "verdict variable: a
+  cat file-write block may follow the variable-valued opener"; deny assertions
+  "checkout after the heredoc terminator", "commit chained after the closing
+  body quote", "PR checkout after a semicolon", "quoted heredoc fed to bash
+  executes", "multiline bash -c argument executes", "unquoted cat heredoc
+  keeps its existing decision", "verdict: unknown flag", "verdict: non-hex
+  sha", "verdict: a file write before it could replace its script", "gh issue
+  create: '<' in a quoted word plus a fake terminator after the real one",
+  "gh issue create: a file write before it could replace gh", "verdict
+  variable: command substitution in a flag value", "verdict variable:
+  backtick substitution in a flag value", "verdict variable: a :- modifier
+  carrying command substitution", "verdict variable: an array subscript
+  carrying command substitution", "verdict variable: command substitution
+  adjacent after the variable", "verdict variable: arithmetic expansion",
+  "verdict variable: command substitution in the positional sha", "verdict
+  variable: command substitution inside --issue-body-sha", "verdict variable:
+  unquoted variable reference in a flag value", "verdict variable: an
+  assignment on the line before the opener", "verdict variable: an
+  assignment carrying command substitution on the line before the opener",
+  "verdict variable: a double-quoted RFC 3339 timestamp is not a variable",
+  "verdict variable: '<' after the variable name", "gh issue create: a
+  double-quoted variable title stays outside the allowance" and "cat: a
+  double-quoted variable target stays outside the allowance".
 - **Not scanned**: a directory the same command creates. The hook runs before
   the command, so `mkdir -p x && cd x && git init && git commit` is judged on
   the pre-command filesystem and `x` does not exist yet. A real workspace's
@@ -2313,7 +2496,13 @@ Builder and Doctor work in `.loom/worktrees/issue-<N>`.
   `.loom/config.json`. Default on.
 - Tests: `tests/hooks/test-guard-destructive-primary-checkout.sh`, which
   exports `LOOM_WORKSPACES_PATH` to a scratch file so no case ever reads the
-  operator's real registry.
+  operator's real registry. Its `#16371` block runs the role-runner shape —
+  `LOOM_WORKSPACE`, `LOOM_ROLE` and `LOOM_RUNTIME`, no `LOOM_SWEEP_ID`, no
+  `LOOM_WORKTREE_PATH` — against every denied and allowed shape, and
+  `admitted_spawn_starts_in_the_workspace_marked_by_loom_workspace_alone`
+  (`loom-daemon/src/role_runner/tests.rs`) pins the launch side: a role tick
+  really does start in the workspace root with `LOOM_WORKSPACE` exported and
+  neither older marker.
 
 ### Stash-Stack Scope Guard (`guards.stashScope` / `LOOM_GUARD_STASH_SCOPE`)
 
@@ -2806,7 +2995,7 @@ If any is set and the suite under test asserts guard defaults, re-run it with th
 env -u LOOM_FORCE_SCOPE -u LOOM_GUARD_DECISION_LOG -u LOOM_SWEEP_ID -u LOOM_WORKTREE_PATH -u LOOM_WORKSPACE -u LOOM_ROLE <test-suite-command>
 ```
 
-Three of these are read by the primary-checkout mutation guard (see "Primary-Checkout Mutation Guard" above), not as behaviour overrides: `LOOM_SWEEP_ID` and `LOOM_WORKTREE_PATH` mark an agent step, `LOOM_WORKSPACE` names the workspace (#15483). With a marker ambient the guard denies `git commit` in a primary checkout — which is what a guard suite's fixture repository typically is — so a suite's `git commit -m <prose>` allow-assertions there are denied instead (#15496). With `LOOM_WORKSPACE` ambient, a suite that asserts a commit in a primary checkout is denied during an agent step gets the opposite verdict for a fixture outside the ambient workspace, because only the workspace's own checkout — and, since #15499, a registered root's — is in scope.
+Three of these are read by the primary-checkout mutation guard (see "Primary-Checkout Mutation Guard" above), not as behaviour overrides: `LOOM_SWEEP_ID` and `LOOM_WORKTREE_PATH` mark an agent step, and since #16371 so does `LOOM_WORKSPACE`, which also names the workspace (#15483). With a marker ambient the guard denies `git commit` in a primary checkout — which is what a guard suite's fixture repository typically is — so a suite's `git commit -m <prose>` allow-assertions there are denied instead (#15496). With `LOOM_WORKSPACE` ambient, a suite that asserts a commit in a primary checkout is denied during an agent step gets the opposite verdict for a fixture outside the ambient workspace, because only the workspace's own checkout — and, since #15499, a registered root's — is in scope.
 
 `LOOM_ROLE` is read the same way. The dispatcher exports it into every dispatched child to name the acting role, and the shipped guards key off it: `_wt_readonly_role_active` in `guard-destructive-generic.sh` lets a role with no Write/Edit tool `cp` into the main checkout's well-known `dist/` scratch directory (the #6021 carve-out under "Worktree Isolation Guard Opt-Out" above), and the per-role tool restriction ("Per-role tool restriction (#8256)" above) consults that role's tool policy for every command. A suite that asserts the *factory-default* verdict for either — e.g. `test-guard-destructive-write-confinement.sh` asserting that the `dist/` write is denied with no `LOOM_ROLE` set — gets the opposite verdict under an ambient `LOOM_ROLE=judge`. Loom's own `tests/hooks` harness unsets `LOOM_WORKSPACE` and `LOOM_ROLE` for these reasons, along with every other variable in the command above; run another repo's guard suite with the whole set stripped before trusting a failure.
 

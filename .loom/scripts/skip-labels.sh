@@ -54,8 +54,10 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/locate-daemon-bin.sh
 source "$SCRIPT_DIR/lib/locate-daemon-bin.sh"
+# shellcheck source=lib/repo-root.sh
+source "$SCRIPT_DIR/lib/repo-root.sh"
 
-REPO_ROOT="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || pwd)"
+REPO_ROOT="$(_find_repo_root 2>/dev/null || echo "$PWD")"
 # $LOOM_DAEMON_SELF_BIN ("the binary that IMPLEMENTS this stub") first, then the
 # ordinary chain — the same precedence lib/script-helper.sh and premise-check.sh
 # apply (#8134), and the seam an operator pins to test against an old build.

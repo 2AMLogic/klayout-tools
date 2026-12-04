@@ -226,7 +226,7 @@ echo "Test 5: no resolvable loom-daemon -> coherent, actionable failure"
 STAGE="$WORK/stage/defaults/scripts"
 mkdir -p "$STAGE/lib"
 cp "$CLEAN_SCRIPT" "$CLEANUP_SCRIPT" "$RECOVER_SCRIPT" "$STAGE/"
-cp "$SCRIPTS_DIR/lib/locate-daemon-bin.sh" "$STAGE/lib/"
+cp "$SCRIPTS_DIR/lib/locate-daemon-bin.sh" "$SCRIPTS_DIR/lib/repo-root.sh" "$STAGE/lib/"
 
 # Isolate step 4 of loom_locate_daemon_bin (the machine-level install fallback
 # under ${LOOM_DAEMON_BIN_DIR:-$HOME/.local/bin}) too -- on a host with a real
