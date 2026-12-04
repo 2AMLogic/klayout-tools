@@ -11,6 +11,8 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-04
 
+- **PR #8946**: feat(gen): draw a separate-plate cap_array parallel bank on gf180mcuD with sites
+- **Issue #8882** (closed): gen cap_array: support sparse two-dimensional parallel MIM-B banks on GF180D
 - **PR #8944**: feat(erc): check gf180mcu DF.15a/DF.15b deep-well supply assignments
 - **Issue #8931** (closed): GF180 ERC should check the DF.15a and DF.15b deep-well supply assignments
 - **PR #8942**: fix: map reduced resistance network ports to extracted MOS pins
