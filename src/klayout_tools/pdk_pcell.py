@@ -505,9 +505,11 @@ def _scan_libraries(lib_dir: str) -> tuple[list[dict[str, Any]], list[dict[str, 
     preloaded = preloaded_libraries(lib_dir, kdb)
     with observe_package_imports(lib_dir, kdb) as imported_ids:
         for package in packages:
-            if package in preloaded:
-                loaded.extend(preloaded[package])
-                continue
+            # Reuse the live handles of libraries already constructed (a PDK's
+            # autoload macro), but still load the package: it may define
+            # others, and the per-class registration skips a class that
+            # already has a live instance.
+            loaded.extend(preloaded.get(package, ()))
             package_dir = os.path.join(lib_dir, package)
             _apply_sys_path_hint(lib_dir, package)
             before = set(kdb.Library.library_names())

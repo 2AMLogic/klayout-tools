@@ -169,8 +169,10 @@ def widen_ldmos_drain(cell: kdb.Cell, contact_layer: int, dx: int) -> None:
     Acts on ``cell``'s own shapes only, in its local coordinates: nothing
     else in the caller's layout, and no installed vendor library, changes.
     Shapes keep their order on a layer; boxes and paths come back as
-    polygons, as in the upstream step.
+    polygons, as in the upstream step. Shapes that are neither (edges, edge
+    pairs, points...) are carried across unmoved.
     """
+    import klayout.db as kdb
 
     def shift(x: int) -> int:
         return x + dx if x > 0 else (x - dx if x < 0 else x)
@@ -179,7 +181,11 @@ def widen_ldmos_drain(cell: kdb.Cell, contact_layer: int, dx: int) -> None:
         shapes = cell.shapes(layer)
         if shapes.is_empty():
             continue
-        kept: list[Any] = []
+        # ``shapes.each()`` yields borrowed ``Shape`` handles into ``shapes``:
+        # ``clear()`` invalidates them, and re-inserting one crashes KLayout
+        # (SIGSEGV). Copy what is kept into an independent container first,
+        # as fd_pr#59 does.
+        kept = kdb.Shapes()
         moved: list[Any] = []
         for shape in shapes.each():
             if shape.is_text():
@@ -193,10 +199,9 @@ def widen_ldmos_drain(cell: kdb.Cell, contact_layer: int, dx: int) -> None:
                 else:
                     moved.append(_shifted_polygon(polygon, shift))
             else:
-                kept.append(shape)
+                kept.insert(shape)
         shapes.clear()
-        for shape in kept:
-            shapes.insert(shape)
+        shapes.insert(kept)
         for shape in moved:
             shapes.insert(shape)
 
