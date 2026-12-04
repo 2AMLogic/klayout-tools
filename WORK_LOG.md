@@ -11,6 +11,34 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-04
 
+- **PR #8919**: fix(lvs): require declared top pins when runset pin checking is enabled
+- **PR #8927**: fix: extract GF180 Schottky diodes from their anode fingers
+- **PR #8925**: fix: measure the full shared GF180 LDPMOS drain
+- **PR #8921**: fix: keep sky130 cap_array top escape pad 1.0 um above the bottom plate
+- **PR #8922**: fix: hash and write the same ngspice init bytes
+- **PR #8917**: docs: say a staged Loom resync skips user-scope provisioning
+- **PR #8911**: feat: add offline macro-placement verifier with open-fraction scoring
+- **PR #8906**: fix(ci): gate apt budget warning on index-reuse attempts
+- **PR #8916**: fix(sim): create a missing -o directory for --report-out inside it
+- **PR #8912**: fix: group polysilicon faces by MOS gate in resistance graphs
+- **PR #8884**: feat: add compact column placement strategy to gen-compose
+- **PR #8858**: feat: write a CO.4-clean substitute for gf180mcu's 10 V asym PCells
+- **PR #8902**: fix: connect standalone GF180 LDPMOS DNWELL body via native N+ tap
+- **PR #8900**: fix: grow GF180 DF.13 tap reach through deep N-well
+- **Issue #8903** (closed): Native LVS reports match with zero of two requested top-level pins matched
+- **Issue #8920** (closed): GF180 extraction drops the native sc_diode Schottky PCell and its junction geometry
+- **Issue #8901** (closed): GF180 extraction misses the shared LDPMOS drain area and perimeter
+- **Issue #8914** (closed): Increase sky130 cap_array top-terminal clearance to satisfy capm.2b_a
+- **Issue #8897** (closed): Serialize ngspice init lines once for the run file and its provenance digest
+- **Issue #8898** (closed): Clarify when a shared-worker Loom resync provisions user files
+- **Issue #8889** (closed): Verify the saved GF180 macro placement and its leaf-footprint open fraction
+- **Issue #8895** (closed): ci-apt-install.sh's budget WARNING now fires on every run under every configured budget
+- **Issue #8909** (closed): GF180 resistance graph counts four disconnected gate endpoints on a two-gate metal bus
+- **Issue #8908** (closed): Preserve the single-job batch failure report when --report-out is inside a new -o directory
+- **Issue #8880** (closed): gen-compose: compact placement for mixed-size macros with declared clearance
+- **Issue #8839** (closed): gf180mcu: ship a patched nfet/pfet_10v0_asym PCell (CO.4 drain fix) until fd_pr#59 lands
+- **Issue #8896** (closed): GF180 LVS omits the contacted LDPMOS DNWELL body without an inside-well resistor
+- **Issue #8899** (closed): GF180 DRC: grow DF.13 tap reach through deep N-well on 10 V PFETs
 - **PR #8886**: fix(ci): switch apt mirrors once when a package fetch stalls
 - **PR #8887**: refactor(gen_pcells): share ring-gap param declarations across six generators
 - **PR #8851**: fix(gen): stop a second PDK variant's load destroying the first's PCell library handle
