@@ -11,6 +11,14 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-04
 
+- **PR #8942**: fix: map reduced resistance network ports to extracted MOS pins
+- **PR #8941**: fix: defer local sweep memory setup until after probe cancellation
+- **PR #8934**: feat: score routed macro placements against frozen design checks
+- **PR #8937**: refactor: share one optional-path renderer across klt report sections
+- **Issue #8938** (closed): Skip redundant worker setup when a calibration probe cancels a sweep
+- **Issue #8924** (closed): PEX loses a solved GF180 resistance network when a MOS drain and gate share a routed net
+- **Issue #8894** (closed): Measure routed macro-packing target attainment on a held-out design corpus
+- **Issue #8935** (closed): Share optional input-path rendering across klt report sections
 - **PR #8910**: feat: back-annotate DEF routing into placed analog cell hierarchies
 - **PR #8918**: fix: model GF180 M1 contacts by MOS landing and extraction corner
 - **PR #8933**: feat: benchmark verified replay and column macro placements

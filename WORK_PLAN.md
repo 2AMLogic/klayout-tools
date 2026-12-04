@@ -3,7 +3,7 @@
 Current work from GitHub labels. Long-term direction lives in [ROADMAP.md](ROADMAP.md).
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-04T12:18:34Z (snapshot; compare against live labels)_
+_Generated: 2026-12-04T14:51:17Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -34,9 +34,7 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#8882**: gen cap_array: support sparse two-dimensional parallel MIM-B banks on GF180D
 - **#8915**: klt sim --resume: an env-sourced batch default steps back to local even when the retained state is a batch shard map
-- **#8931**: GF180 ERC should check the DF.15a and DF.15b deep-well supply assignments
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -63,14 +61,8 @@ Issues currently being built (`loom:building`).
 - **#8327**: Tidy drc_implant_extension rounding, dead far branch, and the drc.py comment the size ratchet cost
 - **#8481**: klt signoff --attest: accept a result already produced earlier in the same CI job (split from #8480)
 - **#8488**: CodeQL default setup: 455 s of Rust analysis on every PR push and main push
-- **#8883**: pdk_pcell: a vendor PCell package imported before klt's first scan loses its library and gets its live handle destroyed
-- **#8892**: Back-annotate detailed DEF routes into analog GDS hierarchy for independent subcircuit LVS
-- **#8893**: Compare explicit and column macro placements under a fixed benchmark budget
-- **#8894**: Measure routed macro-packing target attainment on a held-out design corpus
-- **#8907**: GF180 resistance graph lacks per-landing M1 contact resistance for salicided MOS gates and diffusion
-- **#8923**: Load the request once in the synthesis report checker
-- **#8926**: klt sim: support measurements[].noise and spectrum.frequency inside analysis_steps noise steps
-- **#8930**: GF180 DRC applies the strict Nplus enclosure to NCOMP deep inside DNWELL
+- **#8882**: gen cap_array: support sparse two-dimensional parallel MIM-B banks on GF180D
+- **#8931**: GF180 ERC should check the DF.15a and DF.15b deep-well supply assignments
 
 ## PRs Awaiting Review
 
@@ -83,11 +75,6 @@ PRs waiting on Judge (`loom:review-requested`).
 - **#6473**: docs: record asap7 residual M5.W.3 as route-dependent router metal *(held)*
 - **#6733**: fix: pluralize the signoff dependency count correctly *(held)*
 - **#6739**: test: accept changelog.d fragments in the lvs CATEGORY_* changelog guard *(held)*
-- **#8910**: feat: back-annotate DEF routing into placed analog cell hierarchies
-- **#8918**: fix: model GF180 M1 contacts by MOS landing and extraction corner
-- **#8928**: fix(synthesize): reuse one request across report checks
-- **#8933**: feat: benchmark verified replay and column macro placements
-- **#8934**: feat: score routed macro placements against frozen design checks
 
 ## Approved (Awaiting Merge)
 
@@ -96,10 +83,7 @@ PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-me
 - **#7859**: feat: cadence-gated automatic patch releases via the fleet publisher — closes #5005 *(held: Champion merge-risk hold. After #6962 merges, the existing tag job creates v0.10.0, and no release-bump PR is open, return to the operator for release.)*
 - **#7908**: fix: point kept batch decks at the submitted netlist and note a missing engine log — closes #7905 *(held: champion merge-risk hold)*
 - **#7943**: Search for replayable per-net layer assignments in gen-compose — closes #1962, #8633
-- **#8905**: fix(gen): stop rebuilding a pre-imported vendor PCell library — closes #8883
 - **#8913**: chore(loom): resync installed Loom to v0.20.87 *(held: champion merge-risk hold)*
-- **#8929**: feat: support step noise measurements and spectrum.frequency — closes #8926
-- **#8932**: fix: split GF180 Nplus enclosure inside DNWELL by LVPWELL proximity — closes #8930
 
 ## Proposed
 
@@ -137,14 +121,7 @@ Issues carrying `loom:curated`.
 - **#8748**: klt verify publish: render without text labels by default, record DRC truthfully, document the standard README Layout section *(curated)* *(held)*
 - **#8778**: Evidence client: send the artifact-broker's caller-reported run headers (2am#9177) *(curated)* *(held)*
 - **#8882**: gen cap_array: support sparse two-dimensional parallel MIM-B banks on GF180D *(curated)*
-- **#8883**: pdk_pcell: a vendor PCell package imported before klt's first scan loses its library and gets its live handle destroyed *(curated)*
-- **#8892**: Back-annotate detailed DEF routes into analog GDS hierarchy for independent subcircuit LVS *(curated)*
-- **#8893**: Compare explicit and column macro placements under a fixed benchmark budget *(curated)*
-- **#8894**: Measure routed macro-packing target attainment on a held-out design corpus *(curated)*
-- **#8907**: GF180 resistance graph lacks per-landing M1 contact resistance for salicided MOS gates and diffusion *(curated)*
 - **#8915**: klt sim --resume: an env-sourced batch default steps back to local even when the retained state is a batch shard map *(curated)*
-- **#8926**: klt sim: support measurements[].noise and spectrum.frequency inside analysis_steps noise steps *(curated)*
-- **#8930**: GF180 DRC applies the strict Nplus enclosure to NCOMP deep inside DNWELL *(curated)*
 - **#8931**: GF180 ERC should check the DF.15a and DF.15b deep-well supply assignments *(curated)*
 
 ## Proposed (Architect / Hermit)
@@ -152,7 +129,6 @@ Issues carrying `loom:curated`.
 - **#485**: Live digital fleet validation — measure T_o/t, derive the K-selection rule *(architect)* *(held)*
 - **#8810**: Remove the stale eecircuit-engine version constant from the playground *(hermit)* *(held)*
 - **#8864**: Keep MOS width selection and its reported threshold together in sim_bin_range *(hermit)* *(held)*
-- **#8935**: Share optional input-path rendering across klt report sections *(hermit)*
 
 ## Epics
 
@@ -166,12 +142,12 @@ Issues carrying `loom:curated`.
 | Operator merge-risk holds | 3 |
 | Very important | 3 |
 | Important | 5 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 3 |
-| In Progress (`loom:building`) | 23 |
-| Held, no other bucket | 31 |
-| PRs awaiting review | 12 |
-| Approved PRs awaiting merge | 7 |
-| Curated | 41 |
-| Architect / Hermit proposals | 4 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
+| In Progress (`loom:building`) | 17 |
+| Held, no other bucket | 30 |
+| PRs awaiting review | 7 |
+| Approved PRs awaiting merge | 4 |
+| Curated | 34 |
+| Architect / Hermit proposals | 3 |
 | Active epics | 2 |
 <!-- guide:plan-body:end -->
