@@ -61,13 +61,14 @@ contract-first rule (``docs/json-contract.md``).
 
 from __future__ import annotations
 
-import importlib
 import os
 import sys
 from dataclasses import dataclass
+from threading import RLock
 from typing import TYPE_CHECKING, Any
 
 from ._layout import write_layout
+from ._pdk_pcell_registration import load_package, observe_package_imports
 from .gen import PARAM_TYPE_NAMES, GenError, coerce_param
 from .pdk import (
     _PCELL_SHIM_ROOTS,
@@ -166,12 +167,11 @@ _VENDOR_COMPAT_SHIMS: dict[str, _VendorCompatShim] = {
     ),
 }
 
-#: Per-process memo of ``lib_dir -> (libraries, unavailable)``. Registering a
-#: ``pya.Library`` is process-global and permanent, and ``sys.modules`` caches
-#: the vendor package, so the "which library names appeared" diff below is only
-#: correct on the *first* load of a directory -- every later call must be
-#: answered from here. See :func:`_load_libraries`.
+#: Only a directory's first load reveals new names in KLayout's global registry.
 _LOAD_MEMO: dict[str, tuple[list[dict[str, Any]], list[dict[str, Any]]]] = {}
+
+# Directory scans share sys.path, Python modules and the KLayout registry.
+_LOAD_LOCK = RLock()
 
 
 class PdkPCellError(GenError):
@@ -473,94 +473,60 @@ def _load_libraries(
     "handle": <pya.Library>}`` and ``unavailable`` is the JSON-facing
     ``{"package", "missing_dependency", "reason"}`` shape.
 
-    A library is discovered by diffing ``pya.Library.library_names()`` across
-    the import: a PDK's PyCell package normally registers itself as an import
-    side effect (verified: ihp-sg13g2's ``sg13g2_native_pcell_lib`` ends with a
-    bare ``SG13G2_ViaLib()`` call). A package that instead only *defines* its
-    library class (verified: sky130A's ``cells`` exports ``class
-    sky130(pya.Library)`` for its ``.lym`` autoload macro to instantiate) is
-    handled by instantiating the exported subclass -- the vendor's own
-    ``__init__``, which calls the vendor's own ``register()``. Either way klt
-    never names, renames, or synthesizes a library: the name is whatever the
-    vendor registered.
-
-    Memoized per ``lib_dir`` (see :data:`_LOAD_MEMO`) because both
-    ``sys.modules`` and KLayout's library registry are process-global, so the
-    diff only yields anything on the first pass.
+    Attribute newly registered names to the directory that loaded them. Some
+    packages register on import (IHP's ``sg13g2_native_pcell_lib``). Others
+    only define a library class for their autoload macro to construct (sky130A's
+    ``cells``). Run the fallback only for packages that have yet to register.
     """
     memo_key = os.path.abspath(lib_dir)
-    memoized = _LOAD_MEMO.get(memo_key)
-    if memoized is not None:
-        return memoized
+    with _LOAD_LOCK:
+        if memo_key not in _LOAD_MEMO:
+            _LOAD_MEMO[memo_key] = _scan_libraries(memo_key)
+        return _LOAD_MEMO[memo_key]
 
+
+def _scan_libraries(lib_dir: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     import klayout.db as kdb
 
-    # The PDK's own autoload macro inserts this directory permanently
-    # (sky130A's sky130_pcells.lym: `sys.path.insert(0, lib_path)`), and it
-    # must stay: a vendor PCell produces its geometry lazily, at
-    # add_pcell_variant time, and may import a sibling module then. This is a
-    # deliberate divergence from `functional_verification`'s insert/remove
-    # pattern, which imports a self-contained testbench module up front.
-    if memo_key not in sys.path:
-        sys.path.insert(0, memo_key)
+    # Keep the directory on sys.path, as the vendor autoload macro does.
+    # A PCell may import another module later, when it produces geometry.
+    if lib_dir not in sys.path:
+        sys.path.insert(0, lib_dir)
 
     loaded: list[dict[str, Any]] = []
     unavailable: list[dict[str, Any]] = []
-    packages = _pcell_packages_in(memo_key)
-    #: Sibling packages whose import was run by an earlier package's import
-    #: *and* registered a library: the vendor's own ``register()`` already ran
-    #: then, so constructing its library class again would replace the
-    #: registered library and destroy the handle taken for it (issue #2944).
-    registered_by_sibling: set[str] = set()
-    for package in packages:
-        package_dir = os.path.join(memo_key, package)
-        _apply_sys_path_hint(memo_key, package)
-        before = set(kdb.Library.library_names())
-        modules_before = set(sys.modules)
-        try:
-            module = importlib.import_module(package)
-        except Exception as exc:  # - reported, never re-raised
-            unavailable.append(_unavailable_entry(package, exc, package_dir, memo_key))
-            continue
-
-        new_names = set(kdb.Library.library_names()) - before
-        if new_names:
-            registered_by_sibling.update(
-                _siblings_imported_by(packages, package, modules_before)
-            )
-        elif package not in registered_by_sibling:
-            failure = _instantiate_library_classes(module, package, kdb)
-            new_names = set(kdb.Library.library_names()) - before
-            if not new_names and failure is not None:
+    packages = _pcell_packages_in(lib_dir)
+    with observe_package_imports(lib_dir, kdb) as imported_ids:
+        for package in packages:
+            package_dir = os.path.join(lib_dir, package)
+            _apply_sys_path_hint(lib_dir, package)
+            before = set(kdb.Library.library_names())
+            try:
+                failure = load_package(package, kdb, imported_ids)
+            except Exception as exc:  # vendor import failed
                 unavailable.append(
-                    _unavailable_entry(package, failure, package_dir, memo_key)
+                    _unavailable_entry(package, exc, package_dir, lib_dir)
                 )
                 continue
+            if failure is not None:
+                unavailable.append(
+                    _unavailable_entry(package, failure, package_dir, lib_dir)
+                )
 
-        for name in sorted(new_names):
-            handle = kdb.Library.library_by_name(name)
-            if handle is not None:
-                loaded.append({"library": name, "package": package, "handle": handle})
+            new_names = set(kdb.Library.library_names()) - before
+            for name in sorted(new_names):
+                handle = kdb.Library.library_by_name(name)
+                if handle is not None:
+                    loaded.append(
+                        {"library": name, "package": package, "handle": handle}
+                    )
 
     # A later package's registration may have replaced an earlier library of
     # the same name; re-resolve so no destroyed handle is handed out.
     loaded = _reresolve_handles(loaded, kdb)
 
     loaded.sort(key=lambda entry: entry["library"])
-    _LOAD_MEMO[memo_key] = (loaded, unavailable)
     return loaded, unavailable
-
-
-def _siblings_imported_by(
-    packages: list[str], package: str, modules_before: set[str]
-) -> set[str]:
-    """Return the other ``packages`` first imported as a side effect of
-    importing ``package`` (``modules_before`` is ``sys.modules`` beforehand)."""
-    return {
-        other
-        for other in packages
-        if other != package and other in sys.modules and other not in modules_before
-    }
 
 
 def _reresolve_handles(loaded: list[dict[str, Any]], kdb: Any) -> list[dict[str, Any]]:
@@ -599,40 +565,6 @@ def _apply_sys_path_hint(lib_dir: str, package: str) -> None:
     hint_path = os.path.join(lib_dir, *shim.sys_path_hint)
     if hint_path not in sys.path:
         sys.path.insert(0, hint_path)
-
-
-def _instantiate_library_classes(
-    module: Any, package: str, kdb: Any
-) -> BaseException | None:
-    """Instantiate every ``pya.Library`` subclass ``package`` itself defines.
-
-    Only called when importing the package registered nothing by itself. The
-    vendor's own ``__init__`` does the registering -- klt just constructs the
-    class the vendor exported, exactly as the PDK's own autoload macro does
-    (sky130A's ``sky130_pcells.lym``: ``from cells import sky130`` then
-    ``sky130()``).
-
-    Restricted to classes *defined by* this package (``__module__`` inside it)
-    so a class merely re-exported from a sibling package is not registered
-    twice under two different owners. Returns the first exception raised by a
-    vendor constructor, or ``None``; a failure never aborts the remaining
-    classes.
-    """
-    prefix = f"{package}."
-    failure: BaseException | None = None
-    for value in list(vars(module).values()):
-        if not isinstance(value, type) or not issubclass(value, kdb.Library):
-            continue
-        if value is kdb.Library:
-            continue
-        origin = getattr(value, "__module__", "")
-        if origin != package and not origin.startswith(prefix):
-            continue
-        try:
-            value()
-        except Exception as exc:  # - reported, never re-raised
-            failure = failure or exc
-    return failure
 
 
 def _unavailable_entry(

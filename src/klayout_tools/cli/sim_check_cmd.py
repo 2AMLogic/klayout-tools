@@ -7,14 +7,53 @@ points ``func`` here, which handles ``--check`` and defers everything else.
 from __future__ import annotations
 
 import argparse
+import re
 
 from ..sim_errors import SimError
-from ..sim_report_check import check_sim_report
+from ..sim_report_check import SimCheckUsageError, check_sim_report
 from . import sim_cmd, sim_regrade_cmd
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success, render_check_text
 
 EXIT_MATCH = 0
 EXIT_DRIFTED = 3
+
+_NETLIST_AT_ONLY_WITH_CHECK = "--netlist-at only applies with --check"
+_INDEX = re.compile(r"[0-9]+")
+
+
+def parse_netlist_at(raw: list[str] | None) -> dict[int, str] | None:
+    """The repeatable ``--netlist-at`` flag (issue #8865) as ``{closure
+    index: file}``, or ``None`` when it was not given.
+
+    Each value is ``INDEX=PATH``: the zero-based ``environment.netlist_closure``
+    index ``checks[].field`` prints, and the file to hash in that entry's
+    place. A value that is not ``INDEX=PATH``, or that names one index twice,
+    is a :class:`SimCheckUsageError` -- a likely typo, not a check outcome.
+    The path is kept as given (relative anchors to the cwd); whether the
+    report has that index is checked once the report is loaded."""
+    if raw is None:
+        return None
+    mappings: dict[int, str] = {}
+    for entry in raw:
+        index_text, sep, path = entry.partition("=")
+        index_text = index_text.strip()
+        if not sep or not path.strip() or not _INDEX.fullmatch(index_text):
+            raise SimCheckUsageError(
+                f"--netlist-at entry {entry!r} is not INDEX=PATH -- e.g. "
+                "--netlist-at 0=evidence/netlist.spice, where INDEX is the "
+                "zero-based environment.netlist_closure index checks[].field prints"
+            )
+        try:
+            index = int(index_text)
+        except ValueError as exc:
+            raise SimCheckUsageError("--netlist-at index has too many digits") from exc
+        if index in mappings:
+            raise SimCheckUsageError(
+                f"--netlist-at names closure entry {index} twice "
+                f"({mappings[index]!r} and {path!r}); name one file per entry"
+            )
+        mappings[index] = path
+    return mappings
 
 
 def _render(result: dict) -> None:
@@ -30,11 +69,19 @@ def _render(result: dict) -> None:
 
 
 def run(args: argparse.Namespace) -> int:
+    netlist_at = getattr(args, "netlist_at", None)
     if getattr(args, "regrade", None) is not None:
         if args.check is not None:
             return emit_error(
                 "sim",
                 "--check cannot be combined with --regrade",
+                args.format,
+                exit_code=EXIT_USAGE_ERROR,
+            )
+        if netlist_at is not None:
+            return emit_error(
+                "sim",
+                _NETLIST_AT_ONLY_WITH_CHECK,
                 args.format,
                 exit_code=EXIT_USAGE_ERROR,
             )
@@ -44,6 +91,13 @@ def run(args: argparse.Namespace) -> int:
             return emit_error(
                 "sim",
                 "--root only applies with --check",
+                args.format,
+                exit_code=EXIT_USAGE_ERROR,
+            )
+        if netlist_at is not None:
+            return emit_error(
+                "sim",
+                _NETLIST_AT_ONLY_WITH_CHECK,
                 args.format,
                 exit_code=EXIT_USAGE_ERROR,
             )
@@ -57,7 +111,11 @@ def run(args: argparse.Namespace) -> int:
             exit_code=EXIT_USAGE_ERROR,
         )
     try:
-        result = check_sim_report(args.check, root=args.root)
+        result = check_sim_report(
+            args.check, root=args.root, netlist_at=parse_netlist_at(netlist_at)
+        )
+    except SimCheckUsageError as exc:
+        return emit_error("sim", str(exc), args.format, exit_code=EXIT_USAGE_ERROR)
     except SimError as exc:
         return emit_error("sim", str(exc), args.format)
     emit_success(result, args.format, _render)
