@@ -282,6 +282,7 @@
         "klayout_tools.erc_antenna",
         "klayout_tools.erc_antenna_gf180mcu",
         "klayout_tools.erc_antenna_names",
+        "klayout_tools.erc_deck_devices",
         "klayout_tools.erc_disclosure",
         "klayout_tools.erc_keepouts",
         "klayout_tools.erc_pnr",
@@ -290,6 +291,7 @@
         "klayout_tools.erc_spec_boxes",
         "klayout_tools.erc_substrate",
         "klayout_tools.erc_substrate_bodies",
+        "klayout_tools.erc_supply_domain",
         "klayout_tools.erc_ties",
         "klayout_tools.erc_well_regions"
       ]

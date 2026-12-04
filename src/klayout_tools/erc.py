@@ -16,7 +16,10 @@ connectivity model:
 - ``erc_findings``: floating gate, unconnected / multiply-driven net, supply
   short, unlabelled conductor, expected short missing, and missing
   substrate/well tie, driven by the optional ``nets``, ``ties`` and
-  ``devices`` spec sections.
+  ``devices`` spec sections -- plus, when the spec declares ``rail_bindings``
+  with ``--deck gf180mcu``, the deep-well supply assignment of gf180mcu's
+  DF.15a/DF.15b rows (``erc.supply_domain``, issue #8931; see
+  :mod:`klayout_tools.erc_supply_domain`).
 
 Connectivity is traced with ``klayout.db.LayoutToNetlist`` used purely for
 wire/via connectivity (no device extraction), scoped to the caller-declared
@@ -118,6 +121,12 @@ from .erc_substrate import (
     SubstrateOutcome,
     run_substrate_pass,
     substrate_coverage_work,
+)
+from .erc_supply_domain import (
+    RAIL_BINDING_KEY,
+    SupplyDomainOutcome,
+    parse_rail_bindings,
+    run_supply_domain,
 )
 from .erc_ties import (
     _degenerate_tie_reasons,
@@ -307,6 +316,13 @@ from .evidence_canonicalize import rerun_result_for
 #: #2401 empty-label-layer condition is visible in JSON, not only on stderr.
 #: Evidence only: no finding, status or coverage value changes. A new key on
 #: an existing object is additive. No bump.
+#: Issue #8931 adds one optional top-level spec key (``rail_bindings``, the
+#: caller-declared 3.3 V and 5V/6V rails for gf180mcu's DF.15a/DF.15b
+#: deep-well supply rows), one new ``erc_findings[].rule`` value
+#: (``erc.supply_domain``) and its ``erc_coverage`` entries. All additive,
+#: and reachable only from a spec that declares the fragment *and* selects
+#: ``--deck gf180mcu``: a spec that omits it produces a byte-identical
+#: report, ``erc_coverage`` included. No bump.
 #:
 #: Bumped 1 -> 2 (issue #2703): ``file`` changed from a raw (usually
 #: absolute) path string to the ``{path, scope}`` shape
@@ -489,6 +505,7 @@ def _connectivity_coverage(
     excused_gates: frozenset[str] | set[str] = frozenset(),
     substrate: SubstrateOutcome | None = None,
     keepouts: KeepoutOutcome | None = None,
+    supply: SupplyDomainOutcome | None = None,
 ) -> dict[str, Any]:
     """The *second* checked-work scope this envelope carries (issue #2179):
     the connectivity/geometry rules behind ``erc_findings``.
@@ -635,6 +652,15 @@ def _connectivity_coverage(
     if keepouts is not None:
         checked.extend(keepouts.checked)
     skipped: list[dict[str, Any]] = list(keepouts.skipped) if keepouts else []
+    # (issue #8931) The opt-in ``rail_bindings`` work: one ``checked`` id
+    # per bound foundry row actually graded, a ``skipped`` record per NCOMP
+    # left undecided (a marked 10 V device, or no contacting role declared)
+    # and an ``inapplicable`` record per row with nothing to grade. Every
+    # list is empty unless the spec declared the fragment.
+    if supply is not None:
+        checked.extend(supply.checked)
+        skipped.extend(supply.skipped)
+        inapplicable.extend(supply.inapplicable)
     checked_by_assertion: list[str] = []
     checked_by_well_assertion: list[str] = []
 
@@ -1909,12 +1935,16 @@ def _parse_erc_spec(spec_path: str) -> tuple[Any, ...]:
     the two entry points cannot drift.
 
     Returns ``(spec, stackup, stackup_names, vias, nets_decl, ties,
-    ties_disclosure, devices, spec_antenna_limits, keepouts)``; raises :class:`ErcError`
-    on any defect.
+    ties_disclosure, devices, spec_antenna_limits, keepouts, rail_bindings)``;
+    raises :class:`ErcError` on any defect.
     """
     spec = load_spec_json(spec_path, ErcError)
     reject_unknown_keys(
-        spec, _SPEC_KEYS + (FLOATING_GATE_ALLOWED_KEY,), spec_path, "", ErcError
+        spec,
+        _SPEC_KEYS + (FLOATING_GATE_ALLOWED_KEY, RAIL_BINDING_KEY),
+        spec_path,
+        "",
+        ErcError,
     )
     stackup = _validate_stackup(spec, spec_path)
     stackup_names = [entry["name"] for entry in stackup]
@@ -1950,6 +1980,7 @@ def _parse_erc_spec(spec_path: str) -> tuple[Any, ...]:
         devices,
         spec_antenna_limits,
         parse_keepouts(spec, spec_path, stackup_names),
+        parse_rail_bindings(spec, spec_path),
     )
 
 
@@ -1963,9 +1994,19 @@ def validate_erc_spec(spec_path: str) -> dict[str, Any]:
     :class:`ErcError` (with the same field-path message ``run_erc`` gives)
     for a missing/unreadable file or any malformed declaration.
     """
-    _, stackup, _, vias, nets_decl, ties, _, devices, _, keepouts = _parse_erc_spec(
-        spec_path
-    )
+    (
+        _,
+        stackup,
+        _,
+        vias,
+        nets_decl,
+        ties,
+        _,
+        devices,
+        _,
+        keepouts,
+        rail_bindings,
+    ) = _parse_erc_spec(spec_path)
     return {
         "schema_version": SCHEMA_VERSION,
         "mode": "validate_spec",
@@ -1978,6 +2019,7 @@ def validate_erc_spec(spec_path: str) -> dict[str, Any]:
             "ties": len(ties),
             "devices": len(devices),
             **({"keepouts": len(keepouts)} if keepouts is not None else {}),
+            **({"rail_bindings": len(rail_bindings)} if rail_bindings else {}),
         },
     }
 
@@ -2262,6 +2304,12 @@ def run_erc(
       declaration actually removed) is echoed in ``provenance.devices``.
       An explicit entry always wins over a ``deck``-detected carve-out for
       the same role (issue #2204, see below).
+    - ``rail_bindings`` (optional object, issue #8931): the net allowed on
+      each of gf180mcu's deep-well supply rows --
+      ``{"vdd_3v3": "<net>", "vdd_5v6v": "<net>"}``, either key omissible.
+      Drives the ``erc.supply_domain`` finding and needs ``deck`` to name
+      ``"gf180mcu"``; omitted entirely -> none of that is computed and the
+      report is byte-identical. See :mod:`klayout_tools.erc_supply_domain`.
 
     ``top`` selects the top cell to analyse when the stream has more than
     one (required in that case, matching ``select_top_cells``'s convention
@@ -2351,9 +2399,10 @@ def run_erc(
     :func:`_degenerate_tie_reasons`).
 
     Raises :class:`ErcError` for a malformed spec, an unknown ``pdk`` or
-    ``deck``, a ``findings_only`` run that also names a ``pdk``, an
-    unresolvable layout/top cell, or a layout in which no net carries any
-    geometry on the declared gate role at all.
+    ``deck``, a ``findings_only`` run that also names a ``pdk``, a
+    ``rail_bindings`` spec without ``--deck gf180mcu``, an unresolvable
+    layout/top cell, or a layout in which no net carries any geometry on the
+    declared gate role at all.
     """
     if omit_antenna_tables and not findings_only and pdk is not None:
         raise ErcError(
@@ -2389,6 +2438,7 @@ def run_erc(
         devices,
         spec_limits,
         keepouts,
+        rail_bindings,
     ) = _parse_erc_spec(spec_path)
     fg_allowed = validate_floating_gate_allowed(spec, spec_path)
     antenna_limits = _merge_antenna_limits(pdk_limits, pdk, spec_limits, stackup_names)
@@ -2514,6 +2564,13 @@ def run_erc(
         nets_decl=nets_decl,
         erc_findings=erc_findings,
     )
+    # (issue #8931) gf180mcu DF.15a/DF.15b deep-well supply assignments,
+    # opt-in through the spec's `rail_bindings`; an empty outcome, touching
+    # nothing, for every spec that declares none.
+    supply_outcome = run_supply_domain(
+        layout, top_cell, deck, l2n, stackup, rail_bindings
+    )
+    erc_findings.extend(supply_outcome.findings)
     # Issue #2234: non-degenerate ties whose tap region rests on a caller
     # assertion (`tap_boxes`) -- graded `checked_by_assertion`.
     asserted_ties: set[str] = {
@@ -2650,6 +2707,7 @@ def run_erc(
         excused,
         substrate_outcome,
         keepout_outcome,
+        supply_outcome,
     )
     erc_status = _status_from_coverage(erc_coverage, failed=bool(erc_finding_count))
 
