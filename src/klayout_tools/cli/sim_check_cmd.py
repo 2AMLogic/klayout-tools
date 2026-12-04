@@ -37,14 +37,16 @@ def parse_netlist_at(raw: list[str] | None) -> dict[int, str] | None:
     for entry in raw:
         index_text, sep, path = entry.partition("=")
         index_text = index_text.strip()
-        path = path.strip()
-        if not sep or not path or not _INDEX.fullmatch(index_text):
+        if not sep or not path.strip() or not _INDEX.fullmatch(index_text):
             raise SimCheckUsageError(
                 f"--netlist-at entry {entry!r} is not INDEX=PATH -- e.g. "
                 "--netlist-at 0=evidence/netlist.spice, where INDEX is the "
                 "zero-based environment.netlist_closure index checks[].field prints"
             )
-        index = int(index_text)
+        try:
+            index = int(index_text)
+        except ValueError as exc:
+            raise SimCheckUsageError("--netlist-at index has too many digits") from exc
         if index in mappings:
             raise SimCheckUsageError(
                 f"--netlist-at names closure entry {index} twice "

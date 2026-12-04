@@ -145,6 +145,24 @@ def test_netlist_at_wins_over_recorded_path_and_root(tree):
     assert identity["match"] is False
 
 
+@pytest.mark.parametrize("name", ["top.cir ", " top.cir"])
+def test_cli_netlist_at_preserves_filename_whitespace(tree, monkeypatch, capsys, name):
+    tmp, top, inc = tree
+    report = _write(tmp, top, inc)
+    snapshot = tmp / name
+    snapshot.write_text(top.read_text().replace("1k", "2k"))
+    monkeypatch.chdir(tmp)
+
+    argv = ["sim", "--check", report, "--netlist-at", f"0={name}", "--format", "json"]
+    assert main(argv) == 3
+    result = json.loads(capsys.readouterr().out)
+    assert (result["status"], result["diagnosis"]) == ("drifted", "electrical")
+    deck, _, identity = result["checks"]
+    assert deck["expected"] == _raw(top)
+    assert deck["actual"] == _raw(snapshot)
+    assert identity["actual"] == _identity([snapshot, inc])
+
+
 def test_netlist_at_unmapped_include_resolved_with_root(tree, tmp_path_factory):
     """Only the deck is mapped; the include still goes through ``--root``."""
     tmp, top, inc = tree
@@ -359,6 +377,16 @@ def test_cli_netlist_at_out_of_range_selector_is_usage_error(tree, capsys):
     assert "--netlist-at 2" in message
     assert "netlist_closure[2]" in message
     assert "2 entries" in message
+
+
+def test_cli_netlist_at_oversized_index_is_usage_error(tree, capsys):
+    tmp, top, inc = tree
+    report = _write(tmp, top, inc)
+    selector = "9" * 4301 + "=snap.cir"
+    argv = ["sim", "--check", report, "--netlist-at", selector, "--format", "json"]
+    assert main(argv) == 2
+    message = json.loads(capsys.readouterr().err)["error"]["message"]
+    assert "--netlist-at" in message and "index" in message
 
 
 def test_cli_netlist_at_without_closure_is_usage_error(tmp_path, capsys):
