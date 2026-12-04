@@ -3125,12 +3125,14 @@ edge at the cut for the check to measure -- into:
   `projection` metric (`NP.5di`);
 - the **interior**: the part deeper than 0.429 µm inside such a well, held to
   0.02 µm (`NP.5dii`);
-- everything else -- no `Nwell` under the edge, no well drawn at all, or a tap
-  that touches a `DNWELL` polygon anywhere -- at the flat 0.16 µm. This is
-  `NP.5b`'s part, which since issue #7970 also drops the butted `Nplus` edges
-  and measures by `projection`, like the foundry statement.
+- inside `DNWELL`, the near and far portions of eligible NCOMP edges at
+  0.16 µm and 0.02 µm respectively, both by projection (`NP.5ci` and
+  `NP.5cii`, issue #8930). The near band is the union of `LVPWELL` polygons
+  interacting with `DNWELL`, grown by 0.429 µm.
+- remaining edges, including taps crossing a `DNWELL` boundary, at the
+  strict 0.16 µm limit with `NP.5b`'s projection metric and butted-edge mask.
 
-An edge exactly 0.429 µm from the boundary is in the band. On a 1 µm `Comp`
+An edge exactly 0.429 µm inside a pure Nwell is in the band. On a 1 µm `Comp`
 square with 80 nm of `Nplus`, the single rule reports **0** markers with a
 1 µm `Nwell` margin on every side, **4** with a 250 nm margin, **4** at a
 10 nm `Nplus` margin deep inside the well, and **0** at 200 nm -- the foundry
@@ -3141,7 +3143,7 @@ three markers: the full left edge and the leftmost 179 nm of the top and
 bottom edges, the stretch of them inside the band. `--list-rules` shows the
 band under the rule's `edge_band` key.
 
-Both well-depth checks follow the foundry's `nwell.not_interacting(dnwell)`.
+The two pure-Nwell checks follow the foundry's `nwell.not_interacting(dnwell)`.
 Contact with `DNWELL` anywhere on a well excludes that whole polygon from
 `NP.5d`. A tap must overlap some `Nwell` in area to qualify for the
 well-depth checks. Taps with only external well contact use the strict
@@ -3151,7 +3153,17 @@ the implant short even when both the tap and its well are clear of `DNWELL`.
 On coarse grids, the two enclosure limits and the signed well inset round
 to the nearest layout unit, with half-unit ties toward positive infinity.
 
-**`Pplus`-coincident edges (issue #7987).** Both well-depth checks drop
+Inside DNWELL, the rule selects whole NCOMP and Nplus polygons
+independently. Each must lie wholly in DNWELL and have some area outside
+LVPWELL (layer 204/0, listed in `edge_band.lvpwell_layers`). Both NP.5c
+checks remove Pplus-coincident stretches from the NCOMP edges. On a 1 µm
+square with 80 nm of Nplus extension and an LVPWELL 250 nm to its right,
+only the right edge and the rightmost 179 nm of the top and bottom edges
+fall short. NP.5b also measures eligible edges against unbutted Nplus
+segments inside LVPWELL or outside both Nwell and DNWELL. Where two foundry
+statements report the same stretch, both markers count.
+
+**`Pplus`-coincident edges (issue #7987).** Both pure-Nwell checks drop
 the checked NCOMP edges that coincide with a `Pplus` edge, segment by
 segment, and the interior alone drops them from the enclosing `Nplus`
 edges too -- the deck's `.not(pplus.edges)` in `NP.5di`'s and `NP.5dii`'s
@@ -3199,11 +3211,9 @@ marker of the pinned statements run without their three
 `.not(pplus.edges)` terms. After the change the rule's markers equal the
 unmodified statements' on every layout: none.
 
-What the split still leaves approximated: the strict fallback keeps the
-0.16 µm limit for taps touching `DNWELL`, where the foundry has a separate
-`NP.5c` split for `DNWELL`/`LVPWELL`. Outside the
-well it is `NP.5b`'s part, measured by `projection` against the implant
-edges the butted selection leaves (issue #7970, next section). The `PCOMP`
+The strict fallback still covers taps that only touch or partly enter DNWELL
+and taps wholly inside LVPWELL within DNWELL. It measures by projection
+against the implant edges the butted selection leaves (issue #7970). The `PCOMP`
 side is deliberately not given a band: its own foundry rules differ. A
 `PCOMP` inside an `Nwell` is always within reach of the oversized well, so
 `pplus.enclosing.comp.1` holds it to 0.16 µm however deep it sits -- which
@@ -3258,7 +3268,8 @@ where the pinned tables report none. They now carry the foundry selections:
   implant runs past the `Comp` above and below, so 0.16 µm stubs of the
   coincident edge remain: `projection` does not pair them with the butted
   edge, where `euclidian` did. On `nplus.enclosing.comp.1` the selection
-  applies to `NP.5b`'s edges only, outside the band and the interior.
+  applies to `NP.5b`'s implant edges. The NP.5c and NP.5d statements use
+  their own Pplus masks.
 
 `--list-rules` shows the edge selection under the rule's `butted_edges` key.
 
