@@ -170,6 +170,7 @@
         "klayout_tools.cli._drc_parser_args",
         "klayout_tools.cli._drc_request_fields",
         "klayout_tools.cli.drc_cmd",
+        "klayout_tools.cli.parsers.drc",
         "klayout_tools.cli.drc_text",
         "klayout_tools._drc_edge_pair_hull",
         "klayout_tools._drc_gf180_3lm",
