@@ -76,6 +76,15 @@ def test_map_device_terminals_still_maps_distinct_devices():
     assert mapping.graph_indices == (2, 0, 1)
 
 
+def test_partial_ownership_reserves_the_port_before_placement_matching():
+    # The first two pins share one placement. Its nearer graph port is
+    # unowned, but the first pin's extracted face is on the middle port.
+    positions = [(1.0, 1.8), (1.0, 1.8), (9.0, 1.8)]
+    mapping, reason = map_device_terminals(GRAPH, positions, assigned=[(0, 1)])
+    assert reason is None and mapping is not None
+    assert mapping.graph_indices == (1, 0, 2)
+
+
 def _fake_terminal_ref(x: float, y: float) -> SimpleNamespace:
     """The one attribute chain ``_terminal_star_positions_um`` reads."""
     disp = SimpleNamespace(x=x, y=y)
