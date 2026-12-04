@@ -6,8 +6,9 @@ from pathlib import Path
 import pytest
 
 from helpers.subprocess_fakes import uploaded_input_bytes, uploaded_request_of
-from klayout_tools import sim
+from klayout_tools import sim, sim_checkpoint
 from klayout_tools import sim_batch as sb
+from klayout_tools.sim_batch_netlist import BatchNetlist
 from test_sim_batch_receipt_closure import (
     MISMATCH,
     VOUT,
@@ -133,8 +134,6 @@ def test_resume_carries_evidence_from_the_receipt_that_selected_the_job(
 
 
 def test_captured_netlist_keeps_raw_bytes_and_reserves_names_for_model_files(tmp_path):
-    from klayout_tools.sim_batch_netlist import BatchNetlist
-
     deck = tmp_path / "body.spice"
     deck.write_bytes(b'.include "from-deck/shared.lib"\r\n')
     source = tmp_path / "from-deck/shared.lib"
@@ -170,9 +169,6 @@ def test_captured_netlist_keeps_raw_bytes_and_reserves_names_for_model_files(tmp
 def test_receipt_key_keeps_a_rewritten_pdk_lib_outside_the_include_key(
     tmp_path, monkeypatch
 ):
-    from klayout_tools import sim_checkpoint
-    from klayout_tools.sim_batch_netlist import BatchNetlist
-
     pdk = tmp_path / "pdk"
     pdk.mkdir()
     monkeypatch.setenv("PDK_ROOT", str(pdk))
@@ -188,12 +184,7 @@ def test_receipt_key_keeps_a_rewritten_pdk_lib_outside_the_include_key(
     )
 
 
-@pytest.mark.parametrize("split", ["ceiling", "hosts"])
-@pytest.mark.parametrize("client_ohms", [1000, 900], ids=["unchanged", "edited"])
-@pytest.mark.parametrize("attach", [False, True], ids=["fresh", "attach"])
-def test_sharded_run_reports_its_own_captured_closure(
-    tmp_path, monkeypatch, client_ohms, attach, split
-):
+def _sharded_divider(tmp_path, monkeypatch, split):
     runner, path, artifacts = _divider(tmp_path, monkeypatch, nested=True)
     request = json.loads(path.read_text())
     if split == "ceiling":
@@ -201,6 +192,16 @@ def test_sharded_run_reports_its_own_captured_closure(
     else:
         request["remote"] = {"hosts": 2}
     path.write_text(json.dumps(request))
+    return runner, path, artifacts
+
+
+@pytest.mark.parametrize("split", ["ceiling", "hosts"])
+@pytest.mark.parametrize("client_ohms", [1000, 900], ids=["unchanged", "edited"])
+@pytest.mark.parametrize("attach", [False, True], ids=["fresh", "attach"])
+def test_sharded_run_reports_its_own_captured_closure(
+    tmp_path, monkeypatch, client_ohms, attach, split
+):
+    runner, path, artifacts = _sharded_divider(tmp_path, monkeypatch, split)
 
     # Issue #8947: a fresh shard ships the bytes `run_sim` captured for this
     # report, not the leaf as it reads at dispatch; an attached shard what
@@ -247,6 +248,13 @@ def test_sharded_run_reports_its_own_captured_closure(
     monkeypatch.setitem(sim._BACKENDS, "batch", edit_before(sim._BACKENDS["batch"]))
     monkeypatch.setattr(sim, "_run_batch_fleet", edit_before(sim._run_batch_fleet))
     runner.calls.clear()
+    if attach and client_ohms != 1000:
+        # This attach captured a different circuit from the one in the map.
+        with pytest.raises(sim.SimError) as error:
+            sim.run_sim(str(path), artifacts_dir=artifacts, attach_job_id=manifest)
+        assert error.value.code == sb.BATCH_SHARD_MANIFEST_CODE
+        assert runner.calls == []
+        return
     result = sim.run_sim(str(path), artifacts_dir=artifacts, attach_job_id=manifest)
     # The 900 Ohm divider's first corner misses the 0.49 V limit: a run of
     # the edited snapshot fails where one of the 1 kOhm divider passes.
@@ -266,3 +274,55 @@ def test_sharded_run_reports_its_own_captured_closure(
         assert env["netlist_closure_scope"] == "client-at-collection"
     else:
         assert "netlist_closure_scope" not in env
+
+
+@pytest.mark.parametrize("split", ["ceiling", "hosts"])
+@pytest.mark.parametrize(
+    "source_name, staged_name, resistance",
+    [
+        ("body.spice", "netlist.cir", b"1k"),
+        ("sub/load.inc", "load.inc", b"1000"),
+    ],
+)
+@pytest.mark.parametrize("submit_only", [True, False], ids=["submit-only", "blocking"])
+def test_shard_map_matches_uploaded_snapshot_on_retry(
+    tmp_path, monkeypatch, split, source_name, staged_name, resistance, submit_only
+):
+    """An edit after capture leaves both jobs and their retained map on the old circuit."""
+    runner, path, artifacts = _sharded_divider(tmp_path, monkeypatch, split)
+    source = tmp_path / source_name
+    original = source.read_bytes()
+    uploaded = {}
+    capture = BatchNetlist.capture
+
+    def capture_then_edit(*args, **kwargs):
+        snapshot = capture(*args, **kwargs)
+        source.write_bytes(original.replace(resistance, b"900"))
+        return snapshot
+
+    def record_upload(argv, timeout_s):
+        job = uploaded_request_of(argv)
+        if job is not None:
+            _, job_id = job
+            uploaded[job_id] = uploaded_input_bytes(argv)[staged_name]
+        return runner(argv, timeout_s)
+
+    def stop_polling(*args, **kwargs):
+        raise sb.BatchPollTimeout("client stopped polling", last_state="running")
+
+    with monkeypatch.context() as first:
+        first.setattr(BatchNetlist, "capture", capture_then_edit)
+        first.setattr(sb, "_run_subprocess", record_upload)
+        first.setattr(sb, "_poll_status_interruptibly", stop_polling)
+        sim.run_sim(str(path), artifacts_dir=artifacts, submit_only=submit_only)
+
+    assert len(uploaded) == 2
+    assert set(uploaded.values()) == {original}
+    manifest = Path(artifacts) / sb.BATCH_SHARDS_FILENAME
+    recorded = manifest.read_bytes()
+    runner.calls.clear()
+    with pytest.raises(sim.SimError, match="different request") as error:
+        sim.run_sim(str(path), artifacts_dir=artifacts, submit_only=True)
+    assert error.value.code == sb.BATCH_SHARD_MANIFEST_CODE
+    assert manifest.read_bytes() == recorded
+    assert runner.calls == []

@@ -2898,18 +2898,18 @@ def _run_sim_corners(
         "transient_noise_seed": transient_noise_seed,
         "stimulus_lines": stimulus_lines,
     }
-    # The checkpoint, run history and shard map share one digest of these inputs.
+    digests_type = BatchNetlist if backend == "batch" else sim_env_report.NetlistDigests
+    netlist_digests = digests_type.capture(request, netlist_path, repo_root=repo_root)
     shard_fingerprint = resume_fingerprint(
-        request, fingerprint_inputs, local=backend not in OFFHOST_BACKENDS
+        request,
+        fingerprint_inputs,
+        local=backend not in OFFHOST_BACKENDS,
+        snapshot=netlist_digests if isinstance(netlist_digests, BatchNetlist) else None,
     )
     pre_completed, loaded_engine_version, checkpoint = _open_resume_checkpoint(
         checkpoint_path, resume=bool(resume), fingerprint=shard_fingerprint
     )
 
-    # #5775/#8379: `--resume` harvests a retained map or reuses a completion record
-    # (sim_batch_complete) before dispatch; digests are frozen first for its identity.
-    digests_type = BatchNetlist if backend == "batch" else sim_env_report.NetlistDigests
-    netlist_digests = digests_type.capture(request, netlist_path, repo_root=repo_root)
     harvested_version, harvested_env = sim_batch_complete.reuse_or_harvest(
         netlist_sha=sim_batch_complete.netlist_identity(netlist_digests),
         resume=resume,
