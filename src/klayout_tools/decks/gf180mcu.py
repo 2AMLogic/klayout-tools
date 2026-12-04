@@ -2966,21 +2966,9 @@ UNMODELED_VOLTAGE_MARKERS: dict[tuple[int, int], str] = {
 # `ppolyf_u_1k`'s own lowercase `"1k"`/`"2k"`/`"3k"` values follow for
 # `POLY_RES`'s lowercase case-statement spelling.
 #
-# Junction-diode device recognition (issue #542). Additional layer numbers
-# from the same `klayout/lvs/rule_decks/layers_definitions.lvs` table cited
-# for the resistors above:
-#
-#     Dualgate    55/0    (`dualgate = get_polygons(55, 0)`)
-#     diode_mk    115/5   (`diode_mk = get_polygons(115, 5)`)
-#
-# Transcribed from the official KLayout LVS deck's own
-# `diode_derivations.lvs` / `diode_extraction.lvs` (same installed
-# `libs.tech/klayout/lvs/` source as the resistor/MiM provenance above). The
-# two 6V (`Dualgate`-marked, medium-voltage) flavours are the ones the PDK's
-# own I/O library uses for its ESD clamps -- e.g.
-# `gf180mcu_fd_io__asig_5p0`'s CDL is a plain dual-diode clamp built from
-# `diode_nd2ps_06v0` and `diode_pd2nw_06v0` -- so they are the two wired
-# here:
+# The GF180 I/O pad `gf180mcu_fd_io__asig_5p0` uses two 6V clamp diodes
+# (#542). Their Dualgate (55/0) and diode_mk (115/5) predicates follow
+# the foundry's `diode_derivations.lvs` and `diode_extraction.lvs`:
 #
 #     ncomp   = comp.and(nplus)          # pcomp = comp.and(pplus)
 #     ncomp_mv = ncomp.and(dualgate)     # pcomp_mv = pcomp.and(dualgate)
@@ -3025,19 +3013,14 @@ UNMODELED_VOLTAGE_MARKERS: dict[tuple[int, int], str] = {
 #   and (because it is a subset of `nwell`) shares that well's net identity
 #   through `extract.py`'s well wiring.
 #
-# Deliberately **not** modelled, each an explicit gap rather than a silent
-# one -- geometry these entries do not claim stays unrecognised (no device
-# emitted, a loud LVS mismatch) rather than being extracted as the wrong
-# device:
-#
+# Coverage limits for the PN diodes:
 # - The 3.3V (`_03v3`) flavours. Upstream tells them apart by the *absence*
 #   of `Dualgate` plus `.not(v5_xtor)` (112/1, not in this curated layer
 #   set); wiring them off "no Dualgate" alone would also claim every
 #   `v5_xtor`-marked shape. Both `_dn` (deep-nwell) variants are likewise
 #   excluded via `DNWELL` above rather than guessed at.
-# - `diode_nw2ps_*`, `diode_pw2dw_*`, `diode_dw2ps_*` and `sc_diode`: all key
-#   off `well_diode_mk` (153/51), `lvpwell`, `dnwell` or `schottky_diode`,
-#   none of which this curated deck models.
+# - The well-diode families `diode_nw2ps_*`, `diode_pw2dw_*`, and
+#   `diode_dw2ps_*` use separate well-diode derivations.
 # - `diode_exclude` (poly2, resistor, esd, sab, fusewindow_d, polyfuse,
 #   res_mk, drc_bjt, nat, mos_cap_mk, efuse_mk, plfuse, mvsd, mvpsd,
 #   ldmos_xtor) is only partially modelled: the three members this deck
@@ -3544,6 +3527,22 @@ EXTRACTION_DECK = ExtractionDeck(
             provenance=_gf180mcu_lvs_provenance(
                 "libs.tech/klayout/tech/lvs/rule_decks/diode_extraction.lvs",
                 "gf180mcu_fd_pr__diode_pd2nw_06v0",
+            ),
+        ),
+        # Schottky junction area follows the unimplanted COMP anode. The
+        # native LVS deck instead measures the adjacent N+ pickup fingers.
+        DiodeDevice(
+            name="sc_diode",
+            marker=(241, 0),
+            anode=(22, 0),
+            anode_requires=(_DNWELL,),
+            anode_excludes=(_NPLUS, _PPLUS, _DUALGATE, (115, 5)),
+            cathode=(22, 0),
+            cathode_requires=(_NPLUS, _DNWELL),
+            cathode_excludes=(_PPLUS, _DUALGATE, (115, 5)),
+            cathode_well=_DNWELL_INSIDE,
+            provenance=_gf180mcu_lvs_provenance(
+                "libs.tech/klayout/tech/lvs/rule_decks/diode_extraction.lvs", "sc_diode"
             ),
         ),
     ),
