@@ -331,8 +331,9 @@ gate refuses such a version-skewed runner at submit, and everything the
 pre-submit manifest check let through is still compared once the run
 returns. Which of the two applies is decided by the backend that
 *executes*, not the one first resolved: when a host-default off-host backend
-steps back to `local` late — a single-unit run, or `options.resume` — the pin
-is probed here up front, exactly as `--backend local` does (issue #5500);
+steps back to `local` late — a single-unit run, or `options.resume`
+recovering a local checkpoint — the pin is probed here up front, exactly as
+`--backend local` does (issue #5500);
 before that fix neither half ran and the pin passed silently.
 Unset, behaviour is unchanged. The pin applies to
 deck-list requests (see "Pre-composed decks") the same way — decks always run
@@ -366,8 +367,9 @@ request error. Batch supports a separate worker stamp pin through
 `models.pdk_expect.stamp_sha256` and `--require-pdk-match`.
 That rejection is keyed on the backend that *executes*: when the off-host
 backend is only a host default (`$KLT_SIM_BACKEND`) that a late yield steps
-back to `local` — a single-unit run, or `options.resume` — the pin is compared
-locally instead of refused (issue #5500), so a host default cannot turn a
+back to `local` — a single-unit run, or `options.resume` recovering a local
+checkpoint — the pin is compared locally instead of refused (issue #5500),
+so a host default cannot turn a
 valid request into a refusal. An explicitly named `--backend` /
 `request.backend` is still refused immediately, and a host-default run that
 really does leave this host is refused before anything is submitted.
@@ -836,11 +838,15 @@ dispatch workers run with `KLT_SIM_BACKEND=batch`), so every sweep's grid
 goes to the batch fleet with no per-repo request edit. It is a *preference*:
 when it names an off-host backend (`batch`/`remote`) it steps back to `local`
 for a single-unit run (one corner, or a `decks[]` list of one deck, does not
-repay a Spot boot), an
-`engine: "xyce"` request (the off-host toolchain pins ngspice), and
-`options.resume`. A `batch` host default stays in effect when the request
-supports `batch` and the output directory retains state from a batch run
-([#8915](https://github.com/2AMLogic/klayout-tools/issues/8915); see
+repay a Spot boot) or an `engine: "xyce"` request (the off-host toolchain
+pins ngspice). With `--resume` or `options.resume`, a `remote` host default
+always steps back to `local`. A `batch` host default uses `local` to recover
+a lone `checkpoint.json`. Retained batch state keeps a compatible request
+on the fleet even with one unit outstanding
+([#8915](https://github.com/2AMLogic/klayout-tools/issues/8915)). With
+nothing to recover, a `batch` host default dispatches the first run just as
+it would without `--resume`
+([#8949](https://github.com/2AMLogic/klayout-tools/issues/8949); see
 "Recovering from the same output directory" below). An explicit flag or
 request field is never overridden —
 pass `--backend local` to keep a multi-corner run on the host on purpose.
@@ -1364,6 +1370,27 @@ take precedence over the host default. Before this change the resume stepped
 back to `local` before it looked at the directory, so `--wait-for-capacity`
 failed with `--wait-for-capacity requires backend 'batch' (got 'local')`,
 and without that flag the outstanding units ran on the submitting host.
+
+**A first run with `--resume`**
+([#8949](https://github.com/2AMLogic/klayout-tools/issues/8949)). Under a
+`batch` host default, a first `--resume` dispatches like the same request
+without the flag. This applies when `-o` holds neither `checkpoint.json`
+nor retained batch state, including an empty directory, a new path, or a
+directory holding only unrelated files. An eligible multi-unit grid goes
+to the fleet, with or without `--wait-for-capacity 600`, with the same
+`environment.backend` as the plain run. Resume stays live on that first
+run, which is the reason to pass it up front: an interrupted run leaves its
+shard map, its submit receipts and a `checkpoint.json` of the units it
+collected in `-o`, and the recovery command above continues it from there.
+The retained batch state outranks the checkpoint, so that resume stays on
+`batch` and submits only the units that never ran. A completed sharded run
+leaves `batch-complete.json`, which the next `--resume` re-reports without
+submitting anything. A fresh single-corner probe runs locally and writes
+a local checkpoint when resume is enabled. With `$KLT_SIM_BACKEND=remote`,
+even a fresh multi-unit `--resume` runs locally. Before this change the
+flag alone stepped the `batch` host default back to `local` on the very
+first run, so `--wait-for-capacity` failed with the same error and, without
+it, the whole grid ran on the submitting host.
 
 Given the original request, `--attach <batch-shards.json> [--collect-partial]`
 uses only entries with an index below `hosts`. It checks each recorded
@@ -9460,8 +9487,9 @@ loads the staged filename. Lists preserve order and repeated entries.
   unexpanded in declared order, and neither triggers the refusal above nor
   makes a host-default off-host backend step back to `local`. When some
   *other* reason steps that host default back to `local` anyway — a
-  single-unit run, or `options.resume` — the list is re-settled against the
-  backend that actually executes (issue #5492): the entries are expanded and
+  single-unit run, or `options.resume` recovering a local checkpoint — the
+  list is re-settled against the backend that actually executes (issue #5492):
+  the entries are expanded and
   existence-checked on this host, emitted as `pre_osdi` lines in declared
   order, and reported under `environment.osdi_preload`, exactly as
   `--backend local` does. The worker's
@@ -11113,8 +11141,9 @@ is identical on all of them.
 Both messages key on **`environment.backend.resolved`** — the backend that
 actually ran — not on what was requested. So a host default of
 `$KLT_SIM_BACKEND=batch` that steps back to `local` (a single-unit run, an
-`engine: "xyce"` request, `options.resume`, a host-local
-`options.osdi_preload`; see "Host default" above) keeps the default wording,
+`engine: "xyce"` request, `options.resume` over a local checkpoint, a
+host-local `options.osdi_preload`; see "Host default" above) keeps the default
+wording,
 which is the correct advice for that run: it resolves the PDK here, so
 `--pdk-root` / `models.pdk_root` are accepted and do silence the warning.
 

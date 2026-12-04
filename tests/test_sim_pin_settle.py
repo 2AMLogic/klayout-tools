@@ -137,12 +137,18 @@ def _host_default_batch(monkeypatch) -> None:
 
 def _resumed(tmp_path: Path, request: Path) -> Path:
     """Turn `request` into a multi-corner resumed request -- the other late
-    yield, so the single-unit rule is not what rescues it."""
+    yield, so the single-unit rule is not what rescues it. Only a checkpoint
+    to recover steps a host default back to `local` (issue #8949): with
+    nothing to resume it is a fresh dispatch on `batch`. So one is seeded in
+    the output directory `run_sim` uses by default -- stale, so every corner
+    still runs."""
     doc = json.loads(request.read_text())
     doc.update(_THREE_CORNERS)
     doc.setdefault("options", {})["resume"] = True
-    doc["options"]["artifacts_dir"] = str(tmp_path / "artifacts")
     request.write_text(json.dumps(doc))
+    outdir = tmp_path / ".klt" / "sim"
+    outdir.mkdir(parents=True)
+    (outdir / "checkpoint.json").write_text('{"fingerprint": "another-request"}')
     return request
 
 

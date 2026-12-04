@@ -2526,7 +2526,7 @@ def _prepare_sim_request(
     # restriction above rather than inventing a new error shape.
     offhost_before_yield = backend in OFFHOST_BACKENDS
     backend = sim_batch_complete.resume_yield(
-        backend, backend_from_host_default, resume, artifacts_dir
+        backend, backend_from_host_default, resume, artifacts_dir, len(corner_points)
     )
     backend = sim_subckt_override.resolve_host_default(
         netlist_overrides_report, backend, backend_from_host_default, len(corner_points)
@@ -2835,9 +2835,8 @@ def _run_sim_corners(
     backend = sim_batch_complete.single_unit_yield(
         backend, backend_from_host_default, dispatch_points, artifacts_dir, resume
     )
-    # Issue #5492: the unit count is only known here, so this is the one yield
-    # that can move the run on-host after the OSDI list was already settled
-    # for an off-host backend -- re-settle it against the backend that runs.
+    # Issue #5492: the outstanding count is final after recovery. If this
+    # yield moves the run on-host, resolve its OSDI inputs locally.
     yielded_on_host = offhost_before_yield and backend not in OFFHOST_BACKENDS
     osdi_preload, osdi_runner_environment = (  # expression, see the resume site
         resettle_osdi_preload_for_local(
