@@ -16,6 +16,7 @@ deferred-import discipline of ``lvs_mismatch.py``).
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import TYPE_CHECKING, Any
 
 from .lvs_base import CATEGORY_DEVICE_CONNECTIVITY, CATEGORY_DEVICE_PROPERTY, LvsError
@@ -159,19 +160,19 @@ def _net_findings(xref: Any, cp: Any, cname: dict[str, Any]) -> list[dict[str, A
     return out
 
 
-def _declared_pins(path: str, reference_top: str) -> set[str]:
-    """Read only the compared top's declaration, before the deck synthesizes pins."""
+def _declared_pins(path: str, reference_top: str) -> list[str]:
+    """Read one name per declared terminal before the deck synthesizes pins."""
     import klayout.db as kdb
 
     reader = kdb.NetlistSpiceReaderDelegate()
     tokens = header_port_tokens(read_subckt_headers(path), reference_top, reader)
     if tokens is None:
         if reference_top == ".TOP":  # KLayout's implicit top has no port declaration.
-            return set()
+            return []
         raise LvsError(
             f"could not locate the pin declaration for reference top '{reference_top}'"
         )
-    return {reader.translate_net_name(spice_name_key(token)) for token in tokens}
+    return [reader.translate_net_name(spice_name_key(token)) for token in tokens]
 
 
 def _missing_top_pin(
@@ -189,15 +190,15 @@ def _missing_top_pin(
 
 
 def _pin_findings(
-    xref: Any, cp: Any, cname: dict[str, Any], required: set[str] | None = None
+    xref: Any, cp: Any, cname: dict[str, Any], required: list[str] | None = None
 ) -> list[dict[str, Any]]:
     out = []
-    unseen = set(required or ())
+    unseen = Counter(required or ())
     for pp in xref.each_pin_pair(cp):
         p1, p2 = pp.first(), pp.second()
         ref_name = _name(p2)
-        if ref_name is not None and ref_name in unseen:
-            unseen.remove(ref_name)
+        if ref_name is not None and unseen[ref_name] > 0:
+            unseen[ref_name] -= 1
             if not _paired_ok(pp):
                 out.append(_missing_top_pin(cname, ref_name, _name(p1)))
             continue
@@ -231,7 +232,7 @@ def _pin_findings(
             )
         )
     # A deck may also drop a declared pin before writing its reference netlist.
-    out.extend(_missing_top_pin(cname, pin, None) for pin in sorted(unseen))
+    out.extend(_missing_top_pin(cname, pin, None) for pin in sorted(unseen.elements()))
     return out
 
 

@@ -113,18 +113,21 @@ def _x_status(name):
 
 
 @pytest.mark.parametrize(
-    "setting, declared, labelled, missing",
+    "setting, declared, labelled, missing, warnings",
     [
-        (True, "A B", "AB", ""),
-        ("true", "A B", "A", "B"),
-        (True, "A B", "", "AB"),
-        (True, "", "", ""),
-        (False, "A B", "", ""),
-        (None, "A B", "", ""),
+        (True, "A B", "AB", "", ""),
+        ("true", "A B", "A", "B", ""),
+        (True, "A B", "", "AB", ""),
+        (True, "A A B", "", "AAB", ""),
+        (True, "A A B", "A", "AB", ""),
+        (True, "", "", "", "ABCD"),
+        (False, "A B", "", "", "AB"),
+        (False, "A A B", "", "", "AAB"),
+        (None, "A B", "", "", "AB"),
     ],
 )
 def test_requested_top_pin_completeness(
-    tmp_path, fake_klayout, capsys, setting, declared, labelled, missing
+    tmp_path, fake_klayout, capsys, setting, declared, labelled, missing, warnings
 ):
     def make_pins(layout, reference):
         device = next(layout.top_circuit().each_device())
@@ -148,7 +151,7 @@ def test_requested_top_pin_completeness(
     assert report["status"] == ("mismatch" if missing else "match")
     assert report["error_count"] == len(missing)
     assert report["category_error_counts"].get("pin.unmatched", 0) == len(missing)
-    reference_pins = set(declared.split() or "ABCD")
+    reference_pins = declared.split() or list("ABCD")
     assert report["counts"]["pins"] == {
         "layout": len(labelled),
         "reference": len(reference_pins),
@@ -159,10 +162,9 @@ def test_requested_top_pin_completeness(
     rows = report["net_correspondence"]
     assert {r["reference"] for r in rows if r["pin"]} == set(labelled)
     pins = [m for m in report["mismatches"] if m["category"] == "pin.unmatched"]
-    assert {m["net"]["reference"]: m["severity"] for m in pins} == {
-        pin: ("error" if pin in missing else "warning")
-        for pin in reference_pins - set(labelled)
-    }
+    assert sorted((m["severity"], m["net"]["reference"]) for m in pins) == sorted(
+        [("error", pin) for pin in missing] + [("warning", pin) for pin in warnings]
+    )
 
 
 def test_requested_top_pins_leave_child_pairs_to_the_comparer(tmp_path, fake_klayout):
@@ -199,24 +201,40 @@ def test_requested_top_pins_leave_child_pairs_to_the_comparer(tmp_path, fake_kla
     ] == [("pin.unmatched", "warning", "CHILD")]
 
 
-def test_required_pin_absent_from_comparison_database(tmp_path, fake_klayout):
-    def drop_pin(layout, reference):
+@pytest.mark.parametrize("declared, paired", [("A", 0), ("A A", 1), ("A A", 0)])
+def test_required_pin_absent_from_comparison_database(
+    tmp_path, fake_klayout, declared, paired
+):
+    def drop_pins(layout, reference):
         top = reference.top_circuit()
-        top.remove_pin(top.pin_by_name("B").id())
+        for pin_id in reversed(range(paired, top.pin_count())):
+            top.remove_pin(pin_id)
+        if paired:
+            device = next(layout.top_circuit().each_device())
+            device.net_for_terminal("G").name = "A"
+            layout.make_top_level_pins()
 
-    fake_klayout["netlist_options"]["configure_netlists"] = drop_pin
+    fake_klayout["netlist_options"]["configure_netlists"] = drop_pins
     report = run_lvs(
         _request(
             tmp_path,
             1,
             deck_vars={"top_lvl_pins": True},
-            spice=".subckt TOP B\nM1 C A D B NMOS L=0.2u W=0.4u\n.ends\n",
+            spice=f".subckt TOP {declared}\nM1 C A D B NMOS L=0.2u W=0.4u\n.ends\n",
         )
     )
     assert report["status"] == "mismatch"
-    assert report["counts"]["pins"] == {"layout": 0, "reference": 0, "matched": 0}
-    assert report["category_error_counts"] == {"pin.unmatched": 1}
-    assert report["mismatches"][0]["net"] == {"layout": None, "reference": "B"}
+    assert report["counts"]["pins"] == {
+        "layout": paired,
+        "reference": paired,
+        "matched": paired,
+    }
+    missing = len(declared.split()) - paired
+    assert report["error_count"] == missing
+    assert report["category_error_counts"] == {"pin.unmatched": missing}
+    assert [m["net"] for m in report["mismatches"]] == [
+        {"layout": None, "reference": "A"}
+    ] * missing
 
 
 def test_unlabelled_layout_pins_are_warnings_and_the_verdict_stays_match(
