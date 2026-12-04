@@ -21,15 +21,45 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from .extract_cut_resistance import CutResistanceResolver, cut_resistance_resolver
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterable, Mapping
 
     import klayout.db as kdb
 
-    from .decks import ParasiticsDeck
+    from .decks import MOSFlavour, ParasiticsDeck
     from .extract_resistance_graph import PortInput, RoleInput
 
 
 _MOS_SD_ROLES = ("nfet_sd", "pfet_sd")
+
+
+def _mos_sd_layer_roles(
+    l2n: kdb.LayoutToNetlist, flavours: Iterable[MOSFlavour]
+) -> dict[int, str]:
+    """Layer index -> N+/P+ role (``nfet_sd``/``pfet_sd``) of every layer a MOS
+    source/drain terminal footprint can come from.
+
+    KLayout registers flavoured and isolated source/drain layers with a suffix
+    (``nfet_sd_06v0``). A ``drain_marker`` flavour (gf180mcu's asymmetric LDMOS,
+    issue #4570) instead hands the extractor explicit ``mos_source_<flavour>``
+    and ``mos_drain_<flavour>`` terminal layers, which no suffix rule reaches.
+    Both carry that flavour's own polarity: ``extract_flavour`` gives its
+    terminal pair to the PMOS pass when ``pfet_only`` and to the NMOS pass
+    otherwise."""
+    names = list(l2n.layer_names())
+    roles = {
+        l2n.layer_index(name): role
+        for name in names
+        for role in _MOS_SD_ROLES
+        if name == role or name.startswith(role + "_")
+    }
+    for flavour in flavours:
+        if flavour.drain_marker is None:
+            continue
+        role = "pfet_sd" if flavour.pfet_only else "nfet_sd"
+        for name in (f"mos_source_{flavour.flavour}", f"mos_drain_{flavour.flavour}"):
+            if name in names:
+                roles[l2n.layer_index(name)] = role
+    return roles
 
 
 def _cut_edge_boxes(region: kdb.Region, drawn: kdb.Region | None) -> list[kdb.Box]:
@@ -288,6 +318,7 @@ class ResistanceGraphCollector:
         deck: ParasiticsDeck | None = None,
         *,
         drawn_active: kdb.Region | None = None,
+        mos_flavours: Iterable[MOSFlavour] = (),
         caps: Mapping[str, int] | None = None,
     ) -> None:
         self._l2n = l2n
@@ -303,15 +334,9 @@ class ResistanceGraphCollector:
         self._enabled = enabled
         self._r_cut_ohm = r_cut_ohm
         self._deck = deck
-        # KLayout registers flavoured and isolated source/drain layers with
-        # a suffix. Index these once for all terminal footprint queries.
+        # Index the source/drain layers once for all terminal footprint queries.
         self._sd_layers = (
-            {
-                l2n.layer_index(name): role
-                for name in l2n.layer_names()
-                for role in _MOS_SD_ROLES
-                if name == role or name.startswith(role + "_")
-            }
+            _mos_sd_layer_roles(l2n, mos_flavours)
             if enabled and deck and deck.diffusion_contacts
             else {}
         )

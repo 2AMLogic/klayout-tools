@@ -3,6 +3,7 @@
 import klayout.db as kdb
 import pytest
 
+from helpers.gf180mcu_ldmos import make_ldmos_layout
 from klayout_tools.extract import run_extract
 
 
@@ -152,3 +153,43 @@ def test_junction_geometry_stays_with_the_extracted_devices(tmp_path):
         (metal,) = nets[name]["by_layer"]
         assert metal["layer"] == "metal0"
         assert metal["capacitance_ff"] == nets[name]["capacitance_ff"]
+
+
+def _stacked_ldmos(kind, pad):
+    """Two LDMOS copies 4 um apart whose ``pad`` (``S`` or ``D``) M1 pads are
+    joined by one M1 box, so the net's two ports are the two device cuts."""
+    source = make_ldmos_layout(kind)
+    layout = kdb.Layout()
+    layout.dbu = source.dbu
+    top = layout.create_cell("TOP")
+    for copy, dy in enumerate((0, 4000)):
+        for index in source.layer_indexes():
+            target = layout.layer(source.get_info(index))
+            for shape in source.top_cell().shapes(index).each():
+                if shape.is_text() and copy:
+                    text = shape.text
+                    shape = kdb.Text(text.string + "2", text.x, text.y)
+                top.shapes(target).insert(shape, kdb.Trans(0, dy))
+    left, right = (0, 400) if pad == "S" else (2600, 3000)
+    top.shapes(layout.layer(34, 0)).insert(kdb.Box(left, 500, right, 4500))
+    return layout
+
+
+@pytest.mark.parametrize(("kind", "cut_ohm"), [("n", 6.3), ("p", 5.2)])
+@pytest.mark.parametrize("pad", ["S", "D"])
+def test_ldmos_terminals_add_contact_resistance(tmp_path, kind, pad, cut_ohm):
+    path = tmp_path / "ldmos.gds"
+    _stacked_ldmos(kind, pad).write(str(path))
+
+    def graph(override):
+        graphs = _graphs(path, override=override)
+        (net,) = (name for name in graphs if name.startswith(pad))
+        result = graphs[net]
+        assert result["status"] == "ok", result
+        assert result["resistance_source"] == "graph"
+        assert len(result["terminals"]) == 2
+        return result["selected_resistance_ohm"]
+
+    zero_cut = graph(0)
+    assert graph(20) - zero_cut == pytest.approx(40)
+    assert graph(None) - zero_cut == pytest.approx(2 * cut_ohm)
