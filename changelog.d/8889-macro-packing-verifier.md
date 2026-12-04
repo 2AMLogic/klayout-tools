@@ -1,0 +1,1 @@
+- `scripts/verify_macro_packing.py` replays a saved macro placement against a source-pinned case manifest and reports, as JSON, whether the geometry is legal and how much of the leaf footprints' enclosing box is open. It ships the GF180 4 µm witness, which verifies legal at 2.955288% open (#8889).
