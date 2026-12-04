@@ -9,8 +9,23 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ## Entries
 
+### 2026-12-04
+
+- **PR #8849**: feat: record layout byte hashes and producer versions in stats reports
+- **PR #8870**: Bump Repo Skills 0.27.3 -> 0.27.4
+- **Issue #8877** (closed): CI flake: lint exceeds wall-clock budget with 272 s between final log and job completion
+- **Issue #8844** (closed): stats: record the input byte hash and producer versions in the JSON report
+
 ### 2026-12-03
 
+- **PR #8863**: refactor: move DEF remapping and SPEF warnings beside the SPEF writer
+- **PR #8860**: refactor: split klt erc's run_erc into named stage helpers
+- **PR #8856**: feat: add `--repo-root` to `klt env-provenance emit`
+- **PR #8859**: fix: refuse data-enable flops under options.initial_state
+- **Issue #8861** (closed): Move DEF remapping and warning formatting into the SPEF writer
+- **Issue #8854** (closed): Expose --repo-root on klt env-provenance emit
+- **Issue #8840** (closed): Split run_erc (760-line function) in erc.py into named helpers
+- **Issue #8857** (closed): functional-verification: options.initial_state counts data-enable flops as driven, but a flop whose DE is unknown at the capture edge never takes the forced D
 - **PR #8814**: refactor: share one KLayout LVS comparer setup across the first pass and both retries
 - **PR #8855**: fix: exclude the gap after the final CI step from compute
 - **PR #8808**: perf: reuse netlist text for the width preflight
@@ -6005,12 +6020,4 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 - **Issue #2243** (closed): Friction: klt erc/power spec validators silently drop unrecognized keys, so a spec written for a newer klt runs green with weaker semantics on an older one
 - **Issue #2229** (closed): klt erc: profile a real dense layout to settle whether extraction or the per-gate accumulation dominates
 - **Issue #2192** (closed): ERC: design spike for well/substrate-tap net continuity
-
-### 2026-10-04
-
-- **PR #2742**: design-agent: add unscored sky130 device-level relaxation VCO (device-vco)
-- **PR #2683**: fix(tests): make sky130 op-sanity integration test resilient to host contention
-- **Issue #2735** (closed): design-agent: add an unscored sky130 device-level relaxation VCO alongside the behavioral reference
-- **Issue #2677** (closed): tests: sky130 op-sanity integration test's hard 60s ngspice budget makes check:ci nondeterministic on contended workers
-- **Issue #2667** (closed): klt sim: models.lib is a single file, so a PDK that splits corners across per-device-family .lib files cannot be expressed
 

@@ -2,6 +2,14 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-10-04
+
+- **PR #2742**: design-agent: add unscored sky130 device-level relaxation VCO (device-vco)
+- **PR #2683**: fix(tests): make sky130 op-sanity integration test resilient to host contention
+- **Issue #2735** (closed): design-agent: add an unscored sky130 device-level relaxation VCO alongside the behavioral reference
+- **Issue #2677** (closed): tests: sky130 op-sanity integration test's hard 60s ngspice budget makes check:ci nondeterministic on contended workers
+- **Issue #2667** (closed): klt sim: models.lib is a single file, so a PDK that splits corners across per-device-family .lib files cannot be expressed
+
 ### 2026-10-03
 
 - **PR #2737**: feat(mom): oriented segment paths for mixed-axis conductors
