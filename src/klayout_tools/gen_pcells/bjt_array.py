@@ -21,6 +21,7 @@ from ._common_params import (
     declare_dummy_marker_params,
     declare_well_present,
 )
+from ._ring_frame_params import declare_ring_gap_params
 
 
 def _build_bjt_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
@@ -136,26 +137,10 @@ def _build_bjt_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "Surround the array with a collector/substrate guard ring",
                 default=True,
             )
-            self.param(
-                "ring_gap_side",
-                self.TypeString,
-                "Cut one routing opening through the collector ring on this "
-                "side: '' (default, closed ring), 'N', 'S', 'E' or 'W'",
-                default="",
-            )
-            self.param(
-                "ring_gap_um",
-                self.TypeDouble,
-                "Length of the collector-ring opening along its side (um), when "
-                "ring_gap_side is set",
-                default=0.0,
-            )
-            self.param(
-                "ring_gap_offset_um",
-                self.TypeDouble,
-                "Shift of the collector-ring opening from its side's midpoint "
-                "(um): +x on 'N'/'S', +y on 'E'/'W'",
-                default=0.0,
+            declare_ring_gap_params(
+                self,
+                ring_noun="collector ring",
+                opening_noun="collector-ring opening",
             )
             self.param(
                 "active_layer",

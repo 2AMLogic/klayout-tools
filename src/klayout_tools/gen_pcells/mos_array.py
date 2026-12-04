@@ -37,6 +37,7 @@ from ._mos_array_shapes import (
     _insert_well_tap,
     _mos_cap_enabled,
 )
+from ._ring_frame_params import declare_ring_gap_params
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -250,26 +251,8 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "(issue #1493)",
                 default=False,
             )
-            self.param(
-                "ring_gap_side",
-                self.TypeString,
-                "Cut one routing opening through the guard ring on this side: "
-                "'' (default, closed ring), 'N', 'S', 'E' or 'W'",
-                default="",
-            )
-            self.param(
-                "ring_gap_um",
-                self.TypeDouble,
-                "Length of the guard-ring opening along its side (um), when "
-                "ring_gap_side is set",
-                default=0.0,
-            )
-            self.param(
-                "ring_gap_offset_um",
-                self.TypeDouble,
-                "Shift of the guard-ring opening from its side's midpoint (um): "
-                "+x on 'N'/'S', +y on 'E'/'W'",
-                default=0.0,
+            declare_ring_gap_params(
+                self, ring_noun="guard ring", opening_noun="guard-ring opening"
             )
             self.param(
                 "ring_padding_um",

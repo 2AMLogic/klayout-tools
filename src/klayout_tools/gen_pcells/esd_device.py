@@ -22,6 +22,7 @@ from ._common_params import (
     declare_mos_stack_params,
     declare_ring_implant_params,
 )
+from ._ring_frame_params import declare_ring_gap_params
 
 
 def _declare_flavor_and_width_params(pcell: Any) -> None:
@@ -225,26 +226,8 @@ def _build_esd_device_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "Enclose the device in an automatically-sized tap ring",
                 default=True,
             )
-            self.param(
-                "ring_gap_side",
-                self.TypeString,
-                "Cut one routing opening through the tap ring on this side: "
-                "'' (default, closed ring), 'N', 'S', 'E' or 'W'",
-                default="",
-            )
-            self.param(
-                "ring_gap_um",
-                self.TypeDouble,
-                "Length of the tap-ring opening along its side (um), when "
-                "ring_gap_side is set",
-                default=0.0,
-            )
-            self.param(
-                "ring_gap_offset_um",
-                self.TypeDouble,
-                "Shift of the tap-ring opening from its side's midpoint (um): "
-                "+x on 'N'/'S', +y on 'E'/'W'",
-                default=0.0,
+            declare_ring_gap_params(
+                self, ring_noun="tap ring", opening_noun="tap-ring opening"
             )
             self.param(
                 "ring_padding_um",
