@@ -335,11 +335,12 @@ from .extract_passive_regions import (
     _build_mom_capacitor_extractor,
     _capacitor_top_via_exclusions,
     _detect_unclaimed_resistor_markers,
-    _diode_terminal_region,
     _exclude_capacitor_top_via_overlap,
     _resolve_resistors,
     _unselected_capacitor_variant_warnings,
     capacitor_plate_regions,
+    connect_diode_terminals,
+    diode_junction_regions,
 )
 from .extract_passive_regions import (
     capacitor_top_via_overlap_region as capacitor_top_via_overlap_region,
@@ -6209,23 +6210,7 @@ def _extract_netlist(
                 "terminal drawn cannot be recognised"
             )
 
-        diode_marker = _region(layout, top_cell, diode.marker)
-        anode_region = _diode_terminal_region(
-            layout,
-            top_cell,
-            diode_marker,
-            diode.anode,
-            diode.anode_requires,
-            diode.anode_excludes,
-        )
-        cathode_region = _diode_terminal_region(
-            layout,
-            top_cell,
-            diode_marker,
-            diode.cathode,
-            diode.cathode_requires,
-            diode.cathode_excludes,
-        )
+        anode_region, cathode_region = diode_junction_regions(layout, top_cell, diode)
 
         # Dummy-device suppression (issue #295, extended to resistors and
         # bipolars in #462, to diodes here): count and cut whole recognised
@@ -6505,7 +6490,14 @@ def _extract_netlist(
     # Drawn resistors (`R` segment, `C` head, `W` substrate or well; `R` is
     # never `connect`ed) and inside-well taps for resistors/MOS bodies (#8896).
     resistor_wells = register_resistor_wells(
-        l2n, layout, top_cell, deck, contact, flavour_body, resistors
+        l2n,
+        layout,
+        top_cell,
+        deck,
+        contact,
+        flavour_body,
+        resistors,
+        diode_wells=(d.cathode_well for d, _, _ in diode_regions if d.cathode_well),
     )
     for index, (spec, body, terminal, split) in enumerate(resistors):
         l2n.register(body, f"res{index}_body")
@@ -6720,31 +6712,7 @@ def _extract_netlist(
             l2n.connect(bipolar_substrate, bipolar_substrate_layer)
             l2n.connect(bipolar_substrate_layer, contact)
 
-    # Diode terminal connectivity (issue #542), derived from each terminal's
-    # declared layer rather than configured separately per entry -- see
-    # `DiodeDevice`'s docstring:
-    #
-    # - a terminal drawn on the deck's own `nwell` shares that well's net
-    #   identity (its region is always a marker-scoped subset of `nwell`),
-    #   so a well tap/label elsewhere in this function names it -- the same
-    #   wiring the bipolar base gets above;
-    # - a substrate-formed terminal (declared `None`) joins the deck's
-    #   `substrate_net` global, like the collector-less bipolar collector
-    #   and `nfet_body`;
-    # - any other terminal layer is a diffusion, so it joins `contact` and
-    #   picks its net up from ordinary contact/metal routing -- the same
-    #   wiring the bipolar emitter gets above.
-    for diode, anode_region, cathode_region in diode_regions:
-        for terminal_layer, terminal_region in (
-            (diode.anode, anode_region),
-            (diode.cathode, cathode_region),
-        ):
-            if terminal_layer is None:
-                l2n.connect_global(terminal_region, deck.substrate_net)
-            elif terminal_layer == deck.nwell:
-                l2n.connect(terminal_region, nwell)
-            else:
-                l2n.connect(terminal_region, contact)
+    connect_diode_terminals(l2n, diode_regions, deck, contact, nwell, resistor_wells)
 
     try:
         _extract_connected_netlist(l2n, join_same_named_nets)

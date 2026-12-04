@@ -131,12 +131,12 @@ def register_resistor_wells(
     contact: kdb.Region,
     flavour_body: Mapping[str, kdb.Region],
     recognised: Iterable[ResistorDevice | tuple[Any, ...]],
+    *,
+    diode_wells: Iterable[ResistorWell] = (),
 ) -> dict[ResistorWell, tuple[kdb.Region, kdb.Region]]:
     """Register and connect the conductor of each distinct inside-well
-    declaration needed by ``recognised`` resistor entries or by an extracted
-    MOS flavour whose ``body`` is the same well layer (#8896). Returns
-    ``{declaration: (conductor, tap)}``. A layout with neither registers
-    nothing, so its nets are unchanged.
+    declaration needed by a recognised resistor, a MOS body on the same
+    well layer, or a Schottky cathode. Returns ``{well: (conductor, tap)}``.
 
     The conductor is connected to its tap, the tap to ``contact``. Every MOS
     flavour whose ``body`` is the same layer (gf180mcu's LDPMOS DNWELL,
@@ -146,7 +146,9 @@ def register_resistor_wells(
     """
     mos_layers = _mos_body_layers(l2n, top_cell, deck, flavour_body)
     wells: dict[ResistorWell, tuple[kdb.Region, kdb.Region]] = {}
-    for index, well in enumerate(_needed_wells(deck, recognised, mos_layers)):
+    # A Schottky cathode can share the same physical well as a resistor or MOS.
+    needed = dict.fromkeys([*_needed_wells(deck, recognised, mos_layers), *diode_wells])
+    for index, well in enumerate(needed):
         conductor = _region(layout, top_cell, well.layer)
         tap = _well_tap(layout, top_cell, well)
         l2n.register(conductor, f"res_well{index}")

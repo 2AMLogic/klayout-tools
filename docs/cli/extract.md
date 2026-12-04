@@ -3073,14 +3073,36 @@ Points worth knowing:
   `tap` nor `well_label` — so that terminal is a floating, anonymous net
   unless the well node picks up a name some other way. Exactly the same gap
   as the BJT base terminal's, documented above.
-- **Deliberately unmodelled flavours.** Only the two 6V (`Dualgate`-marked)
-  flavours are wired. The 3.3V (`_03v3`) variants, both `_dn` (deep-nwell)
-  variants, and the `diode_nw2ps_*`/`diode_pw2dw_*`/`diode_dw2ps_*`/
-  `sc_diode` families key off layers this curated deck does not model
-  (`v5_xtor`, `dnwell`, `lvpwell`, `well_diode_mk`, `schottky_diode`);
-  geometry they would claim stays **unrecognised** (a loud LVS mismatch)
-  rather than being extracted as the wrong device. See
-  `decks/gf180mcu.py`'s provenance note for the full list.
+- **Other PN junction flavours.** The 3.3V (`_03v3`) and deep-nwell (`_dn`)
+  variants and the `diode_nw2ps_*`, `diode_pw2dw_*` and `diode_dw2ps_*`
+  well-diode families are outside the curated deck's coverage.
+
+**GF180D Schottky diode (`sc_diode`).** Inside marker 241/0 and deep N-well
+12/0, each unimplanted COMP finger forms a Schottky anode. The adjacent
+Nplus COMP fingers tap the common cathode well. Both terminals reach Metal1
+through contact cuts. A labeled Metal1 bus with its contacts removed stays
+electrically open.
+
+The curated deck emits one `D1 A K sc_diode A=12.4P P=41.24U` card per
+0.62 × 20 µm anode finger. JSON reports each junction's area in µm² and
+perimeter in µm. One finger gives 12.4 µm² and 41.24 µm. Four parallel
+fingers give 49.6 µm² and 164.96 µm. For ngspice, the PEX adapter writes
+`area=12.4p pj=41.24u` (m² and m) on each card for the GF180D
+`.model sc_diode d`. The Xschem symbol expresses the same device with
+per-finger geometry and `m`. Each extracted card already represents one
+finger, so its multiplicity is one. For a four-finger LVS reference with
+`options.combine_devices: true`, use `D1 A K sc_diode A=12.4P P=41.24U m=4`.
+KLayout's reader uses the `A` and `P` spellings for geometry comparison.
+[GF180 design manual](https://gf180mcu-pdk.readthedocs.io/en/latest/physical_verification/design_manual/drm_10_14.html) ·
+[Characterized device geometry](https://gf180mcu-pdk.readthedocs.io/en/latest/analog/model_parameters/LV/LV_3.html)
+
+The native LVS deck measures each **cathode** finger (0.36 × 20 µm).
+With the open_pdks `f6eeac7` deck and KLayout 0.30.12 in flat netlist-only
+mode, the same layouts produced two and five cards, respectively, each
+with `A=7.2P P=40.72U`, cathode on K and anode on an unnamed internal net.
+The reporter's four-finger run with the `2fdf40d` deck and KLayout 0.30.13
+resolved both A and K on its five cathode-sized cards.
+[Native comparison in issue #8920](https://github.com/2AMLogic/klayout-tools/issues/8920)
 
 **sky130** (issue #3803): eight diode classes transcribed from `sky130.lvs`'s
 diode derivations -- `diode_pw2nd_05v5`, `..._05v5_lvt`, `..._05v5_nvt`,
@@ -3113,7 +3135,7 @@ a prerequisite the others do not:
 
 | Deck | Markerless *and* predicate-free | Marker-gated and/or predicate-gated |
 | ---- | ------------------------------- | ----------------------------------- |
-| `gf180mcu` | `nfet` only | `pfet` (`Nwell`), `bjt` (`DRC_BJT` 127/5), the two `ppolyf_*` poly resistors (`RES_MK` 110/5 **plus** `SAB` 49/0, and `Pplus` 31/0 or `Resistor` 62/0), the `rm*`/`tm9k` metal resistors (a per-level marker, 110/11…110/15), `cap_mim_2f0_m4m5_noshield` (plate predicates, markerless), the twelve `cap_{nmos,pmos}_*` MOS capacitors (`MOS_CAP_MK` 166/5 **plus** implant/well/`Dualgate`/`DNWELL` predicates), `diode_nd2ps_06v0`/`diode_pd2nw_06v0` (`diode_mk` 115/5 **plus** `Nplus`/`Pplus` + `Dualgate` 55/0) |
+| `gf180mcu` | `nfet` only | `pfet` (`Nwell`), `bjt` (`DRC_BJT` 127/5), the two `ppolyf_*` poly resistors (`RES_MK` 110/5 **plus** `SAB` 49/0, and `Pplus` 31/0 or `Resistor` 62/0), the `rm*`/`tm9k` metal resistors (a per-level marker, 110/11…110/15), `cap_mim_2f0_m4m5_noshield` (plate predicates, markerless), the twelve `cap_{nmos,pmos}_*` MOS capacitors (`MOS_CAP_MK` 166/5 **plus** implant/well/`Dualgate`/`DNWELL` predicates), `diode_nd2ps_06v0`/`diode_pd2nw_06v0` (`diode_mk` 115/5 **plus** `Nplus`/`Pplus` + `Dualgate` 55/0), `sc_diode` (Schottky marker 241/0, unimplanted COMP and Nplus COMP in DNWELL) |
 | `sky130` | `nfet`, both `cap_mim` classes | `pfet`, `pnp`, the eight `diode_pw2nd_*`/`diode_pd2nw_*` diodes (`areaid.diode` 81/23 **plus** `nsdm`/`psdm` and an `hvi`/`lvtn`/`hvtp` flavour predicate), every `res_*` resistor (marker-gated — one shared 66/13 marker for the three `res_*_po`, a per-level 68/13…72/13 one for each `res_generic_m*`; `res_high_po`/`res_xhigh_po` also carry implant `requires`) |
 | `sg13g2` | `nfet`, `cap_cmim` | `pfet`, `rfcmim`, both `cap_cmom*` MoM caps, every resistor, `dantenna`/`dpantenna` |
 | `sg13cmos5l` | `nfet` | `pfet`, both `cap_cmom*` MoM caps, every resistor |
@@ -3530,9 +3552,12 @@ class and bind `nfet_10v0_asym`/`pfet_10v0_asym` under `--pdk`. Unlike the other
 their source and drain are **not interchangeable**: the drain is the
 marker-covered (`MVSD`/`MVPSD`) side, the gate is cut back by the marker, and
 the source/drain nets (and `AS`/`AD`/`PS`/`PD`) follow that side even in a
-mirrored layout. This is stricter than the PDK's own `gf180mcu.lvs`, whose
-KLayout MOS extractor orders S/D geometrically (`tests/test_lvs_native_extraction_cross_check_gf180mcu.py`
-compares the two on the unmirrored layout, where they agree on L, W and AS/AD/PS/PD).
+mirrored layout. The GF180D `psd_ldmos` rule closes the PFET diffusion by
+0.29 µm and takes each polygon's extents before subtracting the gates.
+Both fingers then measure the same drain and each receives half its area
+and perimeter. At open_pdks `f6eeac7` the native runset orders S/D
+geometrically, so compare junctions by physical net on a mirrored finger.
+The shuttle runset at `2fdf40d` assigns the marked drain to D on both fingers.
 
 **N-LDMOS excludes `DNWELL` (issue #8438).** `nfet_10v0_asym` is derived from
 its claimed active *minus* `DNWELL` (12/0), as the foundry runset's

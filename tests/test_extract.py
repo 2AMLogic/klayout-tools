@@ -2713,6 +2713,7 @@ def test_gf180mcu_synthetic_bjt_extracts_one_bjt_device(tmp_path):
         "resistor",
         "diode_nd2ps_06v0",
         "diode_pd2nw_06v0",
+        "sc_diode",
     ]
 
     (device,) = report["devices"]
@@ -5950,15 +5951,8 @@ def test_cli_missing_deck_flag_is_a_clean_error(tmp_path, capsys):
                 "diode_pd2nw_11v0",
             ),
         ),
-        # gf180mcu declares one bipolar entry, generic `bjt` (issue #223 --
-        # the DRM's `DRC_BJT` mark layer covers both NPN and PNP polarities
-        # with no single named device cell to attribute one to; see
-        # `decks/gf180mcu.py`'s `EXTRACTION_DECK` note), one MiM-capacitor
-        # entry (issue #225, its own official LVS device name for the deck's
-        # Metal4/Metal5 MiM stack), twelve MOS-capacitor classes (issue
-        # #2919), a drawn poly resistor (issue #222), and
-        # the two 6V junction-diode flavours its own I/O library's ESD clamps
-        # are built from (issue #542) -- which trail the `"resistor"` role.
+        # GF180 reports its two 6V clamp diodes and the Schottky diode
+        # after the resistor role.
         (
             "gf180mcu",
             (
@@ -5981,6 +5975,7 @@ def test_cli_missing_deck_flag_is_a_clean_error(tmp_path, capsys):
                 "resistor",
                 "diode_nd2ps_06v0",
                 "diode_pd2nw_06v0",
+                "sc_diode",
             ),
         ),
         # sg13g2 declares MOS (thin- and thick-oxide, the latter via
@@ -9118,6 +9113,7 @@ def test_gf180mcu_clkinv_1_spot_check(tmp_path):
         "resistor",
         "diode_nd2ps_06v0",
         "diode_pd2nw_06v0",
+        "sc_diode",
     ]
 
     devices = {d["class"]: d for d in report["devices"]}

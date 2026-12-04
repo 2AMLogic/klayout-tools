@@ -2188,12 +2188,13 @@ jobs:
     needs: main-coverage
     if: "!cancelled() && needs.main-coverage.outputs.covered != 'true'"
     name: Native extraction cross-checks (real PDK decks)
-    # Issue #8443. Three test files pin the curated decks against the open
+    # Issue #8443. These tests check the curated decks against the open
     # PDKs' own foundry runsets -- the only mechanism that does:
     #   tests/test_lvs_native_extraction_cross_check.py  (sky130A, sky130.lvs)
     #   tests/test_lvs_native_extraction_cross_check_gf180mcu.py (gf180mcuD,
     #     gf180mcu.lvs)
     #   tests/test_golden_deck.py                        (sky130A, sky130A.lydrc)
+    #   The GF180D Schottky native comparison uses the same pinned gf180mcu.lvs.
     # Each one gates on a `klayout` CLI binary plus a real PDK install, and
     # the `test` job has neither (the wheel ships no CLI, and its PDK_ROOT is
     # a liberty-only subset), so all 274 of their tests were collected and
@@ -2201,7 +2202,7 @@ jobs:
     # was asserted by a test CI never executed. This job installs the binary
     # (the same cached apt 0.28.16 .deb closure `asap7-drc-deck` uses) and
     # provisions both PDKs at the repo's pinned open_pdks commit with ciel,
-    # then runs the three files and FAILS if any test in them skips, so a
+    # then runs the cross-checks and FAILS if any test skips, so a
     # provisioning regression turns the job red instead of leaving a green
     # job that tested nothing.
     #
@@ -2395,13 +2396,14 @@ jobs:
           uv run --frozen --extra dev pytest \
             tests/test_lvs_native_extraction_cross_check.py \
             tests/test_lvs_native_extraction_cross_check_gf180mcu.py \
+            tests/test_extract_gf180mcu_sc_diode.py::test_native_deck_measures_cathode_fingers_on_same_stream \
             tests/test_golden_deck.py \
             -v -rs -o addopts= \
             | tee pytest-native-extraction-cross-check.log
 
       - name: Assert the cross-checks actually ran (no silent skip)
         # pytest exits 0 on a skip, and this job exists to satisfy both halves
-        # of the three files' gate (a `klayout` binary, a real PDK install) --
+        # of the gate (a `klayout` binary, a real PDK install) --
         # so a skip here means provisioning silently regressed: exactly the
         # "green job that tested nothing" this job was added to end. Same
         # log-grep gate as the FastCap and PyPEEC asserts in the `native` job
