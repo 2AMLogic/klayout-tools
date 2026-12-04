@@ -49,6 +49,8 @@ import re
 import time
 from pathlib import Path
 
+import pytest
+
 from helpers.ci_apt_install_fakes import (
     MIRROR_SCRIPT,
     SCRIPT,
@@ -246,50 +248,41 @@ def test_update_gets_a_tighter_cap_than_the_package_fetch(tmp_path: Path):
     assert update_cap < install_cap
 
 
-def test_the_script_states_how_many_attempts_its_budget_actually_fits(
+@pytest.mark.parametrize(
+    ("deadline", "install_cap", "reuse", "switch", "min_reuse", "min_switch"),
+    [
+        (250, 90, 2, 1, 245, 305),  # Default budget.
+        (305, 90, 2, 2, 245, 305),  # Both paths fit before probe time.
+        (380, 150, 2, 1, 365, 425),  # Yosys budget.
+        (270, 150, 1, 1, 365, 425),  # Pre-#2662 Yosys budget.
+    ],
+)
+def test_attempt_budget_distinguishes_index_reuse_from_switch(
     tmp_path: Path,
+    deadline: int,
+    install_cap: int,
+    reuse: int,
+    switch: int,
+    min_reuse: int,
+    min_switch: int,
 ):
-    """A budget that cannot fit what `attempt i/N` advertises has to say so
-    in the log (issue #2662) -- the live incident was only diagnosable
-    because someone correlated `attempt 2/4` with `budget exhausted` by
-    hand."""
     proc, _ = _run(
         tmp_path,
         "cmake",
-        CI_APT_DEADLINE="380",
-        CI_APT_PER_CMD_TIMEOUT="150",
+        CI_APT_DEADLINE=str(deadline),
+        CI_APT_PER_CMD_TIMEOUT=str(install_cap),
         CI_APT_BACKOFF="5",
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    # 60 (update) + 2x150 (installs) + 1x5 (backoff) = 365 <= 380, and a
-    # third would need 520.
-    assert "4 attempt(s) configured, of which 2 fit the deadline" in proc.stdout, (
-        proc.stdout
+    assert f"{reuse} with index reuse, {switch} with a mirror switch" in proc.stdout
+    warning = (
+        f"WARNING: two full-length attempts need {min_reuse}s with index reuse "
+        f"and {min_switch}s with a mirror switch, before probe time"
     )
-    # No budget warning for a budget that does fit two (the unrelated
-    # "no apt source/mirror-list file found" warning every fixture-less run
-    # emits is not under test here).
-    assert "cannot fit a second full-length attempt" not in proc.stdout
-
-
-def test_a_budget_too_small_for_a_second_full_attempt_warns(tmp_path: Path):
-    """The exact pre-#2662 Yosys numbers: 270s cannot hold two 150s
-    commands, so the retry loop existed in name only. That must be a visible
-    WARNING in the CI log, not something a future edit can reintroduce
-    silently."""
-    proc, _ = _run(
-        tmp_path,
-        "cmake",
-        CI_APT_DEADLINE="270",
-        CI_APT_PER_CMD_TIMEOUT="150",
-        CI_APT_BACKOFF="5",
-    )
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert "of which 1 fit the deadline" in proc.stdout, proc.stdout
-    assert "WARNING" in proc.stdout
-    assert "cannot fit a second full-length attempt" in proc.stdout
-    # Names the smallest deadline that would: 60 + 2x150 + 5.
-    assert "at least 365s" in proc.stdout, proc.stdout
+    if switch < 2:
+        assert warning in proc.stdout
+    else:
+        assert "WARNING: two full-length attempts" not in proc.stdout
 
 
 def test_gives_up_nonzero_after_max_attempts(tmp_path: Path):
@@ -492,6 +485,7 @@ def test_no_false_warning_when_a_prior_call_already_rewrote_the_file(
     proc, _ = _run(
         tmp_path,
         "ngspice",
+        CI_APT_MAX_ATTEMPTS="1",  # Only the startup mirror selection is under test.
         CI_APT_SOURCE_FILES=str(sources),
         CI_APT_MIRROR_LIST_FILES=str(mirror_list),
     )
@@ -824,23 +818,7 @@ def _script_default(name: str, pattern: str) -> int:
     return int(match.group(1))
 
 
-def _worst_case_attempts_that_fit(
-    deadline: int, per_cmd: int, update_cap: int, backoff: int, max_attempts: int
-) -> int:
-    """Python mirror of `worst_case_attempts_that_fit` in the script: with a
-    successful `apt-get update` reused for the rest of the run, N attempts
-    whose every call times out at its cap cost
-    `update_cap + N*per_cmd + (N-1)*backoff`."""
-    fits = 0
-    while fits < max_attempts:
-        cost = update_cap + (fits + 1) * per_cmd + fits * backoff
-        if cost > deadline:
-            break
-        fits += 1
-    return fits
-
-
-def test_every_apt_step_budget_fits_two_full_length_attempts():
+def test_every_apt_step_budget_fits_two_full_length_attempts_with_index_reuse():
     """The defect behind issue #2662 was arithmetic, not a bug: 270s cannot
     hold two 150s apt-get calls, so the Yosys step's "4 attempts" was really
     one-and-a-bit, and a single slow-but-not-dead mirror flaked a random
@@ -891,17 +869,13 @@ def test_every_apt_step_budget_fits_two_full_length_attempts():
                 # The script's own default: min(60, per-command cap).
                 update_cap = _env(step, "CI_APT_UPDATE_TIMEOUT", min(60, per_cmd))
 
-                fits = _worst_case_attempts_that_fit(
-                    deadline, per_cmd, update_cap, backoff, max_attempts
-                )
-                assert fits >= 2, (
-                    f"{where}: a {deadline}s budget fits only {fits} full-length "
-                    f"attempt(s) at {per_cmd}s per apt-get ({update_cap}s for "
-                    f"update, {backoff}s backoff) while advertising "
-                    f"{max_attempts} -- the issue #2662 mismatch. Raise "
-                    f"CI_APT_DEADLINE to at least "
-                    f"{update_cap + 2 * per_cmd + backoff}s (and its "
-                    f"timeout-minutes with it) or lower CI_APT_PER_CMD_TIMEOUT."
+                # The workflow guarantee is for retries that reuse the index.
+                # The switch can take a second update, paid from the same deadline.
+                min_reuse = update_cap + 2 * per_cmd + backoff
+                assert max_attempts >= 2, where
+                assert min_reuse <= deadline, (
+                    f"{where}: two attempts with index reuse need {min_reuse}s "
+                    f"before probes, exceeding the {deadline}s deadline"
                 )
 
                 # ...and the deadline still has to sit inside the step's own

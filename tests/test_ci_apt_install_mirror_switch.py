@@ -35,7 +35,7 @@ _SWITCH_BUDGET = {
     "CI_APT_DEADLINE": "20",
     "CI_APT_PER_CMD_TIMEOUT": "3",
     "CI_APT_UPDATE_TIMEOUT": "1",
-    "CI_APT_MIRROR_PROBE_TIMEOUT": "1",
+    "CI_APT_MIRROR_PROBE_TIMEOUT": "0.5",
 }
 
 
@@ -195,7 +195,10 @@ def test_the_switch_is_attempted_at_most_once_per_run(tmp_path: Path):
     assert "after 3 attempt(s)" in run.proc.stderr, out
 
 
-def test_the_switch_is_skipped_once_the_budget_cannot_afford_it(tmp_path: Path):
+@pytest.mark.parametrize("probe_timeout", ["5", "5.5"])
+def test_the_switch_is_skipped_once_the_budget_cannot_afford_it(
+    tmp_path: Path, probe_timeout: str
+):
     """The switch costs a probe and the index refresh it makes necessary,
     both paid from the remaining budget. With the default 5s probe, a switch
     needs more than 10s left. After attempt 1's stall about 9s remain here:
@@ -210,6 +213,7 @@ def test_the_switch_is_skipped_once_the_budget_cannot_afford_it(tmp_path: Path):
         mode="stalled_mirror_install",
         FAKE_CURL_MODE="all_ok",
         CI_APT_DEADLINE=str(deadline),
+        CI_APT_MIRROR_PROBE_TIMEOUT=probe_timeout,
         CI_APT_PER_CMD_TIMEOUT="1",
         CI_APT_UPDATE_TIMEOUT="1",
         CI_APT_MAX_ATTEMPTS="3",
@@ -260,3 +264,90 @@ def test_a_missing_package_fails_before_any_mirror_switch_is_attempted(
     ], out
     assert run.probes == [_AZURE], out
     assert run.mirror_list.read_text() == f"{_url(_AZURE)}\n"
+
+
+@pytest.mark.parametrize("stalled", [_ARCHIVE, _AZURE])
+def test_update_lock_preserves_the_switch_for_a_later_package_failure(
+    tmp_path: Path, stalled: str
+):
+    run = _run_on_runner_layout(
+        tmp_path,
+        "ngspice",
+        mode="stalled_mirror_install",
+        FAKE_APT_FIRST_UPDATE_LOCKED="1",
+        FAKE_APT_STALLED_MIRRORS=stalled,
+        FAKE_APT_STALL_SECONDS="0",
+        FAKE_CURL_MODE="all_ok",
+        CI_APT_MAX_ATTEMPTS="3",
+        **_SWITCH_BUDGET,
+    )
+    assert run.proc.returncode == 0, run.proc.stdout + run.proc.stderr
+    expected = [f"update {_url(_AZURE)}"] * 2 + [f"install {_url(_AZURE)}"]
+    if stalled == _AZURE:
+        expected.extend([f"update {_url(_ARCHIVE)}", f"install {_url(_ARCHIVE)}"])
+    assert run.apt_calls == expected
+    assert run.probes == ([_AZURE, _ARCHIVE] if stalled == _AZURE else [_AZURE])
+
+
+@pytest.mark.parametrize("direct_archive", [True, False])
+def test_only_complete_url_hosts_are_candidates(tmp_path: Path, direct_archive: bool):
+    sources = tmp_path / "ubuntu.sources"
+    unrelated = (
+        "https://us.archive.ubuntu.com/ubuntu/ http://archive.ubuntu.com.example/ "
+        "http://archiveXubuntuXcom/ http://proxy.example/archive.ubuntu.com/ "
+        "http://archive.ubuntu.com:ignored@proxy.example/"
+    )
+    urls = (
+        f"https://apt@{_ARCHIVE}:80/ubuntu/ {unrelated}"
+        if direct_archive
+        else unrelated
+    )
+    sources.write_text(f"URIs: {urls}\n")
+    proc, _ = _run(
+        tmp_path,
+        "ngspice",
+        mode="fail_first_install",
+        CI_APT_SOURCE_FILES=str(sources),
+        FAKE_CURL_MODE="all_ok",
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert _lines(tmp_path / PROBE_LOG) == (
+        [_ARCHIVE, _AZURE] if direct_archive else []
+    )
+    expected = (
+        f"https://apt@{_AZURE}:80/ubuntu/ {unrelated}" if direct_archive else unrelated
+    )
+    assert sources.read_text() == f"URIs: {expected}\n"
+
+
+@pytest.mark.parametrize("failed_file", ["first.list", "second.list"])
+def test_failed_source_edit_keeps_old_sources_and_index(
+    tmp_path: Path, failed_file: str
+):
+    sources = [tmp_path / name for name in ("first.list", "second.list")]
+    original = f"deb {_url(_AZURE)} noble main\n"
+    for source in sources:
+        source.write_text(original)
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    sed = bindir / "sed"
+    sed.write_text(
+        '#!/bin/sh\nif [ "$1" = -i.bak ]; then\n'
+        '    for arg do [ "$arg" != "$FAIL_SED_FILE" ] || exit 1; done\n'
+        'fi\nexec /usr/bin/sed "$@"\n'
+    )
+    sed.chmod(0o755)
+    proc, apt_log = _run(
+        tmp_path,
+        "ngspice",
+        mode="fail_first_install",
+        CI_APT_SOURCE_FILES=" ".join(map(str, sources)),
+        FAKE_CURL_MODE="all_ok",
+        FAIL_SED_FILE=str(tmp_path / failed_file),
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "switching " not in proc.stdout
+    assert f"failed to rewrite {tmp_path / failed_file}" in proc.stderr
+    assert sum(" update" in call for call in _lines(apt_log)) == 1
+    assert [source.read_text() for source in sources] == [original, original]
+    assert not list(tmp_path.glob("*.bak"))

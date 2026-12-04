@@ -56,6 +56,12 @@ fi
 updates="$(grep -c ' update' "$FAKE_APT_LOG" || true)"
 installs="$(grep -c ' install ' "$FAKE_APT_LOG" || true)"
 
+if [[ "${FAKE_APT_FIRST_UPDATE_LOCKED:-}" == 1 &&
+      "$verb" == update && "$updates" -eq 1 ]]; then
+    echo "E: Could not get lock /var/lib/apt/lists/lock" >&2
+    exit 100
+fi
+
 case "$FAKE_APT_MODE" in
     ok)
         echo "Reading package lists... Done"

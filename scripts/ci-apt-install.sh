@@ -102,8 +102,7 @@
 #      the 270s budget spent re-fetching indices the job already has --
 #      precisely the signature-2 case (`update` fine, `install` stalling)
 #      the retry exists for. A successful `update` is now reused for the
-#      rest of the run; it is re-armed only when the install failure looks
-#      like a stale/corrupt index (the one failure a fresh `update` fixes).
+#      same mirror, unless the failure indicates a stale/corrupt index.
 #   2. One per-command cap governed both calls, so the *index refresh* was
 #      allowed to consume as much budget as the 11.2 MB `cmake` fetch it
 #      exists to enable. `CI_APT_UPDATE_TIMEOUT` now caps `update`
@@ -128,7 +127,7 @@
 # package from it -- caps of 90s, 90s and 54s -- until the 250s budget was
 # gone (`failed to install ngspice after 3 attempt(s) in 251s`). An index
 # that answers a probe says nothing about whether the mirror will serve a
-# package. So after the first attempt that fails for a non-packaging reason,
+# package. So after the first transient install failure with a current index,
 # the loop now revisits its choice once: `switch_mirror` probes the *other*
 # candidate and, only if it answers, rewrites the sources toward it and
 # re-arms `update` (the index in hand came from the mirror that just
@@ -247,42 +246,32 @@ run_apt() {
     as_root timeout "$cap" apt-get "${APT_OPTS[@]}" "$@" 2>&1 | tee -a "$LOG"
 }
 
-# How many full-length attempts the deadline can actually fit -- "full
-# length" meaning every apt-get call in the attempt burns its whole cap
-# (issue #2662). With a successful `update` reused for the rest of the run,
-# N attempts cost UPDATE_TIMEOUT + N*PER_CMD_TIMEOUT + (N-1)*BACKOFF in the
-# worst case. This is the number `attempt i/MAX_ATTEMPTS` implicitly claims
-# and, before #2662, silently did not deliver.
+# At their caps the first update/install pair costs the same on either path.
+# Only the retry after a switch adds a second index refresh.
 worst_case_attempts_that_fit() {
-    local n=0 cost
-    while ((n < MAX_ATTEMPTS)); do
-        cost=$((UPDATE_TIMEOUT + (n + 1) * PER_CMD_TIMEOUT + n * BACKOFF))
-        ((cost <= DEADLINE)) || break
+    local extra_update="$1" n=0 cost=$((UPDATE_TIMEOUT + PER_CMD_TIMEOUT))
+    while ((n < MAX_ATTEMPTS && cost <= DEADLINE)); do
         n=$((n + 1))
+        cost=$((cost + BACKOFF + PER_CMD_TIMEOUT))
+        if ((n == 1)); then
+            cost=$((cost + extra_update))
+        fi
     done
     echo "$n"
 }
 
-# Say the honest number out loud, every run. A mis-sized budget is otherwise
-# invisible until it shows up as a random red matrix leg (issue #2662): the
-# values that produced that incident -- 270s deadline, 150s per-command cap,
-# 4 attempts -- fit exactly one full-length attempt.
 report_budget() {
-    local fits min_two
-    fits="$(worst_case_attempts_that_fit)"
-    log "budget: ${DEADLINE}s total; caps: update ${UPDATE_TIMEOUT}s (run" \
-        "once per run, and once more if the mirror switches, issue #8869)," \
-        "per apt-get ${PER_CMD_TIMEOUT}s, backoff ${BACKOFF}s;" \
-        "${MAX_ATTEMPTS} attempt(s) configured, of which ${fits} fit the" \
-        "deadline if every call times out at its cap (all ${MAX_ATTEMPTS}" \
-        "remain reachable when failures are faster than that)"
-    if (("$fits" < 2)); then
-        min_two=$((UPDATE_TIMEOUT + 2 * PER_CMD_TIMEOUT + BACKOFF))
-        log "WARNING: this budget cannot fit a second full-length attempt," \
-            "so a single slow-but-not-dead mirror exhausts it mid-retry (the" \
-            "issue #2662 failure mode). Raise CI_APT_DEADLINE to at least" \
-            "${min_two}s for this call site, or lower CI_APT_PER_CMD_TIMEOUT," \
-            "keeping the deadline inside the step's own timeout-minutes"
+    local reuse switch min_reuse
+    reuse="$(worst_case_attempts_that_fit 0)"
+    switch="$(worst_case_attempts_that_fit "$UPDATE_TIMEOUT")"
+    log "budget: ${DEADLINE}s total; update cap ${UPDATE_TIMEOUT}s, install cap" \
+        "${PER_CMD_TIMEOUT}s, backoff ${BACKOFF}s; ${MAX_ATTEMPTS} attempt(s) configured"
+    log "full-length attempts that fit before probe time:" \
+        "${reuse} with index reuse, ${switch} with a mirror switch"
+    if ((MAX_ATTEMPTS >= 2 && switch < 2)); then
+        min_reuse=$((UPDATE_TIMEOUT + 2 * PER_CMD_TIMEOUT + BACKOFF))
+        log "WARNING: two full-length attempts need ${min_reuse}s with index reuse" \
+            "and $((min_reuse + UPDATE_TIMEOUT))s with a mirror switch, before probe time"
     fi
 }
 
@@ -371,13 +360,9 @@ while ((attempt < MAX_ATTEMPTS)); do
     log "transient failure; retrying in ${BACKOFF}s"
     sleep "$BACKOFF"
 
-    # The first transient failure is the loop's one occasion to revisit
-    # which mirror it is talking to (issue #8869): a mirror whose index
-    # answered the startup probe can still stall on every package. A switch
-    # re-arms `update`, since the index in hand came from the mirror that
-    # just failed; a retry that keeps its mirror reuses the successful
-    # `update` exactly as before.
-    if ((mirror_switch_attempted == 0)); then
+    # An update failure (or a stale index) needs a fresh update on retry.
+    # Keep the one mirror switch for a failed install with a current index.
+    if ((need_update == 0 && mirror_switch_attempted == 0)); then
         mirror_switch_attempted=1
         if switch_mirror; then
             need_update=1

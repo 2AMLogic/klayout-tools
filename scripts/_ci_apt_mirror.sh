@@ -50,6 +50,14 @@ SOURCE_PATHS=()
 CONFIGURED_MIRROR=""
 ALTERNATE_MIRROR=""
 
+# apt lists, deb822 URIs and mirror lists all separate URLs with whitespace.
+# Capture the prefix (including any credentials) and the port/path boundary
+# so sed replaces only the hostname.
+mirror_url_pattern() {
+    local host="$1"
+    printf '(^|[[:space:]])(https?://([^/@?#[:space:]]+@)?)%s((:[0-9]+)?([/?#[:space:]]|$))' "${host//./[.]}"
+}
+
 # Find the apt source / mirror-list files that exist and work out which
 # candidate mirror they leave apt using. Ubuntu 24.04 uses the deb822 format
 # (/etc/apt/sources.list.d/*.sources) by default, but the runner image
@@ -59,7 +67,7 @@ ALTERNATE_MIRROR=""
 # hostname in *.sources/*.list at all: their `URIs:` line is
 # `mirror+file:/etc/apt/apt-mirrors.txt`, and that separate plain-text file
 # is where `azure.archive.ubuntu.com` actually appears (issue #1224). It is
-# just a list of candidate mirror URLs, so the same substring rewrite
+# just a list of candidate mirror URLs, so the same hostname rewrite
 # applies to it unmodified -- it is checked alongside the classic/deb822
 # source files below, not instead of them, since a non-GitHub or future
 # runner layout may still reference the mirror directly.
@@ -109,9 +117,12 @@ resolve_source_files() {
     # note below), or neither (unrecognized runner layout / enterprise
     # proxy).
     local references_flaky=0 references_good=0
+    local flaky_pattern good_pattern
+    flaky_pattern="$(mirror_url_pattern "$FLAKY_MIRROR")"
+    good_pattern="$(mirror_url_pattern "$GOOD_MIRROR")"
     for file in "${SOURCE_PATHS[@]}"; do
-        grep -q "${FLAKY_MIRROR}" "$file" 2>/dev/null && references_flaky=1
-        grep -q "${GOOD_MIRROR}" "$file" 2>/dev/null && references_good=1
+        grep -Eq "$flaky_pattern" "$file" 2>/dev/null && references_flaky=1
+        grep -Eq "$good_pattern" "$file" 2>/dev/null && references_good=1
     done
 
     if ((references_flaky == 0 && references_good == 0)); then
@@ -143,18 +154,45 @@ resolve_source_files() {
 # harmless and does not fail the update. The two hosts swap roles, so the
 # files and the CONFIGURED_MIRROR / ALTERNATE_MIRROR pair stay in step.
 rewrite_mirror() {
-    local from="$1" to="$2" file
+    local from="$1" to="$2" file pattern backup
+    local backups=()
+    pattern="$(mirror_url_pattern "$from")"
     for file in "${SOURCE_PATHS[@]}"; do
-        grep -q "${from}" "$file" 2>/dev/null || continue
-        log "rewriting ${from} -> ${to} in $file"
-        # `-i.bak` (suffix attached, no space) is the one in-place form both
-        # GNU and BSD/macOS sed accept identically -- bare `-i` means "edit
-        # in place" on GNU but "use the next arg as the backup suffix" on
-        # BSD, which silently eats the sed script as that suffix and the
-        # file path as the script (issue #1337).
-        as_root sed -i.bak "s#${from//./\\.}#${to}#g" "$file"
-        as_root rm -f "${file}.bak"
+        if grep -Eq "$pattern" "$file"; then
+            backup="${file}.bak"
+            if [[ -e "$backup" || -L "$backup" ]]; then
+                log "cannot rewrite $file while $backup exists"
+            else
+                log "rewriting ${from} -> ${to} in $file"
+                backups+=("$backup")
+                # GNU and BSD sed both accept the attached backup suffix.
+                # Repeat for adjacent bare URLs sharing a whitespace boundary.
+                if as_root sed -i.bak -E -e ':again' \
+                    -e "s%${pattern}%\\1\\2${to}\\4%g" -e 't again' "$file"; then
+                    continue
+                fi
+            fi
+        elif [[ $? == 1 ]]; then
+            continue  # No matching URL in this file.
+        fi
+
+        log "failed to rewrite $file; restoring original apt sources" >&2
+        local restore_failed=0
+        for backup in "${backups[@]}"; do
+            [[ -e "$backup" ]] || continue  # sed can fail before making a backup.
+            as_root mv -f "$backup" "${backup%.bak}" || restore_failed=1
+        done
+        if ((restore_failed)); then
+            log "could not restore all apt sources; stopping before using a stale index" >&2
+            exit 1
+        fi
+        return 1
     done
+    if ((${#backups[@]} == 0)); then
+        log "no source URL still references ${from}; skipping mirror switch"
+        return 1
+    fi
+    as_root rm -f "${backups[@]}" || log "could not remove apt source backups" >&2
     CONFIGURED_MIRROR="$to"
     ALTERNATE_MIRROR="$from"
 }
@@ -191,7 +229,7 @@ sanitize_sources() {
 }
 
 # The retry loop's one bounded switch to the alternate mirror, after its
-# first failed attempt (issue #8869). Returns 0 only when the sources were
+# first transient install failure (issue #8869). Returns 0 only when the sources were
 # rewritten; the caller then re-arms `apt-get update`, because the index in
 # hand came from the mirror that just failed.
 switch_mirror() {
@@ -205,9 +243,11 @@ switch_mirror() {
     # full probe plus the least `run_apt` needs to start one apt-get call.
     local rem
     rem="$(remaining)"
-    if ((rem <= PROBE_TIMEOUT + 5)); then
+    # curl accepts fractional seconds. A zero timeout disables its deadline.
+    if ! LC_ALL=C awk -v probe="$PROBE_TIMEOUT" -v rem="$rem" \
+        'BEGIN { exit !(probe + 0 > 0 && rem > probe + 5) }'; then
         log "not enough budget left for a mirror switch (${rem}s of ${DEADLINE}s;" \
-            "a probe plus an apt-get call needs more than $((PROBE_TIMEOUT + 5))s)" \
+            "need a bounded ${PROBE_TIMEOUT}s probe plus more than 5s for apt-get)" \
             "-- retrying against ${CONFIGURED_MIRROR}"
         return 1
     fi
@@ -220,6 +260,7 @@ switch_mirror() {
         return 1
     fi
 
-    log "attempt ${attempt} failed against ${CONFIGURED_MIRROR} and ${ALTERNATE_MIRROR} answered a reachability probe -- switching ${CONFIGURED_MIRROR} -> ${ALTERNATE_MIRROR}"
-    rewrite_mirror "$CONFIGURED_MIRROR" "$ALTERNATE_MIRROR"
+    local from="$CONFIGURED_MIRROR" to="$ALTERNATE_MIRROR"
+    rewrite_mirror "$from" "$to" || return 1
+    log "attempt ${attempt} failed against ${from} and ${to} answered a reachability probe -- switching ${from} -> ${to}"
 }
