@@ -12,6 +12,7 @@ from klayout_tools.gen import GenError, generate
 from test_gen import (
     _GF180_CAP_BOTTOM_PLATE_LAYER,
     _GF180_CAP_TOP_PLATE_LAYER,
+    _GF180_CAP_TOP_PLATE_REQUIRES,
     _GF180_CAP_TOP_VIA_LAYER,
     _GF180_CAP_TOP_VIA_METAL_LAYER,
     _assert_gds_geometry_equal,
@@ -198,6 +199,12 @@ def test_cap_bank_sites_place_units_on_the_unit_plus_spacing_pitch(
         (_MARGIN, _PITCH + _MARGIN),
         (_PITCH + _MARGIN, _MARGIN),
     ]
+    fuse = _region(layout, top, _GF180_CAP_TOP_PLATE_LAYER).merged()
+    side = round(40.0 / layout.dbu)
+    sizes = {(p.bbox().width(), p.bbox().height()) for p in fuse.each()}
+    assert sizes == {(side, side)} and fuse.count() == 3
+    for mask in _GF180_CAP_TOP_PLATE_REQUIRES:
+        assert (fuse - _region(layout, top, mask)).is_empty()
     assert report["navigable_regions"] == [
         {
             "x0_um": _PITCH,
