@@ -3,7 +3,10 @@
 import klayout.db as kdb
 import pytest
 
-from helpers.gf180mcu_ldmos import make_ldmos_layout
+from helpers.gf180mcu_ldmos import (
+    make_ldmos_layout,
+    make_standalone_ldpmos_pcell_layout,
+)
 from klayout_tools.extract import run_extract
 
 
@@ -152,10 +155,16 @@ def test_junction_geometry_stays_with_the_extracted_devices(tmp_path):
         assert metal["capacitance_ff"] == nets[name]["capacitance_ff"]
 
 
-def _stacked_ldmos(kind, pad):
+def _stacked_ldmos(kind, pad, *, split_drain=False):
     """Two LDMOS copies 4 um apart whose ``pad`` (``S`` or ``D``) M1 pads are
     joined by one M1 box, so the net's two ports are the two device cuts."""
     source = make_ldmos_layout(kind)
+    if split_drain:
+        # The drain marker spans the gap from the device face to its contacted stripe.
+        active = source.top_cell().shapes(source.layer(22, 0))
+        stripes = kdb.Region(active) - kdb.Region(kdb.Box(1750, -1, 2550, 1001))
+        active.clear()
+        active.insert(stripes)
     layout = kdb.Layout()
     layout.dbu = source.dbu
     top = layout.create_cell("TOP")
@@ -173,10 +182,16 @@ def _stacked_ldmos(kind, pad):
 
 
 @pytest.mark.parametrize(("kind", "cut_ohm"), [("n", 6.3), ("p", 5.2)])
-@pytest.mark.parametrize("pad", ["S", "D"])
-def test_ldmos_terminals_add_contact_resistance(tmp_path, kind, pad, cut_ohm):
+@pytest.mark.parametrize(
+    ("pad", "split_drain"),
+    [("S", False), ("D", False), ("D", True)],
+    ids=["source", "drain", "split-drain"],
+)
+def test_ldmos_terminals_add_contact_resistance(
+    tmp_path, kind, pad, cut_ohm, split_drain
+):
     path = tmp_path / "ldmos.gds"
-    _stacked_ldmos(kind, pad).write(str(path))
+    _stacked_ldmos(kind, pad, split_drain=split_drain).write(str(path))
 
     def graph(override):
         graphs = _graphs(path, override=override)
@@ -185,8 +200,37 @@ def test_ldmos_terminals_add_contact_resistance(tmp_path, kind, pad, cut_ohm):
         assert result["status"] == "ok", result
         assert result["resistance_source"] == "graph"
         assert len(result["terminals"]) == 2
+        assert all(name.startswith("device@") for name in result["terminals"])
         return result["selected_resistance_ohm"]
 
     zero_cut = graph(0)
     assert graph(20) - zero_cut == pytest.approx(40)
     assert graph(None) - zero_cut == pytest.approx(2 * cut_ohm)
+
+
+def test_pcell_fingers_share_one_drain_contact(tmp_path):
+    layout = make_standalone_ldpmos_pcell_layout()
+    top = layout.top_cell()
+    # Join the left source pad to the central drain stripe on M1 so that the
+    # path from either drain face to that source crosses two physical cuts.
+    top.shapes(layout.layer(34, 0)).insert(kdb.Box(-1720, -110, 0, 110))
+    top.shapes(layout.layer(34, 10)).insert(kdb.Text("BUS", 0, 0))
+    path = tmp_path / "shared-drain.gds"
+    layout.write(str(path))
+
+    def pairs(override):
+        graph = _graphs(path, override=override)["BUS"]
+        assert graph["status"] == "ok"
+        assert graph["terminals"] == [
+            "device@-0.8700,0.0000",
+            "device@-1.4700,0.0000",
+            "device@0.8700,0.0000",
+        ]
+        matrix = graph["pair_resistance_ohm"]
+        assert matrix[0][2] == 0  # Both faces are on the same side of the drain cut.
+        assert matrix[1][0] == pytest.approx(matrix[1][2])
+        return matrix[1][0]
+
+    zero = pairs(0)
+    assert pairs(None) - zero == pytest.approx(2 * 5.2)
+    assert pairs(20) - zero == pytest.approx(40)
