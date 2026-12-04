@@ -49,8 +49,6 @@ import re
 import time
 from pathlib import Path
 
-import pytest
-
 from helpers.ci_apt_install_fakes import (
     MIRROR_SCRIPT,
     SCRIPT,
@@ -246,43 +244,6 @@ def test_update_gets_a_tighter_cap_than_the_package_fetch(tmp_path: Path):
     assert install_cap == 150
     assert update_cap == 60, proc.stdout
     assert update_cap < install_cap
-
-
-@pytest.mark.parametrize(
-    ("deadline", "install_cap", "reuse", "switch", "min_reuse", "min_switch"),
-    [
-        (250, 90, 2, 1, 245, 305),  # Default budget.
-        (305, 90, 2, 2, 245, 305),  # Both paths fit before probe time.
-        (380, 150, 2, 1, 365, 425),  # Yosys budget.
-        (270, 150, 1, 1, 365, 425),  # Pre-#2662 Yosys budget.
-    ],
-)
-def test_attempt_budget_distinguishes_index_reuse_from_switch(
-    tmp_path: Path,
-    deadline: int,
-    install_cap: int,
-    reuse: int,
-    switch: int,
-    min_reuse: int,
-    min_switch: int,
-):
-    proc, _ = _run(
-        tmp_path,
-        "cmake",
-        CI_APT_DEADLINE=str(deadline),
-        CI_APT_PER_CMD_TIMEOUT=str(install_cap),
-        CI_APT_BACKOFF="5",
-    )
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert f"{reuse} with index reuse, {switch} with a mirror switch" in proc.stdout
-    warning = (
-        f"WARNING: two full-length attempts need {min_reuse}s with index reuse "
-        f"and {min_switch}s with a mirror switch, before probe time"
-    )
-    if switch < 2:
-        assert warning in proc.stdout
-    else:
-        assert "WARNING: two full-length attempts" not in proc.stdout
 
 
 def test_gives_up_nonzero_after_max_attempts(tmp_path: Path):

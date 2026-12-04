@@ -29,7 +29,9 @@ this document (and the code) win.
   failure exits 1 with the error envelope — so a finished run's evidence is
   on disk even when the caller forgot `--report-out`. `--report-out <path>`
   remains the way to choose another path (`.gz` included) and wins outright
-  when both are given.
+  when both are given; a path directly inside `<outdir>` gets the directory
+  created the same way
+  ([#8908](https://github.com/2AMLogic/klayout-tools/issues/8908)).
 - `--backend` — execution backend for the corner matrix, overriding the
   request's own `backend` field when given. See "Execution backends" below.
 - `--max-workers` — worker-pool size for the `local-parallel` backend,
@@ -178,7 +180,13 @@ this document (and the code) win.
   compressed report is citable as manifest evidence with no decompressed
   second copy. Given together with `-o`, `--report-out` wins outright and
   no implicit `<outdir>/report.json` copy is written (see `--outdir`
-  above). The report is staged as a sibling temporary file and renamed into
+  above). A path directly inside `-o` (`-o run --report-out
+  run/report.json`) gets the same treatment as that implicit copy
+  ([#8908](https://github.com/2AMLogic/klayout-tools/issues/8908)): a
+  completed run creates `<outdir>` when missing, so a failed or interrupted
+  run's envelope is saved where the caller asked instead of being lost
+  behind a write error. Any other parent directory must already exist. The
+  report is staged as a sibling temporary file and renamed into
   place, so the path's parent directory must be writable; a failed write
   preserves the previous file.
 - `--plot` — write one self-contained, dependency-free waveform SVG per
