@@ -366,7 +366,9 @@ from .sim_report_rollup import build_coverage as _build_coverage
 from .sim_report_rollup import corner_metrics, grade_corners
 from .sim_report_rollup import diagnostic_counts as _diagnostic_counts
 from .sim_report_rollup import rollup_measurements as _rollup_measurements
+from .sim_spiceinit import validate_ngspice_init as _validate_ngspice_init
 from .sim_spiceinit import with_thread_pin as _with_thread_pin
+from .sim_spiceinit import write_spiceinit as _write_spiceinit
 from .sim_xyce_log import SIMULATION_ABORTED_RE as _XYCE_SIMULATION_ABORTED_RE
 from .sim_xyce_log import classify_diagnostics as _classify_xyce_diagnostics
 from .sim_xyce_log import extract_version as _extract_xyce_version
@@ -1255,47 +1257,6 @@ def _convergence_retry_environment(
 def _convergence_retry_deck_options(retry: dict[str, Any]) -> str:
     """The ``.options`` card a retried unit's deck carries."""
     return f".options reltol={retry['reltol']} method={retry['method']}"
-
-
-def _validate_ngspice_init(value: Any) -> tuple[str, ...]:
-    """Validate and normalise ``options.ngspice_init`` (issue #2520).
-
-    Each entry becomes one line of a ``.spiceinit`` file ``ngspice`` reads
-    from its own current working directory before touching the corner's
-    deck -- the reproducible way to select a compatibility mode (most
-    notably ``"set ngbehavior=hsa"`` for vendor decks written in HSPICE
-    style) instead of depending on whichever ``$HOME/.spiceinit`` (or none)
-    happens to exist on the host that ran ``klt sim``. See
-    :func:`_write_spiceinit`, which turns the returned tuple into the file
-    itself, and :func:`_run_corner`'s ``cwd=`` fix (the other half of issue
-    #2520) that makes ``corner_dir`` -- not the caller's ambient cwd --
-    ``ngspice``'s lookup directory in the first place.
-
-    Returns the requested lines as a tuple, preserving the caller's order
-    and any duplicates -- unlike :func:`_validate_fail_on_diagnostic`'s
-    code-set dedupe, a repeated ``.spiceinit`` line is not obviously a
-    mistake (e.g. two unrelated ``set`` lines that happen to collide is the
-    caller's call, not this validator's). ``None``/absent (the house
-    convention for an undeclared optional field) and ``[]`` both normalise
-    to ``()`` -- "no ``.spiceinit`` is written", today's (pre-#2520)
-    behaviour exactly.
-    """
-    if value is None:
-        return ()
-    if isinstance(value, str) or not isinstance(value, (list, tuple)):
-        raise SimError(
-            "options.ngspice_init must be an array of ngspice .spiceinit "
-            'line strings (e.g. ["set ngbehavior=hsa"])'
-        )
-    lines: list[str] = []
-    for entry in value:
-        if not isinstance(entry, str) or not entry.strip():
-            raise SimError(
-                "options.ngspice_init entries must be non-empty ngspice "
-                "init-line strings"
-            )
-        lines.append(entry)
-    return tuple(lines)
 
 
 #: ``options.save_mode`` (issue #2732): who owns the corner's saved
@@ -6342,39 +6303,6 @@ def _cleanup_dir(path: str) -> None:
     import shutil
 
     shutil.rmtree(path, ignore_errors=True)
-
-
-def _write_spiceinit(run_dir: str, ngspice_init: tuple[str, ...]) -> None:
-    """Materialize (or remove) ``run_dir/.spiceinit`` from ``options.ngspice_init``
-    (issue #2520), one requested line per line of the file.
-
-    ngspice reads ``.spiceinit`` from its own current working directory
-    (then ``$HOME``) before touching anything else -- the file this
-    function writes is how a caller reliably sets a compatibility mode
-    (``set ngbehavior=hsa`` for vendor decks written in HSPICE style, most
-    notably) from the *request* rather than from whatever ``$HOME`` happens
-    to hold on the box that ran ``klt sim``. Paired with ``cwd=run_dir`` on
-    the actual ``ngspice`` invocation (:func:`_run_corner`,
-    :func:`_run_calibration_probe`) -- writing the file without that
-    ``cwd=`` would leave it unread.
-
-    A no-op when ``ngspice_init`` is empty *except* that a stale
-    ``.spiceinit`` already sitting in ``run_dir`` is removed first: a
-    ``keep_artifacts`` corner directory can be reused across requests (same
-    ``point.slug`` under the same ``artifacts_dir``), so an earlier request
-    that *did* set ``options.ngspice_init`` must not leave a file behind
-    that silently keeps altering a later request's ngspice behaviour even
-    though that later request never opted in -- see this issue's
-    "unchanged without the field" acceptance criterion.
-    """
-    spiceinit_path = os.path.join(run_dir, ".spiceinit")
-    if not ngspice_init:
-        if os.path.isfile(spiceinit_path):
-            os.remove(spiceinit_path)
-        return
-    with open(spiceinit_path, "w", encoding="utf-8") as handle:
-        for line in ngspice_init:
-            handle.write(line + "\n")
 
 
 def _write_corner_deck(
