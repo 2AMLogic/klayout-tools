@@ -5,10 +5,10 @@
 is recovered where it was written. But a shard map, submit receipt or
 completion record says the interrupted run was a batch run, so the resume
 keeps `batch`, and the batch readers decide whether that state belongs to
-this request. A `--resume` with neither has nothing to resume: a first run
-that opts in up front is a fresh dispatch on `batch`, like the same request
-without the flag. The decision helpers and that first dispatch are covered
-here; the end-to-end harvest, receipt and record cases live in
+this request. With neither artifact, a first `--resume` sends an eligible
+multi-unit grid to the fleet and runs a single corner locally, like the
+same request without the flag. This module covers the decision helpers and
+the first dispatch. End-to-end harvest, receipt and record cases live in
 test_sim_batch_resume_harvest_run.py, test_sim_batch_receipt_closure.py and
 test_sim_batch_complete_resume.py.
 """
@@ -32,6 +32,8 @@ from test_sim_batch_resume_harvest_run import (
     _harvest_run_fixture,
     _must_not_dispatch,
 )
+from test_sim_resume_include_closure import _interrupt_after_first_record, _Interrupted
+from test_sim_resume_pdk_root_include import _pdk_request
 from test_sim_subckt_override import _request as _override_request
 
 pytestmark = pytest.mark.usefixtures("bare_name_ngspice_resolution")
@@ -71,15 +73,14 @@ def test_continues_batch_run_needs_resume_batch_and_retained_state(
     assert decide(None, resume, backend) is False
 
 
-def test_yield_sites_step_back_to_local_only_for_a_checkpoint_to_recover(tmp_path):
+def test_yield_sites_apply_the_host_default_for_the_grid_and_recovery_state(tmp_path):
     """Both of ``sim``'s yield sites. At the resume site an env-sourced
     ``batch`` steps back to ``local`` for a checkpoint, which is recovered
     where it was written; retained batch state keeps ``batch`` and outranks
     a checkpoint beside it. A directory with nothing to resume (issue #8949)
     -- empty, not yet created, or holding an unrelated file -- passes the
-    preference through as a fresh dispatch, like a run without resume. The
-    single-unit site keeps a fresh one-unit run on this host, and an
-    explicit choice is never second-guessed either way."""
+    preference through for a multi-unit dispatch. A fresh one-unit resume
+    selects local before fingerprinting. Both sites honor an explicit choice."""
     checkpoint = tmp_path / "checkpoint"
     checkpoint.mkdir()
     (checkpoint / "checkpoint.json").write_text("{}")
@@ -98,19 +99,20 @@ def test_yield_sites_step_back_to_local_only_for_a_checkpoint_to_recover(tmp_pat
     resume_yield = sim_batch_complete.resume_yield
     single_unit_yield = sim_batch_complete.single_unit_yield
 
-    assert resume_yield("batch", True, True, str(checkpoint)) == "local"
-    assert resume_yield("batch", True, True, str(retained)) == "batch"
-    assert resume_yield("batch", True, True, str(both)) == "batch"
-    assert resume_yield("batch", True, True, str(empty)) == "batch"
-    assert resume_yield("batch", True, True, str(tmp_path / "missing")) == "batch"
-    assert resume_yield("batch", True, True, str(unrelated)) == "batch"
-    assert resume_yield("batch", True, False, str(checkpoint)) == "batch"
-    assert resume_yield("remote", True, True, str(empty)) == "local"
+    assert resume_yield("batch", True, True, str(checkpoint), 2) == "local"
+    assert resume_yield("batch", True, True, str(retained), 1) == "batch"
+    assert resume_yield("batch", True, True, str(both), 1) == "batch"
+    assert resume_yield("batch", True, True, str(empty), 1) == "local"
+    assert resume_yield("batch", True, True, str(empty), 2) == "batch"
+    assert resume_yield("batch", True, True, str(tmp_path / "missing"), 2) == "batch"
+    assert resume_yield("batch", True, True, str(unrelated), 2) == "batch"
+    assert resume_yield("batch", True, False, str(checkpoint), 2) == "batch"
+    assert resume_yield("remote", True, True, str(empty), 2) == "local"
     assert single_unit_yield("batch", True, [1], str(empty), True) == "local"
     assert single_unit_yield("batch", True, [1], str(retained), True) == "batch"
     assert single_unit_yield("batch", True, [], str(retained), True) == "batch"
     assert single_unit_yield("batch", True, [1, 2], str(empty), False) == "batch"
-    assert resume_yield("local", False, True, str(retained)) == "local"
+    assert resume_yield("local", False, True, str(retained), 2) == "local"
     assert single_unit_yield("local", False, [1], str(retained), True) == "local"
 
 
@@ -297,6 +299,39 @@ def test_fresh_single_unit_probe_stays_local_with_or_without_resume(
     }
     assert [c["status"] for c in report["corners"]] == ["pass"]
     assert not (artifacts / "checkpoint.json").exists()  # nothing left to resume
+
+
+def test_interrupted_single_unit_probe_reuses_its_local_checkpoint(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv(sim.BACKEND_ENV, "batch")
+    monkeypatch.delenv(sb.PROVISION_SCRIPT_ENV, raising=False)
+    path = _pdk_request(tmp_path, monkeypatch)
+    request = json.loads(path.read_text())
+    del request["backend"]
+    request["corners"]["supply_v"]["vdd"] = [1.0]
+    path.write_text(json.dumps(request))
+    _stub_subprocess_run(
+        monkeypatch, log_text="  Measurements for Transient Analysis\n\nvout = 0.5\n"
+    )
+    artifacts = tmp_path / "artifacts"
+
+    with monkeypatch.context() as patch:
+        _interrupt_after_first_record(patch)
+        with pytest.raises(_Interrupted):
+            sim.run_sim(str(path), artifacts_dir=str(artifacts), resume=True)
+    checkpoint = json.loads((artifacts / "checkpoint.json").read_text())
+    assert len(checkpoint["completed"]) == 1
+
+    report = sim.run_sim(str(path), artifacts_dir=str(artifacts), resume=True)
+
+    assert report["environment"]["backend"] == {
+        "resolved": "local",
+        "source": "env",
+        "requested": "batch",
+    }
+    assert report["environment"]["resume"]["resumed_corners"] == 1
+    assert [c["status"] for c in report["corners"]] == ["pass"]
 
 
 def test_env_selected_resume_refuses_a_map_written_for_another_request(

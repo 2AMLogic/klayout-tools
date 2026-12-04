@@ -838,14 +838,14 @@ dispatch workers run with `KLT_SIM_BACKEND=batch`), so every sweep's grid
 goes to the batch fleet with no per-repo request edit. It is a *preference*:
 when it names an off-host backend (`batch`/`remote`) it steps back to `local`
 for a single-unit run (one corner, or a `decks[]` list of one deck, does not
-repay a Spot boot), an
-`engine: "xyce"` request (the off-host toolchain pins ngspice), and
-`options.resume` when the output directory holds a local `checkpoint.json`
-to recover. A `batch` host default stays in effect when the request
-supports `batch` and the output directory retains state from a batch run
-([#8915](https://github.com/2AMLogic/klayout-tools/issues/8915)), or holds
-nothing to resume at all: a first run that passes `--resume` up front
-dispatches like the same request without it
+repay a Spot boot) or an `engine: "xyce"` request (the off-host toolchain
+pins ngspice). With `--resume` or `options.resume`, a `remote` host default
+always steps back to `local`. A `batch` host default uses `local` to recover
+a lone `checkpoint.json`. Retained batch state keeps a compatible request
+on the fleet even with one unit outstanding
+([#8915](https://github.com/2AMLogic/klayout-tools/issues/8915)). With
+nothing to recover, a `batch` host default dispatches the first run just as
+it would without `--resume`
 ([#8949](https://github.com/2AMLogic/klayout-tools/issues/8949); see
 "Recovering from the same output directory" below). An explicit flag or
 request field is never overridden —
@@ -1372,25 +1372,25 @@ failed with `--wait-for-capacity requires backend 'batch' (got 'local')`,
 and without that flag the outstanding units ran on the submitting host.
 
 **A first run with `--resume`**
-([#8949](https://github.com/2AMLogic/klayout-tools/issues/8949)). `--resume`
-on a first run is not recovery. As long as `-o` holds neither a
-`checkpoint.json` nor retained batch state -- an empty directory, one that
-does not exist yet, or one holding only unrelated files -- there is nothing
-to resume, and the backend resolves as for the same request without
-`--resume`. Under a `batch` host default a multi-unit grid therefore goes to
-the fleet, with or without `--wait-for-capacity 600`, with the same
+([#8949](https://github.com/2AMLogic/klayout-tools/issues/8949)). Under a
+`batch` host default, a first `--resume` dispatches like the same request
+without the flag. This applies when `-o` holds neither `checkpoint.json`
+nor retained batch state, including an empty directory, a new path, or a
+directory holding only unrelated files. An eligible multi-unit grid goes
+to the fleet, with or without `--wait-for-capacity 600`, with the same
 `environment.backend` as the plain run. Resume stays live on that first
 run, which is the reason to pass it up front: an interrupted run leaves its
 shard map, its submit receipts and a `checkpoint.json` of the units it
 collected in `-o`, and the recovery command above continues it from there.
 The retained batch state outranks the checkpoint, so that resume stays on
-`batch` and submits only the units that never ran. A first run that completes
+`batch` and submits only the units that never ran. A completed sharded run
 leaves `batch-complete.json`, which the next `--resume` re-reports without
-submitting anything. A single-unit request keeps its local fallback with or
-without `--resume`. Before this change the flag alone stepped the host
-default back to `local` on the very first run, so `--wait-for-capacity`
-failed with the same error and, without it, the whole grid ran on the
-submitting host.
+submitting anything. A fresh single-corner probe runs locally and writes
+a local checkpoint when resume is enabled. With `$KLT_SIM_BACKEND=remote`,
+even a fresh multi-unit `--resume` runs locally. Before this change the
+flag alone stepped the `batch` host default back to `local` on the very
+first run, so `--wait-for-capacity` failed with the same error and, without
+it, the whole grid ran on the submitting host.
 
 Given the original request, `--attach <batch-shards.json> [--collect-partial]`
 uses only entries with an index below `hosts`. It checks each recorded

@@ -20,18 +20,13 @@ refused with ``resume_fingerprint_mismatch``; a run without ``--resume``
 discards it before it dispatches anything.
 
 These artifacts also decide a resumed run's backend
-(:func:`continues_batch_run`, issue #8915). A host default
-(``$KLT_SIM_BACKEND``) that names an off-host backend steps back to
-``local`` for ``--resume`` when the output directory holds a checkpoint,
-because a checkpoint is recovered where it was written; but a shard map,
-submit receipt or completion record says the interrupted run was a
-``batch`` run, so the resume keeps the environment-selected ``batch``. A
-``--resume`` with neither has nothing to recover (:func:`fresh_batch_run`,
-issue #8949): a first run that opts in up front is a fresh dispatch, and
-the preference passes through like the same request without resume. The
-artifact selects the recovery path -- :func:`resume_yield` and
-:func:`single_unit_yield` are ``sim``'s two yield sites -- and the batch
-readers decide whether it belongs to this request.
+(:func:`continues_batch_run`, issue #8915). With ``$KLT_SIM_BACKEND=batch``,
+a shard map, submit receipt or completion record keeps recovery on ``batch``.
+A checkpoint alone selects local recovery. With no recovery artifacts,
+a first ``--resume`` uses the ordinary batch dispatch rule: an eligible
+multi-unit grid goes to the fleet and a single corner runs locally
+(:func:`fresh_batch_run`, issue #8949). With ``$KLT_SIM_BACKEND=remote``,
+``--resume`` selects ``local`` regardless of the output directory.
 """
 
 from __future__ import annotations
@@ -318,18 +313,23 @@ def fresh_batch_run(artifacts_dir: str | None, resume: bool, backend: str) -> bo
 
 
 def resume_yield(
-    backend: str, from_host_default: bool, resume: bool, artifacts_dir: str | None
+    backend: str,
+    from_host_default: bool,
+    resume: bool,
+    artifacts_dir: str | None,
+    unit_count: int,
 ) -> str:
-    """``sim.yield_host_default_backend`` at the resume site of
-    ``sim._prepare_sim_request`` (issues #8915, #8949): ``--resume`` steps an
-    env-sourced off-host default back to ``local`` when the output directory
-    holds a checkpoint to recover where it was written -- not when it retains
-    the state of the batch run being resumed, and not when it holds nothing
-    to resume at all."""
+    """Resolve the host default before computing a checkpoint fingerprint.
+
+    On resume, a ``remote`` default yields to ``local``. A ``batch`` default
+    stays on the fleet for retained batch state or a fresh multi-unit grid.
+    A fresh single corner needs the local fingerprint for its next resume.
+    """
     return _yield_host_default(
         backend,
         from_host_default,
-        not resume or fresh_batch_run(artifacts_dir, resume, backend),
+        not resume
+        or (unit_count > 1 and fresh_batch_run(artifacts_dir, resume, backend)),
         artifacts_dir,
         resume,
     )
