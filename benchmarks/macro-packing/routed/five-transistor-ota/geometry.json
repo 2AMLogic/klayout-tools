@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "case_id": "five-transistor-ota",
+  "geometry_legal": true,
+  "violations": [],
+  "bbox_nm": [
+    0,
+    0,
+    7770,
+    17840
+  ],
+  "occupied_area_nm2": 79696000,
+  "enclosing_area_nm2": 138616800,
+  "open_area_nm2": 58920800,
+  "open_fraction": 0.42506247438982864,
+  "target_met": false
+}

@@ -5,6 +5,9 @@ the independent geometry verifier. The cases are two squares with a known
 optimum and the 33 declared footprints of the GF180 cryogenic characterization
 chip. The target for both is strictly less than 3% open area.
 
+The [held-out routed benchmark](routed/README.md) records placement,
+physical routing and required checks on its frozen corpus.
+
 ## Run the comparison
 
 From the repository root, regenerate the four measured rows with a one-second
