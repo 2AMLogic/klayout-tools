@@ -41,6 +41,8 @@
 #     workflow step's own `timeout-minutes` budget, so a retry can still
 #     land. "Sized to fit" is now arithmetic the script checks and reports
 #     rather than an assertion -- see the issue #2662 note below.
+#   - Switches mirrors once, mid-loop, when the mirror it kept passes its
+#     index probe but a package fetch from it stalls (issue #8869).
 #
 # A genuine packaging failure (typo'd/nonexistent package) is NOT retried
 # and NOT masked: it is detected and fails immediately, non-zero.
@@ -100,8 +102,7 @@
 #      the 270s budget spent re-fetching indices the job already has --
 #      precisely the signature-2 case (`update` fine, `install` stalling)
 #      the retry exists for. A successful `update` is now reused for the
-#      rest of the run; it is re-armed only when the install failure looks
-#      like a stale/corrupt index (the one failure a fresh `update` fixes).
+#      same mirror, unless the failure indicates a stale/corrupt index.
 #   2. One per-command cap governed both calls, so the *index refresh* was
 #      allowed to consume as much budget as the 11.2 MB `cmake` fetch it
 #      exists to enable. `CI_APT_UPDATE_TIMEOUT` now caps `update`
@@ -116,6 +117,31 @@
 # full-length attempt has a retry loop in name only. That is the check that
 # makes a future mis-sizing visible in the CI log instead of surfacing as a
 # random red matrix leg weeks later.
+#
+# Update (issue #8869): the mirror was chosen exactly once, by
+# `sanitize_sources` before the retry loop, and the loop then retried that
+# same source for every attempt. On 2026-12-03 (PR #8849, run 47228635439,
+# `Tests (Python 3.12)`) the Azure mirror answered its index probe and
+# `apt-get update` finished in about seven seconds, but each of the three
+# `apt-get install ngspice` attempts then stalled fetching the same 4.4 MB
+# package from it -- caps of 90s, 90s and 54s -- until the 250s budget was
+# gone (`failed to install ngspice after 3 attempt(s) in 251s`). An index
+# that answers a probe says nothing about whether the mirror will serve a
+# package. So after the first transient install failure with a current index,
+# the loop now revisits its choice once: `switch_mirror` probes the *other*
+# candidate and, only if it answers, rewrites the sources toward it and
+# re-arms `update` (the index in hand came from the mirror that just
+# failed). The switch happens at most once per run, its probe and that index
+# refresh are paid out of the remaining budget (and it is skipped when less
+# than a probe plus one apt-get call remains), and it never happens when the
+# alternate does not answer -- the configured sources are then left exactly
+# as they were. A retry that keeps its mirror still reuses the successful
+# `update` as before.
+#
+# The apt-mirror selection -- which of the two candidate mirrors apt talks
+# to, both the startup probe-and-rewrite and that mid-loop switch -- lives
+# in `_ci_apt_mirror.sh`, sourced below; it was split out of this file at
+# the 500-line file-size ratchet (issue #8869).
 #
 # Knobs (all optional; defaults are tuned for `timeout-minutes: 5`):
 #   CI_APT_DEADLINE          total wall-clock budget, seconds (default 250)
@@ -158,15 +184,6 @@ elif ((PER_CMD_TIMEOUT < 60)); then
 else
     UPDATE_TIMEOUT=60
 fi
-PROBE_PATH="${CI_APT_MIRROR_PROBE_PATH:-/ubuntu/dists/noble/InRelease}"
-PROBE_TIMEOUT="${CI_APT_MIRROR_PROBE_TIMEOUT:-5}"
-
-# The two mirrors GitHub's Ubuntu 24.04 runners ship candidates for: the
-# runner-local Azure mirror, and the public archive. Neither is assumed
-# healthy any more (issue #1665) -- `sanitize_sources` probes both at run
-# time and picks whichever answers.
-FLAKY_MIRROR="azure.archive.ubuntu.com"
-GOOD_MIRROR="archive.ubuntu.com"
 
 # Short acquire timeouts + a bounded retry count mean a blackholed mirror
 # errors within seconds instead of hanging until the step budget expires.
@@ -199,141 +216,8 @@ remaining() {
     echo $((DEADLINE - SECONDS))
 }
 
-# Cheap reachability probe for a candidate mirror host (issue #1665). A
-# short, bounded `curl` request against a real index file is enough to tell
-# a blackholed/degraded mirror apart from a healthy one without waiting for
-# apt's own (much longer) timeout/retry budget. Missing `curl` fails the
-# probe rather than the whole script -- sanitize_sources treats that as "not
-# verified reachable" and leaves the sources untouched.
-probe_mirror() {
-    local host="$1"
-    command -v curl >/dev/null 2>&1 || return 1
-    curl -fsS --max-time "$PROBE_TIMEOUT" -o /dev/null \
-        "http://${host}${PROBE_PATH}" 2>/dev/null
-}
-
-# Rewrite the currently-configured mirror to the other candidate, in place,
-# in whichever source files actually reference it. Ubuntu 24.04 uses the
-# deb822 format (/etc/apt/sources.list.d/*.sources) by default, but the
-# runner image layout has varied, so both are handled. Rewriting the host
-# (rather than deleting the entry) keeps every suite/component the stanza
-# declares -- apt's "configured multiple times" warning on a resulting
-# duplicate is harmless and does not fail the update.
-#
-# GitHub's real `ubuntu-24.04` runner images do not reference the mirror
-# hostname in *.sources/*.list at all: their `URIs:` line is
-# `mirror+file:/etc/apt/apt-mirrors.txt`, and that separate plain-text file
-# is where `azure.archive.ubuntu.com` actually appears (issue #1224). It is
-# just a list of candidate mirror URLs, so the same substring rewrite
-# applies to it unmodified -- it is checked alongside the classic/deb822
-# source files below, not instead of them, since a non-GitHub or future
-# runner layout may still reference the mirror directly.
-#
-# Update (issue #1665): which mirror is "the currently-configured one" and
-# which is "the other candidate" is no longer hard-coded -- neither
-# `FLAKY_MIRROR` nor `GOOD_MIRROR` is assumed healthy. This function probes
-# before touching anything: if the mirror already in the files answers, it
-# leaves them alone; only when that one fails to answer *and* the other
-# candidate does answer does it rewrite. If neither answers, it leaves the
-# files untouched rather than guessing -- the invariant to preserve is that
-# apt is never left with exactly one mirror that hasn't been verified
-# reachable, and blindly deleting the only reachable mirror (as the previous
-# one-directional rewrite did on 2026-09-11) violates that.
-sanitize_sources() {
-    local files=()
-    if [[ -n "${CI_APT_SOURCE_FILES:-}" ]]; then
-        read -r -a files <<<"${CI_APT_SOURCE_FILES}"
-    else
-        files=(
-            /etc/apt/sources.list
-            /etc/apt/sources.list.d/*.list
-            /etc/apt/sources.list.d/*.sources
-        )
-    fi
-
-    local mirror_files=()
-    if [[ -n "${CI_APT_MIRROR_LIST_FILES:-}" ]]; then
-        read -r -a mirror_files <<<"${CI_APT_MIRROR_LIST_FILES}"
-    else
-        mirror_files=(/etc/apt/apt-mirrors.txt)
-    fi
-
-    local all_candidates=("${files[@]}" "${mirror_files[@]}")
-    local file existing_files=()
-    for file in "${all_candidates[@]}"; do
-        # Unmatched globs stay literal; -f skips them.
-        [[ -f "$file" ]] || continue
-        existing_files+=("$file")
-    done
-
-    if ((${#existing_files[@]} == 0)); then
-        log "WARNING: no apt source/mirror-list file found among candidates" \
-            "(checked: ${all_candidates[*]}) -- nothing to sanitize; if" \
-            "apt-get still fails below, CI_APT_SOURCE_FILES/" \
-            "CI_APT_MIRROR_LIST_FILES needs updating for this runner"
-        return
-    fi
-
-    # Which candidate mirror(s) do the files currently reference? A file may
-    # legitimately reference only one, both (a partially-completed rewrite
-    # from an earlier apt-get step in this same job -- see the "prior call"
-    # note below), or neither (unrecognized runner layout / enterprise
-    # proxy).
-    local references_flaky=0 references_good=0
-    for file in "${existing_files[@]}"; do
-        grep -q "${FLAKY_MIRROR}" "$file" 2>/dev/null && references_flaky=1
-        grep -q "${GOOD_MIRROR}" "$file" 2>/dev/null && references_good=1
-    done
-
-    if ((references_flaky == 0 && references_good == 0)); then
-        log "WARNING: no candidate apt source/mirror-list file referenced" \
-            "${FLAKY_MIRROR} or ${GOOD_MIRROR} -- the mirror rewrite was a" \
-            "no-op this run (checked: ${files[*]} ${mirror_files[*]}); if" \
-            "${FLAKY_MIRROR} still shows up in apt-get output below, the" \
-            "runner's real file/format has drifted from these paths and" \
-            "CI_APT_SOURCE_FILES/CI_APT_MIRROR_LIST_FILES needs updating"
-        return
-    fi
-
-    # Prefer treating the flaky (runner-local) mirror as "currently
-    # configured" when both are referenced, since that mirrors what the
-    # runner ships with and what #1219's original rewrite targeted first.
-    local current other
-    if ((references_flaky == 1)); then
-        current="$FLAKY_MIRROR"
-        other="$GOOD_MIRROR"
-    else
-        current="$GOOD_MIRROR"
-        other="$FLAKY_MIRROR"
-    fi
-
-    if probe_mirror "$current"; then
-        log "mirror ${current} answered a reachability probe -- leaving apt sources as-is"
-        return
-    fi
-
-    if ! probe_mirror "$other"; then
-        log "WARNING: neither ${current} nor ${other} answered a" \
-            "reachability probe (http://<host>${PROBE_PATH}, ${PROBE_TIMEOUT}s" \
-            "timeout) -- leaving apt sources untouched rather than deleting" \
-            "the only configured mirror without a verified replacement; the" \
-            "apt-get retry loop below may still succeed if this was transient"
-        return
-    fi
-
-    log "mirror ${current} failed a reachability probe and ${other} answered -- rewriting ${current} -> ${other}"
-    for file in "${existing_files[@]}"; do
-        grep -q "${current}" "$file" 2>/dev/null || continue
-        log "rewriting ${current} -> ${other} in $file"
-        # `-i.bak` (suffix attached, no space) is the one in-place form both
-        # GNU and BSD/macOS sed accept identically -- bare `-i` means "edit
-        # in place" on GNU but "use the next arg as the backup suffix" on
-        # BSD, which silently eats the sed script as that suffix and the
-        # file path as the script (issue #1337).
-        as_root sed -i.bak "s#${current//./\\.}#${other}#g" "$file"
-        as_root rm -f "${file}.bak"
-    done
-}
+# shellcheck source=scripts/_ci_apt_mirror.sh
+source "$(dirname "${BASH_SOURCE[0]}")/_ci_apt_mirror.sh"
 
 # Run one apt-get invocation under a hard cap that never exceeds the script's
 # remaining budget, streaming output to the CI log and appending it to $LOG
@@ -362,41 +246,32 @@ run_apt() {
     as_root timeout "$cap" apt-get "${APT_OPTS[@]}" "$@" 2>&1 | tee -a "$LOG"
 }
 
-# How many full-length attempts the deadline can actually fit -- "full
-# length" meaning every apt-get call in the attempt burns its whole cap
-# (issue #2662). With a successful `update` reused for the rest of the run,
-# N attempts cost UPDATE_TIMEOUT + N*PER_CMD_TIMEOUT + (N-1)*BACKOFF in the
-# worst case. This is the number `attempt i/MAX_ATTEMPTS` implicitly claims
-# and, before #2662, silently did not deliver.
+# At their caps the first update/install pair costs the same on either path.
+# Only the retry after a switch adds a second index refresh.
 worst_case_attempts_that_fit() {
-    local n=0 cost
-    while ((n < MAX_ATTEMPTS)); do
-        cost=$((UPDATE_TIMEOUT + (n + 1) * PER_CMD_TIMEOUT + n * BACKOFF))
-        ((cost <= DEADLINE)) || break
+    local extra_update="$1" n=0 cost=$((UPDATE_TIMEOUT + PER_CMD_TIMEOUT))
+    while ((n < MAX_ATTEMPTS && cost <= DEADLINE)); do
         n=$((n + 1))
+        cost=$((cost + BACKOFF + PER_CMD_TIMEOUT))
+        if ((n == 1)); then
+            cost=$((cost + extra_update))
+        fi
     done
     echo "$n"
 }
 
-# Say the honest number out loud, every run. A mis-sized budget is otherwise
-# invisible until it shows up as a random red matrix leg (issue #2662): the
-# values that produced that incident -- 270s deadline, 150s per-command cap,
-# 4 attempts -- fit exactly one full-length attempt.
 report_budget() {
-    local fits min_two
-    fits="$(worst_case_attempts_that_fit)"
-    log "budget: ${DEADLINE}s total; caps: update ${UPDATE_TIMEOUT}s (run" \
-        "once per run), per apt-get ${PER_CMD_TIMEOUT}s, backoff ${BACKOFF}s;" \
-        "${MAX_ATTEMPTS} attempt(s) configured, of which ${fits} fit the" \
-        "deadline if every call times out at its cap (all ${MAX_ATTEMPTS}" \
-        "remain reachable when failures are faster than that)"
-    if (("$fits" < 2)); then
-        min_two=$((UPDATE_TIMEOUT + 2 * PER_CMD_TIMEOUT + BACKOFF))
-        log "WARNING: this budget cannot fit a second full-length attempt," \
-            "so a single slow-but-not-dead mirror exhausts it mid-retry (the" \
-            "issue #2662 failure mode). Raise CI_APT_DEADLINE to at least" \
-            "${min_two}s for this call site, or lower CI_APT_PER_CMD_TIMEOUT," \
-            "keeping the deadline inside the step's own timeout-minutes"
+    local reuse switch min_reuse
+    reuse="$(worst_case_attempts_that_fit 0)"
+    switch="$(worst_case_attempts_that_fit "$UPDATE_TIMEOUT")"
+    log "budget: ${DEADLINE}s total; update cap ${UPDATE_TIMEOUT}s, install cap" \
+        "${PER_CMD_TIMEOUT}s, backoff ${BACKOFF}s; ${MAX_ATTEMPTS} attempt(s) configured"
+    log "full-length attempts that fit before probe time:" \
+        "${reuse} with index reuse, ${switch} with a mirror switch"
+    if ((MAX_ATTEMPTS >= 2 && switch < 2)); then
+        min_reuse=$((UPDATE_TIMEOUT + 2 * PER_CMD_TIMEOUT + BACKOFF))
+        log "WARNING: two full-length attempts need ${min_reuse}s with index reuse" \
+            "and $((min_reuse + UPDATE_TIMEOUT))s with a mirror switch, before probe time"
     fi
 }
 
@@ -427,6 +302,9 @@ report_budget
 sanitize_sources
 
 attempt=0
+# Set once the loop has had its one go at switching mirrors (issue #8869),
+# whether or not that switch happened -- see switch_mirror.
+mirror_switch_attempted=0
 # Cleared once `apt-get update` has succeeded: a retry then goes straight to
 # `install` instead of re-fetching indices it already has (issue #2662). The
 # retry still wraps the *pair* in the sense that matters for signature 2 --
@@ -481,6 +359,15 @@ while ((attempt < MAX_ATTEMPTS)); do
     fi
     log "transient failure; retrying in ${BACKOFF}s"
     sleep "$BACKOFF"
+
+    # An update failure (or a stale index) needs a fresh update on retry.
+    # Keep the one mirror switch for a failed install with a current index.
+    if ((need_update == 0 && mirror_switch_attempted == 0)); then
+        mirror_switch_attempted=1
+        if switch_mirror; then
+            need_update=1
+        fi
+    fi
 done
 
 log "failed to install ${PACKAGES[*]} after ${attempt} attempt(s) in ${SECONDS}s" >&2

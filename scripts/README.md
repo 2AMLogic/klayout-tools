@@ -28,6 +28,7 @@ scripts/
   fetch-librelane-corpora.sh     # pinned fetch of the LibreLane public test corpora into the gitignored .cache/librelane-corpora/ the suite skips without; pins in librelane-corpora-pins.env beside it (#8207)
   _install_common.sh             # shared fetch/checksum/build boilerplate sourced by the install-*.sh and fetch-*.sh scripts (#687, #5635)
   ci-apt-install.sh              # mirror-resilient `apt-get update && apt-get install` for CI's package steps
+  _ci_apt_mirror.sh              # apt-mirror selection (startup probe-and-rewrite, one mid-run switch) sourced by ci-apt-install.sh (#8869)
   bootstrap-auditor-python.sh    # pinned, checksum-verified uv + managed CPython + host-local .venv + `klt` startup smoke for a Python-less Linux audit host (#2829)
   release_prep.py                # mechanical release edits for release.yml (#4920)
   release_notes.py               # build the GitHub Release notes from a CHANGELOG section for publish.yml (#5861)
