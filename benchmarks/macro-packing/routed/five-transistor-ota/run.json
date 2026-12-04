@@ -1,0 +1,15 @@
+{
+  "id": "five-transistor-ota",
+  "manifest_sha256": "5f65d7d906bd0b3509f46ce9eabb73237fa56c95f27461b2f06bfa5069206aac",
+  "case_sha256": "f5c24f2216edfe13f809add93248823b2a5cef1ec5e1b991c27256b7fbb71dc0",
+  "stage_reached": "checks",
+  "checks": {
+    "drc": "drc.json",
+    "lvs": "lvs.json"
+  },
+  "output": "routed.gds",
+  "placement": "placement.csv",
+  "route": "route.json",
+  "outcome": "finished",
+  "elapsed_seconds": 1.8295664280012716
+}

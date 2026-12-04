@@ -4,7 +4,8 @@ Offline verification of a saved macro placement: is it legal, and is the
 open area of its leaf footprints strictly below the target? The first case
 replays the GF180 cryogenic characterization chip's 4 µm placement (issue
 #8889). It applies to the supplied geometry only -- running placement
-engines is tracked in #8893 and the held-out routed study in #8894.
+engines is tracked in #8893. The [held-out routed benchmark](routed/README.md)
+records placement, physical routing and required checks on its frozen corpus.
 
 ```
 benchmarks/macro-packing/
