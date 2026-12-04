@@ -1460,21 +1460,21 @@ def run_sim(
       "Pre-composed decks (`decks` requests)" for the deck report's shape.
     - **Command-list requests** (issue #4443): a ``commands`` list of
       operator-approved argv steps run in isolated unit directories, locally
-      or as one batch job, gated by ``command_approvals``. Beyond it only
-      ``artifacts_dir``, ``backend`` and ``max_workers`` carry over; the
-      corner-only arguments above, ``dry_run``, ``submit_only``,
-      ``attach_job_id``, ``capacity_wait_s``, ``resume``, ``hosts`` and
-      ``collect_partial`` are refused by name. See
+      or as one batch job, gated by ``command_approvals``. They support
+      ``artifacts_dir``, ``backend`` and ``max_workers``. They accept
+      ``hosts=1`` and refuse sharding. The corner-only arguments above,
+      ``dry_run``, ``submit_only``, ``attach_job_id``, ``capacity_wait_s``,
+      ``resume`` and ``collect_partial`` are refused by name. See
       :mod:`klayout_tools.sim_commands` and the guide's
       "Operator-approved commands (`commands` requests)".
 
-    Each argument is the ``klt sim`` flag of the same name in kebab-case
-    unless another flag is given in parentheses.
+    ``request_path`` is the positional ``request`` in ``klt sim``. Public
+    keyword arguments map to same-name kebab-case flags unless noted below.
 
-    - ``artifacts_dir`` (``--outdir``): where per-corner logs/rawfiles go
-      when ``options.keep_artifacts`` is true and an off-host backend
-      collects results; defaults to a ``.klt/sim/`` directory next to the
-      request file.
+    - ``artifacts_dir`` (``--outdir``): output directory for kept corner
+      logs and rawfiles (including local runs with ``options.keep_artifacts``),
+      collected off-host artifacts, and deck or command unit directories.
+      Defaults to ``.klt/sim/`` next to the request file.
     - ``backend``: one of :data:`SUPPORTED_BACKENDS`, anything else raises
       :class:`SimError`. It wins over the request's ``backend`` field, then
       ``$KLT_SIM_BACKEND``, then ``local``. See the guide's
@@ -1490,12 +1490,13 @@ def run_sim(
     - ``max_units_per_job``, ``max_concurrent_jobs``: ``batch`` job
       splitting and in-flight bound. See the guide's
       "Three budgets, and the fleet's whole-job ceiling".
-    - ``budget_s``: whole-sweep wall-clock bound, ``None`` for unbounded;
-      corners never launched are reported ``status: "error"`` with a
-      ``budget_exceeded`` diagnostic; ``remote`` does not honor it.
-      ``timeout_s`` is the per-corner bound instead. ``resume`` skips the
-      corners a matching checkpoint under ``artifacts_dir`` already
-      records. See the guide's "Wall-clock budget, orphan safety, and resume".
+    - ``budget_s`` overrides ``options.wall_clock_budget_s``. Passing
+      ``None`` uses the request's budget, which defaults to unbounded.
+      Remote and batch workers enforce the effective budget from each
+      shard's own start. Corners skipped when it expires report an error
+      with ``budget_exceeded``. See "Wall-clock budget, orphan safety, and resume".
+      ``timeout_s`` bounds each corner. ``resume`` skips corners recorded
+      in a matching checkpoint under ``artifacts_dir``.
     - ``plot_dir`` (``--plot``): directory for per-signal waveform SVGs;
       forces waveforms and kept artifacts on for the run. See the guide's
       "Waveform plots".
@@ -1512,15 +1513,17 @@ def run_sim(
     - ``pdk_root`` (``--pdk-root``): pin the PDK install root like
       ``models.pdk_root``, winning over it (issue #4758).
     - ``submit_only`` (``--submit-only``) / ``attach_job_id``
-      (``--attach``): ``batch`` only. ``submit_only=True`` uploads and
-      launches, then returns the job's identity (``status: "submitted"``)
-      without polling or collecting, and raises ``submit_only_unsupported``
-      before any upload for what it cannot represent; ``attach_job_id``
-      instead waits on an already-submitted job. A deck list's
-      ``job_ceiling`` is the whole-job assessment of its one job
-      (``unit_count: 1``): the serial worst case of the decks'
-      ``timeout_s``, or the stated ``batch.job_timeout_s`` -- the bound
-      its blocking report carries as ``environment.remote.job_ceiling``.
+      (``--attach``) apply only to ``batch``. Submit-only returns
+      ``status: "submitted"`` without polling or collecting. For one job,
+      pass the receipt's ``job_id`` to ``attach_job_id`` to collect it.
+      Sharded corners return per-shard job IDs and a ``manifest_path`` in
+      place of a top-level ``job_id``. Pass that path to ``attach_job_id``
+      to collect the combined report.
+      A deck list that would split raises :class:`SimError` with code
+      ``batch_decks_split_unsupported`` on submit-only. For a single deck
+      job, ``job_ceiling`` assesses the serial worst case of the decks'
+      ``timeout_s`` or the stated ``batch.job_timeout_s``, the same bound
+      the blocking report carries as ``environment.remote.job_ceiling``.
       See the guide's "Asynchronous submit, status and cancel" and
       "Deck-list jobs and the fleet's whole-job ceiling".
     - ``capacity_wait_s`` (``--wait-for-capacity``) /
@@ -1533,9 +1536,11 @@ def run_sim(
       refused on any other form.
     - ``collect_partial`` (``--collect-partial``): with ``attach_job_id``
       naming a shard map, return the finished shards without waiting.
-    - ``dry_run`` (``--dry-run``): validate and expand the request and
-      return the planned units and seeds without a probe, an output lock
-      or a dispatch.
+    - ``dry_run`` (``--dry-run``): plan units without locking the output
+      directory or dispatching them. Corner plans skip the fail-fast probe
+      and include seeds for Monte Carlo samples. Deck plans list each unit's
+      ``id``, ``deck`` and ``outputs``. Local version checks still probe
+      the engine when the request pins ``engine_version``.
 
     Returns a dict matching the documented JSON schema -- the corner
     report, or one carrying ``mode: "decks"`` or ``"commands"`` -- except
@@ -1550,17 +1555,15 @@ def run_sim(
     ones that error. The CLI derives its exit codes from the aggregate
     ``status`` (the guide's "Exit codes").
 
-    **Output-directory ownership (issue #2770).** A run that writes
-    persistent artifacts -- ``options.keep_artifacts``, ``resume``, a
-    ``plot_dir``, or an off-host (``remote``/``batch``) backend that collects
-    results locally -- owns ``artifacts_dir`` (and ``plot_dir``) for its
-    lifetime through :func:`klayout_tools.output_lock.hold_output_dir`;
-    a competing cooperating run raises
-    :class:`~klayout_tools.output_lock.OutputDirLockedError`. A run that
-    only uses temporary directories takes no lock. A deck-list run always
-    owns its outdir (#3168). Ownership of an ancestor
-    (``run_pex``'s) is inherited, never re-acquired. ``_ownership`` is
-    internal: the exit stack that releases the lock when the run ends.
+    **Output-directory ownership (issue #2770).** Corner runs lock
+    ``artifacts_dir`` when keeping artifacts, resuming, plotting or using
+    an off-host backend. They also lock ``plot_dir`` when set. Dry runs
+    take no lock. Command-list runs lock their outdir. Deck-list runs lock
+    theirs except during dry-run or submit-only. A competing run that uses
+    :func:`klayout_tools.output_lock.hold_output_dir` raises
+    :class:`~klayout_tools.output_lock.OutputDirLockedError`. A nested run
+    inherits its ancestor's lock. The internal ``_ownership`` exit stack
+    releases locks acquired by this run when it ends.
     See the guide's "Output-directory ownership".
     """
     request = sim_batch_pdk.apply_request_gate(
