@@ -3133,11 +3133,18 @@ Under the native deck (fd_pv at `2ff7c8a`, KLayout 0.30.12, variant D,
 [fd_pv#55](https://github.com/fossi-foundation/globalfoundries-pdk-libs-gf180mcu_fd_pv/pull/55)
 clears without a layout change and which the substitute leaves alone. `klt
 extract` reads the substitute as the same `nfet_10v0_asym` / `pfet_10v0_asym`
-devices with the same wiring. The netlists are identical for the PFET; for
-the NFET only the drain parasitics move — `AD` grows by `0.07 x W` and `PD`
-by 0.14 µm per device, the added drain diffusion split across the two devices
-that share it. The operator approved these two NFET deltas in
+devices with the same wiring. Its PFET netlists are identical. On the NFET,
+the built-in extractor reports an `AD` increase of 0.07 µm × W and a `PD`
+increase of 0.14 µm per device, the added diffusion split across the two
+devices that share the drain. The operator approved these two NFET deltas in
 [#8839](https://github.com/2AMLogic/klayout-tools/issues/8839#issuecomment-7402952511).
+
+Use the foundry LVS extraction for post-layout characterization of both
+polarities. At the charge pump's W/L of 40/0.6 µm, the GF180D shuttle deck
+at `2fdf40d` measured the same increase on each NFET and PFET finger. Drain
+area grew from 34.8 to 37.6 µm² and perimeter from 41.74 to 41.88 µm.
+The built-in extractor reported 16 µm² for the PFET drain in both layouts.
+[Charge-pump extraction measurements](https://github.com/2AMLogic/klayout-tools/issues/8839#issuecomment-7403124031).
 
 **From Python**, import the routines with the PDK's own signatures, so a
 generator that imports `klayout_api_cells.draw_fet` switches in one line:
