@@ -11,6 +11,8 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-04
 
+- **PR #8944**: feat(erc): check gf180mcu DF.15a/DF.15b deep-well supply assignments
+- **Issue #8931** (closed): GF180 ERC should check the DF.15a and DF.15b deep-well supply assignments
 - **PR #8942**: fix: map reduced resistance network ports to extracted MOS pins
 - **PR #8941**: fix: defer local sweep memory setup until after probe cancellation
 - **PR #8934**: feat: score routed macro placements against frozen design checks
