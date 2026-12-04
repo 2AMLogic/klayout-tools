@@ -1388,6 +1388,27 @@ gains `allow_device_connected` / `excluded_device_connected_islands` only when
 that key is declared. Nothing is renamed or removed and `schema_version` is
 unchanged.
 
+Issue #8931 is additive on the same surface, and opt-in twice over: a spec
+must declare the new top-level key `rail_bindings` *and* the run must select
+`--deck gf180mcu` before any of it is reachable. A spec that does not
+produces a byte-identical report, `schema_version` unchanged. What it adds:
+
+- one `erc_findings[].rule` value, `erc.supply_domain`, whose entries carry
+  five keys no other rule populates: `foundry_rule` (`"DF.15a"` /
+  `"DF.15b"`), `instance`, `bound_rail`, `net_state` (`"wrong_rail"`,
+  `"net_unnamed"`, `"net_unresolved"`) and `device_markers`. The last two
+  `net_state` values are the **unknown** states — the contacted net could
+  not be confirmed as the bound rail — and are reported as findings so an
+  unconfirmed deep-well supply never reads as a pass.
+- `erc_coverage` entries under the same domain: `checked` identities of the
+  form `erc.supply_domain:["DF.15b","VDD"]`; `skipped` reasons
+  `mv_device_unresolved` (an NCOMP under a marked 10 V device, which the
+  foundry rows do not cover — neither passed nor failed) and
+  `contact_layer_not_declared`; `inapplicable` reasons `rail_not_bound` and
+  `no_checkable_geometry`.
+
+See [`docs/cli/erc.md`](cli/erc.md)'s "Deep-well supply assignments".
+
 Issue #2415 adds a fourth, `provenance.label_layers`: one entry per
 `stackup` role that declares a `label_layer`, in stackup order (`{name,
 label_layer, label_text_count}`), `[]` when no role declares one. Always
