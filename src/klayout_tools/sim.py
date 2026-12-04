@@ -1442,244 +1442,129 @@ def run_sim(
 ) -> dict[str, Any]:
     """Run the request at ``request_path`` and return its report.
 
-    A request carrying ``commands`` (issue #4443) is a command-list request:
-    operator-approved argv steps run in isolated unit directories, locally
-    or as one batch job -- see :mod:`klayout_tools.sim_commands`.
-    ``command_approvals`` is the trusted approvals file (else
-    ``$KLT_SIM_COMMAND_APPROVALS``). ``pdk_root`` (issue #4758) pins the PDK
-    install root like ``models.pdk_root`` and wins over it; corner requests only.
-
-    ``run_sim`` dispatches over two request kinds (docs/cli/sim.md):
+    ``run_sim`` dispatches over three request forms. ``docs/cli/sim.md``
+    specifies each one's backend policies and report shape; the pointers
+    here name its sections.
 
     - **Corner requests** (the default): a ``netlist`` plus a
       ``corners``/``analysis``/``measurements`` matrix -- the PVT corner
-      sweep this verb has always run. The full parameter documentation
-      below applies to these.
+      sweep. Every argument below applies here unless its entry says
+      otherwise.
     - **Deck-list requests** (issue #2804): a ``decks`` list of
-      caller-composed ngspice decks, transported -- never composed,
-      parsed, or graded -- to the selected backend. Same parameters,
-      minus the corner-only ones: ``--hosts``/``--budget-s``/``--plot``/
-      ``--fail-fast-probe``/``--fail-on-diagnostic`` (and ``--resume`` on
-      ``remote``) are refused by name (see
-      :func:`klayout_tools.sim_decks.run_deck_request` and
-      docs/cli/sim.md's "Pre-composed decks" section, which also
-      documents the deck report's shape).
+      caller-composed ngspice decks, transported -- never composed, parsed,
+      or graded -- to the selected backend. Same arguments minus the
+      corner-only ``budget_s``/``plot_dir``/``fail_fast_probe``/
+      ``fail_on_diagnostic``/``pdk_root``/``timeout_s``, ``hosts`` greater
+      than 1, and ``resume`` on ``remote``: all refused by name. See
+      :func:`klayout_tools.sim_decks.run_deck_request` and the guide's
+      "Pre-composed decks (`decks` requests)" for the deck report's shape.
+    - **Command-list requests** (issue #4443): a ``commands`` list of
+      operator-approved argv steps run in isolated unit directories, locally
+      or as one batch job, gated by ``command_approvals``. They support
+      ``artifacts_dir``, ``backend`` and ``max_workers``. They accept
+      ``hosts=1`` and refuse sharding. The corner-only arguments above,
+      ``dry_run``, ``submit_only``, ``attach_job_id``, ``capacity_wait_s``,
+      ``resume`` and ``collect_partial`` are refused by name. See
+      :mod:`klayout_tools.sim_commands` and the guide's
+      "Operator-approved commands (`commands` requests)".
 
-    The corner sweep itself lives in :func:`_run_sim_corners`, unchanged
-    by the deck dispatch -- this wrapper only routes between the two
-    request kinds, so the sweep's own complexity budget is untouched.
+    ``request_path`` is the positional ``request`` in ``klt sim``. Public
+    keyword arguments map to same-name kebab-case flags unless noted below.
 
-    ``artifacts_dir`` overrides where per-corner logs/rawfiles are written
-    when ``options.keep_artifacts`` is true; it defaults to a ``.klt/sim/``
-    directory next to the request file (the same "next to the input"
-    convention as ``klt render``'s default output directory).
+    - ``artifacts_dir`` (``--outdir``): output directory for kept corner
+      logs and rawfiles (including local runs with ``options.keep_artifacts``),
+      collected off-host artifacts, and deck or command unit directories.
+      Defaults to ``.klt/sim/`` next to the request file.
+    - ``backend``: one of :data:`SUPPORTED_BACKENDS`, anything else raises
+      :class:`SimError`. It wins over the request's ``backend`` field, then
+      ``$KLT_SIM_BACKEND``, then ``local``. See the guide's
+      "Execution backends", "Remote backend" and "Batch backend".
+    - ``max_workers``: ``local-parallel`` pool size, overriding
+      ``options.max_workers``, ignored by ``local``; a positive integer,
+      clamped by a set ``$KLT_SIM_MAX_WORKERS`` (:data:`MAX_WORKERS_ENV`)
+      for library callers exactly as for the CLI. Sizing: the guide's
+      "Execution backends".
+    - ``hosts`` (``--hosts``): shard the expanded unit list (corners x
+      Monte Carlo samples) across this many hosts, ``1`` by default. See
+      the guide's "Fleet sharding (`remote.hosts`)".
+    - ``max_units_per_job``, ``max_concurrent_jobs``: ``batch`` job
+      splitting and in-flight bound. See the guide's
+      "Three budgets, and the fleet's whole-job ceiling".
+    - ``budget_s`` overrides ``options.wall_clock_budget_s``. Passing
+      ``None`` uses the request's budget, which defaults to unbounded.
+      Remote and batch workers enforce the effective budget from each
+      shard's own start. Corners skipped when it expires report an error
+      with ``budget_exceeded``. See "Wall-clock budget, orphan safety, and resume".
+      ``timeout_s`` bounds each corner. ``resume`` skips corners recorded
+      in a matching checkpoint under ``artifacts_dir``.
+    - ``plot_dir`` (``--plot``): directory for per-signal waveform SVGs;
+      forces waveforms and kept artifacts on for the run. See the guide's
+      "Waveform plots".
+    - ``fail_fast_probe``: abort the whole grid up front when a
+      calibration slice says ``options.timeout_s`` cannot cover the
+      analysis window. See the guide's "Timeout-budget preflight".
+    - ``fail_on_diagnostic``: diagnostic codes that grade a corner
+      ``status: "inconclusive"``; an unrecognised code raises
+      :class:`SimError`. See the guide's
+      "Grading a recovered diagnostic as inconclusive".
+    - ``require_pdk_match``: ``batch`` corner requests only -- grade each
+      corner against its worker's PDK revision. See the guide's
+      "Requiring a PDK revision match".
+    - ``pdk_root`` (``--pdk-root``): pin the PDK install root like
+      ``models.pdk_root``, winning over it (issue #4758).
+    - ``submit_only`` (``--submit-only``) / ``attach_job_id``
+      (``--attach``) apply only to ``batch``. Submit-only returns
+      ``status: "submitted"`` without polling or collecting. For one job,
+      pass the receipt's ``job_id`` to ``attach_job_id`` to collect it.
+      Sharded corners return per-shard job IDs and a ``manifest_path`` in
+      place of a top-level ``job_id``. Pass that path to ``attach_job_id``
+      to collect the combined report.
+      A deck list that would split raises :class:`SimError` with code
+      ``batch_decks_split_unsupported`` on submit-only. For a single deck
+      job, ``job_ceiling`` assesses the serial worst case of the decks'
+      ``timeout_s`` or the stated ``batch.job_timeout_s``, the same bound
+      the blocking report carries as ``environment.remote.job_ceiling``.
+      See the guide's "Asynchronous submit, status and cancel" and
+      "Deck-list jobs and the fleet's whole-job ceiling".
+    - ``capacity_wait_s`` (``--wait-for-capacity``) /
+      ``capacity_retries`` (``--capacity-retries``): ``batch`` capacity
+      refusals -- how long to keep re-launching, and how many passes to
+      recover lost shards of a sharded corner run. See the guide's
+      "Capacity refusal and `batch_no_capacity`".
+    - ``command_approvals`` (``--command-approvals``): command lists only
+      -- the trusted approvals file, else ``$KLT_SIM_COMMAND_APPROVALS``;
+      refused on any other form.
+    - ``collect_partial`` (``--collect-partial``): with ``attach_job_id``
+      naming a shard map, return the finished shards without waiting.
+    - ``dry_run`` (``--dry-run``): plan units without locking the output
+      directory or dispatching them. Corner plans skip the fail-fast probe
+      and include seeds for Monte Carlo samples. Deck plans list each unit's
+      ``id``, ``deck`` and ``outputs``. Local version checks still probe
+      the engine when the request pins ``engine_version``.
 
-    ``backend`` selects the execution backend, overriding the request's own
-    ``backend`` field when given (the ``--backend`` CLI flag path). When both
-    are omitted the backend defaults to ``local``. ``local``,
-    ``local-parallel``, ``remote``, and ``batch`` are implemented; any other
-    name raises :class:`SimError` (see :data:`SUPPORTED_BACKENDS`).
-    ``remote`` requires ``request.remote`` and ``request.models.pdk`` -- see
-    ``docs/cli/sim.md``'s "Remote backend" section. ``batch`` (issue #2080)
-    submits the same ``local-parallel`` invocation to 2am's EDA batch fleet
-    as an S3 job contract and needs a resolvable
-    ``request.batch.provision_script_path``/``$KLT_BATCH_PROVISION_SCRIPT``
-    plus a job bucket -- see "Batch backend" in the same document.
+    Returns a dict matching the documented JSON schema -- the corner
+    report, or one carrying ``mode: "decks"`` or ``"commands"`` -- except
+    the submit receipt under ``submit_only`` and the expansion plan under
+    ``dry_run``. Report fields, the additive ``metrics`` re-keying of the
+    corner counters and ``coverage`` included, are specified by the
+    guide's "JSON schema (the contract)" rather than repeated here.
+    Raises :class:`SimError` for anything that prevents the sweep from
+    starting at all (bad request, unresolvable netlist or model library,
+    unsupported engine, unknown backend, a refused argument); once the
+    sweep starts, every corner is reported in the response, including
+    ones that error. The CLI derives its exit codes from the aggregate
+    ``status`` (the guide's "Exit codes").
 
-    ``max_workers`` bounds the ``local-parallel`` backend's worker pool,
-    overriding the request's own ``options.max_workers`` when given (the
-    ``--max-workers`` CLI flag path). Ignored by ``local``. When both are
-    omitted, defaults to a conservative estimate derived from
-    ``os.cpu_count()`` (see :func:`_default_max_workers`) -- each ``ngspice``
-    process is itself internally multi-threaded, so one worker per CPU
-    oversubscribes a small box immediately. Must be a positive integer when
-    given explicitly; a non-positive value raises :class:`SimError`.
-
-    A host-level ``$KLT_SIM_MAX_WORKERS`` cap (:data:`MAX_WORKERS_ENV`, issue
-    #2286), when set in the environment, is an upper bound on the pool
-    regardless of how it was sized: the effective worker count is
-    ``min(requested_or_default, cap)``. A request/flag above the cap is
-    clamped, not refused, with a one-line stderr notice per sweep; unset means
-    exactly the pre-#2286 behaviour. The cap itself must be a positive integer
-    -- a malformed value raises :class:`SimError` here, up front, matching how
-    an explicit ``options.max_workers`` is validated. Because it is read from
-    the environment rather than from the request, it bounds library callers
-    and this package's own test suite the same way it bounds the CLI. See
-    docs/cli/sim.md's "Useful on a workstation, harmful on a shared worker"
-    section.
-
-    ``hosts`` shards the expanded unit list (corners x Monte Carlo samples)
-    into that many contiguous slices and merges the per-shard reports back
-    into one report in global unit order, overriding the request's own
-    ``request.remote.hosts`` field when given (the ``--hosts`` CLI flag
-    path, same precedence rule as ``backend``/``--backend`` -- Epic #375
-    decision 4). Defaults to ``1`` when both are omitted, which is exactly
-    today's single-host behaviour -- byte-identical, not just
-    "equivalent" -- so every existing request/response is unaffected. Must
-    be a positive integer when given explicitly, and (for backends
-    ``remote``/``batch`` only) no greater than the number of units to
-    dispatch -- an idle fleet member would still be billed.
-
-    For ``local``/``local-parallel``, ``hosts > 1`` fans the already-expanded,
-    already-seeded ``CornerPoint`` list across a thread pool in this same
-    process (:func:`_run_sharded`, Epic #375 Phase 1A/#376) -- no new
-    execution path, just a concurrency seam one level above the worker pool
-    itself. For backend ``remote``, ``hosts > 1`` instead provisions ``hosts``
-    real EC2 instances through :func:`_run_remote_fleet`, reusing Epic #375
-    Phase 1B's fleet launch lifecycle (:mod:`klayout_tools.remote_fleet`,
-    #377) unmodified for the K-instance launch, fleet-level cost gate, vCPU
-    quota pre-check, one-shard retry, and guaranteed teardown-all -- this is
-    that lifecycle's first real caller (issue #906). Each shard is pushed its
-    own already-expanded, already-seeded slice of the corner/Monte-Carlo unit
-    list (never re-derived on the remote box from ``corners``/``monte_carlo``
-    ranges, which would risk two shards disagreeing about which points are
-    whose, or reseeding a point differently than an unsharded run would have)
-    -- see :func:`_corner_points_to_wire` and ``_build_remote_request``'s
-    ``explicit_points`` parameter. For backend ``batch``, ``hosts > 1``
-    submits one independent fleet *job* per shard (:func:`_run_batch_fleet`)
-    -- the same per-shard slice contract, with the provisioning half owned
-    by 2am's fleet rather than by this process.
-
-    ``max_units_per_job`` (the ``--max-units-per-job`` CLI flag) overrides
-    ``request.batch.max_units_per_job``: for backend ``batch`` it splits its units
-    into jobs of at most N (issue #3446), also for explicit ``remote.hosts > 1``:
-    ``max(hosts, ceil(units / N))`` jobs. Ignored by the other backends.
-
-    ``budget_s`` bounds the **whole sweep's** wall-clock time, overriding the
-    request's own ``options.wall_clock_budget_s`` when given (the
-    ``--budget-s`` CLI flag path, same precedence rule as
-    ``max_workers``/``hosts``). Unlike ``options.timeout_s`` (a *per-corner*
-    bound), this is the bound the incident behind issue #473 was missing --
-    a hand-rolled driver with only a per-sim timeout can still run for hours
-    by simply marching through an N-corner matrix forever. When the budget
-    is exceeded, the dispatch loop stops **launching new corners** (already
-    in-flight ones still run to their own ``timeout_s``); every corner that
-    never got to start is reported with ``status: "error"`` and a
-    ``budget_exceeded`` diagnostic (see ``_unrun_corner_report``), and
-    ``environment.budget`` summarises the outcome. ``None`` (the default)
-    means unbounded, exactly today's behaviour -- opting a caller into a
-    budget is deliberate, mirroring ``options.keep_artifacts``. Applies to
-    the ``local``/``local-parallel`` backends (and any ``hosts > 1`` shard
-    built on them); ``remote`` does not yet honor it (its own dispatch loop
-    runs on the provisioned box, outside this process).
-
-    ``resume`` enables checkpoint/resume: completed corner reports are
-    persisted incrementally to a ``checkpoint.json`` file under
-    ``artifacts_dir`` as the sweep runs, and -- when a *matching* checkpoint
-    already exists (see ``_checkpoint_fingerprint``: same netlist/model
-    library/analysis/measurements/corner list/timeout) -- corners already
-    recorded there are skipped rather than recomputed. Overrides the
-    request's own ``options.resume`` when given (the ``--resume`` CLI flag
-    path). A checkpoint whose fingerprint no longer matches the request
-    (netlist/matrix edited since it was written) is treated as absent, never
-    silently reused. The checkpoint file is removed once a sweep finishes
-    with nothing skipped -- a fully-completed sweep has nothing left to
-    resume. ``None``/``False`` (the default) is exactly today's behaviour:
-    no checkpoint is read or written.
-
-    ``plot_dir`` (issue #1723, the ``--plot`` CLI flag) writes one
-    self-contained, dependency-free waveform SVG per non-sweep signal
-    captured in each corner's waveform artifact, to that directory --
-    ``klt trajectory --plot``'s "no plotting library" pattern
-    (:func:`klayout_tools.sim_plot.render_waveform_svg`), applied to `.tran`/
-    `.ac`/`.dc` waveforms rather than an optimization trajectory. Given, this
-    forces ``options.waveforms``/``options.keep_artifacts`` on for the
-    duration of this run regardless of the request's own settings -- a
-    waveform artifact cannot be plotted without first being captured and
-    persisted to disk. File paths are deterministic
-    (``<plot_dir>/<corner_slug>__<signal_slug>.svg``) and listed both in the
-    top-level ``plots`` field and each corner's own ``artifacts.plots``; a
-    measurement whose ``.meas`` card names a signal with a matching plot
-    additionally gets that path attached to its own
-    ``measurements[].plot`` entry, so the miss report itself names the SVG
-    to look at (see docs/cli/sim.md's "Waveform plots" section).
-    ``None`` (the default) writes nothing, exactly today's behaviour.
-
-    ``fail_fast_probe`` (issue #1694, the two-pass probe model -- see
-    docs/design/sim-corner-reached-s.md) opts into a dispatch-time
-    calibration probe: before any real corner runs, a short, bounded
-    ``tran`` slice of the grid's first corner is run to measure that
-    corner/deck's own simulated-time-per-wall-clock-second rate, which is
-    then used to estimate whether ``options.timeout_s`` can plausibly cover
-    the *full* analysis window. When the estimate says no (see
-    ``_run_fail_fast_probe``/``_PROBE_ABORT_MARGIN``), the entire grid is
-    aborted before a single real corner is dispatched -- each reported
-    ``status: "error"`` with a ``timeout_budget_unreachable`` diagnostic
-    carrying an *estimated* ``reached_s``/``fraction`` derived from the
-    measured rate (never a true per-corner recovery -- see
-    docs/cli/sim.md's "Timeout-budget preflight" section for why that
-    remains out of reach). Overrides the request's own
-    ``options.fail_fast_probe`` when given. Only engaged for ``backend in
-    ("local", "local-parallel")`` (including any ``hosts > 1`` shard built
-    on them) and only when ``analysis.kind == "tran"``; ``None``/``False``
-    (the default) runs no probe at all, exactly today's behaviour.
-
-    ``fail_on_diagnostic`` (issue #2492) lists ``diagnostics[].code`` values
-    the caller refuses to trust a result from, overriding the request's own
-    ``options.fail_on_diagnostic`` when given (the
-    ``--fail-on-diagnostic`` CLI flag path). A corner that emitted any
-    listed code is graded ``status: "inconclusive"`` -- "the solve did not
-    convincingly converge", a distinct claim from ``"fail"`` ("the circuit
-    missed its spec") -- **regardless of whether that diagnostic was
-    downgraded to ``severity: "warning"`` by the recovered-stepping rule**
-    (:func:`_recovered_from_stepping`), which is the entire point: it lets a
-    caller opt back into treating ngspice's own "recovered" convergence
-    narration as untrustworthy. Precedence is
-    ``error > inconclusive > fail > pass``; the corners are counted in the
-    top-level ``inconclusive`` field and, unless some corner also errored,
-    make the aggregate ``status`` ``"inconclusive"`` (exit ``4`` -- "the
-    sweep is incomplete or untrustworthy"). This is the **same** status a
-    measurement outside its declared ``plausible_range``/
-    ``node_voltage_bounds`` produces (issue #2493) -- one status, two reason
-    codes; see :data:`_INCONCLUSIVE_STATUS`. Unset/empty (the default) is
-    today's behaviour exactly, for every field. An unrecognised code is an
-    application error -- see :func:`_validate_fail_on_diagnostic`.
-
-    ``metrics`` (issue #1849, adopting the declared metric namespace
-    registry from #247 beyond its ``klt layout-metrics``/``klt drc`` (#1847)
-    precedent) is a **parallel, additive** object re-keying
-    ``corner_count``/``passed``/``failed``/``errored``/``inconclusive``
-    under their declared
-    METRICS2.1-style names from :mod:`klayout_tools.metrics`'s registry --
-    ``sim__corner__count``/``sim__corner__passed_count``/
-    ``sim__corner__failed_count``/``sim__corner__errored_count``/
-    ``sim__corner__inconclusive_count``. It never
-    replaces or changes those existing fields, which stay exactly as
-    documented; ``metrics`` is always present, purely additive to the JSON
-    contract (no ``schema_version`` bump).
-    ``measurements[].name`` stays out of scope for this registry -- those
-    names are caller-supplied via the request spec, not ``klt``-declared.
-
-    ``coverage`` preserves the legacy counters alongside common checked-work
-    v1 identities, skips, applicability and unknown execution. Known zero
-    actual checks produces ``not_checked`` unless a real failure/error wins.
-    See :func:`_build_coverage` and ``docs/coverage-contract.md``.
-
-    Returns a dict matching the documented JSON schema (see
-    ``docs/cli/sim.md``). Raises :class:`SimError` for anything that prevents
-    the sweep from starting at all (bad request, unresolvable netlist/model
-    library, unsupported engine, unknown backend) -- once the sweep starts,
-    every corner is reported in the response, including ones that error.
-
-    With ``submit_only=True``, batch returns a job identity for later status
-    or attachment. A deck-list job has a null ceiling. Unsupported combinations
-    raise ``submit_only_unsupported`` before upload.
-
-    **Output-directory ownership (issue #2770).** A run that writes
-    persistent artifacts -- ``options.keep_artifacts``, ``resume``, a
-    ``plot_dir``, or an off-host (``remote``/``batch``) backend that collects
-    results locally -- owns ``artifacts_dir`` (and ``plot_dir``) for its
-    lifetime through :func:`klayout_tools.output_lock.hold_output_dir`; a
-    competing cooperating run raises
-    :class:`~klayout_tools.output_lock.OutputDirLockedError`. A run that
-    only uses temporary directories takes no lock. A deck-list run always
-    owns its outdir (#3168). Ownership of an ancestor
-    (``run_pex``'s) is inherited, never re-acquired. ``_ownership`` is
-    internal: the exit stack that releases the lock when the run ends.
-
-    A dry run validates and expands corner requests, including off-host staging
-    and the batch ceiling/split plan. It returns the planned units and seeds
-    without a probe, an output lock or a dispatch.
+    **Output-directory ownership (issue #2770).** Corner runs lock
+    ``artifacts_dir`` when keeping artifacts, resuming, plotting or using
+    an off-host backend. They also lock ``plot_dir`` when set. Dry runs
+    take no lock. Command-list runs lock their outdir. Deck-list runs lock
+    theirs except during dry-run or submit-only. A competing run that uses
+    :func:`klayout_tools.output_lock.hold_output_dir` raises
+    :class:`~klayout_tools.output_lock.OutputDirLockedError`. A nested run
+    inherits its ancestor's lock. The internal ``_ownership`` exit stack
+    releases locks acquired by this run when it ends.
+    See the guide's "Output-directory ownership".
     """
     request = sim_batch_pdk.apply_request_gate(
         load_request(request_path), require_pdk_match
