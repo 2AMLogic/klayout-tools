@@ -155,3 +155,41 @@ def test_route_bundle_automatic_leg_carries_the_net_waypoints_into_a_conflict_re
     assert result["status"] == "unrouted"
     assert [leg["routed"] for leg in result["legs"]] == [False]
     assert "simulated collision" in result["legs"][0]["reason"]
+
+
+def test_route_bundle_attempts_an_explicit_leg_whose_pins_are_already_joined(
+    tmp_path, pdk_root, monkeypatch
+):
+    _ids, blocks, offsets, placed, pins, route_layer, _gate_x = (
+        _route_bundle_row_fixture(tmp_path, pdk_root, 3)
+    )
+
+    def _leg(a, b):
+        return {
+            "from_pin": {"block": a, "port": "U0_G"},
+            "to_pin": {"block": b, "port": "U0_G"},
+        }
+
+    attempts, _retries = _record_leg_routing_calls(monkeypatch, pins)
+
+    result = gen_compose.route_bundle(
+        pins,
+        blocks,
+        offsets,
+        placed,
+        0.42,
+        route_layer,
+        explicit_legs=[_leg("b1", "b3"), _leg("b1", "b2"), _leg("b2", "b3")],
+    )
+
+    assert [pair for pair, _, _ in attempts] == [
+        frozenset({"b1", "b3"}),
+        frozenset({"b1", "b2"}),
+        frozenset({"b2", "b3"}),
+    ]
+    assert [leg["routed"] for leg in result["legs"]] == [True, True, True]
+    assert result["routed"] is True
+    assert result["status"] == "routed"
+    assert result["route_length_um"] == pytest.approx(
+        sum(leg["route_length_um"] for leg in result["legs"])
+    )
