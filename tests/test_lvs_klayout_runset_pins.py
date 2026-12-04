@@ -29,9 +29,13 @@ from helpers.lvs_runset_fixtures import (
 from helpers.lvs_runset_fixtures import (
     request as _request,
 )
+from klayout_tools.cli import main
 from klayout_tools.lvs import check_lvs_report, run_lvs
-from klayout_tools.lvs_runset import _classify
-from klayout_tools.lvs_runset_findings import _circuit_findings, _pin_findings
+from klayout_tools.lvs_runset_findings import (
+    _circuit_findings,
+    _classify,
+    _pin_findings,
+)
 
 tmp_path = lvs_tmp_repo.tmp_path  # pytest collects the fixture by module-level name
 
@@ -106,6 +110,113 @@ class _StubCircuitXref(_StubXref):
 
 def _x_status(name):
     return getattr(kdb.NetlistCrossReference, name)
+
+
+@pytest.mark.parametrize(
+    "setting, declared, labelled, missing",
+    [
+        (True, "A B", "AB", ""),
+        ("true", "A B", "A", "B"),
+        (True, "A B", "", "AB"),
+        (True, "", "", ""),
+        (False, "A B", "", ""),
+        (None, "A B", "", ""),
+    ],
+)
+def test_requested_top_pin_completeness(
+    tmp_path, fake_klayout, capsys, setting, declared, labelled, missing
+):
+    def make_pins(layout, reference):
+        device = next(layout.top_circuit().each_device())
+        for label, terminal in (("A", "G"), ("B", "B")):
+            if label in labelled:
+                device.net_for_terminal(terminal).name = label
+        # Like GF180, synthesize pins on named nets of a pinless top.
+        layout.make_top_level_pins()
+        reference.make_top_level_pins()
+
+    fake_klayout["netlist_options"]["configure_netlists"] = make_pins
+    req = _request(
+        tmp_path,
+        1,
+        spice=f".subckt TOP {declared}\nM1 C A D B NMOS L=0.2u W=0.4u\n.ends\n",
+        **({"deck_vars": {"top_lvl_pins": setting}} if setting is not None else {}),
+    )
+    exit_code = main(["lvs", req, "--format", "json"])
+    report = json.loads(capsys.readouterr().out)
+    assert exit_code == (3 if missing else 0)
+    assert report["status"] == ("mismatch" if missing else "match")
+    assert report["error_count"] == len(missing)
+    assert report["category_error_counts"].get("pin.unmatched", 0) == len(missing)
+    reference_pins = set(declared.split() or "ABCD")
+    assert report["counts"]["pins"] == {
+        "layout": len(labelled),
+        "reference": len(reference_pins),
+        "matched": len(labelled),
+    }
+    assert report["counts"]["devices"] == {"layout": 1, "reference": 1, "matched": 1}
+    assert report["counts"]["nets"] == {"layout": 4, "reference": 4, "matched": 4}
+    rows = report["net_correspondence"]
+    assert {r["reference"] for r in rows if r["pin"]} == set(labelled)
+    pins = [m for m in report["mismatches"] if m["category"] == "pin.unmatched"]
+    assert {m["net"]["reference"]: m["severity"] for m in pins} == {
+        pin: ("error" if pin in missing else "warning")
+        for pin in reference_pins - set(labelled)
+    }
+
+
+def test_requested_top_pins_leave_child_pairs_to_the_comparer(tmp_path, fake_klayout):
+    def configure(layout, reference):
+        top = layout.top_circuit()
+        top.connect_pin(
+            top.create_pin("A"), next(top.each_device()).net_for_terminal("G")
+        )
+        child = kdb.Circuit()
+        child.name = "CHILD"
+        layout.add(child)
+        top.create_subcircuit(child, "1")
+        # The deck leaves the child's unused A dangling. Its top-level namesake
+        # has a successful layout pair.
+        ref_child = reference.circuit_by_name("CHILD")
+        ref_child.remove_net(ref_child.net_by_name("A"))
+        next(reference.top_circuit().each_subcircuit()).disconnect_pin(0)
+
+    fake_klayout["netlist_options"]["configure_netlists"] = configure
+    report = run_lvs(
+        _request(
+            tmp_path,
+            1,
+            deck_vars={"top_lvl_pins": True},
+            spice=".subckt CHILD A\n.ends\n.subckt TOP A\n"
+            "M1 C A D B NMOS L=0.2u W=0.4u\nX1 C CHILD\n.ends\n",
+        )
+    )
+    assert report["status"] == "match"
+    assert report["counts"]["pins"] == {"layout": 1, "reference": 2, "matched": 1}
+    assert [
+        (m["category"], m["severity"], m["circuit"]["reference"])
+        for m in report["mismatches"]
+    ] == [("pin.unmatched", "warning", "CHILD")]
+
+
+def test_required_pin_absent_from_comparison_database(tmp_path, fake_klayout):
+    def drop_pin(layout, reference):
+        top = reference.top_circuit()
+        top.remove_pin(top.pin_by_name("B").id())
+
+    fake_klayout["netlist_options"]["configure_netlists"] = drop_pin
+    report = run_lvs(
+        _request(
+            tmp_path,
+            1,
+            deck_vars={"top_lvl_pins": True},
+            spice=".subckt TOP B\nM1 C A D B NMOS L=0.2u W=0.4u\n.ends\n",
+        )
+    )
+    assert report["status"] == "mismatch"
+    assert report["counts"]["pins"] == {"layout": 0, "reference": 0, "matched": 0}
+    assert report["category_error_counts"] == {"pin.unmatched": 1}
+    assert report["mismatches"][0]["net"] == {"layout": None, "reference": "B"}
 
 
 def test_unlabelled_layout_pins_are_warnings_and_the_verdict_stays_match(
