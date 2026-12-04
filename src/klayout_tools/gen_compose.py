@@ -19,16 +19,16 @@ Scope (phase 2, this module's current state):
 * **Placement**: resolve each ``blocks[]`` entry's own ``generator_report``
   (a ``klt gen`` response, given as a file path or inline object -- see
   :func:`load_generator_report_arg`), then compute each block's ``offset_um``
-  per ``placement.strategy`` -- either a single horizontal row placement from
-  each block's own reported ``bbox_um`` plus ``placement.spacing_um``
-  (``"row"``, see :func:`compute_row_offsets`), a caller-declared
-  ``placement.origins_um`` per block id (``"explicit"``, see
-  :func:`resolve_explicit_offsets`, #321) or its bbox-target alternative
-  ``placement.target_bbox_um`` (``"explicit"``, see
-  :func:`resolve_bbox_target_offsets`, #2410 -- exactly one of the two per
-  request), or a repeated single-block R rows x
-  C cols regular tiling (``"array"``, see :func:`_parse_array_placement`,
-  #1053) -- and write a composed GDS with each block's own top cell
+  per ``placement.strategy`` -- either a single horizontal row placement from each
+  block's own reported ``bbox_um`` plus ``placement.spacing_um`` (``"row"``, see
+  :func:`compute_row_offsets`), a caller-declared ``placement.origins_um`` per block id
+  (``"explicit"``, see :func:`resolve_explicit_offsets``, #321) or its bbox-target
+  alternative ``placement.target_bbox_um`` (``"explicit"``, see
+  :func:`resolve_bbox_target_offsets``, #2410 -- exactly one of the two per request),
+  a repeated single-block R rows x C cols regular tiling (``"array"``, see
+  :func:`_parse_array_placement``, #1053), or a first-fit column stacking of
+  mixed-size footprints (``"compact"``, #8880) -- and write a composed GDS with each
+  block's own top cell
   instantiated as a translated sub-cell instance under one new top cell (an
   ``"array"``-placed block instead gets one hierarchical
   ``kdb.CellInstArray`` row/column-vector instance covering every tile, never
@@ -160,23 +160,14 @@ on declared overlap or measured footprint growth (:func:`check_placement_overlap
 
 PDK resolution goes through the one resolver every other verb uses
 (:func:`klayout_tools.pdk.find_pdk`) -- this module never implements its own
-PDK lookup. A block's own geometry is consumed exactly as its
-``generator_report`` reported it (``bbox_um``, ``ports[]``, ``cell_name``,
-``gds_path``) -- this module never re-derives a block's *placement math* from
-its GDS stream; the GDS stream is read at write time, to copy each block's
-already-computed geometry into the composed output, and (#453/#469) for the
-route-layer *obstacle* shapes of a block a self-net lands on, since a port's
-reported ``width_um`` is its contact size rather than the extent of the pad
-metal drawn around it (see :func:`read_block_layer_geometry`). That is the
-one place this module looks at a block's *shapes* rather than at its
-``generator_report`` -- it reads obstacle geometry only, for a self-net's own
-block, and never touches placement. A ``blocks[].cell`` entry (#1189) is the
-one narrow exception on the placement side: when (and only when) it declares
-no ``bbox_um`` of its own, its bbox is read from the stream's own cell
-(:func:`read_cell_bbox_um`) -- there is no report to consume for a cell no
-``klt`` verb generated, and requiring the caller to hand-transcribe one is
-exactly the ergonomics gap #1189 filed. A ``generator_report`` block's bbox is
-still never read from its stream.
+PDK lookup. A generator report supplies the placement footprint, ports, cell
+name and GDS path. A library cell can also declare its footprint. When it
+omits ``bbox_um``, compose measures the cell hierarchy after reconciling it
+to the output database unit. The strict placement check compares declared
+footprints against measurements from these same hierarchies. The writer
+copies the reconciled trees into the composed output. Routing also reads
+obstacle shapes from the source stream because a port's reported
+``width_um`` describes its contact size (see :func:`read_block_layer_geometry`).
 """
 
 from __future__ import annotations
@@ -184,6 +175,8 @@ from __future__ import annotations
 import math
 import os
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from fractions import Fraction
 from functools import cache, partial
 from typing import Any
 
@@ -228,6 +221,7 @@ from .gen_compose_base import (
     _port_has_geometry as _port_has_geometry,
 )
 from .gen_compose_boundary import draw_pins_and_boundary, parse_boundary
+from .gen_compose_compact import compute_compact_placement
 from .gen_compose_dbu import DbuReconcileError, reconcile_block_dbu
 from .gen_compose_derived_frame import add_composed_frames as _framed
 from .gen_compose_draw import (
@@ -241,6 +235,7 @@ from .gen_compose_footprints import _bbox_contains, check_composed_footprints
 from .gen_compose_footprints import (
     check_placement_overlap as check_placement_overlap,
 )
+from .gen_compose_footprints import translate_bbox as translate_bbox
 from .gen_compose_ladder_floors import (
     _resolve_intermediate_landing_pad_sizes as _resolve_intermediate_landing_pad_sizes,
 )
@@ -320,19 +315,18 @@ REQUEST_SCHEMA = "klt.gen_compose.request/1"
 #: response JSON shape -- see docs/json-contract.md.
 SCHEMA_VERSION = 1
 
-#: Placement strategies implemented at this phase. ``"row"`` computes a
-#: single horizontal row from each block's own ``bbox_um`` plus a shared
-#: ``spacing_um``; ``"explicit"`` instead takes a caller-declared per-block
-#: origin (``placement.origins_um``, #321) -- see :func:`resolve_explicit_offsets`;
-#: ``"array"`` repeats one block on a regular R rows x C cols grid
-#: (``placement.rows``/``cols``/``row_pitch_um``/``col_pitch_um``/
-#: ``origin_um``, #1053) -- see :func:`_parse_array_placement`.
-#: ``"grid"`` is a *different*, still-unimplemented feature reserved by the
-#: accepted spike for a later phase (a row-wrap layout of *distinct* blocks,
-#: see ``docs/design/gen-composition-spike.md`` section 5) -- deliberately
-#: not the name used for this module's repeated-single-block array strategy,
-#: to avoid colliding with that reservation.
-SUPPORTED_PLACEMENT_STRATEGIES = {"row", "explicit", "array"}
+#: Placement strategies implemented at this phase. ``"row"`` computes a single
+#: horizontal row from each block's own ``bbox_um`` plus a shared ``spacing_um``;
+#: ``"explicit"`` takes a caller-declared per-block origin (``placement.origins_um``,
+#: #321) -- see :func:`resolve_explicit_offsets`; ``"array"`` repeats one block on a
+#: regular R rows x C cols grid (``placement.rows``/``cols``/``row_pitch_um``/
+#: ``col_pitch_um``/``origin_um``, #1053) -- see :func:`_parse_array_placement`;
+#: ``"compact"`` stacks mixed-size blocks into columns (#8880, gen_compose_compact.py).
+#: ``"grid"`` is a *different*, still-unimplemented feature reserved by the accepted
+#: spike for a later phase (a row-wrap layout of *distinct* blocks into a caller-chosen
+#: column count, see ``docs/design/gen-composition-spike.md`` section 5) -- deliberately
+#: not the name of the repeated-single-block array strategy, to avoid colliding with it.
+SUPPORTED_PLACEMENT_STRATEGIES = {"row", "explicit", "array", "compact"}
 
 # The shared drawing defaults follow the generator's contact and enclosure rules.
 assert _VIA_DROP_SIZE_UM == CONTACT_SIZE_UM
@@ -491,22 +485,29 @@ def resolve_bbox_target_offsets(
     }
 
 
-def _resolve_explicit_placement_offsets(
+def _resolve_placement(
+    strategy: str,
     order: list[str],
     bboxes_um: dict[str, dict[str, float]],
+    spacing_um: float,
     origins_um: dict[str, dict[str, float]] | None,
     target_bbox_um: dict[str, dict[str, float]] | None,
-) -> dict[str, dict[str, float]]:
-    """Dispatch ``strategy: "explicit"``'s offset resolution to whichever
-    placement source was declared.
-
-    Exactly one of ``origins_um``/``target_bbox_um`` is non-``None`` here --
-    :func:`_parse_placement`'s exactly-one-of check guarantees it (#2410).
-    """
+    array_params: dict[str, Any] | None,
+    drawing_dbu: float,
+) -> tuple[dict[str, dict[str, float]], float | None]:
+    """Return writer translations and the shared placement gap, when defined."""
+    if strategy == "compact":
+        return compute_compact_placement(order, bboxes_um, spacing_um, drawing_dbu)
+    if strategy == "row":
+        return compute_row_offsets(order, bboxes_um, spacing_um), spacing_um
+    if strategy == "array":
+        assert array_params is not None
+        # The instance array vectors place the remaining tiles relative to this one.
+        return {order[0]: dict(array_params["origin_um"])}, None
     if origins_um is not None:
-        return resolve_explicit_offsets(order, origins_um)
+        return resolve_explicit_offsets(order, origins_um), None
     assert target_bbox_um is not None
-    return resolve_bbox_target_offsets(order, bboxes_um, target_bbox_um)
+    return resolve_bbox_target_offsets(order, bboxes_um, target_bbox_um), None
 
 
 def array_placement_bbox_um(
@@ -541,17 +542,6 @@ def array_placement_bbox_um(
         "y0": bbox_um["y0"] + origin["y"],
         "x1": bbox_um["x1"] + origin["x"] + (cols - 1) * col_pitch_um,
         "y1": bbox_um["y1"] + origin["y"] + (rows - 1) * row_pitch_um,
-    }
-
-
-def translate_bbox(
-    bbox_um: dict[str, float], offset_um: dict[str, float]
-) -> dict[str, float]:
-    return {
-        "x0": bbox_um["x0"] + offset_um["x"],
-        "y0": bbox_um["y0"] + offset_um["y"],
-        "x1": bbox_um["x1"] + offset_um["x"],
-        "y1": bbox_um["y1"] + offset_um["y"],
     }
 
 
@@ -680,36 +670,10 @@ def _explicit_placement_clearance_warnings(
     return clearance_warnings, abutment_notes
 
 
-def _block_real_placed_bbox_um(
-    block_id: str, block: dict[str, Any], offset_um: dict[str, float]
-) -> dict[str, float] | None:
-    """A block's own *real* placed bbox -- read straight from its stream via
-    :func:`read_cell_bbox_um`, oriented and translated exactly like its
-    declared ``bbox_um`` already is -- or ``None`` when it cannot be read
-    (bad ``gds_path``/``cell_name``, or an empty cell).
-
-    An unreadable stream has no measurement. Compose reports the underlying
-    read error when copying the source geometry.
-    """
-    try:
-        real_bbox_um = read_cell_bbox_um(
-            block["gds_path"], block["cell_name"], where=f"block '{block_id}'"
-        )
-    except GenComposeError:
-        return None
-    orientation = block.get("orientation", "none")
-    if orientation != "none":
-        real_bbox_um = _orient_bbox_um(real_bbox_um, orientation)
-    return translate_bbox(real_bbox_um, offset_um)
-
-
 def _load_block_cell(block_id: str, block: dict[str, Any]) -> tuple[Any, Any]:
     """Load ``block``'s GDS and resolve its cell, raising ``GenComposeError``
     on a bad path or a missing cell name.
 
-    Shared by :func:`read_block_layer_geometry` and
-    :func:`_read_all_block_layers_geometry` -- both need the same
-    read-then-resolve step before diverging on which layer(s) to read.
     Returns ``(src_layout, src_cell)`` as a ``(kdb.Layout, kdb.Cell)`` pair.
     """
     import klayout.db as kdb
@@ -734,7 +698,7 @@ def _load_block_cell(block_id: str, block: dict[str, Any]) -> tuple[Any, Any]:
 
 
 def _read_all_block_layers_geometry(
-    block_id: str, block: dict[str, Any], offset_um: dict[str, float]
+    src_layout: Any, src_cell: Any, orientation: str, offset_um: dict[str, float]
 ) -> dict[tuple[int, int], dict[str, Any]]:
     """Every layer ``block`` draws on, read into the composed frame -- the
     same per-layer read :func:`read_block_layer_geometry` performs for one
@@ -752,10 +716,8 @@ def _read_all_block_layers_geometry(
     """
     import klayout.db as kdb
 
-    src_layout, src_cell = _load_block_cell(block_id, block)
-
     dbu = src_layout.dbu
-    rot, mirrx = _ORIENTATION_KDB_ARGS[block.get("orientation", "none")]
+    rot, mirrx = _ORIENTATION_KDB_ARGS[orientation]
     trans = kdb.Trans(
         rot,
         mirrx,
@@ -775,19 +737,23 @@ def _read_all_block_layers_geometry(
     return geometry
 
 
-def _measure_placed_bboxes(
-    order: list[str],
-    blocks: dict[str, dict[str, Any]],
-    offsets_um: dict[str, dict[str, float]],
-) -> dict[str, dict[str, float]]:
-    measured = {}
-    for block_id in order:
-        box = _block_real_placed_bbox_um(
-            block_id, blocks[block_id], offsets_um[block_id]
+def _local_footprints(
+    blocks: dict[str, dict[str, Any]], cells: dict[str, tuple[Any, Any]]
+) -> tuple[dict[str, dict[str, float]], dict[str, dict[str, float]]]:
+    """Measure oriented geometry on the writer's grid, retaining declared footprints."""
+    placement, measured = {}, {}
+    for name, (layout, cell) in cells.items():
+        block = blocks[name]
+        placement[name] = block["bbox_um"]
+        box = cell.bbox()
+        if box.empty():
+            continue  # An empty cell can still have a declared placement footprint.
+        measured[name] = _orient_bbox_um(
+            _bbox_edges_um(box, layout.dbu), block["orientation"]
         )
-        if box is not None:
-            measured[block_id] = box
-    return measured
+        if block["bbox_from_stream"]:
+            placement[name] = measured[name]
+    return placement, measured
 
 
 def _declared_bbox_overlap_warnings(
@@ -795,7 +761,8 @@ def _declared_bbox_overlap_warnings(
     blocks: dict[str, dict[str, Any]],
     offsets_um: dict[str, dict[str, float]],
     placed_bboxes_um: dict[str, dict[str, float]],
-    real_placed_bbox_um: dict[str, dict[str, float]] | None = None,
+    real_placed_bbox_um: dict[str, dict[str, float]],
+    cells: dict[str, tuple[Any, Any]],
 ) -> list[str]:
     """Real per-layer geometry overlap advisory for a block whose declared
     ``bbox_um`` understates its own real drawn extent (#1679).
@@ -814,7 +781,7 @@ def _declared_bbox_overlap_warnings(
     `klt extract`'s ``merged_net_labels`` diagnostic, corrupting the macro's
     own extracted connectivity.
 
-    Scoped to blocks whose real placed bbox (:func:`_block_real_placed_bbox_um`)
+    Scoped to blocks whose measured bbox on the composed grid
     is not contained in their own declared ``placed_bboxes_um`` entry -- the
     (hopefully rare) "declared bbox lies" case this bug depends on. A block
     whose declared bbox already matches (or exceeds) its own real geometry
@@ -834,8 +801,6 @@ def _declared_bbox_overlap_warnings(
     Compose shares its measured boxes with the optional strict check.
     """
     warnings: list[str] = []
-    if real_placed_bbox_um is None:
-        real_placed_bbox_um = _measure_placed_bboxes(order, blocks, offsets_um)
 
     leaky_ids = [
         block_id
@@ -850,7 +815,7 @@ def _declared_bbox_overlap_warnings(
     def _geometry_for(block_id: str) -> dict[tuple[int, int], dict[str, Any]]:
         if block_id not in geometry_cache:
             geometry_cache[block_id] = _read_all_block_layers_geometry(
-                block_id, blocks[block_id], offsets_um[block_id]
+                *cells[block_id], blocks[block_id]["orientation"], offsets_um[block_id]
             )
         return geometry_cache[block_id]
 
@@ -896,17 +861,22 @@ def _declared_bbox_overlap_warnings(
 def _require_bbox(value: Any, where: str) -> dict[str, float]:
     if not isinstance(value, dict):
         raise GenComposeError(f"{where}.bbox_um must be a JSON object")
-    try:
-        return {
-            "x0": float(value["x0"]),
-            "y0": float(value["y0"]),
-            "x1": float(value["x1"]),
-            "y1": float(value["y1"]),
-        }
-    except (KeyError, TypeError, ValueError) as exc:
-        raise GenComposeError(
-            f"{where}.bbox_um must have numeric x0/y0/x1/y1 fields"
-        ) from exc
+    box = {}
+    for edge in ("x0", "y0", "x1", "y1"):
+        try:
+            coordinate = float(value[edge])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise GenComposeError(
+                f"{where}.bbox_um must have numeric x0/y0/x1/y1 fields"
+            ) from exc
+        except OverflowError:
+            coordinate = math.inf
+        if not math.isfinite(coordinate):
+            raise GenComposeError(
+                f"{where}.bbox_um.{edge} must be a finite number (um)"
+            )
+        box[edge] = coordinate
+    return box
 
 
 def _require_navigable_regions(value: Any, where: str) -> list[dict[str, float]]:
@@ -983,12 +953,9 @@ def _block_cell_name_source(block: dict[str, Any]) -> str:
 def read_cell_bbox_um(gds_path: str, cell_name: str, where: str) -> dict[str, float]:
     """Read one existing cell's bounding box straight out of its stream (#1189).
 
-    Returns ``{"x0", "y0", "x1", "y1"}`` -- this module's (and ``klt gen``'s)
-    own bbox convention -- from ``kdb.Cell.dbbox()``, which reports the same
-    box ``klt cells`` does under its ``{left, bottom, right, top}`` field
-    names. Doing the translation *here* is the point: a caller placing a PDK
-    library cell should never have to re-key one tool's bbox report into
-    another tool's field names by hand.
+    Convert the stream's integer bbox edges to decimal micrometres and return
+    them under the ``{x0, y0, x1, y1}`` keys used by compose and ``klt gen``.
+    This is the box ``klt cells`` reports under ``{left, bottom, right, top}``.
 
     Used only for a ``blocks[].cell`` entry that declares no ``bbox_um`` of
     its own. A ``generator_report`` block's placement math is still never
@@ -1021,18 +988,24 @@ def read_cell_bbox_um(gds_path: str, cell_name: str, where: str) -> dict[str, fl
             f"available: {shown}{suffix}"
         )
 
-    dbbox = cell.dbbox()
-    if dbbox.empty():
+    bbox = cell.bbox()
+    if bbox.empty():
         raise GenComposeError(
             f"{where}: cell '{cell_name}' in '{gds_path}' draws no geometry, so "
             "its bounding box cannot be read from the stream -- declare "
             "cell.bbox_um explicitly"
         )
+    return _bbox_edges_um(bbox, layout.dbu)
+
+
+def _bbox_edges_um(bbox: Any, dbu_um: float) -> dict[str, float]:
+    # A binary product from dbbox() can look like a sub-grid extension to the gate.
+    dbu = Fraction(str(dbu_um))
     return {
-        "x0": dbbox.left,
-        "y0": dbbox.bottom,
-        "x1": dbbox.right,
-        "y1": dbbox.top,
+        "x0": float(bbox.left * dbu),
+        "y0": float(bbox.bottom * dbu),
+        "x1": float(bbox.right * dbu),
+        "y1": float(bbox.top * dbu),
     }
 
 
@@ -1277,6 +1250,7 @@ def _parse_blocks(
             gds_path = parsed_cell["gds_path"]
             spelled_gds_path = parsed_cell["spelled_gds_path"]
             bbox_um = parsed_cell["bbox_um"]
+            bbox_from_stream = raw_cell.get("bbox_um") is None
             ports, derived_reports, derived_warnings, label_nets = _merge_label_ports(
                 block_id, parsed_cell, pdk_variant, pad_override_um
             )
@@ -1284,6 +1258,7 @@ def _parse_blocks(
             report: dict[str, Any] = {}
         else:
             source = "generator_report"
+            bbox_from_stream = False
             report = load_generator_report_arg(raw_report, request_dir)
             raw_generator = report.get("generator")
             cell_name = report.get("cell_name")
@@ -1381,6 +1356,7 @@ def _parse_blocks(
             "gds_path": gds_path,
             "spelled_gds_path": spelled_gds_path,
             "bbox_um": bbox_um,
+            "bbox_from_stream": bbox_from_stream,
             "port_names": set(ports_by_name),
             "ports": ports_by_name,
             "matched_group_id": matched_group_id,
@@ -1693,19 +1669,17 @@ def _parse_placement(
 ]:
     """Parse and validate ``request.placement``.
 
-    Returns ``(strategy, order, spacing_um, origins_um, target_bbox_um,
-    array_params)``. ``spacing_um`` is ``0.0`` (unused) and
-    ``origins_um``/``target_bbox_um``/``array_params`` are ``None`` for
-    ``strategy: "row"``; for ``strategy: "explicit"`` exactly one of
-    ``origins_um`` (a parsed dict, #321) or ``target_bbox_um`` (a parsed
-    dict, #2410) is set -- declaring both, or neither, is an application
-    error, mirroring the exactly-one-source rule ``blocks[]`` already
-    applies to ``generator_report``/``cell`` (the other is ``None``;
-    ``spacing_um``/``array_params`` unused, and ``placement.spacing_um``
-    alongside an ``"explicit"`` strategy is simply ignored, not rejected);
-    ``array_params`` is a parsed dict (and ``spacing_um``/``origins_um``/
-    ``target_bbox_um`` unused) for ``strategy: "array"`` (#1053, see
-    :func:`_parse_array_placement`).
+    Returns ``(strategy, order, spacing_um, origins_um, target_bbox_um, array_params)``.
+    ``spacing_um`` is ``0.0`` (unused) and ``origins_um``/``target_bbox_um``/
+    ``array_params`` are ``None`` for ``strategy: "row"`` and ``"compact"`` (#8880);
+    for ``strategy: "explicit"`` exactly one of ``origins_um`` (a parsed dict, #321) or
+    ``target_bbox_um`` (a parsed dict, #2410) is set -- declaring both, or neither, is
+    an application error, mirroring the exactly-one-source rule ``blocks[]`` already
+    applies to ``generator_report``/``cell`` (the other is ``None``; ``spacing_um``/
+    ``array_params`` unused, and ``placement.spacing_um`` alongside an ``"explicit"``
+    strategy is simply ignored, not rejected); ``array_params`` is a parsed dict (and
+    ``spacing_um``/``origins_um``/``target_bbox_um`` unused) for ``strategy: "array"``
+    (#1053, see :func:`_parse_array_placement`).
     """
     if not isinstance(raw_placement, dict):
         raise GenComposeError("request.placement must be a JSON object")
@@ -2996,20 +2970,18 @@ def compose(
     if output_dir and not os.path.isdir(output_dir):
         raise GenComposeError(f"output directory does not exist: {output_dir}")
 
-    bboxes_um = {block_id: block["bbox_um"] for block_id, block in blocks.items()}
-    if strategy == "row":
-        offsets_um = compute_row_offsets(order, bboxes_um, spacing_um)
-    elif strategy == "array":
-        assert array_params is not None  # guaranteed by _parse_placement for "array"
-        # The single blocks[] entry's own offset_um is the base (row 0, col 0)
-        # tile's origin -- every other tile is expressed only via the
-        # kdb.CellInstArray row/column vectors _write_composed_gds emits, not
-        # as a separate offsets_um entry (#1053; see the module docstring).
-        offsets_um = {order[0]: dict(array_params["origin_um"])}
-    else:
-        offsets_um = _resolve_explicit_placement_offsets(
-            order, bboxes_um, origins_um, target_bbox_um
-        )
+    sources = _prepare_block_cells(blocks, order, required_stream_dbu(pdk_info))
+    bboxes_um, local_boxes = _local_footprints(blocks, sources.cells)
+    offsets_um, placement_gap_um = _resolve_placement(
+        strategy,
+        order,
+        bboxes_um,
+        spacing_um,
+        origins_um,
+        target_bbox_um,
+        array_params,
+        sources.dbu,
+    )
 
     if strategy == "array":
         assert array_params is not None
@@ -3049,9 +3021,6 @@ def compose(
 
     # The placement gate and the advisory share one measurement for each source.
     if check_placement:
-        local_boxes = _measure_placed_bboxes(
-            order, blocks, {name: {"x": 0.0, "y": 0.0} for name in order}
-        )
         real_placed_bboxes_um = check_composed_footprints(
             order,
             bboxes_um,
@@ -3061,11 +3030,19 @@ def compose(
             spacing_um if strategy == "row" else None,
         )
     else:
-        real_placed_bboxes_um = _measure_placed_bboxes(order, blocks, offsets_um)
+        real_placed_bboxes_um = {
+            name: translate_bbox(box, offsets_um[name])
+            for name, box in local_boxes.items()
+        }
 
     warnings.extend(
         _declared_bbox_overlap_warnings(
-            order, blocks, offsets_um, placed_bboxes_um, real_placed_bboxes_um
+            order,
+            blocks,
+            offsets_um,
+            placed_bboxes_um,
+            real_placed_bboxes_um,
+            sources.cells,
         )
     )
 
@@ -3331,24 +3308,12 @@ def compose(
             ) -> dict[str, dict[str, Any] | None]:
                 if block_id not in _cache:
                     _cache[block_id] = _own_block_layer_geometry(
-                        block_id, _layer, _drawing_dbu()
+                        block_id, _layer, sources.dbu
                     )
                 return _cache
 
             _override_geometry_fetchers[layer] = _fetch
         return _override_geometry_fetchers[layer]
-
-    required_dbu = required_stream_dbu(pdk_info)
-
-    @cache
-    def _block_dbu(block_id: str) -> float:
-        layout, _ = _load_block_cell(block_id, blocks[block_id])
-        return float(layout.dbu)
-
-    @cache
-    def _drawing_dbu() -> float:
-        # Snap landing pads and their block geometry on the writer's grid.
-        return required_dbu or min(_block_dbu(block_id) for block_id in order)
 
     def _leg_regions(
         points: list[tuple[float, float]],
@@ -3358,7 +3323,7 @@ def compose(
         layer: tuple[int, int] | None,
     ) -> dict[tuple[int, int] | None, Any]:
         """Use the same drawn footprint to check a candidate and to register it."""
-        dbu = _drawing_dbu()
+        dbu = sources.dbu
         side, cut = side_for_pair.drawn_side, side_for_pair.via_side_um
         regions = {
             layer: drawn_leg_footprint_region(
@@ -3674,7 +3639,7 @@ def compose(
                         other_net,
                         cand_region,
                         other_region,
-                        _drawing_dbu(),
+                        sources.dbu,
                         side_for_pair,
                         _min_spacing_um_for_layer,
                         check_spacing=automatic
@@ -3686,7 +3651,7 @@ def compose(
 
             # A pad can merge with its port wire and leave a notch against
             # another part of the same wire. Check that spacing first (#1520).
-            drawing_dbu = _drawing_dbu()
+            drawing_dbu = sources.dbu
             pad_boxes = _landing_and_widen_pad_boxes(
                 via_drops,
                 stub_widen,
@@ -3781,7 +3746,7 @@ def compose(
                 )
                 for block_id in sorted(checked_blocks):
                     own_geometry = _own_block_layer_geometry(
-                        block_id, layer, _drawing_dbu()
+                        block_id, layer, sources.dbu
                     )
                     if own_geometry is None:
                         continue
@@ -3820,7 +3785,7 @@ def compose(
             if cut_conflict is not None or not via_drops:
                 return cut_conflict
             return leg_pad_notch_conflict(
-                layer_regions[layer], layer, own_spacing, _drawing_dbu()
+                layer_regions[layer], layer, own_spacing, sources.dbu
             )
 
         # Bundle (>2-pin) nets route as a spanning tree of two-pin legs
@@ -3856,7 +3821,7 @@ def compose(
                 auto_plane_climb=net_auto_climb,
                 width_aware_conflict=_leg_conflict,
                 landing_pad_side=side_for_pair.drawn_side,
-                route_dbu=_drawing_dbu,
+                route_dbu=lambda: sources.dbu,
             )
             notes.extend(_offgrid_leg_notes(net_label, result["legs"], net_grid_um))
         # landed_on_block (issue #2210): computed once per leg, outside the
@@ -4022,9 +3987,9 @@ def compose(
             min_spacing_for_layer=lambda layer: (
                 _min_spacing_um_for_layer(layer) or (None,)
             )[0],
-            block_geometry=partial(_own_block_layer_geometry, dbu=_drawing_dbu()),
+            block_geometry=partial(_own_block_layer_geometry, dbu=sources.dbu),
             routed_regions=accepted_route_regions,
-            dbu=_drawing_dbu(),
+            dbu=sources.dbu,
         )
     labelled_nets = apply_interface_labels(
         routed_geometry, promoted_pins, interface_labels, label_layer
@@ -4128,30 +4093,15 @@ def compose(
         landing_pad_size_um=landing_pad_size_um,
         intermediate_landing_pad_size_um=intermediate_landing_pad_size_um,
         boundary_bbox_um=boundary_bbox_um,
-        required_output_dbu_um=required_dbu,
+        prepared_sources=sources,
     )
     warnings.extend(dbu_rescale_warnings)
 
     # --- drc_hints: matched-group echo + tightest spacing used --------------
     matched_groups = _collect_matched_groups(blocks, order)
 
-    min_spacing_um: float | None = None
-    if routed_geometry and strategy == "row":
-        # "row" placement always applies spacing_um between adjacent blocks;
-        # routing adds no spacing tighter than that at this phase (routes run
-        # through the placed channels), so the tightest spacing actually used
-        # is the placement gap. Left null when nothing was routed (phase-1
-        # behaviour) -- checked via `routed_geometry` (populated only by legs
-        # that actually drew metal, #1198), not mere `connectivity[]`
-        # presence: a declare-only request (`routing` absent/{}, #1188) or an
-        # all-unroutable `connectivity[]` populates `connectivity[]` without
-        # ever drawing anything, and must still report `null` here. Also
-        # left null for "explicit" (#321) and "array" (#1053) placement --
-        # neither has a single shared spacing value to report ("explicit"'s
-        # per-pair separation is exactly what a caller-declared origin
-        # expresses; "array" has two independent pitches,
-        # row_pitch_um/col_pitch_um, not one).
-        min_spacing_um = spacing_um
+    # Only legs that drew metal exercised the placement channels (#1198).
+    min_spacing_um = placement_gap_um if routed_geometry else None
 
     source_digests = _block_source_digests(blocks, order)
     response_blocks = [
@@ -4296,6 +4246,29 @@ def _rescale_block_layout(
     )
 
 
+@dataclass
+class _BlockCells:
+    dbu: float
+    cells: dict[str, tuple[Any, Any]]
+    rescale_warnings: list[str]
+
+
+def _prepare_block_cells(
+    blocks: dict[str, dict[str, Any]], order: list[str], required_dbu: float | None
+) -> _BlockCells:
+    """Reconcile each hierarchy once so its measured bbox and written tree agree."""
+    cells = {name: _load_block_cell(name, blocks[name]) for name in order}
+    dbu = required_dbu or min(layout.dbu for layout, _ in cells.values())
+    warnings = []
+    for name, (layout, cell) in cells.items():
+        warning = _rescale_block_layout(
+            layout, cell, dbu, name, blocks[name]["gds_path"]
+        )
+        if warning:
+            warnings.append(warning)
+    return _BlockCells(dbu, cells, warnings)
+
+
 def _create_placed_sub_cell(
     layout: Any,
     block: dict[str, Any],
@@ -4339,6 +4312,7 @@ def _write_composed_gds(
     intermediate_landing_pad_size_um: dict[Any, float] | None = None,
     boundary_bbox_um: dict[str, float] | None = None,
     required_output_dbu_um: float | None = None,
+    prepared_sources: _BlockCells | None = None,
 ) -> tuple[float, list[str]]:
     """Write ``output_path``: one new top cell (``cell_name``) instantiating
     every block's own top cell as a translated sub-cell instance, plus any
@@ -4456,54 +4430,16 @@ def _write_composed_gds(
     layout = kdb.Layout()
     top = layout.create_cell(cell_name)
 
-    # Read every block's own GDS once, up front (#1514). The composed
-    # layout's own dbu is the PDK's required stream dbu when one is declared
-    # (issue #5721 -- gf180mcu's native runset rejects any dbu but 0.001, so
-    # the composed stream must be written there even when every block's own
-    # stream is finer), else the *finest* (smallest-valued) dbu among all
-    # blocks (#1514) -- so every coarser block's own dbu (expected, per
-    # DATABASE MICRONS convention, to be a whole-number multiple of the
-    # finest one) can be rescaled *up* onto it losslessly, and a block
-    # *finer* than the target (only possible in the #5721 case) is
-    # rescaled *down* onto it -- but only after an actual grid-exactness
-    # measurement, never by assumption or silent rounding (see the
-    # reconciliation logic below).
-    src_layouts: dict[str, Any] = {}
-    for block_id in order:
-        gds_path = blocks[block_id]["gds_path"]
-        src_layout = kdb.Layout()
-        try:
-            src_layout.read(gds_path)
-        except Exception as exc:  # klayout raises RuntimeError for bad formats/paths
-            raise GenComposeError(
-                f"block '{block_id}': could not read gds_path '{gds_path}': {exc}"
-            ) from exc
-        src_layouts[block_id] = src_layout
-
-    if required_output_dbu_um is not None:
-        dbu = required_output_dbu_um
-    else:
-        dbu = min(src_layouts[block_id].dbu for block_id in order)
+    sources = prepared_sources or _prepare_block_cells(
+        blocks, order, required_output_dbu_um
+    )
+    dbu = sources.dbu
     layout.dbu = dbu
-    dbu_rescale_warnings: list[str] = []
-
+    dbu_rescale_warnings = list(sources.rescale_warnings)
     for block_id in order:
         block = blocks[block_id]
-        gds_path = block["gds_path"]
-        src_layout = src_layouts[block_id]
-
+        _, src_cell = sources.cells[block_id]
         src_cell_name = block["cell_name"]
-        src_cell = src_layout.cell(src_cell_name)
-        if src_cell is None:
-            raise GenComposeError(
-                f"block '{block_id}': gds '{gds_path}' has no cell named "
-                f"'{src_cell_name}' (from its {_block_cell_name_source(block)})"
-            )
-
-        warning = _rescale_block_layout(src_layout, src_cell, dbu, block_id, gds_path)
-        if warning:
-            dbu_rescale_warnings.append(warning)
-
         sub_cell = _create_placed_sub_cell(
             layout, block, block_id, src_cell_name, dbu_rescale_warnings
         )
