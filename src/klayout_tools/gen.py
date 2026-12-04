@@ -1842,53 +1842,19 @@ def _cap_unit_layout(
     bottom_plate_margin_min_um: float = 0.0,
     top_escape_clearance_min_um: float = 0.0,
 ) -> dict[str, Any]:
-    """One unit MiM capacitor cell: a ``plate_w_um`` x ``plate_h_um``
-    top-plate mark (sky130's ``capm``) centred over a larger bottom-plate
-    conductor (``met3``), with a top-plate via + local-metal landing pad
-    (``via3``/``met4``) centred on the top plate -- the capacitor sibling of
-    :func:`_res_unit_layout`, with a single centred via/pad standing in for
-    that function's two end contacts (a MiM cap has no resistive body to
-    keep a via clear of, so the via lands in the middle of the plate rather
-    than at either end).
+    """Draw one MiM capacitor with a top-plate mark over a larger bottom
+    conductor and a centred top-plate via and metal landing pad.
 
-    The three ``*_min_*`` arguments are per-PDK-family geometry *floors*
-    (issues #1455/#1555, resolved by :func:`_cap_geometry_min_um` from
-    :data:`_PDK_CAP_GEOMETRY_MIN_UM`), each applied as ``max(generic,
-    floor)`` so the default ``0.0`` leaves a family that overrides nothing --
-    sky130 -- byte-for-byte unchanged:
+    Each geometry dimension uses the greater of its generic value and the
+    family floor from :func:`_cap_geometry_min_um`. The bottom-plate margin
+    encloses the mark (including gf180mcu's virtual bottom plate). The via
+    metal encloses the actual via cut, even when the family widens that cut.
 
-    - ``top_via_metal_min_w_um`` widens the drawn landing pad (and the escape
-      stub/pad drawn on the same layer) past the generic
-      ``CONTACT_SIZE_UM + 2*ENCLOSURE_MARGIN_UM`` when a family's own
-      top-plate-via-metal layer carries a coarser minimum-width rule
-      (sg13g2's ``TopMetal1``, 1.64um vs. sky130's ``met4``, 0.3um).
-    - ``top_via_min_w_um`` widens the drawn via past ``CONTACT_SIZE_UM`` when
-      the family's top-plate via has a coarser minimum size than the
-      *contact* rule that constant was sized against (gf180mcu's ``Via4``,
-      0.26um).
-    - ``bottom_plate_margin_min_um`` widens the bottom plate past
-      ``CAP_BOTTOM_PLATE_MARGIN_UM`` for a family whose bottom plate is the
-      DRM's oversized "virtual bottom plate" rather than an ordinary
-      conductor (gf180mcu's ``Metal4``, drawn at
-      ``CapacitorDevice.bottom_plate_oversize_um`` = 1.06um so the drawn
-      shape *is* the derived virtual plate).
-    - ``top_escape_clearance_min_um`` raises the escape pad's clearance
-      (below) past :data:`CAP_TOP_ESCAPE_CLEARANCE_UM` for a family whose
-      PDK deck keeps routed metal farther from the bottom plate (sky130's
-      ``capm.2b_a``, issue #8914).
-
-    On top of the via-enclosing landing pad centred on the plate (which sits
-    directly over the bottom plate -- unroutable in isolation, issue #1494),
-    this also draws a same-layer escape: a stub running north from that
-    centred pad, clear past the bottom plate's own top edge by
-    ``max(CAP_TOP_ESCAPE_CLEARANCE_UM, top_escape_clearance_min_um)``, ending
-    in a second landing pad (``top_escape_xy``) whose own bounding box no
-    longer touches -- let alone overlaps -- the bottom plate. A via stack
-    landed at ``top_escape_xy``
-    using the family's own metal/via stack can step straight down without
-    ever crossing the bottom plate's footprint, unlike the centred
-    ``top_xy`` (kept for reference/backward compatibility) that a further
-    via step would silently short to the bottom plate."""
+    A stub on the via metal runs north to a second pad. Its near edge clears
+    the bottom conductor by at least :data:`CAP_TOP_ESCAPE_CLEARANCE_UM`.
+    A ladder at ``top_escape_xy`` can descend past the plate. The centred
+    ``top_xy`` is retained for reference only (issues #1494 and #8914).
+    """
     margin = max(CAP_BOTTOM_PLATE_MARGIN_UM, bottom_plate_margin_min_um)
     bottom_w = plate_w_um + 2 * margin
     bottom_h = plate_h_um + 2 * margin
@@ -1974,13 +1940,8 @@ def _cap_array_layout(
     natural `res_array`-parity follow-ups, not correctness gaps -- a MiM
     cap array with only a handful of matched units rarely needs either).
 
-    ``top_via_metal_min_w_um``/``top_via_min_w_um``/
-    ``bottom_plate_margin_min_um`` are forwarded to :func:`_cap_unit_layout`
-    unchanged (issues #1455/#1555), and ``top_escape_clearance_min_um``
-    (issue #8914) to it and to :func:`_cap_parallel_layout`, so the
-    independent units and the shared bank (and the stacked bank, whose
-    middle terminal is the parallel escape) all draw the same escape pad
-    clearance.
+    The unit and parallel layouts use the same via, bottom-plate and escape
+    clearance floors. The stacked bank uses the parallel escape for C_MID.
 
     ``min_spacing_um`` (issue #1555) is this PDK family's own floor under the
     requested ``spacing_um``: gf180mcu's ``mim.space.1`` (MIMTM.1) requires

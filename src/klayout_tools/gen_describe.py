@@ -1219,13 +1219,12 @@ def _cap_array_describe(
     layers = _cap_family_layers(family)
     _check_cap_stack_supported(family, params)
     floors = _cap_geometry_min_um(family)
-    top_via_metal_min_w_um = floors["cap_top_via_metal_min_w_um"]
     info = _cap_array_layout(
         params["plate_w_um"],
         params["plate_h_um"],
         params["spacing_um"],
         params["num"],
-        top_via_metal_min_w_um,
+        floors["cap_top_via_metal_min_w_um"],
         floors["cap_top_via_min_w_um"],
         floors["cap_bottom_plate_margin_min_um"],
         floors["cap_min_spacing_um"],
