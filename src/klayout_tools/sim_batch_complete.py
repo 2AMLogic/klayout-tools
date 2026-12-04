@@ -22,13 +22,16 @@ discards it before it dispatches anything.
 These artifacts also decide a resumed run's backend
 (:func:`continues_batch_run`, issue #8915). A host default
 (``$KLT_SIM_BACKEND``) that names an off-host backend steps back to
-``local`` for ``--resume``, because a checkpoint is recovered where it was
-written; but a shard map, submit receipt or completion record in the output
-directory says the interrupted run was a ``batch`` run, so the resume keeps
-the environment-selected ``batch``. The artifact selects the recovery path
--- :func:`resume_yield` and :func:`single_unit_yield` are ``sim``'s two
-yield sites -- and the batch readers decide whether it belongs to this
-request.
+``local`` for ``--resume`` when the output directory holds a checkpoint,
+because a checkpoint is recovered where it was written; but a shard map,
+submit receipt or completion record says the interrupted run was a
+``batch`` run, so the resume keeps the environment-selected ``batch``. A
+``--resume`` with neither has nothing to recover (:func:`fresh_batch_run`,
+issue #8949): a first run that opts in up front is a fresh dispatch, and
+the preference passes through like the same request without resume. The
+artifact selects the recovery path -- :func:`resume_yield` and
+:func:`single_unit_yield` are ``sim``'s two yield sites -- and the batch
+readers decide whether it belongs to this request.
 """
 
 from __future__ import annotations
@@ -42,6 +45,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from . import sim_batch, sim_batch_resume
+from .sim_checkpoint import _checkpoint_path
 from .sim_errors import SimError
 
 COMPLETE_FILENAME = "batch-complete.json"
@@ -297,15 +301,37 @@ def continues_batch_run(artifacts_dir: str | None, resume: bool, backend: str) -
     )
 
 
+def fresh_batch_run(artifacts_dir: str | None, resume: bool, backend: str) -> bool:
+    """Whether ``--resume`` begins a ``batch`` run with nothing to resume
+    (issue #8949): ``resume`` is set, ``backend`` is ``batch`` and
+    ``artifacts_dir`` holds neither retained batch state nor a
+    ``checkpoint.json``. An empty directory counts, and so does one holding
+    only unrelated files. There is nothing to recover on this host, so the
+    run is a fresh dispatch: whether it leaves is decided by the ordinary
+    compatibility and unit-count checks, as for the same request without
+    ``--resume``."""
+    if not resume or backend != "batch" or not artifacts_dir:
+        return False
+    if continues_batch_run(artifacts_dir, resume, backend):
+        return False
+    return not os.path.isfile(_checkpoint_path(artifacts_dir))
+
+
 def resume_yield(
     backend: str, from_host_default: bool, resume: bool, artifacts_dir: str | None
 ) -> str:
     """``sim.yield_host_default_backend`` at the resume site of
-    ``sim._prepare_sim_request`` (issue #8915): ``--resume`` steps an
-    env-sourced off-host default back to ``local`` -- unless the output
-    directory retains the state of the batch run being resumed."""
+    ``sim._prepare_sim_request`` (issues #8915, #8949): ``--resume`` steps an
+    env-sourced off-host default back to ``local`` when the output directory
+    holds a checkpoint to recover where it was written -- not when it retains
+    the state of the batch run being resumed, and not when it holds nothing
+    to resume at all."""
     return _yield_host_default(
-        backend, from_host_default, not resume, artifacts_dir, resume
+        backend,
+        from_host_default,
+        not resume or fresh_batch_run(artifacts_dir, resume, backend),
+        artifacts_dir,
+        resume,
     )
 
 
