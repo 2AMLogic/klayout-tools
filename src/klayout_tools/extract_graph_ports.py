@@ -19,6 +19,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .extract_cut_resistance import CutResistanceResolver, cut_resistance_resolver
+from .extract_graph_mos import MOS_SD_ROLES, mos_sd_footprints, mos_sd_layer_roles
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -27,39 +28,6 @@ if TYPE_CHECKING:
 
     from .decks import MOSFlavour, ParasiticsDeck
     from .extract_resistance_graph import LandingInput, PortInput, RoleInput
-
-
-_MOS_SD_ROLES = ("nfet_sd", "pfet_sd")
-
-
-def _mos_sd_layer_roles(
-    l2n: kdb.LayoutToNetlist, flavours: Iterable[MOSFlavour]
-) -> dict[int, str]:
-    """Layer index -> N+/P+ role (``nfet_sd``/``pfet_sd``) of every layer a MOS
-    source/drain terminal footprint can come from.
-
-    KLayout registers flavoured and isolated source/drain layers with a suffix
-    (``nfet_sd_06v0``). A ``drain_marker`` flavour (gf180mcu's asymmetric LDMOS,
-    issue #4570) instead hands the extractor explicit ``mos_source_<flavour>``
-    and ``mos_drain_<flavour>`` terminal layers, which no suffix rule reaches.
-    Both carry that flavour's own polarity: ``extract_flavour`` gives its
-    terminal pair to the PMOS pass when ``pfet_only`` and to the NMOS pass
-    otherwise."""
-    names = list(l2n.layer_names())
-    roles = {
-        l2n.layer_index(name): role
-        for name in names
-        for role in _MOS_SD_ROLES
-        if name == role or name.startswith(role + "_")
-    }
-    for flavour in flavours:
-        if flavour.drain_marker is None:
-            continue
-        role = "pfet_sd" if flavour.pfet_only else "nfet_sd"
-        for name in (f"mos_source_{flavour.flavour}", f"mos_drain_{flavour.flavour}"):
-            if name in names:
-                roles[l2n.layer_index(name)] = role
-    return roles
 
 
 def _shared_net_gates(l2n: kdb.LayoutToNetlist, net: kdb.Net) -> list[kdb.Region]:
@@ -279,7 +247,7 @@ def _graph_landings_and_ports(
     region_of = {name: region for name, _rs, region, _drawn in roles}
     joins: list[tuple[kdb.Region, list[str], str]] = []
     if contacts is not None:
-        joins.append((contacts, [*_MOS_SD_ROLES, "diffusion", "poly"], "metal0"))
+        joins.append((contacts, [*MOS_SD_ROLES, "diffusion", "poly"], "metal0"))
     joins.extend((via, [f"metal{i}"], f"metal{i + 1}") for i, via in enumerate(vias))
 
     landings: list[LandingInput] = []
@@ -371,7 +339,7 @@ class ResistanceGraphCollector:
         self._deck = deck
         # Index the source/drain layers once for all terminal footprint queries.
         self._sd_layers = (
-            _mos_sd_layer_roles(l2n, mos_flavours)
+            mos_sd_layer_roles(l2n, mos_flavours)
             if enabled and deck and deck.diffusion_contacts
             else {}
         )
@@ -393,17 +361,9 @@ class ResistanceGraphCollector:
 
     def _add_mos_terminals(self, net: kdb.Net, contacts: kdb.Region) -> None:
         """Use the extracted device footprints to distinguish N+ and P+ on one net."""
-        import klayout.db as kdb
-
-        regions = {role: kdb.Region() for role in _MOS_SD_ROLES}
-        for terminal in net.each_terminal():
-            if terminal.terminal_def().name not in ("S", "D"):
-                continue
-            for index, region in self._l2n.shapes_of_terminal(terminal).items():
-                if index in self._sd_layers:
-                    regions[self._sd_layers[index]].insert(region)
-        for role, region in regions.items():
-            contacted = region.merged().overlapping(contacts)
+        footprints = mos_sd_footprints(self._l2n, net, self._sd_layers)
+        for role, footprint in footprints.items():
+            contacted = footprint.overlapping(contacts)
             if not contacted.is_empty():
                 # Each cut connects M1 to the same equipotential device face
                 # on this diffusion island. Its sheet adds no series term.
