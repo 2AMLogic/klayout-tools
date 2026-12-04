@@ -3,7 +3,7 @@
 Current work from GitHub labels. Long-term direction lives in [ROADMAP.md](ROADMAP.md).
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-04T14:51:17Z (snapshot; compare against live labels)_
+_Generated: 2026-12-04T18:51:54Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -18,7 +18,6 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 
 - **#6897**: Publish the v0.10.0 bridge release for consumers pinned to PyPI *(held)*
 - **#8748**: klt verify publish: render without text labels by default, record DRC truthfully, document the standard README Layout section *(held)*
-- **#8931**: GF180 ERC should check the DF.15a and DF.15b deep-well supply assignments
 
 ## Important
 
@@ -34,7 +33,7 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#8915**: klt sim --resume: an env-sourced batch default steps back to local even when the retained state is a batch shard map
+_None._
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -62,7 +61,8 @@ Issues currently being built (`loom:building`).
 - **#8481**: klt signoff --attest: accept a result already produced earlier in the same CI job (split from #8480)
 - **#8488**: CodeQL default setup: 455 s of Rust analysis on every PR push and main push
 - **#8882**: gen cap_array: support sparse two-dimensional parallel MIM-B banks on GF180D
-- **#8931**: GF180 ERC should check the DF.15a and DF.15b deep-well supply assignments
+- **#8915**: klt sim --resume: an env-sourced batch default steps back to local even when the retained state is a batch shard map
+- **#8947**: Reuse the staged netlist across batch simulation shards
 
 ## PRs Awaiting Review
 
@@ -75,6 +75,7 @@ PRs waiting on Judge (`loom:review-requested`).
 - **#6473**: docs: record asap7 residual M5.W.3 as route-dependent router metal *(held)*
 - **#6733**: fix: pluralize the signoff dependency count correctly *(held)*
 - **#6739**: test: accept changelog.d fragments in the lvs CATEGORY_* changelog guard *(held)*
+- **#8946**: feat(gen): draw a separate-plate cap_array parallel bank on gf180mcuD with sites
 
 ## Approved (Awaiting Merge)
 
@@ -121,8 +122,8 @@ Issues carrying `loom:curated`.
 - **#8748**: klt verify publish: render without text labels by default, record DRC truthfully, document the standard README Layout section *(curated)* *(held)*
 - **#8778**: Evidence client: send the artifact-broker's caller-reported run headers (2am#9177) *(curated)* *(held)*
 - **#8882**: gen cap_array: support sparse two-dimensional parallel MIM-B banks on GF180D *(curated)*
+- **#8894**: Measure routed macro-packing target attainment on a held-out design corpus *(curated)* *(held)*
 - **#8915**: klt sim --resume: an env-sourced batch default steps back to local even when the retained state is a batch shard map *(curated)*
-- **#8931**: GF180 ERC should check the DF.15a and DF.15b deep-well supply assignments *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -140,12 +141,12 @@ Issues carrying `loom:curated`.
 | Bucket | Count |
 |------|-------|
 | Operator merge-risk holds | 3 |
-| Very important | 3 |
+| Very important | 2 |
 | Important | 5 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
-| In Progress (`loom:building`) | 17 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
+| In Progress (`loom:building`) | 18 |
 | Held, no other bucket | 30 |
-| PRs awaiting review | 7 |
+| PRs awaiting review | 8 |
 | Approved PRs awaiting merge | 4 |
 | Curated | 34 |
 | Architect / Hermit proposals | 3 |
