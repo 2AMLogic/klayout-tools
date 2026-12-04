@@ -2640,8 +2640,8 @@ def _prepare_sim_request(
     # so it stays rejected, mirroring the existing `hosts > 1` + `remote`
     # restriction above rather than inventing a new error shape.
     offhost_before_yield = backend in OFFHOST_BACKENDS
-    backend = yield_host_default_backend(
-        backend, backend_from_host_default, reason_ok=not resume
+    backend = sim_batch_complete.resume_yield(
+        backend, backend_from_host_default, resume, artifacts_dir
     )
     # Issue #5492: that yield can land a run whose OSDI list was settled
     # off-host back on this host -- re-settle it against what executes.
@@ -2948,11 +2948,11 @@ def _run_sim_corners(
         n_points=len(dispatch_points),
     )
     # A single-unit run under a host default stays here: one corner does not
-    # repay a Spot instance's minutes of boot, and it is exactly the "probe
-    # one corner locally" case 2am#1004's ruling keeps local.
+    # repay a Spot instance's minutes of boot ("probe one corner locally",
+    # 2am#1004) -- unless it resumes a batch run, which stays off-host (#8915).
     offhost_before_yield = backend in OFFHOST_BACKENDS
-    backend = yield_host_default_backend(
-        backend, backend_from_host_default, reason_ok=len(dispatch_points) > 1
+    backend = sim_batch_complete.single_unit_yield(
+        backend, backend_from_host_default, dispatch_points, artifacts_dir, resume
     )
     # Issue #5492: the unit count is only known here, so this is the one yield
     # that can move the run on-host after the OSDI list was already settled
