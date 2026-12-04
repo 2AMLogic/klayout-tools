@@ -3053,7 +3053,9 @@ package, lets the vendor's own `pya.Library` register itself under the
 vendor's own name, and drives KLayout's own `Layout.add_pcell_variant()`
 against the vendor's own declaration — the same sequence the PDK's own KLayout
 autoload macro performs. klt never re-executes, re-implements, or
-reinterprets vendor PCell code.
+reinterprets vendor PCell code — the single sanctioned exception being the
+post-draw correction the [gf180mcu 10 V cells](#gf180mcu-10-v-drain-extended-devices)
+carry, which is reported in the response.
 
 `klt pdk find`/`klt pdk list` carry a `has_pcell_library` boolean and a
 `pcell_shim` state (`present`/`missing`/`not_required`; a `missing` vendored
@@ -3078,6 +3080,90 @@ the curated gf180mcu deck neither checks nor recognises it: `klt drc` lists
 `226/0` and `210/0` under `coverage.layers_in_stream_without_rules`, and
 `klt extract` reports the 226/0 marker in `unsupported_devices[]`
 (`kind: "ldmos"`).
+
+**Both cells are written through a klt substitute (issue #8839).** The PDK's
+stock PCells draw the centre drain COMP exactly one contact wide, under
+contacts just as wide, so every drain contact fails CO.4 (COMP overlap of
+contact, 0.07 µm): 16 markers at W = 4 µm, 212 at W = 50 µm, under the
+curated deck's `comp.enclosing.contact.1` and the native deck's `CO.4` alike.
+The fix is filed upstream as
+[fd_pr#59](https://github.com/fossi-foundation/globalfoundries-pdk-libs-gf180mcu_fd_pr/pull/59):
+a post-draw step that moves every vertex either side of the drain centre line
+out by 0.07 µm, so the drain COMP becomes 0.36 µm and nothing that does not
+cross that line changes. Until that PR reaches a PDK release, klt applies the
+same step itself — the one operator-approved exception (2026-12-03) to the
+"wrap the proven engine" rule above.
+
+The substitute retires itself. klt draws with the resolved PDK's own routine
+first, measures the drain COMP under the centre drain contacts in the
+layout's database units, and widens the drain when both COMP and contact
+are 0.22 µm wide. A drain that already provides the required enclosure
+passes through as stock. The report records the measurements and source.
+
+```json
+"pdk_pcell": {
+  "library": "gf180mcu_klayoutapi", "cell": "nfet_10v0_asym", "package": "klayout_api_cells",
+  "source": "klt-substitute",
+  "substitute": {
+    "summary": "klt substitute for nfet_10v0_asym: the stock PCell's 0.22 um drain COMP is narrower than the 0.36 um CO.4 needs, so klt applied fd_pr#59's widening after the vendor drew it (https://github.com/fossi-foundation/globalfoundries-pdk-libs-gf180mcu_fd_pr/pull/59)",
+    "drain_comp_width_um": 0.22, "required_drain_comp_width_um": 0.36,
+    "contact_width_um": 0.22, "shift_um": 0.07,
+    "upstream": "fossi-foundation/globalfoundries-pdk-libs-gf180mcu_fd_pr#59",
+    "upstream_url": "https://github.com/fossi-foundation/globalfoundries-pdk-libs-gf180mcu_fd_pr/pull/59"
+  }
+}
+```
+
+- `source` is `"klt-substitute"` or `"stock"`, and `substitute` is what klt
+  measured. `source: "stock"` with a 0.36 µm `drain_comp_width_um` means the
+  resolved PDK already provides the enclosure — fd_pr#59 has landed in it.
+- The `summary` is appended to `drc_hints.notes`, and the text format prints
+  it on a `source:` line under `pdk_pcell:`.
+- A drain klt cannot measure (no COMP, no CON, or no contact centred on x = 0
+  over COMP) is written as stock with a `warnings` entry. This also applies
+  when the enclosure is too small and either measured width differs from
+  0.22 µm. Only `gf180mcu_klayoutapi/{n,p}fet_10v0_asym`
+  carry the correction; every other vendor PCell is opaque stock geometry as
+  before.
+
+Under the native deck (fd_pv at `2ff7c8a`, KLayout 0.30.12, variant D,
+`all,-antenna,-density,-cup`) the substituted cells are clean at W/L = 4/0.6,
+4.37/0.6, 10/1 and 50/20, except for the PFET's `DF.13_MV` x3 and `MDN.17` x6
+— deck false positives the stock cell has too, which
+[fd_pv#55](https://github.com/fossi-foundation/globalfoundries-pdk-libs-gf180mcu_fd_pv/pull/55)
+clears without a layout change and which the substitute leaves alone. `klt
+extract` reads the substitute as the same `nfet_10v0_asym` / `pfet_10v0_asym`
+devices with the same wiring. Its PFET netlists are identical. On the NFET,
+the built-in extractor reports an `AD` increase of 0.07 µm × W and a `PD`
+increase of 0.14 µm per device, the added diffusion split across the two
+devices that share the drain. The operator approved these two NFET deltas in
+[#8839](https://github.com/2AMLogic/klayout-tools/issues/8839#issuecomment-7402952511).
+
+Use the foundry LVS extraction for post-layout characterization of both
+polarities. At the charge pump's W/L of 40/0.6 µm, the GF180D shuttle deck
+at `2fdf40d` measured the same increase on each NFET and PFET finger. Drain
+area grew from 34.8 to 37.6 µm² and perimeter from 41.74 to 41.88 µm.
+The built-in extractor reported 16 µm² for the PFET drain in both layouts.
+[Charge-pump extraction measurements](https://github.com/2AMLogic/klayout-tools/issues/8839#issuecomment-7403124031).
+
+**From Python**, import the routines with the PDK's own signatures, so a
+generator that imports `klayout_api_cells.draw_fet` switches in one line:
+
+```python
+from klayout_tools.gf180mcu_ldmos import draw_nfet_10v0_asym, draw_pfet_10v0_asym
+
+cell = draw_nfet_10v0_asym(layout, l, w)  # (layout, l, w), as the PDK's
+cell = draw_pfet_10v0_asym(layout, l, w, dgr_en)  # dgr_en is the PCell's double_gr
+```
+
+Each returns the vendor's cell, widened if need be; which source was used is
+logged at INFO on the `klayout_tools.gf180mcu_ldmos` logger. The install is
+the first gf180mcu one in klt's search order whose `gf180mcu_klayoutapi`
+library loads — pass `variant=` / `root=` to pin one, as for `--pdk` /
+`--pdk-root`. If the session has already imported the vendor package from
+another root, klt reports both paths. Start a fresh Python or KLayout process
+with the desired root to draw from that install. The returned cell is valid only
+while you hold a reference to `layout`.
 
 ### Phase 1 scope: packages that import with no extra compat layer
 
@@ -3236,7 +3322,10 @@ plus one additive `pdk_pcell` object:
   infer devices or pins — doing so would be exactly the "transcribe a vendor
   artifact" step this feature removes. `drc_hints.notes` carries a line saying
   so; `drc_hints.min_spacing_um` and `matched_group_id` are `null` and
-  `snapped_to_grid` is `false` for the same reason.
+  `snapped_to_grid` is `false` for the same reason. The one exception is a
+  cell with a klt-owned post-draw correction (the
+  [gf180mcu 10 V cells](#gf180mcu-10-v-drain-extended-devices)), whose
+  `pdk_pcell` object additionally carries `source` and `substitute`.
 - `--params` names the *vendor's* parameters, type-checked against the
   vendor's own declaration. Every parameter the request does not name keeps
   the vendor's default, resolved by KLayout itself — klt never restates a
