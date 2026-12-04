@@ -44,7 +44,7 @@ if [[ "${1:-}" == "--model-experiment" || "${1:-}" == "sweep-experiment" ]]; the
     loom_exec_script_helper sweep-experiment harvest "$@"
 fi
 
-REPO_ROOT="$(_lsh_find_repo_root "$SCRIPT_DIR" 2>/dev/null || echo "$PWD")"
+REPO_ROOT="$(_lsh_find_repo_root 2>/dev/null || echo "$PWD")"
 DAEMON_BIN="$(loom_locate_daemon_bin "$REPO_ROOT")"
 
 if [[ -z "$DAEMON_BIN" ]]; then

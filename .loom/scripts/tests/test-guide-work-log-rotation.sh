@@ -12,9 +12,11 @@
 #      writes no WORK_LOG and under a whole month -> deferred, no change;
 #   3. a tick that writes WORK_LOG rotates, and runs `work-docs check`, which
 #      aborts the rotation (worktree restored) on non-zero;
-#   4. dedup after rotation: the presence checks do not see archived entries,
-#      so the cutoff must stay older than the lookback (fresh checkout with
-#      archives does not make a recent candidate look unrecorded);
+#   4. dedup after rotation: the presence checks read the active file first
+#      and then the archives (#16197), so a fresh checkout with archives
+#      neither makes a recent candidate look unrecorded nor hides an archived
+#      one — a re-closed issue whose first close already rotated out is not
+#      re-appended. The cutoff must still stay older than the lookback.
 #   5. create_docs_pr() stages archive files by exact pattern only: an
 #      unrelated work_log/notes.md is NOT staged;
 #   6. repeated no-op ticks stage nothing; an interrupted tick (rotated, no PR)
@@ -26,10 +28,10 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-if [[ -f "$REPO_ROOT/.claude/commands/loom/guide.md" ]]; then
-    GUIDE_MD="$REPO_ROOT/.claude/commands/loom/guide.md"
+if [[ -f "$REPO_ROOT/.claude/commands/loom/guide-documents.md" ]]; then
+    GUIDE_MD="$REPO_ROOT/.claude/commands/loom/guide-documents.md"
 else
-    GUIDE_MD="$REPO_ROOT/defaults/.claude/commands/loom/guide.md"
+    GUIDE_MD="$REPO_ROOT/defaults/.claude/commands/loom/guide-documents.md"
 fi
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; NC='\033[0m'
@@ -134,7 +136,13 @@ echo "Test 5: dedup stays correct across a fresh checkout that has archives"
 # Active file keeps everything within the cutoff; archived PR #1 is far older than the lookback.
 STUB_MOVED=2 run 1 >/dev/null
 (source "$LIB"; work_log_has_pr 9) && pass "recent PR #9 still recorded in the active file (not re-appended)" || fail "recent PR #9 still recorded"
-(source "$LIB"; work_log_has_pr 1) && fail "archived PR #1 unexpectedly visible" || pass "archived PR #1 is invisible to the presence check (safe only because it is older than the lookback)"
+# #16197: an archived entry IS visible to the presence check. The active-file-only
+# read this replaced re-appended anything whose latest merge/close re-entered the
+# lookback while its first row had already rotated out; the duplicate then failed
+# `work-docs archive`'s conservation dry run on every later tick.
+(source "$LIB"; work_log_has_pr 1) && pass "archived PR #1 is visible to the presence check (#16197: recorded anywhere in the set counts)" || fail "archived PR #1 is invisible to the presence check (the #16197 re-append bug)"
+(source "$LIB"; work_log_has_pr 1; [[ "$WORK_LOG_FOUND_IN" == archive ]]) && pass "WORK_LOG_FOUND_IN reports \`archive\` for the archived-only hit" || fail "WORK_LOG_FOUND_IN did not report \`archive\` for the archived-only hit"
+(source "$LIB"; work_log_has_pr 9; [[ "$WORK_LOG_FOUND_IN" == active ]]) && pass "WORK_LOG_FOUND_IN reports \`active\` for the active-file hit" || fail "WORK_LOG_FOUND_IN did not report \`active\` for the active-file hit"
 reset_wt
 
 echo "Test 6: staging by exact pattern, repeat no-op ticks, interrupted tick"

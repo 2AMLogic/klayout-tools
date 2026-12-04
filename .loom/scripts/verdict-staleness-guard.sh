@@ -727,8 +727,10 @@ if [[ -z "$FRESH_REASON" && -n "$MARKER_SHA" && "$VERDICT_TOKEN" == changes-requ
     IFS=$'\t' read -r LABEL_ACTOR LABEL_AT LABEL_MOVED <<<"$LABEL_EVT"
     # Both logins must be known and different (case-insensitive); a missing marker
     # author is insufficient evidence and falls through to the exact-head result.
+    LABEL_ACTOR_LC="$(printf '%s' "$LABEL_ACTOR" | tr '[:upper:]' '[:lower:]')"
+    MARKER_AUTHOR_LC="$(printf '%s' "$MARKER_AUTHOR" | tr '[:upper:]' '[:lower:]')"
     if [[ -n "$LABEL_ACTOR" && -n "$LABEL_AT" && "$LABEL_MOVED" == 0 && -n "$MARKER_AT" && "$LABEL_AT" > "$MARKER_AT" \
-          && -n "$MARKER_AUTHOR" && "${LABEL_ACTOR,,}" != "${MARKER_AUTHOR,,}" ]]; then
+          && -n "$MARKER_AUTHOR" && "$LABEL_ACTOR_LC" != "$MARKER_AUTHOR_LC" ]]; then
       # Trust is the daemon's predicate (#9548), fed a one-item listing. A
       # timeline event carries no author_association, so a repo insider is
       # proved by write+ permission on the repo.

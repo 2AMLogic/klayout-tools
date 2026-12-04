@@ -25,25 +25,64 @@
 # per the operator's RETIRE decision on #4608 — there is no Python left in
 # this repo at all now.
 #
-# What is still live here: `_find_repo_root`, used by agent-spawn.sh and
-# agent-wait.sh. `run_loom_tool` survives only as a loud, non-silent failure
-# shim so an out-of-tree script in a repo carrying an older Loom install gets an
+# What is still live here: `_find_repo_root`, THE project-root resolver every
+# shipped script and guard goes through (agent-spawn.sh, agent-wait.sh,
+# spawn-worker.sh, lib/script-helper.sh, the guards, the clean/cleanup/…
+# stubs). `run_loom_tool` survives only as a loud, non-silent failure shim so
+# an out-of-tree script in a repo carrying an older Loom install gets an
 # actionable "use loom-daemon <cmd>" message instead of an opaque
 # `python3: No module named loom_tools`.
 #
 # See docs/adr/0013-loom-tools-python-retirement.md.
 
-# Find the repository root from the script location
+# _find_repo_root — echo the PROJECT root: the repo the caller is working in.
+# Returns 1 with nothing on stdout when neither tier resolves, so the caller
+# chooses its own fallback (every caller already has one).
+#
+# Resolution is independent of where this library, or the script that sourced
+# it, lives. In a linked install `.loom/scripts` is a symlink into the
+# machine's Loom payload, so a walk up from the script directory lands in the
+# INSTALL and answers with it (#16397, parent #16387). One rule, two tiers:
+#
+#   1. $LOOM_PROJECT_ROOT — the worktree-aware workspace root the hook wiring
+#      hands every hook (defaults/hooks/hook-wiring.sh, init/hook_wiring.rs).
+#   2. `git rev-parse --show-toplevel` from the cwd — the caller's own git
+#      root. Inside a linked worktree that is the worktree itself, which is
+#      what a copy-mode install already yielded from `<worktree>/.loom/scripts/..`.
+#
+# Takes no argument on purpose: a caller that passes its own script directory
+# is reintroducing the location-dependence this function exists to remove.
 _find_repo_root() {
-    local dir="${1:-$(pwd)}"
-    while [[ "$dir" != "/" ]]; do
-        if [[ -d "$dir/.git" ]] || [[ -d "$dir/.loom" ]]; then
-            echo "$dir"
-            return 0
-        fi
-        dir="$(dirname "$dir")"
-    done
-    return 1
+    if [[ -n "${LOOM_PROJECT_ROOT:-}" ]]; then
+        echo "$LOOM_PROJECT_ROOT"
+        return 0
+    fi
+    local root
+    root="$(git rev-parse --show-toplevel 2>/dev/null)" || return 1
+    [[ -n "$root" ]] || return 1
+    echo "$root"
+}
+
+# _find_guard_root — echo the root a GUARD HOOK trusts. Same tier 1 as
+# _find_repo_root, but tier 2 is the MAIN checkout (`git rev-parse
+# --path-format=absolute --git-common-dir`, then its parent — the rule
+# hook-wiring.sh uses), never the cwd's worktree. A linked worktree is
+# agent-writable, so a guard resolving its replacement
+# (`<root>/.claude/skills/repo/hooks/guard-destructive.sh`) or its toggles
+# (`<root>/.loom/config.json`) from it would read files planted by the agent
+# the guard constrains. Only guards call this; ordinary scripts keep
+# _find_repo_root so they still act on the worktree they run in.
+_find_guard_root() {
+    if [[ -n "${LOOM_PROJECT_ROOT:-}" ]]; then
+        echo "$LOOM_PROJECT_ROOT"
+        return 0
+    fi
+    local common root
+    common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1
+    [[ -n "$common" ]] || return 1
+    root="$(cd "$common/.." 2>/dev/null && pwd -P)" || return 1
+    [[ -n "$root" ]] || return 1
+    echo "$root"
 }
 
 # Retired dispatcher. Prints a migration message and exits 1 — it never looks

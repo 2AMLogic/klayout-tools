@@ -81,7 +81,7 @@ chmod +x "$T/bin/gh" "$T/bin/loom-daemon" "$T/w/.loom/scripts/"*.sh
 
 tick() { # <action|-> <rc> [files] [comment markers, comma-separated in posting order] [read mode: fail|silent]
     if [[ "$1" == "-" ]]; then : >"$T/verb_out"; else
-        echo "LOOM-CHAMPION-RATIFICATION verdict=hold action=$1 pr=$PR head=$HEAD_SHA files=${3:-spec/spec.md,spec/decisions/0001.md}" >"$T/verb_out"
+        echo "LOOM-CHAMPION-RATIFICATION verdict=hold action=$1 pr=$PR head=$HEAD_SHA files=${3:-spec/spec.md,spec/decisions/0001.md} keys=${KEYS:-hold}" >"$T/verb_out"
     fi
     echo "$2" >"$T/verb_rc"
     jq -cn --arg m "${4:-}" '{comments: [($m | split(",") | map(select(. != "")) | .[] | {body: ("<!-- champion:" + . + " -->\nbody")})]}' >"$T/pr_json"
@@ -101,8 +101,10 @@ echo "--- every action's forge writes ---"
 tick none 0;    check "" "$WRITES" "none: no writes";                       check false "$SKIP" "none: the other criteria run"
 tick hold 0;    check "COMMENT:ratification-hold;$PARK" "$WRITES" "hold: notice and park record (apply adds loom:blocked)"
 check true "$SKIP" "hold: ends this PR's pass"
-check 1 "$(grep -c 'merging ratifies; the operator approves' "$T/last_body" || true)" "hold: notice says merging ratifies; the operator approves"
-check 2 "$(grep -c 'clear the hold' "$T/last_body" || true)" "hold: notice names the release comment (reason bullet and To-release block)"
+check 1 "$(grep -c 'merging ratifies; the reviewer keys approve' "$T/last_body" || true)" "hold: notice says merging ratifies; the reviewer keys approve (#16711)"
+check 1 "$(grep -c 'keys at this head: hold' "$T/last_body" || true)" "hold: notice records that the keys do not pass at this head"
+check 1 "$(grep -c 'veto within 24 hours of the merge' "$T/last_body" || true)" "hold: notice names the post-merge veto"
+check 1 "$(grep -c 'clear the hold' "$T/last_body" || true)" "hold: notice names the person's release comment (To-release block)"
 check 1 "$(grep -c 'spec/spec.md' "$T/last_body" || true)" "hold: notice lists the declaring files"
 check 1 "$(grep -cE '^- \*\*.+\*\*: ' "$T/last_body" || true)" "hold: notice's first bullet is a '**kind**: reason' line the digest extractor reads (#13875)"
 check "<!-- champion:ratification-hold -->" "$(sed -n 1p "$T/last_body")" "hold: the marker stays the first line (daemon startswith depends on it)"
@@ -133,6 +135,24 @@ tick release 0 - "merge-risk-hold" fail;  check "COMMENT:ratification-release-re
 tick clear 0 - "" fail;  check "COMMENT:ratification-hold-cleared" "$WRITES" "clear: failed read keeps loom:blocked (fail closed)"
 tick clear 0 - "" silent;  check "COMMENT:ratification-hold-cleared" "$WRITES" "clear: empty stdout, exit 0 keeps loom:blocked (fail closed)"
 tick clear 0 - "critical-file-hold" fail;  check "COMMENT:ratification-hold-cleared" "$WRITES" "clear: failed read keeps the label even when markers would clear it"
+echo "--- #16711: two approving keys ratify without the operator ---"
+KEYS_W="COMMENT:ratification-release-respected;LABEL-:loom:blocked"
+KEYS=pass tick keys 0;  check "$KEYS_W" "$WRITES" "keys: released marker, label removed, no operator comment needed"
+check false "$SKIP" "keys: continues to the other criteria (the ordinary protected merge)"
+check "<!-- champion:ratification-release-respected -->" "$(sed -n 1p "$T/last_body")" "keys: the released marker stays the first line (every released-state reader keys on it)"
+check "<!-- champion:hold-state head=$HEAD_SHA -->" "$(sed -n 2p "$T/last_body")" "keys: hold-state records this head"
+check "<!-- champion:ratification-keys-pass head=$HEAD_SHA -->" "$(sed -n 3p "$T/last_body")" "keys: the keys line tells this release from a person's"
+check 1 "$(grep -c 'within 24 hours of the merge' "$T/last_body" || true)" "keys: notice names the post-merge veto window"
+check 0 "$(grep -c 'clear the hold' "$T/last_body" || true)" "keys: no operator release is asked for"
+# An already-held PR (standing ratification hold) is released the same way.
+KEYS=pass tick keys 0 - "ratification-hold";  check "$KEYS_W" "$WRITES" "keys: an already-held PR is released too"
+# Overlapping holds: the keys release only the ratification hold.
+KEYS=pass tick keys 0 - "merge-risk-hold";  check "COMMENT:ratification-release-respected" "$WRITES" "keys: label kept while a merge-risk hold stands"
+KEYS=pass tick keys 0 - "critical-file-hold";  check "COMMENT:ratification-release-respected" "$WRITES" "keys: label kept while a critical-file hold (e.g. a permission increase) stands"
+KEYS=pass tick keys 0 - "" fail;  check "COMMENT:ratification-release-respected" "$WRITES" "keys: failed other-holds read keeps loom:blocked (fail closed)"
+# A changed head, or a missing/negative/untrusted key, reaches the tick as
+# keys=hold with action hold or stands (pinned in ratification/tests.rs::decide).
+tick hold 0;  check "COMMENT:ratification-hold;$PARK" "$WRITES" "keys=hold: the hold opens as before"
 tick defer 0;   check "" "$WRITES" "defer: no writes"; check true "$SKIP" "defer: ends this PR's pass (no merge)"
 
 echo "--- a failed verb fails closed ---"

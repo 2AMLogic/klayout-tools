@@ -49,16 +49,16 @@ only").
 
 ## Detecting Eligibility
 
-**Step 1: Use the changed-file list from Primary Queue step 4b** — the
-paginated REST read (never `gh pr view --json files`, which truncates at 100
-files, the same #4613 bug Champion's critical-file check guards against) is
-taken in `judge.md` *before* the decision to load this file, so it is already
-in `$FILES`. If `$FILES` is empty or unset (a failed read), there is no fast
-path: stop here and continue with steps 5-7b.
+**Step 1: Read the paths from the pinned commits.** The paginated list from step 4b selects this reference. Verify the exact Git comparison before taking the shortcut. Run the eligibility checks in one Bash invocation so they share the same patch. A failed Git read ends this shortcut. Return to Primary Queue step 5 with the original pins.
 
 ```bash
-PR_NUMBER=<number>
-[ -n "$FILES" ] || { echo "NOT ELIGIBLE: changed-file list unavailable"; }
+# Pinned docs-only file list
+: "${REVIEW_BASE_SHA:?missing review base}" "${REVIEW_HEAD_SHA:?missing review head}"
+REVIEW_RANGE="$REVIEW_BASE_SHA...$REVIEW_HEAD_SHA"
+if ! git cat-file -e "$REVIEW_BASE_SHA^{commit}" || ! git cat-file -e "$REVIEW_HEAD_SHA^{commit}"; then
+    git fetch --no-tags --no-write-fetch-head origin "$REVIEW_BASE_SHA" "$REVIEW_HEAD_SHA" || exit 1
+fi
+FILES=$(git diff --no-ext-diff --no-renames --name-only "$REVIEW_RANGE" --) || exit 1
 ```
 
 **Step 2: Check every file against the exact-match allowlist** — three
@@ -111,6 +111,9 @@ docs_only_fast_path_check() {
 }
 
 ELIGIBILITY=$(printf '%s\n' "$FILES" | docs_only_fast_path_check)
+if [[ "$ELIGIBILITY" = ELIGIBLE ]]; then
+    REVIEW_DIFF=$(git diff --no-color --no-ext-diff --no-textconv --no-renames --src-prefix=a/ --dst-prefix=b/ "$REVIEW_RANGE" --) || exit 1
+fi
 ```
 
 **Step 3: Require an empty closing-issue set (#14182).** The file list answers
@@ -161,6 +164,17 @@ approval, the records the diff **adds** must be verified mechanically against
 the PR's **base repository**, independently of Guide's own provenance gate,
 its receipts, or anything the PR body claims:
 
+The one substitute for a recorded title is the withheld-title literal
+`- **Issue #N** (closed): [title redacted]` (#16151): when a closed issue's
+title must not be published (the host-identifier redaction rule, #8589),
+Guide records the issue under that fixed row instead of dropping it, so the
+closure is recorded and later ticks stop re-deciding it. The check accepts
+exactly that literal for an issue record, under exactly the same conditions
+as a verbatim one — the number exists in the base repository, is an issue,
+and is closed — and refuses it otherwise, as it refuses the literal with any
+other text in or after it, a free-text description in its place, or a PR row
+carrying it (a title mismatch, every one of them).
+
 ```bash
 # #13760: verify the canonical WORK_LOG records a docs-only diff ADDS against
 # the PR's base repository before the fast path may approve it. Echoes
@@ -184,6 +198,14 @@ its receipts, or anything the PR body claims:
 # archives (WORK_PLAN/README prose, `- **#N**: …` backlog rows included) and
 # anything not a canonical `- **PR #N**` / `- **Issue #N**` bullet are never
 # read.
+# WITHHELD TITLES (#16151): the one text accepted in place of a CLOSED
+# ISSUE's title is the fixed literal `[title redacted]` — Guide writes
+# `- **Issue #N** (closed): [title redacted]` when a title must not be
+# published (#8589), instead of dropping the row. The record is still
+# verified here exactly like a verbatim one, minus the title comparison: the
+# number must exist in the base repository, be an issue, and be closed. The
+# literal with any trailing text, a paraphrase, or a free-text description is
+# not the literal and is refused as a title mismatch; a PR row never takes it.
 docs_only_fast_path_worklog_check() {
   # $1 = PR number. The target is the PR's BASE repository (read from the
   # forge, never the cwd's remote and never a receipt). A PR's own URL is
@@ -200,10 +222,11 @@ docs_only_fast_path_worklog_check() {
     return 0
   fi
   local repo="$out"
-  if ! raw=$(gh pr diff --repo "$repo" "$pr" 2>/dev/null); then
+  if [[ -z "${REVIEW_DIFF+x}" ]]; then
     echo "NOT ELIGIBLE: ENVIRONMENT: PR diff read failed (gh error, not a PR-content verdict) — take the normal review flow; do NOT treat this as a passed or waived #13760 content check"
     return 0
   fi
+  raw=$REVIEW_DIFF
   # Added canonical records: `+`-prefixed `- **PR/Issue ...` bullet lines,
   # collected ONLY from WORK_LOG.md and its monthly archives — a
   # WORK_PLAN/README bullet (`- **#N**: …` or any other bold prose) is not a
@@ -288,6 +311,12 @@ docs_only_fast_path_worklog_check() {
         return 0
       fi
     fi
+    # #16151: the withheld-title literal replaces a closed issue's title; the
+    # number/kind/state checks above already ran for this record. Anything
+    # else falls through to the verbatim title comparison.
+    if [ "$kind" = issue ] && [ "$rest" = '[title redacted]' ]; then
+      continue
+    fi
     if [ "$rest" != "$got_title" ]; then
       echo "NOT ELIGIBLE: WORK_LOG record #$num title mismatch in $repo (record '$rest', forge '$got_title')"
       return 0
@@ -352,7 +381,7 @@ docs_only_fast_path_plan_region() {
 docs_only_fast_path_plan_check() {
   # $1 = PR number.
   local pr="$1" out repo raw l in_plan=0 touched=0 created=0 deleted=0
-  local shas base_sha head_sha base_file head_file body
+  local base_sha head_sha base_file head_file body
   local base_region head_region base_body head_body head_hash hash
   local -a receipt_lines=()
   local receipt_re='^- \*\*WORK_PLAN check\*\*: written \(render-hash ([0-9a-f]{12}), [0-9TZ:-]+\)$'
@@ -361,10 +390,11 @@ docs_only_fast_path_plan_check() {
     return 0
   fi
   repo="$out"
-  if ! raw=$(gh pr diff --repo "$repo" "$pr" 2>/dev/null); then
+  if [[ -z "${REVIEW_DIFF+x}" ]]; then
     echo "NOT ELIGIBLE: ENVIRONMENT: PR diff read failed (gh error, not a PR-content verdict) — take the normal review flow; do NOT treat this as a passed or waived #15220 content check"
     return 0
   fi
+  raw=$REVIEW_DIFF
   # Exact root-file scoping, same header discipline as the worklog check: the
   # monthly work_plan/WORK_PLAN_YYYY-MM.md archives are not the live file, and
   # a non-WORK_PLAN hunk can neither trigger this gate nor produce a refusal.
@@ -395,12 +425,8 @@ docs_only_fast_path_plan_check() {
     echo "NOT ELIGIBLE: WORK_PLAN.md deleted by this PR — the plan-body region cannot be verified (#15220)"
     return 0
   fi
-  if ! shas=$(gh pr view "$pr" --json baseRefOid,headRefOid --jq '"\(.baseRefOid)\t\(.headRefOid)"' 2>/dev/null) || [ -z "$shas" ]; then
-    echo "NOT ELIGIBLE: ENVIRONMENT: PR ref-SHA read failed (gh error, not a PR-content verdict) — take the normal review flow; do NOT treat this as a passed or waived #15220 content check"
-    return 0
-  fi
-  base_sha="${shas%%$'\t'*}"
-  head_sha="${shas##*$'\t'}"
+  base_sha=${REVIEW_BASE_SHA:-}
+  head_sha=${REVIEW_HEAD_SHA:-}
   if [ -z "$base_sha" ] || [ -z "$head_sha" ]; then
     echo "NOT ELIGIBLE: ENVIRONMENT: PR ref-SHA read failed (gh error, not a PR-content verdict) — take the normal review flow; do NOT treat this as a passed or waived #15220 content check"
     return 0
@@ -527,15 +553,35 @@ diff can still fail a structural CI job (`agents-md-sync`, `dangling-links`,
 path filter. Apply the same When CI Fails / When CI is Pending handling as
 the normal flow — this fast path shortcuts code review, not CI verification.
 
-**3. Approve with fast-path audit trail** (run the Verdict-Time CAS Recheck
-immediately before the `gh pr edit` below):
+**3. Approve with fast-path audit trail.** Run the Verdict-Time CAS Recheck
+(`judge.md`) immediately before the command below; it yields `$VERDICT_SHA` and
+aborts the write if your claim was lost, another verdict landed or the head
+moved. Pass the Stale-Read Gate (#12614) arguments Primary Queue step 4
+captured before step 4b loaded this file: `$REVIEW_STARTED`, and one
+`--issue-body-sha "N=$ISSUE_HASH_N"` for **every** issue the PR references.
+An empty closing-issue set does not mean there is no issue to hash: eligibility
+step 3 reads only closing references, while the gate also tracks `Part of #N`
+and `Contributes to #N`. A README-only PR that says `Part of #42` must pass
+`--issue-body-sha "42=$ISSUE_HASH_42"`, so an operator edit to #42 made during
+the review refuses the approval. Omit the argument only when step 4 found no
+referenced issue at all.
 
 ```bash
-./.loom/scripts/post-verdict.sh <PR_NUMBER> approved "$VERDICT_SHA" --body "$(cat <<EOF
-✅ **Approved (Docs-Only Fast Path)**
+# The CAS read must equal the commit pinned before the first file-list read.
+if [[ -z "${REVIEW_HEAD_SHA:-}" || -z "${REVIEW_BASE_SHA:-}" ]]; then
+    echo "Restore the recorded step 4 pins in this shell before publishing." >&2
+    exit 1
+fi
+if [[ "${VERDICT_SHA:-}" != "$REVIEW_HEAD_SHA" || "${VERDICT_BASE_SHA:-}" != "$REVIEW_BASE_SHA" ]]; then
+    echo "Review commits moved. Stand down and release the claim." >&2
+    exit 1
+fi
+# ISSUE_BODY_ARGS is the per-issue argument list captured at review start.
+./.loom/scripts/post-verdict.sh "$PR_NUMBER" approved "$VERDICT_SHA" \
+    --review-started "$REVIEW_STARTED" "${ISSUE_BODY_ARGS[@]}" \
+    --body "✅ **Approved (Docs-Only Fast Path)**
 
-This PR's entire changed-file list was verified — via the paginated files
-API, not the PR's stated intent or any marker — to be an exact match against
+The full Git comparison of the pinned review commits matched the allowlist
 {WORK_LOG.md, WORK_PLAN.md, README.md}: $FILES
 
 The closing-issue set was verified empty via the closing-reference read
@@ -548,11 +594,18 @@ non-new, #13760).
 A diff confined to this exact set needs no full code evaluation (no lint,
 type-check, tests, or functional review apply). All CI checks pass.
 
-<!-- loom:docs-fast-path-evaluation -->
-EOF
-)" && \
-  gh pr edit <PR_NUMBER> --remove-label "loom:review-requested" --remove-label "loom:reviewing" --add-label "loom:pr"
+<!-- loom:docs-fast-path-evaluation -->"
 ```
+
+`post-verdict.sh` applies and verifies the approval transition itself (`loom:pr`
+on; `loom:changes-requested`, `loom:ci-failure`, `loom:reviewing` and
+`loom:review-requested` off). Do not follow it with a label edit. A non-zero
+exit other than 8 means nothing approving was posted: 5 or 6 is the CI gate
+("When CI is Pending" / "When CI Fails"), 3 is the formal-review gate, 7 is the
+verdict or stale-read gate, 10 means you no longer hold the Judge lease (stand
+down, do not retry). Exit 8 means the comment is posted but the labels did not
+hold. Follow the remedy printed for this result. For a generic `UNREAD` that says to re-run, repeat the writer with the same arguments. For `OWN-NOT-VISIBLE`, wait and run only the printed reconciliation and conditional label commands. For a label-write failure, run the printed label repair.
+`post-verdict.sh --help` lists every code.
 
 ## Why This Fast Path Is Safe
 

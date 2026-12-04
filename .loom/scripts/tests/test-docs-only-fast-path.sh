@@ -53,7 +53,7 @@ JUDGE_MD="$PROMPT_DIR/judge-docs-only-fast-path.md"
 CHAMPION_MD="$PROMPT_DIR/champion-docs-only-fast-path.md"
 JUDGE_PROMPT_MD="$PROMPT_DIR/judge.md"
 CHAMPION_PROMPT_MD="$PROMPT_DIR/champion-pr-merge.md"
-GUIDE_MD="$PROMPT_DIR/guide.md"
+GUIDE_MD="$PROMPT_DIR/guide-documents.md"
 
 # shellcheck source=lib/assert.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/assert.sh"
@@ -314,9 +314,15 @@ assert_doc_contains "$JUDGE_MD" \
 
 echo
 echo "--- Load gate (#15236): role prompts keep the decision point, the siblings hold the bodies ---"
+# A column-0 definition, not any mention: #16205's absent-sibling rule (pinned
+# at the end of this suite) names `docs_only_fast_path_check() {` as the
+# needle to grep for in a pre-#15236 consumer's installed copy, so a
+# fixed-string lack here would reject the very rule that pin requires. Every
+# extraction helper in this suite anchors on `^fn() {`, so that is the shape
+# an inlined body has.
 for fn in docs_only_fast_path_check docs_only_fast_path_closing_check docs_only_fast_path_plan_check; do
-    assert_doc_lacks "$JUDGE_PROMPT_MD" "${fn}() {" "judge.md no longer carries ${fn}() inline"
-    assert_doc_lacks "$CHAMPION_PROMPT_MD" "${fn}() {" "champion-pr-merge.md no longer carries ${fn}() inline"
+    assert_no_grep "^${fn}\(\) \{" "$JUDGE_PROMPT_MD" "judge.md no longer defines ${fn}() inline"
+    assert_no_grep "^${fn}\(\) \{" "$CHAMPION_PROMPT_MD" "champion-pr-merge.md no longer defines ${fn}() inline"
 done
 assert_doc_lacks "$JUDGE_PROMPT_MD" "docs_only_fast_path_worklog_check() {" \
     "judge.md no longer carries docs_only_fast_path_worklog_check() inline"
@@ -395,9 +401,9 @@ echo "--- Doc pins: docs-PR body keyword safety (#14176) ---"
 # Mirror of the PROMPT_DIR probe above (#6725): installed layout keeps
 # .agents/skills at the repo root, source-tree layout under defaults/.
 if [[ -d "$SCRIPTS_DIR/../../.claude/commands/loom" ]]; then
-    GUIDE_SKILL_MD="$SCRIPTS_DIR/../../.agents/skills/loom-guide/SKILL.md"
+    GUIDE_SKILL_MD="$SCRIPTS_DIR/../../.agents/skills/loom-guide-documents/SKILL.md"
 else
-    GUIDE_SKILL_MD="$SCRIPTS_DIR/../.agents/skills/loom-guide/SKILL.md"
+    GUIDE_SKILL_MD="$SCRIPTS_DIR/../.agents/skills/loom-guide-documents/SKILL.md"
 fi
 
 heredoc_free_of_closing_keyword() { # file description
@@ -482,7 +488,6 @@ gh() {
                     jq -rn --arg url "$url" '{url: $url} | '"${filter:-.}"
                     return $?
                     ;;
-                diff) printf '%s' "${WL_DIFF:-}"; return "${WL_DIFF_RC:-0}" ;;
             esac ;;
         api)
             printf '%s\n' "$2" >> "$WL_CALL_LOG"
@@ -664,6 +669,89 @@ OPEN_ISSUE_DIFF='diff --git a/WORK_LOG.md b/WORK_LOG.md
 +
 +- **Issue #11** (closed): Open thing'
 
+# Withheld-title rows (#16151): a closed issue whose title must not be
+# published is recorded as the ONE fixed literal
+# `- **Issue #N** (closed): [title redacted]` instead of being dropped. The
+# literal stands in for the TITLE only — number, kind and state are still
+# verified against the base repository — and nothing else is accepted in its
+# place: not a PR row, not the literal with trailing text, not a paraphrase.
+REDACTED_ISSUE_DIFF='diff --git a/WORK_LOG.md b/WORK_LOG.md
+--- a/WORK_LOG.md
++++ b/WORK_LOG.md
+@@ -1,2 +1,5 @@
++### 2026-11-19
++
++- **PR #5**: Add widget
++- **Issue #7** (closed): [title redacted]'
+
+REDACTED_ABSENT_DIFF='diff --git a/WORK_LOG.md b/WORK_LOG.md
+--- a/WORK_LOG.md
++++ b/WORK_LOG.md
+@@ -1,2 +1,4 @@
++### 2026-11-19
++
++- **Issue #99** (closed): [title redacted]'
+
+REDACTED_OPEN_ISSUE_DIFF='diff --git a/WORK_LOG.md b/WORK_LOG.md
+--- a/WORK_LOG.md
++++ b/WORK_LOG.md
+@@ -1,2 +1,4 @@
++### 2026-11-19
++
++- **Issue #11** (closed): [title redacted]'
+
+REDACTED_ISSUE_IS_PR_DIFF='diff --git a/WORK_LOG.md b/WORK_LOG.md
+--- a/WORK_LOG.md
++++ b/WORK_LOG.md
+@@ -1,2 +1,4 @@
++### 2026-11-19
++
++- **Issue #5** (closed): [title redacted]'
+
+REDACTED_PR_ROW_DIFF='diff --git a/WORK_LOG.md b/WORK_LOG.md
+--- a/WORK_LOG.md
++++ b/WORK_LOG.md
+@@ -1,2 +1,4 @@
++### 2026-11-19
++
++- **PR #5**: [title redacted]'
+
+REDACTED_TRAILING_DIFF='diff --git a/WORK_LOG.md b/WORK_LOG.md
+--- a/WORK_LOG.md
++++ b/WORK_LOG.md
+@@ -1,2 +1,4 @@
++### 2026-11-19
++
++- **Issue #7** (closed): [title redacted] (host identifier)'
+
+REDACTED_PARAPHRASE_DIFF='diff --git a/WORK_LOG.md b/WORK_LOG.md
+--- a/WORK_LOG.md
++++ b/WORK_LOG.md
+@@ -1,2 +1,4 @@
++### 2026-11-19
++
++- **Issue #7** (closed): title withheld, see the issue'
+
+REDACTED_FOREIGN_DIFF='diff --git a/WORK_LOG.md b/WORK_LOG.md
+--- a/WORK_LOG.md
++++ b/WORK_LOG.md
+@@ -1,2 +1,4 @@
++### 2026-11-19
++
++- **Issue owner/other#7** (closed): [title redacted]'
+
+# One number recorded both verbatim and redacted: each record is verified on
+# its own (the verbatim row against the forge title, the redacted row against
+# the literal, both against number/kind/state) — neither is skipped (#14532).
+REDACTED_PAIR_DIFF='diff --git a/WORK_LOG.md b/WORK_LOG.md
+--- a/WORK_LOG.md
++++ b/WORK_LOG.md
+@@ -1,2 +1,5 @@
++### 2026-11-19
++
++- **Issue #7** (closed): Fix gizmo
++- **Issue #7** (closed): [title redacted]'
+
 # Realistic no-op diffs (#14532 review): WORK_PLAN.md's generated region
 # renders backlog bullets as `- **#N**: Title` and README prose carries
 # plain bold bullets — the same bold-bullet SHAPE as WORK_LOG records but in
@@ -698,7 +786,7 @@ diff --git a/WORK_LOG.md b/WORK_LOG.md
 +- **PR #99**: Not there"
 
 : >"$WL_CALL_LOG"
-out="$(WL_DIFF="$GOOD_DIFF" docs_only_fast_path_worklog_check 1)"
+out="$(REVIEW_DIFF="$GOOD_DIFF" docs_only_fast_path_worklog_check 1)"
 assert_eq "ELIGIBLE" "$out" "a diff adding a matching PR and closed issue is eligible"
 assert_eq "repos/owner/mine/issues/5
 repos/owner/mine/issues/7" "$(cat "$WL_CALL_LOG")" \
@@ -709,65 +797,65 @@ else
     pass "the gate never queried the foreign repository"
 fi
 
-out="$(FAIL_LOOKUP=1 WL_DIFF="$GOOD_DIFF" docs_only_fast_path_worklog_check 1)"
+out="$(FAIL_LOOKUP=1 REVIEW_DIFF="$GOOD_DIFF" docs_only_fast_path_worklog_check 1)"
 assert_eq "NOT ELIGIBLE: WORK_LOG record #5 does not exist in owner/mine, or the read failed — if the record does not exist this IS a content verdict (#13760); if the read failed it is an environment failure. Either way, do NOT treat this as a passed or waived #13760 content check" "$out" \
     "a temporary forge failure on the target read is not eligible (fails closed, states both readings)"
 
-out="$(WL_DIFF="" docs_only_fast_path_worklog_check 1)"
+out="$(REVIEW_DIFF="" docs_only_fast_path_worklog_check 1)"
 assert_eq "ELIGIBLE" "$out" "an empty diff (no canonical records) is eligible"
 
 : >"$WL_CALL_LOG"
-out="$(WL_DIFF="$WORKPLAN_ONLY_DIFF" docs_only_fast_path_worklog_check 1)"
+out="$(REVIEW_DIFF="$WORKPLAN_ONLY_DIFF" docs_only_fast_path_worklog_check 1)"
 assert_eq "ELIGIBLE" "$out" "a WORK_PLAN-only diff with bold backlog bullets is eligible — no-op preserved (AC 3)"
 [[ -s "$WL_CALL_LOG" ]] && fail "a WORK_PLAN-only diff queried the forge" || pass "a WORK_PLAN-only diff made zero forge reads"
 
-out="$(WL_DIFF="$README_BOLD_DIFF" docs_only_fast_path_worklog_check 1)"
+out="$(REVIEW_DIFF="$README_BOLD_DIFF" docs_only_fast_path_worklog_check 1)"
 assert_eq "ELIGIBLE" "$out" "a README bold prose bullet is never read as a WORK_LOG record"
 
-out="$(WL_DIFF="$WORKPLAN_PLUS_RECORD_DIFF" docs_only_fast_path_worklog_check 1)"
+out="$(REVIEW_DIFF="$WORKPLAN_PLUS_RECORD_DIFF" docs_only_fast_path_worklog_check 1)"
 assert_eq "NOT ELIGIBLE: WORK_LOG record #99 does not exist in owner/mine, or the read failed — if the record does not exist this IS a content verdict (#13760); if the read failed it is an environment failure. Either way, do NOT treat this as a passed or waived #13760 content check" "$out" \
     "file scoping ignores WORK_PLAN bullets but still verifies a WORK_LOG record in the same diff"
 
 : >"$WL_CALL_LOG"
-out="$(WL_DIFF="$ROTATION_DIFF" docs_only_fast_path_worklog_check 1)"
+out="$(REVIEW_DIFF="$ROTATION_DIFF" docs_only_fast_path_worklog_check 1)"
 assert_eq "ELIGIBLE" "$out" "an exact archive rotation (added records all matched by removals) is eligible"
 [[ -s "$WL_CALL_LOG" ]] && fail "a pure rotation still queried the forge" || pass "a pure rotation made zero forge reads"
 
-out="$(WL_DIFF="$ROTATION_PLUS_NEW_DIFF" docs_only_fast_path_worklog_check 1)"
+out="$(REVIEW_DIFF="$ROTATION_PLUS_NEW_DIFF" docs_only_fast_path_worklog_check 1)"
 assert_eq "NOT ELIGIBLE: WORK_LOG record #9 does not exist in owner/mine, or the read failed — if the record does not exist this IS a content verdict (#13760); if the read failed it is an environment failure. Either way, do NOT treat this as a passed or waived #13760 content check" "$out" \
     "records moved to a monthly archive are skipped, but a new record alongside them is still verified"
 
 # Wrong-repo listings: a number absent from the target, and a number present
 # in BOTH repos but with a different title or a different kind than recorded.
-out="$(WL_DIFF="$ABSENT_DIFF" docs_only_fast_path_worklog_check 1)"
+out="$(REVIEW_DIFF="$ABSENT_DIFF" docs_only_fast_path_worklog_check 1)"
 assert_eq "NOT ELIGIBLE: WORK_LOG record #407 does not exist in owner/mine, or the read failed — if the record does not exist this IS a content verdict (#13760); if the read failed it is an environment failure. Either way, do NOT treat this as a passed or waived #13760 content check" "$out" \
     "a foreign repo's real PR number (absent here) is not eligible"
 
-out="$(WL_DIFF="$TITLE_DIFF" docs_only_fast_path_worklog_check 1)"
+out="$(REVIEW_DIFF="$TITLE_DIFF" docs_only_fast_path_worklog_check 1)"
 assert_eq "NOT ELIGIBLE: WORK_LOG record #5 title mismatch in owner/mine (record 'Totally different title', forge 'Add widget')" "$out" \
     "a number present in the target under a different title is not eligible"
 
-out="$(WL_DIFF="$ISSUE_AS_PR_DIFF" docs_only_fast_path_worklog_check 1)"
+out="$(REVIEW_DIFF="$ISSUE_AS_PR_DIFF" docs_only_fast_path_worklog_check 1)"
 assert_eq "NOT ELIGIBLE: WORK_LOG record #5 is not an issue in owner/mine: - **Issue #5** (closed): Add widget" "$out" \
     "a number present in the target with the wrong kind (issue vs PR) is not eligible"
 
-out="$(WL_DIFF="$PR_AS_ISSUE_DIFF" docs_only_fast_path_worklog_check 1)"
+out="$(REVIEW_DIFF="$PR_AS_ISSUE_DIFF" docs_only_fast_path_worklog_check 1)"
 assert_eq "NOT ELIGIBLE: WORK_LOG record #7 is not a PR in owner/mine: - **PR #7**: Fix gizmo" "$out" \
     "a closed issue recorded as a PR is not eligible"
 
 # Source-supplied repository identity cannot override the target binding:
 # a foreign row carrying the SAME number and title as the real target item.
-out="$(WL_DIFF="$FOREIGN_REPO_DIFF" docs_only_fast_path_worklog_check 1)"
+out="$(REVIEW_DIFF="$FOREIGN_REPO_DIFF" docs_only_fast_path_worklog_check 1)"
 assert_eq "NOT ELIGIBLE: WORK_LOG record claims repository owner/other, not the base owner/mine: - **PR owner/other#5**: Add widget" "$out" \
     "a foreign-repo-identified record is refused even when number and title coincide"
 
 # Mixed valid/invalid: one bad entry refuses the whole approval.
-out="$(WL_DIFF="$MIXED_DIFF" docs_only_fast_path_worklog_check 1)"
+out="$(REVIEW_DIFF="$MIXED_DIFF" docs_only_fast_path_worklog_check 1)"
 assert_eq "NOT ELIGIBLE: WORK_LOG record #99 does not exist in owner/mine, or the read failed — if the record does not exist this IS a content verdict (#13760); if the read failed it is an environment failure. Either way, do NOT treat this as a passed or waived #13760 content check" "$out" \
     "one invalid record among valid ones bars the fast path"
 
 # A canonical-shaped line with an unparseable record body fails closed.
-out="$(WL_DIFF="$UNPARSEABLE_DIFF" docs_only_fast_path_worklog_check 1)"
+out="$(REVIEW_DIFF="$UNPARSEABLE_DIFF" docs_only_fast_path_worklog_check 1)"
 assert_eq "NOT ELIGIBLE: unparseable WORK_LOG record: - **PR #zz**: Garbage" "$out" \
     "a canonical-shaped line with a non-numeric number fails closed"
 
@@ -777,49 +865,98 @@ echo "--- duplicate-number records are each verified, not skipped (#14532) ---"
 # Conflicting-title duplicate, both orders: the LATER record for a seen number
 # must be checked against the cached fetch instead of accepted unread.
 : >"$WL_CALL_LOG"
-out="$(WL_DIFF="$DUP_TITLE_DIFF" docs_only_fast_path_worklog_check 1)"
+out="$(REVIEW_DIFF="$DUP_TITLE_DIFF" docs_only_fast_path_worklog_check 1)"
 assert_eq "NOT ELIGIBLE: WORK_LOG record #5 title mismatch in owner/mine (record 'sim: probe the Row 4b band-edge kickback rejects', forge 'Add widget')" "$out" \
     "a conflicting-title duplicate after a valid record is not eligible"
 assert_eq "repos/owner/mine/issues/5" "$(cat "$WL_CALL_LOG")" \
     "the duplicate-number diff still reads the distinct number exactly once"
 
-out="$(WL_DIFF="$DUP_TITLE_REVERSED_DIFF" docs_only_fast_path_worklog_check 1)"
+out="$(REVIEW_DIFF="$DUP_TITLE_REVERSED_DIFF" docs_only_fast_path_worklog_check 1)"
 assert_eq "NOT ELIGIBLE: WORK_LOG record #5 title mismatch in owner/mine (record 'sim: probe the Row 4b band-edge kickback rejects', forge 'Add widget')" "$out" \
     "a conflicting-title duplicate before the valid record is not eligible either"
 
 # Wrong-kind duplicate, both orders.
-out="$(WL_DIFF="$DUP_KIND_DIFF" docs_only_fast_path_worklog_check 1)"
+out="$(REVIEW_DIFF="$DUP_KIND_DIFF" docs_only_fast_path_worklog_check 1)"
 assert_eq "NOT ELIGIBLE: WORK_LOG record #5 is not an issue in owner/mine: - **Issue #5** (closed): Add widget" "$out" \
     "a wrong-kind duplicate (PR then issue, same number) is not eligible"
-out="$(WL_DIFF="$DUP_KIND_REVERSED_DIFF" docs_only_fast_path_worklog_check 1)"
+out="$(REVIEW_DIFF="$DUP_KIND_REVERSED_DIFF" docs_only_fast_path_worklog_check 1)"
 assert_eq "NOT ELIGIBLE: WORK_LOG record #5 is not an issue in owner/mine: - **Issue #5** (closed): Add widget" "$out" \
     "a wrong-kind duplicate (issue then PR, same number) is not eligible"
 
 echo
 echo "--- state: only merged PRs and closed issues are eligible (#14532) ---"
 
-out="$(WL_DIFF="$OPEN_PR_DIFF" docs_only_fast_path_worklog_check 1)"
+out="$(REVIEW_DIFF="$OPEN_PR_DIFF" docs_only_fast_path_worklog_check 1)"
 assert_eq "NOT ELIGIBLE: WORK_LOG record #10 is not a merged PR in owner/mine (open or closed unmerged): - **PR #10**: Draft thing" "$out" \
     "an open PR recorded as a merged-PR record is not eligible"
 
-out="$(WL_DIFF="$UNMERGED_PR_DIFF" docs_only_fast_path_worklog_check 1)"
+out="$(REVIEW_DIFF="$UNMERGED_PR_DIFF" docs_only_fast_path_worklog_check 1)"
 assert_eq "NOT ELIGIBLE: WORK_LOG record #12 is not a merged PR in owner/mine (open or closed unmerged): - **PR #12**: Closed unmerged" "$out" \
     "a closed-unmerged PR is not eligible"
 
-out="$(WL_DIFF="$OPEN_ISSUE_DIFF" docs_only_fast_path_worklog_check 1)"
+out="$(REVIEW_DIFF="$OPEN_ISSUE_DIFF" docs_only_fast_path_worklog_check 1)"
 assert_eq "NOT ELIGIBLE: WORK_LOG record #11 is not a closed issue in owner/mine: - **Issue #11** (closed): Open thing" "$out" \
     "an open issue recorded as a closed-issue record is not eligible"
+
+echo
+echo "--- withheld-title rows: the literal stands in for the title only (#16151) ---"
+
+# The one fixed literal is accepted for a real closed issue of the base
+# repository — and still verified there: one read, number + kind + state.
+: >"$WL_CALL_LOG"
+out="$(REVIEW_DIFF="$REDACTED_ISSUE_DIFF" docs_only_fast_path_worklog_check 1)"
+assert_eq "ELIGIBLE" "$out" \
+    "a closed issue recorded with the [title redacted] literal is eligible"
+assert_eq "repos/owner/mine/issues/5
+repos/owner/mine/issues/7" "$(cat "$WL_CALL_LOG")" \
+    "the redacted row was still verified against the base repository (number, kind, state)"
+
+out="$(REVIEW_DIFF="$REDACTED_PAIR_DIFF" docs_only_fast_path_worklog_check 1)"
+assert_eq "ELIGIBLE" "$out" \
+    "a verbatim row and a redacted row for one closed issue are each verified, not skipped"
+
+out="$(REVIEW_DIFF="$REDACTED_ABSENT_DIFF" docs_only_fast_path_worklog_check 1)"
+assert_eq "NOT ELIGIBLE: WORK_LOG record #99 does not exist in owner/mine, or the read failed — if the record does not exist this IS a content verdict (#13760); if the read failed it is an environment failure. Either way, do NOT treat this as a passed or waived #13760 content check" "$out" \
+    "the literal for a number absent from the base repository is not eligible"
+
+out="$(REVIEW_DIFF="$REDACTED_OPEN_ISSUE_DIFF" docs_only_fast_path_worklog_check 1)"
+assert_eq "NOT ELIGIBLE: WORK_LOG record #11 is not a closed issue in owner/mine: - **Issue #11** (closed): [title redacted]" "$out" \
+    "the literal for an open issue is not eligible (state is still checked)"
+
+out="$(REVIEW_DIFF="$REDACTED_ISSUE_IS_PR_DIFF" docs_only_fast_path_worklog_check 1)"
+assert_eq "NOT ELIGIBLE: WORK_LOG record #5 is not an issue in owner/mine: - **Issue #5** (closed): [title redacted]" "$out" \
+    "the literal recorded as an issue for a PR number is not eligible (kind is still checked)"
+
+out="$(REVIEW_DIFF="$REDACTED_PR_ROW_DIFF" docs_only_fast_path_worklog_check 1)"
+assert_eq "NOT ELIGIBLE: WORK_LOG record #5 title mismatch in owner/mine (record '[title redacted]', forge 'Add widget')" "$out" \
+    "a PR row carrying the literal is not eligible (PR rows never take it)"
+
+out="$(REVIEW_DIFF="$REDACTED_TRAILING_DIFF" docs_only_fast_path_worklog_check 1)"
+assert_eq "NOT ELIGIBLE: WORK_LOG record #7 title mismatch in owner/mine (record '[title redacted] (host identifier)', forge 'Fix gizmo')" "$out" \
+    "the literal with trailing text is not the literal — title mismatch"
+
+out="$(REVIEW_DIFF="$REDACTED_PARAPHRASE_DIFF" docs_only_fast_path_worklog_check 1)"
+assert_eq "NOT ELIGIBLE: WORK_LOG record #7 title mismatch in owner/mine (record 'title withheld, see the issue', forge 'Fix gizmo')" "$out" \
+    "a free-text description in place of the title is not eligible (not mechanically verifiable)"
+
+out="$(REVIEW_DIFF="$REDACTED_FOREIGN_DIFF" docs_only_fast_path_worklog_check 1)"
+assert_eq "NOT ELIGIBLE: WORK_LOG record claims repository owner/other, not the base owner/mine: - **Issue owner/other#7** (closed): [title redacted]" "$out" \
+    "a foreign-repo-identified redacted row is refused before any read"
+
+out="$(FAIL_LOOKUP=1 REVIEW_DIFF="$REDACTED_ISSUE_DIFF" docs_only_fast_path_worklog_check 1)"
+assert_eq "NOT ELIGIBLE: WORK_LOG record #5 does not exist in owner/mine, or the read failed — if the record does not exist this IS a content verdict (#13760); if the read failed it is an environment failure. Either way, do NOT treat this as a passed or waived #13760 content check" "$out" \
+    "an unreadable lookup fails closed with a redacted row in the diff too"
 
 # Reads that fail must not read as eligible — and must say ENVIRONMENT so a
 # tooling failure can never read as, or be waved through as, a content-check
 # outcome (#15048): the target and the diff.
-out="$(WL_BASE_RC=1 WL_DIFF="$GOOD_DIFF" docs_only_fast_path_worklog_check 1)"
+out="$(WL_BASE_RC=1 REVIEW_DIFF="$GOOD_DIFF" docs_only_fast_path_worklog_check 1)"
 assert_eq "NOT ELIGIBLE: ENVIRONMENT: base repository read failed (gh error, not a PR-content verdict) — take the normal review flow; do NOT treat this as a passed or waived #13760 content check" "$out" \
     "a failed base-repository read is not eligible and is flagged as an environment failure, not a content verdict"
-out="$(WL_BASE_URL='' WL_DIFF="$GOOD_DIFF" docs_only_fast_path_worklog_check 1)"
+out="$(WL_BASE_URL='' REVIEW_DIFF="$GOOD_DIFF" docs_only_fast_path_worklog_check 1)"
 assert_eq "NOT ELIGIBLE: ENVIRONMENT: base repository read failed (gh error, not a PR-content verdict) — take the normal review flow; do NOT treat this as a passed or waived #13760 content check" "$out" \
     "an empty base-repository read is not eligible and is flagged as an environment failure"
-out="$(WL_DIFF_RC=1 WL_DIFF="$GOOD_DIFF" docs_only_fast_path_worklog_check 1)"
+out="$(unset REVIEW_DIFF; docs_only_fast_path_worklog_check 1)"
 assert_eq "NOT ELIGIBLE: ENVIRONMENT: PR diff read failed (gh error, not a PR-content verdict) — take the normal review flow; do NOT treat this as a passed or waived #13760 content check" "$out" \
     "a failed diff read is not eligible and is flagged as an environment failure, not a content verdict"
 
@@ -827,7 +964,7 @@ assert_eq "NOT ELIGIBLE: ENVIRONMENT: PR diff read failed (gh error, not a PR-co
 # PR's own URL — always its base repository's. Only the PR-URL shape is
 # assumed, never the host, so a GH_HOST deployment resolves the same way.
 : >"$WL_CALL_LOG"
-out="$(WL_BASE_URL='https://github.example.test/owner/mine/pull/185' WL_DIFF="$GOOD_DIFF" docs_only_fast_path_worklog_check 1)"
+out="$(WL_BASE_URL='https://github.example.test/owner/mine/pull/185' REVIEW_DIFF="$GOOD_DIFF" docs_only_fast_path_worklog_check 1)"
 assert_eq "ELIGIBLE" "$out" "a PR URL on a non-GitHub host (GH_HOST) still resolves the base repository"
 assert_eq "repos/owner/mine/issues/5
 repos/owner/mine/issues/7" "$(cat "$WL_CALL_LOG")" \
@@ -837,7 +974,7 @@ repos/owner/mine/issues/7" "$(cat "$WL_CALL_LOG")" \
 # fires with its own reason — a message only that guard prints, i.e. before
 # any diff or record read.
 for bad_url in 'not-a-url' 'https://github.com/owner/mine' 'https://github.com/owner/mine/issues/5'; do
-    out="$(WL_BASE_URL="$bad_url" WL_DIFF="$GOOD_DIFF" docs_only_fast_path_worklog_check 1)"
+    out="$(WL_BASE_URL="$bad_url" REVIEW_DIFF="$GOOD_DIFF" docs_only_fast_path_worklog_check 1)"
     assert_eq "NOT ELIGIBLE: ENVIRONMENT: base repository read failed (gh error, not a PR-content verdict) — take the normal review flow; do NOT treat this as a passed or waived #13760 content check" "$out" \
         "a URL that is not a PR URL ('$bad_url') fails closed"
 done
@@ -856,11 +993,22 @@ assert_doc_contains "$JUDGE_MD" \
 assert_doc_contains "$JUDGE_MD" \
     "#13760" \
     "judge.md documents the #13760 record gate"
+# #16151: the record gate names the one withheld-title literal it accepts in
+# place of a closed issue's title — in the shipped function, in its header,
+# and in the Step 4 prose the Judge reads.
+assert_contains "$WL_FN" "'[title redacted]'" \
+    "judge.md's record gate accepts exactly the [title redacted] literal (#16151)"
+assert_doc_contains "$JUDGE_MD" \
+    '# WITHHELD TITLES (#16151)' \
+    "judge.md's record gate header documents the withheld-title rule (#16151)"
+assert_doc_contains "$JUDGE_MD" \
+    'The one substitute for a recorded title is the withheld-title literal' \
+    "judge.md Step 4 names the withheld-title literal as the only substitute for a title (#16151)"
 assert_doc_contains "$JUDGE_PROMPT_MD" \
     "and every WORK_LOG record the diff adds verifies against the base repository" \
     "judge.md Primary Queue step 4b states the record-verification condition"
 assert_doc_contains "$JUDGE_MD" \
-    'gh pr diff --repo "$repo" "$pr"' \
+    'git diff --no-color --no-ext-diff --no-textconv --no-renames --src-prefix=a/ --dst-prefix=b/ "$REVIEW_RANGE" --' \
     "judge.md reads the exact reviewed diff against the PR's base repository (not the cwd remote, not Guide's receipts or the PR prose)"
 # #15005: gh has no `baseRepository` field, so the target comes from the PR's
 # own URL; a URL of any other shape derives nothing and the fail-closed
@@ -915,15 +1063,10 @@ PLAN_FN="$(plan_fn_block "$JUDGE_MD")"
 assert_contains "$(printf '%s\n' "$PLAN_FN" | grep -v '^[[:space:]]*#')" "docs_only_fast_path_plan_check() {" \
     "judge.md ships docs_only_fast_path_plan_check()"
 
-# Stub `gh`: PP_URL is the PR URL (answered for `--json url` and run through
-# the caller's --jq filter with real jq, exactly as gh does); PP_DIFF /
-# PP_DIFF_RC the diff; PP_BASE_SHA / PP_HEAD_SHA the ref SHAs; PP_BODY /
-# PP_BODY_RC the PR body; PP_BASE_FILE / PP_HEAD_FILE (+ PP_BASE_RC /
-# PP_HEAD_RC) the raw contents reads keyed by ?ref=; PP_URL_RC / PP_SHA_RC
-# simulate transport failures. Contents reads are recorded to PP_CALL_LOG so
-# the tests assert a non-WORK_PLAN diff made zero file reads.
-PP_BASE_SHA="${PP_BASE_SHA-basesha}"
-PP_HEAD_SHA="${PP_HEAD_SHA-headsha}"
+# The patch and its base/head are inputs from the pinned Git comparison.
+# The forge still supplies the PR body, URL, and raw contents for the pinned refs.
+REVIEW_BASE_SHA=basesha
+REVIEW_HEAD_SHA=headsha
 PP_CALL_LOG="$(mktemp)"
 gh() {
     case "$1" in
@@ -946,18 +1089,13 @@ gh() {
                             [ -n "$url" ] || return 0
                             jq -rn --arg url "$url" '{url: $url} | '"${filter:-.}"
                             return $? ;;
-                        baseRefOid,headRefOid)
-                            [ "${PP_SHA_RC:-0}" -eq 0 ] || return 1
-                            jq -rn --arg b "$PP_BASE_SHA" --arg h "$PP_HEAD_SHA" \
-                                '{baseRefOid: $b, headRefOid: $h} | '"${filter:-.}"
-                            return $? ;;
+
                         body)
                             [ "${PP_BODY_RC:-0}" -eq 0 ] || return 1
                             jq -rn --arg body "${PP_BODY-}" '{body: $body} | '"${filter:-.}"
                             return $? ;;
                         *) echo "Unknown JSON field: \"$json\"" >&2; return 1 ;;
                     esac ;;
-                diff) printf '%s' "${PP_DIFF:-}"; return "${PP_DIFF_RC:-0}" ;;
             esac ;;
         api)
             local a ref
@@ -967,8 +1105,8 @@ gh() {
                         ref="${a#*ref=}"
                         printf '%s\n' "$a" >> "$PP_CALL_LOG"
                         case "$ref" in
-                            "$PP_BASE_SHA") printf '%s' "${PP_BASE_FILE-}"; return "${PP_BASE_RC:-0}" ;;
-                            "$PP_HEAD_SHA") printf '%s' "${PP_HEAD_FILE-}"; return "${PP_HEAD_RC:-0}" ;;
+                            "$REVIEW_BASE_SHA") printf '%s' "${PP_BASE_FILE-}"; return "${PP_BASE_RC:-0}" ;;
+                            "$REVIEW_HEAD_SHA") printf '%s' "${PP_HEAD_FILE-}"; return "${PP_HEAD_RC:-0}" ;;
                         esac
                         return 1 ;;
                 esac
@@ -1029,7 +1167,7 @@ deleted file mode 100644
 
 # Default fixture: the diff touches WORK_PLAN.md and genuinely changes the
 # region, and the PR body carries the machine receipt for exactly that render.
-PP_DIFF="$PP_PLAN_DIFF"
+export REVIEW_DIFF="$PP_PLAN_DIFF"
 PP_BODY="### Changes
 
 - **WORK_PLAN check**: written (render-hash $(pp_plan_hash "$PP_REGION_HEAD"), 2026-11-24T12:00:00Z)
@@ -1039,13 +1177,13 @@ Prose below the receipt."
 : >"$PP_CALL_LOG"
 out="$(docs_only_fast_path_plan_check 1)"
 assert_eq "ELIGIBLE" "$out" "a genuine 'written' receipt whose hash matches the head region is eligible"
-assert_eq "repos/owner/mine/contents/WORK_PLAN.md?ref=$PP_BASE_SHA
-repos/owner/mine/contents/WORK_PLAN.md?ref=$PP_HEAD_SHA" "$(cat "$PP_CALL_LOG")" \
+assert_eq "repos/owner/mine/contents/WORK_PLAN.md?ref=$REVIEW_BASE_SHA
+repos/owner/mine/contents/WORK_PLAN.md?ref=$REVIEW_HEAD_SHA" "$(cat "$PP_CALL_LOG")" \
     "the gate read base and head WORK_PLAN.md exactly once each"
 
-out="$(PP_DIFF="$PP_WORKLOG_DIFF" docs_only_fast_path_plan_check 1)"
+out="$(REVIEW_DIFF="$PP_WORKLOG_DIFF" docs_only_fast_path_plan_check 1)"
 assert_eq "ELIGIBLE" "$out" "a WORK_LOG-only diff is eligible"
-out="$(PP_DIFF="$PP_ARCHIVE_DIFF" docs_only_fast_path_plan_check 1)"
+out="$(REVIEW_DIFF="$PP_ARCHIVE_DIFF" docs_only_fast_path_plan_check 1)"
 assert_eq "ELIGIBLE" "$out" "a monthly work_plan archive diff (no plan-body region) is eligible"
 
 echo
@@ -1129,11 +1267,11 @@ out="$(PP_HEAD_FILE="$(pp_plan_file "$PP_STAMP_HEAD" "$PP_REGION_BASE")" \
 assert_eq "NOT ELIGIBLE: stamp-only edit to the WORK_PLAN guide:plan-body region — update_work_plan() records 'current' and never writes one (#15220)" "$out" \
     "a stamp-only region edit is not eligible even with a 'written' line carrying the unchanged body's hash"
 
-out="$(PP_DIFF="$PP_NEWFILE_DIFF" docs_only_fast_path_plan_check 1)"
+out="$(REVIEW_DIFF="$PP_NEWFILE_DIFF" docs_only_fast_path_plan_check 1)"
 assert_eq "NOT ELIGIBLE: WORK_PLAN.md newly created by this PR — the plan-body region cannot be verified (#15220)" "$out" \
     "a PR that creates WORK_PLAN.md is not eligible"
 
-out="$(PP_DIFF="$PP_DELFILE_DIFF" docs_only_fast_path_plan_check 1)"
+out="$(REVIEW_DIFF="$PP_DELFILE_DIFF" docs_only_fast_path_plan_check 1)"
 assert_eq "NOT ELIGIBLE: WORK_PLAN.md deleted by this PR — the plan-body region cannot be verified (#15220)" "$out" \
     "a PR that deletes WORK_PLAN.md is not eligible"
 
@@ -1184,13 +1322,13 @@ assert_eq "NOT ELIGIBLE: ENVIRONMENT: WORK_PLAN.md base contents read failed (gh
 out="$(PP_HEAD_RC=1 docs_only_fast_path_plan_check 1)"
 assert_eq "NOT ELIGIBLE: ENVIRONMENT: WORK_PLAN.md head contents read failed (gh error, not a PR-content verdict) — take the normal review flow; do NOT treat this as a passed or waived #15220 content check" "$out" \
     "a failed head contents read is flagged as an environment failure"
-out="$(PP_DIFF_RC=1 docs_only_fast_path_plan_check 1)"
+out="$(unset REVIEW_DIFF; docs_only_fast_path_plan_check 1)"
 assert_eq "NOT ELIGIBLE: ENVIRONMENT: PR diff read failed (gh error, not a PR-content verdict) — take the normal review flow; do NOT treat this as a passed or waived #15220 content check" "$out" \
     "a failed diff read is flagged as an environment failure"
 out="$(PP_URL_RC=1 docs_only_fast_path_plan_check 1)"
 assert_eq "NOT ELIGIBLE: ENVIRONMENT: base repository read failed (gh error, not a PR-content verdict) — take the normal review flow; do NOT treat this as a passed or waived #15220 content check" "$out" \
     "a failed PR URL read is flagged as an environment failure"
-out="$(PP_SHA_RC=1 docs_only_fast_path_plan_check 1)"
+out="$(REVIEW_HEAD_SHA='' docs_only_fast_path_plan_check 1)"
 assert_eq "NOT ELIGIBLE: ENVIRONMENT: PR ref-SHA read failed (gh error, not a PR-content verdict) — take the normal review flow; do NOT treat this as a passed or waived #15220 content check" "$out" \
     "a failed ref-SHA read is flagged as an environment failure"
 out="$(PP_BODY_RC=1 docs_only_fast_path_plan_check 1)"
@@ -1199,7 +1337,7 @@ assert_eq "NOT ELIGIBLE: ENVIRONMENT: PR body read failed (gh error, not a PR-co
 
 # A non-WORK_PLAN diff never reaches the contents/body reads at all.
 : >"$PP_CALL_LOG"
-out="$(PP_DIFF="$PP_WORKLOG_DIFF" PP_BODY_RC=1 docs_only_fast_path_plan_check 1)"
+out="$(REVIEW_DIFF="$PP_WORKLOG_DIFF" PP_BODY_RC=1 docs_only_fast_path_plan_check 1)"
 assert_eq "ELIGIBLE" "$out" "a WORK_LOG-only diff stays eligible even when the body read would fail"
 [[ -s "$PP_CALL_LOG" ]] && fail "a WORK_LOG-only diff read WORK_PLAN.md contents" || pass "a WORK_LOG-only diff made zero contents reads"
 
@@ -1237,17 +1375,201 @@ assert_doc_contains "$CHAMPION_PROMPT_MD" \
     'guide:plan-body` region carries the machine-rendered `written` receipt' \
     "champion-pr-merge.md fast-path lead-in states the plan-body receipt condition (#15220)"
 
-# The two shipped copies are intentionally identical (comments aside) — the
-# same mirror discipline as the allowlist and closing check above.
-assert_eq "$(plan_fn_block "$JUDGE_MD" | grep -v '^[[:space:]]*#')" \
-          "$(plan_fn_block "$CHAMPION_MD" | grep -v '^[[:space:]]*#')" \
-          "judge.md and champion-pr-merge.md plan-body gate code is identical (comments aside)"
+# Judge reads the pinned comparison, Champion reads its live merge candidate.
+# Compare the complete receipt policy apart from those two input adapters.
+plan_policy() {
+    plan_fn_block "$1" | awk '
+        /^[[:space:]]*#/ {next}
+        /^  if ! (raw|shas)=/ || /^  if \[\[ -z "\$\{REVIEW_DIFF/ {adapter=1}
+        adapter {if ($0=="  fi") adapter=0; next}
+        /^  (raw|base_sha|head_sha)=/ {next}
+        {sub(/local shas base_sha/, "local base_sha"); print}
+    '
+}
+assert_eq "$(plan_policy "$JUDGE_MD")" "$(plan_policy "$CHAMPION_MD")" \
+    "Judge and Champion apply identical plan-body rules to their respective comparison inputs"
 
 # The judge SKILL copy ships the same gate — both must carry the identical
 # edit (JUDGE_SKILL_MD is the #6725-layout probe from the worklog section
 # above).
 assert_eq "$(plan_fn_block "$JUDGE_MD")" "$(plan_fn_block "$JUDGE_SKILL_MD")" \
     "judge-docs-only-fast-path.md and its SKILL.md ship a byte-identical plan-body gate (#15220)"
+
+echo
+echo "--- Absent sibling (#16205): a pre-#15236 consumer gets a version-aware reason, never ELIGIBLE ---"
+
+# The rule lives at the LOAD SITE (the role prompts), not in the sibling. A
+# Judge dispatched from a post-#15307 judge.md onto a consumer whose installed
+# tree still inlines the checks never reaches the sibling, so a reason placed
+# there (#15766's stale-Guide text) cannot be seen; the prompt must say what
+# an absent sibling means. Pin the probe needle, the version-aware reason with
+# its resync remedy, the plain wording kept for a genuinely missing file, and
+# the fail-closed continuation — in both prompts.
+ABSENT_SIBLING_REASON="installed surfaces predate #15236 (fast path still inlined in this repo's prompt)"
+ABSENT_SIBLING_RESYNC='./.loom/scripts/resync-installed.sh'
+
+absent_sibling_block() {
+    # The "**Sibling absent (#16205).**" paragraph through its closing line
+    # ("... only.") — the region the role prompts own.
+    awk '/^\*\*Sibling absent \(#16205\)\.\*\*/{p=1} p{print} p && /only\.$/{exit}' "$1"
+}
+
+# The region must exist before any block-scoped pin runs — otherwise the
+# `assert_not_contains` pins below pass vacuously on an empty string.
+JUDGE_ABSENT_BLOCK="$(absent_sibling_block "$JUDGE_PROMPT_MD")"
+CHAMPION_ABSENT_BLOCK="$(absent_sibling_block "$CHAMPION_PROMPT_MD")"
+[[ -n "$JUDGE_ABSENT_BLOCK" ]] || { echo "FATAL: judge.md carries no '**Sibling absent (#16205).**' rule"; exit 1; }
+[[ -n "$CHAMPION_ABSENT_BLOCK" ]] || { echo "FATAL: champion-pr-merge.md carries no '**Sibling absent (#16205).**' rule"; exit 1; }
+
+for prompt in "$JUDGE_PROMPT_MD" "$CHAMPION_PROMPT_MD"; do
+    name="$(basename "$prompt")"
+    assert_doc_contains "$prompt" 'docs_only_fast_path_check() {' \
+        "$name absent-sibling rule names the pre-#15236 probe needle"
+    assert_doc_contains "$prompt" "$ABSENT_SIBLING_REASON" \
+        "$name absent-sibling rule reports the version skew by name"
+    assert_doc_contains "$prompt" "$ABSENT_SIBLING_RESYNC" \
+        "$name absent-sibling reason names the resync remedy"
+    assert_doc_contains "$prompt" 'genuinely missing file' \
+        "$name absent-sibling rule keeps the plain wording when nothing is inlined either"
+done
+
+# Reason and remedy as ONE quotable string on one line, per surface: prose
+# with a backticked path for Judge, a bash assignment (no backticks inside
+# the value) for Champion.
+assert_doc_contains "$JUDGE_PROMPT_MD" \
+    "$ABSENT_SIBLING_REASON; run \`$ABSENT_SIBLING_RESYNC\`" \
+    "judge.md states the version-aware reason and remedy as one quotable string"
+assert_doc_contains "$CHAMPION_PROMPT_MD" \
+    "FAST_PATH_RESULT=\"NOT ELIGIBLE: $ABSENT_SIBLING_REASON; run $ABSENT_SIBLING_RESYNC\"" \
+    "champion-pr-merge.md states the version-aware reason and remedy as one FAST_PATH_RESULT value"
+
+# The "absent too" branch keeps today's wording, scoped to the rule's region.
+assert_contains "$JUDGE_ABSENT_BLOCK" \
+    '`judge-docs-only-fast-path.md` isn'"'"'t installed in this repo' \
+    "judge.md absent-sibling rule keeps the not-installed wording for a genuinely missing sibling"
+assert_contains "$CHAMPION_ABSENT_BLOCK" 'keep the default' \
+    "champion-pr-merge.md absent-sibling rule keeps the fail-closed default for a genuinely missing sibling"
+
+# Each branch ends in the fail-closed continuation, never an approval.
+assert_doc_contains "$JUDGE_PROMPT_MD" 'and continue with the full evaluation' \
+    "judge.md absent-sibling branch ends in the full evaluation, never an approval"
+assert_doc_contains "$JUDGE_PROMPT_MD" 'there is no fast path in this pass' \
+    "judge.md absent-sibling branch states there is no fast path"
+assert_doc_contains "$CHAMPION_PROMPT_MD" 'fall through to the standing-authorization check below' \
+    "champion-pr-merge.md absent-sibling branch falls through, never approves"
+
+# No path from an absent sibling to ELIGIBLE: the probe changes the reason
+# text only, so the rule's region must never carry an ELIGIBLE assignment.
+assert_not_contains "$JUDGE_ABSENT_BLOCK" 'ELIGIBILITY="ELIGIBLE"' \
+    "judge.md absent-sibling rule never assigns ELIGIBILITY=ELIGIBLE"
+assert_not_contains "$CHAMPION_ABSENT_BLOCK" 'FAST_PATH_RESULT="ELIGIBLE"' \
+    "champion-pr-merge.md absent-sibling rule never assigns FAST_PATH_RESULT=ELIGIBLE"
+
+# The judge SKILL copy (Codex runtime) ships the same rule byte-identical —
+# the lockstep the gated sibling already keeps (#15048). Mirror of the
+# PROMPT_DIR probe above (#6725).
+if [[ -d "$SCRIPTS_DIR/../../.claude/commands/loom" ]]; then
+    JUDGE_SKILL_PROMPT_MD="$SCRIPTS_DIR/../../.agents/skills/loom-judge/SKILL.md"
+    CHAMPION_SKILL_PROMPT_MD="$SCRIPTS_DIR/../../.agents/skills/loom-champion/SKILL.md"
+else
+    JUDGE_SKILL_PROMPT_MD="$SCRIPTS_DIR/../.agents/skills/loom-judge/SKILL.md"
+    CHAMPION_SKILL_PROMPT_MD="$SCRIPTS_DIR/../.agents/skills/loom-champion/SKILL.md"
+fi
+assert_doc_contains "$JUDGE_SKILL_PROMPT_MD" "$ABSENT_SIBLING_REASON" \
+    "loom-judge/SKILL.md absent-sibling rule reports the version skew by name"
+assert_eq "$(absent_sibling_block "$JUDGE_PROMPT_MD")" "$(absent_sibling_block "$JUDGE_SKILL_PROMPT_MD")" \
+    "judge.md and loom-judge/SKILL.md ship a byte-identical absent-sibling rule (#16205)"
+
+# The champion SKILL carries no load-gate table today, so champion-pr-merge.md
+# is the rule's only Champion surface. Should it ever name the sibling, it
+# becomes a load site too and must carry the rule (forward-compatible mirror).
+if grep -qF 'champion-docs-only-fast-path' "$CHAMPION_SKILL_PROMPT_MD"; then
+    assert_doc_contains "$CHAMPION_SKILL_PROMPT_MD" "$ABSENT_SIBLING_REASON" \
+        "loom-champion/SKILL.md names the sibling, so it carries the absent-sibling rule too"
+fi
+
+
+# Run the shipped review-start, file-list, final CAS and approval blocks in order.
+# Both heads have passing CI. Only the commit whose files were read can receive a verdict.
+docs_review_block() {
+    awk -v needle="$2" '
+        /^[[:space:]]*```bash[[:space:]]*$/ { block=1; body=""; hit=0; next }
+        block && /^[[:space:]]*```[[:space:]]*$/ { if (hit) { printf "%s",body; exit }; block=0 }
+        block { body=body $0 "\n"; if (index($0,needle)) hit=1 }
+    ' "$1"
+}
+DOCS_CASE="$PP_WORKSPACE/head-pin"
+mkdir -p "$DOCS_CASE/.loom/scripts"
+cat >"$DOCS_CASE/.loom/scripts/post-verdict.sh" <<'EOF'
+#!/bin/sh
+printf '%s %s %s\n' "$1" "$2" "$3" >> writes
+EOF
+chmod +x "$DOCS_CASE/.loom/scripts/post-verdict.sh"
+(
+    cd "$DOCS_CASE" || exit 1
+    git init -q
+    git config user.name Fixture
+    git config user.email fixture@example.invalid
+    git config commit.gpgsign false
+    git config color.ui always
+    git commit --allow-empty -qm base
+    git tag fixture-base
+    echo docs > README.md
+    git add README.md && git commit -qm docs && git tag fixture-docs
+    echo code > source.c
+    git add source.c && git commit -qm code && git tag fixture-code
+) || exit 1
+cat >"$DOCS_CASE/review" <<'EOF'
+set -e
+N=42
+REVIEW_STARTED=fixture
+ISSUE_BODY_ARGS=()
+gh() {
+    case "$*" in
+        "pr view 42 --json baseRefOid,headRefOid"*) printf '%s\t%s\n' "$BASE" "$START" ;;
+        api*"pulls/42/files"*) echo README.md ;;
+        "pr view 42 --json labels,headRefOid,baseRefOid") printf '{"labels":[{"name":"loom:reviewing"}],"baseRefOid":"%s","headRefOid":"%s"}\n' "$FINAL_BASE" "$FINAL_HEAD" ;;
+        *) return 1 ;;
+    esac
+}
+loom-daemon() { [[ "$1 $2 $3" = "lease pr fence" ]]; }
+EOF
+pin_line=$(grep -nF 'REVIEW_REFS=$(gh pr view' "$JUDGE_PROMPT_MD" | cut -d: -f1)
+if [[ "$pin_line" =~ ^[0-9]+$ && "$pin_line" -lt "$STEP4B_LN" ]]; then
+    pass "Judge pins the commits before docs-only eligibility"
+else
+    fail "Judge review pin is absent or starts after eligibility"
+fi
+docs_review_block "$JUDGE_PROMPT_MD" 'REVIEW_REFS=$(gh pr view' >>"$DOCS_CASE/review"
+docs_review_block "$JUDGE_PROMPT_MD" "$FILES_READ" >>"$DOCS_CASE/review"
+echo '[[ "$FILES" = README.md ]]' >>"$DOCS_CASE/review"
+docs_review_block "$JUDGE_MD" '# Pinned docs-only file list' >>"$DOCS_CASE/review"
+docs_review_block "$JUDGE_MD" 'docs_only_fast_path_check() {' >>"$DOCS_CASE/review"
+echo '[[ "$ELIGIBILITY" = ELIGIBLE ]] || exit 3' >>"$DOCS_CASE/review"
+echo '[[ "$REVIEW_DIFF" = "diff --git "* ]] || exit 4' >>"$DOCS_CASE/review"
+docs_review_block "$JUDGE_PROMPT_MD" 'CURRENT=$(gh pr view $N --json labels,headRefOid,baseRefOid)' >>"$DOCS_CASE/review"
+docs_review_block "$JUDGE_MD" '# ISSUE_BODY_ARGS is the per-issue argument list' >"$DOCS_CASE/publish"
+cat >>"$DOCS_CASE/review" <<'EOF'
+if [[ "${DROP_PIN:-}" = yes ]]; then unset REVIEW_HEAD_SHA; fi
+export REVIEW_BASE_SHA REVIEW_HEAD_SHA VERDICT_BASE_SHA VERDICT_SHA PR_NUMBER REVIEW_STARTED FILES
+bash publish
+EOF
+docs_publication_case() {
+    local start="$1" finish="$2" base="$3" expected="$4" writes="$5" scenario="$6" rc=0
+    : >"$DOCS_CASE/writes"
+    (cd "$DOCS_CASE" && BASE="$(git rev-parse fixture-base)" START="$start" FINAL_HEAD="$finish" FINAL_BASE="$base" bash review) >"$DOCS_CASE/run.log" 2>&1 || rc=$?
+    [[ "$rc" = "$expected" ]] || cat "$DOCS_CASE/run.log" >&2
+    assert_eq "$expected" "$rc" "$scenario returns the expected status"
+    assert_eq "$writes" "$(cat "$DOCS_CASE/writes")" "$scenario produces the expected verdict writes"
+}
+base=$(git -C "$DOCS_CASE" rev-parse fixture-base)
+docs=$(git -C "$DOCS_CASE" rev-parse fixture-docs)
+code=$(git -C "$DOCS_CASE" rev-parse fixture-code)
+docs_publication_case "$docs" "$docs" "$base" 0 "42 approved $docs" 'the reviewed docs commit'
+docs_publication_case "$docs" "$code" "$base" 1 '' 'the head advances after the file-list read'
+docs_publication_case "$code" "$code" "$base" 3 '' 'the head returns to a code commit after a live README-only listing'
+docs_publication_case "$docs" "$docs" "$code" 1 '' 'the base changes after the file-list read'
+DROP_PIN=yes docs_publication_case "$docs" "$docs" "$base" 1 '' 'a fresh publication shell without the original pin'
 
 echo
 echo "Results: $TESTS_PASSED/$TESTS_RUN passed, $TESTS_FAILED failed"

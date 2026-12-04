@@ -423,9 +423,12 @@ a compromised trusted agent, and it adds no signed decisions or keys.
   `loom:changes-requested` and `loom:merge-conflict`, confirms those labels and
   the current conflict and exact blocked-label episode, then removes
   `loom:review-requested` and `loom:blocked`. Doctor takes the PR in its
-  existing conflict lane. Named blockers must all be terminal. A reason-only
-  park needs evidence for its exact cause, head, and blocked-label episode.
-  Explicit holds, Loom stack bases, unverified state, and disabled conflict
+  existing conflict lane. Named blockers must all be terminal. A dated
+  role-authored reason-only park (`judge`/`doctor`/`curator`/`guide`,
+  non-transient, non-`ci-gate`, no capability marker or decision block) routes
+  to Doctor directly when the PR has a confirmed base conflict; a mergeable
+  reason-only PR stays parked. Human-, Champion-, and sweep-authored parks,
+  explicit holds, Loom stack bases, unverified state, and disabled conflict
   routing retain the park. See [Guide's PR unblock sweep](park-record.md#the-unblock-sweeps-pr-side-functions).
 - **The stale-verdict machinery** (`verdict-staleness-guard.sh`,
   `reconcile_pr_verdicts`) reports a moved head as stale but does not clear a
@@ -550,18 +553,22 @@ that is meant to stay open with no finite deliverable. It must be a line by
 itself outside any code fence; a quoted or inline mention does not count.
 Champion's Priority 2 discovery skips it and `champion-issue-promo.md` treats it
 as `ALREADY_ROUTED`, so no rejection is counted and it never reaches the N=2
-escalation; Curator leaves it as found. Remove the marker to restore normal
-evaluation. It does not suppress a human-filed `loom:operator` decision.
+escalation; Curator leaves it as found; the step classifier never draws it
+(#13244); Builder's finding-work queries filter it out and `forge check-claim`
+refuses it with the never-overridable `TRACKER` token (#16137), so a tracker
+that has picked up `loom:issue` costs no Builder session either way. Remove the
+marker to restore normal evaluation. It does not suppress a human-filed
+`loom:operator` decision.
 `loom:needs-capability` waits need no marker: the registry `hold` set covers them.
 
 The daemon's own restore writers do not re-arm `loom:issue` on a tracker
 (#16162): the claim release, the quarantine release, the no-op hold lift, the
 claim reconciliation's reclaim and the startup quarantine reconciliation each
-lift their own label and skip the re-add, logging one `NOT re-adding
-`loom:issue`` line that names the writer (site, issue, repo). A body those
-writers could not read fails open to the re-add. Not covered: `check-promotion-landed.sh`
-`--apply`, `curation-complete`'s `points:N`, and any `gh api` write by a role
-or a human.
+lift their own label and skip the re-add, logging one line that names the
+writer (site, issue, repo) and says it is NOT re-adding `loom:issue`. A body
+those writers could not read fails open to the re-add. Not covered:
+`check-promotion-landed.sh` `--apply`, `curation-complete`'s `points:N`, and
+any `gh api` write by a role or a human.
 
 ### Capability marker (`<!-- loom:capability=<name> -->`, #6885/#6892)
 

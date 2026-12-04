@@ -747,7 +747,7 @@ about 20 minutes until one force-pushed over the other.
 the same lease semantics, **keyed by role**:
 
 ```
-<!-- loom:pr-lease role=<doctor|judge|curator|champion> host=<host-id> sweep=<sweep-id>[ step=<step>][ head=<sha>] -->
+<!-- loom:pr-lease role=<doctor|judge|curator|champion> host=<host-id> sweep=<sweep-id>[ step=<step>][ runtime=<runtime>][ head=<sha>] -->
 <!-- loom:pr-lease-yield role=… host=… sweep=… earliest_host=… earliest_sweep=… -->
 <!-- loom:pr-lease-released role=… host=… sweep=… -->
 ```
@@ -756,6 +756,15 @@ the same lease semantics, **keyed by role**:
 claim found, a fifth token after `step=` that the identity never reads and an
 older binary ignores. The renewer keeps it on every renewal, so the Doctor's
 release can tell a pass that pushed (the head moved) from one that did not.
+
+`runtime=<runtime>` rides a **daemon Judge step's** lease only (#16709): the
+runtime the step engine admitted for the session, written by its pre-claim
+(the hidden `lease pr --runtime` flag) right after `step=judge`. A session's
+re-claim and every renewal keep the row's own value, and a release rewrites
+the marker from the parsed row, so the released record keeps it too. It is
+the dispatch record `loom-daemon forge verdict-proof` binds each counted
+approval to: an approval counts toward a protected merge's two-runtime proof
+only when an App-authored record like this names its session and runtime.
 
 - **Step claims (#11898).** The same family carries the step engine's claims
   that have no issue-path lease: `--role curator` (`loom:curating`, on an
@@ -847,7 +856,12 @@ release can tell a pass that pushed (the head moved) from one that did not.
   watched session dies, at the 4 h cap, on `release`, when the PR closes, when
   the comment is gone, or after the role's claim label has been absent for two
   consecutive cycles. That last one is the backstop for a claimant that
-  finished without releasing.
+  finished without releasing. A PATCH the forge refuses — a rate limit, HTTP
+  403 or 429 — stops nothing and renews nothing: the next cycle retries it,
+  and the renewal clock moves only on a PATCH that landed, so an outage that
+  refuses every PATCH ends at the margin stop below rather than reviving the
+  lease (#16621). Only a 404 (the comment is gone) stops the loop at the
+  PATCH itself.
 - **A renewal never revives an expired lease.** A PATCH would make an aged-out
   lease live again, and its older comment `id` would then outrank a peer that
   claimed after it expired. So the renewer stops, without patching, once its
@@ -866,6 +880,25 @@ release can tell a pass that pushed (the head moved) from one that did not.
   earliest live lease, or if there is no evidence either way (an unreadable
   list, or a claimant on an older prompt that never leased). Exit 3 if its own
   lease is no longer live. Exit 4 if a peer's live lease is earliest.
+- **A fence verdict describes one read (#16621).** Between a Doctor's exit 3
+  and its next command a peer can claim the PR — at the very SHA the first
+  Doctor pushed — and the ordinary hand-back, which checks the head and the
+  shared `loom:treating` label and finds both unchanged, would requeue the PR
+  and clear that successor's claim. So the Doctor prompt's Step 11 runs
+  `fence` in the same block as, gated 0-or-2 ahead of, `forge doctor-handback`,
+  for a pushed head and a same-SHA hand-back alike: 3, 4 and a tool failure
+  (1) all stop completion, and a pushed commit is no evidence of a live
+  lease. A Doctor stopped there ends its work at the pushed SHA. It releases
+  only its own lease record (`release` rewrites its own comment, expired or
+  not, and nothing else), leaves the workflow labels, a successor's lease and
+  the hand-back success record alone, and reports `handback_failed`. Recovery
+  needs neither a second fix commit nor a success entry attributed to the
+  expired Doctor: once quota returns, a PR the stale-verdict pass already
+  re-queued goes to Judge; one still `loom:changes-requested` continues under
+  the successor that holds the claim; and a claim nobody holds — the expired
+  Doctor's label, with no live lease behind it — returns to the queue through
+  the stale-claim reconciliation or the Doctor's reclaim procedure, whose next
+  pass claims in its own name and completes through the same gated write.
 - **`release`** tombstones and signals the renewer, then rewrites the lease
   comment: its first line to `loom:pr-lease-released`, and its prose to the
   released wording (#14807) — `reaped` when the role runner released it for a
@@ -997,10 +1030,13 @@ release can tell a pass that pushed (the head moved) from one that did not.
   `launch_rejected` (a typed `LOOM_LAUNCH_REJECTED` report, or an untyped
   exit 78, a spawn script's preflight refusal, inside the fast-fail window
   with no outcome line), `provider_exhausted` (#13966: the run died on
-  the provider, not on the PR) and `sandbox_unavailable` (#16163: the step's
-  own terminal record said its seat's sandbox refused every tool call, #14455,
-  so it exited 0 having reviewed nothing) each say the step never reached a
-  review, so its reap writes no no-verdict record at all and counts toward
+  the provider, not on the PR), `rate_limited` (#16599: the launch ended on
+  a provider rate limit the harness never recovered from — before any model
+  step, or after a Builder had already made edits) and `sandbox_unavailable`
+  (#16163: the step's own terminal record said its seat's sandbox refused
+  every tool call, #14455, so it exited 0 having reviewed nothing) each say
+  the run ended on a fault that is not the PR's, so its reap writes no
+  no-verdict record at all and counts toward
   neither the 1 h / 4 h ladder nor the window cap: the backstop bounds
   re-runs of a Judge that ran and ended without a verdict (`exited`,
   `timeout`), not a runtime fault unrelated to the PR. A record from an
