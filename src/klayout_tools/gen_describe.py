@@ -19,7 +19,8 @@ the helpers used exclusively by them (``_voltage_flavor_hints``, the
 ``_ring_*`` note builders, ``_ring_params_validate``, the
 ``_well_island_*`` isolation solver, and ``_format_box_um``/``_box_um_field``;
 ``_ring_ports`` lives next door in :mod:`klayout_tools.gen_ring_ports`,
-which also holds the strap-window spacing lookup it insets by).
+which also holds the strap-window spacing lookup it insets by and the
+optional guard ring's shared report, ``_optional_guard_ring_report``).
 ``_well_island_layer_params`` comes along too: it is the one ``layer_params``
 resolver #1875 had to leave behind, because it calls
 :func:`_well_island_isolation` to reject an unsatisfiable isolation request
@@ -73,7 +74,6 @@ from .gen_layer_params import (
     ESD_FINGER_WIDTH_MIN_UM,
     ESD_MAX_FINGERS_PER_RING,
     GATE_LENGTH_SAFE_MIN_UM,
-    GUARD_RING_DEFAULT_WIDTH_UM,
     PAD_OPENING_GUIDELINE_MIN_UM,
     PAD_TOP_METAL_ENCLOSURE_MIN_UM,
     PDK_ROLE_LAYERS,
@@ -108,7 +108,7 @@ from .gen_res_serpentine import (
     _res_serpentine_validate,
 )
 from .gen_ring_layout import standalone_ring_cut_params, standalone_ring_layout
-from .gen_ring_ports import _ring_ports
+from .gen_ring_ports import _optional_guard_ring_report, _ring_ports
 from .gen_snap import _GRID_DBU_UM, _grid_snapped, _mfg_grid_neighbours
 from .gen_voltage_flavor import _voltage_flavor_hints
 
@@ -716,19 +716,10 @@ def _mos_array_describe(
     # Automatically-sized tap/guard ring (issue #1493): reports the same
     # `TAP_<side>`/`GAP_<side>` ports `diff_pair`/`esd_device`/`bjt_array`
     # already report for their own composed rings.
-    ring_drawn = info["ring"] is not None and params["add_guard_ring"]
-    if ring_drawn:
-        ports.extend(
-            _ring_ports(
-                info["ring"],
-                info["ring_offset_um"],
-                "TAP_",
-                metal_layer,
-                GUARD_RING_DEFAULT_WIDTH_UM,
-                metal_layer,
-                pdk_variant=pdk_info["variant"],
-            )
-        )
+    ring_ports, notes = _optional_guard_ring_report(
+        info, params, metal_layer, pdk_info["variant"]
+    )
+    ports.extend(ring_ports)
 
     # Contacted well/substrate tie pads a ring-less gf180mcu array draws (#4143).
     ports.extend(_tap_pad_ports(info["tap_pads"], metal_layer))
@@ -739,9 +730,6 @@ def _mos_array_describe(
     # case would otherwise gain a notes[] entry on every existing caller.
     # `_ring_gap_notes` alone still covers the "ring_gap_side set but no ring
     # drawn" case.
-    notes = _ring_gap_notes(
-        info["ring"] if ring_drawn else None, params["ring_gap_side"]
-    )
     if params["l_um"] < GATE_LENGTH_SAFE_MIN_UM:
         notes.append(
             f"gate length below {GATE_LENGTH_SAFE_MIN_UM}um (this generator's own "
@@ -2303,23 +2291,11 @@ def _esd_device_describe(
 
     ports = _mos_terminal_ports(unit, "M1", metal_layer, gate_layer)
 
-    ring_drawn = info["ring"] is not None and params["add_guard_ring"]
-    if ring_drawn:
-        ports.extend(
-            _ring_ports(
-                info["ring"],
-                info["ring_offset_um"],
-                "TAP_",
-                metal_layer,
-                GUARD_RING_DEFAULT_WIDTH_UM,
-                metal_layer,
-                pdk_variant=pdk_info["variant"],
-            )
-        )
-
-    notes = _ring_gap_notes(
-        info["ring"] if ring_drawn else None, params["ring_gap_side"]
+    ring_ports, notes = _optional_guard_ring_report(
+        info, params, metal_layer, pdk_info["variant"]
     )
+    ports.extend(ring_ports)
+
     voltage_flavor_hints = _voltage_flavor_hints(family, params, notes)
     if not params["add_guard_ring"]:
         notes.append(
