@@ -313,6 +313,11 @@ def _assign(
 def _write_masters(tree: dict[InstancePath, Occurrence], layout: kdb.Layout) -> None:
     seen: dict[str, InstancePath] = {}
     for path, occ in tree.items():
+        if occ.cell.is_proxy() and (occ.geometry or occ.labels):
+            raise ValueError(
+                f"cannot add routing or ports to PCell or library cell "
+                f"{occ.cell.name!r} at {path}: KLayout regenerates its contents"
+            )
         first = seen.setdefault(occ.cell.name, path)
         other = tree[first]
         if first != path and (

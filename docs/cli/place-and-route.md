@@ -759,7 +759,9 @@ backannotate_def(
   primitives whole. Routed owners support translation, reflection and
   quarter-turn rotation. An off-grid route, a physical open, a short, or
   incompatible local routing for occurrences of one master raises an error
-  before the output is replaced.
+  before the output is replaced. Native PCells and library cells can supply
+  device geometry. Assign new routing and port labels to ordinary GDS cells,
+  since KLayout regenerates library-managed cells when reopening the stream.
 
 Run `pytest tests/test_def_backannotation.py` to generate the fixtures and
 compare child and parent schematics against the same streamed layout.

@@ -143,19 +143,10 @@ def _unescape_spice_safe_net_name(name: str) -> str:
     return name
 
 
-#: Matches a DEF ``NETS`` section's opening line (``NETS <numNets> ;``,
-#: LEF/DEF 5.8 Language Reference section 6.9) -- anchored at line start so a
-#: ``SPECIALNETS <n> ;`` line (a different section, same trailing shape)
-#: never matches: after the leading whitespace the next literal characters
-#: must be exactly ``NETS``, which ``SPECIALNETS`` does not start with.
-_DEF_NETS_BEGIN_RE = re.compile(r"^\s*NETS\s+\d+\s*;\s*$")
-#: Matches the section's closing ``END NETS`` line -- same anchoring
-#: argument keeps it from matching ``END SPECIALNETS``.
-_DEF_NETS_END_RE = re.compile(r"^\s*END\s+NETS\s*$")
-#: Matches one net record's opening line, ``- <netName> ...`` -- a new
-#: record always starts a fresh line inside the section (LEF/DEF grammar),
-#: mirroring ``place_and_route.py``'s ``_DEF_PIN_START_RE``.
-_DEF_NET_START_RE = re.compile(r"^\s*-\s+(\S+)")
+# Keep quoted values and escaped characters together. Only a bare semicolon
+# terminates a statement and only an unescaped # outside a string starts a comment.
+_DEF_TOKEN_RE = re.compile(r'#[^\n]*|"(?:[^"\\]|\\.)*"|;|(?:\\.|[^\s\\#";])+')
+_DEF_NET_START_RE = re.compile(r"^-\s+(\S+)")
 #: Matches one ``( <ref> <pin> )`` connection tuple inside a net record's
 #: body -- ``<ref>`` is either an instance name or the literal ``PIN`` (a
 #: top-level design port connection, DEF's own convention, already covered
@@ -307,87 +298,62 @@ def _record_def_net_refs(
         port_pins.setdefault(net, []).extend(ports)
 
 
-def _def_nets_section(
-    text: str, *, special: bool = False
-) -> tuple[list[str], int, bool] | None:
-    """The requested section's body lines, its declared record count, and
-    whether an ``END NETS`` line closed it.
-
-    An absent section yields ``None``. A section the file's end
-    cuts off before ``END NETS`` yields its remaining lines and ``False``,
-    which the scanner reports as incomplete.
-    """
-    begin = (
-        re.compile(r"^\s*SPECIALNETS\s+\d+\s*;\s*$") if special else _DEF_NETS_BEGIN_RE
-    )
-    finish = re.compile(r"^\s*END\s+SPECIALNETS\s*$") if special else _DEF_NETS_END_RE
-    lines = text.splitlines()
-    for index, line in enumerate(lines):
-        if not begin.match(line):
-            continue
-        expected = int(line.split()[1].rstrip(";"))
-        for end in range(index + 1, len(lines)):
-            if finish.match(lines[end]):
-                return lines[index + 1 : end], expected, True
-        return lines[index + 1 :], expected, False
-    return None
-
-
-def _iter_def_net_records(
-    lines: Iterable[str], *, closed: bool
-) -> Iterator[tuple[str, list[str]]]:
-    """Group a ``NETS`` section's lines into ``(net, body_lines)`` records.
-
-    A record opens at ``- <netName>`` and closes at the first line ending in
-    ``;``. A new opening line, or ``END NETS`` (``closed=True``), flushes
-    whatever record is still open -- an unterminated one is yielded like any
-    other, and its missing ``;`` is what marks it malformed downstream. A
-    file that ends mid-record does *not* flush: that trailing fragment is
-    dropped, so the section reads as incomplete.
-    """
-    net: str | None = None
-    body: list[str] = []
-    for line in lines:
-        start_match = _DEF_NET_START_RE.match(line)
-        if start_match:
-            if net is not None:
-                yield net, body
-            net = DefName(start_match.group(1))
-            body = []
-        if net is not None:
-            body.append(line)
-        if line.rstrip().endswith(";"):
-            if net is not None:
-                yield net, body
-            net = None
-            body = []
-    if closed and net is not None:
-        yield net, body
+def _def_statements(text: str) -> Iterator[str]:
+    """Yield DEF statements, including END directives which have no semicolon."""
+    tokens = (m[0] for m in _DEF_TOKEN_RE.finditer(text) if not m[0].startswith("#"))
+    for first in tokens:
+        keyword = first.upper()
+        if keyword == "END":
+            yield f"END {next(tokens, '').upper()}"
+        elif keyword == "BEGINEXT":
+            # Extension data is opaque and ends without a semicolon.
+            next((t for t in tokens if t.upper() == "ENDEXT"), None)
+        elif keyword in {"PROPERTYDEFINITIONS", ";"}:
+            yield first
+        else:
+            parts = [first]
+            for token in tokens:
+                parts.append(token)
+                if token == ";":
+                    break
+            yield " ".join(parts)
 
 
 def _file_def_net_record(
     result: DefNetConnections,
     connections: dict[str, list[tuple[str, str]]],
     port_pins: dict[str, list[str]],
-    net: str,
-    body: list[str],
+    record: str,
 ) -> bool:
-    """File one net record -- ``net``'s ``body`` lines -- into ``result``
-    (its routed/wired classification), ``connections`` and ``port_pins``, and
-    report whether the record is well-formed: terminated by ``;``, with
-    nothing but the net name and ``( ref pin )`` tuples ahead of its first
-    ``+`` clause. Later coordinate tuples share that shape, which is why the
-    clause split comes first."""
-    record = " ".join(body)
-    connectivity = _DEF_NET_CLAUSE_RE.split(record, maxsplit=1)[0]
-    prefix = _DEF_NET_START_RE.sub("", connectivity, count=1)
-    well_formed = record.rstrip().endswith(";") and not (
-        _DEF_NET_CONN_RE.sub("", prefix).strip().rstrip(";").strip()
-    )
+    """Collect terminals before the first + clause, which can contain coordinates."""
+    start = _DEF_NET_START_RE.match(record)
+    if start is None or start[1] == ";" or not record.endswith(" ;"):
+        return False
+    net = DefName(start[1])
+    prefix = _DEF_NET_CLAUSE_RE.split(record[start.end() : -1], maxsplit=1)[0]
+    well_formed = not _DEF_NET_CONN_RE.sub("", prefix).strip()
     terminals = _DEF_NET_CONN_RE.findall(prefix)
     result.record_wire(net, record, len(terminals))
     _record_def_net_refs(connections, port_pins, net, terminals)
     return well_formed
+
+
+def _read_def_net_section(
+    statements: Iterator[str],
+    section: str,
+    expected: int,
+    result: DefNetConnections,
+    connections: dict[str, list[tuple[str, str]]],
+    port_pins: dict[str, list[str]],
+) -> bool:
+    records = 0
+    complete = True
+    for record in statements:
+        if record == f"END {section}":
+            return complete and records == expected
+        records += 1
+        complete &= _file_def_net_record(result, connections, port_pins, record)
+    return False
 
 
 def def_net_instance_pins(
@@ -402,7 +368,7 @@ def def_net_instance_pins(
     A missing or unreadable DEF returns an empty, incomplete mapping.
     """
     try:
-        with open(def_path, encoding="utf-8", errors="replace") as handle:
+        with open(def_path, encoding="utf-8-sig", errors="replace") as handle:
             text = handle.read()
     except OSError:
         return DefNetConnections()
@@ -410,19 +376,26 @@ def def_net_instance_pins(
     connections: dict[str, list[tuple[str, str]]] = {}
     port_pins: dict[str, list[str]] = {}
     result = DefNetConnections()
-    sections = [_def_nets_section(text)]
-    if include_special:
-        sections.append(_def_nets_section(text, special=True))
-    present = [section for section in sections if section is not None]
-    result.complete = bool(present)
-    for lines, expected, closed in present:
-        records = 0
-        for net, body in _iter_def_net_records(lines, closed=closed):
-            records += 1
-            result.complete &= _file_def_net_record(
-                result, connections, port_pins, net, body
+    wanted = {"NETS", "SPECIALNETS"} if include_special else {"NETS"}
+    seen: set[str] = set()
+    complete = True
+    statements = _def_statements(text)
+    for statement in statements:
+        section, _, count = statement.partition(" ")
+        section = section.upper()
+        if section == "END" and count in wanted:
+            complete = False  # Closing directive without a recognized header.
+        if section in wanted:
+            declared = re.fullmatch(r"([0-9]+) ;", count)
+            if declared is None:
+                complete = False
+                continue
+            complete &= section not in seen
+            seen.add(section)
+            complete &= _read_def_net_section(
+                statements, section, int(declared[1]), result, connections, port_pins
             )
-        result.complete &= closed and records == expected
+    result.complete = bool(seen) and complete
     result.update({name: tuple(pairs) for name, pairs in connections.items()})
     result.port_pins = {name: tuple(pins) for name, pins in port_pins.items()}
     return result

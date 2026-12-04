@@ -253,6 +253,13 @@ def _check_geometry(args, flat):
 
 def test_series(tmp_path):
     args = _fixture(tmp_path)
+    path = args["routed_def"]
+    path.write_text(
+        path.read_text().replace(
+            "NETS 4 ;",
+            "SPECIALNETS 0 ;\nEND SPECIALNETS\nNETS\n 4 ; # signal routes",
+        )
+    )
     flat = _flat(args)
     baseline = _baseline(tmp_path, args, flat)
     series = [("IN", "mid"), ("mid", "OUT")]
@@ -281,18 +288,13 @@ def test_series(tmp_path):
     _check_geometry(args, flat)
 
 
-def test_shared_supply(tmp_path):
-    args = _fixture(tmp_path, shared=True)
-    backannotate_def(**args)
-    result = _read(args["output_gds"])
-    for child, x in (("LEFT", 16000), ("RIGHT", -9000)):
-        trunk = kdb.Region(kdb.Box(x - 100, 8000, x + 100, 12000))
-        assert (trunk - region(result, result.cell(child), M1)).is_empty()
+def _check_shared_lvs(tmp_path, gds):
+    for child in ("LEFT", "RIGHT"):
         pins = [child + "LO", child + "HI"]
         assert (
             _status(
                 tmp_path,
-                args["output_gds"],
+                gds,
                 child,
                 "VDD " + " ".join(pins),
                 [("VDD", pin) for pin in pins],
@@ -303,13 +305,23 @@ def test_shared_supply(tmp_path):
     assert (
         _status(
             tmp_path,
-            args["output_gds"],
+            gds,
             "TOP",
             "VDD " + " ".join(pins),
             [("VDD", pin) for pin in pins],
         )
         == "match"
     )
+
+
+def test_shared_supply(tmp_path):
+    args = _fixture(tmp_path, shared=True)
+    backannotate_def(**args)
+    result = _read(args["output_gds"])
+    for child, x in (("LEFT", 16000), ("RIGHT", -9000)):
+        trunk = kdb.Region(kdb.Box(x - 100, 8000, x + 100, 12000))
+        assert (trunk - region(result, result.cell(child), M1)).is_empty()
+    _check_shared_lvs(tmp_path, args["output_gds"])
     _check_geometry(args, _flat(args))
 
 
@@ -357,7 +369,7 @@ def test_special_supply_uses_physical_pin_regions(tmp_path):
     path.write_text(
         def_text.replace("NETS 5 ;", "NETS 4 ;")
         + "END NETS\n"
-        + f"SPECIALNETS 1 ;\n- VDD ( * A ) + ROUTED {supply} ;\n"
+        + f"SPECIALNETS 1 ; # power routes\n- VDD ( * A ) + ROUTED {supply} ;\n"
         + "END SPECIALNETS\nEND DESIGN\n"
     )
     # A narrow native Metal1 strap joins the bound pin to a remote landing.
@@ -371,6 +383,7 @@ def test_special_supply_uses_physical_pin_regions(tmp_path):
     }
     backannotate_def(**args)
     _check_geometry(args, _flat(args))
+    _check_shared_lvs(tmp_path, args["output_gds"])
 
 
 def test_compatible_mirrored_occurrences_share_one_routed_master(tmp_path):
