@@ -1162,6 +1162,7 @@
         "klayout_tools.asap7_bsimcmg",
         "klayout_tools.device_multiplier_lint",
         "klayout_tools.cli.parsers.sim",
+        "klayout_tools.cli.parsers.sim_check",
         "klayout_tools.cli.sim_check_cmd",
         "klayout_tools.cli.sim_cmd",
         "klayout_tools.cli.sim_job_cancel",
