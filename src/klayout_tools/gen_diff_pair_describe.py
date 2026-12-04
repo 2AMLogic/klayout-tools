@@ -196,16 +196,10 @@ def _strap_notes(info: dict[str, Any]) -> list[str]:
 def _diff_pair_describe(
     params: dict[str, Any], dbu: float, pdk_info: dict[str, Any]
 ) -> dict[str, Any]:
-    from .gen import (
-        GUARD_RING_DEFAULT_WIDTH_UM,
-        MIN_SAME_LAYER_SPACING_UM,
-        _grid_snapped,
-    )
+    from .gen import MIN_SAME_LAYER_SPACING_UM, _grid_snapped
     from .gen_describe import (
         _mfg_grid_warnings,
         _pitch_hints_and_warnings,
-        _ring_gap_notes,
-        _ring_ports,
         _sd_implant_hints,
         _tap_pad_ports,
         _tap_reach_um,
@@ -222,6 +216,7 @@ def _diff_pair_describe(
         mfg_grid_um,
         pdk_family,
     )
+    from .gen_ring_ports import _optional_guard_ring_report
 
     family = pdk_family(pdk_info["variant"])
     # The strap geometry is drawn on the grid `_device_layer_params` threads
@@ -314,26 +309,14 @@ def _diff_pair_describe(
     if params["dummy_ports"]:
         ports.extend(_dummy_ports(info, metal_layer, gate_layer))
 
-    ring_drawn = info["ring"] is not None and params["add_guard_ring"]
-    if ring_drawn:
-        ports.extend(
-            _ring_ports(
-                info["ring"],
-                info["ring_offset_um"],
-                "TAP_",
-                metal_layer,
-                GUARD_RING_DEFAULT_WIDTH_UM,
-                metal_layer,
-                pdk_variant=pdk_info["variant"],
-            )
-        )
+    ring_ports, notes = _optional_guard_ring_report(
+        info, params, metal_layer, pdk_info["variant"]
+    )
+    ports.extend(ring_ports)
 
     # Contacted well/substrate tie pads a ring-less gf180mcu array draws (#4143).
     ports.extend(_tap_pad_ports(info["tap_pads"], metal_layer))
 
-    notes = _ring_gap_notes(
-        info["ring"] if ring_drawn else None, params["ring_gap_side"]
-    )
     if not params["add_guard_ring"]:
         notes.append(
             "no guard ring drawn (params.add_guard_ring is false) -- isolation from "
