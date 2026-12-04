@@ -19,13 +19,22 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .extract_cut_resistance import CutResistanceResolver, cut_resistance_resolver
+from .extract_graph_mos import (
+    MOS_SD_ROLES,
+    device_face_port,
+    edge_boxes,
+    graph_port_name,
+    mos_graph_inputs,
+    mos_sd_layers,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping, Sequence
+    from collections.abc import Iterable, Iterator, Mapping, Sequence
 
     import klayout.db as kdb
 
-    from .decks import ParasiticsDeck
+    from .decks import MOSFlavour, ParasiticsDeck
+    from .extract_graph_mos import GraphRole
     from .extract_resistance_graph import LandingInput, PortInput, RoleInput
 
 
@@ -43,13 +52,6 @@ def _shared_net_gates(l2n: kdb.LayoutToNetlist, net: kdb.Net) -> list[kdb.Region
         # Single-gate reports expose the individual channel faces.
         return []
     return [sum(l2n.shapes_of_terminal(ref).values(), kdb.Region()) for ref in gates]
-
-
-def _edge_boxes(edges: kdb.Edges) -> Iterator[kdb.Box]:
-    """Graph patches for Manhattan edge runs."""
-    for edge in edges.merged().each():
-        if edge.p1.x == edge.p2.x or edge.p1.y == edge.p2.y:
-            yield edge.bbox()
 
 
 def _device_ports(
@@ -72,18 +74,12 @@ def _device_ports(
     if role == "poly":
         for gate in gates:
             faces = cuts & gate.edges()
-            boxes = sorted(
-                _edge_boxes(faces), key=lambda b: (b.bottom, b.left, b.top, b.right)
-            )
-            if boxes:
-                # Use a stable face coordinate for the public device@ name.
-                yield PortInput(
-                    _graph_port_name("device", boxes[0], dbu),
-                    tuple((role, b) for b in boxes),
-                )
+            port = device_face_port(role, faces, dbu)
+            if port is not None:
+                yield port
                 cuts -= faces
-    for box in _edge_boxes(cuts):
-        yield PortInput(_graph_port_name("device", box, dbu), ((role, box),))
+    for box in edge_boxes(cuts):
+        yield PortInput(graph_port_name("device", box, dbu), ((role, box),))
 
 
 def _boundary_sides(box: kdb.Box, region: kdb.Region) -> list[kdb.Box]:
@@ -215,17 +211,14 @@ def add_promoted_pin_port(
         return
 
 
-def _graph_port_name(kind: str, box: kdb.Box, dbu: float) -> str:
-    return f"{kind}@{box.center().x * dbu:.4f},{box.center().y * dbu:.4f}"
-
-
 def _graph_landings_and_ports(
-    roles: list[tuple[str, float | None, kdb.Region, kdb.Region | None]],
+    roles: list[GraphRole],
     contacts: kdb.Region | None,
     vias: list[kdb.Region],
     dbu: float,
     r_cut_for: CutResistanceResolver,
     gates: Sequence[kdb.Region],
+    mos_ports: Sequence[PortInput],
 ) -> tuple[list[LandingInput], list[PortInput]]:
     """The ``LandingInput`` / terminal ``PortInput`` lists for one net.
 
@@ -246,11 +239,11 @@ def _graph_landings_and_ports(
     region_of = {name: region for name, _rs, region, _drawn in roles}
     joins: list[tuple[kdb.Region, list[str], str]] = []
     if contacts is not None:
-        joins.append((contacts, ["diffusion", "poly"], "metal0"))
+        joins.append((contacts, [*MOS_SD_ROLES, "diffusion", "poly"], "metal0"))
     joins.extend((via, [f"metal{i}"], f"metal{i + 1}") for i, via in enumerate(vias))
 
     landings: list[LandingInput] = []
-    terminals: dict[str, PortInput] = {}
+    terminals = {port.name: port for port in mos_ports}
     for cut_region, lower_names, upper_name in joins:
         for polygon in cut_region.merged().each():
             probe = kdb.Region(polygon)
@@ -287,7 +280,7 @@ def _graph_landings_and_ports(
                 )
             else:
                 port = PortInput(
-                    _graph_port_name("via", box, dbu), ((attached[0], patch),)
+                    graph_port_name("via", box, dbu), ((attached[0], patch),)
                 )
                 terminals.setdefault(port.name, port)
     for name, _rs, region, drawn in roles:
@@ -319,6 +312,7 @@ class ResistanceGraphCollector:
         r_cut_ohm: float | None = None,
         deck: ParasiticsDeck | None = None,
         *,
+        mos_flavours: Iterable[MOSFlavour] = (),
         caps: Mapping[str, int] | None = None,
     ) -> None:
         self._l2n = l2n
@@ -334,10 +328,14 @@ class ResistanceGraphCollector:
         self._enabled = enabled
         self._r_cut_ohm = r_cut_ohm
         self._deck = deck
+        # Index the source/drain layers once for all terminal footprint queries.
+        self._sd_layers = (
+            mos_sd_layers(l2n, mos_flavours)
+            if enabled and deck and deck.diffusion_contacts
+            else None
+        )
         self._caps = caps
-        self._roles: dict[
-            Any, list[tuple[str, float | None, kdb.Region, kdb.Region | None]]
-        ] = {}
+        self._roles: dict[Any, list[GraphRole]] = {}
         self._landings: dict[Any, tuple[kdb.Region | None, list[kdb.Region]]] = {}
 
     def begin_net(
@@ -361,15 +359,21 @@ class ResistanceGraphCollector:
     def attach(self, entry: dict[str, Any], net: Any, dbu: float) -> None:
         """Add the additive ``resistance_graph`` key to a finished ground entry."""
         if self._enabled:
+            contacts, vias = self._landings[net]
+            mos_roles, mos_ports = mos_graph_inputs(
+                self._l2n, net, self._sd_layers, contacts, dbu
+            )
             entry["resistance_graph"] = resistance_graph_report(
-                self._roles[net],
-                *self._landings[net],
+                mos_roles + self._roles[net],
+                contacts,
+                vias,
                 dbu,
                 entry["resistance_ohm"],
                 self._r_cut_ohm,
                 deck=self._deck,
                 pin_site=promoted_pin_site(self._l2n, net, self._label_layers),
                 gates=_shared_net_gates(self._l2n, net),
+                mos_ports=mos_ports,
                 caps=self._caps,
             )
 
@@ -411,7 +415,7 @@ def _with_selected_resistance(report: dict[str, Any]) -> dict[str, Any]:
 
 
 def resistance_graph_report(
-    roles: list[tuple[str, float | None, kdb.Region, kdb.Region | None]],
+    roles: list[GraphRole],
     contacts: kdb.Region | None,
     vias: list[kdb.Region],
     dbu: float,
@@ -421,6 +425,7 @@ def resistance_graph_report(
     pin_site: PinSite | None = None,
     *,
     gates: Sequence[kdb.Region] = (),
+    mos_ports: Sequence[PortInput] = (),
     caps: Mapping[str, int] | None = None,
 ) -> dict[str, Any]:
     """Build a per-net resistance graph and render its terminal-pair matrix.
@@ -437,7 +442,7 @@ def resistance_graph_report(
 
     resolver = cut_resistance_resolver(r_cut_ohm, deck)
     landings, ports = _graph_landings_and_ports(
-        roles, contacts, vias, dbu, resolver, gates
+        roles, contacts, vias, dbu, resolver, gates, mos_ports
     )
     role_inputs = [
         RoleInput(name, sheet_res, tuple(region.merged().each()))

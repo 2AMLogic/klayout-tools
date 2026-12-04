@@ -1,0 +1,1 @@
+- GF180 resistance graphs use corner-specific Magic resistance for each M1 contact to Poly2, N+ MOS diffusion and P+ MOS diffusion (#8907).

@@ -6311,16 +6311,15 @@ both cuts and metal sheet resistance (`LayerRC.sheet_res_high_ohm_sq` /
 `sheet_res_low_ohm_sq`). Corners are named `nominal` / `high` / `low`
 (`CutRC.resistance(corner)`, `LayerRC.sheet_res(corner)`); a corner the PDK
 does not publish is `None`, never zero. Cut values are per layer: gf180mcu
-prices every cut at 4.5 ohm nominal (15 ohm high-R, 3.3x), sky130 ranges from
-0.38 ohm (`via4`) to 9.3 ohm (`mcon`). **A published 0 ohm is stored as
+prices every inter-metal cut at 4.5 ohm nominal (15 ohm high-R, 3.3x).
+The sky130 inter-metal values range from 0.38 ohm (`via4`) to 9.3 ohm (`mcon`). **A published 0 ohm is stored as
 published** (gf180mcu's low-R corner prices every cut at 0): `klt power`
 treats a `resistance_ohm: 0` edge as an ideal short, so the low-R corner
 means ideal-short cuts and nothing is clamped. `sg13g2` and `sg13cmos5l` are
 not yet curated for cuts; `describe_cut_resistance_gaps(deck, n_metals)`
 reports every uncurated adjacent metal pair rather than leaving it silently
-zero. These tables are data only for now: neither `klt extract` nor `klt power`
-reads them (deck defaulting for `klt power` is tracked in #3400, via-array
-cut-count scaling in #3401).
+zero. Both `klt extract --resistance-graph` and `klt power --deck` use these
+inter-metal values.
 
 `sg13g2`'s `PARASITICS` table covers its full seven-level metal stack
 (Metal1-TopMetal2, `EXTRACTION_DECK.metals[0:7]`) and all six adjacent-pair
@@ -8657,16 +8656,34 @@ without the flag — output is byte-identical to a run that never had it):
   exceed the decomposition or node caps and report `graph_too_large`, keeping
   the legacy scalar; the `--resistance-graph-max-*` flags below raise those
   caps.
-- Each landing's per-cut resistance resolves from the deck (issue #6917):
-  `poly`->`metals[0]` from `ParasiticsDeck.poly_contact` (sky130 curates the
-  licon at 152 ohm nominal), `metals[i]`->`metals[i+1]` from
-  `ParasiticsDeck.cuts` (issue #3053) at the selected parasitic corner, nominal
-  by default. `--resistance-graph-r-cut OHM` overrides
-  every landing uniformly (`0` = ideal via). A landing type the deck does not
-  curate (gf180mcu's poly contact, every sg13g2 cut) reports
-  `via_resistance_unknown` rather than an assumed ideal via. Diffusion has no
-  coefficient in the shipped decks, so a contact onto diffusion is a
-  terminal, not a landing.
+- The graph uses each landing's per-cut resistance at the selected extraction
+  corner (nominal by default). The deck supplies `poly_contact` for poly-to-first-metal
+  contacts, `diffusion_contacts` for MOS source/drain contacts, and `cuts` for
+  adjacent metals. For example, sky130 uses 152 Ω for its nominal poly-to-li1
+  contact. `--resistance-graph-r-cut OHM` overrides every landing
+  uniformly, including an explicit zero for an ideal cut. An uncharacterized
+  landing, such as SG13G2 Via1, reports `via_resistance_unknown` and falls
+  back to the legacy estimate.
+- GF180 uses the following GF180D Magic extraction rows, in Ω per cut. The
+  source is `gf180mcuD/libs.tech/magic/gf180mcuD.tech` at Ciel
+  `f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7`, lines 3350–3358,
+  3399–3407 and 3448–3456.
+
+  | Landing | Magic row | Nominal | High R (`hrhc`, `hrlc`) | Low R (`lrhc`, `lrlc`) |
+  | --- | --- | ---: | ---: | ---: |
+  | Poly2–M1 | `pc` | 8.0 | 15 | 0 |
+  | N+ MOS source/drain–M1 | `ndc` | 6.3 | 15 | 0 |
+  | P+ MOS source/drain–M1 | `pdc` | 5.2 | 15 | 0 |
+  | M1–M2 through M4–M5 | `m2c`, `m3c`, `via3`, `via4` | 4.5 | 15 | 0 |
+
+  The graph uses Magic’s 8 Ω nominal Poly2 value. The electrical specification
+  gives 5.9 Ω typical for a 0.22 × 0.22 µm salicided poly contact and agrees
+  with the two nominal diffusion values. Each contacted MOS diffusion is
+  equipotential up to its device face. All edges where a source or drain meets
+  its gate form one graph terminal. Two devices sharing diffusion each retain
+  their own terminal. Each physical cut connects M1 to that diffusion, and the
+  MOS model supplies the junction capacitance.
+  [GF180 electrical specifications §5.2](https://gf180mcu-pdk.readthedocs.io/en/latest/analog/spice/elec_specs/elec_specs_5_2.html)
 - Terminals come from geometry (landings onto an unmodelled role and
   device-body cut edges), not from `terminals[]` device pins, which carry only
   a per-device position.
