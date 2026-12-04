@@ -11,6 +11,14 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-04
 
+- **Issue #8953** (closed): Share the default-plane routing attempt in route_bundle
+- **PR #8957**: refactor: dedupe route_bundle's default-plane leg attempt and retry
+- **Issue #8947** (closed): Reuse the staged netlist across batch simulation shards
+- **PR #8951**: fix(sim): build batch fleet shards from one staged netlist snapshot
+- **Issue #8952** (closed): Share optional guard-ring port and gap-note reporting across three generators
+- **PR #8955**: refactor(gen): share optional guard-ring port and gap-note reporting
+- **Issue #8915** (closed): klt sim --resume: an env-sourced batch default steps back to local even when the retained state is a batch shard map
+- **PR #8950**: fix: keep an env-selected batch backend when resuming a batch run
 - **PR #8946**: feat(gen): draw a separate-plate cap_array parallel bank on gf180mcuD with sites
 - **Issue #8882** (closed): gen cap_array: support sparse two-dimensional parallel MIM-B banks on GF180D
 - **PR #8944**: feat(erc): check gf180mcu DF.15a/DF.15b deep-well supply assignments
