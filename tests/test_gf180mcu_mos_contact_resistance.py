@@ -5,7 +5,7 @@ import pytest
 
 from helpers.gf180mcu_ldmos import (
     make_ldmos_layout,
-    make_standalone_ldpmos_pcell_layout,
+    make_shared_drain_ldmos_layout,
 )
 from klayout_tools.extract import run_extract
 
@@ -248,13 +248,16 @@ def test_ldmos_terminals_add_contact_resistance(
     assert graph(None) - zero_cut == pytest.approx(2 * cut_ohm)
 
 
-def test_pcell_fingers_share_one_drain_contact(tmp_path):
-    layout = make_standalone_ldpmos_pcell_layout()
+@pytest.mark.parametrize(("kind", "cut_ohm"), [("n", 6.3), ("p", 5.2)])
+def test_pcell_fingers_share_one_drain_contact(tmp_path, kind, cut_ohm):
+    layout = make_shared_drain_ldmos_layout(kind)
     top = layout.top_cell()
     # Join the left source pad to the central drain stripe on M1 so that the
     # path from either drain face to that source crosses two physical cuts.
     top.shapes(layout.layer(34, 0)).insert(kdb.Box(-1720, -110, 0, 110))
-    top.shapes(layout.layer(34, 10)).insert(kdb.Text("BUS", 0, 0))
+    labels = top.shapes(layout.layer(34, 10))
+    labels.clear()
+    labels.insert(kdb.Text("BUS", 0, 0))
     path = tmp_path / "shared-drain.gds"
     layout.write(str(path))
 
@@ -272,5 +275,5 @@ def test_pcell_fingers_share_one_drain_contact(tmp_path):
         return matrix[1][0]
 
     zero = pairs(0)
-    assert pairs(None) - zero == pytest.approx(2 * 5.2)
+    assert pairs(None) - zero == pytest.approx(2 * cut_ohm)
     assert pairs(20) - zero == pytest.approx(40)
