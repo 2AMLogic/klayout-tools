@@ -4859,15 +4859,22 @@ to the post-waiver `violations` list only, so `violation_count` and
 is **not** capped — one full entry per waived marker.
 
 **The PDK's own `nfet_10v0_asym` PCell (issues #4949, #5719).**
-`klt gen --pdk-pcell gf180mcu_klayoutapi/nfet_10v0_asym` reports 16 markers under
-the curated gf180mcu deck, all 16x `comp.enclosing.contact.1` with
-`source_cell: nfet_10v0_asym`. This result **is** cross-checked against the
-foundry runset now that it can run (the native deck needs KLayout >= 0.30.9;
-verified against a standalone 0.30.12): the runset reports
-`CO.4 : COMP overlap of contact. : 0.07µm` x16 on the same 16 markers. It is a
-real finding, not a transcription artefact — the foundry deck flags the
-foundry PCell's own geometry — so the curated deck is deliberately not
-loosened. A waiver here accepts a finding the foundry runset itself reports,
+The PDK's stock `nfet_10v0_asym` reports 16 markers under the curated gf180mcu
+deck, all 16x `comp.enclosing.contact.1` with `source_cell: nfet_10v0_asym`.
+This result **is** cross-checked against the foundry runset now that it can
+run (the native deck needs KLayout >= 0.30.9; verified against a standalone
+0.30.12): the runset reports `CO.4 : COMP overlap of contact. : 0.07µm` x16 on
+the same 16 markers. It is a real finding, not a transcription artefact — the
+foundry deck flags the foundry PCell's own geometry — so the curated deck is
+deliberately not loosened. Since issue #8839, `klt gen --pdk-pcell
+gf180mcu_klayoutapi/nfet_10v0_asym` **no longer reproduces it**: that command
+writes klt's substitute for the cell, whose drain COMP encloses its contacts
+and reports no `comp.enclosing.contact.1` at any W
+([gf180mcu 10 V drain-extended devices](gen.md#gf180mcu-10-v-drain-extended-devices)).
+To reproduce the stock markers, draw the PDK's own routine without the
+substitute — `klayout_api_cells.draw_fet.draw_nfet_10v0_asym(layout, l, w)`
+into a layout you keep a reference to — and run `klt drc` on that. A waiver
+here accepts a finding the foundry runset itself reports,
 which is a materially different thing from waiving a transcription artefact,
 and the justification must say so:
 

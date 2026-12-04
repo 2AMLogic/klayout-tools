@@ -42,6 +42,17 @@ def _assert_box_gds(path, cell):
     ] == [kdb.Box(0, 0, 3000, 1500)]
 
 
+def _copy_variant_with_shared_package(variant_d, package):
+    """Both variants can retry this package's constructor from its actual directory."""
+    variant_a = shutil.copytree(
+        variant_d,
+        variant_d.parent / "gf180mcuA",
+        ignore=shutil.ignore_patterns(package),
+    )
+    relative = f"libs.tech/klayout/python/{package}"
+    (variant_a / relative).symlink_to(variant_d / relative, target_is_directory=True)
+
+
 @pytest.mark.parametrize("self_registering", [True, False])
 def test_second_variant_shipping_same_package_keeps_first_library_handle(
     tmp_path, self_registering
@@ -67,9 +78,10 @@ def test_second_variant_shipping_same_package_keeps_first_library_handle(
     assert broken in str(excinfo.value)
     report = list_pdk_pcells(variant="gf180mcuA", root=str(root))
     assert report["libraries"] == []
-    assert [(u["package"], u["missing_dependency"]) for u in report["unavailable"]] == [
-        (broken, missing)
-    ]
+    unavailable = {u["package"]: u for u in report["unavailable"]}
+    assert set(unavailable) == {broken, package}
+    assert unavailable[broken]["missing_dependency"] == missing
+    assert "selected PDK" in unavailable[package]["reason"]
 
     report = _generate(root, "gf180mcuD", library, cell, tmp_path / "d_second.gds")
 
@@ -143,7 +155,7 @@ def test_importing_a_sibling_preserves_constructor_diagnostics(
         init = variant_d / "libs.tech/klayout/python" / package / "__init__.py"
         init.write_text(f"import {optional}\n" + init.read_text())
     _write_package(variant_d, optional, body)
-    shutil.copytree(variant_d, root / "gf180mcuA")
+    _copy_variant_with_shared_package(variant_d, optional)
 
     _generate(root, "gf180mcuD", library, cell, tmp_path / "first.gds")
     assert sys.modules[optional].OptionalLibrary.attempts == 1
@@ -152,9 +164,10 @@ def test_importing_a_sibling_preserves_constructor_diagnostics(
     assert optional in str(excinfo.value)
     listing = list_pdk_pcells(variant="gf180mcuA", root=str(root))
     assert listing["libraries"] == []
-    assert [
-        (u["package"], u["missing_dependency"]) for u in listing["unavailable"]
-    ] == [(optional, missing)]
+    assert {u["package"]: u["missing_dependency"] for u in listing["unavailable"]} == {
+        optional: missing,
+        package: None,
+    }
     assert sys.modules[optional].OptionalLibrary.attempts == 2  # Once per directory.
     _generate(root, "gf180mcuD", library, cell, tmp_path / "second.gds")
     _assert_box_gds(tmp_path / "second.gds", cell)
@@ -198,7 +211,7 @@ def native_siblings(tmp_path):
         "    def __init__(self):\n"
         f"        import {missing}\n",
     )
-    shutil.copytree(variant_d, root / "gf180mcuA")
+    _copy_variant_with_shared_package(variant_d, wrapper)
     return root, library, unused, wrapper, missing
 
 
@@ -212,9 +225,7 @@ def test_native_sibling_keeps_wrapper_diagnostic_and_live_handle(
     assert wrapper in str(excinfo.value)
     listing = list_pdk_pcells(variant="gf180mcuA", root=str(root))
     assert listing["libraries"] == []
-    assert [
-        (u["package"], u["missing_dependency"]) for u in listing["unavailable"]
-    ] == [(wrapper, missing)]
+    assert [u["missing_dependency"] for u in listing["unavailable"]] == [missing, None]
     _generate(root, "gf180mcuD", library, "ToyBox", tmp_path / "second.gds")
     _assert_box_gds(tmp_path / "second.gds", "ToyBox")
 
@@ -400,7 +411,10 @@ def test_define_only_package_exports_derived_before_base(tmp_path):
     ]
 
 
-def test_reimported_package_only_adopts_its_own_classes(tmp_path, monkeypatch):
+@pytest.mark.parametrize("preimport_copy", [False, True])
+def test_reimported_package_only_adopts_its_own_classes(
+    tmp_path, monkeypatch, preimport_copy
+):
     root, variant_d, package, library = _variants_with_registration(
         tmp_path, "ToyLibrary()"
     )
@@ -418,6 +432,8 @@ def test_reimported_package_only_adopts_its_own_classes(tmp_path, monkeypatch):
     _preimport(variant_d, package, monkeypatch)
     handle = kdb.Library.library_by_name(library)
     monkeypatch.delitem(sys.modules, package)
+    if preimport_copy:
+        _preimport(variant_a, package, monkeypatch)
     calls = _spy_on_register(monkeypatch)
 
     assert _libraries(root, "gf180mcuA") == [(other_library, package)]
