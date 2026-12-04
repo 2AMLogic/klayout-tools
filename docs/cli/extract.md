@@ -3530,9 +3530,12 @@ class and bind `nfet_10v0_asym`/`pfet_10v0_asym` under `--pdk`. Unlike the other
 their source and drain are **not interchangeable**: the drain is the
 marker-covered (`MVSD`/`MVPSD`) side, the gate is cut back by the marker, and
 the source/drain nets (and `AS`/`AD`/`PS`/`PD`) follow that side even in a
-mirrored layout. This is stricter than the PDK's own `gf180mcu.lvs`, whose
-KLayout MOS extractor orders S/D geometrically (`tests/test_lvs_native_extraction_cross_check_gf180mcu.py`
-compares the two on the unmirrored layout, where they agree on L, W and AS/AD/PS/PD).
+mirrored layout. The GF180D `psd_ldmos` rule closes the PFET diffusion by
+0.29 µm and takes each polygon's extents before subtracting the gates.
+Both fingers then measure the same drain and each receives half its area
+and perimeter. At open_pdks `f6eeac7` the native runset orders S/D
+geometrically, so compare junctions by physical net on a mirrored finger.
+The shuttle runset at `2fdf40d` assigns the marked drain to D on both fingers.
 
 **N-LDMOS excludes `DNWELL` (issue #8438).** `nfet_10v0_asym` is derived from
 its claimed active *minus* `DNWELL` (12/0), as the foundry runset's

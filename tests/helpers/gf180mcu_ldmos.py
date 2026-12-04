@@ -113,62 +113,80 @@ def _frame(outer: tuple[int, int, int, int], inner: tuple[int, int, int, int]):
     return kdb.Region(kdb.Box(*outer)) - kdb.Region(kdb.Box(*inner))
 
 
-def make_standalone_ldpmos_pcell_layout(*, ring_contacts: bool = True) -> kdb.Layout:
-    """Flattened open_pdks ``f6eeac7`` KLayout API ``pfet_10v0_asym`` cell at
-    ``W = 40 um, L = 0.6 um`` with ``B`` on Metal1 at ``(2.55 um, 0)`` (#8896).
+def make_shared_drain_ldmos_layout(kind: str, *, widened: bool = False) -> kdb.Layout:
+    """Contacted fingers of the open_pdks f6eeac7 PCell at W/L = 40/0.6 um.
 
-    Draws the two-finger shared-drain PFET in ``DNWELL`` with its native inner
-    N+ tap ring and outer P+ guard ring, no ``Nwell`` (21/0) polygon and no
-    inside-well resistor. ``ring_contacts=False`` omits only the contact cuts
-    crossing the inner N+ ring while keeping Metal1 and its ``B`` label.
+    The 417808c correction widens the central COMP by 70 nm on each side
+    and translates the gates and sources outwards by the same distance.
     """
     layout = kdb.Layout()
     layout.dbu = _DBU_UM
     top = layout.create_cell("TOP")
+    shift = 70 if widened else 0
+
+    def draw(layer: tuple[int, int], box: kdb.Box) -> None:
+        top.shapes(layout.layer(*layer)).insert(box)
+
+    def label(name: str, x: int, y: int) -> None:
+        top.shapes(layout.layer(34, 10)).insert(kdb.Text(name, kdb.Trans(x, y)))
+
+    if kind == "p":
+        marker, implant = (11, 39), (31, 0)
+        marker_top, gate_top = 20800, 21400
+        enclosure = kdb.Box(-6690 - shift, -26180, 6690 + shift, 26180)
+        draw((12, 0), kdb.Box(-3330 - shift, -22820, 3330 + shift, 22820))
+    else:
+        marker, implant = (210, 0), (32, 0)
+        marker_top, gate_top = 20500, 21100
+        enclosure = kdb.Box(-3170 - shift, -22360, 3170 + shift, 22360)
+    draw((55, 0), enclosure)  # Dualgate
+    draw((226, 0), enclosure)  # LDMOS_XTOR
+    draw(marker, kdb.Box(-870 - shift, -marker_top, 870 + shift, marker_top))
+    draw(implant, kdb.Box(-2070 - shift, -20230, 2070 + shift, 20230))
+
+    draw((22, 0), kdb.Box(-110 - shift, -20000, 110 + shift, 20000))
+    draw((34, 0), kdb.Box(-190 - shift, -20000, 190 + shift, 20000))
+    draw((33, 0), kdb.Box(-110, -110, 110, 110))
+    label("D", 0, 0)
+    for side, transform in (
+        ("L", kdb.Trans(kdb.Trans.M90, -shift, 0)),
+        ("R", kdb.Trans(shift, 0)),
+    ):
+        for layer, box in (
+            ((22, 0), kdb.Box(470, -20000, 1910, 20000)),
+            ((30, 0), kdb.Box(270, -20400, 1470, gate_top)),
+            ((34, 0), kdb.Box(1530, -20000, 1910, 20000)),
+            ((33, 0), kdb.Box(1610, -110, 1830, 110)),
+            ((34, 0), kdb.Box(270, gate_top - 380, 1470, gate_top)),
+            ((33, 0), kdb.Box(760, gate_top - 300, 980, gate_top - 80)),
+        ):
+            draw(layer, box.transformed(transform))
+        source = transform * kdb.Point(1720, 0)
+        gate = transform * kdb.Point(870, gate_top - 190)
+        label(f"S{side}", source.x, source.y)
+        label(f"G{side}", gate.x, gate.y)
+    return layout
+
+
+def make_standalone_ldpmos_pcell_layout(*, ring_contacts: bool = True) -> kdb.Layout:
+    """Add the native N+ body tie and outer guard ring to the stock PFET (#8896)."""
+    layout = make_shared_drain_ldmos_layout("p")
+    top = layout.top_cell()
+    top.shapes(layout.layer(34, 10)).clear()  # Only B is labelled in this fixture.
 
     def insert(layer: tuple[int, int], shape: kdb.Box | kdb.Region) -> None:
         top.shapes(layout.layer(*layer)).insert(shape)
 
-    insert((11, 39), kdb.Box(-870, -20800, 870, 20800))  # MVPSD
-    insert((12, 0), kdb.Box(-3330, -22820, 3330, 22820))  # DNWELL
-    insert((55, 0), kdb.Box(-6690, -26180, 6690, 26180))  # Dualgate
-    insert((226, 0), kdb.Box(-6690, -26180, 6690, 26180))  # LDMOS_XTOR
     inner_ring = _frame((-2670, -22160, 2670, 22160), (-2310, -21800, 2310, 21800))
     outer_ring = _frame((-6190, -25680, 6190, 25680), (-5830, -25320, 5830, 25320))
-    for comp in (
-        inner_ring,
-        outer_ring,
-        kdb.Box(-110, -20000, 110, 20000),
-        kdb.Box(-1910, -20000, -470, 20000),
-        kdb.Box(470, -20000, 1910, 20000),
-    ):
-        insert((22, 0), comp)
-    insert((30, 0), kdb.Box(-1470, -20400, -270, 21400))  # Poly2 gates
-    insert((30, 0), kdb.Box(270, -20400, 1470, 21400))
-    insert((31, 0), kdb.Box(-2070, -20230, 2070, 20230))  # Pplus
+    for ring in (inner_ring, outer_ring):
+        insert((22, 0), ring)
+        insert((34, 0), ring)
     insert((31, 0), _frame((-6350, -25840, 6350, 25840), (-5670, -25160, 5670, 25160)))
     insert((32, 0), _frame((-2830, -22320, 2830, 22320), (-2150, -21640, 2150, 21640)))
-    for metal in (
-        inner_ring,
-        outer_ring,
-        kdb.Box(-1470, 21020, -270, 21400),
-        kdb.Box(270, 21020, 1470, 21400),
-        kdb.Box(-190, -20000, 190, 20000),
-        kdb.Box(-1910, -20000, -1530, 20000),
-        kdb.Box(1530, -20000, 1910, 20000),
-    ):
-        insert((34, 0), metal)
-    contacts = [
-        kdb.Box(-980, 21100, -760, 21320),
-        kdb.Box(760, 21100, 980, 21320),
-        kdb.Box(-110, -110, 110, 110),
-        kdb.Box(-1830, -110, -1610, 110),
-        kdb.Box(1610, -110, 1830, 110),
-        kdb.Box(5900, -110, 6120, 110),
-    ]
+    insert((33, 0), kdb.Box(5900, -110, 6120, 110))
     if ring_contacts:
-        contacts += [kdb.Box(-2600, -110, -2380, 110), kdb.Box(2380, -110, 2600, 110)]
-    for cut in contacts:
-        insert((33, 0), cut)
+        insert((33, 0), kdb.Box(-2600, -110, -2380, 110))
+        insert((33, 0), kdb.Box(2380, -110, 2600, 110))
     top.shapes(layout.layer(34, 10)).insert(kdb.Text("B", kdb.Trans(2550, 0)))
     return layout

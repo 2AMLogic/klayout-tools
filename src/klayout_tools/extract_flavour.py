@@ -107,26 +107,29 @@ def _flavour_split_island(
     return island - unclaimed_gates, island - claimed_gates
 
 
-# The foundry closes the N-LDMOS diffusion by this much before taking extents
-# (`mos_derivations.lvs:109-113`, `sized(0.37.um).sized(-0.37.um).extents`).
+# GF180D mos_derivations.lvs closes the marker-touching diffusion before
+# taking extents: 0.37 um for nsd_ldmos, 0.29 um for psd_ldmos.
 LDMOS_CLOSE_UM = 0.37
+LDPMOS_CLOSE_UM = 0.29
 
 
 def ldmos_recognition_sd(
-    claimed: kdb.Region, gates: kdb.Region, drain_marker: kdb.Region, dbu: float
+    claimed: kdb.Region,
+    gates: kdb.Region,
+    drain_marker: kdb.Region,
+    dbu: float,
+    *,
+    close_um: float = LDMOS_CLOSE_UM,
 ) -> kdb.Region:
-    """The foundry's ``nsd_ldmos`` source/drain recognition region (#8438).
+    """Build the foundry's SD measurement region from the claimed diffusion.
 
-    ``claimed`` is the flavour's active *minus* its ``exclude_layers``;
-    ``gates`` the gate region already cut back by ``drain_marker``. Mirrors
-    ``nsd_ldmos = (ncomp - dnwell).interacting(mvsd).sized(0.37).sized(-0.37)
-    .extents.not(ngate_ldmos)``: the close bridges any gap of 0.74 um or less
-    (a thin ``DNWELL`` stripe), and per-polygon extents then make source and
-    drain one polygon, so the gate it crosses touches a single region and no
-    device is derived."""
+    The close bridges gaps up to twice the sizing distance. Subtracting
+    the effective gates from each closed polygon's extents leaves a single
+    drain between mirrored fingers, which MOS4 apportions across both.
+    """
     import klayout.db as kdb
 
-    close = round(LDMOS_CLOSE_UM / dbu)
+    close = round(close_um / dbu)
     closed = (
         claimed.merged().interacting(drain_marker).sized(close).sized(-close).merged()
     )
@@ -151,9 +154,8 @@ def _flavour_mos_regions(
 ]:
     """Split one flavour's claimed active into ``((n_gate, p_gate), (n_sd,
     p_sd), terminals, recognition_sd)``. ``recognition_sd`` is the foundry's
-    closed-extents ``nsd_ldmos`` for an ``exclude_layers`` NMOS flavour
-    (issue #8438), else ``None``. ``terminals`` is the ``(source, drain)``
-    region pair for a ``drain_marker`` flavour (issue #4570), else ``None``.
+    closed-extents SD region for GF180 LDMOS. ``terminals`` is the physical
+    ``(source, drain)`` pair for a ``drain_marker`` flavour, else ``None``.
 
     ``exclude_layers`` is cut out of ``claimed`` first (#8438). NMOS is
     outside ``nwell``, PMOS inside; ``pfet_only`` is all PMOS. A
@@ -181,9 +183,12 @@ def _flavour_mos_regions(
     sd = (claimed - gate).merged()
     source = sd - drain_marker
     drain = sd & drain_marker
-    if flavour.pfet_only:
-        return (n_gate, p_gate), (kdb.Region(), sd), (source, drain), None
     recognition = None
+    if flavour.pfet_only:
+        recognition = ldmos_recognition_sd(
+            claimed, p_gate, drain_marker, layout.dbu, close_um=LDPMOS_CLOSE_UM
+        )
+        return (n_gate, p_gate), (kdb.Region(), sd), (source, drain), recognition
     if flavour.exclude_layers:
         recognition = ldmos_recognition_sd(claimed, n_gate, drain_marker, layout.dbu)
     return (n_gate, p_gate), (sd, kdb.Region()), (source, drain), recognition
@@ -249,10 +254,8 @@ def _extract_flavour_devices(
     edge only *touches* the island and must keep the global body, as the
     foundry's ``'W' => sub`` does (``mos_extraction.lvs``).
 
-    ``recognition_sd`` (issue #8438), when given, is the NMOS ``SD`` input in
-    place of the physical diffusion (the foundry's ``nsd_ldmos``); ``tS``/
-    ``tD`` stay physical. It is registered here, beside the isolation-split
-    layers, so ``_extract_netlist`` carries no branch for it.
+    ``recognition_sd``, when given, supplies the MOS4 ``SD`` input for the
+    flavour's polarity. The ``tS`` and ``tD`` inputs stay physical.
     """
     import klayout.db as kdb
 
@@ -261,8 +264,12 @@ def _extract_flavour_devices(
     f_nfet_sd, f_nfet_gate, f_pfet_sd, f_pfet_gate = regions
     nfet_sd = f_nfet_sd
     if recognition_sd is not None:
-        l2n.register(recognition_sd, f"nfet_sd_recognition_{flavour.flavour}")
-        nfet_sd = recognition_sd
+        if flavour.pfet_only:
+            l2n.register(recognition_sd, f"pfet_sd_recognition_{flavour.flavour}")
+            f_pfet_sd = recognition_sd
+        else:
+            l2n.register(recognition_sd, f"nfet_sd_recognition_{flavour.flavour}")
+            nfet_sd = recognition_sd
     extra: dict[str, kdb.Region] = {}
     if terminals is not None:
         extra = {"tS": terminals[0], "tD": terminals[1]}

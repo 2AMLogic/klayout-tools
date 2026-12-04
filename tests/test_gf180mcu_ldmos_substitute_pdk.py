@@ -3,8 +3,7 @@
 Runs wherever an install ships a loadable ``gf180mcu_klayoutapi`` library
 and skips elsewhere (CI downloads no PDK). It pins what the operator accepted
 for the Run 3 GDS: the substitute clears CO.4 on both devices at the four
-W/L points and extracts like the stock cell, without touching the deck's own
-false positives.
+W/L points and preserves their wiring and source geometry.
 
 The stock control is drawn by the vendor's own routine, so the pins are
 conditional on the install's vintage. While it lacks fd_pr#59 the stock cell
@@ -26,10 +25,7 @@ from klayout_tools.drc import run_drc
 from klayout_tools.extract import run_extract
 from klayout_tools.pdk_pcell import PdkPCellError, _resolve_library, generate_pdk_pcell
 
-#: The curated gf180mcu deck's names for CO.4 and for the PFET residual the
-#: native fd_pv deck reports as DF.13_MV x3 (+ MDN.17 x6 in its default mode).
 CO4 = "comp.enclosing.contact.1"
-PFET_RESIDUAL = "comp.tap_distance.nwell.mv.1"
 
 #: ``(polarity, W, L)`` -> the stock cell's CO.4 count under the curated
 #: deck, which the native fd_pv deck at 2ff7c8a reports identically.
@@ -123,14 +119,10 @@ def test_substitute_clears_co4_and_extracts_like_stock(tmp_path, kind, w, length
     # Geometry: the substitute always provides the enclosure CO.4 needs.
     assert ldmos.drain_comp_width(klt_cell) == (contact + 2 * shift, contact)
 
-    # Curated deck: CO.4 gone, the NFET clean, and the PFET left with exactly
-    # the deck false positives the stock cell has too.
-    residual = {} if kind == "n" else {PFET_RESIDUAL: 3}
-    stock_counts = (
-        residual if stock_fixed else {CO4: STOCK_CO4[(kind, w, length)], **residual}
-    )
+    # The curated deck recognises the PFET DNWELL tap (#8899).
+    stock_counts = {} if stock_fixed else {CO4: STOCK_CO4[(kind, w, length)]}
     assert stock_drc["rule_counts"] == stock_counts
-    assert klt_drc["rule_counts"] == residual
+    assert klt_drc["rule_counts"] == {}
 
     # Extraction: the asymmetric devices are there, wired the same way.
     for report in (stock_x, klt_x):
@@ -149,10 +141,8 @@ def test_substitute_clears_co4_and_extracts_like_stock(tmp_path, kind, w, length
     assert len({card[0] for card in wiring}) == 1  # one shared drain
     assert len({card[2] for card in wiring}) == 2  # two sources
 
-    # The netlists: identical for the PFET, and for both once the PDK ships
-    # the fix. Until then the NFET's drain parasitics grow by exactly the
-    # drain's added diffusion, split across the two devices sharing it.
-    if kind == "p" or stock_fixed:
+    # Both polarities divide the added drain diffusion between the two fingers.
+    if stock_fixed:
         assert (
             klt_x["netlist_normalized_sha256"] == stock_x["netlist_normalized_sha256"]
         )
