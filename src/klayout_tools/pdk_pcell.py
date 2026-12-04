@@ -70,7 +70,11 @@ from threading import RLock
 from typing import Any
 
 from ._layout import write_layout
-from ._pdk_pcell_registration import load_package, observe_package_imports
+from ._pdk_pcell_registration import (
+    load_package,
+    observe_package_imports,
+    preloaded_libraries,
+)
 from .gen import PARAM_TYPE_NAMES, GenError, coerce_param
 from .pdk import (
     _PCELL_SHIM_ROOTS,
@@ -474,6 +478,7 @@ def _load_libraries(
     "handle": <pya.Library>}`` and ``unavailable`` is the JSON-facing
     ``{"package", "missing_dependency", "reason"}`` shape.
 
+    Reuse an autoloaded library when its Python package is in this directory.
     Attribute newly registered names to the directory that loaded them. Some
     packages register on import (IHP's ``sg13g2_native_pcell_lib``). Others
     only define a library class for their autoload macro to construct (sky130A's
@@ -497,8 +502,12 @@ def _scan_libraries(lib_dir: str) -> tuple[list[dict[str, Any]], list[dict[str, 
     loaded: list[dict[str, Any]] = []
     unavailable: list[dict[str, Any]] = []
     packages = _pcell_packages_in(lib_dir)
+    preloaded = preloaded_libraries(lib_dir, kdb)
     with observe_package_imports(lib_dir, kdb) as imported_ids:
         for package in packages:
+            if package in preloaded:
+                loaded.extend(preloaded[package])
+                continue
             package_dir = os.path.join(lib_dir, package)
             _apply_sys_path_hint(lib_dir, package)
             before = set(kdb.Library.library_names())

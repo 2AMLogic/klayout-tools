@@ -23,7 +23,7 @@ Two entry points, both drawing with the resolved PDK's own routine first:
 
 :func:`fix_ldmos_drain` is the whole decision. It measures the drain COMP
 under the centre drain contacts in the layout's database units and applies
-the fd_pr#59 step only to a drain narrower than ``contact + 2 * cmp2cont``.
+the fd_pr#59 step only when the drain and contact both have the stock 0.22 um width.
 A PDK that already ships the fix goes through as stock, untouched -- so the
 substitute stops being used the day fd_pr#59 lands in an install, with no klt
 change and no version string. Pure library: nothing here prints; which source
@@ -76,6 +76,9 @@ UPSTREAM_URL = (
 #: gf180mcu COMP and CON, the two layers the drain measurement reads.
 _COMP = (22, 0)
 _CONTACT = (33, 0)
+
+#: The stock drain and its contact are both one CO.1 cut wide.
+_STOCK_WIDTH_UM = 0.22
 
 #: CO.4, COMP overlap of contact -- the vendor's ``cmp2cont``, and the fd_pr#59
 #: shift either side of the drain centre line.
@@ -257,6 +260,20 @@ def fix_ldmos_drain(cell: kdb.Cell) -> DrainFix:
             source=SOURCE_STOCK,
             details={**details, "summary": summary},
             summary=summary,
+        )
+
+    if not width == contact_width == round(_STOCK_WIDTH_UM / dbu):
+        summary = (
+            f"stock PDK PCell {cell.name}: unexpected drain COMP "
+            f"({width * dbu:g} um) or contact width ({contact_width * dbu:g} um). "
+            f"The fd_pr#59 correction requires both to be {_STOCK_WIDTH_UM:g} um. "
+            "klt kept the vendor geometry. Check CO.4 before use."
+        )
+        return DrainFix(
+            source=SOURCE_STOCK,
+            details={**details, "summary": summary},
+            summary=summary,
+            warning=summary,
         )
 
     widen_ldmos_drain(cell, layout.find_layer(*_CONTACT), shift)

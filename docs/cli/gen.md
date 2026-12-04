@@ -3096,10 +3096,9 @@ same step itself — the one operator-approved exception (2026-12-03) to the
 
 The substitute retires itself. klt draws with the resolved PDK's own routine
 first, measures the drain COMP under the centre drain contacts in the
-layout's database units, and widens only a drain narrower than
-`contact + 2 x 0.07 µm`. A PDK that already ships the fix goes through as
-stock, untouched; no version string is consulted. The report says which one
-you got:
+layout's database units, and widens the drain when both COMP and contact
+are 0.22 µm wide. A drain that already provides the required enclosure
+passes through as stock. The report records the measurements and source.
 
 ```json
 "pdk_pcell": {
@@ -3121,8 +3120,9 @@ you got:
 - The `summary` is appended to `drc_hints.notes`, and the text format prints
   it on a `source:` line under `pdk_pcell:`.
 - A drain klt cannot measure (no COMP, no CON, or no contact centred on x = 0
-  over COMP) is written as stock with a `warnings` entry: klt never widens
-  what it cannot measure. Only `gf180mcu_klayoutapi/{n,p}fet_10v0_asym`
+  over COMP) is written as stock with a `warnings` entry. This also applies
+  when the enclosure is too small and either measured width differs from
+  0.22 µm. Only `gf180mcu_klayoutapi/{n,p}fet_10v0_asym`
   carry the correction; every other vendor PCell is opaque stock geometry as
   before.
 
@@ -3136,7 +3136,8 @@ extract` reads the substitute as the same `nfet_10v0_asym` / `pfet_10v0_asym`
 devices with the same wiring. The netlists are identical for the PFET; for
 the NFET only the drain parasitics move — `AD` grows by `0.07 x W` and `PD`
 by 0.14 µm per device, the added drain diffusion split across the two devices
-that share it.
+that share it. The operator approved these two NFET deltas in
+[#8839](https://github.com/2AMLogic/klayout-tools/issues/8839#issuecomment-7402952511).
 
 **From Python**, import the routines with the PDK's own signatures, so a
 generator that imports `klayout_api_cells.draw_fet` switches in one line:

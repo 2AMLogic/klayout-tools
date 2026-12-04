@@ -67,7 +67,7 @@ needs_pdk = pytest.mark.skipif(
 )
 
 
-def _connections(text: str) -> list[tuple[int, ...]]:
+def _connections(text: str, model: str) -> list[tuple[int, ...]]:
     """Each ``X`` card's terminals with nets renumbered by first appearance,
     so anonymous net naming cannot hide or fake a wiring change."""
     cards: list[list[str]] = []
@@ -79,8 +79,8 @@ def _connections(text: str) -> list[tuple[int, ...]]:
     names: dict[str, int] = {}
     out = []
     for tokens in cards:
-        model = next(i for i, t in enumerate(tokens) if "_10v0_asym" in t)
-        out.append(tuple(names.setdefault(net, len(names)) for net in tokens[1:model]))
+        terminals = tokens[1 : tokens.index(model)]
+        out.append(tuple(names.setdefault(net, len(names)) for net in terminals))
     return out
 
 
@@ -126,8 +126,10 @@ def test_substitute_clears_co4_and_extracts_like_stock(tmp_path, kind, w, length
     # Curated deck: CO.4 gone, the NFET clean, and the PFET left with exactly
     # the deck false positives the stock cell has too.
     residual = {} if kind == "n" else {PFET_RESIDUAL: 3}
-    stock_co4 = 0 if stock_fixed else STOCK_CO4[(kind, w, length)]
-    assert stock_drc["rule_counts"] == ({CO4: stock_co4} | residual)
+    stock_counts = (
+        residual if stock_fixed else {CO4: STOCK_CO4[(kind, w, length)], **residual}
+    )
+    assert stock_drc["rule_counts"] == stock_counts
     assert klt_drc["rule_counts"] == residual
 
     # Extraction: the asymmetric devices are there, wired the same way.
@@ -141,9 +143,9 @@ def test_substitute_clears_co4_and_extracts_like_stock(tmp_path, kind, w, length
         )
     stock_text = Path(stock_x["netlist_path"]).read_text()
     klt_text = Path(klt_x["netlist_path"]).read_text()
-    assert f"{kind}fet_10v0_asym" in klt_text
-    wiring = _connections(klt_text)
-    assert wiring == _connections(stock_text)
+    model = f"{kind}fet_10v0_asym"
+    wiring = _connections(klt_text, model)
+    assert wiring == _connections(stock_text, model)
     assert len({card[0] for card in wiring}) == 1  # one shared drain
     assert len({card[2] for card in wiring}) == 2  # two sources
 
@@ -158,9 +160,10 @@ def test_substitute_clears_co4_and_extracts_like_stock(tmp_path, kind, w, length
         for stock_device, klt_device in zip(
             stock_x["devices"], klt_x["devices"], strict=True
         ):
-            for key, value in stock_device["params"].items():
-                growth = {"ad_um2": 0.07 * w, "pd_um": 0.14}.get(key, 0.0)
-                assert klt_device["params"][key] == pytest.approx(value + growth)
+            expected = stock_device["params"].copy()
+            expected["ad_um2"] += 0.07 * w
+            expected["pd_um"] += 0.14
+            assert klt_device["params"] == pytest.approx(expected)
 
 
 @needs_pdk
@@ -172,7 +175,7 @@ def test_substitute_clears_co4_and_extracts_like_stock(tmp_path, kind, w, length
     ],
 )
 def test_cli_writes_the_fixed_cell_from_the_installed_pdk(tmp_path, cell, params):
-    pdk_info, _vendor = _REAL
+    pdk_info, vendor = _REAL
     output = tmp_path / "out.gds"
     install = {
         "library": ldmos.LIBRARY,
@@ -182,15 +185,28 @@ def test_cli_writes_the_fixed_cell_from_the_installed_pdk(tmp_path, cell, params
 
     report = generate_pdk_pcell(toy.request(install, cell, output, params))
 
-    assert report["pdk_pcell"]["source"] in (
-        ldmos.SOURCE_STOCK,
-        ldmos.SOURCE_SUBSTITUTE,
-    )
-    substitute = report["pdk_pcell"]["substitute"]
-    assert substitute["required_drain_comp_width_um"] == pytest.approx(0.36)
-    assert report["warnings"] == []
-    assert ldmos.UPSTREAM_URL in report["drc_hints"]["notes"][-1]
     layout, written = toy.variant_cell(output)
+    reference = kdb.Layout()
+    reference.dbu = layout.dbu
+    args = (params["l"], params["w"])
+    if cell == ldmos.PFET:
+        args += (params["double_gr"],)
+    stock = getattr(vendor, ldmos.DRAWS[cell])(reference, *args)
+    width, contact = ldmos.drain_comp_width(stock)
+    assert contact == round(0.22 / layout.dbu)
+    assert width in (contact, round(0.36 / layout.dbu))
+    expected_source = (
+        ldmos.SOURCE_SUBSTITUTE if width == contact else ldmos.SOURCE_STOCK
+    )
+    assert report["pdk_pcell"]["source"] == expected_source
+    substitute = report["pdk_pcell"]["substitute"]
+    assert substitute["drain_comp_width_um"] == pytest.approx(width * layout.dbu)
+    assert substitute["required_drain_comp_width_um"] == pytest.approx(0.36)
+    assert substitute["upstream"] == ldmos.UPSTREAM_PR
+    assert substitute["upstream_url"] == ldmos.UPSTREAM_URL
+    assert "fd_pr#59" in substitute["summary"]
+    assert report["drc_hints"]["notes"][-1] == substitute["summary"]
+    assert report["warnings"] == []
     assert ldmos.drain_comp_width(written) == (
         round(0.36 / layout.dbu),
         round(0.22 / layout.dbu),

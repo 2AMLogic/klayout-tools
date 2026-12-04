@@ -7,11 +7,30 @@ import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from importlib.machinery import FileFinder, ModuleSpec, SourceFileLoader
+from pathlib import Path
 from pkgutil import get_importer
 from types import ModuleType
 from typing import Any
 
 _COMPLETED_MODULES: set[ModuleType] = set()
+
+
+def preloaded_libraries(directory: str, kdb: Any) -> dict[str, list[dict[str, Any]]]:
+    """Group live vendor libraries whose Python package belongs to this install."""
+    loaded: dict[str, list[dict[str, Any]]] = {}
+    for name in kdb.Library.library_names():
+        handle = kdb.Library.library_by_name(name)
+        if handle is None:
+            continue
+        package = type(handle).__module__.split(".", 1)[0]
+        origin = getattr(sys.modules.get(package), "__file__", None)
+        # Different PDK variants can ship identically named Python packages.
+        init = Path(directory, package, "__init__.py")
+        if origin and init.resolve() == Path(origin).resolve():
+            loaded.setdefault(package, []).append(
+                {"library": name, "package": package, "handle": handle}
+            )
+    return loaded
 
 
 @contextmanager

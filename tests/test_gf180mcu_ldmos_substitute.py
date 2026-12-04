@@ -9,6 +9,7 @@ geometry from the stock one exactly, and step aside for the fixed one.
 
 from __future__ import annotations
 
+import importlib
 import inspect
 import logging
 
@@ -217,21 +218,27 @@ def test_fix_is_idempotent_on_a_cell_it_just_fixed(tmp_path):
     assert all(toy.same(r, toy.regions(layout, cell)[k]) for k, r in snapshot.items())
 
 
-def test_fix_passes_unrecognised_geometry_through_with_a_warning(tmp_path):
-    """klt must never widen a drain it cannot measure."""
-    _install, layout, _vendor_cell = _drawn(
-        tmp_path, fixed=False, name="nfet", args=(0.6, 4.0), dbu=0.001
-    )
+@pytest.mark.parametrize(
+    ("width", "contact", "x"),
+    [(220, 220, 120), (300, 220, 0), (180, 220, 0), (300, 300, 0)],
+)
+def test_fix_passes_unrecognised_geometry_through_with_a_warning(width, contact, x):
+    layout = kdb.Layout()
+    layout.dbu = 0.001
     cell = layout.create_cell("odd")
-    cell.shapes(layout.layer(*toy.COMP)).insert(kdb.Box(0, -500, 220, 500))
-    cell.shapes(layout.layer(*toy.CONTACT)).insert(kdb.Box(10, -100, 230, 120))
+    drain = kdb.Box(-width // 2, -500, width // 2, 500)
+    cell.shapes(layout.layer(*toy.COMP)).insert(drain)
+    cut = kdb.Box(-contact // 2, -contact // 2, contact // 2, contact // 2)
+    cell.shapes(layout.layer(*toy.CONTACT)).insert(cut.moved(x, 0))
     snapshot = toy.regions(layout, cell)
 
     fix = ldmos.fix_ldmos_drain(cell)
 
     assert fix.source == ldmos.SOURCE_STOCK
-    assert fix.details["drain_comp_width_um"] is None
-    assert "could not find the centre drain COMP" in fix.warning
+    expected = None if x else pytest.approx(width * layout.dbu)
+    assert fix.details["drain_comp_width_um"] == expected
+    message = "could not find the centre drain COMP" if x else "Check CO.4"
+    assert message in fix.warning
     assert all(toy.same(r, toy.regions(layout, cell)[k]) for k, r in snapshot.items())
 
 
@@ -283,9 +290,12 @@ def _klt_draw(name, args, layout, install, dgr_en=False):
 def test_draw_functions_return_the_widened_vendor_cell(
     tmp_path, monkeypatch, caplog, name, args, dgr_en
 ):
-    stock, _layout, _cell = _drawn(
-        tmp_path, fixed=False, name=name, args=args, dbu=0.001, dgr_en=dgr_en
-    )
+    stock = toy.write_install(tmp_path)
+    macros = tmp_path / stock["variant"] / "libs.tech/klayout/tech/pymacros"
+    monkeypatch.syspath_prepend(str(macros))
+    importlib.import_module(stock["package"])  # vendor autoload before klt
+    handle = kdb.Library.library_by_name(stock["library"])
+    assert handle is not None
     monkeypatch.setattr(ldmos, "LIBRARY", stock["library"])
     fixed, reference, expected = _drawn(
         tmp_path, fixed=True, name=name, args=args, dbu=0.001, dgr_en=dgr_en
@@ -296,6 +306,7 @@ def test_draw_functions_return_the_widened_vendor_cell(
     with caplog.at_level(logging.INFO, logger=ldmos.logger.name):
         cell = _klt_draw(name, args, layout, stock, dgr_en)
 
+    assert kdb.Library.library_by_name(stock["library"]) is handle
     assert isinstance(cell, kdb.Cell) and cell.name == f"{name}_10v0_asym"
     assert toy.same_cell(layout, cell, reference, expected)
     # The PFET's ``double_gr`` reaches the vendor routine: the toy draws its
