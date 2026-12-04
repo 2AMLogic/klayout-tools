@@ -4568,13 +4568,7 @@ def _run_local(
     is read only for ``options.mem_per_worker_mb`` (issue #8357).
     """
     workers = sim_memory_cap.resolve_max_workers(max_workers) if parallel else 1
-    measure_peak_rss = not concurrent_shards and min(workers, len(corner_points)) <= 1
-    memory_kill_context = sim_memory_kill.bind_context(workers, request)
-
     if probe_abort is not None:
-        if parallel:
-            # Keep the host's clamp notice.
-            sim_memory_cap.resolve_max_workers(max_workers)
         corners = [
             _unrun_corner_report(
                 point,
@@ -4587,6 +4581,9 @@ def _run_local(
             for point in corner_points
         ]
         return corners, None, None
+
+    measure_peak_rss = not concurrent_shards and min(workers, len(corner_points)) <= 1
+    memory_kill_context = sim_memory_kill.bind_context(workers, request)
 
     def run_corner(point: CornerPoint) -> tuple[dict[str, Any], str | None]:
         return _run_corner_with_retry(
