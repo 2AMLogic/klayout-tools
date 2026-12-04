@@ -676,7 +676,7 @@ def _is_structurally_ungradeable_item(item_id: int) -> bool:
     (:func:`_blocking_t1_item`, :func:`_ungraded_t1_items`). It changes no
     item's grading: an ungradeable item is graded exactly as before, and a
     block's ``tier`` still requires every T1 item -- these four included --
-    to be ``"met"``.
+    satisfied: ``"met"``, or item 6's ``"not_applicable"``.
     """
     return (
         item_id not in _ITEM_ALLOWED_KINDS
