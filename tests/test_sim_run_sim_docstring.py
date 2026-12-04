@@ -6,6 +6,7 @@ makes must resolve to a real section of the guide."""
 
 from __future__ import annotations
 
+import inspect
 import re
 from pathlib import Path
 
@@ -66,6 +67,12 @@ def test_submit_only_points_at_the_documented_deck_list_assessment():
     assert "job_ceiling" in doc
     assert "batch.job_timeout_s" in doc
     assert "Deck-list jobs and the fleet's whole-job ceiling" in doc
+
+
+def test_every_signature_argument_is_documented():
+    parameters = inspect.signature(sim.run_sim).parameters
+    undocumented = [name for name in parameters if f"``{name}``" not in _doc()]
+    assert not undocumented, f"help(run_sim) does not name {undocumented}"
 
 
 @pytest.mark.parametrize("title", _CITED_SECTIONS)
