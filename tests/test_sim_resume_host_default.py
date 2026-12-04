@@ -272,6 +272,7 @@ def test_fresh_single_unit_probe_stays_local_with_or_without_resume(
     one-corner request stays on this host under the ``batch`` host default
     whether or not it passes ``--resume``."""
     monkeypatch.setenv(sim.BACKEND_ENV, "batch")
+    monkeypatch.delenv(sb.PROVISION_SCRIPT_ENV, raising=False)
     monkeypatch.setitem(sim._BACKENDS, "batch", _must_not_dispatch("batch"))
     _write_body(tmp_path)
     path = _write_request(
