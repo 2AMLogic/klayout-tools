@@ -10,7 +10,7 @@ from helpers.gf180mcu_ldmos import (
 from klayout_tools.extract import run_extract
 
 
-def _two_gates(*, mixed=False):
+def _two_gates(*, mixed=False, bent=False):
     """The reported two-gate layout, optionally with a PMOS and a shared S/D bus."""
     layout = kdb.Layout()
     layout.dbu = 0.001
@@ -28,7 +28,14 @@ def _two_gates(*, mixed=False):
         rect(31 if pmos else 32, x - 200, -200, x + 1600, 1200)
         if pmos:
             rect(21, x - 500, -500, x + 1900, 1500)
-        rect(30, x + 560, -300, x + 840, 1700)
+        if bent:
+            # Turn inside COMP, then return to the original gate-contact pad.
+            rect(30, x + 560, -300, x + 840, 940)
+            rect(30, x + 560, 660, x + 1900, 940)
+            rect(30, x + 1620, 660, x + 1900, 1790)
+            rect(30, x + 560, 1510, x + 1900, 1790)
+        else:
+            rect(30, x + 560, -300, x + 840, 1700)
         rect(30, x + 400, 1350, x + 1000, 1950)
         for dx, dy in ((240, 500), (1160, 500), (700, 1650)):
             rect(33, x + dx - 110, dy - 110, x + dx + 110, dy + 110)
@@ -98,6 +105,39 @@ def test_mos_diffusion_contacts_add_series_resistance(
             assert result["resistance_source"] == "graph", (name, result)
         delta = graph["selected_resistance_ohm"] - control["selected_resistance_ohm"]
         assert delta == pytest.approx(expected)
+
+
+def test_bent_mos_faces_measure_from_one_device_terminal_to_its_pin(tmp_path):
+    path = tmp_path / "bent-cmos.gds"
+    _two_gates(mixed=True, bent=True).write(str(path))
+    zero, nominal, override = (_graphs(path, override=r) for r in (0, None, 20))
+    for net, r_cut in (("N", 6.3), ("P", 5.2)):
+        for graphs in (zero, nominal, override):
+            graph = graphs[net]
+            assert graph["resistance_source"] == "graph"
+            assert graph["diagnostics"] == []
+            device, pin = graph["terminals"]
+            assert device.startswith("device@")
+            assert pin.startswith(f"pin:{net}@")
+        control = zero[net]["selected_resistance_ohm"]
+        assert nominal[net]["selected_resistance_ohm"] - control == pytest.approx(r_cut)
+        assert override[net]["selected_resistance_ohm"] - control == pytest.approx(20)
+
+
+def test_bent_devices_sharing_diffusion_keep_distinct_terminals(tmp_path):
+    layout = _two_gates(bent=True)
+    top = layout.top_cell()
+    # Extend N+ active from the right side of the first gate to the left of
+    # the second. Both contacted terminals then share one diffusion polygon.
+    for layer in (22, 32):
+        top.shapes(layout.layer(layer, 0)).insert(kdb.Box(1300, 300, 4100, 550))
+    top.shapes(layout.layer(34, 10)).insert(kdb.Text("SHARED", 1160, 500))
+    path = tmp_path / "shared-diffusion.gds"
+    layout.write(str(path))
+    graph = _graphs(path)["SHARED"]
+    assert graph["resistance_source"] == "graph", graph
+    assert graph["terminals"] == ["device@0.8400,0.3300", "device@4.5600,0.4700"]
+    assert graph["selected_resistance_ohm"] == pytest.approx(0)
 
 
 def test_missing_poly_row_reports_both_unknown_landings(tmp_path, monkeypatch):

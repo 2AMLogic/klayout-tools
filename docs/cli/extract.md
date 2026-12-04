@@ -8654,8 +8654,10 @@ without the flag — output is byte-identical to a run that never had it):
   The graph uses Magic’s 8 Ω nominal Poly2 value. The electrical specification
   gives 5.9 Ω typical for a 0.22 × 0.22 µm salicided poly contact and agrees
   with the two nominal diffusion values. Each contacted MOS diffusion is
-  equipotential up to its device face. Each physical cut connects M1 to that
-  diffusion, and the MOS model supplies the junction capacitance.
+  equipotential up to its device face. All edges where a source or drain meets
+  its gate form one graph terminal. Two devices sharing diffusion each retain
+  their own terminal. Each physical cut connects M1 to that diffusion, and the
+  MOS model supplies the junction capacitance.
   [GF180 electrical specifications §5.2](https://gf180mcu-pdk.readthedocs.io/en/latest/analog/spice/elec_specs/elec_specs_5_2.html)
 - Terminals come from geometry (landings onto an unmodelled role and
   device-body cut edges), not from `terminals[]` device pins, which carry only

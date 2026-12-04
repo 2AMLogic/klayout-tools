@@ -73,30 +73,30 @@ def _asymmetric_contacts(
     l2n: kdb.LayoutToNetlist,
     net: kdb.Net,
     layer: AsymmetricTerminal,
-    gates: kdb.Region,
+    gates: list[kdb.Region],
     contacts: kdb.Region,
 ) -> Iterator[MosContacts]:
     """Follow each drain marker from the gate-facing COMP to its contacted stripes."""
-    import klayout.db as kdb
-
     active = l2n.polygons_of_net(net, layer.diffusion).merged()
-    faces = active.interacting(gates)
-    if layer.bridge is None:
-        direct = faces.overlapping(contacts)
-        yield MosContacts(layer.role, direct, direct.edges() & gates.edges())
-        return
     contacted = active.overlapping(contacts)
-    bridges = l2n.polygons_of_net(net, layer.bridge).merged().overlapping(faces)
-    for polygon in bridges.each():
-        marker = kdb.Region(polygon)
-        stripes = contacted.overlapping(marker)
+    if layer.bridge is None:
+        for gate in gates:
+            direct = contacted.interacting(gate)
+            yield MosContacts(layer.role, direct, direct.edges() & gate.edges())
+        return
+    bridges = l2n.polygons_of_net(net, layer.bridge).merged()
+    for gate in gates:
+        faces = active.interacting(gate)
+        markers = bridges.overlapping(faces)
+        stripes = contacted.overlapping(markers)
         if not stripes.is_empty():
-            # Each physical cut has its own series resistor. Only the lower ends
-            # on this marker share a node, even when other drains share its M1 net.
+            # Attach this drain to the lower ends of its physical cuts, including
+            # a stripe shared with another finger. Each cut retains its resistor.
             patches = tuple(
                 (layer.role, cut.bbox()) for cut in contacts.overlapping(stripes).each()
             )
-            edges = faces.overlapping(marker).edges() & gates.edges()
+            contacted_faces = faces.overlapping(markers.overlapping(stripes))
+            edges = contacted_faces.edges() & gate.edges()
             yield MosContacts(layer.role, stripes, edges, patches)
 
 
@@ -105,38 +105,35 @@ def _mos_contacts(
     net: kdb.Net,
     layers: MosLayers,
     contacts: kdb.Region,
-    drawn: kdb.Region | None,
 ) -> Iterator[MosContacts]:
     import klayout.db as kdb
 
-    direct = {role: kdb.Region() for role in MOS_SD_ROLES}
-    gates: dict[AsymmetricTerminal, kdb.Region] = defaultdict(kdb.Region)
+    gates: dict[AsymmetricTerminal, list[kdb.Region]] = defaultdict(list)
     for terminal in net.each_terminal():
         name = terminal.terminal_def().name
-        if name not in ("S", "D"):
-            continue
         device = terminal.device()
+        if name not in ("S", "D") or not isinstance(
+            device.device_class(), kdb.DeviceClassMOS3Transistor
+        ):
+            continue
+        gate = sum(
+            l2n.shapes_of_terminal(device.terminal_ref("G")).values(), kdb.Region()
+        )
         layer = layers.asymmetric.get((device.property(MOS_FLAVOUR_PROPERTY), name))
         if layer is not None:
             # orient_asymmetric_mos may swap S and D. Their original terminal
             # shapes can then be empty on the corrected net; G stays in place.
-            for region in l2n.shapes_of_terminal(device.terminal_ref("G")).values():
-                gates[layer].insert(region)
+            gates[layer].append(gate)
         else:
             for index, region in l2n.shapes_of_terminal(terminal).items():
                 if index in layers.direct:
-                    direct[layers.direct[index]].insert(region)
-    for role, region in direct.items():
-        contacted = region.merged().overlapping(contacts)
-        if not contacted.is_empty():
-            edges = (
-                contacted.edges().inside_part(drawn)
-                if drawn is not None
-                else kdb.Edges()
-            )
-            yield MosContacts(role, contacted, edges)
-    for layer, gate_region in gates.items():
-        yield from _asymmetric_contacts(l2n, net, layer, gate_region.merged(), contacts)
+                    contacted = region.merged().overlapping(contacts)
+                    # A shared diffusion includes the neighbour's faces. Only
+                    # the boundary along this device's gate belongs to its port.
+                    edges = contacted.edges() & gate.edges()
+                    yield MosContacts(layers.direct[index], contacted, edges)
+    for layer, layer_gates in gates.items():
+        yield from _asymmetric_contacts(l2n, net, layer, layer_gates, contacts)
 
 
 def mos_graph_inputs(
@@ -144,29 +141,42 @@ def mos_graph_inputs(
     net: kdb.Net,
     layers: MosLayers | None,
     contacts: kdb.Region | None,
-    drawn: kdb.Region | None,
     dbu: float,
 ) -> tuple[list[GraphRole], list[PortInput]]:
     """Build zero-sheet diffusion roles and ports at their extracted device faces."""
     import klayout.db as kdb
 
-    from .extract_resistance_graph import PortInput
-
     if layers is None or contacts is None or contacts.is_empty():
         return [], []
     diffusion = {role: kdb.Region() for role in MOS_SD_ROLES}
     ports = []
-    for group in _mos_contacts(l2n, net, layers, contacts.merged(), drawn):
+    for group in _mos_contacts(l2n, net, layers, contacts.merged()):
         diffusion[group.role].insert(group.diffusion)
-        for box in edge_boxes(group.faces):
-            patches = group.cut_patches or ((group.role, box),)
-            ports.append(PortInput(graph_port_name("device", box, dbu), patches))
+        port = device_face_port(group.role, group.faces, dbu, group.cut_patches)
+        if port is not None:
+            ports.append(port)
     roles: list[GraphRole] = [
         (role, 0.0, region.merged(), None)
         for role, region in diffusion.items()
         if not region.is_empty()
     ]
     return roles, ports
+
+
+def device_face_port(
+    role: str,
+    faces: kdb.Edges,
+    dbu: float,
+    cut_patches: tuple[tuple[str, kdb.Box], ...] = (),
+) -> PortInput | None:
+    """Attach every face of one terminal, using a stable face for its public name."""
+    from .extract_resistance_graph import PortInput
+
+    boxes = sorted(edge_boxes(faces), key=lambda b: (b.bottom, b.left, b.top, b.right))
+    if not boxes:
+        return None
+    patches = cut_patches or tuple((role, box) for box in boxes)
+    return PortInput(graph_port_name("device", boxes[0], dbu), patches)
 
 
 def edge_boxes(edges: kdb.Edges) -> Iterator[kdb.Box]:

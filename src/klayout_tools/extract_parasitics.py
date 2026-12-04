@@ -763,17 +763,12 @@ def _measure_ground_roles(
             deck, parasitics_deck, layout, top_cell, non_metal_roles
         )
 
-    # Drawn outlines distinguish device faces from free ends. The graph also
-    # needs the active outline for MOS contacts when diffusion has no RC row.
-    drawn_roles = {name for name, _rc, _idx, _sub in non_metal_roles}
-    if resistance_graph and parasitics_deck.diffusion_contacts:
-        drawn_roles.add("diffusion")
     drawn = _role_drawn_regions(
         layout,
         top_cell,
         deck,
         parasitics_deck,
-        drawn_roles,
+        {name for name, _rc, _idx, _sub in non_metal_roles},
         state.num_metals,
     )
     contact_layer_index = layer_index.get("contact")
@@ -782,7 +777,6 @@ def _measure_ground_roles(
         resistance_graph,
         resistance_graph_r_cut_ohm,
         parasitics_deck,
-        drawn_active=drawn.get("diffusion"),
         mos_flavours=deck.mos_flavours,
         caps=resistance_graph_caps,
     )

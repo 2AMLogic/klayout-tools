@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from .extract_cut_resistance import CutResistanceResolver, cut_resistance_resolver
 from .extract_graph_mos import (
     MOS_SD_ROLES,
+    device_face_port,
     edge_boxes,
     graph_port_name,
     mos_graph_inputs,
@@ -73,15 +74,9 @@ def _device_ports(
     if role == "poly":
         for gate in gates:
             faces = cuts & gate.edges()
-            boxes = sorted(
-                edge_boxes(faces), key=lambda b: (b.bottom, b.left, b.top, b.right)
-            )
-            if boxes:
-                # Use a stable face coordinate for the public device@ name.
-                yield PortInput(
-                    graph_port_name("device", boxes[0], dbu),
-                    tuple((role, b) for b in boxes),
-                )
+            port = device_face_port(role, faces, dbu)
+            if port is not None:
+                yield port
                 cuts -= faces
     for box in edge_boxes(cuts):
         yield PortInput(graph_port_name("device", box, dbu), ((role, box),))
@@ -317,7 +312,6 @@ class ResistanceGraphCollector:
         r_cut_ohm: float | None = None,
         deck: ParasiticsDeck | None = None,
         *,
-        drawn_active: kdb.Region | None = None,
         mos_flavours: Iterable[MOSFlavour] = (),
         caps: Mapping[str, int] | None = None,
     ) -> None:
@@ -340,7 +334,6 @@ class ResistanceGraphCollector:
             if enabled and deck and deck.diffusion_contacts
             else None
         )
-        self._drawn_active = drawn_active
         self._caps = caps
         self._roles: dict[Any, list[GraphRole]] = {}
         self._landings: dict[Any, tuple[kdb.Region | None, list[kdb.Region]]] = {}
@@ -368,7 +361,7 @@ class ResistanceGraphCollector:
         if self._enabled:
             contacts, vias = self._landings[net]
             mos_roles, mos_ports = mos_graph_inputs(
-                self._l2n, net, self._sd_layers, contacts, self._drawn_active, dbu
+                self._l2n, net, self._sd_layers, contacts, dbu
             )
             entry["resistance_graph"] = resistance_graph_report(
                 mos_roles + self._roles[net],
