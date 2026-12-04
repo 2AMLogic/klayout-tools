@@ -28,8 +28,8 @@ _GF180_METAL5_LABEL_LAYER = (81, 10)
 _UNIT = {"plate_w_um": 40.0, "plate_h_um": 40.0, "spacing_um": 1.2}
 _L_SITES = [[0, 0], [1, 0], [0, 1]]
 
-#: unit plate (40) + 2 x 1.06um virtual-bottom-plate oversize + 1.2um spacing
-_PITCH = 40.0 + 2 * 1.06 + 1.2
+#: 42.12um bottom plate + two 0.44um Metal5 trunks + 0.46um clearance.
+_PITCH = 43.46
 _PLATE_EXTENT = 40.0 + 2 * 1.06
 _MARGIN = 1.06
 _PLATE_AREA_LIMIT_UM2 = 10_000.0
@@ -455,13 +455,13 @@ def test_cap_bank_rejects_a_unit_over_the_bottom_plate_area_limit(
     assert output.is_file()
 
 
-def test_cap_bank_floors_match_the_curated_deck():
+def test_cap_bank_floors_cover_the_curated_deck():
     from klayout_tools.gen_cap_bank import _CAP_BANK_VARIANTS
 
     thresholds = {rule.id: rule.threshold_dbu * 0.001 for rule in get_deck("gf180mcu")}
     bank = _CAP_BANK_VARIANTS["gf180mcuD"]
-    assert bank["cap_bank_metal_min_w_um"] == thresholds["metal5.width.1"]
-    assert bank["cap_bank_metal_space_um"] == thresholds["metal5.space.1"]
+    assert bank["cap_bank_metal_min_w_um"] >= thresholds["metal5.width.1"]
+    assert bank["cap_bank_metal_space_um"] >= thresholds["metal5.space.1"]
     assert bank["cap_bank_plate_enclose_via_um"] == thresholds["mim.enclosing.via4.1"]
 
 
@@ -489,8 +489,8 @@ def test_cap_bank_refuses_floors_it_cannot_fit(spacing_um, enclosure, message):
         True,
     )
     geometry = {
-        "cap_bank_metal_min_w_um": 0.28,
-        "cap_bank_metal_space_um": 0.28,
+        "cap_bank_metal_min_w_um": 0.44,
+        "cap_bank_metal_space_um": 0.46,
         "cap_bank_plate_enclose_via_um": enclosure,
     }
     with pytest.raises(GenError, match=message):

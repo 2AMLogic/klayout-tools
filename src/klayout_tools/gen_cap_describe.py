@@ -15,7 +15,6 @@ from typing import Any
 
 from ._jsonnum import is_int
 from .gen_base import (
-    CONTACT_SIZE_UM,
     MIN_SAME_LAYER_SPACING_UM,
     RING_SIDE_DIRECTIONS,
     GenError,
@@ -34,6 +33,7 @@ from .gen_layer_params import (
 from .gen_snap import _grid_snapped
 
 Site = tuple[int, int]
+_MAX_SITE_GRID = 4096
 
 
 def cap_sites_default_num(raw_params: dict[str, Any], resolved: dict[str, Any]) -> None:
@@ -47,8 +47,8 @@ def cap_sites_default_num(raw_params: dict[str, Any], resolved: dict[str, Any]) 
         resolved["num"] = len(sites)
 
 
-def _parse_sites(raw: list[Any]) -> list[Site]:
-    sites: list[Site] = []
+def _parse_sites(raw: list[Any]) -> set[Site]:
+    sites: set[Site] = set()
     for index, entry in enumerate(raw):
         where = f"params.sites[{index}]"
         if not isinstance(entry, (list, tuple)) or len(entry) != 2:
@@ -67,7 +67,7 @@ def _parse_sites(raw: list[Any]) -> list[Site]:
                 f"generator 'cap_array': params.sites lists site "
                 f"[{col}, {row}] more than once"
             )
-        sites.append((col, row))
+        sites.add((col, row))
     return sites
 
 
@@ -83,7 +83,14 @@ def validate_cap_sites(params: dict[str, Any]) -> None:
         )
     if params.get("stack", 1) != 1:
         raise GenError("generator 'cap_array': params.sites requires stack=1")
-    count = len(_parse_sites(sites))
+    parsed = _parse_sites(sites)
+    cols, rows = zip(*parsed, strict=True)
+    if (max(cols) - min(cols) + 1) * (max(rows) - min(rows) + 1) > _MAX_SITE_GRID:
+        raise GenError(
+            f"generator 'cap_array': params.sites bounding grid may contain "
+            f"at most {_MAX_SITE_GRID} positions, including vacancies"
+        )
+    count = len(parsed)
     if params["num"] != count:
         raise GenError(
             f"generator 'cap_array': params.num={params['num']} disagrees with "
@@ -119,12 +126,27 @@ def _cap_array_validate(params: dict[str, Any]) -> None:
             "generator 'cap_array': params.top_via_pitch_um only applies to "
             "connect='parallel'"
         )
-    if 0 < pitch < 2 * CONTACT_SIZE_UM:
-        raise GenError(
-            "generator 'cap_array': params.top_via_pitch_um must be >= "
-            f"{2 * CONTACT_SIZE_UM} (twice the via side) or 0 for the default"
-        )
     validate_cap_sites(params)
+
+
+def _vacant_regions(info: dict[str, Any]) -> list[dict[str, float]]:
+    """Report each unused Metal4 footprint in the validated site grid, row-major."""
+    occupied = {(c["col"], c["row"]) for c in info["cells"]}
+    cols, rows = zip(*occupied, strict=True)
+    ncols, nrows = max(cols) + 1, max(rows) + 1
+    width, height = info["unit"]["total_w_um"], info["unit"]["total_h_um"]
+    pitch_x, pitch_y = info["pitch_um"], height + info["spacing_um"]
+    return [
+        {
+            "x0_um": round(col * pitch_x, 6),
+            "y0_um": round(row * pitch_y, 6),
+            "x1_um": round(col * pitch_x + width, 6),
+            "y1_um": round(row * pitch_y + height, 6),
+        }
+        for row in range(nrows)
+        for col in range(ncols)
+        if (col, row) not in occupied
+    ]
 
 
 def _cap_array_describe(
@@ -190,6 +212,7 @@ def _cap_array_describe(
     parallel = info.get("parallel")
     stack = info.get("stack")
     bank = info.get("bank")
+    vacant = _vacant_regions(info) if bank is not None and params.get("sites") else []
     if bank is not None:
         ports.extend(cap_bank_ports(bank, top_layer))
         notes.append(
@@ -198,9 +221,9 @@ def _cap_array_describe(
             "network and every top-plate via grid the C_TOP network, both on "
             "the landing metal (ports C_BOT/C_TOP)"
         )
-        if bank["navigable_regions_um"]:
+        if vacant:
             notes.append(
-                f"{len(bank['navigable_regions_um'])} site(s) left vacant by "
+                f"{len(vacant)} site(s) left vacant by "
                 "params.sites carry no bank geometry and are reported in "
                 "navigable_regions"
             )
@@ -334,12 +357,16 @@ def _cap_array_describe(
     # what was asked for).
     effective_spacing_um = info["spacing_um"]
     if effective_spacing_um > params["spacing_um"]:
+        reason = (
+            "to fit the Metal5 trunks and clearance on grid"
+            if bank is not None
+            else "-- this PDK family's own minimum MiM capacitor spacing rule "
+            "(gf180mcu's mim.space.1, between the oversized virtual bottom plates "
+            "of adjacent units) binds above the requested value"
+        )
         notes.append(
             f"spacing_um was widened from {params['spacing_um']}um to "
-            f"{effective_spacing_um}um -- this PDK family's own minimum MiM "
-            "capacitor spacing rule (gf180mcu's mim.space.1, between the "
-            "oversized virtual bottom plates of adjacent units) binds above "
-            "the requested value"
+            f"{effective_spacing_um}um {reason}"
         )
     elif 0 <= effective_spacing_um < MIN_SAME_LAYER_SPACING_UM:
         notes.append(
@@ -364,10 +391,7 @@ def _cap_array_describe(
     described: dict[str, Any] = {
         "device_count": (2 if stack is not None else 1 if banked else params["num"]),
         "ports": ports,
-        "navigable_regions": [
-            {"x0_um": x0, "y0_um": y0, "x1_um": x1, "y1_um": y1}
-            for x0, y0, x1, y1 in (bank or {}).get("navigable_regions_um", [])
-        ],
+        "navigable_regions": vacant,
         "drc_hints": {
             "min_spacing_um": effective_spacing_um,
             "foreign_clearance_um": foreign_clearance_um,

@@ -240,15 +240,14 @@ def _build_cap_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "connect",
                 p.TypeString,
                 "'independent' draws num separate capacitors; 'parallel' "
-                "draws one shared bottom plate with the top plates strapped "
-                "into a single two-terminal capacitor of num x C_unit",
+                "connects the units into one two-terminal capacitor of num x C_unit",
                 default="independent",
             )
             self.param(
                 "top_via_pitch_um",
                 p.TypeDouble,
                 "connect='parallel' only: pitch (um) of the top-plate via "
-                "grid over each unit (0 = twice the drawn via side)",
+                "grid over each unit (0 uses the PDK default)",
                 default=0.0,
             )
             self.param(

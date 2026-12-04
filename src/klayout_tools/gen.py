@@ -72,6 +72,7 @@ from .gen_base import (
 from .gen_cap_bank import (
     cap_array_cells,
     cap_bank_layout,
+    cap_bank_spacing,
 )
 from .gen_cap_describe import cap_sites_default_num
 from .gen_cap_parallel import _cap_parallel_layout
@@ -1980,6 +1981,8 @@ def _cap_array_layout(
         top_escape_clearance_min_um,
     )
     effective_spacing_um = max(spacing_um, min_spacing_um)
+    if bank_geometry is not None:
+        effective_spacing_um = cap_bank_spacing(effective_spacing_um, bank_geometry)
     pitch = unit["total_w_um"] + effective_spacing_um
     row_pitch = unit["total_h_um"] + effective_spacing_um
     cells = cap_array_cells(

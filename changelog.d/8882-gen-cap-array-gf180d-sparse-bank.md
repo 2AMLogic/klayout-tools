@@ -8,9 +8,10 @@
   on `Metal5` `81/0`. New `sites` param (`[column, row]` pairs) places the
   units on a grid at `unit plate + effective spacing` per axis and leaves the
   other sites vacant, each reported in `navigable_regions`; without it the bank
-  is a row. `num` defaults to the site count. `klt drc --deck gf180mcu` is
-  clean and `klt extract` returns one `cap_mim_2f0_m4m5_noshield` per unit
-  across the same two nets (curated deck only; the foundry signoff deck is
-  unverified). Other gf180mcu variants, a unit plate over 10,000 um^2, and
-  `sites` with `connect: "independent"`, `stack: 2` or another PDK are
-  rejected. sky130 and independent output are unchanged.
+  is a row. `num` defaults to the site count. Explicit sites may span up to
+  4,096 grid positions including vacancies. The bank reserves at least 1.34 µm
+  of routing space and uses a minimum and default Via4 pitch of 0.76 µm.
+  Each FuseTop must cover at least 25 µm² and enclose its Via4 cuts.
+  Native GF180D MIM-B, MetalTop and Via4 checks reported zero markers on the
+  row and sparse fixtures. Curated extraction connects every unit between the
+  two reported terminals.

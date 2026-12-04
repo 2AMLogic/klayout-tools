@@ -9,7 +9,7 @@ bank of 40 x 40um units can neither share one ``Metal4`` plate nor land it
 from below. A gf180mcuD bank therefore keeps one ``Metal4`` plate per unit and
 ties the units on ``Metal5``:
 
-- ``C_TOP``: a strap over each ``FuseTop`` plate and its ``Via4`` grid,
+- ``C_TOP``: a strap over each top-contact ``Via4`` grid,
   extended north across the plate's exposed ``Metal4`` ring into a trunk in
   the corridor above its row.
 - ``C_BOT``: a tab in each plate's south ring -- the ``Metal4`` between the
@@ -27,8 +27,8 @@ response's ``navigable_regions``.
 ``sites`` place units on a grid: site ``[column, row]`` puts its unit origin
 at ``(column - min_column) * pitch_x`` / ``(row - min_row) * pitch_y`` with
 one pitch per axis, ``unit plate extent + effective spacing`` -- the same
-``max(spacing_um, family floor)`` the row layout uses. Without ``sites`` the
-bank is one row of ``num`` units.
+spacing on both axes, wide enough for two Metal5 trunks and their clearance.
+Without ``sites`` the bank is one row of ``num`` units.
 """
 
 from __future__ import annotations
@@ -37,42 +37,30 @@ import math
 from dataclasses import dataclass
 from typing import Any
 
-from .gen_base import ENCLOSURE_MARGIN_UM, GenError
+from .gen_base import CONTACT_SIZE_UM, ENCLOSURE_MARGIN_UM, GenError
 from .gen_layer_tables import (
     _PDK_CAP_GEOMETRY_MIN_UM,
     _PDK_CAP_PARALLEL_UNIT_RANGE_UM,
     CAP_BOTTOM_PLATE_MARGIN_UM,
-    CAP_PARALLEL_VIA_EDGE_INSET_UM,
 )
-from .gen_snap import _GRID_DBU_UM, _snap_square_box_um
+from .gen_snap import _GRID_DBU_UM, _grid_snapped, _snap_square_box_um
+from .pdk_top_metal_floors import (
+    TOP_METAL_LANDING_SPACE_FLOOR_UM,
+    TOP_METAL_LANDING_WIDTH_FLOOR_UM,
+)
 
 Box = tuple[float, float, float, float]
 
-#: PDK variants ``cap_array``'s ``connect="parallel"`` separate-plate bank is
-#: verified on (``klt drc --deck gf180mcu`` clean and every unit extracted
-#: across the same two nets, see ``tests/test_gen_cap_bank.py``), mapped to
-#: the geometry the bank derives from the variant's curated deck
-#: (``klayout_tools.decks.gf180mcu``):
-#:
-#: - ``cap_bank_metal_min_w_um`` 0.28um -- ``metal5.width.1`` (DRM 7.13
-#:   "Mn.1"), the landing metal of both terminals;
-#: - ``cap_bank_metal_space_um`` 0.28um -- ``metal5.space.1`` ("Mn.2a"), the
-#:   clearance kept between the two ``Metal5`` networks;
-#: - ``cap_bank_plate_enclose_via_um`` 0.40um -- ``mim.enclosing.via4.1``
-#:   (DRM 10.4.2 "MIMTM.2"), the ``Metal4`` enclosure every ``Via4`` on a
-#:   virtual bottom plate needs;
-#: - ``cap_bank_plate_max_area_um2`` 10,000um^2 -- MIMTM.8b / MIMTM.11, the
-#:   largest allowed connected MiM bottom plate. Not in the curated deck: a
-#:   unit whose plate would exceed it is rejected instead.
-#:
-#: Keyed by the resolved variant rather than the family because only
-#: gf180mcuD was verified; ``stack=2`` has no bank at all (sky130 only).
+# gf180mcuD uses Metal5 as its 11K top metal. The curated family's Metal5
+# rules alone do not cover the native MT.1 and MT.2a width and spacing.
 _CAP_BANK_VARIANTS: dict[str, dict[str, float]] = {
     "gf180mcuD": {
-        "cap_bank_metal_min_w_um": 0.28,
-        "cap_bank_metal_space_um": 0.28,
-        "cap_bank_plate_enclose_via_um": 0.40,
-        "cap_bank_plate_max_area_um2": 10_000.0,
+        "cap_bank_metal_min_w_um": TOP_METAL_LANDING_WIDTH_FLOOR_UM["gf180mcuD"],
+        "cap_bank_metal_space_um": TOP_METAL_LANDING_SPACE_FLOOR_UM[
+            "gf180mcuD", (81, 0)
+        ],
+        "cap_bank_plate_enclose_via_um": 0.40,  # MIMTM.2
+        "cap_bank_plate_max_area_um2": 10_000.0,  # MIMTM.8b / MIMTM.11
     },
 }
 
@@ -89,13 +77,10 @@ _CAP_BANK_PCELL_KEYS = (
 #: a wire edge off gf180mcu's 0.005um manufacturing grid.
 _BANK_GRID_UM = 0.01
 
-#: How far (um) the bottom-contact ``Via4`` sits past the plate's minimum
-#: enclosure -- headroom over ``mim.enclosing.via4.1``, not a rule.
-_BANK_VIA_EDGE_MARGIN_UM = 0.04
-
-#: Extra ``Metal5`` clearance (um) between a ``C_BOT`` tab and the ``C_TOP``
-#: strap over the same plate, beyond ``cap_bank_metal_space_um``.
-_BANK_STRAP_GAP_MARGIN_UM = 0.02
+_MFG_GRID_UM = 0.005
+_FUSETOP_VIA_EDGE_UM = 0.40  # MIMTM.4 enclosure and MIMTM.5 separation
+_TOP_VIA_SPACE_UM = 0.50  # MIMTM.9
+_FUSETOP_MIN_AREA_UM2 = 25.0  # MIMTM.8a
 
 #: Extra ``Metal5`` clearance (um) between a bus and the nearest unit plate,
 #: beyond ``cap_bank_metal_space_um``.
@@ -175,6 +160,7 @@ class _BankDims:
     unit_h: float
     via_inset: float
     tab_depth: float
+    strap_start: float
     tab_w: float
     trunk_w: float
     bus_gap: float
@@ -190,9 +176,18 @@ def _bank_via_grid(
     filled at ``pitch``, at least one row and column."""
     counts = []
     for side in (plate_w, plate_h):
-        room = side - 2 * CAP_PARALLEL_VIA_EDGE_INSET_UM - via_side
+        room = side - 2 * _FUSETOP_VIA_EDGE_UM - via_side
         counts.append(max(1, int(room / pitch + 1e-9) + 1))
     return counts[0], counts[1]
+
+
+def cap_bank_spacing(spacing_um: float, geometry: dict[str, float]) -> float:
+    """Leave room for two legal trunks and the gap, on the manufacturing grid."""
+    corridor = (
+        2 * geometry["cap_bank_metal_min_w_um"] + geometry["cap_bank_metal_space_um"]
+    )
+    steps = math.ceil(round(max(spacing_um, corridor) / _MFG_GRID_UM, 9))
+    return round(steps * _MFG_GRID_UM, 6)
 
 
 def _bank_dims(
@@ -206,9 +201,9 @@ def _bank_dims(
     margin, plate_w, plate_h = plate[0], plate[2] - plate[0], plate[3] - plate[1]
     min_w = geometry["cap_bank_metal_min_w_um"]
     space = geometry["cap_bank_metal_space_um"]
-    via_inset = geometry["cap_bank_plate_enclose_via_um"] + _BANK_VIA_EDGE_MARGIN_UM
-    tab_depth = margin - space - _BANK_STRAP_GAP_MARGIN_UM
-    if via_inset + via_side > min(tab_depth, margin):
+    via_inset = geometry["cap_bank_plate_enclose_via_um"]
+    tab_depth = via_inset + via_side + ENCLOSURE_MARGIN_UM
+    if round(via_inset + via_side + _FUSETOP_VIA_EDGE_UM, 6) > margin:
         raise GenError(
             "generator 'cap_array': the bottom plate's "
             f"{margin}um ring around FuseTop cannot host a {via_side}um "
@@ -216,7 +211,7 @@ def _bank_dims(
             "separate-plate bank is not drawable at these floors"
         )
     half_corridor = (
-        math.floor(((spacing_um - space) / 2.0) / _BANK_GRID_UM) * _BANK_GRID_UM
+        math.floor(round((spacing_um - space) / (2 * _BANK_GRID_UM), 9)) * _BANK_GRID_UM
     )
     if half_corridor < min_w:
         raise GenError(
@@ -224,7 +219,7 @@ def _bank_dims(
             f"{spacing_um} leaves less than {min_w}um for each trunk between "
             "two site rows"
         )
-    via_pitch = top_via_pitch_um if top_via_pitch_um > 0.0 else 2.0 * via_side
+    via_pitch = top_via_pitch_um or (via_side + _TOP_VIA_SPACE_UM)
     return _BankDims(
         margin=margin,
         plate_w=plate_w,
@@ -233,6 +228,7 @@ def _bank_dims(
         unit_h=unit["total_h_um"],
         via_inset=via_inset,
         tab_depth=tab_depth,
+        strap_start=max(margin, tab_depth + space),
         tab_w=max(min_w, via_side + 2 * ENCLOSURE_MARGIN_UM),
         trunk_w=min(half_corridor, _BANK_TRUNK_MAX_W_UM),
         bus_gap=space + _BANK_BUS_GAP_MARGIN_UM,
@@ -251,18 +247,21 @@ def _bank_unit_boxes(
     cell: dict[str, Any], dims: _BankDims, via_side: float
 ) -> dict[str, list[Box]]:
     """One unit's plates, both ``Via4`` sets and both ``Metal5`` pieces, in
-    absolute coordinates: the ``C_TOP`` strap covers the ``FuseTop`` plate
-    and the whole exposed ring north of it; the ``C_BOT`` tab sits in the
-    south ring with its ``Via4`` centred ``via_inset`` up from the plate
-    edge."""
+    absolute coordinates. The top strap starts south of the first top cut,
+    leaving MT.2a space to the bottom tab in the south ring."""
     x0, y0 = cell["x0_um"], cell["y0_um"]
-    cx, cy = x0 + dims.unit_w / 2.0, y0 + dims.margin + dims.plate_h / 2.0
     half = via_side / 2.0
     nx, ny = dims.grid
+    # Snap the start once so odd grid pitches also give uniformly spaced cuts.
+    first_x, first_y = (
+        dims.margin
+        + round((side - (n - 1) * dims.via_pitch) / (2 * _MFG_GRID_UM)) * _MFG_GRID_UM
+        for side, n in ((dims.plate_w, nx), (dims.plate_h, ny))
+    )
     top_via = [
         _snap_square_box_um(
-            cx + (ix - (nx - 1) / 2.0) * dims.via_pitch,
-            cy + (iy - (ny - 1) / 2.0) * dims.via_pitch,
+            x0 + first_x + ix * dims.via_pitch,
+            y0 + first_y + iy * dims.via_pitch,
             half,
             _GRID_DBU_UM,
         )
@@ -281,7 +280,9 @@ def _bank_unit_boxes(
             )
         ],
         "top_via": top_via,
-        "top_via_metal": [(x0, y0 + dims.margin, x0 + dims.unit_w, y0 + dims.unit_h)],
+        "top_via_metal": [
+            (x0, y0 + dims.strap_start, x0 + dims.unit_w, y0 + dims.unit_h)
+        ],
         "bottom_via": [
             _snap_square_box_um(
                 tab_x + dims.tab_w / 2.0, y0 + dims.via_inset + half, half, _GRID_DBU_UM
@@ -298,27 +299,6 @@ def _bank_rows(cells: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
     for cell in cells:
         rows.setdefault(cell["row"], []).append(cell)
     return [sorted(rows[row], key=lambda c: c["x0_um"]) for row in sorted(rows)]
-
-
-def _bank_vacant_sites(
-    cells: list[dict[str, Any]], pitch_x: float, pitch_y: float, dims: _BankDims
-) -> list[Box]:
-    """Unit footprints of the sites inside the site grid that no unit
-    occupies, west to east within each row and rows south to north."""
-    occupied = {(c["col"], c["row"]) for c in cells}
-    vacant = []
-    for row in range(max(r for _, r in occupied) + 1):
-        for col in range(max(c for c, _ in occupied) + 1):
-            if (col, row) not in occupied:
-                vacant.append(
-                    (
-                        round(col * pitch_x, 6),
-                        round(row * pitch_y, 6),
-                        round(col * pitch_x + dims.unit_w, 6),
-                        round(row * pitch_y + dims.unit_h, 6),
-                    )
-                )
-    return vacant
 
 
 def cap_bank_layout(
@@ -338,8 +318,7 @@ def cap_bank_layout(
     ``boxes_um`` holds ``bottom_plate`` (one ``Metal4`` plate per unit),
     ``top_plate`` (each ``FuseTop``), ``top_via`` / ``top_via_metal`` (the
     ``C_TOP`` network) and ``bottom_via`` / ``bottom_via_metal`` (the ``C_BOT``
-    network). ``bot_xy`` / ``top_escape_xy`` are the landing-pad centres and
-    ``navigable_regions_um`` the unit footprint of every vacant site.
+    network). ``bot_xy`` / ``top_escape_xy`` are the landing-pad centres.
     """
     dims = _bank_dims(unit, spacing_um, via_side, top_via_pitch_um, geometry)
     boxes: dict[str, list[Box]] = {key: [] for key in _BOX_KEYS}
@@ -399,27 +378,44 @@ def cap_bank_layout(
         "top_escape_xy": top_centre,
         "bot_pad_w_um": dims.pad,
         "top_pad_w_um": dims.pad,
-        "navigable_regions_um": _bank_vacant_sites(
-            cells, dims.unit_w + spacing_um, dims.unit_h + spacing_um, dims
-        ),
     }
 
 
 def _check_cap_bank_unit(
     family: str, params: dict[str, Any], bank: dict[str, float]
 ) -> None:
-    """Reject a separate-plate bank unit whose bottom plate -- ``FuseTop``
-    plus the family's virtual-bottom-plate margin -- would exceed the
-    variant's limit on one connected MiM bottom plate (DRM MIMTM.8b /
-    MIMTM.11, ``cap_bank_plate_max_area_um2``). The rule is not in the
-    curated deck, so nothing downstream would catch it."""
-    floors = _PDK_CAP_GEOMETRY_MIN_UM.get(family, {})
+    """Check the bank's MIM-B rules before the PCell is instantiated."""
+    floors = _PDK_CAP_GEOMETRY_MIN_UM[family]
+    width, height = params["plate_w_um"], params["plate_h_um"]
+    via_side = floors["cap_top_via_min_w_um"]
+    pitch = params["top_via_pitch_um"]
+    if 0 < pitch < via_side + _TOP_VIA_SPACE_UM:
+        raise GenError(
+            f"generator 'cap_array': params.top_via_pitch_um must be at least "
+            f"{via_side + _TOP_VIA_SPACE_UM:g}um (MIMTM.9), or 0 for the default"
+        )
+    if _grid_snapped(_MFG_GRID_UM, width, height, pitch):
+        raise GenError(
+            "generator 'cap_array': plate dimensions and top via pitch must "
+            f"lie on the {_MFG_GRID_UM}um gf180mcuD grid"
+        )
+    min_side = via_side + 2 * _FUSETOP_VIA_EDGE_UM
+    if min(width, height) < min_side:
+        raise GenError(
+            f"generator 'cap_array': each FuseTop dimension must be at "
+            f"least {min_side:g}um for one enclosed Via4 (MIMTM.4)"
+        )
+    if width * height < _FUSETOP_MIN_AREA_UM2:
+        raise GenError(
+            f"generator 'cap_array': FuseTop area must be at least "
+            f"{_FUSETOP_MIN_AREA_UM2:g}um2 (MIMTM.8a)"
+        )
     margin = max(
         CAP_BOTTOM_PLATE_MARGIN_UM,
         floors.get("cap_bottom_plate_margin_min_um", 0.0),
     )
-    plate_w = params["plate_w_um"] + 2 * margin
-    plate_h = params["plate_h_um"] + 2 * margin
+    plate_w = width + 2 * margin
+    plate_h = height + 2 * margin
     limit = bank["cap_bank_plate_max_area_um2"]
     if plate_w * plate_h > limit:
         raise GenError(
@@ -460,6 +456,11 @@ def _check_cap_parallel_supported(
             f"'{variant}'"
         )
     lo, hi = unit_range
+    if 0 < params["top_via_pitch_um"] < 2 * CONTACT_SIZE_UM:
+        raise GenError(
+            "generator 'cap_array': params.top_via_pitch_um must be >= "
+            f"{2 * CONTACT_SIZE_UM} (twice the via side) or 0 for the default"
+        )
     for name in ("plate_w_um", "plate_h_um"):
         if not lo <= params[name] <= hi:
             raise GenError(

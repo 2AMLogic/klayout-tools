@@ -1647,14 +1647,14 @@ three are the identical drawn geometry, selected at extraction time with
 
 | `params` field | Type   | Default | Description |
 | -------------- | ------ | ------- | ----------- |
-| `plate_w_um`   | double | `5.0`   | Unit top-plate width (µm). Must be `>= 0.42`. |
-| `plate_h_um`   | double | `5.0`   | Unit top-plate height (µm). Must be `>= 0.42`. |
-| `spacing_um`   | double | `0.5`   | Spacing between unit capacitors (µm). Must be `>= 0`; below `0.4`um risks violating a target PDK's minimum same-layer spacing rule (flagged via `drc_hints.notes`, not rejected). On a family with its own MiM-capacitor spacing rule (gf180mcu's `mim.space.1`, 1.2µm) a smaller value is widened to that rule instead — see the gf180mcu note above; `drc_hints.min_spacing_um` always reports the spacing actually drawn. This is an **intra-array pitch**: a deliberately wide value (to open a span for other blocks to sit between the units) is not a keep-out radius around the array — `drc_hints.foreign_clearance_um` reports that separately (#2638). |
+| `plate_w_um`   | double | `5.0`   | Unit top-plate width (µm). Minimum 0.42 µm, or 1.06 µm for the gf180mcuD parallel bank. |
+| `plate_h_um`   | double | `5.0`   | Unit top-plate height (µm). Minimum 0.42 µm, or 1.06 µm for the gf180mcuD parallel bank. |
+| `spacing_um`   | double | `0.5`   | Spacing between unit capacitors (µm). Must be `>= 0`; below `0.4`um risks violating a target PDK's minimum same-layer spacing rule (flagged via `drc_hints.notes`, not rejected). On a family with its own MiM-capacitor spacing rule (gf180mcu's `mim.space.1`, 1.2µm) a smaller value is widened to that rule instead — see the gf180mcu note above. The gf180mcuD parallel bank needs at least 1.34 µm for its Metal5 routing. `drc_hints.min_spacing_um` always reports the spacing actually drawn. This is an **intra-array pitch**: a deliberately wide value (to open a span for other blocks to sit between the units) is not a keep-out radius around the array — `drc_hints.foreign_clearance_um` reports that separately (#2638). |
 | `num`          | int    | `4`     | Number of matched unit capacitors. Must be `>= 1`. With `sites` (gf180mcuD bank below, #8882) it defaults to the number of sites, and an explicit value must equal that count. |
 | `connect`      | string | `"independent"` | `"independent"` draws `num` separate capacitors (the output described above, unchanged). `"parallel"` draws one capacitor of `num × C_unit` — see below (#3022). |
 | `stack` | int | `1` | `1` draws one MiM level (unchanged). `2` (sky130 only, requires `connect: "parallel"`) stacks the `capm2`/met4 level over the `capm`/met3 one — see below (#3332). Other values and other families are rejected with a `GenError`. |
-| `top_via_pitch_um` | double | `0.0` | `connect: "parallel"` only: pitch (µm) of the top-plate via grid over each unit. `0.0` = twice the drawn via side. A nonzero value must be `>= 0.44`; rejected with `connect: "independent"`. |
-| `sites` | array\<array\<int\\>\\> | `[]` | `connect: "parallel"` on PDK variant `gf180mcuD` only (#8882): the units' grid positions as `[column, row]` pairs of non-negative integers, one unit per site at the pitch described under "gf180mcuD: separate-plate bank and `sites`" below. `[]` (the default) places `num` units in a row. Rejected with a `GenError`: a malformed or negative pair, a duplicate site, a `num` that disagrees with the site count, or `sites` with `connect: "independent"`, with `stack: 2`, or on any other PDK. |
+| `top_via_pitch_um` | double | `0.0` | `connect: "parallel"` only: pitch (µm) of the top-plate via grid over each unit. `0.0` uses the PDK default. The default and minimum pitch are 0.44 µm on sky130 and 0.76 µm on gf180mcuD. |
+| `sites` | array\<array\<int\\>\\> | `[]` | `connect: "parallel"` on PDK variant `gf180mcuD` only (#8882): the units' grid positions as `[column, row]` pairs of non-negative integers, one unit per site at the pitch described under "gf180mcuD: separate-plate bank and `sites`" below. The bounding grid can contain up to 4,096 positions including vacancies. `[]` (the default) places `num` units in a row. Rejected with a `GenError`: a malformed or negative pair, a duplicate site, a `num` that disagrees with the site count, or `sites` with `connect: "independent"`, with `stack: 2`, or on any other PDK. |
 
 #### Landing a terminal on another routing level (#5556)
 
@@ -1669,7 +1669,7 @@ while every sibling analog generator (`mos_array`, `diff_pair`, `res_array`,
 | `gf180mcu` | Metal4 `46/0` | Metal5 `81/0` |
 | `sg13g2` | Metal5 `67/0` | TopMetal1 `126/0` |
 
-(`connect: "parallel"` reports the same two levels as `C_BOT`/`C_TOP`;
+(On sky130, `connect: "parallel"` reports the same two levels as `C_BOT`/`C_TOP`;
 `stack: 2` reports met5 `72/20` for `C_OUTER` and met4 `71/20` for `C_MID`.
 The gf180mcuD separate-plate bank reports Metal5 `81/0` for **both**
 `C_BOT` and `C_TOP` — see "gf180mcuD: separate-plate bank and `sites`"
@@ -1807,7 +1807,7 @@ land it from below. The bank keeps the independent layout's per-unit stack
 both recognition masks, the `Via4` grid over `FuseTop`) and ties the units on
 `Metal5`:
 
-- **`C_TOP`**: a `Metal5` strap over each `FuseTop` plate and the plate's
+- **`C_TOP`**: a `Metal5` strap over each top-contact grid and the plate's
   exposed `Metal4` ring north of it, running into a trunk in the corridor
   above its row. Every `C_TOP` trunk runs west to the `C_TOP` landing pad at
   the bank's north-west corner, through a west-side bus when the bank has more
@@ -1833,7 +1833,7 @@ The report has:
 
 - exactly **two ports**, `C_BOT` (south-east, facing `270`) and `C_TOP`
   (north-west, facing `90`), both on `Metal5` `81/0` at 1.0 × 1.0 µm landing
-  pads (as wide as the trunks once `spacing_um` reaches 2.3 µm). A parent
+  pads (as wide as the trunks once `spacing_um` reaches 2.46 µm). A parent
   contacts the whole bank once per terminal: extraction with a `Metal5` pin
   label (`81/10`) on each pad names every unit's two terminals. A
   `gen-compose` via ladder onto these pads is unverified (see "Landing a
@@ -1843,34 +1843,35 @@ The report has:
 - one `navigable_regions` rectangle per site left vacant inside the site grid
   — its unit footprint, which carries no bank geometry.
 
-`sites` places units on a grid with **one pitch per axis, unit plate extent +
-effective spacing**: `pitch_x = plate_w_um + 2 × 1.06 µm + max(spacing_um, 1.2)`
-and likewise `pitch_y` from `plate_h_um`. Site `[column, row]` puts its unit —
-the lower-left corner of its `Metal4` plate — at
-`((column − min column) × pitch_x, (row − min row) × pitch_y)`, so the bank's
-bounding box starts at its lowest column and row. For 40 × 40 µm units at
-`spacing_um: 1.2` the pitch is 43.32 µm on both axes and a unit's footprint is
-42.12 × 42.12 µm. Without `sites` the bank is one row of `num` units at
-`pitch_x`.
+The site pitch is the unit's bottom-plate extent plus the effective spacing on
+each axis. The effective spacing is the greater of `spacing_um` and 1.34 µm,
+rounded up to the 0.005 µm manufacturing grid. Add it to `plate_w_um + 2 ×
+1.06 µm` for the column pitch and to `plate_h_um + 2 × 1.06 µm` for the row
+pitch. The bottom plate at `[column, row]` starts at
+`((column − min column) × pitch_x, (row − min row) × pitch_y)`. Both examples
+above have a 43.46 µm pitch and a 42.12 × 42.12 µm unit footprint. With
+explicit sites, the bounding rectangle from the lowest to highest row and
+column may contain up to 4,096 positions, counting occupied and vacant sites.
+The generator checks this limit before drawing.
 
-Trunks and buses are `(effective spacing − 0.28 µm) / 2` wide, floored to the
-0.01 µm grid and capped at 2.0 µm: a wider `spacing_um` lowers the series
-resistance of each row's tie, and beyond 4.28 µm leaves the middle of the
-corridor open.
+At minimum spacing, two 0.44 µm Metal5 trunks fit between rows with 0.46 µm
+clearance (MT.1 and MT.2a). Each trunk or bus is half of
+`effective spacing − 0.46 µm`, rounded down to 0.01 µm and capped at 2.0 µm.
+The bottom-contact tab keeps the same clearance from the top strap.
 
-Verified against the **curated** gf180mcu deck only: `klt drc --deck gf180mcu`
-is clean, and `klt extract` returns one `cap_mim_2f0_m4m5_noshield` per unit
-across the same two labelled nets whose `c_f` sum equals that of as many
-independent units, for the default 5 × 5 µm unit, the three-unit L above and a
-seven-unit row (`tests/test_gen_cap_bank.py`; removing one unit's bottom
-`Via4` leaves that unit off the common terminal). **Not verified: the foundry
-signoff deck.** In particular the default `top_via_pitch_um` (twice the via
-side) leaves 0.26 µm between cuts, which satisfies the curated deck's
-`via4.space.1` but not the DRM's tighter Via4-array spacing (Vn.2b, 0.36 µm),
-which the curated deck does not model — use `top_via_pitch_um >= 0.62` where
-that rule applies. A unit whose `Metal4` plate would exceed 10,000 µm² is
-rejected rather than drawn. Other gf180mcu variants (`gf180mcuA`–`C`) were not
-verified, so they are rejected by name.
+The default and minimum top-via pitch is 0.76 µm. Each 0.26 µm cut has at
+least 0.50 µm to its neighbor (MIMTM.9) and 0.40 µm of FuseTop enclosure
+(MIMTM.4). The single bottom-contact cut sits 0.40 µm from both the Metal4
+edge and FuseTop (MIMTM.2 and MIMTM.5). Both plate dimensions and an explicit
+via pitch must lie on the 0.005 µm grid. Each FuseTop side must accommodate
+one enclosed cut (1.06 µm), its area must be at least 25 µm² (MIMTM.8a), and
+each Metal4 plate must fit within 10,000 µm².
+
+On the row, L, seven-unit row, and a 5 × 5 µm unit, the GF180D native
+KLayout checks for `decks=mim_b,metaltop,via4` reported zero violations
+(open_pdks `f6eeac7d`, 25 rule categories). The curated extraction regression
+labels the two Metal5 ports, checks that three equal devices share those nets,
+and removes one bottom contact to verify that the affected unit disconnects.
 
 #### `stack: 2` — stacked two-level MiM (#3332)
 
