@@ -1,5 +1,7 @@
-"""PCell library registration across variants of the same PDK (issue #8846)."""
+"""PCell library registration across variants of the same PDK (issue #8846)
+and packages imported before klt's first scan (issue #8883)."""
 
+import importlib
 import shutil
 import sys
 
@@ -269,3 +271,102 @@ def test_cached_self_registering_package_keeps_its_define_only_export_unconstruc
     assert [entry["library"] for entry in first["libraries"]] == [library]
     assert list_pdk_pcells(variant="gf180mcuA", root=str(root))["libraries"] == []
     assert optional not in kdb.Library.library_names()
+
+
+_SELF_REGISTERING_SUBCLASS = (
+    "class ActiveLibrary(ToyLibrary):\n    pass\n\nActiveLibrary()"
+)
+
+
+def _preimport(variant, package, monkeypatch):
+    """Import a variant's package directly, as an embedding script would."""
+    monkeypatch.syspath_prepend(str(variant / "libs.tech/klayout/python"))
+    return importlib.import_module(package)
+
+
+def _spy_on_register(monkeypatch):
+    calls = []
+    register = kdb.Library.register
+
+    def spy(instance, name):
+        calls.append((type(instance).__name__, name))
+        return register(instance, name)
+
+    monkeypatch.setattr(kdb.Library, "register", spy)
+    return calls
+
+
+def _libraries(root, variant):
+    report = list_pdk_pcells(variant=variant, root=str(root))
+    return [(entry["library"], entry["package"]) for entry in report["libraries"]]
+
+
+def test_preimported_subclass_registration_is_listed_by_its_owning_variant(
+    tmp_path, monkeypatch
+):
+    """A package imported before klt's first scan registered outside the
+    import observer, so its name is already present when the scan starts. The
+    scan lists that live registration instead of constructing the base class,
+    whose ``register()`` destroys the handle the earlier import took."""
+    root, variant_d, package, library = _variants_with_registration(
+        tmp_path, _SELF_REGISTERING_SUBCLASS
+    )
+    _preimport(variant_d, package, monkeypatch)
+    handle = kdb.Library.library_by_name(library)
+    assert handle.layout().pcell_names() == ["ToyBox"]
+    calls = _spy_on_register(monkeypatch)
+
+    listing = list_pdk_pcells(variant="gf180mcuD", root=str(root))
+    assert [(entry["library"], entry["package"]) for entry in listing["libraries"]] == [
+        (library, package)
+    ]
+    assert [cell["name"] for cell in listing["libraries"][0]["cells"]] == ["ToyBox"]
+    assert listing["unavailable"] == []
+    _generate(root, "gf180mcuD", library, "ToyBox", tmp_path / "d.gds")
+    _assert_box_gds(tmp_path / "d.gds", "ToyBox")
+
+    assert calls == []
+    assert handle.layout().pcell_names() == ["ToyBox"]
+
+
+@pytest.mark.parametrize("owner_scans_first", [True, False])
+def test_second_variant_does_not_claim_a_preimported_registration(
+    tmp_path, monkeypatch, owner_scans_first
+):
+    """The copy's scan gets the owner's module back from ``sys.modules``. The
+    live registration is not its to list, whichever variant is scanned first,
+    and the owner can still use it afterwards."""
+    root, variant_d, package, library = _variants_with_registration(
+        tmp_path, _SELF_REGISTERING_SUBCLASS
+    )
+    shutil.copytree(variant_d, root / "gf180mcuA")
+    _preimport(variant_d, package, monkeypatch)
+    handle = kdb.Library.library_by_name(library)
+    calls = _spy_on_register(monkeypatch)
+    if owner_scans_first:
+        assert _libraries(root, "gf180mcuD") == [(library, package)]
+
+    assert _libraries(root, "gf180mcuA") == []
+    assert handle.layout().pcell_names() == ["ToyBox"]
+
+    assert _libraries(root, "gf180mcuD") == [(library, package)]
+    _generate(root, "gf180mcuD", library, "ToyBox", tmp_path / "d.gds")
+    _assert_box_gds(tmp_path / "d.gds", "ToyBox")
+    assert calls == []
+    assert handle.layout().pcell_names() == ["ToyBox"]
+
+
+def test_preimported_define_only_package_still_constructs_its_library(
+    tmp_path, monkeypatch
+):
+    """Nothing is live for a package that only defines its library class, so
+    the owning scan still constructs it, exactly once."""
+    root, variant_d, package, library = _variants_with_registration(tmp_path, "")
+    _preimport(variant_d, package, monkeypatch)
+    assert kdb.Library.library_by_name(library) is None
+    calls = _spy_on_register(monkeypatch)
+
+    assert _libraries(root, "gf180mcuD") == [(library, package)]
+    _generate(root, "gf180mcuD", library, "ToyBox", tmp_path / "d.gds")
+    _assert_box_gds(tmp_path / "d.gds", "ToyBox")
+    assert calls == [("ToyLibrary", library)]

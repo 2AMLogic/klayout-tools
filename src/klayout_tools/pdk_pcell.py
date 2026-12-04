@@ -474,9 +474,9 @@ def _load_libraries(
     ``{"package", "missing_dependency", "reason"}`` shape.
 
     Attribute newly registered names to the directory that loaded them. Some
-    packages register on import (IHP's ``sg13g2_native_pcell_lib``). Others
-    only define a library class for their autoload macro to construct (sky130A's
-    ``cells``). Run the fallback only for packages that have yet to register.
+    packages register on import (IHP's ``sg13g2_native_pcell_lib``); one imported
+    before any scan keeps that registration, which its own directory lists. Others
+    only define a library class for the fallback to construct (sky130A's ``cells``).
     """
     memo_key = os.path.abspath(lib_dir)
     with _LOAD_LOCK:
@@ -502,19 +502,19 @@ def _scan_libraries(lib_dir: str) -> tuple[list[dict[str, Any]], list[dict[str, 
             _apply_sys_path_hint(lib_dir, package)
             before = set(kdb.Library.library_names())
             try:
-                failure = load_package(package, kdb, imported_ids)
+                load = load_package(package, lib_dir, kdb, imported_ids)
             except Exception as exc:  # vendor import failed
                 unavailable.append(
                     _unavailable_entry(package, exc, package_dir, lib_dir)
                 )
                 continue
-            if failure is not None:
+            if load.failure is not None:
                 unavailable.append(
-                    _unavailable_entry(package, failure, package_dir, lib_dir)
+                    _unavailable_entry(package, load.failure, package_dir, lib_dir)
                 )
 
             new_names = set(kdb.Library.library_names()) - before
-            for name in sorted(new_names):
+            for name in sorted(new_names | load.adopted):
                 handle = kdb.Library.library_by_name(name)
                 if handle is not None:
                     loaded.append(
