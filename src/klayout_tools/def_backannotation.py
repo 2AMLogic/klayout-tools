@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import os
 from collections import Counter, defaultdict
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
 from pathlib import Path
@@ -14,6 +15,7 @@ import klayout.db as kdb
 from ._layout import load_layout, resolve_top_cell
 from .decks import ExtractionDeck, get_extraction_deck
 from .def_backannotation_graph import Geometry, InstancePath, Layer, Piece, RouteGraph
+from .def_backannotation_vias import declared_vias
 from .extract_spef_def import DefNetConnections, def_net_instance_pins
 from .lef_header import read_lef_header
 from .place_and_route_gds_merge import read_routed_def
@@ -89,14 +91,17 @@ def _add_routes(
     top: kdb.Cell,
     dbu: float,
     layers: Sequence[Layer],
+    vias: Iterable[tuple[str, kdb.ICplxTrans, str]],
 ) -> None:
     scale = Fraction(str(routed.dbu)) / Fraction(str(dbu))
     pairs = [(info.layer, info.datatype) for info in routed.layer_infos()]
 
-    def add(cell: kdb.Cell, trans: kdb.ICplxTrans, via: int | None) -> None:
+    def add(
+        cell: kdb.Cell, trans: kdb.ICplxTrans, via: int | None, via_net: str | None
+    ) -> None:
         for layer, shape in _polygons(routed, cell, pairs):
-            name = shape.property(1)
-            if name is None and via is None:
+            name = via_net if via is not None else shape.property(1)
+            if name is None:
                 continue  # e.g. the DIEAREA outline
             if layer not in layers:
                 raise ValueError(
@@ -111,15 +116,9 @@ def _add_routes(
                 )
             )
 
-    add(top, kdb.ICplxTrans(), None)
-    # The DEF reader stamps instance property 1 on components, but stores
-    # unlabelled via cuts and landings inside reusable via cells.
-    via = 0
-    for ref in top.each_inst():
-        if ref.property(1) is None and ref.cell.name.startswith("VIA_"):
-            for trans in ref.cell_inst.each_cplx_trans():
-                via += 1
-                add(ref.cell, trans, via)
+    add(top, kdb.ICplxTrans(), None, None)
+    for via, (master, trans, net) in enumerate(vias):
+        add(routed.cell(master), trans, via, net)
 
 
 def _source_pin(
@@ -370,18 +369,47 @@ def backannotate_def(
     top = resolve_top_cell(layout, None, ValueError)
     tree = _hierarchy(top)
     tech = read_lef_header(str(lefs[0]))
-    routed, _ = read_routed_def(
-        str(Path(routed_def).resolve()),
-        [str(Path(p).resolve()) for p in lefs],
-        str(Path(layer_map).resolve()),
-        tech["database_microns"],
-        routes_only=True,
-    )
+    def_path = Path(routed_def).resolve()
+    lef_paths = [str(Path(p).resolve()) for p in lefs]
+    # KLayout also loads LEFs beside the DEF. Isolated records live in a
+    # temporary directory and must see the same technology.
+    patterns = os.environ.get(
+        "KLAYOUT_LEF_FORMAT", "*.lef *.LEF *.lef.gz *.LEF.gz"
+    ).split()
+    for p in sorted(def_path.parent.iterdir()):
+        if (
+            any(p.match(pattern) for pattern in patterns)
+            and p.is_file()
+            and str(p) not in lef_paths
+        ):
+            lef_paths.append(str(p))
+
+    def read(path: Path) -> kdb.Layout:
+        routed, _ = read_routed_def(
+            str(path),
+            lef_paths,
+            str(Path(layer_map).resolve()),
+            tech["database_microns"],
+            routes_only=True,
+        )
+        return routed
+
+    routed = read(def_path)
+    refs = def_net_instance_pins(str(def_path), include_special=True)
+    if not refs.complete:
+        raise ValueError("incomplete or malformed DEF NETS/SPECIALNETS")
     rules = get_extraction_deck(deck)
     layers = (*rules.metals, *rules.vias)
     raw = Geometry()
     route_top = resolve_top_cell(routed, def_top or top.name, ValueError)
-    _add_routes(raw, routed, route_top, layout.dbu, layers)
+    _add_routes(
+        raw,
+        routed,
+        route_top,
+        layout.dbu,
+        layers,
+        declared_vias(def_path, route_top, read),
+    )
     for path, occ in tree.items():
         for layer, shape in _polygons(layout, occ.cell, layers):
             raw.add(Piece(layer, shape.polygon.transformed(occ.transform), path))
@@ -391,9 +419,6 @@ def backannotate_def(
             raise ValueError(f"unknown source path {path} for port {name!r}")
         taps[layer].append(tree[path].transform * kdb.Point(x, y))
     graph = RouteGraph(raw, taps, rules.metals, rules.vias)
-    refs = def_net_instance_pins(str(routed_def), include_special=True)
-    if not refs.complete:
-        raise ValueError("incomplete or malformed DEF NETS/SPECIALNETS")
     wildcard = any(inst == "*" for pins in refs.values() for inst, _ in pins)
     wildcards = _component_pins(route_top, lefs) if wildcard else {}
     anchors = _pin_anchors(

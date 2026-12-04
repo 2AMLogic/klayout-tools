@@ -290,9 +290,14 @@ def _record_def_net_refs(
         port_pins.setdefault(net, []).extend(ports)
 
 
-def _def_statements(text: str) -> Iterator[str]:
+def def_tokens(text: str) -> Iterator[str]:
+    """Yield DEF tokens with quoted strings and escapes intact, omitting comments."""
+    return (m[0] for m in _DEF_TOKEN_RE.finditer(text) if not m[0].startswith("#"))
+
+
+def def_statements(text: str) -> Iterator[str]:
     """Yield DEF statements, including END directives which have no semicolon."""
-    tokens = (m[0] for m in _DEF_TOKEN_RE.finditer(text) if not m[0].startswith("#"))
+    tokens = def_tokens(text)
     for first in tokens:
         keyword = first.upper()
         if keyword == "END":
@@ -409,7 +414,7 @@ def def_net_instance_pins(
     wanted = {"NETS", "SPECIALNETS"} if include_special else {"NETS"}
     seen: set[str] = set()
     complete = True
-    statements = _def_statements(text)
+    statements = def_statements(text)
     for statement in statements:
         section, _, count = statement.partition(" ")
         section = section.upper()

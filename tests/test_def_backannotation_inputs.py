@@ -162,3 +162,107 @@ def test_synthesized_special_terminal_keeps_shared_supply_lvs(tmp_path):
     )
     backannotate_def(**args)
     _check_shared_lvs(tmp_path, args["output_gds"])
+
+
+@pytest.mark.parametrize("section", ["NETS", "SPECIALNETS"])
+@pytest.mark.parametrize("case", ["same-net", "wrong-net", "disconnected"])
+def test_via_only_segment_belongs_to_its_declaring_net(tmp_path, section, case):
+    args = _fixture(tmp_path)
+    path = args["routed_def"]
+    text = path.read_text()
+    if case == "disconnected":
+        owner, via = "mid", "NEW M1 ( 41000 22000 ) V12"
+    else:
+        text = text.replace("( 33000 * ) FIRST", "( 33000 * )")
+        owner = "OUT" if case == "wrong-net" else "mid"
+        via = "NEW M1 ( 33000 12000 ) FIRST"
+
+    record = next(line for line in text.splitlines() if line.startswith(f"- {owner} "))
+    with_via = f"{record.removesuffix(' ;')} {via} ;"
+    if section == "SPECIALNETS":
+        with_via = with_via.replace("M1 (", "M1 400 (").replace("M2 (", "M2 400 (")
+        text = text.replace(record, "").replace(
+            "NETS 4 ;", f"SPECIALNETS 1 ;\n{with_via}\nEND SPECIALNETS\nNETS 3 ;"
+        )
+    else:
+        text = text.replace(record, with_via)
+    path.write_text(text)
+
+    gds = args["output_gds"]
+    if case == "same-net":
+        backannotate_def(**args)
+        series = [("IN", "mid"), ("mid", "OUT")]
+        assert _status(tmp_path, gds, "PAIR", "IN OUT", series) == "match"
+        assert (
+            _status(tmp_path, gds, "TOP", "IN OUT ENDPIN", [*series, ("OUT", "ENDPIN")])
+            == "match"
+        )
+    else:
+        original = args["source_gds"].read_bytes()
+        gds.write_bytes(original)
+        message = (
+            "shorted.*(?:mid|OUT)"
+            if case == "wrong-net"
+            else "'mid' is physically open"
+        )
+        with pytest.raises(ValueError, match=message):
+            backannotate_def(**args)
+        assert gds.read_bytes() == original
+
+
+@pytest.mark.parametrize("owner", ["mid", "OUT"])
+def test_special_via_statement_with_coincident_placements(tmp_path, owner):
+    args = _fixture(tmp_path)
+    path = args["routed_def"]
+    # Same master and transform as the midpoint's existing via. Both
+    # declarations must participate in connectivity checking.
+    path.write_text(
+        path.read_text().replace(
+            "NETS 4 ;",
+            f"SPECIALNETS 1 ;\n- {owner} + VIA FIRST N ( 33000 12000 ) ;\n"
+            "END SPECIALNETS\nNETS 4 ;",
+        )
+    )
+    if owner == "mid":
+        backannotate_def(**args)
+        assert (
+            _status(
+                tmp_path,
+                args["output_gds"],
+                "PAIR",
+                "IN OUT",
+                [("IN", "mid"), ("mid", "OUT")],
+            )
+            == "match"
+        )
+    else:
+        with pytest.raises(ValueError, match="shorted"):
+            backannotate_def(**args)
+        assert not args["output_gds"].exists()
+
+
+def test_pin_via_uses_declared_net_with_escaped_name(tmp_path):
+    args = _fixture(tmp_path)
+    path = args["routed_def"]
+    path.write_text(
+        path.read_text()
+        .replace("- mid (", r"- m\#id (")
+        .replace("( 33000 * ) FIRST", "( 33000 * )")
+        .replace(
+            "NETS 4 ;",
+            "PINS 1 ;\n"
+            + r"- p + NET m\#id + VIA FIRST ( 33000 12000 )"
+            + " ;\nEND PINS\nNETS 4 ;",
+        )
+    )
+    backannotate_def(**args)
+    assert (
+        _status(
+            tmp_path,
+            args["output_gds"],
+            "PAIR",
+            "IN OUT",
+            [("IN", "mid"), ("mid", "OUT")],
+        )
+        == "match"
+    )

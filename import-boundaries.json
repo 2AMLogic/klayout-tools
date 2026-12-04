@@ -871,6 +871,7 @@
         "klayout_tools.place_and_route_def_syntax",
         "klayout_tools.def_backannotation",
         "klayout_tools.def_backannotation_graph",
+        "klayout_tools.def_backannotation_vias",
         "klayout_tools.place_and_route_gds_merge",
         "klayout_tools.place_and_route_fences",
         "klayout_tools.place_and_route_merge_checks",
