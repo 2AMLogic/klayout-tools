@@ -346,15 +346,21 @@ def test_preimported_subclass_registration_is_listed_by_its_owning_variant(
 
 
 @pytest.mark.parametrize("owner_scans_first", [True, False])
+@pytest.mark.parametrize(
+    "optional_body",
+    ["pass", "def __init__(self): super().__init__()"],
+    ids=["inherited", "delegating"],
+)
 def test_second_variant_does_not_claim_a_preimported_registration(
-    tmp_path, monkeypatch, owner_scans_first
+    tmp_path, monkeypatch, owner_scans_first, optional_body
 ):
     """The copy's scan gets the owner's module back from ``sys.modules``. The
     live registration is not its to list, whichever variant is scanned first,
     and the owner can still use it afterwards."""
     root, variant_d, package, library = _variants_with_registration(
         tmp_path,
-        _SELF_REGISTERING_SUBCLASS + "\nclass OptionalLibrary(ToyLibrary): pass",
+        _SELF_REGISTERING_SUBCLASS
+        + f"\nclass OptionalLibrary(ToyLibrary):\n    {optional_body}",
     )
     shutil.copytree(variant_d, root / "gf180mcuA")
     _preimport(variant_d, package, monkeypatch)
@@ -369,6 +375,24 @@ def test_second_variant_does_not_claim_a_preimported_registration(
     assert _libraries(root, "gf180mcuD") == [(library, package)]
     _generate(root, "gf180mcuD", library, "ToyBox", tmp_path / "d.gds")
     _assert_box_gds(tmp_path / "d.gds", "ToyBox")
+    assert calls == []
+    assert handle.layout().pcell_names() == ["ToyBox"]
+
+
+def test_preloaded_export_shadows_its_defining_submodule(tmp_path, monkeypatch):
+    root, variant, package, library = _variants_with_registration(
+        tmp_path, "class cells(ToyLibrary): pass"
+    )
+    init = variant / "libs.tech/klayout/python" / package / "__init__.py"
+    init.rename(init.with_name("cells.py"))
+    init.write_text("from .cells import cells\n")
+    module = _preimport(variant, package, monkeypatch)
+    handle = module.cells()
+    calls = _spy_on_register(monkeypatch)
+
+    assert _libraries(root, "gf180mcuD") == [(library, package)]
+    _generate(root, "gf180mcuD", library, "ToyBox", tmp_path / "exported.gds")
+    _assert_box_gds(tmp_path / "exported.gds", "ToyBox")
     assert calls == []
     assert handle.layout().pcell_names() == ["ToyBox"]
 

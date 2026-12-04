@@ -514,12 +514,12 @@ def _scan_libraries(lib_dir: str) -> tuple[list[dict[str, Any]], list[dict[str, 
             # Reuse the autoloaded handles and construct missing libraries.
             existing = preloaded.get(package, ())
             loaded.extend(existing)
-            live_types = {type(entry["handle"]) for entry in existing}
+            handles = {entry["library"]: entry["handle"] for entry in existing}
             package_dir = os.path.join(lib_dir, package)
             _apply_sys_path_hint(lib_dir, package)
             before = set(kdb.Library.library_names())
             try:
-                failure = load_package(package, lib_dir, kdb, imported_ids, live_types)
+                failure = load_package(package, lib_dir, kdb, imported_ids, handles)
             except Exception as exc:  # vendor import failed
                 unavailable.append(
                     _unavailable_entry(package, exc, package_dir, lib_dir)

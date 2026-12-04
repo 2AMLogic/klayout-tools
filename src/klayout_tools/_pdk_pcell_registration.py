@@ -10,6 +10,7 @@ from importlib.machinery import FileFinder, ModuleSpec, SourceFileLoader
 from importlib.util import find_spec
 from pathlib import Path
 from pkgutil import get_importer
+from threading import local
 from types import ModuleType
 from typing import Any
 
@@ -50,8 +51,10 @@ def import_vendor_module(name: str, package_dir: Path) -> ModuleType:
 
 def _owns_class(module: ModuleType, cls: type) -> bool:
     # Two imports can define distinct classes with identical qualified names.
-    # Follow this package's own submodules to check the class object itself.
+    # A direct export can shadow its submodule (from .cells import cells).
     for part in cls.__module__.split(".")[1:]:
+        if any(value is cls for value in vars(module).values()):
+            return True
         child = vars(module).get(part)
         if not isinstance(child, ModuleType):
             return False
@@ -129,7 +132,11 @@ def observe_package_imports(directory: str, kdb: Any) -> Iterator[set[int]]:
 
 
 def load_package(
-    package: str, directory: str, kdb: Any, imported_ids: set[int], preloaded: set[type]
+    package: str,
+    directory: str,
+    kdb: Any,
+    imported_ids: set[int],
+    preloaded: dict[str, Any],
 ) -> BaseException | None:
     before = set(kdb.Library.library_ids())
     module = import_vendor_module(package, Path(directory, package))
@@ -140,7 +147,8 @@ def load_package(
     if module in _COMPLETED_MODULES:
         return None
 
-    failure = _instantiate_library_classes(module, package, kdb, preloaded)
+    with _preserve_registrations(kdb.Library, preloaded):
+        failure = _instantiate_library_classes(module, package, kdb)
     registered = set(kdb.Library.library_ids()) - after - imported_ids
     if failure is not None and not registered:
         # This directory keeps its diagnostic. Another may supply the dependency.
@@ -149,13 +157,41 @@ def load_package(
     return None
 
 
-def _initializer_owner(cls: type) -> type:
-    """Find the class supplying the initializer, including an inherited one."""
-    return next(base for base in cls.__mro__ if "__init__" in vars(base))
+@contextmanager
+def _preserve_registrations(
+    library_class: Any, preloaded: dict[str, Any]
+) -> Iterator[None]:
+    """Keep a fallback constructor from replacing an adopted library.
+
+    Only the vendor knows the name it will pass to register. Two subclasses
+    can share an initializer yet choose different names, or delegate through
+    different initializers and choose the same name.
+    """
+    if not preloaded:
+        yield
+        return
+    owner = next(cls for cls in library_class.__mro__ if "register" in vars(cls))
+    register = vars(owner)["register"]
+    scan = local()
+    scan.protected = {name: handle.technologies() for name, handle in preloaded.items()}
+
+    def register_missing(library: Any, name: str) -> None:
+        technologies = getattr(scan, "protected", {}).get(name)
+        if technologies is not None and library.technologies() == technologies:
+            return
+        register(library, name)
+
+    # Scans hold _LOAD_LOCK. Other threads using KLayout register normally.
+    owner.register = register_missing
+    try:
+        yield
+    finally:
+        del scan.protected  # A vendor may retain the bound method.
+        owner.register = register
 
 
 def _instantiate_library_classes(
-    module: Any, package: str, kdb: Any, preloaded: set[type]
+    module: Any, package: str, kdb: Any
 ) -> BaseException | None:
     """Instantiate the package's ``pya.Library`` subclasses that have yet to register.
 
@@ -173,9 +209,6 @@ def _instantiate_library_classes(
     """
     prefix = f"{package}."
     failure: BaseException | None = None
-    preloaded_bases = {base for cls in preloaded for base in cls.__mro__}
-    preloaded_initializers = {_initializer_owner(cls) for cls in preloaded}
-    preloaded_initializers.difference_update(kdb.Library.__mro__)
     for value in list(vars(module).values()):
         if not isinstance(value, type) or not issubclass(value, kdb.Library):
             continue
@@ -184,16 +217,8 @@ def _instantiate_library_classes(
         origin = getattr(value, "__module__", "")
         if origin != package and not origin.startswith(prefix):
             continue
-        # An autoloaded subclass can use its base's registration constructor.
-        # Running it again through the base or another inheritor can destroy
-        # the handle. Independent constructors still need to run.
-        if (
-            value in preloaded_bases
-            or _initializer_owner(value) in preloaded_initializers
-        ):
-            continue
-        # Within this fallback, deduplicate aliases by exact class. A base and
-        # a derived export can register distinct names using the same constructor.
+        # A base and a derived export can register distinct names through the
+        # same constructor. Only an exact class match identifies a live export.
         if any(
             type(kdb.Library.library_by_id(lib_id)) is value
             for lib_id in kdb.Library.library_ids()

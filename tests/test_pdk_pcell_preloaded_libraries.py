@@ -16,19 +16,19 @@ from __future__ import annotations
 
 import importlib
 import itertools
+from concurrent.futures import ThreadPoolExecutor
 
 import klayout.db as kdb
 import pytest
 
 from klayout_tools import pdk
+from klayout_tools._pdk_pcell_registration import _preserve_registrations
 from klayout_tools.pdk_pcell import generate_pdk_pcell, list_pdk_pcells
 from test_gen_pdk_pcell import _make_install, _write_package
 
 _COUNTER = itertools.count()
 
-#: Define-only: two ``pya.Library`` subclasses, constructed by nobody. The
-#: PDK's autoload macro would construct them (sky130A's ``cells`` shape).
-_TWO_LIBRARIES = """\
+_BOX = """\
 import pya
 
 
@@ -43,8 +43,11 @@ class Box(pya.PCellDeclarationHelper):
     def produce_impl(self):
         index = self.cell.layout().layer(self.layer)
         self.cell.shapes(index).insert(pya.DBox(0.0, 0.0, 1.0, 1.0))
+"""
 
 
+# Define-only libraries that the PDK's autoload macro would construct.
+_TWO_LIBRARIES = """
 class First(pya.Library):
     def __init__(self):
         super().__init__()
@@ -64,6 +67,23 @@ class ActiveFirst(First):
 """
 
 
+_SHARED_INITIALIZER = """
+class Base(pya.Library):
+    def __init__(self):
+        super().__init__()
+        self.layout().register_pcell("Box", Box())
+        self.register(self.library_name)
+
+
+class First(Base):
+    library_name = "{first}"
+
+
+class Second(Base):
+    library_name = "{second}"
+"""
+
+
 @pytest.fixture(autouse=True)
 def _isolate(monkeypatch):
     """Resolution is by explicit ``root`` here; keep the host's out of it."""
@@ -73,7 +93,7 @@ def _isolate(monkeypatch):
     monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
 
 
-@pytest.fixture(params=["First", "ActiveFirst"])
+@pytest.fixture(params=["First", "ActiveFirst", "shared-initializer"])
 def preloaded_first(tmp_path, monkeypatch, request):
     """``(root, first, second, handle)``: only the first library is constructed.
 
@@ -84,12 +104,24 @@ def preloaded_first(tmp_path, monkeypatch, request):
     variant_dir = _make_install(root, "sky130A")
     n = next(_COUNTER)
     package, first, second = f"twolibs_{n}", f"two_first_{n}", f"two_second_{n}"
-    package_dir = _write_package(
-        variant_dir, package, _TWO_LIBRARIES.format(first=first, second=second)
-    )
+    if request.param == "shared-initializer":
+        package_dir = _write_package(
+            variant_dir, package, "from .libs import First, Second\n"
+        )
+        (package_dir / "libs.py").write_text(
+            _BOX + _SHARED_INITIALIZER.format(first=first, second=second)
+        )
+        preload = "First"
+    else:
+        package_dir = _write_package(
+            variant_dir,
+            package,
+            _BOX + _TWO_LIBRARIES.format(first=first, second=second),
+        )
+        preload = request.param
     monkeypatch.syspath_prepend(str(package_dir.parent))
     module = importlib.import_module(package)
-    getattr(module, request.param)()  # The autoload macro leaves Second alone.
+    getattr(module, preload)()  # The autoload macro leaves Second alone.
     handle = kdb.Library.library_by_name(first)
     assert handle is not None
     assert kdb.Library.library_by_name(second) is None
@@ -133,3 +165,31 @@ def test_either_library_generates_and_the_preloaded_handle_survives(
     assert report["pdk_pcell"]["library"] == library
     assert kdb.Library.library_by_name(first) is handle
     assert kdb.Library.library_by_name(second) is not None
+    assert handle.layout().pcell_names() == ["Box"]
+
+
+def test_registration_guard_is_scoped_to_the_scan_thread_and_technology():
+    name = f"scoped_lib_{next(_COUNTER)}"
+    preloaded = kdb.Library()
+    preloaded.register(name)
+    original_register = kdb.Library.register
+    later = kdb.Library()
+
+    with pytest.raises(RuntimeError, match="vendor error"):
+        with _preserve_registrations(kdb.Library, {name: preloaded}):
+            register_later = later.register
+            specific = kdb.Library()
+            specific.add_technology("test-tech")
+            specific.register(name)
+            assert kdb.Library.library_by_name(name, "test-tech") is specific
+            assert kdb.Library.library_by_name(name) is preloaded
+
+            external = kdb.Library()
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                worker.submit(external.register, name).result()
+            assert kdb.Library.library_by_name(name) is external
+            raise RuntimeError("vendor error")
+
+    assert kdb.Library.register is original_register
+    register_later(name)
+    assert kdb.Library.library_by_name(name) is later
