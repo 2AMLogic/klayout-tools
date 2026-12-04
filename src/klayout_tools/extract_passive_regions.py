@@ -68,6 +68,9 @@ from .extract_split_terminal import (
 if TYPE_CHECKING:
     import klayout.db as kdb
 
+    from .decks import DiodeDevice
+    from .decks.extraction_resistor_well import ResistorWell
+
 
 def _sever_terminal_enclosure_bands(
     layout: kdb.Layout,
@@ -353,3 +356,56 @@ def _diode_terminal_region(
     for excluded in excludes:
         region = region - _region(layout, top_cell, excluded)
     return region
+
+
+def diode_junction_regions(
+    layout: kdb.Layout, top_cell: kdb.Cell, diode: DiodeDevice
+) -> tuple[kdb.Region, kdb.Region]:
+    marker = _region(layout, top_cell, diode.marker)
+    anode = _diode_terminal_region(
+        layout,
+        top_cell,
+        marker,
+        diode.anode,
+        diode.anode_requires,
+        diode.anode_excludes,
+    )
+    cathode = _diode_terminal_region(
+        layout,
+        top_cell,
+        marker,
+        diode.cathode,
+        diode.cathode_requires,
+        diode.cathode_excludes,
+    )
+    if diode.cathode_well is not None and not cathode.is_empty():
+        # The N+ pickups select the marked well island. Its overlap with
+        # each separate anode sets A/P even when either bus has no contacts.
+        well = _region(layout, top_cell, diode.cathode_well.layer)
+        cathode = (well & marker).merged().interacting(cathode)
+        anode = anode & cathode
+    return anode, cathode
+
+
+def connect_diode_terminals(
+    l2n: kdb.LayoutToNetlist,
+    diodes: list[tuple[DiodeDevice, kdb.Region, kdb.Region]],
+    deck: ExtractionDeck,
+    contact: kdb.Region,
+    nwell: kdb.Region,
+    wells: dict[ResistorWell, tuple[kdb.Region, kdb.Region]],
+) -> None:
+    for diode, anode, cathode in diodes:
+        for layer, region, well in (
+            (diode.anode, anode, None),
+            (diode.cathode, cathode, diode.cathode_well),
+        ):
+            if well is not None:
+                conductor, _tap = wells[well]
+                l2n.connect(region, conductor)
+            elif layer is None:
+                l2n.connect_global(region, deck.substrate_net)
+            elif layer == deck.nwell:
+                l2n.connect(region, nwell)
+            else:
+                l2n.connect(region, contact)

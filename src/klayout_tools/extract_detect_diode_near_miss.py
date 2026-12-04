@@ -302,7 +302,9 @@ def _collect_diode_near_miss_warnings(
     unrecognised = [
         (diode, anode, cathode)
         for diode, anode, cathode in diode_terminals
-        if (anode & cathode).is_empty()
+        # This diagnostic tests coincident predicates. A lateral diode's
+        # anode and its N+ pickup deliberately occupy different COMP fingers.
+        if diode.cathode_well is None and (anode & cathode).is_empty()
     ]
     if not unrecognised:
         return []

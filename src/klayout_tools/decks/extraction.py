@@ -995,10 +995,9 @@ class ExtractionDeck:
             layers.update(diode.anode_excludes)
             layers.update(diode.cathode_requires)
             layers.update(diode.cathode_excludes)
-            if diode.anode is not None:
-                layers.add(diode.anode)
-            if diode.cathode is not None:
-                layers.add(diode.cathode)
+            layers.update(filter(None, (diode.anode, diode.cathode)))
+            if diode.cathode_well is not None:
+                layers.update(diode.cathode_well.layers())
         for mos_capacitor in self.mos_capacitors:
             layers.add(mos_capacitor.marker)
             layers.add(mos_capacitor.implant)
@@ -2124,25 +2123,11 @@ class DiodeDevice:
     consumed by ``extract.py``'s ``kdb.DeviceExtractorDiode`` wiring -- the
     diode sibling of :class:`BipolarDevice`.
 
-    A junction diode is an ordinary doped-diffusion/well overlap the PDK
-    marks with a dedicated device-recognition layer, exactly like a vertical
-    BJT: without this declaration that geometry is either dropped from the
-    netlist entirely (nothing recognises it) or, worse, silently merged into
-    surrounding interconnect -- so any diode-based ESD clamp is unverifiable
-    by ``klt lvs``. This is the device-recognition analogue of
-    :class:`ExtractionDeck`'s ``nfet_class``/``pfet_class`` MOS wiring,
-    driving KLayout's native ``klayout.db.DeviceExtractorDiode``: the
-    recognised device is the **geometric overlap** of the two terminal
-    regions, and its extracted parameters are that overlap's area ``A``
-    (square micrometres) and perimeter ``P`` (micrometres) -- reported as
-    ``params.area_um2``/``params.perimeter_um`` in the JSON response.
-
-    Deliberately *not* modelled (issue #542's own "Non-goals"): the device's
-    saturation-current/area-scaling I-V model. A recognised diode is emitted
-    as a schematic-equivalent ``D`` card whose model token is this entry's
-    ``name``, the same fidelity level the MOS/BJT recognisers already
-    provide -- a consumer simulating the netlist supplies a matching
-    ``.model``.
+    The PDK marker identifies a discrete diode for LVS. KLayout measures
+    the overlap of the junction regions and reports area ``A`` (µm²) and
+    perimeter ``P`` (µm) as ``params.area_um2`` and ``params.perimeter_um``.
+    Extraction writes a ``D`` card for ``name``. The circuit simulator
+    supplies the corresponding current-voltage model.
 
     Geometry (all layer fields are ``(layer, datatype)`` pairs, matching the
     layout's own GDS numbering):
@@ -2208,6 +2193,11 @@ class DiodeDevice:
     contact/metal routing to the diffusion names it. This mirrors the
     bipolar block's fixed base->``nwell`` / emitter->``contact`` wiring.
 
+    For a lateral Schottky diode, ``cathode`` selects the pickup fingers
+    and ``cathode_well`` declares their common well conductor. The marked
+    well containing a pickup overlaps each anode finger. This measures the
+    anode junction and lets the well reach metal through its own taps.
+
     ``name`` is the extracted ``DeviceClassDiode`` device class
     (``devices[].class`` in the JSON response, the model token on the
     written ``D`` card, and one of the values
@@ -2233,3 +2223,4 @@ class DiodeDevice:
     cathode_requires: tuple[tuple[int, int], ...] = ()
     cathode_excludes: tuple[tuple[int, int], ...] = ()
     provenance: RuleProvenance | None = None
+    cathode_well: ResistorWell | None = None
