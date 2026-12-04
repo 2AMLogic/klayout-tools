@@ -258,15 +258,13 @@ def test_gf180mcu_bipolar_provenance_cites_drm_bjt_mark_layer():
 
 
 def test_gf180mcu_diode_provenance_cites_lvs_deck():
-    """Both of gf180mcu's curated junction-diode entries carry a
-    `provenance` citing the real `diode_extraction.lvs` device-class name
-    their recognition geometry was transcribed from (issue #904)."""
-    by_name = {d.name: d for d in GF180MCU_DECK.diodes}
-    assert set(by_name) == {"diode_nd2ps_06v0", "diode_pd2nw_06v0"}
-
+    """The diodes cite the foundry extraction rule for their class."""
+    assert {d.name: d.provenance.rule_id for d in GF180MCU_DECK.diodes} == {
+        "diode_nd2ps_06v0": "gf180mcu_fd_pr__diode_nd2ps_06v0",
+        "diode_pd2nw_06v0": "gf180mcu_fd_pr__diode_pd2nw_06v0",
+        "sc_diode": "sc_diode",
+    }
     for diode in GF180MCU_DECK.diodes:
-        assert diode.provenance is not None
-        assert diode.provenance.rule_id == f"gf180mcu_fd_pr__{diode.name}"
         assert (
             diode.provenance.source_repo
             == "google/globalfoundries-pdk-libs-gf180mcu_fd_pv"
@@ -1361,6 +1359,7 @@ _GOLDEN_PAIR_TESTED_RULE_IDS: dict[str, frozenset[str]] = {
             "BJT.3",
             "gf180mcu_fd_pr__diode_nd2ps_06v0",
             "gf180mcu_fd_pr__diode_pd2nw_06v0",
+            "sc_diode",  # test_extract_gf180mcu_sc_diode.py
         }
     ),
 }
