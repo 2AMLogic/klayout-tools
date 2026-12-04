@@ -16,7 +16,7 @@ import pytest
 
 from klayout_tools.cli import main
 from klayout_tools.gen_compose import _ORIENTATION_KDB_ARGS, GenComposeError, compose
-from klayout_tools.gen_compose_compact import compute_compact_targets
+from klayout_tools.gen_compose_compact import compute_compact_offsets
 from test_gen_compose import (
     _composed_li1_boxes_um,
     _library_cell_ports,
@@ -165,28 +165,32 @@ def _assert_each_close(actual, expected):
 
 
 # --------------------------------------------------------------------------- #
-# compute_compact_targets() -- pure placement math
+# compute_compact_offsets() -- pure placement math
 # --------------------------------------------------------------------------- #
 
 
-def test_compute_compact_targets_stacks_short_blocks_beside_the_tall_one():
-    targets = compute_compact_targets(["A", "B", "T"], _mixed_bboxes(), SPACING_UM)
+def test_compute_compact_offsets_stacks_short_blocks_beside_the_tall_one():
+    offsets = compute_compact_offsets(
+        ["A", "B", "T"], _mixed_bboxes(), SPACING_UM, 0.001
+    )
     # T's 80 um is the column height; A (36) + gap (4) + B (36) = 76 fits
     # beside it, and the 60 um column sits 4 um west of T.
-    assert targets == ABT_OFFSETS
+    assert offsets == ABT_OFFSETS
 
 
-def test_compute_compact_targets_takes_the_first_column_with_room():
+def test_compute_compact_offsets_takes_the_first_column_with_room():
     # B fits under A even though T opened a second column in between: a
     # first-fit, not a "new column and never look back" fill.
-    targets = compute_compact_targets(["A", "T", "B"], _mixed_bboxes(), SPACING_UM)
-    assert targets == ABT_OFFSETS
+    offsets = compute_compact_offsets(
+        ["A", "T", "B"], _mixed_bboxes(), SPACING_UM, 0.001
+    )
+    assert offsets == ABT_OFFSETS
 
 
-def test_compute_compact_targets_is_deterministic_and_follows_the_declared_order():
+def test_compute_compact_offsets_is_deterministic_and_follows_the_declared_order():
     bboxes = _mixed_bboxes()
-    first = compute_compact_targets(["T", "B", "A"], bboxes, SPACING_UM)
-    assert first == compute_compact_targets(["T", "B", "A"], bboxes, SPACING_UM)
+    first = compute_compact_offsets(["T", "B", "A"], bboxes, SPACING_UM, 0.001)
+    assert first == compute_compact_offsets(["T", "B", "A"], bboxes, SPACING_UM, 0.001)
     # T leads, so T's 40 um column is first and the A/B column sits 44 um east.
     assert first == {
         "T": {"x": 0.0, "y": 0.0},
@@ -195,16 +199,16 @@ def test_compute_compact_targets_is_deterministic_and_follows_the_declared_order
     }
 
 
-def test_compute_compact_targets_zero_spacing_lets_footprints_touch():
-    targets = compute_compact_targets(["A", "B", "T"], _mixed_bboxes(), 0.0)
-    assert targets == {
+def test_compute_compact_offsets_zero_spacing_lets_footprints_touch():
+    offsets = compute_compact_offsets(["A", "B", "T"], _mixed_bboxes(), 0.0, 0.001)
+    assert offsets == {
         "A": {"x": 0.0, "y": 0.0},
         "B": {"x": 0.0, "y": 36.0},
         "T": {"x": 60.0, "y": 0.0},
     }
 
 
-def test_compute_compact_targets_sums_decimal_edges_exactly():
+def test_compute_compact_offsets_sums_decimal_edges_exactly():
     # a spans y 0.1..0.3: its height is exactly 0.2 um, but 0.3 - 0.1 in
     # binary floats is 0.19999999999999998. Under zero spacing b's lower
     # edge must land on a's *exact* upper edge -- a hair lower is a
@@ -214,13 +218,21 @@ def test_compute_compact_targets_sums_decimal_edges_exactly():
         "b": _box(0, 0, 0.3, 0.2),
         "c": _box(0, 0, 0.1, 0.5),
     }
-    targets = compute_compact_targets(["a", "b", "c"], bboxes, 0.0)
-    assert str(targets["b"]["y"]) == "0.2"
-    assert targets == {
-        "a": {"x": 0.0, "y": 0.0},
+    offsets = compute_compact_offsets(["a", "b", "c"], bboxes, 0.0, 0.001)
+    assert str(offsets["b"]["y"]) == "0.2"
+    assert offsets == {
+        "a": {"x": 0.0, "y": -0.1},
         "b": {"x": 0.0, "y": 0.2},
         "c": {"x": 0.3, "y": 0.0},
     }
+
+
+def test_compute_compact_offsets_encloses_off_grid_declarations():
+    # A's x spans -0.2..1.2 nm. Its enclosing grid box is -1..2 nm, so
+    # placing B beside it with a 0.4 nm gap uses the next grid line at 4 nm.
+    boxes = {"a": _box(-0.0002, 0, 0.0012, 1), "b": _box(0, 0, 1, 1)}
+    offsets = compute_compact_offsets(["a", "b"], boxes, 0.0004, 0.001)
+    assert offsets == {"a": {"x": 0.001, "y": 0.0}, "b": {"x": 0.004, "y": 0.0}}
 
 
 # --------------------------------------------------------------------------- #

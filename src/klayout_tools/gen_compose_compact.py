@@ -1,104 +1,79 @@
-"""Compact column placement for ``klt gen-compose`` (#8880).
-
-:func:`compute_compact_targets` derives deterministic ``bbox_um`` lower-left
-targets for a mixed-size set of blocks from their oriented footprints and the
-declared ``placement.spacing_um`` alone -- no caller-declared origins. The
-offsets themselves stay in :func:`klayout_tools.gen_compose.compose`, which
-feeds the targets through the same ``resolve_bbox_target_offsets`` anchor
-``"row"`` uses between neighbours, so the existing GDS, report, routing and
-placement-gate paths are untouched.
-"""
+"""First-fit column placement on the composed GDS database grid (#8880)."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from fractions import Fraction
+from math import ceil, floor, inf, nextafter
 
 
-def _decimal_um(value: float) -> Fraction:
-    """``value`` as an exact decimal -- the way the placement gate reads one.
+@dataclass(frozen=True)
+class _Span:
+    """One axis of an oriented footprint, in decimal micrometres."""
 
-    Request dimensions are decimal micrometres, and ``float`` arithmetic on
-    their sums lands a few ulps either side of the exact edge (``0.3 - 0.1``
-    is ``0.19999999999999998``). Under ``spacing_um: 0`` an edge that lands
-    low is a positive-area intersection for ``options.check_placement``, so
-    the targets are summed exactly and converted to ``float`` only at the
-    end: a short decimal's nearest float prints back as that same decimal,
-    which is what the gate re-reads.
-    """
-    return Fraction(str(value))
+    lower: Fraction
+    upper: Fraction
+
+    @classmethod
+    def from_bbox(cls, bbox: dict[str, float], axis: str) -> _Span:
+        return cls(Fraction(str(bbox[axis + "0"])), Fraction(str(bbox[axis + "1"])))
+
+    def place(self, start: int, dbu: Fraction) -> tuple[float, int]:
+        """Return the replayable offset in µm and the enclosing end in grid units."""
+        translation = (start - floor(self.lower / dbu)) * dbu
+        offset = float(translation)
+        # An unusual DBU (e.g. 1/3000 µm) can require more decimal digits
+        # than a JSON float carries. Round toward the free side so replay
+        # stays inside the reserved start. The writer rounds to the same DBU.
+        if Fraction(str(offset)) < translation:
+            offset = nextafter(offset, inf)
+        return offset, ceil((self.upper + Fraction(str(offset))) / dbu)
 
 
-def _extent_um(bbox_um: dict[str, float], axis: str) -> Fraction:
-    return _decimal_um(bbox_um[f"{axis}1"]) - _decimal_um(bbox_um[f"{axis}0"])
-
-
-def compute_compact_targets(
+def compute_compact_offsets(
     order: list[str],
     bboxes_um: dict[str, dict[str, float]],
     spacing_um: float,
+    dbu_um: float,
 ) -> dict[str, dict[str, float]]:
-    """Compute the ``bbox_um`` lower-left target of every block for
-    ``placement.strategy: "compact"`` (#8880).
+    """Pack outward-rounded footprints with at least the requested clearance.
 
-    Blocks are stacked into columns in ``placement.order``: each one goes to
-    the first column with vertical room for it, opening a new column only
-    when none has. A column's height is the tallest oriented footprint in the
-    request, so every block fits a column of its own and the column count is
-    bounded by the block count. Once columns are assigned each is as wide as
-    its widest block, and columns sit ``spacing_um`` apart along ``x``
-    exactly as blocks in a column sit ``spacing_um`` apart along ``y``.
-
-    The result is deterministic -- the same request always yields the same
-    targets -- and every pair of footprints is separated by at least
-    ``spacing_um`` on one axis. It is a heuristic, not a minimum-area
-    packing: nothing rotates a block or chooses an outline.
-
-    ``bboxes_um`` maps every block ``id`` in ``order`` to its own oriented
-    (pre-translation) ``bbox_um`` -- the same dict ``compute_row_offsets``
-    reads. Returns a dict mapping each ``id`` in ``order`` to its
-    ``{"x": float, "y": float}`` target, the shape ``resolve_bbox_target_offsets``
-    consumes.
+    Each block takes the first column with vertical room up to the tallest
+    footprint. Column widths follow their widest block. Place translations
+    on the output grid and reserve space through the emitted decimal edge.
     """
-    gap = _decimal_um(spacing_um)
-    widths = {block_id: _extent_um(bboxes_um[block_id], "x") for block_id in order}
-    heights = {block_id: _extent_um(bboxes_um[block_id], "y") for block_id in order}
-    column_height = max(heights.values())
+    dbu = Fraction(str(dbu_um))
+    gap = ceil(Fraction(str(spacing_um)) / dbu)
+    y_spans = {k: _Span.from_bbox(bboxes_um[k], "y") for k in order}
+    at_bottom = {k: span.place(0, dbu) for k, span in y_spans.items()}
+    column_height = max(top for _, top in at_bottom.values())
     columns: list[list[str]] = []
-    cursors: list[Fraction] = []  # lower-left y of the next footprint per column
-    targets: dict[str, dict[str, float]] = {}
-    for block_id in order:
-        height = heights[block_id]
-        index = next(
-            (i for i, y in enumerate(cursors) if y + height <= column_height), None
-        )
-        if index is None:
+    cursors: list[int] = []
+    offsets = {}
+    for name in order:
+        span = y_spans[name]
+        last_start = column_height - ceil((span.upper - span.lower) / dbu)
+        for index in range(len(columns)):
+            if cursors[index] > last_start:
+                continue
+            dy, top = span.place(cursors[index], dbu)
+            if top <= column_height:
+                break
+        else:
             index = len(columns)
             columns.append([])
-            cursors.append(Fraction(0))
-        columns[index].append(block_id)
-        targets[block_id] = {"x": 0.0, "y": float(cursors[index])}
-        cursors[index] += height + gap
-    column_x = Fraction(0)
+            cursors.append(0)
+            dy, top = at_bottom[name]
+        columns[index].append(name)
+        cursors[index] = top + gap
+        offsets[name] = {"x": 0.0, "y": dy}
+
+    column_x = 0
     for column in columns:
-        for block_id in column:
-            targets[block_id]["x"] = float(column_x)
-        column_x += max(widths[block_id] for block_id in column) + gap
-    return targets
-
-
-def resolve_placement_targets(
-    strategy: str,
-    order: list[str],
-    bboxes_um: dict[str, dict[str, float]],
-    spacing_um: float,
-    declared_targets: dict[str, dict[str, float]] | None,
-) -> dict[str, dict[str, float]] | None:
-    """The bbox-corner targets a placement anchors on.
-
-    ``"compact"`` declares none: its column targets are computed here. Every
-    other strategy gets ``declared_targets`` back unchanged -- the caller's
-    ``placement.target_bbox_um`` under ``"explicit"``, else ``None``.
-    """
-    if strategy == "compact":
-        return compute_compact_targets(order, bboxes_um, spacing_um)
-    return declared_targets
+        right = column_x
+        for name in column:
+            dx, end = _Span.from_bbox(bboxes_um[name], "x").place(column_x, dbu)
+            offsets[name]["x"] = dx
+            right = max(right, end)
+        column_x = right + gap
+    return offsets

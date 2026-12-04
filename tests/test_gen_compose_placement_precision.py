@@ -7,7 +7,20 @@ import pytest
 from klayout_tools.cli import main
 from klayout_tools.gen_compose import check_placement_overlap
 from test_gen_compose import _isolate as _isolate
+from test_gen_compose import _write_library_gds, _write_offset_origin_library_gds
 from test_gen_compose import pdk_root as pdk_root
+from test_gen_compose_compact import (
+    _compact,
+    _instance_transforms,
+    _mixed_blocks,
+    _offsets,
+    _placement,
+    _read_top,
+    _request,
+    _run_cli,
+)
+from test_gen_compose_dbu import _write_place_and_route_style_gds
+from test_gen_compose_dbu import both_pdk_root as both_pdk_root
 from test_gen_compose_placement_gate import _gate_block
 
 
@@ -119,3 +132,132 @@ def test_growth_threshold_is_inclusive_on_each_edge(edge, sign):
 
     assert check(0.0001) == []
     assert len(check(0.00010001)) == 1
+
+
+@pytest.mark.parametrize(
+    "variant,expected_dbu,spacing,steps",
+    [
+        ("sky130A", 0.0005, 0.0004, 1),
+        ("gf180mcuD", 0.001, 0.0004, 1),
+        ("sky130A", 0.0005, 0.0011, 3),
+        ("gf180mcuD", 0.001, 0.0011, 2),
+    ],
+)
+def test_compact_subgrid_clearance_in_written_instances(
+    tmp_path, both_pdk_root, capsys, variant, expected_dbu, spacing, steps
+):
+    # A and B stack beside T. The finest input and the PDK-required output
+    # differ for gf180, so only the actual writer's grid works for both.
+    blocks = []
+    for name, height, dbu in [("a", 1, 0.001), ("b", 1, 0.0005), ("t", 3, 0.001)]:
+        gds = _write_place_and_route_style_gds(
+            tmp_path / f"{name}.gds", name, 1, height, dbu
+        )
+        blocks.extend(_mixed_blocks(gds, [name]))
+    output = tmp_path / "compact.gds"
+    request = _request(
+        both_pdk_root,
+        blocks,
+        _compact(["a", "b", "t"], spacing),
+        output,
+        options={"check_placement": True},
+    )
+    request["pdk"]["variant"] = variant
+    _run_cli(tmp_path, capsys, request, "compact")
+
+    layout, top = _read_top(output)
+    boxes = {inst.cell.name: inst.bbox() for inst in top.each_inst()}
+    assert layout.dbu == expected_dbu
+    assert boxes["b__b"].bottom - boxes["a__a"].top == steps
+    assert boxes["t__t"].left - max(boxes[k].right for k in ("a__a", "b__b")) == steps
+
+
+@pytest.mark.parametrize("axis", ["x", "y"])
+def test_compact_abutting_integer_dbu_edges(tmp_path, pdk_root, capsys, axis):
+    sizes = dict(zip("abcd", [(w, 1) for w in (1.001, 1.025, 1.027, 1)], strict=True))
+    if axis == "y":
+        sizes = {name: (h, w) for name, (w, h) in sizes.items()}
+        sizes["t"] = (1, 5)
+    gds = _write_library_gds(tmp_path / "library.gds", sizes)
+    output = tmp_path / "compact.gds"
+    req = _request(
+        pdk_root,
+        _mixed_blocks(gds, sizes),
+        _compact(sizes, 0),
+        output,
+        options={"check_placement": True},
+    )
+    compact = _run_cli(tmp_path, capsys, req, "compact")
+    assert [_offsets(compact)[k][axis] for k in "abcd"] == [0, 1.001, 2.026, 3.053]
+    _, top = _read_top(output)
+    boxes = {inst.cell.name: inst.bbox() for inst in top.each_inst()}
+    reported = {b["id"]: b["bbox_um"] for b in compact["blocks"]}
+    for first, second in zip("abc", "bcd", strict=True):
+        assert reported[first][axis + "1"] == reported[second][axis + "0"]
+        a, b = boxes[f"{first}__{first}"], boxes[f"{second}__{second}"]
+        assert (a.right == b.left) if axis == "x" else (a.top == b.bottom)
+
+
+@pytest.mark.parametrize("axis", ["x", "y"])
+def test_compact_offset_from_nonzero_corner_replays_through_strict_gate(
+    tmp_path, pdk_root, capsys, axis
+):
+    cells = {"a": (0, 0, 0.1, 1), "b": (0.4, 0, 1, 1)}
+    if axis == "y":
+        cells = {name: (y, x, h, w) for name, (x, y, w, h) in cells.items()}
+        cells["t"] = (0, 0, 1, 2)
+    gds = _write_offset_origin_library_gds(tmp_path / "library.gds", cells)
+    output = tmp_path / "compact.gds"
+    request = _request(
+        pdk_root,
+        _mixed_blocks(gds, cells),
+        _compact(cells, 0),
+        output,
+        options={"check_placement": True},
+    )
+    compact = _run_cli(tmp_path, capsys, request, "compact")
+    origins = _offsets(compact)
+    request["placement"] = {
+        "strategy": "explicit",
+        "order": list(cells),
+        "origins_um": origins,
+    }
+    replay_output = tmp_path / "replay.gds"
+    request["options"]["output"] = str(replay_output)
+    replay = _run_cli(tmp_path, capsys, request, "replay")
+    assert origins["b"][axis] == -0.3
+    assert _placement(compact) == _placement(replay)
+    assert _instance_transforms(output) == _instance_transforms(replay_output)
+
+
+def test_compact_replays_with_nonterminating_grid_pitch(tmp_path, pdk_root, capsys):
+    import klayout.db as kdb
+
+    layout = kdb.Layout()
+    layout.dbu = 1 / 3000
+    bounds = {"a": (-4, 3), "b": (-10, -1), "c": (-3, 5)}
+    for name, (left, right) in bounds.items():
+        layout.create_cell(name).shapes(layout.layer(34, 0)).insert(
+            kdb.Box(left, 0, right, 3)
+        )
+    lib = tmp_path / "library.gds"
+    layout.write(str(lib))
+    output = tmp_path / "compact.gds"
+    request = _request(
+        pdk_root,
+        _mixed_blocks(str(lib), bounds),
+        _compact(bounds, 0),
+        output,
+        options={"check_placement": True},
+    )
+    compact = _run_cli(tmp_path, capsys, request, "compact")
+    request["placement"] = {
+        "strategy": "explicit",
+        "order": list(bounds),
+        "origins_um": _offsets(compact),
+    }
+    replay_output = tmp_path / "replay.gds"
+    request["options"]["output"] = str(replay_output)
+    replay = _run_cli(tmp_path, capsys, request, "replay")
+    assert _placement(compact) == _placement(replay)
+    assert _instance_transforms(output) == _instance_transforms(replay_output)

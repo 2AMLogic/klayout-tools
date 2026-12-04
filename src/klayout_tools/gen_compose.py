@@ -184,6 +184,7 @@ from __future__ import annotations
 import math
 import os
 from collections.abc import Callable, Mapping
+from fractions import Fraction
 from functools import cache, partial
 from typing import Any
 
@@ -228,7 +229,7 @@ from .gen_compose_base import (
     _port_has_geometry as _port_has_geometry,
 )
 from .gen_compose_boundary import draw_pins_and_boundary, parse_boundary
-from .gen_compose_compact import resolve_placement_targets
+from .gen_compose_compact import compute_compact_offsets
 from .gen_compose_dbu import DbuReconcileError, reconcile_block_dbu
 from .gen_compose_derived_frame import add_composed_frames as _framed
 from .gen_compose_draw import (
@@ -242,6 +243,7 @@ from .gen_compose_footprints import _bbox_contains, check_composed_footprints
 from .gen_compose_footprints import (
     check_placement_overlap as check_placement_overlap,
 )
+from .gen_compose_footprints import translate_bbox as translate_bbox
 from .gen_compose_ladder_floors import (
     _resolve_intermediate_landing_pad_sizes as _resolve_intermediate_landing_pad_sizes,
 )
@@ -491,18 +493,25 @@ def resolve_bbox_target_offsets(
     }
 
 
-def _resolve_explicit_placement_offsets(
+def _placement_offsets(
+    strategy: str,
     order: list[str],
     bboxes_um: dict[str, dict[str, float]],
+    spacing_um: float,
     origins_um: dict[str, dict[str, float]] | None,
     target_bbox_um: dict[str, dict[str, float]] | None,
+    array_params: dict[str, Any] | None,
+    drawing_dbu: Callable[[], float],
 ) -> dict[str, dict[str, float]]:
-    """Dispatch ``strategy: "explicit"``'s offset resolution to whichever
-    placement source was declared.
-
-    Exactly one of ``origins_um``/``target_bbox_um`` is non-``None`` here --
-    :func:`_parse_placement`'s exactly-one-of check guarantees it (#2410).
-    """
+    """Resolve the validated strategy to the translations used by the writer."""
+    if strategy == "compact":
+        return compute_compact_offsets(order, bboxes_um, spacing_um, drawing_dbu())
+    if strategy == "row":
+        return compute_row_offsets(order, bboxes_um, spacing_um)
+    if strategy == "array":
+        assert array_params is not None
+        # The instance array vectors place the remaining tiles relative to this one.
+        return {order[0]: dict(array_params["origin_um"])}
     if origins_um is not None:
         return resolve_explicit_offsets(order, origins_um)
     assert target_bbox_um is not None
@@ -541,17 +550,6 @@ def array_placement_bbox_um(
         "y0": bbox_um["y0"] + origin["y"],
         "x1": bbox_um["x1"] + origin["x"] + (cols - 1) * col_pitch_um,
         "y1": bbox_um["y1"] + origin["y"] + (rows - 1) * row_pitch_um,
-    }
-
-
-def translate_bbox(
-    bbox_um: dict[str, float], offset_um: dict[str, float]
-) -> dict[str, float]:
-    return {
-        "x0": bbox_um["x0"] + offset_um["x"],
-        "y0": bbox_um["y0"] + offset_um["y"],
-        "x1": bbox_um["x1"] + offset_um["x"],
-        "y1": bbox_um["y1"] + offset_um["y"],
     }
 
 
@@ -983,12 +981,9 @@ def _block_cell_name_source(block: dict[str, Any]) -> str:
 def read_cell_bbox_um(gds_path: str, cell_name: str, where: str) -> dict[str, float]:
     """Read one existing cell's bounding box straight out of its stream (#1189).
 
-    Returns ``{"x0", "y0", "x1", "y1"}`` -- this module's (and ``klt gen``'s)
-    own bbox convention -- from ``kdb.Cell.dbbox()``, which reports the same
-    box ``klt cells`` does under its ``{left, bottom, right, top}`` field
-    names. Doing the translation *here* is the point: a caller placing a PDK
-    library cell should never have to re-key one tool's bbox report into
-    another tool's field names by hand.
+    Convert the stream's integer bbox edges to decimal micrometres and return
+    them under the ``{x0, y0, x1, y1}`` keys used by compose and ``klt gen``.
+    This is the box ``klt cells`` reports under ``{left, bottom, right, top}``.
 
     Used only for a ``blocks[].cell`` entry that declares no ``bbox_um`` of
     its own. A ``generator_report`` block's placement math is still never
@@ -1021,18 +1016,21 @@ def read_cell_bbox_um(gds_path: str, cell_name: str, where: str) -> dict[str, fl
             f"available: {shown}{suffix}"
         )
 
-    dbbox = cell.dbbox()
-    if dbbox.empty():
+    bbox = cell.bbox()
+    if bbox.empty():
         raise GenComposeError(
             f"{where}: cell '{cell_name}' in '{gds_path}' draws no geometry, so "
             "its bounding box cannot be read from the stream -- declare "
             "cell.bbox_um explicitly"
         )
+    # Convert integer edges once using the stream's decimal unit. A binary
+    # product from dbbox() can look like a real sub-grid extension to the gate.
+    dbu = Fraction(str(layout.dbu))
     return {
-        "x0": dbbox.left,
-        "y0": dbbox.bottom,
-        "x1": dbbox.right,
-        "y1": dbbox.top,
+        "x0": float(bbox.left * dbu),
+        "y0": float(bbox.bottom * dbu),
+        "x1": float(bbox.right * dbu),
+        "y1": float(bbox.top * dbu),
     }
 
 
@@ -2994,23 +2992,28 @@ def compose(
     if output_dir and not os.path.isdir(output_dir):
         raise GenComposeError(f"output directory does not exist: {output_dir}")
 
+    required_dbu = required_stream_dbu(pdk_info)
+
+    def _block_dbu(block_id: str) -> float:
+        layout, _ = _load_block_cell(block_id, blocks[block_id])
+        return float(layout.dbu)
+
+    @cache
+    def _drawing_dbu() -> float:
+        # Use the writer's grid for compact placement and routed geometry.
+        return required_dbu or min(_block_dbu(block_id) for block_id in order)
+
     bboxes_um = {block_id: block["bbox_um"] for block_id, block in blocks.items()}
-    target_bbox_um = resolve_placement_targets(
-        strategy, order, bboxes_um, spacing_um, target_bbox_um
+    offsets_um = _placement_offsets(
+        strategy,
+        order,
+        bboxes_um,
+        spacing_um,
+        origins_um,
+        target_bbox_um,
+        array_params,
+        _drawing_dbu,
     )
-    if strategy == "row":
-        offsets_um = compute_row_offsets(order, bboxes_um, spacing_um)
-    elif strategy == "array":
-        assert array_params is not None  # guaranteed by _parse_placement for "array"
-        # The single blocks[] entry's own offset_um is the base (row 0, col 0)
-        # tile's origin -- every other tile is expressed only via the
-        # kdb.CellInstArray row/column vectors _write_composed_gds emits, not
-        # as a separate offsets_um entry (#1053; see the module docstring).
-        offsets_um = {order[0]: dict(array_params["origin_um"])}
-    else:
-        offsets_um = _resolve_explicit_placement_offsets(
-            order, bboxes_um, origins_um, target_bbox_um
-        )
 
     if strategy == "array":
         assert array_params is not None
@@ -3338,18 +3341,6 @@ def compose(
 
             _override_geometry_fetchers[layer] = _fetch
         return _override_geometry_fetchers[layer]
-
-    required_dbu = required_stream_dbu(pdk_info)
-
-    @cache
-    def _block_dbu(block_id: str) -> float:
-        layout, _ = _load_block_cell(block_id, blocks[block_id])
-        return float(layout.dbu)
-
-    @cache
-    def _drawing_dbu() -> float:
-        # Snap landing pads and their block geometry on the writer's grid.
-        return required_dbu or min(_block_dbu(block_id) for block_id in order)
 
     def _leg_regions(
         points: list[tuple[float, float]],
