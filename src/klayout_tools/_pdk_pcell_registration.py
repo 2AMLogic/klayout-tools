@@ -94,11 +94,14 @@ def load_package(
         return PackageLoad(None, set())
 
     own_module = _resolved_from(module, package, lib_dir)
-    adopted = _registered_libraries(package, kdb) if own_module else set()
-    if adopted:
-        # Registered before this scan, so the name diff cannot see it.
-        _COMPLETED_MODULES.add(module)
-        return PackageLoad(None, adopted)
+    registered_names = _registered_libraries(module, kdb)
+    if registered_names:
+        # Even when a copy is scanned first, the cached module has already
+        # registered. Leave its names for the owning directory to adopt.
+        if own_module:
+            _COMPLETED_MODULES.add(module)
+            return PackageLoad(None, registered_names)
+        return PackageLoad(None, set())
 
     failure = _instantiate_library_classes(module, package, kdb)
     registered = set(kdb.Library.library_ids()) - after - imported_ids
@@ -121,15 +124,28 @@ def _resolved_from(module: Any, package: str, lib_dir: str) -> bool:
     return os.path.realpath(origin) == os.path.realpath(expected)
 
 
-def _registered_libraries(package: str, kdb: Any) -> set[str]:
-    """The registered names of live libraries whose concrete class ``package``
-    defines."""
+def _registered_libraries(module: ModuleType, kdb: Any) -> set[str]:
+    """Find live registrations belonging to this particular package object."""
     adopted: set[str] = set()
     for name in kdb.Library.library_names():
         library = kdb.Library.library_by_name(name)
-        if library is not None and _defined_by(type(library), package):
+        if library is not None and _owns_class(module, type(library)):
             adopted.add(name)
     return adopted
+
+
+def _owns_class(module: ModuleType, cls: type) -> bool:
+    package, *submodules = cls.__module__.split(".")
+    if package != module.__name__:
+        return False
+    # Follow the imported package's own submodules. A previous import can
+    # leave a registered class with the very same module and class names.
+    for part in submodules:
+        child = vars(module).get(part)
+        if not isinstance(child, ModuleType):
+            return False
+        module = child
+    return any(value is cls for value in vars(module).values())
 
 
 def _defined_by(value: Any, package: str) -> bool:
@@ -163,11 +179,10 @@ def _instantiate_library_classes(
             continue
         if not _defined_by(value, package):
             continue
-        # Reconstructing a sibling's or another variant's live library destroys
-        # its handle. KLayout retains the concrete Python class on that handle,
-        # so a live subclass also stands in for the base class it registered.
+        # Two exports can alias one class, but a base and its subclass can
+        # register distinct libraries even when the subclass is exported first.
         if any(
-            isinstance(kdb.Library.library_by_id(lib_id), value)
+            type(kdb.Library.library_by_id(lib_id)) is value
             for lib_id in kdb.Library.library_ids()
         ):
             continue

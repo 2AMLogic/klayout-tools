@@ -301,8 +301,9 @@ def _libraries(root, variant):
     return [(entry["library"], entry["package"]) for entry in report["libraries"]]
 
 
+@pytest.mark.parametrize("in_submodule", [False, True], ids=["package", "submodule"])
 def test_preimported_subclass_registration_is_listed_by_its_owning_variant(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, in_submodule
 ):
     """A package imported before klt's first scan registered outside the
     import observer, so its name is already present when the scan starts. The
@@ -311,6 +312,10 @@ def test_preimported_subclass_registration_is_listed_by_its_owning_variant(
     root, variant_d, package, library = _variants_with_registration(
         tmp_path, _SELF_REGISTERING_SUBCLASS
     )
+    if in_submodule:
+        init = variant_d / "libs.tech/klayout/python" / package / "__init__.py"
+        init.rename(init.with_name("libraries.py"))
+        init.write_text("from . import libraries\n")
     _preimport(variant_d, package, monkeypatch)
     handle = kdb.Library.library_by_name(library)
     assert handle.layout().pcell_names() == ["ToyBox"]
@@ -337,7 +342,8 @@ def test_second_variant_does_not_claim_a_preimported_registration(
     live registration is not its to list, whichever variant is scanned first,
     and the owner can still use it afterwards."""
     root, variant_d, package, library = _variants_with_registration(
-        tmp_path, _SELF_REGISTERING_SUBCLASS
+        tmp_path,
+        _SELF_REGISTERING_SUBCLASS + "\nclass OptionalLibrary(ToyLibrary): pass",
     )
     shutil.copytree(variant_d, root / "gf180mcuA")
     _preimport(variant_d, package, monkeypatch)
@@ -370,3 +376,50 @@ def test_preimported_define_only_package_still_constructs_its_library(
     _generate(root, "gf180mcuD", library, "ToyBox", tmp_path / "d.gds")
     _assert_box_gds(tmp_path / "d.gds", "ToyBox")
     assert calls == [("ToyLibrary", library)]
+
+
+def test_define_only_package_exports_derived_before_base(tmp_path):
+    root = tmp_path / "pdk_install"
+    variant = _make_install(root, "gf180mcuD")
+    package = _unique("toy")
+    directory = _write_package(
+        variant, package, "from .libraries import Derived, Base\n"
+    )
+    (directory / "libraries.py").write_text(
+        "import pya\n"
+        "class Base(pya.Library):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        f"        self.register({package!r} + type(self).__name__)\n"
+        "class Derived(Base): pass\n"
+    )
+
+    assert _libraries(root, "gf180mcuD") == [
+        (package + "Base", package),
+        (package + "Derived", package),
+    ]
+
+
+def test_reimported_package_only_adopts_its_own_classes(tmp_path, monkeypatch):
+    root, variant_d, package, library = _variants_with_registration(
+        tmp_path, "ToyLibrary()"
+    )
+    variant_a = _make_install(root, "gf180mcuA")
+    other_library = _unique("other_lib")
+    _write_package(
+        variant_a,
+        package,
+        "import pya\n"
+        "class ToyLibrary(pya.Library):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        f"        self.register({other_library!r})\n",
+    )
+    _preimport(variant_d, package, monkeypatch)
+    handle = kdb.Library.library_by_name(library)
+    monkeypatch.delitem(sys.modules, package)
+    calls = _spy_on_register(monkeypatch)
+
+    assert _libraries(root, "gf180mcuA") == [(other_library, package)]
+    assert calls == [("ToyLibrary", other_library)]
+    assert handle.layout().pcell_names() == ["ToyBox"]
