@@ -26,13 +26,9 @@ def _record_inputs(text: str) -> tuple[str, list[tuple[str, str, str]]]:
     statements = def_statements(text)
     for statement in statements:
         keyword = statement.partition(" ")[0].upper()
-        if keyword == "PROPERTYDEFINITIONS":
-            # A DESIGN property declaration is not the design header.
-            for _ in _section_records(statements, keyword):
-                pass
-        elif keyword in {"VERSION", "DESIGN", "UNITS", "DIVIDERCHAR", "BUSBITCHARS"}:
+        if keyword in {"VERSION", "DESIGN", "UNITS", "DIVIDERCHAR", "BUSBITCHARS"}:
             context.append(statement)
-        elif keyword in {"VIAS", "NONDEFAULTRULES", "STYLES"}:
+        elif keyword in {"PROPERTYDEFINITIONS", "VIAS", "NONDEFAULTRULES", "STYLES"}:
             context.append(statement)
             context.extend(_section_records(statements, keyword))
             context.append(f"END {keyword}")
@@ -61,6 +57,24 @@ def _section_records(statements: Iterator[str], section: str) -> Iterator[str]:
     raise ValueError(f"incomplete DEF {section} section")
 
 
+def _write_subset(path: Path, context: str, records: Iterator[tuple[str, str]]) -> None:
+    """Write a DEF containing the selected records and their section counts."""
+    sections: dict[str, list[str]] = defaultdict(list)
+    for section, record in records:
+        sections[section].append(record)
+    with path.open("w", encoding="utf-8") as stream:
+        print(context, file=stream)
+        for section, subset in sections.items():
+            print(
+                f"{section} {len(subset)} ;",
+                *subset,
+                f"END {section}",
+                sep="\n",
+                file=stream,
+            )
+        print("END DESIGN", file=stream)
+
+
 def declared_vias(
     path: Path, top: kdb.Cell, read: Callable[[Path], kdb.Layout]
 ) -> Iterator[tuple[str, kdb.ICplxTrans, str]]:
@@ -82,21 +96,12 @@ def declared_vias(
         fragment = Path(scratch) / "nets.def"
         for bit in range(len(names).bit_length()):
             mask = 1 << bit
-            sections: dict[str, list[str]] = defaultdict(list)
-            for section, net, record in records:
-                if net_ids[net] & mask:
-                    sections[section].append(record)
-            with fragment.open("w", encoding="utf-8") as stream:
-                print(context, file=stream)
-                for section, subset in sections.items():
-                    print(
-                        f"{section} {len(subset)} ;",
-                        *subset,
-                        f"END {section}",
-                        sep="\n",
-                        file=stream,
-                    )
-                print("END DESIGN", file=stream)
+            subset = (
+                (section, record)
+                for section, net, record in records
+                if net_ids[net] & mask
+            )
+            _write_subset(fragment, context, subset)
             isolated = read(fragment)
             observed = Counter(_via_placements(isolated.cell(top.name)))
             for placement, count in observed.items():

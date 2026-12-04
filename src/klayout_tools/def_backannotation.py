@@ -338,6 +338,23 @@ def _write_masters(tree: dict[InstancePath, Occurrence], layout: kdb.Layout) -> 
             occ.cell.shapes(layout.layer(*layer)).insert(kdb.Text(name, x, y))
 
 
+def _route_lefs(def_path: Path, lefs: Sequence[str | Path]) -> list[str]:
+    lef_paths = [str(Path(p).resolve()) for p in lefs]
+    # KLayout also loads LEFs beside the DEF. Isolated records live in a
+    # temporary directory and must see the same technology.
+    patterns = os.environ.get(
+        "KLAYOUT_LEF_FORMAT", "*.lef *.LEF *.lef.gz *.LEF.gz"
+    ).split()
+    for p in sorted(def_path.parent.iterdir()):
+        if (
+            any(p.match(pattern) for pattern in patterns)
+            and p.is_file()
+            and str(p) not in lef_paths
+        ):
+            lef_paths.append(str(p))
+    return lef_paths
+
+
 def backannotate_def(
     *,
     source_gds: str | Path,
@@ -370,19 +387,7 @@ def backannotate_def(
     tree = _hierarchy(top)
     tech = read_lef_header(str(lefs[0]))
     def_path = Path(routed_def).resolve()
-    lef_paths = [str(Path(p).resolve()) for p in lefs]
-    # KLayout also loads LEFs beside the DEF. Isolated records live in a
-    # temporary directory and must see the same technology.
-    patterns = os.environ.get(
-        "KLAYOUT_LEF_FORMAT", "*.lef *.LEF *.lef.gz *.LEF.gz"
-    ).split()
-    for p in sorted(def_path.parent.iterdir()):
-        if (
-            any(p.match(pattern) for pattern in patterns)
-            and p.is_file()
-            and str(p) not in lef_paths
-        ):
-            lef_paths.append(str(p))
+    lef_paths = _route_lefs(def_path, lefs)
 
     def read(path: Path) -> kdb.Layout:
         routed, _ = read_routed_def(
