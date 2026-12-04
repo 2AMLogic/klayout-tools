@@ -2901,18 +2901,18 @@ def _run_sim_corners(
         "transient_noise_seed": transient_noise_seed,
         "stimulus_lines": stimulus_lines,
     }
-    # The checkpoint, run history and shard map share one digest of these inputs.
+    digests_type = BatchNetlist if backend == "batch" else sim_env_report.NetlistDigests
+    netlist_digests = digests_type.capture(request, netlist_path, repo_root=repo_root)
     shard_fingerprint = resume_fingerprint(
-        request, fingerprint_inputs, local=backend not in OFFHOST_BACKENDS
+        request,
+        fingerprint_inputs,
+        local=backend not in OFFHOST_BACKENDS,
+        snapshot=netlist_digests if isinstance(netlist_digests, BatchNetlist) else None,
     )
     pre_completed, loaded_engine_version, checkpoint = _open_resume_checkpoint(
         checkpoint_path, resume=bool(resume), fingerprint=shard_fingerprint
     )
 
-    # #5775/#8379: `--resume` harvests a retained map or reuses a completion record
-    # (sim_batch_complete) before dispatch; digests are frozen first for its identity.
-    digests_type = BatchNetlist if backend == "batch" else sim_env_report.NetlistDigests
-    netlist_digests = digests_type.capture(request, netlist_path, repo_root=repo_root)
     harvested_version, harvested_env = sim_batch_complete.reuse_or_harvest(
         netlist_sha=sim_batch_complete.netlist_identity(netlist_digests),
         resume=resume,
@@ -3236,7 +3236,7 @@ def _run_sim_corners(
         )
     elif backend in OFFHOST_BACKENDS:
         # A batch shard needs its own job contract. Size it before staging or launch.
-        fleet_dispatch = _run_remote_fleet
+        fleet_dispatch = _run_remote_fleet if backend == "remote" else _run_batch_fleet
         shard_kwargs: dict[str, Any] = {}
         job_ceiling = None
         if backend == "batch":
@@ -3246,11 +3246,11 @@ def _run_sim_corners(
                 timeout_s=timeout_s,
                 hosts=fleet_hosts,
             )
-            fleet_dispatch = _run_batch_fleet
             shard_kwargs = {
                 "config": config,
                 "shard_fingerprint": shard_fingerprint(),
                 "resume": bool(resume),
+                "batch_netlist": netlist_digests,
             }
         corners_new, backend_engine_version, remote_environment = fleet_dispatch(
             corner_points=dispatch_points,

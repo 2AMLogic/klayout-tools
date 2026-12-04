@@ -97,6 +97,11 @@ def _build_batch_job_spec(
     still comes from ``models.pdk`` -- image selection is unchanged and
     independent of where the model files come from.
 
+    ``captured_netlist`` (issue #8947) is a closure an earlier staging
+    already resolved; the spec uploads its captured bytes rather than
+    walking the netlist again, so every shard of one fleet request ships
+    the same inputs.
+
     ``job_timeout_s`` (issue #5544) is the caller's stated whole-job wall
     bound (``request.batch.job_timeout_s``): it **is** ``timeout_seconds``,
     instead of the fully-serial worst case -- and it applies to every shard

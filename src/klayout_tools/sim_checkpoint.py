@@ -9,13 +9,16 @@ import os
 import threading
 import uuid
 from collections.abc import Callable, Iterable, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import sim_analysis_overrides as _sao
 from . import sim_mismatch_scale
 from ._provenance import sha256_file, sha256_file_required
 from .sim_corner_point import CornerPoint
 from .sim_transient_noise import key_in_fingerprint
+
+if TYPE_CHECKING:
+    from .sim_batch_netlist import BatchNetlist
 
 DEFAULT_MC_SEED_SCOPE = "per_corner"
 DEFAULT_MC_SEED_MODE = "derived"
@@ -143,6 +146,7 @@ def _checkpoint_fingerprint(
     stimulus_lines: tuple[str, ...] = (),
     pdk_requirement: dict[str, Any] | None = None,
     netlist_closure: Sequence[dict[str, Any]] = (),
+    snapshot: BatchNetlist | None = None,
 ) -> str:
     """A SHA-256 fingerprint of everything that determines what a sweep's
     corners actually run -- the basis for deciding whether an on-disk
@@ -160,8 +164,13 @@ def _checkpoint_fingerprint(
     as if it did not exist, never silently reused against a since-modified
     matrix (see ``run_sim``'s docstring).
     """
+    netlist_sha256, netlist_closure = (
+        (snapshot.sha256, snapshot.closure_key())
+        if snapshot is not None
+        else (sha256_file(netlist_path), netlist_closure)
+    )
     payload: dict[str, Any] = {
-        "netlist_sha256": sha256_file(netlist_path),
+        "netlist_sha256": netlist_sha256,
         "models_lib_sha256": sha256_file(models_lib),
         "analysis": analysis,
         "measurements_spec": measurements_spec,
@@ -297,13 +306,17 @@ def resume_fingerprint(
     inputs: dict[str, Any],
     *,
     local: bool = False,
+    snapshot: BatchNetlist | None = None,
 ) -> Callable[[], str]:
     """The run's one shared resume fingerprint (checkpoint, run history and
     shard map), computed lazily and once: :func:`_checkpoint_fingerprint`
-    over ``inputs`` plus the netlist's include closure (issue #8395)."""
+    over ``inputs`` plus the netlist's include closure. Batch jobs and their
+    shard map share the same captured source bytes."""
 
     @functools.cache
     def fingerprint() -> str:
+        if snapshot is not None:
+            return _checkpoint_fingerprint(**inputs, snapshot=snapshot)
         closure = netlist_closure_key(request, inputs["netlist_path"], local=local)
         return _checkpoint_fingerprint(**inputs, netlist_closure=closure)
 
