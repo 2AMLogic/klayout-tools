@@ -105,6 +105,7 @@ from .sim_remote_common import (
     require_remote_config,
     wait_for_remote_ssh,
 )
+from .sim_spiceinit import add_deck_init_hints, validate_ngspice_init, write_spiceinit
 
 #: Top-level request field that marks a deck-list request.
 DECKS_FIELD = "decks"
@@ -252,7 +253,7 @@ def plan_deck_units(
     Raises ``sim.SimError`` naming the offending ``request.decks[i]`` field
     for every rejection.
     """
-    from .sim import DEFAULT_TIMEOUT_S, _validate_ngspice_init
+    from .sim import DEFAULT_TIMEOUT_S
 
     decks = request.get(DECKS_FIELD)
     if not isinstance(decks, list) or not decks:
@@ -283,7 +284,7 @@ def plan_deck_units(
     # every backend (and the off-host worker's own run) funnels through, so
     # a malformed value is a named error before any unit runs or anything
     # is uploaded, never a silently dropped option.
-    ngspice_init_lines = _validate_ngspice_init(options.get("ngspice_init"))
+    ngspice_init_lines = validate_ngspice_init(options.get("ngspice_init"))
     roots = sim_staging.host_resolved_roots(request)
     seen_ids: set[str] = set()
     units: list[dict[str, Any]] = []
@@ -848,7 +849,7 @@ def run_deck_unit(
     harness would be, so its stdout/stderr bytes are comparable evidence.
     ``ngspice_init`` (issue #5738, the already-validated
     ``options.ngspice_init`` lines -- see
-    ``sim._validate_ngspice_init``) is materialized as
+    ``sim_spiceinit.validate_ngspice_init``) is materialized as
     ``unit_dir/.spiceinit`` after the unit's files are copied in and
     before the engine spawns, so ``cwd=unit_dir`` makes ngspice read it.
     Streams are captured as raw bytes and written unmodified; a timeout
@@ -857,7 +858,7 @@ def run_deck_unit(
     for anything the *engine* did -- only evidence, statuses, and
     diagnostics.
     """
-    from .sim import _probe_engine_version, _write_spiceinit
+    from .sim import _probe_engine_version
 
     shutil.rmtree(unit_dir, ignore_errors=True)
     os.makedirs(unit_dir, exist_ok=True)
@@ -873,7 +874,7 @@ def run_deck_unit(
     # a caller-staged '.spiceinit' input -- the documented pre-#5738
     # workaround -- must survive untouched when the option is unset.
     if ngspice_init:
-        _write_spiceinit(unit_dir, ngspice_init)
+        write_spiceinit(unit_dir, ngspice_init)
     input_key = _unit_input_key(unit, staging_root=staging_root)
 
     deck_name = unit["deck"]["name"]
@@ -2098,12 +2099,7 @@ def run_deck_request(
     an already-submitted job's report.
     """
     from . import sim_decks_resume
-    from .sim import (
-        _resolve_ngspice_binary,
-        _validate_ngspice_init,
-        apply_engine_host,
-    )
-    from .sim_spiceinit import add_deck_init_hints
+    from .sim import _resolve_ngspice_binary, apply_engine_host
 
     if resume and (submit_only or attach_job_id is not None):
         raise SimError(
@@ -2130,7 +2126,7 @@ def run_deck_request(
     # Issue #5738: plan_deck_units already rejected a malformed value; this
     # re-read of the (now known-good) option is what threads the lines into
     # the local runner, so each unit's directory gets its .spiceinit.
-    ngspice_init_lines = _validate_ngspice_init(options.get("ngspice_init"))
+    ngspice_init_lines = validate_ngspice_init(options.get("ngspice_init"))
     outdir = resolve_deck_outdir(artifacts_dir, request_dir)
 
     if dry_run:
