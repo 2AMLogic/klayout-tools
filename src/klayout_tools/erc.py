@@ -16,7 +16,10 @@ connectivity model:
 - ``erc_findings``: floating gate, unconnected / multiply-driven net, supply
   short, unlabelled conductor, expected short missing, and missing
   substrate/well tie, driven by the optional ``nets``, ``ties`` and
-  ``devices`` spec sections.
+  ``devices`` spec sections -- plus, when the spec declares ``rail_bindings``
+  with ``--deck gf180mcu``, the deep-well supply assignment of gf180mcu's
+  DF.15a/DF.15b rows (``erc.supply_domain``, issue #8931; see
+  :mod:`klayout_tools.erc_supply_domain`).
 
 Connectivity is traced with ``klayout.db.LayoutToNetlist`` used purely for
 wire/via connectivity (no device extraction), scoped to the caller-declared
@@ -92,6 +95,7 @@ from .erc_antenna import (  # noqa: F401 -- preserve ERC helper and reason impor
     _skipped_accumulation_levels,
 )
 from .erc_antenna_names import match_antenna_layers as match_antenna_layers
+from .erc_deck_devices import _deck_device_cuts
 from .erc_disclosure import (
     FLOATING_GATE_ALLOWED_KEY,
     _disclosed_undeclared_classes,
@@ -118,6 +122,12 @@ from .erc_substrate import (
     run_substrate_pass,
     substrate_coverage_work,
 )
+from .erc_supply_domain import (
+    RAIL_BINDING_KEY,
+    SupplyDomainOutcome,
+    parse_rail_bindings,
+    run_supply_domain,
+)
 from .erc_ties import (
     _degenerate_tie_reasons,
     _register_tie_join,
@@ -132,11 +142,6 @@ from .erc_well_regions import (  # noqa: F401 -- _cells_region is re-exported fo
     _well_assertion_coverage_entry,
 )
 from .evidence_canonicalize import rerun_result_for
-from .extract import (
-    capacitor_plate_regions,
-    capacitor_top_via_overlap_region,
-    resistor_body_region,
-)
 
 #: `1` -- unchanged since issue #859 (Phase 1a). Phase 1b (#860), Phase 1c
 #: (#861), Phase 3 (#908), issue #1968, and issue #1979 all add fields/
@@ -311,6 +316,13 @@ from .extract import (
 #: #2401 empty-label-layer condition is visible in JSON, not only on stderr.
 #: Evidence only: no finding, status or coverage value changes. A new key on
 #: an existing object is additive. No bump.
+#: Issue #8931 adds one optional top-level spec key (``rail_bindings``, the
+#: caller-declared 3.3 V and 5V/6V rails for gf180mcu's DF.15a/DF.15b
+#: deep-well supply rows), one new ``erc_findings[].rule`` value
+#: (``erc.supply_domain``) and its ``erc_coverage`` entries. All additive,
+#: and reachable only from a spec that declares the fragment *and* selects
+#: ``--deck gf180mcu``: a spec that omits it produces a byte-identical
+#: report, ``erc_coverage`` included. No bump.
 #:
 #: Bumped 1 -> 2 (issue #2703): ``file`` changed from a raw (usually
 #: absolute) path string to the ``{path, scope}`` shape
@@ -493,6 +505,7 @@ def _connectivity_coverage(
     excused_gates: frozenset[str] | set[str] = frozenset(),
     substrate: SubstrateOutcome | None = None,
     keepouts: KeepoutOutcome | None = None,
+    supply: SupplyDomainOutcome | None = None,
 ) -> dict[str, Any]:
     """The *second* checked-work scope this envelope carries (issue #2179):
     the connectivity/geometry rules behind ``erc_findings``.
@@ -639,6 +652,15 @@ def _connectivity_coverage(
     if keepouts is not None:
         checked.extend(keepouts.checked)
     skipped: list[dict[str, Any]] = list(keepouts.skipped) if keepouts else []
+    # (issue #8931) The opt-in ``rail_bindings`` work: one ``checked`` id
+    # per bound foundry row actually graded, a ``skipped`` record per NCOMP
+    # left undecided (a marked 10 V device, or no contacting role declared)
+    # and an ``inapplicable`` record per row with nothing to grade. Every
+    # list is empty unless the spec declared the fragment.
+    if supply is not None:
+        checked.extend(supply.checked)
+        skipped.extend(supply.skipped)
+        inapplicable.extend(supply.inapplicable)
     checked_by_assertion: list[str] = []
     checked_by_well_assertion: list[str] = []
 
@@ -736,165 +758,6 @@ def _resolve_deck(deck: str | None) -> ExtractionDeck | None:
         return _get_extraction_deck(deck)
     except UnknownExtractionDeckError as exc:
         raise ErcError(str(exc)) from exc
-
-
-def _deck_device_cuts(
-    layout: Any,
-    top_cell: Any,
-    deck: ExtractionDeck,
-    role_layers: dict[str, tuple[int, int]],
-    declared_roles: dict[str, str],
-) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """Resolve a curated extraction ``deck``'s own device-marker
-    declarations into ``(cuts, applied)`` -- the deck-driven analogue of
-    :func:`klayout_tools._devices.device_body_cuts` (issue #2204, built on
-    #2183's hand-declared ``devices[]``).
-
-    **The mapping rule** (this issue's own "Marker-to-role mapping" design
-    note): a deck device applies to a declared ``stackup``/``vias`` role
-    *only when the device's conducting-body layer equals that role's
-    ``(layer, datatype)`` exactly* -- no name-guessing, no partial-overlap
-    heuristics. The subtracted region is computed the *same* way ``klt
-    extract``'s own device recognition computes it, factored out of
-    ``extract.py`` for exactly this reuse (issue #2204):
-
-    - :class:`~klayout_tools.decks.ResistorDevice` -- conducting-body layer
-      is ``body``; region is ``body & marker`` narrowed by ``requires``/
-      ``excludes`` (:func:`~klayout_tools.extract.resistor_body_region`).
-      For a ``topology="abutting_heads"`` entry (sg13g2's poly resistors,
-      issue #2679) the region is instead the narrowed ``marker`` body that
-      touches two separate ``body``-layer heads -- the same region ``klt
-      extract`` recognises. Cutting it from the matching ``body`` role then
-      removes only whatever ``body`` geometry the marker actually covers (a
-      continuous bar's resistive span), never the abutting heads, so a
-      PDK-PCell-drawn resistor's two head nets stay distinct here too.
-    - :class:`~klayout_tools.decks.CapacitorDevice` -- two independent
-      conducting-body layers, each checked separately:
-
-      - ``top_plate`` -- region is the recognised top-plate region itself
-        (:func:`~klayout_tools.extract.capacitor_plate_regions`'s first
-        return value), narrowed by ``top_plate_requires``/
-        ``top_plate_excludes``.
-      - ``top_plate_via`` (when the deck declares one) -- region is *only*
-        the geometric overlap between that via's own footprint and this
-        capacitor's recognised bottom plate
-        (:func:`~klayout_tools.extract.capacitor_top_via_overlap_region`,
-        issue #364/#1388's own derivation) -- **not** the whole via layer,
-        which is typically also this deck's ordinary inter-metal via role
-        (e.g. gf180mcu's Via4 both lands a MiM cap's top plate on Metal5
-        *and* routes ordinary Metal4-Metal5 vias everywhere else): cutting
-        the entire layer from a matching ``vias`` role would silently
-        disconnect every legitimate via on it, not just the ones under a
-        capacitor.
-      - ``bottom_plate`` is deliberately **not** a matched layer: unlike a
-        resistor body or a MiM top plate, a capacitor's bottom plate is
-        ordinary conductor that genuinely carries the same net's real
-        routing (``klt extract`` ties it into the metal's own connectivity
-        node rather than cutting it out) -- subtracting it here would
-        introduce a false disconnect, not fix one.
-
-    Only `~klayout_tools.decks.ResistorDevice`/`CapacitorDevice` entries are
-    matched -- `BipolarDevice`/`DiodeDevice`/`MomCapacitorDevice` are a
-    candidate follow-on, not a silent omission (matching this repo's own
-    "name every deliberately-uncovered case" convention).
-
-    **A device whose conducting-body layer matches no declared role is
-    still listed** (``on: None``, ``body_area_um2: 0.0``) whenever that
-    layer actually carries geometry on this layout -- so a spec that
-    declares the wrong role name, or omits the role a real device sits on
-    entirely, is visible rather than silently invisible (issue #2204's own
-    acceptance criterion). A device whose layer carries *no* geometry at
-    all here is omitted outright: every curated deck carries dozens of
-    resistor/capacitor flavours a given design never draws, and listing
-    every one of them on every ``--deck``-selected run would bury the
-    signal this criterion exists to surface.
-
-    **An explicit ``devices[]`` entry wins** (this issue's own acceptance
-    criterion): ``declared_roles`` (role name -> the hand-declared device
-    name that already covers it, built by the caller from the *validated*
-    ``devices[]`` list) marks a role as already spoken for. A deck device
-    that would otherwise apply there is still listed, with
-    ``body_area_um2: 0.0`` and ``superseded_by`` naming the declared entry
-    that won -- so the precedence is visible in the report, not just
-    implied by its absence from ``cuts``.
-
-    Every entry additionally carries ``"source": "deck"``, distinguishing
-    it from a hand-declared entry's own ``"source": "declared"`` (added by
-    ``run_erc`` only when a deck is selected -- see that function for why
-    the field is conditional).
-    """
-    dbu2_um2 = layout.dbu * layout.dbu
-    roles_by_layer: dict[tuple[int, int], list[str]] = {}
-    for role, layer in role_layers.items():
-        roles_by_layer.setdefault(layer, []).append(role)
-
-    cuts: dict[str, Any] = {}
-    applied: list[dict[str, Any]] = []
-
-    def _record(name: str, layer: tuple[int, int], region: Any) -> None:
-        region = region.merged()
-        if region.is_empty():
-            return
-        layer_str = f"{layer[0]}/{layer[1]}"
-        matched_roles = roles_by_layer.get(layer, [])
-        if not matched_roles:
-            applied.append(
-                {
-                    "name": name,
-                    "body_layer": layer_str,
-                    "on": None,
-                    "body_area_um2": 0.0,
-                    "source": "deck",
-                    "superseded_by": None,
-                }
-            )
-            return
-        for role in matched_roles:
-            declared_name = declared_roles.get(role)
-            if declared_name is not None:
-                applied.append(
-                    {
-                        "name": name,
-                        "body_layer": layer_str,
-                        "on": role,
-                        "body_area_um2": 0.0,
-                        "source": "deck",
-                        "superseded_by": declared_name,
-                    }
-                )
-                continue
-            cuts[role] = (cuts[role] + region).merged() if role in cuts else region
-            applied.append(
-                {
-                    "name": name,
-                    "body_layer": layer_str,
-                    "on": role,
-                    "body_area_um2": round(region.area() * dbu2_um2, 9),
-                    "source": "deck",
-                    "superseded_by": None,
-                }
-            )
-
-    for resistor in deck.resistors:
-        _record(
-            resistor.name,
-            resistor.body,
-            resistor_body_region(layout, top_cell, resistor),
-        )
-
-    for capacitor in deck.capacitors:
-        top_region, _bottom_region = capacitor_plate_regions(
-            layout, top_cell, capacitor
-        )
-        _record(capacitor.name, capacitor.top_plate, top_region)
-        if capacitor.top_plate_via is not None:
-            _record(
-                capacitor.name,
-                capacitor.top_plate_via,
-                capacitor_top_via_overlap_region(layout, top_cell, capacitor),
-            )
-
-    return cuts, applied
 
 
 def _bbox_dict(box: Any) -> dict[str, int]:
@@ -2072,12 +1935,16 @@ def _parse_erc_spec(spec_path: str) -> tuple[Any, ...]:
     the two entry points cannot drift.
 
     Returns ``(spec, stackup, stackup_names, vias, nets_decl, ties,
-    ties_disclosure, devices, spec_antenna_limits, keepouts)``; raises :class:`ErcError`
-    on any defect.
+    ties_disclosure, devices, spec_antenna_limits, keepouts, rail_bindings)``;
+    raises :class:`ErcError` on any defect.
     """
     spec = load_spec_json(spec_path, ErcError)
     reject_unknown_keys(
-        spec, _SPEC_KEYS + (FLOATING_GATE_ALLOWED_KEY,), spec_path, "", ErcError
+        spec,
+        _SPEC_KEYS + (FLOATING_GATE_ALLOWED_KEY, RAIL_BINDING_KEY),
+        spec_path,
+        "",
+        ErcError,
     )
     stackup = _validate_stackup(spec, spec_path)
     stackup_names = [entry["name"] for entry in stackup]
@@ -2113,6 +1980,7 @@ def _parse_erc_spec(spec_path: str) -> tuple[Any, ...]:
         devices,
         spec_antenna_limits,
         parse_keepouts(spec, spec_path, stackup_names),
+        parse_rail_bindings(spec, spec_path),
     )
 
 
@@ -2126,9 +1994,19 @@ def validate_erc_spec(spec_path: str) -> dict[str, Any]:
     :class:`ErcError` (with the same field-path message ``run_erc`` gives)
     for a missing/unreadable file or any malformed declaration.
     """
-    _, stackup, _, vias, nets_decl, ties, _, devices, _, keepouts = _parse_erc_spec(
-        spec_path
-    )
+    (
+        _,
+        stackup,
+        _,
+        vias,
+        nets_decl,
+        ties,
+        _,
+        devices,
+        _,
+        keepouts,
+        rail_bindings,
+    ) = _parse_erc_spec(spec_path)
     return {
         "schema_version": SCHEMA_VERSION,
         "mode": "validate_spec",
@@ -2141,6 +2019,7 @@ def validate_erc_spec(spec_path: str) -> dict[str, Any]:
             "ties": len(ties),
             "devices": len(devices),
             **({"keepouts": len(keepouts)} if keepouts is not None else {}),
+            **({"rail_bindings": len(rail_bindings)} if rail_bindings else {}),
         },
     }
 
@@ -2425,6 +2304,12 @@ def run_erc(
       declaration actually removed) is echoed in ``provenance.devices``.
       An explicit entry always wins over a ``deck``-detected carve-out for
       the same role (issue #2204, see below).
+    - ``rail_bindings`` (optional object, issue #8931): the net allowed on
+      each of gf180mcu's deep-well supply rows --
+      ``{"vdd_3v3": "<net>", "vdd_5v6v": "<net>"}``, either key omissible.
+      Drives the ``erc.supply_domain`` finding and needs ``deck`` to name
+      ``"gf180mcu"``; omitted entirely -> none of that is computed and the
+      report is byte-identical. See :mod:`klayout_tools.erc_supply_domain`.
 
     ``top`` selects the top cell to analyse when the stream has more than
     one (required in that case, matching ``select_top_cells``'s convention
@@ -2514,9 +2399,10 @@ def run_erc(
     :func:`_degenerate_tie_reasons`).
 
     Raises :class:`ErcError` for a malformed spec, an unknown ``pdk`` or
-    ``deck``, a ``findings_only`` run that also names a ``pdk``, an
-    unresolvable layout/top cell, or a layout in which no net carries any
-    geometry on the declared gate role at all.
+    ``deck``, a ``findings_only`` run that also names a ``pdk``, a
+    ``rail_bindings`` spec without ``--deck gf180mcu``, an unresolvable
+    layout/top cell, or a layout in which no net carries any geometry on the
+    declared gate role at all.
     """
     if omit_antenna_tables and not findings_only and pdk is not None:
         raise ErcError(
@@ -2552,6 +2438,7 @@ def run_erc(
         devices,
         spec_limits,
         keepouts,
+        rail_bindings,
     ) = _parse_erc_spec(spec_path)
     fg_allowed = validate_floating_gate_allowed(spec, spec_path)
     antenna_limits = _merge_antenna_limits(pdk_limits, pdk, spec_limits, stackup_names)
@@ -2602,6 +2489,7 @@ def run_erc(
     # `provenance.label_layers` (issue #2415): measured by the primary
     # extraction only -- the tie re-extraction below passes no collector.
     label_layers: list[dict[str, Any]] = []
+    geometry_checks_requested = keepouts is not None or bool(rail_bindings)
     l2n, circuit, layer_index, _ = _extract_connectivity(
         layout,
         top_cell,
@@ -2611,7 +2499,7 @@ def run_erc(
         device_cuts,
         verb="klt erc",
         label_layers=label_layers,
-        allow_empty=keepouts is not None and not nets_decl and not ties,
+        allow_empty=geometry_checks_requested and not nets_decl and not ties,
     )
 
     gate_role = stackup[0]["name"]
@@ -2633,7 +2521,7 @@ def run_erc(
     # transistor) has no gates by construction, but its declared supplies and
     # ties are still worth checking. Zero gates is an error only when the
     # spec asks for nothing but antenna work.
-    if not gates and not nets_decl and not ties and keepouts is None:
+    if not gates and not nets_decl and not ties and not geometry_checks_requested:
         raise ErcError(
             f"no net in '{file}' has any geometry on the declared gate role "
             f"{gate_role!r} (stackup[0], layer {stackup[0]['layer'][0]}/"
@@ -2677,6 +2565,13 @@ def run_erc(
         nets_decl=nets_decl,
         erc_findings=erc_findings,
     )
+    # (issue #8931) gf180mcu DF.15a/DF.15b deep-well supply assignments,
+    # opt-in through the spec's `rail_bindings`; an empty outcome, touching
+    # nothing, for every spec that declares none.
+    supply_outcome = run_supply_domain(
+        layout, top_cell, deck, l2n, stackup, rail_bindings
+    )
+    erc_findings.extend(supply_outcome.findings)
     # Issue #2234: non-degenerate ties whose tap region rests on a caller
     # assertion (`tap_boxes`) -- graded `checked_by_assertion`.
     asserted_ties: set[str] = {
@@ -2813,6 +2708,7 @@ def run_erc(
         excused,
         substrate_outcome,
         keepout_outcome,
+        supply_outcome,
     )
     erc_status = _status_from_coverage(erc_coverage, failed=bool(erc_finding_count))
 
