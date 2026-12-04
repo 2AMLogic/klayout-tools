@@ -1,4 +1,4 @@
-"""Observe vendor package imports and run their PCell registration fallback once."""
+"""Observe vendor package imports and avoid repeating completed PCell registrations."""
 
 from __future__ import annotations
 
@@ -11,8 +11,7 @@ from pkgutil import get_importer
 from types import ModuleType
 from typing import Any
 
-# Retain constructor errors so a later variant can render its own diagnostic.
-_REGISTRATION: dict[ModuleType, BaseException | None] = {}
+_COMPLETED_MODULES: set[ModuleType] = set()
 
 
 @contextmanager
@@ -35,7 +34,7 @@ def observe_package_imports(directory: str, kdb: Any) -> Iterator[set[int]]:
             super().exec_module(module)
             added = set(kdb.Library.library_ids()) - before - imported_ids
             if added:
-                _REGISTRATION[module] = None
+                _COMPLETED_MODULES.add(module)
                 imported_ids.update(added)
 
     class PackageFinder(FileFinder):
@@ -69,16 +68,17 @@ def load_package(
     after = set(kdb.Library.library_ids())
     # A custom loader or a package found on another path bypasses our finder.
     if after - before - imported_ids:
-        _REGISTRATION[module] = None
-    if module not in _REGISTRATION:
-        failure = _instantiate_library_classes(module, package, kdb)
-        registered = set(kdb.Library.library_ids()) - after - imported_ids
-        _REGISTRATION[module] = (
-            failure.with_traceback(None)
-            if failure is not None and not registered
-            else None
-        )
-    return _REGISTRATION[module]
+        _COMPLETED_MODULES.add(module)
+    if module in _COMPLETED_MODULES:
+        return None
+
+    failure = _instantiate_library_classes(module, package, kdb)
+    registered = set(kdb.Library.library_ids()) - after - imported_ids
+    if failure is not None and not registered:
+        # This directory keeps its diagnostic. Another may supply the dependency.
+        return failure
+    _COMPLETED_MODULES.add(module)
+    return None
 
 
 def _instantiate_library_classes(

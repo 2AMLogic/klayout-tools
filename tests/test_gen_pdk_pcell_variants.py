@@ -80,6 +80,40 @@ def test_second_variant_shipping_same_package_keeps_first_library_handle(
     assert listing["unavailable"] == []
 
 
+def test_failed_constructor_retries_when_next_variant_supplies_dependency(tmp_path):
+    root, package, library, cell = _toy_pdk(
+        tmp_path, variant="gf180mcuD", self_registering=False
+    )
+    python_dir = "libs.tech/klayout/python"
+    d_python = root / "gf180mcuD" / python_dir
+    a_python = _make_install(root, "gf180mcuA") / python_dir
+    a_python.mkdir()
+    (a_python / package).symlink_to(d_python / package, target_is_directory=True)
+
+    helper = _unique("variant_helper")
+    (d_python / f"{helper}.py").touch()
+    init = d_python / package / "__init__.py"
+    init.write_text(
+        init.read_text().replace(
+            "        self.layout().register_pcell",
+            f"        import {helper}\n        self.layout().register_pcell",
+        )
+    )
+
+    a = list_pdk_pcells(variant="gf180mcuA", root=str(root))
+    assert a["libraries"] == []
+    assert [(u["package"], u["missing_dependency"]) for u in a["unavailable"]] == [
+        (package, helper)
+    ]
+
+    d = list_pdk_pcells(variant="gf180mcuD", root=str(root))
+    assert [entry["library"] for entry in d["libraries"]] == [library]
+    assert d["unavailable"] == []
+    output = tmp_path / "d.gds"
+    _generate(root, "gf180mcuD", library, cell, output)
+    _assert_box_gds(output, cell)
+
+
 @pytest.mark.parametrize(
     "wrapper_imports_registered",
     [False, True],
@@ -110,6 +144,7 @@ def test_importing_a_sibling_preserves_constructor_diagnostics(
     shutil.copytree(variant_d, root / "gf180mcuA")
 
     _generate(root, "gf180mcuD", library, cell, tmp_path / "first.gds")
+    assert sys.modules[optional].OptionalLibrary.attempts == 1
     with pytest.raises(PdkPCellError, match=missing) as excinfo:
         _generate(root, "gf180mcuA", library, cell, tmp_path / "a.gds")
     assert optional in str(excinfo.value)
@@ -118,7 +153,7 @@ def test_importing_a_sibling_preserves_constructor_diagnostics(
     assert [
         (u["package"], u["missing_dependency"]) for u in listing["unavailable"]
     ] == [(optional, missing)]
-    assert sys.modules[optional].OptionalLibrary.attempts == 1
+    assert sys.modules[optional].OptionalLibrary.attempts == 2  # Once per directory.
     _generate(root, "gf180mcuD", library, cell, tmp_path / "second.gds")
     _assert_box_gds(tmp_path / "second.gds", cell)
 
