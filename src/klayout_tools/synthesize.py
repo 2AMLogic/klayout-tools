@@ -3973,6 +3973,7 @@ def _canonicalize_synthesize_report_for_rerun_diff(
 
 
 def _synthesize_provenance_hashes(
+    request: dict[str, Any],
     request_path: str,
     *,
     pdk_variant: str | None = None,
@@ -3996,10 +3997,9 @@ def _synthesize_provenance_hashes(
     With ``skip_deck`` (issue #4315) the liberty is never resolved and the
     deck hash is returned as ``None`` -- the PDK-less path.
 
-    Raises :class:`SynthesizeError` for a request that cannot be read,
-    validated, or resolved -- never a traceback.
+    Raises :class:`SynthesizeError` when the request sources or PDK cannot
+    be resolved.
     """
-    request = load_request(request_path)
     request_dir = os.path.dirname(os.path.abspath(request_path))
     resolved_sources = _resolve_sources(request["sources"], request_dir)
 
@@ -4022,28 +4022,6 @@ def _synthesize_provenance_hashes(
         root=pdk_root,
     )
     return input_hash, content_hash(liberty_path)
-
-
-def _synthesize_request_parameters(request_path: str) -> dict[str, int | str]:
-    """The validated ``parameters`` override of the request at
-    ``request_path`` (``{}`` when absent) -- what ``--check`` compares against
-    the committed report's recorded ``parameters`` (issue #3466)."""
-    return validate_parameters(
-        load_request(request_path).get("parameters"),
-        SynthesizeError,
-        "request.parameters",
-    )
-
-
-def _synthesize_request_defines(request_path: str) -> dict[str, str | None]:
-    """The validated ``defines`` of the request at ``request_path`` (``{}``
-    when absent) -- what ``--check`` compares against the committed report's
-    recorded ``defines`` (issue #4196)."""
-    return validate_defines(
-        load_request(request_path).get("defines"),
-        SynthesizeError,
-        "request.defines",
-    )
 
 
 def _defines_check(recorded: Any, current: dict[str, str | None]) -> dict[str, Any]:
@@ -4145,7 +4123,9 @@ def check_synthesize_report(
     report or an unresolvable request -- never a traceback.
     """
     committed = load_committed_report(report_path, SynthesizeError)
+    request = load_request(request_path)
     input_hash, deck_hash = _synthesize_provenance_hashes(
+        request,
         request_path,
         pdk_variant=pdk_variant,
         pdk_root=pdk_root,
@@ -4164,17 +4144,19 @@ def check_synthesize_report(
         ),
         _parameters_check(
             get_path(committed, ("parameters",)),
-            _synthesize_request_parameters(request_path),
+            validate_parameters(
+                request.get("parameters"), SynthesizeError, "request.parameters"
+            ),
         ),
         _defines_check(
             get_path(committed, ("defines",)),
-            _synthesize_request_defines(request_path),
+            validate_defines(
+                request.get("defines"), SynthesizeError, "request.defines"
+            ),
         ),
         synthesize_abc.mapping_check(
             committed,
-            synthesize_abc.resolve_mapping(
-                load_request(request_path), request_path, SynthesizeError
-            ),
+            synthesize_abc.resolve_mapping(request, request_path, SynthesizeError),
         ),
         _netlist_sha256_check(committed, report_path, netlist_override),
     ]
