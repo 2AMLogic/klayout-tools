@@ -1,19 +1,65 @@
 # Macro-packing benchmark
 
-Offline verification of a saved macro placement: is it legal, and is the
-open area of its leaf footprints strictly below the target? The first case
-replays the GF180 cryogenic characterization chip's 4 µm placement (issue
-#8889). It applies to the supplied geometry only -- running placement
-engines is tracked in #8893 and the held-out routed study in #8894.
+Explicit replay and the compact column placer each submit one placement to
+the independent geometry verifier. The cases are two squares with a known
+optimum and the 33 declared footprints of the GF180 cryogenic characterization
+chip. The target for both is strictly less than 3% open area.
 
-```
-benchmarks/macro-packing/
-  README.md             # this file
-  gf180-case.json       # source-pinned case manifest
-  gf180-placement.csv   # the saved 4 µm witness placement
+## Run the comparison
+
+From the repository root, regenerate the four measured rows with a one-second
+budget for each run. [Published results](results.json)
+
+```sh
+uv run --frozen python scripts/benchmark_macro_packing.py --budget-ns 1000000000 \
+    > benchmarks/macro-packing/results.json
 ```
 
-## Invocation
+| Case | Engine | Enclosure (nm²) | Open area | Verified outcome |
+|------|--------|----------------:|----------:|------------------|
+| Two squares | Explicit replay | 210 | 4.761905% | Legal, misses target |
+| Two squares | Compact column | 210 | 4.761905% | Legal, misses target |
+| GF180 | Explicit replay | 3,510,561,600,000 | 2.955288% | Legal, meets target |
+| GF180 | Compact column | — | — | Rejected for core containment |
+
+On the small fixture, two fixed 10 × 10 nm squares with 1 nm clearance must
+span at least 21 nm on one axis and 10 nm on the other. The 30 × 30 nm core
+admits either separation axis. Both placements attain the 210 nm² lower bound
+side by side, with 200 nm² occupied. [Case](small-case.json) · [Replay](small-placement.csv)
+
+On GF180, the column placer puts the right edge of footprint `455` at
+3,937,200 nm. The core ends at 3,489,920 nm, so the verifier reports a
+447,280 nm overrun. The legal replay is a reference measurement. The GF180
+optimum remains unknown. [Case](gf180-case.json) · [Replay](gf180-placement.csv)
+
+### Inputs and timing
+
+Both runs for a case use the footprint dimensions, core, keepouts, clearance
+and target in the row's `case_manifest`. Both keep the declared orientation
+and use ascending string IDs, including leading zeroes. Replay reads absolute
+lower-left coordinates by ID from the saved CSV. The column placer starts
+each local box at (0, 0) and uses the manifest clearance on a 0.001 µm grid.
+Its translations are converted exactly to integer nm and added to the core's
+lower-left corner. No seed is required. SHA-256 digests identify the exact
+manifest, witness, runner, column implementation and verifier used.
+
+Each run starts a monotonic nanosecond clock immediately before reading the
+CSV or preparing the column inputs. It stops when verification returns.
+Manifest loading, revision hashing and report serialization are outside that
+interval. Replay time includes verification. The original search time for
+the saved witness is unknown.
+
+A verdict counts when `elapsed_ns < budget_ns`. Each engine produces a
+single candidate, so a reached `first_legal_ns` or `first_target_ns` equals
+the elapsed time. Unreached milestones are `null`. A completed illegal
+candidate has status `rejected`, its verifier violations and a `null` score.
+A zero budget skips the run. For positive budgets the candidate and verifier
+run to completion, so the observed elapsed time can exceed the deadline.
+A verdict at or after expiry yields `unresolved_feasibility` with a `null`
+score and milestones. For a legal result the verifier decides the target
+using integer areas (`100 × open_area_nm2 < 3 × enclosing_area_nm2`).
+
+## Verify a saved placement
 
 ```
 python3 scripts/verify_macro_packing.py benchmarks/macro-packing/gf180-case.json \
@@ -87,8 +133,8 @@ sides are reported as a quarter turn, any other disagreement as a resized footpr
 ## Result
 
 One flat JSON object, indented, with a trailing newline -- the success shape
-of [`docs/json-contract.md`](../../docs/json-contract.md). The benchmark
-script owns this output; `klt`'s own contract keeps governing `klt` verbs.
+of [`docs/json-contract.md`](../../docs/json-contract.md). The standalone
+verifier produces this output for a single placement.
 
 ```json
 {
