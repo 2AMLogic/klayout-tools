@@ -18,6 +18,17 @@ request, different units or a different resolved circuit -- including one
 whose ``.include`` closure has a file only the executing host holds -- is
 refused with ``resume_fingerprint_mismatch``; a run without ``--resume``
 discards it before it dispatches anything.
+
+These artifacts also decide a resumed run's backend
+(:func:`continues_batch_run`, issue #8915). A host default
+(``$KLT_SIM_BACKEND``) that names an off-host backend steps back to
+``local`` for ``--resume``, because a checkpoint is recovered where it was
+written; but a shard map, submit receipt or completion record in the output
+directory says the interrupted run was a ``batch`` run, so the resume keeps
+the environment-selected ``batch``. The artifact selects the recovery path
+-- :func:`resume_yield` and :func:`single_unit_yield` are ``sim``'s two
+yield sites -- and the batch readers decide whether it belongs to this
+request.
 """
 
 from __future__ import annotations
@@ -35,6 +46,15 @@ from .sim_errors import SimError
 
 COMPLETE_FILENAME = "batch-complete.json"
 _SCHEMA_VERSION = 1
+
+#: What a ``batch`` run leaves in its output directory for ``--resume``: the
+#: map of a run with shards outstanding, a single job's submit receipt, and
+#: the record of a run that finished.
+_RETAINED_BATCH_FILES = (
+    sim_batch.BATCH_SHARDS_FILENAME,
+    sim_batch.BATCH_RECEIPT_FILENAME,
+    COMPLETE_FILENAME,
+)
 
 
 def record_path(artifacts_dir: str) -> str:
@@ -259,4 +279,63 @@ def reuse_or_harvest(
         corner_points=corner_points,
         pre_completed=pre_completed,
         **harvest_kwargs,
+    )
+
+
+def continues_batch_run(artifacts_dir: str | None, resume: bool, backend: str) -> bool:
+    """Whether ``--resume`` continues a ``batch`` run whose state
+    ``artifacts_dir`` retains (issue #8915): ``resume`` is set, ``backend``
+    is ``batch`` and the directory holds one of :data:`_RETAINED_BATCH_FILES`.
+    Whether that state belongs to *this* request is left to the batch
+    readers -- a mismatch refuses, or launches afresh, exactly as it does for
+    an explicit ``--backend batch``."""
+    if not resume or backend != "batch" or not artifacts_dir:
+        return False
+    return any(
+        os.path.isfile(os.path.join(artifacts_dir, name))
+        for name in _RETAINED_BATCH_FILES
+    )
+
+
+def resume_yield(
+    backend: str, from_host_default: bool, resume: bool, artifacts_dir: str | None
+) -> str:
+    """``sim.yield_host_default_backend`` at the resume site of
+    ``sim._prepare_sim_request`` (issue #8915): ``--resume`` steps an
+    env-sourced off-host default back to ``local`` -- unless the output
+    directory retains the state of the batch run being resumed."""
+    return _yield_host_default(
+        backend, from_host_default, not resume, artifacts_dir, resume
+    )
+
+
+def single_unit_yield(
+    backend: str,
+    from_host_default: bool,
+    dispatch_points: Sequence[Any],
+    artifacts_dir: str | None,
+    resume: bool,
+) -> str:
+    """``sim.yield_host_default_backend`` at the single-unit site of
+    ``sim._run_sim_corners`` (issue #8915): one unit left after the harvest
+    does not repay a Spot boot for a fresh run, but the last outstanding
+    unit of a resumed batch run is dispatched off-host like the rest."""
+    return _yield_host_default(
+        backend, from_host_default, len(dispatch_points) > 1, artifacts_dir, resume
+    )
+
+
+def _yield_host_default(
+    backend: str,
+    from_host_default: bool,
+    reason_ok: bool,
+    artifacts_dir: str | None,
+    resume: bool,
+) -> str:
+    from . import sim  # deferred: ``sim`` imports this module at import time
+
+    return sim.yield_host_default_backend(
+        backend,
+        from_host_default,
+        reason_ok=reason_ok or continues_batch_run(artifacts_dir, resume, backend),
     )
