@@ -21,11 +21,12 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from .extract_cut_resistance import CutResistanceResolver, cut_resistance_resolver
 from .extract_graph_mos import (
     MOS_SD_ROLES,
-    device_face_port,
     edge_boxes,
+    gate_face_ports,
     graph_port_name,
     mos_graph_inputs,
     mos_sd_layers,
+    shared_net_gates,
 )
 
 if TYPE_CHECKING:
@@ -34,33 +35,17 @@ if TYPE_CHECKING:
     import klayout.db as kdb
 
     from .decks import MOSFlavour, ParasiticsDeck
-    from .extract_graph_mos import GraphRole
+    from .extract_graph_mos import DevicePort, GraphRole
     from .extract_resistance_graph import LandingInput, PortInput, RoleInput
-
-
-def _shared_net_gates(l2n: kdb.LayoutToNetlist, net: kdb.Net) -> list[kdb.Region]:
-    """Physical terminal shapes for nets with more than one MOS gate."""
-    import klayout.db as kdb
-
-    gates = [
-        ref
-        for ref in net.each_terminal()
-        if ref.terminal_def().name == "G"
-        and isinstance(ref.device().device_class(), kdb.DeviceClassMOS3Transistor)
-    ]
-    if len(gates) < 2:
-        # Single-gate reports expose the individual channel faces.
-        return []
-    return [sum(l2n.shapes_of_terminal(ref).values(), kdb.Region()) for ref in gates]
 
 
 def _device_ports(
     role: str,
     region: kdb.Region,
     drawn: kdb.Region | None,
-    gates: Sequence[kdb.Region],
+    gates: Sequence[tuple[kdb.NetTerminalRef | None, kdb.Region]],
     dbu: float,
-) -> Iterator[PortInput]:
+) -> Iterator[DevicePort]:
     """Attach the poly faces of each shared-net gate to its ideal terminal.
 
     Other device-body cuts retain one terminal per edge run. Only cuts
@@ -72,14 +57,10 @@ def _device_ports(
         return
     cuts = region.merged().edges().inside_part(drawn)
     if role == "poly":
-        for gate in gates:
-            faces = cuts & gate.edges()
-            port = device_face_port(role, faces, dbu)
-            if port is not None:
-                yield port
-                cuts -= faces
+        gate_ports, cuts = gate_face_ports(cuts, gates, dbu)
+        yield from gate_ports
     for box in edge_boxes(cuts):
-        yield PortInput(graph_port_name("device", box, dbu), ((role, box),))
+        yield PortInput(graph_port_name("device", box, dbu), ((role, box),)), None
 
 
 def _boundary_sides(box: kdb.Box, region: kdb.Region) -> list[kdb.Box]:
@@ -217,8 +198,7 @@ def _graph_landings_and_ports(
     vias: list[kdb.Region],
     dbu: float,
     r_cut_for: CutResistanceResolver,
-    gates: Sequence[kdb.Region],
-    mos_ports: Sequence[PortInput],
+    terminals: dict[str, PortInput],
 ) -> tuple[list[LandingInput], list[PortInput]]:
     """The ``LandingInput`` / terminal ``PortInput`` lists for one net.
 
@@ -243,7 +223,6 @@ def _graph_landings_and_ports(
     joins.extend((via, [f"metal{i}"], f"metal{i + 1}") for i, via in enumerate(vias))
 
     landings: list[LandingInput] = []
-    terminals = {port.name: port for port in mos_ports}
     for cut_region, lower_names, upper_name in joins:
         for polygon in cut_region.merged().each():
             probe = kdb.Region(polygon)
@@ -283,10 +262,6 @@ def _graph_landings_and_ports(
                     graph_port_name("via", box, dbu), ((attached[0], patch),)
                 )
                 terminals.setdefault(port.name, port)
-    for name, _rs, region, drawn in roles:
-        for port in _device_ports(name, region, drawn, gates, dbu):
-            terminals.setdefault(port.name, port)
-
     landings.sort(
         key=lambda lnd: (
             lnd.lower_role,
@@ -363,7 +338,7 @@ class ResistanceGraphCollector:
             mos_roles, mos_ports = mos_graph_inputs(
                 self._l2n, net, self._sd_layers, contacts, dbu
             )
-            entry["resistance_graph"] = resistance_graph_report(
+            entry["resistance_graph"], port_owners = _resistance_graph_and_owners(
                 mos_roles + self._roles[net],
                 contacts,
                 vias,
@@ -372,10 +347,12 @@ class ResistanceGraphCollector:
                 self._r_cut_ohm,
                 deck=self._deck,
                 pin_site=promoted_pin_site(self._l2n, net, self._label_layers),
-                gates=_shared_net_gates(self._l2n, net),
+                gates=shared_net_gates(self._l2n, net),
                 mos_ports=mos_ports,
                 caps=self._caps,
             )
+            if port_owners:
+                entry["_device_port_owners"] = port_owners
 
 
 def copy_resistance_graph(entry: dict[str, Any], report_net: dict[str, Any]) -> None:
@@ -434,6 +411,36 @@ def resistance_graph_report(
     An explicit per-cut resistance overrides the deck's nominal value for
     each landing. A landing without either value is unsupported. Explicit
     caps override the corresponding builder defaults (issue #6964)."""
+    report, _ = _resistance_graph_and_owners(
+        roles,
+        contacts,
+        vias,
+        dbu,
+        legacy_resistance_ohm,
+        r_cut_ohm,
+        deck,
+        pin_site,
+        gates=[(None, gate) for gate in gates],
+        mos_ports=[(port, None) for port in mos_ports],
+        caps=caps,
+    )
+    return report
+
+
+def _resistance_graph_and_owners(
+    roles: list[GraphRole],
+    contacts: kdb.Region | None,
+    vias: list[kdb.Region],
+    dbu: float,
+    legacy_resistance_ohm: float,
+    r_cut_ohm: float | None = None,
+    deck: ParasiticsDeck | None = None,
+    pin_site: PinSite | None = None,
+    *,
+    gates: Sequence[tuple[kdb.NetTerminalRef | None, kdb.Region]] = (),
+    mos_ports: Sequence[DevicePort] = (),
+    caps: Mapping[str, int] | None = None,
+) -> tuple[dict[str, Any], list[tuple[int, int, str]]]:
     from .extract_resistance_graph import (
         RoleInput,
         build_resistance_graph,
@@ -441,8 +448,20 @@ def resistance_graph_report(
     )
 
     resolver = cut_resistance_resolver(r_cut_ohm, deck)
+    terminals = {port.name: port for port, _ in mos_ports}
+    device_ports = list(mos_ports)
+    for name, _rs, region, drawn in roles:
+        for port, ref in _device_ports(name, region, drawn, gates, dbu):
+            terminals.setdefault(port.name, port)
+            device_ports.append((port, ref))
+    # Keep all claims before the graph coalesces ports with the same name.
+    port_owners = [
+        (ref.device().id(), ref.terminal_id(), port.name)
+        for port, ref in device_ports
+        if ref is not None
+    ]
     landings, ports = _graph_landings_and_ports(
-        roles, contacts, vias, dbu, resolver, gates, mos_ports
+        roles, contacts, vias, dbu, resolver, terminals
     )
     role_inputs = [
         RoleInput(name, sheet_res, tuple(region.merged().each()))
@@ -470,4 +489,4 @@ def resistance_graph_report(
         "edges": len(graph.edges),
         "diagnostics": diagnostics,
     }
-    return _with_selected_resistance(report)
+    return _with_selected_resistance(report), port_owners

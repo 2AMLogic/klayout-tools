@@ -4,9 +4,11 @@ import klayout.db as kdb
 import pytest
 
 from klayout_tools.extract import run_extract
+from klayout_tools.pex import run_pex
+from test_extract_resistance_network import _nodal_pair_resistances
 
 
-def _gate_bus(gate_offsets=(0, 4000), bus_width=420):
+def _gate_bus(gate_offsets=(0, 4000), bus_width=420, *, tie_drain=False):
     layout = kdb.Layout()
     layout.dbu = 0.001
     top = layout.create_cell("GATE_BUS")
@@ -24,6 +26,8 @@ def _gate_bus(gate_offsets=(0, 4000), bus_width=420):
             rect(33, cx - 110, y - 110, cx + 110, y + 110)
             rect(34, cx - 210, y - 210, cx + 210, y + 210)
     rect(34, 490, 1650 - bus_width // 2, gate_offsets[-1] + 910, 1650 + bus_width // 2)
+    if tie_drain:
+        rect(34, 950, 500, 1370, 1650)
     top.shapes(layout.layer(34, 10)).insert(kdb.Text("G", 700, 1650))
     return layout
 
@@ -80,3 +84,81 @@ def test_poly_strap_on_opposite_faces_provides_a_parallel_path(tmp_path):
 def test_single_gate_keeps_its_device_face_terminals(tmp_path):
     graph = _extract(tmp_path, _gate_bus(gate_offsets=(0,)), 5.9)
     assert graph["terminals"] == ["device@0.7000,0.0000", "device@0.7000,1.0000"]
+
+
+def _pex_gate_bus(tmp_path, tie_drain=False):
+    gds = tmp_path / "gate-bus.gds"
+    spice = tmp_path / "gate-bus.spice"
+    _gate_bus((0, 4000, 8000), tie_drain=tie_drain).write(str(gds))
+    report = run_pex(
+        str(gds),
+        [],
+        "gf180mcu",
+        output=str(spice),
+        artifacts_dir=str(tmp_path / "pex"),
+        extract_only=True,
+        resistance_graph=True,
+        resistance_network=True,
+    )
+    graph = next(
+        n for n in report["extraction"]["resistance_graph"]["nets"] if n["net"] == "G"
+    )
+    return graph, spice
+
+
+@pytest.mark.parametrize("tie_drain", [False, True], ids=["gates", "tied"])
+def test_reduced_gate_bus_matches_emitted_mos_pins(tmp_path, tie_drain):
+    graph, spice = _pex_gate_bus(tmp_path, tie_drain)
+    assert graph["network"]["written"] == "reduced", graph["network"]
+    cards = [line.split() for line in spice.read_text().splitlines() if line.strip()]
+    mos = {card[0]: card for card in cards if card[0].startswith("M$")}
+    # Column 1 is D and column 2 is G on a SPICE MOS card.
+    leg_at_port = {
+        "device@0.7000,0.0000": mos["M$1"][2],
+        "device@4.7000,0.0000": mos["M$2"][2],
+        "device@8.7000,0.0000": mos["M$3"][2],
+    }
+    if tie_drain:
+        leg_at_port["device@0.8400,0.5000"] = mos["M$1"][1]
+    assert set(graph["terminals"]) == leg_at_port.keys()
+    legs = [leg_at_port[name] for name in graph["terminals"]]
+    assert len(set(legs)) == len(legs)
+    resistors = [card for card in cards if card[0].startswith("RG_g")]
+    assert len(resistors) == graph["network"]["resistor_count"]
+    if not tie_drain:
+        assert len(resistors) == 3
+    conductances = [
+        (legs.index(a), legs.index(b), 1.0 / float(value))
+        for _, a, b, value in resistors
+    ]
+    solved = _nodal_pair_resistances(conductances, len(legs))
+    for i, row in enumerate(solved):
+        for j in range(i):
+            assert row[j] == pytest.approx(graph["pair_resistance_ohm"][i][j], rel=1e-6)
+
+
+def test_gate_bus_refuses_overlapping_gate_ownership(tmp_path, monkeypatch):
+    from klayout_tools import extract_graph_ports
+
+    shared_gates = extract_graph_ports.shared_net_gates
+
+    def overlapping_gates(l2n, net):
+        gates = shared_gates(l2n, net)
+        if gates:
+            # Keep each gate's own faces, but give the second gate a claim
+            # on the first gate's faces too. All three ports still solve.
+            ref, shape = gates[1]
+            gates[1] = (ref, shape + gates[0][1])
+        return gates
+
+    monkeypatch.setattr(extract_graph_ports, "shared_net_gates", overlapping_gates)
+    graph, _ = _pex_gate_bus(tmp_path)
+    assert len(graph["terminals"]) == 3
+    assert all(
+        value is not None for row in graph["pair_resistance_ohm"] for value in row
+    )
+    assert graph["network"] == {
+        "written": "legacy",
+        "resistor_count": None,
+        "fallback_reason": "terminal_mismatch",
+    }
