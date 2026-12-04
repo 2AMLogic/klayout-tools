@@ -3240,7 +3240,7 @@ def _run_sim_corners(
         )
     elif backend in OFFHOST_BACKENDS:
         # A batch shard needs its own job contract. Size it before staging or launch.
-        fleet_dispatch = _run_remote_fleet
+        fleet_dispatch = _run_remote_fleet if backend == "remote" else _run_batch_fleet
         shard_kwargs: dict[str, Any] = {}
         job_ceiling = None
         if backend == "batch":
@@ -3250,11 +3250,11 @@ def _run_sim_corners(
                 timeout_s=timeout_s,
                 hosts=fleet_hosts,
             )
-            fleet_dispatch = _run_batch_fleet
             shard_kwargs = {
                 "config": config,
                 "shard_fingerprint": shard_fingerprint(),
                 "resume": bool(resume),
+                "batch_netlist": netlist_digests,
             }
         corners_new, backend_engine_version, remote_environment = fleet_dispatch(
             corner_points=dispatch_points,

@@ -10,6 +10,7 @@ from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from test_sim_batch_receipt_closure import (
     MISMATCH,
+    VOUT,
     _collections,
     _divider,
     _receipt,
@@ -18,6 +19,7 @@ from test_sim_batch_receipt_closure import (
     _staged,
     _submitted_job,
 )
+from test_sim_resume_include_closure import _vout
 
 
 @pytest.mark.parametrize("start, during_poll", [(900, 1000), (1000, 900)])
@@ -186,23 +188,33 @@ def test_receipt_key_keeps_a_rewritten_pdk_lib_outside_the_include_key(
     )
 
 
+@pytest.mark.parametrize("split", ["ceiling", "hosts"])
 @pytest.mark.parametrize("client_ohms", [1000, 900], ids=["unchanged", "edited"])
 @pytest.mark.parametrize("attach", [False, True], ids=["fresh", "attach"])
 def test_sharded_run_reports_its_own_captured_closure(
-    tmp_path, monkeypatch, client_ohms, attach
+    tmp_path, monkeypatch, client_ohms, attach, split
 ):
     runner, path, artifacts = _divider(tmp_path, monkeypatch, nested=True)
     request = json.loads(path.read_text())
-    request["batch"]["max_units_per_job"] = 2
+    if split == "ceiling":
+        request["batch"]["max_units_per_job"] = 2
+    else:
+        request["remote"] = {"hosts": 2}
     path.write_text(json.dumps(request))
+
+    # Issue #8947: a fresh shard ships the bytes `run_sim` captured for this
+    # report, not the leaf as it reads at dispatch; an attached shard what
+    # the earlier submit uploaded (the unedited 1 kOhm divider).
+    ran_ohms = 1000 if attach else client_ohms
 
     def supply_shard_report(argv, timeout_s):
         uploaded = uploaded_request_of(argv)
         if uploaded is not None:
             document, job_id = uploaded
-            assert uploaded_input_bytes(argv)["load.inc"] == b"R2 out 0 1000\n"
+            staged = uploaded_input_bytes(argv)
+            assert staged["load.inc"] == f"R2 out 0 {ran_ohms}\n".encode()
             supplies = {p["supply_v"]["vdd"] for p in document["_explicit_points"]}
-            worker = json.loads(_runner_report(1000, _staged(1000)))
+            worker = json.loads(_runner_report(ran_ohms, _staged(ran_ohms)))
             worker["corners"] = [
                 c for c in worker["corners"] if c["supply_v"]["vdd"] in supplies
             ]
@@ -219,16 +231,27 @@ def test_sharded_run_reports_its_own_captured_closure(
 
     leaf = tmp_path / "sub/load.inc"
     leaf.write_text(f"R2 out 0 {client_ohms}\n")
-    dispatch = sim._BACKENDS["batch"]
 
-    def dispatch_after_edit(**kwargs):
-        leaf.write_text("R2 out 0 1000\n")
-        return dispatch(**kwargs)
+    def edit_before(real):
+        """Restore the leaf on disk just before the dispatch -- after
+        `run_sim` captured this report's snapshot."""
 
-    monkeypatch.setitem(sim._BACKENDS, "batch", dispatch_after_edit)
+        def after_edit(*args, **kwargs):
+            leaf.write_text("R2 out 0 1000\n")
+            return real(*args, **kwargs)
+
+        return after_edit
+
+    # A ceiling split and every attach go through the backend entry; explicit
+    # hosts dispatch the fleet from `run_sim` itself.
+    monkeypatch.setitem(sim._BACKENDS, "batch", edit_before(sim._BACKENDS["batch"]))
+    monkeypatch.setattr(sim, "_run_batch_fleet", edit_before(sim._run_batch_fleet))
     runner.calls.clear()
     result = sim.run_sim(str(path), artifacts_dir=artifacts, attach_job_id=manifest)
-    assert result["status"] == "pass"
+    # The 900 Ohm divider's first corner misses the 0.49 V limit: a run of
+    # the edited snapshot fails where one of the 1 kOhm divider passes.
+    assert result["status"] == ("pass" if ran_ohms == 1000 else "fail")
+    assert _vout(result) == list(VOUT[ran_ohms])
     env = result["environment"]
     assert _collections(runner) == 2
     assert len(runner.argvs_matching("launch")) == (0 if attach else 2)
@@ -238,7 +261,7 @@ def test_sharded_run_reports_its_own_captured_closure(
     assert len(env["remote"]["fleet"]) == 2
     for job in env["remote"]["fleet"]:
         assert job["netlist_closure_verified_by"] == "worker"
-        assert job["runner_netlist_closure"][-1]["sha256"] == _staged(1000)[-1]
+        assert job["runner_netlist_closure"][-1]["sha256"] == _staged(ran_ohms)[-1]
     if attach:
         assert env["netlist_closure_scope"] == "client-at-collection"
     else:
