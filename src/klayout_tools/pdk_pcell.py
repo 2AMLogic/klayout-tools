@@ -71,6 +71,7 @@ from typing import Any
 
 from ._layout import write_layout
 from ._pdk_pcell_registration import (
+    VendorImportConflict,
     load_package,
     observe_package_imports,
     preloaded_libraries,
@@ -442,16 +443,20 @@ def _resolve_library(pdk_info: dict[str, Any], library_name: str) -> dict[str, A
     loaded, unavailable = _load_libraries(lib_dir)
     for entry in loaded:
         if entry["library"] == library_name:
-            return entry
+            return {**entry, "package_dir": os.path.join(lib_dir, entry["package"])}
 
     if not loaded and unavailable:
-        raise PdkPCellError(
+        message = (
             f"PDK '{pdk_info['variant']}' ships a KLayout PCell library, but "
-            f"none of its packages could be loaded here: {_render(unavailable)}. "
-            "klt does not vendor or reimplement a PDK's PCell compatibility "
-            "layer -- install the named module(s) into this environment (see "
-            "the PDK's own setup docs) and retry."
+            f"none of its packages could be loaded here: {_render(unavailable)}."
         )
+        if any(item["missing_dependency"] for item in unavailable):
+            message += (
+                " klt does not vendor or reimplement a PDK's PCell compatibility "
+                "layer -- install the named module(s) into this environment (see "
+                "the PDK's own setup docs) and retry."
+            )
+        raise PdkPCellError(message)
 
     available = sorted(entry["library"] for entry in loaded)
     message = (
@@ -496,8 +501,9 @@ def _scan_libraries(lib_dir: str) -> tuple[list[dict[str, Any]], list[dict[str, 
 
     # Keep the directory on sys.path, as the vendor autoload macro does.
     # A PCell may import another module later, when it produces geometry.
-    if lib_dir not in sys.path:
-        sys.path.insert(0, lib_dir)
+    if lib_dir in sys.path:
+        sys.path.remove(lib_dir)
+    sys.path.insert(0, lib_dir)
 
     loaded: list[dict[str, Any]] = []
     unavailable: list[dict[str, Any]] = []
@@ -514,7 +520,7 @@ def _scan_libraries(lib_dir: str) -> tuple[list[dict[str, Any]], list[dict[str, 
             _apply_sys_path_hint(lib_dir, package)
             before = set(kdb.Library.library_names())
             try:
-                failure = load_package(package, kdb, imported_ids)
+                failure = load_package(package, lib_dir, kdb, imported_ids)
             except Exception as exc:  # vendor import failed
                 unavailable.append(
                     _unavailable_entry(package, exc, package_dir, lib_dir)
@@ -611,6 +617,9 @@ def _unavailable_entry(
     Anything else keeps its own text -- never a traceback.
     """
     missing = getattr(exc, "name", None) if isinstance(exc, ImportError) else None
+    # A known import collision takes precedence over guesses about vendor dependencies.
+    if isinstance(exc, VendorImportConflict):
+        return {"package": package, "missing_dependency": None, "reason": str(exc)}
     empty_subdir = _find_empty_vendor_subdir(package_dir)
     if empty_subdir is not None:
         where = package if empty_subdir == "." else f"{package}/{empty_subdir}"

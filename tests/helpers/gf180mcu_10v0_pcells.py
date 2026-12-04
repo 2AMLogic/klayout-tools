@@ -18,7 +18,7 @@ routines, standing in for a PDK release that has merged the fix. klt's
 integer transcription must reproduce it exactly.
 
 Registering a ``pya.Library`` and importing a package are process-global,
-so every install gets a unique package, library and class name.
+so installs get unique names by default.
 """
 
 from __future__ import annotations
@@ -240,7 +240,7 @@ class {libklass}(pya.Library):
         self.register("{library}")
 
 
-{libklass}()
+{registration}
 """
 
 NFET = "nfet_10v0_asym"
@@ -248,7 +248,13 @@ PFET = "pfet_10v0_asym"
 
 
 def write_install(
-    root: Path, *, fixed: bool = False, variant: str = "gf180mcuC"
+    root: Path,
+    *,
+    fixed: bool = False,
+    variant: str = "gf180mcuC",
+    package: str | None = None,
+    library: str | None = None,
+    self_registering: bool = True,
 ) -> dict:
     """Fabricate a gf180mcu-shaped install under ``root`` shipping one toy
     ``klayout_api_cells``-shaped package under ``tech/pymacros/``.
@@ -257,8 +263,8 @@ def write_install(
     string to pass as a ``--pdk-root``.
     """
     suffix = next(_COUNTER)
-    package = f"toy_api_cells_{suffix}"
-    library = f"toy_gf180mcu_klayoutapi_{suffix}"
+    package = package or f"toy_api_cells_{suffix}"
+    library = library or f"toy_gf180mcu_klayoutapi_{suffix}"
     package_dir = (
         root / variant / "libs.tech" / "klayout" / "tech" / "pymacros" / package
     )
@@ -267,6 +273,7 @@ def write_install(
     (package_dir / "__init__.py").write_text(
         _INIT.format(
             libklass=f"ToyGf180Library{suffix}",
+            registration=f"ToyGf180Library{suffix}()" if self_registering else "",
             library=library,
             klass_n=f"ToyNfet10v0Asym{suffix}",
             klass_p=f"ToyPfet10v0Asym{suffix}",

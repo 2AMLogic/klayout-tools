@@ -7,12 +7,45 @@ import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from importlib.machinery import FileFinder, ModuleSpec, SourceFileLoader
+from importlib.util import find_spec
 from pathlib import Path
 from pkgutil import get_importer
 from types import ModuleType
 from typing import Any
 
 _COMPLETED_MODULES: set[ModuleType] = set()
+
+
+class VendorImportConflict(ImportError):
+    """Python resolved a vendor module outside the selected PDK package."""
+
+
+def _belongs_to_package(origin: str | None, package_dir: Path) -> bool:
+    # Two installs can symlink just __init__.py but ship different siblings.
+    if not origin:
+        return False
+    return Path(origin).parent.resolve().is_relative_to(package_dir.resolve())
+
+
+def import_vendor_module(name: str, package_dir: Path) -> ModuleType:
+    """Verify Python's import target before running vendor registration or drawing."""
+
+    def check_origin(origin: str | None) -> None:
+        if not _belongs_to_package(origin, package_dir):
+            raise VendorImportConflict(
+                f"vendor module {name!r} resolves to {origin!r}, but the selected PDK "
+                f"requires '{package_dir}'. Use a fresh Python process with that PDK."
+            )
+
+    if name not in sys.modules:
+        # A package can register a KLayout library as soon as its initializer runs.
+        spec = find_spec(name)
+        if spec is None:
+            raise ModuleNotFoundError(f"No module named {name!r}", name=name)
+        check_origin(spec.origin)
+    module = importlib.import_module(name)
+    check_origin(getattr(module, "__file__", None))
+    return module
 
 
 def preloaded_libraries(directory: str, kdb: Any) -> dict[str, list[dict[str, Any]]]:
@@ -25,8 +58,7 @@ def preloaded_libraries(directory: str, kdb: Any) -> dict[str, list[dict[str, An
         package = type(handle).__module__.split(".", 1)[0]
         origin = getattr(sys.modules.get(package), "__file__", None)
         # Different PDK variants can ship identically named Python packages.
-        init = Path(directory, package, "__init__.py")
-        if origin and init.resolve() == Path(origin).resolve():
+        if _belongs_to_package(origin, Path(directory, package)):
             loaded.setdefault(package, []).append(
                 {"library": name, "package": package, "handle": handle}
             )
@@ -80,12 +112,12 @@ def observe_package_imports(directory: str, kdb: Any) -> Iterator[set[int]]:
 
 
 def load_package(
-    package: str, kdb: Any, imported_ids: set[int]
+    package: str, directory: str, kdb: Any, imported_ids: set[int]
 ) -> BaseException | None:
     before = set(kdb.Library.library_ids())
-    module = importlib.import_module(package)
+    module = import_vendor_module(package, Path(directory, package))
     after = set(kdb.Library.library_ids())
-    # A custom loader or a package found on another path bypasses our finder.
+    # A custom loader can bypass our finder.
     if after - before - imported_ids:
         _COMPLETED_MODULES.add(module)
     if module in _COMPLETED_MODULES:

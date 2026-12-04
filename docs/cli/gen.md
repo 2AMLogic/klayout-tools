@@ -3160,7 +3160,9 @@ Each returns the vendor's cell, widened if need be; which source was used is
 logged at INFO on the `klayout_tools.gf180mcu_ldmos` logger. The install is
 the first gf180mcu one in klt's search order whose `gf180mcu_klayoutapi`
 library loads — pass `variant=` / `root=` to pin one, as for `--pdk` /
-`--pdk-root`. As with the PDK's own routine, the returned cell is valid only
+`--pdk-root`. If the session has already imported the vendor package from
+another root, klt reports both paths. Start a fresh Python or KLayout process
+with the desired root to draw from that install. The returned cell is valid only
 while you hold a reference to `layout`.
 
 ### Phase 1 scope: packages that import with no extra compat layer

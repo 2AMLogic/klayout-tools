@@ -32,12 +32,14 @@ was used is logged through :data:`logger` at INFO.
 
 from __future__ import annotations
 
-import importlib
 import logging
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from ._pdk_pcell_registration import import_vendor_module
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     import klayout.db as kdb
@@ -370,7 +372,9 @@ def _vendor_draw(routine: str, variant: str | None, root: str | None) -> Any:
             )
             continue
         try:
-            module = importlib.import_module(f"{entry['package']}.{DRAW_MODULE}")
+            module = import_vendor_module(
+                f"{entry['package']}.{DRAW_MODULE}", Path(entry["package_dir"])
+            )
         except ImportError as exc:  # - reported as an application error
             raise PdkPCellError(
                 f"PDK PCell package '{entry['package']}' has no importable "
