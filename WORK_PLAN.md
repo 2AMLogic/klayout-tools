@@ -3,7 +3,7 @@
 Current work from GitHub labels. Long-term direction lives in [ROADMAP.md](ROADMAP.md).
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-04T18:51:54Z (snapshot; compare against live labels)_
+_Generated: 2026-12-04T21:00:43Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -27,7 +27,6 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 - **#5945**: klt signoff --attest: evidence records that git can merge (one line per covered file, no committed aggregate), so concurrent chip PRs stop conflicting
 - **#8727**: klt verify publish: a DRC verdict for die-sized layouts instead of 'DRC: not run' *(held)*
 - **#8748**: klt verify publish: render without text labels by default, record DRC truthfully, document the standard README Layout section *(held)*
-- **#8882**: gen cap_array: support sparse two-dimensional parallel MIM-B banks on GF180D
 
 ## Ready
 
@@ -60,9 +59,11 @@ Issues currently being built (`loom:building`).
 - **#8327**: Tidy drc_implant_extension rounding, dead far branch, and the drc.py comment the size ratchet cost
 - **#8481**: klt signoff --attest: accept a result already produced earlier in the same CI job (split from #8480)
 - **#8488**: CodeQL default setup: 455 s of Rust analysis on every PR push and main push
-- **#8882**: gen cap_array: support sparse two-dimensional parallel MIM-B banks on GF180D
-- **#8915**: klt sim --resume: an env-sourced batch default steps back to local even when the retained state is a batch shard map
 - **#8947**: Reuse the staged netlist across batch simulation shards
+- **#8949**: klt sim: a from-scratch --resume under KLT_SIM_BACKEND=batch still steps back to local
+- **#8952**: Share optional guard-ring port and gap-note reporting across three generators
+- **#8953**: Share the default-plane routing attempt in route_bundle
+- **#8956**: Shorten the run_sim docstring and correct its request forms and deck-list job ceiling
 
 ## PRs Awaiting Review
 
@@ -75,7 +76,7 @@ PRs waiting on Judge (`loom:review-requested`).
 - **#6473**: docs: record asap7 residual M5.W.3 as route-dependent router metal *(held)*
 - **#6733**: fix: pluralize the signoff dependency count correctly *(held)*
 - **#6739**: test: accept changelog.d fragments in the lvs CATEGORY_* changelog guard *(held)*
-- **#8946**: feat(gen): draw a separate-plate cap_array parallel bank on gf180mcuD with sites
+- **#8958**: docs: condense run_sim docstring, fix request forms and deck ceiling
 
 ## Approved (Awaiting Merge)
 
@@ -85,6 +86,9 @@ PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-me
 - **#7908**: fix: point kept batch decks at the submitted netlist and note a missing engine log — closes #7905 *(held: champion merge-risk hold)*
 - **#7943**: Search for replayable per-net layer assignments in gen-compose — closes #1962, #8633
 - **#8913**: chore(loom): resync installed Loom to v0.20.87 *(held: champion merge-risk hold)*
+- **#8951**: fix(sim): build batch fleet shards from one staged netlist snapshot — closes #8947
+- **#8955**: refactor(gen): share optional guard-ring port and gap-note reporting — closes #8952
+- **#8957**: refactor: dedupe route_bundle's default-plane leg attempt and retry — closes #8953
 
 ## Proposed
 
@@ -121,9 +125,8 @@ Issues carrying `loom:curated`.
 - **#8727**: klt verify publish: a DRC verdict for die-sized layouts instead of 'DRC: not run' *(curated)* *(held)*
 - **#8748**: klt verify publish: render without text labels by default, record DRC truthfully, document the standard README Layout section *(curated)* *(held)*
 - **#8778**: Evidence client: send the artifact-broker's caller-reported run headers (2am#9177) *(curated)* *(held)*
-- **#8882**: gen cap_array: support sparse two-dimensional parallel MIM-B banks on GF180D *(curated)*
 - **#8894**: Measure routed macro-packing target attainment on a held-out design corpus *(curated)* *(held)*
-- **#8915**: klt sim --resume: an env-sourced batch default steps back to local even when the retained state is a batch shard map *(curated)*
+- **#8949**: klt sim: a from-scratch --resume under KLT_SIM_BACKEND=batch still steps back to local *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -142,13 +145,13 @@ Issues carrying `loom:curated`.
 |------|-------|
 | Operator merge-risk holds | 3 |
 | Very important | 2 |
-| Important | 5 |
+| Important | 4 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 18 |
+| In Progress (`loom:building`) | 20 |
 | Held, no other bucket | 30 |
 | PRs awaiting review | 8 |
-| Approved PRs awaiting merge | 4 |
-| Curated | 34 |
+| Approved PRs awaiting merge | 7 |
+| Curated | 33 |
 | Architect / Hermit proposals | 3 |
 | Active epics | 2 |
 <!-- guide:plan-body:end -->
