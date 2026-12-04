@@ -31,6 +31,13 @@ CAPTURE_PINS = ("CLK", "GATE", "CLK_N", "GATE_N")
 #: pair must be present -- a clock gate's lone ``SE`` is not a scan pin.
 SCAN_PIN_PAIRS = (("SCD", "SCE"), ("SI", "SE"))
 
+#: Synchronous data-enable input of an enable flop (sky130 ``edfxtp``). The
+#: cell captures ``D`` only while ``DE`` is 1, and a ``DE`` that is itself a
+#: function of the state being seeded is still ``x`` at the capture edge --
+#: so the force-D drive leaves the flop unknown while it would be counted
+#: as driven.
+DATA_ENABLE_PIN = "DE"
+
 #: Recognised asynchronous control pins -> (kind, active level).
 _ASYNC_PINS = {
     "RESET_B": ("reset", 0),
@@ -344,7 +351,11 @@ def sequential_elements(
     force ``d_pin`` and let the clock/enable at ``capture_net`` capture it.
     ``unsupported`` entries (``{"instance", "cell", "reason"}``) are state the
     force-D drive cannot reach: a hard macro, a sequential cell whose model
-    has no ``D`` pin or no recognised clock/enable pin, or a scan cell.
+    has no ``D`` pin or no recognised clock/enable pin, a scan cell, or --
+    only when it is otherwise drivable -- a flop with a synchronous
+    data-enable pin (:data:`DATA_ENABLE_PIN`, reason ``enable_cell``: its
+    capture of the forced ``D`` is conditional, so it is refused rather than
+    driven and reported as seeded).
     """
     models = load_cell_models(cell_model_paths, error_cls=error_cls)
     modules = load_flat_modules(netlist_path, error_cls=error_cls)
@@ -364,6 +375,8 @@ def sequential_elements(
                 reason = "scan_cell"
             elif "D" not in model.inputs or len(capture) != 1:
                 reason = "no_d_or_clock_pin"
+            elif DATA_ENABLE_PIN in model.inputs:
+                reason = "enable_cell"
             else:
                 drivable.append(
                     {

@@ -14,6 +14,14 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from ._jsonnum import is_int
+
+# The empty-net purge shared with extraction (issue #8841), under the LVS
+# stage's own name so `run_lvs`, `lvs_reference_stage` and
+# `lvs_gate_level_prune` keep resolving it from here; each call site carries
+# the reason this stage purges.
+from ._netlist_purge import (  # noqa: F401 -- re-exported under the LVS stage's name
+    purge_unconnected_nets as _purge_emptied_nets,
+)
 from .lvs_base import (
     CATEGORY_COMBINE_DEVICES_PER_CIRCUIT_UNMATCHED,
     CATEGORY_DEVICE_COMBINE_INCOMPLETE,
@@ -1515,43 +1523,3 @@ def _flatten_netlist_safely(
         f'this side{kept_note} (see docs/cli/lvs.md, "topology.flattened")',
         side,
     )
-
-
-def _purge_emptied_nets(netlist: kdb.Netlist) -> None:
-    """Remove nets that ``combine_devices()`` emptied -- nets left with no
-    terminals, no pins, and no subcircuit pins after matched device arrays
-    were folded (issue #500).
-
-    ``Netlist.combine_devices()`` folds combinable device groups (e.g. a
-    series string of N identical devices into one device) but leaves the
-    N-1 interior nodes it disconnected behind in the circuit, each now with
-    zero connections. Those nets are not part of the netlist's topology by
-    any definition, yet they still inflate ``counts.nets.*`` (computed off
-    ``each_net()``) and surface as spurious ``net.unmatched`` findings in
-    ``mismatches[]`` that no caller can act on -- there is nothing to fix
-    about a net with nothing attached to it. Dropping them makes both counts
-    and mismatches honest, symmetric with the combine step itself: a caller
-    reading ``counts.nets.layout`` to judge how far apart two netlists are
-    sees the post-combine topology, not ``combine_devices()``'s internal
-    bookkeeping.
-
-    Deliberately narrower than KLayout's own ``Circuit.purge_nets()``: it
-    only removes nets that are simultaneously terminal-less, pin-less, and
-    subcircuit-pin-less, so a genuinely-unused *top-level pin*'s net (a net
-    with zero terminals but a real pin attached) is never dropped -- that
-    would silently change ``counts.pins.*`` and remove a pin the comparer
-    must still see, which is outside this fix's scope. Applied per circuit
-    across the whole netlist, mirroring ``combine_devices()``'s own
-    netlist-wide scope so interior nodes emptied in subcircuits below the
-    selected top are cleaned up too.
-    """
-    for circuit in netlist.each_circuit():
-        emptied = [
-            net
-            for net in circuit.each_net()
-            if net.terminal_count() == 0
-            and net.pin_count() == 0
-            and net.subcircuit_pin_count() == 0
-        ]
-        for net in emptied:
-            circuit.remove_net(net)

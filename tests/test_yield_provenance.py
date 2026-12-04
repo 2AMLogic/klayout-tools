@@ -38,7 +38,7 @@ def _normal_grid(n, mu, sigma):
     return [mu + sigma * _norm_ppf((i - 0.5) / n) for i in range(1, n + 1)]
 
 
-def _sim_report(tmp_path, values, limits=None):
+def _sim_report(tmp_path, values, limits=None, provenance=None):
     corners = [
         {
             "corner_id": f"tt/1.800V/27C/mc{i}",
@@ -56,6 +56,8 @@ def _sim_report(tmp_path, values, limits=None):
         "measurements": [{"name": "vref", "unit": "V", "limits": limits or {}}],
         "corners": corners,
     }
+    if provenance is not None:
+        report["provenance"] = provenance
     path = tmp_path / "sim.json"
     path.write_text(json.dumps(report))
     return str(path)
@@ -98,6 +100,7 @@ def _derivation_inputs(tmp_path):
 
 _PROVENANCE = {
     "seed": 0,
+    "request_seeds": {"tt": 101, "ss": 102},
     "rng": "ngspice-sobol",
     "draws_per_population": 300,
     "common_random_numbers": True,
@@ -140,6 +143,16 @@ def test_absent_provenance_and_spec_row_read_as_null(tmp_path):
 def test_empty_corner_matrix_is_accepted(tmp_path):
     prov = {"seed": 0, "corner_matrix": []}
     assert run_yield(_prov_doc(tmp_path, prov))["source"]["provenance"] == prov
+
+
+@requires_native
+@pytest.mark.parametrize("request_seeds", [{"tt": 101, "ss": 102}, {}])
+def test_sim_report_echoes_request_seeds_without_base_seed(tmp_path, request_seeds):
+    provenance = {"request_seeds": request_seeds}
+    path = _sim_report(
+        tmp_path, _normal_grid(300, 1.2, 0.01), {"min": 1.1}, provenance=provenance
+    )
+    assert run_yield(path)["source"]["provenance"] == provenance
 
 
 @requires_native
@@ -270,6 +283,20 @@ def test_malformed_provenance_exits_1_with_json_envelope(tmp_path, capsys):
     assert error["schema_version"] == 1
     assert error["error"]["command"] == "yield"
     assert "provenance.seed must be an integer" in error["error"]["message"]
+
+
+@pytest.mark.parametrize(
+    "bad", ["abc", [], None, {"tt": "x"}, {"tt": 1.5}, {"tt": True}]
+)
+def test_malformed_request_seeds_exit_1_with_json_envelope(tmp_path, capsys, bad):
+    path = _prov_doc(tmp_path, {"request_seeds": bad})
+    assert main(["yield", path, "--format", "json"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    error = json.loads(captured.err)
+    assert error["schema_version"] == 1
+    assert error["error"]["command"] == "yield"
+    assert "provenance.request_seeds" in error["error"]["message"]
 
 
 def test_non_string_spec_row_is_a_yield_error(tmp_path):

@@ -17,6 +17,12 @@ output.
 
 from __future__ import annotations
 
+import os
+import shutil
+import stat
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from ._annotation import is_reserved_annotation_layer
@@ -26,7 +32,7 @@ from ._layout import (
     cells_in_hierarchy,
     load_layout,
 )
-from ._provenance import layout_geometry_digest
+from ._provenance import build_provenance, layout_geometry_digest
 from ._stats_density import MAX_DENSITY_WINDOWS, density_windows
 
 
@@ -36,6 +42,48 @@ class StatsError(Exception):
     The CLI turns this into a clean stderr message + exit code 1, never a
     traceback.
     """
+
+
+def _input_stamp(path: str) -> tuple[int, ...] | None:
+    """Detect a persistent change to the caller's path during the read."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    if stat.S_ISFIFO(st.st_mode):
+        # Writing to a named pipe can change its timestamps during a normal read.
+        return st.st_dev, st.st_ino
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+@contextmanager
+def _stats_snapshot(path: str) -> Iterator[str]:
+    """Give the decoder and hash functions one stable copy of a file or FIFO."""
+    stamp_before = _input_stamp(path)
+    try:
+        with TemporaryDirectory(prefix="klt-stats-") as directory:
+            snapshot = os.path.join(directory, "layout")
+            with open(path, "rb") as source:
+                mode = os.fstat(source.fileno()).st_mode
+                if not (stat.S_ISREG(mode) or stat.S_ISFIFO(mode)):
+                    raise StatsError(f"expected a regular file or FIFO: {path}")
+                with open(snapshot, "wb") as destination:
+                    shutil.copyfileobj(source, destination)
+            try:
+                yield snapshot
+            except StatsError as exc:
+                raise StatsError(str(exc).replace(snapshot, os.fspath(path))) from exc
+    except OSError as exc:
+        if exc.filename == os.fspath(path):
+            if isinstance(exc, FileNotFoundError):
+                raise StatsError(f"file not found: {path}") from exc
+            if isinstance(exc, IsADirectoryError):
+                raise StatsError(f"not a file: {path}") from exc
+        raise StatsError(
+            f"could not read layout '{path}': {exc.strerror or exc}"
+        ) from exc
+    if _input_stamp(path) != stamp_before:
+        raise StatsError(f"layout changed while it was being read: {path}")
 
 
 def _is_area_shape(shape: Any) -> bool:
@@ -183,6 +231,8 @@ def stats_report(
     density_window: float | None = None,
     window_layers: list[tuple[int, int]] | None = None,
     geometry_digest: bool = False,
+    *,
+    include_provenance: bool = True,
 ) -> dict[str, Any]:
     """Compute area/density/polygon/vertex statistics for a GDSII or OASIS stream.
 
@@ -195,6 +245,7 @@ def stats_report(
         {
             "schema_version": 1,
             "file": <path as provided>,
+            "provenance": <producer versions and hash of the input bytes>,
             "dbu_um": <database unit in micrometres, float>,
             "top_cell": <top cell name, or None if the layout has no cells>,
             "geometry_digest": <"sha256:<64 hex>" of the stream's decoded
@@ -283,12 +334,28 @@ def stats_report(
     (unchanged for a single-top-cell stream, since that hierarchy already is
     the whole stream). See :func:`klayout_tools._layout.cells_in_hierarchy`.
 
+    Set ``include_provenance=False`` to omit the provenance block. With both
+    hashes disabled, the decoder reads the supplied path directly.
+
     Raises :class:`StatsError` if the file is missing, unreadable, not a
     recognisable layout stream, ``top`` names a cell absent from the stream,
     or (with ``top`` omitted) the stream has more than one top cell
-    (ambiguous bounding-box reference).
+    (ambiguous bounding-box reference), the input cannot be copied to
+    temporary storage, or its metadata changed during the read.
     """
-    layout = load_layout(path, StatsError)
+    source = (
+        _stats_snapshot(path)
+        if include_provenance or geometry_digest
+        else nullcontext(path)
+    )
+    with source as input_path:
+        layout = load_layout(input_path, StatsError)
+        provenance = (
+            build_provenance(input_path=input_path) if include_provenance else None
+        )
+        if provenance is not None and provenance["input"]["content_hash"] is None:
+            raise StatsError(f"could not hash layout: {path}")
+        digest = layout_geometry_digest(input_path) if geometry_digest else None
 
     # Imported lazily (after load_layout, which already paid this cost) for
     # kdb.Box() below.
@@ -383,9 +450,10 @@ def stats_report(
     return {
         "schema_version": 1,
         "file": path,
+        **({"provenance": provenance} if provenance is not None else {}),
         "dbu_um": dbu,
         "top_cell": top_cell.name if top_cell is not None else None,
-        "geometry_digest": layout_geometry_digest(path) if geometry_digest else None,
+        "geometry_digest": digest,
         "bbox_um": bbox_um_dict(bbox, dbu),
         "total": {
             "area_um2": total_area_dbu2 * dbu * dbu,

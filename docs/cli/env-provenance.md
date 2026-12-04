@@ -5,7 +5,7 @@ repo-relative paths only, a stable pseudonymous host id, and no login/author
 field (issue #1254).
 
 ```
-klt env-provenance emit [--path LABEL=PATH ...] [--format text|json]
+klt env-provenance emit [--path LABEL=PATH ...] [--repo-root PATH] [--format text|json]
 klt env-provenance scan FILE [FILE ...] [--format text|json]
 klt env-provenance lint-envelope FILE [FILE ...] [--allow-prefix PREFIX ...] [--json-stream] [--format text|json]
 klt env-provenance check-engine FILE [FILE ...] [--klayout-binary PATH] [--format text|json]
@@ -94,6 +94,44 @@ on.
   *file* counts, so a linked git worktree resolves correctly). With no repo
   root at all, every path is `external`: the failure mode is losing detail,
   never leaking it.
+
+**Selecting the repo root: `--repo-root PATH`.** Without it the root is
+discovered automatically, and the result depends on the current directory:
+
+- **The current directory is inside a checkout.** That checkout is the root
+  for every `--path`. A caller that cannot `cd` into the checkout a record
+  belongs to — a long-running driver, a library embedded in another tool, a
+  record built for a different checkout — therefore gets that checkout's
+  paths back as `external`: safe, but a path that *is* in the repo silently
+  loses the detail it should have had.
+- **The current directory is inside no checkout.** Each `--path` is scoped
+  to the checkout that holds it (the nearest `.git` ancestor of the path's
+  own directory). Paths from two checkouts both come back `repo`-scoped,
+  each relative to *its own* root, so nothing in the report says which
+  checkout a path belongs to. Only a path inside no checkout at all is
+  `external`.
+
+`--repo-root` names one checkout explicitly, for both cases, and changes
+nothing else: relative `--path` values still resolve from the current
+directory (nothing is rebased onto the selected root), and only resolved
+paths inside it are `repo`-scoped. From checkout A, recording an input that
+lives in sibling checkout B:
+
+```
+klt env-provenance emit --repo-root "$B" --path input="$B/design/input" \
+    --path other="$A/file" --format json
+```
+
+```json
+"paths": {
+  "input": { "path": "design/input", "scope": "repo" },
+  "other": { "path": null, "scope": "external" }
+}
+```
+
+Neither absolute checkout path appears in the report, and omitting the
+option keeps the current discovery unchanged. From Python, pass
+`environment_provenance(paths=..., repo_root=...)` — the same switch.
 
 **An external input is pinned by identity, not by location.** The audited
 line's real content — *which* PDK, at which version — is already carried by

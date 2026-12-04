@@ -233,10 +233,12 @@ def test_refused_trials_preserve_the_original_failed_plane_climb(
     ]
     verdict, climb = stranded["reason"].split("; plane climb: ", 1)
     assert verdict.startswith("self-net backbone crosses 1.545um through block 'p1'")
+    # RC's met1 edge at y=5.085 leaves 0.085um to the pad's lower edge at
+    # y=5.17, below the 0.14um rule. The 0.42um pad gives a 0.505um pitch.
     assert climb == (
         "(68, 20) rejected: crosses already-routed net 'RC'; "
         "(69, 20)..(72, 20) rejected: via-drop landing pad (0.42um square at "
-        "(25.18, 2.4) on layer (68, 20)) sits 1.78um (terminal pitch, "
+        "(25.64, 5.38) on layer (68, 20)) sits 0.505um (terminal pitch, "
         "centre-to-centre) from already-routed net 'RC' on that plane ..."
     )
     # The nearest plane's already-routed net is the leg's structured blocker.

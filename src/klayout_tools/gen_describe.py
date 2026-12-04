@@ -53,6 +53,8 @@ from .gen_diff_pair_describe import (  # noqa: F401 -- re-exported
     # working (the `gen_snap.py` pattern).
     _diff_pair_describe,
     _diff_pair_validate,
+    # Used here, not re-exported: `esd_device`'s S/D/G triple (#8815).
+    _mos_terminal_ports,
 )
 from .gen_layer_params import (
     _DEFAULT_RES_FLAVOR,
@@ -2595,38 +2597,7 @@ def _esd_device_describe(
     # #492 -- see the equivalent comment in `_mos_array_describe`.
     gate_layer = metal_layer if params["gate_contact"] else poly_layer
 
-    sx, sy = unit["s_xy"]
-    dx, dy = unit["d_xy"]
-    gx, gy = unit["g_xy"]
-    ports = [
-        {
-            "name": "M1_S",
-            "net": None,
-            "layer": metal_layer,
-            "x_um": sx,
-            "y_um": sy,
-            "width_um": unit["height_um"],
-            "direction_deg": 180,
-        },
-        {
-            "name": "M1_D",
-            "net": None,
-            "layer": metal_layer,
-            "x_um": dx,
-            "y_um": dy,
-            "width_um": unit["height_um"],
-            "direction_deg": 0,
-        },
-        {
-            "name": "M1_G",
-            "net": None,
-            "layer": gate_layer,
-            "x_um": gx,
-            "y_um": gy,
-            "width_um": unit["g_width_um"],
-            "direction_deg": 90,
-        },
-    ]
+    ports = _mos_terminal_ports(unit, "M1", metal_layer, gate_layer)
 
     ring_drawn = info["ring"] is not None and params["add_guard_ring"]
     if ring_drawn:

@@ -1,1 +1,0 @@
-- **`klt place-and-route --backend batch` now refuses a floorplan DEF outside the request directory** (#8311, 2026-11-30). `floorplan.def_path` is a declared input, so an outside-tree DEF fails before upload with `batch_input_outside_tree` instead of failing on the fleet.

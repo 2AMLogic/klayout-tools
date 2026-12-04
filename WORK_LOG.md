@@ -9,8 +9,87 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ## Entries
 
+### 2026-12-04
+
+- **PR #8849**: feat: record layout byte hashes and producer versions in stats reports
+- **PR #8870**: Bump Repo Skills 0.27.3 -> 0.27.4
+- **Issue #8877** (closed): CI flake: lint exceeds wall-clock budget with 272 s between final log and job completion
+- **Issue #8844** (closed): stats: record the input byte hash and producer versions in the JSON report
+
 ### 2026-12-03
 
+- **PR #8863**: refactor: move DEF remapping and SPEF warnings beside the SPEF writer
+- **PR #8860**: refactor: split klt erc's run_erc into named stage helpers
+- **PR #8856**: feat: add `--repo-root` to `klt env-provenance emit`
+- **PR #8859**: fix: refuse data-enable flops under options.initial_state
+- **Issue #8861** (closed): Move DEF remapping and warning formatting into the SPEF writer
+- **Issue #8854** (closed): Expose --repo-root on klt env-provenance emit
+- **Issue #8840** (closed): Split run_erc (760-line function) in erc.py into named helpers
+- **Issue #8857** (closed): functional-verification: options.initial_state counts data-enable flops as driven, but a flop whose DE is unknown at the capture edge never takes the forced D
+- **PR #8814**: refactor: share one KLayout LVS comparer setup across the first pass and both retries
+- **PR #8855**: fix: exclude the gap after the final CI step from compute
+- **PR #8808**: perf: reuse netlist text for the width preflight
+- **PR #8820**: fix(gen-compose): size pad-conflict messages from the drawn landing box
+- **PR #8848**: feat: validate per-request RNG seeds in yield provenance
+- **PR #8850**: fix(gen): resolve the --pdk-pcell stream dbu like the built-in generators
+- **PR #8830**: refactor: share numeric validation for STA input slews and output loads
+- **PR #8836**: docs: describe the shipped klt layout-plan execute wrapper and its exit codes
+- **PR #8837**: fix: skip MoM dielectric-slab inference when background_permittivity is explicit
+- **PR #8842**: refactor: share the empty-net purge between extract and lvs
+- **PR #8832**: refactor: build crossings entries via the shared scalar formatter
+- **Issue #8811** (closed): Share KLayout LVS comparer setup across the initial pass and both retries
+- **Issue #8853** (closed): Exclude time after the final CI step from compute budgets
+- **Issue #8806** (closed): Read the netlist once in the model-bin preflight
+- **Issue #8819** (closed): Use the drawn landing-pad box for gen-compose conflict messages
+- **Issue #8847** (closed): klt yield: run-level provenance.seed cannot express a multi-request campaign (one seed per request)
+- **Issue #8845** (closed): klt gen --pdk-pcell writes gf180mcu at the tech-LEF 0.0005 um, so the native DBU rule fires on every vendor PCell (#5721 covered gen/gen-compose only)
+- **Issue #8826** (closed): Share numeric validation for STA input slew and output load
+- **Issue #8834** (closed): Correct future-CLI wording in the layout-plan execution reference
+- **Issue #8835** (closed): Skip MoM dielectric inference when background_permittivity is explicit
+- **Issue #8841** (closed): Share the empty-net purge between extraction and LVS
+- **Issue #8825** (closed): Reuse the scalar measurement formatter for crossings results
+- **PR #8818**: refactor: move PEX extraction formatters into the report module
+- **PR #8804**: refactor: move Phase 1 coverage-block helpers into coverage_work.py
+- **PR #8817**: refactor(gen): share MOS terminal port construction across diff_pair and esd_device
+- **PR #8833**: refactor: move item 6 spec and statement row checks into signoff_na
+- **PR #8823**: refactor(sim): share ngspice diagnostic patterns with the batch log reader
+- **PR #8838**: docs: single-source LEF pin mapping in the lef-abstract guide
+- **PR #8829**: docs(layout_plan): shorten docstring, correct execution guidance
+- **PR #8827**: fix(signoff): resolve root-relative companions from the evidence checkout
+- **Issue #8816** (closed): Remove the circular import between PEX and its extraction report builders
+- **Issue #8802** (closed): Move Phase 1 coverage-block helpers into coverage_work.py to clear coverage.py's file-size and type baselines
+- **Issue #8815** (closed): Share MOS terminal port construction in diff_pair and esd_device reports
+- **Issue #8824** (closed): Consolidate item 6 spec and statement row validation in signoff_na
+- **Issue #8821** (closed): Let the batch log reader use ngspice diagnostic patterns without importing the simulation runner
+- **Issue #8831** (closed): Remove the duplicate LEF pin mapping walkthrough from the module overview
+- **Issue #8828** (closed): Shorten the layout-plan validator docstring and correct stale execution guidance
+- **Issue #8822** (closed): signoff: resolve repo-relative companions of file-backed evidence from outside its checkout
+- **PR #8800**: refactor: expose shared layer parsing and substrate net detection
+- **PR #8805**: refactor: move FinFET bulk policy into lvs_finfet_bulk
+- **PR #8795**: Move the extraction MoM ground cross-check into its own module
+- **PR #6962**: chore(release): bump version to 0.10.0
+- **PR #8537**: chore: retire the interactive cloud-host command and document manual EC2 operation
+- **PR #8771**: Separate power specification, load, connectivity and EM analysis
+- **PR #8775**: feat: add `klt pdk asap7-models` to fetch the pinned ASAP7 RVT/TT Verilog models
+- **PR #8786**: Match PEX dry-run testbench validation order to execution
+- **PR #8794**: Move optional MOS array drawing into typed helpers
+- **PR #8641**: feat: write layout-plan interface labels in the subckt's spelling and report labelled from the stream
+- **PR #8791**: Honor the Pages file limit when refreshing canary downloads
+- **PR #8790**: Move simulation argument registration into cli.parsers
+- **PR #8785**: fix(gen): name public PDK_ROLE_LAYERS in emitted klt gen strings
+- **Issue #8799** (closed): Promote the last two cross-group private helpers to public and empty shared_private_permissions
+- **Issue #8801** (closed): Move FinFET bulk policy out of lvs_finfet.py to clear its file-size and type baselines
+- **Issue #8792** (closed): Remove the circular import between extraction and parasitics reporting for the MoM net cross-check
+- **Issue #8534** (closed): Retire remaining /repo:remote (repo-remote.sh) references; replace with runbook steps
+- **Issue #8767** (closed): Split spec, loads, connectivity, and EM verdict out of power.py and clear all five groups.power baselines
+- **Issue #8772** (closed): Provide a pinned path to the ASAP7 standard-cell Verilog models for gate-level simulation
+- **Issue #8783** (closed): Share PEX testbench validation so dry runs report the same first error as execution
+- **Issue #8789** (closed): Move optional shape-insertion blocks out of gen_pcells/mos_array.py to clear all three baselines
+- **Issue #8617** (closed): Write layout-plan GDS labels using the declared subcircuit ports and report label presence accurately
+- **Issue #7898** (closed): WORK_PLAN: installed Guide (v0.19.1302) lists issues that already have an open PR as Ready, and will overwrite hand-corrected plans
+- **Issue #8787** (closed): Keep oversized gallery streams out of the Pages upload after a canary refresh
+- **Issue #8784** (closed): Move the klt sim argument registration into cli/parsers under the parser-split tracker
+- **Issue #8117** (closed): Four emitted klt gen strings still name the retired `_PDK_ROLE_LAYERS` private symbol
 - **PR #8769**: Separate layout render stages and index display nodes by layer
 - **PR #8779**: fix(blocks): stage committed layouts for 15 canary gallery cards
 - **PR #8763**: refactor: use typed PCell parameters in the resistor array
@@ -5941,12 +6020,4 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 - **Issue #2243** (closed): Friction: klt erc/power spec validators silently drop unrecognized keys, so a spec written for a newer klt runs green with weaker semantics on an older one
 - **Issue #2229** (closed): klt erc: profile a real dense layout to settle whether extraction or the per-gate accumulation dominates
 - **Issue #2192** (closed): ERC: design spike for well/substrate-tap net continuity
-
-### 2026-10-04
-
-- **PR #2742**: design-agent: add unscored sky130 device-level relaxation VCO (device-vco)
-- **PR #2683**: fix(tests): make sky130 op-sanity integration test resilient to host contention
-- **Issue #2735** (closed): design-agent: add an unscored sky130 device-level relaxation VCO alongside the behavioral reference
-- **Issue #2677** (closed): tests: sky130 op-sanity integration test's hard 60s ngspice budget makes check:ci nondeterministic on contended workers
-- **Issue #2667** (closed): klt sim: models.lib is a single file, so a PDK that splits corners across per-device-family .lib files cannot be expressed
 

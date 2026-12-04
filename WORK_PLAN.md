@@ -3,23 +3,20 @@
 Current work from GitHub labels. Long-term direction lives in [ROADMAP.md](ROADMAP.md).
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-03T03:55:21Z (snapshot; compare against live labels)_
+_Generated: 2026-12-04T01:57:52Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-- **#6962**: chore(release): bump version to 0.10.0 *(held: Queued #7925 adds changelog.d/7918-lvs-runset-xschem-top.md. With nine predecessors the release check fails on six missing notes. Refresh on the actual queue b…)*
 - **#7859**: feat: cadence-gated automatic patch releases via the fleet publisher *(held: Champion merge-risk hold. After #6962 merges, the existing tag job creates v0.10.0, and no release-bump PR is open, return to the operator for release.)*
-- **#7908**: fix: point kept batch decks at the submitted netlist and note a missing engine log *(held: champion merge-risk hold)*
 - **#7943**: Search for replayable per-net layer assignments in gen-compose *(held: champion merge-risk hold: human evidence gate)*
-- **#8537**: chore: retire the interactive cloud-host command and document manual EC2 operation *(held: champion merge-risk hold)*
-- **#8599**: chore(loom): resync installed Loom to v0.20.70 *(held: champion merge-risk hold)*
+- **#8868**: chore(loom): resync installed Loom to v0.20.84 *(held: champion merge-risk hold)*
 
 ## Very Important
 
 `loom:very-important` (one counts per workspace); every stage takes these first.
 
-- **#6897**: Publish the v0.10.0 bridge release for consumers pinned to PyPI
+- **#6897**: Publish the v0.10.0 bridge release for consumers pinned to PyPI *(held)*
 - **#8748**: klt verify publish: render without text labels by default, record DRC truthfully, document the standard README Layout section *(held)*
 
 ## Important
@@ -29,12 +26,13 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 - **#5322**: lvs: no working GDS-to-verdict route for hierarchical compare of a large regular array (stub flattened, abstract-cell pin labels promoted) *(held)*
 - **#5945**: klt signoff --attest: evidence records that git can merge (one line per covered file, no committed aggregate), so concurrent chip PRs stop conflicting
 - **#8748**: klt verify publish: render without text labels by default, record DRC truthfully, document the standard README Layout section *(held)*
+- **#8839**: gf180mcu: ship a patched nfet/pfet_10v0_asym PCell (CO.4 drain fix) until fd_pr#59 lands *(held)*
 
 ## Ready
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#8789**: Move optional shape-insertion blocks out of gen_pcells/mos_array.py to clear all three baselines
+_None._
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -55,22 +53,20 @@ Issues currently being built (`loom:building`).
 - **#6389**: sim_validate._validate_noise_measurement:155 still hand-lists 7 of 14 measurement forms
 - **#6526**: klt signoff --attest 9: 'dependency_binding' text line says '1 dependencies declared'
 - **#6681**: klt lvs category CHANGELOG guard is blind to changelog.d/ fragments, so the documented changelog convention fails it
-- **#6897**: Publish the v0.10.0 bridge release for consumers pinned to PyPI
 - **#7879**: CI: the live canary manifest gate reds every in-flight PR whose branch predates a manifest sync (third recurrence)
 - **#7882**: CI: nothing surfaces a failure of the daily canary-inventory check
 - **#7905**: klt sim/pex batch: keep_artifacts returns no per-corner ngspice log and a corner.cir that includes a non-retained job path
-- **#8117**: Four emitted klt gen strings still name the retired `_PDK_ROLE_LAYERS` private symbol
 - **#8327**: Tidy drc_implant_extension rounding, dead far branch, and the drc.py comment the size ratchet cost
 - **#8481**: klt signoff --attest: accept a result already produced earlier in the same CI job (split from #8480)
 - **#8488**: CodeQL default setup: 455 s of Rust analysis on every PR push and main push
-- **#8534**: Retire remaining /repo:remote (repo-remote.sh) references; replace with runbook steps
-- **#8617**: Write layout-plan GDS labels using the declared subcircuit ports and report label presence accurately
-- **#8767**: Split spec, loads, connectivity, and EM verdict out of power.py and clear all five groups.power baselines
-- **#8772**: Provide a pinned path to the ASAP7 standard-cell Verilog models for gate-level simulation
-- **#8783**: Share PEX testbench validation so dry runs report the same first error as execution
-- **#8784**: Move the klt sim argument registration into cli/parsers under the parser-split tracker
-- **#8787**: Keep oversized gallery streams out of the Pages upload after a canary refresh
-- **#8792**: Remove the circular import between extraction and parasitics reporting for the MoM net cross-check
+- **#8796**: Move the DRC argument registration out of the central CLI parser
+- **#8807**: extract/lvs: rename_declared_pins with pin_source_cells matches non-pin child-cell labels and raises a false pin.declared_short
+- **#8846**: pdk_pcell: resolving a second gf180mcu variant in one process destroys the first variant's library handle (#2944 covered sibling packages, not sibling lib_dirs)
+- **#8865**: Allow klt sim --check to verify relocated netlist snapshots
+- **#8866**: Consolidate the fleet blocker rationale and correct the T1 exemption wording
+- **#8869**: test flake: Install ngspice fails on Tests (Python 3.12)
+- **#8871**: Three more signoff copies say every T1 item must be met, ignoring item 6 not_applicable
+- **#8873**: signoff: exit-code table and build_tier_report docstring still say T1 needs every item met
 
 ## PRs Awaiting Review
 
@@ -83,23 +79,21 @@ PRs waiting on Judge (`loom:review-requested`).
 - **#6473**: docs: record asap7 residual M5.W.3 as route-dependent router metal *(held)*
 - **#6733**: fix: pluralize the signoff dependency count correctly *(held)*
 - **#6739**: test: accept changelog.d fragments in the lvs CATEGORY_* changelog guard *(held)*
-- **#8641**: feat: write layout-plan interface labels in the subckt's spelling and report labelled from the stream
-- **#8771**: Separate power specification, load, connectivity and EM analysis
-- **#8786**: Match PEX dry-run testbench validation order to execution
-- **#8791**: Honor the Pages file limit when refreshing canary downloads
+- **#8851**: fix(gen): stop a second PDK variant's load destroying the first's PCell library handle
+- **#8876**: docs(signoff): say T1 needs every item satisfied, not all met
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#6962**: chore(release): bump version to 0.10.0 *(held: Queued #7925 adds changelog.d/7918-lvs-runset-xschem-top.md. With nine predecessors the release check fails on six missing notes. Refresh on the actual queue b…)*
 - **#7859**: feat: cadence-gated automatic patch releases via the fleet publisher — closes #5005 *(held: Champion merge-risk hold. After #6962 merges, the existing tag job creates v0.10.0, and no release-bump PR is open, return to the operator for release.)*
-- **#7908**: fix: point kept batch decks at the submitted netlist and note a missing engine log — closes #7905 *(held: champion merge-risk hold)*
-- **#7943**: Search for replayable per-net layer assignments in gen-compose — closes #1962 *(held: champion merge-risk hold: human evidence gate)*
-- **#8537**: chore: retire the interactive cloud-host command and document manual EC2 operation — closes #8534 *(held: champion merge-risk hold)*
-- **#8599**: chore(loom): resync installed Loom to v0.20.70 *(held: champion merge-risk hold)*
-- **#8785**: fix(gen): name public PDK_ROLE_LAYERS in emitted klt gen strings — closes #8117
-- **#8790**: Move simulation argument registration into cli.parsers — closes #8784
+- **#7908**: fix: point kept batch decks at the submitted netlist and note a missing engine log — closes #7905
+- **#7943**: Search for replayable per-net layer assignments in gen-compose — closes #1962, #8633 *(held: champion merge-risk hold: human evidence gate)*
+- **#8797**: Move DRC argument registration into the CLI parsers package — closes #8796
+- **#8809**: fix: resolve declared-pin identity from pin_source_cells labels — closes #8807
+- **#8868**: chore(loom): resync installed Loom to v0.20.84 *(held: champion merge-risk hold)*
+- **#8872**: docs(signoff): shorten fleet blocker docstrings, fix T1 wording — closes #8866
+- **#8874**: docs(signoff): fix three passages that say every T1 item must be met — closes #8871
 
 ## Proposed
 
@@ -119,35 +113,36 @@ Issues carrying `loom:curated`.
 - **#6526**: klt signoff --attest 9: 'dependency_binding' text line says '1 dependencies declared' *(curated)*
 - **#6543**: gen-compose: a no-waypoint 2-pin leg between blocks[].cell ports reports routed but draws its via-drop pads at un-translated cell coordinates *(curated)* *(held)*
 - **#6681**: klt lvs category CHANGELOG guard is blind to changelog.d/ fragments, so the documented changelog convention fails it *(curated)*
-- **#6897**: Publish the v0.10.0 bridge release for consumers pinned to PyPI *(curated)*
+- **#6897**: Publish the v0.10.0 bridge release for consumers pinned to PyPI *(curated)* *(held)*
 - **#6898**: place-and-route: no thread-count control, so OpenROAD's detailed route runs on one core whatever the host has and a large block cannot finish inside any executor cap *(curated)* *(held)*
 - **#6902**: signoff: a matching sky130 klayout-runset LVS report can never grade item 4 or 11 met (zero-instance declared classes, case-different census, sky130.lvs not pinned) *(curated)* *(held)*
 - **#7831**: Preserve SDF preflight instance checks when a gate-level assignment writes a part-select *(curated)* *(held)*
 - **#7879**: CI: the live canary manifest gate reds every in-flight PR whose branch predates a manifest sync (third recurrence) *(curated)*
 - **#7882**: CI: nothing surfaces a failure of the daily canary-inventory check *(curated)*
-- **#7898**: WORK_PLAN: installed Guide (v0.19.1302) lists issues that already have an open PR as Ready, and will overwrite hand-corrected plans *(curated)* *(held)*
 - **#7905**: klt sim/pex batch: keep_artifacts returns no per-corner ngspice log and a corner.cir that includes a non-retained job path *(curated)*
-- **#8117**: Four emitted klt gen strings still name the retired `_PDK_ROLE_LAYERS` private symbol *(curated)*
 - **#8327**: Tidy drc_implant_extension rounding, dead far branch, and the drc.py comment the size ratchet cost *(curated)*
 - **#8330**: gen-compose: release notes contradict themselves on off-stack pins with no via path *(curated)* *(held)*
 - **#8416**: Automated release blocked: "Push the release branch and open the PR" failed *(curated)*
 - **#8481**: klt signoff --attest: accept a result already produced earlier in the same CI job (split from #8480) *(curated)*
 - **#8483**: ci.yml on push to main repeats the merge-queue run of the same commit *(curated)* *(held)*
 - **#8488**: CodeQL default setup: 455 s of Rust analysis on every PR push and main push *(curated)*
-- **#8534**: Retire remaining /repo:remote (repo-remote.sh) references; replace with runbook steps *(curated)*
-- **#8617**: Write layout-plan GDS labels using the declared subcircuit ports and report label presence accurately *(curated)*
 - **#8633**: layout-plan execute: route the mixed sky130 block at its netlist 9 x 9 um MIM plate (VDD33 loses to already-routed net RC on met1) *(curated)* *(held)*
 - **#8727**: klt verify publish: a DRC verdict for die-sized layouts instead of 'DRC: not run' *(curated)* *(held)*
 - **#8748**: klt verify publish: render without text labels by default, record DRC truthfully, document the standard README Layout section *(curated)* *(held)*
-- **#8772**: Provide a pinned path to the ASAP7 standard-cell Verilog models for gate-level simulation *(curated)*
 - **#8778**: Evidence client: send the artifact-broker's caller-reported run headers (2am#9177) *(curated)* *(held)*
-- **#8784**: Move the klt sim argument registration into cli/parsers under the parser-split tracker *(curated)*
-- **#8787**: Keep oversized gallery streams out of the Pages upload after a canary refresh *(curated)*
-- **#8789**: Move optional shape-insertion blocks out of gen_pcells/mos_array.py to clear all three baselines *(curated)*
+- **#8807**: extract/lvs: rename_declared_pins with pin_source_cells matches non-pin child-cell labels and raises a false pin.declared_short *(curated)*
+- **#8839**: gf180mcu: ship a patched nfet/pfet_10v0_asym PCell (CO.4 drain fix) until fd_pr#59 lands *(curated)* *(held)*
+- **#8846**: pdk_pcell: resolving a second gf180mcu variant in one process destroys the first variant's library handle (#2944 covered sibling packages, not sibling lib_dirs) *(curated)*
+- **#8865**: Allow klt sim --check to verify relocated netlist snapshots *(curated)*
+- **#8869**: test flake: Install ngspice fails on Tests (Python 3.12) *(curated)*
+- **#8871**: Three more signoff copies say every T1 item must be met, ignoring item 6 not_applicable *(curated)*
+- **#8873**: signoff: exit-code table and build_tier_report docstring still say T1 needs every item met *(curated)*
 
 ## Proposed (Architect / Hermit)
 
 - **#485**: Live digital fleet validation — measure T_o/t, derive the K-selection rule *(architect)* *(held)*
+- **#8810**: Remove the stale eecircuit-engine version constant from the playground *(hermit)* *(held)*
+- **#8864**: Keep MOS width selection and its reported threshold together in sim_bin_range *(hermit)* *(held)*
 
 ## Epics
 
@@ -157,15 +152,15 @@ Issues carrying `loom:curated`.
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 6 |
+| Operator merge-risk holds | 3 |
 | Very important | 2 |
-| Important | 3 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
-| In Progress (`loom:building`) | 25 |
+| Important | 4 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
+| In Progress (`loom:building`) | 23 |
 | Held, no other bucket | 29 |
-| PRs awaiting review | 11 |
+| PRs awaiting review | 9 |
 | Approved PRs awaiting merge | 8 |
-| Curated | 39 |
-| Architect / Hermit proposals | 1 |
+| Curated | 38 |
+| Architect / Hermit proposals | 3 |
 | Active epics | 1 |
 <!-- guide:plan-body:end -->

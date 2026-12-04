@@ -247,14 +247,16 @@ from .gen_compose_ladder_floors import (
 )
 from .gen_compose_landing_pads import (
     _landing_and_widen_pad_boxes,
-    _leg_conflict_message,
     _make_landing_pad_side_um,
     _pad_other_block_contact_reason,
     _parse_landing_pad_override,
 )
+from .gen_compose_landing_pads import (
+    _leg_conflict_message as _leg_conflict_message,
+)
 from .gen_compose_layer_override import effective_width_um, resolve_override_layer
 from .gen_compose_layer_rules import _is_gf180_9k_11k_top, _route_spacing_rule
-from .gen_compose_pad_conflicts import leg_pad_notch_conflict
+from .gen_compose_pad_conflicts import _leg_route_conflict, leg_pad_notch_conflict
 from .gen_compose_pad_ports import endpoint_pad_ports
 from .gen_compose_pin_labels import plan_pin_label
 from .gen_compose_plane_change import RouteConflict, _blocking_net_field
@@ -3633,7 +3635,7 @@ def compose(
             Automatic climbs and GF180 9K/11K top-metal landings also
             check intermediate and far pads for spacing.
 
-            Check order and rationale: see ``_leg_conflict_message`` (#1386,
+            Check order and rationale: see ``_leg_route_conflict`` (#1386,
             #6961, #7024, #7221). A via-drop leg also needs room between its
             landing pad and its own backbone on the primary route layer."""
             # A new automatic via ladder must clear other nets on every plane.
@@ -3659,9 +3661,7 @@ def compose(
                     ):
                         continue  # different physical layers can't touch or short
 
-                    # Issue #5803: the #1057/#1386 verdict, upgraded to
-                    # name a pad-vs-pitch conflict when it is a landing pad.
-                    message = _leg_conflict_message(
+                    conflict = _leg_route_conflict(
                         pdk_info["variant"],
                         via_drops,
                         cand_layer,
@@ -3675,8 +3675,8 @@ def compose(
                         or cand_layer == layer
                         or _is_gf180_9k_11k_top(pdk_info["variant"], cand_layer),
                     )
-                    if message is not None:
-                        return RouteConflict(message, other_net)  # #6961
+                    if conflict is not None:
+                        return conflict
 
             # A pad can merge with its port wire and leave a notch against
             # another part of the same wire. Check that spacing first (#1520).

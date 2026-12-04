@@ -126,7 +126,7 @@
     {
       "file": "src/klayout_tools/erc.py",
       "function": "run_erc",
-      "complexity": 17
+      "complexity": 12
     },
     {
       "file": "src/klayout_tools/erc_spec.py",

@@ -39,12 +39,6 @@
       "count": 1
     },
     {
-      "file": "src/klayout_tools/coverage.py",
-      "code": "union-attr",
-      "message": "Item \"None\" of \"Any | None\" has no attribute \"__iter__\" (not iterable)",
-      "count": 1
-    },
-    {
       "file": "src/klayout_tools/decks/__init__.py",
       "code": "attr-defined",
       "message": "\"object\" has no attribute \"flavour_option\"",
@@ -264,12 +258,6 @@
       "file": "src/klayout_tools/lvs_combine.py",
       "code": "misc",
       "message": "Property \"supports_serial_combination\" defined in \"DeviceClass\" is read-only",
-      "count": 1
-    },
-    {
-      "file": "src/klayout_tools/lvs_finfet.py",
-      "code": "arg-type",
-      "message": "Argument 1 to \"float\" has incompatible type \"Any | None\"; expected \"str | Buffer | SupportsFloat | SupportsIndex\"",
       "count": 1
     },
     {
