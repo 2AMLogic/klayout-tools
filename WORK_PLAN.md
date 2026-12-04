@@ -3,14 +3,14 @@
 Current work from GitHub labels. Long-term direction lives in [ROADMAP.md](ROADMAP.md).
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-03T22:09:57Z (snapshot; compare against live labels)_
+_Generated: 2026-12-04T01:57:52Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
 - **#7859**: feat: cadence-gated automatic patch releases via the fleet publisher *(held: Champion merge-risk hold. After #6962 merges, the existing tag job creates v0.10.0, and no release-bump PR is open, return to the operator for release.)*
 - **#7943**: Search for replayable per-net layer assignments in gen-compose *(held: champion merge-risk hold: human evidence gate)*
-- **#8843**: chore(loom): resync installed Loom to v0.20.82 *(held: champion merge-risk hold)*
+- **#8868**: chore(loom): resync installed Loom to v0.20.84 *(held: champion merge-risk hold)*
 
 ## Very Important
 
@@ -61,11 +61,12 @@ Issues currently being built (`loom:building`).
 - **#8488**: CodeQL default setup: 455 s of Rust analysis on every PR push and main push
 - **#8796**: Move the DRC argument registration out of the central CLI parser
 - **#8807**: extract/lvs: rename_declared_pins with pin_source_cells matches non-pin child-cell labels and raises a false pin.declared_short
-- **#8840**: Split run_erc (760-line function) in erc.py into named helpers
-- **#8844**: stats: record the input byte hash and producer versions in the JSON report
 - **#8846**: pdk_pcell: resolving a second gf180mcu variant in one process destroys the first variant's library handle (#2944 covered sibling packages, not sibling lib_dirs)
-- **#8854**: Expose --repo-root on klt env-provenance emit
-- **#8857**: functional-verification: options.initial_state counts data-enable flops as driven, but a flop whose DE is unknown at the capture edge never takes the forced D
+- **#8865**: Allow klt sim --check to verify relocated netlist snapshots
+- **#8866**: Consolidate the fleet blocker rationale and correct the T1 exemption wording
+- **#8869**: test flake: Install ngspice fails on Tests (Python 3.12)
+- **#8871**: Three more signoff copies say every T1 item must be met, ignoring item 6 not_applicable
+- **#8873**: signoff: exit-code table and build_tier_report docstring still say T1 needs every item met
 
 ## PRs Awaiting Review
 
@@ -79,6 +80,7 @@ PRs waiting on Judge (`loom:review-requested`).
 - **#6733**: fix: pluralize the signoff dependency count correctly *(held)*
 - **#6739**: test: accept changelog.d fragments in the lvs CATEGORY_* changelog guard *(held)*
 - **#8851**: fix(gen): stop a second PDK variant's load destroying the first's PCell library handle
+- **#8876**: docs(signoff): say T1 needs every item satisfied, not all met
 
 ## Approved (Awaiting Merge)
 
@@ -89,10 +91,9 @@ PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-me
 - **#7943**: Search for replayable per-net layer assignments in gen-compose — closes #1962, #8633 *(held: champion merge-risk hold: human evidence gate)*
 - **#8797**: Move DRC argument registration into the CLI parsers package — closes #8796
 - **#8809**: fix: resolve declared-pin identity from pin_source_cells labels — closes #8807
-- **#8843**: chore(loom): resync installed Loom to v0.20.82 *(held: champion merge-risk hold)*
-- **#8856**: feat: add `--repo-root` to `klt env-provenance emit` — closes #8854
-- **#8859**: fix: refuse data-enable flops under options.initial_state — closes #8857
-- **#8860**: refactor: split klt erc's run_erc into named stage helpers — closes #8840
+- **#8868**: chore(loom): resync installed Loom to v0.20.84 *(held: champion merge-risk hold)*
+- **#8872**: docs(signoff): shorten fleet blocker docstrings, fix T1 wording — closes #8866
+- **#8874**: docs(signoff): fix three passages that say every T1 item must be met — closes #8871
 
 ## Proposed
 
@@ -131,16 +132,17 @@ Issues carrying `loom:curated`.
 - **#8778**: Evidence client: send the artifact-broker's caller-reported run headers (2am#9177) *(curated)* *(held)*
 - **#8807**: extract/lvs: rename_declared_pins with pin_source_cells matches non-pin child-cell labels and raises a false pin.declared_short *(curated)*
 - **#8839**: gf180mcu: ship a patched nfet/pfet_10v0_asym PCell (CO.4 drain fix) until fd_pr#59 lands *(curated)* *(held)*
-- **#8844**: stats: record the input byte hash and producer versions in the JSON report *(curated)*
 - **#8846**: pdk_pcell: resolving a second gf180mcu variant in one process destroys the first variant's library handle (#2944 covered sibling packages, not sibling lib_dirs) *(curated)*
-- **#8854**: Expose --repo-root on klt env-provenance emit *(curated)*
-- **#8857**: functional-verification: options.initial_state counts data-enable flops as driven, but a flop whose DE is unknown at the capture edge never takes the forced D *(curated)*
+- **#8865**: Allow klt sim --check to verify relocated netlist snapshots *(curated)*
+- **#8869**: test flake: Install ngspice fails on Tests (Python 3.12) *(curated)*
+- **#8871**: Three more signoff copies say every T1 item must be met, ignoring item 6 not_applicable *(curated)*
+- **#8873**: signoff: exit-code table and build_tier_report docstring still say T1 needs every item met *(curated)*
 
 ## Proposed (Architect / Hermit)
 
 - **#485**: Live digital fleet validation — measure T_o/t, derive the K-selection rule *(architect)* *(held)*
 - **#8810**: Remove the stale eecircuit-engine version constant from the playground *(hermit)* *(held)*
-- **#8861**: Move DEF remapping and warning formatting into the SPEF writer *(hermit)*
+- **#8864**: Keep MOS width selection and its reported threshold together in sim_bin_range *(hermit)* *(held)*
 
 ## Epics
 
@@ -154,11 +156,11 @@ Issues carrying `loom:curated`.
 | Very important | 2 |
 | Important | 4 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 22 |
+| In Progress (`loom:building`) | 23 |
 | Held, no other bucket | 29 |
-| PRs awaiting review | 8 |
-| Approved PRs awaiting merge | 9 |
-| Curated | 37 |
+| PRs awaiting review | 9 |
+| Approved PRs awaiting merge | 8 |
+| Curated | 38 |
 | Architect / Hermit proposals | 3 |
 | Active epics | 1 |
 <!-- guide:plan-body:end -->
