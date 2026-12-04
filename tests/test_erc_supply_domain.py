@@ -113,10 +113,15 @@ def test_validate_spec_counts_the_bound_rails(tmp_path):
 @pytest.mark.parametrize(
     ("bindings", "message"),
     [
+        (None, "rail_bindings must be a JSON object"),
         ([], "rail_bindings must be a JSON object"),
         ({"vdd33": "VDD"}, "unknown field 'rail_bindings.vdd33'"),
         ({}, "must name at least one of vdd_3v3, vdd_5v6v"),
-        ({"vdd_3v3": None}, "must name at least one of vdd_3v3, vdd_5v6v"),
+        ({"vdd_3v3": None}, "rail_bindings.vdd_3v3 must be a non-empty net name"),
+        (
+            {"vdd_3v3": "VDD", "vdd_5v6v": None},
+            "rail_bindings.vdd_5v6v must be a non-empty net name",
+        ),
         ({"vdd_3v3": ""}, "rail_bindings.vdd_3v3 must be a non-empty net name"),
         ({"vdd_3v3": "  "}, "rail_bindings.vdd_3v3 must be a non-empty net name"),
         ({"vdd_3v3": 3}, "rail_bindings.vdd_3v3 must be a non-empty net name"),
@@ -150,8 +155,8 @@ def test_control_b_switched_net_is_one_finding_naming_instance_net_row(
 ):
     """Otherwise identical geometry, contacted by another net: one DF.15b
     finding carrying the instance, the net and the foundry row."""
-    gds = write_layout(tmp_path, build([(0, "PUMP")], stub=True))
-    path = spec(tmp_path, bindings=RAILS, nets=("VSS",), metal2_label=True)
+    gds = write_layout(tmp_path, build([(0, "PUMP")]))
+    path = spec(tmp_path, bindings=RAILS, nets=())
     report = json.loads(
         _cli(tmp_path, capsys, gds, path, ["--deck", "gf180mcu"], expected=3)
     )
@@ -237,6 +242,26 @@ def test_unnamed_or_unresolved_net_is_unknown_never_a_pass(
     assert supply_records(report, "checked") == [_DF15B_VDD]
 
 
+def test_rail_only_spec_with_no_extracted_circuit_reports_unresolved(tmp_path):
+    layout = build([(0, {"contact": False, "label": False})])
+    report = run(tmp_path, layout, nets=())
+    (finding,) = supply_findings(report)
+    assert (finding["foundry_rule"], finding["net_state"], finding["net"]) == (
+        "DF.15b",
+        STATE_NET_UNRESOLVED,
+        None,
+    )
+    assert report["erc_status"] == "violations"
+
+
+@pytest.mark.parametrize("label", [False, True])
+def test_generated_net_name_needs_a_drawn_label_to_match_a_rail(tmp_path, label):
+    report = run(tmp_path, [(0, {"net": "$1", "label": label})], {"vdd_3v3": "$1"})
+    assert [(f["net_state"], f["net"]) for f in supply_findings(report)] == (
+        [] if label else [(STATE_NET_UNNAMED, None)]
+    )
+
+
 def test_ncomp_inside_lvpwell_is_outside_both_predicates(tmp_path):
     report = run(tmp_path, [(0, {"net": "PUMP", "lvpwell": True})], RAILS)
     assert supply_findings(report) == []
@@ -288,21 +313,25 @@ def test_mixed_row_is_checked_with_its_marked_instance_skipped(tmp_path):
     assert report["erc_status"] == "clean_partial"
 
 
-def test_dualgate_boundary_splits_one_diffusion(tmp_path):
+@pytest.mark.parametrize("edge", [3700, 4000, 4300])
+def test_dualgate_boundary_splits_one_diffusion(tmp_path, edge):
     """One NCOMP straddling Dualgate is two instances: the part inside is
     DF.15a and fails on the 3.3 V rail, the part outside is DF.15b and
     passes on it."""
-    report = run(
-        tmp_path,
-        [(0, {"net": "VDD", "dualgate": True, "dualgate_box": (3, 0.5, 4, 3.5)})],
-    )
+    options = {
+        "net": "VDD",
+        "dualgate": True,
+        "dualgate_box": (3, 0.5, edge / 1000, 3.5),
+    }
+    report = run(tmp_path, [(0, options)])
     (finding,) = supply_findings(report)
     assert (finding["foundry_rule"], finding["bound_rail"]) == ("DF.15a", "VDDX")
-    assert finding["instance"] == "ncomp@3000,1000,4000,3000"
+    assert (finding["net_state"], finding["net"]) == (STATE_WRONG_RAIL, "VDD")
+    assert finding["instance"] == f"ncomp@3000,1000,{edge},3000"
     assert finding["bbox"] == {
         "left": 3000,
         "bottom": 1000,
-        "right": 4000,
+        "right": edge,
         "top": 3000,
     }
     assert supply_records(report, "checked") == [_DF15A_VDDX, _DF15B_VDD]
@@ -333,6 +362,21 @@ def test_missing_contact_layer_is_skipped_not_passed(tmp_path):
             ],
         }
     ]
+    assert report["erc_status"] == "clean_partial"
+
+
+def test_missing_contact_layer_also_discloses_marked_instance(tmp_path):
+    report = run(tmp_path, [(0, {"markers": [(210, 0)]}), (1, "PUMP")], metal1=False)
+    assert supply_findings(report) == [] and supply_records(report, "checked") == []
+    by_reason = {entry["reason"]: entry for entry in supply_records(report, "skipped")}
+    assert by_reason[REASON_CONTACT_LAYER_NOT_DECLARED]["id"] == _DF15B_VDD
+    assert by_reason[REASON_MV_DEVICE_UNRESOLVED] == {
+        "id": work_id(_RULE, "DF.15b", "instance", _SLOT0),
+        "reason": REASON_MV_DEVICE_UNRESOLVED,
+        "missing": [
+            "the foundry's DF.15b interpretation for 10 V devices (MVSD 210/0)"
+        ],
+    }
     assert report["erc_status"] == "clean_partial"
 
 

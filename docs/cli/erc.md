@@ -358,11 +358,12 @@ requested check. With the fragment omitted nothing changes: no finding, no
 coverage entry, a byte-identical report.
 
 **How the net is resolved.** Each merged NCOMP polygon on each side of the
-Dualgate boundary is one *instance*. Its Contact (33/0) cuts are found and
-the centre of each is probed on the primary connectivity graph, on the
-Metal1 (34/0) role the deck's contact lands diffusion on. No second
-extraction runs, and the spec must declare a stackup role on 34/0; without
-one the rows are **skipped** (`contact_layer_not_declared`), never passed.
+Dualgate boundary is one *instance*. Instances on the same continuous
+diffusion share its Contact (33/0) cuts, including a cut wholly on one
+side of Dualgate. ERC probes each cut's centre on the Metal1 (34/0) role of
+the primary connectivity graph. A spec without a stackup role on 34/0
+receives a row-level `contact_layer_not_declared` skip and a separate
+`mv_device_unresolved` skip for each marked 10 V instance in that row.
 `NCOMP` inside `LVPWELL` — the source and drain of an isolated NMOS —
 matches neither predicate and is never reported.
 

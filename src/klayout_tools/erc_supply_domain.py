@@ -52,6 +52,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from ._layout import ActiveIndex
 from ._layout import region as _region
 from ._paths import reject_unknown_keys
 from .coverage import work_id
@@ -125,24 +126,21 @@ def parse_rail_bindings(spec: dict[str, Any], spec_path: str) -> dict[str, str]:
     """The optional top-level ``rail_bindings`` spec key (issue #8931): the
     net allowed on each foundry domain, ``{"vdd_3v3": <net>,
     "vdd_5v6v": <net>}``. Either key may be omitted; naming neither is the
-    unfalsifiable "bound nothing" shape, so it is rejected. Omitted /
-    ``null`` as a whole -> ``{}`` (the check is not requested).
+    unfalsifiable "bound nothing" shape, so it is rejected. Omitting the
+    fragment leaves the check disabled.
 
     Validated as strictly as every other optional key (present but malformed
     is a spec error); the net names are the caller's word, checked against
     nothing, exactly like ``ties[].net``.
     """
-    raw = spec.get(RAIL_BINDING_KEY)
-    if raw is None:
+    if RAIL_BINDING_KEY not in spec:
         return {}
+    raw = spec[RAIL_BINDING_KEY]
     if not isinstance(raw, dict):
         raise ErcError(f"spec '{spec_path}': rail_bindings must be a JSON object")
     reject_unknown_keys(raw, RAIL_BINDING_KEYS, spec_path, "rail_bindings", ErcError)
     bindings: dict[str, str] = {}
-    for key in RAIL_BINDING_KEYS:
-        name = raw.get(key)
-        if name is None:
-            continue
+    for key, name in raw.items():
         if not isinstance(name, str) or not name.strip():
             raise ErcError(
                 f"spec '{spec_path}': rail_bindings.{key} must be a non-empty net name"
@@ -202,19 +200,26 @@ class _Context:
     missing: str
 
 
-def _instances(layout: Any, top_cell: Any) -> dict[str, Any]:
-    """Merged NCOMP-in-DNWELL-outside-LVPWELL polygons per foundry domain,
-    split at the Dualgate boundary exactly as the manual writes the two
-    rows. NCOMP is ``Comp ∩ Nplus``."""
+def _instances(layout: Any, top_cell: Any) -> dict[str, list[tuple[Any, Any]]]:
+    """Pair each row's clipped instance with the continuous diffusion it contacts."""
+    import klayout.db as kdb
+
     ncomp = _region(layout, top_cell, _COMP) & _region(layout, top_cell, _NPLUS)
     ncomp = (ncomp & _region(layout, top_cell, _DNWELL)) - _region(
         layout, top_cell, _LVPWELL
     )
-    dualgate = _region(layout, top_cell, _DUALGATE)
-    return {
-        DOMAIN_5V6V: (ncomp & dualgate).merged(),
-        DOMAIN_3V3: (ncomp - dualgate).merged(),
+    dualgate = ActiveIndex(_region(layout, top_cell, _DUALGATE))
+    instances: dict[str, list[tuple[Any, Any]]] = {
+        domain: [] for domain in RAIL_BINDING_KEYS
     }
+    for polygon in ncomp.each_merged():
+        diffusion = kdb.Region(polygon)
+        inside = dualgate.intersect(diffusion)
+        for domain, region in ((DOMAIN_5V6V, inside), (DOMAIN_3V3, diffusion - inside)):
+            instances[domain].extend(
+                (kdb.Region(piece), diffusion) for piece in region.each_merged()
+            )
+    return instances
 
 
 def _marker_layers(deck: ExtractionDeck) -> set[tuple[int, int]]:
@@ -273,9 +278,9 @@ def _contact_resolver(
     metal_region = l2n.polygons_by_name(role)
     cuts = _region(layout, top_cell, deck.contact)
 
-    def resolve(instance: Any) -> list[Any]:
+    def resolve(diffusion: Any) -> list[Any]:
         nets: dict[int, Any] = {}
-        for cut in (instance & cuts).each():
+        for cut in (diffusion & cuts).each():
             net = l2n.probe_net(metal_region, cut.bbox().center())
             if net is not None:
                 nets.setdefault(net.cluster_id, net)
@@ -341,12 +346,12 @@ def _grade_instance(
     outcome: SupplyDomainOutcome,
     domain: str,
     instance: Any,
+    diffusion: Any,
     instance_id: str,
     rail: str,
     context: _Context,
-    resolve: Callable[[Any], list[Any]],
 ) -> bool:
-    """Grade one NCOMP instance; ``False`` when it was left unresolved."""
+    """Return whether this instance contributed to the row's checked coverage."""
     touched = [
         (layer, label)
         for layer, label in sorted(context.markers.items())
@@ -367,7 +372,9 @@ def _grade_instance(
             }
         )
         return False
-    nets = resolve(instance)
+    if context.resolve is None:
+        return False
+    nets = context.resolve(diffusion)
     bbox = instance.bbox()
     if not nets:
         outcome.findings.append(
@@ -376,7 +383,7 @@ def _grade_instance(
             )
         )
     for net in nets:
-        if rail not in net.expanded_name().split(","):
+        if not net.name or rail not in net.expanded_name().split(","):
             state = STATE_WRONG_RAIL if net.name else STATE_NET_UNNAMED
             outcome.findings.append(
                 _finding_for(
@@ -389,23 +396,21 @@ def _grade_instance(
 def _grade_domain(
     outcome: SupplyDomainOutcome,
     domain: str,
-    polygons: Any,
+    instances: list[tuple[Any, Any]],
     rail: str | None,
     context: _Context,
 ) -> None:
     """Record one row's work in ``outcome`` -- what was checked, or why
     nothing was."""
-    import klayout.db as kdb
-
     row = _FOUNDRY_ROW[domain]
     if rail is None:
-        if not polygons.is_empty():
+        if instances:
             outcome.inapplicable.append(
                 {"id": work_id(RULE_ID, row), "reason": REASON_RAIL_NOT_BOUND}
             )
         return
     identity = work_id(RULE_ID, row, rail)
-    if polygons.is_empty():
+    if not instances:
         outcome.inapplicable.append(
             {"id": identity, "reason": REASON_NO_CHECKABLE_GEOMETRY}
         )
@@ -418,19 +423,17 @@ def _grade_domain(
                 "missing": [context.missing],
             }
         )
-        return
     seen: dict[str, int] = {}
     decided = False
-    for polygon in polygons.each():
-        instance = kdb.Region(polygon)
+    for instance, diffusion in instances:
         decided |= _grade_instance(
             outcome,
             domain,
             instance,
+            diffusion,
             _instance_id(instance.bbox(), seen),
             rail,
             context,
-            context.resolve,
         )
     if decided:
         outcome.checked.append(identity)

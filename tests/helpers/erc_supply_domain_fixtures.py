@@ -38,6 +38,7 @@ SCHOTTKY = (241, 0)
 SLOT_UM = 12.0
 
 RAILS = {"vdd_3v3": "VDD", "vdd_5v6v": "VDDX"}
+_OMITTED = object()
 
 
 def _um(value: float) -> int:
@@ -138,7 +139,7 @@ def cathode_array(placements):
 def spec(
     tmp_path,
     *,
-    bindings=None,
+    bindings=_OMITTED,
     metal1=True,
     metal2_label=False,
     name="t",
@@ -156,11 +157,12 @@ def spec(
     document = {
         "stackup": stackup + [{"name": "metal2", "layer": "36/0"}],
         "vias": vias,
-        "nets": [{"name": n, "kind": "supply"} for n in nets],
     }
+    if nets:
+        document["nets"] = [{"name": n, "kind": "supply"} for n in nets]
     if metal2_label:
         document["stackup"][-1]["label_layer"] = "36/10"
-    if bindings is not None:
+    if bindings is not _OMITTED:
         document["rail_bindings"] = bindings
     path = tmp_path / f"{name}.erc.json"
     path.write_text(json.dumps(document))

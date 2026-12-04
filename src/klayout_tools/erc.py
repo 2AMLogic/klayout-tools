@@ -2489,6 +2489,7 @@ def run_erc(
     # `provenance.label_layers` (issue #2415): measured by the primary
     # extraction only -- the tie re-extraction below passes no collector.
     label_layers: list[dict[str, Any]] = []
+    geometry_checks_requested = keepouts is not None or bool(rail_bindings)
     l2n, circuit, layer_index, _ = _extract_connectivity(
         layout,
         top_cell,
@@ -2498,7 +2499,7 @@ def run_erc(
         device_cuts,
         verb="klt erc",
         label_layers=label_layers,
-        allow_empty=keepouts is not None and not nets_decl and not ties,
+        allow_empty=geometry_checks_requested and not nets_decl and not ties,
     )
 
     gate_role = stackup[0]["name"]
@@ -2520,7 +2521,7 @@ def run_erc(
     # transistor) has no gates by construction, but its declared supplies and
     # ties are still worth checking. Zero gates is an error only when the
     # spec asks for nothing but antenna work.
-    if not gates and not nets_decl and not ties and keepouts is None:
+    if not gates and not nets_decl and not ties and not geometry_checks_requested:
         raise ErcError(
             f"no net in '{file}' has any geometry on the declared gate role "
             f"{gate_role!r} (stackup[0], layer {stackup[0]['layer'][0]}/"
