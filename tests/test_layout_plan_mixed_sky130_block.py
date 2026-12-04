@@ -455,23 +455,15 @@ def test_mixed_six_device_block_drc_clean_curated_sky130(tmp_path, pdk_root):
 def test_mixed_block_cap_landing_pads_sit_inside_the_plate_once_each(
     tmp_path, pdk_root
 ):
-    """#8616: the capacitor's `C0_BOT` met3 landing pad is wholly inside the
-    placed bottom plate, and each pin's met3 landing pad is drawn once.
-
-    Pre-fix the pad was centred on `C0_BOT` at the plate's very edge
-    (0.245um of it outside -- one `m3.3ab` under the PDK's own
-    `sky130A.lydrc`, which the curated deck does not model), and the top
-    cell carried 2 identical copies of it and 6 of the `C0_TOP` pad (one
-    per hop, per leg sharing the pin).
+    """The ladder draws one met3 pad per pin. The bottom pad stays inside
+    the placed plate (#8616) and the top pad clears the derived plate (#8914).
     """
     request = _request(tmp_path, pdk_root)
     response = execute_layout_plan_document(request, request_dir=str(tmp_path))
     assert exit_code_for(response) == 0
     gds = request["options"]["output"]
 
-    # Where the block's own capacitor terminals ended up in the composed
-    # frame: a real `klt gen cap_array` with the group's resolved params,
-    # placed like the block was.
+    # Measure at the generated capacitor terminals in the placed frame.
     caps_group = next(g for g in response["device_groups"] if g["id"] == "c1")
     caps = _gen_block(
         tmp_path, pdk_root, "cap_array", "c1_ports", **caps_group["resolved_params"]
@@ -487,8 +479,16 @@ def test_mixed_block_cap_landing_pads_sit_inside_the_plate_once_each(
     assert len(bot_pads) == 1, bot_pads
     _assert_pad_inside_plate(bot_pads[0], plate)
 
-    # One met3 landing pad at `C0_TOP` too (down from six), and no met3
-    # landing pad in the composed top cell duplicates another.
-    assert len(_boxes_containing(layout, top, _MET3, pins["C0_TOP"])) == 1
+    (top_pad,) = _boxes_containing(layout, top, _MET3, pins["C0_TOP"])
     met3_boxes = _top_cell_boxes(layout, top, _MET3)
     assert len(met3_boxes) == len(set(met3_boxes)), met3_boxes
+
+    # sky130A_mr.drc, capm.2b_a: grow the capm/met3 overlap by 0.14um
+    # and measure from its north edge to the ladder pad in the written GDS.
+    capm = kdb.Region(_placed_block_boxes(layout, top, "c1", (89, 44)))
+    derived = (capm & kdb.Region(plate)).sized(round(0.14 / layout.dbu))
+    assert not derived.is_empty()
+    keepout = round(1.2 / layout.dbu)
+    gap = top_pad.bottom - derived.bbox().top
+    assert gap > keepout, f"{gap} dbu from the derived bottom plate; need > {keepout}"
+    assert kdb.Region(top_pad).separation_check(derived, keepout).is_empty()
