@@ -379,15 +379,23 @@ def test_second_variant_does_not_claim_a_preimported_registration(
     assert handle.layout().pcell_names() == ["ToyBox"]
 
 
-def test_preloaded_export_shadows_its_defining_submodule(tmp_path, monkeypatch):
+@pytest.mark.parametrize("export_is_class", [True, False], ids=["class", "function"])
+def test_preloaded_export_shadows_its_defining_submodule(
+    tmp_path, monkeypatch, export_is_class
+):
+    registration = (
+        "class cells(ToyLibrary): pass"
+        if export_is_class
+        else _SELF_REGISTERING_SUBCLASS + "\ndef cells(): pass"
+    )
     root, variant, package, library = _variants_with_registration(
-        tmp_path, "class cells(ToyLibrary): pass"
+        tmp_path, registration
     )
     init = variant / "libs.tech/klayout/python" / package / "__init__.py"
     init.rename(init.with_name("cells.py"))
     init.write_text("from .cells import cells\n")
     module = _preimport(variant, package, monkeypatch)
-    handle = module.cells()
+    handle = module.cells() if export_is_class else kdb.Library.library_by_name(library)
     calls = _spy_on_register(monkeypatch)
 
     assert _libraries(root, "gf180mcuD") == [(library, package)]

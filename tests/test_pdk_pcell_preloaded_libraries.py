@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import importlib
 import itertools
+import shutil
+import sys
 from concurrent.futures import ThreadPoolExecutor
 
 import klayout.db as kdb
@@ -23,8 +25,18 @@ import pytest
 
 from klayout_tools import pdk
 from klayout_tools._pdk_pcell_registration import _preserve_registrations
-from klayout_tools.pdk_pcell import generate_pdk_pcell, list_pdk_pcells
-from test_gen_pdk_pcell import _make_install, _write_package
+from klayout_tools.pdk_pcell import PdkPCellError, generate_pdk_pcell, list_pdk_pcells
+from test_gen_pdk_pcell import _make_install, _unique, _write_package
+from test_gen_pdk_pcell_variants import (
+    _SELF_REGISTERING_SUBCLASS,
+    _assert_box_gds,
+    _copy_variant_with_shared_package,
+    _generate,
+    _libraries,
+    _preimport,
+    _spy_on_register,
+    _variants_with_registration,
+)
 
 _COUNTER = itertools.count()
 
@@ -168,7 +180,7 @@ def test_either_library_generates_and_the_preloaded_handle_survives(
     assert handle.layout().pcell_names() == ["Box"]
 
 
-def test_registration_guard_is_scoped_to_the_scan_thread_and_technology():
+def test_registration_guard_is_scoped_to_the_scan_thread_and_technology(tmp_path):
     name = f"scoped_lib_{next(_COUNTER)}"
     preloaded = kdb.Library()
     preloaded.register(name)
@@ -176,7 +188,7 @@ def test_registration_guard_is_scoped_to_the_scan_thread_and_technology():
     later = kdb.Library()
 
     with pytest.raises(RuntimeError, match="vendor error"):
-        with _preserve_registrations(kdb.Library, {name: preloaded}):
+        with _preserve_registrations(kdb.Library, [preloaded], tmp_path / "vendor"):
             register_later = later.register
             specific = kdb.Library()
             specific.add_technology("test-tech")
@@ -193,3 +205,163 @@ def test_registration_guard_is_scoped_to_the_scan_thread_and_technology():
     assert kdb.Library.register is original_register
     register_later(name)
     assert kdb.Library.library_by_name(name) is later
+
+
+@pytest.mark.parametrize("preimport", [True, False], ids=["preloaded", "cold"])
+def test_technology_bound_library_survives_discovery_and_generation(
+    tmp_path, monkeypatch, preimport
+):
+    root, variant, package, library = _variants_with_registration(
+        tmp_path, _SELF_REGISTERING_SUBCLASS
+    )
+    init = variant / "libs.tech/klayout/python" / package / "__init__.py"
+    init.write_text(
+        init.read_text().replace(
+            "        self.register(",
+            "        self.add_technology('gf180mcuD')\n        self.register(",
+        )
+    )
+    if preimport:
+        _preimport(variant, package, monkeypatch)
+    handle = kdb.Library.library_by_name(library, "gf180mcuD")
+    calls = _spy_on_register(monkeypatch)
+
+    assert _libraries(root, "gf180mcuD") == [(library, package)]
+    _generate(root, "gf180mcuD", library, "ToyBox", tmp_path / "technology.gds")
+    _assert_box_gds(tmp_path / "technology.gds", "ToyBox")
+    assert calls == ([] if preimport else [("ActiveLibrary", library)])
+    if preimport:
+        assert handle is kdb.Library.library_by_name(library, "gf180mcuD")
+        assert handle.layout().pcell_names() == ["ToyBox"]
+
+
+@pytest.mark.parametrize("trace_before_import", [False, True])
+def test_vendor_captured_register_preserves_handle_and_finds_missing_export(
+    tmp_path, monkeypatch, trace_before_import
+):
+    other = _unique("second_lib")
+    root, variant, package, library = _variants_with_registration(
+        tmp_path,
+        _SELF_REGISTERING_SUBCLASS
+        + "\nclass Optional(ToyLibrary):\n    def __init__(self): super().__init__()\n"
+        "\nclass Second(pya.Library):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.layout().register_pcell('ToyBox', ToyBox())\n"
+        f"        register_library(self, {other!r})",
+    )
+    init = variant / "libs.tech/klayout/python" / package / "__init__.py"
+    init.write_text(
+        init.read_text()
+        .replace("import pya", "import pya\nregister_library = pya.Library.register")
+        .replace("self.register(", "register_library(self, ")
+    )
+    init.rename(init.with_name("libraries.py"))
+    init.write_text(
+        "from .libraries import ToyLibrary, ActiveLibrary, Optional, Second\n"
+    )
+    calls = _spy_on_register(monkeypatch) if trace_before_import else None
+    _preimport(variant, package, monkeypatch)
+    handle = kdb.Library.library_by_name(library)
+    defining = sys.modules[f"{package}.libraries"]
+    original_register = defining.register_library
+    if calls is None:
+        calls = _spy_on_register(monkeypatch)
+    calls.clear()
+
+    assert sorted(_libraries(root, "gf180mcuD")) == sorted(
+        [(library, package), (other, package)]
+    )
+    for name in (library, other):
+        output = tmp_path / f"{name}.gds"
+        _generate(root, "gf180mcuD", name, "ToyBox", output)
+        _assert_box_gds(output, "ToyBox")
+    assert handle.layout().pcell_names() == ["ToyBox"]
+    assert calls == ([("Second", other)] if trace_before_import else [])
+    assert defining.register_library is original_register
+
+
+def test_reexport_from_cached_foreign_submodule_keeps_original_owner(
+    tmp_path, monkeypatch
+):
+    root, owner, package, library = _variants_with_registration(
+        tmp_path, _SELF_REGISTERING_SUBCLASS
+    )
+    relative = f"libs.tech/klayout/python/{package}/__init__.py"
+    init = owner / relative
+    init.rename(init.with_name("cells.py"))
+    init.write_text("from .cells import ActiveLibrary, ToyLibrary\n")
+    copy = shutil.copytree(owner, root / "gf180mcuA")
+    copy_cells = (copy / relative).with_name("cells.py")
+    copy_cells.write_text(copy_cells.read_text().replace(library, _unique("copy_lib")))
+    original = _preimport(owner, package, monkeypatch)
+    handle = kdb.Library.library_by_name(library)
+    monkeypatch.delitem(sys.modules, package)
+    assert (
+        _preimport(copy, package, monkeypatch).ActiveLibrary is original.ActiveLibrary
+    )
+    calls = _spy_on_register(monkeypatch)
+
+    assert _libraries(root, "gf180mcuA") == []
+    with pytest.raises(PdkPCellError, match=library):
+        _generate(root, "gf180mcuA", library, "ToyBox", tmp_path / "foreign.gds")
+    assert not (tmp_path / "foreign.gds").exists()
+    monkeypatch.setitem(sys.modules, package, original)
+    assert _libraries(root, "gf180mcuD") == [(library, package)]
+    _generate(root, "gf180mcuD", library, "ToyBox", tmp_path / "owner.gds")
+    _assert_box_gds(tmp_path / "owner.gds", "ToyBox")
+    assert handle.layout().pcell_names() == ["ToyBox"]
+    assert calls == []
+
+
+def test_same_name_libraries_select_the_variant_then_the_generic_fallback(
+    tmp_path, monkeypatch
+):
+    root, variant, package, library = _variants_with_registration(
+        tmp_path,
+        "generic = ToyLibrary()\n"
+        "class Specific(pya.Library):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.add_technology('gf180mcuD')\n"
+        "        self.layout().register_pcell('Specific', ToyBox())\n"
+        "        self.register(generic.name())\n",
+    )
+    _copy_variant_with_shared_package(variant, package)
+    _preimport(variant, package, monkeypatch)
+    generic = kdb.Library.library_by_name(library)
+    calls = _spy_on_register(monkeypatch)
+
+    for variant_name, cell in [("gf180mcuD", "Specific"), ("gf180mcuA", "ToyBox")]:
+        report = list_pdk_pcells(variant=variant_name, root=str(root))
+        assert report["unavailable"] == []
+        assert [lib["library"] for lib in report["libraries"]] == [library]
+        assert [c["name"] for c in report["libraries"][0]["cells"]] == [cell]
+        output = tmp_path / f"{variant_name}.gds"
+        _generate(root, variant_name, library, cell, output)
+        _assert_box_gds(output, cell)
+    assert calls == [("Specific", library)]
+    assert generic.layout().pcell_names() == ["ToyBox"]
+
+
+@pytest.mark.parametrize("remove", ["delete", "unregister"])
+def test_cached_directory_does_not_adopt_a_recycled_library_id(
+    tmp_path, monkeypatch, remove
+):
+    if not hasattr(kdb.Library, remove):
+        pytest.skip("unregister requires KLayout 0.30.5")
+    root, variant, package, library = _variants_with_registration(
+        tmp_path, _SELF_REGISTERING_SUBCLASS
+    )
+    _preimport(variant, package, monkeypatch)
+    handle = kdb.Library.library_by_name(library)
+    assert _libraries(root, "gf180mcuD") == [(library, package)]
+    original_id = handle.id()
+    getattr(handle, remove)()
+    replacement = kdb.Library()
+    replacement.register(library)
+    assert replacement.id() == original_id
+
+    assert _libraries(root, "gf180mcuD") == []
+    with pytest.raises(PdkPCellError, match=library):
+        _generate(root, "gf180mcuD", library, "ToyBox", tmp_path / "recycled.gds")
