@@ -898,8 +898,13 @@ shared top-level `provenance` block so a "clean"/"pass"/"match" result is
 auditable and reproducible later. Two runs made against different deck
 revisions or PDK releases are otherwise indistinguishable in the output, so a
 signoff claim can't be checked or reproduced. This block is **additive** (see
-above): adopting it required no `schema_version` bump on any verb. The
-HDL-flow verbs `synthesize`, `equiv`, and `functional-verification` (issue
+above): adopting it required no `schema_version` bump on any verb.
+`klt stats` uses the block to identify the build and layout file behind its
+measurements. Its `input.content_hash` covers every byte of the stream,
+including embedded timestamps. Its optional top-level `geometry_digest`
+covers decoded geometry. See [`klt stats`](cli/stats.md#geometry-digest).
+
+The HDL-flow verbs `synthesize`, `equiv`, and `functional-verification` (issue
 #5550), and `klt sta`, emit the same block with `pdk`/`deck` as their run
 resolved them — for those, `input.content_hash` (role `source`) pins the
 design *sources* the run checked, binding a committed report to the RTL it
@@ -1758,7 +1763,7 @@ stability statement, concrete precedents, and drift-detection guidance, and
   `{content_hash, role}` (mirroring `deck`'s `{name, content_hash,
   released}`). `content_hash` is a `sha256:`-prefixed hex digest of the file,
   so a stale committed report is a one-line diff against a freshly computed
-  hash instead of being byte-identical to a current run. Populated by `drc`,
+  hash instead of being byte-identical to a current run. Populated by `stats`, `drc`,
   `extract`, `pex`, and (since issue #1969) `lvs`, which records the hash of
   the layout side it compared — the same file and the same digest its own
   `environment.layout_sha256` records, in the `sha256:`-prefixed form this
@@ -1822,7 +1827,7 @@ stability statement, concrete precedents, and drift-detection guidance, and
 
     | `role` | Meaning | Verbs |
     |---|---|---|
-    | `"layout"` | A layout stream (GDSII/OASIS, or a DEF) | `drc`, `extract`, `pex`, `erc`, `economy`, `power`, `array-check`, `ring-check`, `lef-abstract` (layout-bearing mode only; layout-free `--no-layout` hashes a `source` instead — see [`cli/signoff.md`](cli/signoff.md#provenance-consistency)), `lvs` (`layout.file` shape), `sta` (`def` request) |
+    | `"layout"` | A layout stream (GDSII/OASIS, or a DEF) | `stats`, `drc`, `extract`, `pex`, `erc`, `economy`, `power`, `array-check`, `ring-check`, `lef-abstract` (layout-bearing mode only; layout-free `--no-layout` hashes a `source` instead — see [`cli/signoff.md`](cli/signoff.md#provenance-consistency)), `lvs` (`layout.file` shape), `sta` (`def` request) |
     | `"netlist"` | A netlist (SPICE, or a gate-level Verilog netlist) | `lvs` (pre-extracted `layout.netlist` shape), `place-and-route`, `sta` (`verilog` request), `sim` (issue #2039), `characterize` |
     | `"source"` | HDL source, or the socket descriptor hashed by layout-free `lef-abstract` | `synthesize`, `equiv` (both its `yosys` and `yosys-sequential` engines), `formal`, `functional-verification`, `lef-abstract` (`--no-layout` only) |
 

@@ -181,18 +181,15 @@ def build_fleet_report(
         }
 
     ``blocking_item`` is the one T1 item this roll-up names as the block's
-    blocker, or ``None`` when ``tier == "T1"``. Candidates are taken in the
-    order :func:`build_tier_report` renders items (item id, then partition
-    for a mixed-signal block), ranked in three classes
-    (:func:`_blocking_t1_item`, issues #2178 and #2203):
-
-    1. an unmet item **this build has no grading rules for**
-       (``graded_by_build: False``) wins outright -- the roll-up could not
-       evaluate it at all, which no other explanation outranks and which no
-       manifest edit can clear;
-    2. otherwise the first unmet item that has a check behind it;
-    3. otherwise the first unmet **structurally ungradeable** item (items 1,
-       2, 9 and 10, which have no `klt` verb at all).
+    blocker, or ``None`` when ``tier == "T1"``: among the block's unmet T1
+    items, taken in the order :func:`build_tier_report` renders them (item
+    id, then partition for a mixed-signal block), the first one **this build
+    has no grading rules for** (``graded_by_build: False``), else the first
+    with a check behind it, else the first **structurally ungradeable** one
+    (items 1, 2, 9 and 10). Why an ungradeable-by-build item wins outright
+    and a structurally ungradeable one is only the fallback is argued in
+    ``docs/cli/signoff.md``'s "Which unmet item the blocker names" (issues
+    #2178 and #2203); the reduction is :func:`_blocking_t1_item`.
 
     It is deliberately a single item, not the full unmet list: the roll-up's
     job is "what is the next thing to fix", not a re-rendering of the
@@ -208,8 +205,9 @@ def build_fleet_report(
     No evidence is read or graded here beyond what :func:`build_tier_report`
     already did -- this function only reduces its output, so a block's
     roll-up row and its full tier report can never disagree about *why* it
-    isn't T1 yet, and every T1 item (the ungradeable four included) still has
-    to be ``"met"`` for ``tier == "T1"``.
+    isn't T1 yet, and ``tier == "T1"`` still needs every T1 item (the
+    ungradeable four included) satisfied: ``"met"``, or item 6's
+    ``"not_applicable"``.
 
     ``drc_coverage`` (issue #2002) is the same kind of reduction over that
     per-block report's ``drc``-kind citations: what deck coverage each

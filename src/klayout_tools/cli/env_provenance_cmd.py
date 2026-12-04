@@ -7,7 +7,9 @@ and scan committed records for the identifiers it exists to keep out
   ``host-<8hex>`` id, no login. For a Python harness, importing
   :func:`klayout_tools.env_provenance.environment_provenance` directly is the
   same payload without a subprocess; this subcommand is for shell/`jq`
-  harnesses and for eyeballing what would be recorded.
+  harnesses and for eyeballing what would be recorded. ``--repo-root`` names
+  the checkout the ``--path`` entries are scoped to, for a caller that cannot
+  ``cd`` into it (issue #8854).
 - ``scan`` -- report home-directory-shaped absolute paths in existing files
   (e.g. newly-added ``sim/**/records/*.md`` in a PR), so a regression is
   caught before it is committed rather than by a disclosure audit afterwards.
@@ -68,7 +70,7 @@ def run_emit(args: argparse.Namespace) -> int:
         paths[label] = value
 
     try:
-        report = environment_provenance(paths=paths)
+        report = environment_provenance(paths=paths, repo_root=args.repo_root)
     except EnvironmentProvenanceError as exc:
         return emit_error("env-provenance emit", str(exc), args.format)
 

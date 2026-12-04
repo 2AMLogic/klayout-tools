@@ -676,7 +676,7 @@ def _is_structurally_ungradeable_item(item_id: int) -> bool:
     (:func:`_blocking_t1_item`, :func:`_ungraded_t1_items`). It changes no
     item's grading: an ungradeable item is graded exactly as before, and a
     block's ``tier`` still requires every T1 item -- these four included --
-    to be ``"met"``.
+    satisfied: ``"met"``, or item 6's ``"not_applicable"``.
     """
     return (
         item_id not in _ITEM_ALLOWED_KINDS
@@ -3281,9 +3281,9 @@ def build_tier_report(
     this toolkit's closed loop targets T1, and T2+ require commercial
     tools/fab access this repo has no mechanism to check.
 
-    ``tier`` is ``"T1"`` only when every rendered T1 item (across every
-    partition, for a ``mixed-signal`` block) is ``"met"``; otherwise
-    ``None`` -- there is no partial-credit tier.
+    ``tier`` is ``"T1"`` only when every rendered T1 item (across every partition,
+    for a ``mixed-signal`` block) is satisfied: ``"met"``, or item 6's guarded
+    ``"not_applicable"``; otherwise ``None`` -- there is no partial-credit tier.
 
     Raises :class:`SignoffError` if ``manifest`` is not a JSON object, its
     ``kind`` is missing or not one of ``analog``/``digital``/``mixed-signal``,

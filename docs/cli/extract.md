@@ -4864,6 +4864,24 @@ flag existed. `klt lvs` exposes the same control as the
 `layout.pin_source_cells` request field (a JSON array of cell name strings
 — see [`docs/cli/lvs.md`](lvs.md)).
 
+**Declared names follow the same labels (issue #8807).** With
+`--pin-source-cells`, the labels drawn in the named cells also decide which
+*declared* name each surviving pin carries — for `--rename-declared-pins`, the
+`declared_pin_short` finding (and `klt lvs`'s `pin.declared_short`), and the
+"matched 2+ physically disconnected nets" warning. A label drawn inside a
+non-abstracted child cell is not a pin source, so it can neither short two
+declared names nor duplicate one: two separate conductors that both carry an
+internal `VDD` label, one of them also labelled `VDD_SUB_B` in the
+pin-source cell, extract as two pins named `VDD` and `VDD_SUB_B`. Two
+*different* declared labels from the named cells on one conductor are still
+a short that names both pins; the same label repeated on one conductor counts
+once; the same label on two disconnected promoted conductors still gets the
+duplicate-name warning. That warning is reported after the `--pin-source-cells`
+demotion, so only surviving pins count. A surviving pin with no label of its
+own in a named cell (kept only because its joined name equals a probed pin's)
+keeps the joined-name match. Without `--pin-source-cells` every joined label
+counts, as before.
+
 ## Net-name collisions from internally-repeated sub-cells (issue #1540)
 
 A flat extraction's net names come from KLayout's own `Net.expanded_name()`

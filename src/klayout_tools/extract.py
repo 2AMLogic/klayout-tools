@@ -138,7 +138,7 @@ import functools
 import os
 import shutil
 import tempfile
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 # Imported as modules, never by name: extract_runset (issue #5481) defers
@@ -350,6 +350,11 @@ from .extract_passive_regions import (
 from .extract_passive_regions import resistor_body_region as resistor_body_region
 from .extract_pdk_resolve import resolve_pdk_and_model_bindings
 from .extract_pin_clusters import _promoted_pin_nets_by_cluster
+from .extract_pin_source import (
+    declared_pin_hits,
+    duplicate_pin_warnings,
+    note_selected_label,
+)
 from .extract_preflight import preflight_layout, require_declared_set_for_rename
 from .extract_progress import StageTimer, active_timer, stage
 from .extract_progress import _staged as _staged
@@ -402,12 +407,11 @@ from .extract_report_canonicalize import (
     normalized_netlist_sha256 as normalized_netlist_sha256,
 )
 from .extract_resistor_well import register_resistor_wells, resistor_bulk
-from .extract_spef import (
-    DefNetConnections,
-    _renamed_def_name,
-)
 from .extract_spef import ExtractError as ExtractError
 from .extract_spef import def_net_instance_pins as def_net_instance_pins
+from .extract_spef_block import (
+    _remap_def_net_connections as _remap_def_net_connections,
+)
 from .extract_spef_block import (
     _spef_missing_conn_warnings as _spef_missing_conn_warnings,
 )
@@ -675,42 +679,6 @@ def _label_layers_from_report(
     return overrides or None
 
 
-def _spef_warnings(
-    def_net_connections: Any,
-    def_pins: Any,
-    declared_pins: Any,
-    skipped_nets: Sequence[str],
-) -> list[str]:
-    """Warnings for the ``--spef`` writer (issue #3257 gaps A and C)."""
-    out: list[str] = []
-    # Gap A: DEF connectivity without a declared-port set leaves every
-    # labelled net a bare-name port; whether OpenSTA attaches it is
-    # layout-dependent. A warning only -- the SPEF bytes are unchanged.
-    if def_net_connections and def_pins is None and declared_pins is None:
-        out.append(
-            "--def-net-connections without --def-pins/--pins: every "
-            "labelled net is written as a top-level port, so whether "
-            "OpenSTA read_spef attaches the nets is layout-dependent "
-            "(bare-name port hubs, STA-1656), not a stable signature. "
-            "Pass --def-pins <routed.def> (or --pins) to declare only "
-            "the real ports."
-        )
-    # Gap C: same-named floating nets omitted from the SPEF.
-    if skipped_nets:
-        shown = ", ".join(skipped_nets[:5])
-        more = len(skipped_nets) - 5
-        out.append(
-            f"--spef: omitted *D_NET blocks for {len(skipped_nets)} "
-            "net(s) the DEF does not know (duplicate-named, unlabelled ($N), "
-            "sub-cell label nets, floating cell outputs / unrouted supplies): "
-            f"{shown}"
-            + (f", ... (+{more} more)" if more > 0 else "")
-            + ". Such *D_NET blocks are rejected by OpenSTA "
-            "(STA-1650) and attach to no driver."
-        )
-    return out
-
-
 def _timed(func: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
     """Wrap :func:`run_extract` with the issue #3181 stage timer.
 
@@ -922,7 +890,8 @@ def run_extract(
     stay promoted (demoting either would risk hiding a genuine split-net
     connectivity defect from a downstream ``klt lvs`` reference netlist), so
     ``pin_count`` can exceed ``len(declared_pins)`` in that case; see
-    :func:`_duplicated_declared_pin_names`'s own docstring. ``None``
+    :func:`~klayout_tools.extract_pin_source.duplicated_declared_pin_names`'s
+    own docstring. ``None``
     (the default) skips this reconciliation entirely -- byte-identical to
     today's behavior, same invariant ``top_cell_pins_only``'s own default
     preserves. Applied after ``top_cell_pins_only``'s own reconciliation,
@@ -3731,49 +3700,6 @@ def _default_subcircuit_output_path(netlist_path: str, cell_name: str) -> str:
     return f"{stem}.{cell_name}{ext or '.spice'}"
 
 
-def _duplicated_declared_pin_names(
-    netlist: kdb.Netlist, top_name: str, declared: frozenset[str]
-) -> list[str]:
-    """Return the sorted, de-duplicated subset of ``declared`` whose
-    any-component-label match (issue #1390/#1687) hits 2+ *physically
-    disconnected* nets in the top circuit's currently-promoted pins --
-    issue #2000.
-
-    ``declared_pins``/``def_pins`` demote by net *name*
-    (``_reconcile_top_pins``), so when two disconnected nets happen to carry
-    the identical drawn text label and that shared name is declared, both
-    independently survive their own reconciliation pass: each is a
-    genuinely distinct electrical node (a different ``Net.cluster_id``), not
-    a duplicate reading of the same one. Demoting either would risk silently
-    hiding a real split-net connectivity defect from a downstream `klt lvs`
-    reference netlist -- the same trade-off `ignored_layers[]`'s own
-    "extracts as multiple disconnected nets instead of one" warning
-    documents for an undeclared-connectivity-layer split, a few hundred
-    lines up in :func:`run_extract`. So this does not change which nets are
-    promoted -- it only lets a caller see that a single declared name now
-    maps to more than one promoted pin, which is otherwise invisible short
-    of diffing the written ``.SUBCKT`` port list for KLayout's own
-    ``$1``-suffixed disambiguation of the repeated net name.
-
-    Call *after* the caller's own demotion pass for ``declared`` has already
-    run, so this only sees nets that are still promoted pins.
-    """
-    circuit = netlist.circuit_by_name(top_name)
-    if circuit is None or not declared:
-        return []
-
-    name_net_ids: dict[str, set[int]] = {}
-    for pin in circuit.each_pin():
-        net = circuit.net_for_pin(pin.id())
-        if net is None or not net.name:
-            continue
-        for component in net.name.split(","):
-            if component in declared:
-                name_net_ids.setdefault(component, set()).add(net.cluster_id)
-
-    return sorted(name for name, ids in name_net_ids.items() if len(ids) > 1)
-
-
 def _declared_pin_short_finding(
     before: str, hit: list[str], *, tied: bool = False
 ) -> dict[str, Any]:
@@ -3897,6 +3823,7 @@ def _rename_declared_pin_nets(
     *,
     enabled: bool,
     tie: bool = False,
+    selected_by_cluster: Mapping[int, Collection[str]] | None = None,
 ) -> tuple[dict[str, Any] | None, list[str]]:
     """Rename each surviving promoted pin net to its declared name when
     exactly one component label matches (issue #2854), returning
@@ -3957,6 +3884,11 @@ def _rename_declared_pin_nets(
     (:func:`_apply_pin_ties_to_spice`) then lists every tied name as a
     ``.SUBCKT`` port joined to the canonical one by a zero-ohm resistor. The
     finding stays visible as a ``warning``-severity ``declared_pin_short``.
+
+    ``selected_by_cluster`` (``pin_source_cells`` runs only, issue #8807):
+    the label texts the pin-source probe reached per net. A net it reached is
+    matched on those alone, not its joined name -- see
+    :func:`~klayout_tools.extract_pin_source.declared_pin_hits`.
     """
     if not enabled:
         return None, []
@@ -3993,7 +3925,7 @@ def _rename_declared_pin_nets(
 
     for _cluster_id, (net, pin_ids) in pin_nets.items():
         before = spice_safe_net_name(net.expanded_name())
-        hit = sorted(set(net.expanded_name().split(",")) & declared)
+        hit = sorted(declared_pin_hits(net, declared, selected_by_cluster))
         if not hit:
             continue
         if len(hit) > 1:
@@ -4388,7 +4320,7 @@ def _pin_source_cell_net_names(
     tap: kdb.Region,
     metals: list[kdb.Region],
     cell_names: frozenset[str],
-) -> tuple[set[str], list[str]]:
+) -> tuple[set[str], list[str], dict[int, set[str]]]:
     """Resolve every drawn pin-name label physically located inside an
     instance of one of ``cell_names`` -- anywhere in ``top_cell``'s
     hierarchy, at any depth -- to the actual extracted net at that exact
@@ -4435,7 +4367,8 @@ def _pin_source_cell_net_names(
     (issue #291's own below-top-label heuristic demotes them for exactly
     this reason).
 
-    Returns ``(promoted_names, unresolved_labels)``: ``promoted_names`` is
+    Returns ``(promoted_names, unresolved_labels, selected_by_cluster)``:
+    ``promoted_names`` is
     the set of ``Net.name`` values reached this way (a name that also
     happens to carry other, unrelated joined labels is still kept whole --
     ``_reconcile_top_pins``'s keep-list matches on the full name, same as
@@ -4444,10 +4377,13 @@ def _pin_source_cell_net_names(
     (a label drawn with no underlying drawn shape, or one erased by a
     black-box/abstract-cell mask), sorted and de-duplicated, for the
     caller's own warning -- mirroring ``def_pins``'s "matched no promoted
-    net" report.
+    net" report; ``selected_by_cluster`` maps each reached top-circuit net's
+    ``Net.cluster_id`` to the label texts that reached it (issue #8807), the
+    per-conductor identity the declared-pin passes use instead of the joined
+    name (:mod:`klayout_tools.extract_pin_source`).
 
     Empty ``cell_names`` -- and thus the whole ``pin_source_cells``
-    reconciliation this feeds -- returns ``(set(), [])`` (a no-op keep-list,
+    reconciliation this feeds -- returns ``(set(), [], {})`` (a no-op keep-list,
     meaning "demote everything"), never called by
     :func:`_extract_netlist` for a ``None`` ``pin_source_cells`` in the
     first place (byte-identical-default invariant, same as every other
@@ -4456,12 +4392,13 @@ def _pin_source_cell_net_names(
     import klayout.db as kdb
 
     if not cell_names:
-        return set(), []
+        return set(), [], {}
 
     probe_targets = _label_probe_targets(deck, poly, nwell, tap, metals)
 
     promoted_names: set[str] = set()
     unresolved_labels: set[str] = set()
+    selected_by_cluster: dict[int, set[str]] = {}
     for layer_pair, probe_regions in probe_targets:
         if layer_pair is None:
             continue
@@ -4482,11 +4419,14 @@ def _pin_source_cell_net_names(
                         break
                 if net is not None and net.name:
                     promoted_names.add(net.name)
+                    note_selected_label(
+                        selected_by_cluster, net, text_string, top_cell.name
+                    )
                 else:
                     unresolved_labels.add(text_string)
             iterator.next()
 
-    return promoted_names, sorted(unresolved_labels)
+    return promoted_names, sorted(unresolved_labels), selected_by_cluster
 
 
 def _promote_orphan_named_nets(netlist: kdb.Netlist) -> None:
@@ -4744,54 +4684,6 @@ def _dotted_rename_warnings(renames: list[tuple[str, str, str]]) -> list[str]:
         "output all use the renamed spelling, and so must "
         "--critical-net/--distributed-rc/--mom-net/--mom-rlc-net"
     ]
-
-
-def _remap_def_net_connections(
-    def_net_connections: Mapping[str, Sequence[tuple[str, str]]] | None,
-    renames: list[tuple[str, str, str]],
-) -> Mapping[str, Sequence[tuple[str, str]]] | None:
-    """Re-key ``def_net_connections`` through the extractor's own dotted-net
-    rename (issue #2903).
-
-    :func:`_rewrite_dotted_net_names` renames ``a.b`` to ``a_b`` (or a
-    collision-suffixed ``a_b_1``) on the live net, so the SPEF writer sees the
-    renamed spelling while the DEF's own keys stay dotted. Using the rename's
-    actual ``before -> after`` triples (not a context-free ``.`` -> ``_``)
-    keeps collision outcomes identical. ``None`` / no renames return the
-    input unchanged, so dot-free runs are byte-identical.
-    """
-    if not def_net_connections or not renames:
-        return def_net_connections
-    after_by_before: dict[str, str] = {}
-    for _circuit, before, after in renames:
-        after_by_before.setdefault(before, after)
-    targets = set(after_by_before.values())
-
-    def remap_key(key: str) -> str:
-        return (
-            _renamed_def_name(after_by_before[key], key)
-            if key in after_by_before
-            else key
-        )
-
-    # Keep the observed net's DEF spelling, instance pins and port pins together.
-    # An absent DEF net with the same normalized spelling has no layout island.
-    remapped = {
-        remap_key(key): pins
-        for key, pins in def_net_connections.items()
-        if key in after_by_before or key not in targets
-    }
-    port_pins = getattr(def_net_connections, "port_pins", None)
-    if port_pins is None:
-        return remapped
-    return DefNetConnections(
-        {net: tuple(pins) for net, pins in remapped.items()},
-        {
-            remap_key(key): pins
-            for key, pins in port_pins.items()
-            if key in after_by_before or key not in targets
-        },
-    )
 
 
 def _rewrite_dotted_net_names(netlist: kdb.Netlist) -> list[tuple[str, str, str]]:
@@ -5149,10 +5041,16 @@ def _apply_declared_pins(
     top_name: str,
     declared_pins: frozenset[str],
     warnings: list[str],
+    *,
+    report_duplicates: bool = True,
 ) -> None:
     """Issue #514 declared-interface reconciliation: demote every promoted
     top-circuit pin whose net carries no declared name, appending the
-    resulting ``warnings``. Shared by the planar and FinFET extractors."""
+    resulting ``warnings``. Shared by the planar and FinFET extractors.
+
+    ``report_duplicates=False`` withholds the issue #2000 duplicate-name
+    warning: ``pin_source_cells`` demotes further after this pass, so
+    :func:`_extract_netlist` reports it once that has run (issue #8807)."""
     top_circuit = netlist.circuit_by_name(top_name)
     promoted_names: set[str] = set()
     if top_circuit is not None:
@@ -5199,21 +5097,9 @@ def _apply_declared_pins(
     # either is unsafe), so `pin_count` can exceed `len(declared_pins)`
     # with no other signal short of diffing the written `.SUBCKT` port
     # list -- surface it explicitly instead.
-    duplicated_declared_pins = _duplicated_declared_pin_names(
-        netlist, top_name, declared_pins
-    )
-    if duplicated_declared_pins:
-        joined = ", ".join(duplicated_declared_pins)
-        count = len(duplicated_declared_pins)
-        plural = "s" if count != 1 else ""
-        warnings.append(
-            f"{count} declared pin name{plural} (--pins / "
-            f"layout.declared_pins) each matched 2+ physically "
-            f"disconnected nets in the layout: {joined} -- every "
-            f"matching net is kept promoted (demoting one would risk "
-            f"hiding a genuine split-net connectivity defect from a "
-            f"downstream `klt lvs` reference netlist), so pin_count can "
-            f"exceed the declared set's size -- issue #2000"
+    if report_duplicates:
+        warnings.extend(
+            duplicate_pin_warnings(netlist, top_name, declared_pins, kind="declared")
         )
 
 
@@ -7110,8 +6996,16 @@ def _extract_netlist(
     # (itself a comma-separated list) cannot even spell as a single entry.
     # Matching on any component label instead makes a hand-declared pin list
     # robust to a *future* extra label landing on the same net, too.
+    # Issue #8807: with `pin_source_cells` the duplicate-name check waits for
+    # that pass's own demotion and selected-label identity (below).
     if declared_pins is not None:
-        _apply_declared_pins(netlist, top_cell.name, declared_pins, warnings)
+        _apply_declared_pins(
+            netlist,
+            top_cell.name,
+            declared_pins,
+            warnings,
+            report_duplicates=pin_source_cells is None,
+        )
 
     # `None` unless `def_pins` was given (issue #2473's `def_pin_promotion`
     # response block, assembled inside the pass below).
@@ -7211,21 +7105,11 @@ def _extract_netlist(
 
         # Issue #2000: same duplicate-match diagnostic as `declared_pins`'s
         # own pass above, for `--def-pins` -- see
-        # `_duplicated_declared_pin_names`'s docstring.
-        duplicated_def_pins = _duplicated_declared_pin_names(
-            netlist, top_cell.name, def_pins
-        )
-        if duplicated_def_pins:
-            joined = ", ".join(duplicated_def_pins)
-            count = len(duplicated_def_pins)
-            plural = "s" if count != 1 else ""
-            warnings.append(
-                f"{count} declared DEF PINS name{plural} (--def-pins) each "
-                f"matched 2+ physically disconnected nets in the layout: "
-                f"{joined} -- every matching net is kept promoted (demoting "
-                f"one would risk hiding a genuine split-net connectivity "
-                f"defect from a downstream `klt lvs` reference netlist), so "
-                f"pin_count can exceed the declared set's size -- issue #2000"
+        # `duplicated_declared_pin_names`'s docstring. Deferred past the
+        # `pin_source_cells` pass when that is given (issue #8807).
+        if pin_source_cells is None:
+            warnings.extend(
+                duplicate_pin_warnings(netlist, top_cell.name, def_pins, kind="def")
             )
 
     # Issue #1513: `pin_source_cells`'s own probe-based declared-pin
@@ -7243,6 +7127,13 @@ def _extract_netlist(
     # after `declared_pins`'s and `def_pins`'s own passes (when given), so
     # it can only further restrict -- it never re-promotes a net either of
     # those already kept internal.
+    #
+    # Issue #8807: that pass decides which nets are pins by the labels drawn in
+    # `pin_source_cells`, so the declared-pin identity of a surviving net
+    # (duplicate-name check here, `rename_declared_pins` below) follows those
+    # same labels (`selected_by_cluster`) rather than every label joined onto
+    # the net, which includes non-pin labels of non-abstracted child cells.
+    selected_by_cluster: dict[int, set[str]] | None = None
     if pin_source_cells is not None:
         top_circuit = netlist.circuit_by_name(top_cell.name)
         promoted_names = set()
@@ -7252,10 +7143,12 @@ def _extract_netlist(
                 if pin_net is not None and pin_net.name:
                     promoted_names.add(pin_net.name)
 
-        pin_source_promoted_names, pin_source_unresolved_labels = (
-            _pin_source_cell_net_names(
-                l2n, layout, top_cell, deck, poly, nwell, tap, metals, pin_source_cells
-            )
+        (
+            pin_source_promoted_names,
+            pin_source_unresolved_labels,
+            selected_by_cluster,
+        ) = _pin_source_cell_net_names(
+            l2n, layout, top_cell, deck, poly, nwell, tap, metals, pin_source_cells
         )
 
         non_matching_pin_source = promoted_names - pin_source_promoted_names
@@ -7304,6 +7197,27 @@ def _extract_netlist(
                 "set, never re-promote a net an earlier pass already "
                 "demoted"
             )
+
+        # The issue #2000 duplicate-name checks the `declared_pins`/`def_pins`
+        # passes above withheld: only the pins that survived this pass count.
+        warnings.extend(
+            duplicate_pin_warnings(
+                netlist,
+                top_cell.name,
+                declared_pins,
+                kind="declared",
+                selected_by_cluster=selected_by_cluster,
+            )
+        )
+        warnings.extend(
+            duplicate_pin_warnings(
+                netlist,
+                top_cell.name,
+                def_pins,
+                kind="def",
+                selected_by_cluster=selected_by_cluster,
+            )
+        )
 
     # Issue #1385: the final, cause-agnostic check -- after every promotion
     # and demotion pass above (`make_top_level_pins()`, `--top-cell-pins`,
@@ -7377,6 +7291,7 @@ def _extract_netlist(
         def_pins,
         enabled=rename_declared_pins or tie_declared_pins,
         tie=tie_declared_pins,
+        selected_by_cluster=selected_by_cluster,
     )
     warnings.extend(declared_pin_rename_prose)
 

@@ -28,6 +28,7 @@ def run(args: argparse.Namespace) -> int:
             density_window=args.density_window,
             window_layers=window_layers,
             geometry_digest=args.geometry_digest,
+            include_provenance=args.format == "json",
         )
     except StatsError as exc:
         return emit_error("stats", str(exc), args.format)

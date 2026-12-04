@@ -31,8 +31,8 @@ _COUNTER = itertools.count()
 
 
 def _unique(prefix: str) -> str:
-    """A process-unique identifier -- see the module docstring."""
-    return f"{prefix}_{next(_COUNTER)}"
+    """Keep names distinct from other PCell test modules' counters."""
+    return f"{prefix}_gen_{next(_COUNTER)}"
 
 
 #: A plain-``pya`` toy vendor PyCell package: one ``PCellDeclarationHelper``
@@ -336,27 +336,27 @@ def test_generate_pdk_pcell_survives_sibling_import_of_registering_package(tmp_p
     assert report["pdk_pcell"]["library"] == library
 
 
-def test_load_libraries_does_not_reconstruct_a_sibling_imported_package(tmp_path):
+def test_load_libraries_does_not_reconstruct_a_sibling_imported_package(
+    tmp_path, monkeypatch
+):
     """The vendor's `register()` must not run twice (issue #2944)."""
-    root, _b_package, _library, _cell = _sibling_pdk(tmp_path)
+    import klayout.db as kdb
+
+    root, _b_package, library, _cell = _sibling_pdk(tmp_path)
     lib_dir = str(root / "sky130A" / "libs.tech" / "klayout" / "python")
     calls = []
-    original = pdk_pcell._instantiate_library_classes
+    register = kdb.Library.register
 
-    def spy(module, package, kdb):
-        calls.append(package)
-        return original(module, package, kdb)
+    def spy(instance, name):
+        calls.append(name)
+        return register(instance, name)
 
-    pdk_pcell._instantiate_library_classes = spy
-    try:
-        loaded, _unavailable = pdk_pcell._load_libraries(lib_dir)
-    finally:
-        pdk_pcell._instantiate_library_classes = original
+    monkeypatch.setattr(kdb.Library, "register", spy)
+    loaded, _unavailable = pdk_pcell._load_libraries(lib_dir)
 
     assert len(loaded) == 1
     assert all(entry["handle"] is not None for entry in loaded)
-    # The sibling whose import already registered must never be re-probed.
-    assert not any(name.startswith("toylib") for name in calls)
+    assert calls == [library]
 
 
 def test_destroyed_handle_while_describing_is_reported_as_unavailable(

@@ -2339,7 +2339,8 @@ no gradeable gap left. See ["Which unmet item the blocker
 names"](#which-unmet-item-the-blocker-names-issues-2178-2203).
 Nothing about how the four are *graded* changes: they are still `unmet` when
 uncited, and a block still reaches `tier: "T1"` only once every T1 item —
-these four included — is `"met"`.
+these four included — is satisfied: `"met"`, or for item 6 alone a guarded
+[`"not_applicable"`](#item-6-not_applicable-issue-2865).
 
 ### Attesting items 1, 8, 9 and 10 (`--attest`, issues #2844, #4311)
 
@@ -7162,10 +7163,12 @@ rule 3 fires, the named blocker is itself one of those rows.
 Nothing here re-grades anything. The four items are still graded exactly as
 before (an uncited one is still `unmet`, a cited-and-passing one still
 `met`), a block's `tier` still requires **every** T1 item including those
-four to be `"met"`, and each reported row is copied verbatim from that
-block's own tier report. Only *which* unmet item gets named first changed —
-which is why #2178 bumped the fleet report's `schema_version` to `2` and
-#2203 bumped it again to `3` (see
+four to be satisfied — `"met"`, or for item 6 alone a guarded
+[`"not_applicable"`](#item-6-not_applicable-issue-2865), which counts toward
+T1 and is never a gap the blocker names — and each reported row is copied
+verbatim from that block's own tier report. Only *which* unmet item gets
+named first changed — which is why #2178 bumped the fleet report's
+`schema_version` to `2` and #2203 bumped it again to `3` (see
 [`../json-contract.md`](../json-contract.md)'s rule on redefining what an
 already-shipped field means). `ungraded_items` lists exactly the same rows
 under `3` as it did under `2`; only `blocking_item` moved.
@@ -7275,7 +7278,7 @@ under `3` as it did under `2`; only `blocking_item` moved.
 | `findings`      | array\<object\>      | Present only when non-empty (issue #5599): this block's tier report findings, carried verbatim — today, one entry per justified gap that names no issue (`finding: "justified_gap_without_issue_link"`). |
 | `source_doc_content_hash` | string \| null | This block's tier report's own `source_doc_content_hash` (issue #2175), echoed verbatim — useful when this row is later extracted from a committed roll-up captured at a different time than another row's. |
 | `blocking_item` | object \| null       | `null` when `tier: "T1"`; otherwise the unmet T1 item this roll-up names as the blocker: an item this build cannot grade at all (`graded_by_build: false`) if there is one (issue #2203), else the first unmet *gradeable* one, else a structurally ungradeable one (issue #2178). See below. |
-| `ungraded_items`| array\<object\>      | Every unmet T1 item with **no runnable check behind it** — the structurally ungradeable 1, 2, 9, 10 (no `klt` verb at all) *and* any `graded_by_build: false` item (no rules in this build) — in render order, each in `blocking_item`'s own `{"id", "title", "partition", "reason"}` shape (issues #2178, #2203). These are the rows the blocker reduction ranks separately: listed so that ranking them never silently hides them, and so that demoting an honestly-uncited item 1 never masks a real gap. The named `blocking_item` is itself one of these rows whenever it came from either ungradeable class. `[]` for a block that cites all four and that this build grades fully, and for a block at `tier: "T1"`. Reduced from this block's own tier report, never re-graded; it changes no block's `tier` — every T1 item, these included, still has to be `"met"` for `tier: "T1"`. |
+| `ungraded_items`| array\<object\>      | Every unmet T1 item with **no runnable check behind it** — the structurally ungradeable 1, 2, 9, 10 (no `klt` verb at all) *and* any `graded_by_build: false` item (no rules in this build) — in render order, each in `blocking_item`'s own `{"id", "title", "partition", "reason"}` shape (issues #2178, #2203). These are the rows the blocker reduction ranks separately: listed so that ranking them never silently hides them, and so that demoting an honestly-uncited item 1 never masks a real gap. The named `blocking_item` is itself one of these rows whenever it came from either ungradeable class. `[]` for a block that cites all four and that this build grades fully, and for a block at `tier: "T1"`. Reduced from this block's own tier report, never re-graded; it changes no block's `tier` — every T1 item, these included, still has to be satisfied for `tier: "T1"`: `"met"`, or for item 6 alone a guarded `"not_applicable"`. |
 | `drc_coverage`  | array\<object\>      | What this block's DRC evidence reported it did *not* check (issue #2002): one entry per `"met"` `drc`-kind citation whose envelope carries a `coverage` block, shaped `{"item", "partition", "layers_in_stream_without_rules", "rules_skipped", "deck_scope"}`. `[]` when no such citation exists — an unmet item 3, a pre-`coverage` envelope, or a block whose evidence is not DRC — so `[]` means "nothing reported", never "no gaps". Reduced from this block's own tier report, never re-graded; it changes no block's `tier`. |
 
 #### `blocking_item` / `ungraded_items[]` fields
@@ -7508,7 +7511,7 @@ Tier-verdict report mode (`--manifest`):
 
 | Exit code | Meaning                                                                 |
 | --------- | ------------------------------------------------------------------------ |
-| `0`       | `tier: "T1"` — every rendered T1 item is `"met"`.                        |
+| `0`       | `tier: "T1"` — every rendered T1 item is satisfied: each is `"met"`, except that item 6 on a `digital` block (or the digital partition of a `mixed-signal` block) may instead carry a guarded [`"not_applicable"`](#item-6-not_applicable-issue-2865). |
 | `1`       | The manifest file was missing/unreadable/not valid JSON/not a JSON object, its `kind` was missing or invalid, its `evidence` field was not a JSON object, `docs/design-evidence-tiers.md` could not be parsed, `--repo-root` named a path that is not an existing directory, or `--manifest` was combined with `<file>...`/`--fleet`. |
 | `2`       | Usage error (bad `--format` value) — from argparse.                      |
 | `3`       | `tier: null` — ran successfully, but at least one T1 item is `"unmet"`.  |
@@ -7642,7 +7645,12 @@ whole T2-T4 ladder, renders `"unmet"` with no fabricated citation, and its
 check for it; `"tier_not_supported"`: this repo has no T2+ check mechanism
 at all) rather than leaving it ambiguous whether a check ran and failed.
 `klt signoff` exits `3` here (`tier: null`); it would exit `0` only once
-every T1 item's manifest entry resolves to a passing, fresh check.
+every T1 item is satisfied: each one's manifest entry resolves to a passing,
+fresh check, except that item 6 on a `digital` block (or the digital partition
+of a `mixed-signal` block) may instead carry a guarded
+[`"not_applicable"`](#item-6-not_applicable-issue-2865). That exemption is
+digital-only: an `analog` block like this one still requires item 6 to be
+`"met"`, like every other item.
 
 ### Proving a skipped check is caught, not silently passed
 
