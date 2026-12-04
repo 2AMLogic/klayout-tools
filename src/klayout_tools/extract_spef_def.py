@@ -151,21 +151,13 @@ _DEF_NET_START_RE = re.compile(r"^-\s+(\S+)")
 #: body -- ``<ref>`` is either an instance name or the literal ``PIN`` (a
 #: top-level design port connection, DEF's own convention, already covered
 #: by ``place_and_route.py``'s ``_def_pin_net_names``/``declared_pins`` and
-#: excluded by :func:`def_net_instance_pins` below).
-_DEF_NET_CONN_RE = re.compile(r"\(\s*(\S+)\s+(\S+)\s*\)")
-#: Matches the first whitespace-delimited ``+`` token in a net record's body
-#: -- the start of the record's first ``+``-prefixed clause (``+ ROUTED``,
-#: ``+ USE SIGNAL``, ``+ NONDEFAULTRULE ...``, LEF/DEF 5.8 section 6.9). The
-#: DEF grammar puts the whole ``( <ref> <pin> )`` connection list *before*
-#: any such clause, so everything from this token onward is routing/attribute
-#: syntax, not connectivity. Splitting there is what keeps ``+ ROUTED
-#: metal1 ( 27300 60900 ) ( * 63500 ) NEW metal2 ( 27300 63500 ) <via>``'s
-#: coordinate and via tuples -- which have the identical ``( <a> <b> )``
-#: shape as a connection -- from being scanned as fake ``(instance, pin)``
-#: pairs. Anchored on whitespace (or line start) on the left and whitespace
-#: (or line end) on the right so a ``+`` inside an escaped DEF identifier
-#: (``\+foo``) or a coordinate never triggers the split.
-_DEF_NET_CLAUSE_RE = re.compile(r"(?:^|\s)\+(?=\s|$)")
+#: excluded by :func:`def_net_instance_pins` below). The DEF grammar lets a
+#: connection carry a ``+ SYNTHESIZED`` annotation *inside* its parentheses
+#: (``( u1 B + SYNTHESIZED )``, LEF/DEF 5.8 ``NETS`` and ``SPECIALNETS``);
+#: the annotation is dropped and the terminal is kept.
+_DEF_NET_CONN_RE = re.compile(
+    r"\(\s*(\S+)\s+(\S+)(?:\s+\+\s+SYNTHESIZED)?\s*\)", re.IGNORECASE
+)
 
 #: A DEF ``NETS`` record spells a Verilog-*escaped* identifier (what a
 #: ``generate`` block produces) using the same per-character backslash
@@ -319,18 +311,54 @@ def _def_statements(text: str) -> Iterator[str]:
             yield " ".join(parts)
 
 
+def _def_net_connection_prefix(body: str) -> str:
+    """Return the connection list ahead of a net record's first ``+`` clause.
+
+    The DEF grammar puts every ``( <ref> <pin> )`` connection *before* the
+    record's first net-level clause (``+ ROUTED``, ``+ USE SIGNAL``,
+    ``+ NONDEFAULTRULE ...``, LEF/DEF 5.8 section 6.9), so what follows is
+    routing/attribute syntax. Stopping there keeps ``+ ROUTED metal1
+    ( 27300 60900 ) ( * 63500 )``'s coordinate and via tuples -- identical in
+    shape to a connection -- from being read as fake ``(instance, pin)``
+    pairs. A ``+`` token inside parentheses is not a clause: it is a
+    connection's own ``+ SYNTHESIZED`` annotation, so only a ``+`` at
+    parenthesis depth zero ends the list. Quoted strings and escaped
+    characters (``\\+foo``, ``\\(``) never count.
+
+    A record whose parentheses never balance cannot be trusted past its first
+    ``+``; it is cut there (the pre-annotation behavior) so no later
+    coordinate is read as a terminal, and the caller reports it malformed.
+    """
+    depth = 0
+    first_inside: int | None = None
+    for token in _DEF_TOKEN_RE.finditer(body):
+        text = token[0]
+        if text == "+":
+            if depth <= 0:
+                return body[: token.start()]
+            if first_inside is None:
+                first_inside = token.start()
+        elif not text.startswith('"'):
+            bare = _DEF_ESCAPED_CHAR_RE.sub("", text)
+            depth += bare.count("(") - bare.count(")")
+    if depth > 0 and first_inside is not None:
+        return body[:first_inside]
+    return body
+
+
 def _file_def_net_record(
     result: DefNetConnections,
     connections: dict[str, list[tuple[str, str]]],
     port_pins: dict[str, list[str]],
     record: str,
 ) -> bool:
-    """Collect terminals before the first + clause, which can contain coordinates."""
+    """Collect terminals before the first net-level + clause, which can contain
+    coordinates. A ``+ SYNTHESIZED`` inside a connection is part of it."""
     start = _DEF_NET_START_RE.match(record)
     if start is None or start[1] == ";" or not record.endswith(" ;"):
         return False
     net = DefName(start[1])
-    prefix = _DEF_NET_CLAUSE_RE.split(record[start.end() : -1], maxsplit=1)[0]
+    prefix = _def_net_connection_prefix(record[start.end() : -1])
     well_formed = not _DEF_NET_CONN_RE.sub("", prefix).strip()
     terminals = _DEF_NET_CONN_RE.findall(prefix)
     result.record_wire(net, record, len(terminals))
@@ -361,9 +389,11 @@ def def_net_instance_pins(
 ) -> DefNetConnections:
     """Read intended terminals from DEF NETS, preserving instance and port names.
 
-    Only the prefix before the first + clause contains terminals. Subsequent
-    coordinate tuples have the same shape. Routed signal and clock membership
-    and completed section coverage are recorded for the physical route audit.
+    Only the prefix before the first net-level + clause contains terminals;
+    a ``+ SYNTHESIZED`` inside a connection's parentheses stays with that
+    terminal. Subsequent coordinate tuples have the same shape. Routed signal
+    and clock membership and completed section coverage are recorded for the
+    physical route audit.
     With include_special, also read explicit SPECIALNETS terminals.
     A missing or unreadable DEF returns an empty, incomplete mapping.
     """

@@ -5,7 +5,7 @@ import pytest
 
 from klayout_tools.def_backannotation import backannotate_def
 from klayout_tools.extract_spef_def import def_net_instance_pins
-from test_def_backannotation import _fixture, _read
+from test_def_backannotation import _check_shared_lvs, _fixture, _read, _status
 
 
 @pytest.mark.parametrize("pcell", [True, False], ids=["pcell", "static-library"])
@@ -79,3 +79,86 @@ def test_unaccounted_for_section_preserves_output(tmp_path):
     with pytest.raises(ValueError, match="incomplete.*NETS"):
         backannotate_def(**args)
     assert args["output_gds"].read_bytes() == b"previous output"
+
+
+_ROUTE = {"NETS": "M1 ( 10 20 ) ( 30 * )", "SPECIALNETS": "M1 400 ( 10 20 ) ( 30 * )"}
+
+
+@pytest.mark.parametrize("section", ["NETS", "SPECIALNETS"])
+@pytest.mark.parametrize(
+    "terminals,pairs,ports",
+    [
+        ("( u1 B + SYNTHESIZED ) ( u2 A )", (("u1", "B"), ("u2", "A")), ()),
+        ("( u1 B ) ( u2 A + SYNTHESIZED )", (("u1", "B"), ("u2", "A")), ()),
+        (
+            "( u1 B + synthesized )\n ( u2 A\n + SYNTHESIZED )",
+            (("u1", "B"), ("u2", "A")),
+            (),
+        ),
+        ("( u1 B + SYNTHESIZED ) ( PIN IN + SYNTHESIZED )", (("u1", "B"),), ("IN",)),
+    ],
+    ids=["first", "second", "case-and-line-breaks", "port"],
+)
+def test_synthesized_terminals_stay_in_the_connection_list(
+    tmp_path, section, terminals, pairs, ports
+):
+    path = tmp_path / "synth.def"
+    path.write_text(
+        f"{section} 1 ;\n- n {terminals} + ROUTED {_ROUTE[section]} ;\nEND {section}\n"
+    )
+    refs = def_net_instance_pins(str(path), include_special=True)
+    assert refs.complete
+    # The route's own coordinate tuples are never read as terminals.
+    assert refs == {"n": pairs}
+    assert refs.port_pins == ({"n": ports} if ports else {})
+
+
+@pytest.mark.parametrize("section", ["NETS", "SPECIALNETS"])
+def test_unclosed_synthesized_connection_reads_no_route_coordinates(tmp_path, section):
+    path = tmp_path / "unclosed.def"
+    path.write_text(
+        f"{section} 1 ;\n- n ( u1 B + SYNTHESIZED + ROUTED {_ROUTE[section]} ;\n"
+        f"END {section}\n"
+    )
+    refs = def_net_instance_pins(str(path), include_special=True)
+    assert not refs.complete
+    assert dict(refs) == {}
+
+
+@pytest.mark.parametrize(
+    "mid",
+    [
+        "( u1 B + SYNTHESIZED ) ( u2 A )",
+        "( u1 B ) ( u2 A + SYNTHESIZED )",
+        "( u1 B + SYNTHESIZED ) ( u2 A + SYNTHESIZED )",
+    ],
+    ids=["first", "second", "both"],
+)
+def test_synthesized_terminals_keep_series_child_and_parent_lvs(tmp_path, mid):
+    args = _fixture(tmp_path)
+    path = args["routed_def"]
+    path.write_text(path.read_text().replace("( u1 B ) ( u2 A )", mid))
+    backannotate_def(**args)
+    series = [("IN", "mid"), ("mid", "OUT")]
+    gds = args["output_gds"]
+    assert _status(tmp_path, gds, "PAIR", "IN OUT", series) == "match"
+    parent = [*series, ("OUT", "ENDPIN")]
+    assert _status(tmp_path, gds, "TOP", "IN OUT ENDPIN", parent) == "match"
+
+
+def test_synthesized_special_terminal_keeps_shared_supply_lvs(tmp_path):
+    args = _fixture(tmp_path, shared=True)
+    path = args["routed_def"]
+    def_text, supply = path.read_text().split("- VDD ")
+    terminals, route = supply.split(" + ROUTED ", 1)
+    route = route.split(" ;", 1)[0].replace("M1 (", "M1 400 (")
+    terminals = terminals.replace("( leftlo A )", "( leftlo A + SYNTHESIZED )")
+    assert "SYNTHESIZED" in terminals
+    path.write_text(
+        def_text.replace("NETS 5 ;", "NETS 4 ;")
+        + "END NETS\n"
+        + f"SPECIALNETS 1 ;\n- VDD {terminals} + ROUTED {route} ;\n"
+        + "END SPECIALNETS\nEND DESIGN\n"
+    )
+    backannotate_def(**args)
+    _check_shared_lvs(tmp_path, args["output_gds"])

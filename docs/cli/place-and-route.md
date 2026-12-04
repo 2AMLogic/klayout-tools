@@ -1811,8 +1811,10 @@ the engine's raw values:
   peers. Intentionally unused single-terminal outputs are excluded.
   Instance names come from the routed DEF identifiers preserved in the GDS.
   The DEF reader collects each multiline `NETS` record through the semicolon.
-  It reads terminals before the first `+` clause because routed coordinates use
-  the same parentheses. A `( PIN name )` entry identifies a top-level port
+  It reads terminals before the first net-level `+` clause because routed
+  coordinates use the same parentheses. A `+ SYNTHESIZED` annotation inside a
+  terminal's parentheses stays part of that terminal in `NETS` and
+  `SPECIALNETS`. A `( PIN name )` entry identifies a top-level port
   and stays separate from instance terminals in the SPEF connection list.
   The check follows each labeled pin to alternate metal pads through the
   master's own conductors.
