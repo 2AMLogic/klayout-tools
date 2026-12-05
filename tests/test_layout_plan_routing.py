@@ -7,13 +7,15 @@ from __future__ import annotations
 import pytest
 
 import test_layout_plan_execute as base
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.layout_plan_execute import (
     LayoutPlanExecuteError,
     execute_layout_plan_document,
 )
 
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
+
 # Re-bind the base module's fixtures/helper so pytest collects them here.
-_isolate = base._isolate
 pdk_root = base.pdk_root
 _bjt_bus_request = base._bjt_bus_request
 
