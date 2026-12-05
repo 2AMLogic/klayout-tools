@@ -2754,6 +2754,13 @@ carries `omitted_decks` (`[<str>]`, or `null` when the registry was
 unreadable), and a match whose selection was not fully measured records
 `satisfied: false` with `unsatisfied_reason: "unmeasured_deck_selection"`.
 
+The set variant also carries `proven_by_negative_control` (`[<str>]`,
+sorted, present only when non-empty; issue #8979): manifest names the report
+did not declare -- the deck declares them only on a finding -- whose
+execution the same run's passed `--negative-control` proved by firing them.
+They join `coverage.rules_checked` only while `satisfied` is true. A control
+alone never satisfies the assertion and leaves the run `coverage_unknown`.
+
 A satisfied assertion of either kind marks the declared categories checked
 and clears the `unmeasured_rule_execution` sentinel; it is caller-supplied
 evidence, not proof of execution (see `docs/cli/drc.md`, "Engine" →
