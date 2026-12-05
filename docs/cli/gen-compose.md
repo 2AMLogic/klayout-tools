@@ -2365,21 +2365,38 @@ Read `layer_suggestions.status` to interpret the saved layout.
 | Status | Saved layout and next action |
 | --- | --- |
 | `resolved` | Every net routed. Copy the returned `assignments` into the matching nets to replay. An empty mapping means the original request already worked. |
-| `budget_exhausted` | The original layout is saved and some assignments remain untested. Increase `routing.suggest_layers_budget` or pin known roles to reduce the search space. |
-| `conflict` | Every assignment in this search was tried and each left at least one net open or violated a deck rule. Inspect the routing constraints, widths and waypoints. |
+| `budget_exhausted` | The original layout is saved and some assignments remain untested. Increase `routing.suggest_layers_budget` or pin known roles to reduce the search space. When a trial left fewer nets open than the original request, `layer_suggestions.closest_trial` (#9071) holds its partial mapping, ready to pin. |
+| `conflict` | Every assignment in this search was tried and each left at least one net open or violated a deck rule. Inspect the routing constraints, widths and waypoints. `layer_suggestions.closest_trial` (#9071), when present, is the trial that left the fewest nets open: the best this search found, which no layer assignment completes. |
 
 On either incomplete result the CLI exits with code 3. Top-level
 `unrouted_nets` and the per-leg diagnostics describe the saved layout.
 `layer_suggestions.unresolved_nets` lists the nets left open by the closest
 trial. Different trials may connect different subsets of the nets.
 
+When a trial left fewer nets open than the original request,
+`layer_suggestions.closest_trial` (#9071) publishes that trial, so a caller
+can pin it and search the smaller space again. It is absent when no trial
+left fewer nets open than the original request.
+
+| Field | Meaning |
+| --- | --- |
+| `assignments` | `{net: layer_role}` for the nets the trial moved. **Partial**: copy it into `connectivity[].layer_role` exactly as a `resolved` mapping, but the replay reproduces `unresolved_nets` below, not a routed composition. Empty when the trial moved no net and a well tap alone closed one. |
+| `unresolved_nets` | The nets the trial left open: the same list as `layer_suggestions.unresolved_nets`. |
+| `nets_closed`, `nets_opened` | How the trial's open nets differ from the original request's top-level `unrouted_nets`, in declaration order. Fewer open nets is not a subset: a moved net can block a net the original request routed, so `nets_opened` can be non-empty. |
+| `well_taps` | Only when the trials ran with a bare-well repair (#8879): `{net: [{block, port}]}` to copy into `connectivity[].well_taps` on replay, as a `resolved` search records. |
+
+Top-level `layer_suggestions.assignments` stays empty on both statuses, so a
+caller keyed on `status == "resolved"` is unaffected. Two runs of the same
+request publish the same `closest_trial`.
+
 A bare well pin left open is repaired in every trial (#8879): the request
 with `well_taps` copied from the baseline's `well_taps.suggested` is the
 first candidate, before any layer moves, and a `resolved` search's
 `layer_suggestions.well_taps` (`{net: [{block, port}]}`) records what to copy
 into `connectivity[].well_taps` when replaying; a `conflict` or an exhausted
-budget completed nothing and carries none. It is a candidate like any other: a
-site without room for the tie is a `conflict`.
+budget completed nothing and carries none on the block itself -- a
+`closest_trial` records instead the ties its own request ran with. It is a
+candidate like any other: a site without room for the tie is a `conflict`.
 
 The positive integer `routing.suggest_layers_budget` defaults to 32 and
 includes the baseline. A trial counts even when its layer violates a width
@@ -2735,7 +2752,7 @@ exit codes).
 | `nets[].legs[]` | array\<object\> | The two-pin legs the net was routed as (#1073): `pins` (the leg's own two `{block, port}` entries), `routed`, `route_length_um`, `reason` (`null` when routed, otherwise why this leg was not drawn — `"routing not requested"` for every leg under a declare-only request, #1188, as opposed to a geometry-based rejection reason), `channel_track` (#1467, present only when `routed: true` — which channel track this leg's backbone landed on; `0` is the untracked/default fixed shape, `>0` means the router offset it to clear an already-routed net contending for the same channel; see "Channel track assignment (#1467)" above), and `blocking_net` (#6961, present only on an unrouted leg whose rejection names an already-routed net — the exact `connectivity[].net` label of the net whose accepted geometry blocked this leg, so a caller can reorder `connectivity[]` without parsing `reason`; see "Two-plane crossing capacity and the per-leg `blocking_net`" below. Omitted for every successful leg — including one that succeeded only after a cross-layer retry discarded its earlier collision — and for every geometry-based rejection that names no net; the label is carried alongside the reason from the conflict check itself, never extracted from the wording). A 2-pin net has exactly one leg; an N-pin net has N−1 when fully routed (fewer when the same `{block, port}` is listed more than once — a repeated pin is the same physical point and needs no leg of its own). **`routed: true` means this leg's metal is in the output.** Since #1169, a net that could not be *fully* connected still draws every leg the spanning-tree search accepted — only the legs reaching a stranded pin (plus any candidate rejected on the way) report `routed: false`, each with its own `reason`. For a `status: "routed"` net, legs the router tried and rejected on the way to a working spanning tree are dropped from the list entirely; for a `status: "partial"`/`"unrouted"` net, every attempted leg (drawn or not) is kept, so the caller can see the full search, not just the winning subtree. A leg the caller named via `connectivity[].legs[]` (#1529) is reported in this exact same shape — no distinct field marks a leg as caller-steered versus auto-selected — with one behavioural difference: a **rejected named leg is kept even on a `status: "routed"` net** (an auto-selected candidate's rejection is a router detail; a named leg's is the caller's own path not being drawn, and must not be silent). Check `legs[].routed`, not just `nets[].routed`, when supplying `legs[]`. |
 | `pins[]` | array\<object\> | One entry per request `pins[]` item (#210), in request order: `net`, `block`, `port` (all echoed) plus `labelled` (boolean — `true` when a label text exists in the written stream for the pin, whether placed at the port or supplied by the router for a `connectivity[]` net of the same name; `false` when none was written — the port's layer has no label convention, or its net's route drew no label — matching a `drc_hints.notes[]` entry); entries whose request carried `request` also carry `requested` / `achieved` (#3971, see below). Always present; **empty when the request supplied no `pins[]`** (backward compatible). |
 | `unrouted_nets[]` | array\<string\> | Net labels the router could not *fully* connect — an unroutable 2-pin net, or a bundle net whose pins could not all be joined into one spanning tree (#1073), including a `status: "partial"` net that drew some but not all of its legs (#1169; see `nets[].status` to tell partial from fully-unrouted). Under a declare-only request (#1188), **every** `connectivity[]` net lands here (nothing was routed by request, not by failure — see `nets[].legs[].reason`). Always present, empty when everything routed. **A non-empty array is a partial success** (exit code `3`), not silently dropped connectivity. A listed net's *drawn* legs (if any — `nets[].legs[]`/`nets[].status` say which) are still real, DRC-checked metal; only the stranded pins are left for the caller to wire themselves. To find which already-routed net blocked a listed net's rejected legs, look the label up in `nets[]` and read `legs[].blocking_net` (#6961, see the section below) — no reason-prose parsing needed. |
-| `layer_suggestions` | object | Present only when the request set `routing.suggest_layers` (issue #1962; additive). The per-net layer-assignment search's verdict: `status` (`"resolved"` / `"conflict"` / `"budget_exhausted"`), `assignments` (`{net: layer_role}` to copy into `connectivity[].layer_role` — empty unless resolved), `nets_searched`, `candidates_evaluated`, `candidate_space`, `roles` (the alternative metal roles in search order), and, on failure, `unresolved_nets` (the nets the closest candidate still left unrouted) and `note`. See [Layer suggestion mode](#layer-suggestion-mode-routingsuggest_layers-1962). When the search is `resolved` with a bare well pin repaired, it also carries `well_taps` (`{net: [{block, port}]}`, see [Well-tap repair](#well-tap-repair-for-a-bare-well-pin-connectivitywell_taps-8879)). |
+| `layer_suggestions` | object | Present only when the request set `routing.suggest_layers` (issue #1962; additive). The per-net layer-assignment search's verdict: `status` (`"resolved"` / `"conflict"` / `"budget_exhausted"`), `assignments` (`{net: layer_role}` to copy into `connectivity[].layer_role` — empty unless resolved), `nets_searched`, `candidates_evaluated`, `candidate_space`, `roles` (the alternative metal roles in search order), and, on failure, `unresolved_nets` (the nets the closest candidate still left unrouted) and `note`. On `conflict` and `budget_exhausted`, when a trial left fewer nets open than the original request, it also carries `closest_trial` (#9071): `assignments` (**partial** `{net: layer_role}` for the nets that trial moved — replay it like a `resolved` mapping to reproduce its `unresolved_nets`, not a routed composition), `unresolved_nets` (the same list as the block's), `nets_closed` / `nets_opened` (that list against top-level `unrouted_nets`, in declaration order; `nets_opened` can be non-empty) and, with a bare-well repair, `well_taps`. See [Layer suggestion mode](#layer-suggestion-mode-routingsuggest_layers-1962). When the search is `resolved` with a bare well pin repaired, it also carries `well_taps` (`{net: [{block, port}]}`, see [Well-tap repair](#well-tap-repair-for-a-bare-well-pin-connectivitywell_taps-8879)). |
 | `well_taps` | object | Present only when a routed `connectivity[]` endpoint sits on the PDK's well layer (issue #8879; additive). `suggested` (`{net: [{block, port}]}` -- the ties to add to `connectivity[].well_taps` for nets this run left open at a bare well pin; copy it and run the command again), `applied` (the ties this run drew, same shape -- an endpoint is listed only when a routed leg ends there, so a tie on a net that stayed open at that pin is not), `failed[]` (`{net, block, port, reason}` for a requested tie with no legal site) and `stack` (the family's tie: `well`, `tap`, `implant`, `contact` and `conductor`, each `{layer, datatype}` -- `implant` is `null` where the family's tie carries none). See [Well-tap repair for a bare well pin](#well-tap-repair-for-a-bare-well-pin-connectivitywell_taps-8879). |
 | `drc_hints` | object | Advisory, same "not authoritative" semantics as `klt gen`'s own `drc_hints` — `klt drc` remains the actual authority on rule compliance. See fields below. |
 | `warnings[]` | array\<string\> | Non-fatal notes. Always present, empty when there is nothing to report. **A gateable signal** (#2638): the `"explicit"`-placement clearance advisory below no longer fires on the two placements that violate a declared minimum *legitimately* — an intra-array pitch a generator reported as its own `drc_hints.min_spacing_um`, and a pair the request declares via `blocks[].abuts` — so a downstream flow can assert `warnings[] == []` rather than asserting a count it has to re-baseline every time a block moves. |
@@ -2818,8 +2835,9 @@ matched_groups:
 ```
 
 (`layer_suggestions:` prints only when the request set
-`routing.suggest_layers`; a failing search lists `unresolved in closest trial:` lines and a
-`note:` instead of `suggested:` ones.)
+`routing.suggest_layers`; a failing search lists `closest trial (partial):`
+lines for the partial mapping when it has one, then `unresolved in closest
+trial:` lines and a `note:`, instead of `suggested:` ones.)
 
 (`well_taps:` prints only when a routed endpoint sits on the PDK's well
 layer: `applied:` lines for the ties drawn, `suggested:` lines for the
