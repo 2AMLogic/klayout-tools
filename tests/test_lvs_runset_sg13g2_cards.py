@@ -279,6 +279,41 @@ def test_every_passive_call_agrees_with_its_native_control(
     assert _folded(source) == _folded(calls["device_census"]["reference"])
 
 
+# ``rhigh`` is absent: its control also carries a hand-written ``sg13_lv_nmos``
+# ``M`` card, a different input shape the curated deck still renames ``nfet``
+# (issue #8983).
+_PASSIVES_WITH_THE_REFERENCE_DECK = [p for p in _PASSIVES if p[1] != "rhigh"]
+
+
+@pytest.mark.parametrize(
+    ("group", "name"),
+    _PASSIVES_WITH_THE_REFERENCE_DECK,
+    ids=[n for _, n in _PASSIVES_WITH_THE_REFERENCE_DECK],
+)
+def test_passive_calls_pair_with_the_curated_reference_deck(
+    pdk_lvs, tmp_path, group, name
+):
+    # Issue #8981: the documented request shape sets ``reference.deck``. The
+    # native cards used to be rewritten behind it, and the capacitor purged.
+    gds, cdl = _unit_control(pdk_lvs, tmp_path, group, name)
+    native = _lvs(pdk_lvs, tmp_path, gds, cdl)
+    calls = _lvs(
+        pdk_lvs,
+        tmp_path,
+        gds,
+        _passives_as_calls(cdl, name),
+        form="subckt-call",
+        deck="sg13g2",
+    )
+    assert calls["reference_conversion"]["deck"] == "sg13g2"
+    devices = calls["counts"]["devices"]
+    assert devices["reference"] == devices["layout"] == devices["matched"] > 0
+    assert calls["device_census"]["reference"] == native["device_census"]["reference"]
+    assert calls["counts"] == native["counts"]
+    assert calls["category_counts"] == native["category_counts"]
+    assert not _unresolved(calls)
+
+
 def _lose_one(report: dict, name: str) -> dict:
     """``report`` as if both the layout and the converted reference had lost one
     ``name`` device while its source card was still read: the shape a reader
