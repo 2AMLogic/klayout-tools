@@ -1138,7 +1138,7 @@ def run_lvs(
     independent ``Netlist.dup()`` attempts :func:`_combine_devices_safely`
     makes per side before falling back to ``device.combine_incomplete`` /
     ``"inconclusive"``. Defaults to :data:`_COMBINE_DEVICES_MAX_ATTEMPTS`
-    (``5``, unchanged from before this option existed) when omitted. A
+    (``25``, raised from ``5`` in issue #8977) when omitted. A
     caller observing retry exhaustion more often than that default predicts
     can raise it to trade runtime for a lower observed exhaustion rate; a
     caller iterating on a small netlist can lower it for faster feedback.
