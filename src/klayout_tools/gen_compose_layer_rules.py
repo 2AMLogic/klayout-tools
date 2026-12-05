@@ -19,7 +19,6 @@ from .decks import (
     get_extraction_deck,
     get_nominal_dbu,
 )
-from .decks.plain_rules import largest_plain_rule_um
 from .gen import PDK_ROLE_LAYERS, GenError, pdk_family
 from .gen_compose_base import (
     _VIA_DROP_SIZE_UM,
@@ -27,6 +26,7 @@ from .gen_compose_base import (
     GenComposeError,
     LayerRuleError,
 )
+from .gen_plain_rules import min_rule_um_for_layer
 
 
 def resolve_route_layer(variant: str, layer_role: str) -> tuple[int, int]:
@@ -107,26 +107,13 @@ def _route_spacing_rule(
             _top_metal_floors.TOP_METAL_LANDING_SPACE_FLOOR_UM[(variant, layer)],
             _top_metal_floors.TOP_METAL_LANDING_SPACE_FLOOR_RULE_ID,
         )
-    return _min_rule_um_for_layer(variant, layer, "space")
+    return min_rule_um_for_layer(variant, layer, "space")
 
 
 def min_width_um_for_layer(
     variant: str, layer: tuple[int, int] | None
 ) -> tuple[float, str] | None:
-    return _min_rule_um_for_layer(variant, layer, "width")
-
-
-def _min_rule_um_for_layer(
-    variant: str, layer: tuple[int, int] | None, check: str
-) -> tuple[float, str] | None:
-    """Resolve the variant before looking up its shared plain-layer rule."""
-    if layer is None:
-        return None
-    try:
-        family = pdk_family(variant)
-    except GenError:
-        return None
-    return largest_plain_rule_um(family, layer, check)
+    return min_rule_um_for_layer(variant, layer, "width")
 
 
 def _min_area_um2_for_layer(

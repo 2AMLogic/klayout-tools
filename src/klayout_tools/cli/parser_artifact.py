@@ -5,8 +5,8 @@ without growing :mod:`parser` past its ceiling -- the same move
 caller passes in, so this module never imports :mod:`parser` back.
 
 The verb's logic lives in :mod:`klayout_tools.artifact_objects`,
-:mod:`klayout_tools.artifact_verify`, :mod:`klayout_tools.artifact_verify_local`
-and :mod:`.artifact_cmd`; see
+:mod:`klayout_tools.artifact_verify`, :mod:`klayout_tools.artifact_verify_local`,
+:mod:`klayout_tools.artifact_restore` and :mod:`.artifact_cmd`; see
 docs/cli/artifact.md.
 """
 
@@ -91,23 +91,47 @@ def add_artifact_parser(
 
     get_parser = artifact_sub.add_parser(
         "get",
-        help="fetch one object, writing it only if its sha256 verifies",
+        help="fetch one object, or every entry of a manifest with --all, "
+        "writing each only if its sha256 verifies",
         description=(
             "REF is a sha256 (stored under --repo), an artifact:<key> URI "
             "(a manifest entry's `uri`), or MANIFEST[#SHA256|NAME]. "
             "The bytes are written only when their recomputed sha256 matches "
             "both the manifest's digest and the key's. `-o -` writes the "
-            "verified bytes to stdout instead of a JSON envelope."
+            "verified bytes to stdout instead of a JSON envelope. With "
+            "--all, REF is a whole manifest and every entry is restored at "
+            "its manifest name under -o DIR, verified the same way, through "
+            "one broker client; an entry whose file already re-hashes to it "
+            "is left alone, so an interrupted restore resumes."
         ),
     )
     get_parser.add_argument(
         "ref", metavar="REF", help="sha256, artifact:<key>, or MANIFEST[#SELECTOR]"
     )
     get_parser.add_argument(
-        "-o", "--output", required=True, help="destination file, or - for stdout"
+        "-o",
+        "--output",
+        required=True,
+        help="destination file, - for stdout, or (with --all) the directory "
+        "entries are restored under",
     )
     get_parser.add_argument(
-        "--force", action="store_true", help="replace an existing output file"
+        "--force",
+        action="store_true",
+        help="replace an existing output file (with --all: replace an entry "
+        "whose file exists but does not re-hash to it)",
+    )
+    get_parser.add_argument(
+        "--all",
+        action="store_true",
+        help="restore every entry of a MANIFEST at its manifest name under "
+        "-o DIR (one process, one broker client)",
+    )
+    get_parser.add_argument(
+        "--prefix",
+        metavar="PREFIX",
+        default=None,
+        help="with --all: restore only the entries whose name starts with PREFIX",
     )
     _add_artifact_common_args(get_parser, repo=True, _add_format_arg=_add_format_arg)
     get_parser.set_defaults(func=artifact_cmd.run_get)

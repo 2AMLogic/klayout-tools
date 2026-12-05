@@ -2851,6 +2851,10 @@ every other absolute path string (`negative_control.file` and
 a `$PDK_ROOT/<relative>` token, or `<external>` inside free text; `--check`
 and `--check --rerun` resolve those envelopes against the committed report's
 own repository, as they do `file`. The report carries `portable_paths: true`.
+A `--backend batch` report is rewritten the same way, on the caller rather
+than the runner (issue #9007), so `environment.remote.batch_root` -- the
+caller's own host path -- becomes that envelope too; see
+[`cli/drc.md`](cli/drc.md) → "Batch backend".
 Default output is unchanged, so no field moves between the tables below and
 there is no `schema_version` bump; see [`cli/drc.md`](cli/drc.md) → "Pinning
 the KLayout application".

@@ -29,8 +29,13 @@ def request_field(request: dict[str, Any]) -> bool:
 def apply(report: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
     """``report`` with its host paths made portable when ``args.portable_paths``
     is set; ``report`` itself otherwise, so a default run's bytes are
-    unchanged. ``--backend batch`` never reaches here: the field is forwarded
-    to the runner, which applies it where the run happens."""
+    unchanged. The one hand-off for both backends: ``--backend batch``
+    reaches here too (issue #9007), the field being caller-side rather than
+    sent to the runner, whose extracted tree has no repository. The rewrite
+    runs once the collected report's runner paths are re-rooted under the
+    caller's checkout, so ``environment.remote.batch_root`` becomes a
+    ``{path, scope}`` envelope and a deck comes out repo-relative, as on a
+    local run."""
     if not args.portable_paths:
         return report
     return drc_portable.portable_report(
