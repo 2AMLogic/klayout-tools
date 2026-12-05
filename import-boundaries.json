@@ -15,9 +15,10 @@
     },
     "artifact": {
       "kind": "verb",
-      "description": "`klt artifact` implementation: fleet artifact-store client (issues #4063, #5958) plus CLI adapter. `artifact_verify` is the stdlib-only, standalone-vendorable verify closure; `artifact_objects` is the put/get/delete side importing it.",
+      "description": "`klt artifact` implementation: fleet artifact-store client (issues #4063, #5958) plus CLI adapter. `artifact_verify` is the stdlib-only, standalone-vendorable verify closure; `artifact_objects` is the put/get/delete side importing it; `artifact_restore` is the whole-manifest `get --all` loop built on `artifact_objects.fetch_to` (issue #9017).",
       "modules": [
         "klayout_tools.artifact_objects",
+        "klayout_tools.artifact_restore",
         "klayout_tools.artifact_verify",
         "klayout_tools.artifact_verify_local",
         "klayout_tools.cli.artifact_cmd",
