@@ -246,6 +246,7 @@ def _schem(call: str) -> str:
     return f".subckt SCHEM\n{call}\n.ends SCHEM\n"
 
 
+@pytest.mark.parametrize("deck", [None, "sg13g2"])
 @pytest.mark.parametrize(
     ("call", "card"),
     [
@@ -265,20 +266,24 @@ def _schem(call: str) -> str:
         ),
     ],
 )
-def test_sg13g2_bipolar_call_becomes_the_native_q_card(tmp_path, call, card):
+def test_sg13g2_bipolar_call_becomes_the_native_q_card(tmp_path, call, card, deck):
     # The pinned xschem symbols' ``lvs_format``: C/B/E/S pins, ``m=Nx`` and
     # ``le=El*1e-6`` (written as the ``u`` suffix), a fixed per-model ``we``.
-    converted = _sg13g2_text(tmp_path, _schem(call))
+    # ``reference.deck`` set or not makes no difference (issue #8981).
+    converted = _sg13g2_text(tmp_path, _schem(call), deck=deck)
     assert card in converted.splitlines()
     assert not [x for x in converted.splitlines() if x[:1] in "Xx" and "npn" in x]
 
 
+@pytest.mark.parametrize("deck", [None, "sg13g2"])
 @pytest.mark.parametrize(
     "model", ["sg13_hv_nmos", "sg13_hv_pmos", "sg13_lv_nmos", "sg13_lv_pmos"]
 )
-def test_sg13g2_mos_call_keeps_its_runset_class(tmp_path, model):
+def test_sg13g2_mos_call_keeps_its_runset_class(tmp_path, model, deck):
+    # With ``reference.deck`` set, the curated MOS binding used to rename the
+    # card the native pass had just written to ``nfet``/``pfet`` (issue #8981).
     call = f"XM1 d g s b {model} W=1u L=0.45u ng=2 m=3"
-    converted = _sg13g2_text(tmp_path, _schem(call))
+    converted = _sg13g2_text(tmp_path, _schem(call), deck=deck)
     assert f"MXM1 d g s b {model} W=1u L=0.45u ng=2 m=3" in converted.splitlines()
     assert "nfet" not in converted and "pfet" not in converted
 
