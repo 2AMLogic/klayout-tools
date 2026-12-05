@@ -22,6 +22,7 @@ from test_sim_decks import (
     write_request,
     write_stub_engine,
 )
+from test_sim_decks_batch_feature_gate import PROBE, PROBE_ID, _predating
 
 
 class _MultiFleet(_FakeFleet):
@@ -152,6 +153,49 @@ def test_failed_shard_keeps_other_shards(tmp_path, monkeypatch):
     assert statuses[:2] == ["pass", "pass"] and statuses[2:] == ["error", "error"]
     shards = report["environment"]["remote"]["shards"]
     assert [s["state"] for s in shards] == ["collected", "failed"]
+
+
+def _probe_split_request(tmp_path) -> dict:
+    """Every unit uses the #9032 probe feature, under ``warn``."""
+    request = _request(tmp_path, count=4, max_units_per_job=2)
+    for index, deck in enumerate(request["decks"]):
+        deck["id"] = f"{PROBE_ID}_{index}"
+    request["batch"]["runner_version_check"] = "warn"
+    return request
+
+
+def test_split_report_keeps_the_prelaunch_diagnostic(tmp_path, monkeypatch):
+    """Issue #9032: every slice is a submit, so the pre-launch ``warn``
+    diagnostic a collected slice carries rides the merged report."""
+    _predating(monkeypatch)
+    _install_and_fleet(monkeypatch)
+    report = _run(tmp_path, _probe_split_request(tmp_path))
+    assert report["environment"]["remote"]["shard_count"] == 2
+    (diagnostic,) = report["diagnostics"]
+    assert diagnostic["code"] == sb.BATCH_RUNNER_FEATURE_PREDATED_CODE
+    assert diagnostic["source"] == "manifest"
+    assert diagnostic["features"] == [PROBE]
+
+
+def test_failed_first_slice_does_not_drop_the_prelaunch_diagnostic(
+    tmp_path, monkeypatch
+):
+    """A slice that failed before collection carries none; the merged report
+    keeps the first slice's that does, as it does the pool diagnostic."""
+    _predating(monkeypatch)
+    fleet = _install_and_fleet(monkeypatch)
+    real_submit = fleet.submit
+
+    def submit(config, job_id, spec, **kw):
+        if _staged_ids(spec)[0] == f"{PROBE_ID}_0":
+            raise sb.BatchError("boom", code="batch_submit_failed")
+        real_submit(config, job_id, spec, **kw)
+
+    monkeypatch.setattr(sb, "submit_job", submit)
+    report = _run(tmp_path, _probe_split_request(tmp_path))
+    shards = report["environment"]["remote"]["shards"]
+    assert [s["state"] for s in shards] == ["failed", "collected"]
+    assert report["diagnostics"][0]["source"] == "manifest"
 
 
 def _submit_split(tmp_path, monkeypatch, count=4):

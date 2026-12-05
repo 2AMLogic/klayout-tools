@@ -328,6 +328,22 @@ the single-job shape read `None` rather than failing -- and `None` is
 indistinguishable from `"match"` in the obvious skew check. See
 [`docs/cli/sim.md`](cli/sim.md)'s "Fleet sharding".
 
+A deck-list `batch` report, and a deck-list `--submit-only` payload, gain an
+optional top-level `diagnostics[]` (issue #9032) carrying the same entry a
+corner report does under that key: present only when the client lifted one,
+so a deck report with nothing to lift is unchanged. Today the entry is
+`batch_runner_request_feature_predated` — the fleet runner predating a
+registry feature the list uses — with `source: "manifest"` (known before
+launch, under `batch.runner_version_check: "warn"`) or `source: "runner"`
+(read from the job's identity file). Deck-list batch jobs also carry the
+runner-side feature gate in their job command, so under the default
+`runner_version_check` a runner that predates a feature is refused with
+`batch_runner_feature_unsupported` before `klt sim` runs, instead of running
+the list and reporting the gap afterwards. Per-unit `units[].diagnostics[]`
+are unchanged, no existing member changes type or meaning, and there is no
+`schema_version` bump. See [`docs/cli/sim.md`](cli/sim.md)'s "Request-feature
+capability check".
+
 `measurements[].on_unreached` (issue #3108) is the same shape: an optional
 request field (`"error"` default, `"null"` opt-in) whose default reproduces
 today's response byte-for-byte. Opting in adds a new measurement `status`
