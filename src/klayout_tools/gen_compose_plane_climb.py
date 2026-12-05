@@ -47,6 +47,7 @@ from __future__ import annotations
 from functools import partial
 from typing import Any, NamedTuple
 
+from . import gen_compose_well_tap as _well_tap
 from .decks import ExtractionDeck
 from .gen_compose_layer_rules import (
     _is_gf180_9k_11k_top,
@@ -332,8 +333,6 @@ class PlaneClimbContext(NamedTuple):
 
     def _can_land(self, index: int, plane: tuple[int, int]) -> bool:
         """A climb needs either a same-plane port or a physical via ladder."""
-        from .gen_compose_routing import _resolve_via_drop_layer
-
         pin = self.pins[index]
         port = self.blocks[pin["block"]]["ports"][pin["port"]]
         source = _port_own_layer(port)
@@ -341,8 +340,10 @@ class PlaneClimbContext(NamedTuple):
             return False
         if source == plane:
             return True
-        ladder, _ = _resolve_via_drop_layer(self.extraction_deck, plane, source)
-        return bool(ladder)
+        # #8879: a port armed for a well tap climbs through the deck's tie.
+        return bool(
+            _well_tap.pin_ladder(self.extraction_deck, plane, source, port).ladder
+        )
 
     def _pad_is_clear(
         self,

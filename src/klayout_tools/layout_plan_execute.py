@@ -943,13 +943,10 @@ def execute_layout_plan(
     device-to-net map; and calls :func:`klayout_tools.gen_compose.compose`
     for the actual generation/placement/routing pass.
 
-    ``work_dir`` is the directory each per-group ``klt gen`` GDS artifact is
-    written to before ``compose()`` reads them back in -- defaults to a
-    fresh, auto-cleaned temporary directory (the composed output at
-    ``options.output`` is fully self-contained afterwards, so nothing under
-    ``work_dir`` needs to survive the call); pass an explicit directory to
-    inspect the intermediate per-group artifacts (it is never cleaned up in
-    that case).
+    ``work_dir`` receives each per-group ``klt gen`` GDS before ``compose()``
+    reads them back; it defaults to a fresh, auto-cleaned temporary directory
+    (the output at ``options.output`` is self-contained). An explicit
+    directory is kept, to inspect the intermediate artifacts.
 
     Returns the response envelope described in the module docstring (see
     also ``docs/cli/layout-plan-execute.md``). Raises
@@ -1104,6 +1101,8 @@ def execute_layout_plan(
             "unrouted_nets": composed["unrouted_nets"],
             "unrouted_reasons": unrouted_reasons(composed),
             "unmapped_netlist_nets": unmapped_netlist_nets,
+            # #8879: present only when a routed endpoint sat on a bare well pin.
+            **({"well_taps": composed["well_taps"]} if "well_taps" in composed else {}),
             "drc_hints": composed["drc_hints"],
             "warnings": [*warnings, *composed["warnings"]],
         }

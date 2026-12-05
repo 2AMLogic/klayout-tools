@@ -1493,7 +1493,9 @@ supported via or contact path. A sky130A `cap_top_plate` or
 ordinary compose and layer suggestion report that leg as open. A metal route
 to a bare N-well pin also needs a contacted well tap. For example, when a
 sky130A li1 backbone ends at an N-well pin (64/20), `klt gen-compose` lists
-the net in `unrouted_nets` and exits with code 3.
+the net in `unrouted_nets` and exits with code 3. The rejection names the
+repair, and `connectivity[].well_taps` requests it -- see [Well-tap repair
+for a bare well pin](#well-tap-repair-for-a-bare-well-pin-connectivitywell_taps-8879).
 
 One case draws a *contact* ladder down to a deck diffusion-class role instead
 of declining to act, one case draws a multi-level *ladder* between two metal
@@ -2241,6 +2243,88 @@ The full rationale, including why the alternative (an N-pass `routing[]`
 request array with an internal merge) was rejected, is recorded in
 [`docs/design/gen-compose-per-net-layer.md`](../design/gen-compose-per-net-layer.md).
 
+## Well-tap repair for a bare well pin (`connectivity[].well_taps`, #8879)
+
+A metal backbone cannot reach a port drawn on the well layer: no via lands
+on a well. Ordinary compose therefore reports such a net unroutable (exit
+`3`) instead of drawing metal over a pin nothing connects to, and the leg's
+`reason` ends with how to request the repair. `connectivity[].well_taps` is
+that request: the endpoints of the net to tie to their own well with the
+family's own stack, drawn at the pin's position.
+
+| Family | Tie drawn at the pin | Read from the extraction deck |
+| --- | --- | --- |
+| sky130A | `tap` (65/44), `licon1` (66/44), `li1` (67/20) | `tap`, `contact`, `metals[0]` |
+| gf180mcu | `Comp` (22/0) under `Nplus` (32/0), `Contact` (33/0), `Metal1` (34/0) | `active`, `tap_nplus`, `contact`, `metals[0]` |
+| sg13g2 | `Activ` (1/0) under `nSD` (7/0), `Cont` (6/0), `Metal1` (8/0) | `active`, `tap_nplus`, `contact`, `metals[0]` |
+
+The tie is the contact ladder the router already draws for a port on
+`tap`/`active`, so the ordinary checks still apply and a backbone above the
+first conductor climbs the ordinary via ladder from it. Sizes come from the
+curated decks: the contact cut, its landing pad on the diffusion, the
+implant's reach past the diffusion (gf180mcu `nplus.enclosing.comp.1`; where
+the deck transcribes no implant rule, as for sg13g2's nSD, the margin the
+`klt gen` generators keep around a tie) and the well's enclosure of the tap
+(`nwell.enclosing.comp.1` on gf180mcu, `nwell.enclosing.nactiv.1` on
+sg13g2). No per-PDK table lives outside the decks.
+
+The repair follows the decks as they stand. sky130A's compound implant and
+well rules (`difftap.8`-`difftap.11`, which tie a well tap to its `nsdm` and
+to 0.18 µm of `Nwell` around it) are in the curated sky130 deck's
+`unmodeled_rules`, so the tie is drawn without an implant and may sit flush
+with the well edge; a signoff deck may still flag both (#9037).
+
+```json
+{
+  "connectivity": [
+    {
+      "net": "N",
+      "pins": [{ "block": "WEST", "port": "B" }, { "block": "EAST", "port": "P" }],
+      "well_taps": [{ "block": "WEST", "port": "B" }]
+    }
+  ],
+  "routing": { "layer_role": "metal", "width_um": 0.17 }
+}
+```
+
+Without `well_taps`, the same request exits `3` with the net open and
+reports what to add:
+
+```json
+"well_taps": {
+  "suggested": { "N": [{ "block": "WEST", "port": "B" }] },
+  "applied": {},
+  "failed": [],
+  "stack": {
+    "well": { "layer": 64, "datatype": 20 },
+    "tap": { "layer": 65, "datatype": 44 },
+    "implant": null,
+    "contact": { "layer": 66, "datatype": 44 },
+    "conductor": { "layer": 67, "datatype": 20 }
+  }
+}
+```
+
+Copy `suggested` into the matching `connectivity[]` entry and run the command
+again. The tie is drawn, the net routes, and `applied` records it.
+
+A site is resolved before routing, and the tie is drawn only when the tap,
+with the deck's well enclosure, lies inside the well under the pin; when it
+stays clear of the block's own diffusion and gates by the deck's same-layer
+spacing; and when its implant (gf180mcu, sg13g2) covers no other diffusion
+and none of the opposite implant. Otherwise the net stays open, `failed[]`
+names the endpoint and the constraint, and the leg's `reason` repeats it.
+No other position is tried: move the port, or tie the well in the block's
+own generator.
+
+`gen-compose` does not run LVS or DRC itself: check the repaired output with
+`klt lvs` and `klt drc`. Read `body_verification.status` (or the extracted
+device's body net), not `status` alone -- the compare still reports `match`
+for a body nobody tied. `klt layout-plan execute` offers the tie as a
+candidate of its route fallback and accepts it only when LVS matches with
+verified bodies and the curated DRC deck is clean; its response then carries
+the same `well_taps` block.
+
 ## Layer suggestion mode (`routing.suggest_layers`, #1962)
 
 Set `routing.suggest_layers` to `true` to have the router try alternative metal layers
@@ -2285,6 +2369,13 @@ On either incomplete result the CLI exits with code 3. Top-level
 `unrouted_nets` and the per-leg diagnostics describe the saved layout.
 `layer_suggestions.unresolved_nets` lists the nets left open by the closest
 trial. Different trials may connect different subsets of the nets.
+
+A bare well pin left open is repaired in every trial (#8879): the request
+with `well_taps` copied from the baseline's `well_taps.suggested` is the
+first candidate, before any layer moves, and `layer_suggestions.well_taps`
+(`{net: [{block, port}]}`) records what to copy into `connectivity[].well_taps`
+when replaying. It is a candidate like any other: a site without room for the
+tie is a `conflict`.
 
 The positive integer `routing.suggest_layers_budget` defaults to 32 and
 includes the baseline. A trial counts even when its layer violates a width
@@ -2516,6 +2607,7 @@ exit codes).
 | `connectivity[].layer_role` | string | Optional (issue #1655). The layer *role* **this net** routes on, overriding `routing.layer_role` for every one of its legs — resolved through the same per-PDK-family role→layer table `routing.layer_role` is, with the same unknown-role/no-layer-in-this-family errors (exit 1) re-labelled to name this field. This is what lets one `gen-compose` call draw a **non-planar** net graph, which no single plane can carry however the blocks are placed — see "Per-net routing planes (`connectivity[].layer_role`, #1655)" below and the decision record [`docs/design/gen-compose-per-net-layer.md`](../design/gen-compose-per-net-layer.md). A net that names its own plane is **not** retried onto `routing.cross_block_layer_role` (explicit wins over the automatic fallback); a net that names none keeps that fallback exactly as before. Omitting it changes nothing. |
 | `connectivity[].width_um` | number | Optional (issue #1655). The width **this net** draws at, overriding `routing.width_um`. Must be `> 0`. Whether given or inherited, it is floored against the plane this net actually routes on, from the same curated deck `klt drc` judges the output with — an *inherited* width that does not clear a named plane's stricter floor is an application error (exit 1) naming this field as the fix, never a silent widening of `routing.width_um` for every other net (the #1620 rule, applied per net). |
 | `connectivity[].legs[].layer_role`/`.width_um` | string / number | Optional (issue #1655). The per-*leg* tier of the two fields above: the plane (and width) **this one named leg** draws on, overriding the net's own. Resolved and floored exactly as the net-level fields are. `layer_role` — and only `layer_role`, exactly as at the net level — exempts the leg from the cross-block fallback: a layer-pinned leg is never retried onto `routing.cross_block_layer_role`, and if it is rejected on the plane it named it is reported `routed: false` rather than silently re-routed on the net's own plane by the automatic spanning-tree search (that pin pair is skipped there; the net may still reach those pins indirectly through other pins). A leg naming only `width_um` draws wider on the net's own plane and keeps every fallback an ordinary leg has. This is how a single net's legs span two planes; they stitch together at the leg's own endpoint pins through the existing #454 via-drop, which already drops every leg to each pin's own reported layer. |
+| `connectivity[].well_taps` | array\<object\> | Optional (issue #8879). Endpoints of **this net** to repair with a well tie: `[{"block": "WEST", "port": "B"}]`, each naming one of the entry's own `pins[]` drawn on the PDK's well layer. Ordinary compose leaves a metal route to a bare well pin open (no via reaches a well); with the endpoint named here, the router draws the family's deck-derived tie at the pin -- sky130A `tap`/`licon1`/`li1`, gf180mcu Nplus-covered `Comp`/`Contact`/`Metal1`, sg13g2 nSD-covered `Activ`/`Cont`/`Metal1` -- and routes the net through it. A site without room for a legal tie leaves the net open and reports the constraint. An entry that is not a `{block, port}` object, names a port that is not one of this net's pins, repeats an endpoint, or names a pin not drawn on the well layer is an application error (exit 1). Ignored in a declare-only request. Omitting it changes nothing. See [Well-tap repair for a bare well pin](#well-tap-repair-for-a-bare-well-pin-connectivitywell_taps-8879). |
 | `pins[]` | array\<object\> | Optional. One entry per single-pin top-level net to label **without routing** (#210) — e.g. a device gate, a bias/supply pad. Omitting it entirely changes nothing. Each entry names **exactly one** port (unlike `connectivity[]`'s 2+ `pins`). See fields below. |
 | `pins[].net` | string | Caller-chosen net name written as the `kdb.Text` label on the port, and echoed in the response. Required and non-empty. |
 | `pins[].block` | string | A `blocks[].id`. Referencing an unknown `id` is an application error (exit 1). |
@@ -2639,7 +2731,8 @@ exit codes).
 | `nets[].legs[]` | array\<object\> | The two-pin legs the net was routed as (#1073): `pins` (the leg's own two `{block, port}` entries), `routed`, `route_length_um`, `reason` (`null` when routed, otherwise why this leg was not drawn — `"routing not requested"` for every leg under a declare-only request, #1188, as opposed to a geometry-based rejection reason), `channel_track` (#1467, present only when `routed: true` — which channel track this leg's backbone landed on; `0` is the untracked/default fixed shape, `>0` means the router offset it to clear an already-routed net contending for the same channel; see "Channel track assignment (#1467)" above), and `blocking_net` (#6961, present only on an unrouted leg whose rejection names an already-routed net — the exact `connectivity[].net` label of the net whose accepted geometry blocked this leg, so a caller can reorder `connectivity[]` without parsing `reason`; see "Two-plane crossing capacity and the per-leg `blocking_net`" below. Omitted for every successful leg — including one that succeeded only after a cross-layer retry discarded its earlier collision — and for every geometry-based rejection that names no net; the label is carried alongside the reason from the conflict check itself, never extracted from the wording). A 2-pin net has exactly one leg; an N-pin net has N−1 when fully routed (fewer when the same `{block, port}` is listed more than once — a repeated pin is the same physical point and needs no leg of its own). **`routed: true` means this leg's metal is in the output.** Since #1169, a net that could not be *fully* connected still draws every leg the spanning-tree search accepted — only the legs reaching a stranded pin (plus any candidate rejected on the way) report `routed: false`, each with its own `reason`. For a `status: "routed"` net, legs the router tried and rejected on the way to a working spanning tree are dropped from the list entirely; for a `status: "partial"`/`"unrouted"` net, every attempted leg (drawn or not) is kept, so the caller can see the full search, not just the winning subtree. A leg the caller named via `connectivity[].legs[]` (#1529) is reported in this exact same shape — no distinct field marks a leg as caller-steered versus auto-selected — with one behavioural difference: a **rejected named leg is kept even on a `status: "routed"` net** (an auto-selected candidate's rejection is a router detail; a named leg's is the caller's own path not being drawn, and must not be silent). Check `legs[].routed`, not just `nets[].routed`, when supplying `legs[]`. |
 | `pins[]` | array\<object\> | One entry per request `pins[]` item (#210), in request order: `net`, `block`, `port` (all echoed) plus `labelled` (boolean — `true` when a label text exists in the written stream for the pin, whether placed at the port or supplied by the router for a `connectivity[]` net of the same name; `false` when none was written — the port's layer has no label convention, or its net's route drew no label — matching a `drc_hints.notes[]` entry); entries whose request carried `request` also carry `requested` / `achieved` (#3971, see below). Always present; **empty when the request supplied no `pins[]`** (backward compatible). |
 | `unrouted_nets[]` | array\<string\> | Net labels the router could not *fully* connect — an unroutable 2-pin net, or a bundle net whose pins could not all be joined into one spanning tree (#1073), including a `status: "partial"` net that drew some but not all of its legs (#1169; see `nets[].status` to tell partial from fully-unrouted). Under a declare-only request (#1188), **every** `connectivity[]` net lands here (nothing was routed by request, not by failure — see `nets[].legs[].reason`). Always present, empty when everything routed. **A non-empty array is a partial success** (exit code `3`), not silently dropped connectivity. A listed net's *drawn* legs (if any — `nets[].legs[]`/`nets[].status` say which) are still real, DRC-checked metal; only the stranded pins are left for the caller to wire themselves. To find which already-routed net blocked a listed net's rejected legs, look the label up in `nets[]` and read `legs[].blocking_net` (#6961, see the section below) — no reason-prose parsing needed. |
-| `layer_suggestions` | object | Present only when the request set `routing.suggest_layers` (issue #1962; additive). The per-net layer-assignment search's verdict: `status` (`"resolved"` / `"conflict"` / `"budget_exhausted"`), `assignments` (`{net: layer_role}` to copy into `connectivity[].layer_role` — empty unless resolved), `nets_searched`, `candidates_evaluated`, `candidate_space`, `roles` (the alternative metal roles in search order), and, on failure, `unresolved_nets` (the nets the closest candidate still left unrouted) and `note`. See [Layer suggestion mode](#layer-suggestion-mode-routingsuggest_layers-1962). |
+| `layer_suggestions` | object | Present only when the request set `routing.suggest_layers` (issue #1962; additive). The per-net layer-assignment search's verdict: `status` (`"resolved"` / `"conflict"` / `"budget_exhausted"`), `assignments` (`{net: layer_role}` to copy into `connectivity[].layer_role` — empty unless resolved), `nets_searched`, `candidates_evaluated`, `candidate_space`, `roles` (the alternative metal roles in search order), and, on failure, `unresolved_nets` (the nets the closest candidate still left unrouted) and `note`. See [Layer suggestion mode](#layer-suggestion-mode-routingsuggest_layers-1962). It also carries `well_taps` (`{net: [{block, port}]}`, see [Well-tap repair](#well-tap-repair-for-a-bare-well-pin-connectivitywell_taps-8879)) when a bare well pin had to be repaired for any candidate to complete. |
+| `well_taps` | object | Present only when a routed `connectivity[]` endpoint sits on the PDK's well layer (issue #8879; additive). `suggested` (`{net: [{block, port}]}` -- the ties to add to `connectivity[].well_taps` for nets this run left open at a bare well pin; copy it and run the command again), `applied` (the ties this run drew, same shape), `failed[]` (`{net, block, port, reason}` for a requested tie with no legal site) and `stack` (the family's tie: `well`, `tap`, `implant` (`null` on sky130A), `contact` and `conductor`, each `{layer, datatype}`). See [Well-tap repair for a bare well pin](#well-tap-repair-for-a-bare-well-pin-connectivitywell_taps-8879). |
 | `drc_hints` | object | Advisory, same "not authoritative" semantics as `klt gen`'s own `drc_hints` — `klt drc` remains the actual authority on rule compliance. See fields below. |
 | `warnings[]` | array\<string\> | Non-fatal notes. Always present, empty when there is nothing to report. **A gateable signal** (#2638): the `"explicit"`-placement clearance advisory below no longer fires on the two placements that violate a declared minimum *legitimately* — an intra-array pitch a generator reported as its own `drc_hints.min_spacing_um`, and a pair the request declares via `blocks[].abuts` — so a downstream flow can assert `warnings[] == []` rather than asserting a count it has to re-baseline every time a block moves. |
 | `provenance` | object | The shared `provenance` block (issue #2035) — see [`json-contract.md`](../json-contract.md#shared-provenance-block). A compose request involves no rule/model deck and no single input layout stream (it composes parameters plus block sub-reports, not a layout file), so `provenance.deck`/`provenance.input` are always `null`; `provenance.pdk` mirrors the top-level `pdk` field's identity. |
@@ -2724,12 +2817,17 @@ matched_groups:
 `routing.suggest_layers`; a failing search lists `unresolved in closest trial:` lines and a
 `note:` instead of `suggested:` ones.)
 
+(`well_taps:` prints only when a routed endpoint sits on the PDK's well
+layer: `applied:` lines for the ties drawn, `suggested:` lines for the
+request to replay, and `not drawn:` lines for a requested tie with no legal
+site.)
+
 ## Exit codes and errors
 
 | Exit code | Meaning |
 | --------- | ------- |
 | `0` | Every block placed and every net routed; `gds_path` was written and the report above is on stdout. |
-| `1` | Application error — unresolvable PDK, an unrecognised `pdk` key (anything other than `variant`/`root`), malformed request (missing/invalid `blocks[]`, an unsupported `blocks[].orientation` value (#1166), a `blocks[].abuts` entry that is not an array of non-empty strings, names this block's own `id`, or names an `id` the request never declares (#2638), `placement.order` not matching `blocks[]`, negative `spacing_um`, a missing/mismatched/non-numeric `placement.origins_um` when `strategy: "explicit"` (#321), more than one `blocks[]` entry or a missing/non-positive `rows`/`cols`/`row_pitch_um`/`col_pitch_um`/non-numeric `origin_um` when `strategy: "array"` (#1053), a missing/invalid `routing.layer_role`/`routing.width_um` when `connectivity[]` is non-empty, or a malformed `routing.suggest_layers`/`routing.suggest_layers_budget` or suggestion-mode misuse (#1962 — see that section's error list)), an unsupported `placement.strategy`, a `connectivity[]` or `pins[]` entry referencing a nonexistent block `id`/port, a `pins[]` entry naming a `(block, port)` already used by a `connectivity[]` net, an infeasible `pins[].request` (distinct `error.code`s, see "Requested port coordinates" #3971), a block's `generator_report`/GDS could not be read, the `options.output` directory does not exist, or — only with `options.check_placement: true` (#6942) — a failed placement gate: a positive-area pairwise footprint intersection or a measured footprint that outgrew its own declaration (see "Opt-in placement gate (`options.check_placement`, #6942)" below), refused before any routing is drawn or the output is written. |
+| `1` | Application error — unresolvable PDK, an unrecognised `pdk` key (anything other than `variant`/`root`), malformed request (missing/invalid `blocks[]`, an unsupported `blocks[].orientation` value (#1166), a `blocks[].abuts` entry that is not an array of non-empty strings, names this block's own `id`, or names an `id` the request never declares (#2638), `placement.order` not matching `blocks[]`, negative `spacing_um`, a missing/mismatched/non-numeric `placement.origins_um` when `strategy: "explicit"` (#321), more than one `blocks[]` entry or a missing/non-positive `rows`/`cols`/`row_pitch_um`/`col_pitch_um`/non-numeric `origin_um` when `strategy: "array"` (#1053), a missing/invalid `routing.layer_role`/`routing.width_um` when `connectivity[]` is non-empty, or a malformed `routing.suggest_layers`/`routing.suggest_layers_budget` or suggestion-mode misuse (#1962 — see that section's error list)), a malformed `connectivity[].well_taps` (not an array of `{block, port}` objects, naming a port that is not one of that net's own pins, an endpoint named twice, or a pin not drawn on the well layer), a PDK whose extraction deck defines no well tie, or a `routing.landing_pad_size_um` below the well-tap floor (#8879), an unsupported `placement.strategy`, a `connectivity[]` or `pins[]` entry referencing a nonexistent block `id`/port, a `pins[]` entry naming a `(block, port)` already used by a `connectivity[]` net, an infeasible `pins[].request` (distinct `error.code`s, see "Requested port coordinates" #3971), a block's `generator_report`/GDS could not be read, the `options.output` directory does not exist, or — only with `options.check_placement: true` (#6942) — a failed placement gate: a positive-area pairwise footprint intersection or a measured footprint that outgrew its own declaration (see "Opt-in placement gate (`options.check_placement`, #6942)" below), refused before any routing is drawn or the output is written. |
 | `2` | Usage error — missing `<request.json>` argument, or a bad `--format` value (from argparse). |
 | `3` | **Partial success** — every block placed, but `unrouted_nets[]` is non-empty (a net could not be routed). The full success payload above is still on stdout, mirroring `klt drc`'s own `3` for "ran clean but found violations" (spike section 2, "Proposed exit codes"). |
 
