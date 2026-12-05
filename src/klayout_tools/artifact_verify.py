@@ -119,8 +119,6 @@ class Presigned:
 
 
 # --- HTTP plumbing (stdlib http.client: exact headers, no implicit Content-Type) ---
-
-
 def _split_http_url(url: str, what: str) -> SplitResult:
     """Parse an ``http(s)`` URL, refusing anything else. The message names
     ``what`` was malformed, never the URL itself (it may be presigned)."""
@@ -139,10 +137,7 @@ def _connection(parts: SplitResult, timeout: float) -> http.client.HTTPConnectio
 
 
 def _request_target(parts: SplitResult) -> str:
-    target = parts.path or "/"
-    if parts.query:
-        target += "?" + parts.query
-    return target
+    return (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
 
 
 class BrokerClient:
@@ -203,13 +198,12 @@ class BrokerClient:
 
     def _once(self, op: str, body: dict[str, Any]) -> tuple[int, bytes, float | None]:
         """One POST: ``(status, body, Retry-After seconds or None)``."""
-        data = json.dumps(body).encode("utf-8")
         conn = _connection(self._parts, self._timeout)
         try:
             conn.request(
                 "POST",
                 self._post(op),
-                body=data,
+                body=json.dumps(body).encode("utf-8"),
                 headers={
                     "Content-Type": "application/json",
                     "Accept": "application/json",
@@ -275,8 +269,7 @@ def _rate_limited(
     """The exhausted-429 error: the broker's refusal text, code
     ``broker_rate_limited``, and how many attempts were made."""
     refusal = _refusal(op, 429, raw)
-    details = dict(refusal.details)
-    details["attempts"] = attempts
+    details = {**refusal.details, "attempts": attempts}
     if retry_after is not None:
         details["retry_after_s"] = retry_after
     return ArtifactError(
@@ -405,8 +398,6 @@ def _transfer_failure(method: str, status: int, raw: bytes) -> ArtifactError:
 
 
 # --- Keys, URIs, repo names, configuration ---
-
-
 def key_digest(key: str) -> str:
     """The digest an object key names: its last path segment."""
     return key.rsplit("/", 1)[-1]
@@ -479,8 +470,6 @@ def resolve_broker(explicit: str | None) -> BrokerClient:
 
 
 # --- Manifest ---
-
-
 def _producer_problems(producer: Any) -> list[str]:
     if not isinstance(producer, dict):
         return ["producer is not an object"]
@@ -571,8 +560,6 @@ def load_manifest(path: str) -> dict[str, Any]:
 
 
 # --- Verification ---
-
-
 @dataclass(frozen=True)
 class FetchTarget:
     """What to fetch and what the fetched bytes must hash to."""
@@ -677,7 +664,6 @@ def progress_to_stderr(line: str) -> None:
 
 
 # --- Standalone entry point (same report and exit codes as `klt artifact verify`) ---
-
 #: verify ran and found a missing or mismatched entry.
 EXIT_VERIFY_FAILED = 3
 
