@@ -21,7 +21,7 @@ import os
 
 import pytest
 
-from klayout_tools import pdk
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.gen import list_generators
 from klayout_tools.layout_plan_execute import (
     execute_layout_plan_document,
@@ -29,13 +29,7 @@ from klayout_tools.layout_plan_execute import (
 )
 from klayout_tools.layout_plan_ports import _MOS_FLAVOR_GENERATORS, apply_mos_flavor
 
-
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch):
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 
 @pytest.fixture()

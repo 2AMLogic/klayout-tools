@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from klayout_tools import pdk
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.extract import run_extract
 from klayout_tools.layout_plan_execute import (
     _resolve_group_params,
@@ -20,13 +20,7 @@ from klayout_tools.layout_plan_execute import (
 from klayout_tools.layout_plan_ports import cap_array_draws_bank, cap_plate_from_digest
 from test_layout_plan_execute import _make_install, _pdk_spec, _write
 
-
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch):
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 
 @pytest.fixture()
