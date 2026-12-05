@@ -68,7 +68,7 @@ from .pdk_diode_models import (
     diode_write_bindings,
 )
 from .pdk_families import pdk_variant_family
-from .pdk_model_aliases import capacitor_lookup_bindings
+from .pdk_model_aliases import MOS_SUBCKT_ALIASES, capacitor_lookup_bindings
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -275,27 +275,6 @@ _MOS_MODEL_FLAVOURS: dict[tuple[str, str], dict[str, dict[str, str]]] = {
     },
 }
 
-# Input spellings only -- no writer path reads this table. gf180mcu's 5 V
-# wrappers instantiate the 6 V model on the same D/G/S/B pins with the
-# caller's W/L; the writer emits 6 V. sky130's "special" standard-cell
-# wrappers (issue #9070) each wrap one regular device on the same `d g s b`
-# pins and pass the caller's `l`/`w`/`as`/`ad`/`ps`/`pd` straight through:
-# `libs.ref/sky130_fd_pr/spice/sky130_fd_pr__nfet_01v8__tt.pm3.spice:28`
-# ("special" standard cell nFET (w < 0.42um) is defined as a regular nFET";
-# its `.subckt sky130_fd_pr__special_nfet_01v8 d g s b` at `:29` instantiates
-# `sky130_fd_pr__nfet_01v8`) and `sky130_fd_pr__pfet_01v8_hvt.pm3.spice:30`
-# (the HVT pFET analogue, `.subckt` at `:31`, instantiating
-# `sky130_fd_pr__pfet_01v8_hvt`). The standard-cell library
-# `libs.ref/sky130_fd_sc_hd/spice/sky130_fd_sc_hd.spice` instantiates both
-# (66 of its 437 cells call the nFET wrapper, one the pFET one), so the
-# library's own SPICE reads back as a `klt lvs` reference.
-_MOS_SUBCKT_ALIASES = {
-    "nfet_05v0": "nfet_06v0",
-    "pfet_05v0": "pfet_06v0",
-    "sky130_fd_pr__special_nfet_01v8": "sky130_fd_pr__nfet_01v8",
-    "sky130_fd_pr__special_pfet_01v8_hvt": "sky130_fd_pr__pfet_01v8_hvt",
-}
-
 #: Geometry-literal style: write an explicit SPICE unit suffix (``L=0.5U``,
 #: ``AS=0.84P``), i.e. an absolute SI value that does not depend on the
 #: caller's ``.option scale``.
@@ -435,7 +414,7 @@ def build_subckt_to_class_map(deck_name: str) -> dict[str, str]:
     for flavour_table in _MOS_MODEL_FLAVOURS.get((deck_name, deck_name), {}).values():
         for device_class, subckt in flavour_table.items():
             result.setdefault(subckt, device_class)
-    for alias, canonical in _MOS_SUBCKT_ALIASES.items():
+    for alias, canonical in MOS_SUBCKT_ALIASES.items():
         if canonical in result:
             result[alias] = result[canonical]
     return result
@@ -452,7 +431,7 @@ def mos_flavour_for_subckt(subckt_name: str) -> str | None:
     A name shared by several decks (``sg13_hv_nmos`` in sg13g2 and
     sg13cmos5l) resolves to the same key in each.
     """
-    subckt_name = _MOS_SUBCKT_ALIASES.get(subckt_name, subckt_name)
+    subckt_name = MOS_SUBCKT_ALIASES.get(subckt_name, subckt_name)
     for flavours in _MOS_MODEL_FLAVOURS.values():
         for flavour, table in flavours.items():
             if subckt_name in table.values():
@@ -493,7 +472,7 @@ def known_mos_subckt_names() -> dict[str, tuple[str, str]]:
         for flavour_table in flavours.values():
             for device_class, subckt in flavour_table.items():
                 result.setdefault(subckt, (deck_name, device_class))
-    for alias, canonical in _MOS_SUBCKT_ALIASES.items():
+    for alias, canonical in MOS_SUBCKT_ALIASES.items():
         result[alias] = result[canonical]
     return result
 
