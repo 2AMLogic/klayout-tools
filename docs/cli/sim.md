@@ -3317,6 +3317,20 @@ own runner and reports unknown here.
   as the runner-side gate (#3184, table above), so the two can never
   disagree. It reports a mismatch only when **every** candidate image
   publishes a `klt_version` and none of them matches the client.
+- **`unknown` under `enforce` ([#9009](https://github.com/2AMLogic/klayout-tools/issues/9009)).**
+  When the pointer cannot be read or publishes no usable `klt_version` and
+  `runner_version_check` is the default `enforce`, the submit and a
+  configured dry run each print one `klt sim: warning:` on stderr before
+  any upload: the fleet runner's klt version could not be read from the
+  published batch image pointer, so it cannot be checked against the
+  client before launch, and the rule the runner will apply instead -- its
+  klt major.minor must equal the client's (named), otherwise the job exits
+  `87` after the instance launches; submit from a client of the runner's
+  major.minor or update the runner image. The request is still submitted
+  or dry-run as before (no new refusal or exit code), a separate image
+  profile such as `ihp-sg13cmos5l` (unknown by design) does not warn,
+  `match`/`mismatch` and `warn` are unchanged, and no JSON field is added
+  or changed.
 - **`engine_version` pin (#5851).** Beside the version/feature checks, a
   request `engine_version` pin is compared with the `ngspice_version` each
   candidate image publishes, using the same dotted-version rule as the

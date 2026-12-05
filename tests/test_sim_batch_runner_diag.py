@@ -245,7 +245,7 @@ def test_prelaunch_refusal_for_an_older_client_names_the_remedy(
     assert "klt 0.9.0" in assessment["message"]
 
     with pytest.raises(sim.SimError) as excinfo:
-        sb._enforce_published_runner_version(assessment)
+        sb._enforce_published_runner_version(request, assessment)
     assert excinfo.value.code == sb.BATCH_RUNNER_MISMATCH_CODE
     assert 'uvx --from "klayout-tools==0.9.*" klt sim ...' in str(excinfo.value)
     assert "no instance was launched" in str(excinfo.value)
@@ -253,7 +253,7 @@ def test_prelaunch_refusal_for_an_older_client_names_the_remedy(
     # Under warn the same message (remedy included) goes to stderr and the
     # request proceeds.
     assessment["check"] = "warn"
-    sb._enforce_published_runner_version(assessment)
+    sb._enforce_published_runner_version(request, assessment)
     err = capsys.readouterr().err
     assert 'uvx --from "klayout-tools==0.9.*" klt sim ...' in err
     assert "submitting anyway" in err
