@@ -18,8 +18,11 @@ deliberately flips.
 
 from __future__ import annotations
 
+from functools import partial
+
 import pytest
 
+from helpers.pdk_install_fixtures import make_install
 from klayout_tools import extract
 from klayout_tools.drc import run_drc
 from klayout_tools.gen_compose import compose
@@ -44,13 +47,7 @@ def _isolate(monkeypatch):
     monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
 
 
-def _make_install(root, variant):
-    """Fabricate a minimal open_pdks-layout variant -- test_gen_compose's own,
-    mirrored (its fixture bodies cannot be imported without calling fixtures
-    directly, which pytest forbids)."""
-    variant_dir = root / variant
-    (variant_dir / "libs.tech").mkdir(parents=True)
-    return variant_dir
+_make_install = partial(make_install, assets=())
 
 
 @pytest.fixture()
