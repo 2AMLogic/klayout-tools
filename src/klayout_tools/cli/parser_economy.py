@@ -150,5 +150,18 @@ def add_economy_parser(
             "(issue #5179)"
         ),
     )
+    economy_parser.add_argument(
+        "--leases",
+        default=None,
+        dest="leases",
+        metavar="LEASES_JSON",
+        help=(
+            "named-clearance check (issue #8991): judge each lease in "
+            "LEASES_JSON ({'leases': [{name, between: [<instance>.<edge>, "
+            "<instance>.<edge>], min_um?, max_um?}]}) against the layout and "
+            "add a 'leases' block with per-lease measured_um and "
+            "pass/below_min/above_max; a failing lease is a recorded verdict"
+        ),
+    )
     _add_format_arg(economy_parser)
     economy_cmd.register(economy_parser)
