@@ -345,3 +345,153 @@ def test_real_ngspice_run_sim_reports_each_rung(tmp_path):
         "default/novdd/27C/options:reltol=0.001",
         "default/novdd/27C/options:reltol=0.0001",
     ]
+
+
+# --------------------------------------------------------------------------- #
+# The `seed` rung (issue #9014): a client-owned sample-seed list on the axis
+# --------------------------------------------------------------------------- #
+
+
+def test_seed_axis_makes_one_corner_per_seed_with_integer_option_ids():
+    points = _expand({"options": {"seed": [101, 202, 303]}})
+    assert [p.corner_id for p in points] == [
+        "default/novdd/27C/options:seed=101",
+        "default/novdd/27C/options:seed=202",
+        "default/novdd/27C/options:seed=303",
+    ]
+    assert [p.options for p in points] == [{"seed": 101}, {"seed": 202}, {"seed": 303}]
+
+
+@pytest.mark.parametrize("seed", [1, 2147483647, 101.0])
+def test_seed_accepts_exactly_the_range_ngspice_honors(seed):
+    """Measured on ngspice-47: `.options seed=` is honored from 1 through
+    2147483647; `0`, a negative or a larger value is skipped with a warning
+    and the run stays on ngspice's default (unseeded) stream."""
+    (point,) = _expand({"options": {"seed": [seed]}})
+    assert point.options == {"seed": int(seed)}
+    assert point.corner_id == f"default/novdd/27C/options:seed={int(seed)}"
+
+
+@pytest.mark.parametrize("seed", [0, -1, 2147483648, 2**40, 1.5])
+def test_seed_outside_that_range_is_rejected(seed):
+    with pytest.raises(sim.SimError, match="1 through 2147483647") as raised:
+        _expand({"options": {"seed": [seed]}})
+    assert "corners.options.seed[0]" in str(raised.value)
+
+
+@pytest.mark.parametrize("seed", [True, "101", None])
+def test_seed_that_is_not_a_number_is_rejected(seed):
+    with pytest.raises(sim.SimError, match="finite number") as raised:
+        _expand({"options": {"seed": [seed]}})
+    assert "corners.options.seed[0]" in str(raised.value)
+
+
+def test_only_seed_demands_an_integer():
+    (point,) = _expand({"options": {"reltol": [1.5e-3], "itl4": [10.5]}})
+    assert point.options == {"itl4": 10.5, "reltol": 0.0015}
+
+
+def test_seed_zips_by_index_and_duplicate_seeds_are_refused():
+    points = _expand({"options": {"seed": [101, 202], "reltol": [1e-3, 1e-4]}})
+    assert [p.options for p in points] == [
+        {"reltol": 0.001, "seed": 101},
+        {"reltol": 0.0001, "seed": 202},
+    ]
+    assert points[0].corner_id == "default/novdd/27C/options:reltol=0.001,seed=101"
+    with pytest.raises(sim.SimError, match="row 'seed=101' twice"):
+        _expand({"options": {"seed": [101, 101]}})
+
+
+def test_exclude_options_can_drop_one_seed():
+    points = _expand({"options": {"seed": [101, 202]}}, [{"options": {"seed": 101}}])
+    assert [p.corner_id for p in points] == ["default/novdd/27C/options:seed=202"]
+
+
+def test_seed_deck_card_is_an_integer_ahead_of_the_body(tmp_path):
+    for point in _expand({"options": {"seed": [101, 2147483647]}}):
+        lines = _write_deck(tmp_path, point)
+        card = f".options seed={point.options['seed']}"
+        assert card in lines
+        assert lines.index(card) < lines.index(f".include {tmp_path}/body.spice")
+
+
+def test_wire_revalidates_the_seed_range():
+    wire = sim._corner_points_to_wire(_expand({"options": {"seed": [101]}}))
+    assert wire[0]["options"] == {"seed": 101}
+    wire[0]["options"] = {"seed": 0}
+    with pytest.raises(
+        sim.SimError, match=r"request\._explicit_points\[\]\.options\.seed"
+    ):
+        sim._corner_points_from_wire(wire)
+
+
+_AGAUSS_BODY = "V1 in 0 1\nR1 in 0 {agauss(1k,100,3)}\n"
+
+
+def _request_with(tmp_path: Path, body: str | None = None, **extra) -> Path:
+    (tmp_path / "body.spice").write_text(body or "V1 in 0 1\nR1 in 0 1k\n")
+    request = {
+        "netlist": "body.spice",
+        "analysis": {"kind": "op", "args": ""},
+        "backend": "local",
+        **extra,
+    }
+    path = tmp_path / "request.json"
+    path.write_text(json.dumps(request))
+    return path
+
+
+def test_dry_run_lists_one_unit_per_seed(tmp_path):
+    request = _request_with(tmp_path, corners={"options": {"seed": [101, 202, 303]}})
+    report = sim.run_sim(str(request), artifacts_dir=str(tmp_path / "a"), dry_run=True)
+    assert report["unit_count"] == 3
+    assert [unit["corner_id"] for unit in report["units"]] == [
+        "default/novdd/27C/options:seed=101",
+        "default/novdd/27C/options:seed=202",
+        "default/novdd/27C/options:seed=303",
+    ]
+    assert not (tmp_path / "a").exists()
+
+
+@pytest.mark.parametrize("name", ["seed", "SEED"])
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_seed_axis_is_refused_with_monte_carlo_before_any_corner_runs(
+    tmp_path, name, dry_run
+):
+    request = _request_with(
+        tmp_path,
+        corners={"options": {name: [101, 202]}},
+        monte_carlo={"n": 2, "seed": 3, "vary": "both"},
+    )
+    with pytest.raises(sim.SimError, match=r"corners\.options\.seed.*monte_carlo"):
+        sim.run_sim(str(request), artifacts_dir=str(tmp_path / "a"), dry_run=dry_run)
+    assert not (tmp_path / "a").exists()
+
+
+def test_monte_carlo_expansion_refuses_only_a_swept_seed():
+    spec = {"n": 2, "seed": 3, "vary": "both"}
+    plain = _expand({"options": {"reltol": [1e-3]}})
+    assert len(sim._expand_monte_carlo(plain, spec)[0]) == 2
+    with pytest.raises(sim.SimError, match=r"corners\.options\.seed.*monte_carlo"):
+        sim._expand_monte_carlo(_expand({"options": {"seed": [101]}}), spec)
+
+
+@_SKIP_NO_NGSPICE
+def test_real_ngspice_swept_seed_pins_the_random_stream(tmp_path):
+    """Measured, not assumed: ngspice seeds `agauss` from the process id
+    unless a seed card is in force, so two unseeded runs disagree while the
+    swept card replays each corner's own stream run after run."""
+    measurement = [{"name": "i1", "expr": "i(v1)", "unit": "A"}]
+
+    def draws(name: str, **extra) -> list:
+        request = _request_with(
+            tmp_path, _AGAUSS_BODY, measurements=measurement, **extra
+        )
+        report = sim.run_sim(str(request), artifacts_dir=str(tmp_path / name))
+        return [c["measurements"][0]["value"] for c in report["corners"]]
+
+    seeded = {"corners": {"options": {"seed": [1, 2]}}}
+    first = draws("a1", **seeded)
+    assert first == draws("a2", **seeded)
+    assert first[0] != first[1]
+    assert draws("u1") != draws("u2")

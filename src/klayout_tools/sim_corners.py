@@ -26,6 +26,7 @@ from .sim_corner_axes import (
     _is_excluded,
     _parse_process_entry,
     _validate_corner_option_name,
+    _validate_corner_option_value,
     _validate_exclude_numeric_axis,
 )
 from .sim_corner_point import (
@@ -154,6 +155,7 @@ def _corner_points_from_wire(data: Any) -> list[CornerPoint]:
                 raw_options,
                 "request._explicit_points[].options",
                 validate_name=_validate_corner_option_name,
+                validate_value=_validate_corner_option_value,
             )
             if raw_options is not None
             else {}
@@ -286,6 +288,7 @@ def expand_corners(
         key="options",
         noun="solver option",
         validate_name=_validate_corner_option_name,
+        validate_value=_validate_corner_option_value,
     )
     _validate_exclude_numeric_axis(
         exclude_spec, set(option_rows[0]), key="options", noun="option"
