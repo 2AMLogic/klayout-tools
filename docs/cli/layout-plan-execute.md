@@ -1107,7 +1107,9 @@ than only in a PR description:
   group whose devices want different markers warns and uses the first
   device's. A `plain-element` netlist names no model, so nothing is derived
   for it. Other PDK families and sky130's read-only `hvt` model have no
-  derived marker.
+  derived marker; a group whose devices were called as `…_01v8_hvt` is drawn
+  with the unmarked default and one `warnings[]` entry names the `hvt` model
+  flavour and says no marker could be drawn for it (#9058).
 
 ## See also
 
