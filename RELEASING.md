@@ -1,162 +1,230 @@
 # Releasing klayout-tools
 
-This is the release process for `klayout-tools`: bump the version, tag it,
-push the tag, and `.github/workflows/publish.yml` builds and publishes to
-PyPI via trusted publishing.
+This is the release process for `klayout-tools`: a cadence-gated patch bump
+committed by the fleet publisher, a tag only on a green `main` CI run, and
+`.github/workflows/publish.yml` building and publishing to PyPI via trusted
+publishing — with no person involved (issue #5005, operator ruling r6-q22).
 
-> **TL;DR** — Releases are automated (see "Automated release" below): a weekly
-> workflow opens a release PR when `main` is over the backstop; merging it tags
-> and publishes. The manual sequence further down is the documented fallback:
-> run `release_prep.py prepare` + `uv lock` → merge to `main` → tag
-> `vX.Y.Z` on the merged commit → push the tag. Pushing the tag is what
-> triggers the publish workflow.
+> **TL;DR** — Releases are automatic. Merges to `main` accumulate; at most
+> one patch bump per `RELEASE_MIN_INTERVAL` (default 24 h) is committed to
+> `main` by the fleet publisher, and the first green `CI` run of the version
+> it carries is tagged and published. To cut a release by hand, use the
+> workflow dispatch (below); there is no release PR anymore.
 
 ## Release cadence
 
 Without a stated trigger, the gap between the latest PyPI tag and `main`
 grows silently until someone pins the release and hits stale behavior — this
-has already happened twice (#342, #953). The rule below exists so "is a
-release due right now?" has a checkable answer instead of "when it seems
-warranted."
+has already happened twice (#342, #953). The rule since issue #5005:
 
-**Cut a release when either condition is true:**
+**At most one patch bump per `RELEASE_MIN_INTERVAL` seconds** (a GitHub
+repository *variable*, not a secret; default 86400 = 24 h when unset, which
+the gate treats as the value). Merges inside the window accumulate,
+unreleased; the next eligible run ships them all in one `X.Y.Z -> X.Y.(Z+1)`
+bump. A non-integer value fails the workflow red rather than being silently
+ignored.
 
-1. **Event-based (primary)** — a merged fix that was requested to be
-   pinned-and-installable (i.e. someone asked "is this fixed in what I can
-   install?" or a downstream consumer is blocked on it) has landed on `main`
-   and is not yet in a tagged release.
-2. **Commit-count backstop** — `main` is more than **25 commits** ahead of
-   the latest tag, so the gap never grows unbounded even if condition 1 goes
-   unnoticed. Check with:
-
-   ```bash
-   git rev-list --count "$(git tag --sort=-creatordate | head -1)"..origin/main
-   ```
-
-   A result over 25 means a release is due; cut one via the sequence below
-   (`/repo:release` if using the Repo Skills wrapper) even if nothing has
-   explicitly been requested as installable.
-
-   **You do not have to remember to run this.**
-   [`scripts/check-release-lag.sh`](scripts/check-release-lag.sh) computes the
-   same count (it *parses the 25 above out of this file*, so the two can never
-   drift apart), and `.github/workflows/release.yml` runs it first on every
-   scheduled or dispatched run (see "Automated release"). The script itself is
-   advisory and never tags, pushes, or triggers `publish.yml`. When it can read
-   Actions history (a `gh` on PATH plus `GH_TOKEN`/`GITHUB_TOKEN`), the report
-   links to the most recent failed `release.yml` run, including after a later
-   successful run. The lookup is best-effort and preserves the exit codes
-   (issue #6911). Run it
-   locally the same way CI does:
-
-   ```bash
-   scripts/check-release-lag.sh            # exit 1 ⇒ a release is due
-   scripts/check-release-lag.sh --format json
-   ```
-
-25 is deliberately closer to the low end of the 18–200+ commit range that
-#342 and #953 both surfaced friction within — cutting a release is cheap
-(one version bump PR + one tag push, see the sequence below), so the backstop
-favors staying ahead of drift over minimizing release count.
-
-This policy does **not** mean cutting a release on every merge to
-`pyproject.toml`/`VERSION`, and does not require anything beyond the
-one-time trusted-publisher registration below — it only states *when* to run
-the mechanical sequence that section and the rest of this doc already
-describe.
+- `release.yml` runs on every push to `main` touching `src/**`, hourly as a
+  catch-up (which also picks up `pyproject.toml`-only dependency changes),
+  and on demand (`workflow_dispatch`). Each run consults
+  [`scripts/version-bump-gate.sh`](scripts/version-bump-gate.sh) — a pure,
+  git-history-only decision — before doing anything.
+- The bump is one **patch** step. This also satisfies the batch-runner rule
+  below by construction: a patch never changes `major.minor`.
 
 **Versioning rule for the batch runner:** a change that breaks the batch
 runner contract (a request key, report field or job-command shape the fleet
 runner must understand) ships in a minor release (`vX.Y.0`), never a patch,
 and every minor release is published to PyPI and gets a rebaked runner
 image -- the runner version gate compares major.minor only (#3184, see
-`docs/cli/sim.md` "Runner/client `klt` version skew").
+`docs/cli/sim.md` "Runner/client `klt` version skew"). Each tag also costs a
+runner rebake; the 24 h default interval reflects that the rebake is not
+automatic yet (2AMLogic/2am#6568) — tighten the interval once it is.
 
 For changes on `main` awaiting release, see the pending entries in
 [`changelog.d/`](changelog.d/) and any remaining entries under
 [`CHANGELOG.md`](CHANGELOG.md)'s `## Unreleased` heading.
 
-## Changelog fragments
+## The automated flow (`release.yml`)
 
-For each new changelog entry, add one Markdown bullet in
-[`changelog.d/<issue>-<slug>.md`](changelog.d/README.md). At release time,
-`scripts/release_prep.py prepare` inserts the new version heading under
-`## Unreleased`, appends the fragments in filename order after any existing
-entries, and removes the consumed files. The release commit includes the
-updated `CHANGELOG.md` and those deletions.
+Three jobs (Loom's model, `rjwalters/loom`
+`.github/workflows/version-bump-on-merge.yml`):
 
-When an open `release/vX.Y.Z` branch incorporates newer changes from
-`main`, refresh its notes before merging the release PR:
+1. **`bump`** — when the cadence gate says *bump*, computes the only edit a
+   release is: `pyproject.toml`'s `base-version` (one patch step) plus the
+   `## X.Y.Z (date)` heading directly under `CHANGELOG.md`'s single
+   `## Unreleased` line ([`scripts/release_prep.py`](scripts/release_prep.py)).
+   Nothing is committed or pushed here.
+2. **`publish-bump`** — the only job holding `id-token: write` (and running
+   no third-party action) POSTs those two files to the fleet publisher at
+   `https://fleet-publish.2amlogic.com/v1/publish_version_bump`, authenticated
+   by the job's GitHub Actions OIDC token. The publisher — not this repo —
+   holds the writing key and commits exactly this shape to `main` as
+   `chore: bump version to X.Y.Z`: only `pyproject.toml` (its `base-version`
+   line) and `CHANGELOG.md` (the heading), one patch step,
+   compare-and-swap on the parent we name. **There is no direct push and no
+   fallback** — a refusal fails the run red.
+3. **`tag`** — on a completed `CI` run (`workflow_run`) for a *push* to this
+   repo's `main` that concluded *success*: reads the `base-version` the
+   CI-tested commit carries, and when that version has no tag yet (and no
+   newer tag exists) runs the native-extras gate
+   ([`scripts/check_native_extras.py`](scripts/check_native_extras.py), which
+   files/refreshes a single tracking issue instead of tagging on failure),
+   tags `vX.Y.Z` on that commit and dispatches `publish.yml` on the tag ref.
+   A red bump is never tagged; its version ships later, from the first later
+   commit with the same `base-version` that goes green. If a run pushed the
+   tag but failed to dispatch `publish.yml`, the next run sees a tag that is
+   the newest and that `publish.yml` has never run on, and **dispatches only**
+   (no re-tag, no native-extras gate, never an older tag a newer release has
+   passed); a run list it cannot read fails red instead of reading as
+   "released". The job's checkout keeps its Git credentials
+   (`persist-credentials: true`): `GH_TOKEN` authenticates `gh`, not `git`, so
+   without them the tag push itself would fail on the first real release.
+   Any red end of the job other than the native gate (which reports itself)
+   -- a dispatch that fails after the tag push, a failed publish-run lookup
+   during recovery, a failed push -- is reported by its last step into the
+   same single tracking issue (`Automated release blocked: ...`), naming the
+   failed step, the run URL, and whether the tag was already pushed.
 
-```bash
-python3 -I scripts/release_prep.py refresh --version X.Y.Z
-```
+A fourth job, **`report-failure`**, covers the first two: when `bump` or
+`publish-bump` ends red (an unreadable history, a bad `RELEASE_MIN_INTERVAL`, a
+refused or unreachable publisher, a bump that never lands within its retries) it
+runs [`scripts/release_ci.py report-failure`](scripts/release_ci.py) with the
+workflow's own token (`issues: write`, `actions: read`; it mints no OIDC token
+and keeps no Git credential) and files or refreshes the **one** open
+`Automated release blocked` issue with the failed step, the diagnostic tail of
+its log and the run and job links. It deliberately does not cover `tag`: only
+the tag job's own last step knows whether the tag was already pushed, and a
+generic report would overwrite that. Both reporters match the open issue by the
+shared `Automated release blocked:` title prefix, so whichever failure comes
+second refreshes the first one's issue instead of opening another.
 
-Commit the updated release section, signoff notes and fragment deletions on
-the release branch. The previous dated release heading supplies the version
-anchor. Refresh preserves the prepared version and its original release date.
-The release PR's lint job runs the same command with `--check` after each
-update. Exit 1 means there are pending edits, and exit 2 identifies invalid
-release inputs. An ordinary same-version `prepare` still leaves pending
-entries for a future cut.
+`tests/test_release_workflow_identity.py` pins the security-relevant shape of
+this workflow (only the publish job mints the OIDC token, no fallback push,
+no secret read, the `src/**` push filter that keeps the publisher's own
+commit from re-triggering the workflow), with mutation controls; mirror of
+Loom's `test-version-bump-workflow-identity.sh`.
+`tests/test_release_workflow_tag_job.py` guards the tag job and runs its own
+steps against a stub `gh` and a local origin, including the stranded-tag
+recovery above; `tests/test_release_workflow_tag_report.py` runs the failure
+report the same way. `tests/test_release_ci.py` covers the `report-failure`
+job: the reporter against a stub forge (one tracker across repeated failures,
+failed step, diagnostic and run link, no step command or env text) and its
+wiring (it needs every job except `tag`, runs on failure, uses the workflow
+token, cannot mint an OIDC token).
+
+### Generated files are not in the bump commit
+
+The publisher accepts exactly `pyproject.toml` and `CHANGELOG.md`, so the two
+files that used to ride along in the release commit moved into the build:
+
+- **`src/klayout_tools/decks/_history.json`** (packaged data):
+  `publish.yml` checks out the tag, runs
+  `scripts/generate_deck_history.py --output "$RUNNER_TEMP/_history.json"`
+  (the real tag exists by then, so every row carries the tag's commit — no
+  pseudo-tag), and `uv build` runs with `KLT_DECK_HISTORY_PATH` pointing at
+  it: `hatch_build.py` force-includes that file as the packaged
+  `decks/_history.json` in wheel and sdist. No tracked file changes before
+  the build, which is what keeps the distribution version exactly `X.Y.Z`
+  (any tracked edit dirties the checkout and renders
+  `X.Y.(Z+1).dev0+g<sha>.dirty`; `tests/test_release_build_identity.py`
+  pins both the good path and that failure mode). The committed copy on
+  `main` lags until a normal PR runs the generator;
+  `tests/test_deck_history.py` accepts a table whose tags are a prefix of
+  `git tag`.
+- **`site/src/data/cli.generated.json`** (site data): generated at site-build
+  time by [`scripts/deploy-site.sh`](scripts/deploy-site.sh) and no longer
+  committed; a `CHANGELOG.md`/`pyproject.toml` change redeploys the site, so
+  the release badge tracks the newest heading. CI's `site/` job generates it
+  before `tsc -b`; the Python drift tests call the generator in-process.
+- **`README.md`'s release version**: not stated. The bump commit changes
+  only `pyproject.toml` and `CHANGELOG.md`, so a version typed into the README
+  would be stale the moment an automatic patch release lands, and no lag
+  tolerance prevents that (any bound still permits a stale claim after the next
+  publication). The live PyPI badge and project link carry the version.
+  `tests/test_readme_drift.py` fails on a literal "vX.Y.Z is on PyPI" /
+  "PyPI X.Y.Z" claim (which also keeps the #5419 drift from returning), and
+  still checks the README's verb count against the CLI registry.
+
+### Changelog fragments and release notes
+
+`changelog.d/*.md` fragments are **not folded into `CHANGELOG.md` at release
+time** anymore (the publisher's commit is heading-only). They are rendered
+into the GitHub Release notes at publish time:
+[`scripts/release_notes.py`](scripts/release_notes.py) builds the notes from
+the tag's `CHANGELOG.md` section **plus** the fragments *added* under
+`changelog.d/` since the previous tag
+(`git diff --diff-filter=A --name-only <prev-tag> HEAD -- changelog.d/`), so
+no release repeats an earlier one's fragments. "First/next release after
+`vPREV`" availability placeholders anchored on the superseded release are
+resolved in the rendered notes only; the persistent text in
+`docs/cli/signoff.md` stays as written. An entirely empty release (no
+section body, no new fragments) fails the `github-release` job red rather
+than publishing empty notes. Folding fragments into `CHANGELOG.md` as
+housekeeping is a separate concern, not part of a release.
+
+### Minor (and major) releases
+
+A minor is deliberate: dispatch `release.yml` with `version=X.Y.0`. The
+workflow forwards the version; the **publisher refuses it**
+(`version_jump_too_large`) until a reviewed 2am change lists that release for
+klayout-tools (2AMLogic/2am `infra/cloudflare/github-write/src/publish/`
+`minor_releases` — Loom's `LOOM_MINOR_RELEASES` model). The listing is not
+made in this repo. A forced patch (operator hotfix) is
+`force=true` + `reason=…`, which skips the interval, never the
+"anything unreleased?" check, and records actor and reason in the bump
+commit.
+
+### Operator prerequisite for the first live run (not for building)
+
+The publisher moves `main` through the Git Data API, which branch protection
+sees as a push. As of 2026-11-24, ruleset 24397320 (required lint + Python
+checks on `main`) lists no bypass for the publisher App (`Integration
+5821196`) — it is recorded as a bypass only on loom (2am#7698, which left
+klayout-tools unread). **Before the first live bump, an admin must add the
+App (`bypass_mode: always`) to that ruleset and record it in 2am's
+klayout-tools ruleset snapshot.** Until then the publisher's commit is
+rejected; report that as the prerequisite, not as a workflow defect.
+
+The standing merge-queue ruleset 27951250 (`klayout-tools-main-merge-queue`:
+`merge_queue` + required status checks on `main`) governs the same write path
+and, as of 2026-11-30, also lists no bypass actors. **The first live bump must
+verify its write path against both rulesets**: record, for each, whether the
+publisher's commit was accepted and under which bypass, rather than inferring
+one from the other. The live proof — a tag publishing to PyPI with no person
+involved — is tracked on issue #5005.
 
 ## One-time prerequisite (human-only — completed before v0.1.0; kept for reference)
 
 `publish.yml` publishes using [PyPI trusted publishing](https://docs.pypi.org/trusted-publishers/)
-(OIDC) — there is no `PYPI_TOKEN` secret stored in this repo. Before the
-**first** tag is ever pushed, a human with access to the `2AM Logic` PyPI
-account must register a trusted publisher for this project:
-
-1. On [pypi.org](https://pypi.org), either claim the existing `klayout-tools`
-   project or use ["Add a pending publisher"](https://pypi.org/manage/account/publishing/)
-   if the project does not exist yet (PyPI supports pre-registering a trusted
-   publisher for a project that hasn't published its first release).
-2. Configure the trusted publisher with:
-   - **Repository**: `2AMLogic/klayout-tools`
-   - **Workflow name**: `publish.yml`
-   - **Environment name**: `pypi`
-3. Create a `pypi` [GitHub Environment](https://github.com/2AMLogic/klayout-tools/settings/environments)
-   for this repository (matches the `environment: pypi` job in
-   `publish.yml`). Optionally add required reviewers/protections on that
-   environment for extra safety before a publish runs.
-   - **Deployment branch/tag policy**: the environment's protection rules
-     default to "Protected branches only", which will **reject** every
-     publish. `publish.yml` triggers on `push: tags: ["v*"]`, and the
-     `publish` job runs under `environment: pypi` — GitHub evaluates the
-     *triggering ref* (a tag) against the environment's policy, and a tag
-     is not a protected branch. Under the default policy the job fails
-     with "not allowed to deploy to pypi due to environment protection
-     rules", even though trusted-publisher registration and the
-     environment are otherwise correctly configured. Set a **custom**
-     deployment branch/tag policy instead: repo Settings → Environments →
-     `pypi` → "Deployment branches and tags" → "Selected branches and
-     tags" → add a tag rule `v*`.
-
-Until this is done, pushing a `v*` tag will trigger the workflow but the
-`uv publish` step will fail authentication — that is expected, not a bug in
-the workflow. This registration is out of scope for automated Builder work;
-track it separately if it hasn't happened yet.
+(OIDC) — there is no `PYPI_TOKEN` secret stored in this repo. The trusted
+publisher is registered with repository `2AMLogic/klayout-tools`, workflow
+name `publish.yml`, environment `pypi`, and the `pypi` GitHub Environment is
+configured with a custom deployment branch/tag policy allowing tag rule `v*`
+(see the details in git history if they ever need re-checking). Until this is
+done, pushing a `v*` tag will trigger the workflow but the `uv publish` step
+will fail authentication — that is expected, not a bug in the workflow.
 
 ## Version source of truth
 
 `pyproject.toml`'s `[tool.hatch.version]` `base-version = "…"` is
-authoritative: the release the checkout is at or working towards. `[project]`
+authoritative: the release the checkout is at or towards. `[project]`
 declares `dynamic = ["version"]`, and each build computes the version it
 actually declares from that base plus the checkout's git facts (issue #2823,
-`src/klayout_tools/_version_scheme.py`). Run `uv lock` after bumping it as
-before (`uv.lock` records no version for this dynamic-version project, so the
-bump usually leaves it unchanged). The runtime `klayout_tools.__version__` is
-derived from installed package metadata
-(`importlib.metadata.version("klayout-tools")`) — there is no second bump
-site to keep in sync.
+`src/klayout_tools/_version_scheme.py`). `uv.lock` records no version for
+this dynamic-version project (`source = { editable = "." }`), so a bump does
+not touch it. The runtime `klayout_tools.__version__` is derived from
+installed package metadata (`importlib.metadata.version("klayout-tools")`) —
+there is no second bump site to keep in sync.
 
-### Distribution version and build identity (issues #1202, #2823)
+### Distribution version and build identity (issues #1202, #2823, #5005)
 
 - A distribution built from a **clean checkout sitting exactly on `vX.Y.Z`**
   (where `X.Y.Z` matches `base-version`) declares bare `X.Y.Z` — in its wheel
   and sdist metadata and on `klt --version`. That is what a PyPI release must
-  look like, and what `publish.yml` produces because it is triggered by the
-  tag push.
+  look like, and what `publish.yml` produces: it checks out the tag with
+  `fetch-depth: 0` and generates the deck history *outside* the tree, so the
+  build cannot dirty itself (see above).
 - Anything else declares a distinct PEP 440 dev version — `X.Y.(Z+1).devN+g<sha>`
   after the release tag, `X.Y.Z.devN+g<sha>` between the bump merge and the
   tag, `.dirty` for uncommitted changes, `X.Y.Z.dev0+unknown` with no git
@@ -166,237 +234,72 @@ site to keep in sync.
   (commit, exact-match tag, dirty flag, and the chosen version), so a wheel
   rebuilt from the sdist keeps the originating version and `klt version` can
   show the git facts behind it.
-- `publish.yml` checks out with `fetch-depth: 0` so the tag is visible to
-  `git describe` at build time. If a release ever ships declaring a `.dev`
-  version, that checkout/tag visibility is the first thing to look at — and
-  `uv publish` of such a build would upload a dev pre-release, not `X.Y.Z`.
+- If a release ever ships declaring a `.dev` version, the first thing to look
+  at is whether anything edited a tracked file before `uv build` (the
+  deck-history path above is the one that used to).
 
 Nothing here needs a manual step during a release; it is computed and
 recorded automatically at build time.
 
-## Automated release
+## Re-running after a failure
 
-`.github/workflows/release.yml` (issue #4920) cuts releases so they stop
-depending on someone remembering. Design decisions:
+Any red `bump`, `publish-bump` or `tag` job leaves **one** open
+`Automated release blocked` issue, refreshed in place by the next failure
+(never re-filed): the failed step, the diagnostic tail (bump path), the run and
+job links. Start there; close it once the release has gone out.
 
-- **Trigger: cadence, not every merge.** Weekly cron (Mondays 15:17 UTC) plus
-  `workflow_dispatch`. It acts only when `scripts/check-release-lag.sh` reports
-  lag over the backstop above (`force` skips that gate). A per-merge release
-  was rejected: too much PyPI noise.
-- **Version: always the next minor** (`vX.(Y+1).0`), which satisfies the
-  batch-runner rule above by construction. A patch is a manual override via the
-  dispatch `version` input.
-- **A release PR, never a push to `main`** (branch protection rejects direct
-  pushes). `scripts/release_prep.py` bumps `base-version`, assembles the
-  versioned changelog section, and resolves the
-  "first release after `vPREV`" availability notes in `docs/cli/signoff.md`,
-  each pending `changelog.d/*.md` fragment and the `## Unreleased` body of
-  `CHANGELOG.md`; the workflow then runs `uv lock`,
-  `scripts/gen_site_cli_data.py` and
-  `scripts/generate_deck_history.py --as-release vX.Y.Z`. The prep refuses
-  (exit 2) when both `## Unreleased` and the fragment directory have no
-  entries. This stops an empty release before tagging (issue #6086). Only one
-  release PR (`release/v*` branch) is open at a time. It is never auto-merged.
-- **Tag on merge.** A `push` to `main` that touches `pyproject.toml` runs the
-  tag job. It tags the commit only if its subject is
-  `chore(release): bump version to X.Y.Z`, `base-version` equals `X.Y.Z` and
-  the tag does not exist yet. The tag is on that exact commit, and
-  `publish.yml` builds from the tag with `fetch-depth: 0`, so a `.dev` version
-  cannot be published; `publish.yml` also refuses any ref that is not a
-  `v*` tag.
-- **Token caveat, resolved.** Tags pushed with the default `GITHUB_TOKEN` do not
-  fire `publish.yml`'s `push: tags` trigger. The tag job therefore runs
-  `gh workflow run publish.yml --ref vX.Y.Z` (a `workflow_dispatch` made with
-  `GITHUB_TOKEN` is allowed). It runs as `publish.yml` at top level, so the
-  PyPI trusted publisher and the `pypi` environment's `v*` tag policy apply
-  unchanged. For the same reason a PR opened with `GITHUB_TOKEN` does not start
-  required checks: set the optional `RELEASE_BOT_TOKEN` secret (a token that may
-  open PRs) or push an empty commit to the release branch.
-- **Deck history (old step 5)** is regenerated *in the release PR* with
-  `--as-release`, so no push to `main` is needed;
-  `tests/test_deck_history.py` accepts exactly the pending `base-version` tag
-  ahead of `git tag`. The pending entry's `git_commit` is `null` (the sha is unknowable before
-  merge). After tagging the job regenerates against the real tag and files an
-  issue if the table differs in anything other than `git_commit`.
-- **Gates fail loudly, once.** `scripts/check_native_extras.py` runs before the
-  PR is opened and again before tagging; if a `klt-*-native` pin is unpublished
-  the job fails at that step and opens no PR or tag. `publish.yml` keeps its
-  own copy of the gate.
-- **A failed job is reported, recoverably (issue #6911).** A `report-failure`
-  job runs after either the prepare or the tag job fails and files — or
-  refreshes in place — the one open "Automated release blocked" issue with the
-  failed step, its diagnostic, and the run URL, using the workflow's own token
-  (never the release-PR credential, which may be exactly what failed; this
-  covers native-extras failures too). The prepare job also checks the
-  PR-creation setup *before* pushing anything, and a PR-creation failure after
-  a successful push is reconciled against the exact branch that run pushed —
-  see "When the automated release fails" below.
-- **The GitHub Release is part of the pipeline.** After the PyPI upload
-  succeeds, `publish.yml`'s `github-release` job creates the GitHub Release
-  for the tag from the matching `## X.Y.Z (date)` section of `CHANGELOG.md`
-  (`scripts/release_notes.py`) and marks it latest. A section over GitHub's
-  125,000-character release-body cap is cut at a line boundary under 120k
-  characters and ends with links to the CHANGELOG at the tag and the PyPI
-  version. The job is idempotent: a re-run of `publish.yml` on an
-  already-released tag edits the existing release instead of failing.
-- **Re-run after a failed publish:** run `publish.yml` via "Run workflow" on the
-  existing `vX.Y.Z` tag; do not re-tag.
-- `release-lag.yml` was retired; its check is the first step of `release.yml`.
+- **The cadence gate or the bump computation failed** (red `bump`): nothing was
+  published and no version file changed. The gate fails red on purpose for an
+  unreadable history (a shallow clone) or a `RELEASE_MIN_INTERVAL` that is not
+  a non-negative integer, rather than bumping blindly. Fix the cause, then
+  re-run the failed job; the next push to `src/**` and the hourly schedule also
+  re-evaluate the gate.
+- **The publisher refused the bump** (red `publish-bump`): read the refusal
+  reason in the job log (the issue quotes it). A `head_moved` is retried
+  automatically; anything else is a real policy refusal (e.g. an unlisted
+  minor) or the missing ruleset bypass above. Re-running the failed job
+  re-checks the gate on the current tip, then either publishes or stops because
+  the bump already landed. Do not push a version bump by hand.
+- **A red `CI` on the bump commit:** nothing is tagged; fix forward, and the
+  next green commit carrying the same `base-version` is tagged instead.
+- **A tag with no publish run** (the `tag` job's dispatch step failed): the
+  job files or refreshes the `Automated release blocked: tag job failed`
+  issue with the run URL; re-run the failed `Release` run. The tag job
+  dispatches `publish.yml` on the existing tag without re-tagging (see the
+  `tag` job above).
+- **The tag push itself failed:** the same issue says no tag was left; check
+  `git ls-remote --tags origin vX.Y.Z`, then re-run the failed job.
+- **A failed publish after the tag:** run `publish.yml` via "Run workflow" on
+  the existing `vX.Y.Z` tag; do not re-tag.
 
-### Administrator setup (human-only)
+## The manual fallback (a hand-cut release PR)
 
-These settings are owned by a repository administrator (or, when an
-organization policy enforces a value, by the organization owner — automation
-cannot read or change either):
+For a release the automation cannot cut (e.g. the first minor after this
+lands, pending its 2am listing), the old hand path still works — it is what
+the v0.10.0 bridge (#6897) used:
 
-1. **PR creation.** Enable **Settings → Actions → General → Workflow
-   permissions → "Allow GitHub Actions to create and approve pull requests"**
-   for this repository. Without it, the default `GITHUB_TOKEN` cannot open the
-   release PR: this was observed live on 2026-11-16
-   ([run 43981896573](https://github.com/2AMLogic/klayout-tools/actions/runs/43981896573)),
-   where GitHub accepted the push of `release/v0.10.0` and one second later
-   denied `createPullRequest` with "GitHub Actions is not permitted to create
-   or approve pull requests", leaving the branch orphaned on the remote (the
-   workflow now probes this setting before pushing and reconciles the branch
-   on a PR failure; #6897 tracks the one-time disposition of the two orphaned
-   branches).
-   The prepare job's setup check reads the setting when it can; a readable
-   `can_approve_pull_request_reviews: false` stops the run *before* anything is
-   pushed (a 403 — the value is admin-only — leaves it unknown and the run
-   proceeds under the push-time recovery above).
-2. **`RELEASE_BOT_TOKEN` (alternative to 1).** An optional repository secret
-   holding a token that may open pull requests (e.g. a GitHub App token). When
-   set, the checkout, the push, and the PR all use its own permissions instead
-   and the setting in 1 does not apply.
-3. **Required checks on the release PR.** A PR opened with the default
-   `GITHUB_TOKEN` does not start other workflows' `pull_request` events, so
-   required checks never run on it. With `RELEASE_BOT_TOKEN` (2) they run on
-   the PR as usual. Without it, start CI by pushing an empty commit to the
-   release branch (`git commit --allow-empty -m ci --no-verify && git push`).
+1. Prepare a release branch and PR:
+   `python3 -I scripts/release_prep.py prepare --version X.Y.Z` (bumps
+   `base-version`, inserts the heading), commit as
+   `chore(release): bump version to X.Y.Z`, open a PR, merge it.
+2. Tag the merged commit on `main` (`git tag -a vX.Y.Z -m "Release X.Y.Z"`)
+   and push the tag — or let the `tag` job do it: the merged commit's green
+   CI run tags it automatically (its `base-version` is unreleased).
+3. Regenerate the deck history for the new tag and commit it:
+   `python scripts/generate_deck_history.py` (see
+   `docs/cli/deck.md` "Regenerating").
 
-Until the applicable setting in 1 or the token in 2 is in place, the automated
-release reports a blocked issue instead of opening a PR; use a `dry_run`
-dispatch to exercise the pipeline safely.
-
-### When the automated release fails
-
-- Any failed `prepare` or `tag` job produces **one** open
-  "Automated release blocked" issue, refreshed in place by the next failure
-  (not re-filed): the failed step, the diagnostic tail, and links to the run
-  and job. Start there. The release-lag report also names the newest failed
-  `release.yml` run when Actions history is available.
-- **The release branch was kept** (the log says so): the open-PR lookup or the
-  remote-ref lookup was inconclusive, or the remote branch had moved off the
-  SHA this run pushed. Check for an open PR on that head first — the PR may
-  exist even though the creating call reported an error — and delete the
-  branch by hand only when there is none and it still points at the run's
-  recorded SHA. A kept branch makes the next attempt's push fail fast rather
-  than overwrite it; delete or merge it before re-running.
-- **A PR failure after a successful push is recoverable on retry**: the run
-  deletes the branch it pushed (expected-SHA lease) when no open PR exists for
-  it, so a re-run prepares a fresh commit and pushes cleanly. Fix the reported
-  cause first — usually the administrator setup above.
-- **The tag was pushed but `publish.yml` was not dispatched**: run
-  `publish.yml` via "Run workflow" on the existing `vX.Y.Z` tag; do not re-tag.
-
-## The release sequence (manual fallback)
-
-Let `X.Y.Z` be the new version.
-
-1. **Prepare the release** on a branch and merge it to `main` through a normal
-   PR. The order mirrors the prepare job in
-   `.github/workflows/release.yml` — in particular the version bump must be
-   *committed* before the generators run (the site data reads the new
-   CHANGELOG heading, the deck history reads HEAD's `pyproject.toml` as the
-   release), and the generated files are folded in by amending that commit:
-
-   ```bash
-   # The native gate both automated jobs run first (docs/releasing-native.md).
-   uv run --python 3.12 --no-project python scripts/check_native_extras.py
-
-   git checkout -b release/vX.Y.Z
-   python3 scripts/release_prep.py prepare --version X.Y.Z
-   uv lock
-   git add -A -- pyproject.toml uv.lock CHANGELOG.md changelog.d/ \
-     docs/cli/signoff.md
-   git commit -m "chore(release): bump version to X.Y.Z"
-   uv run python scripts/gen_site_cli_data.py
-   python3 scripts/generate_deck_history.py --as-release vX.Y.Z
-   git add -A
-   git commit --amend --no-edit
-   git push -u origin release/vX.Y.Z
-   gh pr create --title "chore(release): bump version to X.Y.Z" --body "Release X.Y.Z"
-   ```
-
-   Merge the PR once it's reviewed (`./.loom/scripts/merge-pr.sh <PR-NUMBER>`
-   is the repo's preferred merge path — see `.loom/CLAUDE.md`).
-
-2. **Tag the merged commit on `main`**:
-
-   ```bash
-   git checkout main
-   git pull origin main
-   git tag -a vX.Y.Z -m "Release X.Y.Z"
-   ```
-
-3. **Push the tag** — this is what triggers `publish.yml`:
-
-   ```bash
-   git push origin vX.Y.Z
-   ```
-
-   The workflow builds the tagged commit with `uv build` and publishes the
-   resulting sdist/wheel with `uv publish` under PyPI trusted publishing.
-
-4. **Verify availability notes.** Release preparation resolves
-   "first/next release after" availability notes (e.g. the `--attest` /
-   `--inventory` notes) in three sources, anchored on the version being
-   superseded: `docs/cli/signoff.md`, each pending `changelog.d/*.md`
-   fragment and the `## Unreleased` body of `CHANGELOG.md`. Review other notes
-   about availability in the release PR. `scripts/release_prep.py prepare`
-   refuses (exit 2) if a note in any of the three sources still references an
-   older version. Nothing is written in that case, and the message names the
-   source file and its physical line (`CHANGELOG.md:616: …`,
-   `changelog.d/<file>:3: …`), so fix that note by hand and re-run. Historical
-   `CHANGELOG.md` sections for earlier releases, below the new release
-   heading, are never rewritten and never anchor-checked.
-
-5. **Regenerate the deck history table** now that the new tag exists (the
-   generator can only see tags that have already been pushed — see
-   `docs/cli/deck.md`'s "Regenerating" section). Step 1 already added the
-   pending entry via `--as-release` (its `git_commit` is `null` until the tag
-   exists); this replaces that placeholder with the tag's sha:
-
-   ```bash
-   python scripts/generate_deck_history.py
-   git add src/klayout_tools/decks/_history.json
-   git commit -m "chore(decks): regenerate deck history table for vX.Y.Z"
-   git push origin main
-   ```
-
-   Skipping this step leaves `src/klayout_tools/decks/_history.json` stale
-   relative to `git tag`, which fails
-   `tests/test_deck_history.py::test_checked_in_history_table_covers_every_release`
-   on the next `main` checkout.
-
-6. **Refresh the site's release badge.** The klayout-tools.org landing page
-   reads the release, verb list and MCP tool count from
-   `site/src/data/cli.generated.json`, which is generated from the newest
-   `## X.Y.Z (YYYY-MM-DD)` heading in `CHANGELOG.md` and the CLI registry.
-   Step 1 regenerates this file in the PR that adds the heading.
-   `tests/test_site_cli_data.py` fails until you do, and the commit
-   (under `site/`) is what triggers the site redeploy.
-
-**Changelog convention for deck changes.** Any changelog entry that
-alters a built-in deck's content hash (rules added, removed or adjusted in
-`sky130`, `gf180mcu`, `sg13g2`, ...) must include the literal phrase
-`deck hash changes`, so consumers pinning `provenance.deck.content_hash` can
-search for it. Hashes are stable only per package version; see
-`docs/cli/deck.md` "Reproducing a run under a pinned deck".
+**Changelog convention for deck changes.** Any changelog entry that alters a
+built-in deck's content hash (rules added, removed or adjusted in `sky130`,
+`gf180mcu`, `sg13g2`, ...) must include the literal phrase `deck hash
+changes`, so consumers pinning `provenance.deck.content_hash` can search for
+it. Hashes are stable only per package version; see `docs/cli/deck.md`
+"Reproducing a run under a pinned deck".
 
 ## Verifying a release
 
-- Watch the run under the repo's **Actions** tab (`Publish to PyPI` workflow).
+- Watch the run under the repo's **Actions** tab (`Release`, then
+  `Publish to PyPI` workflows).
 - Once green, confirm the new version is live:
   `pip index versions klayout-tools` or check
   `https://pypi.org/project/klayout-tools/`.
@@ -405,17 +308,14 @@ search for it. Hashes are stable only per package version; see
 
 - [x] One-time PyPI trusted-publisher registration (see above) — completed
       before v0.1.0.
+- [x] Fleet publisher target pinned to this repo's `release.yml` (2am#6876).
+- [ ] **Before the first live bump:** ruleset 24397320 bypasses the publisher
+      App, and the first live bump's write path is verified against the
+      merge-queue ruleset 27951250 too (see "Operator prerequisite"; an admin
+      step, recorded in 2am's snapshot).
 - [ ] Every `klt-*-native` pin in `pyproject.toml`'s extras is on PyPI
-      (`docs/releasing-native.md`); `publish.yml` enforces this with
-      `scripts/check_native_extras.py`, which you can run first.
-- Automated path: review and merge the `chore(release)` PR; the tag job does
-  the tag and dispatches `publish.yml`. The items below are the manual fallback.
-- [ ] Release prepared with `scripts/release_prep.py prepare` and `uv lock`.
-- [ ] Bump commit merged to `main` via a PR.
-- [ ] Annotated tag `vX.Y.Z` created on the merged commit on `main`.
-- [ ] `git push origin vX.Y.Z` — confirm `publish.yml` runs and succeeds.
-- [ ] `src/klayout_tools/decks/_history.json` regenerated
-      (`python scripts/generate_deck_history.py`) and committed to `main`.
-- [ ] `site/src/data/cli.generated.json` regenerated
-      (`uv run python scripts/gen_site_cli_data.py`) in the PR that adds the
-      `## X.Y.Z` CHANGELOG heading.
+      (`docs/releasing-native.md`); the tag job enforces this with
+      `scripts/check_native_extras.py`.
+- Automated path: nothing — merges accumulate, the gate bumps, green CI tags,
+      `publish.yml` publishes and writes the GitHub Release notes from the
+      CHANGELOG section plus the fragments added since the previous tag.
