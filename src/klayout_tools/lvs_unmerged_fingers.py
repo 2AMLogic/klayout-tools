@@ -101,7 +101,7 @@ def _group_unmerged_fingers(
                 r
                 for r in reference_devices
                 if id(r) not in used_reference
-                and r.device_class().name == key[0]
+                and r.device_class().name.casefold() == key[0].casefold()
                 and (rl := _device_param(r, "L")) is not None
                 and round(rl, 9) == key[2]
                 and (rw := _device_param(r, "W")) is not None
