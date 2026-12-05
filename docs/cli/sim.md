@@ -10417,9 +10417,13 @@ can be re-expressed as a `monte_carlo` request draw-for-draw. Only `rndseed`
 changes: `process_seed`/`mismatch_seed` stay derived, so the `vary` negative
 control and `injected` draws behave as before. The value does not depend on
 `seed_scope` or the corner, so sample *k* gets the same `rndseed` at every
-corner. `sequential` requires `0 <= seed` and `seed + n - 1 < 2147483647`;
+corner. `sequential` requires `1 <= seed` and `seed + n - 1 < 2147483647`
+(ngspice skips `.options seed=0`, so `seed: 0` would run sample 0 unseeded);
 otherwise the request is rejected before any corner runs, as is an unknown
-mode. The mode is echoed as `environment.monte_carlo.seed_mode` and on each
+mode. In `derived` mode `seed: 0` is valid (it is the base seed, not the
+`rndseed`), and a `rndseed` that derives to `0` is folded to `1` — the only
+derivation this changes.
+The mode is echoed as `environment.monte_carlo.seed_mode` and on each
 sample's `corners[].monte_carlo.seed_mode`, only when the request declared it.
 A `resume` checkpoint written under one mode is not reused under another, and
 for `--backend remote`/`batch` a non-default mode ships the already-resolved
@@ -12365,7 +12369,7 @@ the *response* echoes back.
 | `monte_carlo.vary`       | string            | `"mismatch"`, `"process"`, or `"both"` — which axis the sample sequence varies. Required when `monte_carlo` is present.                                                 |
 | `monte_carlo.mismatch_scale` | number        | Optional; finite, `>= 0`. Scales per-instance mismatch sigma (`0` = off): via the PDK family's switch (sky130, gf180mcu — echoed with `mismatch_param`), or, for sg13g2, via one `.param` per MOS mismatch-sigma read from the selected `mos_*_mismatch` section's libraries (MOS-only reach — echoed with `mismatch_params`; the sg13g2 cards' effect on sampled `stddev` is not yet measured against the real models, [#5503](https://github.com/2AMLogic/klayout-tools/issues/5503)). Any other family is an application error. See "Monte Carlo sampling" above. |
 | `monte_carlo.seed_scope` | string            | Optional; `"per_corner"` (default), `"shared"` or `"point"`. Selects what keys each sample's seeds. See "Seed scope" above.                                        |
-| `monte_carlo.seed_mode`  | string            | Optional; `"derived"` (default) or `"sequential"` (`rndseed = seed + sample_index`). See "Seed mode" above.                                                        |
+| `monte_carlo.seed_mode`  | string            | Optional; `"derived"` (default) or `"sequential"` (`rndseed = seed + sample_index`, needs `1 <= seed` and `seed + n - 1 < 2147483647`). See "Seed mode" above.     |
 | `monte_carlo.quantiles`  | array\<number\>   | Percentiles in `[0, 100]` reported per measurement. Defaults to `[5, 50, 95]`. See "Monte Carlo statistics" above.                                                      |
 | `monte_carlo.k_sigma`    | number            | Run-wide sigma multiple `k` for the `mean ± k*stddev` limit-window check. Omit for no window check. Must be a non-negative number.                                      |
 | `monte_carlo.window_scope` | string          | `"pooled"` (default) or `"per_corner"`: which `mean ± k*stddev` window gates status. `"per_corner"` fails a measurement if any `by_corner[]` window fails and adds `failing_corners` to its `monte_carlo` block; see "Pooled vs. per corner". |
