@@ -11,11 +11,13 @@ the suite.
 import itertools
 import json
 import os
+from functools import partial
 from pathlib import Path
 
 import pytest
 
 from helpers.drc_known_findings import GF180MCU_OFFGRID_RULES
+from helpers.pdk_install_fixtures import make_install
 from helpers.sky130_drc_landings import insert_licon_with_li1_landing
 from klayout_tools import gen, pdk
 from klayout_tools.cli import main
@@ -23,12 +25,7 @@ from klayout_tools.drc import run_drc
 from klayout_tools.extract import run_extract
 from klayout_tools.gen import GenError, generate, list_generators, load_params_arg
 
-
-def _make_install(root, variant):
-    """Fabricate a minimal open_pdks-layout variant (just the layout probe)."""
-    variant_dir = root / variant
-    (variant_dir / "libs.tech").mkdir(parents=True)
-    return variant_dir
+_make_install = partial(make_install, assets=())
 
 
 def _assert_gds_geometry_equal(path_a, path_b):

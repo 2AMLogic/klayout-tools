@@ -150,5 +150,50 @@ def add_economy_parser(
             "(issue #5179)"
         ),
     )
+    economy_parser.add_argument(
+        "--device-classes",
+        action="store_true",
+        dest="device_classes",
+        help=(
+            "add a 'device_classes' block partitioning the top cell's bbox "
+            "into MOS, resistor, capacitor, tap, routing and spacing area, "
+            "read off an extraction deck or a caller-supplied class map "
+            "(issue #8990); needs exactly one of --deck or "
+            "--device-class-map"
+        ),
+    )
+    economy_parser.add_argument(
+        "--deck",
+        default=None,
+        metavar="NAME",
+        help=(
+            "extraction deck supplying the recognition layers for "
+            "--device-classes (the names klt extract --deck takes)"
+        ),
+    )
+    economy_parser.add_argument(
+        "--device-class-map",
+        default=None,
+        dest="device_class_map",
+        metavar="FILE",
+        help=(
+            "JSON device-class map for --device-classes, for a PDK with no "
+            "curated deck: the deck's own field names (active, poly, tap, "
+            "conductors, resistors[], capacitors[]) with layers as 'L/D'"
+        ),
+    )
+    economy_parser.add_argument(
+        "--leases",
+        default=None,
+        dest="leases",
+        metavar="LEASES_JSON",
+        help=(
+            "named-clearance check (issue #8991): judge each lease in "
+            "LEASES_JSON ({'leases': [{name, between: [<instance>.<edge>, "
+            "<instance>.<edge>], min_um?, max_um?}]}) against the layout and "
+            "add a 'leases' block with per-lease measured_um and "
+            "pass/below_min/above_max; a failing lease is a recorded verdict"
+        ),
+    )
     _add_format_arg(economy_parser)
     economy_cmd.register(economy_parser)

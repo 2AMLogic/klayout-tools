@@ -74,12 +74,8 @@ def _request(tmp_path, pdk_root):
             "id": "c1",
             "devices": [{"name": "1", "device_class": "SKY130_FD_PR__MODEL__CAP_MIM"}],
             "generator": "cap_array",
-            # Pinned to the 5 x 5 default: the netlist sizes this capacitor
-            # 9 x 9 (W=9 L=9), which #8615 now derives -- and at that size
-            # the router leaves VDD33 unrouted at every row spacing tried
-            # (#8625). The pin keeps this file's routing/LVS/DRC acceptance
-            # on the case it was written for; the divergence warning it
-            # produces is asserted in the routes test below.
+            # Keep the original 5 x 5 case as the already-routed control.
+            # The fallback test below uses the netlist's unmodified 9 x 9 plate.
             "params": {"num": 1, "plate_w_um": 5.0, "plate_h_um": 5.0},
         },
     ]
@@ -215,19 +211,14 @@ def test_mixed_block_rows_reordered_still_routes(tmp_path, pdk_root):
     assert response["unmapped_netlist_nets"] == []
 
 
-def test_mixed_block_netlist_sized_cap_names_the_failed_plane_climb(tmp_path, pdk_root):
-    # #8625: with the MIM cap drawn at its netlist 9 x 9 um plate, VDD33 is
-    # left unrouted (exit 3). The automatic plane climb does run for the
-    # stranded leg, but every plane is rejected against the already-routed
-    # `RC`, and the climb used to discard those rejections -- so the reason
-    # carried only the pre-climb "route to a layer_role with a metal2/via
-    # stack" advice the router had just followed and failed. The reason now
-    # keeps that verdict *and* names, per plane, the conflict that rejected
-    # the climb, on every surface the leg's reason flows to.
+def test_refused_trials_preserve_the_original_failed_plane_climb(
+    tmp_path, pdk_root, monkeypatch
+):
+    from klayout_tools import layout_plan_route_fallback as fallback
+
+    monkeypatch.setattr(fallback, "run_lvs", lambda *_: {"status": "mismatch"})
     request = _request(tmp_path, pdk_root)
-    for group in request["device_groups"]:
-        if group["id"] == "c1":
-            group["params"] = {"num": 1, "plate_w_um": 9.0, "plate_h_um": 9.0}
+    request["device_groups"][1]["params"] = {"num": 1}
     response = execute_layout_plan_document(request, request_dir=str(tmp_path))
     assert exit_code_for(response) == 3
     assert response["unrouted_nets"] == ["VDD33"]

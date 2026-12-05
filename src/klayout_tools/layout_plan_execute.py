@@ -283,11 +283,10 @@ def partial_success(response: dict[str, Any]) -> bool:
 
 
 def exit_code_for(response: dict[str, Any]) -> int:
-    """Map an :func:`execute_layout_plan`/:func:`execute_layout_plan_document`
-    response to ``3`` for partial success or ``0`` otherwise. The
-    ``klt layout-plan execute`` handler prints the response in the selected
-    format before returning this code. If validation or execution raises a
-    plan error, the handler returns ``1`` without calling this helper.
+    """Return 3 for a partial layout or 0 for a complete layout.
+
+    The CLI prints the response before returning this code. If validation or
+    execution raises a plan error, the CLI returns 1 before calling this helper.
     """
     return 3 if partial_success(response) else 0
 
@@ -1075,8 +1074,9 @@ def execute_layout_plan(
         if connectivity:
             compose_request["routing"] = routing_spec
 
+        netlist = request["netlist"]
         composed = layout_plan_ports.compose_with_ports(
-            compose_request, digest, request_dir, LayoutPlanExecuteError
+            compose_request, digest, request_dir, LayoutPlanExecuteError, netlist
         )
 
         blocks_by_id = {block["id"]: block for block in composed["blocks"]}

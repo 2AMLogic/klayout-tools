@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import re
+from functools import partial
 from typing import Any
 
 from ._jsonnum import is_number
@@ -402,14 +403,21 @@ def compose_with_ports(
     digest: dict[str, Any],
     request_dir: str | None,
     error: type[Exception],
+    netlist: dict[str, Any],
 ) -> dict[str, Any]:
     """``gen_compose.compose`` of ``compose_request`` with the circuit's own
     port list as the block's interface labels (#8617); a composition failure is
     re-raised as ``error`` (the caller's own exception class)."""
     try:
-        return compose(
-            compose_request, request_dir, interface_labels=port_label_texts(digest)
-        )
+        compose_trial = partial(compose, interface_labels=port_label_texts(digest))
+        baseline = compose_trial(compose_request, request_dir)
+        if baseline["unrouted_nets"]:
+            from .layout_plan_route_fallback import retry_partial_route
+
+            return retry_partial_route(
+                compose_request, baseline, request_dir, netlist, compose_trial
+            )
+        return baseline
     except GenComposeError as exc:
         raise error(f"composition failed: {exc}") from exc
 

@@ -560,6 +560,13 @@ explicitly applies the generator's gate, family and width checks.
 `gen-compose`; there is no "row of unlike devices" topology, and each
 single-device `mos_array`/`res_array`/`cap_array` group is one unit.
 
+If the ordinary route leaves a net open, the executor tries per-net layer
+assignments in the same order as `gen-compose` suggestion mode. The budget
+is 32 compositions including the original route. Explicit per-net planes
+stay fixed. Each complete candidate must match the plan's reference netlist
+under LVS and pass the curated DRC deck with zero violations. If none passes,
+the output and routing diagnostics describe the original partial layout.
+
 **Automatic plane climb (#6920).** A leg the fixed one-jog backbone cannot
 route on the plan's routing plane — the behind-the-pin (#1895) class a
 same-facing port pair in a row always produces, a crossing of a placed

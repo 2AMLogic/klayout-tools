@@ -27,23 +27,42 @@ from .pdk import PdkNotFoundError, find_pdk
 from .pdk_root_token import is_pdk_root_token
 
 
-def recorded_negative_control_kwargs(committed: dict[str, Any]) -> dict[str, Any]:
+def recorded_negative_control_kwargs(
+    committed: dict[str, Any], report_path: str | None = None
+) -> dict[str, Any]:
     """Read the inputs needed to run the saved report's control again.
 
     A recorded control whose file is absent on this host raises
     :class:`klayout_tools.drc.DrcError` naming it as the recorded negative
     control (issue #8217) -- never the engines' generic ``file not found``,
     which on a rerun could be read as the layout itself going missing.
+
+    ``file`` is read in both shapes a report carries (issue #8986): a path
+    string, as every default report writes it; or the ``{path, scope}``
+    envelope of a ``portable_paths`` report, which ``report_path`` (the
+    committed report's own location) resolves exactly as ``file`` itself is
+    -- a ``scope: "repo"`` path against that report's repository. An
+    ``external``/``absent`` envelope names no path and is refused by name.
     """
     control = committed.get("negative_control")
     if control is None:
         return {}
     from .drc import DrcError
 
-    path = get_path(control, ("file",))
+    recorded = get_path(control, ("file",))
+    path = resolve_committed_path(recorded, report_path=report_path)
     categories = get_path(control, ("expected_categories",))
     if not isinstance(path, str) or not path:
-        raise DrcError("recorded negative_control.file must be a non-empty path")
+        unlocatable = (
+            f" that resolves on this host: the report records {recorded}, "
+            "which names no path on this host (a control outside every "
+            "repository is not locatable from a committed report)"
+            if isinstance(recorded, dict)
+            else ""
+        )
+        raise DrcError(
+            "recorded negative_control.file must be a non-empty path" + unlocatable
+        )
     if not isinstance(categories, list) or not all(
         isinstance(c, str) for c in categories
     ):
@@ -216,7 +235,9 @@ def _report_hash_checks(
             hash_check(
                 f"{prefix}provenance.waivers.content_hash",
                 get_path(committed, ("provenance", "waivers", "content_hash")),
-                content_hash(waivers_file),
+                content_hash(
+                    resolve_committed_path(waivers_file, report_path=report_path)
+                ),
             )
         )
     checks.extend(prelude_checks(committed, prefix))

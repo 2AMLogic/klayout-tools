@@ -69,7 +69,7 @@ from ..drc import (
 from ..drc_crosscheck import crosscheck_exit_code, run_drc_crosscheck
 from ..drc_klayout_artifacts import check_deck_artifact_paths, hold_deck_artifacts_dir
 from ..drc_klayout_repeat import check_repeat_engine, run_drc_klayout_engine_repeated
-from . import _drc_batch_cmd, _drc_list_categories
+from . import _drc_batch_cmd, _drc_list_categories, _drc_portable
 from . import _drc_native as native_deck
 from . import _request_document as reqdoc
 from ._drc_check import run_check as _run_check
@@ -132,7 +132,7 @@ def run(args: argparse.Namespace) -> int:
         if args.keep_deck_artifacts is not None and args.engine != "klayout":
             raise DrcError("--keep-deck-artifacts requires --engine klayout")
         with hold_deck_artifacts_dir(args.keep_deck_artifacts):
-            return _emit_report(_run(args), args)
+            return _emit_report(_drc_portable.apply(_run(args), args), args)
     except DrcError as exc:
         reqdoc.annotate_missing_file(exc, str(request_arg), str(args.file))
         return emit_error("drc", str(exc), args.format, **vars(exc))
@@ -251,6 +251,7 @@ _REQUEST_FIELD_DESTS = {
     "output": "output",
     "tile": "tile",
     "max_violations": "max_violations",
+    "portable_paths": "portable_paths",
     "repeat": "repeat",
 }
 
@@ -334,6 +335,7 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
                 request, "max_violations", verb="drc", error_cls=DrcError
             ),
             "repeat": reqdoc.get_int(request, "repeat", verb="drc", error_cls=DrcError),
+            "portable_paths": _drc_portable.request_field(request),
         }
     )
 

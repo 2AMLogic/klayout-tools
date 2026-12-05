@@ -7,18 +7,20 @@ two surfaces together so they cannot silently diverge.
 
 The fixture and helpers are local on purpose (the convention every sibling
 ``test_gen_compose_*.py`` module follows) so this stays out of the oversized
-``test_gen_compose.py`` monolith, whose per-file size ratchet forbids growth.
+``test_gen_compose.py`` monolith, whose per-file size ratchet forbids growth;
+only ``_make_install`` is the shared ``helpers.pdk_install_fixtures`` builder.
 """
+
+from functools import partial
 
 import pytest
 
+from helpers.pdk_install_fixtures import make_install
 from klayout_tools import pdk
 from klayout_tools.gen_compose import compose
 from klayout_tools.stats import stats_report
 
-
-def _make_install(root, variant):
-    (root / variant / "libs.tech").mkdir(parents=True)
+_make_install = partial(make_install, assets=())
 
 
 @pytest.fixture(autouse=True)

@@ -2822,6 +2822,23 @@ input, so `klayout_version` alone does not identify the engine. A wrapper
 script on `PATH` is hashed as the wrapper. `--list-rule-categories` records
 `klayout_binary` only.
 
+**Committed `--engine klayout` reports** (issue #8986): by default `deck`
+(a packaged deck's install path) and `environment.klayout_binary` are absolute
+host paths. `--portable-paths` / `request.portable_paths: true` — the opt-in
+`klt lvs` and `klt place-and-route` already honour — rewrites the returned
+report only: `environment.klayout_binary` to its basename, `deck` to
+`klayout_tools/decks/<name>`, a repo-relative path or a basename (still a
+string, as are `native_deck.deck_file`, `deck_artifacts.dir` and an
+`--engine both` envelope's own `file` — the schema types them `string`), and
+every other absolute path string (`negative_control.file` and
+`provenance.waivers.file` are the usual ones) to the `{path, scope}` envelope,
+a `$PDK_ROOT/<relative>` token, or `<external>` inside free text; `--check`
+and `--check --rerun` resolve those envelopes against the committed report's
+own repository, as they do `file`. The report carries `portable_paths: true`.
+Default output is unchanged, so no field moves between the tables below and
+there is no `schema_version` bump; see [`cli/drc.md`](cli/drc.md) → "Pinning
+the KLayout application".
+
 **Repeated native runs** (issue #8141): `klt drc --engine klayout --repeat N`
 adds one top-level `repeat` object — `{"requested": N, "stable": <bool>,
 "distinct_marker_sets": <int>, "runs": [{"violation_count": <int>,

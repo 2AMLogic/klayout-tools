@@ -206,7 +206,7 @@ $ klt env-provenance lint-envelope build/gcd.pnr.json
 build/gcd.pnr.json: def_path: /Users/someone/work/.klt/place-and-route/gcd.def
 build/gcd.pnr.json: gds_path: /Users/someone/work/.klt/place-and-route/gcd.gds
 violations: 2 absolute path(s) in 1 file(s)
-for a klt-produced envelope, re-run with request.portable_paths: true (…); otherwise replace each absolute host path with a repo-relative reference (…)
+for a klt lvs, klt drc or klt place-and-route envelope, re-run with request.portable_paths: true so the writer rewrites absolute host paths to a committable form; otherwise replace each with a repo-relative reference or a content hash (…)
 ```
 
 ```json
@@ -214,7 +214,7 @@ for a klt-produced envelope, re-run with request.portable_paths: true (…); oth
   "schema_version": 1,
   "status": "violations",
   "finding_count": 2,
-  "recommendation": "for a klt-produced envelope, re-run with request.portable_paths: true …",
+  "recommendation": "for a klt lvs, klt drc or klt place-and-route envelope, re-run with request.portable_paths: true …",
   "files": [
     {
       "file": "build/gcd.pnr.json",
@@ -326,14 +326,19 @@ one-document-per-line requirement).
   match on a path-component boundary, so `/opt/pdk` admits `/opt/pdk/sky130A/…`
   but not `/opt/pdk-scratch/…`.
 - **For a `klt`-produced envelope, the first-choice remedy is
-  `request.portable_paths: true`** (issue #5795). `klt lvs` and
-  `klt place-and-route` accept it (issues #3798/#3820): the *writer* rewrites
+  `request.portable_paths: true`** (issue #5795). `klt lvs`, `klt drc` and
+  `klt place-and-route` accept it (issues #3798/#8986/#3820): the *writer* rewrites
   every absolute host path in the returned report to a committable form
   (repo-relative `{path, scope}`, `$PDK_ROOT/…`, or a basename), so the record
   lints clean with no declarations and the lint stays decoupled from every
   verb's schema. For `klt lvs`'s runset engine, repo-relative inputs — including
   a relative `--deck-file` — now keep even the default-mode report clean
-  (#5795). `--allow-prefix` remains the fallback for a genuinely machine-wide
+  (#5795). For `klt drc --engine klayout`, whose default report records a
+  packaged deck's install path and the KLayout binary as host paths,
+  `--portable-paths` (the flag, or the request field) is the remedy, and the
+  rewritten report still passes `klt drc --check` and `--check --rerun`
+  (#8986; see [`drc.md`](drc.md) → "Pinning the KLayout application").
+  `--allow-prefix` remains the fallback for a genuinely machine-wide
   install root a committer cannot rewrite.
 
 Exit codes: `0` clean, `3` findings, `1` a file could not be read or is not
@@ -590,7 +595,13 @@ assert not find_absolute_path_fields(clean)  # same check as `lint-envelope`
 
 A tool-binary field is the everyday case: `klt drc --engine klayout` records
 the resolved binary in `environment.klayout_binary` on every run
-([`drc.md`](drc.md) → "Pinning the KLayout application"), and
+([`drc.md`](drc.md) → "Pinning the KLayout application"). For a report you
+are about to produce, re-run that verb with `--portable-paths` (issue #8986):
+the binary is then recorded by basename, with `klayout_binary_sha256` beside
+it, and a packaged deck as `klayout_tools/decks/<name>` — clean under an
+empty allow-list with nothing to scrub. For a payload that was not written
+that way — an older report, a foreign tool's envelope, a
+`--list-rule-categories` listing — `scrub_payload` is the fallback, and
 `scrub_payload(resp, [("/usr/bin", "<KLAYOUT_BIN_DIR>")])` rewrites
 `/usr/bin/klayout` to `<KLAYOUT_BIN_DIR>/klayout` — clean under an empty
 allow-list.
