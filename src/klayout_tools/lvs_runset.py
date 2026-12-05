@@ -44,11 +44,13 @@ from .lvs_runset_name_binding import (
 from .lvs_runset_passthrough import passthrough_finding, reference_conversion_echo
 from .lvs_runset_ports import augment_verdict, strict_top_port_mode
 from .lvs_runset_power import (
-    POWER_PINS_RULE_NAMED_SUBCIRCUIT_PINS as POWER_PINS_RULE_NAMED_SUBCIRCUIT_PINS,
-)
-from .lvs_runset_power import (
+    POWER_CONNECTIVITY_DEFAULT,
+    PowerConnectivityOptions,
     parse_power_connectivity,
     runset_power_connectivity,
+)
+from .lvs_runset_power import (
+    POWER_PINS_RULE_NAMED_SUBCIRCUIT_PINS as POWER_PINS_RULE_NAMED_SUBCIRCUIT_PINS,
 )
 from .pdk_root_token import install_root_of, tokenise_pdk_path
 from .runset_deck_vars import (
@@ -162,8 +164,7 @@ def _pair_counts(xref: Any) -> dict[str, dict[str, int]]:
 def _empty_extraction_verdict(
     l2n: Any,
     reference_path: str | None,
-    power_enabled: bool = True,
-    expected_nets: dict[str, str] | None = None,
+    power: PowerConnectivityOptions = POWER_CONNECTIVITY_DEFAULT,
 ) -> dict[str, Any]:
     """Verdict for a db with no cross-reference whose extracted netlist
     holds no devices: the runset recognized nothing, so its compare step
@@ -172,8 +173,8 @@ def _empty_extraction_verdict(
     netlist is the one stored in the db when present, else
     ``reference_path`` parsed as SPICE; ``{}`` when no reference netlist
     can be obtained (the caller then raises its "no cross-reference"
-    error). ``power_enabled``/``expected_nets`` are ``options.power_connectivity``
-    resolved (issue #9021) and shape the ``power_connectivity`` block."""
+    error). ``power`` is ``options.power_connectivity`` resolved (issues
+    #9021, #9022) and shapes the ``power_connectivity`` block."""
     import klayout.db as kdb
 
     reference = getattr(l2n, "reference", None)
@@ -227,7 +228,7 @@ def _empty_extraction_verdict(
         "status": STATUS_INCONCLUSIVE if nothing else STATUS_MISMATCH,
         "mismatches": mismatches,
         "power_connectivity": runset_power_connectivity(
-            layout_netlist, power_enabled, expected_nets
+            layout_netlist, power.enabled, power.expected_nets, power.domains
         ),
         "coverage": _build_coverage(
             layout_declared,
@@ -258,8 +259,7 @@ def read_lvsdb_verdict(
     *,
     sg13g2: bool = False,
     pin_reference_path: str | None = None,
-    power_enabled: bool = True,
-    expected_nets: dict[str, str] | None = None,
+    power: PowerConnectivityOptions = POWER_CONNECTIVITY_DEFAULT,
 ) -> dict[str, Any]:
     """Read ``lvsdb_path`` and derive the verdict, mismatches, census and
     coverage from its cross-reference. Raises ``LvsError`` when the
@@ -269,8 +269,8 @@ def read_lvsdb_verdict(
     :func:`_empty_extraction_verdict`. ``reference_path`` is the reference
     SPICE, used when the db does not carry the reference netlist. When given,
     ``pin_reference_path`` declares the required interface before deck transforms.
-    ``power_enabled``/``expected_nets`` are ``options.power_connectivity`` resolved
-    (issue #9021) and shape the ``power_connectivity`` block."""
+    ``power`` is ``options.power_connectivity`` resolved (issues #9021, #9022)
+    and shapes the ``power_connectivity`` block."""
     import klayout.db as kdb
 
     l2n = kdb.LayoutVsSchematic()
@@ -284,9 +284,7 @@ def read_lvsdb_verdict(
     if xref is None or xref.circuit_count() == 0:
         extracted = l2n.netlist()
         if extracted is not None and not _class_census(extracted)[1]:
-            verdict = _empty_extraction_verdict(
-                l2n, reference_path, power_enabled, expected_nets
-            )
+            verdict = _empty_extraction_verdict(l2n, reference_path, power)
             if verdict:
                 return verdict
         raise LvsError(
@@ -330,7 +328,7 @@ def read_lvsdb_verdict(
         "status": status,
         "mismatches": mismatches,
         "power_connectivity": runset_power_connectivity(
-            l2n.netlist(), power_enabled, expected_nets
+            l2n.netlist(), power.enabled, power.expected_nets, power.domains
         ),
         "coverage": _build_coverage(
             layout_declared,
@@ -390,7 +388,7 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
     layout, reference, deck_file, deck_vars, options = _validate_request(
         request, request_dir
     )
-    power_enabled, expected_nets = parse_power_connectivity(options)
+    power = parse_power_connectivity(options)
     # Tokenised like the DRC deck when the runset sits inside a PDK (#8493).
     deck_file_echo = tokenise_pdk_path(echo, install_root_of(deck_file))
     top = request["layout"].get("top")
@@ -443,8 +441,7 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
                 ref_sp,
                 sg13g2=diagnose_passives,
                 pin_reference_path=pin_reference_path,
-                power_enabled=power_enabled,
-                expected_nets=expected_nets,
+                power=power,
             )
         except LvsError as exc:
             if completed.returncode == 0:
