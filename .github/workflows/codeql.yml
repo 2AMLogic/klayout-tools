@@ -1,0 +1,139 @@
+name: CodeQL
+
+# CodeQL advanced setup (issue #8488), replacing default setup.
+#
+# Default setup cannot path-filter, so it ran five language legs on every PR
+# push and `main` push -- about 14.5 job-minutes a run, 455-500 s of it the
+# Rust leg (measured 2026-12-01) -- although 0 of the 40 most recent merged
+# PRs touched a Rust source. This file keeps the `Analyze (<language>)` check
+# names and the no-build database default setup used, and changes two things:
+#
+#   * The Rust leg runs only when the diff touches a Rust input. The weekly
+#     schedule and a manual dispatch run it unconditionally: that is the slow
+#     run that pays back what a path filter stops observing.
+#   * `ruby` is dropped. The repository ships exactly one Ruby file,
+#     `src/klayout_tools/decks/gf180mcu_3lm_prelude.rb`, a static KLayout
+#     deck prelude, and its leg carried the recurring 45-minute
+#     `Initialize CodeQL` runner-loss flake (#7946).
+#
+# Python, JavaScript/TypeScript and Actions keep running on every push.
+#
+# CodeQL is not a required check, so a skipped or failed run never blocks a
+# merge. Switching the repository from default setup to this file is a
+# repository-admin step (Settings > Code security > CodeQL analysis >
+# "Switch to advanced" > "Disable CodeQL"); until it is done, Code scanning
+# rejects the SARIF upload from this workflow.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    # Weekly, Sunday 01:37 UTC. Off the hour: GitHub delays top-of-hour runs.
+    - cron: "37 1 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# PRs: one group per PR number; a newer push cancels the superseded run.
+# `main` pushes share one group (github.ref) that never cancels a started run,
+# the same bound ci.yml uses. The weekly and manually dispatched runs are keyed
+# per run (github.run_id), so a push cannot supersede them while they wait.
+concurrency:
+  group: >-
+    codeql-${{ github.event.pull_request.number ||
+    (github.event_name != 'push' && github.run_id) || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changes:
+    name: Detect Rust changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        # A hung clone fails here, named, instead of eating the job cap
+        # with no failing step named (#6390).
+        timeout-minutes: 4
+        with:
+          # The diff needs the PR base and head, or the pre-push commit.
+          fetch-depth: 0
+
+      - name: Check for Rust source changes
+        id: filter
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          # Any doubt runs the Rust leg: no BASE (the weekly schedule and a
+          # manual dispatch carry no `before`), an unknown BASE (a new
+          # branch's all-zero `before`, or one a force-push dropped), or a
+          # diff that could not be produced. Only an empty diff skips it --
+          # the same fallback ci.yml's site filter uses.
+          if [ -z "$BASE" ] || ! git cat-file -e "$BASE" 2>/dev/null; then
+            echo "rust=true" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed="$(git diff --name-only "$BASE" "$HEAD" -- native/ ':(glob)examples/**/*.rs' ':(glob)examples/**/Cargo.toml' ':(glob)examples/**/Cargo.lock' .github/workflows/codeql.yml)" || changed=diff-failed
+          if [ -n "$changed" ]; then
+            echo "rust=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "rust=false" >>"$GITHUB_OUTPUT"
+          fi
+
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      security-events: write
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # Ruby is deliberately absent; see the workflow comment.
+        language: [python, javascript-typescript, actions]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: ${{ matrix.language }}
+          # Interpreted languages must not be built.
+          build-mode: none
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: "/language:${{ matrix.language }}"
+
+  analyze-rust:
+    # A job-level `if`, not a step-level one, so a PR with no Rust change
+    # shows this check as skipped rather than as a pass that analysed nothing.
+    name: Analyze (rust)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      security-events: write
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: rust
+          # No-build extraction is what default setup used for Rust, so the
+          # analysis is unchanged and no Rust toolchain is installed here.
+          build-mode: none
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: /language:rust
