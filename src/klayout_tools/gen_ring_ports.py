@@ -3,8 +3,9 @@
 Split out of ``gen_describe.py`` (#5656) because that file was at its
 per-file size ratchet ceiling.
 
-Ring openings use the shared plain-layer deck lookup for spacing insets
-and the minimum strap width, also used by the composition layer rules.
+Ring openings inset their strap window through the plain-layer deck lookup
+:func:`klayout_tools.gen_plain_rules.min_rule_um_for_layer`, the same
+lookup the composition layer rules use for spacing and minimum width.
 
 ``_optional_guard_ring_report`` (#8952) builds the whole report of the ring
 ``mos_array``, ``diff_pair`` and ``esd_device`` compose behind
@@ -14,55 +15,17 @@ and the minimum strap width, also used by the composition layer rules.
 Same conventions as ``gen_describe.py``: ``gen``/``gen_describe`` names are
 imported *inside* the functions that use them, so this module never has a
 load-time dependency back on ``gen.py`` (which imports ``gen_describe`` at
-module scope). ``klayout_tools.decks`` has no such cycle, so its lookups
-are imported at module scope.
+module scope). ``gen_layer_params`` and ``gen_plain_rules`` have no such
+cycle, so both are imported at module scope.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from .decks.plain_rules import largest_plain_rule_um
-from .gen_base import RING_SIDE_DIRECTIONS, GenError
-from .gen_layer_params import GUARD_RING_DEFAULT_WIDTH_UM, pdk_family
-
-
-def _min_rule_um_for_layer(
-    variant: str, layer: tuple[int, int] | None, check: str
-) -> tuple[float, str] | None:
-    """Resolve the variant before looking up its shared plain-layer rule."""
-    if layer is None:
-        return None
-    try:
-        family = pdk_family(variant)
-    except GenError:
-        return None
-    return largest_plain_rule_um(family, layer, check)
-
-
-def _min_spacing_um_for_layer(
-    variant: str, layer: tuple[int, int] | None
-) -> tuple[float, str] | None:
-    """Resolve the tightest applicable minimum same-*spacing* DRC rule for
-    ``layer`` from the resolved PDK family's own curated deck.
-
-    Resolves the variant, then delegates to the shared plain-rule helper
-    :func:`klayout_tools.decks.plain_rules.largest_plain_rule_um` with
-    ``"space"``: the exact lookup ``compose()`` runs through its own
-    ``_min_spacing_um_for_layer`` closure (issue #1386) for the same deck,
-    so ``klt gen``'s reported ring-opening strap window (``_ring_ports``
-    below, issue #5656) can inset by the identical threshold ``klt drc``
-    will judge a strap with. The ``(threshold_um, rule_id)`` / ``None``
-    return contract lives on :func:`largest_plain_rule_um`.
-    """
-    return _min_rule_um_for_layer(variant, layer, "space")
-
-
-def _min_width_um_for_layer(
-    variant: str, layer: tuple[int, int] | None
-) -> tuple[float, str] | None:
-    """Minimum DRC-legal width of a strap filling the ring opening."""
-    return _min_rule_um_for_layer(variant, layer, "width")
+from .gen_base import RING_SIDE_DIRECTIONS
+from .gen_layer_params import GUARD_RING_DEFAULT_WIDTH_UM
+from .gen_plain_rules import min_rule_um_for_layer
 
 
 def _ring_ports(
@@ -90,8 +53,9 @@ def _ring_ports(
     A ``GAP_*`` entry also carries ``strap_window_um`` (issue #5656): the
     opening's own box inset along the ring side -- never across it -- by the
     resolved deck's minimum same-layer spacing for ``gap_layer``
-    (:func:`_min_spacing_um_for_layer`, the same lookup and threshold a
-    ``klt drc`` run judges a strap with), in the generated cell's own
+    (:func:`klayout_tools.gen_plain_rules.min_rule_um_for_layer`, the
+    plain deck rule a ``klt drc`` run judges a strap with -- not compose's
+    via-landing floors), in the generated cell's own
     origin-relative frame like the marker's ``x_um``/``y_um``, each
     coordinate rounded to the 6-decimal micron
     precision deck thresholds themselves report at -- the pure-float inset
@@ -104,7 +68,7 @@ def _ring_ports(
     inverted box, which a consumer's geometry library would silently
     normalise into a phantom window exactly where a strap may not go --
     when the along-side extent is narrower than the layer's deck minimum
-    *width* (:func:`_min_width_um_for_layer`) or is <= 0 after the spacing
+    *width* (the same lookup with ``"width"``) or is <= 0 after the spacing
     inset (an opening narrower than two spacings): either way no
     same-layer-legal strap fits, since a strap filling the window is only
     as wide as its along-side extent (issue #6425 -- the spacing inset alone
@@ -153,9 +117,9 @@ def _ring_ports(
     gap = ring["gap"]
     if gap is not None:
         layer_pair = (gap_layer["layer"], gap_layer["datatype"])
-        spacing = _min_spacing_um_for_layer(pdk_variant, layer_pair)
+        spacing = min_rule_um_for_layer(pdk_variant, layer_pair, "space")
         inset = spacing[0] if spacing is not None else 0.0
-        min_width = _min_width_um_for_layer(pdk_variant, layer_pair)
+        min_width = min_rule_um_for_layer(pdk_variant, layer_pair, "width")
         width_floor = min_width[0] if min_width is not None else 0.0
         x0, y0, x1, y1 = gap["box_um"]
         if gap["side"] in ("N", "S"):
