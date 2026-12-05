@@ -243,6 +243,11 @@ def run_drc_klayout_engine(
     ``"violations"``; a tolerated-error run is never satisfied. Neither form
     proves rule execution independently: review the expectation for the deck
     revision, switches and inputs in use, never copy it from the accepted run.
+    A deck that declares a category only when it fires declares nothing on a
+    clean layout; there the set assertion accepts a ``missing`` name the same
+    run's passed ``negative_control`` fired (issue #8979), records it as
+    ``coverage_assertion.proven_by_negative_control`` and checks it. A
+    control alone still leaves coverage unknown.
 
     Narrowed GF180 selections gate the assertion; see
     :func:`klayout_tools.drc_klayout_assertion.gate_assertion_on_selection`.
@@ -392,6 +397,11 @@ def run_drc_klayout_engine(
             deck_errored,
             expected_names,
             selection,
+            # Issue #8979: a passed control ran the same deck with the same
+            # options, so what it fired proves a finding-only rule executes.
+            None
+            if negative_control_result is None
+            else negative_control_result["rules_found"],
         )
         deck_output = _klayout_deck_output(completed.stdout, work_dir)
     finally:
