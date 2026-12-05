@@ -259,9 +259,10 @@ def report(
     (the router draws a routed leg's via drops, tie included); the leg's
     ``reason`` (and the net reason quoting it) gains how to request the tie;
     ``log.suggested`` records the replayable endpoint for a caller, unless
-    the caller already asked and the site had no room.
+    the caller already asked and the site had no room. A family whose deck
+    declares no well tie offers no repair (``arm`` refuses it the same way).
     """
-    if log.deck is None:
+    if log.deck is None or stack_for(log.deck, log.variant) is None:
         return
     _settle_applied(log, net, result)
     failed = {

@@ -17,6 +17,12 @@ from klayout_tools.cli import main
 from klayout_tools.decks import get_extraction_deck
 from klayout_tools.gen_compose import GenComposeError, compose
 from klayout_tools.gen_compose_landing_pads import _make_landing_pad_side_um
+from klayout_tools.gen_compose_well_tap import (
+    BARE_WELL_REASON,
+    WellTapLog,
+    report,
+    with_report,
+)
 from klayout_tools.gen_compose_well_tap_site import (
     enclosure_margin,
     stack_for,
@@ -25,6 +31,7 @@ from klayout_tools.gen_compose_well_tap_site import (
 from test_gen_compose import _make_install
 from test_gen_compose_well_tap import (
     _FAMILIES,
+    _TAP,
     _TIE,
     _request,
     _run,
@@ -98,6 +105,106 @@ def test_site_needs_room_for_the_implant_too(tmp_path, port_x, extra, constraint
     request["connectivity"][0]["well_taps"] = [dict(_TIE)]
     (failed,) = compose(request)["well_taps"]["failed"]
     assert constraint in failed["reason"]
+
+
+def _cut_well(request, family, *cuts):
+    """Remove each ``(x0, y0, x1, y1)`` um box from the WELL cell's well."""
+    path = request["blocks"][0]["cell"]["gds_path"]
+    layout = kdb.Layout()
+    layout.read(path)
+    shapes = layout.cell("WELL").shapes(layout.layer(*_FAMILIES[family]["well"]))
+    well = kdb.Region(shapes)
+    for cut in cuts:
+        well -= kdb.Region(kdb.DBox(*cut).to_itype(layout.dbu))
+    shapes.clear()
+    shapes.insert(well)
+    layout.write(path)
+
+
+def _ring_corner(grow):
+    """The upper-right corner (um) of the tap box the fixtures' ``WELL.B``
+    ties at (2.6, 1.0), grown square by ``grow``."""
+    return 2.6 + _TAP / 2 + grow, 1.0 + _TAP / 2 + grow
+
+
+@pytest.mark.parametrize(
+    ("family", "margin", "short"),
+    [("gf180mcu", 0.12, "0.054"), ("sg13g2", 0.24, "0.108")],
+)
+def test_well_corner_inside_the_enclosure_ring_leaves_the_tap_short(
+    tmp_path, family, margin, short
+):
+    """The well must enclose the tap by ``margin`` on every side, so the ring
+    is a square: a notch whose corner is 0.55 * ``margin`` from the tap corner
+    on both axes lies outside a 45-degree bevel of that ring, yet inside it."""
+    request = _request(tmp_path, family)
+    near = round(0.55 * margin, 3)
+    x, y = _ring_corner(near)
+    _cut_well(request, family, (x, y, 4.0, 3.0))
+    request["connectivity"][0]["well_taps"] = [dict(_TIE)]
+
+    result = compose(request)
+    assert result["unrouted_nets"] == ["N"]
+    assert result["well_taps"]["applied"] == {}
+    (failed,) = result["well_taps"]["failed"]
+    assert "does not fit in the well under the pin" in failed["reason"]
+    assert f"the well falls {short}um short" in failed["reason"]
+
+
+@pytest.mark.parametrize(("family", "margin"), [("gf180mcu", 0.12), ("sg13g2", 0.24)])
+def test_well_shortfall_is_measured_square_not_bevelled(tmp_path, family, margin):
+    """A well ending 0.03um inside the ring on both axes must grow 0.03um --
+    not the 0.06um a 45-degree-bevelled growth would need to reach the ring's
+    corner."""
+    request = _request(tmp_path, family)
+    x, y = _ring_corner(margin - 0.03)
+    _cut_well(request, family, (x, 0.0, 4.0, 3.0), (0.0, y, 4.0, 3.0))
+    request["connectivity"][0]["well_taps"] = [dict(_TIE)]
+
+    (failed,) = compose(request)["well_taps"]["failed"]
+    assert "the well falls 0.03um short" in failed["reason"]
+
+
+@pytest.mark.parametrize(("family", "margin"), [("gf180mcu", 0.16), ("sg13g2", 0.15)])
+def test_opposite_implant_in_the_corner_of_the_drawn_implant_is_covered(
+    tmp_path, family, margin
+):
+    """``draw_implant`` draws a square: a p+ shape that overlaps only its
+    corner (outside a 45-degree bevel of it) would be doped n+ and p+."""
+    f = _FAMILIES[family]
+    x, y = _ring_corner(margin)
+    corner = ("pimplant", x - 0.07, y - 0.07, x + 0.5, y + 0.5)
+    request = _request(tmp_path, family, extra=(corner,))
+    stack = stack_for(get_extraction_deck(family), f["variant"])
+    # the 0.07um overlap per axis lies outside a bevel of the square
+    assert stack.implant_margin_um == margin > 0.14
+    request["connectivity"][0]["well_taps"] = [dict(_TIE)]
+
+    result = compose(request)
+    assert result["unrouted_nets"] == ["N"]
+    assert result["well_taps"]["applied"] == {}
+    (failed,) = result["well_taps"]["failed"]
+    assert f"would cover the block's own {f['pimplant']} geometry" in failed["reason"]
+
+
+def test_a_family_with_no_well_tie_offers_no_repair():
+    """``arm`` refuses such a family; ``report`` must not suggest what it
+    would refuse (and ``with_report`` has no tie to describe)."""
+    deck = get_extraction_deck("asap7")
+    assert deck.tap is None and deck.tap_nplus is None
+    port = {
+        "x_um": 1.0,
+        "y_um": 1.0,
+        "layer": {"layer": deck.nwell[0], "datatype": deck.nwell[1]},
+    }
+    reason = f"unroutable: {BARE_WELL_REASON}"
+    leg = {"routed": False, "reason": reason, "pins": [{"block": "W", "port": "B"}]}
+    result = {"reason": reason, "legs": [leg]}
+    log = WellTapLog(deck, "asap7", None, None, 0.001)
+
+    report(log, "N", 0, result, {"W": {"ports": {"B": port}}})
+    assert log.suggested == {} and leg["reason"] == reason
+    assert with_report({"nets": []}, log) == {"nets": []}
 
 
 def test_pin_outside_any_well_cannot_be_tied(tmp_path):

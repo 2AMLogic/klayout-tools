@@ -187,7 +187,8 @@ def _well_constraint(
         0.0,
         "",
     )
-    need = kdb.Region(box).sized(_dbu(margin[0], dbu), False)
+    grow = _dbu(margin[0], dbu)
+    need = kdb.Region(box.enlarged(grow, grow))
     if not (need - under).is_empty():
         return _short_well(need, under, stack, box, margin, dbu)
     return None
@@ -222,7 +223,7 @@ def _shortfall_um(
     lo, hi = 0, box.width() + box.height() + 2 * _dbu(margin[0], dbu)
     while hi - lo > 1:
         mid = (lo + hi) // 2
-        if (need - under.sized(mid, False)).is_empty():
+        if (need - under.sized(mid)).is_empty():
             hi = mid
         else:
             lo = mid
@@ -270,7 +271,8 @@ def _implant_constraint(
     is legal."""
     if stack.implant is None:
         return None
-    implant = kdb.Region(box).sized(_dbu(stack.implant_margin_um, dbu), False)
+    grow = _dbu(stack.implant_margin_um, dbu)
+    implant = kdb.Region(box.enlarged(grow, grow))  # the square draw_implant draws
     excess = implant - kdb.Region(box)
     for layer, probe in ((deck.tap_pplus, implant), (stack.tap, excess)):
         region = drawn(layer) if layer is not None else None
