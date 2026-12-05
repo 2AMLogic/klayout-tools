@@ -9,6 +9,15 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ## Entries
 
+### 2026-12-05
+
+- **Issue #8963** (closed): Clarify the remote host default for deck-list resume in the sim guide
+- **PR #8967**: docs(sim): scope host-default resume step-back to corner grids
+- **Issue #8964** (closed): pex.py: MEASUREMENT_MODE_COMMAND comment still points to a module-docstring section that was removed
+- **PR #8966**: docs(pex): point MEASUREMENT_MODE comment at docs/cli/pex.md section
+- **Issue #8961** (closed): Shorten run_pex help and correct its device-only measurement guidance
+- **PR #8965**: docs(pex): shorten run_pex docstring, correct device-only guidance
+
 ### 2026-12-04
 
 - **PR #8960**: fix: keep a host-default batch backend on a first --resume run
