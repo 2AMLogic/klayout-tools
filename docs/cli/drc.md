@@ -56,6 +56,23 @@ klt drc --check <report.json> [<file>] [--rerun] [--format text|json]
   Rejected with `--check` (cheap or `--rerun`, any `N` including `0`):
   `--check --rerun` replays the committed report's own recorded cap
   instead (issue #8226) — see "`--check` / `--rerun`" below.
+- `--portable-paths` — rewrite the report's host paths to a form that can be
+  committed (issue #8986; either engine, fresh runs only). The report gains
+  `portable_paths: true`; `environment.klayout_binary` becomes its basename
+  (`klayout_binary_sha256` still identifies the binary), a deck packaged
+  with klt is referenced as `klayout_tools/decks/<name>`, a deck inside the
+  layout's repository as a repo-relative path, and every other absolute path
+  — `negative_control.file`, `provenance.waivers.file`, paths embedded in
+  `deck_output` — as the `{path, scope}` envelope or `$PDK_ROOT/` token
+  `klt lvs` and `klt place-and-route` write; the path fields the response
+  schema types as strings (`deck`, `native_deck.deck_file`,
+  `deck_artifacts.dir`) stay strings. The result passes `klt
+  env-provenance lint-envelope` with an empty allow-list, and `--check` /
+  `--check --rerun` still verify it. Default off: the report is byte-identical
+  to before the flag existed. Refused with `--check`, `--list-rules` and
+  `--list-rule-categories`, which emit no run report. Request field:
+  `portable_paths`. See "Engine" → `"klayout"` → "Pinning the KLayout
+  application".
 - `--deck` — the DRC deck to run for `--engine curated` (the default);
   required in that case, ignored for `--engine klayout`. Currently: `sky130`,
   `gf180mcu`, `sg13g2`, `sg13cmos5l`. Adding a new family's curated deck (registry wiring,
@@ -245,6 +262,13 @@ A `--engine klayout` run, with the native deck's own script globals:
 | `waivers_file` | string | `--waivers` (issue #3483; a path, resolved relative to the request document's own directory like `deck_file`. The waivers are not inlined — point at the reviewed file.) Curated engine only — see "Waivers". |
 | `output` | string | `-o/--output` (issue #4393; a path, resolved relative to the request document's own directory like `deck_file`.) |
 | `tile` | string | `--tile` (issue #4226; `"<cols>x<rows>"`, odd counts, e.g. `"3x1"`). Curated engine only — see "Abutment context". |
+| `portable_paths` | boolean | `--portable-paths` |
+
+`portable_paths` (issue #8986) is the one field that shapes the report rather
+than the run: `true` rewrites the returned report's host paths to a committable
+form and adds `portable_paths: true`; absent or `false` leaves the report
+unchanged. Any value that is not a boolean is an application error (exit `1`).
+See "Engine" → `"klayout"` → "Pinning the KLayout application".
 
 An unknown top-level field is an application error (exit `1`), not a silently
 ignored one — a typo'd field would otherwise drop an input the caller
@@ -1052,17 +1076,55 @@ absolute tool path is exactly what `klt env-provenance lint-envelope` flags,
 so an envelope or listing carrying a PATH-resolved `environment.klayout_binary`
 reports one finding under an empty allow-list, and `klt env-provenance scan`
 classes the same value as a `home-path` disclosure when the KLayout install
-lives under `$HOME`. The remedy is to scrub before committing — rewrite the
-field with `scrub_payload` per [`env-provenance.md`](env-provenance.md) →
-"Redacting a foreign payload: `scrub_payload`" — not to reach for
-`lint-envelope --allow-prefix`: this repo's own CI lint keeps an empty
-allow-list on purpose ("the tree passes today with an EMPTY allow-list, and
-that is the property worth keeping", `.github/workflows/ci.yml`), and
-`--allow-prefix` suits only a consumer whose CI does not defend that
-property. The bare-name recording (`klayout`, nothing on `PATH` resolved)
-is not a finding, and neither is the digest: a hex string is not a path, so
-`lint-envelope`/`scan` leave `klayout_binary_sha256` alone and `scrub_payload`
-carries it through unchanged.
+lives under `$HOME`. A default `--engine klayout` report carries a second
+one: a deck packaged with klt (`asap7.drc`) is recorded in `deck` as the
+absolute path of the install that holds it — only a deck inside the resolved
+PDK root is tokenised.
+
+**Committing a run report: `--portable-paths`** (issue #8986). The opt-in
+`portable_paths` that `klt lvs` and `klt place-and-route` honour, passed as
+the flag or as the request field, rewrites the *returned* report only — the
+deck still runs on the real paths — so the envelope lints clean with no
+`--allow-prefix`:
+
+| Field | Default | With `portable_paths: true` |
+| ----- | ----- | ----- |
+| `environment.klayout_binary` | the absolute path of the binary that ran | its basename; `klayout_binary_sha256` is unchanged beside it, so the build is still identified |
+| `deck`, a deck packaged with klt | the install's absolute path | `klayout_tools/decks/<name>` |
+| `deck`, inside the resolved PDK root | `$PDK_ROOT/<relative>` (issue #8493) | unchanged |
+| `deck`, any other absolute path | that path | relative to the layout's repository when inside it, else the basename |
+| `native_deck.deck_file`, `deck_artifacts.dir`, the `--engine both` envelope's own `file` | as emitted | the same string forms as `deck` — the response schema types each one `string` |
+| every other absolute path (`negative_control.file`, `provenance.waivers.file`, paths embedded in `deck_output` or `engine_deck_errors`) | as emitted | the `{path, scope}` envelope, a `$PDK_ROOT/<relative>` token or `<external>` in text — the forms `klt lvs` writes |
+
+The report also gains `portable_paths: true`. With the field absent or
+`false` nothing changes: no new key, no changed value. The string leaves
+stay strings because `klt drc --check` reads `deck` as one and the response
+schema types the others `string` — a packaged deck's reference resolves
+through the existing `provenance.deck.name` fallback on any install
+(issue #5709), a repo-relative deck from the repository root, and any other
+deck with `--deck-file` (see "`--check` / `--rerun`"). The rewritten
+envelopes still resolve: `--check` and `--check --rerun` place a
+`negative_control.file` or `provenance.waivers.file` envelope against the
+committed report's own repository, exactly as `file`, and full mode rewrites
+its own fresh report the same way before diffing. One subtree is left
+verbatim: `provenance.deck.options`, the `--deck-var` values, is an *input*
+echo that `--rerun` replays byte for byte, so a deck variable carrying a host
+path stays a finding to fix in the request rather than a silently altered
+deck global.
+
+For everything the flag does not reach — a report written before it, a
+`--list-rule-categories` listing, a payload klt did not produce — the remedy
+is to scrub before committing: rewrite the field with `scrub_payload` per
+[`env-provenance.md`](env-provenance.md) → "Redacting a foreign payload:
+`scrub_payload`". Not `lint-envelope --allow-prefix`: this repo's own CI
+lint keeps an empty allow-list on purpose ("the tree passes today with an
+EMPTY allow-list, and that is the property worth keeping",
+`.github/workflows/ci.yml`), and `--allow-prefix` suits only a consumer
+whose CI does not defend that property. The bare-name recording (`klayout`,
+nothing on `PATH` resolved) is not a finding, and neither is the digest: a
+hex string is not a path, so `lint-envelope`/`scan` leave
+`klayout_binary_sha256` alone and `scrub_payload` carries it through
+unchanged.
 
 **Reproducibility: the marker set is not a function of the input (issue
 #8141).** A marker count from `--engine klayout` is treated as a result of
@@ -5125,7 +5187,7 @@ On a run with findings:
 | ----------------- | ------------------------ | ------------------------------------------------------------------------ |
 | `schema_version`  | integer                  | Version of this command's JSON shape (`3`; per-command).       |
 | `file`            | object                   | The input layout this run read and hashed, as the committable `{"path", "scope"}` envelope (issue #2659, `schema_version` 3 — it was the raw input path string through `schema_version` 2): `scope: "repo"` with a repo-relative POSIX `path` when the layout lives inside the repo the invocation resolved, `{"path": null, "scope": "external"}` when it does not. The producing host's absolute path is never echoed. This is the field `provenance.input.content_hash` covers, so it is also the one a consumer re-hashes to verify that hash against the artifact rather than against another claim — `klt signoff --manifest`'s `input_verified` gate resolves `scope: "repo"` against the repo root of the *evidence file's* own location, which is what lets a committed `klt drc` envelope be re-verified from any clone instead of only on the machine that wrote it. Same shape `klt sim`'s `netlist` and `klt pex`'s `layout` carry (issue #1261); see [`docs/json-contract.md`](../json-contract.md)'s "Path fields: envelope vs. plain string". |
-| `deck`            | string                   | `--engine curated`: the deck name used (`"sky130"` or `"gf180mcu"`). `--engine klayout`: the resolved/given deck script's own path (no separate short name exists for an arbitrary PDK-native script) -- since issue #8493 written as the `"$PDK_ROOT/<relative>"` token when the script sits inside the resolved PDK root (`--pdk-root`, `$PDK_ROOT`, or the install the deck was found in), so a committed report does not move with the PDK's mount point; `native_deck.deck_file` follows the same rule, and a script outside the root (a `--deck-file` elsewhere) stays absolute. Same field type, no `schema_version` bump; `--check` places the token again ("--check"). |
+| `deck`            | string                   | `--engine curated`: the deck name used (`"sky130"` or `"gf180mcu"`). `--engine klayout`: the resolved/given deck script's own path (no separate short name exists for an arbitrary PDK-native script) -- since issue #8493 written as the `"$PDK_ROOT/<relative>"` token when the script sits inside the resolved PDK root (`--pdk-root`, `$PDK_ROOT`, or the install the deck was found in), so a committed report does not move with the PDK's mount point; `native_deck.deck_file` follows the same rule, and a script outside the root (a `--deck-file` elsewhere) stays absolute. Same field type, no `schema_version` bump; `--check` places the token again ("--check"). With `--portable-paths` (issue #8986) an absolute path is instead written as `klayout_tools/decks/<name>` for a deck packaged with klt, a repo-relative path for a deck inside the layout's repository, or the basename -- still a string, read exactly as before. |
 | `top`             | string                   | Present only when `--top` named the cell to check (issue #7000): the exact requested top-cell name, recorded verbatim — including on a single-top stream — so `klt drc --check --rerun` replays the recorded scope for either engine. Absent on an unscoped run, so a default run's report is unchanged; a report without it reruns with the engine's default scope (see "Full mode (`--rerun`)" below). |
 | `engine`          | string                   | Present only for `--engine klayout` (always `"klayout"`) — purely additive; the curated engine's own output carries no `engine` key at all, unchanged since it was the sole engine until issue #565. |
 | `engine_deck_errors` | object                | Present only on an `--engine klayout` run that tolerated a failed deck run via `--allow-deck-errors` (issue #1941): `{"exit_status": <int>, "error_lines": [<klayout's own `ERROR` lines>]}`. Omitted entirely otherwise (including on every run that predates the flag being passed), so an ordinary payload is unchanged. Its presence means the deck may have aborted part-way through and the `status`/`violation_count` below cover only the rules that ran before the abort — see "Engine" → `"klayout"`. |
@@ -5142,6 +5204,7 @@ On a run with findings:
 | `source_cell_rollup` | array\<object\> | Issue #4520. Sorted `{source_cell, rule, count, waived_count}` rows (`source_cell: null` last = unattributed): kept markers in `count`, waived ones in `waived_count`. Curated engine only: `--engine klayout` never emits it, even when its findings carry `source_cell`/`source_path` (and `--waivers` is refused there). On the curated engine, present only when some finding has a `source_cell` or on a `--waivers` run; absent for a flat layout, so a default report is unchanged. |
 | `runset_correspondence` | array\<object\> | Issue #4520. For each rule that produced a finding and carries a note (sg13g2 `nwell.enclosing.pactiv.1`, whose NW.c runset counterpart measures against `NWell_Nsram` -- NWell outside the 25/0 SRAM marker -- while this deck measures against plain NWell; its `SVaricap` carve-out *is* modelled (issue #5442, see Coverage); sg13cmos5l `nwell.space.2`, `nwell.enclosing.pactiv*.1`, `nwell.space.nactiv.1`; the NW.c/NW.d rules `nwell.enclosing.pactiv.1` and `nwell.space.nactiv.1` note that the runset exempts NWell inside SRAM marker layer 25/0 via `NWell_Nsram`, while NW.c1 does not): `{rule, implemented_by_pdk_runset, runset_file, pdk_revision, note}`. `pdk_revision` is the PDK commit the deck was read against (the `ihp-sg13cmos5l` commit for sg13cmos5l, the ihp-sg13g2 v0.3.0 commit for sg13g2). The PDK's NWell table (`5_1_nwell.drc`) runs only NW.b, NW.b1, NW.f1, NW.f1.digibnd; NW.c/c1/d live in the optional `sg13cmos5l_maximal.drc`. Absent when no noted rule fired. |
 | `rule_selection`  | object                   | Present only on a `--rules` run (issue #2768): `{"selectors", "selected", "omitted", "deck_rule_count", "subset"}`, relative to the full registered deck — see "Rule listing and selection" above. Absent otherwise, so a default run's report is unchanged. |
+| `portable_paths` | boolean | Present only on a `--portable-paths` / `request.portable_paths: true` run (issue #8986), always `true`: the report's host paths were rewritten to a committable form -- `environment.klayout_binary` is the binary's basename, `deck` a packaged-deck reference, a repo-relative path or a basename (the other string-typed path fields likewise), and every other absolute path a `{"path", "scope"}` envelope or `"$PDK_ROOT/<relative>"` token (see "Pinning the KLayout application"). It is also what tells `klt drc --check --rerun` to rewrite its own fresh report the same way before diffing. Absent otherwise, so a default run's report is byte-identical. |
 | `provenance`      | object                   | Shared reproducibility block (`klt_version`, `klayout_version`, `pdk`, `deck`, `input`) defined once in [`docs/json-contract.md`](../json-contract.md). `pdk` (issue #1901) is `{"name": ..., "source": ..., "version": ...}` when `--pdk` and/or `--pdk-root` was given (resolved via the same lookup `klt pdk find`/`klt sta`/`klt extract` use — this holds for both `--engine curated` and `--engine klayout`, in addition to `--engine klayout`'s own separate use of `--pdk`/`--pdk-root` to resolve the native deck script when `--deck-file` is omitted), else `null`; an unresolvable `--pdk`/`--pdk-root` fails the run the same as any other application error (exit 1), it does not silently fall back to `null`. `deck` pins the selected rule deck by name and `sha256:` content hash, plus a `released` tri-state signal (issue #1193) for whether that exact hash ships in any released `klayout-tools` version — `false` (non-fatal) flags a report generated against an unreleased/dev-edited deck, `null` when the answer can't be determined (e.g. the generated deck history table is missing); `input` pins the input layout file (`path`) by `sha256:` content hash. A deck hash is stable only per package version; to re-run under a previously pinned deck see [`deck.md`](deck.md#reproducing-a-run-under-a-pinned-deck). A `--waivers` run additionally carries `waivers` (issue #3483): `{"file", "content_hash"}` pinning the waiver file by `sha256:` hash. When `--engine klayout` was run with one or more `--deck-var NAME=VALUE` flags (issue #1302), `deck` additionally carries an `options` key (issue #1306) recording that mapping (e.g. `{"feol": "true"}`), so a committed report records which `--deck-var` configuration produced it — omitted entirely when no `--deck-var` was given. `klt drc` additionally carries `klayout_version_mismatch` (issue #1490, `true`\|`false`): whether the resolved `klayout_version` differs from the version this `klayout-tools` build/commit was tested against (`klt version --format json`'s `klayout_version_expected`) — see [`../json-contract.md`](../json-contract.md)'s "Pinning the KLayout engine version". `klayout_version_mismatch: true` is informational: the rule evaluation and the verdict are not changed by it, but report details that depend on the engine build (the deck content hash, `rules_skipped`, category counts) may differ from a run on the tested version. Re-run on the tested version (`klt version`) to reproduce a report exactly. `klayout_version` names the engine that actually ran (issue #5660): for `--engine klayout` it is the standalone application's own `-v` version — probed once per run even without `--min-klayout-version`, `null` when unresolvable and no floor was declared — and the pip wheel's version is recorded beside it as the additive `klayout_module_version`; for `--engine curated` it remains `klayout.__version__` (the wheel is the engine there). |
 
 ### `metrics` object
@@ -5656,12 +5719,12 @@ klt drc --check design.drc.json --rerun           # full mode
 
 `--check` takes no `--deck`/`--top`/`--engine`: the deck and engine are
 always read from `<report.json>` itself, and so is the input path unless you
-pass the positional `<file>` (below). `-o/--output`, `--waivers`, `--tile` and
-`--rules` are clean exit-1 errors (the report's own recorded values are
-replayed). The honoured overrides are the positional `<file>` (input),
-`--deck-file` (deck), `--pdk-root` in either mode (it places a recorded
-`$PDK_ROOT/` deck token first, below) and — full mode only — `--pdk` (PDK
-selection, below).
+pass the positional `<file>` (below). `-o/--output`, `--portable-paths`,
+`--waivers`, `--tile` and `--rules` are clean exit-1 errors (the report's own
+recorded values are replayed). The honoured overrides are the positional
+`<file>` (input), `--deck-file` (deck), `--pdk-root` in either mode (it places
+a recorded `$PDK_ROOT/` deck token first, below) and — full mode only — `--pdk`
+(PDK selection, below).
 
 **Deck resolution order (issue #5709)**, shared by `--check`, `--check
 --rerun` and both sides of an `--engine both` report: (1) `--deck-file
@@ -5697,6 +5760,22 @@ A token no root can place is the `deck_not_found` case above with `recorded`
 holding the token; reports written before #8493 carry the producing host's
 absolute path and keep verifying exactly as before (a `--rerun` of one reports
 the two rewritten leaves as drift, since the fresh report writes the token).
+
+**A portable report verifies in both modes (issue #8986).** A report written
+with `--portable-paths` carries `portable_paths: true` and its `deck` as
+`klayout_tools/decks/<name>` (a deck packaged with klt), a repo-relative path,
+or a basename. Cheap mode resolves a packaged deck through step (3) on any
+install; a repo-relative deck is looked up from the current working directory
+like any relative path, so run from the repository root or pass `--deck-file`.
+Both modes resolve a `negative_control.file` or `provenance.waivers.file`
+envelope against this report's own repository, exactly as `file`. Cheap mode
+re-hashes the waivers file it resolves, and reports one it cannot place as
+drift on `provenance.waivers.content_hash`; full mode refuses an envelope
+with `scope: "external"` by name (no path was recorded to replay) rather
+than rerunning without the recorded control or waivers. Full mode also
+rewrites its own fresh report the same way before diffing, so the rewritten
+fields are compared like with like instead of reported as drift for differing
+in form.
 
 **A missing input is named, not a bare `actual: null` (issue #6466).** When
 the report's echoed `file` (or the positional `<file>` override) resolves to a

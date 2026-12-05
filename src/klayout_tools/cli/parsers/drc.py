@@ -358,6 +358,24 @@ def add_drc_parser(
             "report. Default: unlimited. See docs/cli/drc.md"
         ),
     )
+    drc_parser.add_argument(
+        "--portable-paths",
+        action="store_true",
+        help=(
+            "rewrite the report's host paths to a committable form (issue "
+            "#8986, mirroring `klt lvs`/`klt place-and-route`): "
+            "environment.klayout_binary becomes its basename, a packaged deck "
+            "is referenced as klayout_tools/decks/<name>, and every other "
+            "absolute path becomes a {path, scope} envelope, a $PDK_ROOT/ "
+            "token or a repo-relative string. The report gains "
+            "portable_paths: true and passes `klt "
+            "env-provenance lint-envelope` with an empty allow-list; --check "
+            "and --check --rerun still verify it. Default off: the report is "
+            "unchanged. Fresh runs only -- refused with --check, --list-rules "
+            "and --list-rule-categories. Request field: portable_paths. See "
+            "docs/cli/drc.md, 'Pinning the KLayout application'"
+        ),
+    )
     _add_format_arg(drc_parser)
     _record_request_argv_flags(
         drc_parser,
