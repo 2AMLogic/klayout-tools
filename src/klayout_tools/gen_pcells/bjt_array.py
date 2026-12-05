@@ -38,6 +38,7 @@ def _build_bjt_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
     import klayout.db as kdb
 
     from klayout_tools.gen import (
+        WELL_ENCLOSURE_MARGIN_UM,
         _bjt_array_layout,
         _clamp_cut_boxes,
         _insert_bjt_unit_implants,
@@ -90,6 +91,7 @@ def _build_bjt_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         unit_base_implant_layer: kdb.LayerInfo
         unit_emitter_implant_layer: kdb.LayerInfo
         unit_implant_margin_um: float
+        well_margin_um: float
         well_layer: kdb.LayerInfo
         well_present: bool
 
@@ -234,6 +236,16 @@ def _build_bjt_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 hidden=True,
             )
             self.param(
+                "well_margin_um",
+                self.TypeDouble,
+                "Harness-resolved margin the shared base well extends beyond the "
+                "units' bounding box -- the whole of the well's enclosure of the "
+                "base-tie tap pads, which sit flush with that box (only used when "
+                "well_present)",
+                default=WELL_ENCLOSURE_MARGIN_UM,
+                hidden=True,
+            )
+            self.param(
                 "dummy_layer",
                 self.TypeLayer,
                 "PDK dummy-device marker drawing layer, covering each dummy "
@@ -264,6 +276,7 @@ def _build_bjt_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 self.ring_gap_um,
                 self.ring_gap_offset_um,
                 self.unit_implant_margin_um,
+                self.well_margin_um,
             )
             unit_boxes = info["unit"]["boxes_um"]
             all_cells = info["cells"] + info["dummy_cells"]

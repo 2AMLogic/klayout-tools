@@ -2413,7 +2413,8 @@ def _bjt_layer_params(
 
     Also resolves ``dummy_layer``/``dummy_present`` (issue #491), the same
     optional PDK dummy-device marker :func:`_device_layer_params` resolves --
-    see that function's docstring.
+    see that function's docstring, and ``well_margin_um``: the shared base well's
+    margin past the units, the n-tap ring's own (:func:`_ring_well_margin_um`, #9050).
 
     Also resolves ``ring_implant_layer``/``ring_implant_present`` (issue
     #1580, :func:`_ring_tap_implant_layer`) for the collector ring's own
@@ -2432,8 +2433,7 @@ def _bjt_layer_params(
     (issue #3587, once ``comp.coverage.1`` / ``DF.12`` started flagging bare
     ``Comp``): a P+ implant over each emitter pad and an N+ implant over each
     base-tie pad, resolved as ``unit_emitter_implant_layer``,
-    ``unit_base_implant_layer`` and ``unit_implant_margin_um`` (``0.0`` = none
-    drawn).
+    ``unit_base_implant_layer`` and ``unit_implant_margin_um`` (``0.0`` = none drawn).
     """
     import klayout.db as kdb
 
@@ -2445,7 +2445,6 @@ def _bjt_layer_params(
     ring_implant = _ring_tap_implant_layer(family, well_tie=False)
     emitter_implant = _role_layer_info(family, "pplus")
     base_implant = _role_layer_info(family, "nplus")
-    unit_implant_margin = _bjt_unit_implant_margin_um(family)
     return {
         "active_layer": _role_layer_info(family, "active"),
         "contact_layer": _role_layer_info(family, "contact"),
@@ -2468,7 +2467,8 @@ def _bjt_layer_params(
         "unit_base_implant_layer": (
             base_implant if base_implant is not None else kdb.LayerInfo(0, 0)
         ),
-        "unit_implant_margin_um": unit_implant_margin,
+        "unit_implant_margin_um": _bjt_unit_implant_margin_um(family),
+        "well_margin_um": _ring_well_margin_um(family),
         "bjt_mark_layer": mark if mark is not None else kdb.LayerInfo(0, 0),
         "bjt_mark_present": mark is not None,
         "ring_implant_layer": (

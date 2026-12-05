@@ -30,6 +30,8 @@ _HIDDEN_PARAM_CASES = [
     ("cap_array", "cap_top_via_metal_min_w_um"),
     # The gf180mcuD separate-plate bank's landing-metal floors (#8882).
     ("cap_array", "cap_bank_metal_min_w_um"),
+    # ``bjt_array``'s shared base-well margin (#9050).
+    ("bjt_array", "well_margin_um"),
     # ``res_array``'s internal geometry knobs.
     ("res_array", "res_contact_space_um"),  # #3000
     ("res_array", "res_head_len_um"),  # #5704
