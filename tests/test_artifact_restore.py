@@ -39,12 +39,13 @@ PRODUCER = {"tool": "klt", "version": "0", "loom.repo": REPO, "commit": None}
 RUN1 = "sim/run1/report.json"
 SUMMARY = "sim/run1/summary.json"
 RUN2 = "sim/run2/report.json"
-FILES = {
+FILES: dict[str | None, bytes] = {
     RUN1: b'{"run": 1}\n',
     SUMMARY: b'{"worst": -86.4}\n',
     RUN2: b'{"run": 2, "x": [1, 2, 3]}\n',
 }
 ORPHAN = b'{"orphan": true}\n'
+BYTES = {**FILES, None: ORPHAN}
 
 
 def _entry(name: str | None, data: bytes, objects: dict[str, bytes]) -> dict[str, Any]:
@@ -73,7 +74,7 @@ def _manifest(tmp_path: Path, files=FILES, objects=None) -> Path:
 
 def _row(name: str | None, status: str, out: Path) -> dict[str, Any]:
     """The report row ``--format json`` gives that entry."""
-    data = {**FILES, None: ORPHAN}[name]
+    data = BYTES[name]
     return {
         "sha256": _sha(data),
         "name": name,
