@@ -279,22 +279,14 @@ def test_every_passive_call_agrees_with_its_native_control(
     assert _folded(source) == _folded(calls["device_census"]["reference"])
 
 
-# ``rhigh`` is absent: its control also carries a hand-written ``sg13_lv_nmos``
-# ``M`` card, a different input shape the curated deck still renames ``nfet``
-# (issue #8983).
-_PASSIVES_WITH_THE_REFERENCE_DECK = [p for p in _PASSIVES if p[1] != "rhigh"]
-
-
-@pytest.mark.parametrize(
-    ("group", "name"),
-    _PASSIVES_WITH_THE_REFERENCE_DECK,
-    ids=[n for _, n in _PASSIVES_WITH_THE_REFERENCE_DECK],
-)
+@pytest.mark.parametrize(("group", "name"), _PASSIVES, ids=[n for _, n in _PASSIVES])
 def test_passive_calls_pair_with_the_curated_reference_deck(
     pdk_lvs, tmp_path, group, name
 ):
     # Issue #8981: the documented request shape sets ``reference.deck``. The
     # native cards used to be rewritten behind it, and the capacitor purged.
+    # Issue #8983: ``rhigh``'s control also carries a hand-written
+    # ``sg13_lv_nmos`` ``M`` card, which the deck used to rename ``nfet``.
     gds, cdl = _unit_control(pdk_lvs, tmp_path, group, name)
     native = _lvs(pdk_lvs, tmp_path, gds, cdl)
     calls = _lvs(

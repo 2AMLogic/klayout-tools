@@ -113,23 +113,18 @@ def _drop_capacitor_placeholder(text: str, placeholder_classes: dict[str, str]) 
 _SG13G2_RF_CARDS = {"INDUCTOR", "SG13_HV_SVARICAP"}
 
 
-def _sg13g2_rf_card(tokens: list[str], positional: list[str]) -> str:
-    name = positional[-1]
-    prefix, count = PASSIVE_CARD_SHAPES[name.upper()]
-    terminals = len(positional) - 1
-    if terminals != count:
-        raise LvsError(f"SG13G2 {name} requires {count} terminals, got {terminals}")
-    return " ".join(
-        [prefix + tokens[0][1:], *(t for t in tokens[1:] if t.lower() != "params:")]
-    )
-
-
 def _sg13g2_reference_cards(
     text: str, source: str, binding: Any, explicit: frozenset[str]
 ) -> tuple[str, set[int]]:
-    """Write native element cards and preserve hierarchical or unresolved X calls."""
+    """Write native element cards and preserve hierarchical or unresolved X calls
+    and the ``M``/``C``/``R`` cards already native in the source."""
     from ._spice_text import fold_spice_continuations
-    from .lvs_runset_sg13g2_cards import native_card, native_primitive_names
+    from .lvs_runset_sg13g2_cards import (
+        native_card,
+        native_primitive_names,
+        native_source_cards,
+        rf_card,
+    )
     from .netlist_normalize import binding_known, split_params, tokenize
     from .netlist_normalize_scan import recovery_subckt_names
 
@@ -162,7 +157,7 @@ def _sg13g2_reference_cards(
                 kept.add(i)
                 continue
             card = (
-                _sg13g2_rf_card(tokens, positional)
+                rf_card(tokens, positional)
                 if model in _SG13G2_RF_CARDS
                 else native_card(tokens, positional, params)
             )
@@ -170,7 +165,7 @@ def _sg13g2_reference_cards(
                 lines[i] = card
             # The card or the unconverted call is kept as written (#8981).
             kept.add(i)
-    return "\n".join(lines), kept
+    return "\n".join(lines), kept | native_source_cards(lines, explicit)
 
 
 def _protect_passthrough_calls(
