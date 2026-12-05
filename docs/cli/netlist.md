@@ -920,7 +920,7 @@ never an absent key, in either backend.
 | `rcfile_pdk_root` | string \| null | PDK root the `--rcfile` statically declares; `null` if none/computed/no rcfile. |
 | `consistent` | boolean \| null | Whether `rcfile_pdk_root` matches `root`; `null` when there is nothing to compare. |
 | `warning` | string \| null | Mismatch explanation when `consistent` is `false`. |
-| `ambiguity_warning` | string \| null | `klt pdk`'s multiple-installs warning, when applicable. |
+| `ambiguity_warning` | string \| null | `klt pdk`'s multiple-installs warning, when applicable. Paths it names under the user's home directory use the `~` form (`~/.volare`), not the expanded path — unlike `root` above, which stays absolute (issue #8975). |
 | `variant_established` | boolean | `false` when the variant was defaulted, not selected (no `--pdk`/`$PDK` and the root holds more than one) — the record's `pdk_variant` is then `null`. Additive (issue #5639). |
 | `unestablished_warning` | object \| null | The `pdk_variant_unestablished` entry also carried in `payload.warnings`; `null` when the variant was established. Additive (issue #5639). |
 
