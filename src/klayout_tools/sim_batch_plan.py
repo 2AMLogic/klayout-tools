@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import math
 from typing import Any
 
 from .remote_transport import CommandRunner
@@ -30,6 +31,19 @@ def deck_serial_worst_s(units: list[dict[str, Any]]) -> float:
     (``sim_decks._prepare_decks_batch``), the attach path and the
     ``--batch-set`` preflight (issue #5337), so they cannot drift."""
     return sum(unit["timeout_s"] for unit in units)
+
+
+def deck_job_timeout_s(config: BatchConfig, serial_worst_s: float) -> int:
+    """``job.json``'s ``timeout_seconds`` for a deck list's one batch job
+    (issue #8993): the caller's stated ``batch.job_timeout_s`` (issue #5544)
+    when given, else the fully-serial worst case plus ``klt`` startup slack.
+    The stated bound is the one :func:`plan_deck_job` assesses and the
+    default poll budget waits for, so the wall the harness kills the job at
+    is the wall ``job_ceiling.job_bound_s`` reports; unset, this is the
+    serial bound exactly as before."""
+    if config.job_timeout_s is not None:
+        return int(math.ceil(config.job_timeout_s))
+    return int(math.ceil(serial_worst_s)) + 120
 
 
 def plan_batch_job(

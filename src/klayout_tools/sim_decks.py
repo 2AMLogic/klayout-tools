@@ -72,7 +72,6 @@ Tests patch ``RemoteLauncher`` and the ``remote_transport``/
 from __future__ import annotations
 
 import json
-import math
 import os
 import shutil
 import subprocess
@@ -1760,7 +1759,7 @@ def _prepare_decks_batch(
 ) -> tuple[sim_batch.BatchConfig, sim_batch.BatchJobSpec, dict[str, Any]]:
     """Resolve the batch config and the ``--batch-set`` deck ceiling assessment (the
     issue #8243 one: enforced or warned here as there, returned for the report), then
-    build the one job spec before any S3 write -- every unit in series, plus slack."""
+    build the job spec before any S3 write: serial plus slack, or a stated bound."""
     serial_worst_s = sim_batch_plan.deck_serial_worst_s(worker_request[DECKS_FIELD])
     config = sim_batch.resolve_batch_config(
         request, corner_count=1, timeout_s=serial_worst_s
@@ -1777,7 +1776,7 @@ def _prepare_decks_batch(
         pdk_variant=(request.get("models") or {}).get("pdk"),
         pdk_root=(request.get("models") or {}).get("pdk_root"),
         cores_per_job=ASSUMED_THREADS_PER_CORNER,
-        timeout_seconds=int(math.ceil(serial_worst_s)) + 120,
+        timeout_seconds=sim_batch_plan.deck_job_timeout_s(config, serial_worst_s),
         max_launch_attempts=config.max_launch_attempts,
         inputs=(
             *(
