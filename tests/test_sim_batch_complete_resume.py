@@ -167,16 +167,18 @@ def test_completed_run_is_rereported_offline_with_nothing_submitted(
     assert (artifacts / sim_batch_complete.COMPLETE_FILENAME).exists()
 
 
+@pytest.mark.parametrize("first_resume", [False, True], ids=["fresh", "resumable"])
 def test_completed_run_is_rereported_under_a_batch_host_default(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, first_resume
 ):
     """Issue #8915: with only `$KLT_SIM_BACKEND=batch` selecting the backend,
     the completion record keeps the resume on `batch` -- the finished run is
     re-reported with nothing submitted, never re-run on the submitting host.
-    The first run carries no `--resume`: with nothing to resume yet, that
-    flag alone still steps a host default back to `local`."""
+    The first run goes to the fleet whether or not it carries `--resume`: a
+    first run with nothing to resume is a fresh dispatch (issue #8949), so a
+    sweep can opt in up front and still be re-reported from the record."""
     fleet, path, artifacts, first = _complete_run(
-        tmp_path, monkeypatch, host_default=True, resume=False
+        tmp_path, monkeypatch, host_default=True, resume=first_resume
     )
     launches = fleet.launches()
     fleet.uploads.clear()

@@ -229,7 +229,7 @@ def _mark_map_collected(
 def harvest_resume_shards(
     *,
     artifacts_dir: str,
-    config: sim_batch.BatchConfig,
+    config: sim_batch.BatchConfig | None = None,
     corner_points: list[sim_batch.CornerPoint],
     request: dict[str, Any],
     netlist_path: str,
@@ -268,6 +268,10 @@ def harvest_resume_shards(
     if loaded is None:
         return [], None, None
     document, entries, hosts = loaded
+    if config is None:
+        config = sim_batch.resolve_batch_config(
+            request, corner_count=len(corner_points), timeout_s=timeout_s
+        )
     by_id = {point.corner_id: point for point in corner_points}
     recovered = sim_batch_shard_map.recover_legacy_units(entries, corner_points, hosts)
     corners_out: list[dict[str, Any]] = []
@@ -345,12 +349,8 @@ def harvest_resume_shard_map(
     ``checkpoint.json`` -- is what makes ``environment.remote.resumable:
     true`` satisfiable by ``--resume`` alone.
     """
-    config = sim_batch.resolve_batch_config(
-        request, corner_count=len(corner_points), timeout_s=timeout_s
-    )
     corners, engine_version, environment = harvest_resume_shards(
         artifacts_dir=artifacts_dir,
-        config=config,
         corner_points=corner_points,
         request=request,
         netlist_path=netlist_path,

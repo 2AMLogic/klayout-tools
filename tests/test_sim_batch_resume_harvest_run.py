@@ -64,7 +64,8 @@ def _harvest_run_fixture(
 
     `host_default` (issue #8915) leaves the request with no `backend` field,
     so only `$KLT_SIM_BACKEND=batch` selects the backend on both runs, and
-    swaps the `local` backend for a guard, so no corner runs on this host."""
+    swaps the `local` backend for a guard, so no corner runs on this host.
+    `run(outdir=...)` sends one run to another output directory."""
     runner = _FakeRunner()
     runner.default = fake_completed(_status("done"))
     _install_fake_batch_transport(monkeypatch, runner=runner)
@@ -116,9 +117,9 @@ def _harvest_run_fixture(
     path = _write_request(tmp_path, request)
     artifacts = tmp_path / "artifacts"
 
-    def run(**kwargs):
+    def run(outdir=None, **kwargs):
         return sim.run_sim(
-            str(path), artifacts_dir=str(artifacts), hosts=hosts, **kwargs
+            str(path), artifacts_dir=str(outdir or artifacts), hosts=hosts, **kwargs
         )
 
     return runner, run, submitted, artifacts
@@ -342,7 +343,9 @@ def test_checkpoint_only_resume_stays_local_under_a_batch_host_default(
     """Issue #8915's control: only retained *batch* state selects the batch
     recovery path. An output directory that holds a local checkpoint and no
     shard map, receipt or completion record resumes on this host, where its
-    checkpointed corners were computed."""
+    checkpointed corners were computed. The setup run names `local` itself:
+    with nothing to resume yet, `options.resume` alone goes to `batch`
+    (issue #8949)."""
     monkeypatch.setenv(sim.BACKEND_ENV, "batch")
     monkeypatch.setitem(sim._BACKENDS, "batch", _must_not_dispatch("batch"))
     _write_body(tmp_path)
@@ -369,7 +372,7 @@ def test_checkpoint_only_resume_stays_local_under_a_batch_host_default(
 
     monkeypatch.setattr(sim.subprocess, "run", timed_run)
     artifacts = tmp_path / "artifacts"
-    first = sim.run_sim(str(path), artifacts_dir=str(artifacts))
+    first = sim.run_sim(str(path), artifacts_dir=str(artifacts), backend="local")
     assert [c["status"] for c in first["corners"]] == ["pass", "error", "error"]
     assert [entry.name for entry in artifacts.iterdir()] == ["checkpoint.json"]
 
