@@ -11,6 +11,10 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ### 2026-12-04
 
+- **PR #8960**: fix: keep a host-default batch backend on a first --resume run
+- **Issue #8949** (closed): klt sim: a from-scratch --resume under KLT_SIM_BACKEND=batch still steps back to local
+- **PR #8958**: docs: condense run_sim docstring, fix request forms and deck ceiling
+- **Issue #8956** (closed): Shorten the run_sim docstring and correct its request forms and deck-list job ceiling
 - **Issue #8953** (closed): Share the default-plane routing attempt in route_bundle
 - **PR #8957**: refactor: dedupe route_bundle's default-plane leg attempt and retry
 - **Issue #8947** (closed): Reuse the staged netlist across batch simulation shards
