@@ -536,6 +536,7 @@
         "klayout_tools.gen_compose_layer_override",
         "klayout_tools.gen_compose_layer_rules",
         "klayout_tools.gen_compose_layer_suggest",
+        "klayout_tools.gen_compose_layer_suggest_closest",
         "klayout_tools.gen_compose_pad_conflicts",
         "klayout_tools.gen_compose_pad_notch",
         "klayout_tools.gen_compose_pad_ports",
