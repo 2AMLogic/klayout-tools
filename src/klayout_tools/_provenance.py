@@ -382,25 +382,25 @@ def yosys_version(binary: str = "yosys") -> str | None:
 
 def combined_content_hash(paths: list[str]) -> str | None:
     """A single ``sha256:``-prefixed digest covering every file in ``paths``
-    (order-independent -- sorted before hashing), for the multi-``sources``
-    case :func:`build_provenance`'s single-path ``input_path`` argument
-    cannot express on its own. ``None`` if any file cannot be hashed.
+    (order-independent -- the per-file digests are sorted, not the paths), for
+    the multi-``sources`` case :func:`build_provenance`'s single-path ``input_path``
+    argument cannot express on its own. ``None`` if any file cannot be hashed.
 
     The digest is computed over file *contents* only, independent of the
     paths themselves -- so the same set of file contents at different paths
-    (e.g. a copy in a different worktree) hashes identically. Shared by
-    ``equiv.py`` and ``synthesize.py`` (issue #1112 -- the two previously had
-    independently-copied implementations that produced different digests for
-    the same inputs, one mixing the path into the hash and one not; this is
-    the path-independent scheme both now use).
+    (e.g. a copy in a different worktree, issue #9036) hashes identically.
+    Shared by ``equiv.py`` and ``synthesize.py`` (issue #1112 -- the two
+    previously had independently-copied implementations that produced
+    different digests for the same inputs, one mixing the path into the hash
+    and one not; this is the path-independent scheme both now use).
     """
     digests = []
-    for path in sorted(paths):
+    for path in paths:
         digest = sha256_file(path)
         if digest is None:
             return None
         digests.append(digest)
-    combined = hashlib.sha256("".join(digests).encode("utf-8")).hexdigest()
+    combined = hashlib.sha256("".join(sorted(digests)).encode("utf-8")).hexdigest()
     return f"sha256:{combined}"
 
 
