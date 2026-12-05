@@ -40,36 +40,63 @@
 # diagnostics, and results in an "allow" decision to prevent infinite retry
 # loops in Claude Code.
 
-# Determine log directory relative to this script's location
+# This script's own location: only to source the shared libs alongside it
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd 2>/dev/null || echo ".")"
 
-# Runtime log directory (#7882) — identical resolution to
-# guard-destructive-generic.sh, deliberately kept in lockstep so both guards
-# always write to the same place. At runtime SCRIPT_DIR is the INSTALLED hook's
-# own dir (.loom/hooks/) and ../logs is .loom/logs; when the guard is invoked
-# directly from its SOURCE location (defaults/hooks/) the same expression would
-# resolve to defaults/logs, depositing runtime telemetry inside the VENDORED
-# tree that ships to every consumer repo and that
-# scripts/check-vendored-private-refs.sh scans. Redirect that case to the repo's
-# own .loom/logs. Pure parameter expansion (no subshells) — this runs on every
-# hook invocation.
-_LOOM_HOOK_PARENT="${SCRIPT_DIR%/*}"
-if [[ "${_LOOM_HOOK_PARENT##*/}" == "defaults" ]]; then
-    HOOK_LOG_DIR="${_LOOM_HOOK_PARENT%/*}/.loom/logs"
-else
-    HOOK_LOG_DIR="${SCRIPT_DIR}/../logs"
+# Runtime log directory (#7882, #16394) — identical resolution to
+# guard-destructive-generic.sh and guard-readonly-dirs.sh, deliberately kept
+# in lockstep so all three always write to the same place: the CONSUMER's
+# .loom/logs, never a path derived from this script's own location. Under the
+# linked install mode `.loom/hooks` is a symlink into a read-only host install,
+# so `${SCRIPT_DIR}/../logs` would be a write into the link root; and a
+# destination that depends on which copy of the script ran is how live
+# telemetry once landed in defaults/logs/ (#7882).
+#
+#   1. LOOM_PROJECT_ROOT  — set by hook-wiring.sh and the settings.json
+#                           launcher; already worktree-aware.
+#   2. CLAUDE_PROJECT_DIR — exported by Claude Code.
+#   3. neither            — HOOK_LOG_DIR stays empty here and is resolved by
+#                           _loom_hook_log_dir() on the first log write, so
+#                           no fork is paid before one is needed.
+#
+# Pure parameter expansion (no subshells) at this top level.
+HOOK_LOG_DIR=""
+if [[ -n "${LOOM_PROJECT_ROOT:-}" ]]; then
+    HOOK_LOG_DIR="$LOOM_PROJECT_ROOT/.loom/logs"
+elif [[ -n "${CLAUDE_PROJECT_DIR:-}" ]]; then
+    HOOK_LOG_DIR="$CLAUDE_PROJECT_DIR/.loom/logs"
 fi
 
-HOOK_ERROR_LOG="${HOOK_LOG_DIR}/hook-errors.log"
+# Resolve HOOK_LOG_DIR on first use when no env var named the consumer root.
+# `<common-dir>/..` is the MAIN checkout even from inside a linked worktree;
+# the substitution is emptiness-tested BEFORE the `cd` (an empty one would make
+# `cd /..` succeed at `/`). Never derives a path from SCRIPT_DIR. Returns 0.
+_loom_hook_log_dir() {
+    if [[ -z "$HOOK_LOG_DIR" ]]; then
+        local d=""
+        d="$(git rev-parse --git-common-dir 2>/dev/null)" || d=""
+        if [[ -n "$d" ]]; then
+            d="$(cd "$d/.." 2>/dev/null && pwd)" || d=""
+        fi
+        if [[ -n "$d" ]]; then
+            HOOK_LOG_DIR="$d/.loom/logs"
+        elif [[ -d "$PWD/.loom" ]]; then
+            HOOK_LOG_DIR="$PWD/.loom/logs"
+        else
+            HOOK_LOG_DIR="${HOME:-/tmp}/.loom/logs"
+        fi
+    fi
+    return 0
+}
 
 # Decision telemetry log (issue #3771 / #3898) — a SEPARATE JSONL file from
-# HOOK_ERROR_LOG, sharing the SAME schema + stable rule tags as
+# the hook error log, sharing the SAME schema + stable rule tags as
 # guard-destructive.sh so a single reader (#3772 / the standing per-trigger
 # review policy) aggregates BOTH guards' fires. Resolves to
 # .loom/logs/guard-decisions.log. LOOM_GUARD_DECISION_LOG_FILE overrides the
 # path (test seam / operator override). Off by default — see
 # decision_log_enabled() below.
-DECISION_LOG="${LOOM_GUARD_DECISION_LOG_FILE:-${HOOK_LOG_DIR}/guard-decisions.log}"
+DECISION_LOG="${LOOM_GUARD_DECISION_LOG_FILE:-}"
 
 # Shared config-tier resolver (#4063). Source defaults/scripts/lib/config-resolver.sh
 # so decision_log_enabled() below reads the full config tier chain through the
@@ -95,12 +122,22 @@ if [[ -f "$SCRIPT_DIR/../scripts/lib/installed-file-guard.sh" ]]; then
     source "$SCRIPT_DIR/../scripts/lib/installed-file-guard.sh" 2>/dev/null || true
 fi
 
+# Project-root resolver (#16397): $LOOM_PROJECT_ROOT, else the cwd's git root —
+# never SCRIPT_DIR/../.., which in a linked install is the Loom payload. Read by
+# the role-tool-policy check below for `--workspace`. Best-effort like the libs
+# above: with the lib absent the cwd stands in for the workspace.
+if [[ -f "$SCRIPT_DIR/../scripts/lib/repo-root.sh" ]]; then
+    # shellcheck source=/dev/null
+    source "$SCRIPT_DIR/../scripts/lib/repo-root.sh" 2>/dev/null || true
+fi
+
 # Log a diagnostic error message (best-effort, never fails the script)
 log_hook_error() {
     local msg="$1"
     # Ensure log directory exists
-    mkdir -p "$(dirname "$HOOK_ERROR_LOG")" 2>/dev/null || true
-    echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] [guard-loom-workflow] $msg" >> "$HOOK_ERROR_LOG" 2>/dev/null || true
+    _loom_hook_log_dir
+    mkdir -p "$HOOK_LOG_DIR" 2>/dev/null || true
+    echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] [guard-loom-workflow] $msg" >> "$HOOK_LOG_DIR/hook-errors.log" 2>/dev/null || true
 }
 
 # Redact the quoted VALUES of known text-carrying flags (--body, -m/--message,
@@ -115,17 +152,22 @@ strip_literal_text() {
     # a command substitution, so a `\`code span\`` in a --body value must not
     # veto redaction and leave a raw secret in the decision log. Duplicated
     # rather than shared because each function is its own awk program.
-    function has_live_subst(str,    i, c, bs) {
+    function has_live_subst(str,    i, c, bs, n, C) {
+        # Character access is by array: the one-true-awk makes every substr()
+        # walk the string, so substr(str, i, 1) per character is O(n^2) there
+        # while split() with an empty separator is one O(n) pass on every awk
+        # the fleet runs (#16267).
         bs = 0
-        for (i = 1; i <= length(str); i++) {
-            c = substr(str, i, 1)
+        n = split(str, C, "")
+        for (i = 1; i <= n; i++) {
+            c = C[i]
             if (c == "\\") {
                 bs++
                 continue
             }
             if (bs % 2 == 0) {
                 if (c == "`") return 1
-                if (c == "$" && substr(str, i + 1, 1) == "(") return 1
+                if (c == "$" && i < n && C[i + 1] == "(") return 1
             }
             bs = 0
         }
@@ -147,8 +189,9 @@ strip_literal_text() {
             matched = substr(s, RSTART, RLENGTH)
             s       = substr(s, RSTART + RLENGTH)
             qpos = 0
-            for (i = 1; i <= length(matched); i++) {
-                c = substr(matched, i, 1)
+            mn = split(matched, M, "")
+            for (i = 1; i <= mn; i++) {
+                c = M[i]
                 if (c == DQ || c == SQ) { qpos = i; break }
             }
             head  = substr(matched, 1, qpos)
@@ -704,17 +747,22 @@ mask_data_flag_values() {
     # must NOT trip this check (issue #7495, third recurrence of the
     # #5109/#6464/#6866 false-positive class). An EVEN number of preceding
     # backslashes (including zero) leaves the character live.
-    function has_live_subst(str,    i, c, bs) {
+    function has_live_subst(str,    i, c, bs, n, C) {
+        # Character access is by array: the one-true-awk makes every substr()
+        # walk the string, so substr(str, i, 1) per character is O(n^2) there
+        # while split() with an empty separator is one O(n) pass on every awk
+        # the fleet runs (#16267).
         bs = 0
-        for (i = 1; i <= length(str); i++) {
-            c = substr(str, i, 1)
+        n = split(str, C, "")
+        for (i = 1; i <= n; i++) {
+            c = C[i]
             if (c == "\\") {
                 bs++
                 continue
             }
             if (bs % 2 == 0) {
                 if (c == "`") return 1
-                if (c == "$" && substr(str, i + 1, 1) == "(") return 1
+                if (c == "$" && i < n && C[i + 1] == "(") return 1
             }
             bs = 0
         }
@@ -736,8 +784,9 @@ mask_data_flag_values() {
             matched = substr(s, RSTART, RLENGTH)
             s       = substr(s, RSTART + RLENGTH)
             qpos = 0
-            for (i = 1; i <= length(matched); i++) {
-                c = substr(matched, i, 1)
+            mn = split(matched, M, "")
+            for (i = 1; i <= mn; i++) {
+                c = M[i]
                 if (c == DQ || c == SQ) { qpos = i; break }
             }
             head  = substr(matched, 1, qpos)
@@ -817,17 +866,22 @@ mask_command_positional_args() {
     # EVEN number of preceding backslashes (including zero) leaves the
     # character genuinely live, which must still block masking so a real
     # substitution stays visible to the phrase check.
-    function has_live_subst(str,    i, c, bs) {
+    function has_live_subst(str,    i, c, bs, n, C) {
+        # Character access is by array: the one-true-awk makes every substr()
+        # walk the string, so substr(str, i, 1) per character is O(n^2) there
+        # while split() with an empty separator is one O(n) pass on every awk
+        # the fleet runs (#16267).
         bs = 0
-        for (i = 1; i <= length(str); i++) {
-            c = substr(str, i, 1)
+        n = split(str, C, "")
+        for (i = 1; i <= n; i++) {
+            c = C[i]
             if (c == "\\") {
                 bs++
                 continue
             }
             if (bs % 2 == 0) {
                 if (c == "`") return 1
-                if (c == "$" && substr(str, i + 1, 1) == "(") return 1
+                if (c == "$" && i < n && C[i + 1] == "(") return 1
             }
             bs = 0
         }
@@ -910,8 +964,10 @@ mask_command_positional_args() {
     # same fail-safe direction as everything else in this function -- but it is
     # still a false positive if it reaches ordinary narration, so both are
     # bounded (per-frame counter, per-body floor) rather than global latches.
-    function subst_depth_map(txt, respect_q, depth,    n, i, j, c, pc, nc, psp, nsub, bt, q, kind, savedq, casecnt, braceexp, popfloor, savedfloor, bodyend, npend, pend, dstart, dq, delim, k, sp, eol, lineend, nextstart, linetxt, found, p, lastend) {
-        n = length(txt)
+    function subst_depth_map(txt, respect_q, depth,    n, i, j, c, pc, nc, psp, nsub, bt, q, kind, savedq, casecnt, braceexp, popfloor, savedfloor, bodyend, npend, pend, dstart, dq, delim, k, sp, eol, lineend, nextstart, linetxt, found, p, lastend, C) {
+        # txt is walked by index into C, built once below: not substr(txt, i, 1)
+        # per character, which is O(n^2) on the one-true-awk (#16267).
+        n = split(txt, C, "")
         psp = 0      # paren-stack pointer
         nsub = 0     # SUB levels currently open on the stack
         bt = 0       # backtick substitution toggle (not paren-delimited)
@@ -929,7 +985,7 @@ mask_command_positional_args() {
                 popfloor = savedfloor
                 bodyend = 0
             }
-            c = substr(txt, i, 1)
+            c = C[i]
             # Backslash escapes the next character (never inside single quotes).
             if (c == "\\" && !(respect_q && q == SQ)) {
                 depth[i] = nsub + bt
@@ -956,26 +1012,26 @@ mask_command_positional_args() {
             # terminators are unbalanced `)`s; `esac` closes it. Both are
             # detected without consuming the character (fall through to the
             # default depth assignment below).
-            if (c == "c" && substr(txt, i, 4) == "case") {
-                nc = (i + 4 > n ? "" : substr(txt, i + 4, 1))
+            if (c == "c" && i + 3 <= n && (C[i] C[i + 1] C[i + 2] C[i + 3]) == "case") {
+                nc = (i + 4 > n ? "" : C[i + 4])
                 if (nc == "" || nc == " " || nc == "\t" || nc == "\n") {
                     j = i - 1
-                    while (j >= 1 && (substr(txt, j, 1) == " " || substr(txt, j, 1) == "\t")) { j-- }
-                    pc = (j < 1 ? "" : substr(txt, j, 1))
+                    while (j >= 1 && (C[j] == " " || C[j] == "\t")) { j-- }
+                    pc = (j < 1 ? "" : C[j])
                     if (pc == "" || pc == "\n" || pc == ";" || pc == "&" || pc == "|" || pc == "(" || pc == "`" || pc == "{") {
                         casecnt[psp]++
                     }
                 }
-            } else if (c == "e" && substr(txt, i, 4) == "esac") {
-                nc = (i + 4 > n ? "" : substr(txt, i + 4, 1))
-                pc = (i == 1 ? "" : substr(txt, i - 1, 1))
+            } else if (c == "e" && i + 3 <= n && (C[i] C[i + 1] C[i + 2] C[i + 3]) == "esac") {
+                nc = (i + 4 > n ? "" : C[i + 4])
+                pc = (i == 1 ? "" : C[i - 1])
                 if (nc !~ /[A-Za-z0-9_]/ && pc !~ /[A-Za-z0-9_]/ && casecnt[psp] > 0) {
                     casecnt[psp]--
                 }
             }
             # `$(` opens a command substitution -- active unquoted AND inside
             # double quotes. Its body re-lexes with a fresh quote state.
-            if (c == "$" && substr(txt, i + 1, 1) == "(") {
+            if (c == "$" && i + 1 <= n && C[i + 1] == "(") {
                 depth[i] = nsub + bt
                 psp++
                 kind[psp] = 1
@@ -995,7 +1051,7 @@ mask_command_positional_args() {
             # (its own frame starts the counter at zero). Active unquoted AND
             # inside double quotes; inside single quotes the branch above has
             # already consumed the character.
-            if (c == "$" && substr(txt, i + 1, 1) == "{") {
+            if (c == "$" && i + 1 <= n && C[i + 1] == "{") {
                 braceexp[psp]++
                 depth[i] = nsub + bt
                 i++
@@ -1016,25 +1072,25 @@ mask_command_positional_args() {
             # ends this line, and is handled by the newline branch below.
             # `<<<` is a here-STRING -- no body, no terminator line -- so it is
             # deliberately excluded. Not syntax inside quotes.
-            if (c == "<" && substr(txt, i + 1, 1) == "<" && bodyend == 0 &&
-                substr(txt, i + 2, 1) != "<" && (!respect_q || q == "")) {
+            if (c == "<" && i + 1 <= n && C[i + 1] == "<" && bodyend == 0 &&
+                (i + 2 > n || C[i + 2] != "<") && (!respect_q || q == "")) {
                 dstart = i + 2
-                if (substr(txt, dstart, 1) == "-") dstart++
-                while (substr(txt, dstart, 1) == " " || substr(txt, dstart, 1) == "\t") dstart++
-                dq = substr(txt, dstart, 1)
+                if (dstart <= n && C[dstart] == "-") dstart++
+                while (dstart <= n && (C[dstart] == " " || C[dstart] == "\t")) dstart++
+                dq = (dstart <= n ? C[dstart] : "")
                 delim = ""
                 if (dq == SQ || dq == DQ) {
                     k = dstart + 1
-                    while (k <= n && substr(txt, k, 1) != dq) {
-                        delim = delim substr(txt, k, 1)
+                    while (k <= n && C[k] != dq) {
+                        delim = delim C[k]
                         k++
                     }
                     # An unterminated delimiter quote is not a usable opener.
                     if (k > n) { delim = "" } else { k++ }
                 } else {
                     k = dstart
-                    while (k <= n && substr(txt, k, 1) ~ /^[A-Za-z0-9_]$/) {
-                        delim = delim substr(txt, k, 1)
+                    while (k <= n && C[k] ~ /^[A-Za-z0-9_]$/) {
+                        delim = delim C[k]
                         k++
                     }
                 }
@@ -1208,17 +1264,19 @@ mask_command_positional_args() {
                 } else {
                     look = rest
                     while (1) {
-                        qc = substr(look, 1, 1)
+                        # look is indexed through LC, not substr(look, i, 1):
+                        # that is O(n^2) on the one-true-awk (#16267).
+                        ln = split(look, LC, "")
+                        qc = (ln >= 1 ? LC[1] : "")
                         if (qc != DQ && qc != SQ) break
                         endpos = 0
-                        for (i = 2; i <= length(look); i++) {
-                            if (substr(look, i, 1) == qc) { endpos = i; break }
+                        for (i = 2; i <= ln; i++) {
+                            if (LC[i] == qc) { endpos = i; break }
                         }
                         if (endpos == 0) break
-                        look = substr(look, endpos + 1)
-                        while (substr(look, 1, 1) == " " || substr(look, 1, 1) == "\t") {
-                            look = substr(look, 2)
-                        }
+                        li = endpos + 1
+                        while (li <= ln && (LC[li] == " " || LC[li] == "\t")) li++
+                        look = substr(look, li)
                     }
                     if (substr(look, 1, 1) == "|") {
                         block_mask = 1
@@ -1231,11 +1289,14 @@ mask_command_positional_args() {
             # non-quote-starting token, so anything after the argument list
             # (a pipe, &&, an unrelated command) is left fully visible.
             while (1) {
-                qc = substr(rest, 1, 1)
+                # rest is indexed through RC, not substr(rest, i, 1): that is
+                # O(n^2) on the one-true-awk (#16267).
+                rn = split(rest, RC, "")
+                qc = (rn >= 1 ? RC[1] : "")
                 if (qc != DQ && qc != SQ) break
                 endpos = 0
-                for (i = 2; i <= length(rest); i++) {
-                    if (substr(rest, i, 1) == qc) { endpos = i; break }
+                for (i = 2; i <= rn; i++) {
+                    if (RC[i] == qc) { endpos = i; break }
                 }
                 if (endpos == 0) break
                 inner = substr(rest, 2, endpos - 2)
@@ -1243,11 +1304,12 @@ mask_command_positional_args() {
                     gsub(/./, "X", inner)
                 }
                 out = out qc inner qc
-                rest = substr(rest, endpos + 1)
-                while (substr(rest, 1, 1) == " " || substr(rest, 1, 1) == "\t") {
-                    out = out substr(rest, 1, 1)
-                    rest = substr(rest, 2)
+                gi = endpos + 1
+                while (gi <= rn && (RC[gi] == " " || RC[gi] == "\t")) {
+                    out = out RC[gi]
+                    gi++
                 }
+                rest = substr(rest, gi)
             }
             s = rest
         }
@@ -1341,31 +1403,34 @@ mask_for_loop_list_items() {
     }
     { buf = buf (NR > 1 ? "\n" : "") $0 }
     END {
-        n = length(buf)
+        # buf is walked by index into C, built once here: not substr(buf, i, 1)
+        # per character, which is O(n^2) on the one-true-awk (#16267). buf does
+        # not change during this walk; the replacement runs in a second awk.
+        n = split(buf, C, "")
         i = 1
         while (i <= n) {
-            if (substr(buf, i, 3) == "for") {
-                pc = (i == 1) ? "" : substr(buf, i - 1, 1)
-                nc = substr(buf, i + 3, 1)
+            if (i + 2 <= n && (C[i] C[i + 1] C[i + 2]) == "for") {
+                pc = (i == 1) ? "" : C[i - 1]
+                nc = (i + 3 <= n ? C[i + 3] : "")
                 boundary_before = (pc == "" || pc == "\n" || pc == " " || pc == "\t" || pc == ";" || pc == "&" || pc == "|" || pc == "(")
                 boundary_after = (nc == " " || nc == "\t")
                 if (boundary_before && boundary_after) {
                     j = i + 3
-                    while (substr(buf, j, 1) == " " || substr(buf, j, 1) == "\t") j++
+                    while (C[j] == " " || C[j] == "\t") j++
                     vstart = j
-                    if (substr(buf, j, 1) ~ /^[A-Za-z_]$/) {
+                    if (C[j] ~ /^[A-Za-z_]$/) {
                         j++
-                        while (substr(buf, j, 1) ~ /^[A-Za-z0-9_]$/) j++
+                        while (C[j] ~ /^[A-Za-z0-9_]$/) j++
                     }
                     if (j > vstart) {
                         vn = substr(buf, vstart, j - vstart)
                         k = j
-                        while (substr(buf, k, 1) == " " || substr(buf, k, 1) == "\t") k++
-                        if (substr(buf, k, 2) == "in") {
-                            ic = substr(buf, k + 2, 1)
+                        while (C[k] == " " || C[k] == "\t") k++
+                        if ((C[k] C[k + 1]) == "in") {
+                            ic = C[k + 2]
                             if (ic == " " || ic == "\t") {
                                 k = k + 2
-                                while (substr(buf, k, 1) == " " || substr(buf, k, 1) == "\t") k++
+                                while (C[k] == " " || C[k] == "\t") k++
                                 ntok = 0
                                 p = k
                                 bad = 0
@@ -1377,14 +1442,14 @@ mask_for_loop_list_items() {
                                 # the first non-quote token or a quote left
                                 # unterminated on its own source line.
                                 while (1) {
-                                    while (substr(buf, p, 1) == " " || substr(buf, p, 1) == "\t") p++
-                                    qc = substr(buf, p, 1)
+                                    while (C[p] == " " || C[p] == "\t") p++
+                                    qc = C[p]
                                     if (qc != SQ && qc != DQ) break
                                     qstart = p
                                     e = p + 1
                                     found = 0
                                     while (e <= n) {
-                                        cc = substr(buf, e, 1)
+                                        cc = C[e]
                                         if (cc == "\n") break
                                         if (cc == qc) { found = 1; break }
                                         e++
@@ -1397,18 +1462,18 @@ mask_for_loop_list_items() {
                                 }
                                 if (!bad && ntok > 0) {
                                     r = lastpos + 1
-                                    while (substr(buf, r, 1) == " " || substr(buf, r, 1) == "\t") r++
-                                    if (substr(buf, r, 1) == ";") r++
-                                    while (substr(buf, r, 1) == " " || substr(buf, r, 1) == "\t") r++
+                                    while (C[r] == " " || C[r] == "\t") r++
+                                    if (C[r] == ";") r++
+                                    while (C[r] == " " || C[r] == "\t") r++
                                     valid = 0
-                                    if (substr(buf, r, 2) == "do") {
-                                        ac = substr(buf, r + 2, 1)
+                                    if ((C[r] C[r + 1]) == "do") {
+                                        ac = C[r + 2]
                                         if (ac !~ /^[A-Za-z0-9_]$/) valid = 1
-                                    } else if (substr(buf, r, 1) == "\n") {
+                                    } else if (C[r] == "\n") {
                                         rr = r + 1
-                                        while (substr(buf, rr, 1) == " " || substr(buf, rr, 1) == "\t") rr++
-                                        if (substr(buf, rr, 2) == "do") {
-                                            ac = substr(buf, rr + 2, 1)
+                                        while (C[rr] == " " || C[rr] == "\t") rr++
+                                        if ((C[rr] C[rr + 1]) == "do") {
+                                            ac = C[rr + 2]
                                             if (ac !~ /^[A-Za-z0-9_]$/) valid = 1
                                         }
                                     }
@@ -1428,7 +1493,11 @@ mask_for_loop_list_items() {
             }
             i++
         }
-    }')
+    }') || parsed=""
+    # A masker awk that fails lands here with parsed empty and the input passes
+    # through unmasked (the fail-visible direction), instead of the ERR trap
+    # ending the hook with exit 0 and no decision -- the silent-allow path
+    # (#16267).
 
     if [[ -z "$parsed" ]]; then
         printf '%s' "$input"
@@ -1628,6 +1697,10 @@ log_guard_decision() {
         '{ts:$ts, decision:$decision, pattern:$pattern, tier:$tier, command:$command}' \
         2>/dev/null) || return 0
     [[ -n "$line" ]] || return 0
+    if [[ -z "$DECISION_LOG" ]]; then
+        _loom_hook_log_dir
+        DECISION_LOG="$HOOK_LOG_DIR/guard-decisions.log"
+    fi
     mkdir -p "$(dirname "$DECISION_LOG")" 2>/dev/null || true
     { printf '%s\n' "$line" >> "$DECISION_LOG"; } 2>/dev/null || true
     return 0
@@ -1711,7 +1784,20 @@ emit_decision() {
 
 # GH_PR_MERGE_SCAN_TEXT: the shell-masked copy of $COMMAND (#5109, #5155, #5172,
 # #6464, #6866) the cargo-target-dir and secret-scan checks below still scan.
-GH_PR_MERGE_SCAN_TEXT=$(mask_data_flag_values "$(mask_command_positional_args "$(mask_for_loop_list_items "$(mask_var_assigned_heredoc_bodies "$(mask_cat_heredoc_bodies "$COMMAND")")")")")
+GH_PR_MERGE_SCAN_TEXT=$(mask_data_flag_values "$(mask_command_positional_args "$(mask_for_loop_list_items "$(mask_var_assigned_heredoc_bodies "$(mask_cat_heredoc_bodies "$COMMAND")")")")") || true
+
+# Fail closed on a masker that answered nothing (#16267). The five awk passes
+# above only ever blank data spans out of a copy of $COMMAND; none of them can
+# turn non-blank text into an empty string. So an empty result on a non-blank
+# command means an awk in the chain exited without its output -- a parse error
+# on an awk stricter than gawk (BSD awk ends the program at a newline in a -v
+# value or at a bare / inside a bracket expression, #16172), a kill, an OOM.
+# Every check that reads this text -- the merge-redirect fallback below, the
+# secret scan, the cargo target-dir scan -- would then see an empty command
+# and allow, which is the silent-allow direction. Deny, and name the cause.
+if [[ -z "$GH_PR_MERGE_SCAN_TEXT" && -n "${COMMAND//[[:space:]]/}" ]]; then
+    deny "BLOCKED [masker-failed]: the command-masking passes of this hook produced no output for a non-blank command, so the masked copy every later check reads is empty and nothing here can be proven safe. Most likely the awk on this host rejected a construct in the hook (exit without output); the command is denied rather than allowed unchecked (#16267)." "loom:masker-failed"
+fi
 
 # The merge check itself (#12236, slice 1 of #11113) asks the shared command
 # lexer what $COMMAND would EXECUTE: a heredoc body or quoted argument is data,
@@ -1780,8 +1866,11 @@ if [[ -n "${LOOM_ROLE:-}" ]]; then
     # Only heredoc bodies and named text flags (--body/-m/…) are blanked here:
     # the positional masking above also blanks quoted FILE operands, which would
     # hide `grep x "$HOME/.ssh/id_rsa"` from the matcher. The matcher itself
-    # tells a grep/rg pattern from a path.
-    RTP_OUT=$("${LOOM_DAEMON_SELF_BIN:-loom-daemon}" role-tool-policy check --roles-dir "$SCRIPT_DIR/../roles" --workspace "$SCRIPT_DIR/../.." --command "$(mask_data_flag_values "$(mask_var_assigned_heredoc_bodies "$(mask_cat_heredoc_bodies "$COMMAND")")")" 2>/dev/null) || RTP_RC=$?
+    # tells a grep/rg pattern from a path. --roles-dir stays THIS install's
+    # roles; --workspace is the consuming project (lib/repo-root.sh, #16397),
+    # whose `.loom/roles/<role>.json` is the first candidate.
+    RTP_WORKSPACE="$(_find_guard_root 2>/dev/null || echo "${LOOM_PROJECT_ROOT:-$PWD}")"
+    RTP_OUT=$("${LOOM_DAEMON_SELF_BIN:-loom-daemon}" role-tool-policy check --roles-dir "$SCRIPT_DIR/../roles" --workspace "$RTP_WORKSPACE" --command "$(mask_data_flag_values "$(mask_var_assigned_heredoc_bodies "$(mask_cat_heredoc_bodies "$COMMAND")")")" 2>/dev/null) || RTP_RC=$?
     if [[ "$RTP_RC" -eq 1 && "$RTP_OUT" == "BLOCKED [role-tool-policy]"* ]]; then
         deny "$RTP_OUT" "loom:role-tool-policy"
     elif [[ "$RTP_RC" -ne 0 && " architect auditor champion curator guide hermit judge " == *" $(printf '%s' "$LOOM_ROLE" | tr '[:upper:]_' '[:lower:]-') "* ]]; then
