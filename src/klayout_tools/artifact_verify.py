@@ -1,8 +1,8 @@
 """Standalone, dependency-free verifier for artifact manifests (issue #5958).
 
 This one file is the whole ``verify`` path of ``klt artifact verify``: the
-artifact-broker client (``POST /v1/<op>``, presigned-URL handling, 429
-retry), manifest loading and validation, and the stat-then-hashed-``get``
+artifact-broker client (``POST /v1/<op>``, presigned-URL handling, 429 and
+PUT retry), manifest loading and validation, and the stat-then-hashed-``get``
 verification that verdicts each entry. ``klayout_tools.artifact_objects``
 (put/get/delete) and the CLI adapter import it, so there is exactly one
 implementation and nothing can drift from it.
@@ -74,6 +74,9 @@ RATE_LIMIT_ATTEMPTS = 8
 RATE_LIMIT_MAX_SLEEP_S = 30.0
 RATE_LIMIT_TOTAL_WAIT_S = 180.0
 _RATE_LIMIT_BASE_S = 1.0
+#: A presigned PUT that fails in transit: attempts in all, then each retry's sleep cap.
+TRANSFER_ATTEMPTS = 3
+TRANSFER_BACKOFF_S = (1.0, 4.0)
 _sleep: Callable[[float], None] = time.sleep
 _clock: Callable[[], float] = time.monotonic
 
@@ -119,8 +122,6 @@ class Presigned:
 
 
 # --- HTTP plumbing (stdlib http.client: exact headers, no implicit Content-Type) ---
-
-
 def _split_http_url(url: str, what: str) -> SplitResult:
     """Parse an ``http(s)`` URL, refusing anything else. The message names
     ``what`` was malformed, never the URL itself (it may be presigned)."""
@@ -139,10 +140,7 @@ def _connection(parts: SplitResult, timeout: float) -> http.client.HTTPConnectio
 
 
 def _request_target(parts: SplitResult) -> str:
-    target = parts.path or "/"
-    if parts.query:
-        target += "?" + parts.query
-    return target
+    return (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
 
 
 class BrokerClient:
@@ -203,13 +201,12 @@ class BrokerClient:
 
     def _once(self, op: str, body: dict[str, Any]) -> tuple[int, bytes, float | None]:
         """One POST: ``(status, body, Retry-After seconds or None)``."""
-        data = json.dumps(body).encode("utf-8")
         conn = _connection(self._parts, self._timeout)
         try:
             conn.request(
                 "POST",
                 self._post(op),
-                body=data,
+                body=json.dumps(body).encode("utf-8"),
                 headers={
                     "Content-Type": "application/json",
                     "Accept": "application/json",
@@ -275,8 +272,7 @@ def _rate_limited(
     """The exhausted-429 error: the broker's refusal text, code
     ``broker_rate_limited``, and how many attempts were made."""
     refusal = _refusal(op, 429, raw)
-    details = dict(refusal.details)
-    details["attempts"] = attempts
+    details = {**refusal.details, "attempts": attempts}
     if retry_after is not None:
         details["retry_after_s"] = retry_after
     return ArtifactError(
@@ -357,7 +353,10 @@ def _transfer(
 ) -> None:
     """Send one presigned request in-process with exactly the broker's
     headers (plus ``Content-Length`` for an upload, if the broker did not
-    list it). Streams the response into ``sink``. Never names the URL."""
+    list it). Streams the response into ``sink``. Never names the URL.
+
+    A PUT that fails at the transport level is retried on a fresh connection,
+    ``body`` rewound first; nothing else is, neither a non-200 answer nor a GET."""
     if presigned.url is None:
         raise ArtifactError(
             f"the artifact broker returned no URL for {method}", "broker_bad_response"
@@ -371,24 +370,32 @@ def _transfer(
     headers = {k: v for k, v in presigned.headers.items() if k.lower() != "host"}
     if body is not None and not any(k.lower() == "content-length" for k in headers):
         headers["Content-Length"] = str(size)
-    conn = _connection(parts, TRANSFER_TIMEOUT_S)
-    try:
-        conn.request(method, _request_target(parts), body=body, headers=headers)
-        response = conn.getresponse()
-        if response.status != 200:
-            raise _transfer_failure(
-                method, response.status, response.read(_MAX_ERROR_BODY)
-            )
-        while chunk := response.read(_CHUNK):
-            if sink is not None:
-                sink(chunk)
-    except (OSError, http.client.HTTPException) as exc:
-        raise ArtifactError(
-            f"presigned {method} transfer failed: {type(exc).__name__}",
-            "transfer_failed",
-        ) from None
-    finally:
-        conn.close()
+    schedule = (*TRANSFER_BACKOFF_S, None) if method == "PUT" else (None,)
+    for attempt, cap in enumerate(schedule):
+        conn = _connection(parts, TRANSFER_TIMEOUT_S)
+        try:
+            conn.request(method, _request_target(parts), body=body, headers=headers)
+            response = conn.getresponse()
+            if response.status != 200:
+                raise _transfer_failure(
+                    method, response.status, response.read(_MAX_ERROR_BODY)
+                )
+            while chunk := response.read(_CHUNK):
+                if sink is not None:
+                    sink(chunk)
+            return
+        except (OSError, http.client.HTTPException) as exc:
+            if cap is None:  # the last attempt's failure is the error
+                raise ArtifactError(
+                    f"presigned {method} transfer failed: {type(exc).__name__}",
+                    "transfer_failed",
+                    {"attempts": attempt + 1},
+                ) from None
+        finally:
+            conn.close()
+        assert body is not None  # only a PUT is retried, and it carries the file
+        body.seek(0)  # the next attempt sends it whole again
+        _sleep(_jitter(cap))
 
 
 def _transfer_failure(method: str, status: int, raw: bytes) -> ArtifactError:
@@ -405,8 +412,6 @@ def _transfer_failure(method: str, status: int, raw: bytes) -> ArtifactError:
 
 
 # --- Keys, URIs, repo names, configuration ---
-
-
 def key_digest(key: str) -> str:
     """The digest an object key names: its last path segment."""
     return key.rsplit("/", 1)[-1]
@@ -479,8 +484,6 @@ def resolve_broker(explicit: str | None) -> BrokerClient:
 
 
 # --- Manifest ---
-
-
 def _producer_problems(producer: Any) -> list[str]:
     if not isinstance(producer, dict):
         return ["producer is not an object"]
@@ -571,8 +574,6 @@ def load_manifest(path: str) -> dict[str, Any]:
 
 
 # --- Verification ---
-
-
 @dataclass(frozen=True)
 class FetchTarget:
     """What to fetch and what the fetched bytes must hash to."""
@@ -677,7 +678,6 @@ def progress_to_stderr(line: str) -> None:
 
 
 # --- Standalone entry point (same report and exit codes as `klt artifact verify`) ---
-
 #: verify ran and found a missing or mismatched entry.
 EXIT_VERIFY_FAILED = 3
 

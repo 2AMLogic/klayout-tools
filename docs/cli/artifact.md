@@ -7,9 +7,9 @@ names each object by its sha256, plus whatever Markdown summary the repo
 writes beside it. `klt` and a reviewer then check the bytes by hash.
 
 ```
-klt artifact put FILE... [--manifest PATH] [--repo OWNER/NAME] [--name N]
-    [--media-type T] [--producer-tool T] [--producer-version V]
-    [--commit SHA] [--broker URL] [--format text|json]
+klt artifact put FILE... [--manifest PATH] [--repo OWNER/NAME] [--name N |
+    --name-prefix PREFIX [--name-root DIR]] [--media-type T] [--producer-tool T]
+    [--producer-version V] [--commit SHA] [--broker URL] [--format text|json]
 klt artifact get REF -o OUT|- [--repo OWNER/NAME] [--force] [--broker URL]
     [--format text|json]
 klt artifact get MANIFEST --all -o DIR [--prefix NAME/] [--force] [--broker URL]
@@ -100,7 +100,9 @@ optional. An unknown field or a malformed one fails the whole manifest.
 - `get` and `verify` accept the `artifact:` scheme only. Any other `uri`,
   `s3://` included, fails the manifest with `invalid_manifest`.
 - `name` defaults to the file's path relative to its git checkout, or to the
-  bare file name outside a checkout. It is never an absolute path.
+  bare file name outside a checkout. It is never an absolute path. `put
+  --name-prefix` sets it instead to `PREFIX/` plus the path relative to
+  `--name-root` (see [`put`](#put)).
 - `producer.commit` defaults to `git rev-parse HEAD` in the current directory,
   and is `null` outside a checkout.
 - `put --manifest PATH` merges into the file, creating it if needed. An entry
@@ -114,6 +116,55 @@ per file. It exits `0` when every file is stored or was already present.
 `--format json`: `{schema_version: 1, status: "stored", manifest, entries,
 objects: [{sha256, key, uploaded}]}`. `uploaded` is `false` for an object that
 was already stored.
+
+### A stalled upload is retried
+
+A presigned PUT that fails in transit, because the store stops answering or the
+connection is reset, is tried again on a fresh connection, the file rewound to
+its first byte, up to 3 attempts in all. Before the second attempt `klt` sleeps
+a random time up to 1 s and before the third up to 4 s (full jitter, as for a
+429), so a stall costs one transfer timeout, not the whole publish. A small PUT
+is idempotent, an object being named by its sha256, so a retry after a lost
+answer stores the same bytes.
+
+Nothing else is retried. A non-200 answer from the store, such as a 403 on an
+expired presigned URL or a 500, is raised at once, and a `GET` is still
+attempted once, because a sink that has already received bytes cannot be fed
+them twice. When the attempts run out the error is the same `transfer_failed`
+with exit `1`; in `--format json` it carries `attempts: 3`. A store rejection
+carries `http_status` and `store_code` instead and no `attempts`.
+
+The retry is per upload. With several files, the first one whose upload cannot
+be completed still stops the run with exit `1`: the files before it are stored,
+and the manifest is not written.
+
+### Naming many files (`--name-prefix`)
+
+```
+klt artifact put FILE... --name-prefix PREFIX [--name-root DIR] [--manifest PATH]
+```
+
+`--name` names one file, so a collection whose entries must be named
+`<collection>/<id>/corners/<name>.log`, the layout a consumer then selects by
+with `get MANIFEST#NAME`, took one `put` and one interpreter start per object.
+`--name-prefix` stores any number of files in one run and names each one
+`PREFIX/<the file's path relative to DIR>`:
+
+- `DIR` is `--name-root`, else the current directory. Both it and each file are
+  resolved first, so a symlink is followed and the name does not depend on how
+  the file was spelled on the command line.
+- The prefix and the path are joined by exactly one `/`: `--name-prefix
+  coll/run-1` and `--name-prefix coll/run-1/` name alike. An empty prefix names
+  by the relative path alone.
+- Before the broker is asked anything, `put` exits `2` when a file does not lie
+  under `DIR`, when two files would get one name, when `--name-prefix` is given
+  with `--name`, or when `--name-root` is given without `--name-prefix`.
+  Nothing is uploaded and the manifest is not touched.
+
+This is the writer-side twin of
+[`get --all`](#restoring-a-whole-manifest---all): store a run with
+`--name-prefix <collection>/<id>/ --name-root <staged>` and bring it back with
+`klt artifact get MANIFEST --all -o <collection>/<id>`.
 
 ## `get`
 

@@ -41,6 +41,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from collections.abc import Sequence
 from typing import Any
 
 from .. import artifact_objects as store
@@ -58,11 +59,47 @@ def _error(command: str, exc: store.ArtifactError, fmt: str) -> int:
     )
 
 
+def _put_entry_names(args: argparse.Namespace) -> Sequence[str | None] | str:
+    """The ``name`` each file is stored under, or the usage problem that
+    refuses the run (exit 2): ``--name`` with several files, ``--name-prefix``
+    with ``--name``, ``--name-root`` without ``--name-prefix``, a file outside
+    the root, or two files that would get one name."""
+    if args.name_prefix is None:
+        if args.name_root is not None:
+            return "--name-root applies to --name-prefix only"
+        if args.name is not None and len(args.files) > 1:
+            return "--name applies to a single file"
+        return [args.name] * len(args.files)
+    if args.name is not None:
+        return "--name-prefix names every file; it takes no --name"
+    return _prefixed_names(args.files, args.name_prefix, args.name_root or os.getcwd())
+
+
+def _prefixed_names(files: list[str], prefix: str, root: str) -> Sequence[str] | str:
+    """``PREFIX`` and each file's path relative to ``root``, joined by one
+    ``/``. Both paths are resolved first, so a symlink is followed; a file
+    whose real path is not under the root's, or a second file that resolves
+    to a name already taken, is the usage problem."""
+    root_real = os.path.realpath(root)
+    head = prefix.rstrip("/")
+    names: list[str] = []
+    claimed: dict[str, str] = {}
+    for path in files:
+        relative = os.path.relpath(os.path.realpath(path), root_real)
+        if relative == os.curdir or relative.split(os.sep)[0] == os.pardir:
+            return f"{path} is not under the --name-root {root}"
+        name = head + ("/" if head else "") + relative.replace(os.sep, "/")
+        if name in claimed:
+            return f"{path} and {claimed[name]} are both named {name!r}"
+        claimed[name] = path
+        names.append(name)
+    return names
+
+
 def run_put(args: argparse.Namespace) -> int:
-    if args.name is not None and len(args.files) > 1:
-        return emit_error(
-            "artifact put", "--name applies to a single file", args.format, exit_code=2
-        )
+    names = _put_entry_names(args)
+    if isinstance(names, str):
+        return emit_error("artifact put", names, args.format, exit_code=2)
     try:
         client = store.resolve_broker(args.broker)
         repo = store.resolve_repo(args.repo)
@@ -79,10 +116,10 @@ def run_put(args: argparse.Namespace) -> int:
                 repo=repo,
                 producer=producer,
                 kind=args.kind,
-                name=args.name,
+                name=name,
                 media_type=args.media_type,
             )
-            for path in args.files
+            for path, name in zip(args.files, names, strict=True)
         ]
         if args.manifest:
             store.add_entries(args.manifest, [r["entry"] for r in results])

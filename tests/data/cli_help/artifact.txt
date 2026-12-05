@@ -14,7 +14,8 @@ options:
 
 Hash each file, ask the broker for a presigned PUT, upload with exactly the
 headers it returned, and emit one manifest entry per file. An object already
-stored is not re-sent and still succeeds.
+stored is not re-sent and still succeeds. An upload that fails in transit is
+retried on a fresh connection.
 
 positional arguments:
   FILE file(s) to store
@@ -24,6 +25,8 @@ options:
   --manifest PATH merge the entries into this manifest JSON (created if absent)
   --kind {evidence}
   --name NAME entry name (single file only; default: the path relative to its git checkout)
+  --name-prefix PREFIX name each entry PREFIX/<path relative to --name-root>, so many files are stored in one run; takes no --name
+  --name-root DIR with --name-prefix: directory entry names are relative to (default: the current directory)
   --media-type MEDIA_TYPE entry media_type
   --producer-tool PRODUCER_TOOL producer.tool (default: klt)
   --producer-version PRODUCER_VERSION producer.version (default: this klt's version)
