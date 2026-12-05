@@ -423,9 +423,10 @@ the record, the old reason `bjt_array` was deferred: no recognised device class 
   > endcap on the top edge), and `core_h_um` grows by the same amount.
   > Likewise the nwell drawn around the n-tap guard ring of a
   > `flavor="pfet"` `mos_array`/`diff_pair`/`guard_ring` now extends 0.2µm
-  > (was 0.15µm) past the ring on sky130, clearing `diff/tap.10` (0.18µm);
-  > other families keep 0.15µm. The two rules remain unchecked by
-  > `klt drc --deck sky130`.
+  > (was 0.15µm) past the ring on sky130, clearing `difftap.10` (0.18µm);
+  > other families keep 0.15µm. `poly.4` remains unchecked by
+  > `klt drc --deck sky130`; `difftap.10` is checked as
+  > `tap.enclosed.nwell.1` since #9037.
 
 **sky130 gate-poly endcap (issue #2936).** The sky130 unit device used to end
 the gate poly flush with the diffusion: the bottom edge exactly at `y == 0`,

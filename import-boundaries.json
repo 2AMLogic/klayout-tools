@@ -804,6 +804,7 @@
         "klayout_tools.decks.sky130_cuts",
         "klayout_tools.decks.sky130_lvt",
         "klayout_tools.decks.sky130_offgrid",
+        "klayout_tools.decks.sky130_tap",
         "klayout_tools.decks.sky130_unmodeled",
         "klayout_tools.decks.unmodeled_notes",
         "klayout_tools.gf180mcu_ldmos",
