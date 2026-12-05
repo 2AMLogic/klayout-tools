@@ -1,6 +1,6 @@
 """Caller-vouched rule-category coverage assertions for the klayout engine:
 argument validation, the ``--expect-rule-categories-file`` manifest loader,
-the evaluators and the narrowed-selection gate.
+the evaluators, the negative-control check and the narrowed-selection gate.
 
 Split out of ``drc_klayout_engine`` (file-size ratchet, issues #8338 and
 #8696). The public :func:`load_rule_category_manifest` and the internal
@@ -92,6 +92,47 @@ def _evaluate_category_set_assertion(
         "unexpected_names": unexpected,
         "satisfied": not missing and not unexpected and not deck_errored,
     }
+
+
+def check_control_fired_names(
+    expected_names: list[str] | None, control: dict[str, Any] | None
+) -> None:
+    """Issue #8982: fail closed on a rule category the run's passed negative
+    control fired that the exact-set manifest does not name.
+
+    ``expected_names`` is the validated manifest (``None`` without a set
+    assertion, as for the count form or no assertion at all) and ``control``
+    the ``negative_control`` block a passed control produced (``None``
+    without one); without both this is a no-op. A deck can declare a
+    category only when it fires, so a layout that passes that rule declares
+    nothing for :func:`_evaluate_category_set_assertion` to compare with the
+    manifest: a finding-only rule left out of the manifest is invisible on
+    the clean run, which is then graded over a list that is not the deck's
+    complete rule set. The control is the one place the omission shows, so
+    every name in its ``rules_found`` that the manifest does not name raises
+    :class:`DrcError` (exit 1, no ``code``) naming the sorted extras.
+
+    Unlike the declared-set mismatch this is not waived by a run that
+    tolerated deck errors: a partial report may under-declare, but a finding
+    the control fired is a category the deck executes however the main run
+    went.
+    """
+    if expected_names is None or control is None:
+        return
+    unvouched = sorted(set(control["rules_found"]) - set(expected_names))
+    if unvouched:
+        raise DrcError(
+            "rule-category coverage assertion failed: the negative control "
+            f"{control['file']!r} fired rule categories the expected set "
+            "(--expect-rule-categories-file) does not name: "
+            f"unvouched (control-fired, not expected): {json.dumps(unvouched)}"
+            " -- the manifest is incomplete: a category the deck fires is "
+            "missing from the vouched list, and one declared only when it "
+            "fires is invisible on a layout that passes it (a category added "
+            "to the deck, a changed --deck-var, or an unreviewed manifest?). "
+            "Review the deck invocation and complete the expected category "
+            "list."
+        )
 
 
 #: ``coverage_assertion.unsatisfied_reason`` when a narrowed native deck

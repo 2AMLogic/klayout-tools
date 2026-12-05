@@ -52,6 +52,7 @@ from .drc_klayout_assertion import _rerun_assertion_kwargs as _rerun_assertion_k
 from .drc_klayout_assertion import (
     _validate_expected_rule_categories,
     _validate_expected_rule_category_names,
+    check_control_fired_names,
     evaluate_category_assertion,
 )
 from .drc_klayout_assertion import (
@@ -243,6 +244,11 @@ def run_drc_klayout_engine(
     ``"violations"``; a tolerated-error run is never satisfied. Neither form
     proves rule execution independently: review the expectation for the deck
     revision, switches and inputs in use, never copy it from the accepted run.
+    With a passed ``negative_control``, a category the control fired that the
+    manifest does not name fails the run before ``path`` is run (issue
+    #8982): a deck that declares a category only when it fires hides the
+    omission from a clean run. See
+    :func:`~klayout_tools.drc_klayout_assertion.check_control_fired_names`.
 
     Narrowed GF180 selections gate the assertion; see
     :func:`klayout_tools.drc_klayout_assertion.gate_assertion_on_selection`.
@@ -303,6 +309,7 @@ def run_drc_klayout_engine(
             klayout_binary=klayout_binary,
             native_deck=native_deck,
         )
+        check_control_fired_names(expected_names, negative_control_result)
 
     # Validates `path` (missing/directory/unreadable) before the subprocess
     # is launched, the same fail-fast order `run_drc` uses -- and gives this
