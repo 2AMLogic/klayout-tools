@@ -8,7 +8,10 @@ Deck-free: the text conversion and the reader need neither the standalone
 
 Issue #8981: the native cards must also survive a request that sets
 ``reference.deck`` to the curated ``sg13g2`` deck, whose generic conversion
-used to claim them right after the native pass wrote them."""
+used to claim them right after the native pass wrote them.
+
+Issue #8983: the same for an ``M``/``C``/``R`` card that is already native in
+the source and never goes through the native pass."""
 
 from __future__ import annotations
 
@@ -161,6 +164,125 @@ def test_reference_deck_leaves_the_native_cards_as_written(tmp_path):
     assert with_deck == _sg13g2_text(tmp_path, text)
     assert "RXR1 n1 n2 sub rsil w=0.5e-6 l=0.5e-6 m=1 b=0" in with_deck.splitlines()
     assert "CXC1 a b cap_cmim w=6.99e-6 l=6.99e-6 m=1" in with_deck.splitlines()
+
+
+# --- Issue #8983: cards already native in the source ------------------------
+
+
+@_REFERENCE_DECK
+@pytest.mark.parametrize(
+    "source",
+    [
+        "M1 d g s b sg13_lv_nmos w=0.15u l=0.2u m=1 ng=1",
+        "M2 d g s b SG13_HV_PMOS w=1u l=0.45u",
+        "C1 a b cap_cmim w=7u l=7u m=1",
+        "R1 a b sub rppd w=1u l=1u m=1 b=0",
+        "R2 c d nw rhigh w=0.5u l=0.96u ps=0.2u",
+        "R3 e f 0 rppd",  # grounded body
+        "R4 e f 0 RSIL w=1u l=1u",  # the model in upper case
+        "R5 g h sub rsil\n+ w=0.5u l=0.5u m=4 b=1",  # a continued card
+        "R6 g h 2.5k rsil w=1u l=1u",  # a valued card
+    ],
+)
+def test_native_source_card_is_kept_as_written(tmp_path, deck, source):
+    # ``reference.deck: "sg13g2"`` used to send the card through the generic
+    # conversion: ``nfet``/``pfet``, ``A=``/``P=`` with no ``w``/``l``, and a
+    # positional ``0`` before the model with ``m``/``b``/``ps`` dropped. A
+    # continued card is restored folded, as the deck-omitted conversion folds it.
+    converted = _sg13g2_text(tmp_path, _schem(source), deck=deck).splitlines()
+    assert source.replace("\n+ ", " ") in converted
+    for element in converted:
+        assert "nfet" not in element and "pfet" not in element, element
+        assert "A=" not in element.upper(), element
+
+
+def test_native_source_cards_convert_the_same_with_and_without_the_reference_deck(
+    tmp_path,
+):
+    # The issue's reproducer.
+    text = _schem(
+        "M1 d g s b sg13_lv_nmos w=1u l=0.13u ng=1 m=1\n"
+        "C1 a b cap_cmim w=7u l=7u m=1\n"
+        "R1 a b sub rppd w=1u l=1u m=1 b=0\n"
+        "R2 c d 2.5k $SUB=sub $[rppd] w=1u l=1u\n"
+        "R3 e f 0 rppd"
+    )
+    with_deck = _sg13g2_text(tmp_path, text, deck="sg13g2").splitlines()
+    assert with_deck == _sg13g2_text(tmp_path, text).splitlines()
+    for line in (
+        "M1 d g s b sg13_lv_nmos w=1u l=0.13u ng=1 m=1",
+        "C1 a b cap_cmim w=7u l=7u m=1",
+        "R1 a b sub rppd w=1u l=1u m=1 b=0",
+        "R2 c d 2.5k $SUB=sub $[rppd] w=1u l=1u",
+        "R3 e f 0 rppd",
+    ):
+        assert line in with_deck
+
+
+@_REFERENCE_DECK
+def test_explicit_device_map_still_converts_a_native_source_card(tmp_path, deck):
+    # A caller's own binding for the card's model wins, as for a call.
+    mapped = _sg13g2_text(
+        tmp_path,
+        _schem("C1 a b cap_cmim w=7u l=7u m=1"),
+        deck=deck,
+        device_map={"cap_cmim": {"kind": "capacitor", "class": "my_cap"}},
+    ).splitlines()
+    assert "C1 a b cap_cmim w=7u l=7u m=1" not in mapped
+    assert any("my_cap" in line for line in mapped), mapped
+
+
+@pytest.mark.parametrize(
+    ("card", "device_map", "generic"),
+    [
+        ("M1 d g s b sg13_lv_nmos w=1u l=0.13u", {"sg13_lv_nmos": "my_nmos"}, " nfet "),
+        (
+            "R1 a b sub rppd w=1u l=1u m=1",
+            {"rppd": {"kind": "resistor", "class": "my_res"}},
+            " sub 0 rppd ",
+        ),
+    ],
+)
+def test_explicit_device_map_lets_the_deck_reach_a_native_mos_or_resistor_card(
+    tmp_path, card, device_map, generic
+):
+    # An ``M``/``R`` card's generic conversion reads the deck's classes, not
+    # the caller's: the explicit entry only stops the card being kept as
+    # written, which leaves it to that conversion, as before this issue.
+    mapped = _sg13g2_text(
+        tmp_path, _schem(card), deck="sg13g2", device_map=device_map
+    ).splitlines()
+    assert card not in mapped
+    assert any(generic in line for line in mapped), mapped
+
+
+def test_only_native_source_cards_are_kept(tmp_path):
+    # A native card, a call and another deck's card convert each as before:
+    # the call is still written natively and the foreign ``M`` card still
+    # gets the class rewrite of the deck the request names.
+    text = _schem(
+        "M1 d g s b sg13_lv_nmos w=0.15u l=0.2u m=1 ng=1\n"
+        "XR2 a b sub rhigh w=1u l=1u\n"
+        "M5 p q r t sky130_fd_pr__nfet_01v8 w=0.42u l=0.15u"
+    )
+    converted = _sg13g2_text(tmp_path, text, deck="sky130").splitlines()
+    assert "M1 d g s b sg13_lv_nmos w=0.15u l=0.2u m=1 ng=1" in converted
+    assert "RXR2 a b sub rhigh w=1u l=1u m=1" in converted
+    assert "M5 p q r t nfet w=0.42u l=0.15u" in converted
+
+
+@_REFERENCE_DECK
+def test_a_circuit_named_like_the_primitive_does_not_claim_a_native_card(
+    tmp_path, deck
+):
+    # For a call, a circuit the file defines under the primitive's name is
+    # hierarchy; a card cannot instantiate it, so the card is still kept.
+    text = ".subckt cap_cmim a b w=1u l=1u\nR1 a b 1k\n.ends cap_cmim\n" + _schem(
+        "XC1 a b cap_cmim w=1u l=1u\nC2 a b cap_cmim w=1u l=1u m=1"
+    )
+    converted = _sg13g2_text(tmp_path, text, deck=deck).splitlines()
+    assert "XC1 a b cap_cmim w=1u l=1u" in converted
+    assert "C2 a b cap_cmim w=1u l=1u m=1" in converted
 
 
 # --- The reader the census and the unresolved-call scan share -------------
