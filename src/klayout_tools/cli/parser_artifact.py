@@ -53,7 +53,8 @@ def add_artifact_parser(
         description=(
             "Hash each file, ask the broker for a presigned PUT, upload with "
             "exactly the headers it returned, and emit one manifest entry per "
-            "file. An object already stored is not re-sent and still succeeds."
+            "file. An object already stored is not re-sent and still succeeds. "
+            "An upload that fails in transit is retried on a fresh connection."
         ),
     )
     put_parser.add_argument("files", nargs="+", metavar="FILE", help="file(s) to store")
@@ -71,6 +72,20 @@ def add_artifact_parser(
         default=None,
         help="entry name (single file only; default: the path relative to "
         "its git checkout)",
+    )
+    put_parser.add_argument(
+        "--name-prefix",
+        metavar="PREFIX",
+        default=None,
+        help="name each entry PREFIX/<path relative to --name-root>, so many "
+        "files are stored in one run; takes no --name",
+    )
+    put_parser.add_argument(
+        "--name-root",
+        metavar="DIR",
+        default=None,
+        help="with --name-prefix: directory entry names are relative to "
+        "(default: the current directory)",
     )
     put_parser.add_argument("--media-type", default=None, help="entry media_type")
     put_parser.add_argument(

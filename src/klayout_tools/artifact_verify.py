@@ -1,8 +1,8 @@
 """Standalone, dependency-free verifier for artifact manifests (issue #5958).
 
 This one file is the whole ``verify`` path of ``klt artifact verify``: the
-artifact-broker client (``POST /v1/<op>``, presigned-URL handling, 429
-retry), manifest loading and validation, and the stat-then-hashed-``get``
+artifact-broker client (``POST /v1/<op>``, presigned-URL handling, 429 and
+PUT retry), manifest loading and validation, and the stat-then-hashed-``get``
 verification that verdicts each entry. ``klayout_tools.artifact_objects``
 (put/get/delete) and the CLI adapter import it, so there is exactly one
 implementation and nothing can drift from it.
@@ -74,6 +74,9 @@ RATE_LIMIT_ATTEMPTS = 8
 RATE_LIMIT_MAX_SLEEP_S = 30.0
 RATE_LIMIT_TOTAL_WAIT_S = 180.0
 _RATE_LIMIT_BASE_S = 1.0
+#: A presigned PUT that fails in transit: attempts in all, then each retry's sleep cap.
+TRANSFER_ATTEMPTS = 3
+TRANSFER_BACKOFF_S = (1.0, 4.0)
 _sleep: Callable[[float], None] = time.sleep
 _clock: Callable[[], float] = time.monotonic
 
@@ -350,7 +353,10 @@ def _transfer(
 ) -> None:
     """Send one presigned request in-process with exactly the broker's
     headers (plus ``Content-Length`` for an upload, if the broker did not
-    list it). Streams the response into ``sink``. Never names the URL."""
+    list it). Streams the response into ``sink``. Never names the URL.
+
+    A PUT that fails at the transport level is retried on a fresh connection,
+    ``body`` rewound first; nothing else is, neither a non-200 answer nor a GET."""
     if presigned.url is None:
         raise ArtifactError(
             f"the artifact broker returned no URL for {method}", "broker_bad_response"
@@ -364,24 +370,32 @@ def _transfer(
     headers = {k: v for k, v in presigned.headers.items() if k.lower() != "host"}
     if body is not None and not any(k.lower() == "content-length" for k in headers):
         headers["Content-Length"] = str(size)
-    conn = _connection(parts, TRANSFER_TIMEOUT_S)
-    try:
-        conn.request(method, _request_target(parts), body=body, headers=headers)
-        response = conn.getresponse()
-        if response.status != 200:
-            raise _transfer_failure(
-                method, response.status, response.read(_MAX_ERROR_BODY)
-            )
-        while chunk := response.read(_CHUNK):
-            if sink is not None:
-                sink(chunk)
-    except (OSError, http.client.HTTPException) as exc:
-        raise ArtifactError(
-            f"presigned {method} transfer failed: {type(exc).__name__}",
-            "transfer_failed",
-        ) from None
-    finally:
-        conn.close()
+    schedule = (*TRANSFER_BACKOFF_S, None) if method == "PUT" else (None,)
+    for attempt, cap in enumerate(schedule):
+        conn = _connection(parts, TRANSFER_TIMEOUT_S)
+        try:
+            conn.request(method, _request_target(parts), body=body, headers=headers)
+            response = conn.getresponse()
+            if response.status != 200:
+                raise _transfer_failure(
+                    method, response.status, response.read(_MAX_ERROR_BODY)
+                )
+            while chunk := response.read(_CHUNK):
+                if sink is not None:
+                    sink(chunk)
+            return
+        except (OSError, http.client.HTTPException) as exc:
+            if cap is None:  # the last attempt's failure is the error
+                raise ArtifactError(
+                    f"presigned {method} transfer failed: {type(exc).__name__}",
+                    "transfer_failed",
+                    {"attempts": attempt + 1},
+                ) from None
+        finally:
+            conn.close()
+        assert body is not None  # only a PUT is retried, and it carries the file
+        body.seek(0)  # the next attempt sends it whole again
+        _sleep(_jitter(cap))
 
 
 def _transfer_failure(method: str, status: int, raw: bytes) -> ArtifactError:
