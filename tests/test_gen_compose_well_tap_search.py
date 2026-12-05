@@ -36,6 +36,7 @@ def test_suggest_layers_selects_the_well_tap_and_replays_it(tmp_path, capsys, fa
     # The repaired request, tried first, routes every net without moving a layer.
     assert suggestions["assignments"] == {}
     assert suggestions["candidates_evaluated"] == 2
+    assert suggestions["candidates_evaluated"] <= suggestions["candidate_space"]
     assert suggestions["well_taps"] == {"N": [dict(_TIE)]}
     assert report["well_taps"]["applied"] == {"N": [dict(_TIE)]}
     _assert_connected(
@@ -60,7 +61,10 @@ def test_suggestion_search_still_tries_the_repair_with_every_net_pinned(
 
     report = _run(tmp_path, "pinned.json", request, capsys, 0)
     assert report["unrouted_nets"] == []
-    assert report["layer_suggestions"]["well_taps"] == {"N": [dict(_TIE)]}
+    suggestions = report["layer_suggestions"]
+    assert suggestions["well_taps"] == {"N": [dict(_TIE)]}
+    # The baseline plus the repaired request: both inside the reported space.
+    assert suggestions["candidates_evaluated"] == suggestions["candidate_space"] == 2
 
 
 def test_suggestion_search_reports_a_site_without_room_as_a_conflict(tmp_path, capsys):
@@ -72,6 +76,10 @@ def test_suggestion_search_reports_a_site_without_room_as_a_conflict(tmp_path, c
     suggestions = report["layer_suggestions"]
     assert suggestions["status"] == "conflict"
     assert suggestions["unresolved_nets"] == ["N"]
+    # A conflict covered the whole space, repaired trial included.
+    assert suggestions["candidates_evaluated"] == suggestions["candidate_space"]
+    # Nothing completed with the tie, so there is nothing to replay.
+    assert "well_taps" not in suggestions
 
 
 def test_bundle_net_names_the_stranded_well_pin(tmp_path):

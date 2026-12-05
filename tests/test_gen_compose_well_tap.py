@@ -361,3 +361,70 @@ def test_tie_reaches_a_backbone_above_the_first_conductor(tmp_path):
     layout.read(report["gds_path"])
     tap = kdb.Region(layout.top_cell().shapes(layout.layer(65, 44)))
     assert tap.bbox().width() * layout.dbu == pytest.approx(_TAP)
+
+
+def _top_shapes(gds, layer):
+    """Shapes drawn directly in the composed top cell on ``layer`` -- what
+    compose itself drew, not the imported blocks' own geometry."""
+    layout = kdb.Layout()
+    layout.read(str(gds))
+    index = layout.find_layer(*layer)
+    return 0 if index is None else layout.top_cell().shapes(index).size()
+
+
+def _bundle_request(tmp_path):
+    """``WELL.B``, ``PAD.P`` and ``TIED.V`` as one net, placed so both legs
+    from the bare well pin reach the via-drop resolution and are rejected."""
+    request = _request(tmp_path, "sky130")
+    del request["pins"]
+    request["connectivity"][0]["pins"].append({"block": "TIED", "port": "V"})
+    request["placement"]["origins_um"].update(
+        WELL={"x": 0, "y": 4}, PAD={"x": 10, "y": 4}, TIED={"x": 5, "y": 0}
+    )
+    return request
+
+
+def test_bundle_suggestion_names_each_endpoint_once_and_replays_verbatim(tmp_path):
+    """Several legs open at one bare well pin suggest its tie once: the list
+    is the exact value a caller copies into ``connectivity[].well_taps``,
+    which rejects a repeated endpoint."""
+    request = _bundle_request(tmp_path)
+    report = compose(request)
+
+    open_legs = [
+        leg
+        for leg in report["nets"][0]["legs"]
+        if not leg["routed"] and "requires a contacted well tap" in leg["reason"]
+    ]
+    assert len(open_legs) == 2
+    assert report["well_taps"]["suggested"] == {"N": [dict(_TIE)]}
+
+    request["connectivity"][0]["well_taps"] = report["well_taps"]["suggested"]["N"]
+    request["options"]["output"] = str(tmp_path / "replay.gds")
+    assert compose(request)["unrouted_nets"] == []
+
+
+def test_a_tie_is_applied_only_where_a_routed_leg_drew_it(tmp_path):
+    """Positive control: the replayed tie is listed, and its tap and contact
+    are in the layout."""
+    request = _request(tmp_path, "sky130")
+    request["connectivity"][0]["well_taps"] = [dict(_TIE)]
+    report = compose(request)
+
+    assert report["well_taps"]["applied"] == {"N": [dict(_TIE)]}
+    for layer in (_FAMILIES["sky130"]["tap"], _FAMILIES["sky130"]["contact"]):
+        assert _top_shapes(report["gds_path"], layer) > 0
+
+
+def test_a_tie_on_a_net_that_stays_open_is_not_reported_as_drawn(tmp_path):
+    """The tie is readied before routing, but a net whose route plane is off
+    the deck's metals draws nothing -- ``applied`` must not say it did."""
+    request = _request(tmp_path, "sky130")
+    request["routing"]["layer_role"] = "poly"
+    request["connectivity"][0]["well_taps"] = [dict(_TIE)]
+    report = compose(request)
+
+    assert report["unrouted_nets"] == ["N"]
+    assert not report.get("well_taps", {}).get("applied")
+    for layer in (_FAMILIES["sky130"]["tap"], _FAMILIES["sky130"]["contact"]):
+        assert _top_shapes(report["gds_path"], layer) == 0

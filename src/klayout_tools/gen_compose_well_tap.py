@@ -79,8 +79,10 @@ class WellTapLog:
     ``suggested``/``applied`` map a net to the endpoints a caller adds to
     its ``connectivity[].well_taps`` (left open this run) or that this run
     drew a tie for; ``failed`` lists a requested tie with no legal site and
-    the constraint that kept it from being drawn. ``deck`` is ``None`` for a
-    declare-only request, which arms and reports nothing.
+    the constraint that kept it from being drawn. ``armed`` holds the ties
+    :func:`arm` readied for a net's router until :func:`report` sees which
+    ones a routed leg drew -- only those become ``applied``. ``deck`` is
+    ``None`` for a declare-only request, which arms and reports nothing.
     """
 
     def __init__(
@@ -93,6 +95,7 @@ class WellTapLog:
         self.dbu = dbu
         self.suggested: dict[str, list[dict[str, str]]] = {}
         self.applied: dict[str, list[dict[str, str]]] = {}
+        self.armed: dict[str, list[dict[str, str]]] = {}
         self.failed: list[dict[str, str]] = []
 
 
@@ -237,7 +240,7 @@ def arm(
         )
         if constraint is None:
             blocks[tap["block"]]["ports"][tap["port"]] = {**port, "well_tap": stack}
-            log.applied.setdefault(net, []).append(dict(tap))
+            log.armed.setdefault(net, []).append(dict(tap))
         else:
             log.failed.append({"net": net, **tap, "reason": constraint})
 
@@ -249,14 +252,18 @@ def report(
     result: dict[str, Any],
     blocks: dict[str, dict[str, Any]],
 ) -> None:
-    """Name the repair on every leg the bare-well rejection left open.
+    """Record the ties this net drew and name the repair on every leg the
+    bare-well rejection left open.
 
-    The leg's ``reason`` (and the net reason quoting it) gains how to
-    request the tie; ``log.suggested`` records the replayable endpoint for a
-    caller, unless the caller already asked and the site had no room.
+    An armed tie is ``applied`` only when a routed leg ends at its endpoint
+    (the router draws a routed leg's via drops, tie included); the leg's
+    ``reason`` (and the net reason quoting it) gains how to request the tie;
+    ``log.suggested`` records the replayable endpoint for a caller, unless
+    the caller already asked and the site had no room.
     """
     if log.deck is None:
         return
+    _settle_applied(log, net, result)
     failed = {
         (item["block"], item["port"]): item["reason"]
         for item in log.failed
@@ -269,6 +276,24 @@ def report(
         hint = _leg_hint(log, net, index, leg, blocks, failed)
         leg["reason"] = reason + hint
         result["reason"] = (result["reason"] or "").replace(reason, leg["reason"], 1)
+
+
+def _settle_applied(log: WellTapLog, net: str, result: dict[str, Any]) -> None:
+    """Promote the net's armed ties that a routed leg drew to ``applied``.
+
+    A tie nothing drew -- every leg at its endpoint failed, or the route
+    plane is off the deck's metals -- is neither applied nor suggested; the
+    open leg's own ``reason`` says why the net stayed open.
+    """
+    drawn = {
+        (pin["block"], pin["port"])
+        for leg in result["legs"]
+        if leg["routed"]
+        for pin in leg["pins"]
+    }
+    for tap in log.armed.pop(net, ()):
+        if (tap["block"], tap["port"]) in drawn:
+            log.applied.setdefault(net, []).append(tap)
 
 
 def with_report(response: dict[str, Any], log: WellTapLog) -> dict[str, Any]:
@@ -441,7 +466,13 @@ def _leg_hint(
                 f"drawn: {failed[key]}. The net stays open."
             )
             continue
-        log.suggested.setdefault(net, []).append({"block": key[0], "port": key[1]})
+        # One entry per endpoint: a bundle net can leave several legs open at
+        # the same bare well pin, and `parse_well_taps` rejects a repeated
+        # endpoint, so a duplicated suggestion would not replay.
+        suggested = log.suggested.setdefault(net, [])
+        entry = {"block": key[0], "port": key[1]}
+        if entry not in suggested:
+            suggested.append(entry)
         parts.append(_replay_hint(index, deck, key))
     return "".join(parts)
 

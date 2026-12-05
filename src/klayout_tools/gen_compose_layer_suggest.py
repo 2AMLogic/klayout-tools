@@ -149,7 +149,8 @@ def compose_with_layer_suggestions(
             "alternative plane in this PDK variant's routing-metals stack -- "
             "no layer assignment to search"
         )
-    space = (len(roles) + 1) ** len(searchable)
+    # +1: the repaired request as written, a trial beyond the combinations.
+    space = (len(roles) + 1) ** len(searchable) + (1 if repairs else 0)
 
     search = _search_for_assignment(
         search_request,
@@ -167,7 +168,6 @@ def compose_with_layer_suggestions(
         "candidate_space": space,
         "roles": list(roles),
     }
-    _well_tap.note_repairs(common, repairs)
     if search.winner is not None:
         labels = [connectivity[index]["net"] for index in searchable]
         # Re-run the winning assignment once at the caller's own output
@@ -177,14 +177,14 @@ def compose_with_layer_suggestions(
             _assignment_request(search_request, searchable, roles, search.winner),
             request_dir,
         )
-        return _with_suggestions(
-            final,
-            {
-                "status": _STATUS_RESOLVED,
-                "assignments": _assignments(labels, roles, search.winner),
-                **common,
-            },
-        )
+        resolved = {
+            "status": _STATUS_RESOLVED,
+            "assignments": _assignments(labels, roles, search.winner),
+            **common,
+        }
+        # Only a resolved search completed with the ties (nothing to replay).
+        _well_tap.note_repairs(resolved, repairs)
+        return _with_suggestions(final, resolved)
     if baseline_error is not None:
         raise baseline_error
     note = (
