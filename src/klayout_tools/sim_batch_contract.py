@@ -10,14 +10,11 @@ Patch names in the module that defines them (e.g. ``_WORKER_CAPTURE_PROGRAM`` in
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from . import (
     remote_transport,
 )
-
-if TYPE_CHECKING:
-    pass
 
 # --------------------------------------------------------------------------- #
 # Contract constants
@@ -118,6 +115,8 @@ REQUEST_FEATURE_MIN_RUNNER_VERSION: dict[str, str | None] = {
     "corners.process[].sections[] (object form)": "0.7.0",
     # 1b51954f options.ngspice_init (#2530); first in v0.7.0.
     "options.ngspice_init": "0.7.0",
+    # 4186f747e (#5738), first in v0.10.0: an older deck runner drops the lines (#9024).
+    "decks[] options.ngspice_init": "0.10.0",
     # 75f738422 options.ngspice_options (#3111); first in v0.8.0
     # (`git tag --contains 75f738422` -> v0.8.0 only, #4212).
     "options.ngspice_options": "0.8.0",

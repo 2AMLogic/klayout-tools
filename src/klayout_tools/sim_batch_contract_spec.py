@@ -412,6 +412,10 @@ _RELEASED_FEATURE_DETECTORS: dict[str, Any] = {
         "temperature_param" in (request.get("corners") or {})
     ),
     "options.ngspice_init": _uses_option("ngspice_init"),
+    # Deck-list-scoped (issue #9024): a use only when the request is a deck list too.
+    "decks[] options.ngspice_init": lambda request: (
+        bool(request.get("decks")) and _uses_option("ngspice_init")(request)
+    ),
     "options.ngspice_options": _uses_option("ngspice_options"),
     "options.osdi_preload": _uses_option("osdi_preload"),
     "options.stage_model_inputs": _uses_option("stage_model_inputs"),
@@ -490,10 +494,3 @@ def _missing_runner_features(
         elif step_probe != "supported" and not missing:
             return None
     return missing
-
-
-#: Filename the worker capture writes under ``$EDA_OUTPUT_DIR`` (issue #2834):
-#: what the *job instance* actually resolved -- simulator binary and banner,
-#: PDK variant revision stamp, CPU model, ``OMP_NUM_THREADS``, a worker-local
-#: image manifest when present. Written by the same runner preflight that
-#: writes :data:`BATCH_RUNNER_IDENTITY_FILENAME`; absent on older workers.
