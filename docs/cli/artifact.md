@@ -226,7 +226,7 @@ Exit codes for `--all`:
   URI, `--all` with `-o -`, or `--prefix` without `--all`.
 
 `--format json`: `{schema_version: 1, status: "ok"|"failed", manifest, output,
-entry_count, failed_count, entries: [{sha256, name, size, status, path}]}.
+entry_count, failed_count, entries: [{sha256, name, size, status, path}]}`.
 `output` is `DIR` as given and each `path` the entry's file under it (`null`
 for `no_name`). `--format text` prints one line per entry and a summary line:
 
