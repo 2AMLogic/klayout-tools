@@ -415,9 +415,11 @@ def test_deck_var_values_are_echoed_verbatim(tmp_path, monkeypatch, capsys):
 # --------------------------------------------------------------------------- #
 
 
-def test_batch_request_carries_the_field():
-    """``--backend batch`` forwards the field like every other request field
-    (the runner applies it); it names no host path, so it is never refused."""
+def test_batch_request_names_the_field_but_never_sends_it():
+    """``--backend batch`` keeps the field in the caller's request body like
+    every other field (it names no host path, so it is never refused), but as
+    a caller-side field ``package`` drops it from the runner's request: the
+    rewrite is applied here, not on the runner (issue #9007)."""
     args = create_parser().parse_args(
         ["drc", "top.gds", "--pdk", "sky130A", "--portable-paths"]
     )
@@ -426,6 +428,7 @@ def test_batch_request_carries_the_field():
     plain = create_parser().parse_args(["drc", "top.gds", "--pdk", "sky130A"])
     assert "portable_paths" not in to_request(plain, _REQUEST_FIELD_DESTS)
     assert "portable_paths" not in drc_batch.REFUSED_PATH_FIELDS
+    assert "portable_paths" in drc_batch.CALLER_SIDE_FIELDS
 
 
 def test_lint_recommendation_names_only_verbs_that_accept_the_field():
