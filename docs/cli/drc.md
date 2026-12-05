@@ -166,7 +166,9 @@ klt drc --check <report.json> [<file>] [--rerun] [--format text|json]
   names is rejected before `klayout` is launched. For a deck that declares a
   category only when it fires, a name the clean run did not declare is
   accepted only when a `--negative-control` in the same run fired it (issue
-  #8979). See "Engine" → `"klayout"` → "Opt-in rule-category set assertion".
+  #8979); a category that fixture fires but the manifest does not name fails
+  the run (exit `1`, issue #8982). See "Engine" → `"klayout"` → "Opt-in
+  rule-category set assertion".
 - `--expect-deck-hash HASH` — opt-in deck-pin assertion (issue #5806): vouch
   for the deck bytes this run uses by passing the exact
   `provenance.deck.content_hash` value to expect (`sha256:<64 hex>`; take it
@@ -1580,6 +1582,33 @@ real open_pdks install never pays for the extra probe.
     give `clean` (exit 0), findings still give `violations` (exit 3). A run
     that tolerated deck errors can never satisfy it — the report stays
     `coverage_unknown` and records the mismatch (if any) instead of failing.
+  - **A passed `--negative-control` is held to the manifest too (issue
+    #8982).** A deck can declare a category only when it fires, so a layout
+    that passes that rule declares nothing the equality above can compare: a
+    finding-only category left out of the manifest is invisible on the clean
+    run, which would be graded `clean` over a list that is not the deck's
+    whole rule set. The control is the one place the omission shows. Any
+    name in `negative_control.rules_found` that the manifest does not name
+    fails the run (exit 1, no report) naming the sorted extras — before the
+    layout under test is run. For a manifest of `A`/`B` and a fixture that
+    fired `B` and `D`:
+
+    ```
+    klt drc: rule-category coverage assertion failed: the negative control 'bad.gds' fired rule categories the expected set (--expect-rule-categories-file) does not name: unvouched (control-fired, not expected): ["D"] -- the manifest is incomplete: a category the deck fires is missing from the vouched list, and one declared only when it fires is invisible on a layout that passes it (a category added to the deck, a changed --deck-var, or an unreviewed manifest?). Review the deck invocation and complete the expected category list.
+    ```
+
+    Add the missing names once you have reviewed them against the deck: the
+    control proves only the names it fired, so the completeness of the list
+    is still what your review vouches for. A `--negative-control-categories`
+    name must be in the manifest as well. The count form takes nothing from
+    this check — it has no names to compare — and unlike the mismatch above
+    the error is **not** waived by `--allow-deck-errors`: a partial report
+    may under-declare, but a finding the control fired is a category the deck
+    executes however the main run went. `--check --rerun` replays the control
+    and the embedded names, so a committed report re-verifies only while its
+    control keeps firing names inside the recorded manifest. Under
+    `--engine both` it is reported like any other native-side failure
+    (`comparison.state` `engine_failed`, exit `4`, `reports.native` `null`).
   - the assertion is recorded in the additive `coverage_assertion` field
     with a **distinct `kind`**:
 
@@ -1660,8 +1689,11 @@ real open_pdks install never pays for the extra probe.
   calls under the switches you use, and review the list independently of
   any run you accept. The control proves only the names it fired. A
   finding-only rule the manifest leaves out is invisible on a layout that
-  passes it — nothing in the report names it — so the completeness of the
-  list is exactly what your review vouches for.
+  passes it — nothing in the report names it — unless the control fixture
+  fires it: the run then fails closed naming it as unvouched (issue #8982,
+  see the set assertion above). A rule that neither the layout under test
+  nor the control fires stays invisible, so the completeness of the list is
+  still exactly what your review vouches for.
 - **Assertions on a narrowed GF180 selection (issue #8338).** With
   `--deck-var decks=all,-<tag>` the native deck runs every deck except the
   excluded group, and without an assertion the report stays
@@ -6262,6 +6294,13 @@ controlled report re-verifies as `match` instead of drifting on a fresh
 `negative_control: null`. A control that no longer fires, or whose file is
 absent on the checking host, fails the rerun (exit `1`) rather than passing
 silently. See "Full mode (`--rerun`)".
+
+With `--expect-rule-categories-file` in the same `--engine klayout` run, the
+fixture's findings are held to that manifest: a name in `rules_found` that
+the manifest does not name fails the run (exit `1`) before the real layout
+is run, because a rule the deck declares only when it fires is invisible on
+a layout that passes it (issue #8982). See "Opt-in rule-category set
+assertion".
 
 ## Seal-ring coverage
 

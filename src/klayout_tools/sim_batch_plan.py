@@ -11,6 +11,7 @@ import contextlib
 import io
 from typing import Any
 
+from . import _warn
 from .remote_transport import CommandRunner
 from .sim_batch import (
     BatchConfig,
@@ -30,6 +31,56 @@ def deck_serial_worst_s(units: list[dict[str, Any]]) -> float:
     (``sim_decks._prepare_decks_batch``), the attach path and the
     ``--batch-set`` preflight (issue #5337), so they cannot drift."""
     return sum(unit["timeout_s"] for unit in units)
+
+
+def deck_unit_over_bound_warning(
+    units: list[dict[str, Any]], config: BatchConfig
+) -> str | None:
+    """The advisory for a deck list run under a stated ``batch.job_timeout_s``
+    (issue #8987), or ``None`` when there is nothing to say: no bound is
+    stated (the serial-bound warning is then the only signal), or every
+    unit's own ``timeout_s`` is at most the bound (equal passes).
+
+    A job is killed at its stated bound and every unit it holds is reported
+    ``batch_job_timeout``, so a unit budgeted above the bound can never use
+    its budget. The text names the largest such unit (ties keep request
+    order) and how many are over, then the fix: lower ``decks[].timeout_s``
+    to at most the bound, or raise ``batch.job_timeout_s``. A unit also above
+    ``max_job_seconds`` has the first fix only -- no stated bound above the
+    ceiling is accepted -- so the ceiling is named as the effective cap."""
+    bound_s = config.job_timeout_s
+    if bound_s is None:
+        return None
+    over = sorted(
+        (unit for unit in units if unit["timeout_s"] > bound_s),
+        key=lambda unit: unit["timeout_s"],
+        reverse=True,
+    )
+    if not over:
+        return None
+    largest = over[0]
+    unit_s = largest["timeout_s"]
+    ceiling_s = config.max_job_seconds
+    message = (
+        f"decks[] unit {largest['id']!r} states timeout_s {unit_s:g}s, over the "
+        f"stated batch.job_timeout_s of {bound_s:g}s ({len(over)} of {len(units)} "
+        "unit(s) over the bound): a job still running at its bound is killed and "
+        "every unit it holds is reported batch_job_timeout, so a unit budgeted "
+        "above the bound can never use its budget -- "
+    )
+    if unit_s > ceiling_s:
+        message += (
+            f"lower decks[].timeout_s to at most {ceiling_s:g}s: the fleet's "
+            f"whole-job ceiling of {ceiling_s:g}s (max_job_seconds from "
+            f"{config.max_job_seconds_source}) is the effective cap, so raising "
+            "batch.job_timeout_s cannot fit this unit"
+        )
+    else:
+        message += (
+            f"lower decks[].timeout_s to at most {bound_s:g}s, or raise "
+            "batch.job_timeout_s (never above the fleet's max_job_seconds)"
+        )
+    return message
 
 
 def plan_batch_job(
@@ -90,21 +141,37 @@ def plan_batch_job(
 
 def plan_deck_job(
     config: BatchConfig,
-    serial_worst_s: float,
+    units: list[dict[str, Any]],
     *,
     quiet: bool = False,
     request: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assess a deck list's **one** batch job against the fleet's whole-job
     ceiling (issue #5337): :func:`plan_batch_job` with the job as a single
-    unit whose timeout is :func:`deck_serial_worst_s`. The one definition the
-    ``--batch-set`` preflight (:func:`_preflight_decks_request`) and the
-    submit path (:func:`~klayout_tools.sim_decks._prepare_decks_batch`,
-    issue #8243) share, so both refuse the same list; ``quiet`` only silences
-    the stderr notices, as the preflight needs. ``request`` is passed through
-    for the instance-memory assessment, as :func:`plan_batch_job` takes it."""
+    unit whose timeout is :func:`deck_serial_worst_s` of ``units`` -- the
+    list in worker form, as :func:`~klayout_tools.sim_decks.plan_deck_units`
+    produces it. The one definition the ``--batch-set`` preflight
+    (:func:`_preflight_decks_request`) and the submit path
+    (:func:`~klayout_tools.sim_decks._prepare_decks_batch`, issue #8243)
+    share, so both refuse the same list; ``quiet`` only silences the stderr
+    notices, as the preflight needs. ``request`` is passed through for the
+    instance-memory assessment, as :func:`plan_batch_job` takes it.
+
+    First, a unit whose own ``timeout_s`` is above a stated
+    ``batch.job_timeout_s`` is announced (issue #8987,
+    :func:`deck_unit_over_bound_warning`) unless ``quiet``. Advisory under
+    every ``job_ceiling_check`` mode: it never refuses, and never reaches
+    the ``job_ceiling`` assessment."""
+    if not quiet:
+        warning = deck_unit_over_bound_warning(units, config)
+        if warning is not None:
+            _warn.warn(f"klt sim: warning: {warning}")
     job_ceiling, _hosts = plan_batch_job(
-        config, unit_count=1, timeout_s=serial_worst_s, request=request, quiet=quiet
+        config,
+        unit_count=1,
+        timeout_s=deck_serial_worst_s(units),
+        request=request,
+        quiet=quiet,
     )
     return job_ceiling
 
@@ -281,4 +348,4 @@ def _preflight_decks_request(
         request, corner_count=1, timeout_s=serial_worst_s, check_runner=False
     )
     _assess_deck_support(request, config)
-    return plan_deck_job(config, serial_worst_s, quiet=True, request=request)
+    return plan_deck_job(config, units, quiet=True, request=request)
