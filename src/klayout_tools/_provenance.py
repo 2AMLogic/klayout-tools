@@ -505,8 +505,8 @@ def _pdk_block(
     the path-free ``resolved_via`` labels rather than the absolute roots: this block is
     committed evidence, and a raw store path carries the resolving machine's home
     directory (see the ``{path, scope}`` discipline in ``docs/json-contract.md``). The
-    absolute roots are named in the stderr warning instead
-    (:func:`klayout_tools.pdk.ambiguity_warning`).
+    roots are named in the stderr warning instead (a home-directory root as ``~``,
+    issue #8975) (:func:`klayout_tools.pdk.ambiguity_warning`).
 
     ``commit`` (issue #3786) is added **only** when the install carries a
     ``.fetched-commit`` record (the 40-hex upstream commit); ``version``

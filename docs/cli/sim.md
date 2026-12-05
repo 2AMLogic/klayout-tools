@@ -522,7 +522,9 @@ The observed worker values remain in `worker_environment.ngspice_init`.
 Two stderr warnings (stdout JSON unaffected, silent when no
 `$HOME/.spiceinit` exists): the run **inherits** an ambient `$HOME/.spiceinit`
 (declare `options.ngspice_init` to make the request self-contained), or klt's
-own `.spiceinit` **replaced** it rather than merging.
+own `.spiceinit` **replaced** it rather than merging. Each names the file as
+`~/.spiceinit`, never by its expanded path
+([#8975](https://github.com/2AMLogic/klayout-tools/issues/8975)).
 
 ### Transient noise coverage (ngspice, [#2985](https://github.com/2AMLogic/klayout-tools/issues/2985))
 
@@ -11078,13 +11080,16 @@ other build. Since issue
 [#2564](https://github.com/2AMLogic/klayout-tools/issues/2564) that
 substitution is **reported rather than discarded**:
 
-- **stderr** carries a one-line warning naming the absolute root actually
-  read, every root skipped, and the remedy:
+- **stderr** carries a one-line warning naming the root actually read, every
+  root skipped, and the remedy. A root under your home directory is shown as
+  `~` ([#8975](https://github.com/2AMLogic/klayout-tools/issues/8975)) — the
+  form the `search root:` labels beside it already use — so the line never
+  names the user who ran it; a root elsewhere (`/opt/pdk`) stays absolute:
 
   ```text
   klt: warning: 2 installs provide PDK variant 'sky130A'; read
-  /home/u/.ciel (search root: ~/.ciel), skipped /home/u/.volare (search
-  root: ~/.volare). Resolution is first-match-wins, so a pinned open_pdks
+  ~/.ciel (search root: ~/.ciel), skipped ~/.volare (search root:
+  ~/.volare). Resolution is first-match-wins, so a pinned open_pdks
   build may not be the one this run read -- pin the root explicitly
   (--pdk-root, or a request's models.pdk_root) to disable the search and
   choose deliberately.
@@ -11096,6 +11101,16 @@ substitution is **reported rather than discarded**:
   the resolving machine's home directory into committed evidence. The key is
   **absent** when resolution was unambiguous, so an ordinary run's
   `provenance` is unchanged.
+
+**Committing stderr.** `klt env-provenance lint-envelope` reads JSON report
+envelopes only, not a captured stderr file;
+[`scan`](env-provenance.md#scan) reads any text — a captured stderr
+included — and flags home-shaped paths (`/home/<user>/…`). This warning and
+the two `.spiceinit` warnings (see "ngspice's working directory, and
+`.spiceinit` compatibility mode" above) are home-path-free, so a captured
+stderr carrying only those `klt: warning:` lines scans clean and is safe to
+commit beside the report. Other stderr text (engine output, error messages)
+is unchanged by this rule: `scan` the file before committing it.
 
 - **PDK revision stamps** (issue #3070): `provenance.pdk.version` is
   `SOURCES` text for open_pdks installs, `fetched:<marker>` for a
@@ -11129,12 +11144,11 @@ is never forwarded to the runner, which reads its own install selected by
 
 ```text
 klt: warning: 2 installs provide PDK variant 'sky130A'; read
-/home/u/.ciel (search root: ~/.ciel), skipped /home/u/.volare (search
-root: ~/.volare). Resolution is first-match-wins, so a pinned open_pdks
-build may not be the one this client read -- set $PDK_ROOT to choose
-which install this client resolves (the only client-side pin backend
-'batch' accepts); the runner reads its own install, selected by
-models.pdk.
+~/.ciel (search root: ~/.ciel), skipped ~/.volare (search root: ~/.volare).
+Resolution is first-match-wins, so a pinned open_pdks build may not be the
+one this client read -- set $PDK_ROOT to choose which install this client
+resolves (the only client-side pin backend 'batch' accepts); the runner
+reads its own install, selected by models.pdk.
 ```
 
 ```text

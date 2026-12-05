@@ -24,9 +24,9 @@ def _print_pdk(report: dict) -> None:
     reproducible identity -- variant, `open_pdks` stamp, and the search-order
     step that won -- never the absolute root, keeping the same path-privacy
     posture `render_path_field` gives `netlist`/`models_lib` above. When more
-    than one install held the variant, flag it outright: the absolute roots
-    are in the accompanying stderr warning
-    (`klayout_tools.pdk.ambiguity_warning`). No-op for a run that resolved no
+    than one install held the variant, flag it outright: the roots are in
+    the accompanying stderr warning (`klayout_tools.pdk.ambiguity_warning`,
+    a home-directory root shown as `~`). No-op for a run that resolved no
     PDK (the usual case for a request with no process axis).
     """
     pdk_block = (report.get("provenance") or {}).get("pdk")

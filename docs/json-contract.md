@@ -1573,8 +1573,9 @@ stability statement, concrete precedents, and drift-detection guidance, and
     path-free labels and not the absolute roots: this block is committed
     evidence, and a raw store path carries the resolving machine's home
     directory (the same reasoning behind the `{path, scope}` shape used for
-    paths elsewhere). The absolute roots are named in the accompanying
-    stderr warning instead. Absent in the ordinary single-install case, so
+    paths elsewhere). The roots are named in the accompanying stderr warning
+    instead, with a root under the user's home directory shown as `~` (issue
+    #8975). Absent in the ordinary single-install case, so
     an unambiguous run's `provenance` is byte-identical to what it was
     before this field existed and a stored-report diff cannot drift on it.
   - `compatibility` (issue #3427) — present **only** when the resolved

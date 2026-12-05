@@ -10,8 +10,10 @@ was the one input that changes numbers and was absent from the report.
 ``environment.ngspice_init``: ``{source, lines, sha256}``. ``source`` is a
 path-free label on purpose -- the block is committed evidence and an absolute
 ``$HOME`` path names the resolving machine's home directory (the same rule
-``provenance.pdk.ambiguous_sources`` follows). The path is named only in the
-stderr warnings from :func:`warn`.
+``provenance.pdk.ambiguous_sources`` follows). The path is named only in
+the stderr warnings from :func:`warn`, and there as ``~/.spiceinit`` (issue
+#8975) -- never as the expanded ``$HOME``, which would put the same user name
+on a channel consumers commit beside the report.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from . import _warn
+from ._home_path import home_relative
 from .sim_batch_hints import is_model_selection_abort
 from .sim_errors import SimError
 
@@ -143,10 +146,11 @@ def effective_init(
 
 def warning_for(block: dict[str, Any] | None) -> str | None:
     """The stderr warning for ``block``, or ``None`` when no
-    ``$HOME/.spiceinit`` is in play (the ordinary case)."""
+    ``$HOME/.spiceinit`` is in play (the ordinary case). The ambient file is
+    named as ``~/.spiceinit`` (issue #8975), never by its expanded path."""
     if not block or block["source"] in ("runner", "none"):
         return None
-    path = home_spiceinit_path()
+    path = home_relative(home_spiceinit_path())
     if block["source"] == "home":
         return (
             f"klt: warning: this run reads the ambient init file {path} "
